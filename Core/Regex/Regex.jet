@@ -165,14 +165,14 @@ Regex: struct {
                 k += 1
             }
             m: make_match(self, raw, run, ^chars)
-            loop b in replacer(m)?.bytes() -> out.push(b)
+            loop b in replacer(m)!.bytes() -> out.push(b)
             cur = run.end
         }
         loop cur < raw.len() {
             out.push(raw[cur])
             cur += 1
         }
-        String.from_bytes(out) ?? ""
+        String.from_bytes(out) !! ""
     }
 }
 
@@ -221,14 +221,14 @@ Match: struct {
     /// reports none or the text is not an Int.
     group_int: fn(self, n: Int) -> Int? Never! {
         text: self.group(n) ?? return None
-        Val(Int.parse(text) ?? return None)
+        Val(Int.parse(text) !! return None)
     }
 
     /// Group `n` read as a Float, as `Float.parse` reads it; None when `group`
     /// reports none or the text is not a Float.
     group_float: fn(self, n: Int) -> Float? Never! {
         text: self.group(n) ?? return None
-        Val(Float.parse(text) ?? return None)
+        Val(Float.parse(text) !! return None)
     }
 }
 
@@ -243,7 +243,7 @@ impl Regex.DSL {
 
     parse: fn(raw: String) -[]> DSLParseResult<String, DSLSlot> {
         tokens: regex_dsl_tokens(raw)
-        _: compile(raw) ?? {
+        _: compile(raw) !! {
             byte_off: regex_dsl_char_to_byte(raw, err.offset)
             raw_len: raw.count_bytes()
             end_off: if byte_off < raw_len -> byte_off + 1 else -> byte_off
@@ -258,7 +258,7 @@ impl Regex.DSL {
     }
 
     build: fn(shape: String, _holes: [String]) -[]> Regex {
-        compile(shape) ?? panic("a checked Regex literal failed to compile: {err}")
+        compile(shape) !! panic("a checked Regex literal failed to compile: {err}")
     }
 }
 
@@ -392,21 +392,21 @@ escape: fn(text: String) -> String Never! {
         if is_meta(b) -> out.push(U8{92})
         out.push(b)
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 compile: fn(pattern: String) -> Regex RegexError! {
-    compile_with(pattern, flags(false, false, false))?
+    compile_with(pattern, flags(false, false, false))!
 }
 
 compile_with: fn(pattern: String, flags: RegexFlags) -> Regex RegexError! {
-    compile_program(pattern, flags, true)?
+    compile_program(pattern, flags, true)!
 }
 
 /// `with_dfa` is false for a pattern used once, where building the DFA would
 /// cost more than the one scan it could speed up.
 priv compile_program: fn(pattern: String, flags: RegexFlags, with_dfa: Bool) -> Regex RegexError! {
-    ast: regex_syntax.regex_parse_ast(pattern) ?? return Err(RegexError{offset: err.offset, reason: err.reason})
+    ast: regex_syntax.regex_parse_ast(pattern) !! return Err(RegexError{offset: err.offset, reason: err.reason})
     ^nodes: [Node]{}
     loop i in 0..<ast.node_kinds.len() {
         nodes.push(Node{
@@ -480,7 +480,7 @@ priv compile_program: fn(pattern: String, flags: RegexFlags, with_dfa: Bool) -> 
         groups: groups,
         names: names,
         needle: scalars_utf8(facts.best),
-        needle_text: String.from_bytes(scalars_utf8(facts.best)) ?? "",
+        needle_text: String.from_bytes(scalars_utf8(facts.best)) !! "",
         prefix: scalars_utf8(facts.prefix),
         dfa: no_dfa(),
         look_starts: look_starts,
@@ -561,12 +561,12 @@ find: fn(pattern: Regex, text: String) -> String? Never! {
 // `is_match`/`find`; a pattern that does not compile fails with compile's
 // RegexError.
 #Builtin.Role(.StringMatches) priv __string_matches: fn(text: String, pattern: String) -> Bool RegexError! {
-    compiled: compile_program(pattern, flags(false, false, false), false)?
+    compiled: compile_program(pattern, flags(false, false, false), false)!
     is_match(compiled, text)
 }
 
 #Builtin.Role(.StringMatch) priv __string_match: fn(text: String, pattern: String) -> String? RegexError! {
-    compiled: compile_program(pattern, flags(false, false, false), false)?
+    compiled: compile_program(pattern, flags(false, false, false), false)!
     find(compiled, text)
 }
 
@@ -581,11 +581,11 @@ find: fn(pattern: Regex, text: String) -> String? Never! {
 }
 
 #Test("has_line matches each line on its own") {
-    pattern: compile("^(a|b)") ?? panic("the test pattern compiles")
+    pattern: compile("^(a|b)") !! panic("the test pattern compiles")
     assert(__string_has_line("x\nbeta\n", pattern))
     assert(!__string_has_line("x a\ny b\n", pattern))
     assert(!__string_has_line("", pattern))
-    ends: compile("z$") ?? panic("the test pattern compiles")
+    ends: compile("z$") !! panic("the test pattern compiles")
     assert(__string_has_line("az\nq", ends))
 }
 
@@ -601,7 +601,7 @@ find_all: fn(pattern: Regex, text: String) -> [String] Never! {
     runs: scan(pattern, raw, false, false, false, false, -1)
     if runs.len() == 0 -> return out
     ascii: text.len() == raw.len()
-    out.try_reserve(runs.len()) ?? ()
+    out.try_reserve(runs.len()) !! ()
     if ascii {
         loop run in runs -> out.push(text[run.start..<run.end])
     } else {
@@ -616,7 +616,7 @@ find_all: fn(pattern: Regex, text: String) -> [String] Never! {
 /// and `count` find with the runtime's substring search.
 priv literal_text: fn(re: Regex) -> String Never! {
     if !literal_only(re) -> return ""
-    String.from_bytes(re.prefix) ?? ""
+    String.from_bytes(re.prefix) !! ""
 }
 
 matches: fn(pattern: Regex, text: String) -> [Match] Never! {
@@ -642,7 +642,7 @@ split_limit: fn(pattern: Regex, text: String, n: Int) -> [String] Never! {
     ^cur: 0
     runs: scan(pattern, raw, false, false, false, false, limit)
     ascii: text.len() == raw.len()
-    out.try_reserve(runs.len() + 1) ?? ()
+    out.try_reserve(runs.len() + 1) !! ()
     if ascii {
         loop run in runs {
             out.push(text[cur..<run.start])
@@ -703,7 +703,7 @@ expand: fn(m: Match, template: String) -> String Never! {
         }
         out.push(b)
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 /// The text `raw[from..<to]` names in a template: a group number when it is
@@ -749,7 +749,7 @@ priv replace_n: fn(pattern: Regex, text: String, replacement: String, first_only
         out.push(raw[rest])
         rest += 1
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv INT_MAX: 9223372036854775807
@@ -1603,7 +1603,7 @@ priv build_scan_dfa: fn(re: Regex, class: [Int], reps: [Int], width: Int, budget
     // - `-2`: dead state with neither `match_now` nor `match_end`;
     // - `-3 - to`: dead state with `match_now` or `match_end`.
     ^table: [I64]{}
-    table.try_reserve(n_states * 256) ?? ()
+    table.try_reserve(n_states * 256) !! ()
     s = 0
     loop s < n_states {
         ^byte: 0
@@ -1618,7 +1618,7 @@ priv build_scan_dfa: fn(re: Regex, class: [Int], reps: [Int], width: Int, budget
         s += 1
     }
     ^first_byte: [U8]{}
-    first_byte.try_reserve(128) ?? ()
+    first_byte.try_reserve(128) !! ()
     ^byte: 0
     loop byte < 128 {
         if (re.flags.multiline && byte == 10) || table[start_mid * 256 + byte] != (I64{-2}) {
@@ -1951,8 +1951,8 @@ priv new_vm: fn(size: Int, hi: Int, full: Bool, looks: [Bool]) -> VM Never! {
 /// `text` of `hi` bytes; a lookaround reads its row of `looks`.
 ///
 /// ```jet
-/// plain: compile("x") ?? panic("compiles")
-/// lines: compile_with("x", flags(false, true, false)) ?? panic("compiles")
+/// plain: compile("x") !! panic("compiles")
+/// lines: compile_with("x", flags(false, true, false)) !! panic("compiles")
 /// words: "ab cd".bytes()
 /// broken: "a\nb".bytes()
 /// none: [Bool]{}
@@ -1982,10 +1982,10 @@ priv assert_holds: fn(re: Regex, text: [U8], kind: Int, pos: Int, hi: Int, looks
 /// ready before the look around it reads it.
 ///
 /// ```jet
-/// both: compile("(?<=a)b(?=a)") ?? panic("compiles")
+/// both: compile("(?<=a)b(?=a)") !! panic("compiles")
 /// rows: look_tables(both, "abac".bytes())
 /// want: [Bool]{false, true, false, true, false, true, false, true, false, false}
-/// accent: compile("(?<=é)x") ?? panic("compiles")
+/// accent: compile("(?<=é)x") !! panic("compiles")
 /// boundaries: look_tables(accent, "éx".bytes())
 /// at_scalars: [Bool]{false, false, true, false}
 /// rows == want // => true
@@ -2007,7 +2007,7 @@ priv look_tables: fn(re: Regex, text: [U8]) -> [Bool] Never! {
 /// and runs back from the end, so it holds where a match of it starts.
 ///
 /// ```jet
-/// ahead: compile("a(?=b)") ?? panic("compiles")
+/// ahead: compile("a(?=b)") !! panic("compiles")
 /// ^row: [Bool]{true}
 /// steps: look_pass(ahead, "abac".bytes(), 0, row)
 /// want: [Bool]{true, false, true, false, false, false}
@@ -2258,7 +2258,7 @@ priv BACKTRACK_CELLS: 32768
 /// thread rows to move at each scalar. `single` starts only at 0.
 ///
 /// ```jet
-/// shout: compile("(\\w+)(?=!)") ?? panic("compiles")
+/// shout: compile("(\\w+)(?=!)") !! panic("compiles")
 /// said: "hi there!".bytes()
 /// found: backtrack(shout, said, false, false, true, look_tables(shout, said))
 /// bare: backtrack(shout, said, false, false, false, look_tables(shout, said))
@@ -2299,7 +2299,7 @@ priv backtrack: fn(re: Regex, text: [U8], single: Bool, full: Bool, capture: Boo
 /// back to all -1 when the walk fails.
 ///
 /// ```jet
-/// shout: compile("(\\w+)(?=!)") ?? panic("compiles")
+/// shout: compile("(\\w+)(?=!)") !! panic("compiles")
 /// said: "hi there!".bytes()
 /// looks: look_tables(shout, said)
 /// ^visited: filled((shout.ops.len() * (said.len() + 1) + 31) >> 5, 0)
@@ -2464,7 +2464,7 @@ priv scalar_text: fn(cp: Int) -> String Never! {
         out.push(U8{Int{128} | (cp >> 6) & 63})
         out.push(U8{Int{128} | cp & 63})
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // UTF-8 width from a lead byte. Jet Strings are valid UTF-8.
@@ -2574,7 +2574,7 @@ priv char_count: fn(raw: [U8], from: Int, to: Int) -> Int Never! {
 priv slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
     stop: if end < raw.len() -> end else -> raw.len()
     if start >= stop -> return ""
-    String.from_bytes(raw.slice(start, stop)) ?? ""
+    String.from_bytes(raw.slice(start, stop)) !! ""
 }
 
 priv is_group_name_char: fn(n: Int) -> Bool Never! {
@@ -2587,7 +2587,7 @@ priv is_meta: fn(b: U8) -> Bool Never! {
 }
 
 /// Python-style constructor spelling for a runtime pattern.
-regex: fn(pattern: String) -> Regex RegexError! { compile(pattern)? }
+regex: fn(pattern: String) -> Regex RegexError! { compile(pattern)! }
 
 /// Return the canonical source pattern represented by a compiled regex.
 join: fn(pattern: Regex) -> String Never! { pattern.pattern }
@@ -2609,44 +2609,44 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
 }
 
 #Test("lookahead and lookbehind, plain and negated, nested and over scalars") {
-    ahead: compile("foo(?=bar)") ?? panic("compiles")
+    ahead: compile("foo(?=bar)") !! panic("compiles")
     assert_eq((match(ahead, "foobaz foobar") ?? panic("found")).start, 7)
-    not_ahead: compile("foo(?!bar)") ?? panic("compiles")
+    not_ahead: compile("foo(?!bar)") !! panic("compiles")
     assert_eq((match(not_ahead, "foobar foobaz") ?? panic("found")).start, 7)
-    behind: compile("(?<=\\$)\\d+") ?? panic("compiles")
+    behind: compile("(?<=\\$)\\d+") !! panic("compiles")
     assert_eq(find_all(behind, "cost $42 and 7"), [String]{"42"})
-    not_behind: compile("(?<!\\$)\\b\\d+") ?? panic("compiles")
+    not_behind: compile("(?<!\\$)\\b\\d+") !! panic("compiles")
     assert_eq(find_all(not_behind, "$42 and 7"), [String]{"7"})
-    nested: compile("(?<=a(?=b))b") ?? panic("compiles")
+    nested: compile("(?<=a(?=b))b") !! panic("compiles")
     assert_eq(find_all(nested, "ab cb ab"), [String]{"b", "b"})
-    unbounded: compile("(?<=^a+)b") ?? panic("compiles")
+    unbounded: compile("(?<=^a+)b") !! panic("compiles")
     assert_eq(find(unbounded, "aaab") ?? "none", "b")
     assert(!is_match(unbounded, "cab"))
-    scalars: compile("(?<=é)x|x(?=😀)") ?? panic("compiles")
+    scalars: compile("(?<=é)x|x(?=😀)") !! panic("compiles")
     found: matches(scalars, "éx ex x😀")
     assert_eq(found.len(), 2)
     assert_eq(found[0].start, 1)
     assert_eq(found[1].start, 6)
-    anchored: compile("\\w+(?=\\.$)") ?? panic("compiles")
+    anchored: compile("\\w+(?=\\.$)") !! panic("compiles")
     assert_eq(find(anchored, "the end.") ?? "none", "end")
-    groups: compile("(\\w+)(?=:)") ?? panic("compiles")
+    groups: compile("(\\w+)(?=:)") !! panic("compiles")
     assert_eq((match(groups, "key: v") ?? panic("found")).groups, [String]{"key"})
-    folded: compile_with("(?<=A)b", flags(true, false, false)) ?? panic("compiles")
+    folded: compile_with("(?<=A)b", flags(true, false, false)) !! panic("compiles")
     assert_eq(find(folded, "ab") ?? "none", "b")
-    version: compile("(?<![\\w.{{])(\\d+\\.\\d+)(?![\\w.])") ?? panic("compiles")
+    version: compile("(?<![\\w.{{])(\\d+\\.\\d+)(?![\\w.])") !! panic("compiles")
     assert_eq(find_all(version, "v1.2 3.45 x6.7 8.9.1 {{1.5}} 2.50."), [String]{"3.45"})
 }
 
 #Test("lookarounds in full_match, replace and split; a capture inside one is an error") {
-    password: compile("(?=.*\\d)(?=.*[a-z]).{{6,}}") ?? panic("compiles")
+    password: compile("(?=.*\\d)(?=.*[a-z]).{{6,}}") !! panic("compiles")
     assert(full_match(password, "abc123"))
     assert(!full_match(password, "abcdef"))
-    clean: compile("^(?!.*bad).*$") ?? panic("compiles")
+    clean: compile("^(?!.*bad).*$") !! panic("compiles")
     assert(is_match(clean, "good"))
     assert(!is_match(clean, "so bad"))
-    thousands: compile("(?<=\\d)(?=(?:\\d{{3}})+$)") ?? panic("compiles")
+    thousands: compile("(?<=\\d)(?=(?:\\d{{3}})+$)") !! panic("compiles")
     assert_eq(replace(thousands, "1234567", ","), "1,234,567")
-    camel: compile("(?=[A-Z])") ?? panic("compiles")
+    camel: compile("(?=[A-Z])") !! panic("compiles")
     assert_eq(split(camel, "helloWorldFoo"), [String]{"hello", "World", "Foo"})
     if compile("(?=(a))") == {
         .Ok(_) -> { panic("a capture inside a lookaround compiled") }
@@ -2667,7 +2667,7 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
     patterns: [String]{"(?=(?:a|aa)*c)a", "(?<=(?:a*)*b)a", "(?=(?:a+)+$)(?!(?:a|a)*b)a"}
     answers: [Bool]{false, false, true}
     loop k in 0..<patterns.len() {
-        re: compile(patterns[k]) ?? panic("{patterns[k]} compiles")
+        re: compile(patterns[k]) !! panic("{patterns[k]} compiles")
         ^last: 0
         ^n: 1000
         loop n <= 64000 {
@@ -2718,8 +2718,8 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
     loop pat in cases {
         loop multiline in modes {
             f: flags(false, multiline, false)
-            with_dfa: compile_program(pat, f, true) ?? panic("compile with dfa failed")
-            vm_only: compile_program(pat, f, false) ?? panic("compile without dfa failed")
+            with_dfa: compile_program(pat, f, true) !! panic("compile with dfa failed")
+            vm_only: compile_program(pat, f, false) !! panic("compile without dfa failed")
             assert(with_dfa.dfa.scan_next.len() > 0)
             loop text in texts {
                 assert_eq(find_all(with_dfa, text), find_all(vm_only, text))
@@ -2754,7 +2754,7 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
         if regex_syntax.regex_parse_ast(pat) == .Err(_) {
             panic("expected regex grammar to parse valid pattern `{pat}`")
         }
-        _: compile(pat) ?? panic("compile failed for `{pat}`: {err}")
+        _: compile(pat) !! panic("compile failed for `{pat}`: {err}")
     }
     invalid: [String]{
         "(unclosed",

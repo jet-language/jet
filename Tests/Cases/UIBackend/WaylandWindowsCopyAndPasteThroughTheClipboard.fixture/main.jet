@@ -97,7 +97,7 @@ fake_text: fn(text: String) -> [U8] {
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
@@ -112,7 +112,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) ?? {
+    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
         if !f.closed -> f.failures.push("send failed: {err}")
         return
     }
@@ -135,7 +135,7 @@ fake_write_all: fn(f: ^Fake, fd: sys.Fd, bytes: [U8]) -[Env]> {
     ^at: 0
     loop at < bytes.len() {
         end: if at + 4096 < bytes.len() -> at + 4096 else -> bytes.len()
-        wrote: fd.write(bytes[at..<end].copy(), WAIT_NS) ?? {
+        wrote: fd.write(bytes[at..<end].copy(), WAIT_NS) !! {
             fake_fail(f, "pipe write failed: {err}")
             return
         }
@@ -147,7 +147,7 @@ fake_write_all: fn(f: ^Fake, fd: sys.Fd, bytes: [U8]) -[Env]> {
 fake_read_all: fn(f: ^Fake, fd: sys.Fd) -[Env]> [U8] {
     ^bytes: [U8]{}
     loop {
-        chunk: fd.read(65536, WAIT_NS) ?? {
+        chunk: fd.read(65536, WAIT_NS) !! {
             fake_fail(f, "pipe read failed: {err}")
             return bytes
         }
@@ -161,7 +161,7 @@ fake_read_all: fn(f: ^Fake, fd: sys.Fd) -[Env]> [U8] {
 fake_send_fd: fn(f: ^Fake, fd: ^^sys.Fd) -[Net, Time]> {
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{fd}) ?? {
+    net.unix_send(f.stream, out, [sys.Fd]{fd}) !! {
         fake_fail(f, "send with a descriptor failed: {err}")
         return
     }
@@ -177,7 +177,7 @@ fake_paste_copy: fn(f: ^Fake, source: Int, serial: Int) -[Env, Net, Time]> {
     f.source = source
     f.records.push("copy offers {f.source_types.join(",")}")
     fake_flush(f)
-    ^ends: sys.open_pipe() ?? {
+    ^ends: sys.open_pipe() !! {
         fake_fail(f, "pipe: {err}")
         return
     }
@@ -186,7 +186,7 @@ fake_paste_copy: fn(f: ^Fake, source: Int, serial: Int) -[Env, Net, Time]> {
     fake_event(f, source, 1, fake_text("UTF8_STRING"))
     fake_send_fd(f, writer)
     bytes: fake_read_all(f, reader)
-    text: String.from_bytes(bytes) ?? "not UTF-8"
+    text: String.from_bytes(bytes) !! "not UTF-8"
     f.records.push("copied {bytes.len()} bytes, as sent: {text == "copied:{digits(900)}"}")
     f.phase = 2
     f.due_commit = f.commits + 2
@@ -386,7 +386,7 @@ fake_dispatch: fn(f: ^Fake) -[Env, Net, Time]> {
 
 // Accepts one window and serves it until it disconnects.
 fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept: {err}")
+    stream: net.unix_accept(listener) !! panic("accept: {err}")
     ^f: Fake{
         stream: stream,
         inbox: [U8]{},
@@ -421,7 +421,7 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -430,7 +430,7 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
+        message: net.unix_receive(f.stream, 65536) !! {
             if !f.closed -> f.failures.push("receive failed: {err}")
             return f
         }
@@ -447,7 +447,7 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
 // With the focus the window pastes, copies and reads its copy back; a
 // key after another client's copy finds no text.
 client: fn() -[Env, IO, Net, Time]> {
-    window: ui.open(width: 200, height: 100, title: "clipboard") ?? {
+    window: ui.open(width: 200, height: 100, title: "clipboard") !! {
         print("open failed: {err}")
         return
     }
@@ -457,23 +457,23 @@ client: fn() -[Env, IO, Net, Time]> {
             if event == .Close -> closed = true
             if event == .Focus(focused) {
                 print("focus {focused}")
-                pasted: window.clipboard_text() ?? {
+                pasted: window.clipboard_text() !! {
                     print("paste failed: {err}")
                     return
                 }
                 print("pasted {pasted.bytes().len()} bytes, as sent: {pasted == "pasted:{digits(600)}"}")
-                window.set_clipboard_text("copied:{digits(900)}") ?? {
+                window.set_clipboard_text("copied:{digits(900)}") !! {
                     print("copy failed: {err}")
                     return
                 }
-                own: window.clipboard_text() ?? {
+                own: window.clipboard_text() !! {
                     print("reading the copy back failed: {err}")
                     return
                 }
                 print("own copy {own.bytes().len()} bytes")
             }
             if event == .KeyDown(key) {
-                text: window.clipboard_text() ?? {
+                text: window.clipboard_text() !! {
                     print("paste failed: {err}")
                     return
                 }
@@ -487,7 +487,7 @@ client: fn() -[Env, IO, Net, Time]> {
             pixels.push(U8{255})
             count -= 1
         }
-        frame.present(pixels) ?? {
+        frame.present(pixels) !! {
             print("present failed: {err}")
             return
         }
@@ -498,19 +498,19 @@ client: fn() -[Env, IO, Net, Time]> {
 
 // A headless window's clipboard is its own: empty, then what it copied.
 offline: fn() -[Env, IO, Net, Time]> {
-    window: ui.headless(width: 1, height: 1, script: [[ui.UIEvent]]{}) ?? {
+    window: ui.headless(width: 1, height: 1, script: [[ui.UIEvent]]{}) !! {
         print("headless failed: {err}")
         return
     }
-    empty: window.clipboard_text() ?? {
+    empty: window.clipboard_text() !! {
         print("headless paste failed: {err}")
         return
     }
-    window.set_clipboard_text("kept") ?? {
+    window.set_clipboard_text("kept") !! {
         print("headless copy failed: {err}")
         return
     }
-    kept: window.clipboard_text() ?? {
+    kept: window.clipboard_text() !! {
         print("headless paste failed: {err}")
         return
     }
@@ -524,13 +524,13 @@ run: fn() {
         print("WAYLAND_DISPLAY must be an absolute socket path")
         return
     }
-    listener: net.unix_listen(path) ?? {
+    listener: net.unix_listen(path) !! {
         print("listen failed: {err}")
         return
     }
     server: task { fake_serve(listener) }
     client()
-    f: server.join() ?? panic("compositor task failed")
+    f: server.join() !! panic("compositor task failed")
     if f.phase != 4 -> print("FAIL the compositor stopped in phase {f.phase}")
     loop record in f.records -> print(record)
     loop failure in f.failures -> print("FAIL {failure}")

@@ -144,7 +144,7 @@ fail: fn(message: String) -[Exec, IO]> Never { process.fail(1, "Chain.jet: {mess
 
 absolute: fn(path: String) -[Env, Exec, FS, IO]> String Never! {
     if path.starts_with("/") -> return path.copy()
-    files.join(files.cwd() ?? fail("no current directory: {err}"), path)
+    files.join(files.cwd() !! fail("no current directory: {err}"), path)
 }
 
 // --- content hashes ---------------------------------------------------------
@@ -153,11 +153,11 @@ absolute: fn(path: String) -[Env, Exec, FS, IO]> String Never! {
 SKIPPED: ["target", "build", "node_modules", "bin"]
 
 lstat: fn(path: String) -[Exec, FS, IO]> files.Stat Never! {
-    files.stat(path) ?? fail("cannot stat `{path}`: {err}")
+    files.stat(path) !! fail("cannot stat `{path}`: {err}")
 }
 
 list: fn(path: String) -[Exec, FS, IO]> [files.DirEntry] Never! {
-    files.list_dir(path) ?? fail("cannot list `{path}`: {err}")
+    files.list_dir(path) !! fail("cannot list `{path}`: {err}")
 }
 
 // Every file under `dir` (relative to `root`), skipping dot names and build
@@ -211,9 +211,9 @@ be64: fn(value: Int) -> [U8] Never! {
 // `link_prefix`, else the file's bytes.
 entry_bytes: fn(path: String, link_prefix: String) -[Exec, FS, IO]> [U8] Never! {
     if lstat(path).is_symlink {
-        return "{link_prefix}{files.read_link(path) ?? fail("cannot read link `{path}`: {err}")}".bytes()
+        return "{link_prefix}{files.read_link(path) !! fail("cannot read link `{path}`: {err}")}".bytes()
     }
-    files.read_bytes(path) ?? fail("cannot read `{path}`: {err}")
+    files.read_bytes(path) !! fail("cannot read `{path}`: {err}")
 }
 
 // SHA-256 over `domain`, a NUL, then per path (sorted, unique): u64 path
@@ -271,13 +271,13 @@ provenance_path: fn(path: String) -> Bool Never! { path == "provenance.json" }
 // A provenance.json as packs compare it: canonical JSON of the object
 // without BUILDER_FIELDS; None when it is not a JSON object.
 comparable_provenance: fn(bytes: [U8]) -> [U8]? Never! {
-    tree: json.parse(String.from_bytes_lossy(bytes)) ?? return None
+    tree: json.parse(String.from_bytes_lossy(bytes)) !! return None
     if tree == .Object(entries) {
         ^kept: [String:Dyn]{}
         loop entry in entries {
             if !BUILDER_FIELDS.contains(entry.key) -> kept[entry.key.copy()] = entry.value.copy()
         }
-        text: json.canonical(Dyn.Object(kept)) ?? return None
+        text: json.canonical(Dyn.Object(kept)) !! return None
         return Val(text.bytes())
     }
     None
@@ -330,7 +330,7 @@ tool_jet: fn() -[Env, FS]> String Never! { dev_roots.value("JET_BIN") }
 compiler_packages: fn(tree: String, args: [String]) -[Env, Exec, FS, IO, Time.Wait]> [String] Never! {
     ^argv: [String]{tool_jet(), files.join(tree, "Tools/Agent/CompilerPackages.jet"), "--root", tree.copy()}
     argv.extend(args.copy())
-    receipt: process.cmd(argv).output_limit(268435456).run() ?? fail("{argv[0]}: {err}")
+    receipt: process.cmd(argv).output_limit(268435456).run() !! fail("{argv[0]}: {err}")
     if receipt.errors.trim() != "" -> term.eprint(receipt.errors.trim())
     if !receipt.success {
         fail("Tools/Agent/CompilerPackages.jet {args[0]} failed (exit {receipt.code})")
@@ -356,7 +356,7 @@ stage_inputs: fn(tree: String) -[Env, Exec, FS, IO, Time.Wait]> [String] Never! 
     }
     sources: files.join(tree, "Compiler/JetRuntime/sources.list")
     if files.exists(sources) {
-        text: files.read(sources) ?? fail("cannot read `{sources}`: {err}")
+        text: files.read(sources) !! fail("cannot read `{sources}`: {err}")
         loop line in text.split("\n") {
             row: line.trim()
             if row == "" || row.starts_with("#") -> skip
@@ -408,7 +408,7 @@ nul_fields: fn(bytes: [U8]) -> [String] Never! {
 // keep-going reports), and so is an untracked dot file (.chain-base, a lock),
 // so only source changes count.
 diff: fn(tree: String, base: String, repo: String) -[Env, Exec, FS, IO, Time.Wait]> Diff Never! {
-    listed: process.cmd([String]{"git", "-C", repo.copy(), "ls-tree", "-r", "-z", "--full-tree", base.copy()}).output_limit(268435456).run() ?? fail("git: {err}")
+    listed: process.cmd([String]{"git", "-C", repo.copy(), "ls-tree", "-r", "-z", "--full-tree", base.copy()}).output_limit(268435456).run() !! fail("git: {err}")
     if !listed.success -> fail("git ls-tree {base} in {repo} failed: {listed.errors.trim()}")
     ^base_sha: [String:String]{}
     ^base_paths: [String]{}
@@ -581,8 +581,8 @@ owner_package: fn(tree: String, path: String) -[FS]> String Never! {
 // The --auto level of a `diff` (DIFF.json), why, and the packages `check`
 // checks.
 plan: fn(tree: String, diff_path: String) -[Env, Exec, FS, IO, Time.Wait]> Plan Never! {
-    text: files.read(diff_path) ?? fail("cannot read `{diff_path}`: {err}")
-    parsed: json.parse(text) ?? fail("`{diff_path}` is not JSON: {err}")
+    text: files.read(diff_path) !! fail("cannot read `{diff_path}`: {err}")
+    parsed: json.parse(text) !! fail("`{diff_path}` is not JSON: {err}")
     ^paths: [String]{}
     loop change in array_field(parsed, "changed") -> paths.push(text_field(change, "path"))
     ^read: [String:Bool]{}
@@ -693,7 +693,7 @@ stage_key: fn(name: String) -> Bool Never! {
 // The `bytes=N` row of a store entry's meta, 0 when it has none.
 meta_bytes: fn(meta: String) -> Int Never! {
     loop line in meta.split("\n") {
-        if line.starts_with("bytes=") -> return Int.parse(line.removeprefix("bytes=")) ?? 0
+        if line.starts_with("bytes=") -> return Int.parse(line.removeprefix("bytes=")) !! 0
     }
     0
 }
@@ -702,7 +702,7 @@ meta_bytes: fn(meta: String) -> Int Never! {
 // entry's .used, else of the entry) until its entries' meta `bytes` total is
 // at most CAP_GB; entries without a readable meta are not counted.
 evict: fn(store: String, cap_text: String) -[Exec, FS, IO]> Int Never! {
-    cap_gb: Float.parse(cap_text) ?? {
+    cap_gb: Float.parse(cap_text) !! {
         term.eprint("Chain.jet evict: CAP_GB `{cap_text}` is not a number")
         return 64
     }
@@ -721,8 +721,8 @@ evict_store: fn(store: String, cap_text: String, cap_gb: Float) -[Exec, FS, IO]>
     loop item in list(store) {
         if !stage_key(item.name) -> skip
         dir: files.join(store, item.name)
-        meta: files.read(files.join(dir, "meta")) ?? skip
-        used: files.getmtime(files.join(dir, ".used")) ?? files.getmtime(dir) ?? 0
+        meta: files.read(files.join(dir, "meta")) !! skip
+        used: files.getmtime(files.join(dir, ".used")) !! files.getmtime(dir) !! 0
         entries.push(StoreEntry{name: item.name.copy(), dir: dir, bytes: meta_bytes(meta), used: used})
     }
     ^total: 0
@@ -735,7 +735,7 @@ evict_store: fn(store: String, cap_text: String, cap_gb: Float) -[Exec, FS, IO]>
     ^gone: [String]{}
     loop entry in entries {
         if Float.from_int(total) <= cap -> break
-        files.remove_all(entry.dir) ?? ()
+        files.remove_all(entry.dir) !! ()
         total -= entry.bytes
         gone.push(entry.name.slice(0..<16))
     }
@@ -756,7 +756,7 @@ hundredths: fn(bytes: Int) -> String Never! {
 // over the environment (roots.sh sources the file first), else `fallback`; an
 // empty value is unset. A file sys.env_file refuses leaves the environment's.
 root_of: fn(name: String, fallback: String) -[Env, FS]> String Never! {
-    vars: sys.env_file("{sys.config_dir() ?? ""}/jet/env") ?? sys.environment()
+    vars: sys.env_file("{sys.config_dir() ?? ""}/jet/env") !! sys.environment()
     value: vars.get(name) ?? ""
     if value != "" -> value.copy() else -> fallback.copy()
 }
@@ -781,7 +781,7 @@ roots: fn() -[Env, Exec, FS, IO]> Roots Never! {
     run: dev_roots.value("JET_RUN_ROOT")
     seeds: dev_roots.value("JET_SEEDS")
     named: process.env_nonempty("JET_TOOLCHAIN_ROOT") ?? ""
-    tools: if named != "" -> absolute(named) else -> files.cwd() ?? fail("no current directory: {err}")
+    tools: if named != "" -> absolute(named) else -> files.cwd() !! fail("no current directory: {err}")
     r14: "{scratch}/discovery/r14"
     Roots{state: state, scratch: scratch, run: run, seeds: seeds, tools: tools.copy(), repo: root_of("JET_DEV_WORKTREE", tools), r14: r14.copy(), root: "{r14}/snap"}
 }
@@ -806,7 +806,7 @@ basename: fn(path: String) -> String Never! {
 }
 
 first_line: fn(path: String) -[FS]> String Never! {
-    (files.read(path) ?? "").partition("\n").head.trim().copy()
+    (files.read(path) !! "").partition("\n").head.trim().copy()
 }
 
 // Nanoseconds as seconds with one decimal.
@@ -830,7 +830,7 @@ say: fn(text: String) -[IO, Time]> { print("{now_text(None)} {text}") }
 
 sha_file: fn(path: String) -[Exec, FS, IO]> String Never! {
     ^hasher: crypto.new()
-    hasher.update(files.read_bytes(path) ?? fail("cannot read `{path}`: {err}"))
+    hasher.update(files.read_bytes(path) !! fail("cannot read `{path}`: {err}"))
     hasher.digest()
 }
 
@@ -840,9 +840,9 @@ memory_bytes: fn(text: String) -> Int Never! {
     loop at in 0..<units.len() {
         if !text.ends_with(units[at]) -> skip
         scale: 1 << (10 * (at + 1))
-        return (Int.parse(text.removesuffix(units[at])) ?? 0) * scale
+        return (Int.parse(text.removesuffix(units[at])) !! 0) * scale
     }
-    Int.parse(text) ?? 0
+    Int.parse(text) !! 0
 }
 
 // `4-9,20-25` as the CPUs it names.
@@ -850,8 +850,8 @@ parse_cpus: fn(text: String) -> [Int] Never! {
     ^cpus: [Int]{}
     loop part in text.split(",") {
         span: part.trim().partition("-")
-        first: Int.parse(span.head) ?? skip
-        last: if span.sep == "" -> first else -> Int.parse(span.tail) ?? first
+        first: Int.parse(span.head) !! skip
+        last: if span.sep == "" -> first else -> Int.parse(span.tail) !! first
         loop cpu in first..<(last + 1) -> cpus.push(cpu)
     }
     cpus
@@ -895,14 +895,14 @@ norust_path: fn() -[Env, FS]> String Never! {
 git_line: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time.Wait]> String? Never! {
     ^argv: [String]{"git", "-C", repo.copy()}
     argv.extend(args.copy())
-    receipt: process.cmd(argv).output_limit(268435456).run() ?? return None
+    receipt: process.cmd(argv).output_limit(268435456).run() !! return None
     if !receipt.success -> return None
     Val(receipt.output.trim().copy())
 }
 
 // The rows of a keep-going report after its header.
 keep_going_rows: fn(path: String) -[FS]> Int Never! {
-    text: files.read(path) ?? return 0
+    text: files.read(path) !! return 0
     lines: text.split("\n").to_list()
     ^count: 0
     loop at in 1..<lines.len() {
@@ -913,7 +913,7 @@ keep_going_rows: fn(path: String) -[FS]> Int Never! {
 
 // The first two lines of a stage's error log, on one line.
 err_head: fn(path: String) -[FS]> String Never! {
-    text: files.read(path) ?? return ""
+    text: files.read(path) !! return ""
     ^kept: [String]{}
     loop line in text.split("\n") {
         if line.starts_with("norust: ") -> skip
@@ -928,26 +928,26 @@ err_head: fn(path: String) -[FS]> String Never! {
 // Plain copies, never hard links: the compiler refuses source and pack inputs
 // with more than one link (E2105). A copy is writable by its owner.
 copy_plain: fn(from: String, to: String) -[Exec, FS, IO]> {
-    files.copy(from, to) ?? fail("cannot copy `{from}` to `{to}`: {err}")
+    files.copy(from, to) !! fail("cannot copy `{from}` to `{to}`: {err}")
     mode: lstat(to).mode % 4096
-    if (mode /% 128) % 2 == 0 -> files.set_mode(to, mode + 128) ?? ()
+    if (mode /% 128) % 2 == 0 -> files.set_mode(to, mode + 128) !! ()
 }
 
 copy_tree: fn(from: String, to: String) -[Exec, FS, IO]> {
-    files.create_dir_all(to) ?? fail("cannot create `{to}`: {err}")
+    files.create_dir_all(to) !! fail("cannot create `{to}`: {err}")
     loop entry in list(from) {
         source: files.join(from, entry.name)
         target: files.join(to, entry.name)
         found: lstat(source)
         if found.is_symlink {
-            files.symlink(files.read_link(source) ?? fail("cannot read link `{source}`: {err}"), target) ?? fail("cannot link `{target}`: {err}")
+            files.symlink(files.read_link(source) !! fail("cannot read link `{source}`: {err}"), target) !! fail("cannot link `{target}`: {err}")
         } else if found.is_dir { copy_tree(source, target) } else { copy_plain(source, target) }
     }
 }
 
 same_file: fn(left: String, right: String) -[FS]> Bool Never! {
-    one: files.read_bytes(left) ?? return false
-    two: files.read_bytes(right) ?? return false
+    one: files.read_bytes(left) !! return false
+    two: files.read_bytes(right) !! return false
     one == two
 }
 
@@ -975,30 +975,30 @@ export_tree: fn(r: Roots, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]>
         print("refuse: {dir} is under {r.r14}")
         return 2
     }
-    files.remove_all(dir) ?? ()
-    files.create_dir_all(dir) ?? fail("cannot create `{dir}`: {err}")
+    files.remove_all(dir) !! ()
+    files.create_dir_all(dir) !! fail("cannot create `{dir}`: {err}")
     archive: "{dir}.export-{sys.pid()}.tar"
-    archived: process.cmd([String]{"git", "-C", r.repo.copy(), "archive", "--format=tar", "-o", archive, sha.copy()}).run() ?? fail("git archive: {err}")
+    archived: process.cmd([String]{"git", "-C", r.repo.copy(), "archive", "--format=tar", "-o", archive, sha.copy()}).run() !! fail("git archive: {err}")
     ^ok: archived.success
     if ok {
-        unpacked: process.cmd([String]{"tar", "-x", "-f", archive, "-C", dir.copy()}).run() ?? fail("tar: {err}")
+        unpacked: process.cmd([String]{"tar", "-x", "-f", archive, "-C", dir.copy()}).run() !! fail("tar: {err}")
         ok = unpacked.success
     }
-    files.remove(archive) ?? ()
+    files.remove(archive) !! ()
     if !ok {
         print("EXPORT FAILED")
         return 1
     }
     ^patches: 0
     loop at in 2..<args.len() {
-        applied: process.cmd([String]{"git", "apply", absolute(args[at])}).cwd(dir).run() ?? fail("git apply: {err}")
+        applied: process.cmd([String]{"git", "apply", absolute(args[at])}).cwd(dir).run() !! fail("git apply: {err}")
         if !applied.success {
             print("APPLY FAILED {args[at]}")
             return 1
         }
         patches += 1
     }
-    files.write(files.join(dir, ".chain-base"), "{sha}\n") ?? fail("cannot write `{dir}/.chain-base`: {err}")
+    files.write(files.join(dir, ".chain-base"), "{sha}\n") !! fail("cannot write `{dir}/.chain-base`: {err}")
     print("exported {prefix(sha, 10)} + {patches} patch(es) to {dir}")
     0
 }
@@ -1093,7 +1093,7 @@ Chain: struct {
 // Whole GiB a program may still fill on the file system holding `path`; 0
 // when it cannot be read.
 free_gb: fn(path: String) -[FS]> Int Never! {
-    room: files.space(path) ?? return 0
+    room: files.space(path) !! return 0
     room.available /% (1024 * 1024 * 1024)
 }
 
@@ -1129,9 +1129,9 @@ chain_main: fn(args: [String], seedpub: String) -[Env, Exec, FS, IO, Time, Time.
     }
     out: if options.out == "" -> files.join(tree, ".chain") else -> options.out.copy()
     dirs: [String]{out.copy(), "{out}/logs", "{out}/keys"}
-    loop dir in dirs -> files.create_dir_all(dir) ?? fail("cannot create `{dir}`: {err}")
+    loop dir in dirs -> files.create_dir_all(dir) !! fail("cannot create `{dir}`: {err}")
     named_seed: process.env_nonempty("CHAIN_SEED") ?? "{r.seeds}/current"
-    seed: files.canonicalize(named_seed) ?? fail("no seed at `{named_seed}`: {err}")
+    seed: files.canonicalize(named_seed) !! fail("no seed at `{named_seed}`: {err}")
     cid: first_line(files.join(seed, "IDENTITY"))
     if cid == "" -> fail("`{seed}/IDENTITY` names no identity")
     ^store: process.env_nonempty("CHAIN_STORE") ?? ""
@@ -1143,20 +1143,20 @@ chain_main: fn(args: [String], seedpub: String) -[Env, Exec, FS, IO, Time, Time.
         }
     }
     cap = process.env_nonempty("CHAIN_STORE_CAP_GB") ?? cap
-    files.create_dir_all(store) ?? fail("cannot create `{store}`: {err}")
+    files.create_dir_all(store) !! fail("cannot create `{store}`: {err}")
     work: "{r.run}/chain-work/{sys.pid()}"
-    files.create_dir_all("{work}/tmp") ?? fail("cannot create `{work}/tmp`: {err}")
+    files.create_dir_all("{work}/tmp") !! fail("cannot create `{work}/tmp`: {err}")
     // Every stage inherits these.
     sys.set("CARGO_INCREMENTAL", "0")
     cargo_vars: [String]{"CARGO_TARGET_DIR", "CARGO_HOME", "RUSTUP_HOME", "RUSTC"}
-    loop name in cargo_vars -> sys.unset(name) ?? false
-    sys.set_core_file_limit(Val(0), Val(0)) ?? ()
-    sys.set_stack_limit(Val(1073741824), Val(1073741824)) ?? ()
+    loop name in cargo_vars -> sys.unset(name) !! false
+    sys.set_core_file_limit(Val(0), Val(0)) !! ()
+    sys.set_stack_limit(Val(1073741824), Val(1073741824)) !! ()
     nsdir: "{r.run}/chain-ns/{sys.pid()}"
     ^c: Chain{r: r, tree: tree, level: options.level.copy(), auto: options.auto, out: out.copy(), logs: "{out}/logs", base: base_sha, base_src: base_src, seed: seed.copy(), cid: cid.copy(), ver: cid.partition("#").head.copy(), mem: memory_bytes(process.env_nonempty("CHAIN_MEMMAX") ?? "24G"), store: store, cap: cap, work: work.copy(), nsdir: nsdir.copy(), mode: "", rows: [String]{}, sha: [String:String]{}, pk: [String:String]{}, miss: "", cpus: [Int]{}, seed_sha: "", seed_pk: "", bin: "-", digest: "-", members: [String]{}, reasons: [String]{}, nchanged: "not computed (explicit level)", started: time.unix_ns()}
     code: chain_run(^c, options, seedpub)
-    files.remove_all(work) ?? ()
-    files.remove_all(nsdir) ?? ()
+    files.remove_all(work) !! ()
+    files.remove_all(nsdir) !! ()
     code
 }
 
@@ -1164,7 +1164,7 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
     if options.auto || c.level == "check" {
         found: diff(c.tree, c.base, c.r.repo)
         diff_path: files.join(c.out, "diff.json")
-        files.write(diff_path, render_diff(found)) ?? fail("cannot write `{diff_path}`: {err}")
+        files.write(diff_path, render_diff(found)) !! fail("cannot write `{diff_path}`: {err}")
         planned: plan(c.tree, diff_path)
         c.digest = found.digest.copy()
         c.nchanged = changed_summary(found.changed)
@@ -1179,7 +1179,7 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
     }
     // The canonical root's mount point: every stage binds there (inroot), so
     // a gate or dry run that cannot make it would pass a chain that cannot build.
-    files.create_dir_all(c.r.r14) ?? {
+    files.create_dir_all(c.r.r14) !! {
         term.eprint("Chain.jet: cannot create the canonical root's mount point {c.r.r14}: {err}")
         return 2
     }
@@ -1187,7 +1187,7 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
     // s1 and --dry-run are ungated.
     if options.gate || !options.dry {
         if c.level == "full" || c.level == "full+threads" {
-            gate: process.cmd([String]{files.join(c.seed, "jet"), files.join(c.r.tools, "Tools/Agent/Land.jet"), "receipt", "check", "Chain.jet", c.tree.copy(), c.seed.copy()}).cwd(c.r.tools).env("JET_COMPILER_IDENTITY", c.cid).env("JET_TOOLCHAIN_ROOT", c.r.tools).stdout(.Inherit).stderr(.Inherit).run() ?? fail("Tools/Agent/Land.jet receipt: {err}")
+            gate: process.cmd([String]{files.join(c.seed, "jet"), files.join(c.r.tools, "Tools/Agent/Land.jet"), "receipt", "check", "Chain.jet", c.tree.copy(), c.seed.copy()}).cwd(c.r.tools).env("JET_COMPILER_IDENTITY", c.cid).env("JET_TOOLCHAIN_ROOT", c.r.tools).stdout(.Inherit).stderr(.Inherit).run() !! fail("Tools/Agent/Land.jet receipt: {err}")
             if !gate.success -> return 2
         } else if options.gate {
             print("Chain.jet: level {c.level} is ungated (full and full+threads need a preflight receipt)")
@@ -1223,7 +1223,7 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
         return finish(^c, "CPUs {held}")
     }
     lock_path: files.join(c.tree, ".chain-lock")
-    _tree_lock: files.lock(lock_path) ?? fail("cannot lock `{lock_path}`: {err}")
+    _tree_lock: files.lock(lock_path) !! fail("cannot lock `{lock_path}`: {err}")
     // Reuse what the store holds; a complete hit finishes without a slot.
     c.mode = "probe"
     probed: chain(^c)
@@ -1300,7 +1300,7 @@ key_of: fn(c: Chain, mat: [String]) -> String Never! {
 }
 
 write_keys: fn(c: Chain, name: String, mat: [String]) -[FS]> {
-    files.write(files.join(c.out, "keys/{name}.txt"), "{mat.join("\n")}\n") ?? ()
+    files.write(files.join(c.out, "keys/{name}.txt"), "{mat.join("\n")}\n") !! ()
 }
 
 find_entry: fn(c: Chain, k: String) -[FS]> String Never! {
@@ -1312,7 +1312,7 @@ find_entry: fn(c: Chain, k: String) -[FS]> String Never! {
 }
 
 meta_of: fn(entry: String, name: String) -[FS]> String Never! {
-    text: files.read(files.join(entry, "meta")) ?? return ""
+    text: files.read(files.join(entry, "meta")) !! return ""
     head: "{name}="
     loop line in text.split("\n") {
         if line.starts_with(head) -> return line.removeprefix(head).copy()
@@ -1320,7 +1320,7 @@ meta_of: fn(entry: String, name: String) -[FS]> String Never! {
     ""
 }
 
-touch_used: fn(entry: String) -[FS]> { files.write(files.join(entry, ".used"), "") ?? () }
+touch_used: fn(entry: String) -[FS]> { files.write(files.join(entry, ".used"), "") !! () }
 
 // The files a build stage keeps beside its runtime pack jet-runtime/: the
 // build's jet, its jet.debug and jet.o, and jet-bare and IDENTITY, the jet
@@ -1337,8 +1337,8 @@ store_put: fn(c: Chain, k: String, kind: String, src: String, lines: [String]) -
         return
     }
     tmp: files.join(c.store, ".tmp.{k}.{sys.pid()}")
-    files.remove_all(tmp) ?? ()
-    files.create_dir_all(tmp) ?? fail("cannot create `{tmp}`: {err}")
+    files.remove_all(tmp) !! ()
+    files.create_dir_all(tmp) !! fail("cannot create `{tmp}`: {err}")
     if kind == "build" {
         loop name in STAGE_FILES {
             if files.exists(files.join(src, name)) {
@@ -1356,16 +1356,16 @@ store_put: fn(c: Chain, k: String, kind: String, src: String, lines: [String]) -
     ^meta: lines.copy()
     meta.push("created={stamp()}")
     meta.push("bytes={bytes}")
-    files.write(files.join(tmp, "meta"), "{meta.join("\n")}\n") ?? fail("cannot write `{tmp}/meta`: {err}")
+    files.write(files.join(tmp, "meta"), "{meta.join("\n")}\n") !! fail("cannot write `{tmp}/meta`: {err}")
     loop rel in all_files(tmp) {
         path: files.join(tmp, rel)
         found: lstat(path)
-        if found.is_file -> files.set_mode(path, without_write(found.mode)) ?? ()
+        if found.is_file -> files.set_mode(path, without_write(found.mode)) !! ()
     }
     touch_used(tmp)
-    files.rename(tmp, dest) ?? files.remove_all(tmp) ?? ()
-    _evicting: files.lock(files.join(c.store, ".evict.lock")) ?? return
-    files.write(files.join(c.logs, "evict.log"), "{evict_store(c.store, c.cap, Float.parse(c.cap) ?? 20.0)}\n") ?? ()
+    files.rename(tmp, dest) !! files.remove_all(tmp) !! ()
+    _evicting: files.lock(files.join(c.store, ".evict.lock")) !! return
+    files.write(files.join(c.logs, "evict.log"), "{evict_store(c.store, c.cap, Float.parse(c.cap) !! 20.0)}\n") !! ()
 }
 
 // The material of a build stage's key. `files` names what its store entry
@@ -1387,7 +1387,7 @@ StageRun: struct {
 stage_run: fn(c: Chain, name: String, argv: [String], vars: [String], seconds: Int, canonical: Bool) -[Env, Exec, FS, IO, Time, Time.Wait]> StageRun Never! {
     ^spec: process.cmd(argv).cwd(c.tree)
     if canonical {
-        files.create_dir_all(files.join(c.nsdir, "snap")) ?? fail("cannot create `{c.nsdir}/snap`: {err}")
+        files.create_dir_all(files.join(c.nsdir, "snap")) !! fail("cannot create `{c.nsdir}/snap`: {err}")
         ^inner: [String]{"unshare", "-r", "-m", "--propagation", "private", files.join(c.seed, "jet"), files.join(c.r.tools, "Tools/Agent/Chain.jet"), "inroot", c.nsdir.copy(), c.tree.copy(), c.r.r14.copy(), c.r.root.copy(), "{sys.getuid()}", "{sys.getgid()}"}
         inner.extend(vars.copy())
         inner.push("--")
@@ -1402,12 +1402,12 @@ stage_run: fn(c: Chain, name: String, argv: [String], vars: [String], seconds: I
     spec = spec.memory_scope(c.mem).timeout(time.duration_seconds(seconds)).output_limit(1073741824)
     if c.cpus.len() > 0 -> spec = spec.cpu_affinity(c.cpus.copy())
     t0: time.unix_ns()
-    receipt: spec.run() ?? {
-        files.write(files.join(c.logs, "{name}.err"), "{argv[0]}: {err}\n") ?? ()
+    receipt: spec.run() !! {
+        files.write(files.join(c.logs, "{name}.err"), "{argv[0]}: {err}\n") !! ()
         return StageRun{rc: 127, ns: time.unix_ns() - t0, rss: 0}
     }
-    files.write(files.join(c.logs, "{name}.out"), receipt.output) ?? ()
-    files.write(files.join(c.logs, "{name}.err"), receipt.errors) ?? ()
+    files.write(files.join(c.logs, "{name}.out"), receipt.output) !! ()
+    files.write(files.join(c.logs, "{name}.err"), receipt.errors) !! ()
     ^rc: receipt.code
     if receipt.signal == .Val(number) -> rc = 128 + number
     if receipt.timed_out -> rc = 124
@@ -1428,7 +1428,7 @@ inroot: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
     }
     if at + 1 >= args.len() -> usage()
     // The mount point may be gone (a scratch cleanup): make it before the bind.
-    files.create_dir_all(args[2]) ?? {
+    files.create_dir_all(args[2]) !! {
         term.eprint("chain: cannot create the canonical root {args[2]}: {err}")
         return 97
     }
@@ -1443,7 +1443,7 @@ inroot: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
         parts: setting.partition("=")
         spec = spec.env(parts.head, parts.tail)
     }
-    receipt: spec.run() ?? {
+    receipt: spec.run() !! {
         term.eprint("chain: {argv[4]}: {err}")
         return 127
     }
@@ -1452,7 +1452,7 @@ inroot: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
 }
 
 bind: fn(from: String, to: String) -[Exec, IO, Time.Wait]> Bool Never! {
-    receipt: process.cmd([String]{"mount", "--bind", from.copy(), to.copy()}).run() ?? return false
+    receipt: process.cmd([String]{"mount", "--bind", from.copy(), to.copy()}).run() !! return false
     receipt.success
 }
 
@@ -1475,9 +1475,9 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
         c.sha[n.copy()] = meta_of(found, "sha256")
         c.pk[n.copy()] = meta_of(found, "packhash")
         if c.mode != "dry" {
-            files.create_dir_all(dir) ?? fail("cannot create `{dir}`: {err}")
-            loop name in STAGE_FILES { files.remove(files.join(dir, name)) ?? () }
-            files.remove_all(files.join(dir, "jet-runtime")) ?? ()
+            files.create_dir_all(dir) !! fail("cannot create `{dir}`: {err}")
+            loop name in STAGE_FILES { files.remove(files.join(dir, name)) !! () }
+            files.remove_all(files.join(dir, "jet-runtime")) !! ()
             loop name in STAGE_FILES {
                 if files.exists(files.join(found, name)) {
                     copy_plain(files.join(found, name), files.join(dir, name))
@@ -1485,8 +1485,8 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
             }
             copy_tree(files.join(found, "jet-runtime"), files.join(dir, "jet-runtime"))
             if sha_file(jet) != (c.sha.get(n) ?? "") || dirhash(files.join(dir, "jet-runtime")) != (c.pk.get(n) ?? "") {
-                files.remove(jet) ?? ()
-                files.remove_all(files.join(dir, "jet-runtime")) ?? ()
+                files.remove(jet) !! ()
+                files.remove_all(files.join(dir, "jet-runtime")) !! ()
                 found = ""
             }
         }
@@ -1505,11 +1505,11 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
     }
     say("{n}: {basename(builder_dir)} builds Compiler (--threads {threads})")
     build_out: files.join(c.tree, "Compiler/JetCLI/.jet/build")
-    files.remove_all(build_out) ?? ()
-    files.remove_all(dir) ?? ()
-    files.create_dir_all(dir) ?? fail("cannot create `{dir}`: {err}")
+    files.remove_all(build_out) !! ()
+    files.remove_all(dir) !! ()
+    files.create_dir_all(dir) !! fail("cannot create `{dir}`: {err}")
     report: files.join(c.logs, "{n}-keep-going.tsv")
-    files.create_dir_all("{c.work}/tmp") ?? ()
+    files.create_dir_all("{c.work}/tmp") !! ()
     builder_jet: files.join(builder_dir, "jet")
     vars: [String]{"JET_COMPILER_IDENTITY={identity}", "JET_TOOLCHAIN_ROOT={c.r.root}", "TMPDIR={c.work}/tmp", "PATH={norust_path()}"}
     argv: [String]{builder_jet.copy(), "{c.r.root}/Tools/Agent/JetEnv.jet", "--norust", builder_jet.copy(), "build", "-O1", "--keep-going", "--keep-going-report={report}", "--threads", "{threads}", "Compiler"}
@@ -1520,13 +1520,13 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
     if files.is_file(built) {
         loop name in STAGE_FILES {
             from: files.join(build_out, name)
-            if files.is_file(from) -> files.copy(from, files.join(dir, name)) ?? ()
+            if files.is_file(from) -> files.copy(from, files.join(dir, name)) !! ()
         }
     }
     if files.is_file(files.join(build_out, "jet-runtime/native.key")) {
         copy_tree(files.join(build_out, "jet-runtime"), pack)
     }
-    files.remove_all(build_out) ?? ()
+    files.remove_all(build_out) !! ()
     if !files.is_file(jet) || !files.is_file(files.join(pack, "native.key")) {
         failure: err_head(files.join(c.logs, "{n}.err"))
         rec(^c, [String]{n.copy(), "FAILED", "{ran.rc}", tenths(ran.ns), "{ran.rss}", "-", k.copy(), "{if files.is_file(jet) -> "no runtime pack" else -> "no binary"}; keep-going rows={rows}; {failure}"})
@@ -1541,9 +1541,9 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
     // #5662: a seed without the census fix installs keep-going `todo` traps
     // with no row; the binary tells.
     ^traps: "scan-failed"
-    scanned: trap_owners(files.read_bytes(jet) ?? [U8]{})
+    scanned: trap_owners(files.read_bytes(jet) !! [U8]{})
     if scanned == .Val(owners) {
-        files.write(files.join(c.logs, "{n}-traps.txt"), owners.join("\n")) ?? ()
+        files.write(files.join(c.logs, "{n}-traps.txt"), owners.join("\n")) !! ()
         traps = "{owners.len()}"
     }
     wall: tenths(ran.ns)
@@ -1615,7 +1615,7 @@ check_stage: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
     summary: sums.join(";")
     if !transient {
         kept: files.join(c.work, "chk")
-        files.create_dir_all(kept) ?? fail("cannot create `{kept}`: {err}")
+        files.create_dir_all(kept) !! fail("cannot create `{kept}`: {err}")
         loop entry in list(c.logs) {
             if entry.name.starts_with("check-") {
                 copy_plain(files.join(c.logs, entry.name), files.join(kept, entry.name))
@@ -1643,7 +1643,7 @@ peak_mb: fn(c: Chain) -> Int Never! {
     loop row in c.rows {
         cells: row.split("\t").to_list()
         if cells[1] == "REUSED" -> skip
-        value: Int.parse(cells[4]) ?? 0
+        value: Int.parse(cells[4]) !! 0
         if value > peak -> peak = value
     }
     peak
@@ -1715,8 +1715,8 @@ write_report: fn(c: Chain, verdict: String, code: Int, note: String, slot_note: 
     rows.extend(c.rows.copy())
     rows.push("verdict\t{verdict}\t{code}\t{total}\t{peak_mb(c)}\t{c.sha.get("s3") ?? c.sha.get("s1") ?? "-"}\t-\tlevel={c.level} {note}")
     staged: files.join(c.out, "RESULT.new")
-    files.write(staged, "{rows.join("\n")}\n") ?? fail("cannot write `{staged}`: {err}")
-    files.rename(staged, files.join(c.out, "RESULT")) ?? fail("cannot rename `{staged}`: {err}")
+    files.write(staged, "{rows.join("\n")}\n") !! fail("cannot write `{staged}`: {err}")
+    files.rename(staged, files.join(c.out, "RESULT")) !! fail("cannot rename `{staged}`: {err}")
     ^md: [String]{"# Chain.jet {c.level}: {c.tree}", "", "- base: {prefix(c.base, 10)} ({c.base_src}); changes: {c.nchanged}"}
     if c.reasons.len() > 0 {
         md.push("- why this level:{if c.auto -> " (--auto)" else -> ""}")
@@ -1738,7 +1738,7 @@ write_report: fn(c: Chain, verdict: String, code: Int, note: String, slot_note: 
     md.push("")
     md.push("**{verdict}** {note} (wall {total} s)")
     text: md.join("\n")
-    files.write(files.join(c.out, "REPORT.md"), "{text}\n") ?? fail("cannot write `{c.out}/REPORT.md`: {err}")
+    files.write(files.join(c.out, "REPORT.md"), "{text}\n") !! fail("cannot write `{c.out}/REPORT.md`: {err}")
     print("== {c.out}/REPORT.md")
     print(text)
 }
@@ -1751,7 +1751,7 @@ write_report: fn(c: Chain, verdict: String, code: Int, note: String, slot_note: 
 // census build was clean, the identity is the seed's, and the pack was
 // lowered by this compiler.
 seed_published: fn(c: ^Chain, install: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
-    seedpub: files.canonicalize(install) ?? {
+    seedpub: files.canonicalize(install) !! {
         print("seed-published: no install at {install}")
         return 2
     }
@@ -1764,12 +1764,12 @@ seed_published: fn(c: ^Chain, install: String) -[Env, Exec, FS, IO, Time, Time.W
         print("seed-published: {c.r.root} no longer holds this build of {seedpub}/jet and its jet-runtime; nothing stored")
         return 1
     }
-    seed_time: files.getmtime(files.join(c.seed, "jet")) ?? 0
-    if seed_time >= (files.getmtime(built) ?? 0) {
+    seed_time: files.getmtime(files.join(c.seed, "jet")) !! 0
+    if seed_time >= (files.getmtime(built) !! 0) {
         print("seed-published: seed {basename(c.seed)} is newer than the census build; nothing stored")
         return 1
     }
-    if !files.is_file(census_report) || keep_going_rows(census_report) != 0 || (files.getmtime(census_report) ?? 0) <= seed_time {
+    if !files.is_file(census_report) || keep_going_rows(census_report) != 0 || (files.getmtime(census_report) !! 0) <= seed_time {
         print("seed-published: census build was not clean; nothing stored")
         return 1
     }
@@ -1777,7 +1777,7 @@ seed_published: fn(c: ^Chain, install: String) -[Env, Exec, FS, IO, Time, Time.W
         print("seed-published: identity is not the seed's; nothing stored")
         return 1
     }
-    provenance: json.parse(files.read(files.join(pack, "provenance.json")) ?? "") ?? Dyn.Null
+    provenance: json.parse(files.read(files.join(pack, "provenance.json")) !! "") !! Dyn.Null
     if text_field(provenance, "compilerSha256") != published {
         print("seed-published: the pack was not lowered by this compiler; nothing stored")
         return 1
@@ -1789,7 +1789,7 @@ seed_published: fn(c: ^Chain, install: String) -[Env, Exec, FS, IO, Time, Time.W
         return 0
     }
     s1: files.join(c.out, "s1")
-    files.create_dir_all(s1) ?? fail("cannot create `{s1}`: {err}")
+    files.create_dir_all(s1) !! fail("cannot create `{s1}`: {err}")
     // The install's files, and jet-bare from the census build: `built`,
     // checked above to be the install's jet, sits beside it.
     loop name in STAGE_FILES {
@@ -1801,7 +1801,7 @@ seed_published: fn(c: ^Chain, install: String) -[Env, Exec, FS, IO, Time, Time.W
     ^lines: [String]{"stage=s1", "kind=build", "sha256={published}", "packhash={hash}", "native_key={first_line(files.join(s1, "jet-runtime/native.key"))}", "wall_s=-", "rss_mb=-", "lane=lander census", "tree={c.r.root} ({first_line(files.join(seedpub, "COMMIT"))})"}
     lines.extend(mat)
     store_put(c, k, "build", s1, lines)
-    files.remove_all(c.out) ?? ()
+    files.remove_all(c.out) !! ()
     print("seed-published: s1 {prefix(k, 16)} stored (jet {prefix(published, 16)}, pack {prefix(hash, 16)})")
     0
 }
@@ -1834,27 +1834,27 @@ SlotTaken: struct {
 }
 
 mem_available_gb: fn() -[FS]> Int Never! {
-    text: files.read("/proc/meminfo") ?? return 0
+    text: files.read("/proc/meminfo") !! return 0
     loop line in text.split("\n") {
         if !line.starts_with("MemAvailable:") -> skip
-        return (Int.parse(line.removeprefix("MemAvailable:").trim().partition(" ").head) ?? 0) /% 1048576
+        return (Int.parse(line.removeprefix("MemAvailable:").trim().partition(" ").head) !! 0) /% 1048576
     }
     0
 }
 
 // The I/O pressure (`some` avg10, whole percent).
 io_pressure: fn() -[FS]> Int Never! {
-    text: files.read("/proc/pressure/io") ?? return 0
+    text: files.read("/proc/pressure/io") !! return 0
     loop line in text.split("\n") {
         if !line.starts_with("some ") -> skip
-        return Int.parse(line.partition("avg10=").tail.partition(".").head) ?? 0
+        return Int.parse(line.partition("avg10=").tail.partition(".").head) !! 0
     }
     0
 }
 
 // Milliseconds the NVMe disks spent doing I/O, summed.
 disk_ms: fn() -[FS]> Int Never! {
-    text: files.read("/proc/diskstats") ?? return 0
+    text: files.read("/proc/diskstats") !! return 0
     ^total: 0
     loop line in text.split("\n") {
         ^cells: [String]{}
@@ -1862,7 +1862,7 @@ disk_ms: fn() -[FS]> Int Never! {
             if cell != "" -> cells.push(cell.copy())
         }
         if cells.len() < 13 || !cells[2].starts_with("nvme") || cells[2].contains("p") -> skip
-        total += Int.parse(cells[12]) ?? 0
+        total += Int.parse(cells[12]) !! 0
     }
     total
 }
@@ -1874,20 +1874,20 @@ SCRATCH_FULL_PERCENT: 75.0
 // Percent of the scratch file system in use, as `df` prints it; 0 when it
 // cannot be read.
 scratch_used_percent: fn(r: Roots) -[FS]> Float Never! {
-    room: files.space(r.scratch) ?? return 0.0
+    room: files.space(r.scratch) !! return 0.0
     room.used_percent()
 }
 
 // The first ticket of a live waiter; a dead waiter's ticket is removed.
 head_ticket: fn(queue: String) -[FS]> String Never! {
     ^names: [String]{}
-    listed: files.list_dir(queue) ?? [files.DirEntry]{}
+    listed: files.list_dir(queue) !! [files.DirEntry]{}
     loop entry in listed -> names.push(entry.name.copy())
     names.sort()
     loop name in names {
         parts: name.split("-").to_list()
         if files.exists("/proc/{parts[parts.len() - 1]}") -> return files.join(queue, name)
-        files.remove(files.join(queue, name)) ?? ()
+        files.remove(files.join(queue, name)) !! ()
     }
     ""
 }
@@ -1904,7 +1904,7 @@ head_ticket: fn(queue: String) -[FS]> String Never! {
 // slot opens while the release slot is claimed (release_claimed).
 take_slot: fn(r: Roots, small: Bool, short: Bool) -[Env, Exec, FS, IO, Time, Time.Wait]> SlotTaken Never! {
     queue: files.join(r.run, "slot-queue")
-    files.create_dir_all(queue) ?? fail("cannot create `{queue}`: {err}")
+    files.create_dir_all(queue) !! fail("cannot create `{queue}`: {err}")
     ^class: if small -> 1 else -> 2
     if (process.env_nonempty("SLOT_PRIORITY") ?? "0") == "1" {
         key: first_line(files.join(r.state, "scratch/Main/.slot-key"))
@@ -1916,7 +1916,7 @@ take_slot: fn(r: Roots, small: Bool, short: Bool) -[Env, Exec, FS, IO, Time, Tim
     if short && class == 2 -> class = 1
     queued: time.unix_ns()
     ticket: files.join(queue, "{class}-{queued}-{sys.pid()}")
-    files.write(ticket, "") ?? fail("cannot write `{ticket}`: {err}")
+    files.write(ticket, "") !! fail("cannot write `{ticket}`: {err}")
     ^busy_then: disk_ms()
     ^then: time.unix_ns()
     time.sleep(time.duration_seconds(2))
@@ -1947,8 +1947,8 @@ take_slot: fn(r: Roots, small: Bool, short: Bool) -[Env, Exec, FS, IO, Time, Tim
                 if files.exists(files.join(r.run, "slot-{name}-reserved")) && (process.env_nonempty("SLOT_RESERVED") ?? "0") != "1" {
                     skip
                 }
-                lock: files.try_lock(files.join(r.run, "build-slot-{name}.lock")) ?? skip
-                files.remove(ticket) ?? ()
+                lock: files.try_lock(files.join(r.run, "build-slot-{name}.lock")) !! skip
+                files.remove(ticket) !! ()
                 ^locks: [files.FileLock]{}
                 locks.push(lock)
                 return SlotTaken{name: name.copy(), cpus: slot_cpus(name), queued: queued, _locks: locks}
@@ -1978,7 +1978,7 @@ take_release_slot: fn(r: Roots) -[Env, Exec, FS, IO, Time, Time.Wait]> SlotTaken
     me: "{sys.pid()}"
     loop {
         if !release_claimed(r) {
-            files.write(claim, "{me}\n") ?? fail("cannot write `{claim}`: {err}")
+            files.write(claim, "{me}\n") !! fail("cannot write `{claim}`: {err}")
             if first_line(claim) == me -> break
         }
         time.sleep(time.duration_seconds(10))
@@ -1988,7 +1988,7 @@ take_release_slot: fn(r: Roots) -[Env, Exec, FS, IO, Time, Time.Wait]> SlotTaken
     loop {
         loop name in SLOT_NAMES {
             if held.contains(name) -> skip
-            lock: files.try_lock(files.join(r.run, "build-slot-{name}.lock")) ?? skip
+            lock: files.try_lock(files.join(r.run, "build-slot-{name}.lock")) !! skip
             locks.push(lock)
             held.push(name.copy())
         }
@@ -2009,7 +2009,7 @@ export_slot: fn(cpus: String) -[Env]> {
 ledger: fn(r: Roots, slot: String, queued: Int, lane: String, started: Int, code: Int, peak: Int, command: String) -[FS, Time]> {
     now: time.unix_ns()
     row: "{now_text(.Val("_"))}\t{slot}\t{if lane == "" -> "?" else -> lane.copy()}\twait={(started - queued) /% 1000000000}s\trun={(now - started) /% 1000000000}s\trc={code}\tmaxrss={peak}MB\t{prefix(command, 200)}\n"
-    files.append_all(files.join(r.run, "slot-ledger.tsv"), row) ?? ()
+    files.append_all(files.join(r.run, "slot-ledger.tsv"), row) !! ()
 }
 
 // `slot [--small|--release] -- CMD...`: CMD in a build slot, on its CPUs, in
@@ -2037,21 +2037,21 @@ slot_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! 
     export_slot(slot.cpus)
     memory: process.env_nonempty("SLOT_MEMORY_MAX") ?? (if release -> "24G" else -> "16G")
     if release -> sys.set("SLOT_MEMORY_MAX", memory)
-    sys.set_core_file_limit(Val(0), Val(0)) ?? ()
+    sys.set_core_file_limit(Val(0), Val(0)) !! ()
     ^argv: [String]{"nice", "-n", "19"}
     argv.extend(command.copy())
     shown: command.join(" ")
-    lane: lane_of("{files.cwd() ?? ""} {shown}")
+    lane: lane_of("{files.cwd() !! ""} {shown}")
     started: time.unix_ns()
-    receipt: process.cmd(argv).cpu_affinity(parse_cpus(slot.cpus)).io_idle().memory_scope(memory_bytes(memory) + 2 * GIB).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() ?? {
-        if release -> files.remove(release_claim(r)) ?? ()
+    receipt: process.cmd(argv).cpu_affinity(parse_cpus(slot.cpus)).io_idle().memory_scope(memory_bytes(memory) + 2 * GIB).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! {
+        if release -> files.remove(release_claim(r)) !! ()
         term.eprint("slot: {command[0]}: {err}")
         ledger(r, slot.name, slot.queued, lane, started, 127, 0, shown)
         return 127
     }
     ^code: receipt.code
     if receipt.signal == .Val(number) -> code = 128 + number
-    if release -> files.remove(release_claim(r)) ?? ()
+    if release -> files.remove(release_claim(r)) !! ()
     ledger(r, slot.name, slot.queued, lane, started, code, (receipt.peak_memory_bytes ?? 0) /% 1048576, shown)
     code
 }
@@ -2059,7 +2059,7 @@ slot_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! 
 // --- trapscan ---------------------------------------------------------------
 
 trapscan: fn(path: String) -[FS, IO]> Int Never! {
-    bytes: files.read_bytes(path) ?? {
+    bytes: files.read_bytes(path) !! {
         term.eprint("trapscan: {path} cannot be read: {err}")
         return 2
     }

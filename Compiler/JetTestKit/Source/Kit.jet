@@ -548,7 +548,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
         .Val(value) -> return KitOutcome{verdict: value, run: state.last}
         .None -> {}
     }
-    files.create_dir_all(files.join(context.scratch, "tmp")) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "create case temp directory: {err}"))
+    files.create_dir_all(files.join(context.scratch, "tmp")) !! return kit_steps_finish(state, kit_expect_verdict("ERROR", "create case temp directory: {err}"))
     if plan.fixture != "" {
         fixture: files.join(context.snapshots, plan.fixture)
         // A missing fixture would stop the copy, and with it the pool task, without a verdict.
@@ -573,7 +573,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
     // A case that binds a fixed host port holds its lock until the case ends,
     // waiting at most the wall-clock guard, so concurrent kit and
     // feature-example runs on this host take turns.
-    _port_lock: if plan.host_port == 0 -> None else -> Val(files.lock(kit_steps_host_port_path(plan.host_port), timeout: Val(context.env.timeout)) ?? return kit_steps_finish(state, kit_steps_host_port_refusal(plan.host_port, context.env.timeout, err)))
+    _port_lock: if plan.host_port == 0 -> None else -> Val(files.lock(kit_steps_host_port_path(plan.host_port), timeout: Val(context.env.timeout)) !! return kit_steps_finish(state, kit_steps_host_port_refusal(plan.host_port, context.env.timeout, err)))
     loop index in 0..<context.plan.environment.len() {
         context.plan.environment[index] = kit_steps_runtime_expand(context.plan.environment[index], context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "case environment token unavailable"))
     }
@@ -630,7 +630,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             state = kit_steps_loop_initialize(original, state)
         }
         if original.action == "for" {
-            values: kit_steps_loop_values(kit_steps_resolve_step(original, context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "loop token unavailable")), context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "{err}"))
+            values: kit_steps_loop_values(kit_steps_resolve_step(original, context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "loop token unavailable")), context, state) !! return kit_steps_finish(state, kit_expect_verdict("ERROR", "{err}"))
             end: kit_steps_block_end(plan.steps, index)
             if values.len() == 0 {
                 cursor = end + 1
@@ -688,7 +688,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
         }
         if original.action == "parallel" {
             end: kit_steps_block_end(plan.steps, index)
-            invoked: kit_steps_parallel(plan.steps.slice(cursor, end), context, state)?
+            invoked: kit_steps_parallel(plan.steps.slice(cursor, end), context, state)!
             state = invoked.state
             if invoked.verdict.status != "PASS" -> return kit_steps_finish(state, invoked.verdict)
             cursor = end + 1
@@ -850,9 +850,9 @@ kit_suite_discover: fn(suite: String, context: KitCtx) -> [KitEntry] {
 
 kit_suite_run: fn(suite: String, entry: KitEntry, context: KitCtx) -> [KitOutcome] {
     if suite == {
-        "golden" -> kit_golden_run_suite(entry, context)?
+        "golden" -> kit_golden_run_suite(entry, context)!
         "ui" -> kit_ui_run(entry, context)
-        else -> kit_cases_run(entry, context)?
+        else -> kit_cases_run(entry, context)!
     }
 }
 
@@ -918,7 +918,7 @@ kit_disk_root: fn() -> String? {
 // its `history`.
 kit_state_dir: fn(root: String) -> String Err! {
     base: sys.get(ENV_JET_TEST_STATE_DIR) ?? files.join(kit_disk_root() ?? return Err("set {ENV_JET_TEST_STATE_DIR}, {ENV_JET_SCRATCH_ROOT} or HOME"), "state")
-    kit_execute_disk_dir(base, root)?
+    kit_execute_disk_dir(base, root)!
 }
 
 kit_case_blocks: fn(status: String) -> Bool {
@@ -938,9 +938,9 @@ KitLimits: struct {
 kit_run_limits: fn(seconds: Int) -> KitLimits Err! {
     // A representable `seconds` is at most about 9e9, so the two products
     // below cannot overflow.
-    _: Duration.seconds(seconds) ?? return Err("{err}")
-    cpu: Duration.seconds(seconds * sys.cpu_count()) ?? return Err("{err}")
-    wall: Duration.seconds(seconds * KIT_WALL_GUARD) ?? return Err("{err}")
+    _: Duration.seconds(seconds) !! return Err("{err}")
+    cpu: Duration.seconds(seconds * sys.cpu_count()) !! return Err("{err}")
+    wall: Duration.seconds(seconds * KIT_WALL_GUARD) !! return Err("{err}")
     Ok(KitLimits{cpu: cpu, wall: wall})
 }
 
@@ -951,7 +951,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
     if selected_suites.len() == 0 || selected_suites.any(fn(suite) { !kit_expect_named(kit_suites(), suite) }) {
         return kit_execution_refused("REFUSED\tselection\t\tsuite not installed: {options.suite}")
     }
-    limits: kit_run_limits(options.timeout) ?? return kit_execution_refused("REFUSED\tselection\t\ttimeout: {err}")
+    limits: kit_run_limits(options.timeout) !! return kit_execution_refused("REFUSED\tselection\t\ttimeout: {err}")
     discovery_env: KitEnv{root: root, scratch: "", jet: options.jet, jetpack: options.jetpack, timeout: limits.wall, cpu_limit: Val(limits.cpu), memory_limit: 0}
     discovery_ctx: KitCtx{options: options, env: discovery_env, root: root, scratch: "", bless: options.bless, known: [String:String]{}}
     ^corpus: [KitSelected]{}
@@ -977,8 +977,8 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
     if options.jet == "" {
         return kit_execution_refused("ERROR\tselection\t\tJET must name the compiler under test")
     }
-    jet: files.canonicalize(options.jet) ?? return kit_execution_refused("ERROR\tselection\t\tcompiler: {err}")
-    jetpack: if options.jetpack == "" -> "" else -> files.canonicalize(options.jetpack) ?? return kit_execution_refused("ERROR\tselection\t\tjetpack: {err}")
+    jet: files.canonicalize(options.jet) !! return kit_execution_refused("ERROR\tselection\t\tcompiler: {err}")
+    jetpack: if options.jetpack == "" -> "" else -> files.canonicalize(options.jetpack) !! return kit_execution_refused("ERROR\tselection\t\tjetpack: {err}")
     // One stack limit for every child, whatever started the run.
     if kit_exec_stack_limit() == .Val(why) {
         return kit_execution_refused("ERROR\tselection\t\tstack limit: {why}")
@@ -988,15 +988,15 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
         options.opt_in -> kit_disk_root() ?? return kit_execution_refused("ERROR\tselection\t\tscratch: set HOME or pass --scratch")
         else -> kit_scratch_root() ?? return kit_execution_refused("ERROR\tselection\t\tscratch: set HOME or pass --scratch")
     }
-    canonical: kit_execute_scratch_dir(base, root) ?? return kit_execution_refused("ERROR\tselection\t\tscratch: {err}")
+    canonical: kit_execute_scratch_dir(base, root) !! return kit_execution_refused("ERROR\tselection\t\tscratch: {err}")
     // What outlives a run: each suite's measurements, and the FFI cache when
     // the rows stage on disk.
-    state: kit_state_dir(root) ?? return kit_execution_refused("ERROR\tselection\t\tstate: {err}")
+    state: kit_state_dir(root) !! return kit_execution_refused("ERROR\tselection\t\tstate: {err}")
     run_scratch: files.join(canonical, "testkit-{process.current_pid()}-{selected_suites.join("-")}")
     if files.exists(run_scratch) {
         return kit_execution_refused("ERROR\tselection\t\tscratch already exists: {run_scratch}")
     }
-    files.create_dir_all(run_scratch) ?? return kit_execution_refused("ERROR\tselection\t\tscratch: {err}")
+    files.create_dir_all(run_scratch) !! return kit_execution_refused("ERROR\tselection\t\tscratch: {err}")
     // A run staged in memory keeps its FFI cache there too, for that run only:
     // a cold Rust helper realizes in about a second in memory, but takes over
     // a minute in a shared on-disk cache under host I/O load (#6648), and a
@@ -1028,7 +1028,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
     schedule: kit_execute_schedule(entries, history, jobs, kit_execute_budget(options.memory, available), available)
     ^results: [KitCaseResult]{}
     ^ran_suites: [String]{}
-    loop run in kit_execute_entries(entries, schedule, options, env, kit_known_load(options.ledger), root, run_scratch)? {
+    loop run in kit_execute_entries(entries, schedule, options, env, kit_known_load(options.ledger), root, run_scratch)! {
         if run.ran && !kit_expect_named(ran_suites, run.suite) -> ran_suites.push(run.suite)
         loop result in run.results -> results.push(result)
     }
@@ -1036,7 +1036,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
     if options.bless.ids.len() > 0 || options.bless.all {
         print("bless: ids={options.bless.ids} all={options.bless.all} reason={options.bless.reason}")
     }
-    kit_exec_remove_tree(run_scratch) ?? {
+    kit_exec_remove_tree(run_scratch) !! {
         results.push(KitCaseResult{suite: "kit", case: "cleanup", tier: "-", status: "ERROR", detail: "{err}", exit: -1})
         kit_report_row(results[results.len() - 1])
         false
@@ -1048,9 +1048,9 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
 // `state` (unpacked on a run's first use, re-proved on later runs), or ""
 // when it can't, which leaves each row's jet to its jetpack.
 kit_cc_pack_root: fn(jetpack: String, state: String) -> String {
-    receipt: process.cmd([jetpack, "env", "fetch-toolchain", "--json"]).env(ENV_JETPACK_ROOT, files.join(state, "jetpack")).run() ?? return ""
+    receipt: process.cmd([jetpack, "env", "fetch-toolchain", "--json"]).env(ENV_JETPACK_ROOT, files.join(state, "jetpack")).run() !! return ""
     if !receipt.success -> return ""
-    tree: json.parse(receipt.output) ?? return ""
+    tree: json.parse(receipt.output) !! return ""
     if tree == .Object(fields) {
         loop field in fields {
             if field.key == "root" && field.value == .Text(text) -> return text.copy()
@@ -1097,7 +1097,7 @@ kit_execute_finish: fn(jet: String, results: [KitCaseResult], ran_suites: [Strin
 // Creates the state directory `path` and returns it canonical, refusing
 // RAM-backed /tmp and the checkout: what outlives a run stays on disk.
 kit_execute_disk_dir: fn(path: String, root: String) -> String Err! {
-    canonical: kit_execute_scratch_dir(path, root) ?? return Err(err)
+    canonical: kit_execute_scratch_dir(path, root) !! return Err(err)
     if canonical == "/tmp" || canonical.starts_with("/tmp/") {
         return Err("{canonical} must be disk-backed and outside the checkout")
     }
@@ -1107,8 +1107,8 @@ kit_execute_disk_dir: fn(path: String, root: String) -> String Err! {
 // Creates the scratch directory `path` and returns it canonical, refusing the
 // checkout: rows never write it.
 kit_execute_scratch_dir: fn(path: String, root: String) -> String Err! {
-    files.create_dir_all(path) ?? return Err("{err}")
-    canonical: files.canonicalize(path) ?? return Err("{err}")
+    files.create_dir_all(path) !! return Err("{err}")
+    canonical: files.canonicalize(path) !! return Err("{err}")
     if canonical == root || canonical.starts_with("{root}/") {
         return Err("{canonical} must be outside the checkout")
     }
@@ -1224,8 +1224,8 @@ kit_history_load: fn(dir: String, suites: [String]) -> [String:KitHistory] {
         loop line in text.split("\n") {
             fields: line.split("\t").to_list()
             if fields.len() != 3 -> skip
-            wall: Int.parse(fields[1]) ?? skip
-            peak: Int.parse(fields[2]) ?? skip
+            wall: Int.parse(fields[1]) !! skip
+            peak: Int.parse(fields[2]) !! skip
             history[kit_history_key(suite, fields[0])] = KitHistory{wall_ms: wall, peak_kib: peak}
         }
     }
@@ -1242,7 +1242,7 @@ kit_history_save: fn(dir: String, suites: [String], history: [String:KitHistory]
             merged[kit_history_key(result.suite, result.case)] = KitHistory{wall_ms: result.wall_ms, peak_kib: result.peak_kib}
         }
     }
-    files.create_dir_all(dir) ?? return
+    files.create_dir_all(dir) !! return
     loop suite in suites {
         prefix: "{suite}\t"
         ^rows: [String]{}
@@ -1293,14 +1293,14 @@ kit_execute_entries: fn(entries: [KitSelected], schedule: KitSchedule, options: 
             if started < schedule.order.len() {
                 index: schedule.order[started]
                 if kit_execute_admits(schedule, running, claimed, schedule.weights[index]) {
-                    task kit_execute_report(index, entries[index], options, env, known, root, run_scratch, schedule.guards[index], done.copy())?
+                    task kit_execute_report(index, entries[index], options, env, known, root, run_scratch, schedule.guards[index], done.copy())!
                     started += 1
                     running += 1
                     claimed += schedule.weights[index]
                     skip
                 }
             }
-            ^run: finished.receive() ?? break
+            ^run: finished.receive() !! break
             running -= 1
             claimed -= schedule.weights[run.index]
             // A child that stopped (a panic in its entry) leaves that entry unreported.
@@ -1322,13 +1322,13 @@ kit_execute_entries: fn(entries: [KitSelected], schedule: KitSchedule, options: 
 
 // Runs one entry in its own task, so a panic in it still reports the entry, as not done.
 kit_execute_report: fn(index: Int, item: KitSelected, options: KitOptions, env: KitEnv, known: [String:String], root: String, run_scratch: String, guard: Int, done: Sender<KitEntryRun>) {
-    entry_task: task kit_execute_entry(index, item.copy(), options.copy(), env.copy(), known.copy(), root.copy(), run_scratch.copy(), guard)?
-    run: entry_task.join() ?? KitEntryRun{index: index, suite: item.suite.copy(), ran: true, done: false, results: [KitCaseResult]{}}
+    entry_task: task kit_execute_entry(index, item.copy(), options.copy(), env.copy(), known.copy(), root.copy(), run_scratch.copy(), guard)!
+    run: entry_task.join() !! KitEntryRun{index: index, suite: item.suite.copy(), ran: true, done: false, results: [KitCaseResult]{}}
     kit_execute_send(done, run).drop("nobody collects a stopped run")
 }
 
 // One entry's report to the collector; a refused send means it is gone.
-kit_execute_send: fn(done: Sender<KitEntryRun>, run: ^^KitEntryRun) Err! { done.send(run)? }
+kit_execute_send: fn(done: Sender<KitEntryRun>, run: ^^KitEntryRun) Err! { done.send(run)! }
 
 // One child of a process pool (kit_pool_run): entry `index`, its receipt or why it
 // couldn't run, and its wall time.
@@ -1364,7 +1364,7 @@ kit_pool_run: fn(specs: [ProcessSpec], schedule: KitSchedule) -> [KitPoolRun] {
                     skip
                 }
             }
-            run: finished.receive() ?? break
+            run: finished.receive() !! break
             running -= 1
             claimed -= schedule.weights[run.index]
             runs[run.index] = run
@@ -1395,7 +1395,7 @@ kit_pool_child: fn(index: Int, spec: ProcessSpec, done: Sender<KitPoolRun>) {
 }
 
 // One child's report to the pool; a refused send means it is gone.
-kit_pool_send: fn(done: Sender<KitPoolRun>, run: ^^KitPoolRun) Err! { done.send(run)? }
+kit_pool_send: fn(done: Sender<KitPoolRun>, run: ^^KitPoolRun) Err! { done.send(run)! }
 
 // Folds a pool's runs into `history` and rewrites `suite`'s file (kit_history_save):
 // run i is the entry paths[i], measured by its wall time and its receipt's peak. A
@@ -1418,7 +1418,7 @@ kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: K
     started: time.instant()
     ^run: KitEntryRun{index: index, suite: item.suite, ran: false, done: true, results: [KitCaseResult]{}}
     scratch: files.join(run_scratch, "{index}")
-    files.create_dir_all(scratch) ?? {
+    files.create_dir_all(scratch) !! {
         run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: "-", status: "ERROR", detail: "case scratch: {err}", exit: -1})
         return run
     }
@@ -1427,11 +1427,11 @@ kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: K
     context.env.resident_limit = guard
     claim: Shared{KitPeak{bytes: 0}}
     context.env.peak = Val(claim.copy())
-    loop outcome in kit_suite_run(item.suite, entry, context)? {
+    loop outcome in kit_suite_run(item.suite, entry, context)! {
         run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: outcome.tier, status: outcome.verdict.status, detail: outcome.verdict.detail, exit: outcome.run.code, diff: outcome.verdict.diff})
     }
     kit_exec_stop_strays(scratch)
-    kit_exec_remove_tree(scratch) ?? {
+    kit_exec_remove_tree(scratch) !! {
         run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: "-", status: "ERROR", detail: "remove case scratch: {err}", exit: -1})
         false
     }

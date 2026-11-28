@@ -185,17 +185,17 @@ xorshift32: fn(value: Int) -> Int {
 whole_or: fn(value: Dyn?, fallback: Int) -> Int Err! {
     found: value ?? return Ok(fallback)
     if found == {
-        .Int(_) | .Number(_) -> Ok(found.decode<Int>() ?? return Err(SHAPE_REFUSED))
+        .Int(_) | .Number(_) -> Ok(found.decode<Int>() !! return Err(SHAPE_REFUSED))
         .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> Err(SHAPE_REFUSED)
     }
 }
 
 corpus_shape: fn(spec: Dyn) -> Corpus Err! {
-    seed: whole_or(first_member(spec, ["seed"]), -1)?
-    case_count: whole_or(first_member(spec, ["case_count", "caseCount"]), 0)?
-    bytes_per_case: whole_or(first_member(spec, ["bytes_per_case", "bytesPerCase"]), 0)?
-    metadata_bytes: whole_or(first_member(spec, ["metadata_bytes", "metadataBytes"]), RECORD_METADATA_BYTES)?
-    payload_bytes: whole_or(first_member(spec, ["payload_bytes", "payloadBytes"]), bytes_per_case - metadata_bytes)?
+    seed: whole_or(first_member(spec, ["seed"]), -1)!
+    case_count: whole_or(first_member(spec, ["case_count", "caseCount"]), 0)!
+    bytes_per_case: whole_or(first_member(spec, ["bytes_per_case", "bytesPerCase"]), 0)!
+    metadata_bytes: whole_or(first_member(spec, ["metadata_bytes", "metadataBytes"]), RECORD_METADATA_BYTES)!
+    payload_bytes: whole_or(first_member(spec, ["payload_bytes", "payloadBytes"]), bytes_per_case - metadata_bytes)!
     // An unset generator is the one generator there is.
     generator_known: [Dyn.Null, Dyn.Text(CORPUS_GENERATOR)].contains(dyn_at(spec, "generator"))
     if seed < 0 || seed > WORD_MASK || case_count < 1 || bytes_per_case < 8 || bytes_per_case > 255 || metadata_bytes < RECORD_METADATA_BYTES || metadata_bytes >= bytes_per_case || payload_bytes < 1 || payload_bytes != bytes_per_case - metadata_bytes || !generator_known {
@@ -211,7 +211,7 @@ byte_at: fn(data: [U8], offset: Int) -> Int { Int{data[offset]} }
 // length it declares and the index it reads, both drawn from its payload so
 // a valid read stays inside it and an out-of-bounds one leaves it, and a tag.
 generate_corpus: fn(spec: Dyn) -> Corpus Err! {
-    ^corpus: corpus_shape(spec)?
+    ^corpus: corpus_shape(spec)!
     payload: corpus.payload_bytes
     ^data: [U8]{}
     ^state: corpus.seed
@@ -647,15 +647,15 @@ fail_runner: fn(result: ^Dyn, reason: String) {
 // charge to `progress.stage`.
 run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: ^Dyn, progress: ^RunnerProgress) -[FS, Exec]> Err! {
     runner_dir: files.join(pass.axis_dir, Regex{[^A-Za-z0-9_.-]}.replace(text_or_empty(runner, "id"), "_"))
-    files.create_dir_all(runner_dir)?
-    staged: host.stage_files(runner_dir, dyn_at(runner, "files"))?
+    files.create_dir_all(runner_dir)!
+    staged: host.stage_files(runner_dir, dyn_at(runner, "files"))!
     if staged == .Array(_) -> result["source_files"] = staged else {
         return Err("axis file staging did not return a file list")
     }
-    input_path: host.stage_path(runner_dir, text_or_empty(pass.axis, "corpus/path"))?
-    files.create_dir_all(files.dirname(input_path))?
-    files.write_bytes(input_path, pass.corpus.data)?
-    copied: host.file_sha256(input_path)?
+    input_path: host.stage_path(runner_dir, text_or_empty(pass.axis, "corpus/path"))!
+    files.create_dir_all(files.dirname(input_path))!
+    files.write_bytes(input_path, pass.corpus.data)!
+    copied: host.file_sha256(input_path)!
     ^corpus: dyn_at(result, "corpus")
     corpus["copied_sha256"] = copied
     corpus["matches_generator"] = Dyn.Bool(copied == pass.corpus.sha256)
@@ -664,7 +664,7 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
         mark_runner_failure(^result, "setup", Dyn.Null, "copied fuzz corpus digest {copied} does not match generated digest {pass.corpus.sha256}")
         return Ok()
     }
-    progress.probes = host.probe_tools(runner_dir, dyn_at(runner, "tools"), pass.run.jet_bin)?
+    progress.probes = host.probe_tools(runner_dir, dyn_at(runner, "tools"), pass.run.jet_bin)!
     result["tools"] = Dyn.Array(progress.probes.copy())
     if progress.probes.find(fn(probe) { text_at(probe, "status") == Val("unavailable") }) == .Val(probe) {
         result["status"] = "unavailable"
@@ -690,9 +690,9 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
     budget: dyn_at(pass.axis, "budget")
     if member(runner, "compile") == .Val(declared) {
         progress.stage = "compile"
-        command: host.command(declared, pass.run.jet_bin)?
+        command: host.command(declared, pass.run.jet_bin)!
         progress.command = texts(command)
-        compiled: host.run_command(runner_dir, command, budget)?
+        compiled: host.run_command(runner_dir, command, budget)!
         evidence: evidence_of(compiled.process, pass.run.output_limit)
         result["compile"] = stage_record(compiled.command, evidence)
         progress.findings.extend(classify("compile", evidence, pass, patterns))
@@ -705,9 +705,9 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
         }
     }
     progress.stage = "run"
-    command: host.command(dyn_at(runner, "run"), pass.run.jet_bin)?
+    command: host.command(dyn_at(runner, "run"), pass.run.jet_bin)!
     progress.command = texts(command)
-    ran: host.run_command(runner_dir, command, budget)?
+    ran: host.run_command(runner_dir, command, budget)!
     evidence: evidence_of(ran.process, pass.run.output_limit)
     result["run"] = stage_record(ran.command, evidence)
     result["toolchain"] = Dyn.Array(progress.probes.copy())
@@ -719,7 +719,7 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
     output["actual_sha256"] = Dyn.Text(sha256_text(evidence.stdout))
     result["output"] = output
     progress.findings.extend(classify("run", evidence, pass, patterns))
-    unchanged: host.file_sha256(input_path)? == copied
+    unchanged: host.file_sha256(input_path)! == copied
     result["input_unchanged"] = Dyn.Bool(unchanged)
     if !unchanged {
         integrity: "runner modified the shared fuzz input"
@@ -764,13 +764,13 @@ run_memory_safety_fuzz_axis: fn<H: MemoryAxisHost>(axis: Dyn, run: FuzzRun, host
     spec: member(axis, "corpus") ?? return Err("memory-safety axis has no corpus or runners")
     if declared.len() == 0 -> return Err("memory-safety axis has no corpus or runners")
     axis_dir: files.join(run.run_dir, "axes/memory-safety-fuzz")
-    files.create_dir_all(axis_dir)?
-    corpus: generate_corpus(spec)?
+    files.create_dir_all(axis_dir)!
+    corpus: generate_corpus(spec)!
     summary: record_summary(corpus)
     expected: expected_output(summary, corpus)
-    corpus_path: host.stage_path(axis_dir, text_or_empty(axis, "corpus/path"))?
-    files.create_dir_all(files.dirname(corpus_path))?
-    files.write_bytes(corpus_path, corpus.data)?
+    corpus_path: host.stage_path(axis_dir, text_or_empty(axis, "corpus/path"))!
+    files.create_dir_all(files.dirname(corpus_path))!
+    files.write_bytes(corpus_path, corpus.data)!
     pass: AxisPass{axis: axis, axis_dir: axis_dir, corpus: corpus, summary: summary, expected: expected, run: run}
     ^receipts: [FindingReceipt]{}
     ^runners: [Dyn]{}
@@ -844,7 +844,7 @@ run_memory_safety_fuzz_axis: fn<H: MemoryAxisHost>(axis: Dyn, run: FuzzRun, host
 // The axis of memory-safety-fuzz.test.mjs: one rail whose compile and run
 // commands the test host answers.
 test_memory_axis: fn() -> Dyn {
-    json.parse("{{\"status\":\"required\",\"schema\":\"gauntlet-axis-memory-safety-fuzz-v1\",\"metric\":\"memory_safety_findings\",\"corpus\":{{\"path\":\"fuzz-input.bin\",\"generator\":\"xorshift32-v1\",\"seed\":2272,\"case_count\":5,\"bytes_per_case\":8}},\"budget\":{{\"wall_timeout_ms\":1000,\"cpu_seconds\":1,\"memory_mb\":64}},\"oracle\":{{\"algorithm\":\"memory-safety-case-summary-v1\",\"output\":\"\"}},\"runners\":[{{\"id\":\"test-rail\",\"language\":\"test\",\"tools\":[\"test-tool\"],\"files\":[{{\"source\":\"run.jet\",\"target\":\"run.jet\"}}],\"compile\":[\"test-compiler\",\"source\"],\"run\":[\"test-runner\"],\"evidence\":{{\"kind\":\"test-diagnostic\",\"patterns\":[\"failure\"]}}}}],\"fairness\":[\"same generated input file\"]}}") ?? panic("axis: {err}")
+    json.parse("{{\"status\":\"required\",\"schema\":\"gauntlet-axis-memory-safety-fuzz-v1\",\"metric\":\"memory_safety_findings\",\"corpus\":{{\"path\":\"fuzz-input.bin\",\"generator\":\"xorshift32-v1\",\"seed\":2272,\"case_count\":5,\"bytes_per_case\":8}},\"budget\":{{\"wall_timeout_ms\":1000,\"cpu_seconds\":1,\"memory_mb\":64}},\"oracle\":{{\"algorithm\":\"memory-safety-case-summary-v1\",\"output\":\"\"}},\"runners\":[{{\"id\":\"test-rail\",\"language\":\"test\",\"tools\":[\"test-tool\"],\"files\":[{{\"source\":\"run.jet\",\"target\":\"run.jet\"}}],\"compile\":[\"test-compiler\",\"source\"],\"run\":[\"test-runner\"],\"evidence\":{{\"kind\":\"test-diagnostic\",\"patterns\":[\"failure\"]}}}}],\"fairness\":[\"same generated input file\"]}}") !! panic("axis: {err}")
 }
 
 // A host whose every command exits 0 with no output, failing where `fails`
@@ -864,7 +864,7 @@ TestMemoryHost: struct {
         }
 
         probe_tools: fn(self, _dir: String, _tools: Dyn, _jet_bin: String) -> [Dyn] Err! {
-            Ok([json.parse("{{\"tool\":\"test-tool\",\"status\":\"available\"}}") ?? Dyn.Null])
+            Ok([json.parse("{{\"tool\":\"test-tool\",\"status\":\"available\"}}") !! Dyn.Null])
         }
 
         command: fn(self, declared: Dyn, _jet_bin: String) -> [String] Err! {
@@ -880,17 +880,17 @@ TestMemoryHost: struct {
 
         file_sha256: fn(self, path: String) -> String Err! {
             if self.fails == "digest" -> return Ok("bad-digest")
-            Ok(crypto.sha256(files.read_bytes(path)?).hex())
+            Ok(crypto.sha256(files.read_bytes(path)!).hex())
         }
     }
 }
 
 test_memory_report: fn(fails: String) -> Dyn {
-    dir: files.mkdtemp("memory-axis-") ?? panic("{err}")
+    dir: files.mkdtemp("memory-axis-") !! panic("{err}")
     run: FuzzRun{run_dir: dir.copy(), repo_dir: dir.copy(), jet_bin: "jet", output_limit: MEMORY_OUTPUT_LIMIT, target_commit: MEMORY_TARGET_COMMIT}
     host: TestMemoryHost{fails: fails}
-    report: run_memory_safety_fuzz_axis(test_memory_axis(), run, host) ?? panic("axis: {err.message}")
-    files.remove_all(dir)?
+    report: run_memory_safety_fuzz_axis(test_memory_axis(), run, host) !! panic("axis: {err.message}")
+    files.remove_all(dir)!
     report
 }
 
@@ -918,14 +918,14 @@ assert_blocked: fn(report: Dyn, stage: String, copied: Dyn) {
 }
 
 #Test("the corpus is the seeded xorshift32 records and its oracle line their summary") {
-    corpus: generate_corpus(member(test_memory_axis(), "corpus") ?? Dyn.Null) ?? panic("corpus: {err.message}")
+    corpus: generate_corpus(member(test_memory_axis(), "corpus") ?? Dyn.Null) !! panic("corpus: {err.message}")
     assert_eq(corpus.data.len(), 40)
     assert_eq(corpus.data.slice(0, 8).map(fn(byte) { Int{byte} }).slice(0, 4), [0, 1, 0, 160])
     assert_eq(xorshift32(1), 270369)
     summary: record_summary(corpus)
     assert_eq(summary.counts, [1, 1, 1, 1, 1])
     assert(expected_output(summary, corpus).starts_with("cases 5 valid 1 boundary 1 oob 1 use_after_free 1 wrong_output 1 bytes 40 checksum "))
-    bad: json.parse("{{\"seed\":1,\"case_count\":5,\"bytes_per_case\":4}}") ?? Dyn.Null
+    bad: json.parse("{{\"seed\":1,\"case_count\":5,\"bytes_per_case\":4}}") !! Dyn.Null
     refused: if generate_corpus(bad) == {
         .Ok(_) -> ""
         .Err(failure) -> failure.message.copy()
@@ -934,34 +934,34 @@ assert_blocked: fn(report: Dyn, stage: String, copied: Dyn) {
 }
 
 #Test("setup exceptions retain corpus identity and block publication") {
-    report: test_memory_report("staging")?
+    report: test_memory_report("staging")!
     assert_blocked(report, "setup", Dyn.Null)
     assert_eq(text_at(report, "runners/0/setup/process/stderr"), Val("staging failed"))
 }
 
 #Test("compile exceptions retain corpus identity and block publication") {
-    report: test_memory_report("compile")?
+    report: test_memory_report("compile")!
     assert_blocked(report, "compile", member(report, "corpus/sha256") ?? Dyn.Null)
     assert_eq(text_at(report, "runners/0/compile/process/stderr"), Val("compile failed"))
     assert_eq(texts_at(report, "runners/0/compile/command"), ["test-compiler", "source"])
 }
 
 #Test("run exceptions retain corpus identity and block publication") {
-    report: test_memory_report("run")?
+    report: test_memory_report("run")!
     assert_blocked(report, "run", member(report, "corpus/sha256") ?? Dyn.Null)
     assert_eq(text_at(report, "runners/0/run/process/stderr"), Val("run failed"))
     assert_eq(texts_at(report, "runners/0/run/command"), ["test-runner"])
 }
 
 #Test("a copied corpus digest mismatch fails closed before any rail executes") {
-    report: test_memory_report("digest")?
+    report: test_memory_report("digest")!
     assert_blocked(report, "setup", Dyn.Text("bad-digest"))
     assert((text_at(report, "runners/0/failure/reason") ?? "").contains("does not match generated digest"))
     assert(found_at(report, "runners/0/setup/process/code") == Dyn.Null)
 }
 
 #Test("findings retain exact classification and the Tower dedup command path") {
-    report: test_memory_report("")?
+    report: test_memory_report("")!
     assert(text_at(report, "status") == Val("complete") && text_at(report, "publication/status") == Val("blocked"))
     assert(texts_at(report, "publication/blockers").join("; ").contains("1 deduplicated finding receipt"))
     assert(int_at(report, "metrics/memory_safety_findings") == Val(1) && int_at(report, "metrics/finding_occurrences") == Val(1))

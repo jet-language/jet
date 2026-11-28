@@ -57,22 +57,22 @@ WsConn: struct {
     priv handle: Int,
 
     /// Sets the maximum WebSocket message size in bytes (1 MiB unless set).
-    set_max_message: fn(self, limit: Int) -[Net]> WsError! { rt.ws_set_max_message(self, limit)? }
+    set_max_message: fn(self, limit: Int) -[Net]> WsError! { rt.ws_set_max_message(self, limit)! }
 
     /// Sends `text` as one text message.
-    send_text: fn(self, text: String) -[Net]> WsError! { rt.ws_send_text(self, text)? }
+    send_text: fn(self, text: String) -[Net]> WsError! { rt.ws_send_text(self, text)! }
 
     /// Sends `bytes` as one binary message.
-    send_bytes: fn(self, bytes: [U8]) -[Net]> WsError! { rt.ws_send_binary(self, bytes)? }
+    send_bytes: fn(self, bytes: [U8]) -[Net]> WsError! { rt.ws_send_binary(self, bytes)! }
 
     /// The next whole message; the peer's close frame is a message whose
     /// `is_close()` holds.
-    recv: fn(self) -[Net]> WsMessage WsError! { rt.ws_recv(self)? }
+    recv: fn(self) -[Net]> WsMessage WsError! { rt.ws_recv(self)! }
 
     /// Sends a close frame with `code` (1000 when outside 1000 through 4999) and
     /// `reason` (cut to 123 bytes), then shuts the connection.
     finish: fn(self, code: Int{1000}, reason: String{""}) -[Net]> WsError! {
-        rt.ws_close(self, code, reason)?
+        rt.ws_close(self, code, reason)!
     }
 
     /// Closes the WebSocket connection and releases its underlying socket
@@ -95,10 +95,10 @@ WsMessage: struct {
     is_close: fn(self) -> Bool { rt.ws_message_is_close(self) }
 
     /// A text message's text; `WsError.Protocol` for any other kind.
-    text: fn(self) -> String WsError! { rt.ws_message_text(self)? }
+    text: fn(self) -> String WsError! { rt.ws_message_text(self)! }
 
     /// A binary message's bytes; `WsError.Protocol` for any other kind.
-    bytes: fn(self) -> [U8] WsError! { rt.ws_message_bytes(self)? }
+    bytes: fn(self) -> [U8] WsError! { rt.ws_message_bytes(self)! }
 }
 
 // The provider owns socket I/O, entropy, and frame codec. Jet validates the
@@ -109,14 +109,14 @@ connect: fn(url_text: String) -[Net, Time.Wait]> WsConn WsError! {
     loop byte in url_text.bytes() {
         if byte <= (U8{32}) || byte == (U8{127}) -> return Err(WsError.InvalidURL)
     }
-    parsed: url.parse(url_text) ?? return Err(WsError.InvalidURL)
+    parsed: url.parse(url_text) !! return Err(WsError.InvalidURL)
     if parsed.scheme() != "ws" -> return Err(WsError.UnsupportedTarget)
     if parsed.host() == None || parsed.userinfo().bytes().len() > 0 {
         return Err(WsError.InvalidURL)
     }
     fragment: parsed.fragment() ?? ""
     if fragment.bytes().len() > 0 -> return Err(WsError.InvalidURL)
-    rt.ws_connect(url.unparse(parsed))?
+    rt.ws_connect(url.unparse(parsed))!
 }
 
 upgrade: fn(request: HTTPRequest) -[Net, Time.Wait]> WsConn WsError! {
@@ -130,7 +130,7 @@ upgrade: fn(request: HTTPRequest) -[Net, Time.Wait]> WsConn WsError! {
     key: request.header("sec-websocket-key") ?? return Err(WsError.InvalidHandshake)
     if key.bytes().len() == 0 || key.bytes().len() > 256 -> return Err(WsError.InvalidHandshake)
     fd: http.upgrade_claim(request) ?? return Err(WsError.InvalidHandshake)
-    rt.ws_upgrade(fd, trim_ascii(key))?
+    rt.ws_upgrade(fd, trim_ascii(key))!
 }
 
 priv header_has_token: fn(value: String, wanted: String) -> Bool Never! {
@@ -171,14 +171,14 @@ priv ascii_lower: fn(text: String) -> String Never! {
         n: Int{b}
         if n >= 65 && n <= 90 -> out.push(U8{n + 32}) else -> out.push(b)
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end -> return String.from_bytes(out) ?? ""
+        if i >= end -> return String.from_bytes(out) !! ""
         out.push(raw[i])
         i += 1
     }

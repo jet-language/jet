@@ -281,24 +281,24 @@ Remote: struct<S> {
     // service the Remote holds; otherwise `args`, the encoded arguments, go to
     // the server, and `fail` gives a `CallError` as the method's own error.
     __call: fn<R: [Encode, Decode], E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -[Net, Time]> R E! {
-        if links_cut(self.client) -> return fail(links_unreachable(self.client, method))?
-        if self.service == .Val(service) -> return remote_direct(service, direct, fail)?
+        if links_cut(self.client) -> return fail(links_unreachable(self.client, method))!
+        if self.service == .Val(service) -> return remote_direct(service, direct, fail)!
         if queue_on() -> _: queue_drain(self.client)
-        reply: remote_post(self.address, self.local, method, args) ?? return fail(err)?
-        tree: live_json.parse(reply) ?? return fail(.Unreachable("the server's reply to `{method}` is not JSON"))?
+        reply: remote_post(self.address, self.local, method, args) !! return fail(err)!
+        tree: live_json.parse(reply) !! return fail(.Unreachable("the server's reply to `{method}` is not JSON"))!
         if live_json.at<E>(tree, "/err") == .Ok(error) -> return Err(error)
-        value: live_json.at<R>(tree, "/ok") ?? return fail(.Unreachable("the server's reply to `{method}` has no value"))?
+        value: live_json.at<R>(tree, "/ok") !! return fail(.Unreachable("the server's reply to `{method}` has no value"))!
         Ok(value)
     }
 
     // A call of the endpoint method `method` of `S`, which can't fail.
     __call_value: fn<R: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R Never!) -[Net, Time]> R CallError! {
         if links_cut(self.client) -> return Err(links_unreachable(self.client, method))
-        if self.service == .Val(service) -> return remote_direct_value(service, direct)?
+        if self.service == .Val(service) -> return remote_direct_value(service, direct)!
         if queue_on() -> _: queue_drain(self.client)
-        reply: remote_post(self.address, self.local, method, args)?
-        tree: live_json.parse(reply) ?? return Err(.Unreachable("the server's reply to `{method}` is not JSON"))
-        value: live_json.at<R>(tree, "/ok") ?? return Err(.Unreachable("the server's reply to `{method}` has no value"))
+        reply: remote_post(self.address, self.local, method, args)!
+        tree: live_json.parse(reply) !! return Err(.Unreachable("the server's reply to `{method}` is not JSON"))
+        value: live_json.at<R>(tree, "/ok") !! return Err(.Unreachable("the server's reply to `{method}` has no value"))
         Ok(value)
     }
 
@@ -311,14 +311,14 @@ Remote: struct<S> {
     __write: fn<E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) E!, fail: fn(CallError) E!) -[Net, Time]> E! {
         held: self.service == .Val(_)
         queues: queue_on() && !held
-        if !queues && links_cut(self.client) -> return fail(links_unreachable(self.client, method))?
-        if self.service == .Val(service) -> return remote_direct(service, direct, fail)?
+        if !queues && links_cut(self.client) -> return fail(links_unreachable(self.client, method))!
+        if self.service == .Val(service) -> return remote_direct(service, direct, fail)!
         ^reply: ""
         if queues {
-            reply = queue_post(self.client, self.address, self.local, method, args) ?? return fail(err)?
-        } else { reply = remote_post(self.address, self.local, method, args) ?? return fail(err)? }
+            reply = queue_post(self.client, self.address, self.local, method, args) !! return fail(err)!
+        } else { reply = remote_post(self.address, self.local, method, args) !! return fail(err)! }
         if reply == "" -> return Ok()
-        tree: live_json.parse(reply) ?? return fail(.Unreachable("the server's reply to `{method}` is not JSON"))?
+        tree: live_json.parse(reply) !! return fail(.Unreachable("the server's reply to `{method}` is not JSON"))!
         if live_json.at<E>(tree, "/err") == .Ok(error) -> return Err(error)
         Ok()
     }
@@ -328,19 +328,19 @@ Remote: struct<S> {
         held: self.service == .Val(_)
         queues: queue_on() && !held
         if !queues && links_cut(self.client) -> return Err(links_unreachable(self.client, method))
-        if self.service == .Val(service) -> return remote_direct_value(service, direct)?
+        if self.service == .Val(service) -> return remote_direct_value(service, direct)!
         ^reply: ""
         if queues {
-            reply = queue_post(self.client, self.address, self.local, method, args) ?? return Err(err)
-        } else { reply = remote_post(self.address, self.local, method, args)? }
+            reply = queue_post(self.client, self.address, self.local, method, args) !! return Err(err)
+        } else { reply = remote_post(self.address, self.local, method, args)! }
         if reply == "" -> return Ok()
-        _: live_json.parse(reply) ?? return Err(.Unreachable("the server's reply to `{method}` is not JSON"))
+        _: live_json.parse(reply) !! return Err(.Unreachable("the server's reply to `{method}` is not JSON"))
         Ok()
     }
 
     // One argument of a remote call, encoded.
     __arg: fn<A: Encode>(self, value: A) -> String Never! {
-        live_json.to_string<A>(value) ?? "null"
+        live_json.to_string<A>(value) !! "null"
     }
 }
 
@@ -348,7 +348,7 @@ Remote: struct<S> {
 // transaction on each store it uses, retried while a store stays busy.
 priv remote_direct: fn<S, R, E>(service: S, direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -> R E! {
     loop _ in 0..<transactions.attempts() {
-        call: transactions.begin() ?? return direct(service)?
+        call: transactions.begin() ?? return direct(service)!
         if direct(service) == {
             .Ok(value) -> {
                 if transactions.end(call, true) -> return Ok(value)
@@ -358,7 +358,7 @@ priv remote_direct: fn<S, R, E>(service: S, direct: fn(S) -> R E!, fail: fn(Call
             }
         }
     }
-    fail(.Unreachable("the database stayed busy"))?
+    fail(.Unreachable("the database stayed busy"))!
 }
 
 // remote_direct for a method that can't fail.
@@ -431,7 +431,7 @@ field_error: fn(at: String, reason: String) -> FieldError Never! {
 // random source.
 new_id: fn() -[Rand, Time]> String Never! {
     clock: time.Clock.new(time.now_utc().to_unix_ms())
-    uuid.v7(clock) ?? panic("app.new_id: {err}")
+    uuid.v7(clock) !! panic("app.new_id: {err}")
 }
 
 #Test("a new ID is UUIDv7 text that names the millisecond it was made") {
@@ -443,7 +443,7 @@ new_id: fn() -[Rand, Time]> String Never! {
     assert_eq(first.len(), 36)
     assert_eq(first.slice(14, 15), "7")
     assert(first.slice(19, 20) == "8" || first.slice(19, 20) == "9" || first.slice(19, 20) == "a" || first.slice(19, 20) == "b")
-    assert_eq(uuid.parse(first) ?? panic("the ID parses"), first)
+    assert_eq(uuid.parse(first) !! panic("the ID parses"), first)
     ^made: 0
     loop b in "{first.slice(0, 8)}{first.slice(9, 13)}".bytes() {
         digit: if b >= 97 -> Int{b} - 87 else -> Int{b} - 48
@@ -657,7 +657,7 @@ priv links_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool Never! {
 }
 
 priv links_names: fn(raw: [U8]) -> [String] Never! {
-    text: String.from_bytes(raw) ?? return [String]{}
+    text: String.from_bytes(raw) !! return [String]{}
     if text == "" -> return [String]{}
     text.split("\n").to_list()
 }
@@ -901,7 +901,7 @@ priv queue_post: fn(client: String, address: String, local: Bool, method: String
         queue_add(write)
         return Ok("")
     }
-    sent: remote_send(write.address, write.local, write.method, write.body, write.key) ?? {
+    sent: remote_send(write.address, write.local, write.method, write.body, write.key) !! {
         if !call_unanswered(err) -> return Err(err)
         queue_add(write)
         return Ok("")
@@ -963,7 +963,7 @@ priv REMOTE_RESEND_MS: 200
 // One remote call: POST the JSON array of `args` to `{address}/{method}`
 // under a fresh request key (`remote_send`).
 priv remote_post: fn(address: String, local: Bool, method: String, args: [String]) -[Net, Time]> String CallError! {
-    remote_send(address, local, method, "[{args.join(",")}]", remote_key(address, method))?
+    remote_send(address, local, method, "[{args.join(",")}]", remote_key(address, method))!
 }
 
 // A fresh request key for a call of `{address}/{method}`.
@@ -982,17 +982,17 @@ priv remote_key: fn(address: String, method: String) -> String Never! {
 // app signed in to (`sign_in`) carries the session's access token, renewed
 // first when it has ended, and once more when the server refuses it.
 priv remote_send: fn(address: String, local: Bool, method: String, body: String, key: String) -[Net, Time]> String CallError! {
-    if local -> return graph_post("{address}/{method}", key, body)?
+    if local -> return graph_post("{address}/{method}", key, body)!
     origin: session_origin(address)
-    bearer: session_access(origin) ?? return Err(err)
-    if bearer == "" -> return remote_send_as(address, method, body, key, "")?
+    bearer: session_access(origin) !! return Err(err)
+    if bearer == "" -> return remote_send_as(address, method, body, key, "")!
     if remote_send_as(address, method, body, key, bearer) == {
         .Ok(text) -> return Ok(text)
         .Err(.SignedOut) -> {}
         .Err(failure) -> return Err(failure)
     }
-    renewed: session_renew(origin) ?? return Err(err)
-    remote_send_as(address, method, body, key, renewed)?
+    renewed: session_renew(origin) !! return Err(err)
+    remote_send_as(address, method, body, key, renewed)!
 }
 
 // `remote_send`'s sends of one call, carrying `bearer` as its
@@ -1051,8 +1051,8 @@ priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[N
 priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[Net, Time]> RemoteReply Never! {
     ^sent: http.__request("POST", url).__with_body(body)
     loop header in headers -> sent = sent.__with_header(header.name, header.value)
-    response: sent.send() ?? return RemoteReply{status: 0, retry_after: None, text: "{err}"}
-    text: response.body.text(REMOTE_MAX_REPLY) ?? return RemoteReply{status: 0, retry_after: None, text: "{err}"}
+    response: sent.send() !! return RemoteReply{status: 0, retry_after: None, text: "{err}"}
+    text: response.body.text(REMOTE_MAX_REPLY) !! return RemoteReply{status: 0, retry_after: None, text: "{err}"}
     RemoteReply{status: response.status, retry_after: response.header("retry-after"), text: text}
 }
 
@@ -1069,7 +1069,7 @@ priv remote_send_page: fn(url: String, headers: [http.Header], body: String) -> 
         why: if fields.len() == 1 -> fields[0] else -> "There is no page to send it from"
         return RemoteReply{status: 0, retry_after: None, text: why}
     }
-    status: Int.parse(fields[0]) ?? return RemoteReply{status: 0, retry_after: None, text: "The page answered no status"}
+    status: Int.parse(fields[0]) !! return RemoteReply{status: 0, retry_after: None, text: "The page answered no status"}
     if fields[2].len() > REMOTE_MAX_REPLY {
         return RemoteReply{status: 0, retry_after: None, text: "The reply is over {REMOTE_MAX_REPLY} bytes"}
     }
@@ -1145,10 +1145,10 @@ priv AppSessionRefresh: struct {
 // server refuses the credentials, and `.Unreachable` when the server or
 // the Secret Service doesn't answer.
 sign_in: fn(server: String, account: String, password: String, device: String) -[Env, Net, Time]> CallError! {
-    held: session_start(session_origin(server)) ?? return Err(err)
-    body: live_json.to_string(AppSessionSignIn{account: account, password: password, device: device}) ?? return Err(.Unreachable("the sign-in can't be encoded: {err}"))
-    tokens: session_post(held.origin, "sign-in", body) ?? return Err(err)
-    session_keep(held, tokens) ?? return Err(err)
+    held: session_start(session_origin(server)) !! return Err(err)
+    body: live_json.to_string(AppSessionSignIn{account: account, password: password, device: device}) !! return Err(.Unreachable("the sign-in can't be encoded: {err}"))
+    tokens: session_post(held.origin, "sign-in", body) !! return Err(err)
+    session_keep(held, tokens) !! return Err(err)
     Ok()
 }
 
@@ -1159,8 +1159,8 @@ sign_in: fn(server: String, account: String, password: String, device: String) -
 signed_in: fn(server: String) -[Env, Net, Time]> Bool Never! {
     origin: session_origin(server)
     if session_held(origin) != None -> return true
-    held: session_start(origin) ?? return false
-    kept: session_secret(held, .Lookup) ?? return false
+    held: session_start(origin) !! return false
+    kept: session_secret(held, .Lookup) !! return false
     if kept == "" -> return false
     session_put(held)
     true
@@ -1171,7 +1171,7 @@ signed_in: fn(server: String) -[Env, Net, Time]> Bool Never! {
 priv session_start: fn(origin: String) -[Env]> AppSession CallError! {
     #if #build.target.os == {
         .Linux -> {
-            bus: dbus.session_path(sys.get("DBUS_SESSION_BUS_ADDRESS") ?? "", sys.get("XDG_RUNTIME_DIR") ?? "") ?? return Err(.Unreachable("the Secret Service: {err}"))
+            bus: dbus.session_path(sys.get("DBUS_SESSION_BUS_ADDRESS") ?? "", sys.get("XDG_RUNTIME_DIR") ?? "") !! return Err(.Unreachable("the Secret Service: {err}"))
             return Ok(AppSession{origin: origin, access: "", access_until_ns: 0, bus: bus, uid: sys.getuid()})
         }
         .MacOS -> { return Err(.Unreachable(SESSION_UNBUILT)) }
@@ -1227,7 +1227,7 @@ priv session_drop: fn(origin: String) Never! {
 priv session_access: fn(origin: String) -[Net, Time]> String CallError! {
     held: session_held(origin) ?? return Ok("")
     if held.access != "" && rt.clock_mono_ns() < held.access_until_ns -> return Ok(held.access)
-    session_renew(origin)?
+    session_renew(origin)!
 }
 
 // Spends the kept refresh token of the session with `origin` for the
@@ -1236,30 +1236,30 @@ priv session_access: fn(origin: String) -[Net, Time]> String CallError! {
 // `.SignedOut`.
 priv session_renew: fn(origin: String) -[Net, Time]> String CallError! {
     held: session_held(origin) ?? return Err(.SignedOut)
-    refresh: session_secret(held, .Lookup) ?? return Err(err)
+    refresh: session_secret(held, .Lookup) !! return Err(err)
     if refresh == "" {
         session_drop(origin)
         return Err(.SignedOut)
     }
-    body: live_json.to_string(AppSessionRefresh{refresh: refresh}) ?? return Err(.Unreachable("the refresh can't be encoded: {err}"))
+    body: live_json.to_string(AppSessionRefresh{refresh: refresh}) !! return Err(.Unreachable("the refresh can't be encoded: {err}"))
     tokens: if session_post(origin, "refresh", body) == {
         .Ok(tokens) -> tokens
         .Err(failure) -> {
             if failure == .SignedOut {
                 session_drop(origin)
-                _: session_secret(held, .Clear) ?? return Err(err)
+                _: session_secret(held, .Clear) !! return Err(err)
             }
             return Err(failure)
         }
     }
-    session_keep(held, tokens) ?? return Err(err)
+    session_keep(held, tokens) !! return Err(err)
     Ok(tokens.access)
 }
 
 // Keeps `tokens` for the session `held`: the refresh token in the Secret
 // Service, then the access token in memory.
 priv session_keep: fn(held: AppSession, tokens: AppSessionTokens) -[Net, Time]> CallError! {
-    _: session_secret(held, .Store(tokens.refresh)) ?? return Err(err)
+    _: session_secret(held, .Store(tokens.refresh)) !! return Err(err)
     ^next: held.copy()
     next.access = tokens.access.copy()
     next.access_until_ns = rt.clock_mono_ns() + tokens.expires_in_ms * 1000000
@@ -1278,7 +1278,7 @@ priv AppSessionSecret: enum {
 // `held`'s server; the token read, or "" (a refresh token is never empty).
 priv session_secret: fn(held: AppSession, change: AppSessionSecret) -[Net, Time]> String CallError! {
     #if #build.target.os == {
-        .Linux -> { return session_secret_linux(held, change)? }
+        .Linux -> { return session_secret_linux(held, change)! }
         .MacOS -> { return Err(.Unreachable(SESSION_UNBUILT)) }
         .Windows -> { return Err(.Unreachable(SESSION_UNBUILT)) }
         .Web -> { return Err(.Unreachable(SESSION_UNBUILT)) }
@@ -1289,12 +1289,12 @@ priv session_secret: fn(held: AppSession, change: AppSessionSecret) -[Net, Time]
 
 // `session_secret` on Linux, over the session bus `held` names.
 priv session_secret_linux: fn(held: AppSession, change: AppSessionSecret) -[Net, Time]> String CallError! {
-    stream: net.unix_connect(held.bus) ?? return Err(.Unreachable("the Secret Service: the session bus at {held.bus}: {err}"))
-    ^c: dbus.start(stream.move(), held.uid, SESSION_WAIT_NS) ?? return Err(.Unreachable("the Secret Service: {err}"))
+    stream: net.unix_connect(held.bus) !! return Err(.Unreachable("the Secret Service: the session bus at {held.bus}: {err}"))
+    ^c: dbus.start(stream.move(), held.uid, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err}"))
     attributes: [String:String]{"xdg:schema": SESSION_SCHEMA, "server": held.origin}
     if change == {
         .Store(refresh) -> {
-            dbus.secret_store(^c, "Session with {held.origin}", attributes, refresh, SESSION_WAIT_NS) ?? return Err(.Unreachable("the Secret Service: {err}"))
+            dbus.secret_store(^c, "Session with {held.origin}", attributes, refresh, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err}"))
         }
         .Lookup -> {
             if dbus.secret_lookup(^c, attributes, SESSION_WAIT_NS) == {
@@ -1303,7 +1303,7 @@ priv session_secret_linux: fn(held: AppSession, change: AppSessionSecret) -[Net,
             }
         }
         .Clear -> {
-            dbus.secret_clear(^c, attributes, SESSION_WAIT_NS) ?? return Err(.Unreachable("the Secret Service: {err}"))
+            dbus.secret_clear(^c, attributes, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err}"))
         }
     }
     Ok("")
@@ -1313,11 +1313,11 @@ priv session_secret_linux: fn(held: AppSession, change: AppSessionSecret) -[Net,
 // the server answers; 401 is `.SignedOut`.
 priv session_post: fn(origin: String, step: String, body: String) -[Net, Time]> AppSessionTokens CallError! {
     address: "{origin}{SESSION_PATH}/{step}"
-    response: http.__request("POST", address).__with_header("content-type", "application/json").__with_body(body).send() ?? return Err(.Unreachable("{address}: {err}"))
-    text: response.body.text(REMOTE_MAX_REPLY) ?? return Err(.Unreachable("{address}: {err}"))
+    response: http.__request("POST", address).__with_header("content-type", "application/json").__with_body(body).send() !! return Err(.Unreachable("{address}: {err}"))
+    text: response.body.text(REMOTE_MAX_REPLY) !! return Err(.Unreachable("{address}: {err}"))
     if response.status == 401 -> return Err(.SignedOut)
     if response.status != 200 -> return Err(.Unreachable("{address} answered {response.status}"))
-    live_json.decode<AppSessionTokens>(text) ?? return Err(.Unreachable("{address} answered no tokens"))
+    live_json.decode<AppSessionTokens>(text) !! return Err(.Unreachable("{address} answered no tokens"))
 }
 
 #Test("a native session is held per server origin, and a server the app can't reach signs no app in") {
@@ -1364,12 +1364,12 @@ priv trace_next: fn() -> Int Never! {
 // The field errors of a 422 reply, `{"invalid": [{"path": …, "reason":
 // …}, …]}`; a reply that is not that shape is one error with its text.
 priv remote_invalid: fn(text: String) -> [FieldError] Never! {
-    tree: live_json.parse(text) ?? return [FieldError]{FieldError{path: "", reason: "{text}"}}
+    tree: live_json.parse(text) !! return [FieldError]{FieldError{path: "", reason: "{text}"}}
     ^errors: [FieldError]{}
     ^index: 0
     loop {
-        reason: live_json.at<String>(tree, "/invalid/{index}/reason") ?? break
-        path: live_json.at<String>(tree, "/invalid/{index}/path") ?? ""
+        reason: live_json.at<String>(tree, "/invalid/{index}/reason") !! break
+        path: live_json.at<String>(tree, "/invalid/{index}/path") !! ""
         errors.push(FieldError{path: path, reason: reason})
         index += 1
     }
@@ -1464,7 +1464,7 @@ state: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> Load
     if seen.value == .Val(text) {
         if live_value_state<T, E>(text) == .Val(current) -> return current
     }
-    value: live_run(binding) ?? {
+    value: live_run(binding) !! {
         if live_json.to_string<E>(err) == .Ok(encoded) {
             live_store(binding.id, "err:{encoded}", now, Val(seen.generation))
         }
@@ -1484,7 +1484,7 @@ priv live_run: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>)
     me: tasks.current_task()
     live_run_begin(me, binding.id)
     acting_begin(me, binding.acting.copy())
-    value: binding.run() ?? {
+    value: binding.run() !! {
         acting_end(me)
         live_presence_settle(binding.id, binding.acting, live_run_end(me))
         return Err(err)
@@ -1546,7 +1546,7 @@ priv live_query_count: fn(registry: LiveRegistry) -> Int {
 // this task's caller gets it: a value one caller computed never reaches
 // another's binding.
 #Builtin.Role(.LivePush) priv __live_push: fn<T: Encode>(source: String, args: [String], value: T) Never! {
-    encoded: live_json.to_string<T>(value) ?? return
+    encoded: live_json.to_string<T>(value) !! return
     key: live_key(args)
     id: live_register(source, key, acting_tag(acting_now(tasks.current_task())), 0)
     live_store(id, "ok:{encoded}", -1, None)
@@ -1566,7 +1566,7 @@ priv live_query_count: fn(registry: LiveRegistry) -> Int {
 // job's call: the argument encoded, or `_`, which no JSON reads, when it
 // doesn't encode, so a job given it fails each run.
 #Builtin.Role(.LiveArg) priv __live_arg: fn<A: Encode>(value: A) -> String Never! {
-    live_json.to_string<A>(value) ?? "_"
+    live_json.to_string<A>(value) !! "_"
 }
 
 // A binding's read set, for core.db: while a task runs a binding's source,
@@ -1591,7 +1591,7 @@ priv(package) live_reads: module {
     record_where: fn(source: String, condition: String, values: [String]) Never! {
         ^fields: [String]{condition.copy()}
         fields.extend(values.copy())
-        encoded: live_json.to_string<[String]>(fields) ?? return live_read_record(source, source)
+        encoded: live_json.to_string<[String]>(fields) !! return live_read_record(source, source)
         live_read_record(source, "{source}?{encoded}")
     }
 
@@ -1606,8 +1606,8 @@ priv(package) live_reads: module {
             loop read in record.reads {
                 if !read.starts_with(prefix) || seen.contains(read) -> skip
                 seen.push(read.copy())
-                tree: live_json.parse(read.slice(prefix.len(), read.len())) ?? skip
-                fields: tree.decode<[String]>() ?? skip
+                tree: live_json.parse(read.slice(prefix.len(), read.len())) !! skip
+                fields: tree.decode<[String]>() !! skip
                 if fields.len() == 0 -> skip
                 ^values: [String]{}
                 loop at in 1..<fields.len() -> values.push(fields[at].copy())
@@ -1787,7 +1787,7 @@ priv __live_left_settle: fn() Never! { live_left(rt_web.live_left()) }
 priv live_left: fn(topics: String) Never! {
     loop topic in topics.split("\n") {
         if !topic.starts_with("live:") -> skip
-        id: Int.parse(topic.slice(5, topic.len())) ?? skip
+        id: Int.parse(topic.slice(5, topic.len())) !! skip
         changed: live_presence_keep(id, "", [String]{})
         loop address in changed {
             live_invalidate(Val("{LIVE_PRESENCE_SOURCE}{address}"), None, None, 0)
@@ -1834,7 +1834,7 @@ priv(package) resume: module {
         if open.sep == "" -> return 0
         script: open.tail.partition("</script>")
         if script.sep == "" -> return 0
-        reads: live_json.decode<[AppResumed]>(script.head) ?? return 0
+        reads: live_json.decode<[AppResumed]>(script.head) !! return 0
         caller: acting_tag(acting_now(tasks.current_task()))
         ^stored: 0
         loop read in reads {
@@ -1924,7 +1924,7 @@ priv resume_script: fn(ids: [Int]) -> String Never! {
         if record.value == "" || record.dirty -> skip
         reads.push(AppResumed{source: record.source.copy(), key: record.key.copy(), value: record.value.copy()})
     }
-    text: live_json.to_string<[AppResumed]>(reads) ?? "[]"
+    text: live_json.to_string<[AppResumed]>(reads) !! "[]"
     "{RESUME_OPEN}{text.replace("<", "\\u003c")}</script>"
 }
 
@@ -1957,13 +1957,13 @@ priv ACTING: Shared{ActingRuns{runs: [ActingRun]{}}}
 // account is `maybe_caller()` within it. A failure of `run` is this call's,
 // unchanged.
 as_caller: fn<R, E>(account: auth.AccountID, run: fn() -> R E!) -> R E! {
-    acting_within(Val(Acting.Account(account.copy())), run)?
+    acting_within(Val(Acting.Account(account.copy())), run)!
 }
 
 // Runs `run` acting for the server itself, which no row policy limits, and
 // gives what it gives. A job or a schedule that reads every row runs so; a
 // request never does.
-as_system: fn<R, E>(run: fn() -> R E!) -> R E! { acting_within(Val(Acting.System), run)? }
+as_system: fn<R, E>(run: fn() -> R E!) -> R E! { acting_within(Val(Acting.System), run)! }
 
 // The account this task acts for: None when it acts for the system or for
 // no one.
@@ -1984,7 +1984,7 @@ priv acting_within: fn<R, E>(acting: Acting?, run: fn() -> R E!) -> R E! {
     me: tasks.current_task()
     acting_begin(me, acting)
     defer acting_end(me)
-    run()?
+    run()!
 }
 
 priv acting_begin: fn(task: TaskID, acting: Acting?) {
@@ -2058,7 +2058,7 @@ priv(package) callers: module {
         nested: auth.AccountID.from_string("ben")
         assert_eq(as_caller(nested, fn() { maybe_caller() }), Val(nested))
         spawned: task { (maybe_caller() ?? auth.AccountID.from_string("no one")).raw() }
-        assert_eq(spawned.join() ?? panic("the spawned task runs"), "no one")
+        assert_eq(spawned.join() !! panic("the spawned task runs"), "no one")
         assert(!callers.system())
         (maybe_caller() ?? auth.AccountID.from_string("no one")).raw()
     })
@@ -2547,7 +2547,7 @@ priv(package) push: module {
     // Sets up the push services `settings` names, in place of the ones set
     // up before.
     configure: fn(settings: push_wire.PushSettings) -[Net]> push_wire.PushError! {
-        push_wire.push_configure(settings)?
+        push_wire.push_configure(settings)!
     }
 
     // The last pushes skipped or failed, oldest first: `skipped <service>
@@ -2569,7 +2569,7 @@ priv(package) push: module {
             return "The app gives its push services twice: give them in one `.push`, as at {named.at.file}:{named.at.line}.\n  --> {again.file}:{again.line} in {again.function}"
         }
         if named.refused != "" -> return "{named.refused}{place}"
-        push_wire.push_configure(named.settings) ?? return "{err.reason}{place}"
+        push_wire.push_configure(named.settings) !! return "{err.reason}{place}"
         ""
     }
 }
@@ -2907,8 +2907,8 @@ App: struct {
             panic("a session's tokens last at least a millisecond, not {access.ns}ns and {refresh.ns}ns")
         }
         mint: AppSessionMint{
-            sign_in: fn(account: String, password: String, device: String, now_ms: Int, access_ms: Int, refresh_ms: Int) { auth.tokens_login(account, password, device, now_ms, access_ms, refresh_ms)? },
-            refresh: fn(token: String, now_ms: Int, access_ms: Int, refresh_ms: Int) { auth.tokens_refresh(token, now_ms, access_ms, refresh_ms)? },
+            sign_in: fn(account: String, password: String, device: String, now_ms: Int, access_ms: Int, refresh_ms: Int) { auth.tokens_login(account, password, device, now_ms, access_ms, refresh_ms)! },
+            refresh: fn(token: String, now_ms: Int, access_ms: Int, refresh_ms: Int) { auth.tokens_refresh(token, now_ms, access_ms, refresh_ms)! },
         }
         ^held: APP_GRAPH.guard_edit()
         held.value.sessions = Val(AppSessions{access_ms: access.ns /% 1000000, refresh_ms: refresh.ns /% 1000000, mint: Shared{mint}})
@@ -3007,12 +3007,12 @@ App: struct {
     // address has no such field or its text is no `T`.
     __address_json: fn<T: [Encode, Decode]>(self, fields: [String:String], name: String) -> String? Never! {
         text: fields.get(name) ?? return None
-        quoted: live_json.to_string<String>(text) ?? return None
+        quoted: live_json.to_string<String>(text) !! return None
         if live_json.decode<T>(quoted) == .Ok(value) {
-            return Val(live_json.to_string<T>(value) ?? return None)
+            return Val(live_json.to_string<T>(value) !! return None)
         }
-        value: live_json.decode<T>(text) ?? return None
-        Val(live_json.to_string<T>(value) ?? return None)
+        value: live_json.decode<T>(text) !! return None
+        Val(live_json.to_string<T>(value) !! return None)
     }
 
     // The state `V` whose fields `names` have the JSON `values`
@@ -3022,10 +3022,10 @@ App: struct {
         ^parts: [String]{}
         loop index in 0..<names.len() {
             value: values[index] ?? return None
-            name: live_json.to_string<String>(names[index]) ?? return None
+            name: live_json.to_string<String>(names[index]) !! return None
             parts.push("{name}:{value}")
         }
-        Val(live_json.decode<V>("{{{parts.join(",")}}}") ?? return None)
+        Val(live_json.decode<V>("{{{parts.join(",")}}}") !! return None)
     }
 
     // What a screen's view shows when it gives no node tree: its text (a
@@ -3150,9 +3150,9 @@ App: struct {
     // A state field's text in an address: a string's own text, and any
     // other value's JSON.
     __address_arg: fn<A: Encode>(value: A) -> String Never! {
-        text: live_json.to_string<A>(value) ?? return ""
-        tree: live_json.parse(text) ?? return text
-        live_json.at<String>(tree, "") ?? text
+        text: live_json.to_string<A>(value) !! return ""
+        tree: live_json.parse(text) !! return text
+        live_json.at<String>(tree, "") !! text
     }
 
     // `__address_arg` through a graph, as a lowered `.sitemap` reads each
@@ -3198,7 +3198,7 @@ App: struct {
         }
         run: push_run_key()
         key: if run != "" -> push_wire.push_collapse_key(run, account, open_route) else -> {
-            push_wire.push_fresh_key() ?? {
+            push_wire.push_fresh_key() !! {
                 loop device in devices -> push_note(false, device.service, account, err.reason)
                 return
             }
@@ -3354,7 +3354,7 @@ priv(package) sessions: module {
     sign_in: fn(account: String, password: String, device: String, now_ms: Int) -> auth.Tokens Err! {
         given: app_sessions_given() ?? return Err(SESSIONS_NONE)
         held: given.mint.guard_read()
-        app_sessions_sign_in(held.value.sign_in, account, password, device, now_ms, given)?
+        app_sessions_sign_in(held.value.sign_in, account, password, device, now_ms, given)!
     }
 
     // Spends the refresh token `token` at the Unix millisecond `now_ms` for
@@ -3363,7 +3363,7 @@ priv(package) sessions: module {
     refresh: fn(token: String, now_ms: Int) -> auth.Tokens Err! {
         given: app_sessions_given() ?? return Err(SESSIONS_NONE)
         held: given.mint.guard_read()
-        app_sessions_refresh(held.value.refresh, token, now_ms, given)?
+        app_sessions_refresh(held.value.refresh, token, now_ms, given)!
     }
 }
 
@@ -3376,11 +3376,11 @@ priv app_sessions_given: fn() -> AppSessions? Never! {
 }
 
 priv app_sessions_sign_in: fn(mint: fn(String, String, String, Int, Int, Int) -> auth.Tokens Err!, account: String, password: String, device: String, now_ms: Int, given: AppSessions) -> auth.Tokens Err! {
-    mint(account, password, device, now_ms, given.access_ms, given.refresh_ms)?
+    mint(account, password, device, now_ms, given.access_ms, given.refresh_ms)!
 }
 
 priv app_sessions_refresh: fn(mint: fn(String, Int, Int, Int) -> auth.Tokens Err!, token: String, now_ms: Int, given: AppSessions) -> auth.Tokens Err! {
-    mint(token, now_ms, given.access_ms, given.refresh_ms)?
+    mint(token, now_ms, given.access_ms, given.refresh_ms)!
 }
 
 // The settings of the services `apns`, `fcm` and `web` name, each from the
@@ -3389,17 +3389,17 @@ priv app_sessions_refresh: fn(mint: fn(String, Int, Int, Int) -> auth.Tokens Err
 priv app_push_read: fn(apns: APNs?, fcm: FCM?, web: WebPush?) -[Env]> push_wire.PushSettings push_wire.PushError! {
     ^settings: push_wire.PushSettings{apns: None, fcm: None, web: None}
     if apns == .Val(given) {
-        key: app_push_variable(given.key_env, "app.apns", "key_env") ?? return Err(err)
-        key_id: app_push_variable(given.key_id_env, "app.apns", "key_id_env") ?? return Err(err)
+        key: app_push_variable(given.key_env, "app.apns", "key_env") !! return Err(err)
+        key_id: app_push_variable(given.key_id_env, "app.apns", "key_id_env") !! return Err(err)
         settings.apns = Val(push_wire.PushAPNs{origin: push_wire.PUSH_APNS_ORIGIN, team_id: given.team.copy(), key_id: key_id.trim(), key: push_wire.push_key_text(key), key_from: app_push_source(given.key_env, "app.apns", "key_env"), topic: given.topic.copy()})
     }
     if fcm == .Val(given) {
-        account: app_push_variable(given.service_account_env, "app.fcm", "service_account_env") ?? return Err(err)
+        account: app_push_variable(given.service_account_env, "app.fcm", "service_account_env") !! return Err(err)
         source: app_push_source(given.service_account_env, "app.fcm", "service_account_env")
-        settings.fcm = Val(push_wire.push_fcm_account(push_wire.push_key_text(account), source) ?? return Err(err))
+        settings.fcm = Val(push_wire.push_fcm_account(push_wire.push_key_text(account), source) !! return Err(err))
     }
     if web == .Val(given) {
-        key: app_push_variable(given.key_env, "app.web_push", "key_env") ?? return Err(err)
+        key: app_push_variable(given.key_env, "app.web_push", "key_env") !! return Err(err)
         settings.web = Val(push_wire.PushWeb{contact: given.contact.copy(), key: push_wire.push_key_text(key), key_from: app_push_source(given.key_env, "app.web_push", "key_env")})
     }
     Ok(settings)
@@ -3831,7 +3831,7 @@ priv resume_test_runs: fn() -> Int Never! {
 
 // The resume test's view: one read, drawn in each of its states.
 priv resume_test_view: fn() -> String Never! {
-    binding: __live_bind<Int, AppError>("app.resume_test_square", [String]{"7"}, fn() { resume_test_square()? })
+    binding: __live_bind<Int, AppError>("app.resume_test_square", [String]{"7"}, fn() { resume_test_square()! })
     if state(binding) == {
         .Loaded(value) -> "<p>{value}</p>"
         .Failed(_) -> "<p>failed</p>"
@@ -4233,10 +4233,10 @@ priv app_link_fields: fn(screen: AppScreen, path: String, query: String) -> [Str
             skip
         }
         if have[index] == "" -> return None
-        fields[want[index].removeprefix(":")] = url.percent_decode(have[index]) ?? return None
+        fields[want[index].removeprefix(":")] = url.percent_decode(have[index]) !! return None
     }
     if query == "" || screen.query.len() == 0 -> return Val(fields)
-    pairs: url.parse_qsl(query) ?? return None
+    pairs: url.parse_qsl(query) !! return None
     loop pair in pairs {
         if pair.len() == 2 && screen.query.contains(pair[0]) {
             fields[pair[0].copy()] = pair[1].copy()
@@ -4258,12 +4258,12 @@ priv app_link_register: fn(title: String) -[Env, FS.Read, FS.Write]> Never! {
     data: app_xdg_dir("XDG_DATA_HOME", home, ".local/share") ?? return
     config: app_xdg_dir("XDG_CONFIG_HOME", home, ".config") ?? return
     id: "{app_desktop_id(title)}.desktop"
-    files.create_dir_all("{data}/applications") ?? return
-    files.write("{data}/applications/{id}", App{title: title}.desktop_entry(sys.executable())) ?? return
-    files.create_dir_all(config) ?? return
+    files.create_dir_all("{data}/applications") !! return
+    files.write("{data}/applications/{id}", App{title: title}.desktop_entry(sys.executable())) !! return
+    files.create_dir_all(config) !! return
     list: "{config}/mimeapps.list"
-    kept: if files.exists(list) -> files.read(list) ?? return else -> ""
-    files.write(list, app_mimeapps_with(kept, app_graph_schemes(), id)) ?? return
+    kept: if files.exists(list) -> files.read(list) !! return else -> ""
+    files.write(list, app_mimeapps_with(kept, app_graph_schemes(), id)) !! return
 }
 
 // How long a launch and the running copy of the app wait for each other's
@@ -4379,11 +4379,11 @@ priv app_runtime_dir: fn() -[Env]> String Never! {
 // `socket` (`App.launch`), as one JSON line `[link, token]`, and waits for
 // it to take them. True once they are sent; false when no copy listens.
 priv app_launch_hand: fn(socket: String, link: String, token: String) -[Net, Time.Wait]> Bool Never! {
-    ^stream: net.unix_connect(socket) ?? return false
-    message: live_json.to_string<[String]>([String]{link, token}) ?? return false
-    net.unix_write(^stream, "{message}\n") ?? return false
+    ^stream: net.unix_connect(socket) !! return false
+    message: live_json.to_string<[String]>([String]{link, token}) !! return false
+    net.unix_write(^stream, "{message}\n") !! return false
     _: app_launch_line(^stream)
-    net.unix_close(stream) ?? return true
+    net.unix_close(stream) !! return true
     true
 }
 
@@ -4395,7 +4395,7 @@ priv app_launch_hand: fn(socket: String, link: String, token: String) -[Net, Tim
 // `ok`. When nothing can listen at `socket`, the app runs without taking
 // later launches.
 priv app_launch_listen: fn(graph: App, socket: String) -[FS.Read, Net, Time.Wait]> Never! {
-    listener: net.unix_listen(socket) ?? return
+    listener: net.unix_listen(socket) !! return
     serving: task { app_launch_serve(graph, listener) }
     serving.detach()
 }
@@ -4404,15 +4404,15 @@ priv app_launch_listen: fn(graph: App, socket: String) -[FS.Read, Net, Time.Wait
 // the link it hands over and keeps its activation token, then answers `ok`.
 priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Time.Wait]> Never! {
     loop {
-        ^peer: net.unix_accept(listener) ?? return
-        given: live_json.decode<[String]>(app_launch_line(^peer)) ?? [String]{}
+        ^peer: net.unix_accept(listener) !! return
+        given: live_json.decode<[String]>(app_launch_line(^peer)) !! [String]{}
         if given.len() == 2 {
             if given[0] != "" -> _: graph.open_link(given[0])
             ^held: APP_GRAPH.guard_edit()
             held.value.activations.push(given[1].copy())
         }
-        net.unix_write(^peer, "ok\n") ?? skip
-        net.unix_close(peer) ?? skip
+        net.unix_write(^peer, "ok\n") !! skip
+        net.unix_close(peer) !! skip
     }
 }
 
@@ -4421,8 +4421,8 @@ priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Ti
 priv app_launch_line: fn(stream: ^UnixStream) -[Net, Time.Wait]> String Never! {
     ^text: ""
     loop !text.contains("\n") {
-        if !(net.unix_wait(^stream, C_APP_HANDOFF_WAIT_NS) ?? false) -> break
-        part: net.unix_read(^stream) ?? break
+        if !(net.unix_wait(^stream, C_APP_HANDOFF_WAIT_NS) !! false) -> break
+        part: net.unix_read(^stream) !! break
         if part == "" -> break
         text = "{text}{part}"
     }
@@ -4777,10 +4777,10 @@ priv app_sleep_start: fn() -[Env, Net, Time]> Never! {
 }
 
 priv app_sleep_watch: fn() -[Env, Net, Time]> Never! {
-    ^bus: dbus.system(ASK_BUS_WAIT_NS) ?? return
-    dbus.add_match(^bus, "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep',path='/org/freedesktop/login1'", ASK_BUS_WAIT_NS) ?? return
+    ^bus: dbus.system(ASK_BUS_WAIT_NS) !! return
+    dbus.add_match(^bus, "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep',path='/org/freedesktop/login1'", ASK_BUS_WAIT_NS) !! return
     loop {
-        got: dbus.signals(^bus, APP_SLEEP_WAIT_NS) ?? return
+        got: dbus.signals(^bus, APP_SLEEP_WAIT_NS) !! return
         loop signal in got {
             if signal.member != "PrepareForSleep" || signal.body.len() != 1 -> skip
             if signal.body[0] == .Bool(sleeping) {
@@ -4797,11 +4797,11 @@ priv app_autostart: fn(title: String, at_login: Bool) -[Env, FS.Read, FS.Write]>
     config: app_xdg_dir("XDG_CONFIG_HOME", sys.home_dir() ?? "", ".config") ?? return
     entry: "{config}/autostart/{app_desktop_id(title)}.desktop"
     if !at_login {
-        if files.exists(entry) -> files.remove(entry) ?? return
+        if files.exists(entry) -> files.remove(entry) !! return
         return
     }
-    files.create_dir_all("{config}/autostart") ?? return
-    files.write(entry, App{title: title}.desktop_entry(sys.executable())) ?? return
+    files.create_dir_all("{config}/autostart") !! return
+    files.write(entry, App{title: title}.desktop_entry(sys.executable())) !! return
 }
 
 // `$name` when it is an absolute path, else `{home}/{fallback}`; None
@@ -4961,8 +4961,8 @@ priv app_ask_system: fn(permission: Permission) -[Env, Net, Time]> Grant Never! 
     #if #build.target.os == {
         .Linux -> {
             if permission == .Notifications -> return Grant.Granted
-            ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return Grant.Restricted
-            said: app_portal_ask(^bus, permission) ?? return Grant.Restricted
+            ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return Grant.Restricted
+            said: app_portal_ask(^bus, permission) !! return Grant.Restricted
             return app_grant(said)
         }
         .MacOS -> { return Grant.Restricted }
@@ -4976,8 +4976,8 @@ priv app_ask_system: fn(permission: Permission) -[Env, Net, Time]> Grant Never! 
 }
 
 priv app_portal_ask: fn(bus: ^dbus.DbusConnection, permission: Permission) -[Net, Time]> dbus.PortalAnswer dbus.DbusError! {
-    if permission == .Camera -> return dbus.portal_camera(^bus, ASK_WAIT_NS)?
-    dbus.portal_location(^bus, ASK_WAIT_NS)?
+    if permission == .Camera -> return dbus.portal_camera(^bus, ASK_WAIT_NS)!
+    dbus.portal_location(^bus, ASK_WAIT_NS)!
 }
 
 // The grant a portal's answer gives.
@@ -5035,7 +5035,7 @@ open_settings: fn() -[Env, Exec]> Bool {
     #if #build.target.os == {
         .Linux -> {
             page: process.cmd([String]{"gnome-control-center", "applications", app_desktop_id(app_graph_title())})
-            ^_: page.stdout(.Inherit).stderr(.Inherit).detached().spawn() ?? return false
+            ^_: page.stdout(.Inherit).stderr(.Inherit).detached().spawn() !! return false
             return true
         }
         .MacOS -> { return false }
@@ -5058,18 +5058,18 @@ PickedFile: struct {
     // The file's bytes.
     read: fn(self) -[FS.Read]> [U8] IOError! {
         if self.source == {
-            .Path(path) -> files.read_bytes(path)?
-            .Page(number) -> app_page_whole(number, self.name, self.bytes)?
+            .Path(path) -> files.read_bytes(path)!
+            .Page(number) -> app_page_whole(number, self.name, self.bytes)!
         }
     }
 
     // The file's text; an error when its bytes are not UTF-8.
     text: fn(self) -[FS.Read]> String IOError! {
         if self.source == {
-            .Path(path) -> files.read(path)?
+            .Path(path) -> files.read(path)!
             .Page(number) -> {
-                bytes: app_page_whole(number, self.name, self.bytes) ?? return Err(err)
-                text: String.from_bytes(bytes) ?? return Err(IOError.InvalidInput(IOContext{operation: .Codec, resource: Val(self.name), os_code: None, cause: Val("the file is not UTF-8 text")}))
+                bytes: app_page_whole(number, self.name, self.bytes) !! return Err(err)
+                text: String.from_bytes(bytes) !! return Err(IOError.InvalidInput(IOContext{operation: .Codec, resource: Val(self.name), os_code: None, cause: Val("the file is not UTF-8 text")}))
                 Ok(text)
             }
         }
@@ -5078,7 +5078,7 @@ PickedFile: struct {
     // The file's bytes a part at a time, for a file too big to hold whole.
     stream: fn(self) -[FS.Read]> PickedStream IOError! {
         if self.source == {
-            .Path(path) -> Ok(PickedStream{file: Val(files.open(path) ?? return Err(err)), page: -1, name: self.name, at: 0})
+            .Path(path) -> Ok(PickedStream{file: Val(files.open(path) !! return Err(err)), page: -1, name: self.name, at: 0})
             .Page(number) -> Ok(PickedStream{file: None, page: number, name: self.name, at: 0})
         }
     }
@@ -5103,15 +5103,15 @@ PickedStream: struct {
 
     impl Reader {
         read_bytes: fn(^self, limit: Int) -[Time.Wait]> [U8] IOError! {
-            if self.file.in_place() == .Val(reader) -> return reader.read_bytes(limit)?
-            part: app_page_read(self.page, self.name, self.at, limit) ?? return Err(err)
+            if self.file.in_place() == .Val(reader) -> return reader.read_bytes(limit)!
+            part: app_page_read(self.page, self.name, self.at, limit) !! return Err(err)
             self.at += part.len()
             Ok(part)
         }
 
         read_into: fn(^self, buffer: ^[U8], limit: Int) -[Time.Wait]> Int IOError! {
-            if self.file.in_place() == .Val(reader) -> return reader.read_into(^buffer, limit)?
-            part: app_page_read(self.page, self.name, self.at, limit) ?? return Err(err)
+            if self.file.in_place() == .Val(reader) -> return reader.read_into(^buffer, limit)!
+            part: app_page_read(self.page, self.name, self.at, limit) !! return Err(err)
             loop byte in part -> buffer.push(byte)
             self.at += part.len()
             Ok(part.len())
@@ -5163,7 +5163,7 @@ priv WEB_DEVICE_DRAW: 19
 // The `size` bytes of the file a page holds under `number` for the app.
 priv app_page_whole: fn(number: Int, name: String, size: Int) -> [U8] IOError! {
     if size == 0 -> return Ok([U8]{})
-    app_page_read(number, name, 0, size)?
+    app_page_read(number, name, 0, size)!
 }
 
 // Up to `limit` bytes from `at` of the file a page holds under `number`
@@ -5196,9 +5196,9 @@ priv app_page_first: fn(fields: [String]) -> String? Never! {
 // longitude and accuracy in meters. None when it has none.
 priv app_page_place: fn(fields: [String], from: Int) -> Place? Never! {
     if fields.len() < from + 3 -> return None
-    latitude: Float.parse(fields[from]) ?? return None
-    longitude: Float.parse(fields[from + 1]) ?? return None
-    accuracy: Float.parse(fields[from + 2]) ?? return None
+    latitude: Float.parse(fields[from]) !! return None
+    longitude: Float.parse(fields[from + 1]) !! return None
+    accuracy: Float.parse(fields[from + 2]) !! return None
     Val(Place{latitude: latitude, longitude: longitude, accuracy_m: accuracy})
 }
 
@@ -5208,10 +5208,10 @@ priv app_page_place: fn(fields: [String], from: Int) -> Place? Never! {
 // none.
 priv app_page_file: fn(fields: [String], from: Int) -> PickedFile? Never! {
     if fields.len() < from + 3 -> return None
-    number: Int.parse(fields[from]) ?? return None
-    size: Int.parse(fields[from + 1]) ?? return None
+    number: Int.parse(fields[from]) !! return None
+    size: Int.parse(fields[from + 1]) !! return None
     name: fields[from + 2]
-    head: if size == 0 -> [U8]{} else -> app_page_read(number, name, 0, min(size, BLOB_HEAD)) ?? [U8]{}
+    head: if size == 0 -> [U8]{} else -> app_page_read(number, name, 0, min(size, BLOB_HEAD)) !! [U8]{}
     Val(PickedFile{name: name.copy(), bytes: size, media: blob_media(blob_type(head, size)), source: .Page(number)})
 }
 
@@ -5230,7 +5230,7 @@ priv app_page_unwatch: fn(watch: String) Never! { _: ui_rt.device(WEB_DEVICE_STO
 // the page keeps its handle under and its name. None when it has none.
 priv app_page_folder: fn(fields: [String], from: Int) -> PickedFolder? Never! {
     if fields.len() < from + 2 -> return None
-    number: Int.parse(fields[from]) ?? return None
+    number: Int.parse(fields[from]) !! return None
     Val(PickedFolder{name: fields[from + 1].copy(), source: .Page(number)})
 }
 
@@ -5300,7 +5300,7 @@ priv app_page_kept_folder: fn(key: String) -> PickedFolder? Never! {
     }
     assert_eq(app_file_accept([FileType]{FileType.CSV, FileType.Image}), ".csv,text/csv,.png,.jpg,.jpeg,image/png,image/jpeg")
     empty: PickedFile{name: "empty.csv", bytes: 0, media: None, source: .Page(1)}
-    assert_eq(empty.read() ?? panic("an empty file: {err}"), [U8]{})
+    assert_eq(empty.read() !! panic("an empty file: {err}"), [U8]{})
     photo: PickedFile{name: "photo-1.jpg", bytes: 4, media: Val(Media.Image), source: .Page(0)}
     if photo.read() == {
         .Ok(_) -> { panic("a page's file reads only in its page") }
@@ -5358,7 +5358,7 @@ priv OPEN_UNBUILT: "this system's open dialog is not built yet"
 // `open_file` on Linux: the portal's dialog, then the chosen file's size
 // and what its first bytes show it holds.
 priv app_open_linux: fn(types: [FileType]) -[Env, FS.Read, Net, Time]> PickedFile? Never! {
-    ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return app_unopened("{err}")
+    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unopened("{err}")
     ^filters: [dbus.FileFilter]{}
     loop kind in types -> filters.push(app_file_filter(kind))
     uri: if dbus.portal_open_file(^bus, "Open File", filters, ASK_WAIT_NS) == {
@@ -5403,8 +5403,8 @@ priv app_file_accept: fn(types: [FileType]) -> String Never! {
 // The file at `path` as a PickedFile: its name, its size, and its media
 // as its first bytes show (`blob_type`), as a kept blob's is.
 priv app_picked: fn(path: String) -[FS.Read]> PickedFile IOError! {
-    size: files.stat(path)?.size
-    head: files.read_at(path, 0, BLOB_HEAD)?
+    size: files.stat(path)!.size
+    head: files.read_at(path, 0, BLOB_HEAD)!
     Ok(PickedFile{name: files.basename(path), bytes: size, media: blob_media(blob_type(head, size)), source: .Path(path)})
 }
 
@@ -5418,7 +5418,7 @@ priv app_unopened: fn(why: String) -> PickedFile? Never! {
 // URI; `None` for any other URI.
 priv app_chosen_path: fn(uri: String) -> String? Never! {
     if !uri.starts_with("file://") -> return None
-    path: url.percent_decode(uri.removeprefix("file://")) ?? return None
+    path: url.percent_decode(uri.removeprefix("file://")) !! return None
     Val(path)
 }
 
@@ -5433,8 +5433,8 @@ PickedFolder: struct {
     // The files directly in the folder, each a PickedFile, in name order.
     files: fn(self) -[FS.Read]> [PickedFile] IOError! {
         if self.source == {
-            .Path(path) -> app_folder_files(path)?
-            .Page(number) -> app_page_listed(number, self.name)?
+            .Path(path) -> app_folder_files(path)!
+            .Page(number) -> app_page_listed(number, self.name)!
         }
     }
 
@@ -5446,8 +5446,8 @@ PickedFolder: struct {
             return Err(IOError.InvalidInput(IOContext{operation: .Write, resource: Val(name), os_code: None, cause: Val("a file in a folder is named without a `/`, and is not `.` or `..`")}))
         }
         if self.source == {
-            .Path(path) -> { files.write_atomic("{path}/{name}", bytes)? }
-            .Page(number) -> app_page_write(number, self.name, name, bytes)?
+            .Path(path) -> { files.write_atomic("{path}/{name}", bytes)! }
+            .Page(number) -> app_page_write(number, self.name, name, bytes)!
         }
     }
 
@@ -5468,9 +5468,9 @@ PickedFolder: struct {
 // The files directly in the folder at `path`, in name order.
 priv app_folder_files: fn(path: String) -[FS.Read]> [PickedFile] IOError! {
     ^found: [PickedFile]{}
-    loop entry in files.list_dir(path) ?? return Err(err) {
+    loop entry in files.list_dir(path) !! return Err(err) {
         if entry.is_dir -> skip
-        found.push(app_picked(entry.path) ?? return Err(err))
+        found.push(app_picked(entry.path) !! return Err(err))
     }
     Ok(found)
 }
@@ -5593,7 +5593,7 @@ priv app_open_folder_web: fn() -> PickedFolder? Never! {
 
 // `open_folder` on Linux: the portal's dialog, asked for a directory.
 priv app_open_folder_linux: fn() -[Env, FS.Read, Net, Time]> PickedFolder? Never! {
-    ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return app_no_folder("{err}")
+    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_no_folder("{err}")
     uri: if dbus.portal_open_folder(^bus, "Open Folder", ASK_WAIT_NS) == {
         .Err(err) -> {
             return app_no_folder("{err}")
@@ -6086,8 +6086,8 @@ priv APP_DRAG_SLOP: 4
 priv app_zone_decoding: fn<V: Decode>(on_drop: ^^fn(V) Notice!) -> (fn(Dyn) Notice!) Never! {
     run: on_drop.move()
     fn(tree: Dyn) Notice! {
-        value: tree.decode<V>() ?? return Err(Notice{text: "Couldn't take what was dropped.", detail_text: "drop decode failed: {err}"})
-        run(value)?
+        value: tree.decode<V>() !! return Err(Notice{text: "Couldn't take what was dropped.", detail_text: "drop decode failed: {err}"})
+        run(value)!
     }
 }
 
@@ -6379,7 +6379,7 @@ priv SAVE_UNBUILT: "this system's save dialog is not built yet"
 // `save_file` on Linux: the portal's dialog, then the chosen file written
 // in one step, so a failed write leaves any file that was there whole.
 priv app_save_linux: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env, FS.Write, Net, Time]> Bool Never! {
-    ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return app_unsaved(suggested, "{err}")
+    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unsaved(suggested, "{err}")
     ^filters: [dbus.FileFilter]{}
     loop kind in types -> filters.push(app_file_filter(kind))
     uri: if dbus.portal_save_file(^bus, "Save File", suggested, filters, ASK_WAIT_NS) == {
@@ -6389,7 +6389,7 @@ priv app_save_linux: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env
         .Ok(chosen) -> chosen ?? return false
     }
     path: app_chosen_path(uri) ?? return app_unsaved(suggested, "the dialog chose {uri}, which is not a local file")
-    files.write_atomic(path, bytes) ?? return app_unsaved(suggested, "{err}")
+    files.write_atomic(path, bytes) !! return app_unsaved(suggested, "{err}")
     true
 }
 
@@ -6540,7 +6540,7 @@ location_updates: fn() -[Env, Net, Time]> Stream<Place> {
         #if #build.target.os == {
             .Linux -> {
                 ^bus: app_location_bus() ?? break
-                session: dbus.open_location(^bus, true, ASK_WAIT_NS) ?? dbus.PortalSession{answer: .Absent, path: ""}
+                session: dbus.open_location(^bus, true, ASK_WAIT_NS) !! dbus.PortalSession{answer: .Absent, path: ""}
                 app_settle(Permission.Location, app_grant(session.answer))
                 if session.path == "" -> break
                 defer dbus.close_location(^bus, session.path)
@@ -6593,7 +6593,7 @@ orientation_updates: fn() -[Env, Net, Time]> Stream<Orientation> {
             .Linux -> {
                 ^bus: app_sensor_bus() ?? break
                 // No accelerometer, or no answer: nothing to give back.
-                first: dbus.claim_sensor(^bus, dbus.Sensor.Accelerometer, ASK_BUS_WAIT_NS) ?? break
+                first: dbus.claim_sensor(^bus, dbus.Sensor.Accelerometer, ASK_BUS_WAIT_NS) !! break
                 defer dbus.release_sensor(^bus, dbus.Sensor.Accelerometer)
                 ^reading: dbus.DbusValue?{Val(first)}
                 loop {
@@ -6644,7 +6644,7 @@ heading_updates: fn() -[Env, Net, Time]> Stream<Float> {
             .Linux -> {
                 ^bus: app_sensor_bus() ?? break
                 // No compass, or no answer: nothing to give back.
-                first: dbus.claim_sensor(^bus, dbus.Sensor.Compass, ASK_BUS_WAIT_NS) ?? break
+                first: dbus.claim_sensor(^bus, dbus.Sensor.Compass, ASK_BUS_WAIT_NS) !! break
                 defer dbus.release_sensor(^bus, dbus.Sensor.Compass)
                 ^reading: dbus.DbusValue?{Val(first)}
                 loop {
@@ -6687,16 +6687,16 @@ priv app_settle: fn(permission: Permission, grant: Grant) Never! {
 
 // The camera portal's answer; no session bus or portal is `.Absent`.
 priv app_linux_camera: fn() -[Env, Net, Time]> dbus.PortalAnswer Never! {
-    ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return dbus.PortalAnswer.Absent
-    dbus.portal_camera(^bus, ASK_WAIT_NS) ?? dbus.PortalAnswer.Absent
+    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return dbus.PortalAnswer.Absent
+    dbus.portal_camera(^bus, ASK_WAIT_NS) !! dbus.PortalAnswer.Absent
 }
 
 // The location portal's answer and first location; no session bus or
 // portal is `.Absent`.
 priv app_linux_place: fn() -[Env, Net, Time]> dbus.PortalFix Never! {
     nothing: dbus.PortalFix{answer: .Absent, place: None}
-    ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? return nothing
-    dbus.portal_place(^bus, ASK_WAIT_NS) ?? nothing
+    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return nothing
+    dbus.portal_place(^bus, ASK_WAIT_NS) !! nothing
 }
 
 // The session bus that `location_updates` follows the location on, when
@@ -6707,7 +6707,7 @@ priv app_location_bus: fn() -[Env, Net, Time]> dbus.DbusConnection? Never! {
     if app_location_refused() -> return None
     #if #build.target.os == {
         .Linux -> {
-            bus: dbus.session(ASK_BUS_WAIT_NS) ?? return app_no_location_bus()
+            bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_no_location_bus()
             return Val(bus)
         }
         .MacOS -> { return None }
@@ -6734,7 +6734,7 @@ priv app_no_location_bus: fn() -> dbus.DbusConnection? Never! {
 priv app_sensor_bus: fn() -[Env, Net, Time]> dbus.DbusConnection? Never! {
     #if #build.target.os == {
         .Linux -> {
-            bus: dbus.system(ASK_BUS_WAIT_NS) ?? return None
+            bus: dbus.system(ASK_BUS_WAIT_NS) !! return None
             return Val(bus)
         }
         .MacOS -> { return None }
@@ -6782,12 +6782,12 @@ priv app_notify_linux: fn(title: String, body: String, open_route: String) -[Env
 // Shows the notification and waits until the person clicks it or it
 // closes; a click opens `open_route` (`open_link`).
 priv app_notify_show: fn(title: String, body: String, open_route: String) -[Env, FS.Read, Net, Time]> Never! {
-    ^bus: dbus.session(ASK_BUS_WAIT_NS) ?? {
+    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! {
         app_notify_unshown(title, "{err}")
         return
     }
     app: app_graph_title()
-    shown: dbus.notify(^bus, app, app_desktop_id(app), title, body, NOTIFY_WAIT_NS) ?? {
+    shown: dbus.notify(^bus, app, app_desktop_id(app), title, body, NOTIFY_WAIT_NS) !! {
         app_notify_unshown(title, "{err}")
         return
     }
@@ -6834,8 +6834,8 @@ priv app_graph_tray: fn() -> AppTray? Never! {
 // Choosing an item runs it (`app_menu_choose`). A desktop with no tray, or
 // a bus that goes away, leaves a notice.
 priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[Env, Exec.Exit, Net, Time]> Never! {
-    ^bus: dbus.session(TRAY_WAIT_NS) ?? return app_tray_lost("{err}")
-    ^tray: dbus.tray_start(^bus, title, icon, sys.getpid(), TRAY_WAIT_NS) ?? return app_tray_lost("{err}")
+    ^bus: dbus.session(TRAY_WAIT_NS) !! return app_tray_lost("{err}")
+    ^tray: dbus.tray_start(^bus, title, icon, sys.getpid(), TRAY_WAIT_NS) !! return app_tray_lost("{err}")
     ^shown: [MenuItem]{}
     ^loaded: [MenuItem]{}
     loop {
@@ -6849,7 +6849,7 @@ priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[
         }
         shown = loaded.copy()
         if failed == .Val(text) -> shown.insert(0, app_menu_entry(text, .Notice, ""))
-        dbus.menu_show(^bus, ^tray.menu, app_menu_entries(shown, false)) ?? return app_tray_lost("{err}")
+        dbus.menu_show(^bus, ^tray.menu, app_menu_entries(shown, false)) !! return app_tray_lost("{err}")
         asked: if dbus.next_call(^bus, TRAY_TICK_NS) == {
             .Err(err) -> {
                 return app_tray_lost("{err}")
@@ -6887,7 +6887,7 @@ priv app_menu_choose: fn(item: MenuItem) -[Exec.Exit]> Never! {
     app_background_once(held.value.run)
 }
 
-priv app_tray_menu_make: fn(menu: fn() -> [MenuItem] Notice!) -> [MenuItem] Notice! { menu()? }
+priv app_tray_menu_make: fn(menu: fn() -> [MenuItem] Notice!) -> [MenuItem] Notice! { menu()! }
 
 priv app_menu_nothing: fn() Notice! { Ok() }
 
@@ -6928,7 +6928,7 @@ priv app_graph_window: fn() -> AppWindow? Never! {
 // changed it, or the window took another size. A display that is missing
 // or fails leaves a notice.
 priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Read, Net, Time]> Never! {
-    window: ui.open(width: size.width, height: size.height, title: title) ?? return app_window_lost("{err}")
+    window: ui.open(width: size.width, height: size.height, title: title) !! return app_window_lost("{err}")
     // Taken before the frames: a frame's wait holds the window.
     app_window_watch(window.__waker())
     app_window_keep(window)
@@ -7003,7 +7003,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
                 __keep_notice(Notice{text: "Copied the link to share it: {text}"})
             }
         }
-        loop asked in woken.pastes { asked.send(app_window_clipboard(window)) ?? skip }
+        loop asked in woken.pastes { asked.send(app_window_clipboard(window)) !! skip }
         if woken.noticed -> stale = true
         if woken.resumed == .Val(notice) {
             back = Val(notice.copy())
@@ -7106,17 +7106,17 @@ priv app_window_choose: fn(window: ui.Window, frame: ui.Frame, tree: ^UINode, fo
     if chosen.kind == {
         .Cut -> {
             text: tree.__focused_text(focused) ?? return false
-            window.set_clipboard_text(text) ?? return false
+            window.set_clipboard_text(text) !! return false
             tree.__set_focused_text(focused, "")
         }
         .Copy -> {
             text: tree.__focused_text(focused) ?? return false
-            window.set_clipboard_text(text) ?? return false
+            window.set_clipboard_text(text) !! return false
             false
         }
         .Paste -> {
             if tree.__focused_text(focused) == None -> return false
-            text: window.clipboard_text() ?? return false
+            text: window.clipboard_text() !! return false
             tree.__input(frame, ui.UIEvent.Text(text), ^focused)
         }
         .Minimize -> {
@@ -7144,7 +7144,7 @@ priv app_menu_bar_start: fn(window: ui.Window, menus: Shared<AppMenuBar>) -[Env,
     pair: channel<String>()
     serving: task { app_menu_bar_run(pair.sender, menus) }
     serving.detach()
-    name: pair.receiver.receive() ?? return
+    name: pair.receiver.receive() !! return
     _: window.__menu_address(name, dbus.MENU_PATH)
 }
 
@@ -7158,9 +7158,9 @@ priv app_menu_bar_start: fn(window: ui.Window, menus: Shared<AppMenuBar>) -[Env,
 // (`app_menu_choose`). Without a session bus it ends at once, and a bus
 // that goes away leaves a notice.
 priv app_menu_bar_run: fn(named: Sender<String>, menus: Shared<AppMenuBar>) -[Env, Exec.Exit, Net, Time]> Never! {
-    ^connection: dbus.session(TRAY_WAIT_NS) ?? return
+    ^connection: dbus.session(TRAY_WAIT_NS) !! return
     ^bar: dbus.menu_start(^connection)
-    named.send(connection.name.copy()) ?? return
+    named.send(connection.name.copy()) !! return
     ^loaded: [Menu]{}
     loop {
         held: menus.guard_read()
@@ -7172,7 +7172,7 @@ priv app_menu_bar_run: fn(named: Sender<String>, menus: Shared<AppMenuBar>) -[En
             .Err(notice) -> notice.text.copy()
         }
         shown: app_menu_bar_shown(loaded, failed)
-        dbus.menu_show(^connection, ^bar, shown.entries) ?? return app_menu_bar_lost("{err}")
+        dbus.menu_show(^connection, ^bar, shown.entries) !! return app_menu_bar_lost("{err}")
         asked: if dbus.next_call(^connection, TRAY_TICK_NS) == {
             .Err(err) -> {
                 return app_menu_bar_lost("{err}")
@@ -7219,7 +7219,7 @@ priv app_menu_bar_shown: fn(menus: [Menu], failed: String?) -> {entries: [dbus.M
 priv app_menu_bar_keyed: fn(frame: ui.Frame, key: Key) -> MenuItem? Never! {
     bar: app_graph_menu_bar() ?? return None
     held: bar.guard_read()
-    menus: app_menu_bar_make(held.value.menus) ?? return None
+    menus: app_menu_bar_make(held.value.menus) !! return None
     loop menu in menus {
         loop item in menu.items {
             if !item.enabled || item.kind == .Separator || item.kind == .Notice -> skip
@@ -7230,7 +7230,7 @@ priv app_menu_bar_keyed: fn(frame: ui.Frame, key: Key) -> MenuItem? Never! {
     None
 }
 
-priv app_menu_bar_make: fn(menus: fn() -> [Menu] Notice!) -> [Menu] Notice! { menus()? }
+priv app_menu_bar_make: fn(menus: fn() -> [Menu] Notice!) -> [Menu] Notice! { menus()! }
 
 // Keeps a notice that the menu bar couldn't be kept, and why.
 priv app_menu_bar_lost: fn(why: String) Never! {
@@ -7333,8 +7333,8 @@ priv app_window_watch: fn(waker: ^^sys.Fd?) -[Env, Time.Wait]> Never! {
 // a wake.
 priv app_window_relay: fn(changes: Receiver<Int>, waker: sys.Fd) -[Env, Time.Wait]> Never! {
     loop {
-        _: changes.receive() ?? return
-        _: waker.write([U8]{1}, 0) ?? 0
+        _: changes.receive() !! return
+        _: waker.write([U8]{1}, 0) !! 0
     }
 }
 
@@ -7419,7 +7419,7 @@ priv app_window_copied: fn(text: String, shared: Bool) -> Bool Never! {
 // Puts `text` on the clipboard through `window`; whether it did. A copy the
 // display server refuses keeps a notice.
 priv app_window_put_copy: fn(window: ui.Window, text: String) -[Net, Time]> Bool Never! {
-    window.set_clipboard_text(text) ?? {
+    window.set_clipboard_text(text) !! {
         __keep_notice(Notice{text: "Couldn't copy to the clipboard.", detail_text: "Couldn't copy: {err}"})
         return false
     }
@@ -7437,7 +7437,7 @@ priv app_window_paste: fn() -[Env, Net, Time]> String? Never! {
         __keep_notice(Notice{text: "Couldn't paste: the app has no window open"})
         return None
     }
-    answer.receive() ?? return None
+    answer.receive() !! return None
 }
 
 // The window, and whether this task is the one its frames run in.
@@ -7462,7 +7462,7 @@ priv app_window_ask_paste: fn() -> Receiver<String?>? Never! {
 // The clipboard's text through `window`; None when it holds none. A read
 // that fails keeps a notice and gives None.
 priv app_window_clipboard: fn(window: ui.Window) -[Env, Net, Time]> String? Never! {
-    text: window.clipboard_text() ?? {
+    text: window.clipboard_text() !! {
         __keep_notice(Notice{text: "Couldn't paste from the clipboard.", detail_text: "Couldn't paste: {err}"})
         return None
     }
@@ -7514,7 +7514,7 @@ priv app_window_rouse: fn(wake: ^AppWindowWake) Never! {
 }
 
 // Sends a wake to the window's relay (`app_window_relay`).
-priv app_window_send: fn(wake: Sender<Int>) Err! { wake.send(1)? }
+priv app_window_send: fn(wake: Sender<Int>) Err! { wake.send(1)! }
 
 // Whether one of the bindings `ids` is route data of the screen open now.
 priv app_graph_shows: fn(ids: [Int]) -> Bool Never! {
@@ -7691,30 +7691,30 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] Never! {
 
 #Test("a picked file has its name, size and media, and reads whole, as text and a part at a time") {
     folder: "{sys.temp_dir()}/jet-picked-{sys.getpid()}"
-    files.create_dir_all(folder) ?? panic("folder: {err}")
+    files.create_dir_all(folder) !! panic("folder: {err}")
     path: "{folder}/tasks 1.csv"
-    files.write(path, "title,notes\nGate repair,hinge\n") ?? panic("write: {err}")
+    files.write(path, "title,notes\nGate repair,hinge\n") !! panic("write: {err}")
     assert_eq(app_chosen_path("file://{folder}/tasks%201.csv"), Val(path.copy()))
     assert_eq(app_chosen_path("https://example.com/tasks.csv"), String?{None})
-    file: app_picked(path) ?? panic("picked: {err}")
+    file: app_picked(path) !! panic("picked: {err}")
     assert_eq(file.name, "tasks 1.csv")
     assert_eq(file.bytes, 30)
     assert_eq(file.media, Val(Media.Text))
-    assert_eq(file.text() ?? panic("text: {err}"), "title,notes\nGate repair,hinge\n")
-    assert_eq(file.read() ?? panic("read: {err}"), "title,notes\nGate repair,hinge\n".bytes())
-    ^parts: file.stream() ?? panic("stream: {err}")
-    assert_eq(parts.read_bytes(12) ?? panic("part: {err}"), "title,notes\n".bytes())
-    assert_eq(parts.read_bytes(100) ?? panic("rest: {err}"), "Gate repair,hinge\n".bytes())
-    assert_eq(parts.read_bytes(100) ?? panic("end: {err}"), [U8]{})
-    files.remove_all(folder) ?? panic("clean: {err}")
+    assert_eq(file.text() !! panic("text: {err}"), "title,notes\nGate repair,hinge\n")
+    assert_eq(file.read() !! panic("read: {err}"), "title,notes\nGate repair,hinge\n".bytes())
+    ^parts: file.stream() !! panic("stream: {err}")
+    assert_eq(parts.read_bytes(12) !! panic("part: {err}"), "title,notes\n".bytes())
+    assert_eq(parts.read_bytes(100) !! panic("rest: {err}"), "Gate repair,hinge\n".bytes())
+    assert_eq(parts.read_bytes(100) !! panic("end: {err}"), [U8]{})
+    files.remove_all(folder) !! panic("clean: {err}")
 }
 
 #Test("a drop on a window's body that takes files gives its handler the local files of its kinds once, in order") {
     folder: "{sys.temp_dir()}/jet-dropped-{sys.getpid()}"
-    files.create_dir_all(folder) ?? panic("folder: {err}")
-    files.write("{folder}/tasks 1.csv", "id,title\n1,Fix the gate\n") ?? panic("write: {err}")
-    files.write("{folder}/BOARD.CSV", "id\n") ?? panic("write: {err}")
-    files.write("{folder}/notes.txt", "notes\n") ?? panic("write: {err}")
+    files.create_dir_all(folder) !! panic("folder: {err}")
+    files.write("{folder}/tasks 1.csv", "id,title\n1,Fix the gate\n") !! panic("write: {err}")
+    files.write("{folder}/BOARD.CSV", "id\n") !! panic("write: {err}")
+    files.write("{folder}/notes.txt", "notes\n") !! panic("write: {err}")
     app_drops_clear()
     _: drop_files(
         ui.box([UINode]{}),
@@ -7737,7 +7737,7 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] Never! {
     app_window_drop(2, items)
     assert_eq(notices().len(), before + 1)
     app_drops_clear()
-    files.remove_all(folder) ?? panic("clean: {err}")
+    files.remove_all(folder) !! panic("clean: {err}")
 }
 
 #Test("a native window's click, typing and drop run their handlers through the runtime once each") {
@@ -7747,7 +7747,7 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] Never! {
         [ui.UIEvent]{.PointerMove{x: 1, y: 0}, .PointerDown(.Left), .Text("c")},
         [ui.UIEvent]{.Drop{x: 1, y: 0, items: [UIDropItem]{.Text{value: "dropped"}, .URI{value: "https://example.test/"}}}},
     }
-    window: ui.headless(width: 40, height: 24, script: script) ?? panic("headless: {err}")
+    window: ui.headless(width: 40, height: 24, script: script) !! panic("headless: {err}")
     seen: Shared{AppHandlerRows{rows: [String]{}}}
     ^tree: ui.box(
         [
@@ -7787,20 +7787,20 @@ priv AppHandlerRows: struct {
     assert_eq(app_folder_path("doc:4f2a/Exports", ""), String?{None})
     assert_eq(app_folder_path("Exports", "/run/user/1000"), String?{None})
     folder: "{sys.temp_dir()}/jet-folder-{sys.getpid()}"
-    files.create_dir_all("{folder}/Exports") ?? panic("folder: {err}")
+    files.create_dir_all("{folder}/Exports") !! panic("folder: {err}")
     assert(kept_folder("exports") == PickedFolder?{None}, "nothing is kept under a new key")
     PickedFolder{name: "Exports", source: .Path("{folder}/Exports")}.keep("exports")
     kept: kept_folder("exports") ?? panic("the folder kept as `exports` is found")
     assert_eq(kept.name, "Exports")
-    kept.write("board.csv", "title\nFix the gate\n".bytes()) ?? panic("write: {err}")
+    kept.write("board.csv", "title\nFix the gate\n".bytes()) !! panic("write: {err}")
     ^refused: false
     if kept.write("../board.csv", [U8]{}) == .Err(_) -> refused = true
     assert(refused, "a name with a `/` would leave the folder")
-    listed: kept.files() ?? panic("files: {err}")
+    listed: kept.files() !! panic("files: {err}")
     assert_eq(listed.len(), 1)
     assert_eq(listed[0].name, "board.csv")
     assert_eq(listed[0].bytes, 19)
-    files.remove_all(folder) ?? panic("clean: {err}")
+    files.remove_all(folder) !! panic("clean: {err}")
     assert(kept_folder("exports") == PickedFolder?{None}, "a folder that is gone is not found")
 }
 
@@ -7816,12 +7816,12 @@ priv app_photo_name: fn() -> String Never! {
 priv app_photo: fn() -[Env, Exec, FS, Time]> PickedFile? Never! {
     name: app_photo_name()
     folder: "{sys.temp_dir()}/jet-photos-{sys.getpid()}"
-    files.create_dir_all(folder) ?? return None
+    files.create_dir_all(folder) !! return None
     path: "{folder}/{name}"
     argv: [String]{"gst-launch-1.0", "-q", "pipewiresrc", "num-buffers={PHOTO_FRAMES}", "!", "videoconvert", "!", "jpegenc", "!", "multifilesink", "location={path}"}
-    ran: process.cmd(argv).timeout(30s).run() ?? return None
+    ran: process.cmd(argv).timeout(30s).run() !! return None
     if ran.code != 0 -> return None
-    photo: files.read_bytes(path) ?? return None
+    photo: files.read_bytes(path) !! return None
     if photo.len() == 0 -> return None
     Val(PickedFile{name: name, bytes: photo.len(), media: Val(Media.Image), source: .Path(path)})
 }
@@ -7851,16 +7851,16 @@ priv app_photo: fn() -[Env, Exec, FS, Time]> PickedFile? Never! {
 priv graph_post: fn(path: String, key: String, body: String) -[Time]> String CallError! {
     endpoint: graph_endpoint(path) ?? return Err(.Unreachable("no service the app graph mounts answers `{path}`"))
     answer: endpoint.answer ?? return Err(.SignedOut)
-    tree: live_json.parse(body) ?? return Err(.Invalid([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
+    tree: live_json.parse(body) !! return Err(.Invalid([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
     ^account: ""
     if maybe_caller() == .Val(who) -> account = who.raw()
     asked: CallRequest{account: account, key: key, at: time.now_utc().to_timestamp()}
     held: answer.guard_read()
     loop _ in 0..<transactions.attempts() {
-        call: transactions.begin() ?? return graph_answered(graph_run(held.value.run, tree))?
+        call: transactions.begin() ?? return graph_answered(graph_run(held.value.run, tree))!
         transactions.ask(call, asked.copy())
         ^failed: CallError?{None}
-        given: graph_run(held.value.run, tree) ?? {
+        given: graph_run(held.value.run, tree) !! {
             failed = Val(CallError.Invalid(err))
             ""
         }
@@ -7880,7 +7880,7 @@ priv graph_post: fn(path: String, key: String, body: String) -[Time]> String Cal
 
 // Runs a mounted method's call, `run`, with the arguments `tree`.
 priv graph_run: fn(run: fn(RemoteArgs) -> String [FieldError]!, tree: Dyn) -> String [FieldError]! {
-    run(RemoteArgs{tree: tree.copy()})?
+    run(RemoteArgs{tree: tree.copy()})!
 }
 
 // The endpoint at `path` of a service the graph mounts.
@@ -7920,7 +7920,7 @@ priv route_test_open: fn(graph: App, fields: [String:String]) -[Net, FS.Read]> U
     graph: new("Crew").__api<RouteTestService>("/api", "app.RouteTestService", 1000000).__remote_public(
         "app.RouteTestService/greet",
         fn(args: RemoteArgs) {
-            name: args.__take<String>(0) ?? return Err(err)
+            name: args.__take<String>(0) !! return Err(err)
             Ok(args.__reply_value<String>("hello {name}"))
         },
         0,
@@ -7950,7 +7950,7 @@ priv route_test_open: fn(graph: App, fields: [String:String]) -[Net, FS.Read]> U
     opened: graph.__open(screens[0], [String:String]{"project": "p1", "q": "mine"}) ?? panic("the board opens at its address")
     assert_eq(opened.__html(), "<p>p1 &lt;mine&gt;</p>")
     // A view calls the graph's Remote of a service it mounts in this process.
-    assert_eq(remote_post("app.RouteTestService", true, "greet", [String]{"\"p1\""}) ?? "{err}", "{{\"ok\":\"hello p1\"}}")
+    assert_eq(remote_post("app.RouteTestService", true, "greet", [String]{"\"p1\""}) !! "{err}", "{{\"ok\":\"hello p1\"}}")
     assert(graph.__open(screens[0], [String:String]{"q": "mine"}) == None)
     // `go` makes a screen the current one.
     assert_eq(App.__current<RouteTestBoard>("app.RouteTestBoard", fn(at: App, fields: [String:String]) { at.__address_state<RouteTestBoard>([String]{"project", "q"}, [String?]{at.__address_json<String>(fields, "project"), at.__address_json<String>(fields, "q")}) }) == None, true)
@@ -8210,7 +8210,7 @@ Blobs: struct {
     // only if the call that keeps it commits: a call that rolls back leaves
     // none, and a retry keeps the staged file again.
     keep: fn(self, file: Upload, allow: [Media]) -[FS.Write]> Blob BlobError! {
-        blobs_keep(self.name, file, allow)?
+        blobs_keep(self.name, file, allow)!
     }
 }
 
@@ -8308,10 +8308,10 @@ priv file_done: fn(status: Int) -> builtin.FileDone Never! {
 // Stages an empty file for a request whose body the server is about to
 // read, and gives its name.
 priv uploads_open: fn() -[FS.Write]> builtin.FileDone Never! {
-    files.create_dir_all(UPLOAD_STAGING) ?? return file_done(500)
+    files.create_dir_all(UPLOAD_STAGING) !! return file_done(500)
     name: blob_id()
     path: "{UPLOAD_STAGING}/{name}"
-    files.write_bytes(path, [U8]{}) ?? return file_done(500)
+    files.write_bytes(path, [U8]{}) !! return file_done(500)
     staged: StagedUpload{task: tasks.current_task(), path: path, bytes: 0, head: [U8]{}, kept: [KeptBlob]{}, refused: false}
     ^held: BLOBS.guard_edit()
     held.value.staged.push(staged)
@@ -8323,9 +8323,9 @@ priv uploads_open: fn() -[FS.Write]> builtin.FileDone Never! {
 priv uploads_write: fn(name: String, piece: [U8]) -[FS.Write]> builtin.FileDone Never! {
     if !blob_id_valid(name) -> return file_done(404)
     path: "{UPLOAD_STAGING}/{name}"
-    ^writer: files.append(path) ?? return file_done(500)
-    writer.write_bytes(piece) ?? return file_done(500)
-    writer.flush() ?? return file_done(500)
+    ^writer: files.append(path) !! return file_done(500)
+    writer.write_bytes(piece) !! return file_done(500)
+    writer.flush() !! return file_done(500)
     ^held: BLOBS.guard_edit()
     loop index in 0..<held.value.staged.len() {
         if held.value.staged[index].path == path {
@@ -8376,7 +8376,7 @@ priv uploads_clean: fn() -[FS]> Never! {
         return
     }
     held.value.cleaned = true
-    left: files.list_dir(UPLOAD_STAGING) ?? return
+    left: files.list_dir(UPLOAD_STAGING) !! return
     loop entry in left {
         if !entry.is_dir {
             files.remove(entry.path).drop("a staged file that can't be removed waits for the next start")
@@ -8465,10 +8465,10 @@ priv blobs_keep: fn(store: String, file: Upload, allow: [Media]) -[FS.Write]> Bl
         uploads_refused(me)
         return Err(.WrongType)
     }
-    files.create_dir_all(store) ?? return Err(.Storage("the blob store `{store}` can't be made: {err}"))
+    files.create_dir_all(store) !! return Err(.Storage("the blob store `{store}` can't be made: {err}"))
     id: blob_id()
     path: "{store}/{id}"
-    files.hard_link(staged.path, path) ?? return Err(.Storage("the upload can't be kept in `{store}`: {err}"))
+    files.hard_link(staged.path, path) !! return Err(.Storage("the upload can't be kept in `{store}`: {err}"))
     uploads_kept(me, path)
     Ok(Blob{id: BlobID.from_string(id), media: media, bytes: staged.bytes})
 }
@@ -8559,7 +8559,7 @@ priv blob_byte: fn(head: [U8], at: Int) -> Int Never! { Int{head[at]} }
 priv blobs_serve: fn(id: String) -[FS.Read, DB.Read]> builtin.FileDone Never! {
     if !blob_id_valid(id) || !blobs_admitted(id) -> return file_done(404)
     loop store in blob_stores() {
-        body: files.read_bytes("{store}/{id}") ?? skip
+        body: files.read_bytes("{store}/{id}") !! skip
         kind: blob_type(blob_head(body), body.len())
         return builtin.FileDone{status: 200, body: body, media: if kind == "" -> "application/octet-stream" else -> kind}
     }
@@ -8641,17 +8641,17 @@ priv RemoteArgs: struct {
 
     // The argument at `index`, decoded as the method's parameter type.
     __take: fn<T: Decode>(self, index: Int) -> T [FieldError]! {
-        live_json.at<T>(self.tree, "/{index}")?
+        live_json.at<T>(self.tree, "/{index}")!
     }
 
     // The reply of a call that failed: `{"err": error}`.
     __reply_err: fn<E: Encode>(self, error: E) -> String Never! {
-        "{{\"err\":{live_json.to_string<E>(error) ?? "null"}}}"
+        "{{\"err\":{live_json.to_string<E>(error) !! "null"}}}"
     }
 
     // The reply of a call that gave `value`: `{"ok": value}`.
     __reply_value: fn<R: Encode>(self, value: R) -> String Never! {
-        "{{\"ok\":{live_json.to_string<R>(value) ?? "null"}}}"
+        "{{\"ok\":{live_json.to_string<R>(value) !! "null"}}}"
     }
 
     // The reply of a call whose method answers nothing: `{"ok": null}`.
@@ -9057,8 +9057,8 @@ priv job_done: fn(outbox: Shared<CallOutbox>, key: String) -> String Never! {
 
 // What `run` replies to the encoded arguments `args`.
 priv job_reply: fn(run: fn(RemoteArgs) -> String [FieldError]!, args: String) -> String Never! {
-    tree: live_json.parse(args) ?? return "{{\"err\":\"the job's arguments are not JSON\"}}"
-    run(RemoteArgs{tree: tree}) ?? "{{\"err\":\"the job's arguments don't decode\"}}"
+    tree: live_json.parse(args) !! return "{{\"err\":\"the job's arguments are not JSON\"}}"
+    run(RemoteArgs{tree: tree}) !! "{{\"err\":\"the job's arguments don't decode\"}}"
 }
 
 // A running schedule owned by a served App until that App's server stops.
@@ -9274,7 +9274,7 @@ priv cron_number: fn(text: String) -> Int? {
         n: Int{byte}
         if n < 48 || n > 57 -> return None
     }
-    Val(Int.parse(text) ?? return None)
+    Val(Int.parse(text) !! return None)
 }
 
 // Whether `line` allows day `day` (since the Unix epoch): its month, and its
@@ -9770,11 +9770,11 @@ priv live_current: fn(id: Int, now: Int) -> LiveCurrent {
 
 priv live_value_state: fn<T: [Encode, Decode], E: [Encode, Decode]>(text: String) -> Loadable<T, E>? {
     if text.starts_with("ok:") {
-        value: live_json.decode<T>(text.slice(3, text.len())) ?? return None
+        value: live_json.decode<T>(text.slice(3, text.len())) !! return None
         return Val(Loadable.Loaded(value))
     }
     if !text.starts_with("err:") -> return None
-    reason: live_json.decode<E>(text.slice(4, text.len())) ?? return None
+    reason: live_json.decode<E>(text.slice(4, text.len())) !! return None
     Val(Loadable.Failed(reason))
 }
 
@@ -9963,23 +9963,23 @@ priv live_decode: fn(raw: [U8]) -> LiveRegistry? {
     }
     fields: live_fields(raw) ?? return None
     if fields.len() < 8 || (fields.len() - 8) % 12 != 0 -> return None
-    next_id: Int.parse(fields[0]) ?? return None
-    invalidations: Int.parse(fields[1]) ?? return None
-    changes: Int.parse(fields[2]) ?? return None
-    evictions: Int.parse(fields[3]) ?? return None
-    ws_pushes: Int.parse(fields[4]) ?? return None
-    capped: Int.parse(fields[5]) ?? return None
-    window_ns: Int.parse(fields[6]) ?? return None
-    window_runs: Int.parse(fields[7]) ?? return None
+    next_id: Int.parse(fields[0]) !! return None
+    invalidations: Int.parse(fields[1]) !! return None
+    changes: Int.parse(fields[2]) !! return None
+    evictions: Int.parse(fields[3]) !! return None
+    ws_pushes: Int.parse(fields[4]) !! return None
+    capped: Int.parse(fields[5]) !! return None
+    window_ns: Int.parse(fields[6]) !! return None
+    window_runs: Int.parse(fields[7]) !! return None
     ^records: [LiveRecord]{}
     ^at: 8
     loop at < fields.len() {
-        id: Int.parse(fields[at]) ?? return None
-        generation: Int.parse(fields[at + 5]) ?? return None
-        overtaken: Int.parse(fields[at + 6]) ?? return None
-        held_ns: Int.parse(fields[at + 7]) ?? return None
-        every_ns: Int.parse(fields[at + 8]) ?? return None
-        ran_ns: Int.parse(fields[at + 9]) ?? return None
+        id: Int.parse(fields[at]) !! return None
+        generation: Int.parse(fields[at + 5]) !! return None
+        overtaken: Int.parse(fields[at + 6]) !! return None
+        held_ns: Int.parse(fields[at + 7]) !! return None
+        every_ns: Int.parse(fields[at + 8]) !! return None
+        ran_ns: Int.parse(fields[at + 9]) !! return None
         reads: if fields[at + 10] == "" -> [String]{} else -> fields[at + 10].split("\n").to_list()
         records.push(LiveRecord{id: id, source: fields[at + 1], key: fields[at + 2], value: fields[at + 3], dirty: fields[at + 4] == "1", generation: generation, overtaken: overtaken, held_ns: held_ns, every_ns: every_ns, ran_ns: ran_ns, reads: reads, caller: fields[at + 11]})
         at += 12
@@ -10002,7 +10002,7 @@ priv live_fields: fn(raw: [U8]) -> [String]? {
             length = length * 10 + n - 48
         }
         if at + length > raw.len() -> return None
-        fields.push(String.from_bytes(raw.slice(at, at + length)) ?? return None)
+        fields.push(String.from_bytes(raw.slice(at, at + length)) !! return None)
         at += length
     }
     Val(fields)
@@ -10071,7 +10071,7 @@ priv SyncSession: struct {
 priv sync_session_decode: fn(value: String) -> SyncSession? {
     cut: value.partition(":")
     if cut.sep == "" -> return None
-    generation: Int.parse(cut.head) ?? return None
+    generation: Int.parse(cut.head) !! return None
     Val(SyncSession{generation: generation, document: cut.tail})
 }
 
@@ -10258,7 +10258,7 @@ priv sync_count_parse: fn(text: String, sign: String) -> Int? {
         n: Int{byte}
         if n < 48 || n > 57 -> return None
     }
-    Val(Int.parse(digits) ?? return None)
+    Val(Int.parse(digits) !! return None)
 }
 
 priv sync_document_body: fn(value: String, prefix: String) -> String? {

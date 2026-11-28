@@ -109,10 +109,10 @@ parse_pbkdf2_params: fn(data: [U8], params: asn1.ASN1Buf) -> PBKDF2Params PBEErr
     }
     ^p: params.p
     end: params.p + params.len
-    salt_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OCTET_STRING) ?? return Err(.InvalidFormat(Val(err)))
+    salt_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidFormat(Val(err)))
     salt: cipher.bytes_of(data, p, salt_len)
     p += salt_len
-    iterations: asn1.get_int(data, ^p, end) ?? return Err(.InvalidFormat(Val(err)))
+    iterations: asn1.get_int(data, ^p, end) !! return Err(.InvalidFormat(Val(err)))
     if p == end -> return Ok(PBKDF2Params{salt: salt, iterations: iterations, md: .SHA1})
     // keyLength is OPTIONAL: another tag leaves the cursor where it was.
     if asn1.get_int(data, ^p, end) == {
@@ -121,8 +121,8 @@ parse_pbkdf2_params: fn(data: [U8], params: asn1.ASN1Buf) -> PBKDF2Params PBEErr
         .Err(e) -> return Err(.InvalidFormat(Val(e)))
     }
     if p == end -> return Ok(PBKDF2Params{salt: salt, iterations: iterations, md: .SHA1})
-    prf: asn1.get_alg_null(data, ^p, end) ?? return Err(.InvalidFormat(Val(err)))
-    md: oids.md_hmac(data, prf) ?? return Err(.FeatureUnavailable)
+    prf: asn1.get_alg_null(data, ^p, end) !! return Err(.InvalidFormat(Val(err)))
+    md: oids.md_hmac(data, prf) !! return Err(.FeatureUnavailable)
     if p != end -> return Err(.InvalidFormat(Val(.LengthMismatch)))
     Ok(PBKDF2Params{salt: salt, iterations: iterations, md: md})
 }
@@ -148,17 +148,17 @@ pbes2: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperation, pa
     }
     ^p: params.p
     end: params.p + params.len
-    kdf: asn1.get_alg(data, ^p, end) ?? return Err(.InvalidFormat(Val(err)))
+    kdf: asn1.get_alg(data, ^p, end) !! return Err(.InvalidFormat(Val(err)))
     // PBKDF2 is the only key derivation.
     if !oids.is(oids.OID_PKCS5_PBKDF2, data, kdf.alg) -> return Err(.FeatureUnavailable)
-    kdf_params: parse_pbkdf2_params(data, kdf.params)?
-    enc: asn1.get_alg(data, ^p, end) ?? return Err(.InvalidFormat(Val(err)))
+    kdf_params: parse_pbkdf2_params(data, kdf.params)!
+    enc: asn1.get_alg(data, ^p, end) !! return Err(.InvalidFormat(Val(err)))
     info: pbes2_cipher(data, enc.alg) ?? return Err(.FeatureUnavailable)
     if enc.params.tag_id != asn1.ASN1_OCTET_STRING || enc.params.len != info.iv_size {
         return Err(.InvalidFormat(None))
     }
     iv: cipher.bytes_of(data, enc.params.p, enc.params.len)
-    ^key: pbkdf2_hmac(kdf_params.md, password, kdf_params.salt, kdf_params.iterations, info.key_bits /% 8)?
+    ^key: pbkdf2_hmac(kdf_params.md, password, kdf_params.salt, kdf_params.iterations, info.key_bits /% 8)!
     ^ctx: layer.cipher_setup(info)
     if layer.cipher_setkey(^ctx, key, operation) == {
         .Ok(_) -> { core.crypto.wipe(^key) }
@@ -167,8 +167,8 @@ pbes2: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperation, pa
             return Err(.Cipher(e))
         }
     }
-    layer.cipher_set_padding_mode(^ctx, .PKCS7)?
-    out: layer.cipher_crypt(^ctx, iv, input) ?? return Err(.PasswordMismatch)
+    layer.cipher_set_padding_mode(^ctx, .PKCS7)!
+    out: layer.cipher_crypt(^ctx, iv, input) !! return Err(.PasswordMismatch)
     Ok(out)
 }
 
@@ -186,7 +186,7 @@ pbes2: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperation, pa
         [U8]{0x56, 0xfa, 0x6a, 0xa7, 0x55, 0x48, 0x09, 0x9d, 0xcc, 0x37, 0xd7, 0xf0, 0x34, 0x25, 0xe0, 0xc3},
     }
     loop i in 0..<5 {
-        key: pbkdf2_hmac(.SHA1, passwords[i], salts[i], counts[i], lengths[i]) ?? panic("PBKDF2")
+        key: pbkdf2_hmac(.SHA1, passwords[i], salts[i], counts[i], lengths[i]) !! panic("PBKDF2")
         assert(key == keys[i])
     }
     assert(pbkdf2_hmac(.SHA1, [U8]{}, [U8]{}, -1, 20) == .Err(.BadInput))
@@ -248,9 +248,9 @@ pbes2: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperation, pa
     }
     params: asn1.ASN1Buf{tag_id: asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE, p: 0, len: der.len()}
     message: "seven or eight bytes".bytes()
-    sealed: pbes2(der, params, .Encrypt, "password".bytes(), message) ?? panic("PBES2 encrypt")
+    sealed: pbes2(der, params, .Encrypt, "password".bytes(), message) !! panic("PBES2 encrypt")
     assert(sealed.len() == 24)
-    opened: pbes2(der, params, .Decrypt, "password".bytes(), sealed) ?? panic("PBES2 decrypt")
+    opened: pbes2(der, params, .Decrypt, "password".bytes(), sealed) !! panic("PBES2 decrypt")
     assert(opened == message)
     assert(pbes2(der, asn1.ASN1Buf{tag_id: asn1.ASN1_SEQUENCE, p: 0, len: der.len()}, .Decrypt, "password".bytes(), sealed) == .Err(.InvalidFormat(Val(.UnexpectedTag))))
 }

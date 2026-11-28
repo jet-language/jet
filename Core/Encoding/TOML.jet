@@ -21,30 +21,30 @@ use {
 }
 
 parse: fn(text: String) -> Dyn EncodingError! {
-    toml_syntax.parse_document_checked(text, false)?
+    toml_syntax.parse_document_checked(text, false)!
 }
 
 /// TOML → `Dyn`, except that a key defined again keeps the later value at the
 /// first definition's position.
 parse_allow_duplicates: fn(text: String) -> Dyn EncodingError! {
-    toml_syntax.parse_document_checked(text, true)?
+    toml_syntax.parse_document_checked(text, true)!
 }
 
 decode: fn(text: String) -> Dyn EncodingError! {
-    toml_syntax.parse_document_checked(text, false)?
+    toml_syntax.parse_document_checked(text, false)!
 }
 
 // Compiler-private typed entry for `toml.decode<T>(text)`: the document's
 // tree decodes into the target, a parse failure as one root FieldError.
 #Builtin.Role(.TOMLTypedDecode) priv __decode_typed: fn<Target: Decode>(text: String) -> Target [FieldError]! {
-    tree: toml_syntax.parse_document_checked(text, false) ?? return Err([FieldError]{FieldError{path: "", reason: "invalid TOML: {err.reason}"}})
-    value: tree.decode<Target>() ?? return Err(err)
+    tree: toml_syntax.parse_document_checked(text, false) !! return Err([FieldError]{FieldError{path: "", reason: "invalid TOML: {err.reason}"}})
+    value: tree.decode<Target>() !! return Err(err)
     Ok(value)
 }
 
-loads: fn(text: String) -> Dyn EncodingError! { parse(text)? }
+loads: fn(text: String) -> Dyn EncodingError! { parse(text)! }
 
-load: fn(text: String) -> Dyn EncodingError! { parse(text)? }
+load: fn(text: String) -> Dyn EncodingError! { parse(text)! }
 
 to_string: fn<T: Encode>(value: T) -> String Never! { render_toml(value.encode()) }
 
@@ -52,8 +52,8 @@ to_string: fn<T: Encode>(value: T) -> String Never! { render_toml(value.encode()
 /// `to_string` writes it.
 ///
 /// ```jet
-/// tree: parse("port = 80") ?? panic("{err}")
-/// back: Codec.read(Codec.write(tree) ?? panic("{err}")) ?? panic("{err}")
+/// tree: parse("port = 80") !! panic("{err}")
+/// back: Codec.read(Codec.write(tree) !! panic("{err}")) !! panic("{err}")
 /// to_string(back) == to_string(tree) // => true
 /// ```
 Codec: struct {
@@ -61,8 +61,8 @@ Codec: struct {
         name: "toml",
 
         read: fn(bytes: [U8]) -> Dyn FormatError! {
-            text: String.from_bytes(bytes) ?? return Err(FormatError{format: "toml", reason: "the bytes are not UTF-8"})
-            tree: parse(text) ?? return Err(FormatError{format: "toml", reason: err.display_text()})
+            text: String.from_bytes(bytes) !! return Err(FormatError{format: "toml", reason: "the bytes are not UTF-8"})
+            tree: parse(text) !! return Err(FormatError{format: "toml", reason: err.display_text()})
             Ok(tree)
         }
 
@@ -117,11 +117,11 @@ priv toml_leaf: fn(value: Dyn) -> String Never! {
         .Int(n) -> "{n}"
         .Float(n) -> "{n:Debug}"
         .Number(text) -> text
-        .Text(s) -> json.to_string(Dyn.Text(s)) ?? panic("Text always has a JSON string representation")
+        .Text(s) -> json.to_string(Dyn.Text(s)) !! panic("Text always has a JSON string representation")
         .DateTime(_) -> value.to_text() ?? panic("DateTime always has an RFC 3339 representation")
         .Bytes(_) -> {
             text: value.to_text() ?? panic("Bytes always has a base64 representation")
-            json.to_string(Dyn.Text(text)) ?? panic("Bytes text always has a JSON string representation")
+            json.to_string(Dyn.Text(text)) !! panic("Bytes text always has a JSON string representation")
         }
         .Array(items) -> {
             ^out: "["
@@ -145,9 +145,9 @@ priv toml_leaf: fn(value: Dyn) -> String Never! {
 }
 
 #Test("the TOML format writes a table and reads it back") {
-    tree: parse("port = 80\nhost = \"a\"") ?? panic("TOML")
-    bytes: Codec.write(tree) ?? panic("write")
-    back: Codec.read(bytes) ?? panic("read")
+    tree: parse("port = 80\nhost = \"a\"") !! panic("TOML")
+    bytes: Codec.write(tree) !! panic("write")
+    back: Codec.read(bytes) !! panic("read")
     assert_eq(to_string(back), to_string(tree))
     if Codec.read([U8]{255}) == {
         .Ok(_) -> { panic("bytes that are not UTF-8 read as TOML") }
@@ -162,7 +162,7 @@ priv toml_leaf: fn(value: Dyn) -> String Never! {
 }
 
 #Test("TOML tables retain Dyn objects through dotted and array paths") {
-    tree: parse("title = \"root\"\nmeta.count = 2\n[[items]]\nname = \"first\"\n[items.detail]\nactive = true\n[[items]]\nname = \"second\"") ?? panic("TOML document")
+    tree: parse("title = \"root\"\nmeta.count = 2\n[[items]]\nname = \"first\"\n[items.detail]\nactive = true\n[[items]]\nname = \"second\"") !! panic("TOML document")
     assert_eq(tree.keys(), [String]{"title", "meta", "items"})
     meta: tree.get("meta") ?? panic("dotted table")
     assert((meta.get("count") ?? panic("dotted count")) == stream.typed_number("2"))
@@ -182,12 +182,12 @@ priv toml_leaf: fn(value: Dyn) -> String Never! {
 }
 
 #Test("TOML inline tables and canonical Dyn scalars round trip") {
-    tree: parse("value = {{ first = 1, second = 2 }}\nnumber = 1.25") ?? panic("inline TOML table")
+    tree: parse("value = {{ first = 1, second = 2 }}\nnumber = 1.25") !! panic("inline TOML table")
     inline: tree.get("value") ?? panic("inline table")
     assert_eq(inline.keys(), [String]{"first", "second"})
     assert_eq(toml_leaf(tree.get("number") ?? panic("number")), "1.25")
     assert_eq(toml_leaf(Dyn.Bytes([U8]{1, 2, 3})), "\"AQID\"")
-    stamp: parse("stamp = 2024-01-02T03:04:05Z") ?? panic("TOML date-time")
+    stamp: parse("stamp = 2024-01-02T03:04:05Z") !! panic("TOML date-time")
     assert_eq(toml_leaf(stamp.get("stamp") ?? panic("date-time")), "2024-01-02T03:04:05Z")
     if parse("value = {{ duplicate = 1, duplicate = 2 }}") == {
         .Err(_) -> {}
@@ -222,7 +222,7 @@ priv toml_leaf: fn(value: Dyn) -> String Never! {
             assert_eq(error.reason, "duplicate key `item.name` (first at line 4, column 1)")
         }
     }
-    tree: parse_allow_duplicates("port = 1\nname = \"a\"\nport = 2\nt = {{ k = 1, k = 2 }}") ?? panic("allowed TOML")
+    tree: parse_allow_duplicates("port = 1\nname = \"a\"\nport = 2\nt = {{ k = 1, k = 2 }}") !! panic("allowed TOML")
     assert_eq(tree.keys(), [String]{"port", "name", "t"})
     assert((tree.get("port") ?? panic("port")) == stream.typed_number("2"))
     assert_eq(toml_leaf(tree.get("t") ?? panic("inline table")), "{{ k = 2 }}")
@@ -255,8 +255,8 @@ priv toml_leaf: fn(value: Dyn) -> String Never! {
     """
     printed: toml_syntax.print_document(sample) ?? panic("TOML grammar print")
     _: toml_syntax.parse_document(printed, false) ?? panic("TOML printed roundtrip parse")
-    tree: parse(sample) ?? panic("TOML parse")
-    reparsed: parse(printed) ?? panic("TOML reparsed")
+    tree: parse(sample) !! panic("TOML parse")
+    reparsed: parse(printed) !! panic("TOML reparsed")
     assert_eq(to_string(tree), to_string(reparsed))
     assert((tree.get("hex") ?? panic("hex")) == stream.typed_number("3735928559"))
     assert((tree.get("oct") ?? panic("oct")) == stream.typed_number("493"))
@@ -268,7 +268,7 @@ priv toml_leaf: fn(value: Dyn) -> String Never! {
     }
     open256: "[".repeat(256)
     close256: "]".repeat(256)
-    _: parse("value = {open256}{close256}") ?? panic("256-deep TOML array must parse")
+    _: parse("value = {open256}{close256}") !! panic("256-deep TOML array must parse")
     open257: "[".repeat(257)
     close257: "]".repeat(257)
     if parse("value = {open257}{close257}") == {

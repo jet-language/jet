@@ -715,8 +715,8 @@ The explicit `core.term.print` and `core.term.eprint` operations each take one
 `-5`. `input` is every line of the program's input, a lazy `Iter<String>`:
 the lines of the files its arguments name, in order, else of standard input
 (`loop line in input { … }`). `core.term.readline(prompt)` reads one line,
-removes its trailing newline, and returns `String IOError!`; use `??` to
-handle the error. `panic` is the
+removes its trailing newline, and returns `String IOError!`; use `!!` to
+recover from the error. `panic` is the
 bug-stop builtin; `assert` and `assert_eq` are registered assertion builtins.
 Other readable aliases are `Clock`, `Instant`, `Date`, `Duration`, `Path`,
 `read_file`, `write_file`, `file_exists`, and `channel`. The comptime-gated
@@ -2256,22 +2256,31 @@ failure with any member outside the enclosing union needs a conversion.
 
 A fallible call propagates its failure to the caller: success continues with
 its payload and failure returns from the current fallible context. Every
-expression that can pass a typed `E!` failure up writes `?` (or `?(text)` to
-add one failure-context frame): `call()?`, `call()?(text)`, `call()?.member`,
-`call()?.method()`, `loop? x in source` when `Iterator.next` can fail, and
+expression that can pass a typed `E!` failure up writes `!` (or `!(text)` to
+add one failure-context frame): `call()!`, `call()!(text)`, `call()!.member`,
+`call()!.method()`, `loop? x in source` when `Iterator.next` can fail, and
 `{x:Sel?}` when a format selector can fail. A missing value never leaves a
 function by itself: it stays an ordinary `T?` value until the code handles it
-with `?.`, `??`, or a `.Val`/`.None` pattern, and reading a field of it
-directly is E0310. When a call yields an optional value and can also fail
-(`T? E!`), chaining wraps `(call()?)?.member` so `?.` stays optional chaining,
-and calling a returned function value wraps `(callee()?)(args)`.
+with `?.`, `??`, `opt?` on an optional call, name, field or element in a
+function that returns `T?` (which returns `None` early), or a `.Val`/`.None`
+pattern, and reading a field of it directly is
+E0310. When a call yields an optional value and can also fail (`T? E!`),
+`call()!?.member` passes the failure up and then chains the optional, and
+calling a returned function value wraps `(callee()!)(args)`.
+
+The two rails never share a mark. `!` and `!!` belong to a fallible `T E!`
+value; `?`, `??` and `?.` belong to an optional `T?` value. `?` or `??` on a
+fallible value, or `?.` chained straight off a fallible call, is E0403 with a
+Safe edit that writes `!`, `!!` or `!.`; `!` or `!!` on a plain optional value
+is E0403 pointing to `?` or `??`. A `T? Never!` value cannot fail and is
+handled as the optional it holds.
 
 An unmarked expression that can pass a failure up is E0434 with a Safe edit
-that writes the mark; a bare `?` on a call, loop header, or format selector
+that writes the mark; a bare `!` on a call, loop header, or format selector
 that cannot fail is L0537 with a Safe edit that removes it. A call whose
-failure is handled locally with `??` or a `.Ok`/`.Err` pattern does not
-propagate and takes no `?`. `jet fmt` writes missing `?` marks and removes
-stale `?` marks as part of normal formatting.
+failure is handled locally with `!!` or a `.Ok`/`.Err` pattern does not
+propagate and takes no `!`. `jet fmt` writes missing `!` marks and removes
+stale ones as part of normal formatting.
 
 A `T Never!` call supplies `T` in an ordinary value position, including a
 source field default evaluated by a generated codec. The codec checks the
@@ -2279,11 +2288,13 @@ default's payload type, not `Result<T, Never>`; an explicit result slot still
 retains the carrier. A value arm's expected return type does not apply to
 a loop source or an indexed assignment's owner and key.
 
-`??` is the fallback operator for an optional or fallible value. It yields the
-success payload or evaluates its right side. Its precedence is looser than
-`&&` and `||`, and the right side may be a value, `return`, `return expr`, or
-`panic(...)`. `??` is the only fallback spelling; it must produce the
-enclosing success type, otherwise the compiler reports E0405. (S35, S71)
+`??` is the fallback operator for an optional value and `!!` the recovery
+operator for a fallible value. Each yields the present or success payload or
+evaluates its right side; `!!`'s right side sees the failure as `err`. Their
+precedence is looser than `&&` and `||`, and the right side may be a value,
+`return`, `return expr`, `skip`, `break`, or `panic(...)`. The right side must
+produce the enclosing success type, otherwise the compiler reports E0405.
+(S35, S71)
 
 A chain of fallbacks groups from the right: `a ?? b ?? c` means
 `a ?? (b ?? c)`. Each fallback is tried in turn and the last one ends the
@@ -2295,7 +2306,7 @@ scheduler, stream, or foreign-boundary stops enter the shared runtime report
 boundary. Program-side runtime breaches use E3001 and the process-stop boundary
 uses exit code 70; an explicitly requested process exit keeps its requested
 code. An unhandled error returned by the entry function is rendered as a full
-report and exits 1. E3002 records the trail of `?(text)` frames, while E3003
+report and exits 1. E3002 records the trail of `!(text)` frames, while E3003
 reports an expired wait or I/O deadline. See [diagnostics.md](diagnostics.md)
 for the complete report shape and fixes. (S36)
 
@@ -2854,7 +2865,7 @@ handle: fn(id: Int, config: Shared<AppConfig>) -> String {
 run: fn() {
     config: Shared{AppConfig{name: "jet-server", hits: 0}}
     t1: task handle(1, config)
-    print(t1.join() ?? panic("task failed"))
+    print(t1.join() !! panic("task failed"))
     config.hits += 1
 }
 ```
@@ -3070,7 +3081,7 @@ through its body reaches a `return` or its end without making that call.
 `jet check` reports it as the tidy error **L0305** at the call, whether the
 function calls itself or every path leads around a cycle of such functions
 back to it. A call that may be skipped leaves a path out: one in a loop body,
-on the right of `&&` or `||`, after a `?` that may pass a failure on, or
+on the right of `&&` or `||`, after a `?` or `!` that may leave early, or
 inside a lambda.
 
 The human aliasing rule is: while something is being changed, nobody else may be
@@ -3584,7 +3595,7 @@ time names no scope and needs the bare effect.
 
 ```jet
 load: fn() -[FS.Read("assets/")]> String {
-    files.read("assets/logo.txt") ?? ""
+    files.read("assets/logo.txt") !! ""
 }
 ```
 
@@ -3750,7 +3761,7 @@ use files: core.files
 
 run: fn() {
     #FX(FS, IO) {
-        text: files.read("x") ?? ""
+        text: files.read("x") !! ""
         print(text)
     }
 }
@@ -3807,7 +3818,7 @@ So
 ```jet
 #FX(FS.Read("data/"))
 Reader: struct {
-    read: fn(self, name: String) -> String { files.read("data/{name}") ?? "refused" }
+    read: fn(self, name: String) -> String { files.read("data/{name}") !! "refused" }
 }
 ```
 
@@ -4900,7 +4911,7 @@ declares both as the consuming methods. `handle.join()` consumes the handle and
 returns `T TaskFailure!`. Calling `join()` twice is **E0121**. Dropping a bound
 `Task` without joining, using its result, or detaching it is **E0140**, whose
 text names `join` and `detach`. Every written exit counts as a drop: a
-`return` (`return Err(…)` included), a `?? return` route, and a `break` or
+`return` (`return Err(…)` included), a `?? return` or `!! return` route, and a `break` or
 `skip` that leaves the loop body the handle is bound in each report E0140 while
 the handle is unsettled. A binding whose `#SingleUse` value was already
 consumed and is then set to `None` owes nothing until it is given a value
@@ -4914,11 +4925,11 @@ does: its join reports `.Panicked(reason)` with the error's text.
 `task f()` whose call `f()` fails with a typed `T E!` (an `E` other than the
 default `Err`) and has no other expected task type is a `Task<T E!>`: the
 call's failure stays in the task's own element and never leaves the spawning
-function, so the call takes no `?` mark. Its join is `(T E!) TaskFailure!` and
+function, so the call takes no `!` mark. Its join is `(T E!) TaskFailure!` and
 matches `.Ok(.Ok(v))`, `.Ok(.Err(e))`, and `.Err(failure)` directly;
-`h.join() ?? …` or `h.join()?` settles the task rail and yields `T E!`.
+`h.join() !! …` or `h.join()!` settles the task rail and yields `T E!`.
 `task.all`, `task.race`, and `task.any` take such branches like any other. A
-call on the default `Err` route and a marked `task f()?` keep passing the
+call on the default `Err` route and a marked `task f()!` keep passing the
 failure out of the body. The example and golden output are
 `Examples/Concurrency/TaskNestedJoin.jet` and `TaskNestedJoin.out`.
 
@@ -4995,7 +5006,7 @@ at the call site:
 ```jet
 { sender: tx, receiver: rx }: channel<Int>()
 tx.send(7)
-value: rx.receive() ?? panic("channel closed")
+value: rx.receive() !! panic("channel closed")
 ```
 
 A second sender is made with `tx.copy()`; there is no combined channel value from
@@ -5003,7 +5014,7 @@ which to fetch one. `send` moves its value into the channel, and
 `receive() -> T Closed!` waits until a value arrives or all senders close.
 A send the channel refuses, because every receiver has closed or the waiting
 sender was canceled, fails with core.prelude's `SendError<T> { value: T }`,
-which hands the unsent value back: `tx.send(job) ?? retry(err.value)`. A bare
+which hands the unsent value back: `tx.send(job) !! retry(err.value)`. A bare
 send propagates it, and it converts to the default `Err` as
 `send on a closed channel` (D-SEND-ERROR1=A).
 Channel payloads must be sendable (**E1102**). `channel<T>(capacity: N)` adds a
@@ -5391,9 +5402,9 @@ while direct or transitive writes to changeable module globals report **E1101**.
 ```jet
 one: task work()
 two: task { work_again() }
-results: (task.all { work_a(), work_b() }) ?? []
-winner: (task.race { fast(), slow() }) ?? 0
-first: (task.any { read_cache(), read_network() }) ?? fallback
+results: (task.all { work_a(), work_b() }) !! []
+winner: (task.race { fast(), slow() }) !! 0
+first: (task.any { read_cache(), read_network() }) !! fallback
 ```
 
 `task.all` waits for every branch and fail-fast cancels remaining children.
@@ -5407,7 +5418,7 @@ children. The combinators consume their children and have no handle-list twin.
 results: (task.all {
     text: load_text(),
     count: count_items()
-}) ?? panic("task.all failed")
+}) !! panic("task.all failed")
 print(results.text, results.count)
 ```
 
@@ -5472,11 +5483,11 @@ a `#Task value` or `#Task ^^name` spawn with no enclosing group, and any mode
 other than `.All`, `.Race`, `.Any` or `.Group`, is **E0003**.
 
 ```jet
-both: #Task { square(3), square(4) } ?? panic("#Task failed")
-winner: #Task(.Race) { fast(), slow() } ?? 0
+both: #Task { square(3), square(4) } !! panic("#Task failed")
+winner: #Task(.Race) { fast(), slow() } !! 0
 #Task(.Group, limit: 2) {
     a: #Task square(11)
-    print(a.join() ?? 0)
+    print(a.join() !! 0)
 }
 g: #Task(.Group) {
     add_work(g, 41)
@@ -5628,7 +5639,7 @@ user-facing module and signature index. Compiler-known `core.*` namespaces
 cover file, terminal, environment, process, math, random, time, arguments,
 numeric, and encoding operations. `core.encoding` uses one `Dyn` value for
 JSON, CSV, TOML, and YAML and supports `#Codable`. Every fallible call returns
-`T E!`; handle it with `??`, a pattern test, or contextual `?(text)`. Importing
+`T E!`; pass it up with `!` or `!(text)`, or recover it with `!!` or a pattern test. Importing
 a core namespace does not by itself emit every helper: code generation keeps
 the helpers a program calls (D-CORENS1, D-CORENS-CANON1).
 
@@ -7034,7 +7045,7 @@ itself or through any call, lambda or method it reaches: file, network,
 clock, randomness, logging and the rest are E0713. Those three stay under the
 function's own denials, as anywhere else. It never
 leaves its body: a `return`, or a `break` or `skip` steering a loop outside
-it, is E0515, and a `?` or propagating call whose failure would pass out is
+it, is E0515, and a `!`, `?` or propagating call that would pass out is
 E0516. A lambda made in the body leaves only itself, and its writes to the
 state around the check are still E0517. Examples:
 [`Tests/UI/deep_check_changes_state`](../../Tests/UI/deep_check_changes_state.jet),
@@ -7046,7 +7057,7 @@ An `#Off` body, a `#run { … }` block, and a `#Pre` or `#Post` condition are
 sealed the same way: an `#Off` body is in some builds and not others, a `#run`
 block runs while building, and a contract condition is a claim checked around
 a call, so a `return`, a `break` or `next` steering a loop outside the body,
-or a failure passing out of it (a fallible call with no `??` or `or`) is E0519
+or a failure passing out of it (a fallible call with no `!!` or `or`) is E0519
 whether the body is kept or erased. A lambda made in the body leaves only
 itself. A pattern test that binds names is a condition, never a value: as a
 stored value, an argument, a field, or a returned value, `x == .Val(v)` is
@@ -8249,7 +8260,7 @@ use plugin: core.plugin
 run: fn() {
     policy: Authority.from_rights(["FS.Read(\"repo\")"])
     mathkit: plugin.load("mathkit.wasm", policy)
-    area: mathkit.scale(6.0, 7.0) ?? panic("scale failed")
+    area: mathkit.scale(6.0, 7.0) !! panic("scale failed")
     print("scale(6, 7) = {area}")
 }
 ```

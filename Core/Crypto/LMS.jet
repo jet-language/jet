@@ -263,7 +263,7 @@ lmots_verify: fn(ctx: LMOTSPublic, msg: [U8], sig: [U8]) LMSError! {
     if sig.len() < TYPE_LEN || get_u32_be(sig, 0) != lmots_code(.SHA256N32W8) {
         return Err(.VerifyFailed)
     }
-    candidate: lmots_public_key_candidate(ctx.params, msg, sig) ?? return Err(.VerifyFailed)
+    candidate: lmots_public_key_candidate(ctx.params, msg, sig) !! return Err(.VerifyFailed)
     if candidate != ctx.key -> return Err(.VerifyFailed)
 }
 
@@ -406,7 +406,7 @@ lms_verify: fn(ctx: LMSPublic, msg: [U8], sig: [U8]) LMSError! {
     if q >= LEAF_COUNT -> return Err(.VerifyFailed)
     ots_params: LMOTSParams{key_id: ctx.params.key_id.copy(), leaf_id: u32_bytes(q), kind: ctx.params.ots}
     ots_sig: cipher.bytes_of(sig, LEAF_ID_LEN, LMOTS_SIG_LEN)
-    candidate: lmots_public_key_candidate(ots_params, msg, ots_sig) ?? return Err(.VerifyFailed)
+    candidate: lmots_public_key_candidate(ots_params, msg, ots_sig) !! return Err(.VerifyFailed)
     ^node: LEAF_COUNT + q
     ^t: merkle_leaf(ctx.params.key_id, candidate, node)
     path_at: type_at + TYPE_LEN
@@ -427,8 +427,8 @@ lms_generate_private_key: fn<R: RNG>(kind: LMSType, ots: LMOTSType, rng: ^R, see
     ^ots_private: [LMOTSPrivate]{}
     ^ots_public: [LMOTSPublic]{}
     loop leaf in 0..<LEAF_COUNT {
-        private: lmots_generate_private_key(ots, key_id, leaf, seed)?
-        public: lmots_calculate_public_key(private)?
+        private: lmots_generate_private_key(ots, key_id, leaf, seed)!
+        public: lmots_calculate_public_key(private)!
         ots_private.push(private)
         ots_public.push(public)
     }
@@ -464,7 +464,7 @@ lms_sign: fn<R: RNG>(ctx: ^LMSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
     if ctx.next_leaf >= LEAF_COUNT -> return Err(.OutOfPrivateKeys)
     q: ctx.next_leaf
     ctx.next_leaf += 1
-    ots_sig: lmots_sign(^ctx.ots_private[q], ^rng, msg)?
+    ots_sig: lmots_sign(^ctx.ots_private[q], ^rng, msg)!
     ^sig: u32_bytes(q)
     put_all(^sig, ots_sig)
     push_u32_be(^sig, lms_code(ctx.params.kind))
@@ -479,15 +479,15 @@ lms_sign: fn<R: RNG>(ctx: ^LMSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
 
 #Test("An LM-OTS key signs once, its signature verifies, and a changed message fails") {
     key_id: [U8]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-    ^private: lmots_generate_private_key(.SHA256N32W8, key_id, 7, "Lms.jet seed".bytes()) ?? panic("generate")
-    public: lmots_calculate_public_key(private) ?? panic("public")
+    ^private: lmots_generate_private_key(.SHA256N32W8, key_id, 7, "Lms.jet seed".bytes()) !! panic("generate")
+    public: lmots_calculate_public_key(private) !! panic("public")
     assert(lmots_export_public_key(public).len() == LMOTS_PUBLIC_KEY_LEN)
-    assert((lmots_import_public_key(lmots_export_public_key(public)) ?? panic("import")).key == public.key)
+    assert((lmots_import_public_key(lmots_export_public_key(public)) !! panic("import")).key == public.key)
     ^rng: hashes.hash_start(.SHA256)
     hashes.hash_update(rng, "randomizer".bytes())
     c: hashes.hash_finish(rng)
     ^fixed: FixedRNG{bytes: c}
-    sig: lmots_sign(private, fixed, "message".bytes()) ?? panic("sign")
+    sig: lmots_sign(private, fixed, "message".bytes()) !! panic("sign")
     assert(sig.len() == LMOTS_SIG_LEN)
     if lmots_verify(public, "message".bytes(), sig) == .Err(_) {
         panic("The signature does not verify")
@@ -556,7 +556,7 @@ lms_sign: fn<R: RNG>(ctx: ^LMSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
         30,
         31,
     }
-    public: lms_import_public_key(key) ?? panic("import")
+    public: lms_import_public_key(key) !! panic("import")
     assert(lms_export_public_key(public) == key)
     assert(lms_import_public_key(cipher.bytes_of(key, 0, 3)) == .Err(.BadInput))
     assert(lms_import_public_key(cipher.bytes_of(key, 0, 55)) == .Err(.BadInput))

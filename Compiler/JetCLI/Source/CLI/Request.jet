@@ -126,11 +126,11 @@ use {
 // (`keepgoing.report`).
 jet_cli_compile_request: fn(request: ^^JetDriverCompileRequest, trace_sink: JetCLITraceSink?{None}) -> JetDriverCompileResult {
     if !jet_cli_keep_going_enabled() {
-        compiled: jet_driver_compile(request)?
+        compiled: jet_driver_compile(request)!
         jet_cli_comptime_debug_trace(compiled)
         return compiled
     }
-    ^result: jet_driver_compile_keep_going(request, JetDriverKeepGoing{skip: jet_cli_control_items("keep_going_skip")})?
+    ^result: jet_driver_compile_keep_going(request, JetDriverKeepGoing{skip: jet_cli_control_items("keep_going_skip")})!
     jet_cli_comptime_debug_trace(result)
     if result.keep_going_rows.len() > 0 -> result.complete = false
     if trace_sink == .Val(sink) -> sink.begin("keepgoing.report", "", -1, -1)
@@ -145,11 +145,11 @@ jet_cli_compile_request: fn(request: ^^JetDriverCompileRequest, trace_sink: JetC
 // (Pipeline `jet_driver_lowering_inputs`), under the same keep-going collector.
 jet_cli_lowering_inputs: fn(request: ^^JetDriverCompileRequest, trace_sink: JetCLITraceSink?) -> JetDriverLoweringInputsResult {
     if !jet_cli_keep_going_enabled() {
-        lowered: jet_driver_lowering_inputs_owned(request, None)?
+        lowered: jet_driver_lowering_inputs_owned(request, None)!
         jet_cli_comptime_debug_trace(lowered.compile)
         return lowered
     }
-    ^front: jet_driver_lowering_inputs_owned(request, Val(JetDriverKeepGoing{skip: jet_cli_control_items("keep_going_skip")}))?
+    ^front: jet_driver_lowering_inputs_owned(request, Val(JetDriverKeepGoing{skip: jet_cli_control_items("keep_going_skip")}))!
     jet_cli_comptime_debug_trace(front.compile)
     if front.compile.keep_going_rows.len() > 0 -> front.compile.complete = false
     if trace_sink == .Val(sink) -> sink.begin("keepgoing.report", "", -1, -1)
@@ -182,7 +182,7 @@ jet_cli_keep_going_report: fn(rows: [String]) -> String {
     ^lines: [String]{"phase\titem\tcode\tmessage\tspan"}
     loop row in rows -> lines.push(row.copy())
     lines.push("")
-    cli_files.write(report, lines.join("\n")) ?? return "cannot write the compiler failure census: {err}"
+    cli_files.write(report, lines.join("\n")) !! return "cannot write the compiler failure census: {err}"
     ""
 }
 
@@ -247,9 +247,9 @@ jet_cli_runtime_library: fn(request: ^^JetDriverCompileRequest, prefix: String, 
     selected.release_state_aside = true
     selected.runtime_library = true
     if cli_sys.get(ENV_JET_FRONT_CORE_OBJECT_OUTPUT) == .Val(core_prefix) {
-        return jet_cli_runtime_with_core(selected, prefix, lifecycle, core_prefix, compiler_threads, trace_sink)?
+        return jet_cli_runtime_with_core(selected, prefix, lifecycle, core_prefix, compiler_threads, trace_sink)!
     }
-    alone: jet_cli_runtime_ir(jet_cli_lowering_inputs(selected, trace_sink)?, prefix, lifecycle, compiler_threads, trace_sink)?
+    alone: jet_cli_runtime_ir(jet_cli_lowering_inputs(selected, trace_sink)!, prefix, lifecycle, compiler_threads, trace_sink)!
     if alone.move() == {
         .Stopped(result) -> result
         .Built(result, library, interface_text, threads, _) -> {
@@ -284,10 +284,10 @@ jet_cli_runtime_with_core: fn(request: ^^JetDriverCompileRequest, prefix: String
     if image_carried {
         jet_cli_core_threads_send(runtime_threads, Val(jet_cli_runtime_threads_carried())).drop("a Core check that stopped reads no thread receipt")
     }
-    building: task jet_cli_core_library_built(jet_eval_native_session(JET_CLI_RUNTIME_IMAGE_FILE, JetCLICoreImageReader{arrival: arrival, carried: carried, threads: core_threads}), core_prefix, threads_arrival, core_threads, trace_sink)?
+    building: task jet_cli_core_library_built(jet_eval_native_session(JET_CLI_RUNTIME_IMAGE_FILE, JetCLICoreImageReader{arrival: arrival, carried: carried, threads: core_threads}), core_prefix, threads_arrival, core_threads, trace_sink)!
     ^checked: X64ImageFile?{None}
     compiler_threads_join()
-    runtime_ir: jet_cli_runtime_ir(jet_cli_lowering_inputs(request, trace_sink)?, prefix, lifecycle, compiler_threads, trace_sink)?
+    runtime_ir: jet_cli_runtime_ir(jet_cli_lowering_inputs(request, trace_sink)!, prefix, lifecycle, compiler_threads, trace_sink)!
     made: if runtime_ir.move() == {
         .Stopped(result) -> {
             if !image_carried {
@@ -307,7 +307,7 @@ jet_cli_runtime_with_core: fn(request: ^^JetDriverCompileRequest, prefix: String
     // Start Core interface extraction after Core is unblocked so it does not
     // contend with the critical-path runtime compile; it still completes many
     // seconds before `interfacing.join()`.
-    interfacing: task jet_cli_core_interface_made(core_prefix, core_threads, trace_sink)?
+    interfacing: task jet_cli_core_interface_made(core_prefix, core_threads, trace_sink)!
     // Run the web runtime partition and runtime metadata file writes here on
     // the main thread while `building` compiles Core IR, x64 and object in parallel,
     // then drop `deferred` (the runtime IR) immediately instead of holding it
@@ -330,7 +330,7 @@ jet_cli_runtime_with_core: fn(request: ^^JetDriverCompileRequest, prefix: String
             made_pack = pack
         }
     }
-    core: building.join() ?? {
+    core: building.join() !! {
         interfacing.detach()
         return jet_driver_compile_escaped_failure("the Core library build stopped: {compiler_threads_failure_text(err)}")
     }
@@ -356,7 +356,7 @@ jet_cli_runtime_with_core: fn(request: ^^JetDriverCompileRequest, prefix: String
             jet_cli_runtime_packed(res, prefix, made_pack, Val(core.bytes.move()), compiler_threads, trace_sink)
         }
     }
-    interface_problem: interfacing.join() ?? return jet_driver_compile_escaped_failure("the Core interface stopped: {compiler_threads_failure_text(err)}")
+    interface_problem: interfacing.join() !! return jet_driver_compile_escaped_failure("the Core interface stopped: {compiler_threads_failure_text(err)}")
     if interface_problem != "" -> return jet_driver_compile_escaped_failure(interface_problem)
     finished
 }
@@ -386,7 +386,7 @@ jet_cli_runtime_made_built: fn(result: ^^JetDriverCompileResult, library: ^^IRLi
     deferred: object.deferred.move()
     ^pack: jet_cli_runtime_pack_linked(prefix, object.bytes.move(), trace_sink) ?? return JetCLIRuntimeMade.Made{result: result.move(), object_problem: "", pack: None, deferred: deferred}
     if pack.linked.errors.len() == 0 {
-        cli_files.write_bytes(pack.path, pack.linked.bytes) ?? return JetCLIRuntimeMade.Made{result: result.move(), object_problem: "cannot write runtime pack: {err}", pack: None, deferred: None}
+        cli_files.write_bytes(pack.path, pack.linked.bytes) !! return JetCLIRuntimeMade.Made{result: result.move(), object_problem: "cannot write runtime pack: {err}", pack: None, deferred: None}
         pack.written = true
         image: pack.linked.bytes.move()
         pack.linked.bytes = [U8]{}
@@ -414,13 +414,13 @@ jet_cli_core_check_image: fn(path: String, bytes: ^^[U8], threads: CompilerThrea
 // Hands the Core check its image (jet_cli_core_check_image); an error
 // means the check is gone.
 jet_cli_core_image_send: fn(image: Sender<X64ImageFile?>, value: ^^X64ImageFile?) Err! {
-    image.send(value)?
+    image.send(value)!
 }
 
 // Hands the Core library task the runtime's thread receipt; an error means
 // the Core task is gone.
 jet_cli_core_threads_send: fn(sender: Sender<[String]?>, value: ^^[String]?) Err! {
-    sender.send(value)?
+    sender.send(value)!
 }
 
 // The runtime `result` with its pack `pack` (jet_cli_runtime_pack_linked)
@@ -468,7 +468,7 @@ jet_cli_runtime_ir: fn(front: ^^JetDriverLoweringInputsResult, prefix: String, l
     // The lifecycle list and the export and interface rows the IR build reads.
     if trace_sink == .Val(sink) -> sink.begin("runtime.inputs", "", -1, -1)
     lifecycle_path: lifecycle ?? return jet_cli_runtime_stopped("runtime packaging requires the lifecycle list")
-    lifecycle_text: cli_files.read(lifecycle_path) ?? return jet_cli_runtime_stopped("cannot read runtime lifecycle list: {err}")
+    lifecycle_text: cli_files.read(lifecycle_path) !! return jet_cli_runtime_stopped("cannot read runtime lifecycle list: {err}")
     rows: jet_cli_library_export_rows(checked)
     ^interface_rows: [RuntimeInterfaceRow]{}
     loop row in checked.c_exports {
@@ -480,18 +480,18 @@ jet_cli_runtime_ir: fn(front: ^^JetDriverLoweringInputsResult, prefix: String, l
     }
     interface_text: jet_driver_runtime_interface_file(interface_rows)
     if trace_sink == .Val(sink) -> sink.end("runtime.inputs", interface_rows.len())
-    ^built: jet_cli_library_ir(checked, rows, lifecycle_text.split("\n").to_list(), ir_opt_options(1), true, compiler_threads, trace_sink)?
+    ^built: jet_cli_library_ir(checked, rows, lifecycle_text.split("\n").to_list(), ir_opt_options(1), true, compiler_threads, trace_sink)!
     // The runtime's rows say they are the runtime's, not a program's source
     // (X64_JETLINE_RUNTIME_DIRECTORY).
     built.library.program.debug_directory = X64_JETLINE_RUNTIME_DIRECTORY
     if built.issues.len() > 0 {
-        cli_files.write("{prefix}.issues", built.issues.join("\n")) ?? return jet_cli_runtime_stopped("cannot write runtime library findings: {err}")
+        cli_files.write("{prefix}.issues", built.issues.join("\n")) !! return jet_cli_runtime_stopped("cannot write runtime library findings: {err}")
         return jet_cli_runtime_stopped("runtime library lowering failed; see {prefix}.issues")
     }
     receipt: ir_thread_exports(built.library.program, built.library.exports, [String]{})
-    cli_files.write("{prefix}.stops", built.stops.join("\n")) ?? return jet_cli_runtime_stopped("cannot write the runtime stops receipt: {err}")
-    cli_files.write("{prefix}.eval", built.eval_receipt.join("\n")) ?? return jet_cli_runtime_stopped("cannot write the runtime eval receipt: {err}")
-    cli_files.write("{prefix}.threads", receipt.join("\n")) ?? return jet_cli_runtime_stopped("cannot write runtime thread receipt: {err}")
+    cli_files.write("{prefix}.stops", built.stops.join("\n")) !! return jet_cli_runtime_stopped("cannot write the runtime stops receipt: {err}")
+    cli_files.write("{prefix}.eval", built.eval_receipt.join("\n")) !! return jet_cli_runtime_stopped("cannot write the runtime eval receipt: {err}")
+    cli_files.write("{prefix}.threads", receipt.join("\n")) !! return jet_cli_runtime_stopped("cannot write runtime thread receipt: {err}")
     JetCLIRuntimeIR.Built{result: result, library: built.library.move(), interface_text: interface_text, threads: built.threads.move(), receipt: receipt}
 }
 
@@ -582,10 +582,10 @@ jet_cli_runtime_object_emit: fn(library: ^^IRLibraryResult, interface_text: Stri
     object: ir_x64_library_object_into(^compiled, owned.exports, owned.data, true, true)
     if trace_sink == .Val(sink) -> sink.end("ir.object", object.bytes.len())
     if object.errors.len() > 0 {
-        cli_files.write("{prefix}.issues", object.errors.join("\n")) ?? return jet_cli_runtime_object_failed("cannot write runtime library findings: {err}")
+        cli_files.write("{prefix}.issues", object.errors.join("\n")) !! return jet_cli_runtime_object_failed("cannot write runtime library findings: {err}")
         return jet_cli_runtime_object_failed("runtime library lowering failed; see {prefix}.issues")
     }
-    cli_files.write_bytes("{prefix}.o", object.bytes) ?? return jet_cli_runtime_object_failed("cannot write runtime object: {err}")
+    cli_files.write_bytes("{prefix}.o", object.bytes) !! return jet_cli_runtime_object_failed("cannot write runtime object: {err}")
     owned.program = compiled.program.move()
     JetCLIRuntimeObject{bytes: object.bytes.move(), problem: "", deferred: Val(JetCLIRuntimeDeferred{library: owned.move(), interface_text: interface_text})}
 }
@@ -598,18 +598,18 @@ jet_cli_runtime_object_finish: fn(deferred: JetCLIRuntimeDeferred, prefix: Strin
         web: web_runtime_partition(deferred.library.program, deferred.library.exports, deferred.library.data)
         if trace_sink == .Val(sink) -> sink.end("runtime.web", web.bytes.len())
         if web.errors.len() > 0 {
-            cli_files.write("{prefix}.issues", web.errors.join("\n")) ?? return "cannot write runtime library findings: {err}"
+            cli_files.write("{prefix}.issues", web.errors.join("\n")) !! return "cannot write runtime library findings: {err}"
             return "the runtime's web partition failed; see {prefix}.issues"
         }
-        cli_files.write_bytes("{web_prefix}.wasm", web.bytes) ?? return "cannot write the runtime's web partition: {err}"
-        cli_files.write("{web_prefix}.wasm.tsv", web.receipt) ?? return "cannot write the runtime's web receipt: {err}"
+        cli_files.write_bytes("{web_prefix}.wasm", web.bytes) !! return "cannot write the runtime's web partition: {err}"
+        cli_files.write("{web_prefix}.wasm.tsv", web.receipt) !! return "cannot write the runtime's web receipt: {err}"
     }
     // Sorted: `jet run` binary-searches it (Host.jet jet_cli_runtime_exports_mark).
     ^symbols: loop row in deferred.library.exports -> row.symbol
     symbols.sort()
-    cli_files.write("{prefix}.exports", symbols.join("\n")) ?? return "cannot write runtime exports: {err}"
-    cli_files.write("{prefix}.abi.json", ir_export_abi_json(deferred.library.abis)) ?? return "cannot write runtime ABI: {err}"
-    cli_files.write("{prefix}.interface.jet", deferred.interface_text) ?? return "cannot write the runtime interface: {err}"
+    cli_files.write("{prefix}.exports", symbols.join("\n")) !! return "cannot write runtime exports: {err}"
+    cli_files.write("{prefix}.abi.json", ir_export_abi_json(deferred.library.abis)) !! return "cannot write runtime ABI: {err}"
+    cli_files.write("{prefix}.interface.jet", deferred.interface_text) !! return "cannot write the runtime interface: {err}"
     ""
 }
 
@@ -677,30 +677,30 @@ jet_cli_runtime_pack: fn(result: ^^JetDriverCompileResult, prefix: String, pack:
     if pack.move() == .Val(made) {
         linked: made.linked.move()
         if linked.errors.len() > 0 {
-            cli_files.write("{prefix}.pack-issues", linked.errors.join("\n")) ?? return jet_driver_compile_escaped_failure("cannot write runtime pack findings: {err}")
+            cli_files.write("{prefix}.pack-issues", linked.errors.join("\n")) !! return jet_driver_compile_escaped_failure("cannot write runtime pack findings: {err}")
             return jet_driver_compile_escaped_failure("runtime pack linking failed; see {prefix}.pack-issues")
         }
         if !made.written {
-            cli_files.write_bytes(made.path, linked.bytes) ?? return jet_driver_compile_escaped_failure("cannot write runtime pack: {err}")
+            cli_files.write_bytes(made.path, linked.bytes) !! return jet_driver_compile_escaped_failure("cannot write runtime pack: {err}")
         }
         if cli_sys.get(ENV_JET_FRONT_RUNTIME_IMAGE_OUTPUT) == .Val(image_path) {
             image: if {
                 core.move() == .Val(code) -> {
                     // The runtime object moved into the pack link; it is read
                     // back from the file the runtime build wrote.
-                    runtime_object: cli_files.read_bytes("{prefix}.o") ?? return jet_driver_compile_escaped_failure("cannot read the runtime object back: {err}")
+                    runtime_object: cli_files.read_bytes("{prefix}.o") !! return jet_driver_compile_escaped_failure("cannot read the runtime object back: {err}")
                     x64_link_runtime_image_objects([String]{"{prefix}.o", "the Core library object"}, [[U8]]{runtime_object.move(), code}, threads)
                 }
                 else -> {
-                    prelinked: if made.written -> cli_files.read_bytes(made.path) ?? return jet_driver_compile_escaped_failure("cannot read the runtime pack back: {err}") else -> linked.bytes.move()
+                    prelinked: if made.written -> cli_files.read_bytes(made.path) !! return jet_driver_compile_escaped_failure("cannot read the runtime pack back: {err}") else -> linked.bytes.move()
                     x64_link_runtime_image(made.path, prelinked.move(), threads)
                 }
             }
             if image.errors.len() > 0 {
-                cli_files.write("{prefix}.pack-issues", image.errors.join("\n")) ?? return jet_driver_compile_escaped_failure("cannot write runtime image findings: {err}")
+                cli_files.write("{prefix}.pack-issues", image.errors.join("\n")) !! return jet_driver_compile_escaped_failure("cannot write runtime image findings: {err}")
                 return jet_driver_compile_escaped_failure("runtime image linking failed; see {prefix}.pack-issues")
             }
-            cli_files.write_bytes(image_path, image.bytes) ?? return jet_driver_compile_escaped_failure("cannot write runtime image: {err}")
+            cli_files.write_bytes(image_path, image.bytes) !! return jet_driver_compile_escaped_failure("cannot write runtime image: {err}")
         }
     }
     result
@@ -730,7 +730,7 @@ jet_cli_executable_dir: fn() -[Env]> String Never! { jet_cli_parent(cli_sys.exec
 jet_cli_compiler_identity: fn() -> String? Never! {
     if cli_sys.get(JET_CLI_COMPILER_IDENTITY_ENV) == .Val(value) -> return Val(value)
     if jet_cli_identity_part() == .Val(own) -> return Val(own)
-    text: cli_files.read(jet_cli_authority_path(jet_cli_executable_dir(), JET_CLI_IDENTITY_FILE)) ?? return None
+    text: cli_files.read(jet_cli_authority_path(jet_cli_executable_dir(), JET_CLI_IDENTITY_FILE)) !! return None
     identity: text.trim()
     if identity == "" || identity.contains("\n") -> return None
     Val(identity)
@@ -775,8 +775,8 @@ jet_cli_is_toolchain: fn(directory: String) -[FS.Read]> Bool Never! {
 // compile there reads (jet_cli_named_toolchain): `jet check Core`.
 jet_cli_is_core_library: fn(directory: String) -[FS, Env]> Bool Never! {
     root: jet_cli_named_toolchain(directory) ?? return false
-    core: cli_files.realpath(jet_cli_authority_path(root, "Core")) ?? return false
-    (cli_files.realpath(directory) ?? return false) == core
+    core: cli_files.realpath(jet_cli_authority_path(root, "Core")) !! return false
+    (cli_files.realpath(directory) !! return false) == core
 }
 
 // Where the toolchain sources a tool run in `input` (a file or directory) needs come from.
@@ -794,7 +794,7 @@ jet_cli_toolchain_root: fn(input: String) -> JetCLIToolchainRoot Never! {
     if cli_sys.get(JET_CLI_TOOLCHAIN_ROOT_ENV) == .Val(root) {
         return JetCLIToolchainRoot.Found{root: root}
     }
-    start: cli_files.realpath(input) ?? input
+    start: cli_files.realpath(input) !! input
     ^current: start
     loop {
         if jet_cli_is_toolchain(current) -> return JetCLIToolchainRoot.Found{root: current}
@@ -818,7 +818,7 @@ jet_cli_toolchain_root: fn(input: String) -> JetCLIToolchainRoot Never! {
 jet_cli_named_toolchain: fn(input: String) -> String? Never! {
     if cli_sys.get(JET_CLI_TOOLCHAIN_ROOT_ENV) == .Val(root) -> return Val(root)
     ^parts: [String]{}
-    if !input.starts_with("/") -> parts.extend((cli_files.cwd() ?? ".").split("/").to_list())
+    if !input.starts_with("/") -> parts.extend((cli_files.cwd() !! ".").split("/").to_list())
     parts.extend(input.split("/").to_list())
     ^index: parts.len() - 1
     loop index > 0 {
@@ -886,11 +886,11 @@ jet_cli_source_tree: fn(directory: String) -[FS.Read]> String? Never! {
 // if one can't.
 jet_cli_source_key_walk: fn(root: String, relative: String, paths: ^[String]) -[FS.Read]> String? Never! {
     folder: jet_cli_authority_path(root, relative)
-    listed: cli_files.list_dir(folder) ?? return Val("can't list `{folder}`: {jet_cli_io_error_text(err)}")
+    listed: cli_files.list_dir(folder) !! return Val("can't list `{folder}`: {jet_cli_io_error_text(err)}")
     loop entry in listed {
         if entry.name.starts_with(".") -> skip
         path: "{relative}/{entry.name}"
-        info: cli_files.stat(jet_cli_authority_path(root, path)) ?? return Val("can't read `{path}`: {jet_cli_io_error_text(err)}")
+        info: cli_files.stat(jet_cli_authority_path(root, path)) !! return Val("can't read `{path}`: {jet_cli_io_error_text(err)}")
         if info.is_symlink || (!info.is_dir && !info.is_file) {
             return Val("`{path}` is not a file or a folder, so the source key can't name it")
         }
@@ -913,7 +913,7 @@ jet_cli_source_key_part: fn(root: String, paths: [String], start: Int, end: Int)
     ^rows: [String]{}
     loop index in start..<end {
         path: paths[index]
-        bytes: cli_files.read_bytes(jet_cli_authority_path(root, path)) ?? return {rows: rows, problem: Val("can't read `{path}`: {jet_cli_io_error_text(err)}")}
+        bytes: cli_files.read_bytes(jet_cli_authority_path(root, path)) !! return {rows: rows, problem: Val("can't read `{path}`: {jet_cli_io_error_text(err)}")}
         rows.push("{path}\t{cli_crypto.sha256(bytes).hex()}\n")
     }
     {rows: rows, problem: None}
@@ -1018,7 +1018,7 @@ jet_cli_source_read_limit: fn(budget: JetCLISourceBudget, size: Int, path: Strin
 jet_cli_replace_source_budget: fn(budget: ^JetCLISourceBudget, before: String, after: String, path: String) -> Int JetCLIReadError! {
     replacement: JetCLISourceBudget{entries: budget.entries, bytes: budget.bytes - before.count_bytes(), files: budget.files - 1}
     size: after.count_bytes()
-    _: jet_cli_source_read_limit(replacement, size, path)?
+    _: jet_cli_source_read_limit(replacement, size, path)!
     budget.bytes = replacement.bytes + size
     Ok(budget.bytes)
 }
@@ -1027,7 +1027,7 @@ jet_cli_walk_sources: fn(root: String, relative: String, depth: Int, files: ^[Je
     directory: if relative == "" -> root else -> jet_cli_authority_path(root, relative)
     ^chain: [cli_files.Directory]{}
     ^names: [String]{}
-    initial: jet_cli_hold_root_chain(directory, ^chain, ^names) ?? return Val(err.message)
+    initial: jet_cli_hold_root_chain(directory, ^chain, ^names) !! return Val(err.message)
     if jet_cli_build_read_chain_current(chain, names, initial) == .Err(problem) {
         return Val(problem.message)
     }
@@ -1042,7 +1042,7 @@ jet_cli_walk_sources: fn(root: String, relative: String, depth: Int, files: ^[Je
 
 jet_cli_walk_held_sources: fn(root: String, relative: String, depth: Int, held: cli_files.Directory, files: ^[JetDriverAuthorizedSourceFile], directories: ^[AppAuthorizedDirectory], retain_directories: Bool, budget: ^JetCLISourceBudget) -[FS]> String? Never! {
     directory: if relative == "" -> root else -> jet_cli_authority_path(root, relative)
-    listing: held.list() ?? return Val("cannot list `{directory}`: {err}")
+    listing: held.list() !! return Val("cannot list `{directory}`: {err}")
     if listing.len() > JET_CLI_MAX_SOURCE_FILES - budget.entries {
         return Val("the source walk exceeds the {JET_CLI_MAX_SOURCE_FILES}-entry bound at `{directory}`")
     }
@@ -1069,7 +1069,7 @@ jet_cli_walk_held_sources: fn(root: String, relative: String, depth: Int, held: 
             if name.ends_with(".jet") -> return Val("`{path}` has a non-Unicode source name")
             skip
         }
-        stat: held.entry_stat(name) ?? return Val("cannot inspect `{path}`: {err}")
+        stat: held.entry_stat(name) !! return Val("cannot inspect `{path}`: {err}")
         if stat.is_symlink {
             // Reference source discovery skips directory links without reading
             // them; all other links are refused before name filtering.
@@ -1078,8 +1078,8 @@ jet_cli_walk_held_sources: fn(root: String, relative: String, depth: Int, held: 
         }
         if pkg_authority_source_walk_skips(name) -> skip
         if stat.is_dir {
-            child_held: held.open_directory(name) ?? return Val("cannot open `{path}`: {err}")
-            opened: child_held.stat() ?? return Val("cannot inspect `{path}`: {err}")
+            child_held: held.open_directory(name) !! return Val("cannot open `{path}`: {err}")
+            opened: child_held.stat() !! return Val("cannot inspect `{path}`: {err}")
             if opened.id != stat.id -> return Val("`{path}` changed while it was held")
             if jet_cli_held_project_boundary(child_held) == {
                 .Ok(boundary) -> {
@@ -1093,7 +1093,7 @@ jet_cli_walk_held_sources: fn(root: String, relative: String, depth: Int, held: 
             if jet_cli_walk_held_sources(root, child, depth + 1, child_held, ^files, ^directories, retain_directories, ^budget) == .Val(problem) {
                 return Val(problem)
             }
-            current: held.entry_stat(name) ?? return Val("cannot inspect `{path}`: {err}")
+            current: held.entry_stat(name) !! return Val("cannot inspect `{path}`: {err}")
             if !current.is_dir || current.is_symlink || current.id != stat.id {
                 return Val("`{path}` changed while it was held")
             }
@@ -1101,14 +1101,14 @@ jet_cli_walk_held_sources: fn(root: String, relative: String, depth: Int, held: 
         }
         if !name.ends_with(".jet") -> skip
         if !stat.is_file -> return Val("`{path}` is not a regular file")
-        limit: jet_cli_source_read_limit(budget, stat.size, path) ?? return Val(err.message)
-        read: jet_cli_read_held_source(held, name, limit) ?? return Val("cannot read `{path}`: {err.message}")
+        limit: jet_cli_source_read_limit(budget, stat.size, path) !! return Val(err.message)
+        read: jet_cli_read_held_source(held, name, limit) !! return Val("cannot read `{path}`: {err.message}")
         budget.bytes += read.stat.size
         budget.files += 1
         if !jet_cli_build_read_same_file(stat, read.stat) {
             return Val("`{path}` changed while it was held")
         }
-        source: String.from_bytes(read.bytes.move()) ?? return Val("cannot read `{path}`: file is not valid UTF-8")
+        source: String.from_bytes(read.bytes.move()) !! return Val("cannot read `{path}`: file is not valid UTF-8")
         // A script (a `#!/...` launch line) is a standalone program wherever
         // it lives, never a member of the package around it.
         if jet_cli_is_script(source) -> skip
@@ -1143,21 +1143,21 @@ jet_cli_reach_sources: fn(root: String, entry: String, files: ^[JetDriverAuthori
         if held.contains(relative) || jet_cli_outside_walk(root, relative) -> skip
         held.push(relative.copy())
         path: jet_cli_authority_path(root, relative)
-        stat: cli_files.stat(path) ?? {
+        stat: cli_files.stat(path) !! {
             if err == .NotFound(_) -> skip
             return Err(jet_cli_read_error("cannot inspect `{path}`: {err}"))
         }
         if stat.is_symlink -> return Err(jet_cli_read_error("`{path}` is a symbolic link"))
         if stat.is_dir -> skip
         if !stat.is_file -> return Err(jet_cli_read_error("`{path}` is not a regular file"))
-        limit: jet_cli_source_read_limit(budget, stat.size, path) ?? return Err(err)
-        read: jet_cli_read_rooted_source(root, relative, limit) ?? return Err(jet_cli_read_error("cannot read `{path}`: {err.message}"))
+        limit: jet_cli_source_read_limit(budget, stat.size, path) !! return Err(err)
+        read: jet_cli_read_rooted_source(root, relative, limit) !! return Err(jet_cli_read_error("cannot read `{path}`: {err.message}"))
         if !jet_cli_build_read_same_file(stat, read.stat) {
             return Err(jet_cli_read_error("`{path}` changed while it was held"))
         }
         budget.bytes += read.stat.size
         budget.files += 1
-        source: String.from_bytes(read.bytes.move()) ?? return Err(jet_cli_read_error("cannot read `{path}`: file is not valid UTF-8"))
+        source: String.from_bytes(read.bytes.move()) !! return Err(jet_cli_read_error("cannot read `{path}`: file is not valid UTF-8"))
         // A script is a standalone program, never a source another file reaches.
         if relative != entry && jet_cli_is_script(source) -> skip
         carrier: jet_driver_inline_package(source)
@@ -1239,21 +1239,21 @@ jet_cli_held_project_boundary: fn(directory: cli_files.Directory) -[FS]> Bool Je
     loop marker in JET_CLI_PROJECT_MARKERS {
         if {
             marker == ".jet/lock" -> {
-                info: directory.entry_stat(".jet") ?? {
+                info: directory.entry_stat(".jet") !! {
                     if err == .NotFound(_) -> skip
                     return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
                 }
                 if info.is_symlink -> return Ok(true)
                 if !info.is_dir -> skip
-                nested: directory.open_directory(".jet") ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
-                lock: nested.entry_stat("lock") ?? {
+                nested: directory.open_directory(".jet") !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+                lock: nested.entry_stat("lock") !! {
                     if err == .NotFound(_) -> skip
                     return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
                 }
                 if lock.is_file || lock.is_symlink -> return Ok(true)
             }
             else -> {
-                info: directory.entry_stat(marker) ?? {
+                info: directory.entry_stat(marker) !! {
                     if err == .NotFound(_) -> skip
                     return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
                 }
@@ -1272,11 +1272,11 @@ JetCLICacheSource: struct {
 // One checked foreign-cache record under `root` (a binding or its sidecar).
 jet_cli_cache_file: fn(root: String, relative: String, budget: ^JetCLISourceBudget) -[FS]> JetCLICacheSource JetCLIReadError! {
     path: jet_cli_authority_path(root, relative)
-    stat: cli_files.stat(path) ?? return Err(jet_cli_read_error("cannot inspect `{path}`: {err}"))
+    stat: cli_files.stat(path) !! return Err(jet_cli_read_error("cannot inspect `{path}`: {err}"))
     if stat.is_symlink -> return Err(jet_cli_read_error("`{path}` is a symbolic link"))
     if !stat.is_file -> return Err(jet_cli_read_error("`{path}` is not a regular file"))
-    limit: jet_cli_source_read_limit(budget, stat.size, path)?
-    read: jet_cli_read_rooted_source(root, relative, limit) ?? return Err(jet_cli_read_error("cannot read `{path}`: {err.message}"))
+    limit: jet_cli_source_read_limit(budget, stat.size, path)!
+    read: jet_cli_read_rooted_source(root, relative, limit) !! return Err(jet_cli_read_error("cannot read `{path}`: {err.message}"))
     if !jet_cli_build_read_same_file(stat, read.stat) {
         return Err(jet_cli_read_error("`{path}` changed while it was held"))
     }
@@ -1292,19 +1292,19 @@ jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourc
     ^collected: [JetCLICacheSource]{}
     loop cache_directory in jet_driver_active_foreign_cache_directories() {
         directory: jet_cli_authority_path(root, cache_directory)
-        directory_info: cli_files.stat(directory) ?? {
+        directory_info: cli_files.stat(directory) !! {
             if err == .NotFound(_) -> skip
             return Val("cannot inspect `{directory}`: {err}")
         }
         if directory_info.is_symlink || !directory_info.is_dir {
             return Val("`{directory}` is not a real directory")
         }
-        held: jet_cli_rooted_open_root(directory) ?? return Val(err.message)
-        held_info: held.stat() ?? return Val("cannot inspect `{directory}`: {err}")
+        held: jet_cli_rooted_open_root(directory) !! return Val(err.message)
+        held_info: held.stat() !! return Val("cannot inspect `{directory}`: {err}")
         if held_info.id != directory_info.id {
             return Val("`{directory}` changed while it was held")
         }
-        entries: held.list() ?? return Val("cannot list `{directory}`: {err}")
+        entries: held.list() !! return Val("cannot list `{directory}`: {err}")
         if entries.len() > JET_CLI_MAX_SOURCE_FILES {
             return Val("cache discovery exceeds the {JET_CLI_MAX_SOURCE_FILES}-entry bound")
         }
@@ -1317,19 +1317,19 @@ jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourc
             name: entry.name
             relative: "{cache_directory}/{name}"
             path: jet_cli_authority_path(root, relative)
-            stat: held.entry_stat(name) ?? return Val("cannot inspect `{path}`: {err}")
+            stat: held.entry_stat(name) !! return Val("cannot inspect `{path}`: {err}")
             if stat.is_symlink -> return Val("`{path}` is a symbolic link")
             if !name.ends_with(".jet") -> skip
             if !stat.is_file -> return Val("`{path}` is not a regular file")
             // discover_files validates every .jet, including hidden bindings
             // and adapted views, before its caller selects generated caches.
-            ^limit: jet_cli_source_read_limit(discovery, stat.size, path) ?? return Val(err.message)
+            ^limit: jet_cli_source_read_limit(discovery, stat.size, path) !! return Val(err.message)
             adapted: name.ends_with(".adapted.jet")
             if !adapted {
-                shared_limit: jet_cli_source_read_limit(budget, stat.size, path) ?? return Val(err.message)
+                shared_limit: jet_cli_source_read_limit(budget, stat.size, path) !! return Val(err.message)
                 if shared_limit < limit -> limit = shared_limit
             }
-            read: jet_cli_read_held_source(held, name, limit) ?? return Val("cannot read `{path}`: {err.message}")
+            read: jet_cli_read_held_source(held, name, limit) !! return Val("cannot read `{path}`: {err.message}")
             if !jet_cli_build_read_same_file(stat, read.stat) {
                 return Val("`{path}` changed while it was held")
             }
@@ -1340,7 +1340,7 @@ jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourc
             budget.files += 1
             bindings.push(JetCLICacheSource{relative_path: relative, read: read})
         }
-        current: cli_files.stat(directory) ?? return Val("cannot revalidate `{directory}`: {err}")
+        current: cli_files.stat(directory) !! return Val("cannot revalidate `{directory}`: {err}")
         if !current.is_dir || current.is_symlink || current.id != held_info.id {
             return Val("`{directory}` changed while it was held")
         }
@@ -1351,11 +1351,11 @@ jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourc
             loop extension in JET_CLI_FOREIGN_CACHE_SIDECARS {
                 relative: "{stem}.{extension}"
                 path: jet_cli_authority_path(root, relative)
-                _: cli_files.stat(path) ?? {
+                _: cli_files.stat(path) !! {
                     if err == .NotFound(_) -> skip
                     return Val("cannot inspect `{path}`: {err}")
                 }
-                sidecar: jet_cli_cache_file(root, relative, ^budget) ?? return Val(err.message)
+                sidecar: jet_cli_cache_file(root, relative, ^budget) !! return Val(err.message)
                 collected.push(sidecar)
             }
             collected.push(binding)
@@ -1364,7 +1364,7 @@ jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourc
     collected.sort_by(fn(left: JetCLICacheSource, right: JetCLICacheSource) { left.relative_path <=> right.relative_path })
     loop file in collected {
         path: jet_cli_authority_path(root, file.relative_path)
-        source: String.from_bytes(file.read.bytes.move()) ?? return Val("cannot read `{path}`: file is not valid UTF-8")
+        source: String.from_bytes(file.read.bytes.move()) !! return Val("cannot read `{path}`: file is not valid UTF-8")
         caches.push(JetDriverAuthorizedSourceFile{path: path, relative_path: file.relative_path, identity: jet_cli_identity_key("file", file.read.stat), source: source})
     }
     None
@@ -1378,7 +1378,7 @@ jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourc
 jet_cli_root_dependencies: fn(root: JetDriverAuthorizedSourceRoot, entry: String) -> [String:DepSpec] Never! {
     loop file in root.files {
         if file.relative_path != "package.jet" -> skip
-        manifest: pkg_manifest_parse(file.path, file.source) ?? return [String:DepSpec]{}
+        manifest: pkg_manifest_parse(file.path, file.source) !! return [String:DepSpec]{}
         return manifest.dependencies
     }
     loop file in root.files {
@@ -1404,7 +1404,7 @@ jet_cli_inline_dependencies: fn(file: JetDriverAuthorizedSourceFile) -> [String:
         }
     }
     if inline == .Val(carrier) {
-        manifest: pkg_to_manifest(carrier.facts, file.source) ?? return Val([String:DepSpec]{})
+        manifest: pkg_to_manifest(carrier.facts, file.source) !! return Val([String:DepSpec]{})
         return Val(manifest.dependencies)
     }
     None
@@ -1427,7 +1427,7 @@ jet_cli_root_path_reach: fn(entry: String, dependencies: [String:DepSpec]) -[FS]
     loop spec in dependencies.values() {
         if spec == .Path(relative) {
             if relative.starts_with("/") -> skip
-            canonical: cli_files.realpath(jet_cli_report_path(Val(entry), relative)) ?? skip
+            canonical: cli_files.realpath(jet_cli_report_path(Val(entry), relative)) !! skip
             declared.push(canonical.copy())
             if !jet_cli_dependency_within(canonical, entry) {
                 sibling_parent: jet_cli_parent(canonical) ?? "/"
@@ -1488,7 +1488,7 @@ jet_cli_path_dependency_roots: fn(roots: ^[JetDriverAuthorizedSourceRoot], entry
             }
             if dependencies[name] == .Path(relative) {
                 path: jet_cli_report_path(Val(parent), relative)
-                canonical: cli_files.realpath(path) ?? ""
+                canonical: cli_files.realpath(path) !! ""
                 declared_by_root: !relative.starts_with("/") && canonical != "" && jet_cli_path_dependency_reachable(canonical, root_reach)
                 if index != 0 && !declared_by_root && (relative.starts_with("/") || !jet_cli_dependency_within(path, parent)) {
                     return Val(jet_cli_path_dependency_escape(name, relative, parent, color))
@@ -1519,7 +1519,7 @@ jet_cli_locked_git_root: fn(project_root: String, name: String) -[FS, Env]> Stri
         .Root | .Path(_) | .Nix(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> false
     }
     if !pinned -> return None
-    Val(cli_files.realpath(pkg_source_store_path(name, package.version, package.fingerprint)) ?? return None)
+    Val(cli_files.realpath(pkg_source_store_path(name, package.version, package.fingerprint)) !! return None)
 }
 
 // The toolchain directory of the first-party batteries.
@@ -1530,7 +1530,7 @@ JET_CLI_BATTERIES_DIR: "Jetpack/Provider/Batteries"
 // tree.
 jet_cli_batteries_dir: fn(entry: String) -[FS, Env]> String? Never! {
     toolchain: jet_cli_named_toolchain(entry) ?? return None
-    Val(cli_files.realpath(jet_cli_authority_path(toolchain, JET_CLI_BATTERIES_DIR)) ?? return None)
+    Val(cli_files.realpath(jet_cli_authority_path(toolchain, JET_CLI_BATTERIES_DIR)) !! return None)
 }
 
 // The canonical root of the first-party battery a version dependency `name`
@@ -1545,12 +1545,12 @@ jet_cli_first_party_battery: fn(name: String, source: String, entry: String) -[F
     selector: jet_driver_dependency_selector(source, name) ?? return None
     directory: jet_cli_authority_path(jet_cli_batteries_dir(entry) ?? return None, name)
     manifest_path: jet_cli_authority_path(directory, "package.jet")
-    text: cli_files.read(manifest_path) ?? return None
-    manifest: pkg_manifest_parse(manifest_path, text) ?? return None
-    if manifest.package.name != name || !(jet_driver_version_selector_matches(selector, manifest.package.version) ?? false) {
+    text: cli_files.read(manifest_path) !! return None
+    manifest: pkg_manifest_parse(manifest_path, text) !! return None
+    if manifest.package.name != name || !(jet_driver_version_selector_matches(selector, manifest.package.version) !! false) {
         return None
     }
-    Val(cli_files.realpath(directory) ?? return None)
+    Val(cli_files.realpath(directory) !! return None)
 }
 
 // Authorizes the directory `canonical` as one more source root unless a root
@@ -1559,7 +1559,7 @@ jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], c
     loop existing in roots {
         if existing.canonical_path == canonical -> return None
     }
-    stat: cli_files.stat(canonical) ?? return None
+    stat: cli_files.stat(canonical) !! return None
     if !stat.is_dir -> return None
     ^files: [JetDriverAuthorizedSourceFile]{}
     ^directories: [AppAuthorizedDirectory]{}
@@ -1613,7 +1613,7 @@ jet_cli_host_triple: fn(arch: String, os: String) -> String Never! {
 // `None` where the host cannot tell.
 jet_cli_memory_available: fn() -[FS]> Int? Never! {
     ^available: jet_cli_meminfo_available() ?? return None
-    membership: cli_files.read("/proc/self/cgroup") ?? return Val(available)
+    membership: cli_files.read("/proc/self/cgroup") !! return Val(available)
     ^path: ""
     loop line in membership.lines() {
         if line.starts_with("0::") -> path = line.slice(3..<line.len())
@@ -1635,12 +1635,12 @@ jet_cli_memory_available: fn() -[FS]> Int? Never! {
 }
 
 jet_cli_meminfo_available: fn() -[FS]> Int? Never! {
-    text: cli_files.read("/proc/meminfo") ?? return None
+    text: cli_files.read("/proc/meminfo") !! return None
     loop line in text.lines() {
         if !line.starts_with("MemAvailable:") -> skip
         loop word in line.slice(13..<line.len()).split(" ") {
             if word == "" -> skip
-            kilobytes: Int.parse(word) ?? return None
+            kilobytes: Int.parse(word) !! return None
             return Val(kilobytes * 1024)
         }
     }
@@ -1650,8 +1650,8 @@ jet_cli_meminfo_available: fn() -[FS]> Int? Never! {
 // One cgroup v2 byte count (`memory.max`, `memory.current`); `None` when the
 // file is missing or holds `max` (no limit).
 jet_cli_cgroup_bytes: fn(file: String) -[FS]> Int? Never! {
-    text: cli_files.read(file) ?? return None
-    bytes: Int.parse(text.trim()) ?? return None
+    text: cli_files.read(file) !! return None
+    bytes: Int.parse(text.trim()) !! return None
     Val(bytes)
 }
 
@@ -1659,7 +1659,7 @@ jet_cli_cgroup_bytes: fn(file: String) -[FS]> Int? Never! {
 // `Cpus_allowed_list` (its sched_getaffinity mask); `None` when the host
 // doesn't list them.
 jet_cli_allowed_cpus: fn() -[FS]> [Int]? Never! {
-    status: cli_files.read("/proc/self/status") ?? return None
+    status: cli_files.read("/proc/self/status") !! return None
     loop line in status.lines() {
         if line.starts_with("Cpus_allowed_list:") {
             return jet_cli_cpu_list(line.slice(18..<line.len()).trim())
@@ -1674,8 +1674,8 @@ jet_cli_cpu_list: fn(text: String) -> [Int]? Never! {
     loop part in text.split(",") {
         if part == "" -> skip
         bounds: part.split("-").to_list()
-        first: Int.parse(bounds[0]) ?? return None
-        last: if bounds.len() == 2 -> Int.parse(bounds[1]) ?? return None else -> first
+        first: Int.parse(bounds[0]) !! return None
+        last: if bounds.len() == 2 -> Int.parse(bounds[1]) !! return None else -> first
         loop cpu in first..<(last + 1) { cpus.push(cpu) }
     }
     Val(cpus)
@@ -1707,7 +1707,7 @@ jet_cli_default_threads: fn(logical: Int, work: Int) -[FS, Time]> Int Never! {
 // number of at least one.
 jet_cli_build_threads: fn() -[Env]> Int? Never! {
     text: cli_sys.get(ENV_JET_BUILD_THREADS) ?? return None
-    count: Int.parse(text) ?? return None
+    count: Int.parse(text) !! return None
     if count < 1 -> return None
     Val(count)
 }
@@ -1729,7 +1729,7 @@ JET_CLI_LOAD_SAMPLE: Shared{JetCLILoadSample{stat: "", own_ns: -1, at_ns: 0}}
 JET_CLI_LOAD_MIN_WINDOW_NS: 10000000
 
 jet_cli_load_sample: fn() -[FS, Time]> JetCLILoadSample Never! {
-    stat: cli_files.read("/proc/stat") ?? ""
+    stat: cli_files.read("/proc/stat") !! ""
     JetCLILoadSample{stat: stat, own_ns: jet_cli_trace_process_usage().proc_cpu_ns, at_ns: cli_time.instant().start_ns}
 }
 
@@ -1778,14 +1778,14 @@ jet_cli_cpu_ticks: fn(stat: String) -> [JetCLICPUTicks] Never! {
     loop line in stat.lines() {
         if !line.starts_with("cpu") -> break
         parts: line.partition(" ")
-        cpu: Int.parse(parts.head.slice(3..<parts.head.len())) ?? skip
+        cpu: Int.parse(parts.head.slice(3..<parts.head.len())) !! skip
         ^busy: 0
         ^total: 0
         ^field: 0
         loop word in parts.tail.split(" ") {
             if word == "" -> skip
             if field == 8 -> break
-            ticks: Int.parse(word) ?? break
+            ticks: Int.parse(word) !! break
             total += ticks
             if field != 3 && field != 4 -> busy += ticks
             field += 1
@@ -1853,7 +1853,7 @@ jet_cli_core_sources: fn(input: String) -> JetCLICoreSources Never! {
     ^core_sources: [JetDriverCoreSource]{}
     if {
         jet_cli_named_toolchain(input) == .Val(toolchain) -> {
-            rows: jet_cli_toolchain_core_rows(toolchain) ?? return JetCLICoreSources.Missing{what: err.message, fix: "set `{JET_CLI_TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, and keep its `{CORE_DECLARATIONS_PARTS_PATH}` rows whole"}
+            rows: jet_cli_toolchain_core_rows(toolchain) !! return JetCLICoreSources.Missing{what: err.message, fix: "set `{JET_CLI_TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, and keep its `{CORE_DECLARATIONS_PARTS_PATH}` rows whole"}
             loop row in rows {
                 core_path: jet_cli_authority_path(toolchain, row.path)
                 if !cli_files.is_file(core_path) {
@@ -1882,8 +1882,8 @@ jet_cli_builtin_core_rows: fn() -> [JetDriverCoreSource] Never! {
 // (jet_cli_tree_core_rows of its CoreSourceParts.tsv).
 jet_cli_toolchain_core_rows: fn(toolchain: String) -> [CoreSourceOwnedRow] CoreDeclarationError! {
     parts_path: jet_cli_authority_path(toolchain, CORE_DECLARATIONS_PARTS_PATH)
-    text: cli_files.read(parts_path) ?? return Err(core_decl_fail("can't read the Core source parts `{parts_path}`"))
-    parts: core_decl_parts(text) ?? return Err(err)
+    text: cli_files.read(parts_path) !! return Err(core_decl_fail("can't read the Core source parts `{parts_path}`"))
+    parts: core_decl_parts(text) !! return Err(err)
     Ok(jet_cli_tree_core_rows(parts))
 }
 
@@ -1913,12 +1913,12 @@ jet_cli_tree_core_rows: fn(parts: [CoreDeclarationSource]) -> [CoreSourceOwnedRo
 JetCLICoreSourceReader: struct {
     impl JetDriverCoreSourceReader {
         read: fn(self, file: String) -[FS.Read]> String? {
-            text: cli_files.read(file) ?? return None
+            text: cli_files.read(file) !! return None
             Val(text)
         }
 
         read_bytes: fn(self, file: String) -[FS.Read]> [U8] JetDriverBuildInputError! {
-            bytes: cli_files.read_bytes(file) ?? return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
+            bytes: cli_files.read_bytes(file) !! return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
             Ok(bytes)
         }
     }
@@ -1990,7 +1990,7 @@ jet_cli_core_interface: fn() -[FS.Read, Env, FFI.Asm]> JetCLICoreInterface Never
 jet_cli_toolchain_tree: fn(input: String) -[FS, Env]> Shared<JetDriverToolchainTree>? Never! {
     ^root: String?{None}
     if jet_cli_named_toolchain(input) == .Val(toolchain) {
-        root = Val(cli_files.realpath(toolchain) ?? return None)
+        root = Val(cli_files.realpath(toolchain) !! return None)
     }
     Val(Shared{JetDriverToolchainTree{root: root, reader: JetCLIToolchainPackages{}}})
 }
@@ -2006,11 +2006,11 @@ JetCLIToolchainPackages: struct {
     impl JetDriverToolchainPackageReader {
         packages: fn(self, root: String) -[FS.Read]> [String] {
             ^found: [String]{}
-            workspace: cli_files.canonicalize(jet_cli_entry_join(root, "Compiler")) ?? return found
+            workspace: cli_files.canonicalize(jet_cli_entry_join(root, "Compiler")) !! return found
             found.push(workspace)
             workspace_manifest: jet_cli_entry_join(found[0], JET_CLI_PACKAGE_FILE)
-            loop member in jet_cli_manifest_facts(cli_files.read(workspace_manifest) ?? "", workspace_manifest).members {
-                directory: cli_files.canonicalize(jet_cli_entry_join(found[0], member.path)) ?? skip
+            loop member in jet_cli_manifest_facts(cli_files.read(workspace_manifest) !! "", workspace_manifest).members {
+                directory: cli_files.canonicalize(jet_cli_entry_join(found[0], member.path)) !! skip
                 if directory.starts_with("{root}/") && !found.contains(directory) {
                     found.push(directory)
                 }
@@ -2020,11 +2020,11 @@ JetCLIToolchainPackages: struct {
                 directory: found[index].copy()
                 index += 1
                 manifest_path: jet_cli_entry_join(directory, JET_CLI_PACKAGE_FILE)
-                raw: cli_files.read(manifest_path) ?? skip
-                manifest: pkg_manifest_parse(manifest_path, raw) ?? skip
+                raw: cli_files.read(manifest_path) !! skip
+                manifest: pkg_manifest_parse(manifest_path, raw) !! skip
                 loop name in manifest.dependencies.keys() {
                     if manifest.dependencies[name] == .Path(path) {
-                        target: cli_files.canonicalize(jet_cli_entry_join(directory, path)) ?? skip
+                        target: cli_files.canonicalize(jet_cli_entry_join(directory, path)) !! skip
                         if target.starts_with("{root}/") && !found.contains(target) {
                             found.push(target)
                         }
@@ -2147,14 +2147,14 @@ jet_cli_native_session_at: fn(runtime_dir: String) -> Shared<JetEvalNativeSessio
 }
 
 priv jet_cli_file_part_range: fn(path: String, part_name: String) -[FS.Read]> {at: Int, size: Int}? Never! {
-    header: cli_files.read_at(path, 0, 64) ?? return None
+    header: cli_files.read_at(path, 0, 64) !! return None
     if header.len() < 64 || header[0] != (U8{127}) || header[1] != (U8{69}) || header[2] != (U8{76}) || header[3] != (U8{70}) {
         return None
     }
     phoff: loader_u64(header, 32)
     phnum: loader_u16(header, 56)
     if phoff <= 0 || phnum <= 0 -> return None
-    table: cli_files.read_at(path, phoff, phnum * 56) ?? return None
+    table: cli_files.read_at(path, phoff, phnum * 56) !! return None
     if table.len() < phnum * 56 -> return None
     label: part_name.bytes()
     descriptor: (label.len() + 8) /% 8 * 8
@@ -2163,7 +2163,7 @@ priv jet_cli_file_part_range: fn(path: String, part_name: String) -[FS.Read]> {a
         at: loader_u64(table, k * 56 + 8)
         size: loader_u64(table, k * 56 + 32)
         if size < 16 + descriptor -> skip
-        note: cli_files.read_at(path, at, 16 + descriptor) ?? return None
+        note: cli_files.read_at(path, at, 16 + descriptor) !! return None
         if x64_part_note(note, 0, size, label) == .Val(length) {
             return Val({at: at + 16 + descriptor, size: length})
         }
@@ -2204,7 +2204,7 @@ JetCLINativeImageReader: struct {
             if self.embedded -> return Val(jet_cli_runtime_image_lent())
             if self.host_part != "" {
                 found: jet_cli_file_part_range(file, self.host_part) ?? return None
-                bytes: cli_files.read_at(file, found.at, found.size) ?? return None
+                bytes: cli_files.read_at(file, found.at, found.size) !! return None
                 if bytes.len() != found.size -> return None
                 return Val(X64ImageFile{bytes: bytes, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
             }
@@ -2252,7 +2252,7 @@ JetCLICoreImageReader: struct {
 // The image `arrival` hands over, or None when there is none or the runtime
 // build is gone.
 jet_cli_core_image_received: fn(arrival: Receiver<X64ImageFile?>) -[Time.Wait]> X64ImageFile? {
-    image: arrival.receive() ?? return None
+    image: arrival.receive() !! return None
     Val(image)
 }
 
@@ -2288,7 +2288,7 @@ jet_cli_core_image_carried_link: fn(path: String, threads: CompilerThreads) -[En
 // The runtime's thread receipt this jet carries (JET_CLI_RUNTIME_THREADS_FILE),
 // as the list jet_cli_runtime_ir writes it from, one export a line.
 jet_cli_runtime_threads_carried: fn() -[Env]> [String] Never! {
-    text: String.from_bytes(jet_cli_runtime_part(JET_CLI_RUNTIME_THREADS_FILE)) ?? panic("the runtime part `{JET_CLI_RUNTIME_PART_PREFIX}{JET_CLI_RUNTIME_THREADS_FILE}` is not UTF-8")
+    text: String.from_bytes(jet_cli_runtime_part(JET_CLI_RUNTIME_THREADS_FILE)) !! panic("the runtime part `{JET_CLI_RUNTIME_PART_PREFIX}{JET_CLI_RUNTIME_THREADS_FILE}` is not UTF-8")
     if text == "" -> return [String]{}
     text.split("\n").to_list()
 }
@@ -2314,15 +2314,15 @@ jet_cli_native_code_listed: fn(pid: Int, listing: String) -[FS, Env]> Never! {
 JetCLIBuildInputs: struct {
     impl JetDriverBuildInputs {
         resolve: fn(self, path: String) -[FS.Read]> JetDriverBuildPath JetDriverBuildInputError! {
-            resolved: jet_cli_build_resolve(path) ?? return Err(JetDriverBuildInputError{message: err.message})
+            resolved: jet_cli_build_resolve(path) !! return Err(JetDriverBuildInputError{message: err.message})
             Ok(resolved)
         }
 
         entries: fn(self, directory: String) -[FS.Read]> [JetDriverBuildEntry] JetDriverBuildInputError! {
-            listed: cli_files.list_dir(directory) ?? return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
+            listed: cli_files.list_dir(directory) !! return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
             ^out: [JetDriverBuildEntry]{}
             loop entry in listed {
-                info: cli_files.stat(jet_cli_entry_join(directory, entry.name)) ?? return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
+                info: cli_files.stat(jet_cli_entry_join(directory, entry.name)) !! return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
                 out.push(JetDriverBuildEntry{name: entry.name, directory: info.is_dir && !info.is_symlink, file: info.is_file && !info.is_symlink})
             }
             Ok(out)
@@ -2332,12 +2332,12 @@ JetCLIBuildInputs: struct {
             if limit < 0 || limit > 536870912 {
                 return Err(JetDriverBuildInputError{message: "file read bound exceeds the tree hashing bound"})
             }
-            expected: cli_files.stat(path) ?? return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
+            expected: cli_files.stat(path) !! return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
             if expected.is_symlink || !expected.is_file {
                 return Err(JetDriverBuildInputError{message: "file is not a regular file"})
             }
-            ^reader: cli_files.open(path, .Refuse) ?? return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
-            opened: reader.stat() ?? return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
+            ^reader: cli_files.open(path, .Refuse) !! return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
+            opened: reader.stat() !! return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
             if !opened.is_file || expected.id != opened.id || expected.size != opened.size || expected.modified != opened.modified || expected.changed != opened.changed {
                 return Err(JetDriverBuildInputError{message: "file changed before reading"})
             }
@@ -2345,18 +2345,18 @@ JetCLIBuildInputs: struct {
                 return Err(JetDriverBuildInputError{message: "file exceeds its read bound"})
             }
             ^bytes: [U8]{}
-            bytes.try_reserve(if expected.size < 65536 -> expected.size else -> 65536) ?? return Err(JetDriverBuildInputError{message: "cannot reserve file read buffer: {err}"})
+            bytes.try_reserve(if expected.size < 65536 -> expected.size else -> 65536) !! return Err(JetDriverBuildInputError{message: "cannot reserve file read buffer: {err}"})
             loop {
                 remaining: limit + 1 - bytes.len()
-                chunk: reader.read_bytes(if remaining < 65536 -> remaining else -> 65536) ?? return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
+                chunk: reader.read_bytes(if remaining < 65536 -> remaining else -> 65536) !! return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
                 if chunk.len() == 0 -> break
                 bytes.extend(chunk)
                 if bytes.len() > limit {
                     return Err(JetDriverBuildInputError{message: "file exceeds its read bound"})
                 }
             }
-            after: reader.stat() ?? return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
-            path_after: cli_files.stat(path) ?? return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
+            after: reader.stat() !! return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
+            path_after: cli_files.stat(path) !! return Err(JetDriverBuildInputError{message: jet_cli_io_error_text(err)})
             if !after.is_file || !path_after.is_file || expected.id != after.id || expected.id != path_after.id || expected.size != after.size || expected.size != path_after.size || expected.modified != after.modified || expected.modified != path_after.modified || expected.changed != after.changed || expected.changed != path_after.changed || bytes.len() != expected.size {
                 return Err(JetDriverBuildInputError{message: "file changed while reading"})
             }
@@ -2364,12 +2364,12 @@ JetCLIBuildInputs: struct {
         }
 
         read_rooted: fn(self, root: String, relative: String, limit: Int) -[FS.Read]> [U8] JetDriverBuildInputError! {
-            bytes: jet_cli_build_read_rooted(root, relative, limit) ?? return Err(JetDriverBuildInputError{message: err.message})
+            bytes: jet_cli_build_read_rooted(root, relative, limit) !! return Err(JetDriverBuildInputError{message: err.message})
             Ok(bytes)
         }
 
         source_key: fn(self, directory: String) -[FS.Read]> String JetDriverBuildInputError! {
-            key: jet_cli_source_key(directory) ?? return Err(JetDriverBuildInputError{message: err.message})
+            key: jet_cli_source_key(directory) !! return Err(JetDriverBuildInputError{message: err.message})
             Ok(key)
         }
     }
@@ -2379,7 +2379,7 @@ JetCLIBuildInputs: struct {
 // pinned and recheck its parent entry; no canonicalize-then-read window can
 // follow a replaced intermediate component outside the authorized build root.
 jet_cli_build_read_rooted: fn(root: String, relative: String, limit: Int) -[FS.Read]> [U8] JetCLIReadError! {
-    read: jet_cli_read_rooted_source(root, relative, limit)?
+    read: jet_cli_read_rooted_source(root, relative, limit)!
     Ok(read.bytes.move())
 }
 
@@ -2408,10 +2408,10 @@ jet_cli_read_rooted_source: fn(root: String, relative: String, limit: Int) -[FS.
     }
     ^directories: [cli_files.Directory]{}
     ^names: [String]{}
-    initial: jet_cli_hold_root_chain(root, ^directories, ^names)?
+    initial: jet_cli_hold_root_chain(root, ^directories, ^names)!
     if parts.len() == 0 -> return Err(jet_cli_read_error("file authority path is empty"))
     loop index in 0..<(parts.len() - 1) {
-        opened: directories[directories.len() - 1].open_directory(parts[index]) ?? return Err(jet_cli_build_rooted_open_error(err))
+        opened: directories[directories.len() - 1].open_directory(parts[index]) !! return Err(jet_cli_build_rooted_open_error(err))
         directories.push(opened)
         names.push(parts[index])
     }
@@ -2419,7 +2419,7 @@ jet_cli_read_rooted_source: fn(root: String, relative: String, limit: Int) -[FS.
     if jet_cli_build_read_chain_current(directories, names, initial) == .Err(error) {
         return Err(error)
     }
-    read: jet_cli_read_held_source(directories[directories.len() - 1], name, limit)?
+    read: jet_cli_read_held_source(directories[directories.len() - 1], name, limit)!
     if jet_cli_build_read_chain_current(directories, names, initial) == .Err(_) {
         return Err(jet_cli_read_error("file changed while it was being read"))
     }
@@ -2428,7 +2428,7 @@ jet_cli_read_rooted_source: fn(root: String, relative: String, limit: Int) -[FS.
 
 jet_cli_hold_root_chain: fn(root: String, directories: ^[cli_files.Directory], names: ^[String]) -[FS.Read]> String JetCLIReadError! {
     initial: if root.starts_with("/") -> "/" else -> "."
-    directories.push(cli_files.open_directory(initial) ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err))))
+    directories.push(cli_files.open_directory(initial) !! return Err(jet_cli_read_error(jet_cli_io_error_text(err))))
     loop part in root.split("/") {
         if part == "" || part == "." -> skip
         if part == ".." {
@@ -2437,7 +2437,7 @@ jet_cli_hold_root_chain: fn(root: String, directories: ^[cli_files.Directory], n
         loop byte in part.bytes() {
             if byte == (U8{0}) -> return Err(jet_cli_read_error("file authority path contains NUL"))
         }
-        opened: directories[directories.len() - 1].open_directory(part) ?? return Err(jet_cli_build_rooted_open_error(err))
+        opened: directories[directories.len() - 1].open_directory(part) !! return Err(jet_cli_build_rooted_open_error(err))
         directories.push(opened)
         names.push(part)
     }
@@ -2450,15 +2450,15 @@ jet_cli_read_held_source: fn(directory: cli_files.Directory, name: String, limit
     if limit < 0 || limit > JET_CLI_MAX_SOURCE_BYTES {
         return Err(jet_cli_read_error("file read bound exceeds the tree hashing bound"))
     }
-    ^reader: directory.open(name) ?? return Err(jet_cli_build_rooted_open_error(err))
-    expected: reader.stat() ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+    ^reader: directory.open(name) !! return Err(jet_cli_build_rooted_open_error(err))
+    expected: reader.stat() !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
     if !expected.is_file {
         return Err(jet_cli_read_error("file authority input is not a regular file"))
     }
     if expected.links != 1 {
         return Err(jet_cli_read_error("file authority input has multiple hard links"))
     }
-    current: directory.entry_stat(name) ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+    current: directory.entry_stat(name) !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
     if !current.is_file {
         return Err(jet_cli_read_error("file authority input is not a regular file"))
     }
@@ -2470,16 +2470,16 @@ jet_cli_read_held_source: fn(directory: cli_files.Directory, name: String, limit
     }
     if expected.size > limit -> return Err(jet_cli_read_error("file exceeds its read bound"))
     ^bytes: [U8]{}
-    bytes.try_reserve(if expected.size < 65536 -> expected.size else -> 65536) ?? return Err(jet_cli_read_error("cannot reserve file read buffer: {err}"))
+    bytes.try_reserve(if expected.size < 65536 -> expected.size else -> 65536) !! return Err(jet_cli_read_error("cannot reserve file read buffer: {err}"))
     loop {
         remaining: limit + 1 - bytes.len()
-        chunk: reader.read_bytes(if remaining < 65536 -> remaining else -> 65536) ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+        chunk: reader.read_bytes(if remaining < 65536 -> remaining else -> 65536) !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
         if chunk.len() == 0 -> break
         bytes.extend(chunk)
         if bytes.len() > limit -> return Err(jet_cli_read_error("file exceeds its read bound"))
     }
-    after: reader.stat() ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
-    path_after: directory.entry_stat(name) ?? return Err(jet_cli_read_error("file changed while it was being read"))
+    after: reader.stat() !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+    path_after: directory.entry_stat(name) !! return Err(jet_cli_read_error("file changed while it was being read"))
     if !jet_cli_build_read_same_file(expected, after) || !jet_cli_build_read_same_file(expected, path_after) || after.size != bytes.len() {
         return Err(jet_cli_read_error("file changed while it was being read"))
     }
@@ -2491,14 +2491,14 @@ jet_cli_build_read_same_file: fn(left: cli_files.Stat, right: cli_files.Stat) ->
 }
 
 jet_cli_build_read_chain_current: fn(directories: [cli_files.Directory], names: [String], initial: String) -[FS.Read]> Bool JetCLIReadError! {
-    base: cli_files.stat(initial) ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
-    held_base: directories[0].stat() ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+    base: cli_files.stat(initial) !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+    held_base: directories[0].stat() !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
     if !base.is_dir || base.is_symlink || base.id != held_base.id {
         return Err(jet_cli_read_error("file authority directory moved while it was held"))
     }
     loop index in 0..<names.len() {
-        named: directories[index].entry_stat(names[index]) ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
-        held: directories[index + 1].stat() ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+        named: directories[index].entry_stat(names[index]) !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+        held: directories[index + 1].stat() !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
         if !named.is_dir || named.is_symlink || named.id != held.id {
             return Err(jet_cli_read_error("file authority directory moved while it was held"))
         }
@@ -2530,7 +2530,7 @@ jet_cli_build_resolve: fn(path: String) -[FS.Read]> JetDriverBuildPath JetCLIRea
             skip
         }
         candidate: "{resolved}/{part}"
-        info: cli_files.stat(candidate) ?? {
+        info: cli_files.stat(candidate) !! {
             if err == .NotFound(_) {
                 return Ok(JetDriverBuildPath{exists: false, path: candidate, file: false, links: 0})
             }
@@ -2544,7 +2544,7 @@ jet_cli_build_resolve: fn(path: String) -[FS.Read]> JetDriverBuildPath JetCLIRea
         if followed > 40 {
             return Err(jet_cli_read_error("Too many levels of symbolic links (os error 40)"))
         }
-        target: cli_files.read_link(candidate) ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+        target: cli_files.read_link(candidate) !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
         spliced: if target.starts_with("/") -> target else -> "{resolved}/{target}"
         ^rest: spliced.split("/").to_list()
         loop remaining in index..<pending.len() -> rest.push(pending[remaining])
@@ -2553,7 +2553,7 @@ jet_cli_build_resolve: fn(path: String) -[FS.Read]> JetDriverBuildPath JetCLIRea
         resolved = ""
     }
     final: if resolved == "" -> "/" else -> resolved
-    info: cli_files.stat(final) ?? return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
+    info: cli_files.stat(final) !! return Err(jet_cli_read_error(jet_cli_io_error_text(err)))
     Ok(JetDriverBuildPath{exists: true, path: final, file: info.is_file, links: info.links})
 }
 
@@ -2565,7 +2565,7 @@ jet_cli_build_resolve: fn(path: String) -[FS.Read]> JetDriverBuildPath JetCLIRea
 // adapter makes dynamic calls with no effect bound), so this function and the
 // host verbs above it stay unannotated.
 jet_cli_compile_file: fn(file: String, color: Bool, threads: Int?, mode: JetDriverCompileMode) -> JetCLICompiled {
-    jet_cli_compile_entry(file, color, threads, mode, None, None)?
+    jet_cli_compile_entry(file, color, threads, mode, None, None)!
 }
 
 // `jet_cli_compile_file` with the entry file's bytes replaced by
@@ -2583,14 +2583,14 @@ jet_cli_compile_entry: fn(file: String, color: Bool, threads: Int?, mode: JetDri
     if entry_source == .Val(replacement) {
         overlays.push(JetDriverSourceDocument{path: file, source: replacement})
     }
-    jet_cli_compile_overlays(file, file, overlays, color, threads, mode, trace_sink, settings, profile, target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside)?
+    jet_cli_compile_overlays(file, file, overlays, color, threads, mode, trace_sink, settings, profile, target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside)!
 }
 
 // An overlay or entry path as the snapshot spells it: the canonical path of a
 // file that exists, else the lexically absolute path (Report.jet
 // `jet_cli_report_path`).
 jet_cli_overlay_path: fn(path: String) -[FS, Env]> String Never! {
-    canonical: cli_files.realpath(path) ?? return jet_cli_report_path(jet_cli_report_cwd(), path)
+    canonical: cli_files.realpath(path) !! return jet_cli_report_path(jet_cli_report_cwd(), path)
     canonical
 }
 
@@ -2629,7 +2629,7 @@ jet_cli_outside_walk: fn(root: String, relative: String) -[FS]> Bool Never! {
 // `files` with `added` placed at its root-relative position in walk order.
 jet_cli_insert_source: fn(files: ^^[JetDriverAuthorizedSourceFile], added: JetDriverAuthorizedSourceFile) -> [JetDriverAuthorizedSourceFile] Never! {
     ^ordered: [JetDriverAuthorizedSourceFile]{}
-    ordered.try_reserve(files.len() + 1) ?? panic("cannot reserve the authorized source ordering: {err}")
+    ordered.try_reserve(files.len() + 1) !! panic("cannot reserve the authorized source ordering: {err}")
     ^placed: false
     loop file in files {
         if !placed && jet_cli_relative_precedes(added.relative_path, file.relative_path) {
@@ -2687,7 +2687,7 @@ jet_cli_compile_overlays: fn(anchor: String, entry: String, overlays: [JetDriver
     if trace_sink == .Val(sink) -> sink.begin("sources", "", -1, -1)
     prepared: jet_cli_prepare_overlays(anchor, entry, overlays, color, threads, mode)
     if trace_sink == .Val(sink) -> sink.end("sources", jet_cli_prepared_file_count(prepared))
-    jet_cli_compile_prepared(prepared, None, trace_sink, settings, profile, target_machine: target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside)?
+    jet_cli_compile_prepared(prepared, None, trace_sink, settings, profile, target_machine: target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside)!
 }
 
 // How many source files a prepared compile authorizes; -1 for a refusal.
@@ -2733,7 +2733,7 @@ jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, input_log: Shared<JetDr
             // a build generates for.
             ^build_reports: [Diagnostic]{}
             if load_generated && !prelude && !every_core_body {
-                generated: jet_cli_generated_request(selected)?
+                generated: jet_cli_generated_request(selected)!
                 selected = generated.request.move()
                 build_reports = generated.reports.move()
             }
@@ -2751,7 +2751,7 @@ jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, input_log: Shared<JetDr
             // stays that verb's compile.
             library_prefix: if selected.mode == JetDriverCompileMode.Doc -> cli_sys.get(ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT) else -> None
             compiler_threads: selected.compiler_threads
-            ^result: if library_prefix == .Val(prefix) -> jet_cli_runtime_library(selected, prefix, cli_sys.get(ENV_JET_FRONT_LIBRARY_LIFECYCLE), compiler_threads, trace_sink)? else -> jet_cli_compile_request(selected, trace_sink)?
+            ^result: if library_prefix == .Val(prefix) -> jet_cli_runtime_library(selected, prefix, cli_sys.get(ENV_JET_FRONT_LIBRARY_LIFECYCLE), compiler_threads, trace_sink)! else -> jet_cli_compile_request(selected, trace_sink)!
             // What the build's call watches raised, and a failed build's own
             // reports, follow the compile's (jet_cli_generated_request).
             loop report in build_reports.move() -> result.diagnostics.push(report)
@@ -2782,7 +2782,7 @@ jet_cli_compile_executable_file: fn(file: String, entry: String?, color: Bool, t
     if trace_sink == .Val(sink) -> sink.begin("sources", "", -1, -1)
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, threads, JetDriverCompileMode.Program)
     if trace_sink == .Val(sink) -> sink.end("sources", jet_cli_prepared_file_count(prepared))
-    jet_cli_compile_executable(prepared, entry, options, None, trace_sink, color)?
+    jet_cli_compile_executable(prepared, entry, options, None, trace_sink, color)!
 }
 
 // jet_cli_compile_prepared for the native executable route under the build
@@ -2829,7 +2829,7 @@ jet_cli_compile_executable: fn(prepared: ^^JetCLIPrepared, entry: String?, optio
                 selected.host_facts.target_triple = Val(options.output_triple)
             }
             // A `jet build` compile already carries what its build generated.
-            contributed: jet_cli_contributed_request(selected, options.command != "build", color)?
+            contributed: jet_cli_contributed_request(selected, options.command != "build", color)!
             if contributed.refusal.move() == .Val(refusal) {
                 return JetCLIExecutableCompiled.Refused{output: refusal}
             }
@@ -2902,7 +2902,7 @@ jet_cli_compile_executable: fn(prepared: ^^JetCLIPrepared, entry: String?, optio
                     return JetCLIExecutableCompiled.Refused{output: jet_cli_ice(problem)}
                 }
             }
-            ^front: jet_cli_lowering_inputs(compiled_request, trace_sink)?
+            ^front: jet_cli_lowering_inputs(compiled_request, trace_sink)!
             front.compile.core_built_in = built_in
             // The native route traces through the same sink and builds on the
             // request's threads (Host.jet jet_cli_native_executable).
@@ -3022,12 +3022,12 @@ jet_cli_core_check_source: fn() -> String Never! {
 // (jet_cli_core_test_source). A runtime unit's exact bytes are their own
 // entry (Loader.jet jet_driver_runtime_entry_row).
 jet_cli_core_test_path: fn(file: String) -[FS, Env]> String? Never! {
-    root: cli_files.realpath(jet_cli_named_toolchain(file) ?? return None) ?? return None
-    path: cli_files.realpath(file) ?? return None
+    root: cli_files.realpath(jet_cli_named_toolchain(file) ?? return None) !! return None
+    path: cli_files.realpath(file) !! return None
     prefix: "{root}/"
     if !path.starts_with(prefix) -> return None
     relative: path.removeprefix(prefix)
-    rows: jet_cli_toolchain_core_rows(root) ?? return None
+    rows: jet_cli_toolchain_core_rows(root) !! return None
     loop row in rows {
         if !row.runtime && row.path == relative -> return Val(row.path.copy())
     }
@@ -3039,7 +3039,7 @@ jet_cli_core_test_path: fn(file: String) -[FS, Env]> String? Never! {
 // owner when it is a compiler-private part, under an alias no code names.
 jet_cli_core_test_source: fn(file: String, path: String) -[FS, Env]> String Never! {
     toolchain: jet_cli_named_toolchain(file) ?? return ""
-    rows: jet_cli_toolchain_core_rows(toolchain) ?? return ""
+    rows: jet_cli_toolchain_core_rows(toolchain) !! return ""
     loop row in rows {
         if row.path == path {
             return "use _core_test: {if row.owner != "" -> row.owner else -> row.module_name}\n"
@@ -3058,16 +3058,16 @@ JetCLICoreTestFiles: struct {
 }
 
 jet_cli_core_test_files: fn(directory: String) -[FS, Env]> JetCLICoreTestFiles? Never! {
-    root: cli_files.realpath(jet_cli_named_toolchain(directory) ?? return None) ?? return None
-    path: cli_files.realpath(directory) ?? return None
+    root: cli_files.realpath(jet_cli_named_toolchain(directory) ?? return None) !! return None
+    path: cli_files.realpath(directory) !! return None
     if path != "{root}/Core" && !path.starts_with("{root}/Core/") -> return None
     within: "{path.removeprefix("{root}/")}/"
     ^found: JetCLICoreTestFiles{names: [String]{}, files: [String]{}}
-    rows: jet_cli_toolchain_core_rows(root) ?? return None
+    rows: jet_cli_toolchain_core_rows(root) !! return None
     loop row in rows {
         if !row.path.starts_with(within) || found.names.contains(row.path) -> skip
         file: jet_cli_authority_path(root, row.path)
-        source: cli_files.read(file) ?? skip
+        source: cli_files.read(file) !! skip
         tested: source.starts_with("#Test(") || source.contains("\n#Test(")
         if !tested && jet_cli_doc_discover_doctests(JetCLIDocUnit{path: row.path, source: source}).len() == 0 {
             skip
@@ -3087,8 +3087,8 @@ jet_cli_entry_is_script: fn(entry_path: String, overlays: [JetDriverSourceDocume
             return jet_cli_is_script(overlay.source)
         }
     }
-    ^reader: cli_files.open(entry_path, .Refuse) ?? return false
-    head: reader.read_bytes(3) ?? return false
+    ^reader: cli_files.open(entry_path, .Refuse) !! return false
+    head: reader.read_bytes(3) !! return false
     head == "#!/".bytes()
 }
 
@@ -3107,11 +3107,11 @@ jet_cli_entry_is_script: fn(entry_path: String, overlays: [JetDriverSourceDocume
 // to a source it reaches) keep a loose entry loose: they reach no other file
 // than the disk copies do.
 jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriverSourceDocument], color: Bool, alone: Bool{false}, target: Bool{false}, appended: Bool{false}, ignore_outside_overlays: Bool{false}) -> JetCLISnapshotted {
-    anchor_path: cli_files.realpath(anchor) ?? jet_cli_overlaid_path(anchor, overlays) ?? return jet_cli_snapshot_refused(jet_cli_unread_file_what(anchor), "check the spelling, or run jet from the folder that contains it", color)
+    anchor_path: cli_files.realpath(anchor) !! jet_cli_overlaid_path(anchor, overlays) ?? return jet_cli_snapshot_refused(jet_cli_unread_file_what(anchor), "check the spelling, or run jet from the folder that contains it", color)
     entry_path: jet_cli_overlay_path(entry)
     script: alone || jet_cli_entry_is_script(entry_path, overlays)
     root: if script -> jet_cli_parent(entry_path) ?? "/" else -> jet_cli_source_root(anchor_path)
-    root_stat: cli_files.stat(root) ?? return jet_cli_snapshot_refused("can't securely read the source root `{root}`", "check that the directory exists and is readable", color)
+    root_stat: cli_files.stat(root) !! return jet_cli_snapshot_refused("can't securely read the source root `{root}`", "check that the directory exists and is readable", color)
     ^files: [JetDriverAuthorizedSourceFile]{}
     ^directories: [AppAuthorizedDirectory]{}
     ^budget: JetCLISourceBudget{entries: 0, bytes: 0, files: 0}
@@ -3122,7 +3122,7 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
     loose: !alone && !target && (overlays.len() == 0 || appended) && (script || entry_path.ends_with(".jet")) && entry_path.starts_with(prefix) && (jet_cli_parent(entry_path) ?? "") == root && !cli_files.exists(jet_cli_authority_path(root, "package.jet"))
     ^reached: false
     if loose {
-        reached = jet_cli_reach_sources(root, entry_path.slice(prefix.len()..<entry_path.len()), ^files, ^budget) ?? return jet_cli_snapshot_refused("can't securely read the sources under `{root}`: {err.message}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
+        reached = jet_cli_reach_sources(root, entry_path.slice(prefix.len()..<entry_path.len()), ^files, ^budget) !! return jet_cli_snapshot_refused("can't securely read the sources under `{root}`: {err.message}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
         if !reached {
             files = [JetDriverAuthorizedSourceFile]{}
             budget = JetCLISourceBudget{entries: 0, bytes: 0, files: 0}
@@ -3142,19 +3142,19 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
     if (script || !entry_path.ends_with(".jet")) && entry_path.starts_with(prefix) && !unsaved && !reached {
         relative: entry_path.slice(prefix.len()..<entry_path.len())
         if !jet_cli_outside_walk(root, relative) {
-            stat: cli_files.stat(entry_path) ?? return jet_cli_snapshot_refused("can't securely read the sources under `{root}`: cannot inspect `{entry_path}`: {err}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
+            stat: cli_files.stat(entry_path) !! return jet_cli_snapshot_refused("can't securely read the sources under `{root}`: cannot inspect `{entry_path}`: {err}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
             if stat.is_symlink {
                 return jet_cli_snapshot_refused("can't securely read the sources under `{root}`: `{entry_path}` is a symbolic link", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
             }
             if stat.is_file {
-                limit: jet_cli_source_read_limit(budget, stat.size, entry_path) ?? return jet_cli_snapshot_refused(err.message, "reduce the source tree size", color)
-                read: jet_cli_read_rooted_source(root, relative, limit) ?? return jet_cli_snapshot_refused("can't securely read the sources under `{root}`: cannot read `{entry_path}`: {err.message}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
+                limit: jet_cli_source_read_limit(budget, stat.size, entry_path) !! return jet_cli_snapshot_refused(err.message, "reduce the source tree size", color)
+                read: jet_cli_read_rooted_source(root, relative, limit) !! return jet_cli_snapshot_refused("can't securely read the sources under `{root}`: cannot read `{entry_path}`: {err.message}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
                 if !jet_cli_build_read_same_file(stat, read.stat) {
                     return jet_cli_snapshot_refused("`{entry_path}` changed while it was held", "retry with a stable source tree", color)
                 }
                 budget.bytes += read.stat.size
                 budget.files += 1
-                source: String.from_bytes(read.bytes.move()) ?? return jet_cli_snapshot_refused("cannot read `{entry_path}`: file is not valid UTF-8", "save the source as UTF-8", color)
+                source: String.from_bytes(read.bytes.move()) !! return jet_cli_snapshot_refused("cannot read `{entry_path}`: file is not valid UTF-8", "save the source as UTF-8", color)
                 files = jet_cli_insert_source(files, JetDriverAuthorizedSourceFile{path: entry_path, relative_path: relative, identity: jet_cli_identity_key("file", read.stat), source: source})
             }
         }
@@ -3169,7 +3169,7 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
         ^replaced: false
         loop index in 0..<files.len() {
             if files[index].path != path -> skip
-            _: jet_cli_replace_source_budget(^budget, files[index].source, overlay.source, path) ?? return jet_cli_snapshot_refused(err.message, "reduce the source tree size", color)
+            _: jet_cli_replace_source_budget(^budget, files[index].source, overlay.source, path) !! return jet_cli_snapshot_refused(err.message, "reduce the source tree size", color)
             files[index].source = overlay.source
             replaced = true
         }
@@ -3184,7 +3184,7 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
             return jet_cli_snapshot_refused("`{overlay.path}` is not a checked source file of `{root}`", "check a `.jet` file that is not inside a skipped or nested project directory", color)
         }
         size: overlay.source.count_bytes()
-        _: jet_cli_source_read_limit(budget, size, path) ?? return jet_cli_snapshot_refused(err.message, "reduce the source tree size", color)
+        _: jet_cli_source_read_limit(budget, size, path) !! return jet_cli_snapshot_refused(err.message, "reduce the source tree size", color)
         budget.bytes += size
         budget.files += 1
         added: JetDriverAuthorizedSourceFile{path: path, relative_path: relative, identity: "authority-file-v1;kind=overlay;length={size};modified_ns=none;device=none;inode=none", source: overlay.source}
@@ -3206,7 +3206,7 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
     if jet_cli_foreign_cache_files(root, ^caches, ^budget) == .Val(problem) {
         return jet_cli_snapshot_refused("can't securely read the foreign bindings under `{root}`: {problem}", "remove the symbolic link or unreadable file, or regenerate the bindings with `jet bind`", color)
     }
-    current_root: cli_files.stat(root) ?? return jet_cli_snapshot_refused("cannot revalidate source root `{root}`: {err}", "retry with a stable source tree", color)
+    current_root: cli_files.stat(root) !! return jet_cli_snapshot_refused("cannot revalidate source root `{root}`: {err}", "retry with a stable source tree", color)
     if !current_root.is_dir || current_root.is_symlink || current_root.id != root_stat.id {
         return jet_cli_snapshot_refused("source root `{root}` changed while it was held", "retry with a stable source tree", color)
     }
@@ -3226,7 +3226,7 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
         loop held in 1..<roots.len() {
             loop index in 0..<roots[held].files.len() {
                 if roots[held].files[index].path != path -> skip
-                _: jet_cli_replace_source_budget(^budget, roots[held].files[index].source, overlay.source, path) ?? return jet_cli_snapshot_refused(err.message, "reduce the source tree size", color)
+                _: jet_cli_replace_source_budget(^budget, roots[held].files[index].source, overlay.source, path) !! return jet_cli_snapshot_refused(err.message, "reduce the source tree size", color)
                 roots[held].files[index].source = overlay.source
                 placed = true
             }
@@ -3258,7 +3258,7 @@ jet_cli_enclosing_workspace_manifest: fn(root: String) -[FS.Read]> JetDriverSour
         if cli_files.read(manifest_path) == .Ok(source) {
             manifest: jet_cli_manifest_facts(source, manifest_path)
             loop member in manifest.members {
-                member_dir: cli_files.canonicalize(jet_cli_entry_join(directory, member.path)) ?? skip
+                member_dir: cli_files.canonicalize(jet_cli_entry_join(directory, member.path)) !! skip
                 if member_dir == root {
                     return Val(JetDriverSourceDocument{path: manifest_path, source: source})
                 }
@@ -3592,7 +3592,7 @@ jet_cli_trace_sink: fn() -> JetCLITraceSink? {
         }
     }
     // The target stays open: every event appends to the same open file.
-    writer: cli_files.append(target) ?? {
+    writer: cli_files.append(target) !! {
         _: jet_cli_trace_append(JET_CLI_TRACE_STDERR, "jet: cannot write the compiler trace `{chosen}`: {err}\n")
         return None
     }
@@ -3920,7 +3920,7 @@ jet_cli_trace_lane: fn(state: ^JetCLITraceState, task: cli_tasks.TaskID) -> Int 
 }
 
 jet_cli_trace_memory: fn() -> JetCLITraceMemory? Never! {
-    text: cli_files.read("/proc/self/status") ?? return None
+    text: cli_files.read("/proc/self/status") !! return None
     ^rss: -1
     ^peak: -1
     loop line in text.lines() {
@@ -3937,7 +3937,7 @@ jet_cli_trace_status_kb: fn(line: String) -> Int Never! {
     if parts.len() != 2 -> return -1
     loop word in parts[1].trim().split(" ") {
         if word == "" -> skip
-        return Int.parse(word) ?? -1
+        return Int.parse(word) !! -1
     }
     -1
 }
@@ -3951,7 +3951,7 @@ jet_cli_trace_process_usage: fn() -> JetCLITraceUsage Never! {
     ^usage: JetCLITraceUsage{cpu_ns: -1, proc_cpu_ns: -1, majflt: -1}
     // `pid (comm) state …`: the fields after the last `)` start at field 3
     // (state), so majflt (12), utime (14) and stime (15) are 9, 11 and 12.
-    text: cli_files.read("/proc/self/stat") ?? return usage
+    text: cli_files.read("/proc/self/stat") !! return usage
     parts: text.split(")").to_list()
     if parts.len() < 2 -> return usage
     ^fields: [String]{}
@@ -3959,9 +3959,9 @@ jet_cli_trace_process_usage: fn() -> JetCLITraceUsage Never! {
         if word != "" -> fields.push(word)
     }
     if fields.len() < 13 -> return usage
-    usage.majflt = Int.parse(fields[9]) ?? -1
-    utime: Int.parse(fields[11]) ?? return usage
-    stime: Int.parse(fields[12]) ?? return usage
+    usage.majflt = Int.parse(fields[9]) !! -1
+    utime: Int.parse(fields[11]) !! return usage
+    stime: Int.parse(fields[12]) !! return usage
     usage.proc_cpu_ns = (utime + stime) * JET_CLI_TRACE_NS_PER_TICK
     usage
 }
@@ -3969,7 +3969,7 @@ jet_cli_trace_process_usage: fn() -> JetCLITraceUsage Never! {
 // The process's CPU time to the nanosecond (core.sys.cpu_time), -1 when
 // unknown: the readable stream's summary measures the whole compile by it.
 jet_cli_trace_process_cpu_ns: fn() -[Env]> Int Never! {
-    spent: cli_sys.cpu_time() ?? return -1
+    spent: cli_sys.cpu_time() !! return -1
     spent.ns
 }
 
@@ -4076,8 +4076,8 @@ jet_cli_trace_totals: fn(state: Shared<JetCLITraceState>) -> {bytes: Int, flushe
 }
 
 jet_cli_trace_put: fn(writer: ^cli_files.FileWriter, text: String) -> String? Never! {
-    writer.write_bytes(text.bytes()) ?? return Val("{err}")
-    writer.flush() ?? return Val("{err}")
+    writer.write_bytes(text.bytes()) !! return Val("{err}")
+    writer.flush() !! return Val("{err}")
     None
 }
 
@@ -4086,13 +4086,13 @@ jet_cli_trace_put: fn(writer: ^cli_files.FileWriter, text: String) -> String? Ne
 // through an append-mode `FileWriter` (the native runtime pack exports the
 // writer routes; it has no whole-file append route).
 jet_cli_trace_append: fn(target: String, text: String) -> String? Never! {
-    ^writer: cli_files.append(target) ?? return Val("{err}")
-    writer.write_bytes(text.bytes()) ?? return Val("{err}")
-    writer.flush() ?? return Val("{err}")
+    ^writer: cli_files.append(target) !! return Val("{err}")
+    writer.write_bytes(text.bytes()) !! return Val("{err}")
+    writer.flush() !! return Val("{err}")
     None
 }
 
 jet_cli_trace_create: fn(target: String, text: String) -> String? Never! {
-    cli_files.write(target, text) ?? return Val("{err}")
+    cli_files.write(target, text) !! return Val("{err}")
     None
 }

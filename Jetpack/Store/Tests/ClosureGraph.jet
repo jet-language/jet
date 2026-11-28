@@ -7,8 +7,8 @@ use {
 
 store_test_closure_ingest: fn(verification: StoreVerification, roots: HangarRoots, name: String, references: [String], payload: String, provenance: String) -> IngestedObject Never! {
     source: files.join(roots.root, "fixture-{name}")
-    files.create_dir_all(source) ?? panic("fixture dir")
-    files.write(files.join(source, "payload"), payload) ?? panic("fixture payload")
+    files.create_dir_all(source) !! panic("fixture dir")
+    files.write(files.join(source, "payload"), payload) !! panic("fixture payload")
     request: IngestRequest{
         name: name,
         version: "1",
@@ -37,7 +37,7 @@ store_test_physical_walk: fn(path: String, seen: ^[FileID:Bool]) -> Int Never! {
     seen[metadata.id] = true
     ^bytes: metadata.size_on_disk
     if metadata.is_dir {
-        loop child in files.list_dir(path) ?? panic("list") {
+        loop child in files.list_dir(path) !! panic("list") {
             bytes += store_test_physical_walk(child.path, seen)
         }
     }
@@ -58,10 +58,10 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     orders: [{roots: HangarRoots, names: [String]}]{{roots: first_roots, names: forward}, {roots: second_roots, names: reverse}}
     loop order in orders {
         journal: store_journal_dir(order.roots)
-        files.create_dir_all(journal) ?? panic("journal dir")
+        files.create_dir_all(journal) !! panic("journal dir")
         loop name in order.names {
             path: files.join(journal, name)
-            files.write(path, "same") ?? panic("journal file")
+            files.write(path, "same") !! panic("journal file")
             #Unsafe("the test owns the journal file it just wrote") {
                 sys.utime(path, 1, 1) ?? panic("set mtime")
             }
@@ -112,7 +112,7 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     ingested: store_test_closure_ingest(verification, roots, "du-physical", [String]{}, "bytes", "registration-test")
     report: store_du(verification, roots) ?? panic("du")
     ^logical: 0
-    loop entry in files.list_dir(ingested.entry.out) ?? panic("list") {
+    loop entry in files.list_dir(ingested.entry.out) !! panic("list") {
         logical += (files.stat(entry.path) ?? panic("stat")).size
     }
     assert((report.closure_physical_bytes ?? 0) > logical)
@@ -125,7 +125,7 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     ingested: store_test_closure_ingest(verification, roots, "receipt-proof", [String]{}, "bytes", "registration-test")
     assert(ingested.entry.receipt.starts_with("sha256-"))
     receipt: files.join(files.join(roots.hangar_dir(), STORE_RECEIPTS_DIR), ingested.entry.receipt)
-    bytes: files.read_bytes(receipt) ?? panic("read receipt")
+    bytes: files.read_bytes(receipt) !! panic("read receipt")
     text: String.from_bytes(bytes) ?? panic("receipt text")
     assert(text.starts_with("jet-development-receipt-v1\n"))
     assert(text.contains("act\t\t7061636b6167652d7265616c697a6174696f6e\n"))
@@ -138,23 +138,23 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     assert(text.contains("input\t{store_hex_text("source-fingerprint")}\t{store_hex_text(source_digest)}"))
 
     partial: files.join(files.dirname(receipt), ".crashed-receipt.partial")
-    files.write(partial, "partial receipt") ?? panic("partial")
+    files.write(partial, "partial receipt") !! panic("partial")
     store_recover_closure_journal(verification, roots) ?? panic("recover")
     assert(!files.exists(partial))
 
-    files.remove(receipt) ?? panic("remove receipt")
+    files.remove(receipt) !! panic("remove receipt")
     assert((store_recover_closure_journal(verification, roots) ?? panic("recover")) >= 1)
-    assert_eq(files.read_bytes(receipt) ?? panic("read receipt"), bytes)
+    assert_eq(files.read_bytes(receipt) !! panic("read receipt"), bytes)
 
-    files.write(receipt, "corrupt receipt") ?? panic("corrupt")
+    files.write(receipt, "corrupt receipt") !! panic("corrupt")
     if store_list_checked(verification, roots) == {
         .Ok(_) -> { panic("a corrupt receipt must fail listing") }
         .Err(error) -> assert(error.message().contains("receipt"))
     }
     assert(files.is_dir(ingested.entry.out))
-    files.remove(receipt) ?? panic("remove receipt")
+    files.remove(receipt) !! panic("remove receipt")
     store_recover_closure_journal(verification, roots) ?? panic("recover")
-    assert_eq(files.read_bytes(receipt) ?? panic("read receipt"), bytes)
+    assert_eq(files.read_bytes(receipt) !! panic("read receipt"), bytes)
     store_test_drop_roots(roots)
 }
 
@@ -162,25 +162,25 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     ^verification: StoreVerification.new()
     roots: store_test_temp_roots()
     outside: files.join(roots.root, "receipt-outside")
-    files.create_dir_all(outside) ?? panic("outside dir")
-    files.write(files.join(outside, "keep"), "live") ?? panic("keep")
-    files.create_dir_all(roots.hangar_dir()) ?? panic("hangar dir")
+    files.create_dir_all(outside) !! panic("outside dir")
+    files.write(files.join(outside, "keep"), "live") !! panic("keep")
+    files.create_dir_all(roots.hangar_dir()) !! panic("hangar dir")
     files.symlink(outside, files.join(roots.hangar_dir(), STORE_RECEIPTS_DIR)) ?? panic("receipts link")
     source: files.join(roots.root, "receipt-symlink-source")
-    files.create_dir_all(source) ?? panic("source dir")
-    files.write(files.join(source, "payload"), "bytes") ?? panic("payload")
+    files.create_dir_all(source) !! panic("source dir")
+    files.write(files.join(source, "payload"), "bytes") !! panic("payload")
     request: IngestRequest{name: "receipt-symlink", version: "1", reference: "path:receipt-symlink", cache_identity: store_test_identity(), references: [String]{}, outputs: [String:String]{"out": source}, signature: "", provenance: "registration-test", platform_artifact_kind: ""}
     assert(store_ingest_tree(verification, roots, request) == .Err(_))
-    assert_eq(files.read(files.join(outside, "keep")) ?? panic("read keep"), "live")
+    assert_eq(files.read(files.join(outside, "keep")) !! panic("read keep"), "live")
     store_test_drop_roots(roots)
 }
 
 #Test("store failed registration removes new gc root from existing directory") {
     roots: store_test_temp_roots()
     dir: files.join(roots.hangar_dir(), "existing-entry")
-    files.create_dir_all(dir) ?? panic("dir")
-    files.write(files.join(dir, "keep"), "existing metadata") ?? panic("keep")
-    files.write(files.join(dir, STORE_NIX_GC_ROOT), "new lease") ?? panic("gc root")
+    files.create_dir_all(dir) !! panic("dir")
+    files.write(files.join(dir, "keep"), "existing metadata") !! panic("keep")
+    files.write(files.join(dir, STORE_NIX_GC_ROOT), "new lease") !! panic("gc root")
     store_rollback_registration_dir(dir, false, false) ?? panic("rollback")
     assert(files.is_file(files.join(dir, "keep")))
     assert(!files.exists(files.join(dir, STORE_NIX_GC_ROOT)))
@@ -191,8 +191,8 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     ^verification: StoreVerification.new()
     roots: store_test_temp_roots()
     out: files.join(roots.root, "external-output")
-    files.create_dir_all(out) ?? panic("dir")
-    files.write(files.join(out, "payload"), "stable bytes") ?? panic("payload")
+    files.create_dir_all(out) !! panic("dir")
+    files.write(files.join(out, "payload"), "stable bytes") !! panic("payload")
     envelope: Envelope.for_output(out, "path:external", "test")
     if store_record_verified_mode(verification, roots, "external", "1", "path:external", out, "", "", envelope, store_test_identity(), true) == {
         .Ok(_) -> { panic("an external output must be refused") }
@@ -210,15 +210,15 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     ingested: store_test_closure_ingest(verification, roots, "projection-commit", [String]{}, "bytes", "registration-test")
     dir: files.join(roots.hangar_dir(), ingested.entry.id)
     store_make_tree_writable_for_removal(dir) ?? panic("chmod")
-    files.remove_all(dir) ?? panic("remove dir")
-    files.remove_all(files.join(roots.hangar_dir(), STORE_CLOSURE_DB_DIR)) ?? panic("remove db")
-    files.create_dir_all(dir) ?? panic("dir")
+    files.remove_all(dir) !! panic("remove dir")
+    files.remove_all(files.join(roots.hangar_dir(), STORE_CLOSURE_DB_DIR)) !! panic("remove db")
+    files.create_dir_all(dir) !! panic("dir")
     blocker: files.join(dir, "meta.json.{process.current_pid()}.partial")
-    files.create_dir_all(blocker) ?? panic("blocker")
+    files.create_dir_all(blocker) !! panic("blocker")
     assert(store_test_register_entry_locked(verification, roots, ingested.entry) ?? panic("register"))
     assert(!files.exists(files.join(dir, "meta.json")))
     assert_eq((store_journal_transaction_paths(store_journal_dir(roots)) ?? panic("paths")).len(), 1)
-    files.remove_dir(blocker) ?? panic("remove blocker")
+    files.remove_dir(blocker) !! panic("remove blocker")
     assert_eq(store_recover_closure_journal(verification, roots) ?? panic("recover"), 1)
     assert(files.is_file(files.join(dir, "meta.json")))
     store_test_drop_roots(roots)
@@ -231,13 +231,13 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     object: ingested.entry.out
     dir: files.join(roots.hangar_dir(), ingested.entry.id)
     store_make_tree_writable_for_removal(dir) ?? panic("chmod")
-    files.remove_all(dir) ?? panic("remove dir")
-    files.remove_all(files.join(roots.hangar_dir(), STORE_CLOSURE_DB_DIR)) ?? panic("remove db")
+    files.remove_all(dir) !! panic("remove dir")
+    files.remove_all(files.join(roots.hangar_dir(), STORE_CLOSURE_DB_DIR)) !! panic("remove db")
     // The hook owns copies of what it captures, so the removal is observed
     // through the filesystem.
     disappear: fn() {
         store_make_tree_writable_for_removal(object) ?? panic("chmod object")
-        files.remove_all(object) ?? panic("remove object")
+        files.remove_all(object) !! panic("remove object")
     }
     refused: if store_test_register_with_hook(verification, roots, ingested.entry, disappear) == {
         .Ok(_) -> panic("a disappearing output must fail registration")
@@ -249,8 +249,8 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     assert_eq((store_list_checked(verification, roots) ?? panic("listing")).len(), 0)
     assert_eq((store_closure_graph(verification, roots) ?? panic("graph")).records.len(), 0)
 
-    files.create_dir_all(object) ?? panic("recreate object")
-    files.write(files.join(object, "payload"), "bytes") ?? panic("payload")
+    files.create_dir_all(object) !! panic("recreate object")
+    files.write(files.join(object, "payload"), "bytes") !! panic("payload")
     store_seal_node(object) ?? panic("seal")
     assert(store_test_register_entry_locked(verification, roots, ingested.entry) ?? panic("register"))
     assert_eq(store_list_checked(verification, roots) ?? panic("listing"), [StoreEntry]{ingested.entry})
@@ -273,7 +273,7 @@ store_test_batch_entries: fn(verification: StoreVerification, roots: HangarRoots
         store_invalidate_verified_digest(verification, output)
         store_reset_verified_digest_hash_count(verification, output)
         dependency: files.join(output, "payload")
-        digest: "sha256-{store_sha256_hex(files.read_bytes(dependency) ?? panic("read dependency"))}"
+        digest: "sha256-{store_sha256_hex(files.read_bytes(dependency) !! panic("read dependency"))}"
         ^producer: ProducerRecord.decode(entry.producer_record) ?? panic("producer")
         if nix {
             producer.provider = "nix"
@@ -344,7 +344,7 @@ store_test_assert_hashed_at_most_once: fn(verification: StoreVerification, entri
     roots: store_test_temp_roots()
     ^entry: store_test_closure_ingest(verification, roots, "descriptor-producer", [String]{}, "dependency bytes", "registration-test").entry
     dependency: files.join(entry.out, "payload")
-    dependency_digest: "sha256-{store_sha256_hex(files.read_bytes(dependency) ?? panic("dependency bytes"))}"
+    dependency_digest: "sha256-{store_sha256_hex(files.read_bytes(dependency) !! panic("dependency bytes"))}"
     ^producer: ProducerRecord.decode(entry.producer_record) ?? panic("producer")
     object_root: files.join(roots.hangar_dir(), STORE_OBJECTS_DIR)
     preferred: files.join(roots.root, "external-dev")

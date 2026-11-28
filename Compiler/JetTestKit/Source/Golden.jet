@@ -38,7 +38,7 @@ kit_golden_exists: fn(path: String) -> Bool { files.exists(path) }
 kit_golden_collect: fn(root: String, directory: String) -> [KitEntry] {
     ^entries: [KitEntry]{}
     if !kit_golden_exists(files.join(root, directory)) -> return entries
-    children: files.list_dir(files.join(root, directory)) ?? panic("discover {directory}: {err}")
+    children: files.list_dir(files.join(root, directory)) !! panic("discover {directory}: {err}")
     loop child in children {
         if child.name.starts_with(".") -> skip
         shown: files.join(directory, child.name)
@@ -179,7 +179,7 @@ kit_golden_build: fn(entry: KitEntry, tier: KitTier, plan: KitPlan, env: KitEnv,
     cwd: if step.cwd == "" -> source else -> files.join(work, kit_steps_expand(step.cwd, env, work, scratch, ""))
     policy: kit_steps_policy(step, env) ?? return KitOutcome{verdict: kit_expect_verdict("ERROR", "time limit outside Duration range"), run: kit_exec_failed("time limit outside Duration range")}
     if step.isolate == "no-nix" {
-        args = kit_no_nix_argv(policy, args, scratch, step.isolate_network) ?? return KitOutcome{verdict: kit_expect_verdict("ERROR", "{err}"), run: kit_exec_failed("{err}")}
+        args = kit_no_nix_argv(policy, args, scratch, step.isolate_network) !! return KitOutcome{verdict: kit_expect_verdict("ERROR", "{err}"), run: kit_exec_failed("{err}")}
     }
     result: kit_exec_invoke_with_env(policy, args, cwd, scratch, [U8]{}, overlay)
     failure: kit_steps_failure(step, result)
@@ -212,7 +212,7 @@ kit_golden_test_exit: fn(stdout: String) -> Int? {
     loop part in summary.split(", ") {
         words: part.split(" ").to_list()
         if words.len() != 2 -> return None
-        count: Int.parse(words[0]) ?? return None
+        count: Int.parse(words[0]) !! return None
         if count > 0 && (words[1] == "failed" || words[1] == "unexpected-pass") -> code = 1
     }
     Val(code)
@@ -257,8 +257,8 @@ kit_golden_stage: fn(project: String, entry: KitEntry, work: String) {
         kit_exec_copy_tree(project, work, true, false)
         return
     }
-    files.create_dir_all(work) ?? panic("mkdir {work}: {err}")
-    listed: files.list_dir(project) ?? panic("list {project}: {err}")
+    files.create_dir_all(work) !! panic("mkdir {work}: {err}")
+    listed: files.list_dir(project) !! panic("list {project}: {err}")
     // Each sibling entry's stem, and at the same index its position in `listed`.
     ^siblings: [String]{}
     ^source_indices: [Int]{}
@@ -278,7 +278,7 @@ kit_golden_stage: fn(project: String, entry: KitEntry, work: String) {
         slot: queue[at]
         at += 1
         source_path: if slot < 0 -> files.join(project, own) else -> files.join(project, listed[source_indices[slot]].name)
-        text: files.read(source_path) ?? ""
+        text: files.read(source_path) !! ""
         loop (index, stem) in siblings {
             if !named[index] && text.contains(stem) {
                 named[index] = true
@@ -340,7 +340,7 @@ kit_golden_run_entry: fn(entry: KitEntry, tier: KitTier, env: KitEnv, scratch: S
     }
     ^context: kit_steps_context(plan, entry.path, env, work, scratch, files.dirname(expected), bless)
     context.golden = Val(KitGoldenStepCtx{entry: entry, tier: tier, source: source, expected: expected, last_explicit: last_explicit, implicit: implicit})
-    outcome: kit_steps_execute(context, kit_golden_step_hooks())?
+    outcome: kit_steps_execute(context, kit_golden_step_hooks())!
     if outcome.verdict.status != "PASS" -> return outcome
     kit_golden_test_outcome(context, entry, tier, source, expected) ?? outcome
 }
@@ -539,17 +539,17 @@ kit_golden_run_suite: fn(entry: KitEntry, context: KitCtx) -> [KitOutcome] {
         if independent && index > 0 -> skip
         tier: kit_golden_tier(tier_name)
         scratch: files.join(context.scratch, "{index}")
-        files.create_dir_all(scratch) ?? {
+        files.create_dir_all(scratch) !! {
             results.push(KitOutcome{verdict: kit_expect_verdict("ERROR", "tier scratch: {err}"), run: kit_exec_failed("{err}"), tier: tier_name})
             skip
         }
         ^bless: context.bless
         bless.first_tier = index == 0
-        ^outcome: kit_golden_run_entry(entry, tier, context.env, scratch, bless)?
+        ^outcome: kit_golden_run_entry(entry, tier, context.env, scratch, bless)!
         outcome.tier = if independent -> "-" else -> tier_name
         // A tier's jetpack seals what it stores in the scratch Hangar (the C
         // toolchain pack a native C link fetches) read-only.
-        kit_exec_remove_tree(scratch) ?? {
+        kit_exec_remove_tree(scratch) !! {
             outcome.verdict = kit_expect_verdict("ERROR", "remove tier scratch: {err}")
             false
         }

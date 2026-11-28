@@ -129,12 +129,12 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
     named: jet_cli_profile_name(jet_argv)
     package_target: positionals.len() == 0 || cli_files.is_dir(positionals[0])
     if named == "" && !package_target -> return None
-    ^start: if positionals.len() == 0 -> cli_files.cwd() ?? "." else -> positionals[0]
+    ^start: if positionals.len() == 0 -> cli_files.cwd() !! "." else -> positionals[0]
     if !package_target -> start = jet_cli_parent(start) ?? "."
     root: jet_cli_manifest_root(start) ?? return None
     manifest: jet_cli_rooted_join(root, JET_CLI_PACKAGE_FILE)
-    source: cli_files.read(manifest) ?? return None
-    facts: PackageFacts.parse_uncomposed(source, manifest) ?? return None
+    source: cli_files.read(manifest) !! return None
+    facts: PackageFacts.parse_uncomposed(source, manifest) !! return None
     ^chosen: named.move()
     from_default: chosen == ""
     if from_default {
@@ -175,7 +175,7 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
     if profile.baseline == .Val(ledger) && !cli_files.is_file(jet_cli_rooted_join(root, ledger)) {
         return Val(jet_cli_fail("E2105", "test profile `{chosen}` names the baseline `{ledger}`, which isn't a file", jet_cli_why("E2105"), "create the ledger (one `ID<TAB>card<TAB>reason` row per accepted failure) or correct `baseline:` in package.jet", color, JET_DRIVER_EXIT_USER_ERROR))
     }
-    code: jet_cli_test_code_layer(root) ?? return Val(jet_cli_test_code_refusal(err.message, color))
+    code: jet_cli_test_code_layer(root) !! return Val(jet_cli_test_code_refusal(err.message, color))
     settings: test_settings_layered(test_settings_layered(profile.settings, code), flags)
     if jet_cli_test_settings_refusal(settings, corpus, color) == .Val(refusal) {
         return Val(refusal)
@@ -222,11 +222,11 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
 // An empty `profile` is `jet test <file.case>`: `root` is that case
 // (jet_cli_test_case_file), run with the flag layer alone.
 jet_cli_test_profile: fn(profile: String, root: String, settings: [TestSetting], runs: [JetCLITestProfileRun], update: Bool, quiet: Bool) -> JetDriverVerbOutput {
-    if profile == "" -> return jet_cli_test_case_file(root, settings, update)?
+    if profile == "" -> return jet_cli_test_case_file(root, settings, update)!
     if !quiet -> jet_cli_write_notice(jet_cli_test_settings_notice(settings))
     ^results: [KitCaseResult]{}
-    ^output: if runs.len() > 0 -> jet_cli_test_profile_runs(profile, root, settings, runs, update, quiet, jet_cli_test_profile_known(profile, root), ^results)? else -> JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    corpus: jet_cli_test_profile_corpus(profile, root, settings, update, ^results)?
+    ^output: if runs.len() > 0 -> jet_cli_test_profile_runs(profile, root, settings, runs, update, quiet, jet_cli_test_profile_known(profile, root), ^results)! else -> JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    corpus: jet_cli_test_profile_corpus(profile, root, settings, update, ^results)!
     if corpus.exit_code > output.exit_code -> output.exit_code = corpus.exit_code
     output.stderr = "{output.stderr}{corpus.stderr}"
     // A filter that selects no test in any suite fails the run: a pass would
@@ -257,8 +257,8 @@ jet_cli_test_profile: fn(profile: String, root: String, settings: [TestSetting],
 // The plan has already refused a `baseline` that isn't a file.
 jet_cli_test_profile_known: fn(profile: String, root: String) -> [String:String] {
     manifest: jet_cli_rooted_join(root, JET_CLI_PACKAGE_FILE)
-    source: cli_files.read(manifest) ?? return [String:String]{}
-    facts: PackageFacts.parse_uncomposed(source, manifest) ?? return [String:String]{}
+    source: cli_files.read(manifest) !! return [String:String]{}
+    facts: PackageFacts.parse_uncomposed(source, manifest) !! return [String:String]{}
     chosen: facts.test_profile(profile) ?? return [String:String]{}
     ledger: chosen.baseline ?? return [String:String]{}
     kit_known_load(jet_cli_rooted_join(root, ledger))
@@ -281,16 +281,16 @@ jet_cli_test_profile_corpus: fn(profile: String, root: String, settings: [TestSe
     done: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     site: "jet test: profile `{profile}`"
     manifest: jet_cli_rooted_join(root, JET_CLI_PACKAGE_FILE)
-    source: cli_files.read(manifest) ?? return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't read `{manifest}`: {err}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
-    facts: PackageFacts.parse_uncomposed(source, manifest) ?? return done
+    source: cli_files.read(manifest) !! return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't read `{manifest}`: {err}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+    facts: PackageFacts.parse_uncomposed(source, manifest) !! return done
     chosen: facts.test_profile(profile) ?? return done
-    package: cli_files.realpath(root) ?? return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve `{root}`: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+    package: cli_files.realpath(root) !! return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve `{root}`: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
     ^dirs: [String]{}
     ^kinds: [String]{}
     loop suite in chosen.suites {
         if suite == TEST_SUITE_TESTS -> skip
         stock: facts.test_suite(suite) ?? skip
-        dir: cli_files.realpath(jet_cli_rooted_join(package, stock.corpus)) ?? return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve the corpus `{stock.corpus}`: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+        dir: cli_files.realpath(jet_cli_rooted_join(package, stock.corpus)) !! return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve the corpus `{stock.corpus}`: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
         dirs.push(dir)
         kinds.push(stock.kind.as_str())
     }
@@ -312,13 +312,13 @@ jet_cli_test_profile_corpus: fn(profile: String, root: String, settings: [TestSe
     if options.cases_corpora.len() > 0 -> selected.push("cases")
     options.suite = selected.join(",")
     compiler: test_settings_get(settings, "compiler") ?? cli_sys.executable()
-    options.jet = cli_files.realpath(compiler) ?? compiler
+    options.jet = cli_files.realpath(compiler) !! compiler
     // The corpora's `jetpack`: the `jetpack` setting, else the engine lookup
     // with the jet under test in the running jet's place.
     options.jetpack = test_settings_get(settings, "jetpack") ?? jet_cli_find_engine_binary_for(JET_CLI_JETPACK_BINARY, options.jet) ?? ""
     options.filter = test_settings_get(settings, "filter") ?? ""
     if test_settings_get(settings, "cases") == .Val(list) {
-        options.cases = cli_files.realpath(list) ?? list
+        options.cases = cli_files.realpath(list) !! list
     }
     options.jobs = test_settings_number(settings, "jobs")
     options.memory = test_settings_number(settings, "memory")
@@ -340,7 +340,7 @@ jet_cli_test_profile_corpus: fn(profile: String, root: String, settings: [TestSe
         options.tiers = (loop level in levels -> kit_golden_tier_of_level(level) ?? level)
     }
     if chosen.baseline == .Val(ledger) {
-        options.ledger = cli_files.realpath(jet_cli_rooted_join(package, ledger)) ?? return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve the baseline `{ledger}`: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+        options.ledger = cli_files.realpath(jet_cli_rooted_join(package, ledger)) !! return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve the baseline `{ledger}`: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
     }
     if update {
         options.bless.all = true
@@ -355,7 +355,7 @@ jet_cli_test_profile_corpus: fn(profile: String, root: String, settings: [TestSe
     }
     // JET_CI_EVIDENCE_DIR receives each suite's case verdicts as <suite>.json.
     reports: if cli_sys.get(ENV_JET_CI_EVIDENCE_DIR) == .Val(evidence) -> Val(jet_cli_test_corpus_reports(evidence, selected)) else -> None
-    execution: kit_execute_suites(options, ancestor, selected, reports)?
+    execution: kit_execute_suites(options, ancestor, selected, reports)!
     exit_code: execution.code
     loop result in execution.results.move() -> results.push(result)
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
@@ -375,7 +375,7 @@ jet_cli_test_corpus_reports: fn(evidence: String, suites: [String]) -> [String:S
 // `compiler`, `jetpack` and `-u`.
 jet_cli_test_case_file: fn(path: String, settings: [TestSetting], update: Bool) -> JetDriverVerbOutput {
     site: "jet test: `{path}`"
-    file: cli_files.realpath(path) ?? return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve the case: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+    file: cli_files.realpath(path) !! return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve the case: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
     directory: jet_cli_parent(file) ?? "/"
     ^root: jet_cli_manifest_root(directory) ?? directory
     ^probe: directory
@@ -394,7 +394,7 @@ jet_cli_test_case_file: fn(path: String, settings: [TestSetting], update: Bool) 
     options.cases_corpora.push(corpus)
     options.suite = "cases"
     compiler: test_settings_get(settings, "compiler") ?? cli_sys.executable()
-    options.jet = cli_files.realpath(compiler) ?? compiler
+    options.jet = cli_files.realpath(compiler) !! compiler
     options.jetpack = test_settings_get(settings, "jetpack") ?? jet_cli_find_engine_binary_for(JET_CLI_JETPACK_BINARY, options.jet) ?? ""
     // The exact row id: it selects this case alone and runs an opt-in case.
     options.filter = relative.copy()
@@ -407,7 +407,7 @@ jet_cli_test_case_file: fn(path: String, settings: [TestSetting], update: Bool) 
         options.bless.all = true
         options.bless.reason = "jet test -u {relative}"
     }
-    execution: kit_execute_suites(options, root, [String]{"cases"}, None)?
+    execution: kit_execute_suites(options, root, [String]{"cases"}, None)!
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: execution.code}
 }
 
@@ -490,7 +490,7 @@ jet_cli_test_common_dir: fn(a: String, b: String) -> String Never! {
 // compares only the rows it holds. The summary goes to stderr after every
 // run's own output.
 jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSetting], runs: [JetCLITestProfileRun], update: Bool, quiet: Bool, known: [String:String], results: ^[KitCaseResult]) -> JetDriverVerbOutput {
-    scratch: cli_files.temp_dir("jet-test-profile") ?? return JetDriverVerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't create a scratch directory: {err}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+    scratch: cli_files.temp_dir("jet-test-profile") !! return JetDriverVerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't create a scratch directory: {err}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
     executable: test_settings_get(settings, "compiler") ?? cli_sys.executable()
     inherited: test_settings_lines(jet_cli_test_child_settings(settings))
     listing: test_settings_on(settings, "list")
@@ -526,7 +526,7 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
         }
         envs.push([String]{JET_CLI_TEST_PROFILE_ENV, profile, TEST_SETTINGS_ENV, inherited.copy(), EVIDENCE_REPORT_ENV, jet_cli_rooted_join(scratch.path, "{index}.bin"), JET_CLI_TEST_SUITE_JET_ENV, executable.copy()})
     }
-    finished: jet_cli_test_members_run("test: profile `{profile}`, run", labels, argvs, envs, jet_cli_native_test_width(cli_sys.cpu_count(), jet_cli_memory_available(), JET_TEST_MEMBER_MEMORY), quiet)?
+    finished: jet_cli_test_members_run("test: profile `{profile}`, run", labels, argvs, envs, jet_cli_native_test_width(cli_sys.cpu_count(), jet_cli_memory_available(), JET_TEST_MEMBER_MEMORY), quiet)!
     ^exit_code: JET_DRIVER_EXIT_OK
     ^summary: ""
     baselines: jet_cli_rooted_join(root, ".jet/test/{profile}")
@@ -544,7 +544,7 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
         if {
             run.suite != "" -> {
                 // A suite that wrote no row leaves no file: it has no rows.
-                text: cli_files.read(jet_cli_rooted_join(scratch.path, "{index}.rows")) ?? ""
+                text: cli_files.read(jet_cli_rooted_join(scratch.path, "{index}.rows")) !! ""
                 stopped: if child.code == JET_DRIVER_EXIT_OK -> String?{None} else -> Val(jet_cli_test_stop_reason(child.errors, child.code))
                 code: jet_cli_test_code_rows(text, stopped, known)
                 rows = code.rows.move()
@@ -580,7 +580,7 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
                     summary = "{summary}{site}: no test ran\n"
                     skip
                 }
-                report: evidence_report_read(report_path) ?? {
+                report: evidence_report_read(report_path) !! {
                     if JET_DRIVER_EXIT_USER_ERROR > exit_code {
                         exit_code = JET_DRIVER_EXIT_USER_ERROR
                     }
@@ -604,12 +604,12 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
                 }
                 skip
             }
-            cli_files.create_dir_all(baselines) ?? {
+            cli_files.create_dir_all(baselines) !! {
                 if JET_DRIVER_EXIT_USER_ERROR > exit_code -> exit_code = JET_DRIVER_EXIT_USER_ERROR
                 summary = "{summary}{site}: couldn't create `.jet/test/{profile}`: {err}\n"
                 skip
             }
-            cli_files.write(stored, jet_cli_test_rows_text(rows)) ?? {
+            cli_files.write(stored, jet_cli_test_rows_text(rows)) !! {
                 if JET_DRIVER_EXIT_USER_ERROR > exit_code -> exit_code = JET_DRIVER_EXIT_USER_ERROR
                 summary = "{summary}{site}: couldn't write `{shown}`: {err}\n"
                 skip
@@ -619,7 +619,7 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
             }
             skip
         }
-        text: cli_files.read(stored) ?? {
+        text: cli_files.read(stored) !! {
             if JET_DRIVER_EXIT_USER_ERROR > exit_code -> exit_code = JET_DRIVER_EXIT_USER_ERROR
             summary = "{summary}{site}: couldn't read `{shown}`: {err}\n"
             skip
@@ -665,7 +665,7 @@ jet_cli_test_profile_rows: fn(records: [EvidenceRecord]) -> [String] Never! {
 // The code suites test.jet's `test: fn` declares under `root` (PackageModel
 // `pkg_test_code_suites`).
 jet_cli_test_code_suites: fn(root: String) -> [String] {
-    source: cli_files.read(jet_cli_rooted_join(root, TEST_CODE_SUITES_FILE)) ?? return [String]{}
+    source: cli_files.read(jet_cli_rooted_join(root, TEST_CODE_SUITES_FILE)) !! return [String]{}
     pkg_test_code_suites(source)
 }
 
@@ -745,7 +745,7 @@ jet_cli_test_code_rows: fn(text: String, stopped: String?, accepted: [String:Str
 jet_cli_test_code_suite_summary: fn() -[FS, Env]> String Never! {
     suite: cli_sys.get(JET_CLI_TEST_SUITE_ENV) ?? ""
     // A suite that wrote no row leaves no file: it has no rows.
-    text: cli_files.read(cli_sys.get(JET_CLI_TEST_SUITE_ROWS_ENV) ?? "") ?? ""
+    text: cli_files.read(cli_sys.get(JET_CLI_TEST_SUITE_ROWS_ENV) ?? "") !! ""
     jet_cli_test_code_rows_summary(suite, text)
 }
 

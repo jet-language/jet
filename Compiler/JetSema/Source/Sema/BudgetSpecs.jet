@@ -449,20 +449,20 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
         map[field.name] = BudgetFieldEntry{value: field.value, span: field.name_span}
         field_spans[field.name] = field.name_span
     }
-    name_entry: sema_budget_required(map, "name", span)?
+    name_entry: sema_budget_required(map, "name", span)!
     name: sema_budget_string_value(name_entry.value) ?? return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` must be constant quoted text", "write `name: \"lowercase-kebab-name\"`", expr_span(name_entry.value))))
     if name == "" {
         return Err(sema_budget_fail(sema_budget_invalid("entry", "`name` cannot be empty", "give this budget a stable name", expr_span(name_entry.value))))
     }
-    metric_expr: sema_budget_required(map, "metric", span)?.value
-    metric_pair: sema_budget_closed_metric(name, metric_expr)?
+    metric_expr: sema_budget_required(map, "metric", span)!.value
+    metric_pair: sema_budget_closed_metric(name, metric_expr)!
     metric: metric_pair.metric
     metric_variant: metric_pair.variant
-    limit_expr: sema_budget_required(map, "limit", span)?.value
+    limit_expr: sema_budget_required(map, "limit", span)!.value
     limit: sema_budget_enum_variant(limit_expr) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "`limit` must be a typed comparison limit", "use `.AtMost(value)`, `.AtLeast(value)`, `.RegressionAtMost(percent)`, or `.ImprovementAtLeast(percent)`", expr_span(limit_expr))))
     deterministic: metric_variant == "BinarySize" || metric_variant == "ArtifactSize" || metric_variant == "GeneratedUnsafe" || metric_variant == "PublicApiItems" || metric_variant == "DependencyCount" || metric_variant == "EffectCount"
     comparison_fact: if map.get("comparison") == {
-        .Val(written) -> sema_budget_closed_comparison(name, written.value)?
+        .Val(written) -> sema_budget_closed_comparison(name, written.value)!
         .None -> if deterministic -> BudgetComparisonFact{kind: "Absolute", baseline: None} else -> BudgetComparisonFact{kind: "", baseline: None}
     }
     comparison: comparison_fact.kind
@@ -485,15 +485,15 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
     if !deterministic && comparison == "Absolute" {
         return Err(sema_budget_fail(sema_budget_invalid(name, "statistical metrics cannot use `.Absolute`", "use `.AbsoluteFrom(baseline)` or `.RelativeTo(baseline)`", expr_span(metric_expr))))
     }
-    limit_fact: sema_budget_normalize_limit(name, metric_variant, limit, limit_expr)?
+    limit_fact: sema_budget_normalize_limit(name, metric_variant, limit, limit_expr)!
     scope: if map.get("scope") == {
-        .Val(written) -> sema_budget_closed_scope(name, written.value)?
+        .Val(written) -> sema_budget_closed_scope(name, written.value)!
         .None -> "Package"
     }
     provider_written: map.get("provider")
     ^provider: ""
     if provider_written == .Val(written) {
-        provider = sema_budget_closed_provider(name, written.value)?
+        provider = sema_budget_closed_provider(name, written.value)!
     } else if metric_variant == "GeneratedUnsafe" || metric_variant == "PublicApiItems" || metric_variant == "DependencyCount" || metric_variant == "EffectCount" {
         provider = "CompilerFacts"
     } else if metric_variant == "BinarySize" || metric_variant == "ArtifactSize" {
@@ -521,7 +521,7 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
         }
     }
     applicability: if map.get("applies") == {
-        .Val(written) -> sema_budget_parse_applicability(name, written.value)?
+        .Val(written) -> sema_budget_parse_applicability(name, written.value)!
         .None -> BudgetApplicability{targets: BudgetAxis.Current, profiles: BudgetAxis.Current}
     }
     ^enforcement: "Fail"
@@ -535,7 +535,7 @@ sema_budget_elaborate: fn(role: String, entry: BudgetDecl, workloads: [String:Co
             return Err(sema_budget_fail(sema_budget_invalid(name, "`enforcement` must be `.Fail` or `.Warn`", "use `.Fail`, or `.Warn` for a statistical budget", expr_span(written.value))))
         }
     }
-    sema_budget_validate_scope_provider_pair(name, metric_variant, scope, provider, span)?
+    sema_budget_validate_scope_provider_pair(name, metric_variant, scope, provider, span)!
     Ok(
         BudgetSpec{
             role: role,
@@ -789,7 +789,7 @@ sema_budget_parse_applicability: fn(name: String, expr: Expr) -> BudgetApplicabi
         if field.name != "targets" && field.name != "profiles" {
             return Err(sema_budget_fail(sema_budget_invalid(name, "`{field.name}` is not a BudgetApplies field", "use only `targets` and `profiles`", expr_span(field.value))))
         }
-        axis: sema_budget_parse_axis(name, field.name, field.value)?
+        axis: sema_budget_parse_axis(name, field.name, field.value)!
         previous: if field.name == "targets" -> targets else -> profiles
         if field.name == "targets" -> targets = Val(axis) else -> profiles = Val(axis)
         if previous != None {
@@ -817,7 +817,7 @@ sema_budget_parse_axis: fn(name: String, axis: String, expr: Expr) -> BudgetAxis
             }
             ^selectors: [String]{}
             loop selector in values {
-                key: if axis == "targets" -> sema_budget_target_selector(name, selector)? else -> sema_budget_profile_selector(name, selector)?
+                key: if axis == "targets" -> sema_budget_target_selector(name, selector)! else -> sema_budget_profile_selector(name, selector)!
                 sema_budget_set_insert(^selectors, key)
             }
             selectors.sort()
@@ -942,7 +942,7 @@ sema_budget_parse_u128: fn(text: String) -> Int? Never! {
     loop byte in text.bytes() {
         if !sema_budget_is_digit(Int{byte}) -> return None
     }
-    value: Int.parse(text) ?? return None
+    value: Int.parse(text) !! return None
     if value > sema_budget_u128_max() -> return None
     Val(value)
 }
@@ -964,7 +964,7 @@ sema_budget_normalize_limit: fn(name: String, metric: String, limit: String, exp
         return Ok(BudgetLimitFact{kind: limit, quantity: BudgetQuantity.PercentBasisPoints{value: percent.basis_points}, raw: percent.raw})
     }
     if metric == "Throughput" {
-        rate: sema_budget_normalize_rate(name, value)?
+        rate: sema_budget_normalize_rate(name, value)!
         return Ok(BudgetLimitFact{kind: limit, quantity: rate.quantity, raw: rate.raw})
     }
     allowed: if {

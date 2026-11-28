@@ -108,7 +108,7 @@ fake_text: fn(text: String) -> [U8] {
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
@@ -123,7 +123,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) ?? {
+    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
         if f.phase < CLOSED -> f.failures.push("run {f.run_number} send failed: {err}")
         return
     }
@@ -156,11 +156,11 @@ fake_pixel: fn(f: ^Fake, buffer: FakeBuffer, x: Int, y: Int) -> [U8] {
         fake_fail(f, "buffer {buffer.id} has format {buffer.format}, which the fake never offered")
         return [U8]{}
     }
-    at: Int(0..9223372036854775807).from_int(buffer.offset + (y * buffer.width + x) * 4) ?? {
+    at: Int(0..9223372036854775807).from_int(buffer.offset + (y * buffer.width + x) * 4) !! {
         fake_fail(f, "pixel {x},{y} lies before the start of its pool")
         return [U8]{}
     }
-    stored: f.fds[buffer.pool].read_at(at, 4) ?? {
+    stored: f.fds[buffer.pool].read_at(at, 4) !! {
         fake_fail(f, "reading a pool failed: {err}")
         return [U8]{}
     }
@@ -367,7 +367,7 @@ fake_dispatch: fn(f: ^Fake) -[Env, Net, Time]> {
 }
 
 fake_serve: fn(listener: net.UnixListener, run_number: Int) -[Env, Net, Time]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept on wl.sock: {err}")
+    stream: net.unix_accept(listener) !! panic("accept on wl.sock: {err}")
     ^f: Fake{
         run_number: run_number,
         stream: stream,
@@ -399,7 +399,7 @@ fake_serve: fn(listener: net.UnixListener, run_number: Int) -[Env, Net, Time]> F
     }
     ^idle: 0
     loop idle < 1200 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(f.stream, 50000000) !! {
             f.failures.push("run {run_number} wait failed: {err}")
             return f
         }
@@ -408,7 +408,7 @@ fake_serve: fn(listener: net.UnixListener, run_number: Int) -[Env, Net, Time]> F
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
+        message: net.unix_receive(f.stream, 65536) !! {
             if f.phase < CLOSED -> f.failures.push("run {run_number} receive failed: {err}")
             return f
         }
@@ -423,8 +423,8 @@ fake_serve: fn(listener: net.UnixListener, run_number: Int) -[Env, Net, Time]> F
 }
 
 run: fn() -[Env, FS, IO, Net, Time]> {
-    listener: net.unix_listen("wl.sock") ?? panic("listen on wl.sock: {err}")
-    files.write("compositor.ready", "") ?? panic("write compositor.ready: {err}")
+    listener: net.unix_listen("wl.sock") !! panic("listen on wl.sock: {err}")
+    files.write("compositor.ready", "") !! panic("write compositor.ready: {err}")
     loop run_number in 1..<3 {
         f: fake_serve(listener, run_number)
         if f.phase != CLOSED -> print("FAIL run {run_number} stopped in phase {f.phase}")

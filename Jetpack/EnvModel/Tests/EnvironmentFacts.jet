@@ -69,7 +69,7 @@ envmodel_test_projection: fn(expansion: LanguageExpansion, name: String) -> Lang
 }
 
 envmodel_test_scratch: fn(label: String) -[FS]> String {
-    files.tmpdir("jet-env-dotenv-{label}-") ?? panic("scratch directory")
+    files.tmpdir("jet-env-dotenv-{label}-") !! panic("scratch directory")
 }
 
 envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> Bool {
@@ -81,20 +81,20 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
 
 #Test("preset resolution is parent first and deduplicated") {
     ^set: PresetSet{}
-    set.insert(PresetSpec{name: "base", packages: [String]{"git@nixpkgs"}}) ?? panic("insert base")
-    set.insert(PresetSpec{name: "dev", extends: [String]{"base"}, packages: [String]{"git@nixpkgs", "rustc@nixpkgs"}}) ?? panic("insert dev")
-    resolved: set.resolve("dev") ?? panic("dev resolves")
+    set.insert(PresetSpec{name: "base", packages: [String]{"git@nixpkgs"}}) !! panic("insert base")
+    set.insert(PresetSpec{name: "dev", extends: [String]{"base"}, packages: [String]{"git@nixpkgs", "rustc@nixpkgs"}}) !! panic("insert dev")
+    resolved: set.resolve("dev") !! panic("dev resolves")
     assert_eq(resolved.applied, [String]{"base", "dev"})
     assert_eq(resolved.packages, [String]{"git@nixpkgs", "rustc@nixpkgs"})
 }
 
 #Test("ambient hostname presets merge before user presets") {
     ^set: PresetSet{}
-    set.insert(PresetSpec{name: "host", hostname: Val("build-01"), packages: [String]{"git@nixpkgs"}, variables: [String:String]{"HOST_MODE": "host"}}) ?? panic("insert host")
-    set.insert(PresetSpec{name: "sam", user: Val("sam"), packages: [String]{"ripgrep@nixpkgs"}, variables: [String:String]{"USER_MODE": "user"}}) ?? panic("insert sam")
+    set.insert(PresetSpec{name: "host", hostname: Val("build-01"), packages: [String]{"git@nixpkgs"}, variables: [String:String]{"HOST_MODE": "host"}}) !! panic("insert host")
+    set.insert(PresetSpec{name: "sam", user: Val("sam"), packages: [String]{"ripgrep@nixpkgs"}, variables: [String:String]{"USER_MODE": "user"}}) !! panic("insert sam")
     selected: set.auto_select_many("build-01", "sam")
     assert_eq(selected, [String]{"host", "sam"})
-    resolved: set.resolve_many(selected) ?? panic("ambient presets resolve")
+    resolved: set.resolve_many(selected) !! panic("ambient presets resolve")
     assert_eq(resolved.name, "host+sam")
     assert_eq(resolved.selected_presets, selected)
     assert_eq(resolved.packages, [String]{"git@nixpkgs", "ripgrep@nixpkgs"})
@@ -104,8 +104,8 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
 
 #Test("ambient preset variable conflicts are rejected") {
     ^set: PresetSet{}
-    set.insert(PresetSpec{name: "host", hostname: Val("build-01"), variables: [String:String]{"MODE": "host"}}) ?? panic("insert host")
-    set.insert(PresetSpec{name: "sam", user: Val("sam"), variables: [String:String]{"MODE": "user"}}) ?? panic("insert sam")
+    set.insert(PresetSpec{name: "host", hostname: Val("build-01"), variables: [String:String]{"MODE": "host"}}) !! panic("insert host")
+    set.insert(PresetSpec{name: "sam", user: Val("sam"), variables: [String:String]{"MODE": "user"}}) !! panic("insert sam")
     selected: set.auto_select_many("build-01", "sam")
     assert_eq(selected, [String]{"host", "sam"})
     assert_eq(envmodel_test_preset_error(set, selected), PresetError.Conflict("sam.MODE"))
@@ -113,16 +113,16 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
 
 #Test("ambient user precedes default and default is last resort") {
     ^set: PresetSet{}
-    set.insert(PresetSpec{name: "default", packages: [String]{"default@nixpkgs"}}) ?? panic("insert default")
-    set.insert(PresetSpec{name: "sam", user: Val("sam"), packages: [String]{"user@nixpkgs"}}) ?? panic("insert sam")
+    set.insert(PresetSpec{name: "default", packages: [String]{"default@nixpkgs"}}) !! panic("insert default")
+    set.insert(PresetSpec{name: "sam", user: Val("sam"), packages: [String]{"user@nixpkgs"}}) !! panic("insert sam")
     assert_eq(set.auto_select_many("other", "sam"), [String]{"sam"})
     assert_eq(set.auto_select_many("other", "other"), [String]{"default"})
 }
 
 #Test("preset cycles are rejected") {
     ^set: PresetSet{}
-    set.insert(PresetSpec{name: "a", extends: [String]{"b"}}) ?? panic("insert a")
-    set.insert(PresetSpec{name: "b", extends: [String]{"a"}}) ?? panic("insert b")
+    set.insert(PresetSpec{name: "a", extends: [String]{"b"}}) !! panic("insert a")
+    set.insert(PresetSpec{name: "b", extends: [String]{"a"}}) !! panic("insert b")
     cycle: if envmodel_test_preset_error(set, [String]{"a"}) == {
         .Cycle(_) -> true
         .Missing(_) | .Conflict(_) -> false
@@ -134,9 +134,9 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
     ^set: PackageProfileSet{}
     loop index in 0..<ENVMODEL_MAX_RESOLVER_NODES {
         extends: if index > 0 -> [String]{"profile-{index - 1}"} else -> [String]{}
-        set.insert_checked(PackageProfileSpec{name: "profile-{index}", extends: extends}) ?? panic("the resolver budget must admit its declared limit")
+        set.insert_checked(PackageProfileSpec{name: "profile-{index}", extends: extends}) !! panic("the resolver budget must admit its declared limit")
     }
-    resolved: set.resolve("profile-{ENVMODEL_MAX_RESOLVER_NODES - 1}") ?? panic("the deepest profile resolves")
+    resolved: set.resolve("profile-{ENVMODEL_MAX_RESOLVER_NODES - 1}") !! panic("the deepest profile resolves")
     assert_eq(resolved.applied.len(), ENVMODEL_MAX_RESOLVER_NODES)
     if set.insert_checked(PackageProfileSpec{name: "profile-overflow"}) == {
         .Ok(_) -> { panic("the resolver must fail closed above its scale budget") }
@@ -149,7 +149,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
     assert_eq(catalog.names().len(), 58)
     core_names: [String]{"Rust", "Python", "Go", "JavaScript"}
     loop name in core_names -> assert(catalog.get(name) != None)
-    expanded: catalog.expand([LanguageSpec]{LanguageSpec{name: "Rust", enable: true}, LanguageSpec{name: "Python", enable: true}}) ?? panic("core languages expand")
+    expanded: catalog.expand([LanguageSpec]{LanguageSpec{name: "Rust", enable: true}, LanguageSpec{name: "Python", enable: true}}) !! panic("core languages expand")
     assert(expanded.packages.contains("rustc@jetpack"))
     assert(expanded.packages.contains("python@jetpack"))
 }
@@ -166,7 +166,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
     }
     ^selections: [LanguageSpec]{}
     loop name in catalog.names() -> selections.push(LanguageSpec{name: name, enable: true})
-    expansion: catalog.expand(selections) ?? panic("every catalog language expands")
+    expansion: catalog.expand(selections) !! panic("every catalog language expands")
     assert_eq(expansion.applied.len(), 58)
     loop projection in expansion.projections -> assert_eq(projection.missing_tools.len(), 0)
 }
@@ -184,7 +184,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
 
 #Test("catalog expands go and javascript with tool projection") {
     catalog: LanguagePackCatalog.builtin()
-    expanded: catalog.expand([LanguageSpec]{LanguageSpec{name: "go", enable: true}, LanguageSpec{name: "javascript", enable: true}}) ?? panic("go and javascript expand")
+    expanded: catalog.expand([LanguageSpec]{LanguageSpec{name: "go", enable: true}, LanguageSpec{name: "javascript", enable: true}}) !! panic("go and javascript expand")
     assert_eq(expanded.applied, [String]{"Go", "JavaScript"})
     assert(expanded.packages.contains("go@jetpack"))
     assert(expanded.packages.contains("gopls@jetpack"))
@@ -208,7 +208,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
             license: "MIT",
             required_tools: [String]{"jet"},
         },
-    ) ?? panic("a valid contribution registers")
+    ) !! panic("a valid contribution registers")
     assert(catalog.get("jet-experimental") != None)
     duplicate: envmodel_test_register_error(
         catalog,
@@ -223,7 +223,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
         },
     )
     assert(duplicate.contains("already registered"))
-    expansion: catalog.expand([LanguageSpec]{LanguageSpec{name: "JetExperimental", enable: true}}) ?? panic("the contribution expands")
+    expansion: catalog.expand([LanguageSpec]{LanguageSpec{name: "JetExperimental", enable: true}}) !! panic("the contribution expands")
     assert_eq(expansion.packages, [String]{"jet-tool@nixpkgs"})
 }
 
@@ -241,8 +241,8 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
         required_tools: [String]{"compiler", "compiler-fmt"},
     }
     original_fingerprint: pack.fingerprint()
-    catalog.register(pack) ?? panic("the contribution registers")
-    expansion: catalog.expand([LanguageSpec]{LanguageSpec{name: "contributed", enable: true, venv: true}}) ?? panic("the contribution expands")
+    catalog.register(pack) !! panic("the contribution registers")
+    expansion: catalog.expand([LanguageSpec]{LanguageSpec{name: "contributed", enable: true, venv: true}}) !! panic("the contribution expands")
     assert_eq(expansion.applied, [String]{"Contributed"})
     assert_eq(expansion.packages, [String]{"compiler@nixpkgs", "compiler-tools@nixpkgs"})
     assert_eq(expansion.variables.get("COMPILER_MODE"), Val("strict"))
@@ -274,7 +274,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
                 license: "MIT",
                 required_tools: [String]{"compiler"},
             },
-        ) ?? panic("contribution registers")
+        ) !! panic("contribution registers")
     }
     error: envmodel_test_fact_error(catalog.expand_names([String]{"First", "Second"}))
     assert(error.contains("conflicts with existing variable"), error)
@@ -292,7 +292,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
                 license: "MIT",
                 required_tools: [String]{"compiler"},
             },
-        ) ?? panic("contribution registers")
+        ) !! panic("contribution registers")
     }
     command_error: envmodel_test_fact_error(commands.expand_names([String]{"One", "Two"}))
     assert(command_error.contains("conflicts with existing command"), command_error)
@@ -310,7 +310,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
             required_tools: [String]{"narrow"},
             commands: [String:String]{"narrow": "narrow"},
         },
-    ) ?? panic("narrow registers")
+    ) !! panic("narrow registers")
     unsupported: envmodel_test_fact_error(catalog.expand_for_platform([LanguageSpec]{LanguageSpec{name: "Narrow", enable: true}}, "aarch64-darwin"))
     assert(unsupported.contains("does not support host platform"), unsupported)
 
@@ -402,7 +402,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
             },
         },
     }
-    selections: envmodel_languages_from_value(value) ?? panic("typed language map reads")
+    selections: envmodel_languages_from_value(value) !! panic("typed language map reads")
     assert_eq(selections.len(), 2)
     ^rust: LanguageSpec{}
     ^python: LanguageSpec{}
@@ -413,7 +413,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
     assert_eq(rust.channel, Val("Stable"))
     assert(python.venv)
 
-    expansion: LanguagePackCatalog.builtin().expand(selections) ?? panic("selections expand")
+    expansion: LanguagePackCatalog.builtin().expand(selections) !! panic("selections expand")
     assert_eq(expansion.applied, [String]{"Rust"})
     assert(expansion.packages.contains("rustc@jetpack#version=1.78"))
     assert(expansion.packages.contains("rust-analyzer@nixpkgs"))
@@ -482,7 +482,7 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
 
 #Test("git hooks path is typed project relative and fingerprinted") {
     ^lifecycle: EnvironmentLifecycle{}
-    applied: envmodel_lifecycle_from_field(lifecycle, ENV_FIELD_GIT_HOOKS_PATH, CtValue.Str{value: "scripts/githooks"}) ?? panic("git hooks path reads")
+    applied: envmodel_lifecycle_from_field(lifecycle, ENV_FIELD_GIT_HOOKS_PATH, CtValue.Str{value: "scripts/githooks"}) !! panic("git hooks path reads")
     assert(applied)
     assert_eq(lifecycle.git_hooks_path, Val("scripts/githooks"))
     assert(lifecycle.fingerprint().contains("git-hooks-path\tscripts/githooks\n"))
@@ -501,12 +501,12 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
     root: envmodel_test_scratch("symlink")
     outside_dir: envmodel_test_scratch("outside")
     outside: files.join(outside_dir, "secret")
-    files.write(outside, "SECRET=must-not-read\n") ?? panic("outside file")
-    files.symlink(outside, files.join(root, ".env")) ?? panic("dotenv symlink")
+    files.write(outside, "SECRET=must-not-read\n") !! panic("outside file")
+    files.symlink(outside, files.join(root, ".env")) !! panic("dotenv symlink")
     assert(envmodel_test_snapshot_refused(root, ".env"))
-    assert_eq(files.read(outside) ?? panic("outside readable"), "SECRET=must-not-read\n")
-    files.remove_all(root) ?? panic("scratch cleanup")
-    files.remove_all(outside_dir) ?? panic("scratch cleanup")
+    assert_eq(files.read(outside) !! panic("outside readable"), "SECRET=must-not-read\n")
+    files.remove_all(root) !! panic("scratch cleanup")
+    files.remove_all(outside_dir) !! panic("scratch cleanup")
 }
 
 #Test("checked dotenv snapshot rejects final symlink swap") {
@@ -516,16 +516,16 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
     root: envmodel_test_scratch("final-swap")
     outside_dir: envmodel_test_scratch("final-outside")
     outside: files.join(outside_dir, "env")
-    files.write(files.join(root, ".env"), "ALLOWED=inside\n") ?? panic("inside dotenv")
-    snapshot: envmodel_checked_dotenv_snapshot(root, ".env") ?? panic("a regular dotenv file is readable")
+    files.write(files.join(root, ".env"), "ALLOWED=inside\n") !! panic("inside dotenv")
+    snapshot: envmodel_checked_dotenv_snapshot(root, ".env") !! panic("a regular dotenv file is readable")
     assert_eq(snapshot, "ALLOWED=inside\n".bytes())
-    files.write(outside, "ALLOWED=outside\n") ?? panic("outside file")
-    files.rename(files.join(root, ".env"), files.join(root, ".env.saved")) ?? panic("move dotenv aside")
-    files.symlink(outside, files.join(root, ".env")) ?? panic("swap in a symlink")
+    files.write(outside, "ALLOWED=outside\n") !! panic("outside file")
+    files.rename(files.join(root, ".env"), files.join(root, ".env.saved")) !! panic("move dotenv aside")
+    files.symlink(outside, files.join(root, ".env")) !! panic("swap in a symlink")
     assert(envmodel_test_snapshot_refused(root, ".env"))
-    assert_eq(files.read(outside) ?? panic("outside readable"), "ALLOWED=outside\n")
-    files.remove_all(root) ?? panic("scratch cleanup")
-    files.remove_all(outside_dir) ?? panic("scratch cleanup")
+    assert_eq(files.read(outside) !! panic("outside readable"), "ALLOWED=outside\n")
+    files.remove_all(root) !! panic("scratch cleanup")
+    files.remove_all(outside_dir) !! panic("scratch cleanup")
 }
 
 #Test("checked dotenv snapshot rejects ancestor symlink swap") {
@@ -534,15 +534,15 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
     }
     root: envmodel_test_scratch("ancestor-swap")
     outside: envmodel_test_scratch("ancestor-outside")
-    files.create_dir_all(files.join(root, "nested")) ?? panic("nested directory")
-    files.write(files.join(root, "nested/.env"), "ALLOWED=inside\n") ?? panic("nested dotenv")
-    files.write(files.join(outside, ".env"), "ALLOWED=outside\n") ?? panic("outside dotenv")
-    files.rename(files.join(root, "nested"), files.join(root, "nested.saved")) ?? panic("move nested aside")
-    files.symlink(outside, files.join(root, "nested")) ?? panic("swap in an ancestor symlink")
+    files.create_dir_all(files.join(root, "nested")) !! panic("nested directory")
+    files.write(files.join(root, "nested/.env"), "ALLOWED=inside\n") !! panic("nested dotenv")
+    files.write(files.join(outside, ".env"), "ALLOWED=outside\n") !! panic("outside dotenv")
+    files.rename(files.join(root, "nested"), files.join(root, "nested.saved")) !! panic("move nested aside")
+    files.symlink(outside, files.join(root, "nested")) !! panic("swap in an ancestor symlink")
     assert(envmodel_test_snapshot_refused(root, "nested/.env"))
-    assert_eq(files.read(files.join(outside, ".env")) ?? panic("outside readable"), "ALLOWED=outside\n")
-    files.remove_all(root) ?? panic("scratch cleanup")
-    files.remove_all(outside) ?? panic("scratch cleanup")
+    assert_eq(files.read(files.join(outside, ".env")) !! panic("outside readable"), "ALLOWED=outside\n")
+    files.remove_all(root) !! panic("scratch cleanup")
+    files.remove_all(outside) !! panic("scratch cleanup")
 }
 
 #Test("checked dotenv snapshot rejects hardlink to outside file") {
@@ -552,13 +552,13 @@ envmodel_test_snapshot_refused: fn(root: String, relative: String) -[FS, Env]> B
     root: envmodel_test_scratch("hardlink")
     outside_dir: envmodel_test_scratch("hardlink-outside")
     outside: files.join(outside_dir, "env")
-    files.write(outside, "ALLOWED=outside\n") ?? panic("outside file")
-    files.hard_link(outside, files.join(root, ".env")) ?? panic("dotenv hard link")
+    files.write(outside, "ALLOWED=outside\n") !! panic("outside file")
+    files.hard_link(outside, files.join(root, ".env")) !! panic("dotenv hard link")
     if envmodel_checked_dotenv_snapshot(root, ".env") == {
         .Ok(_) -> { panic("hardlink must be rejected") }
         .Err(error) -> assert(error.message.contains("hard link"), error.message)
     }
-    assert_eq(files.read(outside) ?? panic("outside readable"), "ALLOWED=outside\n")
-    files.remove_all(root) ?? panic("scratch cleanup")
-    files.remove_all(outside_dir) ?? panic("scratch cleanup")
+    assert_eq(files.read(outside) !! panic("outside readable"), "ALLOWED=outside\n")
+    files.remove_all(root) !! panic("scratch cleanup")
+    files.remove_all(outside_dir) !! panic("scratch cleanup")
 }

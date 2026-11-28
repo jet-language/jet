@@ -216,18 +216,18 @@ verify_jwt: fn(token: String, /, *, key: [U8], audience: String, issuer: String?
     if parts.len() != 3 || parts[0].len() == 0 || parts[1].len() == 0 || parts[2].len() == 0 {
         return Err(AuthError.MalformedToken("JWT must have exactly three non-empty parts"))
     }
-    header_bytes: b64url_decode(parts[0])?
-    header_text: String.from_bytes(header_bytes) ?? return Err(AuthError.MalformedToken("JWT header is not valid UTF-8"))
-    header: claims_object(header_text)?
+    header_bytes: b64url_decode(parts[0])!
+    header_text: String.from_bytes(header_bytes) !! return Err(AuthError.MalformedToken("JWT header is not valid UTF-8"))
+    header: claims_object(header_text)!
     alg: header_text_member(header, "alg") ?? return Err(AuthError.MalformedToken("JWT header requires text `alg`"))
     if alg != "HS256" -> return Err(AuthError.UnsupportedToken("unsupported JWT algorithm `{alg}`"))
-    signature: b64url_decode(parts[2]) ?? return Err(AuthError.InvalidSignature)
+    signature: b64url_decode(parts[2]) !! return Err(AuthError.InvalidSignature)
     expected: crypto.hmac_sha256(key, "{parts[0]}.{parts[1]}".bytes())
     if !crypto.constant_time_equal_bytes(expected, signature) {
         return Err(AuthError.InvalidSignature)
     }
-    payload: b64url_decode(parts[1])?
-    token_claims(payload, audience, issuer, clock_skew.ns, time.unix_ns())?
+    payload: b64url_decode(parts[1])!
+    token_claims(payload, audience, issuer, clock_skew.ns, time.unix_ns())!
 }
 
 /// Verify a `v4.public` PASETO with a 32-byte Ed25519 public key. `footer`
@@ -238,12 +238,12 @@ verify_paseto: fn(token: String, /, *, key: [U8], audience: String, issuer: Stri
     if parts.len() < 3 || parts.len() > 4 || parts[0] != "v4" || parts[1] != "public" {
         return Err(AuthError.UnsupportedToken("only PASETO v4.public is supported"))
     }
-    body: b64url_decode(parts[2])?
+    body: b64url_decode(parts[2])!
     if body.len() < 64 {
         return Err(AuthError.MalformedToken("PASETO body is shorter than its signature"))
     }
     ^token_footer: [U8]{}
-    if parts.len() == 4 -> token_footer = b64url_decode(parts[3])?
+    if parts.len() == 4 -> token_footer = b64url_decode(parts[3])!
     if !crypto.constant_time_equal_bytes(token_footer, footer) {
         return Err(AuthError.InvalidSignature)
     }
@@ -253,23 +253,23 @@ verify_paseto: fn(token: String, /, *, key: [U8], audience: String, issuer: Stri
     signed: paseto_pae(message, footer, implicit)
     ^verified: false
     #Unsafe("auth PASETO v4.public verification uses the fixed Ed25519 primitive") {
-        verified = expert.ed25519_verify_strict(key, signed, signature) ?? false
+        verified = expert.ed25519_verify_strict(key, signed, signature) !! false
     }
     if !verified -> return Err(AuthError.InvalidSignature)
-    token_claims(message, audience, issuer, clock_skew.ns, time.unix_ns())?
+    token_claims(message, audience, issuer, clock_skew.ns, time.unix_ns())!
 }
 
 /// Decode and check the claims object against `now_ns` (Unix nanoseconds).
 priv token_claims: fn(payload: [U8], audience: String, issuer: String?, skew_ns: Int, now_ns: Int) -> Claims AuthError! {
-    text: String.from_bytes(payload) ?? return Err(AuthError.MalformedToken("claims are not valid UTF-8"))
-    fields: claims_object(text)?
-    exp_claim: int_claim(fields, text, "exp")?
+    text: String.from_bytes(payload) !! return Err(AuthError.MalformedToken("claims are not valid UTF-8"))
+    fields: claims_object(text)!
+    exp_claim: int_claim(fields, text, "exp")!
     exp: exp_claim ?? return Err(AuthError.MissingClaim("exp"))
-    subject: text_claim(fields, "sub")?
-    matched: audience_claim(fields, audience)?
-    actual_issuer: text_claim(fields, "iss")?
-    not_before: int_claim(fields, text, "nbf")?
-    issued_at: int_claim(fields, text, "iat")?
+    subject: text_claim(fields, "sub")!
+    matched: audience_claim(fields, audience)!
+    actual_issuer: text_claim(fields, "iss")!
+    not_before: int_claim(fields, text, "nbf")!
+    issued_at: int_claim(fields, text, "iat")!
     if issuer == {
         .Val(expected) -> {
             if !same_text(actual_issuer, expected) {
@@ -299,7 +299,7 @@ priv same_text: fn(actual: String?, expected: String) -> Bool Never! {
 
 /// The strict parse of a claims/header object; a parse failure keeps its reason.
 priv claims_object: fn(text: String) -> encoding.Dyn AuthError! {
-    tree: json.parse(text) ?? return Err(AuthError.DecodeError(err.reason))
+    tree: json.parse(text) !! return Err(AuthError.DecodeError(err.reason))
     if !is_object(tree) -> return Err(AuthError.MalformedToken("token JSON must be an object"))
     Ok(tree)
 }
@@ -312,19 +312,19 @@ priv is_object: fn(tree: encoding.Dyn) -> Bool Never! {
 }
 
 priv member: fn(tree: encoding.Dyn, name: String) -> encoding.Dyn? {
-    value: tree.field(name) ?? return None
+    value: tree.field(name) !! return None
     Val(value)
 }
 
 priv header_text_member: fn(tree: encoding.Dyn, name: String) -> String? {
     value: member(tree, name) ?? return None
-    text: value.text() ?? return None
+    text: value.text() !! return None
     Val(text)
 }
 
 priv text_claim: fn(fields: encoding.Dyn, name: String) -> String? AuthError! {
     value: member(fields, name) ?? return Ok(None)
-    text: value.text() ?? return Err(AuthError.MalformedToken("claim `{name}` must be text"))
+    text: value.text() !! return Err(AuthError.MalformedToken("claim `{name}` must be text"))
     Val(text)
 }
 
@@ -358,12 +358,12 @@ priv audience_claim: fn(fields: encoding.Dyn, expected: String) -> String AuthEr
                 return Err(AuthError.MalformedToken("claim `aud` must contain at least one text"))
             }
             loop item in items {
-                text: item.text() ?? return Err(AuthError.MalformedToken("claim `aud` must contain only text"))
+                text: item.text() !! return Err(AuthError.MalformedToken("claim `aud` must contain only text"))
                 values.push(text)
             }
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
-            text: value.text() ?? return Err(AuthError.MalformedToken("claim `aud` must be text or a text list"))
+            text: value.text() !! return Err(AuthError.MalformedToken("claim `aud` must be text or a text list"))
             values.push(text)
         }
     }
@@ -518,7 +518,7 @@ register_user: fn(user_id: String, password_hash: String) -[DB]> Err! {
 
 /// Check the credentials and issue a session valid until `now_ms + ttl_ms`.
 password_login: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Session Err! {
-    session: new_session(user_id, now_ms, ttl_ms)?
+    session: new_session(user_id, now_ms, ttl_ms)!
     loop {
         seen: store_load()
         ^records: decode_store(seen) ?? return Err("auth store is unavailable")
@@ -555,7 +555,7 @@ session_validate: fn(session_id: String, now_ms: Int) -[DB]> Session Err! {
 
 /// Issue a single-use magic-link token for a registered delivery identity.
 magic_link_issue: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String Err! {
-    expires_at: expiry(now_ms, ttl_ms)?
+    expires_at: expiry(now_ms, ttl_ms)!
     if !valid_identifier(user_id, 512) -> return Err("user id is invalid")
     delivery: delivery_capability(user_id) ?? return Err("magic link requires a delivery-capable identity")
     loop {
@@ -568,7 +568,7 @@ magic_link_issue: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Str
             }
         }
         if !registered -> return Err("magic link requires a registered delivery identity")
-        token: opaque_token("magic")?
+        token: opaque_token("magic")!
         records.push(AuthRecord{kind: 3, a: token, b: user_id, c: delivery, n: expires_at})
         if store_replace(seen, encode_store(records)) -> return Ok(token)
     }
@@ -576,7 +576,7 @@ magic_link_issue: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Str
 
 /// Consume a live magic-link token once and issue its session.
 magic_link_consume: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Session Err! {
-    _: expiry(now_ms, ttl_ms)?
+    _: expiry(now_ms, ttl_ms)!
     if !valid_identifier(token, 256) -> return Err("token expired")
     loop {
         seen: store_load()
@@ -593,7 +593,7 @@ magic_link_consume: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Ses
         if user.n != 1 || user.c != entry.c {
             return Err("magic link delivery identity is unavailable")
         }
-        session: new_session(entry.b, now_ms, ttl_ms)?
+        session: new_session(entry.b, now_ms, ttl_ms)!
         ^next: without_index(records, index)
         next.push(session_record(session))
         if store_replace(seen, encode_store(next)) -> return Ok(session)
@@ -603,10 +603,10 @@ magic_link_consume: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> Ses
 /// Start a provider-backed OAuth flow. The returned opaque state is also the
 /// OIDC nonce the provider assertion must carry.
 oauth_begin: fn(provider: String) -[DB, Env, Time, Rand]> String Err! {
-    _: oauth_config(provider)?
+    _: oauth_config(provider)!
     now_ms: time.unix_ns() /% 1000000
     expires_at: checked_i64(now_ms + 600000) ?? return Err("OAuth state lifetime is out of range")
-    state: opaque_token("oauth")?
+    state: opaque_token("oauth")!
     loop {
         seen: store_load()
         records: decode_store(seen) ?? return Err("auth store is unavailable")
@@ -638,9 +638,9 @@ oauth_finish: fn(state: String, assertion: String, now_ms: Int, ttl_ms: Int) -[D
         index: find_live(records, 4, state, now_ms)
         if index < 0 -> return Err("OAuth state is expired or unknown")
         entry: records[index]
-        config: oauth_config(entry.b)?
-        subject: oauth_verify(entry.c, assertion, now_ms, config)?
-        session: new_session(subject, now_ms, ttl_ms)?
+        config: oauth_config(entry.b)!
+        subject: oauth_verify(entry.c, assertion, now_ms, config)!
+        session: new_session(subject, now_ms, ttl_ms)!
         ^next: without_index(records, index)
         next.push(session_record(session))
         if store_replace(seen, encode_store(next)) -> return Ok(session)
@@ -691,9 +691,9 @@ Tokens: struct {
 /// held.
 tokens_login: fn(user_id: String, password_hash: String, device: String, now_ms: Int, access_ms: Int, refresh_ms: Int) -[DB, Rand]> Tokens Err! {
     if !valid_identifier(device, 256) -> return Err("device name is invalid")
-    session: new_session(user_id, now_ms, access_ms)?
-    refresh: opaque_token("refresh")?
-    refresh_until: expiry(now_ms, refresh_ms)?
+    session: new_session(user_id, now_ms, access_ms)!
+    refresh: opaque_token("refresh")!
+    refresh_until: expiry(now_ms, refresh_ms)!
     loop {
         seen: store_load()
         records: decode_store(seen) ?? return Err("auth store is unavailable")
@@ -717,16 +717,16 @@ tokens_login: fn(user_id: String, password_hash: String, device: String, now_ms:
 /// tokens, as `tokens_login` makes them. A refresh token works once; an
 /// unknown, spent, expired or revoked one fails.
 tokens_refresh: fn(refresh: String, now_ms: Int, access_ms: Int, refresh_ms: Int) -[DB, Rand]> Tokens Err! {
-    refresh_until: expiry(now_ms, refresh_ms)?
+    refresh_until: expiry(now_ms, refresh_ms)!
     if !valid_identifier(refresh, 256) -> return Err("refresh token expired or revoked")
-    next_refresh: opaque_token("refresh")?
+    next_refresh: opaque_token("refresh")!
     loop {
         seen: store_load()
         records: decode_store(seen) ?? return Err("auth store is unavailable")
         index: find_live(records, 5, refresh, now_ms)
         if index < 0 -> return Err("refresh token expired or revoked")
         entry: records[index]
-        session: new_session(entry.b, now_ms, access_ms)?
+        session: new_session(entry.b, now_ms, access_ms)!
         ^next: without_index(records, index)
         next.push(session_record(session))
         next.push(AuthRecord{kind: 5, a: next_refresh, b: entry.b, c: entry.c, n: refresh_until})
@@ -792,8 +792,8 @@ priv OAuthConfig: struct {
 
 /// A fresh session: opaque `sess-<64 hex>` id and the one cookie shape.
 priv new_session: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[Rand]> Session {
-    expires_at: expiry(now_ms, ttl_ms)?
-    id: opaque_token("sess")?
+    expires_at: expiry(now_ms, ttl_ms)!
+    id: opaque_token("sess")!
     Ok(Session{id: id, user_id: user_id, cookie: session_cookie_mint(id), expires_at: expires_at})
 }
 
@@ -808,7 +808,7 @@ priv session_cookie_mint: fn(id: String) -> String Never! {
 }
 
 priv opaque_token: fn(prefix: String) -[Rand]> String {
-    hex: random.token_hex(32) ?? return Err("cryptographic entropy is unavailable")
+    hex: random.token_hex(32) !! return Err("cryptographic entropy is unavailable")
     Ok("{prefix}-{hex}")
 }
 
@@ -883,7 +883,7 @@ priv decode_store: fn(raw: [U8]) -> [AuthRecord]? {
             fields.push(text)
             pos += n
         }
-        number: Int.parse(fields[3]) ?? return None
+        number: Int.parse(fields[3]) !! return None
         out.push(AuthRecord{kind: kind, a: fields[0], b: fields[1], c: fields[2], n: number})
     }
     Val(out)
@@ -973,7 +973,7 @@ priv oauth_config: fn(provider: String) -[Env]> OAuthConfig {
         if !(is_alnum(n) || n == 45 || n == 95) -> return Err("OAuth provider is invalid")
         if n >= 97 && n <= 122 -> upper.push(wrapping(U8{n - 32})) else -> upper.push(b)
     }
-    suffix: String.from_bytes(upper) ?? return Err("OAuth provider is invalid")
+    suffix: String.from_bytes(upper) !! return Err("OAuth provider is invalid")
     secret: sys.get("JET_OAUTH_{suffix}_SECRET") ?? return Err("OAuth provider is not configured")
     if secret.bytes().len() < 32 -> return Err("OAuth provider secret is too short")
     issuer: sys.get("JET_OAUTH_{suffix}_ISSUER") ?? provider
@@ -992,12 +992,12 @@ priv oauth_verify: fn(nonce: String, assertion: String, now_ms: Int, config: OAu
     if parts.len() != 3 || parts[0].len() == 0 || parts[1].len() == 0 || parts[2].len() == 0 {
         return Err("OAuth assertion is malformed")
     }
-    header_bytes: oauth_b64(parts[0])?
-    header: String.from_bytes(header_bytes) ?? return Err("OAuth assertion header is not UTF-8")
-    payload_bytes: oauth_b64(parts[1])?
-    payload: String.from_bytes(payload_bytes) ?? return Err("OAuth assertion payload is not UTF-8")
-    signature: oauth_b64(parts[2])?
-    header_claims: oauth_claims(header)?
+    header_bytes: oauth_b64(parts[0])!
+    header: String.from_bytes(header_bytes) !! return Err("OAuth assertion header is not UTF-8")
+    payload_bytes: oauth_b64(parts[1])!
+    payload: String.from_bytes(payload_bytes) !! return Err("OAuth assertion payload is not UTF-8")
+    signature: oauth_b64(parts[2])!
+    header_claims: oauth_claims(header)!
     if (header_claims.alg ?? "") != "HS256" {
         return Err("OAuth assertion algorithm is not allowed")
     }
@@ -1005,7 +1005,7 @@ priv oauth_verify: fn(nonce: String, assertion: String, now_ms: Int, config: OAu
     if !crypto.constant_time_equal_bytes(expected, signature) {
         return Err("OAuth assertion signature is invalid")
     }
-    claims: oauth_claims(payload)?
+    claims: oauth_claims(payload)!
     claim_nonce: claims.nonce ?? return Err("OAuth assertion nonce is invalid")
     if !ct_text(claim_nonce, nonce) -> return Err("OAuth assertion nonce is invalid")
     if (claims.iss ?? "") != config.issuer -> return Err("OAuth assertion issuer is invalid")
@@ -1209,7 +1209,7 @@ priv json_string: fn(raw: [U8], start: Int) -> JSONText? {
         n: Int{raw[pos]}
         pos += 1
         if n == 34 {
-            text: String.from_bytes(out) ?? return None
+            text: String.from_bytes(out) !! return None
             return Val(JSONText{text: text, next: pos})
         }
         if n < 32 -> return None
@@ -1293,7 +1293,7 @@ priv json_i64: fn(text: String) -> Int? {
         if n < 48 || n > 57 -> return None
     }
     if negative && raw.len() == 2 && raw[1] == (U8{48}) -> return None
-    value: Int.parse(text) ?? return None
+    value: Int.parse(text) !! return None
     checked_i64(value)
 }
 
@@ -1349,7 +1349,7 @@ priv contains_byte: fn(values: [U8], value: U8) -> Bool Never! {
 
 priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> String? {
     if start < 0 || end < start || end > raw.len() -> return None
-    Val(String.from_bytes(slice_u8(raw, start, end)) ?? return None)
+    Val(String.from_bytes(slice_u8(raw, start, end)) !! return None)
 }
 
 priv slice_u8: fn(bytes: [U8], start: Int, end: Int) -> [U8] Never! {
@@ -1376,7 +1376,7 @@ priv b64url_for_test: fn(bytes: [U8]) -> String Never! {
         if i + 2 < bytes.len() -> out.push(alphabet[third & 63])
         i += 3
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv jwt_for_test: fn(key: [U8], header: String, payload: String) -> String Never! {
@@ -1528,7 +1528,7 @@ priv tokens_outcome: fn(got: Tokens Err!) -> String Never! {
 #Test("JWT claims carry optional fields") {
     key: "0123456789abcdef0123456789abcdef".bytes()
     token: jwt_for_test(key, "{{\"alg\":\"HS256\"}}", "{{\"sub\":\"alice\",\"aud\":[\"x\",\"gateway\"],\"iss\":\"partner\",\"exp\":4102444800,\"iat\":-9223372036854775808}}")
-    claims: verify_jwt(token, key: key, audience: "gateway", issuer: "partner", clock_skew: 5s) ?? panic("valid JWT")
+    claims: verify_jwt(token, key: key, audience: "gateway", issuer: "partner", clock_skew: 5s) !! panic("valid JWT")
     assert((claims.subject ?? "") == "alice")
     assert(claims.audience == "gateway")
     assert((claims.issuer ?? "") == "partner")
@@ -1570,7 +1570,7 @@ priv tokens_outcome: fn(got: Tokens Err!) -> String Never! {
 }
 
 #Test("magic link delivery identity policy") {
-    long_label: String.from_bytes(slice_u8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".bytes(), 0, 63)) ?? ""
+    long_label: String.from_bytes(slice_u8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".bytes(), 0, 63)) !! ""
     expected: "user@{long_label}.example"
     assert((delivery_capability(expected) ?? "") == expected)
     assert(delivery_capability("user@{long_label}a.example") == None)
@@ -1586,7 +1586,7 @@ priv tokens_outcome: fn(got: Tokens Err!) -> String Never! {
     assert(valid_identifier("alice", 512))
     assert(!valid_identifier("", 512))
     assert(!valid_identifier("　", 512))
-    assert(!valid_identifier(String.from_bytes([U8]{97, 194, 133, 98}) ?? "", 512))
+    assert(!valid_identifier(String.from_bytes([U8]{97, 194, 133, 98}) !! "", 512))
     assert(!valid_identifier("a\tb", 512))
     assert(!valid_identifier("abcd", 3))
 }
@@ -1636,13 +1636,13 @@ priv tokens_outcome: fn(got: Tokens Err!) -> String Never! {
     assert(login_outcome("tester@example.com", "wrong", 1000, 10) == "invalid credentials")
     assert(login_outcome("tester@example.com", "argon2id:test", 1000, 0) == "auth lifetime must be positive")
     assert(login_outcome("tester@example.com", "argon2id:test", 9223372036854775807, 1) == "auth lifetime is out of range")
-    session: password_login("tester@example.com", "argon2id:test", 1000, 10) ?? panic("login")
+    session: password_login("tester@example.com", "argon2id:test", 1000, 10) !! panic("login")
     assert(session.cookie == "jet_session={session.id}; HttpOnly; Secure; SameSite=Lax; Path=/")
     assert(session.expires_at == 1010)
     assert(validate_outcome(session.id, 1009) == "ok:tester@example.com")
     assert(validate_outcome(session.id, 1010) == "token expired")
     assert(validate_outcome("sess-1", 1000) == "missing: session")
-    token: magic_link_issue("tester@example.com", 1000, 50) ?? panic("magic")
+    token: magic_link_issue("tester@example.com", 1000, 50) !! panic("magic")
     assert(consume_outcome(token, 1050, 10) == "token expired")
     assert(consume_outcome(token, 1049, 10) == "ok:tester@example.com")
     assert(consume_outcome(token, 1049, 10) == "token expired")
@@ -1661,25 +1661,25 @@ priv tokens_outcome: fn(got: Tokens Err!) -> String Never! {
 }
 
 #Test("a device's refresh token works once, and revoking the device refuses its next refresh") {
-    register_user("device-tester", "argon2id:device") ?? panic("register")
+    register_user("device-tester", "argon2id:device") !! panic("register")
     assert(tokens_outcome(tokens_login("device-tester", "wrong", "laptop", 1000, 10, 100)) == "invalid credentials")
     assert(tokens_outcome(tokens_login("device-tester", "argon2id:device", "", 1000, 10, 100)) == "device name is invalid")
-    first: tokens_login("device-tester", "argon2id:device", "laptop", 1000, 10, 100) ?? panic("sign in")
+    first: tokens_login("device-tester", "argon2id:device", "laptop", 1000, 10, 100) !! panic("sign in")
     assert(first.access_expires_at == 1010)
     assert(validate_outcome(first.access, 1009) == "ok:device-tester")
     assert("{first}" == "Tokens(access=<redacted>, refresh=<redacted>, device=laptop, exp=1010)")
-    second: tokens_refresh(first.refresh, 1009, 10, 100) ?? panic("refresh")
+    second: tokens_refresh(first.refresh, 1009, 10, 100) !! panic("refresh")
     assert(second.device == "laptop")
     assert(second.refresh != first.refresh)
     assert(validate_outcome(second.access, 1018) == "ok:device-tester")
     // A spent token fails, and so does one past its lifetime.
     assert(tokens_outcome(tokens_refresh(first.refresh, 1010, 10, 100)) == "refresh token expired or revoked")
     assert(tokens_outcome(tokens_refresh(second.refresh, 1109, 10, 100)) == "refresh token expired or revoked")
-    phone: tokens_login("device-tester", "argon2id:device", "phone", 1000, 10, 100) ?? panic("phone signs in")
-    assert((devices("device-tester", 1010) ?? panic("devices")) == [String]{"laptop", "phone"})
-    assert(revoke_device("device-tester", "laptop") ?? panic("revoke"))
-    assert(!(revoke_device("device-tester", "laptop") ?? panic("revoke again")))
-    assert((devices("device-tester", 1010) ?? panic("devices")) == [String]{"phone"})
+    phone: tokens_login("device-tester", "argon2id:device", "phone", 1000, 10, 100) !! panic("phone signs in")
+    assert((devices("device-tester", 1010) !! panic("devices")) == [String]{"laptop", "phone"})
+    assert(revoke_device("device-tester", "laptop") !! panic("revoke"))
+    assert(!(revoke_device("device-tester", "laptop") !! panic("revoke again")))
+    assert((devices("device-tester", 1010) !! panic("devices")) == [String]{"phone"})
     // The revoked device keeps its access token until it ends; its next
     // refresh is refused.
     assert(validate_outcome(second.access, 1018) == "ok:device-tester")

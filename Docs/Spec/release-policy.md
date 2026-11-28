@@ -151,8 +151,8 @@ run: fn() {
     running: web.app().bind(
         "127.0.0.1:0",
         tls: server.tls(cert, key)
-    ) ?? return
-    running.serve() ?? return
+    ) !! return
+    running.serve() !! return
 }
 ```
 

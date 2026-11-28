@@ -71,7 +71,7 @@ leading_name: fn(line: String) -> String Never! {
         if !name_byte(Int{byte}) -> break
         bytes.push(byte)
     }
-    String.from_bytes(bytes) ?? ""
+    String.from_bytes(bytes) !! ""
 }
 
 // Every top-level `NAME: "spelling"` constant of `text`, by name, as written.
@@ -95,7 +95,7 @@ read_spellings: fn(text: String, out: ^[String:String]) {
             escaped = !escaped && code == 92
             literal.push(byte)
         }
-        if closed -> out[name] = String.from_bytes(literal) ?? ""
+        if closed -> out[name] = String.from_bytes(literal) !! ""
     }
 }
 
@@ -163,7 +163,7 @@ block_of: fn(dictionary: String, open: String, close: String) -> String SyntaxDi
 
 // `dictionary` with the rows between its `open` and `close` lines replaced by `rows`.
 replace_block: fn(dictionary: String, open: String, close: String, rows: String) -> String SyntaxDictionaryRowsError! {
-    _: block_of(dictionary, open, close) ?? return Err(err)
+    _: block_of(dictionary, open, close) !! return Err(err)
     before: dictionary.partition("{open}\n")
     after: before.tail.partition("{close}\n")
     Ok("{before.head}{open}\n{rows}{close}\n{after.tail}")
@@ -256,7 +256,7 @@ render_dictionary: fn(registry: [String], markers_text: String, dictionary: Stri
         generated[spelling] = 1
         token_rows = "{token_rows}{render_row(spelling, row.name, kind, meanings)}"
     }
-    traits: block_tokens(block_of(dictionary, TRAITS_OPEN, TRAITS_CLOSE) ?? return Err(err))
+    traits: block_tokens(block_of(dictionary, TRAITS_OPEN, TRAITS_CLOSE) !! return Err(err))
     markers.sort()
     ^marker_rows: ""
     loop name in markers {
@@ -264,27 +264,27 @@ render_dictionary: fn(registry: [String], markers_text: String, dictionary: Stri
         generated[row_key(name, true)] = 1
         marker_rows = "{marker_rows}{render_row(name, MARKER_REGISTRY, "Marker", meanings)}"
     }
-    with_tokens: replace_block(dictionary, TOKENS_OPEN, TOKENS_CLOSE, token_rows) ?? return Err(err)
-    with_markers: replace_block(with_tokens, MARKERS_OPEN, MARKERS_CLOSE, marker_rows) ?? return Err(err)
+    with_tokens: replace_block(dictionary, TOKENS_OPEN, TOKENS_CLOSE, token_rows) !! return Err(err)
+    with_markers: replace_block(with_tokens, MARKERS_OPEN, MARKERS_CLOSE, marker_rows) !! return Err(err)
     Ok(drop_moved_rows(with_markers, generated))
 }
 
 read_text: fn(path: String) -[FS]> String SyntaxDictionaryRowsError! {
-    files.read(path) ?? return Err(rows_fail("cannot read {path}: {err}"))
+    files.read(path) !! return Err(rows_fail("cannot read {path}: {err}"))
 }
 
 generated_dictionary: fn() -[FS]> String SyntaxDictionaryRowsError! {
-    entries: files.list_dir(REGISTRY_DIR) ?? return Err(rows_fail("cannot list {REGISTRY_DIR}: {err}"))
+    entries: files.list_dir(REGISTRY_DIR) !! return Err(rows_fail("cannot list {REGISTRY_DIR}: {err}"))
     ^names: [String]{}
     loop entry in entries {
         if entry.name.ends_with(".jet") -> names.push(entry.name.copy())
     }
     names.sort()
     ^registry: [String]{}
-    loop name in names -> registry.push(read_text("{REGISTRY_DIR}/{name}") ?? return Err(err))
-    markers_text: read_text(MARKERS_PATH) ?? return Err(err)
-    dictionary: read_text(DICTIONARY_PATH) ?? return Err(err)
-    render_dictionary(registry, markers_text, dictionary)?
+    loop name in names -> registry.push(read_text("{REGISTRY_DIR}/{name}") !! return Err(err))
+    markers_text: read_text(MARKERS_PATH) !! return Err(err)
+    dictionary: read_text(DICTIONARY_PATH) !! return Err(err)
+    render_dictionary(registry, markers_text, dictionary)!
 }
 
 syntax_dictionary_rows_main: fn(args: [String]) -[FS]> String SyntaxDictionaryRowsError! {
@@ -292,19 +292,19 @@ syntax_dictionary_rows_main: fn(args: [String]) -[FS]> String SyntaxDictionaryRo
     if args.len() > 1 || (mode != "--check" && mode != "--write") {
         return Err(rows_fail("usage: SyntaxDictionaryRows.jet [--check|--write]"))
     }
-    generated: generated_dictionary() ?? return Err(err)
-    current: read_text(DICTIONARY_PATH) ?? return Err(err)
+    generated: generated_dictionary() !! return Err(err)
+    current: read_text(DICTIONARY_PATH) !! return Err(err)
     if current == generated {
         return Ok("syntax dictionary rows check passed: {DICTIONARY_PATH} matches")
     }
     if mode == "--write" {
-        files.write(DICTIONARY_PATH, generated) ?? return Err(rows_fail("cannot write {DICTIONARY_PATH}: {err}"))
+        files.write(DICTIONARY_PATH, generated) !! return Err(rows_fail("cannot write {DICTIONARY_PATH}: {err}"))
         return Ok("syntax dictionary rows written: {DICTIONARY_PATH}")
     }
     Err(rows_fail("{DICTIONARY_PATH} differs from JET_HIGHLIGHT_TOKENS or {MARKERS_PATH}; run jet Tools/Agent/SyntaxDictionaryRows.jet --write"))
 }
 
-run: fn() { print(syntax_dictionary_rows_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(syntax_dictionary_rows_main(process.args()) !! process.fail(1, err.message)) }
 
 MINIMAL_REGISTRY: "KW_FN: \"fn\" // a function\nKW_UNSAFE: \"Unsafe\"\nOP_AND: \"&&\"\nSIGIL_MOVE: \"&&\"\nTYPE_SHARED: \"Shared\"\n{HIGHLIGHTS_OPEN}\n    // Declarations\n    {{\n        text: KW_FN,\n        class: HighlightClass.KeywordDeclaration,\n    }},\n    {{\n        text: KW_UNSAFE,\n        class: HighlightClass.KeywordDeclaration,\n    }},\n    {{\n        text: OP_AND,\n        class: HighlightClass.Operator,\n    }},\n    {{\n        text: SIGIL_MOVE,\n        class: HighlightClass.TakeMark,\n    }},\n    {{\n        text: TYPE_SHARED,\n        class: HighlightClass.TypeBuiltin,\n    }},\n}}\n"
 
@@ -325,14 +325,14 @@ render_error: fn(registry: String, markers: String, dictionary: String) -> Strin
 }
 
 #Test("a token row keeps its meanings, a shared spelling is one row, and a keyword spelled as a marker is a marker row") {
-    rendered: render_dictionary([String]{MINIMAL_REGISTRY}, MINIMAL_MARKERS, MINIMAL_DICTIONARY) ?? panic(err.message)
+    rendered: render_dictionary([String]{MINIMAL_REGISTRY}, MINIMAL_MARKERS, MINIMAL_DICTIONARY) !! panic(err.message)
     tokens: "{TOKENS_OPEN}\n    {{token: \"fn\", query: \"fn\", registry_name: \"KW_FN\", kind: JetCLISyntaxKind.Keyword, meanings: [JetCLISyntaxMeaning]{{JetCLISyntaxMeaning{{text: \"Declares a function.\"}}}}}},\n    {{token: \"&&\", query: \"&&\", registry_name: \"OP_AND\", kind: JetCLISyntaxKind.Operator, meanings: [JetCLISyntaxMeaning]{{JetCLISyntaxMeaning{{text: \"Both.\"}}}}}},\n    {{token: \"Shared\", query: \"shared\", registry_name: \"TYPE_SHARED\", kind: JetCLISyntaxKind.Type, meanings: [JetCLISyntaxMeaning]{{}}}},\n{TOKENS_CLOSE}\n    {{token: \"after\"}},\n"
     assert(rendered.contains(tokens), rendered)
     markers: "{MARKERS_OPEN}\n    {{token: \"As\", query: \"as\", registry_name: \"MARKER_SOURCE\", kind: JetCLISyntaxKind.Marker, meanings: [JetCLISyntaxMeaning]{{}}}},\n    {{token: \"Shared\", query: \"shared\", registry_name: \"MARKER_SOURCE\", kind: JetCLISyntaxKind.Marker, meanings: [JetCLISyntaxMeaning]{{}}}},\n    {{token: \"Unsafe\", query: \"unsafe\", registry_name: \"MARKER_SOURCE\", kind: JetCLISyntaxKind.Marker, meanings: [JetCLISyntaxMeaning]{{}}}},\n{MARKERS_CLOSE}\n{TRAITS_OPEN}\n    {{token: \"Codable\", query: \"codable\"}},\n"
     assert(rendered.contains(markers), rendered)
     // The hand-written `^^` row moved into the block; rendering twice changes nothing.
     assert(!rendered.contains("{TOKENS_CLOSE}\n    {{token: \"&&\""), rendered)
-    assert_eq(render_dictionary([String]{MINIMAL_REGISTRY}, MINIMAL_MARKERS, rendered) ?? panic(err.message), rendered)
+    assert_eq(render_dictionary([String]{MINIMAL_REGISTRY}, MINIMAL_MARKERS, rendered) !! panic(err.message), rendered)
 }
 
 #Test("a source the rows cannot come from is refused") {

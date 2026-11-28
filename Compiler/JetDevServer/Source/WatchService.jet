@@ -78,13 +78,13 @@ watch_stamp_missing: fn() -> PathStamp Never! {
 }
 
 watch_stamp_capture: fn(path: String) -> PathStamp {
-    stat: watch_files.stat(path, links: Val(LinkPolicy.Follow)) ?? return watch_stamp_missing()
+    stat: watch_files.stat(path, links: Val(LinkPolicy.Follow)) !! return watch_stamp_missing()
     digest: if stat.is_file -> watch_file_digest(path) else -> None
-    PathStamp{exists: true, modified_ns: Val(stat.modified.to_unix_ns() ?? 0), size: Val(stat.size), digest: digest}
+    PathStamp{exists: true, modified_ns: Val(stat.modified.to_unix_ns() !! 0), size: Val(stat.size), digest: digest}
 }
 
 watch_file_digest: fn(path: String) -> String? {
-    bytes: watch_files.read_bytes(path) ?? return None
+    bytes: watch_files.read_bytes(path) !! return None
     Val("sha256-{watch_crypto.sha256(bytes).hex()}")
 }
 
@@ -496,7 +496,7 @@ WatchGraph: struct {
         }
         ^dependencies: seen.keys().to_list()
         dependencies.sort()
-        WatchGraph.from_entry(entry, dependencies)?
+        WatchGraph.from_entry(entry, dependencies)!
     }
 
     scan_runtime_inputs: fn(^self) {
@@ -563,7 +563,7 @@ WatchGraph: struct {
         visited[path] = true
         self.upsert(path, WatchGraph.classify(path))
         self.link_from_entry(path)
-        source: watch_files.read(path) ?? return
+        source: watch_files.read(path) !! return
         parent: watch_files.dirname(path)
         loop reference in watch_referenced_paths(path, source) {
             if watch_local_reference_path(parent, reference) == .Val(child) {
@@ -575,7 +575,7 @@ WatchGraph: struct {
 
 // The children of a directory in path order; an unreadable one has none.
 watch_children: fn(path: String) -> [String] {
-    entries: watch_files.list_dir(path) ?? return [String]{}
+    entries: watch_files.list_dir(path) !! return [String]{}
     ^children: [String]{}
     loop entry in entries.move() -> children.push(entry.path)
     children.sort()
@@ -597,7 +597,7 @@ watch_manifest_root: fn(start: String) -> String? {
 watch_canonicalize_loose: fn(path: String) -> String {
     if watch_files.canonicalize(path) == .Ok(found) -> return found
     if watch_files.is_absolute(path) -> return watch_files.normalize(path)
-    watch_files.normalize(watch_files.join(watch_files.cwd() ?? ".", path))
+    watch_files.normalize(watch_files.join(watch_files.cwd() !! ".", path))
 }
 
 watch_ascii_lower: fn(text: String) -> String Never! {
@@ -605,7 +605,7 @@ watch_ascii_lower: fn(text: String) -> String Never! {
     loop byte in text.bytes() {
         if byte >= 65 && byte <= 90 -> out.push(byte + 32) else -> out.push(byte)
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // The text after the last `.` of a file name, or "".
@@ -614,7 +614,7 @@ watch_extension: fn(name: String) -> String Never! {
     ^at: bytes.len() - 1
     loop at >= 0 {
         if bytes[at] == 47 -> return ""
-        if bytes[at] == 46 -> return String.from_bytes(bytes.slice(at + 1, bytes.len())) ?? ""
+        if bytes[at] == 46 -> return String.from_bytes(bytes.slice(at + 1, bytes.len())) !! ""
         at -= 1
     }
     ""
@@ -653,7 +653,7 @@ watch_find: fn(bytes: [U8], needle: [U8], start: Int) -> Int Never! {
 }
 
 watch_text: fn(bytes: [U8], start: Int, end: Int) -> String Never! {
-    String.from_bytes(bytes.slice(start, end)) ?? ""
+    String.from_bytes(bytes.slice(start, end)) !! ""
 }
 
 RuntimeFileInput: struct {
@@ -867,16 +867,16 @@ WatchSession: struct {
     events: WatchEvents,
 
     open: fn(entry: String, checker: LSPChecker) -> WatchSession {
-        WatchSession.from_graph(WatchGraph.discover(entry, checker)?)?
+        WatchSession.from_graph(WatchGraph.discover(entry, checker)!)!
     }
 
     from_graph: fn(graph: ^^WatchGraph) -> WatchSession {
-        events: WatchEvents.open(graph.watched_paths())?
+        events: WatchEvents.open(graph.watched_paths())!
         WatchSession{graph: graph.move(), generation: 0, applied_generation: 0, coalesce_ms: WATCH_COALESCE_MS, edit_started: None, events: events}
     }
 
     reopen: fn(^self, entry: String, checker: LSPChecker) {
-        graph: WatchGraph.discover(entry, checker)?
+        graph: WatchGraph.discover(entry, checker)!
         self.events.refresh(graph.watched_paths())
         self.graph = graph
         self.generation = 0
@@ -1021,7 +1021,7 @@ WatchSession: struct {
     // change to the set of imports rediscovers the graph.
     acknowledge_with_dependencies: fn(^self, receipt: InvalidationReceipt, dependencies: [String], checker: LSPChecker) {
         entry: self.graph.entry_path() ?? {
-            self.acknowledge(receipt, checker)?
+            self.acknowledge(receipt, checker)!
             return
         }
         ^desired: [String:Bool]{}
@@ -1043,7 +1043,7 @@ WatchSession: struct {
             if !desired.has_key(path) -> topology_changed = true
         }
         if topology_changed {
-            self.acknowledge(receipt, checker)?
+            self.acknowledge(receipt, checker)!
             return
         }
         if receipt.generation > self.applied_generation {
@@ -1062,7 +1062,7 @@ WatchSession: struct {
             self.applied_generation = receipt.generation
         }
         entry: self.graph.entry_path() ?? return
-        discovered: WatchGraph.discover(entry, checker)?
+        discovered: WatchGraph.discover(entry, checker)!
         nodes: discovered.node_list()
         loop node in nodes {
             if !self.graph.nodes.has_key(node.path) -> self.graph.upsert(node.path, node.kind)

@@ -3473,7 +3473,7 @@ DynCondition: struct {
 
         why: fn(self) -> String { "Dyn has no implicit truthiness" }
 
-        fix: fn(self) -> String { "Write `if d.decode<Bool>() ?? false -> …`" }
+        fix: fn(self) -> String { "Write `if d.decode<Bool>() !! false -> …`" }
     }
 }
 
@@ -6886,19 +6886,19 @@ FailureDomainMismatch: struct {
         safety_class: .Soundness,
         safety_reason: "A failure of another domain would leave the function with a report its callers cannot handle as its declared failure type.",
         expert_path: "none: the failure is converted or handled before it leaves the context",
-        meaning: "Fallible operation does not fit the enclosing failure domain",
+        meaning: "Fallible operation does not fit the enclosing failure domain, or a mark of the other rail (`?`/`??` on `T E!`, `!`/`!!` on `T?`)",
         detail: true,
 
         what: fn(self) -> String {
-            "A fallible value or operation does not fit the enclosing failure domain"
+            "A fallible value or operation does not fit the enclosing failure domain, or is handled with the optional rail's mark"
         }
 
         why: fn(self) -> String {
-            "A fallible operation must either match the enclosing failure domain or be handled before it leaves the current context."
+            "A fallible operation must either match the enclosing failure domain or be handled before it leaves the current context; a `T E!` failure takes `!`/`!!` and an absent `T?` takes `?`/`??`."
         }
 
         fix: fn(self) -> String {
-            "Handle the failure locally, or declare a compatible failure domain in the enclosing return type."
+            "Handle the failure locally, declare a compatible failure domain in the enclosing return type, or write `!`/`!!` on a fallible value and `?`/`??` on an optional one."
         }
     }
 }
@@ -6929,17 +6929,17 @@ FallbackTypeMismatch: struct {
         safety_class: .Soundness,
         safety_reason: "A fallback of another type would give one expression two types.",
         expert_path: "none: the fallback gives the value's type or leaves with `return`",
-        meaning: "A `??` fallback of another type than the value it replaces",
+        meaning: "A `??` or `!!` fallback of another type than the value it replaces",
         no_fix: .Ambiguous,
 
-        what: fn(self) -> String { "`??` fallback type/`return` mismatch" }
+        what: fn(self) -> String { "`??`/`!!` fallback type/`return` mismatch" }
 
         why: fn(self) -> String {
-            "The `??` fallback stands in for the missing value, so it must have the same type, or leave the function"
+            "The `??` or `!!` fallback stands in for the absent or failed value, so it must have the same type, or leave the function"
         }
 
         fix: fn(self) -> String {
-            "Make the fallback type match the return type and fallible value."
+            "Make the fallback type match the optional or fallible value's type, or leave with `return`."
         }
     }
 }
@@ -7053,9 +7053,9 @@ BareQuestionMark: struct {
     impl Diagnostic {
         code: "E-ERR-PROPAGATE",
         safety_class: .Opinion,
-        safety_reason: "A bare `?` marks a propagating call (`call()?`) or wraps a value in `?(text)`; a bare `?` on a plain value has no meaning.",
+        safety_reason: "A bare `?` returns `None` early when an optional call, name, field or element is absent (`find(id)?`, `opt?`) or wraps a value as `x?)`; a bare `?` on any other expression has no meaning.",
         stage: [.Parse],
-        meaning: "A bare `?` after a non-call expression",
+        meaning: "A bare `?` after an expression that is not a call, name, field or element",
         detail: true,
         structured_fix: .Remove{text: "?"},
         no_fix: None,
@@ -7064,11 +7064,11 @@ BareQuestionMark: struct {
         what: fn(self) -> String { "A bare `?` has no meaning." }
 
         why: fn(self) -> String {
-            "A bare `?` marks a call that can fail (`call()?`); `?(text)` adds one failure-context frame to any fallible value."
+            "A bare `?` returns `None` early when an optional call, name, field or element is absent (`opt?`); a failure passes up with `!`, and `!(text)` adds one failure-context frame."
         }
 
         fix: fn(self) -> String {
-            "Remove the trailing `?`, or write `?(text)` to add one context frame."
+            "Remove the trailing `?`, or write `!` to pass a failure up or `!(text)` to add one context frame."
         }
     }
 }
@@ -7592,15 +7592,15 @@ FailureMarkRequired: struct {
     impl Diagnostic {
         code: "E0434",
         safety_class: .Opinion,
-        safety_reason: "Every call that passes a typed failure up shows `?` in plain text so early exits are visible in diffs, web views, and reviews.",
-        meaning: "A call or loop header that can pass a typed failure up is written without `?`",
+        safety_reason: "Every call that passes a typed failure up shows `!` in plain text so early exits are visible in diffs, web views, and reviews.",
+        meaning: "A call or loop header that can pass a typed failure up is written without `!`",
         detail: true,
         structured_fix: .SourceEdit,
         no_fix: None,
         fix_safety: .BehaviorPreserving,
 
         what: fn(self) -> String {
-            "A call or loop header that can pass a typed failure up to its caller is written without `?` or `?(text)`."
+            "A call or loop header that can pass a typed failure up to its caller is written without `!` or `!(text)`."
         }
 
         why: fn(self) -> String {
@@ -7608,7 +7608,7 @@ FailureMarkRequired: struct {
         }
 
         fix: fn(self) -> String {
-            "Write `?` after the call (or `call()?.member` to chain, `loop? x in source` for failing iterators, or `?(text)` to add a context frame). `jet fmt` writes every mark automatically."
+            "Write `!` after the call (or `call()!.member` to chain, `loop? x in source` for failing iterators, or `!(text)` to add a context frame). `jet fmt` writes every mark automatically."
         }
     }
 }
@@ -7914,7 +7914,7 @@ DeferPropagatesFailure: struct {
             "A `defer` body runs as its block ends, after the block's own exit was chosen, so a failure can't leave through it."
         }
 
-        fix: fn(self) -> String { "Handle the failure inside the body, with `??` or `or`." }
+        fix: fn(self) -> String { "Handle the failure inside the body, with `!!`." }
     }
 }
 
@@ -8004,7 +8004,7 @@ DeepCheckPropagatesFailure: struct {
             "A deep check runs only where `--deep-checks` keeps it, so whether the function goes on can't depend on it."
         }
 
-        fix: fn(self) -> String { "Handle the failure inside the body, with `??` or `or`." }
+        fix: fn(self) -> String { "Handle the failure inside the body, with `!!`." }
     }
 }
 
@@ -8026,7 +8026,7 @@ SealedBodyJump: struct {
             "A sealed body is not the code around it: `#Off` is in some builds and not others, `#run` runs while building, and a `#Pre` or `#Post` condition is a claim checked around a call, so none of them can choose how that code goes on."
         }
 
-        fix: fn(self) -> String { "Choose the exit outside the `{self.construct}` body, and handle a failure inside it with `??` or `or`." }
+        fix: fn(self) -> String { "Choose the exit outside the `{self.construct}` body, and handle a failure inside it with `!!` or `or`." }
     }
 }
 
@@ -8350,7 +8350,7 @@ ErrFallbackShadow: struct {
         what: fn(self) -> String { "Binding `err` shadows the fallback's ambient failure report" }
 
         why: fn(self) -> String {
-            "`err` has a special meaning inside a fallible `??` fallback, so the same name is easy to misread as the report there"
+            "`err` has a special meaning inside a `!!` recovery, so the same name is easy to misread as the report there"
         }
 
         fix: fn(self) -> String { "Rename the binding, or use it outside a fallback" }
@@ -8867,22 +8867,22 @@ FailureMarkUnused: struct {
         severity: .Lint,
         tier: .Tidy,
         lint_name: "failure_mark_unused",
-        meaning: "A bare `?` marks a call, loop header, or format selector that cannot fail",
+        meaning: "A `!` failure mark on a call, loop header, or format selector that cannot fail",
         detail: true,
         structured_fix: .SourceEdit,
         no_fix: None,
         fix_safety: .BehaviorPreserving,
 
         what: fn(self) -> String {
-            "This `?` marks a site that cannot fail."
+            "This `!` marks a site that cannot fail."
         }
 
         why: fn(self) -> String {
-            "A bare `?` indicates a typed failure can propagate from that site; leaving it on an infallible site misleads readers."
+            "A `!` mark says a typed failure can pass up from that site; leaving it on an infallible site misleads readers."
         }
 
         fix: fn(self) -> String {
-            "Remove the unnecessary `?` (or run `jet fmt` to clean up stale marks automatically)."
+            "Remove the unnecessary `!` (or run `jet fmt` to clean up stale marks automatically)."
         }
     }
 }
@@ -10659,7 +10659,7 @@ IrreversibleEffectInTransaction: struct {
         }
 
         why: fn(self) -> String {
-            "A `#Transact` block undoes its work on a `?`-failure; network, file, subprocess, and foreign effects leave external state a rollback can't take back unless the foreign binding declares a compensating undo."
+            "A `#Transact` block undoes its work on a `!`-failure; network, file, subprocess, and foreign effects leave external state a rollback can't take back unless the foreign binding declares a compensating undo."
         }
 
         fix: fn(self) -> String {
@@ -21938,7 +21938,7 @@ ErrorNotPropagatable: struct {
         }
 
         fix: fn(self) -> String {
-            "Declare the caller with `{self.source}` as its failure domain, or add `impl {self.target}.From({self.source}) {{ … }}`; otherwise handle `{self.callee}` locally with `??`"
+            "Declare the caller with `{self.source}` as its failure domain, or add `impl {self.target}.From({self.source}) {{ … }}`; otherwise handle `{self.callee}` locally with `!!`"
         }
     }
 }
@@ -22745,7 +22745,7 @@ WholeFileRead: struct {
         }
 
         fix: fn(self) -> String {
-            "Use `files.open(path)?` and `loop line in handle.lines() {{ … }}` to stream line-by-line. Not emitted yet."
+            "Use `files.open(path)!` and `loop line in handle.lines() {{ … }}` to stream line-by-line. Not emitted yet."
         }
     }
 }
@@ -25193,7 +25193,7 @@ HoleHeaderInPipeStep: struct {
         }
 
         fix: fn(self) -> String {
-            "End the pipe one line earlier in a named value and start the table with that name, as `n: raw |> Int.parse(<>) ?? 0` and then `if n % <> == 0 {{`"
+            "End the pipe one line earlier in a named value and start the table with that name, as `n: raw |> Int.parse(<>) !! 0` and then `if n % <> == 0 {{`"
         }
     }
 }

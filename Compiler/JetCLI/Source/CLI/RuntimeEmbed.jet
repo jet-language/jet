@@ -53,13 +53,13 @@ jet_cli_devtools_embed: fn(args: [String], color: Bool, json: Bool) -> JetDriver
     watch: embed_time.start()
     trace_sink: jet_cli_trace_sink()
     if trace_sink == .Val(sink) -> sink.begin("runtime.embed", "", -1, -1)
-    image: embed_files.read_bytes(image_file) ?? return jet_cli_maintenance_error("E2105", "couldn't read the executable `{image_file}`: {jet_cli_io_error_text(err)}", None, color, json)
+    image: embed_files.read_bytes(image_file) !! return jet_cli_maintenance_error("E2105", "couldn't read the executable `{image_file}`: {jet_cli_io_error_text(err)}", None, color, json)
     // The image's digest and DWARF split run on tasks of their own while the
     // runtime files are read.
     side_file: "{out}.debug"
     threads: CompilerThreads{cap: None, cores: embed_sys.cpu_count(), memory_available: jet_cli_memory_available()}
     hashing: task jet_cli_image_digest(image)
-    splitting: task x64_executable_debug_apart(image, embed_files.basename(side_file), threads)?
+    splitting: task x64_executable_debug_apart(image, embed_files.basename(side_file), threads)!
     ^names: [String]{}
     ^payloads: [[U8]]{}
     ^packer: ""
@@ -70,24 +70,24 @@ jet_cli_devtools_embed: fn(args: [String], color: Bool, json: Bool) -> JetDriver
     ^unread: ""
     loop name in JET_CLI_RUNTIME_PART_FILES {
         path: "{runtime_dir}/{name}"
-        payload: embed_files.read_bytes(path) ?? {
+        payload: embed_files.read_bytes(path) !! {
             unread = "couldn't read the runtime file `{path}`: {jet_cli_io_error_text(err)}"
             break
         }
         if name == JET_CLI_IDENTITY_FILE {
-            packer = String.from_bytes(payload) ?? {
+            packer = String.from_bytes(payload) !! {
                 unread = "the runtime identity `{path}` is not UTF-8"
                 break
             }
         }
         if name == JET_CLI_CORE_EXPORTS_FILE {
-            core_exports = String.from_bytes(payload) ?? {
+            core_exports = String.from_bytes(payload) !! {
                 unread = "the Core export list `{path}` is not UTF-8"
                 break
             }
         }
         if name == JET_CLI_CORE_FACTS_FILE {
-            core_facts = String.from_bytes(payload) ?? {
+            core_facts = String.from_bytes(payload) !! {
                 unread = "the Core facts `{path}` is not UTF-8"
                 break
             }
@@ -103,7 +103,7 @@ jet_cli_devtools_embed: fn(args: [String], color: Bool, json: Bool) -> JetDriver
     // The runtime must be the one `image` built: its IDENTITY names the
     // jet-bare that lowered it.
     checking_facts: task ir_core_facts_disagree(core_facts, core_exports)
-    image_digest: hashing.join() ?? {
+    image_digest: hashing.join() !! {
         splitting.detach()
         checking_facts.detach()
         return jet_cli_maintenance_error("E2105", "the digest of `{image_file}` stopped: {compiler_threads_failure_text(err)}", None, color, json)
@@ -114,7 +114,7 @@ jet_cli_devtools_embed: fn(args: [String], color: Bool, json: Bool) -> JetDriver
         checking_facts.detach()
         return jet_cli_maintenance_error("E2105", "the runtime in `{runtime_dir}` was built by `{packer.trim()}`, not by `{image_file}` (`{lowered_by}`)", Val("build the runtime with the jet it is embedded in"), color, json)
     }
-    disagree: checking_facts.join() ?? {
+    disagree: checking_facts.join() !! {
         splitting.detach()
         return jet_cli_maintenance_error("E2105", "checking the Core facts in `{runtime_dir}` stopped: {compiler_threads_failure_text(err)}", None, color, json)
     }
@@ -124,7 +124,7 @@ jet_cli_devtools_embed: fn(args: [String], color: Bool, json: Bool) -> JetDriver
     }
     // The DWARF moves to the side file, written on a task of its own while
     // the parts are added.
-    apart: splitting.join() ?? return jet_cli_maintenance_error("E2105", "couldn't move the debug information of `{image_file}` to `{side_file}`: {compiler_threads_failure_text(err)}", None, color, json)
+    apart: splitting.join() !! return jet_cli_maintenance_error("E2105", "couldn't move the debug information of `{image_file}` to `{side_file}`: {compiler_threads_failure_text(err)}", None, color, json)
     side_writing: task jet_cli_embed_write(side_file, apart.debug_file)
     // The identity part is the file's last bytes: zeros while the digest is
     // taken, then the identity it names. The file is written, zeros and
@@ -135,13 +135,13 @@ jet_cli_devtools_embed: fn(args: [String], color: Bool, json: Bool) -> JetDriver
     loop _ in 0..<prefix.len() + 64 -> placeholder.push(U8{0})
     names.push(JET_CLI_IDENTITY_PART)
     payloads.push(placeholder)
-    shipped: x64_executable_add_parts(apart.bytes, names, payloads) ?? {
+    shipped: x64_executable_add_parts(apart.bytes, names, payloads) !! {
         side_writing.detach()
         return jet_cli_maintenance_error("E2105", "couldn't add the runtime and the identity to `{image_file}`: {err}", None, color, json)
     }
     writing: task jet_cli_embed_write(out, shipped)
     identity: "{prefix}{jet_cli_image_digest(shipped)}"
-    written: writing.join() ?? {
+    written: writing.join() !! {
         side_writing.detach()
         return jet_cli_maintenance_error("E2105", "writing the executable `{out}` stopped: {compiler_threads_failure_text(err)}", None, color, json)
     }
@@ -149,14 +149,14 @@ jet_cli_devtools_embed: fn(args: [String], color: Bool, json: Bool) -> JetDriver
         side_writing.detach()
         return jet_cli_maintenance_error("E2105", "couldn't write the executable `{out}`: {written}", None, color, json)
     }
-    side_written: side_writing.join() ?? return jet_cli_maintenance_error("E2105", "writing the debug file `{side_file}` stopped: {compiler_threads_failure_text(err)}", None, color, json)
+    side_written: side_writing.join() !! return jet_cli_maintenance_error("E2105", "writing the debug file `{side_file}` stopped: {compiler_threads_failure_text(err)}", None, color, json)
     if side_written != "" {
         return jet_cli_maintenance_error("E2105", "couldn't write the debug file `{side_file}`: {side_written}", None, color, json)
     }
     stamp: identity.bytes()
-    embed_files.write_at(out, shipped.len() - stamp.len(), stamp) ?? return jet_cli_maintenance_error("E2105", "couldn't write the identity into `{out}`: {jet_cli_io_error_text(err)}", None, color, json)
-    embed_files.set_mode(out, JET_CLI_EMBED_IMAGE_MODE) ?? return jet_cli_maintenance_error("E2105", "couldn't make `{out}` executable: {jet_cli_io_error_text(err)}", None, color, json)
-    embed_files.write(identity_file, "{identity}\n") ?? return jet_cli_maintenance_error("E2105", "couldn't write the identity `{identity_file}`: {jet_cli_io_error_text(err)}", None, color, json)
+    embed_files.write_at(out, shipped.len() - stamp.len(), stamp) !! return jet_cli_maintenance_error("E2105", "couldn't write the identity into `{out}`: {jet_cli_io_error_text(err)}", None, color, json)
+    embed_files.set_mode(out, JET_CLI_EMBED_IMAGE_MODE) !! return jet_cli_maintenance_error("E2105", "couldn't make `{out}` executable: {jet_cli_io_error_text(err)}", None, color, json)
+    embed_files.write(identity_file, "{identity}\n") !! return jet_cli_maintenance_error("E2105", "couldn't write the identity `{identity_file}`: {jet_cli_io_error_text(err)}", None, color, json)
     if trace_sink == .Val(sink) -> sink.end("runtime.embed", shipped.len())
     output: JetDriverVerbOutput{stdout: "Embed: {out}: {JET_CLI_RUNTIME_PART_FILES.len()} runtime parts from {runtime_dir}, identity {identity}, DWARF in {side_file} ({apart.debug_file.len()} bytes), {watch.elapsed_millis()} ms\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     jet_cli_finish(output, trace_sink)
@@ -166,7 +166,7 @@ jet_cli_devtools_embed: fn(args: [String], color: Bool, json: Bool) -> JetDriver
 // Writes `bytes` to the file `path`; returns why it couldn't ("" when it
 // could).
 jet_cli_embed_write: fn(path: String, bytes: [U8]) -> String {
-    embed_files.write_bytes(path, bytes) ?? return jet_cli_io_error_text(err)
+    embed_files.write_bytes(path, bytes) !! return jet_cli_io_error_text(err)
     ""
 }
 

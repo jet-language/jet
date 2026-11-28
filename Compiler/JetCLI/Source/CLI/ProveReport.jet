@@ -232,10 +232,10 @@ JetCLIProveStop: struct {
 }
 
 jet_cli_prove_run: fn(target: JetCLIProveTarget, lenses: [String], capture: JetCLIProveCapture?, replay: String?, color: Bool, json: Bool) -> JetDriverVerbOutput {
-    cwd: cli_sys.current_dir() ?? return jet_cli_prove_refused(jet_cli_prove_target_refusal("couldn't resolve the current directory: {jet_cli_io_error_text(err)}"), color, json)
-    members: jet_cli_prove_members(target) ?? return jet_cli_prove_refused(err, color, json)
-    groups: jet_cli_prove_groups(members, color, json) ?? return err.output
-    identity: jet_cli_prove_identity(target, members, groups) ?? return jet_cli_prove_refused(err, color, json)
+    cwd: cli_sys.current_dir() !! return jet_cli_prove_refused(jet_cli_prove_target_refusal("couldn't resolve the current directory: {jet_cli_io_error_text(err)}"), color, json)
+    members: jet_cli_prove_members(target) !! return jet_cli_prove_refused(err, color, json)
+    groups: jet_cli_prove_groups(members, color, json) !! return err.output
+    identity: jet_cli_prove_identity(target, members, groups) !! return jet_cli_prove_refused(err, color, json)
     if jet_cli_prove_artifact_folders_safe(identity.authority_root, jet_cli_prove_artifact_parts(identity)) == .Err(refusal) {
         return jet_cli_prove_refused(refusal, color, json)
     }
@@ -250,7 +250,7 @@ jet_cli_prove_run: fn(target: JetCLIProveTarget, lenses: [String], capture: JetC
     // with no artifact; one that passed runs with the recorded clock.
     ^session: JetCLIReplayRun?{None}
     if capture != None || replay != None {
-        checked: jet_cli_prove_replay_checks(identity, members, capture, replay, color, json) ?? return err.output
+        checked: jet_cli_prove_replay_checks(identity, members, capture, replay, color, json) !! return err.output
         if failed == 0 -> session = Val(checked)
     }
     ^time_ms: Int?{None}
@@ -261,14 +261,14 @@ jet_cli_prove_run: fn(target: JetCLIProveTarget, lenses: [String], capture: JetC
     if session == .Val(run) {
         time_ms = Val(run.time_ms)
         if run.sensitive {
-            scratch: cli_files.temp_dir("jet-prove-replay") ?? return jet_cli_prove_refused(jet_cli_prove_evidence_refusal("couldn't create the replay journal folder: {jet_cli_io_error_text(err)}"), color, json)
-            journal = jet_cli_replay_journal_open(run, scratch.path) ?? return jet_cli_prove_refused(err, color, json)
+            scratch: cli_files.temp_dir("jet-prove-replay") !! return jet_cli_prove_refused(jet_cli_prove_evidence_refusal("couldn't create the replay journal folder: {jet_cli_io_error_text(err)}"), color, json)
+            journal = jet_cli_replay_journal_open(run, scratch.path) !! return jet_cli_prove_refused(err, color, json)
             _journal_folder = Val(scratch.move())
         }
     }
     ^tests: JetCLIProveTests{items: [JetCLIProveTestItem]{}, contracts: front.contracts, consumed: [JetDriverRecordLink]{}, exit_code: JET_DRIVER_EXIT_OK, errors: ""}
     if failed == 0 {
-        ran: jet_cli_prove_tests(identity, members, groups, cwd, front.contracts, time_ms, journal) ?? return jet_cli_prove_refused(err, color, json)
+        ran: jet_cli_prove_tests(identity, members, groups, cwd, front.contracts, time_ms, journal) !! return jet_cli_prove_refused(err, color, json)
         tests = ran
     }
     ^test_failed: 0
@@ -286,7 +286,7 @@ jet_cli_prove_run: fn(target: JetCLIProveTarget, lenses: [String], capture: JetC
     // The solver is the one producer lens: it runs only when selected.
     ^solver: [JetCLISolverRow]{}
     if lenses.contains("solver") {
-        searched: jet_cli_prove_solver(identity, members, groups, cwd, color) ?? return err.output
+        searched: jet_cli_prove_solver(identity, members, groups, cwd, color) !! return err.output
         solver = searched
     }
     solver_failed: jet_cli_solver_count(solver, "disproved") > 0
@@ -316,14 +316,14 @@ jet_cli_prove_run: fn(target: JetCLIProveTarget, lenses: [String], capture: JetC
             replay_note = "REPLAY   reproduced {artifact.artifact_id} · parity: not available\n"
         }
         if exit_code != JET_CLI_EXIT_ICE && capture == .Val(request) {
-            written: jet_cli_replay_capture_write(identity, request, run, journal, exit_code) ?? return jet_cli_prove_refused(err, color, json)
+            written: jet_cli_replay_capture_write(identity, request, run, journal, exit_code) !! return jet_cli_prove_refused(err, color, json)
             replay_note = "REPLAY   captured {written}\n"
         }
     }
-    report: jet_cli_prove_report(identity, members, front, tests.items, tests.contracts, budgets, solver, proved, failed, grade, floor, replayed, exit_code) ?? return jet_cli_ice(err.message)
+    report: jet_cli_prove_report(identity, members, front, tests.items, tests.contracts, budgets, solver, proved, failed, grade, floor, replayed, exit_code) !! return jet_cli_ice(err.message)
     // An internal compiler error produces no evidence artifact.
     if exit_code != JET_CLI_EXIT_ICE {
-        jet_cli_prove_write(identity, report, tests.consumed) ?? return jet_cli_prove_refused(err, color, json)
+        jet_cli_prove_write(identity, report, tests.consumed) !! return jet_cli_prove_refused(err, color, json)
     }
     if json {
         ^reports: jet_cli_prove_status_reports(members, front, tests.items, tests.contracts, solver)
@@ -367,9 +367,9 @@ jet_cli_prove_claims_text: fn(grade: ClaimsGrade, floor: ClaimsGrade?) -> String
 jet_cli_prove_members: fn(target: JetCLIProveTarget) -[FS]> [JetCLIProveMember] JetCLIProveRefusal! {
     ^members: [JetCLIProveMember]{}
     loop path in target.members {
-        absolute: cli_files.realpath(path) ?? return Err(jet_cli_prove_target_refusal("couldn't resolve proof member `{path}`: {jet_cli_io_error_text(err)}"))
-        bytes: cli_files.read_bytes(path) ?? return Err(jet_cli_prove_target_refusal("couldn't read `{path}`: {jet_cli_io_error_text(err)}"))
-        source: String.from_bytes(bytes) ?? return Err(jet_cli_prove_target_refusal("proof member `{path}` is not UTF-8"))
+        absolute: cli_files.realpath(path) !! return Err(jet_cli_prove_target_refusal("couldn't resolve proof member `{path}`: {jet_cli_io_error_text(err)}"))
+        bytes: cli_files.read_bytes(path) !! return Err(jet_cli_prove_target_refusal("couldn't read `{path}`: {jet_cli_io_error_text(err)}"))
+        source: String.from_bytes(bytes) !! return Err(jet_cli_prove_target_refusal("proof member `{path}` is not UTF-8"))
         members.push(JetCLIProveMember{path: path, absolute: absolute, source: source, sha256: prove_crypto.sha256(bytes).hex()})
     }
     Ok(members)
@@ -381,7 +381,7 @@ jet_cli_prove_members: fn(target: JetCLIProveTarget) -[FS]> [JetCLIProveMember] 
 // root and its SHA-256.
 jet_cli_prove_budgets: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMember]) -[FS, Time.Wait]> JetCLIBudgetProjection Never! {
     start: if cli_files.is_dir(identity.root) -> identity.root else -> jet_cli_parent(identity.root) ?? "."
-    folder: cli_files.realpath(start) ?? return JetCLIBudgetProjection{facts: [JetCLIBudgetFact]{}, rejected: [String]{"couldn't resolve the target's folder: {jet_cli_io_error_text(err)}"}}
+    folder: cli_files.realpath(start) !! return JetCLIBudgetProjection{facts: [JetCLIBudgetFact]{}, rejected: [String]{"couldn't resolve the target's folder: {jet_cli_io_error_text(err)}"}}
     root: jet_cli_manifest_root(folder) ?? folder
     prefix: jet_cli_entry_join(root, "")
     sources: loop member in members -> JetCLIBudgetSource{path: member.absolute.removeprefix(prefix), sha256: member.sha256.copy()}
@@ -396,7 +396,7 @@ jet_cli_prove_groups: fn(members: [JetCLIProveMember], color: Bool, json: Bool) 
     ^owned: loop _ in members -> false
     loop (index, member) in members {
         if owned[index] -> skip
-        compiled: jet_cli_compile_entry(member.path, color, None, JetDriverCompileMode.Check, None, None) ?? return Err(JetCLIProveStop{output: jet_cli_ice("the front end failed before returning diagnostics for `{member.path}`")})
+        compiled: jet_cli_compile_entry(member.path, color, None, JetDriverCompileMode.Check, None, None) !! return Err(JetCLIProveStop{output: jet_cli_ice("the front end failed before returning diagnostics for `{member.path}`")})
         if compiled.move() == {
             .Refused(refusal) -> return Err(JetCLIProveStop{output: refusal.move()})
             .Compiled(result, snapshot) -> {
@@ -465,12 +465,12 @@ jet_cli_prove_identity: fn(target: JetCLIProveTarget, members: [JetCLIProveMembe
     }
     loop group in groups {
         loop file in group.files {
-            observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: file.copy(), digest: ""}) ?? return Err(jet_cli_prove_target_refusal("couldn't read proof input `{file}`: {err.message}"))
+            observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: file.copy(), digest: ""}) !! return Err(jet_cli_prove_target_refusal("couldn't read proof input `{file}`: {err.message}"))
             inputs.push(observed)
         }
     }
     ^cache: WorkspaceDeclarationCache.new()
-    canonical: jet_cli_receipt_target_identity(^cache, target.root, inputs, rooted: rooted) ?? return Err(jet_cli_prove_target_refusal(err.message))
+    canonical: jet_cli_receipt_target_identity(^cache, target.root, inputs, rooted: rooted) !! return Err(jet_cli_prove_target_refusal(err.message))
     ^sources: [JetCLIProveField]{}
     ^locks: [JetCLIProveField]{}
     ^builds: [JetCLIProveField]{}
@@ -837,9 +837,9 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
             path: entry.path.copy(),
             line: 0,
         }
-        scratch: cli_files.temp_dir("jet-prove") ?? return Err(jet_cli_prove_evidence_refusal("couldn't create a test producer directory: {jet_cli_io_error_text(err)}"))
+        scratch: cli_files.temp_dir("jet-prove") !! return Err(jet_cli_prove_evidence_refusal("couldn't create a test producer directory: {jet_cli_io_error_text(err)}"))
         report_path: jet_cli_rooted_join(scratch.path, "evidence.bin")
-        short: String.from_bytes(entry.sha256.bytes().slice(0, 16)) ?? entry.sha256.copy()
+        short: String.from_bytes(entry.sha256.bytes().slice(0, 16)) !! entry.sha256.copy()
         argv: [String]{cli_sys.executable(), "test", entry.path, "--serial", "--show-default"}
         ^spec: cli_process.cmd(argv)
             .env(EVIDENCE_REPORT_ENV, report_path)
@@ -862,7 +862,7 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
         if journal.records != "" {
             spec = spec.env(JET_CLI_REPLAY_RECORDS_ENV, journal.records).env(JET_CLI_REPLAY_TRACE_ENV, journal.trace)
         }
-        receipt: spec.run() ?? {
+        receipt: spec.run() !! {
             items.push(unavailable.move())
             skip
         }
@@ -881,10 +881,10 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
             errors = "{errors}{receipt.errors}"
             skip
         }
-        report: evidence_report_read(report_path) ?? return Err(jet_cli_prove_evidence_refusal("couldn't read the test evidence of `{entry.path}`: {err.message}"))
-        bytes: evidence_report_encode(report) ?? return Err(jet_cli_prove_evidence_refusal("couldn't encode the test evidence of `{entry.path}`: {err.message}"))
+        report: evidence_report_read(report_path) !! return Err(jet_cli_prove_evidence_refusal("couldn't read the test evidence of `{entry.path}`: {err.message}"))
+        bytes: evidence_report_encode(report) !! return Err(jet_cli_prove_evidence_refusal("couldn't encode the test evidence of `{entry.path}`: {err.message}"))
         artifact: prove_crypto.sha256(bytes).hex()
-        jet_cli_evidence_persist_at(identity.authority_root, report, bytes, artifact, report.revision.source, true) ?? return Err(jet_cli_prove_evidence_refusal("couldn't record the test evidence of `{entry.path}`: {err.message}"))
+        jet_cli_evidence_persist_at(identity.authority_root, report, bytes, artifact, report.revision.source, true) !! return Err(jet_cli_prove_evidence_refusal("couldn't record the test evidence of `{entry.path}`: {err.message}"))
         consumed.push(JetDriverRecordLink{kind: "evidence", artifact_id: artifact})
         stopped: jet_cli_prove_test_items(identity, members, entry, group.sites, report.records, cwd, seed, ^items, ^observed)
         if stopped && jet_cli_prove_exit_rank(JET_CLI_EXIT_RUNTIME_STOP) > jet_cli_prove_exit_rank(exit_code) {
@@ -909,7 +909,7 @@ jet_cli_prove_seed: fn(text: String) -> Int? Never! {
     loop byte in text.bytes() {
         if byte < (U8{48}) || byte > (U8{57}) -> return None
     }
-    value: Int.parse(text) ?? return None
+    value: Int.parse(text) !! return None
     if value > 9223372036854775807 -> return None
     Val(value)
 }
@@ -1075,12 +1075,12 @@ jet_cli_prove_test_items: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
         }
         ^property: JetCLIProveProperty?{None}
         if record.kind == EvidenceKind.Property {
-            case_number: Int.parse(jet_cli_prove_attachment(record, "case")) ?? 0
+            case_number: Int.parse(jet_cli_prove_attachment(record, "case")) !! 0
             failure_seed: jet_cli_prove_attachment(record, "seed")
             property = Val(JetCLIProveProperty{
                 cases: Int{record.count},
                 case_index: if case_number > 0 -> case_number - 1 else -> 0,
-                seed: if failure_seed == "" -> seed else -> Int.parse(failure_seed) ?? seed,
+                seed: if failure_seed == "" -> seed else -> Int.parse(failure_seed) !! seed,
                 minimized: jet_cli_prove_attachment(record, "minimized_inputs"),
             })
         }
@@ -1452,18 +1452,18 @@ jet_cli_prove_report: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMem
     candidate: "{{\"source\":{{\"sha256\":{jet_cli_prove_digest_json(identity.source_digest)},\"contentSha256\":{jet_cli_prove_digest_json(identity.source_digest)},\"inputSha256\":{jet_cli_prove_digest_json(identity.input_sha256)}}},\"compiler\":{{\"sha256\":{jet_cli_prove_digest_json(identity.build_digest)},\"version\":{foundation_json_quote(JET_VERSION)}}},\"configuration\":{{\"coreAbi\":{foundation_json_quote(identity.core_abi)},\"lockSha256\":{jet_cli_prove_digest_json(identity.lock_digest)},\"profile\":{foundation_json_quote(identity.profile)}}},\"generatedArtifact\":{{\"semanticMirSha256\":{jet_cli_prove_digest_json(identity.mir_hash)},\"optimizedMirSha256\":{jet_cli_prove_digest_json(identity.mir_hash)},\"mir\":{identity.mir_json}}},\"targetTool\":{{\"triple\":{triple},\"adapter\":\"mir-v1\"}},\"proofModel\":{{\"id\":\"jet-prove-v1\"}},\"proofChecker\":{{\"id\":\"jet-prove-v1\"}}}}"
     result: jet_cli_prove_result(exit_code, tests, contracts, budgets, solver)
     text: "{{\"derivations\":[{derivations.join(",")}],\"diagnostics\":[{diagnostics.join(",")}],\"evidence\":[{evidence.join(",")}],\"evidencePolicy\":\"allow_incomplete\",\"grade\":{quoted_grade},\"exitCode\":{exit_code},\"result\":\"{result}\",\"schemaVersion\":1,\"candidateIdentity\":{candidate},\"summaries\":{summaries},\"target\":{target},\"tool\":{tool}}}"
-    jet_cli_prove_canonical(text)?
+    jet_cli_prove_canonical(text)!
 }
 
 // The report as A-canonical JSON text, without the trailing LF.
 jet_cli_prove_canonical: fn(text: String) -> String JetCLIReadError! {
     ^parser: CanonicalJSONParser{bytes: text.bytes(), at: 0}
-    value: canonical_json_value(^parser) ?? return Err(jet_cli_read_error("ProofReport is not valid JSON: {err.message}"))
+    value: canonical_json_value(^parser) !! return Err(jet_cli_read_error("ProofReport is not valid JSON: {err.message}"))
     if parser.at != parser.bytes.len() {
         return Err(jet_cli_read_error("ProofReport has trailing bytes"))
     }
     bytes: canonical_json_bytes(value)
-    String.from_bytes(bytes.slice(0, bytes.len() - 1)) ?? return Err(jet_cli_read_error("ProofReport is not UTF-8"))
+    String.from_bytes(bytes.slice(0, bytes.len() - 1)) !! return Err(jet_cli_read_error("ProofReport is not UTF-8"))
 }
 
 jet_cli_prove_digest_json: fn(value: String) -> String Never! {
@@ -1528,7 +1528,7 @@ jet_cli_prove_property_json: fn(run: JetCLIProveProperty, item: JetCLIProveTestI
 // `source_line_for`: the 1-based `line` of `path`, when it can be read.
 jet_cli_prove_source_line: fn(path: String, line: Int) -[FS]> String? Never! {
     if line < 1 -> return None
-    text: cli_files.read(path) ?? return None
+    text: cli_files.read(path) !! return None
     lines: text.split("\n").to_list()
     if line > lines.len() -> return None
     Val(lines[line - 1].removesuffix("\r"))
@@ -1545,7 +1545,7 @@ jet_cli_prove_width: fn(line: String?) -> Int Never! {
 
 jet_cli_prove_append_stop_report: fn(reports: ^[String], code: String, path: String, line: Int, message: String) -[FS, Env]> Never! {
     row: diagnostic_registry_row(code) ?? return
-    source: cli_files.read(path) ?? ""
+    source: cli_files.read(path) !! ""
     ^span: Span?{None}
     if jet_cli_prove_line_span(source, line) == .Val(found) -> span = Val(found)
     ^stop: diagnostic_from_registry(code, span, message, row.why, row.fix)
@@ -1741,7 +1741,7 @@ jet_cli_prove_stop_text_fields: fn(code: String, message: String, path: String, 
     if jet_cli_prove_source_line(path, line) == .Val(text) {
         body: text.trim_start()
         // The indent is copied, so tabs line the caret up as the line shows.
-        indent: String.from_bytes(text.bytes().slice(0, text.count_bytes() - body.count_bytes())) ?? ""
+        indent: String.from_bytes(text.bytes().slice(0, text.count_bytes() - body.count_bytes())) !! ""
         shown = "      {text}\n      {indent}{"^".repeat(jet_cli_prove_width(Val(body.move())))}\n"
     }
     // A failed property says how to replay it and what it shrank to.
@@ -1771,15 +1771,15 @@ jet_cli_prove_write: fn(identity: JetCLIProveIdentity, report: String, consumed:
     produced_json: "[]"
     artifact_id: prove_crypto.sha256("{{\"consumed\":{consumed_json},\"produced\":{produced_json},\"report_id\":\"{report_id}\"}}\n".bytes()).hex()
     name: jet_cli_prove_artifact_name(identity)
-    file: "{String.from_bytes(artifact_id.bytes().slice(0, 16)) ?? artifact_id}.jetproof"
+    file: "{String.from_bytes(artifact_id.bytes().slice(0, 16)) !! artifact_id}.jetproof"
     relative: ".jet/proofs/{identity.kind}/{name}/{file}"
     envelope: "{{\"artifact\":{{\"path\":{foundation_json_quote(relative)}}},\"artifact_id\":\"{artifact_id}\",\"consumed\":{consumed_json},\"links_version\":1,\"privacy\":{{\"absolute_paths\":\"omitted\",\"argv\":\"omitted\",\"environment\":\"omitted\",\"full_source\":\"omitted\",\"producer_transcripts\":\"omitted\",\"safe_locals\":\"redacted_by_D-OBS2\"}},\"produced\":{produced_json},\"proofReport\":{report},\"report_id\":\"{report_id}\",\"schema\":\"jet.jproof\",\"version\":2}}\n"
     bytes: envelope.bytes()
     root: identity.authority_root
     parts: jet_cli_prove_artifact_parts(identity)
     if jet_cli_prove_artifact_folders_safe(root, parts) == .Err(refusal) -> return Err(refusal)
-    held: JetCLIRootedDirectory.open(root, parts, true) ?? return Err(jet_cli_prove_artifact_refusal("couldn't open the proof directory: {err.message}"))
-    _owner: held.lock("proof artifact") ?? return Err(jet_cli_prove_artifact_refusal(err.message))
+    held: JetCLIRootedDirectory.open(root, parts, true) !! return Err(jet_cli_prove_artifact_refusal("couldn't open the proof directory: {err.message}"))
+    _owner: held.lock("proof artifact") !! return Err(jet_cli_prove_artifact_refusal(err.message))
     if held.handle.entry_stat(file) == {
         .Ok(info) -> {
             if info.is_symlink || !info.is_file -> return Err(jet_cli_prove_unsafe(relative))
@@ -1806,10 +1806,10 @@ jet_cli_prove_write: fn(identity: JetCLIProveIdentity, report: String, consumed:
             }
         }
     }
-    ^index: jet_cli_record_index_load(root) ?? return Err(jet_cli_prove_artifact_refusal(err.message))
+    ^index: jet_cli_record_index_load(root) !! return Err(jet_cli_prove_artifact_refusal(err.message))
     record: JetCLIRecordIdentity{target_inputs_sha256: identity.input_sha256, tool_version: JET_VERSION, engine: "jet-prove-v1"}
-    entry: jet_cli_comparison_index_entry(index, record, "proof", artifact_id, relative, bytes.len(), links, [JetDriverRecordLink]{}, true) ?? return Err(jet_cli_prove_artifact_refusal(err.message))
-    jet_cli_record_index_publish_and_store(^index, root, entry) ?? return Err(jet_cli_prove_artifact_refusal(err.message))
+    entry: jet_cli_comparison_index_entry(index, record, "proof", artifact_id, relative, bytes.len(), links, [JetDriverRecordLink]{}, true) !! return Err(jet_cli_prove_artifact_refusal(err.message))
+    jet_cli_record_index_publish_and_store(^index, root, entry) !! return Err(jet_cli_prove_artifact_refusal(err.message))
 }
 
 // The folders the artifact goes in, below the authority root.
@@ -1826,7 +1826,7 @@ jet_cli_prove_artifact_folders_safe: fn(root: String, parts: [String]) -[FS]> Je
     loop part in parts {
         walked = jet_cli_rooted_join(walked, part)
         shown = if shown == "" -> part.copy() else -> "{shown}/{part}"
-        info: cli_files.stat(walked) ?? {
+        info: cli_files.stat(walked) !! {
             if jet_cli_rooted_missing(err) {
                 return
             }
@@ -1840,7 +1840,7 @@ jet_cli_prove_artifact_folders_safe: fn(root: String, parts: [String]) -[FS]> Je
 jet_cli_prove_artifact_name: fn(identity: JetCLIProveIdentity) -> String Never! {
     base: jet_cli_file_name(identity.root)
     if base == "" || base == "." || base == ".." -> return identity.kind.copy()
-    stem: if base.rindex(".") == .Val(at) && at > 0 -> String.from_bytes(base.bytes().slice(0, at)) ?? base.move() else -> base.move()
+    stem: if base.rindex(".") == .Val(at) && at > 0 -> String.from_bytes(base.bytes().slice(0, at)) !! base.move() else -> base.move()
     stem.replace(".", "_")
 }
 

@@ -930,7 +930,7 @@ signal_registrations: fn(source: [U8], file: String, owner: String, out: ^[Regio
 
 format_signals: fn(regions: [Region]) -> String RatchetError! {
     ^lines: [String]{"unsafe ratchet: #Unsafe regions outside the vetted runtime boundary register a signal handler:"}
-    loop region in regions -> lines.push(region_line(region) ?? return Err(err))
+    loop region in regions -> lines.push(region_line(region) !! return Err(err))
     lines.push("register handlers through core.process.signals, core.process.on_signal or core.sys.on_interrupt; only")
     lines.push("{SIGNAL_BOUNDARY.join(", ")} may install one (SIGNAL_BOUNDARY in Tools/Agent/UnsafeRatchet.jet)")
     Ok(lines.join("\n"))
@@ -1053,7 +1053,7 @@ mark_kernels: fn(root: String, rows: ^[MemoryRow]) -[FS]> [KernelPackage] Ratche
                     }
                     if known < 0 {
                         manifest: if directory == "" -> files.join(root, "package.jet") else -> files.join(root, "{directory}/package.jet")
-                        text: read_text(manifest) ?? return Err(err)
+                        text: read_text(manifest) !! return Err(err)
                         packages.push(KernelPackage{directory: directory.copy(), paths: kernel_paths(text), test_only: tests_tree(directory)})
                         known = packages.len() - 1
                     }
@@ -1182,7 +1182,7 @@ memory_baseline: fn(text: String) -> Int? {
     rest: byte_tail(text, at + byte_len(MEMORY_BASELINE))
     close: rest.find(" -->")
     if close < 0 -> return None
-    count: Int.parse(byte_slice(rest, 0, close)) ?? return None
+    count: Int.parse(byte_slice(rest, 0, close)) !! return None
     Val(count)
 }
 
@@ -1206,13 +1206,13 @@ with_memory_baseline: fn(text: String, count: Int) -> String {
 // False when the check failed.
 memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool RatchetError! {
     if rows.len() == 0 -> return Ok(true)
-    packages: mark_kernels(options.root, ^rows) ?? return Err(err)
+    packages: mark_kernels(options.root, ^rows) !! return Err(err)
     problems: kernel_scope_problems(packages)
     loop problem in problems -> term.eprint("memory kernel: {problem}")
     if problems.len() > 0 -> return Ok(false)
     count: memory_outside_count(rows)
     summary: "memory kernel: {count} regions outside kernel files perform a raw memory action"
-    text: if files.exists(options.baseline) -> read_text(options.baseline) ?? return Err(err) else -> ""
+    text: if files.exists(options.baseline) -> read_text(options.baseline) !! return Err(err) else -> ""
     // -1 when the baseline has no outside-kernel line yet.
     before: memory_baseline(text) ?? -1
     if before == count {
@@ -1228,7 +1228,7 @@ memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool Ratchet
         term.eprint("memory kernel: {problem}")
         return Ok(false)
     }
-    write_text(options.baseline, with_memory_baseline(text, count)) ?? return Err(err)
+    write_text(options.baseline, with_memory_baseline(text, count)) !! return Err(err)
     print("{summary}; baseline recorded")
     Ok(true)
 }
@@ -1237,10 +1237,10 @@ memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool Ratchet
 print_memory_inventory: fn(options: Options) -[FS, IO]> RatchetError! {
     ^signals: [Region]{}
     ^rows: [MemoryRow]{}
-    ^_: scan(options.root, ^signals, ^rows) ?? return Err(err)
-    packages: mark_kernels(options.root, ^rows) ?? return Err(err)
+    ^_: scan(options.root, ^signals, ^rows) !! return Err(err)
+    packages: mark_kernels(options.root, ^rows) !! return Err(err)
     if options.json {
-        print(json.to_string_pretty(memory_inventory_json(rows, packages)) ?? return Err(ratchet_fail("cannot encode the inventory: {err}")))
+        print(json.to_string_pretty(memory_inventory_json(rows, packages)) !! return Err(ratchet_fail("cannot encode the inventory: {err}")))
     } else { print(render_memory_inventory(rows, packages)) }
     Ok()
 }
@@ -1251,7 +1251,7 @@ print_memory_inventory: fn(options: Options) -[FS, IO]> RatchetError! {
 // User-written `.jet` files under `base`, as sorted paths relative to it.
 jet_files: fn(base: String, relative: String, out: ^[String]) -[FS]> RatchetError! {
     directory: if relative == "" -> base else -> files.join(base, relative)
-    entries: files.list_dir(directory) ?? return Err(ratchet_fail("cannot list {directory}: {err}"))
+    entries: files.list_dir(directory) !! return Err(ratchet_fail("cannot list {directory}: {err}"))
     ^names: [String]{}
     loop entry in entries -> names.push(entry.name.copy())
     names.sort_by(fn(left: String, right: String) { left <=> right })
@@ -1261,7 +1261,7 @@ jet_files: fn(base: String, relative: String, out: ^[String]) -[FS]> RatchetErro
         child: if relative == "" -> name.copy() else -> "{relative}/{name}"
         if files.is_dir(path) {
             if SKIP_DIRECTORIES.contains(name) -> skip
-            jet_files(base, child, ^out) ?? return Err(err)
+            jet_files(base, child, ^out) !! return Err(err)
         } else if files.is_file(path) && name.ends_with(".jet") { out.push(child) }
     }
     Ok()
@@ -1269,20 +1269,20 @@ jet_files: fn(base: String, relative: String, out: ^[String]) -[FS]> RatchetErro
 
 // Bytes of the UTF-8 text in `path`; invalid sequences read as U+FFFD.
 read_source: fn(path: String) -[FS]> [U8] RatchetError! {
-    raw: files.read_bytes(path) ?? return Err(ratchet_fail("cannot read {path}: {err}"))
+    raw: files.read_bytes(path) !! return Err(ratchet_fail("cannot read {path}: {err}"))
     Ok(String.from_bytes_lossy(raw).bytes())
 }
 
 read_text: fn(path: String) -[FS]> String RatchetError! {
-    raw: files.read_bytes(path) ?? return Err(ratchet_fail("cannot read {path}: {err}"))
+    raw: files.read_bytes(path) !! return Err(ratchet_fail("cannot read {path}: {err}"))
     Ok(String.from_bytes_lossy(raw))
 }
 
 // The manifest's `name:` value, or "" when there is no manifest or no name.
 manifest_name: fn(path: String) -[FS]> String RatchetError! {
     if !files.exists(path) -> return Ok("")
-    text: read_text(path) ?? return Err(err)
-    pattern: regex.compile_with(MANIFEST_NAME, regex.flags(false, true, false)) ?? return Err(ratchet_fail("manifest name pattern: {err}"))
+    text: read_text(path) !! return Err(err)
+    pattern: regex.compile_with(MANIFEST_NAME, regex.flags(false, true, false)) !! return Err(ratchet_fail("manifest name pattern: {err}"))
     found: pattern.match(text) ?? return Ok("")
     Ok(found.groups[0].copy())
 }
@@ -1292,9 +1292,9 @@ manifest_name: fn(path: String) -[FS]> String RatchetError! {
 // the root package manifest, which is how a single-package checkout is keyed.
 package_name: fn(root: String, file: String) -[FS]> String RatchetError! {
     if !file.contains("/") {
-        package: manifest_name(files.join(root, "package.jet")) ?? return Err(err)
+        package: manifest_name(files.join(root, "package.jet")) !! return Err(err)
         if package != "" -> return Ok(package)
-        pkg: manifest_name(files.join(root, "pkg.jet")) ?? return Err(err)
+        pkg: manifest_name(files.join(root, "pkg.jet")) !! return Err(err)
         return Ok(if pkg != "" -> pkg else -> "root")
     }
     Ok(file.partition("/").head)
@@ -1317,11 +1317,11 @@ compare_regions: fn(left: Region, right: Region) -> Ordering {
 // regions to `memory`.
 scan: fn(root: String, signals: ^[Region], memory: ^[MemoryRow]) -[FS]> Census RatchetError! {
     ^paths: [String]{}
-    jet_files(root, "", ^paths) ?? return Err(err)
+    jet_files(root, "", ^paths) !! return Err(err)
     ^regions: [Region]{}
     loop file in paths {
-        source: read_source(files.join(root, file)) ?? return Err(err)
-        owner: package_name(root, file) ?? return Err(err)
+        source: read_source(files.join(root, file)) !! return Err(err)
+        owner: package_name(root, file) !! return Err(err)
         scan_source(source, file, owner, ^regions)
         if !signal_boundary(file) -> signal_registrations(source, file, owner, ^signals)
         area: memory_area(file)
@@ -1513,9 +1513,9 @@ scan_corelib: fn(root: String) -[FS]> CoreLibScan RatchetError! {
     directory: files.join(root, CORELIB_DIRECTORY)
     if !files.exists(directory) -> return Ok(result)
     ^paths: [String]{}
-    jet_files(directory, "", ^paths) ?? return Err(err)
+    jet_files(directory, "", ^paths) !! return Err(err)
     loop file in paths {
-        source: read_source(files.join(directory, file)) ?? return Err(err)
+        source: read_source(files.join(directory, file)) !! return Err(err)
         scan_corelib_source(source, "{CORELIB_DIRECTORY}/{file}", ^result)
     }
     Ok(result)
@@ -1551,7 +1551,7 @@ integer: fn(value: Dyn) -> Int? {
     if value == {
         .Int(number) -> return Val(number)
         .Number(lexeme) -> {
-            number: Int.parse(lexeme) ?? return None
+            number: Int.parse(lexeme) !! return None
             return Val(number)
         }
         .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return None
@@ -1564,7 +1564,7 @@ int_field: fn(fields: [{key: String, value: Dyn}], key: String) -> Int? {
 }
 
 json_text: fn(text: String) -> String RatchetError! {
-    encoded: json.to_string(Dyn.Text(text.copy())) ?? return Err(ratchet_fail("cannot encode JSON text: {err}"))
+    encoded: json.to_string(Dyn.Text(text.copy())) !! return Err(ratchet_fail("cannot encode JSON text: {err}"))
     Ok(encoded)
 }
 
@@ -1592,7 +1592,7 @@ read_abstractions: fn(text: String) -> [AbstractionRow] RatchetError! {
     body: byte_tail(registry, fence + byte_len("```json\n"))
     close: body.find("\n```")
     if close < 0 -> return Err(ratchet_fail("safe-abstraction registry has no ```json block"))
-    parsed: json.parse(byte_slice(body, 0, close)) ?? return Err(ratchet_fail("safe-abstraction registry has invalid JSON: {err}"))
+    parsed: json.parse(byte_slice(body, 0, close)) !! return Err(ratchet_fail("safe-abstraction registry has invalid JSON: {err}"))
     ^items: [Dyn]{}
     if parsed == {
         .Array(values) -> items = values.copy()
@@ -1605,7 +1605,7 @@ read_abstractions: fn(text: String) -> [AbstractionRow] RatchetError! {
         function: text_field(fields, "function")
         proof: text_field(fields, "proof")
         if file == None || function == None || proof == None || utf16_length((proof ?? "").trim()) < 20 {
-            row: json.to_string(item) ?? return Err(ratchet_fail("cannot encode JSON row: {err}"))
+            row: json.to_string(item) !! return Err(ratchet_fail("cannot encode JSON row: {err}"))
             return Err(ratchet_fail("safe-abstraction registry row needs file, function and a proof of at least 20 characters: {row}"))
         }
         rows.push(AbstractionRow{file: file ?? "", function: function ?? ""})
@@ -1614,8 +1614,8 @@ read_abstractions: fn(text: String) -> [AbstractionRow] RatchetError! {
 }
 
 check_corelib: fn(root: String, baseline_text: String) -[FS]> String RatchetError! {
-    current: scan_corelib(root) ?? return Err(err)
-    rows: read_abstractions(baseline_text) ?? return Err(err)
+    current: scan_corelib(root) !! return Err(err)
+    rows: read_abstractions(baseline_text) !! return Err(err)
     ^recorded: [String:Bool]{}
     loop row in rows -> recorded["{row.file}\t{row.function}"] = true
     ^problems: [String]{}
@@ -1653,7 +1653,7 @@ truthy: fn(value: Dyn) -> Bool {
         .Null -> return false
         .Bool(flag) -> return flag
         .Int(number) -> return number != 0
-        .Number(lexeme) -> return (Float.parse(lexeme) ?? 0.0) != 0.0
+        .Number(lexeme) -> return (Float.parse(lexeme) !! 0.0) != 0.0
         .Float(number) -> return number != 0.0
         .Text(text) -> return text != ""
         .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return true
@@ -1726,7 +1726,7 @@ markdown_cell: fn(value: String) -> String {
 }
 
 render_section: fn(census: Census) -> String RatchetError! {
-    data: json.to_string_pretty(census_json(census)) ?? return Err(ratchet_fail("cannot encode the baseline data: {err}"))
+    data: json.to_string_pretty(census_json(census)) !! return Err(ratchet_fail("cannot encode the baseline data: {err}"))
     ^lines: [String]{"{DATA_BEGIN}\n{data}\n{DATA_END}", "", "### Counts", "", "| crate/package | regions |", "| --- | ---: |"}
     if census.counts.len() == 0 -> lines.push("| (none) | 0 |")
     loop entry in census.counts -> lines.push("| {markdown_cell(entry.name)} | {entry.count} |")
@@ -1738,7 +1738,7 @@ render_section: fn(census: Census) -> String RatchetError! {
     lines.push("| --- | --- | ---: | --- |")
     if census.regions.len() == 0 -> lines.push("| (none) | (none) | - | (none) |")
     loop region in census.regions {
-        reason: json_text(region.reason) ?? return Err(err)
+        reason: json_text(region.reason) !! return Err(err)
         lines.push("| {markdown_cell(region.package)} | {markdown_cell(region.file)} | {region.line}:{region.column} | {markdown_cell(reason)} |")
     }
     Ok(lines.join("\n"))
@@ -1753,7 +1753,7 @@ section_bounds: fn(text: String) -> {begin: Int, end: Int}? {
 }
 
 baseline_document: fn(text: String, census: Census) -> String RatchetError! {
-    section: render_section(census) ?? return Err(err)
+    section: render_section(census) !! return Err(err)
     bounds: section_bounds(text) ?? return Ok("{text.trim_end()}\n\n{BEGIN}\n{section}\n{END}\n")
     Ok("{byte_slice(text, 0, bounds.begin)}{BEGIN}\n{section}\n{END}{byte_tail(text, bounds.end + byte_len(END))}")
 }
@@ -1770,9 +1770,9 @@ parse_baseline: fn(path: String, text: String) -> Baseline RatchetError! {
     rest: byte_tail(body, byte_len(header))
     close: rest.find("\n{DATA_END}")
     if close < 0 -> return Err(ratchet_fail("baseline {path} has no unsafe-ratchet data"))
-    parsed: json.parse(byte_slice(rest, 0, close)) ?? return Err(ratchet_fail("baseline {path} has invalid JSON: {err}"))
-    census: census_from_json(parsed) ?? return Err(err)
-    rendered: render_section(census) ?? return Err(err)
+    parsed: json.parse(byte_slice(rest, 0, close)) !! return Err(ratchet_fail("baseline {path} has invalid JSON: {err}"))
+    census: census_from_json(parsed) !! return Err(err)
+    rendered: render_section(census) !! return Err(err)
     if body != rendered {
         return Err(ratchet_fail("baseline {path} has stale generated rows; run the ratchet with --update"))
     }
@@ -1781,8 +1781,8 @@ parse_baseline: fn(path: String, text: String) -> Baseline RatchetError! {
 
 read_baseline: fn(path: String) -[FS]> Baseline RatchetError! {
     if !files.exists(path) -> return Err(ratchet_fail("missing baseline {path}"))
-    text: read_text(path) ?? return Err(err)
-    parse_baseline(path, text)?
+    text: read_text(path) !! return Err(err)
+    parse_baseline(path, text)!
 }
 
 // ---------------------------------------------------------------------------
@@ -1867,7 +1867,7 @@ increases: fn(current: Census, baseline: Census) -> [CountChange] {
 }
 
 region_line: fn(region: Region) -> String RatchetError! {
-    reason: json_text(region.reason) ?? return Err(err)
+    reason: json_text(region.reason) !! return Err(err)
     Ok("  - {region.package} {region.file}:{region.line}:{region.column} reason {reason}")
 }
 
@@ -1878,7 +1878,7 @@ format_growth: fn(changes: [CountChange], added: [Region]) -> String RatchetErro
     if added.len() == 0 {
         lines.push("  (baseline rows changed without enough named rows to identify the additions)")
     }
-    loop region in added -> lines.push(region_line(region) ?? return Err(err))
+    loop region in added -> lines.push(region_line(region) !! return Err(err))
     lines.push("update the committed baseline in the same change:")
     lines.push("  {COMMAND} --update")
     Ok(lines.join("\n"))
@@ -1887,57 +1887,57 @@ format_growth: fn(changes: [CountChange], added: [Region]) -> String RatchetErro
 format_stale: fn(changes: RowChanges) -> String RatchetError! {
     ^lines: [String]{"unsafe-region baseline is stale; semantic site rows changed:", "current rows:"}
     if changes.added.len() == 0 -> lines.push("  (none)")
-    loop region in changes.added -> lines.push(region_line(region) ?? return Err(err))
+    loop region in changes.added -> lines.push(region_line(region) !! return Err(err))
     lines.push("baseline rows no longer present:")
     if changes.removed.len() == 0 -> lines.push("  (none)")
-    loop region in changes.removed -> lines.push(region_line(region) ?? return Err(err))
+    loop region in changes.removed -> lines.push(region_line(region) !! return Err(err))
     lines.push("refresh the committed baseline in the same change:")
     lines.push("  {COMMAND} --update")
     Ok(lines.join("\n"))
 }
 
 write_text: fn(path: String, text: String) -[FS]> RatchetError! {
-    files.write(path, text) ?? return Err(ratchet_fail("cannot write {path}: {err}"))
+    files.write(path, text) !! return Err(ratchet_fail("cannot write {path}: {err}"))
     Ok()
 }
 
 // Compare the scan with the baseline; false when the check failed.
 ratchet: fn(options: Options, signals: ^[Region], memory: ^[MemoryRow]) -[FS, IO]> Bool RatchetError! {
-    current: scan(options.root, ^signals, ^memory) ?? return Err(err)
-    baseline: read_baseline(options.baseline) ?? {
+    current: scan(options.root, ^signals, ^memory) !! return Err(err)
+    baseline: read_baseline(options.baseline) !! {
         if !options.update -> return Err(err)
-        text: if files.exists(options.baseline) -> read_text(options.baseline) ?? return Err(err) else -> "# Safety\n"
-        write_text(options.baseline, baseline_document(text, current) ?? return Err(err)) ?? return Err(err)
+        text: if files.exists(options.baseline) -> read_text(options.baseline) !! return Err(err) else -> "# Safety\n"
+        write_text(options.baseline, baseline_document(text, current) !! return Err(err)) !! return Err(err)
         print("unsafe ratchet: initialized baseline with {current.total} regions")
         return Ok(true)
     }
     if options.update {
-        write_text(options.baseline, baseline_document(baseline.text, current) ?? return Err(err)) ?? return Err(err)
+        write_text(options.baseline, baseline_document(baseline.text, current) !! return Err(err)) !! return Err(err)
         print("unsafe ratchet: baseline updated to {current.total} regions")
         return Ok(true)
     }
     grown: increases(current, baseline.census)
     if grown.len() > 0 {
         ^remaining: tally(baseline.census.regions, false)
-        term.eprint(format_growth(grown, unmatched(current.regions, ^remaining, false)) ?? return Err(err))
+        term.eprint(format_growth(grown, unmatched(current.regions, ^remaining, false)) !! return Err(err))
         return Ok(false)
     }
     if current.total < baseline.census.total {
         changes: stale_rows(current, baseline.census)
         if changes.added.len() > 0 {
-            term.eprint(format_stale(changes) ?? return Err(err))
+            term.eprint(format_stale(changes) !! return Err(err))
             return Ok(false)
         }
         if options.check {
-            term.eprint("{format_stale(changes) ?? return Err(err)}\nunsafe ratchet: --check never writes; run {COMMAND} to record the shrink")
+            term.eprint("{format_stale(changes) !! return Err(err)}\nunsafe ratchet: --check never writes; run {COMMAND} to record the shrink")
             return Ok(false)
         }
-        write_text(options.baseline, baseline_document(baseline.text, current) ?? return Err(err)) ?? return Err(err)
+        write_text(options.baseline, baseline_document(baseline.text, current) !! return Err(err)) !! return Err(err)
         print("unsafe ratchet: baseline decreased to {current.total} regions")
         return Ok(true)
     }
     if !same_regions(current, baseline.census) {
-        term.eprint(format_stale(stale_rows(current, baseline.census)) ?? return Err(err))
+        term.eprint(format_stale(stale_rows(current, baseline.census)) !! return Err(err))
         return Ok(false)
     }
     print("unsafe ratchet: {current.total} regions; baseline unchanged")
@@ -1946,12 +1946,12 @@ ratchet: fn(options: Options, signals: ^[Region], memory: ^[MemoryRow]) -[FS, IO
 
 // `path` made absolute against the working directory, with `.` and `..` resolved.
 resolved: fn(path: String) -[FS, Env]> String RatchetError! {
-    absolute: files.absolute(path) ?? return Err(ratchet_fail("cannot resolve {path}: {err}"))
+    absolute: files.absolute(path) !! return Err(ratchet_fail("cannot resolve {path}: {err}"))
     Ok(files.collapse(absolute))
 }
 
 parse_args: fn(args: [String]) -[FS, Env]> Options RatchetError! {
-    root: resolved(".") ?? return Err(err)
+    root: resolved(".") !! return Err(err)
     ^options: Options{root: root.copy(), baseline: files.join(root, "Docs/Spec/safety.md"), update: false, check: false, help: false, inventory: false, json: false}
     ^index: 0
     loop index < args.len() {
@@ -1964,7 +1964,7 @@ parse_args: fn(args: [String]) -[FS, Env]> Options RatchetError! {
             index += 1
             value: if index < args.len() -> args[index].copy() else -> ""
             if value == "" -> return Err(ratchet_fail("{arg} needs a path"))
-            path: resolved(value) ?? return Err(err)
+            path: resolved(value) !! return Err(err)
             if arg == "--root" -> options.root = path else -> options.baseline = path
         } else if arg == "--help" {
             options.help = true
@@ -1987,25 +1987,25 @@ parse_args: fn(args: [String]) -[FS, Env]> Options RatchetError! {
 // Run the ratchet, the memory-kernel count and the CoreLib audit; false when
 // any failed. `--inventory` only prints the classified regions.
 unsafe_ratchet_main: fn(args: [String]) -[FS, Env, IO]> Bool RatchetError! {
-    options: parse_args(args) ?? return Err(err)
+    options: parse_args(args) !! return Err(err)
     if options.help {
         print(usage())
         return Ok(true)
     }
     if options.inventory {
-        print_memory_inventory(options) ?? return Err(err)
+        print_memory_inventory(options) !! return Err(err)
         return Ok(true)
     }
     ^signals: [Region]{}
     ^memory: [MemoryRow]{}
-    ^passed: ratchet(options, ^signals, ^memory) ?? return Err(err)
+    ^passed: ratchet(options, ^signals, ^memory) !! return Err(err)
     if signals.len() > 0 {
-        term.eprint(format_signals(signals) ?? return Err(err))
+        term.eprint(format_signals(signals) !! return Err(err))
         passed = false
     }
-    if !(memory_ratchet(options, ^memory) ?? return Err(err)) -> passed = false
-    baseline_text: if files.exists(options.baseline) -> read_text(options.baseline) ?? return Err(err) else -> ""
-    problems: check_corelib(options.root, baseline_text) ?? return Err(err)
+    if !(memory_ratchet(options, ^memory) !! return Err(err)) -> passed = false
+    baseline_text: if files.exists(options.baseline) -> read_text(options.baseline) !! return Err(err) else -> ""
+    problems: check_corelib(options.root, baseline_text) !! return Err(err)
     if problems != "" {
         term.eprint(problems)
         passed = false
@@ -2016,7 +2016,7 @@ unsafe_ratchet_main: fn(args: [String]) -[FS, Env, IO]> Bool RatchetError! {
 }
 
 run: fn() {
-    passed: unsafe_ratchet_main(process.args()) ?? process.fail(1, "unsafe ratchet: {err.message}")
+    passed: unsafe_ratchet_main(process.args()) !! process.fail(1, "unsafe ratchet: {err.message}")
     if !passed -> process.exit(1)
 }
 
@@ -2102,10 +2102,10 @@ signals_in: fn(text: String) -> [Region] {
 
 #Test("the generated section round-trips and stale rows are refused") {
     census: Census{total: 1, counts: [PackageCount]{PackageCount{name: "Core", count: 1}}, regions: [Region]{Region{package: "Core", file: "Core/A.jet", line: 3, column: 5, reason: "a|b <c>"}}}
-    document: baseline_document("# Safety\n\n", census) ?? panic("render: {err.message}")
+    document: baseline_document("# Safety\n\n", census) !! panic("render: {err.message}")
     assert(document.starts_with("# Safety\n\n{BEGIN}\n{DATA_BEGIN}\n{{\n  \"schema\": 1,\n  \"total\": 1,\n  \"counts\": {{\n    \"Core\": 1\n  }},"))
     assert(document.contains("| Core | Core/A.jet | 3:5 | \"a&#124;b &lt;c&gt;\" |\n{END}\n"))
-    baseline: parse_baseline("safety.md", document) ?? panic("parse: {err.message}")
+    baseline: parse_baseline("safety.md", document) !! panic("parse: {err.message}")
     assert_eq(baseline.census.regions[0].reason, "a|b <c>")
     if parse_baseline("safety.md", document.replace("| 3:5 |", "| 3:6 |")) == {
         .Ok(_) -> { panic("a stale table row was accepted") }
@@ -2113,7 +2113,7 @@ signals_in: fn(text: String) -> [Region] {
             assert_eq(error.message, "baseline safety.md has stale generated rows; run the ratchet with --update")
         }
     }
-    empty: render_section(Census{total: 0, counts: [PackageCount]{}, regions: [Region]{}}) ?? panic("empty: {err.message}")
+    empty: render_section(Census{total: 0, counts: [PackageCount]{}, regions: [Region]{}}) !! panic("empty: {err.message}")
     assert(empty.contains("| (none) | 0 |\n| **total** | **0** |"))
     assert(empty.ends_with("| (none) | (none) | - | (none) |"))
 }
@@ -2136,7 +2136,7 @@ signals_in: fn(text: String) -> [Region] {
 
 #Test("registry rows need a proof of twenty characters") {
     good: "{ABSTRACTIONS_BEGIN}\n```json\n[{{\"file\": \"Core/A.jet\", \"function\": \"f\", \"proof\": \"the caller contract is discharged here\"}}]\n```\n{ABSTRACTIONS_END}"
-    rows: read_abstractions(good) ?? panic("rows: {err.message}")
+    rows: read_abstractions(good) !! panic("rows: {err.message}")
     assert_eq(rows.len(), 1)
     assert_eq(rows[0].function, "f")
     if read_abstractions(good.replace("the caller contract is discharged here", "short")) == {
@@ -2145,7 +2145,7 @@ signals_in: fn(text: String) -> [Region] {
             assert(error.message.starts_with("safe-abstraction registry row needs file, function and a proof of at least 20 characters: "))
         }
     }
-    missing: read_abstractions("no registry") ?? panic("none: {err.message}")
+    missing: read_abstractions("no registry") !! panic("none: {err.message}")
     assert_eq(missing.len(), 0)
 }
 
@@ -2176,7 +2176,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     assert(text.contains("\n| Core | 4 | 3 | 1 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 1 | 1 |\n"))
     assert(text.contains("\n| Core | (none) | no |\n"))
     assert(text.contains("\n| Core/A.jet | 2 | allocate, raw read/write | no |\n"))
-    encoded: json.to_string(memory_inventory_json(rows, packages)) ?? panic("json: {err}")
+    encoded: json.to_string(memory_inventory_json(rows, packages)) !! panic("json: {err}")
     assert(encoded.starts_with("{{\"outside_kernel\":3,"))
     assert(encoded.contains("{{\"file\":\"Core/A.jet\",\"line\":2,\"area\":\"Core\",\"actions\":[\"allocate\",\"raw read/write\"],\"kernel\":false}}"))
     assert(encoded.contains("\"test_only\":false"))
@@ -2215,7 +2215,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
 }
 
 #Test("--check compares without writing and excludes --update") {
-    checked: parse_args([String]{"--check"}) ?? panic("--check: {err.message}")
+    checked: parse_args([String]{"--check"}) !! panic("--check: {err.message}")
     assert(checked.check && !checked.update)
     if parse_args([String]{"--check", "--update"}) == {
         .Ok(_) -> { panic("--check with --update was accepted") }

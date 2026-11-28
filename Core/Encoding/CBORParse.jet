@@ -197,7 +197,7 @@ parse: fn(bytes: [U8], options: CBOROptions) -> Dyn CBORError! {
         return Err(failure(.Limit, 0, "$", "input exceeds max_bytes {options.max_bytes}"))
     }
     ^parser: Parser{cursor: 0, items: 0, live: 0, peak: 0, options: options}
-    value: parser.value(bytes, 0, "$") ?? return Err(err)
+    value: parser.value(bytes, 0, "$") !! return Err(err)
     if parser.cursor != bytes.len() {
         parser.live = 0
         return Err(failure(.TrailingData, parser.cursor, "$", "trailing CBOR data after root value"))
@@ -294,7 +294,7 @@ Parser: struct {
         what: if major == 2 -> "CBOR byte string" else -> "CBOR text string"
         ^bytes: [U8]{}
         if additional == 31 {
-            self.indefinite(start, path) ?? return Err(err)
+            self.indefinite(start, path) !! return Err(err)
             if depth + 1 > self.options.max_depth {
                 return Err(failure(.Limit, start, path, "max_depth {self.options.max_depth} exceeded"))
             }
@@ -310,7 +310,7 @@ Parser: struct {
                 chunk: self.cursor
                 head: Int{input[self.cursor]}
                 self.cursor += 1
-                self.count(chunk, path) ?? {
+                self.count(chunk, path) !! {
                     self.live = saved_live
                     return Err(err)
                 }
@@ -318,7 +318,7 @@ Parser: struct {
                     self.live = saved_live
                     return Err(failure(.Syntax, chunk, path, "indefinite CBOR string contains a wrong or indefinite chunk"))
                 }
-                raw_len: self.argument_u64(input, head & 31, chunk, path) ?? {
+                raw_len: self.argument_u64(input, head & 31, chunk, path) !! {
                     self.live = saved_live
                     return Err(err)
                 }
@@ -332,7 +332,7 @@ Parser: struct {
                     self.live = saved_live
                     return Err(failure(.Syntax, chunk, path, "CBOR text chunk is not UTF-8"))
                 }
-                self.reserve<U8>(^bytes, length, 1, chunk, path, what) ?? {
+                self.reserve<U8>(^bytes, length, 1, chunk, path, what) !! {
                     self.live = saved_live
                     return Err(err)
                 }
@@ -342,7 +342,7 @@ Parser: struct {
                 }
             }
         } else {
-            raw_len: self.argument_u64(input, additional, start, path) ?? return Err(err)
+            raw_len: self.argument_u64(input, additional, start, path) !! return Err(err)
             remaining: U64{input.len() - self.cursor}
             if raw_len > remaining {
                 return Err(failure(.Truncated, input.len(), path, "CBOR byte/text string is truncated"))
@@ -351,7 +351,7 @@ Parser: struct {
             if major == 3 && !utf8_valid_range(input, self.cursor, length) {
                 return Err(failure(.Syntax, start, path, "CBOR text is not UTF-8"))
             }
-            self.reserve<U8>(^bytes, length, 1, start, path, what) ?? {
+            self.reserve<U8>(^bytes, length, 1, start, path, what) !! {
                 self.live = saved_live
                 return Err(err)
             }
@@ -364,11 +364,11 @@ Parser: struct {
         // `String.from_bytes` copies `bytes` while `bytes` is still alive;
         // charge the peak, then settle live accounting to the String's bytes.
         text_len: bytes.len()
-        self.charge(text_len, start, path, what) ?? {
+        self.charge(text_len, start, path, what) !! {
             self.live = saved_live
             return Err(err)
         }
-        text: String.from_bytes(bytes) ?? {
+        text: String.from_bytes(bytes) !! {
             self.live = saved_live
             return Err(failure(.Syntax, start, path, "CBOR text is not UTF-8"))
         }
@@ -381,14 +381,14 @@ Parser: struct {
     // one integer case; every other tag is Unsupported.
     tagged: fn(^self, input: [U8], additional: Int, start: Int, depth: Int, path: String) -> Dyn CBORError! {
         saved_live: self.live
-        tag_number: self.argument_u64(input, additional, start, path) ?? return Err(err)
+        tag_number: self.argument_u64(input, additional, start, path) !! return Err(err)
         if tag_number > (U64{3}) {
             return Err(failure(.Unsupported, start, path, "only CBOR date-time tags 0 and 1 and bignum tags 2 and 3 are supported"))
         }
         if depth + 1 > self.options.max_depth {
             return Err(failure(.Limit, start, path, "CBOR tag exceeds max_depth"))
         }
-        inner: self.value(input, depth + 1, path) ?? {
+        inner: self.value(input, depth + 1, path) !! {
             self.live = saved_live
             return Err(err)
         }
@@ -400,7 +400,7 @@ Parser: struct {
                 top_byte: if sig_bytes > 0 -> Int{bytes[lead]} else -> 0
                 int_bytes: boxed_int_bytes(sig_bytes, top_byte)
                 if int_bytes > 0 {
-                    self.charge(int_bytes, start, path, "CBOR bignum") ?? {
+                    self.charge(int_bytes, start, path, "CBOR bignum") !! {
                         self.live = saved_live
                         return Err(err)
                     }
@@ -419,7 +419,7 @@ Parser: struct {
         }
         if tag_number == (U64{0}) {
             if inner == .Text(_) {
-                stamp: inner.decode<ZonedDateTime>() ?? {
+                stamp: inner.decode<ZonedDateTime>() !! {
                     self.live = saved_live
                     return Err(failure(.Unsupported, start, path, "invalid CBOR date-time tag payload"))
                 }
@@ -460,13 +460,13 @@ Parser: struct {
         }
         ^items: [Dyn]{}
         ^length: -1
-        if additional == 31 -> self.indefinite(start, path) ?? return Err(err) else {
-            raw_len: self.argument_u64(input, additional, start, path) ?? return Err(err)
+        if additional == 31 -> self.indefinite(start, path) !! return Err(err) else {
+            raw_len: self.argument_u64(input, additional, start, path) !! return Err(err)
             if raw_len > (U64{self.options.max_bytes /% 32}) {
                 return Err(failure(.Limit, start, path, "CBOR array allocation exceeds max_bytes {self.options.max_bytes}"))
             }
             length = Int{raw_len}
-            self.reserve<Dyn>(^items, length, 32, start, path, "CBOR array") ?? {
+            self.reserve<Dyn>(^items, length, 32, start, path, "CBOR array") !! {
                 self.live = saved_live
                 return Err(err)
             }
@@ -485,7 +485,7 @@ Parser: struct {
             }
             offset: if length < 0 -> self.cursor else -> start
             charged: path.count_bytes() + 2 + decimal_len(index)
-            self.charge(charged, offset, path, "CBOR path") ?? {
+            self.charge(charged, offset, path, "CBOR path") !! {
                 self.live = saved_live
                 return Err(err)
             }
@@ -495,12 +495,12 @@ Parser: struct {
                     self.live = saved_live
                     return Err(failure(.Limit, self.cursor, child_path, "max_items {self.options.max_items} exceeded"))
                 }
-                self.reserve<Dyn>(^items, 1, 32, self.cursor, child_path, "CBOR array") ?? {
+                self.reserve<Dyn>(^items, 1, 32, self.cursor, child_path, "CBOR array") !! {
                     self.live = saved_live
                     return Err(err)
                 }
             }
-            child: self.value(input, depth + 1, child_path) ?? {
+            child: self.value(input, depth + 1, child_path) !! {
                 self.live = saved_live
                 return Err(err)
             }
@@ -518,13 +518,13 @@ Parser: struct {
         }
         ^entries: [{key: String, value: Dyn}]{}
         ^length: -1
-        if additional == 31 -> self.indefinite(start, path) ?? return Err(err) else {
-            raw_len: self.argument_u64(input, additional, start, path) ?? return Err(err)
+        if additional == 31 -> self.indefinite(start, path) !! return Err(err) else {
+            raw_len: self.argument_u64(input, additional, start, path) !! return Err(err)
             if raw_len > (U64{self.options.max_bytes /% 56}) {
                 return Err(failure(.Limit, start, path, "CBOR map allocation exceeds max_bytes {self.options.max_bytes}"))
             }
             length = Int{raw_len}
-            self.reserve<{key: String, value: Dyn}>(^entries, length, 56, start, path, "CBOR map") ?? {
+            self.reserve<{key: String, value: Dyn}>(^entries, length, 56, start, path, "CBOR map") !! {
                 self.live = saved_live
                 return Err(err)
             }
@@ -546,13 +546,13 @@ Parser: struct {
                     self.live = saved_live
                     return Err(failure(.Limit, self.cursor, path, "max_items {self.options.max_items} exceeded"))
                 }
-                self.reserve<{key: String, value: Dyn}>(^entries, 1, 56, self.cursor, path, "CBOR map") ?? {
+                self.reserve<{key: String, value: Dyn}>(^entries, 1, 56, self.cursor, path, "CBOR map") !! {
                     self.live = saved_live
                     return Err(err)
                 }
             }
             key_start: self.cursor
-            key_value: self.value(input, depth + 1, path) ?? {
+            key_value: self.value(input, depth + 1, path) !! {
                 self.live = saved_live
                 return Err(err)
             }
@@ -589,13 +589,13 @@ Parser: struct {
             }
             key_len: debug_key_escaped_len(key)
             charged: path.count_bytes() + 2 + key_len
-            self.charge(charged, key_start, path, "CBOR path") ?? {
+            self.charge(charged, key_start, path, "CBOR path") !! {
                 self.live = saved_live
                 return Err(err)
             }
             key_debug: "{key:Debug}".replace("'", "\\'")
             child_path: "{path}[{key_debug}]"
-            child: self.value(input, depth + 1, child_path) ?? {
+            child: self.value(input, depth + 1, child_path) !! {
                 self.live = saved_live
                 return Err(err)
             }
@@ -640,27 +640,27 @@ Parser: struct {
         start: self.cursor
         head: Int{input[self.cursor]}
         self.cursor += 1
-        self.count(start, path) ?? return Err(err)
+        self.count(start, path) !! return Err(err)
         major: head >> 5
         additional: head & 31
         if major == 0 || major == 1 {
-            raw: self.argument_u64(input, additional, start, path) ?? return Err(err)
+            raw: self.argument_u64(input, additional, start, path) !! return Err(err)
             if raw > INT_INLINE_MAX_U64 {
-                self.charge(INT_BOXED_64_BYTES, start, path, "CBOR integer") ?? return Err(err)
+                self.charge(INT_BOXED_64_BYTES, start, path, "CBOR integer") !! return Err(err)
             }
             number: u64_to_int(raw)
             return Ok(Dyn.Int(if major == 0 -> number else -> -number - 1))
         }
         if major == 2 || major == 3 {
-            return self.string(input, additional, start, depth, path, major)?
+            return self.string(input, additional, start, depth, path, major)!
         }
-        if major == 4 -> return self.array(input, additional, start, depth, path)?
-        if major == 5 -> return self.object(input, additional, start, depth, path)?
-        if major == 6 -> return self.tagged(input, additional, start, depth, path)?
+        if major == 4 -> return self.array(input, additional, start, depth, path)!
+        if major == 5 -> return self.object(input, additional, start, depth, path)!
+        if major == 6 -> return self.tagged(input, additional, start, depth, path)!
         if additional == 20 -> return Ok(Dyn.Bool(false))
         if additional == 21 -> return Ok(Dyn.Bool(true))
         if additional == 22 -> return Ok(Dyn.Null)
-        if additional >= 25 && additional <= 27 -> return self.float(input, additional, start, path)?
+        if additional >= 25 && additional <= 27 -> return self.float(input, additional, start, path)!
         if additional == 31 {
             return Err(failure(.Syntax, start, path, "CBOR break outside an indefinite container"))
         }

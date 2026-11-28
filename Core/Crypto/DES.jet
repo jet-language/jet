@@ -701,7 +701,7 @@ check_key: fn(key: [U8], size: Int) DESError! {
 
 /// A DES key schedule for encryption (mbedtls_des_setkey_enc).
 des_setkey_enc: fn(key: [U8]) -> DESKey DESError! {
-    check_key(key, DES_KEY_SIZE)?
+    check_key(key, DES_KEY_SIZE)!
     ^sk: subkeys(32)
     setkey(^sk, 0, key, 0)
     Ok(DESKey{sk: sk})
@@ -710,7 +710,7 @@ des_setkey_enc: fn(key: [U8]) -> DESKey DESError! {
 /// A DES key schedule for decryption: the encryption subkeys in reverse
 /// round order (mbedtls_des_setkey_dec).
 des_setkey_dec: fn(key: [U8]) -> DESKey DESError! {
-    check_key(key, DES_KEY_SIZE)?
+    check_key(key, DES_KEY_SIZE)!
     ^sk: subkeys(32)
     setkey(^sk, 0, key, 0)
     loop i in 0..<8 {
@@ -763,7 +763,7 @@ set3key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) Never! {
 // One Triple-DES schedule: `size` key bytes, the half `mode` runs; the
 // other half is wiped.
 des3_key: fn(key: [U8], size: Int, mode: DESMode) -> DESKey DESError! {
-    check_key(key, size)?
+    check_key(key, size)!
     ^esk: subkeys(96)
     ^dsk: subkeys(96)
     if size == 16 -> set2key(^esk, ^dsk, key) else -> set3key(^esk, ^dsk, key)
@@ -777,17 +777,17 @@ des3_key: fn(key: [U8], size: Int, mode: DESMode) -> DESKey DESError! {
 
 /// A two-key (112-bit) Triple-DES schedule for encryption
 /// (mbedtls_des3_set2key_enc).
-des3_set2key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Encrypt)? }
+des3_set2key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Encrypt)! }
 
 /// A two-key Triple-DES schedule for decryption (mbedtls_des3_set2key_dec).
-des3_set2key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Decrypt)? }
+des3_set2key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Decrypt)! }
 
 /// A three-key (168-bit) Triple-DES schedule for encryption
 /// (mbedtls_des3_set3key_enc).
-des3_set3key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Encrypt)? }
+des3_set3key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Encrypt)! }
 
 /// A three-key Triple-DES schedule for decryption (mbedtls_des3_set3key_dec).
-des3_set3key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Decrypt)? }
+des3_set3key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Decrypt)! }
 
 expanded_sbox: fn(table: [U64], t: U32, shift: Int) -> U32 Never! {
     wrapping(U32{ctime.table_entry(table, 1, U64{(t >> shift) & U32{0x3F}})})
@@ -926,18 +926,18 @@ des_crypt_cbc: fn(k: DESKey, mode: DESMode, iv: ^[U8], input: [U8]) -> [U8] DESE
     single: [U8]{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}
     plain: [U8]{0x4E, 0x6F, 0x77, 0x20, 0x69, 0x73, 0x20, 0x74}
     // "Now is the time for all " under 0123456789ABCDEF (FIPS 81 appendix B).
-    enc: des_setkey_enc(single) ?? panic("key")
-    assert((des_crypt_ecb(enc, plain) ?? panic("ecb")) == [U8]{0x3F, 0xA4, 0x0E, 0x8A, 0x98, 0x4D, 0x48, 0x15})
-    dec: des_setkey_dec(single) ?? panic("key")
-    assert((des_crypt_ecb(dec, des_crypt_ecb(enc, plain) ?? panic("ecb")) ?? panic("ecb")) == plain)
-    e3: des3_set3key_enc(key) ?? panic("key")
-    d3: des3_set3key_dec(key) ?? panic("key")
+    enc: des_setkey_enc(single) !! panic("key")
+    assert((des_crypt_ecb(enc, plain) !! panic("ecb")) == [U8]{0x3F, 0xA4, 0x0E, 0x8A, 0x98, 0x4D, 0x48, 0x15})
+    dec: des_setkey_dec(single) !! panic("key")
+    assert((des_crypt_ecb(dec, des_crypt_ecb(enc, plain) !! panic("ecb")) !! panic("ecb")) == plain)
+    e3: des3_set3key_enc(key) !! panic("key")
+    d3: des3_set3key_dec(key) !! panic("key")
     ^iv: [U8]{0x12, 0x34, 0x56, 0x78, 0x90, 0xAB, 0xCD, 0xEF}
     ^two: plain.copy()
     loop b in plain -> two.push(b)
-    sealed: des_crypt_cbc(e3, .Encrypt, iv, two) ?? panic("cbc")
+    sealed: des_crypt_cbc(e3, .Encrypt, iv, two) !! panic("cbc")
     ^iv2: [U8]{0x12, 0x34, 0x56, 0x78, 0x90, 0xAB, 0xCD, 0xEF}
-    assert((des_crypt_cbc(d3, .Decrypt, iv2, sealed) ?? panic("cbc")) == two)
+    assert((des_crypt_cbc(d3, .Decrypt, iv2, sealed) !! panic("cbc")) == two)
     assert(iv == iv2)
     assert(des_crypt_cbc(e3, .Encrypt, iv, [U8]{1, 2, 3}) == .Err(.InvalidInputLength))
     assert(des3_set2key_enc(single) == .Err(.InvalidKeyLength))

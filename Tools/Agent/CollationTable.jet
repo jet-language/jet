@@ -80,7 +80,7 @@ parse_elements: fn(text: String) -> [Int] TableError! {
         if weights.len() != 4 || weights[0] != "" {
             return Err(fail("element '{body}' is not three weights"))
         }
-        loop at in 1..<4 -> out.push(hex_value(weights[at])?)
+        loop at in 1..<4 -> out.push(hex_value(weights[at])!)
         rest = closed.tail.trim()
     }
 }
@@ -103,12 +103,12 @@ parse_allkeys: fn(source: String) -> [KeyRow] TableError! {
         if fields.sep == "" -> return Err(fail("row without ';': '{line}'"))
         ^scalars: [Int]{}
         loop word in fields.head.trim().split(" ") {
-            if word != "" -> scalars.push(hex_value(word)?)
+            if word != "" -> scalars.push(hex_value(word)!)
         }
         if scalars.len() < 1 || scalars.len() > 3 {
             return Err(fail("row key '{fields.head}' has {scalars.len()} scalars"))
         }
-        elements: parse_elements(fields.tail)?
+        elements: parse_elements(fields.tail)!
         if elements.len() == 0 -> return Err(fail("row '{line}' has no elements"))
         ^slot: 0
         loop weight in elements {
@@ -132,8 +132,8 @@ parse_unified_ideographs: fn(source: String) -> [Int] TableError! {
         fields: line.partition(";")
         if fields.tail.trim() != "Unified_Ideograph" -> skip
         span: fields.head.trim().partition("..")
-        first: hex_value(span.head.trim())?
-        last: if span.sep == "" -> first else -> hex_value(span.tail.trim())?
+        first: hex_value(span.head.trim())!
+        last: if span.sep == "" -> first else -> hex_value(span.tail.trim())!
         ranges.push(first)
         ranges.push(last)
     }
@@ -303,19 +303,19 @@ pinned_digest: fn(sums: String, name: String) -> String TableError! {
 }
 
 read_pinned: fn(path: String, sums: String) -[FS]> String TableError! {
-    bytes: files.read_bytes(path) ?? return Err(fail("cannot read {path}: {err}"))
-    expected: pinned_digest(sums, path.partition("Tests/Data/Unicode/").tail)?
+    bytes: files.read_bytes(path) !! return Err(fail("cannot read {path}: {err}"))
+    expected: pinned_digest(sums, path.partition("Tests/Data/Unicode/").tail)!
     actual: crypto.sha256(bytes).hex()
     if actual != expected -> return Err(fail("{path} sha256 {actual}, SHA256SUMS pins {expected}"))
-    String.from_bytes(bytes) ?? return Err(fail("{path} is not UTF-8"))
+    String.from_bytes(bytes) !! return Err(fail("{path} is not UTF-8"))
 }
 
 generated: fn() -[FS]> [Output] TableError! {
-    sums: files.read(SUMS_PATH) ?? return Err(fail("cannot read {SUMS_PATH}: {err}"))
-    allkeys: read_pinned(ALLKEYS_PATH, sums)?
-    proplist: read_pinned(PROPLIST_PATH, sums)?
-    tables: build_tables(parse_allkeys(allkeys)?)?
-    Ok(render(tables, parse_unified_ideographs(proplist)?, pinned_digest(sums, ALLKEYS_PATH.partition("Tests/Data/Unicode/").tail)?))
+    sums: files.read(SUMS_PATH) !! return Err(fail("cannot read {SUMS_PATH}: {err}"))
+    allkeys: read_pinned(ALLKEYS_PATH, sums)!
+    proplist: read_pinned(PROPLIST_PATH, sums)!
+    tables: build_tables(parse_allkeys(allkeys)!)!
+    Ok(render(tables, parse_unified_ideographs(proplist)!, pinned_digest(sums, ALLKEYS_PATH.partition("Tests/Data/Unicode/").tail)!))
 }
 
 table_main: fn(args: [String]) -[FS]> String TableError! {
@@ -323,17 +323,17 @@ table_main: fn(args: [String]) -[FS]> String TableError! {
     if args.len() > 1 || (args.len() == 1 && !check) {
         return Err(fail("usage: CollationTable.jet [--check]"))
     }
-    outputs: generated()?
+    outputs: generated()!
     if !check {
-        files.create_dir_all("Core/Text/{TABLE_DIR}") ?? return Err(fail("cannot create Core/Text/{TABLE_DIR}: {err}"))
+        files.create_dir_all("Core/Text/{TABLE_DIR}") !! return Err(fail("cannot create Core/Text/{TABLE_DIR}: {err}"))
     }
     ^stale: [String]{}
     loop output in outputs {
-        current: files.read_bytes(output.path) ?? [U8]{}
+        current: files.read_bytes(output.path) !! [U8]{}
         if current == output.bytes -> skip
         stale.push(output.path.copy())
         if check -> skip
-        files.write_bytes(output.path, output.bytes) ?? return Err(fail("cannot write {output.path}: {err}"))
+        files.write_bytes(output.path, output.bytes) !! return Err(fail("cannot write {output.path}: {err}"))
     }
     if check && stale.len() > 0 {
         return Err(fail("collation-table: stale (run jet Tools/Agent/CollationTable.jet): {stale.join(", ")}"))
@@ -342,16 +342,16 @@ table_main: fn(args: [String]) -[FS]> String TableError! {
     Ok("collation-table: wrote {stale.len()} of {outputs.len()} outputs")
 }
 
-run: fn() { print(table_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(table_main(process.args()) !! process.fail(1, err.message)) }
 
 #Test("allkeys rows parse into scalars and weight triples") {
-    rows: parse_allkeys("@version 17.0.0\n0061 ; [.2075.0020.0002] # a\n006C 00B7 ; [.2528.0020.0002][.0000.011F.0002]\n") ?? panic(err.message)
+    rows: parse_allkeys("@version 17.0.0\n0061 ; [.2075.0020.0002] # a\n006C 00B7 ; [.2528.0020.0002][.0000.011F.0002]\n") !! panic(err.message)
     assert_eq(rows.len(), 2)
     assert_eq(rows[1].scalars, [Int]{108, 183})
     assert_eq(rows[1].elements, [Int]{9512, 32, 2, 0, 287, 2})
-    assert_eq(hex_value("FFFE") ?? -1, 65534)
+    assert_eq(hex_value("FFFE") !! -1, 65534)
 }
 
 #Test("the checked-in table matches the vendored inputs") {
-    assert_eq(table_main([String]{"--check"}) ?? err.message, "collation-table: 4 outputs are current")
+    assert_eq(table_main([String]{"--check"}) !! err.message, "collation-table: 4 outputs are current")
 }

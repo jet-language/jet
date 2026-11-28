@@ -34,8 +34,8 @@ fail: fn(error: MeasureError) -> Never {
 
 // JSON.parse(readFileSync(file)) of a samples file, as the kit's samples.
 read_samples: fn(file: String) -> [Sample] {
-    text: files.read(file) ?? fail(read_failure(file, err))
-    value: json.parse(text) ?? fail(MeasureError{message: "{err}", syntax: true})
+    text: files.read(file) !! fail(read_failure(file, err))
+    value: json.parse(text) !! fail(MeasureError{message: "{err}", syntax: true})
     ^out: [Sample]{}
     loop item in items(Val(value)) {
         out.push(Sample{t_ns: to_number(field(item, "tNs")), cpu_ns: to_number(field(item, "cpuNs")), threads: 0, rss_bytes: 0, processes: 0})
@@ -46,20 +46,20 @@ read_samples: fn(file: String) -> [Sample] {
 #CLI
 Driver: struct {
     #Doc("readTrace of FILE, as JSON") trace: fn(self, file: String) -[Exec, FS, IO]> {
-        events: read_trace(file, None) ?? fail(err)
+        events: read_trace(file, None) !! fail(err)
         print(json_stringify(Dyn.Array(events), 0))
     }
 
     #Doc("readTrace of FILE against the completed process in IDENTITY") strict: fn(self, file: String, identity: String) -[Exec, FS, IO]> {
-        text: files.read(identity) ?? fail(read_failure(identity, err))
-        process_identity: json.parse(text) ?? fail(MeasureError{message: "{err}", syntax: true})
+        text: files.read(identity) !! fail(read_failure(identity, err))
+        process_identity: json.parse(text) !! fail(MeasureError{message: "{err}", syntax: true})
         completed: completed_from(safe_integer(field(Val(process_identity), "exitCode")), field(Val(process_identity), "pid"), field(Val(process_identity), "startedUnixMs"), field(Val(process_identity), "finishedUnixMs"))
-        events: read_trace(file, Val(completed)) ?? fail(err)
+        events: read_trace(file, Val(completed)) !! fail(err)
         print("{events.len()} events")
     }
 
     #Doc("phaseTable of TRACE with the SAMPLES at OFFSET") phases: fn(self, trace: String, samples: String, offset: String) -[Exec, FS, IO]> {
-        events: read_trace(trace, None) ?? fail(err)
+        events: read_trace(trace, None) !! fail(err)
         table: phase_table(events, read_samples(samples), number_from_text(offset))
         print(json_stringify(phase_table_json(table), 2))
     }
@@ -72,14 +72,14 @@ Driver: struct {
     }
 
     #Doc("parseCounters of FILE") counters: fn(self, file: String) -[Exec, FS, IO]> {
-        text: files.read(file) ?? fail(read_failure(file, err))
-        counters: parse_counters(text) ?? fail(err)
+        text: files.read(file) !! fail(read_failure(file, err))
+        counters: parse_counters(text) !! fail(err)
         print(json_stringify(counters_json(counters), 2))
     }
 
     // A shell holding two sleeps, sampled once they run.
     #Doc("sampleTree of a shell holding two sleeps") tree: fn(self) -[Env, Exec, FS, IO, Time, Time.Wait]> {
-        child: process.cmd([String]{"sh", "-c", "{QUIET} & {QUIET} & wait"}).stdout(.Capture).stderr(.Capture).spawn() ?? fail(MeasureError{message: "{err}", syntax: false})
+        child: process.cmd([String]{"sh", "-c", "{QUIET} & {QUIET} & wait"}).stdout(.Capture).stderr(.Capture).spawn() !! fail(MeasureError{message: "{err}", syntax: false})
         time.sleep(300ms)
         sampled: sample_tree(child.id(), measure_host())
         print("processes {sampled.processes} threads {sampled.threads} rss {sampled.rss_bytes > 0} cpu {sampled.cpu_ns >= KIT_ZERO}")
@@ -88,7 +88,7 @@ Driver: struct {
     }
 
     #Doc("runMeasured of `true` into out.txt and err.txt") run: fn(self) -[Env, Exec, FS, IO, Time, Time.Wait]> {
-        measured: run_measured([String]{"true"}, MeasureOptions{cwd: None, env: None, stdout_path: "out.txt", stderr_path: "err.txt", timeout_ms: 0}) ?? {
+        measured: run_measured([String]{"true"}, MeasureOptions{cwd: None, env: None, stdout_path: "out.txt", stderr_path: "err.txt", timeout_ms: 0}) !! {
             print("files {files.exists("out.txt")} {files.exists("err.txt")} {files.exists("err.txt.time")}")
             fail(err)
         }
@@ -98,7 +98,7 @@ Driver: struct {
     // A tree past its 300 ms timeout: the whole tree is killed, so the
     // background writer never writes late.txt.
     #Doc("runMeasured of a tree past its 300 ms timeout") timeout: fn(self) -[Env, Exec, FS, IO, Time, Time.Wait]> {
-        measured: run_measured([String]{"sh", "-c", "(sleep 1; echo late > late.txt) & sleep 5"}, MeasureOptions{cwd: None, env: None, stdout_path: "out.txt", stderr_path: "err.txt", timeout_ms: 300}) ?? fail(err)
+        measured: run_measured([String]{"sh", "-c", "(sleep 1; echo late > late.txt) & sleep 5"}, MeasureOptions{cwd: None, env: None, stdout_path: "out.txt", stderr_path: "err.txt", timeout_ms: 300}) !! fail(err)
         time.sleep(1500ms)
         code: if measured.code == .Val(number) -> "{number}" else -> "null"
         print("code {code} signal {measured.signal ?? "null"} killed {measured.killed} late {files.exists("late.txt")}")

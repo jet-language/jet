@@ -59,14 +59,14 @@ print_probes: fn(file: String) {
     connections: probes.len()
     { sender, receiver: addresses }: channel<String>()
     server: task {
-        listener: net.tcp_listen("127.0.0.1:0") ?? panic("the fixture service cannot listen: {err}")
-        sender.send(listener.local_addr() ?? panic("the fixture service has no address: {err}"))
+        listener: net.tcp_listen("127.0.0.1:0") !! panic("the fixture service cannot listen: {err}")
+        sender.send(listener.local_addr() !! panic("the fixture service has no address: {err}"))
         serve(listener, routes, connections)
     }
-    address: addresses.receive() ?? process.fail(1, "the fixture service did not start")
-    port: Int.parse(address.split(":").to_list().last() ?? "") ?? process.fail(1, "the fixture service address {address} has no port")
+    address: addresses.receive() !! process.fail(1, "the fixture service did not start")
+    port: Int.parse(address.split(":").to_list().last() ?? "") !! process.fail(1, "the fixture service address {address} has no port")
     loop item in probes -> print_probe(item, port, int_at(item, "timeoutMs") ?? 5000)
-    server.join() ?? process.fail(1, "the fixture service failed")
+    server.join() !! process.fail(1, "the fixture service failed")
     loop item in items_at(spec, "refused") -> print_probe(item, port, 5000)
 }
 
@@ -97,7 +97,7 @@ value_of: fn(result: Dyn, key: String) -> Dyn? {
 // `connections` connections.
 serve: fn(listener: TCPListener, routes: Dyn, connections: Int) {
     loop _ in 0..<connections {
-        stream: listener.accept() ?? return
+        stream: listener.accept() !! return
         asked: read_request(stream)
         target: asked.target.copy()
         route: members(routes).find(fn(row) { row.key == target }).map(fn(row) { row.value })
@@ -107,7 +107,7 @@ serve: fn(listener: TCPListener, routes: Dyn, connections: Int) {
         }
         delay: if route == .Val(found) -> int_at(found, "delayMs") ?? 0 else -> 0
         if delay > 0 -> time.sleep(Duration{ns: delay * 1000000})
-        stream.write_bytes(response(route, asked).bytes()) ?? ()
+        stream.write_bytes(response(route, asked).bytes()) !! ()
         stream.close() ?? ()
     }
 }
@@ -117,7 +117,7 @@ read_request: fn(stream: TCPStream) -> Asked {
     ^text: ""
     loop {
         if complete(text) == .Val(asked) -> return asked
-        chunk: stream.read(8192) ?? ""
+        chunk: stream.read(8192) !! ""
         if chunk == "" -> return Asked{method: "", target: "", body: ""}
         text = "{text}{chunk}"
     }
@@ -130,7 +130,7 @@ complete: fn(text: String) -> Asked? {
     head: parts[0].split("\r\n").to_list()
     body: parts.slice(1, parts.len()).join("\r\n\r\n")
     length: head.slice(1, head.len()).map(fn(line) { line.split(":").to_list() }).find(fn(pieces) { pieces[0].trim().lower() == "content-length" })
-    want: if length == .Val(pieces) -> Int.parse(pieces.slice(1, pieces.len()).join(":").trim()) ?? 0 else -> 0
+    want: if length == .Val(pieces) -> Int.parse(pieces.slice(1, pieces.len()).join(":").trim()) !! 0 else -> 0
     if body.bytes().len() < want -> return None
     request_line: head[0].split(" ").to_list()
     Val(Asked{method: request_line.get(0) ?? "", target: request_line.get(1) ?? "", body: body})

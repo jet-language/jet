@@ -1223,7 +1223,7 @@ sema_effect_parse_name: fn(name: String) -> String? {
         if base != "Mem.Alloc" && base != "Mem.Stack" -> return None
         arguments: closing[0].trim().split(":").to_list()
         if arguments.len() != 2 || arguments[0].trim() != "above" -> return None
-        amount: Int.parse(arguments[1].trim()) ?? return None
+        amount: Int.parse(arguments[1].trim()) !! return None
         if amount <= 0 -> return None
     }
     // A stack denial is only ever bounded.
@@ -1377,7 +1377,7 @@ sema_effect_is_irreversible: fn(environment: SemaScopeEnvironment, program: Sema
 
 sema_effect_transaction_wall_diagnostic: fn(api: String, effect_name: String, span: Span) -> Diagnostic {
     effect_root: sema_effect_root(effect_name)
-    diagnostic: if effect_root == "FFI" -> sema_error("E0746", span, "`{api}` has the `FFI` effect, which can't be rolled back inside a `#Transact` block", "a foreign function can change external state that the compiler cannot undo automatically", "move this call after the block, or declare `#Undo(inverse)` on the foreign binding so rollback can call the inverse") else -> sema_error("E0746", span, "`{api}` has the `{effect_root}` effect, which can't be rolled back inside a `#Transact` block", "a `#Transact` block undoes its work on a `?`-failure; a network, file, or subprocess effect (`{effect_root}`) leaves committed external state a rollback can't take back", "move this call after the block, or register it with `<handle>.on_commit(fn() {{ … }})` so it runs only on a clean commit")
+    diagnostic: if effect_root == "FFI" -> sema_error("E0746", span, "`{api}` has the `FFI` effect, which can't be rolled back inside a `#Transact` block", "a foreign function can change external state that the compiler cannot undo automatically", "move this call after the block, or declare `#Undo(inverse)` on the foreign binding so rollback can call the inverse") else -> sema_error("E0746", span, "`{api}` has the `{effect_root}` effect, which can't be rolled back inside a `#Transact` block", "a `#Transact` block undoes its work on a `!`-failure; a network, file, or subprocess effect (`{effect_root}`) leaves committed external state a rollback can't take back", "move this call after the block, or register it with `<handle>.on_commit(fn() {{ … }})` so it runs only on a clean commit")
     diagnostic_with_rights(diagnostic, "transaction", [String]{api}, [String]{}, None)
 }
 
@@ -4311,8 +4311,8 @@ sema_effect_module_calls: fn(facts: [SemaCallSiteFact]) -> SemaEffectModuleCalls
     ^calls: SemaEffectModuleCalls{caller_names: name_column_table(facts.len() /% 4), caller_slots: name_column(), caller_ends: [Int]{}, positions: [Int]{}, has_clock_intrinsic: false}
     ^slots: [Int]{}
     if facts.len() > 0 {
-        slots.try_reserve(facts.len()) ?? ()
-        calls.positions.try_reserve(facts.len()) ?? ()
+        slots.try_reserve(facts.len()) !! ()
+        calls.positions.try_reserve(facts.len()) !! ()
     }
     loop (position, fact) in facts {
         if !calls.has_clock_intrinsic && fact.callee == None && fact.detail == .Val(detail) && detail.intrinsic_api == .Val(api) && api.starts_with("Clock.") {
@@ -6424,8 +6424,8 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] N
     ^in_queue: [Bool]{}
     ^queue: [Int]{}
     if nodes.len() > 0 {
-        bits.try_reserve(nodes.len()) ?? ()
-        in_queue.try_reserve(nodes.len()) ?? ()
+        bits.try_reserve(nodes.len()) !! ()
+        in_queue.try_reserve(nodes.len()) !! ()
     }
     loop (index, node) in nodes {
         ^mask: 0
@@ -6504,7 +6504,7 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] N
     ordered_masks: loop entry in ordered -> entry.mask
     ordered_names: loop entry in ordered -> entry.name
     ^solved: [[String]]{}
-    if nodes.len() > 0 -> solved.try_reserve(nodes.len()) ?? ()
+    if nodes.len() > 0 -> solved.try_reserve(nodes.len()) !! ()
     ^by_mask: [Int:Int]{}
     ^unique_rows: [[String]]{}
     loop mask in bits {
@@ -6709,7 +6709,7 @@ sema_effect_above_bytes: fn(name: String, opening: String) -> Int? {
     if parts.len() != 2 -> return None
     amount: parts[1].split(")").to_list()
     if amount.len() == 0 -> return None
-    bytes: Int.parse(amount[0].trim()) ?? return None
+    bytes: Int.parse(amount[0].trim()) !! return None
     Val(bytes)
 }
 
@@ -7294,7 +7294,7 @@ sema_effect_stack_bodies: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffe
     queue: SemaEffectCollectQueue{next: 0}
     ^parts: [SemaStackBodies]{}
     loop _ in 0..<count -> parts.push(sema_effect_stack_bodies_empty())
-    sema_effect_stack_bodies_claimers(modules, nodes, calls, types, jobs, bounds, queue, 0, workers, ^parts)?
+    sema_effect_stack_bodies_claimers(modules, nodes, calls, types, jobs, bounds, queue, 0, workers, ^parts)!
     loop part in 0..<count -> sema_effect_stack_bodies_join(^bodies, ^parts[part])
     bodies.node = jobs.node.move()
 }
@@ -7335,7 +7335,7 @@ sema_effect_stack_bodies_claimers: fn(modules: [SemaGraphModuleResult], nodes: [
     }
     task.group sema_effect_stack_threads {
         head: task sema_effect_stack_bodies_claimed(modules, nodes, calls, types, jobs, bounds, queue)
-        sema_effect_stack_bodies_claimers(modules, nodes, calls, types, jobs, bounds, queue, from + 1, workers, ^parts)?
+        sema_effect_stack_bodies_claimers(modules, nodes, calls, types, jobs, bounds, queue, from + 1, workers, ^parts)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
@@ -8420,7 +8420,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
         sema_effect_add_trait_impls(modules[module_row.module_index].functions, module_row, source_indices[module_index], symbols, ^impls)
     }
     ^dyn_lists: [[String]]{}
-    if impls.dyn_lists.len() > 0 -> dyn_lists.try_reserve(impls.dyn_lists.len()) ?? ()
+    if impls.dyn_lists.len() > 0 -> dyn_lists.try_reserve(impls.dyn_lists.len()) !! ()
     loop list in impls.dyn_lists { dyn_lists.push(sema_effect_set_of(list)) }
     impls.dyn_lists = dyn_lists.move()
     // The `…:close` method keys in key order, grouped by owner type.
@@ -8481,7 +8481,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
     sema_effect_trace_step(trace_sink, "sema.effects.tables", "sema.effects.collect")
     module_has_unsafe: sema_effect_modules_have_unsafe(modules, inputs, calls)
     function_nodes: sema_effect_function_nodes(modules, inputs, calls, threads)
-    sema_effect_collect_threads(modules, inputs, function_nodes, ^nodes, calls, module_has_unsafe, ^diagnostics, threads)?
+    sema_effect_collect_threads(modules, inputs, function_nodes, ^nodes, calls, module_has_unsafe, ^diagnostics, threads)!
     sema_effect_trace_step(trace_sink, "sema.effects.collect", "sema.effects.resolve")
     sema_effect_resolve_type_params(^nodes, calls)
     sema_effect_resolve_edges(^nodes, calls, threads)
@@ -8528,14 +8528,14 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
         }
         sema_effect_publish_diagnostics(^diagnostics, inputs[module_index].source_segments, site_diagnostics)
     }
-    reaches: sema_effect_solve_reaches(nodes, callers, threads)?
+    reaches: sema_effect_solve_reaches(nodes, callers, threads)!
     secret_reach: reaches.secret
     library_reach: reaches.library
     dispatch_reach: reaches.dispatch
     ^pure_nodes: [Int]{}
     ^pure_rows: [[String]]{}
     sema_effect_trace_step(trace_sink, "sema.effects.solve", "sema.effects.nodes")
-    sema_effect_check_nodes_parallel(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, threads, ^diagnostics, ^pure_nodes, ^pure_rows)?
+    sema_effect_check_nodes_parallel(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, threads, ^diagnostics, ^pure_nodes, ^pure_rows)!
     sema_effect_check_repeatable_and_retries(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
     sema_effect_check_get_routes(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
     loop node_index in 0..<nodes.len() {
@@ -8637,12 +8637,12 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
             sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[maker].module_index].source_segments, input_diagnostics)
         }
     }
-    sema_effect_check_trait_bounds_parallel(modules, inputs, source_indices, nodes, calls, solved, threads, ^diagnostics)?
+    sema_effect_check_trait_bounds_parallel(modules, inputs, source_indices, nodes, calls, solved, threads, ^diagnostics)!
     // Every call path's stack, by the frame model; FnBody keeps each frame
     // bound and each entry's path bound.
     sema_effect_trace_step(trace_sink, "sema.effects.nodes", "sema.effects.stack")
     ^bodies: sema_effect_stack_bodies_empty()
-    sema_effect_stack_bodies(modules, inputs, function_nodes, nodes, calls, threads, ^bodies, closed: closed)?
+    sema_effect_stack_bodies(modules, inputs, function_nodes, nodes, calls, threads, ^bodies, closed: closed)!
     frames: sema_effect_stack_frames(nodes, bodies, closed: closed)
     ^stack: sema_effect_stack_walk(nodes)
     // Whether a check walks the call graph past a body for what its reach
@@ -8801,7 +8801,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, cap_diagnostics)
     }
     sema_effect_trace_step(trace_sink, "sema.effects.caps", "sema.effects.passes")
-    sema_effect_check_module_passes_parallel(modules, inputs, source_indices, solved, calls, nodes, threads, ^diagnostics)?
+    sema_effect_check_module_passes_parallel(modules, inputs, source_indices, solved, calls, nodes, threads, ^diagnostics)!
     // All source reads are finished: stamp the solved rows in place, the
     // frame bound of each function a stack denial reaches, and each uncalled
     // function's heap and stack bounds.
@@ -8819,7 +8819,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
         heaps = sema_effect_heap_bounds(nodes, called)
         stacks = sema_effect_stack_bounds(^stack, frames, nodes, called)
     }
-    ^stamps: sema_effect_build_tfacts_parallel(modules, inputs, function_nodes, nodes, solved, solved_writes, threads)?
+    ^stamps: sema_effect_build_tfacts_parallel(modules, inputs, function_nodes, nodes, solved, solved_writes, threads)!
     stamps.reverse()
     loop {
         stamp: stamps.pop() ?? break
@@ -8925,7 +8925,7 @@ sema_effect_check_nodes_spawn: fn(nodes: [SemaEffectNode], inputs: [SemaEffectMo
         ^rest_diags: [Diagnostic]{}
         ^rest_pure_nodes: [Int]{}
         ^rest_pure_rows: [[String]]{}
-        sema_effect_check_nodes_spawn(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, part + 1, workers, ^rest_diags, ^rest_pure_nodes, ^rest_pure_rows)?
+        sema_effect_check_nodes_spawn(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, part + 1, workers, ^rest_diags, ^rest_pure_nodes, ^rest_pure_rows)!
         done: compiler_threads_joined(head)
         diagnostics.extend(done.diagnostics.move())
         pure_nodes.extend(done.pure_nodes.move())
@@ -8970,7 +8970,7 @@ sema_effect_check_nodes_parallel: fn(nodes: [SemaEffectNode], inputs: [SemaEffec
         pure_rows.extend(done.pure_rows.move())
         return
     }
-    sema_effect_check_nodes_spawn(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, 0, workers, ^diagnostics, ^pure_nodes, ^pure_rows)?
+    sema_effect_check_nodes_spawn(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, 0, workers, ^diagnostics, ^pure_nodes, ^pure_rows)!
 }
 
 sema_effect_check_trait_bounds_range: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], source_indices: [SemaEffectSourceIndex], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]], from: Int, to: Int) -> [Diagnostic] {
@@ -8996,7 +8996,7 @@ sema_effect_check_trait_bounds_spawn: fn(modules: [SemaGraphModuleResult], input
     task.group sema_effect_trait_bound_checks {
         head: task sema_effect_check_trait_bounds_range(modules, inputs, source_indices, nodes, calls, solved, from, to)
         ^rest: [Diagnostic]{}
-        sema_effect_check_trait_bounds_spawn(modules, inputs, source_indices, nodes, calls, solved, part + 1, workers, ^rest)?
+        sema_effect_check_trait_bounds_spawn(modules, inputs, source_indices, nodes, calls, solved, part + 1, workers, ^rest)!
         diagnostics.extend(compiler_threads_joined(head))
         diagnostics.extend(rest.move())
     }
@@ -9008,7 +9008,7 @@ sema_effect_check_trait_bounds_parallel: fn(modules: [SemaGraphModuleResult], in
         diagnostics.extend(sema_effect_check_trait_bounds_range(modules, inputs, source_indices, nodes, calls, solved, 0, inputs.len()))
         return
     }
-    sema_effect_check_trait_bounds_spawn(modules, inputs, source_indices, nodes, calls, solved, 0, workers, ^diagnostics)?
+    sema_effect_check_trait_bounds_spawn(modules, inputs, source_indices, nodes, calls, solved, 0, workers, ^diagnostics)!
 }
 
 SemaEffectModulePassPart: struct {
@@ -9041,7 +9041,7 @@ sema_effect_check_module_passes_spawn: fn(modules: [SemaGraphModuleResult], inpu
         head: task sema_effect_check_module_passes_range(modules, inputs, source_indices, solved, calls, nodes, from, to)
         ^rest_regions: [Diagnostic]{}
         ^rest_calls: [Diagnostic]{}
-        sema_effect_check_module_passes_spawn(modules, inputs, source_indices, solved, calls, nodes, part + 1, workers, ^rest_regions, ^rest_calls)?
+        sema_effect_check_module_passes_spawn(modules, inputs, source_indices, solved, calls, nodes, part + 1, workers, ^rest_regions, ^rest_calls)!
         got: compiler_threads_joined(head)
         region_diags.extend(got.region_diags.move())
         region_diags.extend(rest_regions.move())
@@ -9060,7 +9060,7 @@ sema_effect_check_module_passes_parallel: fn(modules: [SemaGraphModuleResult], i
     }
     ^region_diags: [Diagnostic]{}
     ^call_diags: [Diagnostic]{}
-    sema_effect_check_module_passes_spawn(modules, inputs, source_indices, solved, calls, nodes, 0, workers, ^region_diags, ^call_diags)?
+    sema_effect_check_module_passes_spawn(modules, inputs, source_indices, solved, calls, nodes, 0, workers, ^region_diags, ^call_diags)!
     diagnostics.extend(region_diags.move())
     diagnostics.extend(call_diags.move())
 }
@@ -9102,7 +9102,7 @@ sema_effect_build_tfacts_parts: fn(modules: [SemaGraphModuleResult], inputs: [Se
     }
     task.group sema_effect_tfacts_group {
         head: task sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, from, to)
-        rest: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, bounds, at + 1)?
+        rest: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, bounds, at + 1)!
         done.push(compiler_threads_joined(head))
         loop part in rest.move() -> done.push(part)
     }
@@ -9121,7 +9121,7 @@ sema_effect_build_tfacts_parallel: fn(modules: [SemaGraphModuleResult], inputs: 
     if workers <= 1 {
         return sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, 0, inputs.len())
     }
-    ^parts: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, compiler_threads_partition(weights, workers), 0)?
+    ^parts: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, compiler_threads_partition(weights, workers), 0)!
     parts.reverse()
     ^out: [SemaEffectStamp]{}
     loop parts.len() > 0 {
@@ -9330,7 +9330,7 @@ sema_effect_collect_one: fn(nodes: ^[SemaEffectNode], node_index: Int, function:
 sema_effect_modules_have_unsafe: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], calls: SemaEffectCallIndex) -> [Bool] Never! {
     has_unsafe_keys: calls.unsafe_name_texts.len() > 0
     ^out: [Bool]{}
-    if inputs.len() > 0 -> out.try_reserve(inputs.len()) ?? ()
+    if inputs.len() > 0 -> out.try_reserve(inputs.len()) !! ()
     loop module_row in inputs {
         ^found: false
         loop site in modules[module_row.module_index].call_facts {
@@ -9426,7 +9426,7 @@ sema_effect_collect_threads: fn(modules: [SemaGraphModuleResult], inputs: [SemaE
     queue: SemaEffectCollectQueue{next: 0}
     ^parts: [[SemaEffectCollected]]{}
     loop _ in 0..<count -> parts.push([SemaEffectCollected]{})
-    sema_effect_collect_claimers(modules, nodes, calls, jobs, bounds, queue, 0, workers, ^parts)?
+    sema_effect_collect_claimers(modules, nodes, calls, jobs, bounds, queue, 0, workers, ^parts)!
     sema_effect_collect_place(^nodes, jobs, bounds, ^parts, inputs, ^diagnostics)
 }
 
@@ -9497,7 +9497,7 @@ sema_effect_collect_claimers: fn(modules: [SemaGraphModuleResult], nodes: [SemaE
     }
     task.group sema_effect_threads {
         head: task sema_effect_collect_claimed(modules, nodes, calls, jobs, bounds, queue)
-        sema_effect_collect_claimers(modules, nodes, calls, jobs, bounds, queue, from + 1, workers, ^parts)?
+        sema_effect_collect_claimers(modules, nodes, calls, jobs, bounds, queue, from + 1, workers, ^parts)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break

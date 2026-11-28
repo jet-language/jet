@@ -53,7 +53,7 @@ Host: struct {
 }
 
 getconf_number: fn(name: String, fallback: Int) -[Exec, Time.Wait]> Int Never! {
-    receipt: process.cmd([String]{"getconf", name}).stdout(.Capture).stderr(.Capture).run() ?? return fallback
+    receipt: process.cmd([String]{"getconf", name}).stdout(.Capture).stderr(.Capture).run() !! return fallback
     value: number_from_text(receipt.output)
     if math.is_nan(value) || !(math.abs(value) > KIT_ZERO) -> return fallback
     checked(Int{math.trunc(value)}) ?? fallback
@@ -83,7 +83,7 @@ Stat: struct {
 // stime=15, cutime=16, cstime=17, num_threads=20, rss=24 in proc(5)
 // numbering.
 read_stat: fn(pid: Int, host: Host) -[FS]> Stat? Never! {
-    text: files.read("/proc/{pid}/stat") ?? return None
+    text: files.read("/proc/{pid}/stat") !! return None
     parts: text.split(") ").to_list()
     fields: parts[parts.len() - 1].split(" ").to_list()
     Val(Stat{cpu_ticks: stat_field(fields, 14) + stat_field(fields, 15) + stat_field(fields, 16) + stat_field(fields, 17), threads: stat_field(fields, 20), rss_bytes: stat_field(fields, 24) * host.page_bytes})
@@ -91,16 +91,16 @@ read_stat: fn(pid: Int, host: Host) -[FS]> Stat? Never! {
 
 // Field `number` in proc(5) numbering of the fields after the command name.
 stat_field: fn(fields: [String], number: Int) -> Int Never! {
-    if number - 3 < fields.len() -> Int.parse(fields[number - 3]) ?? 0 else -> 0
+    if number - 3 < fields.len() -> Int.parse(fields[number - 3]) !! 0 else -> 0
 }
 
 children: fn(pid: Int) -[FS]> [Int] Never! {
     ^result: [Int]{}
-    tasks: files.list_dir("/proc/{pid}/task") ?? return result
+    tasks: files.list_dir("/proc/{pid}/task") !! return result
     loop task in tasks {
-        text: files.read("/proc/{pid}/task/{task.name}/children") ?? skip
+        text: files.read("/proc/{pid}/task/{task.name}/children") !! skip
         loop child in text.trim().split(" ") {
-            if child != "" -> result.push(Int.parse(child) ?? skip)
+            if child != "" -> result.push(Int.parse(child) !! skip)
         }
     }
     result
@@ -198,13 +198,13 @@ js_round: fn(value: Float) -> Float Never! {
 
 // GNU time's `%e %U %S %M` line, the last of its output file.
 read_rusage: fn(time_file: String) -[FS]> Rusage? Never! {
-    text: files.read(time_file) ?? return None
+    text: files.read(time_file) !! return None
     lines: js_trim(text).split("\n").to_list()
     fields: lines[lines.len() - 1].split(" ").to_list()
     if fields.len() != 4 || !decimal_text(fields[0]) || !decimal_text(fields[1]) || !decimal_text(fields[2]) || !digits_text(fields[3]) {
         return None
     }
-    Val(Rusage{user_ns: rusage_ns(fields[1]), sys_ns: rusage_ns(fields[2]), max_rss_bytes: (Int.parse(fields[3]) ?? 0) * 1024})
+    Val(Rusage{user_ns: rusage_ns(fields[1]), sys_ns: rusage_ns(fields[2]), max_rss_bytes: (Int.parse(fields[3]) !! 0) * 1024})
 }
 
 // `Math.round(Number(seconds) * 1e9)`.
@@ -217,11 +217,11 @@ rusage_ns: fn(seconds: String) -> Int Never! {
 run_measured: fn(argv: [String], options: MeasureOptions) -[Env, Exec, FS, Time, Time.Wait]> Measured MeasureError! {
     host: measure_host()
     time_file: "{options.stderr_path}.time"
-    files.remove(time_file) ?? ()
-    out: files.absolute(options.stdout_path) ?? return Err(measure_error("{err}"))
-    errors: files.absolute(options.stderr_path) ?? return Err(measure_error("{err}"))
-    files.write(out, "") ?? return Err(measure_error("{err}"))
-    files.write(errors, "") ?? return Err(measure_error("{err}"))
+    files.remove(time_file) !! ()
+    out: files.absolute(options.stdout_path) !! return Err(measure_error("{err}"))
+    errors: files.absolute(options.stderr_path) !! return Err(measure_error("{err}"))
+    files.write(out, "") !! return Err(measure_error("{err}"))
+    files.write(errors, "") !! return Err(measure_error("{err}"))
     gnu: gnu_time()
     if !files.is_file(gnu) -> return Err(measure_error("spawn {gnu} ENOENT"))
     ^command: [String]{"sh", "-c", REDIRECT, "sh", out, errors, gnu, "-f", "%e %U %S %M", "-o", time_file.copy()}  // copy: the time file is read after the run
@@ -234,13 +234,13 @@ run_measured: fn(argv: [String], options: MeasureOptions) -[Env, Exec, FS, Time,
     }
     spawn_unix_ms: time.now().to_unix_ms()
     start: time.instant()
-    child: spec.spawn() ?? return Err(measure_error("{err}"))
+    child: spec.spawn() !! return Err(measure_error("{err}"))
     pid: child.id()
     ^samples: [Sample]{}
     ^killed: false
     step: SAMPLE_MS * 1000000
     ^next_sample: step
-    loop !(child.exited() ?? true) {
+    loop !(child.exited() !! true) {
         elapsed: time.instant().start_ns - start.start_ns
         if options.timeout_ms > 0 && !killed && elapsed >= options.timeout_ms * 1000000 {
             killed = true
@@ -256,7 +256,7 @@ run_measured: fn(argv: [String], options: MeasureOptions) -[Env, Exec, FS, Time,
         time.sleep(1ms)
     }
     wall_ns: time.instant().start_ns - start.start_ns
-    receipt: child.wait() ?? return Err(measure_error("{err}"))
+    receipt: child.wait() !! return Err(measure_error("{err}"))
     rusage: read_rusage(time_file)
     ^peak: 0
     ^threads_used: 0
@@ -339,7 +339,7 @@ read_failure: fn(file: String, error: IOError) -> MeasureError Never! {
 // Live readers may see a partial last row; completed proofs must bind the
 // producer's process identity to a successful, independently recorded run.
 read_trace: fn(file: String, completed: Completed?) -[FS]> [Dyn] MeasureError! {
-    text: files.read(file) ?? return Err(read_failure(file, err))
+    text: files.read(file) !! return Err(read_failure(file, err))
     strict: completed != None
     if completed == .Val(run) {
         if run.exit_code != Val(0) || run.pid <= 0 || !safe(run.pid) || !safe(run.started_unix_ms) || !safe(run.finished_unix_ms) || run.started_unix_ms > run.finished_unix_ms {
@@ -367,7 +367,7 @@ read_trace: fn(file: String, completed: Completed?) -[FS]> [Dyn] MeasureError! {
             }
         }
     }
-    if completed == .Val(run) -> check_completed(events, run) ?? return Err(err)
+    if completed == .Val(run) -> check_completed(events, run) !! return Err(err)
     Ok(events)
 }
 
@@ -630,7 +630,7 @@ walk_counters: fn(value: Dyn, key: String, counters: ^[Counter]) MeasureError! {
         .Object(entries) -> {
             loop entry in ordered(entries) {
                 child_key: if key == "" -> entry.key.copy() else -> "{key}.{entry.key}"  // copy: the entry goes on
-                walk_counters(entry.value, child_key, ^counters) ?? return Err(err)
+                walk_counters(entry.value, child_key, ^counters) !! return Err(err)
             }
         }
         .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Err(measure_error("Non-numeric counter: {key}"))
@@ -680,7 +680,7 @@ parse_counters: fn(output: String) -> [Counter] MeasureError! {
             }
             skip
         }
-        parsed: json.parse(body) ?? return Err(MeasureError{message: "{err}", syntax: true})
+        parsed: json.parse(body) !! return Err(MeasureError{message: "{err}", syntax: true})
         entries: if parsed == .Object(members) -> ordered(members) else -> [{key: String, value: Dyn}]{}
         ^phase: Dyn?{None}
         ^values: [{key: String, value: Dyn}]{}
@@ -695,7 +695,7 @@ parse_counters: fn(output: String) -> [Counter] MeasureError! {
             .None -> "total"
             .Val(named) -> text_of(Val(named)) ?? return Err(measure_error("Counter phase must be a string"))
         }
-        walk_counters(Dyn.Object(values), key, ^counters) ?? return Err(err)
+        walk_counters(Dyn.Object(values), key, ^counters) !! return Err(err)
     }
     ^order: [Int]{}
     loop at in 0..<counters.len() -> order.push(at)

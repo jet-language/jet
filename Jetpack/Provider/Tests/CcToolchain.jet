@@ -80,9 +80,9 @@ provider_cc_pack_test_asset: fn(archive: [U8]) -[Env]> CcPackAsset Never! {
 // unpacks it beside jet.
 provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset, archive: [U8]?) -[FS]> String Never! {
     dir: files.join(base, label)
-    files.create_dir_all(dir) ?? panic("create the beside directory")
+    files.create_dir_all(dir) !! panic("create the beside directory")
     if archive == .Val(bytes) {
-        files.write_bytes(files.join(dir, asset.file), bytes) ?? panic("write the stub pack")
+        files.write_bytes(files.join(dir, asset.file), bytes) !! panic("write the stub pack")
     }
     dir
 }
@@ -123,7 +123,7 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
         }
     }
     ^leftovers: 0
-    loop entry in files.list_dir(roots.hangar_dir()) ?? panic("list the Hangar") {
+    loop entry in files.list_dir(roots.hangar_dir()) !! panic("list the Hangar") {
         if entry.name.contains(".tar.zst.partial") -> leftovers += 1
     }
     assert_eq(leftovers, 0)
@@ -136,7 +136,7 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
     roots: HangarRoots.at(files.join(base, "home"))
     asset: provider_cc_pack_test_asset(provider_cc_pack_test_archive())
     beside: provider_cc_pack_test_beside(base, "seed", asset, None)
-    files.write(files.join(beside, CC_PACK_RELEASE_FILE), "0.4.2\n") ?? panic("write RELEASE")
+    files.write(files.join(beside, CC_PACK_RELEASE_FILE), "0.4.2\n") !! panic("write RELEASE")
     if provider_cc_pack_ensure(verification, roots, asset, CcPackSources{beside: Val(beside), url: None, release_base: "https://invalid.invalid"}, true) == {
         .Ok(_) -> { panic("an offline miss must fail") }
         .Err(error) -> {
@@ -156,7 +156,7 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
     archive: provider_cc_pack_test_archive()
     asset: provider_cc_pack_test_asset(archive)
     beside: provider_cc_pack_test_beside(base, "seed", asset, None)
-    files.write(files.join(beside, CC_PACK_RELEASE_FILE), "0.4.2\n") ?? panic("write RELEASE")
+    files.write(files.join(beside, CC_PACK_RELEASE_FILE), "0.4.2\n") !! panic("write RELEASE")
     release: provider_cc_pack_test_beside(base, "releases/0.4.2", asset, Val(archive))
     tools: provider_cc_pack_ensure(verification, roots, asset, CcPackSources{beside: Val(beside), url: None, release_base: "file://{files.join(base, "releases")}"}, false) ?? panic("fetch the release pack: {err.message()}")
     assert_eq(tools.manifest.glibc, "2.42")
@@ -202,14 +202,14 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
 provider_cc_musl_test_tools: fn(base: String, clang_body: String) -[FS, Env]> CcPackTools Never! {
     digest: "sha256-{pkg_sha256_hex(clang_body.bytes())}"
     root: files.join(base, "hangar/objects/{digest}")
-    files.create_dir_all(files.join(root, "bin")) ?? panic("create the stub pack: {err}")
-    files.create_dir_all(files.join(root, "musl/x86_64/include")) ?? panic("create the stub musl headers: {err}")
-    files.write(files.join(root, "musl/x86_64/sources"), "src/stub.c\n") ?? panic("write the stub musl source list: {err}")
+    files.create_dir_all(files.join(root, "bin")) !! panic("create the stub pack: {err}")
+    files.create_dir_all(files.join(root, "musl/x86_64/include")) !! panic("create the stub musl headers: {err}")
+    files.write(files.join(root, "musl/x86_64/sources"), "src/stub.c\n") !! panic("write the stub musl source list: {err}")
     clang: files.join(root, CC_PACK_CLANG)
-    files.write(clang, "#!/bin/sh\n{clang_body}\n") ?? panic("write the stub clang: {err}")
+    files.write(clang, "#!/bin/sh\n{clang_body}\n") !! panic("write the stub clang: {err}")
     files.set_mode(clang, 0o755) ?? panic("make the stub clang executable: {err}")
     archiver: files.join(root, CC_PACK_AR)
-    files.write(archiver, "#!/bin/sh\n: > \"$2\"\n") ?? panic("write the stub llvm-ar: {err}")
+    files.write(archiver, "#!/bin/sh\n: > \"$2\"\n") !! panic("write the stub llvm-ar: {err}")
     files.set_mode(archiver, 0o755) ?? panic("make the stub llvm-ar executable: {err}")
     asset: provider_cc_pack_test_asset(provider_cc_pack_test_archive())
     CcPackTools{digest: digest, root: root, asset: asset, manifest: CcPackManifest{llvm: "21.1.8", musl: "1.2.5", glibc: "2.42"}, clang_sha256: "", lld_sha256: "", ar_sha256: ""}
@@ -228,7 +228,7 @@ provider_cc_musl_test_tools: fn(base: String, clang_body: String) -[FS, Env]> Cc
         }
     }
     // Only the lock is left: no staging, no scratch and no published build.
-    left: files.list_dir(files.join(hangar, "build-scratch/cc-musl")) ?? panic("list the shared musl builds: {err}")
+    left: files.list_dir(files.join(hangar, "build-scratch/cc-musl")) !! panic("list the shared musl builds: {err}")
     assert_eq(left.len(), 1)
     assert(left[0].name.ends_with(".lock"), "left: {left[0].name}")
     files.remove_all(base).drop("best-effort test cleanup")
@@ -243,7 +243,7 @@ provider_cc_musl_test_tools: fn(base: String, clang_body: String) -[FS, Env]> Cc
     first: provider_cc_pack_musl_libraries(tools, target, hangar) ?? panic("build musl: {err.message()}")
     assert(provider_cc_is_regular_file(files.join(first, "libc.a")))
     assert(provider_cc_is_regular_file(files.join(first, "crt1.o")))
-    compiles: (files.read(count) ?? panic("read the compile count: {err}")).lines().len()
+    compiles: (files.read(count) !! panic("read the compile count: {err}")).lines().len()
     assert_eq(compiles, 1 + CC_PACK_MUSL_CRT.len())
     again: provider_cc_pack_musl_libraries(tools, target, hangar) ?? panic("reuse musl: {err.message()}")
     assert_eq(again, first)
@@ -255,6 +255,6 @@ provider_cc_musl_test_tools: fn(base: String, clang_body: String) -[FS, Env]> Cc
         .None -> { sys.unset(ENV_JET_CC_PACK_ROOT) ?? panic("restore {ENV_JET_CC_PACK_ROOT}") }
     }
     assert_eq(shared, first)
-    assert_eq((files.read(count) ?? panic("read the compile count: {err}")).lines().len(), compiles)
+    assert_eq((files.read(count) !! panic("read the compile count: {err}")).lines().len(), compiles)
     files.remove_all(base).drop("best-effort test cleanup")
 }

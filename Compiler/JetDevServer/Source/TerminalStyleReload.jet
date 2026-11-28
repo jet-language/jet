@@ -161,7 +161,7 @@ TerminalStyleDependency: struct {
     }
 
     from_bytes: fn(kind: TerminalStyleDependencyKind, id: String, bytes: [U8]) -> TerminalStyleDependency TerminalStyleFactError! {
-        TerminalStyleDependency.new(kind, id, terminal_style_digest(bytes))?
+        TerminalStyleDependency.new(kind, id, terminal_style_digest(bytes))!
     }
 }
 
@@ -200,8 +200,8 @@ TerminalStyleFingerprintFacts: struct {
                 return Err(terminal_style_fact_error(.InvalidFingerprint, "style dependency fingerprint must be lowercase SHA-256"))
             }
         }
-        terminal_style_validate_fingerprint_text(layout_fingerprint, "layout fingerprint")?
-        terminal_style_validate_fingerprint_text(type_fingerprint, "value-type fingerprint")?
+        terminal_style_validate_fingerprint_text(layout_fingerprint, "layout fingerprint")!
+        terminal_style_validate_fingerprint_text(type_fingerprint, "value-type fingerprint")!
         source_fingerprint: sha256_hex(source)
         ^canonical: [U8]{}
         canonical.extend("terminal-style-facts-v1".bytes())
@@ -302,7 +302,7 @@ TerminalStyleEdit: struct {
             if next_end > MAX_TERMINAL_STYLE_SOURCE_BYTES -> break
             end = next_end
         }
-        edit_value.source = String.from_bytes(bytes.slice(0, end)) ?? ""
+        edit_value.source = String.from_bytes(bytes.slice(0, end)) !! ""
         edit_value
     }
 }
@@ -349,7 +349,7 @@ TerminalStyleValue: enum {
                 out.extend("[{codes}m{text}".bytes())
                 out.push(27)
                 out.extend("[0m".bytes())
-                String.from_bytes(out) ?? text
+                String.from_bytes(out) !! text
             }
         }
     }
@@ -383,7 +383,7 @@ TerminalStyleDocument: struct {
             if roles.len() >= MAX_TERMINAL_STYLE_ROLES {
                 return Err(terminal_style_parse_error(line_number, .TooManyRoles, "style exceeds {MAX_TERMINAL_STYLE_ROLES} roles"))
             }
-            value: terminal_style_parse_value(pair.after.trim()) ?? return Err(terminal_style_parse_error(line_number, .InvalidStyle, err.message))
+            value: terminal_style_parse_value(pair.after.trim()) !! return Err(terminal_style_parse_error(line_number, .InvalidStyle, err.message))
             roles[role.as_str()] = value
         }
         if roles.len() == 0 {
@@ -447,7 +447,7 @@ terminal_style_parse_value: fn(value: String) -> TerminalStyleValue TerminalStyl
             if byte < 48 || byte > 57 -> numeric = false
         }
         // Up to five digits always fits a 16-bit code; wider values are not codes at all.
-        code: Int.parse(part) ?? -1
+        code: Int.parse(part) !! -1
         if !numeric || code < 0 || code > 65535 {
             return Err(TerminalStyleValueError{message: "style SGR value has a non-numeric code"})
         }
@@ -673,7 +673,7 @@ TerminalStyleReload: struct {
         if edit_value.source.bytes().len() <= MAX_TERMINAL_STYLE_SOURCE_BYTES {
             attempted_fingerprint = Val(sha256_hex(edit_value.source))
         }
-        ^candidate: terminal_style_build_snapshot(edit_value) ?? return self.reject(
+        ^candidate: terminal_style_build_snapshot(edit_value) !! return self.reject(
             TerminalStyleErrorFact{
                 code: err.code(),
                 source_id: terminal_style_bounded_text(edit_value.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
@@ -740,8 +740,8 @@ TerminalStyleBuildError: enum {
 }
 
 terminal_style_build_snapshot: fn(edit_value: TerminalStyleEdit) -> TerminalStyleSnapshot TerminalStyleBuildError! {
-    document: TerminalStyleDocument.parse(edit_value.source) ?? return Err(TerminalStyleBuildError.Parse{error: err})
-    facts: TerminalStyleFingerprintFacts.new(edit_value.source_id, edit_value.source, edit_value.dependencies, edit_value.capabilities, edit_value.layout_fingerprint, edit_value.type_fingerprint) ?? return Err(TerminalStyleBuildError.Facts{error: err})
+    document: TerminalStyleDocument.parse(edit_value.source) !! return Err(TerminalStyleBuildError.Parse{error: err})
+    facts: TerminalStyleFingerprintFacts.new(edit_value.source_id, edit_value.source, edit_value.dependencies, edit_value.capabilities, edit_value.layout_fingerprint, edit_value.type_fingerprint) !! return Err(TerminalStyleBuildError.Facts{error: err})
     TerminalStyleSnapshot{revision: 0, source_id: edit_value.source_id, roles: document.roles, facts: facts}
 }
 
@@ -806,7 +806,7 @@ terminal_style_bounded_text: fn(value: String, max_bytes: Int) -> String {
         }
         index = end
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 TerminalStyleHostSource: struct {
@@ -852,7 +852,7 @@ TerminalStyleHostAdapter: struct {
     source: TerminalStyleHostSource?,
 
     new: fn() -> TerminalStyleHostAdapter {
-        TerminalStyleHostAdapter{reload: TerminalStyleReload.new()?, source: None}
+        TerminalStyleHostAdapter{reload: TerminalStyleReload.new()!, source: None}
     }
 
     // A different source identity discards the previous style transaction.
@@ -867,7 +867,7 @@ TerminalStyleHostAdapter: struct {
 
     apply_json: fn(^self, body: String) -> TerminalStyleHostResponse {
         source: self.source ?? return terminal_style_response(.Unavailable{reason: .SourceNotInjected}, None)
-        edit_value: terminal_style_parse_request(body, source, self.reload.revision()) ?? return terminal_style_response(err, None)
+        edit_value: terminal_style_parse_request(body, source, self.reload.revision()) !! return terminal_style_response(err, None)
         receipt: self.reload.reload(edit_value)
         terminal_style_response(terminal_style_host_outcome(receipt), receipt.snapshot)
     }
@@ -912,7 +912,7 @@ terminal_style_parse_request: fn(body: String, source: TerminalStyleHostSource, 
         id: recording_text(id_value) ?? return Err(malformed)
         fingerprint_value: recording_lookup(entry_fields, "fingerprint") ?? return Err(malformed)
         fingerprint: recording_text(fingerprint_value) ?? return Err(malformed)
-        dependency: TerminalStyleDependency.new(kind, id, fingerprint) ?? return Err(
+        dependency: TerminalStyleDependency.new(kind, id, fingerprint) !! return Err(
             TerminalStyleHostOutcome.Rejected{
                 rejection: .Invalid{
                     fact: TerminalStyleErrorFact{

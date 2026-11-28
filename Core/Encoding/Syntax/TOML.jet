@@ -70,7 +70,7 @@ priv TOMLSink: struct {
 
     impl GrammarSink {
         open: fn(^self, rule: Int) Never! {
-            r: DocumentRule.from_int(rule) ?? DocumentRule.Document
+            r: DocumentRule.from_int(rule) !! DocumentRule.Document
             if r == .ListVal || r == .InlineTable {
                 self.depth += 1
                 if self.depth > self.max_depth && self.overflow_at < 0 {
@@ -87,7 +87,7 @@ priv TOMLSink: struct {
         }
 
         close: fn(^self, rule: Int) Never! {
-            r: DocumentRule.from_int(rule) ?? DocumentRule.Document
+            r: DocumentRule.from_int(rule) !! DocumentRule.Document
             if (r == .ListVal || r == .InlineTable) && self.depth > 0 {
                 self.depth -= 1
             }
@@ -101,7 +101,7 @@ priv TOMLSink: struct {
         }
 
         token: fn(^self, kind: Int, start: Int, end: Int) Never! {
-            t: DocumentToken.from_int(kind) ?? DocumentToken.Eof
+            t: DocumentToken.from_int(kind) !! DocumentToken.Eof
             if t == .Ws || t == .Comment -> return
             idx: self.nodes.len()
             self.nodes.push(TOMLNode{rule: -1, tok: kind, start: start, end: end, children: [Int]{}})
@@ -149,7 +149,7 @@ priv toml_error: fn(bytes: [U8], kind: EncodingErrorKind, offset: Int, path: Str
 
 priv slice_text: fn(bytes: [U8], start: Int, end: Int) -> String Never! {
     if start < 0 || end < start || end > bytes.len() -> return ""
-    String.from_bytes(bytes[start..<end]) ?? ""
+    String.from_bytes(bytes[start..<end]) !! ""
 }
 
 priv is_rule: fn(nodes: [TOMLNode], ni: Int, target: DocumentRule) -> Bool Never! {
@@ -195,7 +195,7 @@ parse_document_checked: fn(text: String, allow_duplicates: Bool) -> Dyn Encoding
         return Err(toml_error(bytes, .Syntax, err_off, "", err_msg))
     }
     if sink.nodes.len() == 0 -> return Ok(Dyn.object())
-    lower_cst(bytes, sink.nodes, allow_duplicates)?
+    lower_cst(bytes, sink.nodes, allow_duplicates)!
 }
 
 parse_document: fn(text: String, allow_duplicates: Bool) -> Dyn? Never! {
@@ -266,25 +266,25 @@ priv lower_cst: fn(bytes: [U8], nodes: [TOMLNode], allow_duplicates: Bool) -> Dy
         item: st.nodes[c].children[0]
         if is_rule(st.nodes, item, .ArrayHeader) {
             spot: spot_at(st.bytes, st.nodes[item].start)
-            keys: lower_dotted_key(st, find_rule(st.nodes, item, .DottedKey)) ?? return Err(err)
+            keys: lower_dotted_key(st, find_rule(st.nodes, item, .DottedKey)) !! return Err(err)
             st.root = ensure_array_path(st.root, keys, 0)
             record_defined(^st, keys, spot)
             current = keys
         } else if is_rule(st.nodes, item, .TableHeader) {
             spot: spot_at(st.bytes, st.nodes[item].start)
-            keys: lower_dotted_key(st, find_rule(st.nodes, item, .DottedKey)) ?? return Err(err)
+            keys: lower_dotted_key(st, find_rule(st.nodes, item, .DottedKey)) !! return Err(err)
             st.root = ensure_table_path(st.root, keys, 0)
             record_defined(^st, keys, spot)
             current = keys
         } else if is_rule(st.nodes, item, .Entry) {
             at: st.nodes[item].start
-            keys: lower_dotted_key(st, find_rule(st.nodes, item, .DottedKey)) ?? return Err(err)
+            keys: lower_dotted_key(st, find_rule(st.nodes, item, .DottedKey)) !! return Err(err)
             ^path: [String]{}
             loop k in current -> path.push(k.copy())
             loop k in keys -> path.push(k.copy())
-            _: define_path(^st, path, at) ?? return Err(err)
+            _: define_path(^st, path, at) !! return Err(err)
             val_node: find_rule(st.nodes, item, .Value)
-            v: lower_value_node(st, val_node) ?? return Err(err)
+            v: lower_value_node(st, val_node) !! return Err(err)
             st.root = put_path(st.root, path, 0, v)
         }
     }
@@ -295,7 +295,7 @@ priv lower_dotted_key: fn(st: TOMLState, ni: Int) -> [String] EncodingError! {
     ^keys: [String]{}
     loop c in st.nodes[ni].children {
         if !is_rule(st.nodes, c, .Key) -> skip
-        k: lower_key_node(st, c) ?? return Err(err)
+        k: lower_key_node(st, c) !! return Err(err)
         keys.push(k)
     }
     Ok(keys)
@@ -305,7 +305,7 @@ priv lower_key_node: fn(st: TOMLState, ni: Int) -> String EncodingError! {
     tok_node: st.nodes[ni].children[0]
     n: st.nodes[tok_node]
     raw_text: slice_text(st.bytes, n.start, n.end)
-    t: DocumentToken.from_int(n.tok) ?? DocumentToken.Eof
+    t: DocumentToken.from_int(n.tok) !! DocumentToken.Eof
     if t == .BasicStr {
         s: unescape_basic(raw_text) ?? return Err(toml_error(st.bytes, .Syntax, n.start, "", "invalid TOML basic string"))
         return Ok(s)
@@ -321,7 +321,7 @@ priv lower_value_node: fn(st: TOMLState, ni: Int) -> Dyn EncodingError! {
         ^cur: find_rule(st.nodes, child, .ListItem)
         loop cur >= 0 {
             vn: find_rule(st.nodes, cur, .Value)
-            v: lower_value_node(st, vn) ?? return Err(err)
+            v: lower_value_node(st, vn) !! return Err(err)
             items.push(v)
             cur = find_rule(st.nodes, cur, .ListItem)
         }
@@ -334,7 +334,7 @@ priv lower_value_node: fn(st: TOMLState, ni: Int) -> Dyn EncodingError! {
             if !is_rule(st.nodes, ec, .InlineEntry) -> skip
             kn: find_rule(st.nodes, ec, .Key)
             at: st.nodes[kn].start
-            name: lower_key_node(st, kn) ?? return Err(err)
+            name: lower_key_node(st, kn) !! return Err(err)
             if names.get(name) == .Val(first) {
                 if !st.allow_duplicates {
                     return Err(toml_error(st.bytes, .Syntax, at, name.copy(), "duplicate key `{name}` (first at line {first.line}, column {first.column})"))
@@ -343,13 +343,13 @@ priv lower_value_node: fn(st: TOMLState, ni: Int) -> Dyn EncodingError! {
                 names[name.copy()] = spot_at(st.bytes, at)
             }
             vn: find_rule(st.nodes, ec, .Value)
-            v: lower_value_node(st, vn) ?? return Err(err)
+            v: lower_value_node(st, vn) !! return Err(err)
             entries[name] = v
         }
         return Ok(entries)
     }
     raw_text: slice_text(st.bytes, n.start, n.end)
-    t: DocumentToken.from_int(n.tok) ?? DocumentToken.Eof
+    t: DocumentToken.from_int(n.tok) !! DocumentToken.Eof
     if t == {
         .BasicStr -> {
             s: unescape_basic(raw_text) ?? return Err(toml_error(st.bytes, .Syntax, n.start, "", "invalid TOML basic string"))
@@ -358,7 +358,7 @@ priv lower_value_node: fn(st: TOMLState, ni: Int) -> Dyn EncodingError! {
         .LiteralStr -> {
             raw: raw_text.bytes()
             if raw.len() < 2 -> return Err(toml_error(st.bytes, .Syntax, n.start, "", "unterminated literal string"))
-            s: String.from_bytes(raw[1..<raw.len() - 1]) ?? return Err(toml_error(st.bytes, .Syntax, n.start, "", "invalid UTF-8 in TOML string"))
+            s: String.from_bytes(raw[1..<raw.len() - 1]) !! return Err(toml_error(st.bytes, .Syntax, n.start, "", "invalid UTF-8 in TOML string"))
             Ok(Dyn.Text(s))
         }
         .Bool -> Ok(Dyn.Bool(raw_text == "true"))
@@ -414,7 +414,7 @@ priv unescape_basic: fn(quoted: String) -> String? Never! {
         }
         i += 1
     }
-    s: String.from_bytes(out) ?? return None
+    s: String.from_bytes(out) !! return None
     Val(s)
 }
 
@@ -424,7 +424,7 @@ priv lower_datetime_checked: fn(src: [U8], offset: Int, spelling: String) -> Dyn
         if normalized[10] == (U8{32}) || normalized[10] == (U8{116}) -> normalized[10] = U8{84}
         if normalized[normalized.len() - 1] == (U8{122}) -> normalized[normalized.len() - 1] = U8{90}
     }
-    token: String.from_bytes(normalized) ?? return Err(toml_error(src, .Syntax, offset, "", "invalid TOML date-time"))
+    token: String.from_bytes(normalized) !! return Err(toml_error(src, .Syntax, offset, "", "invalid TOML date-time"))
     raw: token.bytes()
     if raw.len() >= 28 && (raw[raw.len() - 9] == (U8{43}) || raw[raw.len() - 9] == (U8{45})) && raw[raw.len() - 6] == (U8{58}) && raw[raw.len() - 3] == (U8{58}) {
         return Err(toml_error(src, .Unsupported, offset, "", "date-time offsets with seconds are unsupported"))
@@ -448,7 +448,7 @@ priv remove_underscores: fn(text: String) -> String Never! {
     loop b in text.bytes() {
         if b != (U8{95}) -> out.push(b)
     }
-    String.from_bytes(out) ?? text
+    String.from_bytes(out) !! text
 }
 
 priv parse_radix_int: fn(text: String) -> Int? Never! {
@@ -708,7 +708,7 @@ priv number_tree: fn(clean: ^^String, value: Float) -> Dyn Never! {
     ^unsigned: clean.move()
     raw: unsigned.bytes()
     if raw.len() > 0 && raw[0] == (U8{43}) {
-        unsigned = String.from_bytes(raw[1..<raw.len()]) ?? panic("removing an ASCII prefix preserves UTF-8")
+        unsigned = String.from_bytes(raw[1..<raw.len()]) !! panic("removing an ASCII prefix preserves UTF-8")
     }
     if is_json_number_token(unsigned) -> return stream.typed_number(unsigned)
     shown: "{value}"

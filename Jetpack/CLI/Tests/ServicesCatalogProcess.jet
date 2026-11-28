@@ -16,7 +16,7 @@ use {
 // The catalog tool fixture under `<root>/bin`, one script per tool name.
 cli_test_install_catalog_tools: fn(root: String) -[FS]> {
     bin: files.join(root, "bin")
-    files.create_dir_all(bin) ?? panic("create catalog tool bin")
+    files.create_dir_all(bin) !! panic("create catalog tool bin")
     names: [String]{"initdb", "redis-server", "mysqld", "mariadb-install-db", "postgres", "mariadbd", "minio", "blackfire", "tideways-daemon", "nginx", "pg_isready", "redis-cli", "mysqladmin", "mariadb-admin", "curl"}
     loop name in names -> cli_test_write_script(files.join(bin, name), CLI_TEST_CATALOG_TOOL)
 }
@@ -30,11 +30,11 @@ cli_test_catalog_package_fixtures: fn(root: String, name: String) -[FS, Env]> St
     fixtures: files.join(root, "fixtures")
     output: files.join(root, "package-{package}")
     output_bin: files.join(output, "bin")
-    files.create_dir_all(fixtures) ?? panic("create catalog fixtures")
-    files.create_dir_all(output_bin) ?? panic("create catalog package bin")
+    files.create_dir_all(fixtures) !! panic("create catalog fixtures")
+    files.create_dir_all(output_bin) !! panic("create catalog package bin")
     tool_bin: files.join(root, "bin")
     if files.is_dir(tool_bin) {
-        loop entry in files.list_dir(tool_bin) ?? panic("list catalog tools") {
+        loop entry in files.list_dir(tool_bin) !! panic("list catalog tools") {
             cli_test_write_script(files.join(output_bin, entry.name), CLI_TEST_CATALOG_TOOL)
         }
     }
@@ -54,7 +54,7 @@ cli_test_catalog_package_fixtures: fn(root: String, name: String) -[FS, Env]> St
         ],
     )
     record: Dyn.Object(["drvPath": Dyn.Text("/nix/store/0fixture00000000000000000000-{package}.drv"), "outputs": Dyn.Object(["out": Dyn.Text(output.copy())]), "jetpackImport": jetpack_import])
-    files.write(files.join(fixtures, "jetpack-{package}.json"), cli_json_render(Dyn.Array([Dyn]{record}))) ?? panic("write catalog package fixture")
+    files.write(files.join(fixtures, "jetpack-{package}.json"), cli_json_render(Dyn.Array([Dyn]{record}))) !! panic("write catalog package fixture")
     fixtures
 }
 
@@ -88,7 +88,7 @@ cli_test_catalog_tool_env: fn(root: String, systemd_bin: String?) -> ShellEnv {
 // offline in `project` with its catalog package fixture, and the catalog
 // tools and fake systemd first on PATH.
 cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSystemd, name: String, port: Int) -[FS, Env, Exec]> ProcessSpec {
-    files.write(files.join(claim.project, "env.jet"), "env.dev: module {{ services: {{ {name}: {{ enable: true, ports: [{port}] }} }} }}\n") ?? panic("write catalog env.jet")
+    files.write(files.join(claim.project, "env.jet"), "env.dev: module {{ services: {{ {name}: {{ enable: true, ports: [{port}] }} }} }}\n") !! panic("write catalog env.jet")
     fixtures: cli_test_catalog_package_fixtures(tools, name)
     path: "{files.join(tools, "bin")}:{fake.path()}"
     cli_test_jetpack([String]{"services", "up", name, "--trust", "--offline", "--no-color"})
@@ -126,14 +126,14 @@ cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSyste
                 assert(files.is_file(files.join(data_dir, ".service-running")))
             }
             "nginx" -> {
-                ports: files.read(files.join(service_dir, "ports")) ?? panic("read nginx ports")
+                ports: files.read(files.join(service_dir, "ports")) !! panic("read nginx ports")
                 port: Int.parse(ports.lines().get(0) ?? "") ?? panic("nginx port is an integer")
-                config: files.read(files.join(data_dir, "nginx-{port}/conf/nginx.conf")) ?? panic("read nginx config")
+                config: files.read(files.join(data_dir, "nginx-{port}/conf/nginx.conf")) !! panic("read nginx config")
                 assert(config.contains("listen 127.0.0.1:{port};"))
             }
             else -> panic("unexpected catalog service {name}")
         }
-        files.write(files.join(service_dir, ".stopping"), "test\n") ?? panic("request supervisor stop")
+        files.write(files.join(service_dir, ".stopping"), "test\n") !! panic("request supervisor stop")
         receipt: supervisor.wait() ?? panic("wait for catalog supervisor")
         assert(receipt.success, "catalog worker failed: stdout={receipt.output} stderr={receipt.errors}")
         cli_test_wait_for_missing(files.join(service_dir, "pid"))
@@ -175,7 +175,7 @@ cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSyste
     assert(!files.exists(files.join(service_dir, "pid")))
     assert(!files.exists(files.join(service_dir, "ports")))
     assert(files.is_file(files.join(service_dir, "supervisor.error")))
-    lifecycle: files.read(files.join(service_dir, "lifecycle")) ?? panic("read lifecycle")
+    lifecycle: files.read(files.join(service_dir, "lifecycle")) !! panic("read lifecycle")
     assert(lifecycle.contains("phase=failed"), lifecycle)
     assert(lifecycle.contains("recovery=startup-failed"), lifecycle)
     blocker.drop("the blocking listener is released once the worker has failed")
@@ -190,7 +190,7 @@ cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSyste
     claim: ServicesClaim.new("postgres-init-failure")
     tools: files.tmpdir("jet-postgres-init-failure-tools-") ?? panic("claim tool scratch")
     cli_test_install_catalog_tools(tools)
-    files.remove(files.join(tools, "bin/initdb")) ?? panic("remove initdb")
+    files.remove(files.join(tools, "bin/initdb")) !! panic("remove initdb")
     fake: claim.fake ?? panic("Linux claims install the fake systemd")
     receipt: cli_test_catalog_worker(claim, tools, fake, "postgres", 0).run() ?? panic("run postgres worker")
     service_dir: claim.service_dir("postgres")
@@ -198,7 +198,7 @@ cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSyste
     assert(!files.exists(files.join(service_dir, "pid")))
     assert(!files.exists(files.join(service_dir, "ports")))
     assert(files.is_file(files.join(service_dir, "supervisor.error")))
-    lifecycle: files.read(files.join(service_dir, "lifecycle")) ?? panic("read lifecycle")
+    lifecycle: files.read(files.join(service_dir, "lifecycle")) !! panic("read lifecycle")
     assert(lifecycle.contains("phase=failed"), lifecycle)
     assert(lifecycle.contains("recovery=startup-failed"), lifecycle)
     cli_test_remove_catalog_tools(tools)

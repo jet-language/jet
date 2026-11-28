@@ -16,13 +16,13 @@ store_broker_test_configure: fn(roots: HangarRoots) -> SharedStoreConfig Never! 
     config: SharedStoreConfig{socket: files.join(base, "broker.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
     directories: [String]{base, config.shared_root, files.dirname(config.trust_key), config.grants}
     loop directory in directories {
-        files.create_dir_all(directory) ?? panic("broker directory")
+        files.create_dir_all(directory) !! panic("broker directory")
         files.set_mode(directory, 0o700) ?? panic("broker directory mode")
     }
-    files.write(config.trust_key, store_test_repeat("k", 32)) ?? panic("trust key")
+    files.write(config.trust_key, store_test_repeat("k", 32)) !! panic("trust key")
     files.set_mode(config.trust_key, 0o600) ?? panic("trust key mode")
     config_path: files.join(base, "config")
-    files.write(config_path, store_broker_render_config(config) ?? panic("render config")) ?? panic("config")
+    files.write(config_path, store_broker_render_config(config) !! panic("render config")) ?? panic("config")
     files.set_mode(config_path, 0o600) ?? panic("config mode")
     config
 }
@@ -60,7 +60,7 @@ store_broker_test_serve_result: fn(verification: StoreVerification, listener: Un
 }
 
 store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
-    (files.listdir(files.join(shared_root, ".incoming")) ?? panic("incoming")).len() == 0
+    (files.listdir(files.join(shared_root, ".incoming")) !! panic("incoming")).len() == 0
 }
 
 #Test("store broker write request round trips through bounded parser") {
@@ -113,7 +113,7 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
 
 #Test("store broker configured paths must stay inside the installed boundary") {
     roots: store_test_temp_roots()
-    files.create_dir_all(files.join(roots.root, STORE_BROKER_SHARED_DIR)) ?? panic("shared dir")
+    files.create_dir_all(files.join(roots.root, STORE_BROKER_SHARED_DIR)) !! panic("shared dir")
     base: files.canonicalize(files.join(roots.root, STORE_BROKER_SHARED_DIR)) ?? panic("canonical base")
     config: SharedStoreConfig{socket: files.join(roots.root, "outside.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
     layout: store_broker_user_layout(roots)
@@ -128,17 +128,17 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
     roots: store_test_temp_roots()
     base: files.join(roots.root, STORE_BROKER_SHARED_DIR)
     grants: files.join(base, "users")
-    files.create_dir_all(files.join(base, "root")) ?? panic("shared root")
-    files.create_dir_all(grants) ?? panic("grants")
+    files.create_dir_all(files.join(base, "root")) !! panic("shared root")
+    files.create_dir_all(grants) !! panic("grants")
     config: SharedStoreConfig{socket: files.join(base, "broker.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust.key"), grants: grants}
     uid: 4242424
     binding: store_broker_test_binding()
     assert(store_broker_authorize_peer(config, uid, false, None, None) == .Err(_))
-    files.write(files.join(grants, "{uid}"), "jet-shared-store-grant-v2\nread\n") ?? panic("read grant")
+    files.write(files.join(grants, "{uid}"), "jet-shared-store-grant-v2\nread\n") !! panic("read grant")
     assert(store_broker_authorize_peer(config, uid, false, None, None) == .Ok(_))
     assert(store_broker_authorize_peer(config, uid, true, Val(binding), Val("abc")) == .Err(_))
     expires: store_broker_now_secs() + STORE_BROKER_GRANT_TTL_SECS
-    files.write(files.join(grants, "{uid}"), "jet-shared-store-grant-v2\nread\nwrite\nexpires={expires}\ncredential=abc\nsource=source\nbuilder=builder\naction=action\noutput=output\nplatform=platform\nsandbox=sandbox\npolicy=policy\n") ?? panic("write grant")
+    files.write(files.join(grants, "{uid}"), "jet-shared-store-grant-v2\nread\nwrite\nexpires={expires}\ncredential=abc\nsource=source\nbuilder=builder\naction=action\noutput=output\nplatform=platform\nsandbox=sandbox\npolicy=policy\n") !! panic("write grant")
     assert(store_broker_authorize_peer(config, uid, true, Val(binding), Val("abc")) == .Ok(_))
     store_test_drop_roots(roots)
 }
@@ -167,13 +167,13 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
     grants: files.join(roots.root, "users")
     shared: files.join(roots.root, "root")
     fixture_dirs: [String]{trust, grants, shared}
-    loop directory in fixture_dirs -> files.create_dir_all(directory) ?? panic("unit fixture dir")
-    files.write(files.join(trust, "hangar.key"), store_test_repeat("k", 32)) ?? panic("key")
+    loop directory in fixture_dirs -> files.create_dir_all(directory) !! panic("unit fixture dir")
+    files.write(files.join(trust, "hangar.key"), store_test_repeat("k", 32)) !! panic("key")
     config: SharedStoreConfig{socket: files.join(roots.root, "broker.sock"), shared_root: shared, trust_key: files.join(trust, "hangar.key"), grants: grants}
     service_path: files.join(roots.root, "jet-shared-store.service")
     socket_path: files.join(roots.root, "jet-shared-store.socket")
-    files.write(service_path, store_broker_admin_service_unit_text(sys.executable(), config)) ?? panic("service unit")
-    files.write(socket_path, "[Unit]\nDescription=Jet shared-store broker socket\n\n[Socket]\nListenStream={config.socket}\nSocketMode=0666\nDirectoryMode=0755\nRemoveOnStop=yes\n") ?? panic("socket unit")
+    files.write(service_path, store_broker_admin_service_unit_text(sys.executable(), config)) !! panic("service unit")
+    files.write(socket_path, "[Unit]\nDescription=Jet shared-store broker socket\n\n[Socket]\nListenStream={config.socket}\nSocketMode=0666\nDirectoryMode=0755\nRemoveOnStop=yes\n") !! panic("socket unit")
     receipt: process.cmd([String]{"systemd-analyze", "verify", service_path, socket_path}).run() ?? panic("systemd-analyze is required for the broker unit proof")
     assert(receipt.success)
     store_test_drop_roots(roots)
@@ -182,11 +182,11 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
 #Test("store broker stale incoming cleanup removes old stages and rejects symlinks") {
     roots: store_test_temp_roots()
     incoming: files.join(roots.root, "incoming")
-    files.create_dir_all(files.join(incoming, "old-stage")) ?? panic("old stage")
-    files.create_dir_all(files.join(incoming, "fresh-stage")) ?? panic("fresh stage")
+    files.create_dir_all(files.join(incoming, "old-stage")) !! panic("old stage")
+    files.create_dir_all(files.join(incoming, "fresh-stage")) !! panic("fresh stage")
     now: store_broker_now_secs()
-    files.write(files.join(files.join(incoming, "old-stage"), STORE_BROKER_STAGE_MARKER), "{now - STORE_BROKER_INCOMING_STALE_AFTER_SECS - 1}") ?? panic("old marker")
-    files.write(files.join(files.join(incoming, "fresh-stage"), STORE_BROKER_STAGE_MARKER), "{now}") ?? panic("fresh marker")
+    files.write(files.join(files.join(incoming, "old-stage"), STORE_BROKER_STAGE_MARKER), "{now - STORE_BROKER_INCOMING_STALE_AFTER_SECS - 1}") !! panic("old marker")
+    files.write(files.join(files.join(incoming, "fresh-stage"), STORE_BROKER_STAGE_MARKER), "{now}") !! panic("fresh marker")
     assert_eq(store_broker_sweep_stale_incoming_at(incoming, now) ?? panic("sweep"), 1)
     assert(!files.exists(files.join(incoming, "old-stage")))
     assert(files.exists(files.join(incoming, "fresh-stage")))
@@ -199,15 +199,15 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
     ^verification: StoreVerification.new()
     roots: store_test_temp_roots()
     source: files.join(roots.root, "source")
-    files.create_dir_all(source) ?? panic("source")
-    files.write(files.join(source, "payload"), "broker payload\n") ?? panic("payload")
+    files.create_dir_all(source) !! panic("source")
+    files.write(files.join(source, "payload"), "broker payload\n") !! panic("payload")
     local: HangarRoots.at(roots.root)
     entry: (store_ingest_tree(verification, local, store_broker_test_request("broker-demo", "broker-demo@local", source, "broker promotion test")) ?? panic("ingest")).entry
     archive: store_export_unsigned_archive(verification, local, entry.id, true) ?? panic("export")
     shared_root: files.join(roots.root, "shared")
     config: SharedStoreConfig{socket: files.join(roots.root, "broker.sock"), shared_root: shared_root, trust_key: files.join(roots.root, "trust/hangar.key"), grants: files.join(roots.root, "users")}
     key_path: files.join(roots.root, "broker-key")
-    files.write(key_path, store_test_repeat("k", 32)) ?? panic("key")
+    files.write(key_path, store_test_repeat("k", 32)) !! panic("key")
     binding: store_broker_provenance_binding_for_entry(entry) ?? panic("binding")
     shared: HangarRoots.at(shared_root)
     store_broker_promote_staged_archive(verification, shared, config, key_path, archive, binding) ?? panic("promote")
@@ -233,8 +233,8 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
     roots: store_test_temp_roots()
     local: HangarRoots.at(files.join(roots.root, "l"))
     source: files.join(roots.root, "s")
-    files.create_dir_all(source) ?? panic("source")
-    files.write(files.join(source, "payload"), "socket protocol payload\n") ?? panic("payload")
+    files.create_dir_all(source) !! panic("source")
+    files.write(files.join(source, "payload"), "socket protocol payload\n") !! panic("payload")
     entry: (store_ingest_tree(verification, local, store_broker_test_request("socket-demo", "socket-demo@local", source, "socket protocol test")) ?? panic("ingest")).entry
     archive: store_export_unsigned_archive(verification, local, entry.id, true) ?? panic("export")
     config: store_broker_test_configure(local)
@@ -300,11 +300,11 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
     roots: store_test_temp_roots()
     repo: files.join(roots.root, "repo")
     package: files.join(repo, "pkgs/hello")
-    files.create_dir_all(files.join(package, "bin")) ?? panic("package")
-    files.write(files.join(package, "hello.jet"), "hello: module {{ }}\n") ?? panic("hello.jet")
-    files.write(files.join(repo, "package.jet"), "name: \"fixture\"\nversion: \"0.1.0\"\npackages: {{ hello: executable }}\n") ?? panic("package.jet")
+    files.create_dir_all(files.join(package, "bin")) !! panic("package")
+    files.write(files.join(package, "hello.jet"), "hello: module {{ }}\n") !! panic("hello.jet")
+    files.write(files.join(repo, "package.jet"), "name: \"fixture\"\nversion: \"0.1.0\"\npackages: {{ hello: executable }}\n") !! panic("package.jet")
     executable: files.join(package, "bin/hello")
-    files.write(executable, "#!/bin/sh\necho broker-realize\n") ?? panic("hello")
+    files.write(executable, "#!/bin/sh\necho broker-realize\n") !! panic("hello")
     files.set_mode(executable, 0o755) ?? panic("chmod")
     table: SourceTable.from_decls([NamedSourceDecl]{NamedSourceDecl{name: "mine", upstream: "path:{repo}", via: ProviderKind.Core}})
     spec: RefSpec.classify_in("hello@mine", table) ?? panic("classify")
@@ -323,7 +323,7 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
     realized: store_realize_verified(verification, local, store_broker_test_ctx(local), RealizeRequest.Package{spec: spec, table: table}) ?? panic("realize")
     assert(realized.source_state() == SourceState.Built)
     broker.join() ?? panic("broker task")
-    files.remove(config.socket) ?? panic("remove socket")
+    files.remove(config.socket) !! panic("remove socket")
 
     shared: HangarRoots.at(config.shared_root)
     published: store_find_by_reference(verification, shared, "hello@mine") ?? panic("published")
@@ -344,7 +344,7 @@ store_broker_test_incoming_empty: fn(shared_root: String) -> Bool Never! {
     assert(reused.source_state() == SourceState.Cached)
     assert_eq(reused.metadata().envelope.output_hash, published.envelope.output_hash)
     reader_broker.join() ?? panic("broker task")
-    files.remove(reader_config.socket) ?? panic("remove socket")
+    files.remove(reader_config.socket) !! panic("remove socket")
 
     // An unauthorized read fails closed before provider realization.
     denied: HangarRoots.at(files.join(roots.root, "denied"))
@@ -439,7 +439,7 @@ store_broker_test_ctx: fn(roots: HangarRoots) -> ProviderCtx Never! {
     loop deep.len() < 200 -> deep = files.join(deep, "a-deep-jetpack-root-segment")
     layout: store_broker_user_layout(HangarRoots.at(deep)) ?? panic("layout")
     assert(layout.socket.len() > 200, "the socket path must exceed sockaddr_un: {layout.socket}")
-    files.create_dir_all(layout.base) ?? panic("broker directory")
+    files.create_dir_all(layout.base) !! panic("broker directory")
     listener: net.unix_listen(layout.socket) ?? panic("listen")
     assert(files.exists(layout.socket), "the socket is bound at its own path")
     accepting: task { net.unix_accept(listener) }

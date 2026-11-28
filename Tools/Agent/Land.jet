@@ -310,7 +310,7 @@ run: fn() {
     if args.len() == 0 -> usage()
     // Every git call names its index itself; an index inherited from the
     // caller would point the checkout's own commands at someone else's.
-    sys.unset("GIT_INDEX_FILE") ?? false
+    sys.unset("GIT_INDEX_FILE") !! false
     rest: args[1..<args.len()]
     code: if args[0] == {
         "land" -> land_main(rest)
@@ -345,7 +345,7 @@ Ran: struct {
 run_in: fn(dir: String, argv: [String], index: String) -[Exec, Time.Wait]> Ran Never! {
     ^spec: process.cmd(argv).cwd(dir).output_limit(268435456)
     if index != "" -> spec = spec.env("GIT_INDEX_FILE", index)
-    receipt: spec.run() ?? return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
+    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
     code: if receipt.signal == .Val(_) -> 128 else -> receipt.code
     Ran{code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
@@ -373,11 +373,11 @@ first_line: fn(ran: Ran) -> String Never! {
 // command name); "jet" when neither names one.
 jet_binary: fn() -[Env, FS]> String Never! {
     named: process.env_nonempty("JET") ?? "jet"
-    if named.contains("/") -> return files.canonicalize(named) ?? named.copy()
+    if named.contains("/") -> return files.canonicalize(named) !! named.copy()
     loop dir in (process.env_nonempty("PATH") ?? "").split(":") {
         if dir == "" -> skip
         candidate: files.join(dir, named)
-        if files.is_file(candidate) -> return files.canonicalize(candidate) ?? candidate.copy()
+        if files.is_file(candidate) -> return files.canonicalize(candidate) !! candidate.copy()
     }
     named.copy()
 }
@@ -389,7 +389,7 @@ jet_binary: fn() -[Env, FS]> String Never! {
 // `fallback`; an empty value is unset. A file sys.env_file refuses leaves the
 // environment's.
 root: fn(name: String, fallback: String) -[Env, FS]> String Never! {
-    vars: sys.env_file("{sys.config_dir() ?? ""}/jet/env") ?? sys.environment()
+    vars: sys.env_file("{sys.config_dir() ?? ""}/jet/env") !! sys.environment()
     value: vars.get(name) ?? ""
     if value != "" -> value.copy() else -> fallback.copy()
 }
@@ -402,13 +402,13 @@ run_root: fn() -[Env, FS]> String Never! { roots.value("JET_RUN_ROOT") }
 
 // The top of the checkout the command runs in, "" outside one.
 checkout_top: fn() -[Exec, FS, Env, Time.Wait]> String Never! {
-    here: files.cwd() ?? return ""
+    here: files.cwd() !! return ""
     top: git(here, [String]{"rev-parse", "--show-toplevel"})
     if top.code != 0 -> return ""
     top.output.trim()
 }
 
-absolute: fn(path: String) -[FS, Env]> String Never! { files.absolute(path) ?? path.copy() }
+absolute: fn(path: String) -[FS, Env]> String Never! { files.absolute(path) !! path.copy() }
 
 // --- patches ----------------------------------------------------------------
 
@@ -514,7 +514,7 @@ land_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
         return 2
     }
     if copy_dir == "" -> return land(source, pairs)
-    target: scratch_copy(source, copy_dir) ?? {
+    target: scratch_copy(source, copy_dir) !! {
         term.eprint("land: {err.message}")
         return 2
     }
@@ -566,7 +566,7 @@ land: fn(dir: String, pairs: [Pair]) -[Exec, Env, FS, IO, Time.Wait]> Int Never!
         term.eprint("land: the check failed; the worktree is back at {pre.slice(0..<10)} and nothing was committed")
         return 5
     }
-    landed: commit_stack(dir, pre, pairs) ?? {
+    landed: commit_stack(dir, pre, pairs) !! {
         revert(dir, applied)
         term.eprint("land: {err.message}; the worktree is back at {pre.slice(0..<10)} and HEAD did not move")
         return 6
@@ -609,7 +609,7 @@ check: fn(dir: String, touched: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool 
     }
     if compiler -> targets = [String]{""}
     if targets.len() == 0 {
-        receipt: process.cmd([String]{jet, "Tools/Agent/ScriptPairing.jet", "--check"}).cwd(dir).env("JET_TOOLCHAIN_ROOT", dir).run() ?? {
+        receipt: process.cmd([String]{jet, "Tools/Agent/ScriptPairing.jet", "--check"}).cwd(dir).env("JET_TOOLCHAIN_ROOT", dir).run() !! {
             term.eprint("check: cannot run {jet}: {err}")
             return false
         }
@@ -626,7 +626,7 @@ check: fn(dir: String, touched: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool 
         ^argv: [String]{jet.copy(), "Tools/Agent/LaneCheck.jet"}
         if target != "" -> argv.push(target.copy())
         label: if target == "" -> "the compiler" else -> target.copy()
-        receipt: process.cmd(argv).cwd(dir).env("JET", jet).env("JET_TOOLCHAIN_ROOT", dir).output_limit(268435456).run() ?? {
+        receipt: process.cmd(argv).cwd(dir).env("JET", jet).env("JET_TOOLCHAIN_ROOT", dir).output_limit(268435456).run() !! {
             term.eprint("check: cannot run {jet}: {err}")
             return false
         }
@@ -647,7 +647,7 @@ check: fn(dir: String, touched: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool 
 commit_stack: fn(dir: String, pre: String, pairs: [Pair]) -[Exec, Env, FS, Time.Wait]> [String] LandError! {
     index_path: git(dir, [String]{"rev-parse", "--git-path", "land-index"}).output.trim()
     index: if index_path.starts_with("/") -> index_path.copy() else -> files.join(dir, index_path)
-    files.remove(index) ?? ()
+    files.remove(index) !! ()
     ^tip: pre.copy()
     ^landed: [String]{}
     ^failure: ""
@@ -683,7 +683,7 @@ commit_stack: fn(dir: String, pre: String, pairs: [Pair]) -[Exec, Env, FS, Time.
             failure = "the commits do not match the checked worktree"
         }
     }
-    files.remove(index) ?? ()
+    files.remove(index) !! ()
     if failure != "" -> return Err(LandError{message: failure})
     moved: git(dir, [String]{"update-ref", "-m", "land: {pairs.len()} commit(s) on {pre.slice(0..<10)}", "HEAD", tip, pre})
     if moved.code != 0 {
@@ -724,7 +724,7 @@ queue_main: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int Never! {
         return 1
     }
     queue: "{run_root()}/land-queue"
-    files.create_dir_all("{queue}/taken") ?? {
+    files.create_dir_all("{queue}/taken") !! {
         term.eprint("NOT QUEUED: cannot create {queue}: {err}")
         return 2
     }
@@ -741,15 +741,15 @@ queue_main: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int Never! {
             start += 1
             name = "{start + at}-{lane}{suffix}"
         }
-        ^writer: files.create("{queue}/{name}.job", if_exists: .Refuse) ?? {
+        ^writer: files.create("{queue}/{name}.job", if_exists: .Refuse) !! {
             term.eprint("NOT QUEUED: cannot create {queue}/{name}.job: {err}")
             return 2
         }
-        writer.write_bytes("{lane}\t{base}.msg\t{base}.patch\n".bytes()) ?? {
+        writer.write_bytes("{lane}\t{base}.msg\t{base}.patch\n".bytes()) !! {
             term.eprint("NOT QUEUED: cannot write {queue}/{name}.job: {err}")
             return 2
         }
-        writer.fsync() ?? ()
+        writer.fsync() !! ()
         print("queued {name}")
     }
     0
@@ -765,7 +765,7 @@ pareto_refusal: fn(lane: String, bases: [String]) -[Env, FS]> String Never! {
         }
     }
     loop base in bases {
-        message: files.read("{base}.msg") ?? ""
+        message: files.read("{base}.msg") !! ""
         wall: tagged_seconds(message, "PARETO:")
         ^stage: false
         loop line in message.lines() {
@@ -807,7 +807,7 @@ tagged_seconds: fn(message: String, marker: String) -> Float? Never! {
                 skip
             }
         }
-        return Val(Float.parse(number) ?? 0.0)
+        return Val(Float.parse(number) !! 0.0)
     }
     None
 }
@@ -817,9 +817,9 @@ tagged_seconds: fn(message: String, marker: String) -> Float? Never! {
 // `FAIL <patch>: <reason>` for each.
 stack_applies: fn(worktree: String, bases: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool Never! {
     scratch: run_root()
-    files.create_dir_all(scratch) ?? ()
+    files.create_dir_all(scratch) !! ()
     index: "{scratch}/stackidx.{sys.pid()}"
-    files.remove(index) ?? ()
+    files.remove(index) !! ()
     ^clean: true
     read: git_index(worktree, index, [String]{"read-tree", "HEAD"})
     if read.code != 0 {
@@ -836,7 +836,7 @@ stack_applies: fn(worktree: String, bases: [String]) -[Exec, Env, FS, IO, Time.W
         clean = false
         print("FAIL {name}: {first_line(applied)}")
     }
-    files.remove(index) ?? ()
+    files.remove(index) !! ()
     clean
 }
 
@@ -862,7 +862,7 @@ compiler_packages_run: fn(tree: String, args: [String]) -[Exec, Env, FS, Time.Wa
 
 // The compiler's source identity of `tree`: `<binary>@<version>#<sha256>`.
 compiler_source_identity: fn(tree: String) -[Exec, Env, FS, Time.Wait]> String LandError! {
-    rows: compiler_packages_run(tree, [String]{"identity"}) ?? return Err(err)
+    rows: compiler_packages_run(tree, [String]{"identity"}) !! return Err(err)
     if rows.len() != 1 {
         return Err(LandError{message: "Tools/Agent/CompilerPackages.jet identity on {tree} printed {rows.len()} lines"})
     }
@@ -871,7 +871,7 @@ compiler_source_identity: fn(tree: String) -[Exec, Env, FS, Time.Wait]> String L
 
 // The repo-relative directories of the compiler's packages in `tree`.
 compiler_package_dirs: fn(tree: String) -[Exec, Env, FS, Time.Wait]> [String] LandError! {
-    rows: compiler_packages_run(tree, [String]{"packages"}) ?? return Err(err)
+    rows: compiler_packages_run(tree, [String]{"packages"}) !! return Err(err)
     ^dirs: [String]{}
     loop row in rows -> dirs.push(row.partition("\t").tail.copy())
     dirs
@@ -882,7 +882,7 @@ compiler_input_paths: fn(tree: String, paths: [String]) -[Exec, Env, FS, Time.Wa
     if paths.len() == 0 -> return Ok([String]{})
     ^args: [String]{"select"}
     args.extend(paths.copy())  // copy: the caller keeps its paths
-    compiler_packages_run(tree, args)?
+    compiler_packages_run(tree, args)!
 }
 
 // The relative `path` from the repo-relative `directory`, normalized; ""
@@ -938,27 +938,27 @@ run_logged: fn(dir: String, argv: [String], env: [Setting], log: String) -[Exec,
 run_spec: fn(base: ^^ProcessSpec, program: String, dir: String, env: [Setting], log: String) -[Exec, FS, Time.Wait]> Int Never! {
     ^spec: base.cwd(dir).output_limit(1073741824)
     loop setting in env -> spec = spec.env(setting.name, setting.value)
-    results: process.run_all([ProcessSpec]{spec}, 1) ?? {
-        files.write("{log}.out", "") ?? ()
-        files.write("{log}.err", "{program} cannot start: {err}\n") ?? ()
+    results: process.run_all([ProcessSpec]{spec}, 1) !! {
+        files.write("{log}.out", "") !! ()
+        files.write("{log}.err", "{program} cannot start: {err}\n") !! ()
         return 127
     }
     if results[0] == {
         .Ok(receipt) -> {
-            files.write("{log}.out", receipt.output) ?? ()
-            files.write("{log}.err", receipt.errors) ?? ()
+            files.write("{log}.out", receipt.output) !! ()
+            files.write("{log}.err", receipt.errors) !! ()
             if receipt.timed_out -> return 124
             if receipt.signal == .Val(number) -> return 128 + number
             receipt.code
         }
         .Err(error) -> {
-            files.write("{log}.out", "") ?? ()
+            files.write("{log}.out", "") !! ()
             stopped: if error == {
                 .ResourceLimit(_) -> 125
                 .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .AlreadyExists(_) | .Unsupported(_) -> 127
             }
             what: if stopped == 125 -> "stopped at its memory cap" else -> "cannot start"
-            files.write("{log}.err", "{program} {what}: {error}\n") ?? ()
+            files.write("{log}.err", "{program} {what}: {error}\n") !! ()
             stopped
         }
     }
@@ -971,7 +971,7 @@ compile_env: fn(identity: String, tree: String) -> [Setting] Never! {
 
 // COMMIT of the checkout `repo` (only `paths` when there are any) unpacked into `dir`.
 export_tree: fn(repo: String, commit: String, dir: String, paths: [String]) -[Exec, FS, Time.Wait]> LandError! {
-    files.create_dir_all(dir) ?? return Err(LandError{message: "`{dir}` cannot be created: {err}"})
+    files.create_dir_all(dir) !! return Err(LandError{message: "`{dir}` cannot be created: {err}"})
     archive: "{dir}.tar"
     ^argv: [String]{"archive", "--format=tar", "-o", archive, commit}
     if paths.len() > 0 {
@@ -980,11 +980,11 @@ export_tree: fn(repo: String, commit: String, dir: String, paths: [String]) -[Ex
     }
     made: git(repo, argv)
     if made.code != 0 {
-        files.remove(archive) ?? ()
+        files.remove(archive) !! ()
         return Err(LandError{message: "git archive {commit} failed: {first_line(made)}"})
     }
     unpacked: run_in(dir, [String]{"tar", "-x", "-f", archive, "-C", dir}, "")
-    files.remove(archive) ?? ()
+    files.remove(archive) !! ()
     if unpacked.code != 0 {
         return Err(LandError{message: "unpacking {commit} failed: {first_line(unpacked)}"})
     }
@@ -1004,7 +1004,7 @@ git_view: fn(repo: String, commit: String, dir: String) -[Exec, FS, Time.Wait]> 
     if made.code != 0 {
         return Err(LandError{message: "git init in {dir} failed: {first_line(made)}"})
     }
-    files.write("{dir}/.git/objects/info/alternates", "{common.output.trim()}/objects\n") ?? return Err(LandError{message: "the snapshot's alternates cannot be written: {err}"})
+    files.write("{dir}/.git/objects/info/alternates", "{common.output.trim()}/objects\n") !! return Err(LandError{message: "the snapshot's alternates cannot be written: {err}"})
     indexed: git(dir, [String]{"read-tree", commit})
     if indexed.code != 0 {
         return Err(LandError{message: "git read-tree {commit} in {dir} failed: {first_line(indexed)}"})
@@ -1023,10 +1023,10 @@ dev_worktree: fn() -[Exec, Env, FS, Time.Wait]> String Never! {
 // The seed compiler's directory: $JET_SEED, else the current seed.
 seed_dir: fn() -[Env, FS]> String Never! {
     named: roots.value("JET_SEED")
-    files.canonicalize(named) ?? named.copy()
+    files.canonicalize(named) !! named.copy()
 }
 
-read_identity: fn(dir: String) -[FS]> String Never! { (files.read("{dir}/IDENTITY") ?? "").trim() }
+read_identity: fn(dir: String) -[FS]> String Never! { (files.read("{dir}/IDENTITY") !! "").trim() }
 
 // At most `limit` characters of `text`.
 clip: fn(text: String, limit: Int) -> String Never! {
@@ -1096,21 +1096,21 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
         return 2
     }
     r14: "{scratch_root()}/discovery/r14"
-    files.create_dir_all(r14) ?? {
+    files.create_dir_all(r14) !! {
         print("census: `{r14}` cannot be created: {err}")
         return 2
     }
     // One census at a time owns the snapshot; `publish latest` and
     // `Tools/Agent/Chain.jet seed-published` read the census output beside it.
-    _held: files.lock("{r14}/census-snap.lock") ?? {
+    _held: files.lock("{r14}/census-snap.lock") !! {
         print("census: the snapshot lock cannot be taken: {err}")
         return 2
     }
     snap: "{r14}/snap"
     out: "{r14}/census"
-    files.remove_all(snap) ?? ()
-    files.remove_all(out) ?? ()
-    files.create_dir_all(out) ?? {
+    files.remove_all(snap) !! ()
+    files.remove_all(out) !! ()
+    files.create_dir_all(out) !! {
         print("census: `{out}` cannot be created: {err}")
         return 2
     }
@@ -1126,11 +1126,11 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
         return 2
     }
     head: parsed.output.trim()
-    export_tree(worktree, head, snap, [String]{}) ?? {
+    export_tree(worktree, head, snap, [String]{}) !! {
         print("EXPORT FAILED: {err.message}")
         return 2
     }
-    git_view(worktree, head, snap) ?? {
+    git_view(worktree, head, snap) !! {
         print("EXPORT FAILED: {err.message}")
         return 2
     }
@@ -1138,21 +1138,21 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
         source: files.join(worktree, path)
         target: files.join(snap, path)
         if !files.exists(source) {
-            files.remove(target) ?? ()
+            files.remove(target) !! ()
             skip
         }
-        files.create_dir_all(files.dirname(target)) ?? ()
-        files.copy(source, target) ?? {
+        files.create_dir_all(files.dirname(target)) !! ()
+        files.copy(source, target) !! {
             print("EXPORT FAILED: {path}: {err}")
             return 2
         }
     }
     // The receipt's key: the snapshot's source identity before any pass writes into it.
-    source_identity: compiler_source_identity(snap) ?? {
+    source_identity: compiler_source_identity(snap) !! {
         print("SOURCE IDENTITY FAILED: {err.message}")
         return 2
     }
-    package_dirs: compiler_package_dirs(snap) ?? [String]{}
+    package_dirs: compiler_package_dirs(snap) !! [String]{}
     seed_jet: "{compiler_dir}/jet"
     ^runs: [PassRun]{}
 
@@ -1160,12 +1160,12 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
     // lowers, behind the dev shell (Tools/Agent/JetEnv.jet), at `basic` as
     // the chain stages do (Chain.jet build_stage). The check reads no build
     // output, so it runs beside it.
-    files.remove_all("{snap}/Compiler/JetCLI/.jet/build") ?? ()
+    files.remove_all("{snap}/Compiler/JetCLI/.jet/build") !! ()
     task.group phase_a(limit: 2) {
         checking: task compile_pass("check", snap, out, CHECK_MEMORY, 0, [String]{seed_jet, "check", "--threads", "12", "Compiler/JetCLI"}, identity, package_dirs, 21)
         building: task build_pass(passes, worktree, head, snap, out, seed_jet, identity, package_dirs, named)
-        runs.push(checking.join() ?? lost_pass("check"))
-        runs.push(building.join() ?? lost_pass("build"))
+        runs.push(checking.join() !! lost_pass("check"))
+        runs.push(building.join() !! lost_pass("build"))
     }
 
     // The runtime pack beside the built jet. The guards judge the snapshot
@@ -1176,7 +1176,7 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
     // seed, so the census still lists every guard the snapshot breaks.
     self_jet: "{snap}/Compiler/JetCLI/.jet/build/jet"
     built: passes.build && pass_clean(runs, "build")
-    native_key: if built -> (files.read("{snap}/Compiler/JetCLI/.jet/build/jet-runtime/native.key") ?? "").trim() else -> ""
+    native_key: if built -> (files.read("{snap}/Compiler/JetCLI/.jet/build/jet-runtime/native.key") !! "").trim() else -> ""
     if native_key == "" {
         if built {
             runs.push(PassRun{name: "runtime-pack", rc: 1, seconds: 0, peak: 0, note: "", lines: [String]{"runtime rc=1 (the build made no runtime pack beside {self_jet})"}})
@@ -1198,10 +1198,10 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
             // Every Core body, called or not, whatever the self-check finds.
             core_checking: task compile_pass("selfcheck-core", snap, out, CORE_MEMORY, 1200, [String]{self_jet, "check", "--threads", "12", "Core"}, identity, package_dirs, 11)
             runs.extend(area_runs(snap, out, r14, self_jet, identity, named))
-            runs.push(self_checking.join() ?? lost_pass("selfcheck"))
-            runs.push(core_checking.join() ?? lost_pass("selfcheck-core"))
+            runs.push(self_checking.join() !! lost_pass("selfcheck"))
+            runs.push(core_checking.join() !! lost_pass("selfcheck-core"))
         }
-        runs.push(guarding.join() ?? lost_pass("guards"))
+        runs.push(guarding.join() !! lost_pass("guards"))
     }
     if !passes.selfcheck -> return census_finish(runs, out)
     // Core's #Tests after the self-checks, so their scopes never stack on them.
@@ -1211,7 +1211,7 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
     // clean (#6763); it lists them all, and gate refuses one that does not.
     rows: receipt_rows(runs)
     if code != 0 || !RECEIPT_PASSES.all(fn(name) { pass_clean(runs, name) }) -> return code
-    written: write_receipt(source_identity, read_identity(compiler_dir), head, named, rows, receipt_dir()) ?? {
+    written: write_receipt(source_identity, read_identity(compiler_dir), head, named, rows, receipt_dir()) !! {
         print("census: the preflight receipt cannot be written: {err.message}")
         return 2
     }
@@ -1269,7 +1269,7 @@ lane_check_pass: fn(snap: String, out: String, self_jet: String, identity: Strin
     code: run_heavy(snap, 900, CORE_MEMORY, CENSUS_CPUS, [String]{self_jet, "Tools/Agent/LaneCheck.jet", "--check", name}, env, log)
     ^lines: [String]{"{name} rc={code}"}
     if code != 0 {
-        lines.push(clip("{files.read("{log}.out") ?? ""}{files.read("{log}.err") ?? ""}".trim(), 600))
+        lines.push(clip("{files.read("{log}.out") !! ""}{files.read("{log}.err") !! ""}".trim(), 600))
     }
     PassRun{name: name.copy(), rc: code, seconds: time.elapsed(watch).ns /% 1000000000, peak: 0, note: "cap {CORE_MEMORY}", lines: lines}
 }
@@ -1282,7 +1282,7 @@ codegen_pass: fn(snap: String, out: String, self_jet: String, identity: String) 
     env: [Setting]{Setting{name: "JET_COMPILER_IDENTITY", value: identity.copy()}, Setting{name: "JET_TOOLCHAIN_ROOT", value: snap.copy()}}
     code: run_logged(snap, [String]{self_jet, "Tools/Perf/CodegenCeiling.jet", "--check", "--jet", self_jet}, env, "{out}/codegen")
     ^lines: [String]{"codegen rc={code}"}
-    if code != 0 -> lines.push(clip(files.read("{out}/codegen.err") ?? "", 600))
+    if code != 0 -> lines.push(clip(files.read("{out}/codegen.err") !! "", 600))
     PassRun{name: "codegen", rc: code, seconds: time.elapsed(watch).ns /% 1000000000, peak: 0, note: "", lines: lines}
 }
 
@@ -1298,14 +1298,14 @@ CORE_BODIES_HELLO: "run: fn() {{\n    print(\"hello\")\n}}\n"
 core_bodies_pass: fn(out: String, self_jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
     watch: time.start()
     log: "{out}/core-bodies"
-    dir: files.mkdtemp("land-core-bodies") ?? {
+    dir: files.mkdtemp("land-core-bodies") !! {
         return PassRun{name: "core-bodies", rc: 1, seconds: 0, peak: 0, note: "", lines: [String]{"core-bodies rc=1 (a temporary directory cannot be made: {err})"}}
     }
-    files.write("{dir}/hello.jet", CORE_BODIES_HELLO) ?? ()
+    files.write("{dir}/hello.jet", CORE_BODIES_HELLO) !! ()
     env: [Setting]{Setting{name: "JET_COMPILER_IDENTITY", value: identity.copy()}}
     code: run_spec(process.cmd([String]{self_jet, "check", "--trace={dir}/hello.trace", "--phase-counters", "hello.jet"}).env_remove("JET_TOOLCHAIN_ROOT"), self_jet, dir, env, log)
-    files.remove_all(dir) ?? ()
-    errors: files.read("{log}.err") ?? ""
+    files.remove_all(dir) !! ()
+    errors: files.read("{log}.err") !! ""
     counts: core_bodies_counts(errors)
     loaded: counts.loaded > 0
     rc: if code == 0 && loaded -> 0 else -> 1
@@ -1331,7 +1331,7 @@ core_bodies_counts: fn(text: String) -> CoreBodiesCounts Never! {
     mark: "JET_PHASE_COUNTERS "
     loop line in text.lines() {
         if !line.starts_with(mark) -> skip
-        tree: json.parse(line.removeprefix(mark)) ?? skip
+        tree: json.parse(line.removeprefix(mark)) !! skip
         if text_field(tree, "phase") != "core" -> skip
         if int_field(tree, "bodies_loaded") == .Val(value) -> counts.loaded = value
         if int_field(tree, "bodies_from_text") == .Val(value) -> counts.from_text = value
@@ -1372,7 +1372,7 @@ compile_pass: fn(name: String, snap: String, out: String, memory: String, second
     rows: report_rows(report)
     ^lines: [String]{"{name} rc={code} rows={rows}"}
     lines.extend(first_of(census_rows(report, snap, package_dirs), limit))
-    if code != 0 && rows == 0 -> lines.push(clip(files.read("{out}/{name}.err") ?? "", 600))
+    if code != 0 && rows == 0 -> lines.push(clip(files.read("{out}/{name}.err") !! "", 600))
     PassRun{name: name.copy(), rc: if code == 0 && rows == 0 -> 0 else -> 1, seconds: time.elapsed(watch).ns /% 1000000000, peak: 0, note: "cap {memory}", lines: lines}
 }
 
@@ -1390,7 +1390,7 @@ build_pass: fn(passes: Passes, worktree: String, head: String, snap: String, out
         run.rc = 1
         run.lines.push("STALE: {stale.join(", ")} differ from what `jet build Compiler` generates; build it and commit them")
     }
-    receipt: process.cmd([String]{seed_jet, "Tools/Agent/RuntimeGenerators.jet", "--check"}).cwd(snap).env("JET_COMPILER_IDENTITY", identity).env("JET_TOOLCHAIN_ROOT", snap).timeout(time.duration_seconds(900)).run() ?? {
+    receipt: process.cmd([String]{seed_jet, "Tools/Agent/RuntimeGenerators.jet", "--check"}).cwd(snap).env("JET_COMPILER_IDENTITY", identity).env("JET_TOOLCHAIN_ROOT", snap).timeout(time.duration_seconds(900)).run() !! {
         run.rc = 1
         run.lines.push("runtime generators could not run: {err}")
         return run
@@ -1409,8 +1409,8 @@ guards_by: fn(snap: String, out: String, jet: String, identity: String) -[Exec, 
     task.group guarding(limit: GUARD_SHARDS + GUARD_PACKAGES.len()) {
         shards: loop at in 0..<GUARD_SHARDS -> task guard_shard(snap, out, jet, identity, at + 1)
         packages: loop name in GUARD_PACKAGES -> task guard_package(snap, out, jet, identity, name)
-        loop shard in shards -> shard_runs.push(shard.join() ?? lost_pass("guards"))
-        loop package in packages -> shard_runs.push(package.join() ?? lost_pass("guards"))
+        loop shard in shards -> shard_runs.push(shard.join() !! lost_pass("guards"))
+        loop package in packages -> shard_runs.push(package.join() !! lost_pass("guards"))
     }
     guards_run(shard_runs)
 }
@@ -1436,7 +1436,7 @@ guard_test: fn(snap: String, jet: String, identity: String, log: String, memory:
     ^env: compile_env(identity, snap)
     env.push(Setting{name: "JET", value: jet.copy()})
     code: run_heavy(snap, 2400, memory, CENSUS_CPUS, argv, env, log)
-    text: "{files.read("{log}.out") ?? ""}{files.read("{log}.err") ?? ""}"
+    text: "{files.read("{log}.out") !! ""}{files.read("{log}.err") !! ""}"
     lines: guard_failures(text)
     PassRun{name: "guards", rc: if code == 0 && lines.len() == 0 -> 0 else -> 1, seconds: time.elapsed(watch).ns /% 1000000000, peak: 0, note: "{note} rc={code}", lines: lines}
 }
@@ -1451,7 +1451,7 @@ guard_failures: fn(text: String) -> [String] Never! {
         if line.ends_with(": FAIL") -> out.push("  FAIL {line.removesuffix(": FAIL")}")
         tally: line.partition(" passed, ")
         failed: tally.tail.partition(" failed")
-        if tally.sep != "" && (Int.parse(tally.head) ?? -1) >= 0 && failed.sep != "" && (Int.parse(failed.head) ?? -1) >= 0 && (failed.tail == "" || failed.tail.starts_with(", ")) {
+        if tally.sep != "" && (Int.parse(tally.head) !! -1) >= 0 && failed.sep != "" && (Int.parse(failed.head) !! -1) >= 0 && (failed.tail == "" || failed.tail.starts_with(", ")) {
             finished = true
         }
     }
@@ -1489,13 +1489,13 @@ core_tests_pass: fn(snap: String, out: String, seed_jet: String, self_jet: Strin
     }
     watch: time.start()
     ^known: [String]{}
-    loop line in (files.read("{snap}/{CORE_KNOWN}") ?? "").lines() {
+    loop line in (files.read("{snap}/{CORE_KNOWN}") !! "").lines() {
         row: line.trim()
         if row != "" && !row.starts_with("#") -> known.push(row.copy())
     }
     ^targets: [String]{}
     loop path in named {
-        if path.starts_with("Core/") && path.ends_with(".jet") && !targets.contains(path) && (files.read("{snap}/{path}") ?? "").contains("#Test") {
+        if path.starts_with("Core/") && path.ends_with(".jet") && !targets.contains(path) && (files.read("{snap}/{path}") !! "").contains("#Test") {
             targets.push(path.copy())
         }
     }
@@ -1503,14 +1503,14 @@ core_tests_pass: fn(snap: String, out: String, seed_jet: String, self_jet: Strin
         path: row.partition(": ").head
         if !targets.contains(path) && files.is_file("{snap}/{path}") -> targets.push(path.copy())
     }
-    files.create_dir_all("{out}/core-tests") ?? ()
+    files.create_dir_all("{out}/core-tests") !! ()
     ^lines: [String]{}
     ^rc: 0
     loop path in targets {
         log: "{out}/core-tests/{path.replace("/", "_")}"
         // The dev shell runs under the seed's identity; the test under the built jet's own.
         code: run_heavy(snap, 600, CORE_MEMORY, CENSUS_CPUS, [String]{seed_jet, "{snap}/Tools/Agent/JetEnv.jet", "env", "JET_COMPILER_IDENTITY={source_identity}", self_jet, "test", path.copy()}, compile_env(identity, snap), log)
-        loop failure in guard_failures("{files.read("{log}.out") ?? ""}{files.read("{log}.err") ?? ""}") {
+        loop failure in guard_failures("{files.read("{log}.out") !! ""}{files.read("{log}.err") !! ""}") {
             if !failure.starts_with("  FAIL ") {
                 rc = 1
                 lines.push("  NEW {path}: its tests did not finish (rc={code}, {log}.out)")
@@ -1560,8 +1560,8 @@ area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity
     }
     reached: areas_reached(all, sources, named)
     peaks_path: "{r14}/area-peaks.tsv"
-    known: read_peaks(files.read(peaks_path) ?? "")
-    forced: Int.parse(process.env_nonempty("CENSUS_AREA_CAP") ?? "") ?? 0
+    known: read_peaks(files.read(peaks_path) !! "")
+    forced: Int.parse(process.env_nonempty("CENSUS_AREA_CAP") ?? "") !! 0
     ^caps: [Int]{}
     loop area in reached {
         caps.push(if forced > 0 -> forced else -> area_cap(peak_of(known, area)))
@@ -1569,12 +1569,12 @@ area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity
     lanes: pack_lanes(reached, caps, area_budget(available_gib() * GIB))
     state: "{out}/jetpack-areas-state"
     home: "{out}/jetpack-areas-home"
-    files.create_dir_all("{state}/jetpack-bootstrap") ?? ()
-    files.create_dir_all("{home}/cwd") ?? ()
+    files.create_dir_all("{state}/jetpack-bootstrap") !! ()
+    files.create_dir_all("{home}/cwd") !! ()
     ^checked: [PassRun]{}
     task.group area_lanes(limit: if lanes.len() > 0 -> lanes.len() else -> 1) {
         handles: loop lane in lanes -> task area_lane(lane.areas.copy(), reached.copy(), caps.copy(), snap.copy(), state.copy(), home.copy(), self_jet.copy(), identity.copy())
-        loop handle in handles -> checked.extend(handle.join() ?? [PassRun]{lost_pass("areas")})
+        loop handle in handles -> checked.extend(handle.join() !! [PassRun]{lost_pass("areas")})
     }
     loop at in 0..<checked.len() {
         area: checked[at].name.removeprefix("area:")
@@ -1589,7 +1589,7 @@ area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity
             checked[at] = PassRun{name: rerun[0].name.copy(), rc: rerun[0].rc, seconds: checked[at].seconds + rerun[0].seconds, peak: rerun[0].peak, note: "{rerun[0].note}, again alone after the {cap /% 1048576}M cap killed it", lines: rerun[0].lines.copy()}
         }
     }
-    files.remove_all(home) ?? ()
+    files.remove_all(home) !! ()
     ^updated: known.copy()
     loop run in checked {
         area: run.name.removeprefix("area:")
@@ -1597,7 +1597,7 @@ area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity
             updated = with_peak(updated, area, peak_after(peak_of(known, area), run.peak, run.rc))
         }
     }
-    files.write(peaks_path, peak_rows(updated)) ?? ()
+    files.write(peaks_path, peak_rows(updated)) !! ()
     ^rc: 0
     ^lines: [String]{}
     loop run in checked {
@@ -1648,7 +1648,7 @@ area_lane: fn(lane_areas: [String], areas: [String], caps: [Int], snap: String, 
         code: run_spec(spec, self_jet, "{home}/cwd", env, log)
         peak: area_peak(state, area)
         ^lines: [String]{"area {area} FAILED exit {code} (log {log}.out)"}
-        loop line in "{files.read("{log}.out") ?? ""}{files.read("{log}.err") ?? ""}".lines() {
+        loop line in "{files.read("{log}.out") !! ""}{files.read("{log}.err") !! ""}".lines() {
             if lines.len() > 6 -> break
             if line.starts_with("  --> ") || line.starts_with("Error: ") {
                 lines.push(clip(line, 200))
@@ -1665,9 +1665,9 @@ area_peak: fn(state: String, area: String) -[FS]> Int Never! {
     ^peak: 0
     loop entry in entries("{state}/jetpack-bootstrap") {
         if !entry.is_dir || !entry.name.starts_with("census-each-{area}-") -> skip
-        loop line in (files.read("{state}/jetpack-bootstrap/{entry.name}/check.receipt") ?? "").lines() {
+        loop line in (files.read("{state}/jetpack-bootstrap/{entry.name}/check.receipt") !! "").lines() {
             if line.starts_with("check-peak-bytes:") {
-                peak = Int.parse(line.removeprefix("check-peak-bytes:").trim()) ?? peak
+                peak = Int.parse(line.removeprefix("check-peak-bytes:").trim()) !! peak
             }
         }
     }
@@ -1677,7 +1677,7 @@ area_peak: fn(state: String, area: String) -[FS]> Int Never! {
 // Whether this census's check of `area` was killed at its memory cap, as its
 // log (rewritten by each check) says.
 area_killed: fn(state: String, area: String) -[FS]> Bool Never! {
-    (files.read("{state}/jetpack-bootstrap/census-each-{area}.err") ?? "").contains("jetpack-bootstrap: check was killed at its ")
+    (files.read("{state}/jetpack-bootstrap/census-each-{area}.err") !! "").contains("jetpack-bootstrap: check was killed at its ")
 }
 
 // The cap of `area` in `areas` (its `caps` entry), AREA_UNMEASURED when absent.
@@ -1777,8 +1777,8 @@ read_peaks: fn(text: String) -> [Setting] Never! {
     ^out: [Setting]{}
     loop line in text.lines() {
         row: line.partition("\t")
-        if row.sep != "" && row.head != "" && (Int.parse(row.tail.trim()) ?? 0) > 0 {
-            out = with_peak(out, row.head, Int.parse(row.tail.trim()) ?? 0)
+        if row.sep != "" && row.head != "" && (Int.parse(row.tail.trim()) !! 0) > 0 {
+            out = with_peak(out, row.head, Int.parse(row.tail.trim()) !! 0)
         }
     }
     out
@@ -1786,7 +1786,7 @@ read_peaks: fn(text: String) -> [Setting] Never! {
 
 peak_of: fn(peaks: [Setting], area: String) -> Int Never! {
     loop row in peaks {
-        if row.name == area -> return Int.parse(row.value) ?? 0
+        if row.name == area -> return Int.parse(row.value) !! 0
     }
     0
 }
@@ -1816,7 +1816,7 @@ census_finish: fn(runs: [PassRun], out: String) -[FS, IO]> Int Never! {
             }
         }
     }
-    files.write("{out}/phases.tsv", phase_rows(runs)) ?? print("census: {out}/phases.tsv cannot be written: {err}")
+    files.write("{out}/phases.tsv", phase_rows(runs)) !! print("census: {out}/phases.tsv cannot be written: {err}")
     code: census_rc(runs)
     print("census rc={code} phases {out}/phases.tsv")
     code
@@ -1845,11 +1845,11 @@ phase_row: fn(run: PassRun) -> String Never! {
 // bytes differ from the commit `head` had them, or the worktree for a `named`
 // path: each a checkout path.
 stale_kept: fn(worktree: String, head: String, snap: String, named: [String]) -[Exec, FS, Time.Wait]> [String] Never! {
-    receipt: json.parse(files.read("{snap}/Compiler/.jet/build/receipt.json") ?? "") ?? return [String]{"Compiler/.jet/build/receipt.json"}
+    receipt: json.parse(files.read("{snap}/Compiler/.jet/build/receipt.json") !! "") !! return [String]{"Compiler/.jet/build/receipt.json"}
     ^stale: [String]{}
     loop row in array_field(receipt, "kept") {
         path: "Compiler/{text_field(row, "path")}"
-        committed: if named.contains(path) -> files.read(files.join(worktree, path)) ?? "" else -> git(worktree, [String]{"show", "{head}:{path}"}).output
+        committed: if named.contains(path) -> files.read(files.join(worktree, path)) !! "" else -> git(worktree, [String]{"show", "{head}:{path}"}).output
         if "sha256:{crypto.sha256(committed.bytes()).hex()}" != text_field(row, "digest") {
             stale.push(path)
         }
@@ -1859,7 +1859,7 @@ stale_kept: fn(worktree: String, head: String, snap: String, named: [String]) -[
 
 // The rows of a keep-going report: its nonblank lines after the header.
 report_rows: fn(report: String) -[FS]> Int Never! {
-    text: files.read(report) ?? return 0
+    text: files.read(report) !! return 0
     ^rows: 0
     ^first: true
     loop line in text.lines() {
@@ -1877,7 +1877,7 @@ report_rows: fn(report: String) -[FS]> Int Never! {
 // then `code<TAB>file:line<TAB>phase: message` for each row, its span
 // mapped to the file of `tree` it names (else the span, else the item).
 census_rows: fn(report: String, tree: String, package_dirs: [String]) -[FS]> [String] Never! {
-    text: files.read(report) ?? return [String]{"no keep-going report at {report}: the compile wrote no census"}
+    text: files.read(report) !! return [String]{"no keep-going report at {report}: the compile wrote no census"}
     ^header: [String]{}
     ^rows: [String]{}
     ^codes: [String]{}
@@ -1898,7 +1898,7 @@ census_rows: fn(report: String, tree: String, package_dirs: [String]) -[FS]> [St
         ^where: if span != "-" -> span.copy() else -> column(fields, header, "item")
         if place.file != "" {
             if place.file != cached_file {
-                cached = files.read_bytes(files.join(tree, place.file)) ?? [U8]{}
+                cached = files.read_bytes(files.join(tree, place.file)) !! [U8]{}
                 cached_file = place.file.copy()
             }
             where = "{place.file}:{line_at(cached, place.offset)}"
@@ -1959,7 +1959,7 @@ span_place: fn(tree: String, package_dirs: [String], span: String) -[FS]> Place 
     if range.sep == "" || !is_digits(range.head) || !is_digits(range.tail) {
         return Place{file: "", offset: 0}
     }
-    offset: Int.parse(range.head) ?? return Place{file: "", offset: 0}
+    offset: Int.parse(range.head) !! return Place{file: "", offset: 0}
     Place{file: source_file(tree, package_dirs, at.head), offset: offset}
 }
 
@@ -2001,7 +2001,7 @@ source_file: fn(tree: String, package_dirs: [String], path: String) -[FS]> Strin
 
 precommit_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
     worktree: dev_worktree()
-    inputs: compiler_input_paths(worktree, args) ?? {
+    inputs: compiler_input_paths(worktree, args) !! {
         print("PRECOMMIT: the compiler packages cannot be read: {err.message}")
         print("PRECOMMIT FAILED")
         return 1
@@ -2038,14 +2038,14 @@ ratchets: fn(worktree: String) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
         if identity != "" -> spec = spec.env("JET_COMPILER_IDENTITY", identity)
         specs.push(spec)
     }
-    results: process.run_all(specs, RATCHET_JOBS) ?? {
+    results: process.run_all(specs, RATCHET_JOBS) !! {
         print("PRECOMMIT: the ratchets cannot start: {err}")
         return RATCHETS.len()
     }
     ^failed: 0
     loop index in 0..<RATCHETS.len() {
         tool: RATCHETS[index]
-        receipt: results[index] ?? {
+        receipt: results[index] !! {
             print("PRECOMMIT: {tool} cannot start: {err}")
             failed += 1
             skip
@@ -2080,14 +2080,14 @@ prescreen_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
         return 2
     }
     tree: "{scratch_root()}/discovery/prescreen.{sys.pid()}"
-    files.remove_all(tree) ?? ()
+    files.remove_all(tree) !! ()
     code: prescreen(worktree, tree, patch, earlier)
-    files.remove_all(tree) ?? ()
+    files.remove_all(tree) !! ()
     code
 }
 
 prescreen: fn(worktree: String, tree: String, patch: String, earlier: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
-    export_tree(worktree, "HEAD", tree, [String]{}) ?? {
+    export_tree(worktree, "HEAD", tree, [String]{}) !! {
         print("prescreen: HEAD cannot be exported: {err.message}")
         return 2
     }
@@ -2114,7 +2114,7 @@ prescreen: fn(worktree: String, tree: String, patch: String, earlier: [String]) 
     }
     seed: seed_dir()
     code: run_heavy(tree, 1200, HEAVY_MEMORY, HEAVY_CPUS, [String]{"{seed}/jet", "check", "--keep-going", "--threads", "10", "Compiler/JetCLI"}, compile_env(read_identity(seed), tree), "{tree}/check")
-    rows: error_rows(files.read("{tree}/check.err") ?? "")
+    rows: error_rows(files.read("{tree}/check.err") !! "")
     if code == 0 && rows.len() == 0 {
         print("prescreen: clean")
         return 0
@@ -2206,7 +2206,7 @@ job_line: fn(job: Job) -> String Never! { "{job.lane}\t{job.message}\t{job.patch
 // `line` on stdout and appended to `log`.
 say: fn(log: String, line: String) -[FS, IO]> {
     print(line)
-    files.append_all(log, "{line}\n") ?? ()
+    files.append_all(log, "{line}\n") !! ()
 }
 
 // The UTC wall clock, `YYYY-MM-DD HH:MM:SS`.
@@ -2272,7 +2272,7 @@ seed_run: fn(dir: String, args: [String], seconds: Int) -[Exec, Env, FS, Time.Wa
     argv.extend(args.copy())
     ^spec: process.cmd(argv).cwd(dir).env("JET_COMPILER_IDENTITY", read_identity(seed)).env("JET_TOOLCHAIN_ROOT", dir).output_limit(268435456)
     if seconds > 0 -> spec = spec.timeout(time.duration_seconds(seconds))
-    receipt: spec.run() ?? return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
+    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
     code: if {
         receipt.timed_out -> 124
         receipt.signal == .Val(_) -> 128
@@ -2333,7 +2333,7 @@ start_unit: fn(tools: String, unit: String, properties: [String], args: [String]
 
 // Can `path` be locked now? The probe's lock is released on return.
 lock_free: fn(path: String) -[FS, Env]> Bool Never! {
-    _held: files.try_lock(path) ?? return false
+    _held: files.try_lock(path) !! return false
     true
 }
 
@@ -2348,16 +2348,16 @@ newest_first: fn(items: [Dated]) -> [Dated] Never! {
     sorted
 }
 
-mtime: fn(path: String) -[FS]> Int Never! { files.getmtime(path) ?? 0 }
+mtime: fn(path: String) -[FS]> Int Never! { files.getmtime(path) !! 0 }
 
 // The entries of the directory `dir`, none when it cannot be listed.
 entries: fn(dir: String) -[FS]> [files.DirEntry] Never! {
-    files.list_dir(dir) ?? [files.DirEntry]{}
+    files.list_dir(dir) !! [files.DirEntry]{}
 }
 
 // The first line of the file at `path`, "" when it cannot be read.
 first_line_of: fn(path: String) -[FS]> String Never! {
-    (files.read(path) ?? "").partition("\n").head.trim()
+    (files.read(path) !! "").partition("\n").head.trim()
 }
 
 // `text` with `git stripspace`'s cleanup: trailing whitespace removed, runs
@@ -2412,7 +2412,7 @@ share_groups: fn(paths: [[String]]) -> [Int] Never! {
 // `batch LIST`.
 batch_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
     if args.len() != 1 -> usage()
-    text: files.read(args[0]) ?? {
+    text: files.read(args[0]) !! {
         term.eprint("batch: {args[0]} cannot be read: {err}")
         return 2
     }
@@ -2439,10 +2439,10 @@ batch_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never!
 // could not be made. 5 and 6 leave HEAD and the worktree as they were.
 batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
     run: run_root()
-    files.create_dir_all(run) ?? ()
+    files.create_dir_all(run) !! ()
     log: "{run}/batch-land.log"
-    files.write(log, "") ?? ()
-    _held: files.lock("{run}/commit.lock") ?? {
+    files.write(log, "") !! ()
+    _held: files.lock("{run}/commit.lock") !! {
         say(log, "the commit lock cannot be taken: {err}")
         return 2
     }
@@ -2461,9 +2461,9 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
     // The train's own directory: the sealed export the tests run on, their
     // logs, and the empty working directory of the gate's checks.
     work: "{run}/train"
-    files.set_mode("{work}/sealed", 0o755) ?? ()
-    files.remove_all(work) ?? ()
-    files.create_dir_all(work) ?? {
+    files.set_mode("{work}/sealed", 0o755) !! ()
+    files.remove_all(work) !! ()
+    files.create_dir_all(work) !! {
         say(log, "{work} cannot be created: {err}")
         return 2
     }
@@ -2587,7 +2587,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
     loop item in applied -> groups_of.push(item.paths.copy())
     roots: share_groups(groups_of)
     index: "{run}/batch-land.index.{sys.pid()}"
-    files.remove(index) ?? ()
+    files.remove(index) !! ()
     ^tip: pre.copy()
     ^failure: ""
     ^landed: [String]{}
@@ -2607,7 +2607,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
         loop at in members {
             job: applied[at].job
             name: files.basename(job.patch)
-            text: files.read(job.message) ?? {
+            text: files.read(job.message) !! {
                 failure = "the message {job.message} cannot be read: {err}"
                 break
             }
@@ -2619,7 +2619,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
             paths.extend(applied[at].paths.copy())
         }
         if failure != "" -> break
-        made: chain_commit(dir, index, tip, "group [{names.join(" ")}]", paths, message) ?? {
+        made: chain_commit(dir, index, tip, "group [{names.join(" ")}]", paths, message) !! {
             failure = err.message.copy()
             break
         }
@@ -2627,7 +2627,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
         loop name in names -> landed.push("{made} {name}")
     }
     if failure == "" && regenerated.len() > 0 {
-        made: chain_commit(dir, index, tip, "regenerated files", regenerated, "runtime: regenerated stop exports and lifecycle for the landed runtime routes (runtime generators)\n") ?? {
+        made: chain_commit(dir, index, tip, "regenerated files", regenerated, "runtime: regenerated stop exports and lifecycle for the landed runtime routes (runtime generators)\n") !! {
             failure = err.message.copy()
             ""
         }
@@ -2652,13 +2652,13 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
             if on_disk(dir, path) || tracked.contains(path) -> verified.push(path.copy())
         }
         full: "{index}.full"
-        files.remove(full) ?? ()
+        files.remove(full) !! ()
         ^want: ""
         if git_index(dir, full, [String]{"read-tree", pre}).code == 0 && git_paths(dir, full, [String]{"add", "-A"}, verified).code == 0 {
             written: git_index(dir, full, [String]{"write-tree"})
             if written.code == 0 -> want = written.output.trim()
         }
-        files.remove(full) ?? ()
+        files.remove(full) !! ()
         chained: git(dir, [String]{"rev-parse", "{tip}^{{tree}}"}).output.trim()
         if want == "" || want != chained {
             shown_want: if want == "" -> "none" else -> want.copy()
@@ -2675,7 +2675,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
             failure = "update-ref of HEAD {short_sha(pre)} -> {short_sha(tip)} failed (HEAD moved?): {first_line(moved)}"
         }
     }
-    files.remove(index) ?? ()
+    files.remove(index) !! ()
     if failure != "" {
         say(log, "!!!!!!!! BATCH COMMIT FAILED: {failure}")
         say(log, "!!!!!!!! nothing landed: this batch moved no ref (HEAD {git(dir, [String]{"rev-parse", "--short", "HEAD"}).output.trim()}, pre-batch {short_sha(pre)}); reverting the batch's worktree changes")
@@ -2791,7 +2791,7 @@ job_side: fn(job: Job, name: String) -> String Never! {
 // `seed: after X`, `seed: a jet built with X`)? Its gate rows then do not set
 // it aside: the train's own build carries what the seed lacks.
 seed_split: fn(job: Job) -[FS]> Bool Never! {
-    text: files.read(job_side(job, "meta")) ?? return false
+    text: files.read(job_side(job, "meta")) !! return false
     loop line in text.lines() {
         if !line.starts_with("seed:") -> skip
         value: line.removeprefix("seed:").trim()
@@ -2947,7 +2947,7 @@ prebuild_gate: fn(dir: String, applied: [Applied], work: String, log: String) -[
         return red
     }
     cwd: "{work}/cwd"
-    files.create_dir_all(cwd) ?? ()
+    files.create_dir_all(cwd) !! ()
     seed: seed_dir()
     identity: read_identity(seed)
     ^specs: [ProcessSpec]{}
@@ -2959,13 +2959,13 @@ prebuild_gate: fn(dir: String, applied: [Applied], work: String, log: String) -[
         specs.push(spec)
     }
     say(log, "gate: the seed's check of {packages.join(" ")}")
-    results: process.run_all(specs, GATE_JOBS) ?? {
+    results: process.run_all(specs, GATE_JOBS) !! {
         say(log, "gate: the checks cannot start: {err}")
         return red
     }
-    package_dirs: compiler_package_dirs(dir) ?? [String]{}
+    package_dirs: compiler_package_dirs(dir) !! [String]{}
     loop at in 0..<packages.len() {
-        receipt: results[at] ?? {
+        receipt: results[at] !! {
             say(log, "gate {packages[at]}: cannot start: {err}")
             skip
         }
@@ -3056,7 +3056,7 @@ precommit_batch: fn(dir: String, composed: Composed, log: String) -[Exec, Env, F
 census_red: fn(applied: [Applied], log: String) -[Exec, Env, FS, IO, Time.Wait]> [String] Never! {
     r14: "{scratch_root()}/discovery/r14"
     snap: "{r14}/snap"
-    package_dirs: compiler_package_dirs(snap) ?? [String]{}
+    package_dirs: compiler_package_dirs(snap) !! [String]{}
     ^red: [String]{}
     ^rows: 0
     loop pass in CENSUS_PASSES {
@@ -3091,39 +3091,39 @@ census_red: fn(applied: [Applied], log: String) -[Exec, Env, FS, IO, Time.Wait]>
 seal: fn(dir: String, pre: String, composed: Composed, work: String, from: String) -[Exec, Env, FS, Time.Wait]> String Never! {
     sealed: "{work}/sealed"
     tree: "{sealed}/tree"
-    export_tree(dir, pre, tree, [String]{}) ?? return err.message
+    export_tree(dir, pre, tree, [String]{}) !! return err.message
     ^changed: composed.all.copy()
     changed.extend(composed.regenerated.copy())
     loop path in changed {
         target: files.join(tree, path)
         if !on_disk(dir, path) {
-            files.remove(target) ?? ()
+            files.remove(target) !! ()
             skip
         }
-        files.create_dir_all(files.dirname(target)) ?? ()
-        files.copy(files.join(dir, path), target) ?? return "{path}: {err}"
+        files.create_dir_all(files.dirname(target)) !! ()
+        files.copy(files.join(dir, path), target) !! return "{path}: {err}"
     }
-    export_tree(dir, pre, "{sealed}/base", [String]{}) ?? return err.message
+    export_tree(dir, pre, "{sealed}/base", [String]{}) !! return err.message
     // The batch's compiler (the directory `from`: the census s1 and its
     // runtime pack when this batch built one, as `publish latest` takes them,
     // else the seed), with the seed's C/C++ toolchain pack beside it.
     seed: seed_dir()
     jet: "{sealed}/jet"
-    files.create_dir_all(jet) ?? return "{jet}: {err}"
-    files.copy("{from}/jet", "{jet}/jet") ?? return "{from}/jet: {err}"
-    files.set_mode("{jet}/jet", 0o755) ?? return "{jet}/jet: {err}"
+    files.create_dir_all(jet) !! return "{jet}: {err}"
+    files.copy("{from}/jet", "{jet}/jet") !! return "{from}/jet: {err}"
+    files.set_mode("{jet}/jet", 0o755) !! return "{jet}/jet: {err}"
     // jet's DWARF, which its `.gnu_debuglink` names for `jet debug`.
     if files.is_file("{from}/jet.debug") {
-        files.copy("{from}/jet.debug", "{jet}/jet.debug") ?? return "{from}/jet.debug: {err}"
+        files.copy("{from}/jet.debug", "{jet}/jet.debug") !! return "{from}/jet.debug: {err}"
     }
     if files.is_dir("{from}/jet-runtime") {
-        files.copy_dir("{from}/jet-runtime", "{jet}/jet-runtime") ?? return "{from}/jet-runtime: {err}"
+        files.copy_dir("{from}/jet-runtime", "{jet}/jet-runtime") !! return "{from}/jet-runtime: {err}"
     }
     pack: "{seed}/jet-cc-pack-x86_64-linux.tar.zst"
     if files.is_file(pack) {
-        files.copy(pack, "{jet}/jet-cc-pack-x86_64-linux.tar.zst") ?? return "{pack}: {err}"
+        files.copy(pack, "{jet}/jet-cc-pack-x86_64-linux.tar.zst") !! return "{pack}: {err}"
     }
-    files.set_mode(sealed, 0o555) ?? return "{sealed} cannot be sealed: {err}"
+    files.set_mode(sealed, 0o555) !! return "{sealed} cannot be sealed: {err}"
     ""
 }
 
@@ -3142,7 +3142,7 @@ train_tests: fn(dir: String, pre: String, composed: Composed, work: String, log:
     ^compiler: false
     loop item in composed.applied {
         key: job_key(item.job)
-        text: files.read(job_side(item.job, "tests")) ?? ""
+        text: files.read(job_side(item.job, "tests")) !! ""
         loop raw in text.lines() {
             line: raw.trim()
             if line == "" || line.starts_with("#") || line.contains("LaneCheck") -> skip
@@ -3188,7 +3188,7 @@ train_tests: fn(dir: String, pre: String, composed: Composed, work: String, log:
     tree: "{work}/sealed/tree"
     base: "{work}/sealed/base"
     out: "{work}/tests"
-    files.create_dir_all(out) ?? ()
+    files.create_dir_all(out) !! ()
     seed: seed_dir()
     say(log, "tests: {lines.len()} distinct line(s) on {tree}")
     loop wave in 0..<3 {
@@ -3228,8 +3228,8 @@ train_tests: fn(dir: String, pre: String, composed: Composed, work: String, log:
         loop k in 0..<reds.len() {
             at: reds[k]
             entry: lines[at]
-            got: fail_rows(files.read("{out}/{at}.out") ?? "")
-            was: fail_rows(files.read("{out}/{at}.base.out") ?? "")
+            got: fail_rows(files.read("{out}/{at}.out") !! "")
+            was: fail_rows(files.read("{out}/{at}.base.out") !! "")
             ^new: [String]{}
             loop row in got {
                 if !was.contains(row) -> new.push(row.copy())
@@ -3245,7 +3245,7 @@ train_tests: fn(dir: String, pre: String, composed: Composed, work: String, log:
                 }
                 skip
             }
-            rows: if new.len() > 0 -> new else -> error_lines(files.read("{out}/{at}.out") ?? "", 20)
+            rows: if new.len() > 0 -> new else -> error_lines(files.read("{out}/{at}.out") !! "", 20)
             if rows.len() == 0 {
                 say(log, "tests row no job owns ({entry.line}, rc={entry.code}, no FAIL rows): {out}/{at}.out")
                 unowned += 1
@@ -3392,7 +3392,7 @@ s2_cache_ready: fn(cache: String, source_identity: String) -[FS]> Bool Never! {
     if !files.is_file("{cache}/jet") || !files.is_file("{cache}/jet-runtime/native.key") {
         return false
     }
-    (files.read("{cache}/SOURCE_IDENTITY") ?? "").trim() == source_identity
+    (files.read("{cache}/SOURCE_IDENTITY") !! "").trim() == source_identity
 }
 
 // Build an s2 compiler from `s1_dir` over `tree`, or reuse the cached s2 for
@@ -3408,9 +3408,9 @@ ensure_s2: fn(tree: String, s1_dir: String, identity: String, source_identity: S
         return S2Build{ok: false, reused: false, dir: "", error: "s1/s2 split: s1 compiler missing at {s1_jet}"}
     }
     s2_snap: "{work}/s2-snap"
-    files.remove_all(s2_snap) ?? ()
-    files.copy_dir(tree, s2_snap) ?? return S2Build{ok: false, reused: false, dir: "", error: "s2 snapshot copy failed: {err}"}
-    files.remove_all("{s2_snap}/Compiler/JetCLI/.jet/build") ?? ()
+    files.remove_all(s2_snap) !! ()
+    files.copy_dir(tree, s2_snap) !! return S2Build{ok: false, reused: false, dir: "", error: "s2 snapshot copy failed: {err}"}
+    files.remove_all("{s2_snap}/Compiler/JetCLI/.jet/build") !! ()
     ^env: compile_env(identity, s2_snap)
     env.push(Setting{name: "JET", value: s1_jet.copy()})
     argv: [String]{s1_jet, "{s2_snap}/Tools/Agent/JetEnv.jet", s1_jet, "build", "-O1", "--keep-going", "--threads", "12", "Compiler"}
@@ -3418,23 +3418,23 @@ ensure_s2: fn(tree: String, s1_dir: String, identity: String, source_identity: S
     code: run_heavy(s2_snap, 1800, BUILD_MEMORY, CENSUS_CPUS, argv, env, build_log)
     built_dir: "{s2_snap}/Compiler/JetCLI/.jet/build"
     if code != 0 || !files.is_file("{built_dir}/jet") || !files.is_file("{built_dir}/jet-runtime/native.key") {
-        tail: "{files.read("{build_log}.out") ?? ""}{files.read("{build_log}.err") ?? ""}".trim_end().last_lines(4).join(" | ")
+        tail: "{files.read("{build_log}.out") !! ""}{files.read("{build_log}.err") !! ""}".trim_end().last_lines(4).join(" | ")
         return S2Build{ok: false, reused: false, dir: "", error: "s1/s2 split: s2 build from s1 failed (rc={code}): {clip(tail, 300)}"}
     }
     stage: "{cache}.tmp.{sys.pid()}"
-    files.remove_all(stage) ?? ()
-    files.create_dir_all(stage) ?? return S2Build{ok: false, reused: false, dir: "", error: "s2 cache dir cannot be created: {err}"}
-    files.copy("{built_dir}/jet", "{stage}/jet") ?? return S2Build{ok: false, reused: false, dir: "", error: "s2 jet copy failed: {err}"}
-    files.set_mode("{stage}/jet", 0o755) ?? ()
+    files.remove_all(stage) !! ()
+    files.create_dir_all(stage) !! return S2Build{ok: false, reused: false, dir: "", error: "s2 cache dir cannot be created: {err}"}
+    files.copy("{built_dir}/jet", "{stage}/jet") !! return S2Build{ok: false, reused: false, dir: "", error: "s2 jet copy failed: {err}"}
+    files.set_mode("{stage}/jet", 0o755) !! ()
     if files.is_file("{built_dir}/jet.debug") {
-        files.copy("{built_dir}/jet.debug", "{stage}/jet.debug") ?? ()
+        files.copy("{built_dir}/jet.debug", "{stage}/jet.debug") !! ()
     }
-    files.copy_dir("{built_dir}/jet-runtime", "{stage}/jet-runtime") ?? return S2Build{ok: false, reused: false, dir: "", error: "s2 jet-runtime copy failed: {err}"}
-    files.write("{stage}/IDENTITY", "{identity}\n") ?? ()
-    files.write("{stage}/SOURCE_IDENTITY", "{source_identity}\n") ?? ()
-    files.remove_all(cache) ?? ()
-    files.create_dir_all(files.dirname(cache)) ?? ()
-    files.rename(stage, cache) ?? return S2Build{ok: false, reused: false, dir: "", error: "s2 cache rename failed: {err}"}
+    files.copy_dir("{built_dir}/jet-runtime", "{stage}/jet-runtime") !! return S2Build{ok: false, reused: false, dir: "", error: "s2 jet-runtime copy failed: {err}"}
+    files.write("{stage}/IDENTITY", "{identity}\n") !! ()
+    files.write("{stage}/SOURCE_IDENTITY", "{source_identity}\n") !! ()
+    files.remove_all(cache) !! ()
+    files.create_dir_all(files.dirname(cache)) !! ()
+    files.rename(stage, cache) !! return S2Build{ok: false, reused: false, dir: "", error: "s2 cache rename failed: {err}"}
     say(log, "s2-probe: built s2 from s1 at {cache} (source identity {source_identity})")
     S2Build{ok: true, reused: false, dir: cache, error: ""}
 }
@@ -3444,12 +3444,12 @@ run_probe_suite: fn(tree: String, jet_dir: String, identity: String, suite: Stri
     argv: [String]{"{jet_dir}/jet", "test", "Compiler", "--profile", profile, "--filter", filter}
     ^spec: process.cmd(argv).cwd(tree).timeout(time.duration_seconds(S2_PROBE_SECONDS)).output_limit(67108864)
     spec = spec.env("PATH", "{jet_dir}:{path}").env("JET", "{jet_dir}/jet").env("JET_COMPILER_IDENTITY", identity).env("JET_TOOLCHAIN_ROOT", tree)
-    receipt: spec.run() ?? {
-        files.write(out_log, "s2-probe could not start {jet_dir}/jet: {err}\n") ?? ()
+    receipt: spec.run() !! {
+        files.write(out_log, "s2-probe could not start {jet_dir}/jet: {err}\n") !! ()
         return parse_probe_rows(suite, "", 127)
     }
     combined: process.combined_output(receipt)
-    files.write(out_log, combined) ?? ()
+    files.write(out_log, combined) !! ()
     parse_probe_rows(suite, combined, exit_code(receipt))
 }
 
@@ -3461,7 +3461,7 @@ probe_counts_text: fn(run: ProbeRun) -> String Never! {
 // against `s1_dir` and `s2_dir`, log row counts and any s1/s2 split to `log`,
 // and return the verdict.
 compare_s1_s2_probe: fn(tree: String, s1_dir: String, s2_dir: String, identity: String, source_identity: String, reused: Bool, out_dir: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> S2ProbeVerdict Never! {
-    files.create_dir_all(out_dir) ?? ()
+    files.create_dir_all(out_dir) !! ()
     s1_ice: run_probe_suite(tree, s1_dir, identity, "BackendIce", "cases", S2_PROBE_CASES_FILTER, "{out_dir}/s1-backend-ice.out")
     s2_ice: run_probe_suite(tree, s2_dir, identity, "BackendIce", "cases", S2_PROBE_CASES_FILTER, "{out_dir}/s2-backend-ice.out")
     ice_splits: diff_probe_runs(s1_ice, s2_ice)
@@ -3491,8 +3491,8 @@ compare_s1_s2_probe: fn(tree: String, s1_dir: String, s2_dir: String, identity: 
 // BackendIce and ProcessExitUnmapped.
 batch_s2_probe: fn(dir: String, pre: String, composed: Composed, work: String, s1_dir: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> S2ProbeVerdict Never! {
     tree: "{work}/s2-tree"
-    files.remove_all(tree) ?? ()
-    export_tree(dir, pre, tree, [String]{}) ?? {
+    files.remove_all(tree) !! ()
+    export_tree(dir, pre, tree, [String]{}) !! {
         return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: "", s1_rows: 0, s2_rows: 0, splits: [String]{err.message}, summary: "s2-probe export failed: {err.message}"}
     }
     ^changed: composed.all.copy()
@@ -3500,15 +3500,15 @@ batch_s2_probe: fn(dir: String, pre: String, composed: Composed, work: String, s
     loop path in changed {
         target: files.join(tree, path)
         if !on_disk(dir, path) {
-            files.remove(target) ?? ()
+            files.remove(target) !! ()
             skip
         }
-        files.create_dir_all(files.dirname(target)) ?? ()
-        files.copy(files.join(dir, path), target) ?? {
+        files.create_dir_all(files.dirname(target)) !! ()
+        files.copy(files.join(dir, path), target) !! {
             return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: "", s1_rows: 0, s2_rows: 0, splits: [String]{"{path}: {err}"}, summary: "s2-probe copy failed: {path}: {err}"}
         }
     }
-    source_identity: compiler_source_identity(tree) ?? {
+    source_identity: compiler_source_identity(tree) !! {
         return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: "", s1_rows: 0, s2_rows: 0, splits: [String]{err.message}, summary: "s2-probe source identity failed: {err.message}"}
     }
     identity: read_identity(seed_dir())
@@ -3529,10 +3529,10 @@ whole_profile: fn(line: String) -> Bool Never! {
 
 // GiB of MemAvailable, 0 when /proc/meminfo cannot be read.
 available_gib: fn() -[FS]> Int Never! {
-    text: files.read("/proc/meminfo") ?? return 0
+    text: files.read("/proc/meminfo") !! return 0
     loop line in text.lines() {
         if !line.starts_with("MemAvailable:") -> skip
-        kib: Int.parse(line.removeprefix("MemAvailable:").trim().removesuffix("kB").trim()) ?? return 0
+        kib: Int.parse(line.removeprefix("MemAvailable:").trim().removesuffix("kB").trim()) !! return 0
         return kib /% 1048576
     }
     0
@@ -3554,20 +3554,20 @@ run_lines: fn(lines: [TestLine], picked: [Int], tree: String, jet_dir: String, g
         specs.push(spec)
     }
     ^codes: [Int]{}
-    results: process.run_all(specs, width) ?? {
+    results: process.run_all(specs, width) !! {
         loop at in picked {
-            files.write("{out}/{at}{suffix}.out", "the test lines cannot start: {err}\n") ?? ()
+            files.write("{out}/{at}{suffix}.out", "the test lines cannot start: {err}\n") !! ()
             codes.push(127)
         }
         return codes
     }
     loop k in 0..<picked.len() {
-        receipt: results[k] ?? {
-            files.write("{out}/{picked[k]}{suffix}.out", "cannot start: {err}\n") ?? ()
+        receipt: results[k] !! {
+            files.write("{out}/{picked[k]}{suffix}.out", "cannot start: {err}\n") !! ()
             codes.push(127)
             skip
         }
-        files.write("{out}/{picked[k]}{suffix}.out", process.combined_output(receipt)) ?? ()
+        files.write("{out}/{picked[k]}{suffix}.out", process.combined_output(receipt)) !! ()
         codes.push(exit_code(receipt))
     }
     codes
@@ -3686,9 +3686,9 @@ chain_commit: fn(dir: String, index: String, tip: String, what: String, paths: [
         return Err(LandError{message: "{what}: would be an empty commit (its net change is nothing, or an earlier commit of this batch took it: a grouping bug)"})
     }
     file: "{index}.msg"
-    files.write(file, stripspace(message)) ?? return Err(LandError{message: "{what}: the message cannot be written to {file}: {err}"})
+    files.write(file, stripspace(message)) !! return Err(LandError{message: "{what}: the message cannot be written to {file}: {err}"})
     made: git(dir, [String]{"commit-tree", tree.output.trim(), "-p", tip, "-F", file})
-    files.remove(file) ?? ()
+    files.remove(file) !! ()
     if made.code != 0 {
         return Err(LandError{message: "{what}: commit-tree failed: {first_line(made)}"})
     }
@@ -3714,7 +3714,7 @@ revert_batch: fn(dir: String, applied: [Applied], all: [String], log: String) -[
     loop path in all {
         if !on_disk(dir, path) || tracked.contains(path) -> skip
         full: files.join(dir, path)
-        if files.is_dir(full) -> files.remove_all(full) ?? () else -> files.remove(full) ?? ()
+        if files.is_dir(full) -> files.remove_all(full) !! () else -> files.remove(full) !! ()
     }
     left: git(dir, [String]{"status", "--porcelain", "--untracked-files=no"}).output
     if left.trim() == "" {
@@ -3722,7 +3722,7 @@ revert_batch: fn(dir: String, applied: [Applied], all: [String], log: String) -[
     }
     say(log, "REVERT LEFT THE WORKTREE DIRTY")
     loop line in left.trim_end().first_lines(20) -> say(log, line)
-    files.write("{run_root()}/lander.stop", "") ?? ()
+    files.write("{run_root()}/lander.stop", "") !! ()
 }
 
 // Revert what failed landings left uncommitted in the worktree `dir`: every
@@ -3734,7 +3734,7 @@ unstick: fn(dir: String) -[Exec, FS, Time.Wait]> String Never! {
     summary: "changed {paths.len()} added {added.len()}"
     if paths.len() == 0 -> return summary
     git_paths(dir, "", [String]{"reset", "-q"}, paths)
-    loop path in added -> files.remove(files.join(dir, path)) ?? ()
+    loop path in added -> files.remove(files.join(dir, path)) !! ()
     tracked: nul_paths(git(dir, [String]{"diff", "--name-only", "-z", "--diff-filter=MD", "HEAD"}))
     if tracked.len() > 0 -> git_paths(dir, "", [String]{"checkout", "-q"}, tracked)
     left: git(dir, [String]{"status", "--porcelain", "--untracked-files=no"}).output.trim_end().lines().len()
@@ -3759,7 +3759,7 @@ serve_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never!
     log: "{run}/lander.log"
     made: [String]{"{queue}/taken", results}
     loop dir in made {
-        files.create_dir_all(dir) ?? {
+        files.create_dir_all(dir) !! {
             term.eprint("serve: {dir} cannot be created: {err}")
             return 2
         }
@@ -3782,11 +3782,11 @@ serve_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never!
         }
         names.sort()
         loop name in names {
-            text: files.read("{queue}/{name}") ?? skip
+            text: files.read("{queue}/{name}") !! skip
             found: read_jobs(text.partition("\n").head)
             if found.len() == 0 {
-                files.rename("{queue}/{name}", "{queue}/taken/{name}") ?? ()
-                files.write("{results}/{name.removesuffix(".job")}.result", "REJECTED the job file is not LANE<TAB>MSG<TAB>PATCH\n") ?? ()
+                files.rename("{queue}/{name}", "{queue}/taken/{name}") !! ()
+                files.write("{results}/{name.removesuffix(".job")}.result", "REJECTED the job file is not LANE<TAB>MSG<TAB>PATCH\n") !! ()
                 skip
             }
             ^job: found[0].copy()
@@ -3802,7 +3802,7 @@ serve_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never!
             list: "{queue}/taken/batch-{epoch()}.list"
             ^lines: [String]{}
             loop job in admitted -> lines.push(job_line(job))
-            files.write(list, "{lines.join("\n")}\n") ?? ()
+            files.write(list, "{lines.join("\n")}\n") !! ()
             note(log, "batch: {admitted.len()} job(s)")
             land_bisecting(tools, worktree, results, log, list, admitted)
             note(log, "batch done; HEAD {git(worktree, [String]{"rev-parse", "--short", "HEAD"}).output.trim()}")
@@ -3813,7 +3813,7 @@ serve_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never!
 
 // `line` appended to the service log, after the time.
 note: fn(log: String, line: String) -[FS, Time]> {
-    files.append_all(log, "{stamp()} {line}\n") ?? ()
+    files.append_all(log, "{stamp()} {line}\n") !! ()
 }
 
 // The queued jobs admitted to a batch. All at once when HEAD with every
@@ -3826,7 +3826,7 @@ admit: fn(tools: String, queue: String, results: String, log: String, queued: [J
         loop at in 0..<(queued.len() - 1) -> stacked.push(queued[at].patch.copy())
         if seed_run(tools, stacked, 0).code == 0 {
             loop job in queued {
-                files.rename("{queue}/{job.name}.job", "{queue}/taken/{job.name}.job") ?? ()
+                files.rename("{queue}/{job.name}.job", "{queue}/taken/{job.name}.job") !! ()
             }
             note(log, "prescreen clean (stacked) {queued.len()} job(s)")
             return queued.copy()
@@ -3838,10 +3838,10 @@ admit: fn(tools: String, queue: String, results: String, log: String, queued: [J
         ^args: [String]{"Tools/Agent/Land.jet", "prescreen", job.patch.copy()}
         loop earlier in admitted -> args.push(earlier.patch.copy())
         screened: seed_run(tools, args, 0)
-        files.rename("{queue}/{job.name}.job", "{queue}/taken/{job.name}.job") ?? ()
+        files.rename("{queue}/{job.name}.job", "{queue}/taken/{job.name}.job") !! ()
         if screened.code != 0 {
             verdict: if screened.code == 3 -> "STALE does not apply to HEAD; rebase" else -> "REJECTED at prescreen (seed check of HEAD + this patch alone)"
-            files.write("{results}/{job.name}.result", "{verdict}\n{both(screened).trim_end()}\n") ?? ()
+            files.write("{results}/{job.name}.result", "{verdict}\n{both(screened).trim_end()}\n") !! ()
             note(log, "prescreen rejected {job.name}")
             skip
         }
@@ -3856,9 +3856,9 @@ admit: fn(tools: String, queue: String, results: String, log: String, queued: [J
 // second half are left for the lane.
 land_bisecting: fn(tools: String, worktree: String, results: String, log: String, list: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> {
     code: batch(tools, worktree, jobs)
-    report: files.read("{run_root()}/batch-land.log") ?? ""
-    files.write("{list}.out", report) ?? ()
-    files.append_all(log, report) ?? ()
+    report: files.read("{run_root()}/batch-land.log") !! ""
+    files.write("{list}.out", report) !! ()
+    files.append_all(log, report) !! ()
     if code == 0 {
         write_results(results, jobs, report, "ok")
         return
@@ -3879,13 +3879,13 @@ land_bisecting: fn(tools: String, worktree: String, results: String, log: String
     // A lane whose job in the first half did not land keeps its later jobs.
     ^failed: [String:String]{}
     loop job in first {
-        result: files.read("{results}/{job.name}.result") ?? ""
+        result: files.read("{results}/{job.name}.result") !! ""
         if !result.starts_with("LANDED") -> failed[job.lane] = job.name.copy()
     }
     ^rest: [Job]{}
     loop job in second {
         if failed.get(job.lane) == .Val(base) {
-            files.write("{results}/{job.name}.result", "STALE an earlier patch of its stack did not land ({base}); rebase the stack onto HEAD\n") ?? ()
+            files.write("{results}/{job.name}.result", "STALE an earlier patch of its stack did not land ({base}); rebase the stack onto HEAD\n") !! ()
             note(log, "stack: {job.name} left for its lane ({base} did not land)")
             skip
         }
@@ -3898,7 +3898,7 @@ land_bisecting: fn(tools: String, worktree: String, results: String, log: String
 // apply), LANDED already-on-dev, or REJECTED `why` with the report's tail.
 write_results: fn(results: String, jobs: [Job], report: String, why: String) -[FS]> {
     loop job in jobs {
-        files.write("{results}/{job.name}.result", job_result(job, report, why)) ?? ()
+        files.write("{results}/{job.name}.result", job_result(job, report, why)) !! ()
     }
 }
 
@@ -3987,22 +3987,22 @@ publish_latest: fn(dir: String) -[Exec, Env, FS, Time.Wait]> Step Never! {
         return Step{ok: false, line: "publish-latest: the census build made no runtime pack"}
     }
     staged: "{b2}/install-latest.new.{sys.pid()}"
-    files.remove_all(staged) ?? ()
-    files.create_dir_all(staged) ?? return Step{ok: false, line: "publish-latest: {staged} cannot be created: {err}"}
-    files.copy(s1, "{staged}/jet") ?? return Step{ok: false, line: "publish-latest: {s1} cannot be copied: {err}"}
-    files.set_mode("{staged}/jet", 0o755) ?? return Step{ok: false, line: "publish-latest: {staged}/jet cannot be made executable: {err}"}
+    files.remove_all(staged) !! ()
+    files.create_dir_all(staged) !! return Step{ok: false, line: "publish-latest: {staged} cannot be created: {err}"}
+    files.copy(s1, "{staged}/jet") !! return Step{ok: false, line: "publish-latest: {s1} cannot be copied: {err}"}
+    files.set_mode("{staged}/jet", 0o755) !! return Step{ok: false, line: "publish-latest: {staged}/jet cannot be made executable: {err}"}
     if files.is_file("{s1}.debug") {
-        files.copy("{s1}.debug", "{staged}/jet.debug") ?? return Step{ok: false, line: "publish-latest: {s1}.debug cannot be copied: {err}"}
+        files.copy("{s1}.debug", "{staged}/jet.debug") !! return Step{ok: false, line: "publish-latest: {s1}.debug cannot be copied: {err}"}
     }
-    files.copy_dir(pack, "{staged}/jet-runtime") ?? return Step{ok: false, line: "publish-latest: the runtime pack {pack} cannot be copied: {err}"}
+    files.copy_dir(pack, "{staged}/jet-runtime") !! return Step{ok: false, line: "publish-latest: the runtime pack {pack} cannot be copied: {err}"}
     commit: git(dir, [String]{"rev-parse", "HEAD"}).output.trim()
-    files.write("{staged}/COMMIT", "{commit}\n") ?? return Step{ok: false, line: "publish-latest: COMMIT cannot be written: {err}"}
-    files.copy("{seed_dir()}/IDENTITY", "{staged}/IDENTITY") ?? return Step{ok: false, line: "publish-latest: the seed's IDENTITY cannot be copied: {err}"}
+    files.write("{staged}/COMMIT", "{commit}\n") !! return Step{ok: false, line: "publish-latest: COMMIT cannot be written: {err}"}
+    files.copy("{seed_dir()}/IDENTITY", "{staged}/IDENTITY") !! return Step{ok: false, line: "publish-latest: the seed's IDENTITY cannot be copied: {err}"}
     current: "{b2}/install-latest"
-    files.remove_all("{current}.old") ?? ()
-    if files.is_dir(current) -> files.rename(current, "{current}.old") ?? ()
-    files.rename(staged, current) ?? return Step{ok: false, line: "publish-latest: {staged} cannot become {current}: {err}"}
-    files.remove_all("{current}.old") ?? ()
+    files.remove_all("{current}.old") !! ()
+    if files.is_dir(current) -> files.rename(current, "{current}.old") !! ()
+    files.rename(staged, current) !! return Step{ok: false, line: "publish-latest: {staged} cannot become {current}: {err}"}
+    files.remove_all("{current}.old") !! ()
     Step{ok: true, line: "published install-latest at {first_line_of("{current}/COMMIT")}"}
 }
 
@@ -4014,7 +4014,7 @@ publish_latest: fn(dir: String) -[Exec, Env, FS, Time.Wait]> Step Never! {
 publish_base: fn(tools: String, repo: String, commit: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Step Never! {
     latest: "{scratch_root()}/discovery/b2/install-latest"
     base: base_root()
-    files.create_dir_all(base) ?? return Step{ok: false, line: "publish-base: {base} cannot be created: {err}"}
+    files.create_dir_all(base) !! return Step{ok: false, line: "publish-base: {base} cannot be created: {err}"}
     parsed: git(repo, [String]{"rev-parse", "--verify", "{commit}^{{commit}}"})
     if parsed.code != 0 -> return Step{ok: false, line: "publish-base: unknown commit {commit}"}
     sha: parsed.output.trim()
@@ -4026,27 +4026,27 @@ publish_base: fn(tools: String, repo: String, commit: String) -[Exec, Env, FS, I
     ^state: "already published"
     if !files.is_dir(dir) {
         staged: "{base}/.new.{sys.pid()}"
-        files.remove_all(staged) ?? ()
+        files.remove_all(staged) !! ()
         copied: copy_install(latest, staged)
         if copied != "" {
-            files.remove_all(staged) ?? ()
+            files.remove_all(staged) !! ()
             return Step{ok: false, line: "publish-base: copy failed: {copied}"}
         }
-        same: first_line_of("{staged}/COMMIT") == sha && (files.read_bytes("{staged}/jet") ?? [U8]{}) == (files.read_bytes("{latest}/jet") ?? [U8]{0})
+        same: first_line_of("{staged}/COMMIT") == sha && (files.read_bytes("{staged}/jet") !! [U8]{}) == (files.read_bytes("{latest}/jet") !! [U8]{0})
         if !same {
-            files.remove_all(staged) ?? ()
+            files.remove_all(staged) !! ()
             return Step{ok: false, line: "publish-base: install-latest changed while copying; nothing published"}
         }
-        files.write("{staged}/.published", "{stamp()}\n") ?? ()
+        files.write("{staged}/.published", "{stamp()}\n") !! ()
         // The published compiler is stage s1 (built by the seed); a lane A/B must compare s2 with s2.
-        seed_name: files.read_link(roots.value("JET_SEED")) ?? seed_dir()
-        files.write("{staged}/GENERATION", "generation=s1\nbuilt_by_seed={seed_name}\nnote=an A/B of a lane s2 against this compiler compares two code generations; build a base s2 for same-generation A/Bs\n") ?? ()
-        files.rename(staged, dir) ?? files.remove_all(staged) ?? ()
+        seed_name: files.read_link(roots.value("JET_SEED")) !! seed_dir()
+        files.write("{staged}/GENERATION", "generation=s1\nbuilt_by_seed={seed_name}\nnote=an A/B of a lane s2 against this compiler compares two code generations; build a base s2 for same-generation A/Bs\n") !! ()
+        files.rename(staged, dir) !! files.remove_all(staged) !! ()
         state = "published"
     }
     link: "{base}/.latest.{sys.pid()}"
-    files.symlink(sha, link, replace: true) ?? ()
-    files.rename(link, "{base}/latest") ?? ()
+    files.symlink(sha, link, replace: true) !! ()
+    files.rename(link, "{base}/latest") !! ()
     prune_bases(base)
     ^seeding: process.cmd([String]{"{seed_dir()}/jet", "Tools/Agent/Chain.jet", "seed-published", dir}).cwd(tools).output_limit(268435456)
     loop setting in unit_env(tools) -> seeding = seeding.env(setting.name, setting.value)
@@ -4059,16 +4059,16 @@ publish_base: fn(tools: String, repo: String, commit: String) -[Exec, Env, FS, I
 // Copy the compiler of the install `from` into the new directory `to`; "" or
 // what failed. jet.debug, jet's DWARF, goes with it when the install has one.
 copy_install: fn(from: String, to: String) -[FS]> String Never! {
-    files.create_dir_all(to) ?? return "{to}: {err}"
+    files.create_dir_all(to) !! return "{to}: {err}"
     names: [String]{"jet", "IDENTITY", "COMMIT"}
     loop name in names {
-        files.copy("{from}/{name}", "{to}/{name}") ?? return "{from}/{name}: {err}"
+        files.copy("{from}/{name}", "{to}/{name}") !! return "{from}/{name}: {err}"
     }
-    files.set_mode("{to}/jet", 0o755) ?? return "{to}/jet: {err}"
+    files.set_mode("{to}/jet", 0o755) !! return "{to}/jet: {err}"
     if files.is_file("{from}/jet.debug") {
-        files.copy("{from}/jet.debug", "{to}/jet.debug") ?? return "{from}/jet.debug: {err}"
+        files.copy("{from}/jet.debug", "{to}/jet.debug") !! return "{from}/jet.debug: {err}"
     }
-    files.copy_dir("{from}/jet-runtime", "{to}/jet-runtime") ?? return "{from}/jet-runtime: {err}"
+    files.copy_dir("{from}/jet-runtime", "{to}/jet-runtime") !! return "{from}/jet-runtime: {err}"
     ""
 }
 
@@ -4092,16 +4092,16 @@ prune_bases: fn(base: String) -[FS]> {
     sorted: newest_first(published)
     loop at in 0..<sorted.len() {
         if at < BASE_KEEP || sorted[at].path == golden -> skip
-        files.remove_all(sorted[at].path) ?? ()
+        files.remove_all(sorted[at].path) !! ()
     }
 }
 
 // Want one golden census of `sha`, and start the golden worker unless one is
 // alive (a live worker re-reads the want, under the same lock, before it exits).
 want_goldens: fn(tools: String, base: String, sha: String) -[Exec, Env, FS, Time, Time.Wait]> String Never! {
-    _want: files.lock("{base}/.golden-want.lock") ?? return "golden run not wanted: the want lock cannot be taken: {err}"
-    files.write("{base}/.golden-want.new", "{sha}\n") ?? return "golden run not wanted: {err}"
-    files.rename("{base}/.golden-want.new", "{base}/.golden-want") ?? return "golden run not wanted: {err}"
+    _want: files.lock("{base}/.golden-want.lock") !! return "golden run not wanted: the want lock cannot be taken: {err}"
+    files.write("{base}/.golden-want.new", "{sha}\n") !! return "golden run not wanted: {err}"
+    files.rename("{base}/.golden-want.new", "{base}/.golden-want") !! return "golden run not wanted: {err}"
     if !lock_free("{base}/.golden-worker.lock") {
         return "golden run wanted (worker busy; it takes the newest)"
     }
@@ -4124,9 +4124,9 @@ golden_wanted: fn(base: String) -[FS]> String Never! {
 // starts, so older wanted ones are skipped.
 golden_worker_main: fn(tools: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
     base: base_root()
-    worker: files.try_lock("{base}/.golden-worker.lock") ?? return 0
+    worker: files.try_lock("{base}/.golden-worker.lock") !! return 0
     loop {
-        want: files.lock("{base}/.golden-want.lock") ?? {
+        want: files.lock("{base}/.golden-want.lock") !! {
             print("{stamp()} worker: the want lock cannot be taken: {err}")
             return 1
         }
@@ -4142,7 +4142,7 @@ golden_worker_main: fn(tools: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int
         argv: [String]{"{seed_dir()}/jet", "Tools/Agent/Chain.jet", "slot", "--", "{seed_dir()}/jet", "Tools/Agent/Land.jet", "publish", "golden-run"}
         ^spec: process.cmd(argv).cwd(tools).env("SLOT_SMALL", "0").output_limit(268435456)
         loop setting in unit_env(tools) -> spec = spec.env(setting.name, setting.value)
-        receipt: spec.run() ?? {
+        receipt: spec.run() !! {
             print("{stamp()} worker: the build slot cannot start: {err}")
             return 1
         }
@@ -4163,19 +4163,19 @@ golden_run: fn(repo: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
     if sha == "" -> return 0
     dir: "{base}/{sha}"
     work: "{base}/.work/{sha.slice(0..<9)}"
-    files.remove_all(work) ?? ()
+    files.remove_all(work) !! ()
     code: golden_census(repo, base, sha, dir, work)
-    files.remove_all(work) ?? ()
+    files.remove_all(work) !! ()
     code
 }
 
 golden_census: fn(repo: String, base: String, sha: String, dir: String, work: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
     tree: "{work}/tree"
     dirs: [String]{tree, "{work}/state", "{work}/tmp"}
-    loop path in dirs -> files.create_dir_all(path) ?? ()
+    loop path in dirs -> files.create_dir_all(path) !! ()
     print("{stamp()} goldens {short_sha(sha)}: export")
-    export_tree(repo, sha, tree, [String]{}) ?? {
-        files.write("{dir}/goldens.failed", "export failed: {err.message}\n") ?? ()
+    export_tree(repo, sha, tree, [String]{}) !! {
+        files.write("{dir}/goldens.failed", "export failed: {err.message}\n") !! ()
         return 1
     }
     identity: read_identity(dir)
@@ -4184,16 +4184,16 @@ golden_census: fn(repo: String, base: String, sha: String, dir: String, work: St
         if stem != "" -> exclude.push(stem.copy())
     }
     listed: run_in_env(tree, [String]{"{dir}/jet", "test", "Compiler", "--profile", "golden", "-O0", "--list"}, compile_env(identity, tree))
-    rows: golden_rows(listed.output, exclude) ?? {
-        files.write("{dir}/goldens.failed", "golden selection failed\n{err.message}\n{listed.errors.trim_end().last_lines(20).join("\n")}\n") ?? ()
+    rows: golden_rows(listed.output, exclude) !! {
+        files.write("{dir}/goldens.failed", "golden selection failed\n{err.message}\n{listed.errors.trim_end().last_lines(20).join("\n")}\n") !! ()
         return 1
     }
     if rows.len() == 0 {
-        files.write("{dir}/goldens.failed", "golden selection failed: no rows\n{listed.errors.trim_end().last_lines(20).join("\n")}\n") ?? ()
+        files.write("{dir}/goldens.failed", "golden selection failed: no rows\n{listed.errors.trim_end().last_lines(20).join("\n")}\n") !! ()
         return 1
     }
     selection: "{work}/select.txt"
-    files.write(selection, "{rows.join("\n")}\n") ?? ()
+    files.write(selection, "{rows.join("\n")}\n") !! ()
     results: "{work}/goldens.json"
     start: epoch()
     print("{stamp()} goldens {short_sha(sha)}: {rows.len()} examples with {dir}/jet")
@@ -4209,24 +4209,24 @@ golden_census: fn(repo: String, base: String, sha: String, dir: String, work: St
     code: run_logged(tree, argv, env, "{work}/goldens")
     if !files.is_dir(dir) -> return 0
     secs: epoch() - start
-    counts: results_counts(files.read(results) ?? "")
+    counts: results_counts(files.read(results) !! "")
     if {
         counts != "" -> {
-            files.rename(results, "{dir}/goldens.json.tmp") ?? ()
-            files.rename("{dir}/goldens.json.tmp", "{dir}/goldens.json") ?? ()
+            files.rename(results, "{dir}/goldens.json.tmp") !! ()
+            files.rename("{dir}/goldens.json.tmp", "{dir}/goldens.json") !! ()
             meta: [String]{"commit={sha}", "compiler={dir}/jet", "identity={identity}", "examples={rows.len()}", "exclude={exclude.join(" ")}", "args=--profile golden -O0 --cases --jobs=6 --time-limit=120s", "rc={code}", "secs={secs}", "cpus={cpus}", "counts={counts}", "finished={stamp()}"}
-            files.write("{dir}/goldens.meta", "{meta.join("\n")}\n") ?? ()
+            files.write("{dir}/goldens.meta", "{meta.join("\n")}\n") !! ()
             print("{stamp()} goldens {short_sha(sha)}: {counts} in {secs}s")
         }
         else -> {
-            errors: files.read("{work}/goldens.err") ?? ""
-            output: files.read("{work}/goldens.out") ?? ""
+            errors: files.read("{work}/goldens.err") !! ""
+            output: files.read("{work}/goldens.out") !! ""
             ^clipped: [String]{}
             loop line in output.trim_end().last_lines(20) -> clipped.push(clip(line, 400))
-            size: (files.read_bytes(results) ?? [U8]{}).len()
-            files.write("{dir}/goldens.failed", "rc={code}: no counts after {secs}s; results bytes {size}\n-- stderr tail\n{errors.trim_end().last_lines(60).join("\n")}\n-- stdout tail\n{clipped.join("\n")}\n") ?? ()
-            files.write("{dir}/goldens.err", errors) ?? ()
-            files.write("{dir}/goldens.stdout", output) ?? ()
+            size: (files.read_bytes(results) !! [U8]{}).len()
+            files.write("{dir}/goldens.failed", "rc={code}: no counts after {secs}s; results bytes {size}\n-- stderr tail\n{errors.trim_end().last_lines(60).join("\n")}\n-- stdout tail\n{clipped.join("\n")}\n") !! ()
+            files.write("{dir}/goldens.err", errors) !! ()
+            files.write("{dir}/goldens.stdout", output) !! ()
             print("{stamp()} goldens {short_sha(sha)}: FAILED rc={code}")
         }
     }
@@ -4238,7 +4238,7 @@ golden_census: fn(repo: String, base: String, sha: String, dir: String, work: St
 run_in_env: fn(dir: String, argv: [String], env: [Setting]) -[Exec, Time.Wait]> Ran Never! {
     ^spec: process.cmd(argv).cwd(dir).output_limit(268435456)
     loop setting in env -> spec = spec.env(setting.name, setting.value)
-    receipt: spec.run() ?? return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
+    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
     code: if receipt.signal == .Val(_) -> 128 else -> receipt.code
     Ran{code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
@@ -4300,12 +4300,12 @@ jetpack_reuse: fn(repo: String, base: String, sha: String) -[Exec, FS, Time.Wait
         args.extend(JETPACK_INPUTS.copy())
         if git(repo, args).code != 0 -> skip
         // The receipt first: Tools/Agent/Suite.jet keys on the jetpack file, so it never sees a jetpack without its receipt.
-        receipt: (files.read("{base}/{prev.path}/jetpack.receipt") ?? "").trim_end()
-        files.write("{dir}/.jetpack.receipt.tmp", "{receipt}\nreused-for: {sha}\nreused-from: {prev.path} (no change under {JETPACK_INPUTS.join(" ")} between them)\n") ?? return false
-        files.rename("{dir}/.jetpack.receipt.tmp", "{dir}/jetpack.receipt") ?? return false
-        files.copy("{base}/{prev.path}/jetpack", "{dir}/.jetpack.tmp") ?? return false
-        files.set_mode("{dir}/.jetpack.tmp", 0o755) ?? return false
-        files.rename("{dir}/.jetpack.tmp", "{dir}/jetpack") ?? return false
+        receipt: (files.read("{base}/{prev.path}/jetpack.receipt") !! "").trim_end()
+        files.write("{dir}/.jetpack.receipt.tmp", "{receipt}\nreused-for: {sha}\nreused-from: {prev.path} (no change under {JETPACK_INPUTS.join(" ")} between them)\n") !! return false
+        files.rename("{dir}/.jetpack.receipt.tmp", "{dir}/jetpack.receipt") !! return false
+        files.copy("{base}/{prev.path}/jetpack", "{dir}/.jetpack.tmp") !! return false
+        files.set_mode("{dir}/.jetpack.tmp", 0o755) !! return false
+        files.rename("{dir}/.jetpack.tmp", "{dir}/jetpack") !! return false
         return true
     }
     false
@@ -4317,7 +4317,7 @@ jetpack_build: fn(repo: String, base: String, sha: String, tree: String, tmp: St
     dir: "{base}/{sha}"
     if !files.is_dir(dir) -> return true
     if jetpack_reuse(repo, base, sha) {
-        from: (files.read("{dir}/jetpack.receipt") ?? "").partition("reused-from: ").tail.partition(" ").head
+        from: (files.read("{dir}/jetpack.receipt") !! "").partition("reused-from: ").tail.partition(" ").head
         shown: if from == "" -> "present" else -> "reused from {short_sha(from)}"
         print("{stamp()} jetpack {short_sha(sha)}: {shown}")
         return true
@@ -4325,7 +4325,7 @@ jetpack_build: fn(repo: String, base: String, sha: String, tree: String, tmp: St
     worker: "base-{sha.slice(0..<9)}"
     start: epoch()
     print("{stamp()} jetpack {short_sha(sha)}: hosted build with {dir}/jet")
-    files.create_dir_all(tmp) ?? ()
+    files.create_dir_all(tmp) !! ()
     ^argv: [String]{"systemd-run", "--user", "--scope", "-q", "--expand-environment=no", "-p", "MemoryMax=16G", "-p", "MemorySwapMax=0", "timeout", "6000", "prlimit", "--core=0", "--"}
     cpus: process.env_nonempty("SLOT_CPUS") ?? ""
     if cpus != "" -> argv.extend([String]{"taskset", "-c", cpus})
@@ -4335,7 +4335,7 @@ jetpack_build: fn(repo: String, base: String, sha: String, tree: String, tmp: St
     env.push(Setting{name: "JET", value: "{dir}/jet"})
     env.push(Setting{name: "TMPDIR", value: tmp.copy()})
     built: run_in_env(tree, argv, env)
-    files.write("{dir}/jetpack.log", both(built)) ?? ()
+    files.write("{dir}/jetpack.log", both(built)) !! ()
     bootstrap: "{state_root()}/jetpack-bootstrap"
     ^runs: [Dated]{}
     loop entry in entries(bootstrap) {
@@ -4348,23 +4348,23 @@ jetpack_build: fn(repo: String, base: String, sha: String, tree: String, tmp: St
     newest: newest_first(runs)
     if built.code != 0 || newest.len() == 0 {
         shown: if newest.len() == 0 -> "none" else -> "{newest[0].path}/hosted/project/.jet/build/jetpack"
-        files.write("{dir}/jetpack.failed", "rc={built.code} bin={shown}; see jetpack.log\n") ?? ()
+        files.write("{dir}/jetpack.failed", "rc={built.code} bin={shown}; see jetpack.log\n") !! ()
         print("{stamp()} jetpack {short_sha(sha)}: FAILED rc={built.code}")
         return false
     }
     run: newest[0].path
-    files.copy("{run}/hosted/project/.jet/build/jetpack", "{dir}/.jetpack.tmp") ?? return false
-    files.set_mode("{dir}/.jetpack.tmp", 0o755) ?? return false
-    files.rename("{dir}/.jetpack.tmp", "{dir}/jetpack") ?? return false
-    receipt: (files.read("{run}/hosted.receipt") ?? "").trim_end()
+    files.copy("{run}/hosted/project/.jet/build/jetpack", "{dir}/.jetpack.tmp") !! return false
+    files.set_mode("{dir}/.jetpack.tmp", 0o755) !! return false
+    files.rename("{dir}/.jetpack.tmp", "{dir}/jetpack") !! return false
+    receipt: (files.read("{run}/hosted.receipt") !! "").trim_end()
     lead: if receipt == "" -> "" else -> "{receipt}\n"
-    files.write("{dir}/.jetpack.receipt.tmp", "{lead}commit: {sha}\nsecs: {epoch() - start}\n") ?? ()
-    files.rename("{dir}/.jetpack.receipt.tmp", "{dir}/jetpack.receipt") ?? ()
-    files.remove("{dir}/jetpack.failed") ?? ()
+    files.write("{dir}/.jetpack.receipt.tmp", "{lead}commit: {sha}\nsecs: {epoch() - start}\n") !! ()
+    files.rename("{dir}/.jetpack.receipt.tmp", "{dir}/jetpack.receipt") !! ()
+    files.remove("{dir}/jetpack.failed") !! ()
     loop entry in entries(bootstrap) {
-        if entry.name.starts_with("{worker}-") -> files.remove_all("{bootstrap}/{entry.name}") ?? ()
+        if entry.name.starts_with("{worker}-") -> files.remove_all("{bootstrap}/{entry.name}") !! ()
     }
-    digest: crypto.sha256(files.read_bytes("{dir}/jetpack") ?? [U8]{}).hex().slice(0..<12)
+    digest: crypto.sha256(files.read_bytes("{dir}/jetpack") !! [U8]{}).hex().slice(0..<12)
     print("{stamp()} jetpack {short_sha(sha)}: built in {epoch() - start}s sha256={digest}")
     true
 }
@@ -4388,9 +4388,9 @@ jetpack_run: fn(repo: String, commit: String) -[Exec, Env, FS, IO, Time, Time.Wa
         return 0
     }
     work: "{base}/.work/jp-{sha.slice(0..<9)}"
-    files.remove_all(work) ?? ()
+    files.remove_all(work) !! ()
     built: export_tree(repo, sha, "{work}/tree", [String]{}) == .Ok(_) && jetpack_build(repo, base, sha, "{work}/tree", "{work}/tmp")
-    files.remove_all(work) ?? ()
+    files.remove_all(work) !! ()
     if built -> 0 else -> 1
 }
 
@@ -4412,9 +4412,9 @@ release_train_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> In
 // train unless Main paused it; returns at once.
 release_train: fn(tools: String, sha: String) -[Exec, Env, FS, Time, Time.Wait]> String Never! {
     work: release_root()
-    files.create_dir_all(work) ?? return "release train: {work} cannot be created: {err}"
-    files.write("{work}/pending.new", "{sha}\n") ?? return "release train: {err}"
-    files.rename("{work}/pending.new", "{work}/pending") ?? return "release train: {err}"
+    files.create_dir_all(work) !! return "release train: {work} cannot be created: {err}"
+    files.write("{work}/pending.new", "{sha}\n") !! return "release train: {err}"
+    files.rename("{work}/pending.new", "{work}/pending") !! return "release train: {err}"
     // Main pauses the train while a known blocker fails every gate; the pending HEAD stays recorded.
     if files.exists("{work}/paused") -> return "release train paused; pending {short_sha(sha)}"
     started: start_unit(tools, "release-train-{epoch()}", [String]{"LimitCORE=0"}, [String]{"release-train", "--run"}, "{work}/train.log")
@@ -4434,15 +4434,15 @@ release_train_run: fn() -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
     dev: process.env_nonempty("RELEASE_DEV") ?? dev_worktree()
     log: process.env_nonempty("RELEASE_LOG") ?? "{run_root()}/batch-land.log"
     // Another train holds the lock: it takes the newest pending HEAD.
-    _train: files.try_lock("{work}/train.flock") ?? return 0
+    _train: files.try_lock("{work}/train.flock") !! return 0
     loop {
         head: first_line_of("{work}/pending")
         if head == "" -> break
-        files.remove("{work}/pending") ?? ()
+        files.remove("{work}/pending") !! ()
         out: "{work}/train-{head.slice(0..<12)}.log"
         gated: seed_run(dev, [String]{"run", "Tools/Release/Main.jet", "--", "admit", head.copy(), "--min-gains", process.env_nonempty("RELEASE_MIN_GAINS") ?? "10"}, 43200)
-        files.write(out, both(gated)) ?? ()
-        files.append_all(log, "{train_verdict(gated.code, both(gated), head, out)}\n") ?? ()
+        files.write(out, both(gated)) !! ()
+        files.append_all(log, "{train_verdict(gated.code, both(gated), head, out)}\n") !! ()
     }
     0
 }
@@ -4481,7 +4481,7 @@ receipt_path: fn(source_identity: String, dir: String) -> String Never! {
 // the seed of `seed_identity`, with every row it ran (receipt_rows). Written
 // whole (a temporary file renamed).
 write_receipt: fn(source_identity: String, seed_identity: String, commit: String, named: [String], rows: [Dyn], dir: String) -[Env, FS, Time]> String LandError! {
-    files.create_dir_all(dir) ?? return Err(LandError{message: "`{dir}` cannot be created: {err}"})
+    files.create_dir_all(dir) !! return Err(LandError{message: "`{dir}` cannot be created: {err}"})
     path: receipt_path(source_identity, dir)
     receipt: Dyn.Object(
         [String:Dyn]{
@@ -4494,10 +4494,10 @@ write_receipt: fn(source_identity: String, seed_identity: String, commit: String
             "finished": Dyn.Text("{time.isoformat(time.now_utc())}Z"),
         },
     )
-    text: json.to_string_pretty(receipt) ?? return Err(LandError{message: "the receipt cannot be encoded: {err}"})
+    text: json.to_string_pretty(receipt) !! return Err(LandError{message: "the receipt cannot be encoded: {err}"})
     temp: "{path}.{sys.pid()}.tmp"
-    files.write(temp, "{text}\n") ?? return Err(LandError{message: "`{temp}` cannot be written: {err}"})
-    files.rename(temp, path) ?? return Err(LandError{message: "`{path}` cannot be written: {err}"})
+    files.write(temp, "{text}\n") !! return Err(LandError{message: "`{temp}` cannot be written: {err}"})
+    files.rename(temp, path) !! return Err(LandError{message: "`{path}` cannot be written: {err}"})
     path
 }
 
@@ -4514,8 +4514,8 @@ gate: fn(source_identity: String, seed_identity: String, dir: String) -[FS]> Adm
     if !files.exists(path) {
         return Admission{admitted: false, reason: "no preflight receipt for source identity {source_identity}"}
     }
-    text: files.read(path) ?? return Admission{admitted: false, reason: "receipt {path} cannot be read ({err})"}
-    tree: json.parse(text) ?? return Admission{admitted: false, reason: "receipt {path} is not JSON ({err})"}
+    text: files.read(path) !! return Admission{admitted: false, reason: "receipt {path} cannot be read ({err})"}
+    tree: json.parse(text) !! return Admission{admitted: false, reason: "receipt {path} is not JSON ({err})"}
     if text_field(tree, "schema") != RECEIPT_SCHEMA || text_field(tree, "sourceIdentity") != source_identity {
         return Admission{admitted: false, reason: "receipt {path} is not a {RECEIPT_SCHEMA} receipt for {source_identity}"}
     }
@@ -4547,22 +4547,22 @@ refusal: fn(launcher: String, reason: String, seed_dir: String, commit: String) 
 // compiler trees.
 commit_source_identity: fn(repo: String, commit: String) -[Exec, Env, FS, Time.Wait]> String LandError! {
     dir: "{receipt_dir()}/gate-{sys.pid()}"
-    files.remove_all(dir) ?? ()
-    export_tree(repo, commit, dir, IDENTITY_TREES.copy()) ?? {
-        files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
+    export_tree(repo, commit, dir, IDENTITY_TREES.copy()) !! {
+        files.remove_all(dir) !! ()
         return Err(err)
     }
-    identity: compiler_source_identity(dir) ?? {
-        files.remove_all(dir) ?? ()
+    identity: compiler_source_identity(dir) !! {
+        files.remove_all(dir) !! ()
         return Err(err)
     }
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
     identity
 }
 
 receipt_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
     if args.len() == 2 && args[0] == "identity" {
-        identity: compiler_source_identity(absolute(args[1])) ?? {
+        identity: compiler_source_identity(absolute(args[1])) !! {
             term.eprint("receipt: {err.message}")
             return 2
         }
@@ -4584,15 +4584,15 @@ receipt_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
     if {
         args[0] == "check" -> {
             tree: absolute(args[2])
-            commit = (files.read("{tree}/.chain-base") ?? "").partition("\n").head.trim()
-            source_identity = compiler_source_identity(tree) ?? {
+            commit = (files.read("{tree}/.chain-base") !! "").partition("\n").head.trim()
+            source_identity = compiler_source_identity(tree) !! {
                 term.eprint("{launcher}: {err.message}")
                 return 2
             }
         }
         else -> {
             commit = args[3].copy()
-            source_identity = commit_source_identity(absolute(args[2]), commit) ?? {
+            source_identity = commit_source_identity(absolute(args[2]), commit) !! {
                 term.eprint("{launcher}: {err.message}")
                 return 2
             }
@@ -4629,13 +4629,13 @@ array_field: fn(tree: Dyn, name: String) -> [Dyn] Never! {
 int_field: fn(tree: Dyn, name: String) -> Int? Never! {
     if field(tree, name) == {
         .Int(value) -> Val(value)
-        .Number(lexeme) -> Val(Int.parse(lexeme) ?? return None)
+        .Number(lexeme) -> Val(Int.parse(lexeme) !! return None)
         .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> None
     }
 }
 
 #Test("numstat -z rows give each path, and both sides of a rename") {
-    nul: String.from_bytes([U8]{U8{0}}) ?? ""
+    nul: String.from_bytes([U8]{U8{0}}) !! ""
     fields: nul_fields("1\t2\ta.jet{nul}0\t0\t{nul}old.md{nul}new.md{nul}")
     assert_eq(fields, [String]{"1\t2\ta.jet", "0\t0\t", "old.md", "new.md"})
 }
@@ -4672,7 +4672,7 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
 }
 
 #Test("a receipt admits only the source identity and the seed its census ran") {
-    dir: files.mkdtemp("land-receipt") ?? panic("a temporary directory cannot be made: {err}")
+    dir: files.mkdtemp("land-receipt") !! panic("a temporary directory cannot be made: {err}")
     source: "jet@a0.0.43#aaaa"
     seed: "jet@a0.0.43#bbbb"
     assert_eq(gate(source, seed, dir).reason, "no preflight receipt for source identity jet@a0.0.43#aaaa")
@@ -4684,7 +4684,7 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
     clean.push(PassRun{name: "", rc: 0, seconds: 0, peak: 0, note: "", lines: [String]{}})
     rows: receipt_rows(clean)
     assert_eq(rows.len(), RECEIPT_PASSES.len() + 1)
-    written: write_receipt(source, seed, "0123456789abcdef", [String]{"Compiler/JetCLI/Source/Main.jet"}, rows, dir) ?? panic(err.message)
+    written: write_receipt(source, seed, "0123456789abcdef", [String]{"Compiler/JetCLI/Source/Main.jet"}, rows, dir) !! panic(err.message)
     assert_eq(written, receipt_path(source, dir))
     admitted: gate(source, seed, dir)
     assert(admitted.admitted)
@@ -4697,19 +4697,19 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
     ^failing: clean.copy()
     failing[failing.len() - 2] = PassRun{name: "area:CLI", rc: 1, seconds: 1, peak: 0, note: "cap 5857M", lines: [String]{}}
     failing[failing.len() - 3] = PassRun{name: "areas", rc: 1, seconds: 1, peak: 0, note: "", lines: [String]{}}
-    write_receipt(source, seed, "0123456789abcdef", [String]{}, receipt_rows(failing), dir) ?? panic(err.message)
+    write_receipt(source, seed, "0123456789abcdef", [String]{}, receipt_rows(failing), dir) !! panic(err.message)
     refused: gate(source, seed, dir)
     assert(!refused.admitted)
     assert_eq(refused.reason, "the preflight receipt {written} lists failing rows: areas rc=1, area:CLI rc=1")
-    write_receipt(source, seed, "0123456789abcdef", [String]{}, receipt_rows(failing.filter(fn(run) { run.name != "check" && run.name != "build" })), dir) ?? panic(err.message)
+    write_receipt(source, seed, "0123456789abcdef", [String]{}, receipt_rows(failing.filter(fn(run) { run.name != "check" && run.name != "build" })), dir) !! panic(err.message)
     assert_eq(gate(source, seed, dir).reason, "the preflight receipt {written} lists failing rows: areas rc=1, area:CLI rc=1; has no row for check, build")
-    write_receipt(source, seed, "0123456789abcdef", [String]{}, [Dyn]{}, dir) ?? panic(err.message)
+    write_receipt(source, seed, "0123456789abcdef", [String]{}, [Dyn]{}, dir) !! panic(err.message)
     assert_eq(gate(source, seed, dir).reason, "the preflight receipt {written} has no row for {RECEIPT_PASSES.join(", ")}")
-    files.write(written, "{{\"schema\": \"{RECEIPT_SCHEMA}\", \"sourceIdentity\": \"{source}\", \"seedIdentity\": \"{seed}\", \"rows\": [{{\"name\": \"check\", \"rc\": \"0\"}}]}}") ?? panic("{written}: {err}")
+    files.write(written, "{{\"schema\": \"{RECEIPT_SCHEMA}\", \"sourceIdentity\": \"{source}\", \"seedIdentity\": \"{seed}\", \"rows\": [{{\"name\": \"check\", \"rc\": \"0\"}}]}}") !! panic("{written}: {err}")
     assert(gate(source, seed, dir).reason.contains("lists failing rows: check rc=-1; has no row for build, "))
-    files.write(written, "{{") ?? panic("{written}: {err}")
+    files.write(written, "{{") !! panic("{written}: {err}")
     assert(gate(source, seed, dir).reason.starts_with("receipt {written} is not JSON ("))
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("the core-bodies pass reads the Core phase counters of a check") {
@@ -4744,10 +4744,10 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
 }
 
 #Test("census rows name the file and line of each span") {
-    tree: files.mkdtemp("land-census") ?? panic("a temporary directory cannot be made: {err}")
-    files.create_dir_all("{tree}/Compiler/JetCLI/Source") ?? panic("{tree}: {err}")
-    files.write("{tree}/Compiler/JetCLI/Source/Main.jet", "a\nb\nc\n") ?? panic("{tree}: {err}")
-    files.write("{tree}/report.tsv", "span\tcode\tphase\tmessage\titem\n/elsewhere/Compiler/JetCLI/Source/Main.jet:4..5\tE0109\tsema\tmismatch\tmain\nSource/Main.jet:2..3\tE0109\tsema\tagain\tmain\n-\tE0505\tborrow\tmoved\tf\n") ?? panic("{tree}: {err}")
+    tree: files.mkdtemp("land-census") !! panic("a temporary directory cannot be made: {err}")
+    files.create_dir_all("{tree}/Compiler/JetCLI/Source") !! panic("{tree}: {err}")
+    files.write("{tree}/Compiler/JetCLI/Source/Main.jet", "a\nb\nc\n") !! panic("{tree}: {err}")
+    files.write("{tree}/report.tsv", "span\tcode\tphase\tmessage\titem\n/elsewhere/Compiler/JetCLI/Source/Main.jet:4..5\tE0109\tsema\tmismatch\tmain\nSource/Main.jet:2..3\tE0109\tsema\tagain\tmain\n-\tE0505\tborrow\tmoved\tf\n") !! panic("{tree}: {err}")
     assert_eq(
         census_rows("{tree}/report.tsv", tree, [String]{"Compiler/JetCLI"}),
         [String]{
@@ -4758,7 +4758,7 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
         },
     )
     assert_eq(report_rows("{tree}/report.tsv"), 3)
-    files.remove_all(tree) ?? ()
+    files.remove_all(tree) !! ()
 }
 
 #Test("check errors are counted with the place on the line after them") {
@@ -4810,8 +4810,8 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
 
 #Test("the golden rows are the Examples rows minus the excluded stems") {
     listed: "golden\tExamples/A/One.jet\ngolden\tExamples/Systems/Process/OSProcessControl.jet\ngolden\tCompiler/X.jet\nrun\tExamples/A/Two.jet\ngolden\tExamples/B/Dir/main.jet\n"
-    assert_eq(golden_rows(listed, [String]{"Systems/Process/OSProcessControl"}) ?? panic("selection"), [String]{"Examples/A/One.jet", "Examples/B/Dir/main.jet"})
-    assert_eq(golden_rows(listed, [String]{"B/Dir"}) ?? panic("selection"), [String]{"Examples/A/One.jet", "Examples/Systems/Process/OSProcessControl.jet"})
+    assert_eq(golden_rows(listed, [String]{"Systems/Process/OSProcessControl"}) !! panic("selection"), [String]{"Examples/A/One.jet", "Examples/B/Dir/main.jet"})
+    assert_eq(golden_rows(listed, [String]{"B/Dir"}) !! panic("selection"), [String]{"Examples/A/One.jet", "Examples/Systems/Process/OSProcessControl.jet"})
     assert(golden_rows(listed, [String]{"Gone"}) == .Err(_))
 }
 
@@ -4929,57 +4929,57 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
 }
 
 #Test("s2 cache reuses a built compiler only for the same source identity") {
-    scratch: files.mkdtemp("land-s2-cache") ?? panic("mkdtemp: {err}")
+    scratch: files.mkdtemp("land-s2-cache") !! panic("mkdtemp: {err}")
     id: "jet@a0.0.46#same"
     cache: s2_cache_dir(scratch, id)
     assert(!s2_cache_ready(cache, id))
-    files.create_dir_all("{cache}/jet-runtime") ?? panic("{cache}: {err}")
-    files.write("{cache}/jet", "s2") ?? panic("jet: {err}")
-    files.write("{cache}/jet-runtime/native.key", "k1\n") ?? panic("key: {err}")
-    files.write("{cache}/SOURCE_IDENTITY", "{id}\n") ?? panic("id: {err}")
+    files.create_dir_all("{cache}/jet-runtime") !! panic("{cache}: {err}")
+    files.write("{cache}/jet", "s2") !! panic("jet: {err}")
+    files.write("{cache}/jet-runtime/native.key", "k1\n") !! panic("key: {err}")
+    files.write("{cache}/SOURCE_IDENTITY", "{id}\n") !! panic("id: {err}")
     assert(s2_cache_ready(cache, id))
     assert(!s2_cache_ready(cache, "jet@a0.0.46#other"))
-    files.remove_all(scratch) ?? ()
+    files.remove_all(scratch) !! ()
 }
 
 #Test("s2 probe records row counts on a clean batch and fails naming s1/s2 split on an a0.0.30 ICE exit split") {
-    dir: files.mkdtemp("land-s2-probe") ?? panic("mkdtemp: {err}")
+    dir: files.mkdtemp("land-s2-probe") !! panic("mkdtemp: {err}")
     s1_dir: "{dir}/s1"
     s2_ok_dir: "{dir}/s2-ok"
     s2_split_dir: "{dir}/s2-split"
     tree: "{dir}/tree"
-    files.create_dir_all(s1_dir) ?? panic("s1: {err}")
-    files.create_dir_all(s2_ok_dir) ?? panic("s2-ok: {err}")
-    files.create_dir_all(s2_split_dir) ?? panic("s2-split: {err}")
-    files.create_dir_all(tree) ?? panic("tree: {err}")
+    files.create_dir_all(s1_dir) !! panic("s1: {err}")
+    files.create_dir_all(s2_ok_dir) !! panic("s2-ok: {err}")
+    files.create_dir_all(s2_split_dir) !! panic("s2-split: {err}")
+    files.create_dir_all(tree) !! panic("tree: {err}")
     ok_script: "#!/usr/bin/env bash\nif [[ \"$*\" == *BackendIce* ]]; then\n  printf 'PASS\\tTests/Cases/BackendIce/user_asm_never_reaches_the_runtime_rails.case\\t-\\t\\n'\n  printf 'PASS\\tTests/Cases/BackendIce/link_failure_is_ice_101_with_a_native_link_row.case\\t-\\t\\n'\n  exit 0\nfi\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to0\\t\\n'\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to1\\t\\n'\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to2\\t\\n'\nexit 0\n"
     split_script: "#!/usr/bin/env bash\nif [[ \"$*\" == *BackendIce* ]]; then\n  printf 'PASS\\tTests/Cases/BackendIce/user_asm_never_reaches_the_runtime_rails.case\\t-\\t\\n'\n  printf 'FAIL\\tTests/Cases/BackendIce/link_failure_is_ice_101_with_a_native_link_row.case\\t-\\texit 1, not 101\\n'\n  exit 1\nfi\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to0\\t\\n'\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to1\\t\\n'\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to2\\t\\n'\nexit 0\n"
-    files.write("{s1_dir}/jet", ok_script) ?? panic("s1 jet: {err}")
-    files.set_mode("{s1_dir}/jet", 0o755) ?? panic("chmod s1: {err}")
-    files.write("{s2_ok_dir}/jet", ok_script) ?? panic("s2 ok jet: {err}")
-    files.set_mode("{s2_ok_dir}/jet", 0o755) ?? panic("chmod s2 ok: {err}")
-    files.write("{s2_split_dir}/jet", split_script) ?? panic("s2 split jet: {err}")
-    files.set_mode("{s2_split_dir}/jet", 0o755) ?? panic("chmod s2 split: {err}")
+    files.write("{s1_dir}/jet", ok_script) !! panic("s1 jet: {err}")
+    files.set_mode("{s1_dir}/jet", 0o755) !! panic("chmod s1: {err}")
+    files.write("{s2_ok_dir}/jet", ok_script) !! panic("s2 ok jet: {err}")
+    files.set_mode("{s2_ok_dir}/jet", 0o755) !! panic("chmod s2 ok: {err}")
+    files.write("{s2_split_dir}/jet", split_script) !! panic("s2 split jet: {err}")
+    files.set_mode("{s2_split_dir}/jet", 0o755) !! panic("chmod s2 split: {err}")
 
     clean_log: "{dir}/clean.log"
-    files.write(clean_log, "") ?? ()
+    files.write(clean_log, "") !! ()
     clean: compare_s1_s2_probe(tree, s1_dir, s2_ok_dir, "jet@a0.0.46#test", "jet@a0.0.46#src", true, "{dir}/out-ok", clean_log)
     assert(clean.ok)
     assert_eq(clean.s1_rows, 5)
     assert_eq(clean.s2_rows, 5)
-    clean_text: files.read(clean_log) ?? ""
+    clean_text: files.read(clean_log) !! ""
     assert(clean_text.contains("s2-probe BackendIce: s1=2 rows (2 PASS, 0 FAIL, 0 other, rc=0) s2=2 rows (2 PASS, 0 FAIL, 0 other, rc=0) splits=0"))
     assert(clean_text.contains("s2-probe ProcessExitUnmapped: s1=3 rows (3 PASS, 0 FAIL, 0 other, rc=0) s2=3 rows (3 PASS, 0 FAIL, 0 other, rc=0) splits=0"))
     assert(clean_text.contains("s2-probe PASS: 5 rows match between s1 and s2"))
 
     split_log: "{dir}/split.log"
-    files.write(split_log, "") ?? ()
+    files.write(split_log, "") !! ()
     broken: compare_s1_s2_probe(tree, s1_dir, s2_split_dir, "jet@a0.0.46#test", "jet@a0.0.46#src", false, "{dir}/out-split", split_log)
     assert(!broken.ok)
     assert_eq(broken.splits.len(), 1)
     assert(broken.summary.contains("s1/s2 split"))
-    split_text: files.read(split_log) ?? ""
+    split_text: files.read(split_log) !! ""
     assert(split_text.contains("s2-probe s1/s2 split (BackendIce): Tests/Cases/BackendIce/link_failure_is_ice_101_with_a_native_link_row.case (-): s1=PASS s2=FAIL"))
     assert(split_text.contains("s2-probe FAIL: s1/s2 split"))
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }

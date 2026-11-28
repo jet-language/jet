@@ -140,7 +140,7 @@ CodecOut: struct {
 // declare is `imported`.
 read_hand: fn(out: ^CodecOut, path: String, target: CodecTarget) -[FS]> BodyCodecError! {
     imported: target.package != ""
-    text: files.read(path) ?? return Err(codec_fail("cannot read {path}: {err}"))
+    text: files.read(path) !! return Err(codec_fail("cannot read {path}: {err}"))
     loop line in text.split("\n") {
         name: top_level_name(line)
         if name == "" -> skip
@@ -169,7 +169,7 @@ word_scalar: fn(piece: String) -> Bool Never! {
 // are that package's.
 read_shapes: fn(out: ^CodecOut, dir: String, target: CodecTarget) -[FS]> BodyCodecError! {
     imported: target.package != "" && dir != target.own_dir
-    entries: files.walk_files(dir).list() ?? return Err(codec_fail("cannot list {dir}: {err}"))
+    entries: files.walk_files(dir).list() !! return Err(codec_fail("cannot list {dir}: {err}"))
     ^paths: [String]{}
     loop entry in entries.move() {
         if entry.relative.ends_with(".jet") -> paths.push(entry.relative.move())
@@ -178,7 +178,7 @@ read_shapes: fn(out: ^CodecOut, dir: String, target: CodecTarget) -[FS]> BodyCod
     first: out.shapes.len()
     loop relative in paths {
         path: files.join(dir, relative)
-        text: files.read(path) ?? return Err(codec_fail("cannot read {path}: {err}"))
+        text: files.read(path) !! return Err(codec_fail("cannot read {path}: {err}"))
         parsed: parse_source(text.bytes())
         loop diagnostic in parsed.diagnostics {
             if diagnostic.severity == DIAGNOSTIC_ERROR {
@@ -275,17 +275,17 @@ resolved: fn(out: CodecOut, ty: Type, at: String) -> Type BodyCodecError! {
         if shape.generic {
             return Err(codec_fail("{at}: {name} is generic, which the codec does not write"))
         }
-        if shape.alias == .Val(target) -> return resolved(out, target, "{at} ({name})")?
+        if shape.alias == .Val(target) -> return resolved(out, target, "{at} ({name})")!
         return Ok(ty)
     }
     if ty == .List(element) {
-        return Ok(Type.List{element: resolved(out, element, at) ?? return Err(err)})
+        return Ok(Type.List{element: resolved(out, element, at) !! return Err(err)})
     }
     if ty == .Option(inner) {
-        return Ok(Type.Option{inner: resolved(out, inner, at) ?? return Err(err)})
+        return Ok(Type.Option{inner: resolved(out, inner, at) !! return Err(err)})
     }
     if ty == .Map(key, _, value) {
-        return Ok(Type.Map{key: resolved(out, key, at) ?? return Err(err), key_span: None, value: resolved(out, value, at) ?? return Err(err)})
+        return Ok(Type.Map{key: resolved(out, key, at) !! return Err(err), key_span: None, value: resolved(out, value, at) !! return Err(err)})
     }
     if ty == .Int || ty == .Float || ty == .Bool || ty == .Char || ty == .String || ty == .IntN(_, _) {
         return Ok(ty)
@@ -325,13 +325,13 @@ mangled: fn(ty: Type) -> String Never! {
 
 // Every named type `ty` reaches, added to `out.reached` once each.
 reach: fn(out: ^CodecOut, ty: Type, at: String) BodyCodecError! {
-    if ty == .List(element) -> return reach(^out, element, at)?
-    if ty == .Option(inner) -> return reach(^out, inner, at)?
+    if ty == .List(element) -> return reach(^out, element, at)!
+    if ty == .Option(inner) -> return reach(^out, inner, at)!
     if ty == .Map(key, _, value) {
-        reach(^out, key, at) ?? return Err(err)
-        return reach(^out, value, at)?
+        reach(^out, key, at) !! return Err(err)
+        return reach(^out, value, at)!
     }
-    if ty == .Named(name) -> return reach_named(^out, name, at)?
+    if ty == .Named(name) -> return reach_named(^out, name, at)!
     Ok()
 }
 
@@ -346,17 +346,17 @@ reach_named: fn(out: ^CodecOut, name: String, at: String) BodyCodecError! {
     ^types: [Type]{}
     loop index in 0..<out.shapes[position].fields.len() {
         where: "{name}.{out.shapes[position].fields[index].name}"
-        types.push(resolved(out, out.shapes[position].fields[index].ty, where) ?? return Err(err))
-        out.shapes[position].fields[index].ty = resolved(out, out.shapes[position].fields[index].ty, where) ?? return Err(err)
+        types.push(resolved(out, out.shapes[position].fields[index].ty, where) !! return Err(err))
+        out.shapes[position].fields[index].ty = resolved(out, out.shapes[position].fields[index].ty, where) !! return Err(err)
     }
     loop variant_index in 0..<out.shapes[position].variants.len() {
         loop index in 0..<out.shapes[position].variants[variant_index].fields.len() {
             where: "{name}.{out.shapes[position].variants[variant_index].name}"
-            types.push(resolved(out, out.shapes[position].variants[variant_index].fields[index].ty, where) ?? return Err(err))
-            out.shapes[position].variants[variant_index].fields[index].ty = resolved(out, out.shapes[position].variants[variant_index].fields[index].ty, where) ?? return Err(err)
+            types.push(resolved(out, out.shapes[position].variants[variant_index].fields[index].ty, where) !! return Err(err))
+            out.shapes[position].variants[variant_index].fields[index].ty = resolved(out, out.shapes[position].variants[variant_index].fields[index].ty, where) !! return Err(err)
         }
     }
-    loop field_type in types -> reach(^out, field_type, name) ?? return Err(err)
+    loop field_type in types -> reach(^out, field_type, name) !! return Err(err)
     Ok()
 }
 
@@ -652,12 +652,12 @@ PACKET_HEADER: "// The checked-body packet codec, generated by Compiler/Toolchai
 render: fn(target: CodecTarget) -[FS]> String BodyCodecError! {
     ^out: CodecOut{shapes: [CodecShape]{}, index: [String:Int]{}, hand: [String:Bool]{}, imported: [String:Bool]{}, reached: [String]{}, seen: [String:Bool]{}, written: [String:Bool]{}, blocks: [String]{}}
     importing: target.package != ""
-    loop path in target.hand_files -> read_hand(^out, path, target) ?? return Err(err)
-    loop dir in target.shape_dirs -> read_shapes(^out, dir, target) ?? return Err(err)
-    loop root in target.roots -> reach_named(^out, root, root) ?? return Err(err)
-    settle(^out) ?? return Err(err)
+    loop path in target.hand_files -> read_hand(^out, path, target) !! return Err(err)
+    loop dir in target.shape_dirs -> read_shapes(^out, dir, target) !! return Err(err)
+    loop root in target.roots -> reach_named(^out, root, root) !! return Err(err)
+    settle(^out) !! return Err(err)
     names: loop name in out.reached -> name
-    loop name in names -> write_shape(^out, name) ?? return Err(err)
+    loop name in names -> write_shape(^out, name) !! return Err(err)
     body: out.blocks.join("\n\n")
     uses: if importing -> imports_of(out, target.package, body, target.named) else -> ""
     // Written as `jet fmt` writes it, so the formatter leaves the file as is.
@@ -711,8 +711,8 @@ body_codec_main: fn(args: [String]) -[FS]> String BodyCodecError! {
     }
     ^reports: [String]{}
     loop target in codec_targets() {
-        generated: render(target) ?? return Err(err)
-        current: if files.exists(target.output) -> files.read(target.output) ?? return Err(codec_fail("cannot read {target.output}: {err}")) else -> ""
+        generated: render(target) !! return Err(err)
+        current: if files.exists(target.output) -> files.read(target.output) !! return Err(codec_fail("cannot read {target.output}: {err}")) else -> ""
         if current == generated {
             reports.push("body codec matches: {target.output}")
             skip
@@ -720,10 +720,10 @@ body_codec_main: fn(args: [String]) -[FS]> String BodyCodecError! {
         if mode != "--write" {
             return Err(codec_fail("{target.output} differs from what the declarations generate; run {WRITE_COMMAND} from the checkout root"))
         }
-        files.write(target.output, generated) ?? return Err(codec_fail("cannot write {target.output}: {err}"))
+        files.write(target.output, generated) !! return Err(codec_fail("cannot write {target.output}: {err}"))
         reports.push("body codec written: {target.output}")
     }
     Ok(reports.join("\n"))
 }
 
-run: fn() { print(body_codec_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(body_codec_main(process.args()) !! process.fail(1, err.message)) }

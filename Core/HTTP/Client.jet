@@ -229,11 +229,11 @@ Session: struct {
 // The public request names build the Jet message; `send` runs the Jet
 // HTTP/1.1 exchange over core.net and core.net.tls.
 get: fn(url: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    http.__request("GET", url).send()?
+    http.__request("GET", url).send()!
 }
 
 post: fn(url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    http.__request("POST", url).__with_body(body).send()?
+    http.__request("POST", url).__with_body(body).send()!
 }
 
 // The target is the URL's text, written or parsed.
@@ -244,7 +244,7 @@ request: fn(method: String, url: String | URL) -[Net, Time.Wait]> HTTPRequest Ne
     }
 }
 
-send: fn(req: HTTPRequest) -[Net, Time.Wait]> HTTPResponse HTTPError! { req.send()? }
+send: fn(req: HTTPRequest) -[Net, Time.Wait]> HTTPResponse HTTPError! { req.send()! }
 
 header: fn(client: Client, line: String) -> Client Never! {
     _: header_name(line) ?? return client.copy()
@@ -356,8 +356,8 @@ session_request: fn(s: Session, method: String, url: String, body: String) -[Net
         return Err(.Proxy{stage: "invalid proxy"})
     }
     h: session_headers(s)
-    resp: request_with_retries(s, method, url, body, h)?
-    session_follow(s, method, url, body, h, resp)?
+    resp: request_with_retries(s, method, url, body, h)!
+    session_follow(s, method, url, body, h, resp)!
 }
 
 priv session_follow: fn(s: Session, method: String, url: String, body: String, h: [String], first: HTTPResponse) -[Net, Time.Wait]> HTTPResponse HTTPError! {
@@ -384,7 +384,7 @@ priv session_follow: fn(s: Session, method: String, url: String, body: String, h
             current_body = ""
             headers = redirect_headers(headers, !on_same_origin)
         } else if !on_same_origin { headers = redirect_headers(headers, true) }
-        retry: request_with_retries(s, current_method, next, current_body, headers)?
+        retry: request_with_retries(s, current_method, next, current_body, headers)!
         resp = retry
         current_url = next
         hops += 1
@@ -431,38 +431,38 @@ redirect_limit: fn(policy: RedirectPolicy, fallback: Int) -> Int Never! {
 }
 
 session_get: fn(s: Session, url: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    session_request(s, "GET", url, "")?
+    session_request(s, "GET", url, "")!
 }
 
 session_post: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    session_request(s, "POST", url, body)?
+    session_request(s, "POST", url, body)!
 }
 
 session_put: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    session_request(s, "PUT", url, body)?
+    session_request(s, "PUT", url, body)!
 }
 
 session_patch: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    session_request(s, "PATCH", url, body)?
+    session_request(s, "PATCH", url, body)!
 }
 
 session_delete: fn(s: Session, url: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    session_request(s, "DELETE", url, "")?
+    session_request(s, "DELETE", url, "")!
 }
 
 session_head: fn(s: Session, url: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    session_request(s, "HEAD", url, "")?
+    session_request(s, "HEAD", url, "")!
 }
 
 session_json: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     h: session_header(s, "Content-Type", "application/json")
     h2: session_header(h, "Accept", "application/json")
-    session_post(h2, url, body)?
+    session_post(h2, url, body)!
 }
 
 session_form: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     h: session_header(s, "Content-Type", "application/x-www-form-urlencoded")
-    session_post(h, url, body)?
+    session_post(h, url, body)!
 }
 
 priv request_once: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time.Wait]> HTTPResponse HTTPError! {
@@ -476,7 +476,7 @@ priv request_once: fn(s: Session, method: String, url: String, body: String, hea
     }
     if body.bytes().len() > C_MAX_BODY_BYTES -> return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES})
     if body.bytes().len() > 0 -> req = req.__with_body(body)
-    req.send()?
+    req.send()!
 }
 
 user_agent: fn(client: Client, name: String) -> Client Never! {
@@ -593,7 +593,7 @@ priv valid_cookie_value: fn(value: String) -> Bool Never! {
 
 priv resolve_location: fn(base: String, location: String) -> String? {
     if location.bytes().len() == 0 -> return None
-    joined: http_url.urljoin(base, location) ?? return None
+    joined: http_url.urljoin(base, location) !! return None
     hash: index_byte(joined.bytes(), 35)
     clean: if hash >= 0 -> slice_text(joined, 0, hash) else -> joined
     if !valid_url(clean) -> return None
@@ -601,14 +601,14 @@ priv resolve_location: fn(base: String, location: String) -> String? {
 }
 
 priv is_https_downgrade: fn(base: String, next: String) -> Bool Never! {
-    from: http_url.parse(base) ?? return false
-    to: http_url.parse(next) ?? return false
+    from: http_url.parse(base) !! return false
+    to: http_url.parse(next) !! return false
     from.scheme() == "https" && to.scheme() == "http"
 }
 
 priv same_origin: fn(left: String, right: String) -> Bool Never! {
-    a: http_url.parse(left) ?? return false
-    b: http_url.parse(right) ?? return false
+    a: http_url.parse(left) !! return false
+    b: http_url.parse(right) !! return false
     a.scheme() == b.scheme() && a.host() == b.host() && (a.port() ?? (a.default_port() ?? -1)) == (b.port() ?? (b.default_port() ?? -1))
 }
 
@@ -617,7 +617,7 @@ priv slice_text: fn(text: String, start: Int, end: Int) -> String Never! {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i < 0 || i >= end || i >= raw.len() -> return String.from_bytes(out) ?? ""
+        if i < 0 || i >= end || i >= raw.len() -> return String.from_bytes(out) !! ""
         out.push(raw[i])
         i += 1
     }
@@ -629,7 +629,7 @@ priv ascii_upper: fn(text: String) -> String Never! {
         n: Int{b}
         if n >= 97 && n <= 122 -> out.push(U8{n - 32}) else -> out.push(b)
     }
-    String.from_bytes(out) ?? text
+    String.from_bytes(out) !! text
 }
 
 priv ascii_lower: fn(text: String) -> String Never! {
@@ -638,7 +638,7 @@ priv ascii_lower: fn(text: String) -> String Never! {
         n: Int{b}
         if n >= 65 && n <= 90 -> out.push(U8{n + 32}) else -> out.push(b)
     }
-    String.from_bytes(out) ?? text
+    String.from_bytes(out) !! text
 }
 
 priv trim: fn(text: String) -> String Never! {
@@ -697,7 +697,7 @@ priv has_ctl: fn(raw: [U8]) -> Bool Never! {
 priv valid_url: fn(url: String) -> Bool Never! {
     raw: url.bytes()
     if raw.len() < 8 || raw.len() > C_MAX_URL_BYTES || has_url_ctl(raw) -> return false
-    parsed: http_url.parse(url) ?? return false
+    parsed: http_url.parse(url) !! return false
     if parsed.scheme() != "http" && parsed.scheme() != "https" -> return false
     if parsed.host() == None || parsed.userinfo().bytes().len() > 0 -> return false
     colon: index_byte(raw, 58)
@@ -797,7 +797,7 @@ priv BuildNumber: struct {
 // resolver's message. The build host resolves through it (JetCLI
 // BuildHTTPTransport, Jetpack Publication and PackageFetch).
 jet_http_build_resolve: fn(host: String, port: Int) -[Net, Time.Wait]> [[U8]] Err! {
-    net_rt.build_resolve(host, port)?
+    net_rt.build_resolve(host, port)!
 }
 
 jet_http_build_get: fn(host: String, authority: String, target: String, secure: Bool, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time.Wait]> [[U8]] __BuildHTTPFailure! {
@@ -807,16 +807,16 @@ jet_http_build_get: fn(host: String, authority: String, target: String, secure: 
     now: rt.clock_mono_ns()
     end_ns: if timeout_ms > (C_BUILD_INT_MAX - now) /% 1000000 -> C_BUILD_INT_MAX else -> now + timeout_ms * 1000000
     ^portable: ""
-    tcp: build_connect(addresses, port, end_ns, ^portable) ?? return Err(err)
+    tcp: build_connect(addresses, port, end_ns, ^portable) !! return Err(err)
     ^wire: BuildWire{tcp: None, tls: None, buffer: [U8]{}, at: 0, end_ns: end_ns, idle_ns: 0, prove: 0, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_EXCHANGE, addresses: [[U8]]{}}
     if secure {
         remaining: end_ns - rt.clock_mono_ns()
         if remaining <= 0 -> return Err(build_fail("timed out"))
-        stream: build_tls.client_connect(tcp, host, build_tls.ClientConfig{}, Duration{ns: remaining}) ?? return Err(build_fail("{err}"))
+        stream: build_tls.client_connect(tcp, host, build_tls.ClientConfig{}, Duration{ns: remaining}) !! return Err(build_fail("{err}"))
         wire.tls = Val(stream)
     } else { wire.tcp = Val(tcp) }
     request: "GET {target} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
-    result: build_exchange(^wire, request.bytes(), limit)?
+    result: build_exchange(^wire, request.bytes(), limit)!
     // A TLS stream owns its socket until closed: close it on every outcome so
     // the peer sees close_notify. The response is already decided; a peer that
     // refuses the alert does not change it.
@@ -833,8 +833,8 @@ jet_http_build_get: fn(host: String, authority: String, target: String, secure: 
 }
 
 priv build_exchange: fn(wire: ^BuildWire, request: [U8], limit: Int) -[Net, Time.Wait]> [[U8]] __BuildHTTPFailure! {
-    _: build_send(^wire, request) ?? return Err(err)
-    build_response(^wire, limit)?
+    _: build_send(^wire, request) !! return Err(err)
+    build_response(^wire, limit)!
 }
 
 // Tries each resolver answer (4 or 16 network-order octets) in order within
@@ -1058,7 +1058,7 @@ priv build_read: fn(wire: ^BuildWire, limit: Int, line: Bool, out: ^[U8]) -[Net,
     ^taken: 0
     loop taken < limit {
         if wire.at == wire.buffer.len() {
-            got: build_fill(^wire) ?? return Err(err)
+            got: build_fill(^wire) !! return Err(err)
             if got == 0 -> break
         }
         available: wire.buffer.len() - wire.at
@@ -1089,7 +1089,7 @@ priv build_response: fn(wire: ^BuildWire, limit: Int) -[Net, Time.Wait]> [[U8]] 
     loop {
         loop {
             ^line: [U8]{}
-            _: build_read(^wire, over, true, ^line) ?? return Err(err)
+            _: build_read(^wire, over, true, ^line) !! return Err(err)
             ^length: line.len()
             if length == 0 -> return Err(build_fail("unexpected EOF in HTTP response head"))
             head = if head > C_BUILD_INT_MAX - length -> C_BUILD_INT_MAX else -> head + length
@@ -1122,7 +1122,7 @@ priv build_response: fn(wire: ^BuildWire, limit: Int) -[Net, Time.Wait]> [[U8]] 
         break
     }
     ^body: [U8]{}
-    if build_chunked(rows) -> _: build_chunked_body(^wire, limit, over, ^body) ?? return Err(err) else {
+    if build_chunked(rows) -> _: build_chunked_body(^wire, limit, over, ^body) !! return Err(err) else {
         // Content-Length is transport framing, not response-size policy. A
         // malformed length takes nothing; the Driver interprets the head.
         ^found: false
@@ -1143,7 +1143,7 @@ priv build_response: fn(wire: ^BuildWire, limit: Int) -[Net, Time.Wait]> [[U8]] 
             valid && !big && number.value < over -> number.value
             else -> over
         }
-        _: build_read(^wire, wanted, false, ^body) ?? return Err(err)
+        _: build_read(^wire, wanted, false, ^body) !! return Err(err)
         if valid && !big && number.value <= limit && body.len() != number.value {
             return Err(build_fail("unexpected EOF in HTTP response body"))
         }
@@ -1156,7 +1156,7 @@ priv build_response: fn(wire: ^BuildWire, limit: Int) -[Net, Time.Wait]> [[U8]] 
 priv build_chunked_body: fn(wire: ^BuildWire, limit: Int, over: Int, body: ^[U8]) -[Net, Time.Wait]> Int __BuildHTTPFailure! {
     loop {
         ^line: [U8]{}
-        _: build_read(^wire, over, true, ^line) ?? return Err(err)
+        _: build_read(^wire, over, true, ^line) !! return Err(err)
         if line.len() > limit {
             return Err(build_fail("HTTP chunk head exceeds transport byte bound"))
         }
@@ -1168,11 +1168,11 @@ priv build_chunked_body: fn(wire: ^BuildWire, limit: Int, over: Int, body: ^[U8]
         if !number.big && number.value == 0 -> break
         room: over - body.len()
         wanted: if !number.big && number.value < room -> number.value else -> room
-        got: build_read(^wire, wanted, false, ^body) ?? return Err(err)
+        got: build_read(^wire, wanted, false, ^body) !! return Err(err)
         if got != wanted -> return Err(build_fail("unexpected EOF in HTTP response chunk"))
         if body.len() > limit -> break
         ^crlf: [U8]{}
-        _: build_read(^wire, 2, false, ^crlf) ?? return Err(err)
+        _: build_read(^wire, 2, false, ^crlf) !! return Err(err)
         if crlf.len() != 2 -> return Err(build_fail("failed to fill whole buffer"))
         if crlf[0] != (U8{13}) || crlf[1] != (U8{10}) {
             return Err(build_fail("invalid HTTP response chunk framing"))
@@ -1328,7 +1328,7 @@ priv ClientReply: struct {
 
 priv __send: fn(req: HTTPRequest) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     if req.__header_error == .Val(error) -> return Err(error)
-    phases: client_phases(req) ?? return Err(err)
+    phases: client_phases(req) !! return Err(err)
     limit: req.__redirects ?? C_CLIENT_REDIRECTS
     if limit < 0 || limit > 4294967295 -> return Err(.Redirect{reason: "limit"})
     explicit_limit: req.__redirects != None
@@ -1340,7 +1340,7 @@ priv __send: fn(req: HTTPRequest) -[Net, Time.Wait]> HTTPResponse HTTPError! {
         }
         body = Val(raw)
     }
-    ^fields: client_request_headers(req.headers.fields) ?? return Err(err)
+    ^fields: client_request_headers(req.headers.fields) !! return Err(err)
     if req.__cookies.len() > 0 {
         ^parts: [String]{}
         loop pair in req.__cookies -> parts.push("{pair.name}={pair.value}")
@@ -1356,8 +1356,8 @@ priv __send: fn(req: HTTPRequest) -[Net, Time.Wait]> HTTPResponse HTTPError! {
             body = Val(client_form(req.__form).bytes())
         }
     }
-    loop field in fields -> _: client_check_header(field.name, field.value) ?? return Err(err)
-    client_follow(req.method, req.__url, fields, body, phases, limit, explicit_limit, req.__proxy)?
+    loop field in fields -> _: client_check_header(field.name, field.value) !! return Err(err)
+    client_follow(req.method, req.__url, fields, body, phases, limit, explicit_limit, req.__proxy)!
 }
 
 // The phase timeouts of a one-shot send: each phase takes its own timeout,
@@ -1372,12 +1372,12 @@ priv client_phases: fn(req: HTTPRequest) -[Time.Wait]> ClientPhases HTTPError! {
         if total < 0 -> return Err(.Timeout{phase: "transport"})
         end_ns = client_deadline(now, total)
     }
-    connect: client_phase(req.__connect_timeout_ms, blanket) ?? return Err(err)
-    _: client_phase(req.__dns_timeout_ms, blanket) ?? return Err(err)
-    tls: client_phase(req.__tls_timeout_ms, blanket) ?? return Err(err)
-    write: client_phase(req.__write_timeout_ms, blanket) ?? return Err(err)
-    first_byte: client_phase(req.__first_byte_timeout_ms, blanket) ?? return Err(err)
-    read: client_phase(req.__read_timeout_ms, blanket) ?? return Err(err)
+    connect: client_phase(req.__connect_timeout_ms, blanket) !! return Err(err)
+    _: client_phase(req.__dns_timeout_ms, blanket) !! return Err(err)
+    tls: client_phase(req.__tls_timeout_ms, blanket) !! return Err(err)
+    write: client_phase(req.__write_timeout_ms, blanket) !! return Err(err)
+    first_byte: client_phase(req.__first_byte_timeout_ms, blanket) !! return Err(err)
+    read: client_phase(req.__read_timeout_ms, blanket) !! return Err(err)
     Ok(ClientPhases{connect_ns: connect, tls_ns: tls, write_ns: write, first_byte_ns: first_byte, read_ns: read, end_ns: end_ns})
 }
 
@@ -1404,7 +1404,7 @@ priv client_until: fn(span_ns: Int, end_ns: Int) -[Time.Wait]> Int Never! {
 priv client_request_headers: fn(fields: [http.Header]) -> [http.Header] HTTPError! {
     ^out: [http.Header]{}
     loop field in fields {
-        _: client_check_header(field.name, field.value) ?? return Err(err)
+        _: client_check_header(field.name, field.value) !! return Err(err)
         want: ascii_lower(field.name)
         ^merged: false
         loop index in 0..<out.len() {
@@ -1463,7 +1463,7 @@ priv client_component: fn(text: String) -> String Never! {
             out.push(hex[n % 16])
         }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // The first `jet-http-boundary-%016x` whose suffix no field contains.
@@ -1478,7 +1478,7 @@ priv client_boundary: fn(pairs: [http.Header]) -> String Never! {
             ^at: 0
             loop at + span <= raw.len() {
                 if build_slice(raw, at, at + prefix.len()) == prefix {
-                    suffix: ascii_lower(String.from_bytes(build_slice(raw, at + prefix.len(), at + span)) ?? "")
+                    suffix: ascii_lower(String.from_bytes(build_slice(raw, at + prefix.len(), at + span)) !! "")
                     if client_hex16(suffix) -> used.push(suffix)
                 }
                 at += 1
@@ -1515,7 +1515,7 @@ priv client_hex: fn(value: Int) -> String Never! {
         out.insert(0, digits[rest % 16])
         rest = rest /% 16
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv client_multipart: fn(pairs: [http.Header], boundary: String) -> String Never! {
@@ -1540,7 +1540,7 @@ priv client_url: fn(url: String) -> ClientURL HTTPError! {
         i += 1
     }
     if sep < 0 -> return Err(.InvalidURL)
-    scheme: String.from_bytes(build_slice(raw, 0, sep)) ?? return Err(.InvalidURL)
+    scheme: String.from_bytes(build_slice(raw, 0, sep)) !! return Err(.InvalidURL)
     if scheme != "http" && scheme != "https" -> return Err(.InvalidURL)
     rest: build_slice(raw, sep + 3, raw.len())
     if rest.len() == 0 -> return Err(.InvalidURL)
@@ -1608,10 +1608,10 @@ priv client_url: fn(url: String) -> ClientURL HTTPError! {
     Ok(
         ClientURL{
             scheme: scheme,
-            host: String.from_bytes(lower) ?? return Err(.InvalidURL),
+            host: String.from_bytes(lower) !! return Err(.InvalidURL),
             port: port,
-            authority: String.from_bytes(authority) ?? return Err(.InvalidURL),
-            target: String.from_bytes(target) ?? return Err(.InvalidURL),
+            authority: String.from_bytes(authority) !! return Err(.InvalidURL),
+            target: String.from_bytes(target) !! return Err(.InvalidURL),
         },
     )
 }
@@ -1629,7 +1629,7 @@ priv client_ctl_or_space: fn(n: Int) -> Bool Never! { n < 33 || n == 127 }
 // scheme-relative, absolute-path, or relative to the target's directory.
 priv client_redirect_url: fn(base: ClientURL, location: String) -> String HTTPError! {
     if location.starts_with("http://") || location.starts_with("https://") {
-        _: client_url(location) ?? return Err(err)
+        _: client_url(location) !! return Err(err)
         return Ok(location.copy())
     }
     if location.starts_with("//") -> return Ok("{base.scheme}:{location}")
@@ -1640,7 +1640,7 @@ priv client_redirect_url: fn(base: ClientURL, location: String) -> String HTTPEr
     raw: path.bytes()
     ^slash: raw.len() - 1
     loop slash >= 0 && raw[slash] != (U8{47}) -> slash -= 1
-    directory: if slash >= 0 -> "{String.from_bytes(build_slice(raw, 0, slash)) ?? ""}/" else -> "/"
+    directory: if slash >= 0 -> "{String.from_bytes(build_slice(raw, 0, slash)) !! ""}/" else -> "/"
     Ok("{base.scheme}://{authority}{directory}{location}")
 }
 
@@ -1660,7 +1660,7 @@ priv client_follow: fn(original_method: String, original_url: String, original_f
     ^history: [String]{}
     ^proxy: ClientURL?{None}
     if proxy_text == .Val(text) {
-        if text != "" -> proxy = Val(client_url(text) ?? return Err(.Proxy{stage: "transport"}))
+        if text != "" -> proxy = Val(client_url(text) !! return Err(.Proxy{stage: "transport"}))
     }
     ^followed: 0
     loop followed <= limit {
@@ -1668,8 +1668,8 @@ priv client_follow: fn(original_method: String, original_url: String, original_f
             if seen == url -> return Err(.Redirect{reason: "limit"})
         }
         visited.push(url.copy())
-        parsed: client_url(url) ?? return Err(err)
-        reply: __client_once(method, parsed, fields, body, phases, proxy, followed) ?? return Err(err)
+        parsed: client_url(url) !! return Err(err)
+        reply: __client_once(method, parsed, fields, body, phases, proxy, followed) !! return Err(err)
         status: reply.status
         if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 {
             return Ok(client_finish(reply, history))
@@ -1679,8 +1679,8 @@ priv client_follow: fn(original_method: String, original_url: String, original_f
             if limit == 0 -> return Ok(client_finish(reply, history))
             return Err(.Redirect{reason: "limit"})
         }
-        next_url: client_redirect_url(parsed, location) ?? return Err(err)
-        next: client_url(next_url) ?? return Err(err)
+        next_url: client_redirect_url(parsed, location) !! return Err(err)
+        next: client_url(next_url) !! return Err(err)
         if parsed.scheme == "https" && next.scheme == "http" {
             return Err(.Redirect{reason: "limit"})
         }
@@ -1877,7 +1877,7 @@ priv live_next: fn(cell: Shared<LiveBody>, at: Int, max: Int, out: ^[U8]) -[Net]
         return Ok(end - at)
     }
     guard.value.streamed = true
-    live_take(^guard.value, max, ^out)?
+    live_take(^guard.value, max, ^out)!
 }
 
 priv live_release: fn(live: ^LiveBody, reusable: Bool) -[Net]> Never! {
@@ -1915,10 +1915,10 @@ priv live_take: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError!
 
 priv live_step: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError! {
     if live.framing == C_LIVE_CHUNKED && live.left == 0 {
-        size: live_chunk_size(^live) ?? return Err(err)
+        size: live_chunk_size(^live) !! return Err(err)
         if size == 0 {
             loop {
-                trailer: live_line(^live) ?? return Err(err)
+                trailer: live_line(^live) !! return Err(err)
                 if trailer.len() == 2 && trailer[0] == (U8{13}) -> break
             }
             return Ok(0)
@@ -1926,7 +1926,7 @@ priv live_step: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError!
         live.left = size
     }
     if live.framing != C_LIVE_EOF && live.left == 0 -> return Ok(0)
-    ready: live_fill(^live) ?? return Err(err)
+    ready: live_fill(^live) !! return Err(err)
     if ready == 0 {
         if live.framing == C_LIVE_EOF -> return Ok(0)
         return Err(.IO{operation: "transport"})
@@ -1941,7 +1941,7 @@ priv live_step: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError!
     }
     if live.framing != C_LIVE_EOF -> live.left -= count
     if live.framing == C_LIVE_CHUNKED && live.left == 0 {
-        crlf: live_line(^live) ?? return Err(err)
+        crlf: live_line(^live) !! return Err(err)
         if crlf.len() != 2 || crlf[0] != (U8{13}) -> return Err(.InvalidFraming)
     }
     Ok(count)
@@ -1950,7 +1950,7 @@ priv live_step: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net]> Int HTTPError!
 // A chunk head's size; a head that is not hex or is past Int is
 // InvalidFraming.
 priv live_chunk_size: fn(live: ^LiveBody) -[Net]> Int HTTPError! {
-    line: live_line(^live) ?? return Err(err)
+    line: live_line(^live) !! return Err(err)
     ^end: 0
     loop end < line.len() && line[end] != (U8{59}) -> end += 1
     span: build_trim(line, 0, end)
@@ -1963,7 +1963,7 @@ priv live_chunk_size: fn(live: ^LiveBody) -[Net]> Int HTTPError! {
 priv live_line: fn(live: ^LiveBody) -[Net]> [U8] HTTPError! {
     ^line: [U8]{}
     loop {
-        ready: live_fill(^live) ?? return Err(err)
+        ready: live_fill(^live) !! return Err(err)
         if ready == 0 -> return Err(.IO{operation: "transport"})
         byte: live.buffer[live.at]
         live.at += 1
@@ -2024,7 +2024,7 @@ priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], bo
     if method == "" || !valid_method(method) -> return Err(.InvalidHeader)
     prove: build_tls.prove_net_mode()
     if prove == C_CLIENT_PROVE_REPLAY {
-        return client_replayed(method, url, fields, body, phases, proxy, hop)?
+        return client_replayed(method, url, fields, body, phases, proxy, hop)!
     }
     pool_key: client_pool_key(url, proxy, prove)
     if client_pool_take(pool_key) == .Val(tcp) {
@@ -2085,8 +2085,8 @@ priv live_attach: fn(pending: ^^LiveBody?, tcp: ^^TCPStream?, tls: ^^build_tls.T
 
 // The live hop.
 priv client_dial_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?, pool_key: String) -[Net, Time.Wait]> ClientReply HTTPError! {
-    _: client_dial(^wire, url, phases, proxy, build_tls.ClientConfig.default()) ?? return Err(err)
-    client_exchange(^wire, method, url, fields, body, phases, proxy != None, pool_key)?
+    _: client_dial(^wire, url, phases, proxy, build_tls.ClientConfig.default()) !! return Err(err)
+    client_exchange(^wire, method, url, fields, body, phases, proxy != None, pool_key)!
 }
 
 // Connects the wire to `url`, through `proxy` when there is one, with TLS
@@ -2099,7 +2099,7 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
         wire.ending = "timed_out"
         return Err(.Timeout{phase: "transport"})
     }
-    addresses: net_rt.build_resolve(destination.host, destination.port) ?? {
+    addresses: net_rt.build_resolve(destination.host, destination.port) !! {
         // An effect scope in force refused the host before any lookup
         // (spec.md "Effect scopes"): a policy failure, not a resolver one.
         if err.message.starts_with("Jet.EffectBoundExceeded: ") || err.message.starts_with("Jet.ProhibitedEffectReached: ") {
@@ -2112,7 +2112,7 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
     wire.addresses = addresses.copy()
     wire.stage = C_CLIENT_STAGE_CONNECT
     ^portable: "unmapped"
-    ^tcp: build_connect(addresses, destination.port, connect_end, ^portable) ?? {
+    ^tcp: build_connect(addresses, destination.port, connect_end, ^portable) !! {
         if rt.clock_mono_ns() >= connect_end {
             wire.ending = "timed_out"
             return Err(.Timeout{phase: "transport"})
@@ -2127,7 +2127,7 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
             // The tunnel runs on its own wire so the socket can move back
             // out; what it read and sent carries over to the hop's wire.
             ^tunnel: BuildWire{tcp: Val(tcp), tls: None, buffer: [U8]{}, at: 0, end_ns: wire.end_ns, idle_ns: phases.tls_ns, prove: wire.prove, taped: [U8]{}, sends: 0, ending: "", stage: wire.stage, addresses: [[U8]]{}}
-            _: client_tunnel(^tunnel, url) ?? {
+            _: client_tunnel(^tunnel, url) !! {
                 client_carry(^wire, tunnel)
                 client_close(tunnel)
                 return Err(err)
@@ -2140,7 +2140,7 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
             wire.ending = "timed_out"
             return Err(.Timeout{phase: "transport"})
         }
-        stream: build_tls.client_connect(tcp, url.host, tls, Duration{ns: remaining}) ?? {
+        stream: build_tls.client_connect(tcp, url.host, tls, Duration{ns: remaining}) !! {
             if rt.clock_mono_ns() >= tls_end {
                 wire.ending = "timed_out"
                 return Err(.Timeout{phase: "transport"})
@@ -2165,12 +2165,12 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
 priv __h2_request: fn(method: String, url: String, fields: [http.Header], body: [U8], timeout_ms: Int) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     if method == "" || !valid_method(method) -> return Err(.InvalidHeader)
     if timeout_ms < 0 -> return Err(.Timeout{phase: "transport"})
-    parsed: client_url(url) ?? return Err(err)
-    loop field in fields -> _: client_check_header(field.name, field.value) ?? return Err(err)
+    parsed: client_url(url) !! return Err(err)
+    loop field in fields -> _: client_check_header(field.name, field.value) !! return Err(err)
     end_ns: client_deadline(rt.clock_mono_ns(), timeout_ms)
     phases: ClientPhases{connect_ns: C_BUILD_INT_MAX, tls_ns: C_BUILD_INT_MAX, write_ns: C_BUILD_INT_MAX, first_byte_ns: C_BUILD_INT_MAX, read_ns: C_BUILD_INT_MAX, end_ns: end_ns}
     ^wire: BuildWire{tcp: None, tls: None, buffer: [U8]{}, at: 0, end_ns: end_ns, idle_ns: 0, prove: 0, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_RESOLVE, addresses: [[U8]]{}}
-    result: client_h2_send(^wire, method, parsed, fields, body, phases)?
+    result: client_h2_send(^wire, method, parsed, fields, body, phases)!
     client_close(wire)
     result
 }
@@ -2179,7 +2179,7 @@ priv __h2_request: fn(method: String, url: String, fields: [http.Header], body: 
 // response has ended. The server's SETTINGS and PINGs are acked, and the
 // rest of the body goes out as its windows open, before each read.
 priv client_h2_send: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8], phases: ClientPhases) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-    _: client_dial(^wire, url, phases, None, build_tls.with_alpn(build_tls.config(url.host), "h2")) ?? return Err(err)
+    _: client_dial(^wire, url, phases, None, build_tls.with_alpn(build_tls.config(url.host), "h2")) !! return Err(err)
     ^headers: [h2.H2Header]{}
     loop field in fields {
         headers.push(h2.H2Header{name: field.name.copy(), value: field.value.copy()})
@@ -2187,13 +2187,13 @@ priv client_h2_send: fn(wire: ^BuildWire, method: String, url: ClientURL, fields
     ^exchange: h2.h2_start(method, url.scheme, url.authority, url.target, headers, body)
     loop !exchange.done {
         if exchange.out.len() > 0 {
-            _: build_send(^wire, exchange.out) ?? return Err(client_wire_error(wire, err))
+            _: build_send(^wire, exchange.out) !! return Err(client_wire_error(wire, err))
             exchange.out.clear()
         }
-        read: build_fill(^wire) ?? return Err(client_wire_error(wire, err))
+        read: build_fill(^wire) !! return Err(client_wire_error(wire, err))
         // The server closed the connection before the response ended.
         if read == 0 -> return Err(.IO{operation: "transport"})
-        _: h2.h2_feed(^exchange, wire.buffer) ?? return Err(.Protocol{version: "HTTP/2"})
+        _: h2.h2_feed(^exchange, wire.buffer) !! return Err(.Protocol{version: "HTTP/2"})
     }
     ^response: [http.Header]{}
     loop field in exchange.headers {
@@ -2234,7 +2234,7 @@ priv client_replayed: fn(method: String, url: ClientURL, fields: [http.Header], 
     if stage < 0 || sends < 0 || size < 0 || size > record.len() - 24 {
         return Err(.IO{operation: "transport"})
     }
-    ending: String.from_bytes(build_slice(record, 24 + size, record.len())) ?? ""
+    ending: String.from_bytes(build_slice(record, 24 + size, record.len())) !! ""
     if stage < C_CLIENT_STAGE_HANDSHAKE {
         if ending == "timed_out" -> return Err(.Timeout{phase: "transport"})
         if stage == C_CLIENT_STAGE_RESOLVE -> return Err(.Resolve{host: "<redacted>"})
@@ -2244,14 +2244,14 @@ priv client_replayed: fn(method: String, url: ClientURL, fields: [http.Header], 
     if url.scheme == "https" {
         if proxy != None {
             wire.idle_ns = phases.tls_ns
-            _: client_tunnel(^wire, url) ?? return Err(err)
+            _: client_tunnel(^wire, url) !! return Err(err)
         }
         if stage == C_CLIENT_STAGE_HANDSHAKE {
             if ending == "timed_out" -> return Err(.Timeout{phase: "transport"})
             return Err(.TLS{stage: "handshake"})
         }
     }
-    client_exchange(^wire, method, url, fields, body, phases, proxy != None, "")?
+    client_exchange(^wire, method, url, fields, body, phases, proxy != None, "")!
 }
 
 // The request a hop makes, as the `jet prove` journal carries it (u64 LE
@@ -2343,9 +2343,9 @@ priv client_close: fn(wire: BuildWire) -[Net, Time.Wait]> Never! {
 // `CONNECT host:port` through an http proxy; any failure is Proxy.
 priv client_tunnel: fn(wire: ^BuildWire, url: ClientURL) -[Net, Time.Wait]> HTTPError! {
     authority: "{url.host}:{url.port}"
-    _: build_send(^wire, "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: keep-alive\r\n\r\n".bytes()) ?? return Err(.Proxy{stage: "transport"})
-    head: client_head(^wire) ?? return Err(.Proxy{stage: "transport"})
-    reply: client_parse_head(head) ?? return Err(.Proxy{stage: "transport"})
+    _: build_send(^wire, "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: keep-alive\r\n\r\n".bytes()) !! return Err(.Proxy{stage: "transport"})
+    head: client_head(^wire) !! return Err(.Proxy{stage: "transport"})
+    reply: client_parse_head(head) !! return Err(.Proxy{stage: "transport"})
     if reply.status != 200 -> return Err(.Proxy{stage: "transport"})
     Ok()
 }
@@ -2375,15 +2375,15 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         loop byte in bytes -> request.push(byte)
     }
     wire.idle_ns = phases.write_ns
-    _: build_send(^wire, request) ?? return Err(client_wire_error(wire, err))
+    _: build_send(^wire, request) !! return Err(client_wire_error(wire, err))
     wire.idle_ns = phases.first_byte_ns
     ^interim: 0
-    ^reply: client_parse_head(client_head(^wire) ?? return Err(err)) ?? return Err(err)
+    ^reply: client_parse_head(client_head(^wire) !! return Err(err)) !! return Err(err)
     loop reply.status >= 100 && reply.status <= 199 {
         if reply.status == 101 -> return Err(.Protocol{version: "unsupported"})
         interim += 1
         if interim > C_CLIENT_INTERIM -> return Err(.InvalidFraming)
-        reply = client_parse_head(client_head(^wire) ?? return Err(err)) ?? return Err(err)
+        reply = client_parse_head(client_head(^wire) !! return Err(err)) !! return Err(err)
     }
     wire.idle_ns = phases.read_ns
     raw_encoding: http.headers_get(reply.headers, "content-encoding")
@@ -2538,7 +2538,7 @@ priv client_head: fn(wire: ^BuildWire) -[Net, Time.Wait]> [U8] HTTPError! {
             return Ok(head)
         }
         if n >= C_CLIENT_HEAD_BYTES -> return Err(.InvalidHeader)
-        got: build_read(^wire, C_CLIENT_HEAD_BYTES - n, true, ^head) ?? return Err(client_wire_error(wire, err))
+        got: build_read(^wire, C_CLIENT_HEAD_BYTES - n, true, ^head) !! return Err(client_wire_error(wire, err))
         if got == 0 -> return Err(.IO{operation: "transport"})
     }
 }
@@ -2546,7 +2546,7 @@ priv client_head: fn(wire: ^BuildWire) -[Net, Time.Wait]> [U8] HTTPError! {
 // The status line and header fields: names lowercased, values trimmed of
 // spaces and tabs, at most 100 fields.
 priv client_parse_head: fn(head: [U8]) -> ClientReply HTTPError! {
-    text: String.from_bytes(head) ?? return Err(.InvalidHeader)
+    text: String.from_bytes(head) !! return Err(.InvalidHeader)
     lines: build_slice_text(text, 0, text.bytes().len() - 4).split("\r\n").to_list()
     if lines.len() == 0 -> return Err(.InvalidFraming)
     status_parts: lines[0].split(" ").to_list()
@@ -2567,8 +2567,8 @@ priv client_parse_head: fn(head: [U8]) -> ClientReply HTTPError! {
         ^colon: 0
         loop colon < raw.len() && raw[colon] != (U8{58}) -> colon += 1
         if colon == raw.len() -> return Err(.InvalidHeader)
-        name: String.from_bytes(build_slice(raw, 0, colon)) ?? return Err(.InvalidHeader)
-        value: String.from_bytes(build_slice(raw, colon + 1, raw.len())) ?? return Err(.InvalidHeader)
+        name: String.from_bytes(build_slice(raw, 0, colon)) !! return Err(.InvalidHeader)
+        value: String.from_bytes(build_slice(raw, colon + 1, raw.len())) !! return Err(.InvalidHeader)
         if !http.client_header_name(name) || !http.client_header_value(value) {
             return Err(.InvalidHeader)
         }
@@ -2604,11 +2604,11 @@ priv client_trim_ows: fn(text: String) -> String Never! {
     ^to: raw.len()
     loop from < to && (raw[from] == (U8{32}) || raw[from] == (U8{9})) -> from += 1
     loop to > from && (raw[to - 1] == (U8{32}) || raw[to - 1] == (U8{9})) -> to -= 1
-    String.from_bytes(build_slice(raw, from, to)) ?? ""
+    String.from_bytes(build_slice(raw, from, to)) !! ""
 }
 
 priv build_slice_text: fn(text: String, start: Int, end: Int) -> String Never! {
-    String.from_bytes(build_slice(text.bytes(), start, end)) ?? ""
+    String.from_bytes(build_slice(text.bytes(), start, end)) !! ""
 }
 
 #Test("A send's phase deadline counts from when the send reads the clock, not from a reading the build kept") {
@@ -2623,7 +2623,7 @@ priv build_slice_text: fn(text: String, start: Int, end: Int) -> String Never! {
 // ends, and answers 200 with an `apns-id` and the body `sent`. Gives the
 // request's header fields as `name: value` lines, then its body.
 priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]> String Never! {
-    stream: build_net.tcp_accept(listener) ?? panic("accept: {err}")
+    stream: build_net.tcp_accept(listener) !! panic("accept: {err}")
     deadline: Duration{ns: 10000000000}
     ^input: [U8]{}
     ^buffer: [U8]{}
@@ -2634,7 +2634,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     ^ended: false
     loop !ended {
         buffer.clear()
-        read: stream.read_into(^buffer, C_BUILD_READ_BYTES, deadline: deadline) ?? panic("read: {err}")
+        read: stream.read_into(^buffer, C_BUILD_READ_BYTES, deadline: deadline) !! panic("read: {err}")
         if read == 0 -> panic("the client closed before its request ended")
         input.extend(buffer.copy())
         loop !ended && at + 9 <= input.len() {
@@ -2645,7 +2645,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
             payload: input.slice(at + 9, at + 9 + size)
             at += 9 + size
             if kind == h2.H2_HEADERS {
-                fields: h2.hpack_decode(^decoder, payload) ?? panic("the request's header block")
+                fields: h2.hpack_decode(^decoder, payload) !! panic("the request's header block")
                 loop field in fields -> request += "{field.name}: {field.value}\n"
             } else if kind == h2.H2_DATA { body.extend(payload) }
             ended = (kind == h2.H2_HEADERS || kind == h2.H2_DATA) && flags & h2.H2_END_STREAM != 0
@@ -2658,20 +2658,20 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     h2.h2_frame(^reply, h2.H2_DATA, h2.H2_END_STREAM, 1, "sent".bytes())
     ^sent: 0
     loop sent < reply.len() {
-        sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) ?? panic("write: {err}")
+        sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err}")
     }
-    "{request}{String.from_bytes(body) ?? ""}"
+    "{request}{String.from_bytes(body) !! ""}"
 }
 
 #Test("An HTTP/2 send over cleartext posts its request and reads the response") {
-    ^listener: build_net.tcp_listen("127.0.0.1:0") ?? panic("listen: {err}")
-    addr: build_net.listener_local_socket_addr(listener) ?? panic("listen address: {err}")
+    ^listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
+    addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err}")
     server: task { client_test_h2_serve(listener) }
     fields: [http.Header]{http.Header{name: "Apns-Topic", value: "com.example"}}
-    response: __h2_request("POST", "http://127.0.0.1:{addr.port}/3/device/abc", fields, "{{\"aps\":1}}".bytes(), 10000) ?? panic("send: {err}")
+    response: __h2_request("POST", "http://127.0.0.1:{addr.port}/3/device/abc", fields, "{{\"aps\":1}}".bytes(), 10000) !! panic("send: {err}")
     assert_eq(response.status, 200)
     assert_eq(response.header("apns-id"), String?{Val("a-1")})
-    assert_eq(response.text() ?? panic("body: {err}"), "sent")
-    seen: server.join() ?? panic("the server failed")
+    assert_eq(response.text() !! panic("body: {err}"), "sent")
+    seen: server.join() !! panic("the server failed")
     assert_eq(seen, ":method: POST\n:scheme: http\n:authority: 127.0.0.1:{addr.port}\n:path: /3/device/abc\napns-topic: com.example\n{{\"aps\":1}}")
 }

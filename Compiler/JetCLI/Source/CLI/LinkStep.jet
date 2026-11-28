@@ -93,7 +93,7 @@ jet_cli_link_step: fn(file: String, options: BuildOptions, result: JetDriverComp
     folder: "{JET_CLI_LINK_INPUTS_DIR}/{name}"
     at: jet_cli_entry_join(root, folder)
     cli_files.remove_all(at).drop("a folder that isn't there has nothing to clear; one that can't be cleared fails the create below")
-    cli_files.create_dir_all(at) ?? return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't create `{at}` for the link inputs of `{name}`: {err}", jet_cli_why("E2105"), "make `{at}` writable", color)}
+    cli_files.create_dir_all(at) !! return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't create `{at}` for the link inputs of `{name}`: {err}", jet_cli_why("E2105"), "make `{at}` writable", color)}
     ^objects: [String]{}
     ^libraries: [String]{}
     ^taken: [String]{}
@@ -101,7 +101,7 @@ jet_cli_link_step: fn(file: String, options: BuildOptions, result: JetDriverComp
         base: if index == 0 -> "{name}.o" else -> cli_files.basename(names[index])
         written: if taken.contains(base) -> "{index}-{base}" else -> base
         path: "{folder}/{written}"
-        cli_files.write_bytes(jet_cli_entry_join(root, path), bytes[index]) ?? return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't write the link input `{path}` of `{name}`: {err}", jet_cli_why("E2105"), "make `{at}` writable", color)}
+        cli_files.write_bytes(jet_cli_entry_join(root, path), bytes[index]) !! return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't write the link input `{path}` of `{name}`: {err}", jet_cli_why("E2105"), "make `{at}` writable", color)}
         if jet_cli_link_archive(bytes[index]) -> libraries.push(path) else -> objects.push(path)
         taken.push(written)
     }
@@ -116,7 +116,7 @@ jet_cli_link_step: fn(file: String, options: BuildOptions, result: JetDriverComp
     if action.run.len() == 0 -> return jet_cli_link_step_own(step, action, options, result)
     failed: jet_cli_link_step_run(step, action, step.output, options, result, invocation)
     if failed.move() == .Val(report) -> return report
-    image: cli_files.read_bytes(step.binary) ?? return jet_cli_link_step_failed(step, "{step.setting} names the link step `{step.hook}`, which wrote no `{step.output}`", None, "write the executable at `inputs.output`, which the step lists in its outputs")
+    image: cli_files.read_bytes(step.binary) !! return jet_cli_link_step_failed(step, "{step.setting} names the link step `{step.hook}`, which wrote no `{step.output}`", None, "write the executable at `inputs.output`, which the step lists in its outputs")
     JetCLIBuilt.Image{executable: x64_executable_whole(image), path: step.binary}
 }
 
@@ -132,9 +132,9 @@ jet_cli_post_link_steps: fn(file: String, options: BuildOptions, result: JetDriv
     folder: "{JET_CLI_LINK_INPUTS_DIR}/{name}/post_link"
     at: jet_cli_entry_join(root, folder)
     cli_files.remove_all(at).drop("a folder that isn't there has nothing to clear; one that can't be cleared fails the create below")
-    cli_files.create_dir_all(at) ?? return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't create `{at}` for the post-link steps of `{name}`: {err}", jet_cli_why("E2105"), "make `{at}` writable", color)}
+    cli_files.create_dir_all(at) !! return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't create `{at}` for the post-link steps of `{name}`: {err}", jet_cli_why("E2105"), "make `{at}` writable", color)}
     ^path: "{folder}/{name}.0"
-    cli_files.rename(binary, jet_cli_entry_join(root, path)) ?? return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't move the linked `{name}` to `{path}` for its post-link steps: {err}", jet_cli_why("E2105"), "make `{at}` writable", color)}
+    cli_files.rename(binary, jet_cli_entry_join(root, path)) !! return JetCLIBuilt.Failed{output: jet_cli_build_failed("couldn't move the linked `{name}` to `{path}` for its post-link steps: {err}", jet_cli_why("E2105"), "make `{at}` writable", color)}
     hooks: build_option_items(build_options_value(options, "post_link"))
     setting: build_option_place(options.values[build_option_index("post_link")])
     output: cli_files.relative(binary, root)
@@ -155,7 +155,7 @@ jet_cli_post_link_steps: fn(file: String, options: BuildOptions, result: JetDriv
         failed: jet_cli_link_step_run(step, action, next, options, result, invocation)
         if failed.move() == .Val(report) -> return report
         if index + 1 == hooks.len() {
-            image: cli_files.read_bytes(binary) ?? return jet_cli_link_step_failed(step, "{setting} names the post-link step `{hook}`, which wrote no `{output}`", None, "write the executable at `artifact.next`, which the step lists in its outputs")
+            image: cli_files.read_bytes(binary) !! return jet_cli_link_step_failed(step, "{setting} names the post-link step `{hook}`, which wrote no `{output}`", None, "write the executable at `artifact.next`, which the step lists in its outputs")
             return JetCLIBuilt.Image{executable: x64_executable_whole(image), path: binary}
         }
         path = next
@@ -184,7 +184,7 @@ jet_cli_link_step_own: fn(step: JetCLILinkStep, action: JetDriverBuildAction, op
         if !build_session_path(input) {
             return jet_cli_link_step_failed(step, "{step.setting} names the link step `{step.hook}`, whose Jet link reads `{input}`, outside the project", None, "name only the link inputs the hook was given or files inside the project, by relative paths")
         }
-        bytes.push(cli_files.read_bytes(jet_cli_entry_join(step.root, input)) ?? return jet_cli_link_step_failed(step, "{step.setting} names the link step `{step.hook}`, which links `{input}`, a file it can't read: {err}", None, "name only the link inputs the hook was given or files the package holds"))
+        bytes.push(cli_files.read_bytes(jet_cli_entry_join(step.root, input)) !! return jet_cli_link_step_failed(step, "{step.setting} names the link step `{step.hook}`, which links `{input}`, a file it can't read: {err}", None, "name only the link inputs the hook was given or files the package holds"))
     }
     threads: CompilerThreads{cap: result.compiler_threads.cap, cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
     image: x64_link_executable(action.inputs, bytes.move(), LINK_BASE, threads, build_options_value(options, "debug_info") != "false", [String]{})
@@ -217,7 +217,7 @@ jet_cli_link_step_run: fn(step: JetCLILinkStep, action: JetDriverBuildAction, ma
     }
     execution: build_plan_execution(plan)
     action_timeout_ms: build_option_duration_ms(build_options_value(options, "action_timeout")) ?? panic("the resolved `action_timeout` is a checked duration")
-    hermetic: jet_cli_build_hermetic_plan(execution, action_timeout_ms, jet_cli_build_last(step.root).kept) ?? return Val(JetCLIBuilt.Failed{output: jet_cli_ice("the {step.kind}'s plan does not lower to the executor's graph: {err.debug_text()}")})
+    hermetic: jet_cli_build_hermetic_plan(execution, action_timeout_ms, jet_cli_build_last(step.root).kept) !! return Val(JetCLIBuilt.Failed{output: jet_cli_ice("the {step.kind}'s plan does not lower to the executor's graph: {err.debug_text()}")})
     ^workspace: OverlayPolicy.empty()
     refused: jet_cli_build_workspace_policy(^workspace, step.root)
     if refused.move() == .Val(what) {

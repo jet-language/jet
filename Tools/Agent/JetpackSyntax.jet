@@ -384,17 +384,17 @@ render_registry: fn(constants: [RegistryConstant], target: SyntaxTarget, unit: [
 }
 
 read_source: fn(path: String) -[FS]> SourceFile JetpackSyntaxError! {
-    text: files.read(path) ?? return Err(syntax_fail("could not read {path}: {err}"))
+    text: files.read(path) !! return Err(syntax_fail("could not read {path}: {err}"))
     // copy: the source keeps its own path.
     Ok(SourceFile{path: path.copy(), text: text})
 }
 
 // The registry files, in path order.
 registry_sources: fn() -[FS]> [SourceFile] JetpackSyntaxError! {
-    ^paths: files.glob("{SYNTAX_DIR}/*.jet") ?? return Err(syntax_fail("could not list {SYNTAX_DIR}: {err}"))
+    ^paths: files.glob("{SYNTAX_DIR}/*.jet") !! return Err(syntax_fail("could not list {SYNTAX_DIR}: {err}"))
     paths.sort()
     ^sources: [SourceFile]{}
-    loop path in paths -> sources.push(read_source(path) ?? return Err(err))
+    loop path in paths -> sources.push(read_source(path) !! return Err(err))
     Ok(sources)
 }
 
@@ -403,24 +403,24 @@ registry_sources: fn() -[FS]> [SourceFile] JetpackSyntaxError! {
 unit_sources: fn(target: SyntaxTarget) -[FS]> [SourceFile] JetpackSyntaxError! {
     ^sources: [SourceFile]{}
     loop list in target.unit_lists {
-        text: files.read(list) ?? return Err(syntax_fail("could not read {list}: {err}"))
+        text: files.read(list) !! return Err(syntax_fail("could not read {list}: {err}"))
         loop line in text.lines() {
             path: line.trim()
             if path == "" || path.starts_with("#") || path == target.output -> skip
-            sources.push(read_source(path.copy()) ?? return Err(err))
+            sources.push(read_source(path.copy()) !! return Err(err))
         }
     }
     if target.unit_dir == "" -> return Ok(sources)
     ^paths: [String]{}
     loop entry in files.walk_files(target.unit_dir, skip: IMPORT_SKIP) {
-        found: entry ?? return Err(syntax_fail("could not walk {target.unit_dir}: {err}"))
+        found: entry !! return Err(syntax_fail("could not walk {target.unit_dir}: {err}"))
         // copy: the list outlives the walk's entry.
         if found.path.ends_with(".jet") && found.path != target.output {
             paths.push(found.path.copy())
         }
     }
     paths.sort()
-    loop path in paths -> sources.push(read_source(path) ?? return Err(err))
+    loop path in paths -> sources.push(read_source(path) !! return Err(err))
     Ok(sources)
 }
 
@@ -431,9 +431,9 @@ imported_names: fn(targets: [SyntaxTarget]) -[FS]> [[String]] JetpackSyntaxError
     loop _ in targets -> names.push([String]{})
     loop root in IMPORT_ROOTS {
         loop entry in files.walk_files(root, skip: IMPORT_SKIP) {
-            found: entry ?? return Err(syntax_fail("could not walk {root}: {err}"))
+            found: entry !! return Err(syntax_fail("could not walk {root}: {err}"))
             if !found.path.ends_with(".jet") -> skip
-            text: files.read(found.path) ?? return Err(syntax_fail("could not read {found.path}: {err}"))
+            text: files.read(found.path) !! return Err(syntax_fail("could not read {found.path}: {err}"))
             loop index in 0..<targets.len() {
                 if text.contains(targets[index].import_list) {
                     names[index].extend(foundation_imports(text, targets[index].import_list))
@@ -447,14 +447,14 @@ imported_names: fn(targets: [SyntaxTarget]) -[FS]> [[String]] JetpackSyntaxError
 jetpack_syntax_main: fn(args: [String]) -[FS]> String JetpackSyntaxError! {
     mode: if args.len() == 0 -> "--check" else -> args[0]
     if args.len() > 1 || (mode != "--check" && mode != "--write") -> return Err(syntax_fail(USAGE))
-    constants: read_registry(registry_sources() ?? return Err(err)) ?? return Err(err)
+    constants: read_registry(registry_sources() !! return Err(err)) !! return Err(err)
     targets: [SyntaxTarget]{JETPACK_TARGET, COMPILER_TARGET}
-    imported: imported_names(targets) ?? return Err(err)
+    imported: imported_names(targets) !! return Err(err)
     ^report: [String]{}
     loop index in 0..<targets.len() {
         target: targets[index]
-        generated: render_registry(constants, target, unit_sources(target) ?? return Err(err), imported[index]) ?? return Err(err)
-        current: if files.exists(target.output) -> files.read(target.output) ?? return Err(syntax_fail("could not read {target.output}: {err}")) else -> ""
+        generated: render_registry(constants, target, unit_sources(target) !! return Err(err), imported[index]) !! return Err(err)
+        current: if files.exists(target.output) -> files.read(target.output) !! return Err(syntax_fail("could not read {target.output}: {err}")) else -> ""
         if current == generated {
             report.push("{target.output} is up to date")
             skip
@@ -462,13 +462,13 @@ jetpack_syntax_main: fn(args: [String]) -[FS]> String JetpackSyntaxError! {
         if mode == "--check" {
             return Err(syntax_fail("{target.output} differs from {SYNTAX_DIR}; run jet Tools/Agent/JetpackSyntax.jet --write"))
         }
-        files.write(target.output, generated) ?? return Err(syntax_fail("could not write {target.output}: {err}"))
+        files.write(target.output, generated) !! return Err(syntax_fail("could not write {target.output}: {err}"))
         report.push("wrote {target.output}")
     }
     Ok(report.join("\n"))
 }
 
-run: fn() { print(jetpack_syntax_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(jetpack_syntax_main(process.args()) !! process.fail(1, err.message)) }
 
 #Test("a registry constant keeps its comments and its continued declaration") {
     source: "// Section.\n\n/// The first.\nFIRST: \"a\" // S1\nLIST: [String]{{\n    FIRST,\n}}\nType: struct {{\n    x: Int,\n}}\nlower: \"b\"\n"
@@ -495,12 +495,12 @@ run: fn() { print(jetpack_syntax_main(process.args()) ?? process.fail(1, err.mes
         [SourceFile]{
             SourceFile{path: "a.jet", text: "UNUSED: \"u\"\n/// Verbs.\nVERBS: [String]{{\n    VERB_GO,\n}}\nVERB_GO: \"go\"\nSHARED: \"s\"\n"},
         },
-    ) ?? panic("registry: {err.message}")
+    ) !! panic("registry: {err.message}")
     unit: [SourceFile]{
         SourceFile{path: "Compiler/Shared.jet", text: "SHARED: \"s\"\n"},
         SourceFile{path: "Jetpack/A.jet", text: "run: fn() {{ print(VERBS.join(\", \")); print(SHARED) }}\n"},
     }
-    generated: render_registry(registry, JETPACK_TARGET, unit, [String]{}) ?? panic("render: {err.message}")
+    generated: render_registry(registry, JETPACK_TARGET, unit, [String]{}) !! panic("render: {err.message}")
     // VERB_GO comes through VERBS; SHARED stays with the Compiler source that
     // declares it; UNUSED is left out.
     assert_eq(generated, "{GENERATED_BY}\n// Each constant is the registry's, with its comments; the tool keeps\n// exactly those the Jetpack unit's sources name or packages import.\n\n/// Verbs.\nVERBS: [String]{{\n    VERB_GO,\n}}\n\nVERB_GO: \"go\"\n")
@@ -510,14 +510,14 @@ run: fn() { print(jetpack_syntax_main(process.args()) ?? process.fail(1, err.mes
     importer: "use {{\n    jetpack_artifact_store.[Store]\n    jetpack_foundation.[\n        HOME_DIR, other_fn,\n    ]\n    jet_foundation.[COMMENT_PREFIX]\n}}\n"
     assert_eq(foundation_imports(importer, JETPACK_TARGET.import_list), [String]{"HOME_DIR", "other_fn"})
     assert_eq(foundation_imports(importer, COMPILER_TARGET.import_list), [String]{"COMMENT_PREFIX"})
-    registry: read_registry([SourceFile]{SourceFile{path: "a.jet", text: "HOME_DIR: \"/h\"\nUNUSED: \"u\"\n"}}) ?? panic("registry: {err.message}")
-    generated: render_registry(registry, JETPACK_TARGET, [SourceFile]{}, foundation_imports(importer, JETPACK_TARGET.import_list)) ?? panic("render: {err.message}")
+    registry: read_registry([SourceFile]{SourceFile{path: "a.jet", text: "HOME_DIR: \"/h\"\nUNUSED: \"u\"\n"}}) !! panic("registry: {err.message}")
+    generated: render_registry(registry, JETPACK_TARGET, [SourceFile]{}, foundation_imports(importer, JETPACK_TARGET.import_list)) !! panic("render: {err.message}")
     assert(generated.ends_with("\nHOME_DIR: \"/h\"\n"))
     assert(!generated.contains("UNUSED"))
 }
 
 #Test("a Jetpack hand copy of a registry name is refused, naming the file") {
-    registry: read_registry([SourceFile]{SourceFile{path: "a.jet", text: "VERB_GO: \"go\"\n"}}) ?? panic("registry: {err.message}")
+    registry: read_registry([SourceFile]{SourceFile{path: "a.jet", text: "VERB_GO: \"go\"\n"}}) !! panic("registry: {err.message}")
     unit: [SourceFile]{SourceFile{path: "Jetpack/Syntax.jet", text: "VERB_GO: \"go\"\nuse_it: fn() {{ print(VERB_GO) }}\n"}}
     if render_registry(registry, JETPACK_TARGET, unit, [String]{}) == {
         .Ok(_) -> { assert(false) }
@@ -533,7 +533,7 @@ run: fn() { print(jetpack_syntax_main(process.args()) ?? process.fail(1, err.mes
             assert_eq(error.message, "jetpack syntax: X_Y is declared in both a.jet and b.jet")
         }
     }
-    registry: read_registry([SourceFile]{SourceFile{path: "a.jet", text: "ROWS: [Row]{{}}\nCOUNT: 3\nALIAS: COUNT\n"}}) ?? panic("registry: {err.message}")
+    registry: read_registry([SourceFile]{SourceFile{path: "a.jet", text: "ROWS: [Row]{{}}\nCOUNT: 3\nALIAS: COUNT\n"}}) !! panic("registry: {err.message}")
     unit: [SourceFile]{SourceFile{path: "Jetpack/A.jet", text: "f: fn() {{ print(ROWS.len() + ALIAS) }}\n"}}
     if render_registry(registry, JETPACK_TARGET, unit, [String]{}) == {
         // ROWS needs the Row type; COUNT and ALIAS stand alone.

@@ -139,7 +139,7 @@ sql_tokens: fn(sql: String) -> [String] Err! {
                 token = push_token(^tokens, token)
                 ^single: [U8]{}
                 sql_text.append_cp(^single, ch)
-                tokens.push(String.from_bytes(single) ?? panic("SQL punctuation builder produced invalid UTF-8"))
+                tokens.push(String.from_bytes(single) !! panic("SQL punctuation builder produced invalid UTF-8"))
             }
             ch == 61 || ch == 33 || ch == 62 || ch == 60 -> {
                 token = push_token(^tokens, token)
@@ -149,7 +149,7 @@ sql_tokens: fn(sql: String) -> [String] Err! {
                     sql_text.append_cp(^op, peek)
                     at += sql_text.utf8_width_at(raw, at)
                 }
-                tokens.push(String.from_bytes(op) ?? panic("SQL operator builder produced invalid UTF-8"))
+                tokens.push(String.from_bytes(op) !! panic("SQL operator builder produced invalid UTF-8"))
             }
             else -> sql_text.append_cp(^token, ch)
         }
@@ -175,7 +175,7 @@ unquote: fn(value: String) -> String Never! {
         sql_text.append_cp(^out, cp)
         if cp == first && at < end && sql_text.scalar_at(raw, at) == first -> at += 1
     }
-    String.from_bytes(out) ?? panic("SQL unquote builder produced invalid UTF-8")
+    String.from_bytes(out) !! panic("SQL unquote builder produced invalid UTF-8")
 }
 
 // Quoting exempts ONLY the first scalar restriction.
@@ -222,14 +222,14 @@ JetSQLQuery: struct {
 // One final terminator is removed, not all.
 parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
     trimmed: sql_text.trim(sql)  // #4303
-    ^tokens: sql_tokens(trimmed) ?? return Err(err)
+    ^tokens: sql_tokens(trimmed) !! return Err(err)
     if tokens.len() > 0 && tokens[tokens.len() - 1] == ";" -> _: tokens.pop()
     if tokens.len() == 0 -> return Err("SQL query is empty")
     if !keyword(tokens[0], "select") -> return Err("SQL query needs a SELECT statement")
     ^cursor: 1
     ^projection: [JetSQLSelectItem]{}
     loop {
-        parsed: parse_select_item(tokens, cursor) ?? return Err(err)
+        parsed: parse_select_item(tokens, cursor) !! return Err(err)
         projection.push(parsed.item)
         cursor = parsed.cursor
         if !token_is(tokens, cursor, ",") -> break
@@ -240,7 +240,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
     from: token_at(tokens, cursor) ?? return Err("SQL query needs `FROM source` after its projection")
     if !keyword(from, "from") -> return Err("SQL query needs `FROM source` after its projection")
     cursor += 1
-    source: identifier(token_at(tokens, cursor), "source after FROM") ?? return Err(err)
+    source: identifier(token_at(tokens, cursor), "source after FROM") !! return Err(err)
     cursor += 1
     ^query: JetSQLQuery{source: source, projection: projection, group_by: [JetSQLGroupKey]{}, filter: None, order: None, limit: None}
     ^stage: U8{0}
@@ -251,7 +251,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
                 return Err("SQL query has an out-of-order or repeated WHERE clause")
             }
             stage = U8{1}
-            field: identifier(token_at(tokens, cursor + 1), "WHERE field") ?? return Err(err)
+            field: identifier(token_at(tokens, cursor + 1), "WHERE field") !! return Err(err)
             operator: token_at(tokens, cursor + 2) ?? return Err("SQL WHERE needs `field operator value`")
             if operator != "=" && operator != "!=" && operator != ">" && operator != ">=" && operator != "<" && operator != "<=" {
                 return Err("SQL WHERE operator must be one of `=`, `!=`, `>`, `>=`, `<`, or `<=`")
@@ -281,7 +281,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
                     if ordinal == (U64{0}) -> return Err("SQL GROUP BY ordinals start at one")
                     query.group_by.push(.Ordinal(ordinal))
                 } else {
-                    field: identifier(Val(token), "GROUP BY field") ?? return Err(err)
+                    field: identifier(Val(token), "GROUP BY field") !! return Err(err)
                     query.group_by.push(.Field(field))
                 }
                 cursor += 1
@@ -298,7 +298,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
             if !keyword(by, "by") -> return Err("SQL ORDER BY needs `ORDER BY field [ASC|DESC]`")
             stage = U8{3}
             token: token_at(tokens, cursor + 2) ?? return Err("SQL ORDER BY needs a field")
-            field: if parse_usize(token) != None -> token.copy() else -> identifier(Val(token), "ORDER BY field") ?? return Err(err)
+            field: if parse_usize(token) != None -> token.copy() else -> identifier(Val(token), "ORDER BY field") !! return Err(err)
             ^descending: false
             ^explicit: false
             if token_at(tokens, cursor + 3) == .Val(direction) {
@@ -385,7 +385,7 @@ compare_sql_cell: fn(left: String, operator: String, right: String) -> Bool Neve
 // reads against their row schema's field names.
 priv __validate_query_fields: fn(query: JetSQLQuery, fields: [String], label: String) Err! {
     names: Set.from(fields)
-    validate_sql_query_schema(query, fn(field: String) { names.has(field) }, label)?
+    validate_sql_query_schema(query, fn(field: String) { names.has(field) }, label)!
 }
 
 // Numeric nonfinite inputs are skipped even for MIN/MAX; COUNT(column) counts
@@ -401,7 +401,7 @@ sql_aggregate_value: fn<E>(group: [U64], function: JetSQLAggregate, field: Strin
     ^selected: JetSQLValue?{None}
     loop index in group {
         name: field ?? skip
-        found: cell(index, name)?
+        found: cell(index, name)!
         value: found ?? skip
         if value == .Null -> skip
         if function == .Count {
@@ -475,7 +475,7 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
         ^keep: true
         if query.filter == .Val(filter) {
             keep = false
-            found: cell(index, filter.field)?
+            found: cell(index, filter.field)!
             if found == .Val(left) {
                 keep = sql_compare(left, filter.operator, JetSQLValue.literal(filter.value))
             }
@@ -493,7 +493,7 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
             loop at in 0..<selected.len() {
                 ^pieces: [String]{}
                 one: selected[at..<at + 1]  // #4500: no singleton allocation.
-                loop group in query.group_by { pieces.push(sql_group_key(one, query, group, cell)?) }
+                loop group in query.group_by { pieces.push(sql_group_key(one, query, group, cell)!) }
                 key: pieces.join("|")
                 ^position: 0
                 if positions.get(key) == .Val(found) -> position = found else {
@@ -517,12 +517,12 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
     ^projected: [internal.SQLOrderedRow]{}
     loop at in 0..<grouped.len() {
         // copy: the group's row indices stay in `grouped` (an element has no hole to leave); a small [U64] list per group.
-        row: sql_project_group(fields, query, grouped[at].copy(), cell)?
+        row: sql_project_group(fields, query, grouped[at].copy(), cell)!
         ^order: JetSQLValue?{None}
         if query.order == .Val(clause) {
             order = sql_output_value(row, clause.field)
             if order == None && row.source_indices.len() != 0 {
-                order = cell(row.source_indices[0], clause.field)?
+                order = cell(row.source_indices[0], clause.field)!
             }
         }
         projected.push(internal.SQLOrderedRow{row: row, order: order})
@@ -618,7 +618,7 @@ priv internal: module {
             }
         }
         loop key in query.group_by {
-            field: group_field(query, key) ?? skip
+            field: group_field(query, key) !! skip
             visit(field)
         }
         if query.filter == .Val(filter) -> visit(filter.field)
@@ -636,7 +636,7 @@ priv internal: module {
     validate_sql_query_schema: fn(query: JetSQLQuery, has_field: fn(String) -> Bool, label: String) Err! {
         ^missing: String?{None}
         sql_query_fields(query, fn(field: String) {
-            if missing == None && !has_field(field)? -> missing = Val(field.copy())
+            if missing == None && !has_field(field)! -> missing = Val(field.copy())
         })
         if missing == .Val(field) -> return Err("{label} references unknown field `{field}`")
         Ok()
@@ -677,7 +677,7 @@ priv internal: module {
     // One scalar-builder buffer; no scalar list/parser.
     push_token: fn(tokens: ^[String], token: [U8]) -> [U8] Never! {
         if token.len() > 0 {
-            tokens.push(String.from_bytes(token) ?? panic("SQL token builder produced invalid UTF-8"))
+            tokens.push(String.from_bytes(token) !! panic("SQL token builder produced invalid UTF-8"))
         }
         [U8]{}
     }
@@ -715,11 +715,11 @@ priv internal: module {
     parse_alias: fn(tokens: [String], cursor: Int) -> {alias: String?, cursor: Int} Err! {
         if token_at(tokens, cursor) == .Val(token) {
             if keyword(token, "as") {
-                alias: identifier(token_at(tokens, cursor + 1), "SELECT alias") ?? return Err(err)
+                alias: identifier(token_at(tokens, cursor + 1), "SELECT alias") !! return Err(err)
                 return {alias: Val(alias), cursor: cursor + 2}
             }
             if token != "," && !clause_keyword(token) {
-                alias: identifier(Val(token), "SELECT alias") ?? return Err(err)
+                alias: identifier(Val(token), "SELECT alias") !! return Err(err)
                 return {alias: Val(alias), cursor: cursor + 1}
             }
         }
@@ -738,9 +738,9 @@ priv internal: module {
             }
             return {item: JetSQLSelectItem.Wildcard, cursor: at}
         }
-        name: identifier(Val(first), "SELECT column or function") ?? return Err(err)
+        name: identifier(Val(first), "SELECT column or function") !! return Err(err)
         if !token_is(tokens, at, "(") {
-            alias: parse_alias(tokens, at) ?? return Err(err)
+            alias: parse_alias(tokens, at) !! return Err(err)
             return {item: JetSQLSelectItem.Field{field: name, alias: alias.alias}, cursor: alias.cursor}
         }
         at += 1
@@ -762,7 +762,7 @@ priv internal: module {
                 return Err(sql_error("SQL `*` is only valid inside COUNT(*)"))
             }
         } else {
-            column: identifier(token_at(tokens, at), "aggregate column") ?? return Err(err)
+            column: identifier(token_at(tokens, at), "aggregate column") !! return Err(err)
             field = Val(column)
             at += 1
         }
@@ -770,7 +770,7 @@ priv internal: module {
             return Err(sql_error("SQL aggregate call is missing its closing `)`"))
         }
         at += 1
-        alias: parse_alias(tokens, at) ?? return Err(err)
+        alias: parse_alias(tokens, at) !! return Err(err)
         {item: JetSQLSelectItem.Aggregate{function: function, field: field, alias: alias.alias}, cursor: alias.cursor}
     }
 
@@ -844,7 +844,7 @@ priv internal: module {
     parse_float: fn(text: String) -> Float? Never! {
         trimmed: sql_text.trim(text)  // #4303: compare view without copying.
         if trimmed != text -> return None
-        value: Float.parse(text) ?? return None
+        value: Float.parse(text) !! return None
         Val(value)
     }
 
@@ -874,7 +874,7 @@ priv internal: module {
         ^ordinals: Set.from([U64]{})
         ^grouped_fields: Set.from([String]{})
         loop key in query.group_by {
-            field: group_field(query, key) ?? return Val(err.message)
+            field: group_field(query, key) !! return Val(err.message)
             if key == {
                 .Field(name) -> {
                     if fields.has(name) -> return Val("SQL GROUP BY repeats a grouping key")
@@ -921,16 +921,16 @@ priv internal: module {
             if byte == (U8{92}) || byte == (U8{124}) || byte == (U8{61}) -> out.push(U8{92})
             out.push(byte)
         }
-        String.from_bytes(out) ?? panic("SQL escaping preserves UTF-8")
+        String.from_bytes(out) !! panic("SQL escaping preserves UTF-8")
     }
 
     // Caller supplies a singleton slice without allocating a temporary
     // one-element list for each row.
     sql_group_key: fn<E>(group: View<U64>, query: JetSQLQuery, key: JetSQLGroupKey, cell: fn(U64, String) -> JetSQLValue? E!) -> String (E | Err)! {
-        field: group_field(query, key) ?? return Err(err)
+        field: group_field(query, key) !! return Err(err)
         ^value: JetSQLValue.Null
         if group.len() != 0 {
-            found: cell(group[0], field)?
+            found: cell(group[0], field)!
             value = found ?? JetSQLValue.Null
         }
         "{field}={value_key(value)}"
@@ -987,7 +987,7 @@ priv internal: module {
                     loop field in fields {
                         ^value: JetSQLValue.Null
                         if group.len() != 0 {
-                            found: cell(group[0], field)?
+                            found: cell(group[0], field)!
                             value = found ?? JetSQLValue.Null
                         }
                         projected.push({field: field.copy(), value: value})
@@ -996,13 +996,13 @@ priv internal: module {
                 .Field(field, alias) -> {
                     ^value: JetSQLValue.Null
                     if group.len() != 0 {
-                        found: cell(group[0], field)?
+                        found: cell(group[0], field)!
                         value = found ?? JetSQLValue.Null
                     }
                     projected.push({field: alias ?? field.copy(), value: value})
                 }
                 .Aggregate(function, field, _) -> {
-                    projected.push({field: item.output_name(), value: sql_aggregate_value(group, function, field, cell)?})
+                    projected.push({field: item.output_name(), value: sql_aggregate_value(group, function, field, cell)!})
                 }
             }
         }

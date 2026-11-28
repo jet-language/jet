@@ -81,7 +81,7 @@ eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) ->
     }
     hooks: Shared{SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}}
     // Declaration checking loans the graph to its stage, which returns it.
-    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, threads, None)?
+    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, threads, None)!
     declared: stage.graph.move()
     stage.graph = None
     graph = declared.move() ?? {
@@ -89,7 +89,7 @@ eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) ->
         return run
     }
     if asks.len() > 0 -> graph.eval_probes = Val(eval_probes)
-    checked: sema_finalize_registration_graph(graph, None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, threads, None)?
+    checked: sema_finalize_registration_graph(graph, None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, threads, None)!
     run.facts = "{checked.modules:Debug}\n{checked.diagnostics:Debug}"
     loop diagnostic in checked.diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR {
@@ -183,8 +183,8 @@ run: fn() {
         EvalProbeAsk{offset: at_print, texts: [String]{"xs.len()", "total"}},
         EvalProbeAsk{offset: in_total, texts: [String]{"xs.len() + 1"}},
     }
-    probed: eval_probe_run(source, asks, ^failures)?
-    plain: eval_probe_run(source, [EvalProbeAsk]{}, ^failures)?
+    probed: eval_probe_run(source, asks, ^failures)!
+    plain: eval_probe_run(source, [EvalProbeAsk]{}, ^failures)!
     if probed.facts != plain.facts {
         failures.push("the probes changed the program's facts at {eval_probe_first_difference(probed.facts, plain.facts)}")
     }
@@ -234,7 +234,7 @@ run: fn() {
 }
 `
     asks: [EvalProbeAsk]{EvalProbeAsk{offset: source.find(`print("{box`), texts: [String]{"xs.len()"}}}
-    probed: eval_probe_run(source, asks, ^failures)?
+    probed: eval_probe_run(source, asks, ^failures)!
     eval_probe_expect_value(probed, 0, 0, Type.Int, true, ^failures)
     eval_probe_report(failures)
 }
@@ -251,7 +251,7 @@ run: fn() {
 }
 `
     asks: [EvalProbeAsk]{EvalProbeAsk{offset: source.find(`print("{total}`), texts: [String]{"poke()", "total * 2"}}}
-    probed: eval_probe_run(source, asks, ^failures)?
+    probed: eval_probe_run(source, asks, ^failures)!
     eval_probe_expect_refusal(probed, 0, 0, "E0747", "`#Unsafe`", ^failures)
     eval_probe_expect_value(probed, 0, 1, Type.Int, true, ^failures)
     eval_probe_report(failures)
@@ -287,7 +287,7 @@ eval_probe_function_checks: fn(source: String, run: EvalProbeRun, probe: Int, ex
         failures.push("`{text}` has no function: {answer:Debug}")
         return ""
     }
-    rechecked: eval_probe_run("{source}\n{function}", [EvalProbeAsk]{}, ^failures)?
+    rechecked: eval_probe_run("{source}\n{function}", [EvalProbeAsk]{}, ^failures)!
     if rechecked.errors.len() > 0 {
         failures.push("the function of `{text}` doesn't check:\n{function}{rechecked.errors.join("\n")}")
     }
@@ -312,19 +312,19 @@ run: fn() {
         EvalProbeAsk{offset: source.find(`print("{total}`), texts: [String]{"box.items[1] + total", "box.first() > total"}},
         EvalProbeAsk{offset: source.find("self.items[0]"), texts: [String]{"self.items.len() * 2"}},
     }
-    probed: eval_probe_run(source, asks, ^failures)?
-    sum: eval_probe_function_checks(source, probed, 0, 0, "box.items[1] + total", ^failures)?
+    probed: eval_probe_run(source, asks, ^failures)!
+    sum: eval_probe_function_checks(source, probed, 0, 0, "box.items[1] + total", ^failures)!
     if !sum.contains("box: Box") || !sum.contains("total: Int") || !sum.contains(`) -> Int {`) {
         failures.push("`box.items[1] + total` is not a function of `box` and `total` to Int:\n{sum}")
     }
     // `first` declares no failure: its call is the failure solve's to settle,
     // never a refusal of the probe, and so is the function's.
     eval_probe_expect_value(probed, 0, 1, Type.Bool, true, ^failures)
-    called: eval_probe_function_checks(source, probed, 0, 1, "box.first() > total", ^failures)?
+    called: eval_probe_function_checks(source, probed, 0, 1, "box.first() > total", ^failures)!
     if !called.contains(`) -> Bool {`) {
         failures.push("`box.first() > total` is not a function to Bool:\n{called}")
     }
-    own: eval_probe_function_checks(source, probed, 1, 0, "self.items.len() * 2", ^failures)?
+    own: eval_probe_function_checks(source, probed, 1, 0, "self.items.len() * 2", ^failures)!
     if !own.contains("jet_debug_self: Box") || !own.contains("jet_debug_self.items.len() * 2") {
         failures.push("`self` is not the parameter `jet_debug_self`:\n{own}")
     }
@@ -359,13 +359,13 @@ run: fn() {
 }
 `
     texts: [String]{"parse(word)", "parse(word) + 1", "loose(word)"}
-    probed: eval_probe_run(source, [EvalProbeAsk]{EvalProbeAsk{offset: source.find(`print("{word}`), texts: texts}}, ^failures)?
+    probed: eval_probe_run(source, [EvalProbeAsk]{EvalProbeAsk{offset: source.find(`print("{word}`), texts: texts}}, ^failures)!
     loop (expression, text) in texts {
         answer: eval_probe_answer(probed, 0, expression, ^failures) ?? skip
         if !answer.complete || answer.refusals.len() > 0 {
             failures.push("`{text}` was refused: {answer.refusals:Debug}")
         }
-        function: eval_probe_function_checks(source, probed, 0, expression, text, ^failures)?
+        function: eval_probe_function_checks(source, probed, 0, expression, text, ^failures)!
         if !function.contains(`(word: String) -> Int {`) {
             failures.push("`{text}` is not a function of `word` to Int that declares no failure:\n{function}")
         }
@@ -393,14 +393,14 @@ run: fn() {
         EvalProbeAsk{offset: source.find(`print("{name}`), texts: [String]{"name"}},
         EvalProbeAsk{offset: source.find("word.len()"), texts: [String]{"word"}},
     }
-    probed: eval_probe_run(source, asks, ^failures)?
+    probed: eval_probe_run(source, asks, ^failures)!
     names: [String]{"name", "word"}
     loop (probe, text) in names {
         answer: eval_probe_answer(probed, probe, 0, ^failures) ?? skip
         if !answer.complete || answer.refusals.len() > 0 || !answer.lent {
             failures.push("`{text}` was not lent: {answer:Debug}")
         }
-        function: eval_probe_function_checks(source, probed, probe, 0, text, ^failures)?
+        function: eval_probe_function_checks(source, probed, probe, 0, text, ^failures)!
         if !function.contains("({text}: ^^String) -> String {{\n    {text}\n}}") {
             failures.push("`{text}` is not a function returning the name it takes:\n{function}")
         }
@@ -439,7 +439,7 @@ run: fn() {
     asks: [EvalProbeAsk]{
         EvalProbeAsk{offset: source.find(`print("{x}`), texts: [String]{"double_value(x)", "bump_indirect(s)"}},
     }
-    probed: eval_probe_run(source, asks, ^failures)?
+    probed: eval_probe_run(source, asks, ^failures)!
     if probed.errors.len() > 0 {
         failures.push("program had errors: {probed.errors.join(" | ")}")
     }

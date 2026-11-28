@@ -107,11 +107,11 @@ jet_cli_script_toolchain: fn(identity: String, options: BuildOptions, entry: Str
     ^runtime_row: "runtime built in"
     if !jet_cli_runtime_embedded() {
         pack: "{runtime_dir}/{JET_CLI_RUNTIME_PACK_FILE}"
-        pack_stat: cli_files.stat(pack) ?? return None
+        pack_stat: cli_files.stat(pack) !! return None
         runtime_row = "{pack} {jet_cli_script_file_identity(pack_stat)}"
     }
     executable: cli_sys.executable()
-    executable_stat: cli_files.stat(executable) ?? return None
+    executable_stat: cli_files.stat(executable) !! return None
     core_row: if core_root == "" -> "core built in" else -> "core {core_root}"
     rows: [String]{
         identity,
@@ -141,8 +141,8 @@ jet_cli_script_core_rows: fn(keeper: JetCLIScriptKeep) -> [String]? {
             skip
         }
         file: jet_cli_authority_path(keeper.core_root, row.path)
-        stat: cli_files.stat(file) ?? return None
-        if (cli_files.read(file) ?? return None) != compiled -> return None
+        stat: cli_files.stat(file) !! return None
+        if (cli_files.read(file) !! return None) != compiled -> return None
         rows.push("{row.path} {jet_cli_script_file_identity(stat)}")
     }
     Val(rows)
@@ -186,13 +186,13 @@ jet_cli_script_frame: fn(framed: ^[U8], text: String) Never! {
 // The schema snapshots a compile of the source root `root` reads, by file identity.
 jet_cli_script_schema_inputs: fn(root: String) -> String {
     directory: schema_cache_dir(root)
-    listed: cli_files.list_dir(directory) ?? return directory
+    listed: cli_files.list_dir(directory) !! return directory
     ^names: [String]{}
     loop entry in listed -> names.push(entry.name)
     names.sort()
     ^rows: [String]{directory}
     loop name in names {
-        stat: cli_files.stat("{directory}/{name}") ?? skip
+        stat: cli_files.stat("{directory}/{name}") !! skip
         rows.push("{name}\t{jet_cli_identity_key("file", stat)}")
     }
     rows.join("\n")
@@ -391,9 +391,9 @@ jet_cli_entry_file: fn(kind: String, source: String) -> String? {
     if cli_files.read(path) == .Ok(kept) {
         if kept == source -> return Val(path)
     }
-    cli_files.create_dir_all(directory) ?? return None
+    cli_files.create_dir_all(directory) !! return None
     staged: "{path}.{cli_sys.pid()}"
-    cli_files.write(staged, source) ?? return None
+    cli_files.write(staged, source) !! return None
     if cli_files.rename(staged, path) == .Err(_) {
         cli_files.remove(staged).drop("a staged entry file is never read")
         return None
@@ -412,7 +412,7 @@ jet_cli_kept_entry: fn(file: String, kind: String) -> Bool Never! {
     raw: file.bytes()
     stem: raw.len() - 4 - 64
     if stem < 0 -> return false
-    head: String.from_bytes(raw[0..<stem]) ?? return false
+    head: String.from_bytes(raw[0..<stem]) !! return false
     if !head.ends_with("/jet/scripts/{kind}/") -> return false
     loop byte in raw[stem..<(stem + 64)] {
         code: Int{byte}
@@ -456,7 +456,7 @@ jet_cli_script_record_program: fn(rows: [String]) -> String? Never! {
 jet_cli_script_kept_run: fn(keeper: JetCLIScriptKeep, file: String, source: String, binary: String, color: Bool, json: Bool, options: BuildOptions, program_args: [String], invocation: JetCLIInvocationAuthority?) -> JetCLIRunStep? {
     directory: jet_cli_script_cache_dir() ?? return None
     record: "{directory}/{keeper.slot}.run"
-    text: cli_files.read(record) ?? return None
+    text: cli_files.read(record) !! return None
     rows: text.split("\n").to_list()
     program: jet_cli_script_record_program(rows) ?? return None
     if !jet_cli_script_record_matches(rows, keeper) || rows[3] != build_options_value(options, "optimize") {
@@ -489,7 +489,7 @@ jet_cli_script_record_matches: fn(rows: [String], keeper: JetCLIScriptKeep) -> B
             if supplied != named.tail -> return false
             skip
         }
-        stat: cli_files.stat(jet_cli_authority_path(keeper.core_root, named.head)) ?? return false
+        stat: cli_files.stat(jet_cli_authority_path(keeper.core_root, named.head)) !! return false
         if jet_cli_script_file_identity(stat) != named.tail -> return false
     }
     true
@@ -501,8 +501,8 @@ jet_cli_script_record_matches: fn(rows: [String], keeper: JetCLIScriptKeep) -> B
 // the rerun leaves it alone. A keep that replaced the record meanwhile is
 // undone, leaving the next run to compile again (its program may be gone).
 jet_cli_script_used: fn(record: String, text: String) {
-    status: cli_files.stat(record) ?? return
-    written: status.modified.to_unix_ns() ?? return
+    status: cli_files.stat(record) !! return
+    written: status.modified.to_unix_ns() !! return
     since: cli_time.unix_ns() - written
     if since >= 0 && since < JET_CLI_SCRIPT_USED_GRAIN_NS {
         return
@@ -518,7 +518,7 @@ jet_cli_script_used: fn(record: String, text: String) {
 // whether the record is in place.
 jet_cli_script_record_put: fn(record: String, text: String) -> Bool {
     staged: "{record}.{cli_sys.pid()}"
-    cli_files.write(staged, text) ?? return false
+    cli_files.write(staged, text) !! return false
     cli_files.remove(record).drop("a slot without a record has nothing to remove")
     if cli_files.rename(staged, record) == .Err(_) {
         cli_files.remove(staged).drop("a staged record is never read")
@@ -532,14 +532,14 @@ jet_cli_script_record_put: fn(record: String, text: String) -> Bool {
 // stays bounded however many entry files run. A run that read a removed
 // record before its removal finds the program gone and compiles again.
 jet_cli_script_trim: fn(directory: String) {
-    listed: cli_files.list_dir(directory) ?? return
+    listed: cli_files.list_dir(directory) !! return
     ^names: [String]{}
     ^used: [Int]{}
     ^latest: 0
     loop entry in listed {
         if !entry.name.ends_with(".run") -> skip
-        status: cli_files.stat("{directory}/{entry.name}") ?? skip
-        modified: status.modified.to_unix_ns() ?? skip
+        status: cli_files.stat("{directory}/{entry.name}") !! skip
+        modified: status.modified.to_unix_ns() !! skip
         names.push(entry.name)
         used.push(modified)
         if modified > latest -> latest = modified
@@ -555,8 +555,8 @@ jet_cli_script_trim: fn(directory: String) {
         }
         used[oldest] = latest + 1
         record: "{directory}/{names[oldest]}"
-        text: cli_files.read(record) ?? skip
-        cli_files.remove(record) ?? skip
+        text: cli_files.read(record) !! skip
+        cli_files.remove(record) !! skip
         if jet_cli_script_record_program(text.split("\n").to_list()) == .Val(program) {
             cli_files.remove("{directory}/{program}").drop("a run reads its program whole before it runs")
         }
@@ -617,7 +617,7 @@ jet_cli_script_keep: fn(keeper: JetCLIScriptKeep, executable: X64Executable, aut
     if jet_cli_script_inputs_read(keeper.input_log) > 0 -> return false
     core_rows: jet_cli_script_core_rows(keeper) ?? return false
     directory: jet_cli_script_cache_dir() ?? return false
-    cli_files.create_dir_all(directory) ?? return false
+    cli_files.create_dir_all(directory) !! return false
     record: "{directory}/{keeper.slot}.run"
     previous: if cli_files.read(record) == {
         .Ok(text) -> jet_cli_script_record_program(text.split("\n").to_list())
@@ -630,7 +630,7 @@ jet_cli_script_keep: fn(keeper: JetCLIScriptKeep, executable: X64Executable, aut
         cli_files.remove(staged).drop("a partial program is never named by a record")
         return false
     }
-    cli_files.rename(staged, "{directory}/{program}") ?? return false
+    cli_files.rename(staged, "{directory}/{program}") !! return false
     if !jet_cli_script_record_put(record, jet_cli_script_record_encode(program, keeper, level, authority, core_rows)) {
         return false
     }

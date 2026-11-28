@@ -28,25 +28,25 @@ TableCard: struct {
     store: db.open_memory()
     tasks: store.table("tasks", key: fn(row: TableTask) { row.id })
     assert(tasks.get(1) == .None)
-    assert_eq((tasks.query() ?? panic("an empty table reads")).collect() ?? panic("the query collects"), [TableTask]{})
-    assert_eq((tasks.add(TableTask{id: 2, title: "two"}) ?? panic("the first add")).title, "two")
+    assert_eq((tasks.query() !! panic("an empty table reads")).collect() !! panic("the query collects"), [TableTask]{})
+    assert_eq((tasks.add(TableTask{id: 2, title: "two"}) !! panic("the first add")).title, "two")
     if tasks.add(TableTask{id: 2, title: "again"}) == {
         .Ok(_) -> { panic("a second add of key 2 was accepted") }
         .Err(failure) -> assert_eq(failure.message(), "a row with that key exists")
     }
-    _: tasks.put(TableTask{id: 1, title: "one"}) ?? panic("put a new row")
-    _: tasks.put(TableTask{id: 2, title: "TWO"}) ?? panic("put over a row")
-    assert_eq((tasks.get(2) ?? panic("row 2 is there")).title, "TWO")
-    rows: (tasks.query() ?? panic("the table reads")).collect() ?? panic("the query collects")
+    _: tasks.put(TableTask{id: 1, title: "one"}) !! panic("put a new row")
+    _: tasks.put(TableTask{id: 2, title: "TWO"}) !! panic("put over a row")
+    assert_eq((tasks.get(2) !! panic("row 2 is there")).title, "TWO")
+    rows: (tasks.query() !! panic("the table reads")).collect() !! panic("the query collects")
     assert_eq(rows.len(), 2)
     assert_eq(rows[0].title, "one")
     assert_eq(rows[1].title, "TWO")
-    tasks.delete(1) ?? panic("delete a row")
+    tasks.delete(1) !! panic("delete a row")
     assert(tasks.get(1) == .None)
     cards: store.table("cards", key: fn(row: TableCard) { TableCardKey{team: row.team, number: row.number} })
-    _: cards.add(TableCard{team: "a", number: 1, done: false}) ?? panic("add a card")
-    _: cards.add(TableCard{team: "b", number: 1, done: true}) ?? panic("add a card with the same number on another team")
-    assert((cards.get(TableCardKey{team: "b", number: 1}) ?? panic("card b1 is there")).done)
+    _: cards.add(TableCard{team: "a", number: 1, done: false}) !! panic("add a card")
+    _: cards.add(TableCard{team: "b", number: 1, done: true}) !! panic("add a card with the same number on another team")
+    assert((cards.get(TableCardKey{team: "b", number: 1}) !! panic("card b1 is there")).done)
     assert(store.table("no such", key: fn(row: Int) { row }).get(1) == .Err(_))
     assert(store.close())
     assert(tasks.get(2) == .Err(_))
@@ -82,7 +82,7 @@ priv table_note_refused: fn(result: TableNote db.DBError!) -> Bool {
 }
 
 priv table_note_count: fn(notes: db.Table<Int, TableNote>) -[DB.Read]> Int {
-    ((notes.query() ?? panic("the notes read")).collect() ?? panic("the rows collect")).len()
+    ((notes.query() !! panic("the notes read")).collect() !! panic("the rows collect")).len()
 }
 
 // The guarded notes table of `store`. A lambda owns what it captures, so
@@ -113,7 +113,7 @@ priv table_note_kept: fn(notes: db.Table<Int, TableNote>, id: Int) -[DB.Read, DB
     mia_adds: table_notes(store)
     assert(
         app.as_caller<Bool, Never>(mia(), fn() {
-            _: mia_adds.add(TableNote{id: 1, owner: mia(), text: "mine"}) ?? panic("mia adds her note")
+            _: mia_adds.add(TableNote{id: 1, owner: mia(), text: "mine"}) !! panic("mia adds her note")
             app.maybe_caller() == Val(mia())
         }),
     )
@@ -121,12 +121,12 @@ priv table_note_kept: fn(notes: db.Table<Int, TableNote>, id: Int) -[DB.Read, DB
     assert(
         app.as_caller<Bool, Never>(ben(), fn() {
             forged: table_note_refused(ben_adds.add(TableNote{id: 2, owner: mia(), text: "forged"}))
-            _: ben_adds.add(TableNote{id: 2, owner: ben(), text: "his"}) ?? panic("ben adds his note")
+            _: ben_adds.add(TableNote{id: 2, owner: ben(), text: "his"}) !! panic("ben adds his note")
             forged && table_note_hidden(ben_adds, 1) && table_note_count(ben_adds) == 1
         }),
     )
     mia_reads: table_notes(store)
-    assert_eq(app.as_caller(mia(), fn() { (mia_reads.get(1) ?? panic("mia reads her note")).text }), "mine")
+    assert_eq(app.as_caller(mia(), fn() { (mia_reads.get(1) !! panic("mia reads her note")).text }), "mine")
     // No caller is no one, never the system.
     notes: table_notes(store)
     assert_eq(app.maybe_caller(), auth.AccountID?{None})
@@ -147,8 +147,8 @@ priv table_note_kept: fn(notes: db.Table<Int, TableNote>, id: Int) -[DB.Read, DB
     assert(
         app.as_caller<Bool, Never>(mia(), fn() {
             given: table_note_refused(mia_edits.put(TableNote{id: 1, owner: ben(), text: "given"}))
-            _: mia_edits.put(TableNote{id: 1, owner: mia(), text: "edited"}) ?? panic("mia edits her note")
-            mia_edits.delete(1) ?? panic("mia deletes her note")
+            _: mia_edits.put(TableNote{id: 1, owner: mia(), text: "edited"}) !! panic("mia edits her note")
+            mia_edits.delete(1) !! panic("mia deletes her note")
             given
         }),
     )
@@ -177,5 +177,5 @@ priv table_note_answer: fn(result: TableNote db.DBError!) -> String {
     taken: app.as_caller<String, Never>(ben(), fn() { table_note_answer(ben_adds.add(TableNote{id: 1, owner: ben(), text: "his"})) })
     assert_eq(taken, db.DBError.Denied.message())
     system_reads: table_notes(store)
-    assert_eq(app.as_system(fn() { (system_reads.get(1) ?? panic("the note reads")).text }), "mine")
+    assert_eq(app.as_system(fn() { (system_reads.get(1) !! panic("the note reads")).text }), "mine")
 }

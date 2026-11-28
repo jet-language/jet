@@ -32,14 +32,14 @@ store_lifecycle_test_prepare_alone: fn(roots: HangarRoots, witness: String, dige
 // A closure journal delta that knows `targets`, as the lifecycle inputs read.
 store_lifecycle_test_install_closure: fn(roots: HangarRoots, targets: [String]) Never! {
     journal: files.join(files.join(roots.hangar_dir(), "closure-db"), "journal")
-    files.create_dir_all(journal) ?? panic("closure journal")
+    files.create_dir_all(journal) !! panic("closure journal")
     ^lines: [String]{"jet-closure-journal-v1\nkind\tdelta\n"}
     loop target in targets {
         lines.push("object\t{store_lifecycle_hex(target)}\t{store_lifecycle_hex("/fixture/{target}")}\t1\n")
     }
     body: lines.join("")
     checksum: pkg_sha256_hex(body.bytes())
-    files.write(files.join(journal, "{store_lifecycle_pad20(1)}-{pkg_bytes_text(checksum.bytes(), 0, 16)}.txn"), "{body}checksum\t{checksum}\n") ?? panic("closure transaction")
+    files.write(files.join(journal, "{store_lifecycle_pad20(1)}-{pkg_bytes_text(checksum.bytes(), 0, 16)}.txn"), "{body}checksum\t{checksum}\n") !! panic("closure transaction")
 }
 
 store_lifecycle_test_fixture: fn() -> LifecycleTestFixture Never! {
@@ -218,11 +218,11 @@ store_lifecycle_test_hex64: fn(index: Int) -> String Never! {
     fixture: store_lifecycle_test_fixture()
     roots: fixture.roots
     journal: files.join(files.join(roots.hangar_dir(), STORE_LIFECYCLE_DB_DIR), STORE_LIFECYCLE_JOURNAL_DIR)
-    files.create_dir_all(journal) ?? panic("journal")
+    files.create_dir_all(journal) !! panic("journal")
     invalid: LifecycleJournalEntry.Commit{id: RootID.new("missing") ?? panic("id"), incarnation: Incarnation.new(1) ?? panic("incarnation"), witness: RootWitness.new("missing-witness") ?? panic("witness"), at: store_lifecycle_test_at(1)}
     body: store_lifecycle_render_entry(invalid)
     checksum: pkg_sha256_hex(body.bytes())
-    files.write(files.join(journal, "{store_lifecycle_pad20(1)}-{pkg_bytes_text(checksum.bytes(), 0, 16)}.txn"), "{body}checksum\t{checksum}\n") ?? panic("transaction")
+    files.write(files.join(journal, "{store_lifecycle_pad20(1)}-{pkg_bytes_text(checksum.bytes(), 0, 16)}.txn"), "{body}checksum\t{checksum}\n") !! panic("transaction")
     if store_lifecycle_recover(verification, roots) == {
         .Ok(_) -> { panic("an invalid transition must fail recovery") }
         .Err(error) -> assert(error == .InvalidData(_))
@@ -242,15 +242,15 @@ store_lifecycle_test_hex64: fn(index: Int) -> String Never! {
     _: store_lifecycle_prepare(verification, roots, id, [String]{store_lifecycle_test_digest("a")}, store_lifecycle_test_at(1)) ?? panic("prepare")
     paths: store_lifecycle_test_transaction_paths(roots)
     path: paths[paths.len() - 1]
-    original: files.read_bytes(path) ?? panic("read transaction")
+    original: files.read_bytes(path) !! panic("read transaction")
     ^bad_checksum: original
     bad_checksum[0] = U8{88}
-    files.write_bytes(path, bad_checksum) ?? panic("corrupt")
+    files.write_bytes(path, bad_checksum) !! panic("corrupt")
     if store_lifecycle_snapshot(verification, roots) == {
         .Ok(_) -> { panic("a bad checksum must fail closed") }
         .Err(error) -> assert(error == .InvalidData(_))
     }
-    files.write_bytes(path, original[0..<original.len() /% 2]) ?? panic("truncate")
+    files.write_bytes(path, original[0..<original.len() /% 2]) !! panic("truncate")
     if store_lifecycle_snapshot(verification, roots) == {
         .Ok(_) -> { panic("a truncated transaction must fail closed") }
         .Err(error) -> {
@@ -258,7 +258,7 @@ store_lifecycle_test_hex64: fn(index: Int) -> String Never! {
             assert(error.message() != "")
         }
     }
-    files.write_bytes(path, original) ?? panic("restore")
+    files.write_bytes(path, original) !! panic("restore")
     if !sys.is_windows() {
         journal: files.dirname(path)
         files.symlink(path, files.join(journal, "hostile.txn")) ?? panic("hostile link")
@@ -293,15 +293,15 @@ store_lifecycle_test_hex64: fn(index: Int) -> String Never! {
     assert(store_lifecycle_test_message(store_lifecycle_prepare(verification, roots, store_lifecycle_test_identity("bounded", 1, "w1"), oversized, store_lifecycle_test_at(1))).contains("target-count bound"))
 
     journal: files.join(files.join(roots.hangar_dir(), STORE_LIFECYCLE_DB_DIR), STORE_LIFECYCLE_JOURNAL_DIR)
-    files.create_dir_all(journal) ?? panic("journal")
+    files.create_dir_all(journal) !! panic("journal")
     ^filler: "x"
     loop _ in 0..<21 -> filler = "{filler}{filler}"
-    files.write(files.join(journal, "00000000000000000001-0000000000000000.txn"), "{filler}x") ?? panic("oversized member")
+    files.write(files.join(journal, "00000000000000000001-0000000000000000.txn"), "{filler}x") !! panic("oversized member")
     assert(store_lifecycle_test_message(store_lifecycle_snapshot(verification, roots)).contains("byte bound"))
-    files.remove_all(journal) ?? panic("reset journal")
-    files.create_dir_all(journal) ?? panic("journal")
+    files.remove_all(journal) !! panic("reset journal")
+    files.create_dir_all(journal) !! panic("journal")
     loop index in 0..<(STORE_LIFECYCLE_MAX_JOURNAL_MEMBERS + 1) {
-        files.write(files.join(journal, "hostile-{index}"), "x") ?? panic("hostile member")
+        files.write(files.join(journal, "hostile-{index}"), "x") !! panic("hostile member")
     }
     assert(store_lifecycle_test_message(store_lifecycle_snapshot(verification, roots)).contains("member-count bound"))
     store_test_drop_roots(roots)
@@ -339,7 +339,7 @@ store_lifecycle_test_hex64: fn(index: Int) -> String Never! {
     journal: store_lifecycle_ensure_journal_dir(roots) ?? panic("journal")
     scan: store_lifecycle_scan_journal(journal) ?? panic("scan")
     assert_eq(scan.last_sequence, 2)
-    files.write(journal.member_path(STORE_LIFECYCLE_SNAPSHOT_FILE), store_lifecycle_seal_body(store_lifecycle_render_snapshot(scan.last_sequence, state))) ?? panic("snapshot")
+    files.write(journal.member_path(STORE_LIFECYCLE_SNAPSHOT_FILE), store_lifecycle_seal_body(store_lifecycle_render_snapshot(scan.last_sequence, state))) !! panic("snapshot")
     crashed: store_lifecycle_scan_journal(journal) ?? panic("rescan")
     assert_eq(crashed.transaction_names.len(), 2)
     assert_eq(crashed.transactions.len(), 0)

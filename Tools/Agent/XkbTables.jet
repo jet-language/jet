@@ -113,7 +113,7 @@ parse_keysyms: fn(source: String) -> [Keysym] TableError! {
         if name == "" || !value_split.head.starts_with("0x") {
             return Err(fail("bad keysym row '{raw}'"))
         }
-        value: hex_value(value_split.head.remove_prefix("0x"))?
+        value: hex_value(value_split.head.remove_prefix("0x"))!
         rows.push(Keysym{name: name, value: value, scalar: comment_scalar(value_split.tail)})
     }
     if rows.len() == 0 -> return Err(fail("{KEYSYMS_PATH} has no keysym rows"))
@@ -126,7 +126,7 @@ parse_keysyms: fn(source: String) -> [Keysym] TableError! {
 keysym_value: fn(names: [String:Int], name: String) -> Int? {
     if names.get(name) == .Val(value) -> return Val(value)
     if name.len() < 2 || name.len() > 9 || !name.starts_with("U") -> return None
-    scalar: hex_value(name.remove_prefix("U")) ?? return None
+    scalar: hex_value(name.remove_prefix("U")) !! return None
     if scalar < 32 || (scalar > 126 && scalar < 160) -> return None
     if scalar < 256 -> return Val(scalar)
     if scalar > 1114111 -> return None
@@ -143,7 +143,7 @@ quoted: fn(text: String) -> String TableError! {
     loop i < raw.len() {
         b: raw[i]
         if b == (U8{34}) {
-            return Ok(String.from_bytes(out) ?? return Err(fail("Compose text is not UTF-8")))
+            return Ok(String.from_bytes(out) !! return Err(fail("Compose text is not UTF-8")))
         }
         if b == (U8{92}) && i + 1 < raw.len() {
             i += 1
@@ -204,7 +204,7 @@ parse_compose: fn(source: String, names: [String:Int], scalars: [Int:Int]) -> [N
             } else { known = false }
         }
         if !known || keys.len() == 0 -> skip
-        ^text: quoted(sides.tail)?
+        ^text: quoted(sides.tail)!
         rest: sides.tail.partition("\"").tail
         after: rest.bytes()
         ^close: 0
@@ -363,24 +363,24 @@ pinned_digest: fn(sums: String, name: String) -> String TableError! {
 }
 
 read_pinned: fn(path: String, sums: String) -[FS]> String TableError! {
-    bytes: files.read_bytes(path) ?? return Err(fail("cannot read {path}: {err}"))
-    expected: pinned_digest(sums, path.partition("Tests/Data/Xkb/").tail)?
+    bytes: files.read_bytes(path) !! return Err(fail("cannot read {path}: {err}"))
+    expected: pinned_digest(sums, path.partition("Tests/Data/Xkb/").tail)!
     actual: crypto.sha256(bytes).hex()
     if actual != expected -> return Err(fail("{path} sha256 {actual}, SHA256SUMS pins {expected}"))
-    String.from_bytes(bytes) ?? return Err(fail("{path} is not UTF-8"))
+    String.from_bytes(bytes) !! return Err(fail("{path} is not UTF-8"))
 }
 
 generated_files: fn() -[FS]> [TableFile] TableError! {
-    sums: files.read(SUMS_PATH) ?? return Err(fail("cannot read {SUMS_PATH}: {err}"))
-    keysyms: parse_keysyms(read_pinned(KEYSYMS_PATH, sums)?)?
+    sums: files.read(SUMS_PATH) !! return Err(fail("cannot read {SUMS_PATH}: {err}"))
+    keysyms: parse_keysyms(read_pinned(KEYSYMS_PATH, sums)!)!
     ^names: [String:Int]{}
     ^scalars: [Int:Int]{}
     loop row in keysyms {
         if names.get(row.name) == None -> _: names.add(row.name.copy(), row.value)
         if row.scalar > 0 && scalars.get(row.value) == None -> _: scalars.add(row.value, row.scalar)
     }
-    nodes: parse_compose(read_pinned(COMPOSE_PATH, sums)?, names, scalars)?
-    render(keysyms, nodes, pinned_digest(sums, "xkbcommon-keysyms.h")?, pinned_digest(sums, "Compose")?)?
+    nodes: parse_compose(read_pinned(COMPOSE_PATH, sums)!, names, scalars)!
+    render(keysyms, nodes, pinned_digest(sums, "xkbcommon-keysyms.h")!, pinned_digest(sums, "Compose")!)!
 }
 
 table_main: fn(args: [String]) -[FS]> String TableError! {
@@ -388,27 +388,27 @@ table_main: fn(args: [String]) -[FS]> String TableError! {
     if args.len() > 1 || (args.len() == 1 && !check) {
         return Err(fail("usage: XkbTables.jet [--check]"))
     }
-    outputs: generated_files()?
+    outputs: generated_files()!
     if check {
         loop output in outputs {
-            current: files.read_bytes(output.path) ?? return Err(fail("cannot read {output.path}: {err}"))
+            current: files.read_bytes(output.path) !! return Err(fail("cannot read {output.path}: {err}"))
             if current != output.bytes {
                 return Err(fail("{output.path} is stale; run jet Tools/Agent/XkbTables.jet"))
             }
         }
         return Ok("xkb-tables: {TARGET_PATH} and {DATA_DIRECTORY}/ are current")
     }
-    files.create_dir_all(DATA_DIRECTORY) ?? return Err(fail("cannot create {DATA_DIRECTORY}: {err}"))
+    files.create_dir_all(DATA_DIRECTORY) !! return Err(fail("cannot create {DATA_DIRECTORY}: {err}"))
     loop output in outputs {
-        files.write_bytes(output.path, output.bytes) ?? return Err(fail("cannot write {output.path}: {err}"))
+        files.write_bytes(output.path, output.bytes) !! return Err(fail("cannot write {output.path}: {err}"))
     }
     Ok("xkb-tables: wrote {TARGET_PATH} and {DATA_DIRECTORY}/")
 }
 
-run: fn() { print(table_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(table_main(process.args()) !! process.fail(1, err.message)) }
 
 #Test("keysym header rows and Compose sequences parse") {
-    rows: parse_keysyms("#define XKB_KEY_adiaeresis                    0x00e4  /* U+00E4 LATIN SMALL LETTER A WITH DIAERESIS */\n#define XKB_KEY_dead_acute                    0xfe51\n") ?? panic(err.message)
+    rows: parse_keysyms("#define XKB_KEY_adiaeresis                    0x00e4  /* U+00E4 LATIN SMALL LETTER A WITH DIAERESIS */\n#define XKB_KEY_dead_acute                    0xfe51\n") !! panic(err.message)
     assert_eq(rows.len(), 2)
     assert_eq(rows[0].value, 228)
     assert_eq(rows[0].scalar, 228)
@@ -419,7 +419,7 @@ run: fn() { print(table_main(process.args()) ?? process.fail(1, err.message)) }
     // Line 1 names an unknown result keysym and line 6 an unknown key, so
     // libxkbcommon skips both.
     source: "<dead_acute> <e>\t\t\t: \"é\"   eacute # LATIN SMALL LETTER E WITH ACUTE\n<dead_acute> <dead_acute> <e> : \"x\"\n<dead_acute> <e> : \"E\"\n<dead_acute> : \"a\"\n<dead_acute> <e> <e> : \"y\"\n<bogus> <e> : \"z\"\n<e> : \"\" adiaeresis\n"
-    nodes: parse_compose(source, names, [Int:Int]{}) ?? panic(err.message)
+    nodes: parse_compose(source, names, [Int:Int]{}) !! panic(err.message)
     assert_eq(nodes[0].children.len(), 2)
     acute: nodes[nodes[0].children[0]]
     assert_eq(acute.keysym, 65105)
@@ -437,5 +437,5 @@ run: fn() { print(table_main(process.args()) ?? process.fail(1, err.message)) }
 }
 
 #Test("the checked-in table matches the vendored inputs") {
-    assert_eq(table_main([String]{"--check"}) ?? err.message, "xkb-tables: {TARGET_PATH} and {DATA_DIRECTORY}/ are current")
+    assert_eq(table_main([String]{"--check"}) !! err.message, "xkb-tables: {TARGET_PATH} and {DATA_DIRECTORY}/ are current")
 }

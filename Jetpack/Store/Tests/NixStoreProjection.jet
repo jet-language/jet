@@ -91,8 +91,8 @@ store_test_start_cache_server: fn(roots: HangarRoots, routes: [String:[U8]]) -> 
     site: files.join(roots.root, "projection-cache-site")
     loop route in routes {
         path: files.join(site, route.key.removeprefix("/"))
-        files.create_dir_all(files.dirname(path)) ?? panic("route dir")
-        files.write_bytes(path, route.value) ?? panic("route body")
+        files.create_dir_all(files.dirname(path)) !! panic("route dir")
+        files.write_bytes(path, route.value) !! panic("route body")
     }
     mux: core_web.app()
     mux.static_files("/", site)
@@ -114,11 +114,11 @@ store_test_stop_cache_server: fn(cache: ^^StoreTestCacheServer) Never! {
 // the standard Nix cache endpoint.
 store_test_admit_signed_closure: fn(verification: StoreVerification, roots: HangarRoots) -> AdmittedNixClosure Never! {
     source: files.join(roots.root, "nix-projection-source")
-    files.create_dir_all(files.join(source, "root/bin")) ?? panic("root dir")
-    files.create_dir_all(files.join(source, "leaf")) ?? panic("leaf dir")
-    files.write(files.join(source, "root/bin/rg"), "#!/bin/sh\ntest -f {STORE_TEST_PROJECTION_LEAF}/payload\n") ?? panic("rg")
+    files.create_dir_all(files.join(source, "root/bin")) !! panic("root dir")
+    files.create_dir_all(files.join(source, "leaf")) !! panic("leaf dir")
+    files.write(files.join(source, "root/bin/rg"), "#!/bin/sh\ntest -f {STORE_TEST_PROJECTION_LEAF}/payload\n") !! panic("rg")
     files.set_mode(files.join(source, "root/bin/rg"), 493) ?? panic("chmod")
-    files.write(files.join(source, "leaf/payload"), "leaf") ?? panic("leaf payload")
+    files.write(files.join(source, "leaf/payload"), "leaf") !! panic("leaf payload")
     root_nar: (store_write_nar(files.join(source, "root")) ?? panic("root nar")).bytes
     leaf_nar: (store_write_nar(files.join(source, "leaf")) ?? panic("leaf nar")).bytes
     ^seed: [U8]{}
@@ -132,11 +132,11 @@ store_test_admit_signed_closure: fn(verification: StoreVerification, roots: Hang
         "/nar/leaf.nar": leaf_nar,
     }
     cache: store_test_start_cache_server(roots, routes)
-    files.create_dir_all(files.join(roots.root, "config")) ?? panic("config dir")
-    files.create_dir_all(files.join(roots.root, "trust")) ?? panic("trust dir")
-    files.write(files.join(roots.root, "config/nix-cache-v1.endpoint"), cache.endpoint) ?? panic("endpoint")
+    files.create_dir_all(files.join(roots.root, "config")) !! panic("config dir")
+    files.create_dir_all(files.join(roots.root, "trust")) !! panic("trust dir")
+    files.write(files.join(roots.root, "config/nix-cache-v1.endpoint"), cache.endpoint) !! panic("endpoint")
     public_key: crypto.SigningKey{bytes: seed}.public_key().bytes
-    files.write(files.join(roots.root, "trust/nix-cache-v1.ed25519.pub"), "{key_id}:{base64.encode(public_key)}\n") ?? panic("trust key")
+    files.write(files.join(roots.root, "trust/nix-cache-v1.ed25519.pub"), "{key_id}:{base64.encode(public_key)}\n") !! panic("trust key")
     admitted: store_admit_nix_closure(verification, roots, [NixOutputRequest]{NixOutputRequest{name: "out", store_path: STORE_TEST_PROJECTION_ROOT}}, false) ?? panic("admit closure")
     store_test_stop_cache_server(cache)
     admitted
@@ -187,7 +187,7 @@ store_test_admit_signed_closure: fn(verification: StoreVerification, roots: Hang
     info: files.stat(leaf) ?? panic("the admitted leaf object must exist")
     assert(info.is_dir)
     store_make_tree_writable_for_removal(leaf) ?? panic("chmod leaf")
-    files.remove_all(leaf) ?? panic("remove leaf")
+    files.remove_all(leaf) !! panic("remove leaf")
     if store_snapshot_lease(verification, roots, entry) == {
         .Ok(_) -> { panic("missing closure object must reject the lease") }
         .Err(error) -> assert(error.message().contains("Hangar object"))
@@ -248,9 +248,9 @@ store_test_register_conflict: fn(verification: StoreVerification, roots: HangarR
     // Replace the leaf with a symlink escaping the Hangar. The closure
     // verification is the gate that must reject the swapped object.
     target: files.join(roots.root, "external-object")
-    files.create_dir_all(target) ?? panic("target")
+    files.create_dir_all(target) !! panic("target")
     store_make_tree_writable_for_removal(leaf) ?? panic("chmod leaf")
-    files.remove_all(leaf) ?? panic("remove leaf")
+    files.remove_all(leaf) !! panic("remove leaf")
     files.symlink(target, leaf) ?? panic("leaf link")
     expectation: CacheExpectation{identity: entry.cache_identity, owned_output: None, allow_unsigned_local: true}
     proof: store_verify_cache_entry(verification, roots, entry, entry.reference, expectation)
@@ -261,11 +261,11 @@ store_test_register_conflict: fn(verification: StoreVerification, roots: HangarR
 
 store_test_admit_signed_closure_with_bin_symlinks: fn(verification: StoreVerification, roots: HangarRoots, leaf_tool_body: String) -> AdmittedNixClosure Never! {
     source: files.join(roots.root, "nix-projection-symlinks-source")
-    files.create_dir_all(files.join(source, "root/bin")) ?? panic("root dir")
-    files.create_dir_all(files.join(source, "leaf/bin")) ?? panic("leaf dir")
-    files.write(files.join(source, "root/bin/rg"), "#!/bin/sh\necho rg\n") ?? panic("rg")
+    files.create_dir_all(files.join(source, "root/bin")) !! panic("root dir")
+    files.create_dir_all(files.join(source, "leaf/bin")) !! panic("leaf dir")
+    files.write(files.join(source, "root/bin/rg"), "#!/bin/sh\necho rg\n") !! panic("rg")
     files.set_mode(files.join(source, "root/bin/rg"), 493) ?? panic("chmod rg")
-    files.write(files.join(source, "leaf/bin/leaf-tool"), leaf_tool_body) ?? panic("leaf tool")
+    files.write(files.join(source, "leaf/bin/leaf-tool"), leaf_tool_body) !! panic("leaf tool")
     files.set_mode(files.join(source, "leaf/bin/leaf-tool"), 493) ?? panic("chmod leaf tool")
     files.symlink("{STORE_TEST_PROJECTION_LEAF}/bin/leaf-tool", files.join(source, "root/bin/projected-tool")) ?? panic("projected symlink")
     files.symlink("/nix/store/22222222222222222222222222222222-missing-tool/bin/missing-tool", files.join(source, "root/bin/dangling-nix")) ?? panic("dangling nix symlink")
@@ -283,11 +283,11 @@ store_test_admit_signed_closure_with_bin_symlinks: fn(verification: StoreVerific
         "/nar/leaf.nar": leaf_nar,
     }
     cache: store_test_start_cache_server(roots, routes)
-    files.create_dir_all(files.join(roots.root, "config")) ?? panic("config dir")
-    files.create_dir_all(files.join(roots.root, "trust")) ?? panic("trust dir")
-    files.write(files.join(roots.root, "config/nix-cache-v1.endpoint"), cache.endpoint) ?? panic("endpoint")
+    files.create_dir_all(files.join(roots.root, "config")) !! panic("config dir")
+    files.create_dir_all(files.join(roots.root, "trust")) !! panic("trust dir")
+    files.write(files.join(roots.root, "config/nix-cache-v1.endpoint"), cache.endpoint) !! panic("endpoint")
     public_key: crypto.SigningKey{bytes: seed}.public_key().bytes
-    files.write(files.join(roots.root, "trust/nix-cache-v1.ed25519.pub"), "{key_id}:{base64.encode(public_key)}\n") ?? panic("trust key")
+    files.write(files.join(roots.root, "trust/nix-cache-v1.ed25519.pub"), "{key_id}:{base64.encode(public_key)}\n") !! panic("trust key")
     admitted: store_admit_nix_closure(verification, roots, [NixOutputRequest]{NixOutputRequest{name: "out", store_path: STORE_TEST_PROJECTION_ROOT}}, false) ?? panic("admit closure")
     store_test_stop_cache_server(cache)
     admitted
@@ -323,16 +323,16 @@ store_test_admit_signed_closure_with_bin_symlinks: fn(verification: StoreVerific
 
 store_test_open_fd_count: fn() -> Int Never! {
     if sys.name() != "linux" -> return 0
-    (files.list_dir("/proc/self/fd") ?? panic("listing /proc/self/fd")).len()
+    (files.list_dir("/proc/self/fd") !! panic("listing /proc/self/fd")).len()
 }
 
 store_test_admit_multi_leaf_closure: fn(verification: StoreVerification, roots: HangarRoots, leaf_count: Int, bin_count: Int) -> AdmittedNixClosure Never! {
     source: files.join(roots.root, "nix-projection-pool-source")
-    files.create_dir_all(files.join(source, "root/bin")) ?? panic("root dir")
+    files.create_dir_all(files.join(source, "root/bin")) !! panic("root dir")
     ^bin_i: 0
     loop bin_i < bin_count {
         tool_path: files.join(source, "root/bin/tool-{bin_i}")
-        files.write(tool_path, "#!/bin/sh\necho tool-{bin_i}\n") ?? panic("tool write")
+        files.write(tool_path, "#!/bin/sh\necho tool-{bin_i}\n") !! panic("tool write")
         files.set_mode(tool_path, 493) ?? panic("tool chmod")
         bin_i += 1
     }
@@ -349,8 +349,8 @@ store_test_admit_multi_leaf_closure: fn(verification: StoreVerification, roots: 
         hash_prefix: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa{tag}"
         leaf_store_path: "/nix/store/{hash_prefix}-leaf-{leaf_i}"
         leaf_dir: files.join(source, "leaf-{leaf_i}")
-        files.create_dir_all(leaf_dir) ?? panic("leaf dir")
-        files.write(files.join(leaf_dir, "payload"), "leaf-{leaf_i}") ?? panic("leaf payload")
+        files.create_dir_all(leaf_dir) !! panic("leaf dir")
+        files.write(files.join(leaf_dir, "payload"), "leaf-{leaf_i}") !! panic("leaf payload")
         leaf_nar: (store_write_nar(leaf_dir) ?? panic("leaf nar")).bytes
         routes["/{hash_prefix}.narinfo"] = store_test_signed_narinfo(leaf_store_path, "leaf-{leaf_i}.nar", leaf_nar, [String]{}, key_id, seed).bytes()
         routes["/nar/leaf-{leaf_i}.nar"] = leaf_nar
@@ -361,11 +361,11 @@ store_test_admit_multi_leaf_closure: fn(verification: StoreVerification, roots: 
     routes["/00000000000000000000000000000000.narinfo"] = store_test_signed_narinfo(STORE_TEST_PROJECTION_ROOT, "root.nar", root_nar, leaf_refs, key_id, seed).bytes()
     routes["/nar/root.nar"] = root_nar
     cache: store_test_start_cache_server(roots, routes)
-    files.create_dir_all(files.join(roots.root, "config")) ?? panic("config dir")
-    files.create_dir_all(files.join(roots.root, "trust")) ?? panic("trust dir")
-    files.write(files.join(roots.root, "config/nix-cache-v1.endpoint"), cache.endpoint) ?? panic("endpoint")
+    files.create_dir_all(files.join(roots.root, "config")) !! panic("config dir")
+    files.create_dir_all(files.join(roots.root, "trust")) !! panic("trust dir")
+    files.write(files.join(roots.root, "config/nix-cache-v1.endpoint"), cache.endpoint) !! panic("endpoint")
     public_key: crypto.SigningKey{bytes: seed}.public_key().bytes
-    files.write(files.join(roots.root, "trust/nix-cache-v1.ed25519.pub"), "{key_id}:{base64.encode(public_key)}\n") ?? panic("trust key")
+    files.write(files.join(roots.root, "trust/nix-cache-v1.ed25519.pub"), "{key_id}:{base64.encode(public_key)}\n") !! panic("trust key")
     admitted: store_admit_nix_closure(verification, roots, [NixOutputRequest]{NixOutputRequest{name: "out", store_path: STORE_TEST_PROJECTION_ROOT}}, false) ?? panic("admit multi-leaf closure")
     store_test_stop_cache_server(cache)
     admitted
@@ -393,14 +393,14 @@ store_test_admit_multi_leaf_closure: fn(verification: StoreVerification, roots: 
     assert_eq(digest, store_sha256_hex(expected_rg.bytes()))
     copied_path: files.join(roots.root, "copied-rg")
     _: lease.copy_profile_executable("rg", copied_path) ?? panic("copy_profile_executable must succeed on direct CAS")
-    assert_eq(files.read(copied_path) ?? panic("read copied rg"), expected_rg)
+    assert_eq(files.read(copied_path) !! panic("read copied rg"), expected_rg)
     if sys.name() == "linux" {
         // Swap the underlying file with a new inode; on-demand re-open must reject it.
         bin_dir: files.join(lease.snapshot_root, "bin")
         rg_path: files.join(bin_dir, "rg")
         files.set_mode(bin_dir, 493) ?? panic("chmod bin writable")
-        files.remove(rg_path) ?? panic("remove rg")
-        files.write(rg_path, "#!/bin/sh\necho tampered\n") ?? panic("write tampered rg")
+        files.remove(rg_path) !! panic("remove rg")
+        files.write(rg_path, "#!/bin/sh\necho tampered\n") !! panic("write tampered rg")
         if lease.executable_digest_for_command("rg") == {
             .Err(error) -> assert("{error}".contains("leased executable member changed"))
             .Val(_) | .None -> panic("swapped direct CAS executable must fail digest check")
@@ -411,7 +411,7 @@ store_test_admit_multi_leaf_closure: fn(verification: StoreVerification, roots: 
             .Ok(_) -> panic("swapped direct CAS executable must fail profile copy")
         }
         // Replace with a symlink; links: .Refuse must also reject it.
-        files.remove(rg_path) ?? panic("remove tampered rg")
+        files.remove(rg_path) !! panic("remove tampered rg")
         files.symlink(copied_path, rg_path) ?? panic("symlink rg")
         if lease.executable_digest_for_command("rg") == {
             .Err(_) -> {}
@@ -646,13 +646,13 @@ store_test_static_open_check_elf_x86_64: fn(target_path: String) -> [U8] Never! 
     roots: store_test_temp_roots()
     verification: StoreVerification.new()
     source: files.join(roots.root, "nix-projection-exec-source")
-    files.create_dir_all(files.join(source, "root/bin")) ?? panic("root dir")
-    files.create_dir_all(files.join(source, "leaf")) ?? panic("leaf dir")
+    files.create_dir_all(files.join(source, "root/bin")) !! panic("root dir")
+    files.create_dir_all(files.join(source, "leaf")) !! panic("leaf dir")
     probe_path: files.join(source, "root/bin/probe")
     elf: store_test_static_open_check_elf_x86_64("{STORE_TEST_PROJECTION_LEAF}/payload")
-    files.write_bytes(probe_path, elf) ?? panic("write probe")
+    files.write_bytes(probe_path, elf) !! panic("write probe")
     files.set_mode(probe_path, 493) ?? panic("chmod probe")
-    files.write(files.join(source, "leaf/payload"), "leaf") ?? panic("leaf payload")
+    files.write(files.join(source, "leaf/payload"), "leaf") !! panic("leaf payload")
 
     // On the host (outside the projection), the logical leaf path is absent.
     host_run: process.cmd([String]{probe_path}).run() ?? panic("host probe")
@@ -671,11 +671,11 @@ store_test_static_open_check_elf_x86_64: fn(target_path: String) -> [U8] Never! 
         "/nar/leaf.nar": leaf_nar,
     }
     cache: store_test_start_cache_server(roots, routes)
-    files.create_dir_all(files.join(roots.root, "config")) ?? panic("config dir")
-    files.create_dir_all(files.join(roots.root, "trust")) ?? panic("trust dir")
-    files.write(files.join(roots.root, "config/nix-cache-v1.endpoint"), cache.endpoint) ?? panic("endpoint")
+    files.create_dir_all(files.join(roots.root, "config")) !! panic("config dir")
+    files.create_dir_all(files.join(roots.root, "trust")) !! panic("trust dir")
+    files.write(files.join(roots.root, "config/nix-cache-v1.endpoint"), cache.endpoint) !! panic("endpoint")
     public_key: crypto.SigningKey{bytes: seed}.public_key().bytes
-    files.write(files.join(roots.root, "trust/nix-cache-v1.ed25519.pub"), "{key_id}:{base64.encode(public_key)}\n") ?? panic("trust key")
+    files.write(files.join(roots.root, "trust/nix-cache-v1.ed25519.pub"), "{key_id}:{base64.encode(public_key)}\n") !! panic("trust key")
     admitted: store_admit_nix_closure(verification, roots, [NixOutputRequest]{NixOutputRequest{name: "out", store_path: STORE_TEST_PROJECTION_ROOT}}, false) ?? panic("admit closure")
     store_test_stop_cache_server(cache)
 

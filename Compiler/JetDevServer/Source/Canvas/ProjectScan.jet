@@ -107,23 +107,23 @@ EnvProjectJSON: struct {
 }
 
 project_file: fn(checker: LSPChecker, path: String) -> Projection ProjectFileError! {
-    context: project_file_context(checker, path, None)?
+    context: project_file_context(checker, path, None)!
     Ok(context.projection)
 }
 
 // Check one Canvas file with its authority-read text overlaid, then project
 // it with the semantic index that check built. An error diagnostic refuses.
 project_file_context: fn(checker: LSPChecker, path: String, runtime_events: String?) -> QueryContext ProjectFileError! {
-    resolver: AuthorityResolver.open(entry_parent(path)) ?? return Err(project_file_error(err.diagnostic()))
-    checked: resolver.checked_file(scan_files.basename(path)) ?? return Err(project_file_error(err.diagnostic()))
-    src: checked.text() ?? return Err(project_file_error(err.diagnostic()))
-    resolver.revalidate_file(checked) ?? return Err(project_file_error(err.diagnostic()))
+    resolver: AuthorityResolver.open(entry_parent(path)) !! return Err(project_file_error(err.diagnostic()))
+    checked: resolver.checked_file(scan_files.basename(path)) !! return Err(project_file_error(err.diagnostic()))
+    src: checked.text() !! return Err(project_file_error(err.diagnostic()))
+    resolver.revalidate_file(checked) !! return Err(project_file_error(err.diagnostic()))
     result: checker.check(path, [JetDriverSourceDocument]{JetDriverSourceDocument{path: path, source: src}})
     if jet_driver_has_errors(result.diagnostics) {
         return Err(ProjectFileError{diagnostics: result.diagnostics, source: src})
     }
     index: result.index ?? return Err(ProjectFileError{diagnostics: result.diagnostics, source: src})
-    resolver.revalidate_file(checked) ?? return Err(project_file_error(err.diagnostic()))
+    resolver.revalidate_file(checked) !! return Err(project_file_error(err.diagnostic()))
     source_id: rel_path(project_context_for_entry(path).project_root, checked.path)
     Ok(project_checked(path, source_id, src, result.modules, index, runtime_events))
 }
@@ -198,8 +198,8 @@ manifest_in_boundary: fn(entry_dir: String, manifest: String, boundary: Workspac
 absolute_entry_path: fn(path: String) -> String {
     parent: entry_parent(path)
     if scan_files.is_abs(path) -> return scan_files.join(parent, scan_files.basename(path))
-    base: scan_files.canonicalize(parent) ?? {
-        cwd: scan_files.cwd() ?? return scan_files.join(parent, scan_files.basename(path))
+    base: scan_files.canonicalize(parent) !! {
+        cwd: scan_files.cwd() !! return scan_files.join(parent, scan_files.basename(path))
         scan_files.join(cwd, parent)
     }
     scan_files.join(base, scan_files.basename(path))
@@ -221,13 +221,13 @@ parent_dir: fn(dir: String) -> String? Never! {
 // The nearest workspace source above `start`. A refused root or source is a
 // malformed boundary carrying its diagnostic.
 find_workspace_boundary: fn(cache: ^WorkspaceDeclarationCache, start: String) -> WorkspaceBoundary? {
-    opened: AuthorityResolver.open(start) ?? {
+    opened: AuthorityResolver.open(start) !! {
         if err.is_missing() -> return None
         return Val(malformed_boundary(start, err.diagnostic()))
     }
     ^dir: opened.root
     loop {
-        resolver: AuthorityResolver.open(dir) ?? {
+        resolver: AuthorityResolver.open(dir) !! {
             if !err.is_missing() -> return Val(malformed_boundary(dir, err.diagnostic()))
             dir = parent_dir(dir) ?? return None
             skip
@@ -249,7 +249,7 @@ malformed_boundary: fn(root: String, diagnostic: Diagnostic) -> WorkspaceBoundar
 // The boundary a resolved workspace source draws: an authority source is the
 // boundary itself, and an index places the entry in its deepest member.
 workspace_boundary: fn(resolver: AuthorityResolver, start: String, source: WorkspaceSource) -> WorkspaceBoundary {
-    plan: envmodel_workspace_evaluate_checked_source(source, resolver) ?? return malformed_boundary(resolver.root, err.diagnostic)
+    plan: envmodel_workspace_evaluate_checked_source(source, resolver) !! return malformed_boundary(resolver.root, err.diagnostic)
     if source.role == WorkspaceSourceRole.Authority {
         return WorkspaceBoundary{root: resolver.root, member_root: None, malformed: false, diagnostic: None}
     }
@@ -261,19 +261,19 @@ workspace_boundary: fn(resolver: AuthorityResolver, start: String, source: Works
 
 // The deepest checked member directory that holds the entry directory.
 matching_member_root: fn(resolver: AuthorityResolver, entry_dir: String, plan: WorkspacePlan) -> String? AuthorityError! {
-    entry_resolver: AuthorityResolver.open(entry_dir)?
+    entry_resolver: AuthorityResolver.open(entry_dir)!
     ^best: String?{None}
     ^best_depth: -1
     loop member in plan.members {
-        directory: resolver.checked_directory(member.path)?
-        resolver.revalidate_directory(directory)?
+        directory: resolver.checked_directory(member.path)!
+        resolver.revalidate_directory(directory)!
         depth: directory.path.split("/").to_list().len()
         if depth > best_depth && scan_paths.is_relative_to(scan_paths.of(entry_resolver.root), scan_paths.of(directory.path)) {
             best = Val(directory.path)
             best_depth = depth
         }
     }
-    resolver.revalidate_root()?
+    resolver.revalidate_root()!
     Ok(best)
 }
 
@@ -304,7 +304,7 @@ within_any: fn(path: String, roots: [String]) -> Bool {
 
 // The workspace source at `root`, and an index source's evaluated members.
 workspace_view: fn(cache: ^WorkspaceDeclarationCache, root: String) -> WorkspaceView {
-    resolver: AuthorityResolver.open(root) ?? {
+    resolver: AuthorityResolver.open(root) !! {
         return WorkspaceView{source_path: None, members: [WorkspacePlanMember]{}, diagnostic: Val(err.diagnostic()), source_failed: true}
     }
     source: if resolver.resolve_workspace_source(^cache) == {
@@ -320,7 +320,7 @@ workspace_view: fn(cache: ^WorkspaceDeclarationCache, root: String) -> Workspace
     if source.role != WorkspaceSourceRole.Index {
         return WorkspaceView{source_path: Val(path), members: [WorkspacePlanMember]{}, diagnostic: None, source_failed: false}
     }
-    snapshot: envmodel_workspace_load_checked_source(resolver, source) ?? {
+    snapshot: envmodel_workspace_load_checked_source(resolver, source) !! {
         return WorkspaceView{source_path: Val(path), members: [WorkspacePlanMember]{}, diagnostic: Val(err.diagnostic), source_failed: false}
     }
     WorkspaceView{source_path: Val(path), members: snapshot.plan.members, diagnostic: None, source_failed: false}
@@ -354,8 +354,8 @@ collect_project_files: fn(cache: ^WorkspaceDeclarationCache, project_root_value:
         if view.source_failed -> fallback_workspace = scan_files.join(root, WORKSPACE_FILE)
         if view.diagnostic != None -> diagnostic = view.diagnostic
     }
-    resolver: AuthorityResolver.open(project_root_value) ?? return ProjectFiles{records: [ProjectFileRec]{}, diagnostic: Val(err.diagnostic())}
-    discovered: resolver.discover_source_files() ?? {
+    resolver: AuthorityResolver.open(project_root_value) !! return ProjectFiles{records: [ProjectFileRec]{}, diagnostic: Val(err.diagnostic())}
+    discovered: resolver.discover_source_files() !! {
         keep_first(^diagnostic, err.diagnostic())
         [CheckedFile]{}
     }
@@ -366,15 +366,15 @@ collect_project_files: fn(cache: ^WorkspaceDeclarationCache, project_root_value:
     }
     ^records: [ProjectFileRec]{}
     loop path in sorted_keys(paths) {
-        relative: resolver.relative_path(path) ?? {
+        relative: resolver.relative_path(path) !! {
             keep_first(^diagnostic, err.diagnostic())
             skip
         }
-        checked: resolver.checked_file(relative) ?? {
+        checked: resolver.checked_file(relative) !! {
             keep_first(^diagnostic, err.diagnostic())
             skip
         }
-        resolver.revalidate_file(checked) ?? {
+        resolver.revalidate_file(checked) !! {
             keep_first(^diagnostic, err.diagnostic())
             skip
         }
@@ -398,7 +398,7 @@ keep_first: fn(slot: ^Diagnostic?, diagnostic: Diagnostic) {
 // A path that is present (a missing path is skipped); a regular file with
 // more than one hard link is skipped, since Canvas never edits through one.
 push_existing: fn(paths: ^[String:Bool], path: String) {
-    info: scan_files.stat(path) ?? {
+    info: scan_files.stat(path) !! {
         if err == .NotFound(_) {
             return
         }
@@ -475,7 +475,7 @@ targets_project_json: fn(project_root_value: String, entry_path: String, manifes
 }
 
 inline_entry_dir: fn(entry_path: String) -> String? {
-    source: scan_files.read(entry_path) ?? return None
+    source: scan_files.read(entry_path) !! return None
     if pkg_extract_inline_package(source) == {
         .Val(_) -> Val(entry_parent(entry_path))
         .None | .Err(_) -> None
@@ -486,10 +486,10 @@ inline_entry_dir: fn(entry_path: String) -> String? {
 // `dir`.
 canonical_package_facts: fn(cache: ^WorkspaceDeclarationCache, dir: String, entry_path: String) -> PackageFacts ManifestError! {
     if path_is_within(entry_path, dir) {
-        entry_facts: pkg_package_facts_for_entry(^cache, entry_path)?
+        entry_facts: pkg_package_facts_for_entry(^cache, entry_path)!
         if entry_facts == .Val(facts) -> return Ok(facts)
     }
-    found: pkg_package_facts_for_root(^cache, dir)?
+    found: pkg_package_facts_for_root(^cache, dir)!
     facts: found ?? return Err(ManifestError{diagnostic: AuthorityError.Missing{path: scan_files.join(dir, PACKAGE_FILE), cause: "no canonical Package"}.diagnostic()})
     Ok(facts)
 }
@@ -533,7 +533,7 @@ sorted_output_names: fn(facts: PackageFacts) -> [String] Never! {
 }
 
 package_targets_json: fn(cache: ^WorkspaceDeclarationCache, project_root_value: String, entry_path: String, dir: String) -> [String] {
-    facts: canonical_package_facts(^cache, dir, entry_path) ?? return [String]{canonical_package_error(project_root_value, dir, err.diagnostic)}
+    facts: canonical_package_facts(^cache, dir, entry_path) !! return [String]{canonical_package_error(project_root_value, dir, err.diagnostic)}
     head: "\"package\":{json_str(facts.name)},\"package_path\":{json_str(rel_path(project_root_value, dir))},\"manifest\":{json_str(rel_path(project_root_value, scan_files.join(dir, PACKAGE_FILE)))}"
     ^rows: [String]{}
     loop name in sorted_output_names(facts) {
@@ -548,7 +548,7 @@ package_targets_json: fn(cache: ^WorkspaceDeclarationCache, project_root_value: 
 }
 
 package_project_json: fn(cache: ^WorkspaceDeclarationCache, project_root_value: String, entry_path: String, dir: String) -> String {
-    facts: canonical_package_facts(^cache, dir, entry_path) ?? return canonical_package_error(project_root_value, dir, err.diagnostic)
+    facts: canonical_package_facts(^cache, dir, entry_path) !! return canonical_package_error(project_root_value, dir, err.diagnostic)
     deps: loop view in pkg_dependency_views(facts.deps) -> "{{\"name\":{json_str(view.name)},\"source\":{json_str(view.source)}}}"
     profiles: loop view in pkg_target_profile_views(facts.targets) -> "{{\"name\":{json_str(view.name)},\"profile\":{json_str(view.profile)}}}"
     ^package_targets: [String]{}
@@ -590,12 +590,12 @@ ints_json: fn(values: [Int]) -> String Never! {
 // The project's env.jet plan as the env and service panels read it. A missing
 // env.jet is no plan; any other refusal is the panel's diagnostic.
 env_project_json: fn(project_root_value: String) -> EnvProjectJSON {
-    resolver: AuthorityResolver.open(project_root_value) ?? return env_refusal(err)
-    checked: resolver.checked_file(ENV_FILE) ?? return env_refusal(err)
-    src: checked.text() ?? return env_refusal(err)
-    resolver.revalidate_file(checked) ?? return env_refusal(err)
-    plan: envmodel_evaluate_env(src, project_root_value) ?? return env_failure(err.diagnostic)
-    resolver.revalidate_file(checked) ?? return env_refusal(err)
+    resolver: AuthorityResolver.open(project_root_value) !! return env_refusal(err)
+    checked: resolver.checked_file(ENV_FILE) !! return env_refusal(err)
+    src: checked.text() !! return env_refusal(err)
+    resolver.revalidate_file(checked) !! return env_refusal(err)
+    plan: envmodel_evaluate_env(src, project_root_value) !! return env_failure(err.diagnostic)
+    resolver.revalidate_file(checked) !! return env_refusal(err)
     reload: if plan.lifecycle.reload == {
         .Never -> "never"
         .Prompt -> "prompt"
@@ -631,9 +631,9 @@ dev_service_json: fn(service: DevServicePlan) -> String Never! {
 }
 
 lock_project_json: fn(project_root_value: String) -> String {
-    resolver: AuthorityResolver.open(project_root_value) ?? return ""
-    lock: resolver.checked_file(UNIFIED_LOCK_FILE) ?? return ""
+    resolver: AuthorityResolver.open(project_root_value) !! return ""
+    lock: resolver.checked_file(UNIFIED_LOCK_FILE) !! return ""
     revision: "sha256-{sha256_hex_bytes(lock.bytes)}"
-    resolver.revalidate_file(lock) ?? return ""
+    resolver.revalidate_file(lock) !! return ""
     "{{\"path\":{json_str(rel_path(project_root_value, lock.path))},\"revision\":{json_str(revision)},\"kind\":\"unified\"}}"
 }

@@ -102,8 +102,8 @@ ssl_ticket_random: fn(ctx: ^SSLTicketContext, n: Int) -> [U8] ssldefs.SSLError! 
 ssl_ticket_gen_key: fn(ctx: ^SSLTicketContext, index: Int) ssldefs.SSLError! {
     ctx.keys[index].generation_time = ssldefs.ssl_time()
     ctx.keys[index].lifetime = ctx.ticket_lifetime
-    ctx.keys[index].name = ssl_ticket_random(^ctx, SSL_TICKET_KEY_NAME_BYTES) ?? return Err(err)
-    ^buf: ssl_ticket_random(^ctx, SSL_TICKET_MAX_KEY_BYTES) ?? return Err(err)
+    ctx.keys[index].name = ssl_ticket_random(^ctx, SSL_TICKET_KEY_NAME_BYTES) !! return Err(err)
+    ^buf: ssl_ticket_random(^ctx, SSL_TICKET_MAX_KEY_BYTES) !! return Err(err)
     failure: ssl_ticket_key_set(^ctx.keys[index], buf)
     ssldefs.ssl_wipe(^buf)
     if failure == {
@@ -181,7 +181,7 @@ ssl_ticket_update_keys: fn(ctx: ^SSLTicketContext) ssldefs.SSLError! {
         return
     }
     ctx.active = 1 - ctx.active
-    ssl_ticket_gen_key(^ctx, ctx.active)?
+    ssl_ticket_gen_key(^ctx, ctx.active)!
 }
 
 /// Install `name` and key `k` in the inactive slot and make it the active
@@ -219,8 +219,8 @@ ssl_ticket_setup: fn(ctx: ^SSLTicketContext, rng: ^^drbg.HMACDrbg, info: layer.C
     ctx.ticket_lifetime = lifetime
     ctx.keys[0].cipher = Val(layer.cipher_setup(info))
     ctx.keys[1].cipher = Val(layer.cipher_setup(info))
-    ssl_ticket_gen_key(^ctx, 0) ?? return Err(err)
-    ssl_ticket_gen_key(^ctx, 1)?
+    ssl_ticket_gen_key(^ctx, 0) !! return Err(err)
+    ssl_ticket_gen_key(^ctx, 1)!
 }
 
 /// Seal `session` into a ticket under the active key, rotating the keys
@@ -229,12 +229,12 @@ ssl_ticket_setup: fn(ctx: ^SSLTicketContext, rng: ^^drbg.HMACDrbg, info: layer.C
 /// gives an empty ticket, as C's write gives tlen 0 with no error.
 ssl_ticket_write: fn(ctx: ^SSLTicketContext, session: ssldefs.SSLSession) -> ssldefs.SSLTicketWritten ssldefs.SSLError! {
     if ctx.rng == None -> return Err(.BadInputData)
-    ssl_ticket_update_keys(^ctx) ?? return Err(err)
+    ssl_ticket_update_keys(^ctx) !! return Err(err)
     a: ctx.active
     lifetime: ctx.keys[a].lifetime
-    iv: ssl_ticket_random(^ctx, SSL_TICKET_IV_BYTES) ?? return Err(err)
+    iv: ssl_ticket_random(^ctx, SSL_TICKET_IV_BYTES) !! return Err(err)
     // Dump the session state.
-    ^state: sslser.ssl_session_save(session) ?? return Err(err)
+    ^state: sslser.ssl_session_save(session) !! return Err(err)
     clear_len: state.len()
     if clear_len > 65535 {
         ssldefs.ssl_wipe(^state)
@@ -247,7 +247,7 @@ ssl_ticket_write: fn(ctx: ^SSLTicketContext, session: ssldefs.SSLSession) -> ssl
     // Encrypt and authenticate; the additional data is the key name, IV and
     // length.
     ad: ssldefs.ssl_bytes_of(ticket, 0, SSL_TICKET_ADD_DATA_LEN)
-    sealed: ssl_ticket_key_seal(^ctx.keys[a], iv, ad, state) ?? {
+    sealed: ssl_ticket_key_seal(^ctx.keys[a], iv, ad, state) !! {
         ssldefs.ssl_wipe(^state)
         return Err(err)
     }
@@ -273,7 +273,7 @@ ssl_ticket_parse: fn(ctx: ^SSLTicketContext, buf: [U8]) -> ssldefs.SSLSession ss
     if ctx.rng == None -> return Err(.BadInputData)
     len: buf.len()
     if len < SSL_TICKET_MIN_LEN -> return Err(.BadInputData)
-    ssl_ticket_update_keys(^ctx) ?? return Err(err)
+    ssl_ticket_update_keys(^ctx) !! return Err(err)
     enc_len: ssldefs.ssl_get_u16(buf, SSL_TICKET_KEY_NAME_BYTES + SSL_TICKET_IV_BYTES)
     if len != SSL_TICKET_MIN_LEN + enc_len -> return Err(.BadInputData)
     // Most likely the key was rotated out, unless under attack: this is
@@ -283,7 +283,7 @@ ssl_ticket_parse: fn(ctx: ^SSLTicketContext, buf: [U8]) -> ssldefs.SSLSession ss
     iv: ssldefs.ssl_bytes_of(buf, SSL_TICKET_KEY_NAME_BYTES, SSL_TICKET_IV_BYTES)
     ad: ssldefs.ssl_bytes_of(buf, 0, SSL_TICKET_ADD_DATA_LEN)
     sealed: ssldefs.ssl_bytes_of(buf, SSL_TICKET_ADD_DATA_LEN, enc_len + SSL_TICKET_AUTH_TAG_BYTES)
-    ^plain: ssl_ticket_key_open(^ctx.keys[k], iv, ad, sealed) ?? return Err(err)
+    ^plain: ssl_ticket_key_open(^ctx.keys[k], iv, ad, sealed) !! return Err(err)
     if plain.len() != enc_len {
         ssldefs.ssl_wipe(^plain)
         return Err(.InternalError)
@@ -327,22 +327,22 @@ ssl_ticket_free: fn(ctx: ^SSLTicketContext) Never! {
 
 ssl_ticket_write_locked: fn(ctx: Shared<SSLTicketContext>, session: ssldefs.SSLSession) -> ssldefs.SSLTicketWritten ssldefs.SSLError! {
     ^guard: ctx.guard_edit()
-    ssl_ticket_write(^guard.value, session)?
+    ssl_ticket_write(^guard.value, session)!
 }
 
 ssl_ticket_parse_locked: fn(ctx: Shared<SSLTicketContext>, buf: [U8]) -> ssldefs.SSLSession ssldefs.SSLError! {
     ^guard: ctx.guard_edit()
-    ssl_ticket_parse(^guard.value, buf)?
+    ssl_ticket_parse(^guard.value, buf)!
 }
 
 /// The configuration's ticket writer over a shared context: C's
 /// mbedtls_ssl_ticket_write with the context as p_ticket.
 ssl_ticket_write_cb: fn(ctx: Shared<SSLTicketContext>) -> ssldefs.SSLTicketWrite Never! {
-    ssldefs.SSLTicketWrite{call: fn(session: ssldefs.SSLSession) { ssl_ticket_write_locked(ctx, session)? }}
+    ssldefs.SSLTicketWrite{call: fn(session: ssldefs.SSLSession) { ssl_ticket_write_locked(ctx, session)! }}
 }
 
 /// The configuration's ticket parser over a shared context: C's
 /// mbedtls_ssl_ticket_parse with the context as p_ticket.
 ssl_ticket_parse_cb: fn(ctx: Shared<SSLTicketContext>) -> ssldefs.SSLTicketParse Never! {
-    ssldefs.SSLTicketParse{call: fn(buf: [U8]) { ssl_ticket_parse_locked(ctx, buf)? }}
+    ssldefs.SSLTicketParse{call: fn(buf: [U8]) { ssl_ticket_parse_locked(ctx, buf)! }}
 }

@@ -24,10 +24,10 @@ jet_cli_memory_matches: fn(bytes: [U8], expected: [U8], start: Int) -> Bool Neve
 
 jet_cli_memory_repair_path: fn(root: String, source: String) -[FS]> String? Never! {
     joined: if source.starts_with("/") -> source else -> jet_cli_entry_join(root, source)
-    stat: cli_files.stat(joined) ?? return None
+    stat: cli_files.stat(joined) !! return None
     if !stat.is_file || stat.is_symlink -> return None
-    canonical_root: cli_files.realpath(root) ?? return None
-    canonical_source: cli_files.realpath(joined) ?? return None
+    canonical_root: cli_files.realpath(root) !! return None
+    canonical_source: cli_files.realpath(joined) !! return None
     if canonical_source == canonical_root || canonical_root == "/" || canonical_source.starts_with("{canonical_root}/") {
         return Val(canonical_source)
     }
@@ -37,16 +37,16 @@ jet_cli_memory_repair_path: fn(root: String, source: String) -[FS]> String? Neve
 jet_cli_memory_write_atomic: fn(path: String, source: String) -[FS, Env, Time.Wait]> JetCLIReadError! {
     parent: jet_cli_parent(path) ?? return Err(jet_cli_read_error("source has no parent directory"))
     name: jet_cli_file_name(path)
-    canonical: cli_files.realpath(parent) ?? return Err(jet_cli_read_error("cannot inspect source directory: {jet_cli_io_error_text(err)}"))
-    held: JetCLIRootedDirectory.open(canonical, [String]{}, false)?
-    mode: held.file_mode(name)?
-    held.replace(name, source.bytes(), Val(mode))?
+    canonical: cli_files.realpath(parent) !! return Err(jet_cli_read_error("cannot inspect source directory: {jet_cli_io_error_text(err)}"))
+    held: JetCLIRootedDirectory.open(canonical, [String]{}, false)!
+    mode: held.file_mode(name)!
+    held.replace(name, source.bytes(), Val(mode))!
 }
 
 jet_cli_memory_read_source: fn(path: String) -[FS, Time.Wait]> String JetCLIReadError! {
     parent: jet_cli_parent(path) ?? return Err(jet_cli_read_error("source has no parent directory"))
     name: jet_cli_file_name(path)
-    held: JetCLIRootedDirectory.open(parent, [String]{}, false)?
+    held: JetCLIRootedDirectory.open(parent, [String]{}, false)!
     bytes: if held.read(name, Int.MAX) == {
         .Ok(value) -> value
         .Err(error) -> {
@@ -54,7 +54,7 @@ jet_cli_memory_read_source: fn(path: String) -[FS, Time.Wait]> String JetCLIRead
         }
     }
     raw: bytes ?? return Err(jet_cli_read_error("source disappeared"))
-    Ok(String.from_bytes(raw) ?? return Err(jet_cli_read_error("source is not UTF-8")))
+    Ok(String.from_bytes(raw) !! return Err(jet_cli_read_error("source is not UTF-8")))
 }
 
 jet_cli_fix_memory_at: fn(root: String, args: [String], color: Bool, json: Bool) -[FS, Env, Time.Wait]> JetCLIPlan Never! {
@@ -65,7 +65,7 @@ jet_cli_fix_memory_at: fn(root: String, args: [String], color: Bool, json: Bool)
     }
     dry_run: args.contains("--dry-run")
     ledger_path: jet_cli_control_path("memory_ledger", "fix memory", args, "{root}/.jet/memory/ledger-v1.jsonl")
-    rows: jet_cli_memory_read(ledger_path) ?? return jet_cli_memory_fail(err.message, color, json)
+    rows: jet_cli_memory_read(ledger_path) !! return jet_cli_memory_fail(err.message, color, json)
     ^candidates: [String:[JetCLIMemoryRow]]{}
     ^options: [JetCLIMemoryRow]{}
     loop row in rows {
@@ -90,7 +90,7 @@ jet_cli_fix_memory_at: fn(root: String, args: [String], color: Bool, json: Bool)
     ^applied: [JetCLIMemoryApplied]{}
     loop path in paths {
         edits: candidates.get(path) ?? panic("candidate path is present")
-        ^source: jet_cli_memory_read_source(path) ?? {
+        ^source: jet_cli_memory_read_source(path) !! {
             loop row in edits -> options.push(row)
             skip
         }
@@ -160,13 +160,13 @@ jet_cli_fix_memory_at: fn(root: String, args: [String], color: Bool, json: Bool)
             loop offset in 0..<start -> updated.push(bytes[offset])
             loop byte in replacement_bytes -> updated.push(byte)
             loop offset in end..<bytes.len() -> updated.push(bytes[offset])
-            source = String.from_bytes(updated) ?? panic("validated UTF-8 repair boundaries")
+            source = String.from_bytes(updated) !! panic("validated UTF-8 repair boundaries")
             changed = true
             applied.push(JetCLIMemoryApplied{row: row, changed: true})
             last_start = Val(start)
         }
         if changed && !dry_run {
-            jet_cli_memory_write_atomic(path, source) ?? return jet_cli_memory_fail("cannot apply memory repair to `{path}`: {err.message}", color, json)
+            jet_cli_memory_write_atomic(path, source) !! return jet_cli_memory_fail("cannot apply memory repair to `{path}`: {err.message}", color, json)
         }
     }
     if json {

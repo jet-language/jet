@@ -22,11 +22,11 @@ TrustEngine: struct {
     // when one is given, and an existing on-disk pin when `roots_dir` is.
     bootstrap: fn(signed_root: SignedMetadata<TUFRootMetadata>, keyring: Keyring, policy: TrustRootPolicy, expected_pin: String?, clock: TrustedClock, roots_dir: String?) -[FS, Time]> TrustEngine TrustRootError! {
         canonical: trust_canonical_root(signed_root.signed)
-        trust_enforce_size(MetadataRole.Root, canonical.bytes().len(), policy)?
-        trust_check_clock(policy, clock)?
+        trust_enforce_size(MetadataRole.Root, canonical.bytes().len(), policy)!
+        trust_check_clock(policy, clock)!
         root_role: signed_root.signed.role(MetadataRole.Root) ?? return Err(TrustRootError.InvalidThreshold{detail: "root metadata missing root role keys"})
-        trust_verify_role_signatures(MetadataRole.Root, canonical, signed_root.signatures, root_role, keyring)?
-        trust_check_expiry(MetadataRole.Root, signed_root.signed.expires_unix, clock)?
+        trust_verify_role_signatures(MetadataRole.Root, canonical, signed_root.signatures, root_role, keyring)!
+        trust_check_expiry(MetadataRole.Root, signed_root.signed.expires_unix, clock)!
         digest: crypto.sha256(canonical.bytes()).hex()
         if expected_pin == {
             .Val(pin) -> {
@@ -50,7 +50,7 @@ TrustEngine: struct {
                     }
                     .Err(error) -> {
                         if error == {
-                            .BootstrapMissing -> bootstrap.write(dir)?
+                            .BootstrapMissing -> bootstrap.write(dir)!
                             .BootstrapPinMismatch(_, _) | .SignatureStripped(_) | .SignatureInvalid(_, _) | .ThresholdUnmet(_, _, _) | .Rollback(_, _, _) | .Expired(_, _, _) | .BadClock(_, _) | .MetadataTooLarge(_, _, _) | .ConsistentSnapshotMismatch(_, _) | .DelegationDenied(_, _) | .UnknownKey(_) | .InvalidKey(_) | .InvalidThreshold(_) | .InvalidPublisher(_) | .IdentityKindMismatch(_, _) | .RotationRejected(_) | .CacheReceiptExpired(_, _) | .CacheReceiptInvalid(_) | .CacheKeyChanged(_, _, _) | .CacheKeyMissing(_) | .CacheBuilderRevoked(_) | .IO(_) -> return Err(error)
                         }
                     }
@@ -78,8 +78,8 @@ TrustEngine: struct {
 
     // Load the existing bootstrap pin and verify an offered root matches it.
     from_bootstrap_pin: fn(roots_dir: String, signed_root: SignedMetadata<TUFRootMetadata>, keyring: Keyring, policy: TrustRootPolicy, clock: TrustedClock) -[FS, Time]> TrustEngine TrustRootError! {
-        pin: RootBootstrap.load(roots_dir)?
-        ^engine: TrustEngine.bootstrap(signed_root, keyring, policy, Val(pin.pin_digest), clock, None)?
+        pin: RootBootstrap.load(roots_dir)!
+        ^engine: TrustEngine.bootstrap(signed_root, keyring, policy, Val(pin.pin_digest), clock, None)!
         if engine.root.version < pin.root_version {
             return Err(TrustRootError.Rollback{role: MetadataRole.Root, current: pin.root_version, incoming: engine.root.version})
         }
@@ -89,7 +89,7 @@ TrustEngine: struct {
 
     // Distinct domains: one binding per kind; the same name may refresh.
     bind_identity: fn(^self, identity: BoundIdentity) TrustRootError! {
-        identity.validate()?
+        identity.validate()!
         kind: identity.kind.label()
         if self.identities.get(kind) == {
             .Val(existing) -> {
@@ -107,13 +107,13 @@ TrustEngine: struct {
     // engine moves its on-disk pin in the same step.
     update_root: fn(^self, signed_root: SignedMetadata<TUFRootMetadata>, clock: TrustedClock) -[FS, Time]> TrustRootError! {
         canonical: trust_canonical_root(signed_root.signed)
-        trust_enforce_size(MetadataRole.Root, canonical.bytes().len(), self.policy)?
-        trust_check_clock(self.policy, clock)?
+        trust_enforce_size(MetadataRole.Root, canonical.bytes().len(), self.policy)!
+        trust_check_clock(self.policy, clock)!
         current_role: self.root.role(MetadataRole.Root) ?? return Err(TrustRootError.InvalidThreshold{detail: "current root missing root role"})
-        trust_verify_role_signatures(MetadataRole.Root, canonical, signed_root.signatures, current_role, self.keyring)?
+        trust_verify_role_signatures(MetadataRole.Root, canonical, signed_root.signatures, current_role, self.keyring)!
         incoming_role: signed_root.signed.role(MetadataRole.Root) ?? return Err(TrustRootError.InvalidThreshold{detail: "incoming root missing root role"})
-        trust_verify_role_signatures(MetadataRole.Root, canonical, signed_root.signatures, incoming_role, self.keyring)?
-        trust_check_expiry(MetadataRole.Root, signed_root.signed.expires_unix, clock)?
+        trust_verify_role_signatures(MetadataRole.Root, canonical, signed_root.signatures, incoming_role, self.keyring)!
+        trust_check_expiry(MetadataRole.Root, signed_root.signed.expires_unix, clock)!
         current_version: self.versions.get((MetadataRole.Root).label()) ?? 0
         if signed_root.signed.version <= current_version {
             return Err(TrustRootError.Rollback{role: MetadataRole.Root, current: current_version, incoming: signed_root.signed.version})
@@ -121,14 +121,14 @@ TrustEngine: struct {
         digest: crypto.sha256(canonical.bytes()).hex()
         if self.roots_dir == {
             .Val(dir) -> {
-                existing: RootBootstrap.load(dir)?
+                existing: RootBootstrap.load(dir)!
                 if existing.pin_digest != self.root_digest {
                     return Err(TrustRootError.BootstrapPinMismatch{expected: self.root_digest, actual: existing.pin_digest})
                 }
                 if existing.root_version != current_version {
                     return Err(TrustRootError.Rollback{role: MetadataRole.Root, current: existing.root_version, incoming: current_version})
                 }
-                RootBootstrap{pin_digest: digest, root_version: signed_root.signed.version, consistent_snapshot: signed_root.signed.consistent_snapshot}.write(dir)?
+                RootBootstrap{pin_digest: digest, root_version: signed_root.signed.version, consistent_snapshot: signed_root.signed.consistent_snapshot}.write(dir)!
             }
             .None -> {}
         }
@@ -147,7 +147,7 @@ TrustEngine: struct {
         if signers.len() >= role.threshold {
             return Err(TrustRootError.RotationRejected{detail: "drill requires fewer than threshold signers"})
         }
-        signed: trust_sign_root(new_root, signers)?
+        signed: trust_sign_root(new_root, signers)!
         ^drill: self.clone_for_drill()
         if drill.update_root(signed, clock) == {
             .Ok(_) -> return Err(TrustRootError.RotationRejected{detail: "threshold-minus-one rotation incorrectly succeeded"})
@@ -164,29 +164,29 @@ TrustEngine: struct {
 
     verify_targets: fn(^self, signed: SignedMetadata<TargetsMetadata>, delegated_path: String?, clock: TrustedClock) -[Time]> TrustRootError! {
         canonical: trust_canonical_targets(signed.signed)
-        trust_enforce_size(MetadataRole.Targets, canonical.bytes().len(), self.policy)?
-        trust_check_clock(self.policy, clock)?
-        role: self.targets_role_for_path(delegated_path)?
-        trust_verify_role_signatures(MetadataRole.Targets, canonical, signed.signatures, role, self.keyring)?
-        trust_check_expiry(MetadataRole.Targets, signed.signed.expires_unix, clock)?
-        trust_enforce_monotonic(self, MetadataRole.Targets, signed.signed.version)?
+        trust_enforce_size(MetadataRole.Targets, canonical.bytes().len(), self.policy)!
+        trust_check_clock(self.policy, clock)!
+        role: self.targets_role_for_path(delegated_path)!
+        trust_verify_role_signatures(MetadataRole.Targets, canonical, signed.signatures, role, self.keyring)!
+        trust_check_expiry(MetadataRole.Targets, signed.signed.expires_unix, clock)!
+        trust_enforce_monotonic(self, MetadataRole.Targets, signed.signed.version)!
         if delegated_path == {
-            .Val(path) -> { self.ensure_delegation_allows(path)? }
+            .Val(path) -> { self.ensure_delegation_allows(path)! }
             .None -> {}
         }
-        trust_enforce_metadata_digest(^self, MetadataRole.Targets, signed.signed.version, canonical)?
+        trust_enforce_metadata_digest(^self, MetadataRole.Targets, signed.signed.version, canonical)!
         self.versions[(MetadataRole.Targets).label()] = signed.signed.version
     }
 
     verify_snapshot: fn(^self, signed: SignedMetadata<SnapshotMetadata>, targets_canonical: String, targets_version: Int, clock: TrustedClock) -[Time]> TrustRootError! {
         canonical: trust_canonical_snapshot(signed.signed)
-        trust_enforce_size(MetadataRole.Snapshot, canonical.bytes().len(), self.policy)?
-        trust_check_clock(self.policy, clock)?
+        trust_enforce_size(MetadataRole.Snapshot, canonical.bytes().len(), self.policy)!
+        trust_check_clock(self.policy, clock)!
         role: self.root.role(MetadataRole.Snapshot) ?? return Err(TrustRootError.InvalidThreshold{detail: "root missing snapshot role"})
-        trust_verify_role_signatures(MetadataRole.Snapshot, canonical, signed.signatures, role, self.keyring)?
-        trust_check_expiry(MetadataRole.Snapshot, signed.signed.expires_unix, clock)?
-        trust_enforce_monotonic(self, MetadataRole.Snapshot, signed.signed.version)?
-        trust_require_metadata_digest(self, MetadataRole.Targets, targets_version, targets_canonical)?
+        trust_verify_role_signatures(MetadataRole.Snapshot, canonical, signed.signatures, role, self.keyring)!
+        trust_check_expiry(MetadataRole.Snapshot, signed.signed.expires_unix, clock)!
+        trust_enforce_monotonic(self, MetadataRole.Snapshot, signed.signed.version)!
+        trust_require_metadata_digest(self, MetadataRole.Targets, targets_version, targets_canonical)!
         if self.root.consistent_snapshot {
             entry: signed.signed.meta.get("targets") ?? return Err(TrustRootError.ConsistentSnapshotMismatch{role: "targets", detail: "snapshot missing targets entry"})
             if entry.version != targets_version {
@@ -202,19 +202,19 @@ TrustEngine: struct {
                 return Err(TrustRootError.ConsistentSnapshotMismatch{role: "targets", detail: "length {entry.length} != {length}"})
             }
         }
-        trust_enforce_metadata_digest(^self, MetadataRole.Snapshot, signed.signed.version, canonical)?
+        trust_enforce_metadata_digest(^self, MetadataRole.Snapshot, signed.signed.version, canonical)!
         self.versions[(MetadataRole.Snapshot).label()] = signed.signed.version
     }
 
     verify_timestamp: fn(^self, signed: SignedMetadata<TimestampMetadata>, snapshot_canonical: String, snapshot_version: Int, clock: TrustedClock) -[Time]> TrustRootError! {
         canonical: trust_canonical_timestamp(signed.signed)
-        trust_enforce_size(MetadataRole.Timestamp, canonical.bytes().len(), self.policy)?
-        trust_check_clock(self.policy, clock)?
+        trust_enforce_size(MetadataRole.Timestamp, canonical.bytes().len(), self.policy)!
+        trust_check_clock(self.policy, clock)!
         role: self.root.role(MetadataRole.Timestamp) ?? return Err(TrustRootError.InvalidThreshold{detail: "root missing timestamp role"})
-        trust_verify_role_signatures(MetadataRole.Timestamp, canonical, signed.signatures, role, self.keyring)?
-        trust_check_expiry(MetadataRole.Timestamp, signed.signed.expires_unix, clock)?
-        trust_enforce_monotonic(self, MetadataRole.Timestamp, signed.signed.version)?
-        trust_require_metadata_digest(self, MetadataRole.Snapshot, snapshot_version, snapshot_canonical)?
+        trust_verify_role_signatures(MetadataRole.Timestamp, canonical, signed.signatures, role, self.keyring)!
+        trust_check_expiry(MetadataRole.Timestamp, signed.signed.expires_unix, clock)!
+        trust_enforce_monotonic(self, MetadataRole.Timestamp, signed.signed.version)!
+        trust_require_metadata_digest(self, MetadataRole.Snapshot, snapshot_version, snapshot_canonical)!
         entry: signed.signed.snapshot
         if entry.version != snapshot_version {
             return Err(TrustRootError.ConsistentSnapshotMismatch{role: "snapshot", detail: "timestamp snapshot version {entry.version} != {snapshot_version}"})
@@ -228,7 +228,7 @@ TrustEngine: struct {
         if entry.length != length {
             return Err(TrustRootError.ConsistentSnapshotMismatch{role: "snapshot", detail: "length {entry.length} != {length}"})
         }
-        trust_enforce_metadata_digest(^self, MetadataRole.Timestamp, signed.signed.version, canonical)?
+        trust_enforce_metadata_digest(^self, MetadataRole.Timestamp, signed.signed.version, canonical)!
         self.versions[(MetadataRole.Timestamp).label()] = signed.signed.version
     }
 
@@ -362,11 +362,11 @@ trust_fixture_threshold_root: fn(version: Int, expires_unix: Int) -> TrustFixtur
         public_key_ids[key.key_id] = TRUST_ALG_HMAC_SHA256
     }
     ^roles: [String:RoleKeys]{}
-    roles[(MetadataRole.Root).label()] = RoleKeys.new([String]{keys[0].key_id, keys[1].key_id, keys[2].key_id}, 2)?
-    roles[(MetadataRole.Targets).label()] = RoleKeys.new([String]{keys[3].key_id}, 1)?
-    roles[(MetadataRole.Snapshot).label()] = RoleKeys.new([String]{keys[4].key_id}, 1)?
-    roles[(MetadataRole.Timestamp).label()] = RoleKeys.new([String]{keys[5].key_id}, 1)?
-    delegation: Delegation{name: "jetsrc", role: RoleKeys.new([String]{keys[3].key_id}, 1)?, path_prefixes: [String]{"jetsrc/"}, terminating: true}
+    roles[(MetadataRole.Root).label()] = RoleKeys.new([String]{keys[0].key_id, keys[1].key_id, keys[2].key_id}, 2)!
+    roles[(MetadataRole.Targets).label()] = RoleKeys.new([String]{keys[3].key_id}, 1)!
+    roles[(MetadataRole.Snapshot).label()] = RoleKeys.new([String]{keys[4].key_id}, 1)!
+    roles[(MetadataRole.Timestamp).label()] = RoleKeys.new([String]{keys[5].key_id}, 1)!
+    delegation: Delegation{name: "jetsrc", role: RoleKeys.new([String]{keys[3].key_id}, 1)!, path_prefixes: [String]{"jetsrc/"}, terminating: true}
     root: TUFRootMetadata{version: version, expires_unix: expires_unix, consistent_snapshot: true, roles: roles, delegations: [Delegation]{delegation}, public_key_ids: public_key_ids}
     Ok(TrustFixtureRoot{root: root, keyring: keyring, keys: keys})
 }

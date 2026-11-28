@@ -447,7 +447,7 @@ Connection: struct {
 
     // A descriptor whose write wakes the frame loop: a duplicate of the
     // write end of the window's wake pipe, None when it can't be made.
-    waker: fn(self) -[Env]> sys.Fd? { Val(self.wake_write.duplicate() ?? return None) }
+    waker: fn(self) -[Env]> sys.Fd? { Val(self.wake_write.duplicate() !! return None) }
 
     // The current frame's predicted presentation time since the first
     // frame's, and the step from the frame before, in nanoseconds.
@@ -509,13 +509,13 @@ connect: fn(width: Int, height: Int, title: String) -[Env, Net, Time]> Connectio
         return Err(UIError.Connect("XDG_RUNTIME_DIR is not set"))
     }
     path: if display.starts_with("/") -> display else -> "{runtime}/{display}"
-    stream: net.unix_connect(path) ?? return Err(UIError.Connect("{path}: {err}"))
-    ^wake: sys.open_pipe() ?? return Err(UIError.Protocol("opening the window's wake pipe failed: {err}"))
+    stream: net.unix_connect(path) !! return Err(UIError.Connect("{path}: {err}"))
+    ^wake: sys.open_pipe() !! return Err(UIError.Protocol("opening the window's wake pipe failed: {err}"))
     wake_write: wake.pop() ?? return Err(UIError.Protocol("opening the window's wake pipe gave no write end"))
     wake_read: wake.pop() ?? return Err(UIError.Protocol("opening the window's wake pipe gave no read end"))
     // Replaced by the first `allocate`; a page until then.
-    memory: sys.shared_memory(4096) ?? return Err(UIError.Protocol("allocating window buffers failed: {err}"))
-    chrome_memory: sys.shared_memory(4096) ?? return Err(UIError.Protocol("allocating window buffers failed: {err}"))
+    memory: sys.shared_memory(4096) !! return Err(UIError.Protocol("allocating window buffers failed: {err}"))
+    chrome_memory: sys.shared_memory(4096) !! return Err(UIError.Protocol("allocating window buffers failed: {err}"))
     look: frame.FrameLook{
         title: title.copy(),
         active: true,
@@ -710,7 +710,7 @@ connect: fn(width: Int, height: Int, title: String) -[Env, Net, Time]> Connectio
     request(^c, c.toplevel, 2, text_argument(title))
     request(^c, c.toplevel, 3, text_argument(DEFAULT_APP_ID))
     // The taskbar shows Jet's mark until the program names its own icon.
-    set_icon(^c, jet_icon()) ?? ()
+    set_icon(^c, jet_icon()) !! ()
     // Fractional scaling: the compositor names the scale in 120ths and
     // the viewport maps the pixel-sized buffer onto the logical size.
     if c.fractional_manager != 0 && c.viewporter != 0 {
@@ -1009,7 +1009,7 @@ present: fn(c: ^Connection, pixels: [U8], damage: [UIRect]) -[Env, Net, Time]> U
     loop rect in shown -> grow_damage(^copies, rect)
     offset: c.buffers[free].offset
     loop rect in copies {
-        shm_pixels(^c.memory, offset, pixels, c.width * 4, rect.x, rect.y, rect.width, rect.height, c.format) ?? return Err(err)
+        shm_pixels(^c.memory, offset, pixels, c.width * 4, rect.x, rect.y, rect.width, rect.height, c.format) !! return Err(err)
         if rounded(c) {
             cover_corners(^c, offset, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
         }
@@ -1185,7 +1185,7 @@ flush: fn(c: ^Connection) -[Net, Time]> {
     if c.out.len() == 0 || c.failure != None {
         return
     }
-    net.unix_send(^c.stream, c.out, c.out_fds) ?? {
+    net.unix_send(^c.stream, c.out, c.out_fds) !! {
         fail(^c, UIError.Protocol("sending to the compositor failed: {err}"))
         return
     }
@@ -1203,17 +1203,17 @@ receive: fn(c: ^Connection, timeout_ns: Int) -[Env, Net, Time]> {
         return
     }
     wait_ns: portal_wait(c, repeat_wait(c, timeout_ns))
-    ready: net.unix_wait_wake(^c.stream, c.wake_read, wait_ns) ?? {
+    ready: net.unix_wait_wake(^c.stream, c.wake_read, wait_ns) !! {
         fail(^c, UIError.Protocol("waiting for the compositor failed: {err}"))
         return
     }
     if (ready & 2) != 0 {
         // Every wake so far is one: the pipe is emptied.
-        _: c.wake_read.read(4096, 0) ?? [U8]{}
+        _: c.wake_read.read(4096, 0) !! [U8]{}
         c.woken = true
     }
     if (ready & 1) != 0 {
-        message: net.unix_receive(^c.stream, RECEIVE_MAX) ?? {
+        message: net.unix_receive(^c.stream, RECEIVE_MAX) !! {
             fail(^c, UIError.Protocol("reading from the compositor failed: {err}"))
             return
         }
@@ -1260,7 +1260,7 @@ i32_at: fn(bytes: [U8], at: Int) -> Int {
 string_at: fn(bytes: [U8], at: Int) -> String {
     length: u32_at(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 // Handles every complete event in the inbox.
@@ -1721,13 +1721,13 @@ load_keymap: fn(c: ^Connection, fd: sys.Fd, format: Int, size: Int) -[Env]> {
     if format != KEYMAP_XKB_V1 || size > KEYMAP_MAX {
         return
     }
-    max: Int(1..16777216).from_int(size) ?? return
-    ^bytes: fd.read_at(0, max) ?? {
+    max: Int(1..16777216).from_int(size) !! return
+    ^bytes: fd.read_at(0, max) !! {
         fail(^c, UIError.Protocol("reading the keymap failed: {err}"))
         return
     }
     loop bytes.len() > 0 && (Int{bytes[bytes.len() - 1]}) == 0 -> _: bytes.pop()
-    map: xkb.keymap(bytes) ?? return
+    map: xkb.keymap(bytes) !! return
     c.keymap.push(map)
 }
 
@@ -1811,9 +1811,9 @@ portal_wait: fn(c: Connection, timeout_ns: Int) -> Int {
 // prefers light. No bus leaves the frame dark. A portal that does not
 // answer yet is read when it starts.
 watch_portal: fn(c: ^Connection) -[Env, Net, Time]> {
-    ^bus: dbus.session(PORTAL_WAIT_NS) ?? return
-    dbus.watch_appearance(^bus, PORTAL_WAIT_NS) ?? return
-    look: dbus.appearance(^bus, PORTAL_WAIT_NS) ?? dbus.default_appearance()
+    ^bus: dbus.session(PORTAL_WAIT_NS) !! return
+    dbus.watch_appearance(^bus, PORTAL_WAIT_NS) !! return
+    look: dbus.appearance(^bus, PORTAL_WAIT_NS) !! dbus.default_appearance()
     c.portal.push(bus)
     take_appearance(^c, look)
 }
@@ -1826,11 +1826,11 @@ follow_portal: fn(c: ^Connection) -[Net, Time]> {
         return
     }
     ^bus: c.portal.pop() ?? return
-    got: dbus.signals(^bus, 0) ?? return
+    got: dbus.signals(^bus, 0) !! return
     ^look: c.appearance.copy()
     loop m in got {
         if dbus.portal_restarted(m) {
-            look = dbus.appearance(^bus, PORTAL_WAIT_NS) ?? dbus.default_appearance()
+            look = dbus.appearance(^bus, PORTAL_WAIT_NS) !! dbus.default_appearance()
         } else { _: dbus.apply_signal(^look, m) }
     }
     c.portal.push(bus)
@@ -2042,7 +2042,7 @@ take_drops: fn(c: ^Connection) -[Env, Net, Time]> {
     c.drops.clear()
     loop drop in drops {
         // A source that fails to send is a drop with nothing in it.
-        text: offer_text(^c, drop.offer, drop.kind) ?? ""
+        text: offer_text(^c, drop.offer, drop.kind) !! ""
         if c.data_version >= 3 -> request(^c, drop.offer, 3, [U8]{})
         request(^c, drop.offer, 2, [U8]{})
         ^kept: [Offer]{}
@@ -2121,7 +2121,7 @@ send_text: fn(fd: sys.Fd, bytes: [U8]) -[Env, Time]> {
             return
         }
         end: min_int(at + 4096, bytes.len())
-        wrote: fd.write(bytes[at..<end].copy(), left) ?? return
+        wrote: fd.write(bytes[at..<end].copy(), left) !! return
         at += wrote
     }
 }
@@ -2139,13 +2139,13 @@ clipboard_text: fn(c: ^Connection) -[Env, Net, Time]> String UIError! {
     if at < 0 -> return Ok("")
     kind: text_type(c.offers[at].types)
     if kind == "" -> return Ok("")
-    offer_text(^c, c.selection, kind)?
+    offer_text(^c, c.selection, kind)!
 }
 
 // The data of `offer` as `kind`, read through a pipe whose write end goes
 // to its source (wl_data_offer.receive).
 offer_text: fn(c: ^Connection, offer: Int, kind: String) -[Env, Net, Time]> String UIError! {
-    ^ends: sys.open_pipe() ?? return Err(UIError.Protocol("opening a pipe for the clipboard failed: {err}"))
+    ^ends: sys.open_pipe() !! return Err(UIError.Protocol("opening a pipe for the clipboard failed: {err}"))
     writer: ends.pop() ?? return Err(UIError.Protocol("opening a pipe for the clipboard failed"))
     reader: ends.pop() ?? return Err(UIError.Protocol("opening a pipe for the clipboard failed"))
     // receive(mime_type, fd): the write end rides along, and flush closes
@@ -2154,7 +2154,7 @@ offer_text: fn(c: ^Connection, offer: Int, kind: String) -[Env, Net, Time]> Stri
     c.out_fds.push(writer)
     flush(^c)
     if c.failure == .Val(failure) -> return Err(failure)
-    read_text(reader)?
+    read_text(reader)!
 }
 
 // Reads a pipe to its end within the clipboard's wait, as UTF-8 text.
@@ -2166,14 +2166,14 @@ read_text: fn(reader: sys.Fd) -[Env, Time]> String UIError! {
         if left <= 0 {
             return Err(UIError.Protocol("the clipboard's holder did not send its text within {CLIPBOARD_WAIT_NS /% 1000000} ms"))
         }
-        chunk: reader.read(65536, left) ?? return Err(UIError.Protocol("reading the clipboard failed: {err}"))
+        chunk: reader.read(65536, left) !! return Err(UIError.Protocol("reading the clipboard failed: {err}"))
         if chunk.len() == 0 -> break
         if bytes.len() + chunk.len() > CLIPBOARD_MAX {
             return Err(UIError.Size("the clipboard holds more than {CLIPBOARD_MAX} bytes of text"))
         }
         loop b in chunk -> bytes.push(b)
     }
-    text: String.from_bytes(bytes) ?? return Err(UIError.Protocol("the clipboard's text is not UTF-8"))
+    text: String.from_bytes(bytes) !! return Err(UIError.Protocol("the clipboard's text is not UTF-8"))
     Ok(text)
 }
 
@@ -2420,14 +2420,14 @@ set_icon: fn(c: ^Connection, icon: UIIcon) -[Env]> UIError! {
     if icon.images.len() > 0 {
         ^total: 0
         loop image in icon.images -> total += image.pixels.len()
-        room: Int(1..1073741824).from_int(total) ?? return Err(UIError.Size("the icon's {total} bytes do not fit one pool of 1 GiB"))
-        ^memory: sys.shared_memory(room) ?? return Err(UIError.Protocol("allocating the icon failed: {err}"))
+        room: Int(1..1073741824).from_int(total) !! return Err(UIError.Size("the icon's {total} bytes do not fit one pool of 1 GiB"))
+        ^memory: sys.shared_memory(room) !! return Err(UIError.Protocol("allocating the icon failed: {err}"))
         ^offset: 0
         loop image in icon.images {
-            shm_write(^memory, offset, premultiplied_argb(image.pixels), "writing the icon") ?? return Err(err)
+            shm_write(^memory, offset, premultiplied_argb(image.pixels), "writing the icon") !! return Err(err)
             offset += image.pixels.len()
         }
-        descriptor: memory.descriptor() ?? return Err(UIError.Protocol("sharing the icon failed: {err}"))
+        descriptor: memory.descriptor() !! return Err(UIError.Protocol("sharing the icon failed: {err}"))
         pool = new_id(^c)
         // wl_shm.create_pool(new_id, fd, size): the descriptor rides along.
         request(^c, c.shm, 0, words([Int]{pool, total}))
@@ -2605,15 +2605,15 @@ allocate: fn(c: ^Connection, width: Int, height: Int) -[Env, Net, Time]> {
     c.pool = 0
     frame_bytes: w * h * 4
     pool_bytes: frame_bytes * BUFFER_COUNT
-    room: Int(1..1073741824).from_int(pool_bytes) ?? {
+    room: Int(1..1073741824).from_int(pool_bytes) !! {
         fail(^c, UIError.Size("a {w}x{h} window needs more than 1 GiB of buffers"))
         return
     }
-    memory: sys.shared_memory(room) ?? {
+    memory: sys.shared_memory(room) !! {
         fail(^c, UIError.Protocol("allocating window buffers failed: {err}"))
         return
     }
-    descriptor: memory.descriptor() ?? {
+    descriptor: memory.descriptor() !! {
         fail(^c, UIError.Protocol("sharing window buffers failed: {err}"))
         return
     }
@@ -2788,14 +2788,14 @@ draw_chrome: fn(c: ^Connection) -[Env]> {
     }
     bar: frame.header(^c.painter, c.look, ww, scale)
     if mp == 0 {
-        shm_write(^c.chrome_memory, base, bar, "drawing the frame") ?? {
+        shm_write(^c.chrome_memory, base, bar, "drawing the frame") !! {
             fail(^c, err)
             return
         }
     } else {
         row_bytes: ww * 4
         loop row in 0..<hp {
-            shm_write(^c.chrome_memory, base + ((row + mp) * pw + mp) * 4, bar[(row * row_bytes)..<((row + 1) * row_bytes)], "drawing the frame") ?? {
+            shm_write(^c.chrome_memory, base + ((row + mp) * pw + mp) * 4, bar[(row * row_bytes)..<((row + 1) * row_bytes)], "drawing the frame") !! {
                 fail(^c, err)
                 return
             }
@@ -2839,19 +2839,19 @@ ring_row: fn(c: ^Connection, slot: Int, base: Int, y: Int, x0: Int, x1: Int) -[E
     fill_at: at + row.left.len()
     right_at: fill_at + row.fill_count * 4
     if row.left.len() > 0 {
-        shm_write(^c.chrome_memory, at, row.left, "drawing the frame") ?? {
+        shm_write(^c.chrome_memory, at, row.left, "drawing the frame") !! {
             fail(^c, err)
             return
         }
     }
     if row.fill_count > 0 {
-        shm_fill(^c.chrome_memory, fill_at, row.fill_count, row.fill, "drawing the frame") ?? {
+        shm_fill(^c.chrome_memory, fill_at, row.fill_count, row.fill, "drawing the frame") !! {
             fail(^c, err)
             return
         }
     }
     if row.right.len() > 0 {
-        shm_write(^c.chrome_memory, right_at, row.right, "drawing the frame") ?? {
+        shm_write(^c.chrome_memory, right_at, row.right, "drawing the frame") !! {
             fail(^c, err)
             return
         }
@@ -2869,15 +2869,15 @@ allocate_chrome: fn(c: ^Connection, width: Int, height: Int) -[Env]> {
     c.chrome_height = 0
     frame_bytes: width * height * 4
     pool_bytes: frame_bytes * CHROME_BUFFERS
-    room: Int(1..1073741824).from_int(pool_bytes) ?? {
+    room: Int(1..1073741824).from_int(pool_bytes) !! {
         fail(^c, UIError.Size("a {width}x{height} window frame needs more than 1 GiB of buffers"))
         return
     }
-    memory: sys.shared_memory(room) ?? {
+    memory: sys.shared_memory(room) !! {
         fail(^c, UIError.Protocol("allocating the window frame failed: {err}"))
         return
     }
-    descriptor: memory.descriptor() ?? {
+    descriptor: memory.descriptor() !! {
         fail(^c, UIError.Protocol("sharing the window frame failed: {err}"))
         return
     }
@@ -2934,7 +2934,7 @@ cover_run: fn(c: ^Connection, offset: Int, y: Int, from: Int, to: Int, start: In
         return
     }
     at: offset + (y * c.width + from) * 4
-    ^pixels: shm_read(c.memory, at, (to - from) * 4, "rounding the frame's corners") ?? {
+    ^pixels: shm_read(c.memory, at, (to - from) * 4, "rounding the frame's corners") !! {
         fail(^c, err)
         return
     }
@@ -2943,7 +2943,7 @@ cover_run: fn(c: ^Connection, offset: Int, y: Int, from: Int, to: Int, start: In
         k: (x - from) * 4
         loop b in k..<(k + 4) -> pixels[b] = (U8{(Int{pixels[b]} * cover + 127) /% 255})
     }
-    shm_write(^c.memory, at, pixels, "rounding the frame's corners") ?? fail(^c, err)
+    shm_write(^c.memory, at, pixels, "rounding the frame's corners") !! fail(^c, err)
 }
 
 // Shared-memory access at byte positions the buffers' layout computes:
@@ -2951,22 +2951,22 @@ cover_run: fn(c: ^Connection, offset: Int, y: Int, from: Int, to: Int, start: In
 // checked into its range here, and one outside it fails the access, said
 // as `what` failing.
 shm_span: fn(n: Int, what: String) -> Int(0..1073741824) UIError! {
-    Ok(Int(0..1073741824).from_int(n) ?? return Err(UIError.Protocol("{what} failed: byte {n} lies outside shared memory")))
+    Ok(Int(0..1073741824).from_int(n) !! return Err(UIError.Protocol("{what} failed: byte {n} lies outside shared memory")))
 }
 
 shm_write: fn(memory: ^sys.SharedMemory, at: Int, bytes: [U8], what: String) -[Env]> UIError! {
-    memory.write(shm_span(at, what)?, bytes) ?? return Err(UIError.Protocol("{what} failed: {err}"))
+    memory.write(shm_span(at, what)!, bytes) !! return Err(UIError.Protocol("{what} failed: {err}"))
     Ok()
 }
 
 shm_read: fn(memory: sys.SharedMemory, at: Int, count: Int, what: String) -[Env]> [U8] UIError! {
-    Ok(memory.read(shm_span(at, what)?, shm_span(count, what)?) ?? return Err(UIError.Protocol("{what} failed: {err}")))
+    Ok(memory.read(shm_span(at, what)!, shm_span(count, what)!) !! return Err(UIError.Protocol("{what} failed: {err}")))
 }
 
 shm_fill: fn(memory: ^sys.SharedMemory, at: Int, count: Int, value: Int, what: String) -[Env]> UIError! {
-    pixels: Int(0..268435456).from_int(count) ?? return Err(UIError.Protocol("{what} failed: {count} pixels do not fit shared memory"))
-    word: Int(0..4294967295).from_int(value) ?? return Err(UIError.Protocol("{what} failed: {value} is not a 32-bit pixel"))
-    memory.fill_u32(shm_span(at, what)?, pixels, word) ?? return Err(UIError.Protocol("{what} failed: {err}"))
+    pixels: Int(0..268435456).from_int(count) !! return Err(UIError.Protocol("{what} failed: {count} pixels do not fit shared memory"))
+    word: Int(0..4294967295).from_int(value) !! return Err(UIError.Protocol("{what} failed: {value} is not a 32-bit pixel"))
+    memory.fill_u32(shm_span(at, what)!, pixels, word) !! return Err(UIError.Protocol("{what} failed: {err}"))
     Ok()
 }
 
@@ -2975,12 +2975,12 @@ shm_fill: fn(memory: ^sys.SharedMemory, at: Int, count: Int, value: Int, what: S
 shm_pixels: fn(memory: ^sys.SharedMemory, offset: Int, pixels: [U8], stride: Int, x: Int, y: Int, width: Int, height: Int, format: sys.PixelFormat) -[Env]> UIError! {
     what: "writing the frame"
     outside: UIError.Protocol("{what} failed: the {width}x{height} rectangle at {x},{y} of a {stride}-byte row lies outside a window")
-    row: Int(4..65536).from_int(stride) ?? return Err(outside)
-    left: Int(0..16384).from_int(x) ?? return Err(outside)
-    top: Int(0..16384).from_int(y) ?? return Err(outside)
-    across: Int(0..16384).from_int(width) ?? return Err(outside)
-    down: Int(0..16384).from_int(height) ?? return Err(outside)
-    memory.write_pixels(shm_span(offset, what)?, pixels, row, left, top, across, down, format) ?? return Err(UIError.Protocol("{what} failed: {err}"))
+    row: Int(4..65536).from_int(stride) !! return Err(outside)
+    left: Int(0..16384).from_int(x) !! return Err(outside)
+    top: Int(0..16384).from_int(y) !! return Err(outside)
+    across: Int(0..16384).from_int(width) !! return Err(outside)
+    down: Int(0..16384).from_int(height) !! return Err(outside)
+    memory.write_pixels(shm_span(offset, what)!, pixels, row, left, top, across, down, format) !! return Err(UIError.Protocol("{what} failed: {err}"))
     Ok()
 }
 
@@ -3291,7 +3291,7 @@ evdev_symbol: fn(code: Int, shifted: Bool) -> String {
         text: if shifted -> US_SHIFTED_ROWS[row] else -> US_ROWS[row]
         bytes: text.bytes()
         if code >= start && code < start + bytes.len() {
-            return String.from_bytes(bytes[(code - start)..<(code - start + 1)]) ?? ""
+            return String.from_bytes(bytes[(code - start)..<(code - start + 1)]) !! ""
         }
     }
     ""

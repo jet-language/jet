@@ -73,7 +73,7 @@ impl AuthorityError -> EnvModelEvalError {
 // owns candidate scanning, ambiguity, and source I/O diagnostics.
 // The caller owns the session cache and shares it with discovery and lock I/O.
 envmodel_workspace_load: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Time.Wait]> WorkspacePlan? EnvModelEvalError! {
-    loaded: envmodel_workspace_load_checked(^cache, dir)?
+    loaded: envmodel_workspace_load_checked(^cache, dir)!
     snapshot: loaded ?? return Ok(None)
     Ok(Val(snapshot.plan))
 }
@@ -88,7 +88,7 @@ envmodel_workspace_load_checked: fn(cache: ^WorkspaceDeclarationCache, dir: Stri
             return Err(EnvModelEvalError{diagnostic: error.workspace_diagnostic()})
         }
     }
-    envmodel_workspace_load_checked_with_resolver(^cache, resolver)?
+    envmodel_workspace_load_checked_with_resolver(^cache, resolver)!
 }
 
 // Load and evaluate the index selected by an already-open authority root. The
@@ -102,9 +102,9 @@ envmodel_workspace_load_checked_with_resolver: fn(cache: ^WorkspaceDeclarationCa
         }
     }
     source: resolved ?? return Ok(None)
-    resolver.revalidate_source(source)?
+    resolver.revalidate_source(source)!
     if source.role != WorkspaceSourceRole.Index -> return Ok(None)
-    Ok(Val(envmodel_workspace_load_checked_source(resolver, source)?))
+    Ok(Val(envmodel_workspace_load_checked_source(resolver, source)!))
 }
 
 // Evaluate an index from the same checked source snapshot selected by a
@@ -114,9 +114,9 @@ envmodel_workspace_load_checked_source: fn(resolver: AuthorityResolver, expected
     if expected.role != WorkspaceSourceRole.Index {
         return Err(EnvModelEvalError{diagnostic: envmodel_changed_workspace_source_diagnostic(resolver.root)})
     }
-    resolver.revalidate_source(expected)?
-    plan: envmodel_workspace_evaluate_checked_source(expected, resolver)?
-    resolver.revalidate_source(expected)?
+    resolver.revalidate_source(expected)!
+    plan: envmodel_workspace_evaluate_checked_source(expected, resolver)!
+    resolver.revalidate_source(expected)!
     Ok(WorkspaceSnapshot{source: expected, plan: plan})
 }
 
@@ -124,15 +124,15 @@ envmodel_workspace_load_checked_source: fn(resolver: AuthorityResolver, expected
 // The Package parser and checked member resolver remain the sole authority;
 // this is a view for callers that still need member ordering/selection.
 envmodel_workspace_evaluate_package_source: fn(source: WorkspaceSource, resolver: AuthorityResolver) -[FS, Env]> WorkspacePlan EnvModelEvalError! {
-    package: resolver.checked_package(".")?
-    checked_members: package.facts.checked_members_in(resolver, package.member.directory)?
+    package: resolver.checked_package(".")!
+    checked_members: package.facts.checked_members_in(resolver, package.member.directory)!
     ^members: [WorkspacePlanMember]{}
     loop member in checked_members {
-        resolver.revalidate_member(member.member)?
-        canonical_path: resolver.relative_identity(member.member.directory)?
+        resolver.revalidate_member(member.member)!
+        canonical_path: resolver.relative_identity(member.member.directory)!
         members.push(WorkspacePlanMember{name: member.facts.name, path: canonical_path.copy(), canonical_path: canonical_path})
     }
-    resolver.revalidate_source(source)?
+    resolver.revalidate_source(source)!
     Ok(WorkspacePlan{members: members, comptime_inputs: [ComptimeInput]{}, overlay_policy: OverlayPolicy.empty(), source_digest: pkg_sha256_hex(source.source.bytes())})
 }
 
@@ -166,22 +166,22 @@ envmodel_workspace_has_build_entry: fn(src: String) -> Bool Never! {
 
 // Evaluate a resolved workspace source string to a `WorkspacePlan`.
 envmodel_workspace_evaluate: fn(src: String, base_dir: String) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
-    envmodel_workspace_evaluate_source(src, base_dir, WorkspaceSourceRole.Index)?
+    envmodel_workspace_evaluate_source(src, base_dir, WorkspaceSourceRole.Index)!
 }
 
 // Evaluate a resolved source according to its classified role. Arbitrary
 // authority modules contribute policy and a boundary only; they never become
 // the member index.
 envmodel_workspace_evaluate_source: fn(src: String, base_dir: String, role: WorkspaceSourceRole) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
-    resolver: AuthorityResolver.open(base_dir)?
-    envmodel_workspace_evaluate_with_resolver(src, base_dir, role, resolver)?
+    resolver: AuthorityResolver.open(base_dir)!
+    envmodel_workspace_evaluate_with_resolver(src, base_dir, role, resolver)!
 }
 
 // Evaluate an already-resolved source without reopening it by pathname.
 envmodel_workspace_evaluate_checked_source: fn(source: WorkspaceSource, resolver: AuthorityResolver) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
-    resolver.revalidate_source(source)?
-    plan: if envmodel_workspace_file_name(source.path) == PACKAGE_FILE -> envmodel_workspace_evaluate_package_source(source, resolver)? else -> envmodel_workspace_evaluate_with_resolver(source.source, resolver.root, source.role, resolver)?
-    resolver.revalidate_source(source)?
+    resolver.revalidate_source(source)!
+    plan: if envmodel_workspace_file_name(source.path) == PACKAGE_FILE -> envmodel_workspace_evaluate_package_source(source, resolver)! else -> envmodel_workspace_evaluate_with_resolver(source.source, resolver.root, source.role, resolver)!
+    resolver.revalidate_source(source)!
     Ok(plan)
 }
 
@@ -251,19 +251,19 @@ envmodel_workspace_evaluate_with_resolver: fn(src: String, base_dir: String, rol
     constants: envmodel_module_constants(program.items, [String:CtValue]{})
     ^value_plan: envmodel_value_program(eval_src, [String:CtValue]{})
     loop expr in workspace_module.members {
-        envmodel_workspace_plan_members(^value_plan, expr, constants.globals)?
+        envmodel_workspace_plan_members(^value_plan, expr, constants.globals)!
     }
-    computed: envmodel_compute_values(program.items, scope, [String:CtValue]{}, value_plan, constants)?
+    computed: envmodel_compute_values(program.items, scope, [String:CtValue]{}, value_plan, constants)!
     scope.values = computed.values
 
     // Evaluate each `members:` expression (typically just one).
     ^members: [WorkspacePlanMember]{}
     ^comptime_inputs: [ComptimeInput]{}
     loop expr in workspace_module.members {
-        evaluated: envmodel_workspace_eval_members_expr(expr, resolver, scope)?
+        evaluated: envmodel_workspace_eval_members_expr(expr, resolver, scope)!
         comptime_inputs.extend(evaluated.inputs)
         loop member_path in evaluated.paths {
-            identity: envmodel_workspace_validate_member_path(member_path.path, resolver, members, Val(member_path.span))?
+            identity: envmodel_workspace_validate_member_path(member_path.path, resolver, members, Val(member_path.span))!
             members.push(WorkspacePlanMember{name: identity.name, path: member_path.path, canonical_path: identity.canonical_path})
         }
     }
@@ -436,7 +436,7 @@ envmodel_workspace_plan_members: fn(plan: ^EnvValueProgram, expr: Expr, globals:
     if envmodel_workspace_locked_input(expr) != None {
         return
     }
-    envmodel_value_plan(^plan, expr, [String:String]{}, globals)?
+    envmodel_value_plan(^plan, expr, [String:String]{}, globals)!
 }
 
 // The first build-time input (`embed_file`, `embed_bytes`, `find`, `fetch`)
@@ -475,10 +475,10 @@ envmodel_workspace_eval_members_expr: fn(expr: Expr, resolver: AuthorityResolver
         // A non-literal `find` argument (e.g. `find(base + "/pkgs")`) is a
         // computed path, which the lock can't record: E2104 below.
         if envmodel_workspace_literal_string(arg.expr) == .Val(dir) {
-            scan_dir: envmodel_workspace_validate_find_scan_dir(dir, resolver, span)?
+            scan_dir: envmodel_workspace_validate_find_scan_dir(dir, resolver, span)!
             arg_span: expr_span(arg.expr)
             ^paths: [WorkspaceMemberPath]{}
-            loop found in envmodel_workspace_find_package_dirs(scan_dir, resolver, span)? {
+            loop found in envmodel_workspace_find_package_dirs(scan_dir, resolver, span)! {
                 paths.push(WorkspaceMemberPath{path: found, span: arg_span})
             }
             return Ok(WorkspaceMembersValue{paths: paths, inputs: [ComptimeInput]{}})
@@ -500,9 +500,9 @@ envmodel_workspace_eval_members_expr: fn(expr: Expr, resolver: AuthorityResolver
     if envmodel_workspace_locked_input(expr) == .Val(site) {
         return Err(envmodel_error("E2104", "`members:` reads the build-time input `{site.name}`, which the workspace lock cannot record yet", "the workspace lock pins every file or URL a `members:` expression reads, and this evaluator does not report those reads", "list the member paths directly, or use the `find(\"./dir\")` fast path", Val(site.span)))
     }
-    value: envmodel_value_of(expr, scope)?
+    value: envmodel_value_of(expr, scope)!
     ^paths: [WorkspaceMemberPath]{}
-    loop path in envmodel_workspace_string_list(value, span)? {
+    loop path in envmodel_workspace_string_list(value, span)! {
         paths.push(WorkspaceMemberPath{path: path, span: span})
     }
     Ok(WorkspaceMembersValue{paths: paths, inputs: [ComptimeInput]{}})

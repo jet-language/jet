@@ -309,7 +309,7 @@ jet_cli_new_app_parse_receipt: fn(text: String) -> JetCLINewAppReceipt? Never! {
     loop line in lines {
         if line.starts_with("state: ") -> receipt.state = line.slice(7, line.len())
         if line.starts_with("version: ") {
-            receipt.version = Int.parse(line.slice(9, line.len())) ?? return None
+            receipt.version = Int.parse(line.slice(9, line.len())) !! return None
         }
         if line.starts_with("file: ") {
             rest: line.slice(6, line.len())
@@ -327,7 +327,7 @@ jet_cli_new_app_parse_receipt: fn(text: String) -> JetCLINewAppReceipt? Never! {
 // The receipt at `path`, which exists; a refusal when it can't be read or
 // isn't a `jet new` receipt.
 jet_cli_new_app_read_receipt: fn(path: String, relative: String) -[FS]> JetCLINewAppReceipt JetCLIReadError! {
-    text: cli_files.read(path) ?? return Err(jet_cli_read_error("couldn't read `{relative}`: {err}"))
+    text: cli_files.read(path) !! return Err(jet_cli_read_error("couldn't read `{relative}`: {err}"))
     receipt: jet_cli_new_app_parse_receipt(text) ?? return Err(jet_cli_read_error("`{relative}` isn't a receipt `jet new` wrote"))
     Ok(receipt)
 }
@@ -342,7 +342,7 @@ jet_cli_new_app_leading_number: fn(name: String) -> Int Never! {
         digits += 1
     }
     if digits == 0 -> return 0
-    Int.parse(name.slice(0, digits)) ?? 0
+    Int.parse(name.slice(0, digits)) !! 0
 }
 
 // The next migration version: one past every version in `Migrations/` and in
@@ -350,17 +350,17 @@ jet_cli_new_app_leading_number: fn(name: String) -> Int Never! {
 jet_cli_new_app_next_version: fn(root: String) -[FS]> Int JetCLIReadError! {
     ^highest: 0
     if cli_files.is_dir("{root}/Migrations") {
-        names: cli_files.listdir("{root}/Migrations") ?? return Err(jet_cli_read_error("couldn't list `Migrations/`: {err}"))
+        names: cli_files.listdir("{root}/Migrations") !! return Err(jet_cli_read_error("couldn't list `Migrations/`: {err}"))
         loop name in names {
             number: jet_cli_new_app_leading_number(name)
             if number > highest -> highest = number
         }
     }
     if cli_files.is_dir("{root}/.jet/generated") {
-        names: cli_files.listdir("{root}/.jet/generated") ?? return Err(jet_cli_read_error("couldn't list `.jet/generated/`: {err}"))
+        names: cli_files.listdir("{root}/.jet/generated") !! return Err(jet_cli_read_error("couldn't list `.jet/generated/`: {err}"))
         loop name in names {
             if !name.starts_with("migration-") || !name.ends_with(".receipt") -> skip
-            receipt: jet_cli_new_app_read_receipt("{root}/.jet/generated/{name}", ".jet/generated/{name}") ?? return Err(err)
+            receipt: jet_cli_new_app_read_receipt("{root}/.jet/generated/{name}", ".jet/generated/{name}") !! return Err(err)
             if receipt.version > highest -> highest = receipt.version
         }
     }
@@ -369,10 +369,10 @@ jet_cli_new_app_next_version: fn(root: String) -[FS]> Int JetCLIReadError! {
 
 // Whether a `.jet` file at the package root serves `Routes/` by file routing.
 jet_cli_new_app_serves_routes: fn(root: String) -[FS]> Bool Never! {
-    names: cli_files.listdir(root) ?? return false
+    names: cli_files.listdir(root) !! return false
     loop name in names {
         if !name.ends_with(".jet") -> skip
-        text: cli_files.read("{root}/{name}") ?? skip
+        text: cli_files.read("{root}/{name}") !! skip
         if text.contains(".routes(from: \"Routes\")") -> return true
     }
     false
@@ -401,8 +401,8 @@ jet_cli_new_app_command: fn(request: JetCLINewApp) -> String Never! {
 jet_cli_new_app_run: fn(request: JetCLINewApp) -[Env, Exec, Exec.Args, FFI.Asm, FS, IO, Net, Time]> JetDriverVerbOutput Never! {
     color: request.color
     fix_io: "correct the named problem, then run the command again"
-    cwd: cli_files.cwd() ?? return jet_cli_new_failed("E2105", "couldn't read the working directory: {err}", fix_io, color)
-    here: cli_files.realpath(cwd) ?? cwd
+    cwd: cli_files.cwd() !! return jet_cli_new_failed("E2105", "couldn't read the working directory: {err}", fix_io, color)
+    here: cli_files.realpath(cwd) !! cwd
     root: jet_cli_manifest_root(here) ?? return jet_cli_new_failed("E2105", "`jet new {request.kind}` writes into an app package, and no `package.jet` is at or above `{here}`", "run it inside the app package, or create one with `jet new <name> --template web`", color)
     key: jet_cli_new_app_key(request)
     receipt_relative: ".jet/generated/{request.kind}-{key}.receipt"
@@ -410,7 +410,7 @@ jet_cli_new_app_run: fn(request: JetCLINewApp) -[Env, Exec, Exec.Args, FFI.Asm, 
     // No receipt reads as one with no state.
     ^previous: JetCLINewAppReceipt{state: "", version: 0, files: [JetCLINewAppEntry]{}}
     if cli_files.exists(receipt_path) {
-        previous = jet_cli_new_app_read_receipt(receipt_path, receipt_relative) ?? return jet_cli_new_failed("E2105", err.message, "restore the receipt, or remove it with the files it lists by hand", color)
+        previous = jet_cli_new_app_read_receipt(receipt_path, receipt_relative) !! return jet_cli_new_failed("E2105", err.message, "restore the receipt, or remove it with the files it lists by hand", color)
     }
     command: jet_cli_new_app_command(request)
     if request.remove {
@@ -426,12 +426,12 @@ jet_cli_new_app_run: fn(request: JetCLINewApp) -[Env, Exec, Exec.Args, FFI.Asm, 
     // A removed receipt keeps the version its migration was generated at.
     ^version: previous.version
     if request.kind == "migration" && version == 0 {
-        version = jet_cli_new_app_next_version(root) ?? return jet_cli_new_failed("E2105", err.message, fix_io, color)
+        version = jet_cli_new_app_next_version(root) !! return jet_cli_new_failed("E2105", err.message, fix_io, color)
     }
     ^files: [JetCLINewAppFile]{}
     ^hooks: jet_cli_tool_stage_memo()
     loop source in jet_cli_new_app_sources(request, version) {
-        formatted: jet_cli_fmt_format_source(source.text, source.path, false, false, color, ^hooks) ?? return jet_cli_ice("the `jet new {request.kind}` template for `{source.path}` does not format")
+        formatted: jet_cli_fmt_format_source(source.text, source.path, false, false, color, ^hooks) !! return jet_cli_ice("the `jet new {request.kind}` template for `{source.path}` does not format")
         if formatted.report != None || formatted.diagnostics.len() > 0 {
             return jet_cli_ice("the `jet new {request.kind}` template for `{source.path}` does not format")
         }
@@ -465,11 +465,11 @@ jet_cli_new_app_run: fn(request: JetCLINewApp) -[Env, Exec, Exec.Args, FFI.Asm, 
     }
     loop file in files {
         path: "{root}/{file.path}"
-        cli_files.create_dir_all(jet_cli_parent(path) ?? root) ?? return jet_cli_new_failed("E2105", "couldn't create the folder of `{file.path}`: {err}", fix_io, color)
-        cli_files.write(path, file.text) ?? return jet_cli_new_failed("E2105", "couldn't write `{file.path}`: {err}", fix_io, color)
+        cli_files.create_dir_all(jet_cli_parent(path) ?? root) !! return jet_cli_new_failed("E2105", "couldn't create the folder of `{file.path}`: {err}", fix_io, color)
+        cli_files.write(path, file.text) !! return jet_cli_new_failed("E2105", "couldn't write `{file.path}`: {err}", fix_io, color)
     }
-    cli_files.create_dir_all("{root}/.jet/generated") ?? return jet_cli_new_failed("E2105", "couldn't create `.jet/generated/`: {err}", fix_io, color)
-    cli_files.write(receipt_path, receipt_text) ?? return jet_cli_new_failed("E2105", "couldn't write `{receipt_relative}`: {err}", fix_io, color)
+    cli_files.create_dir_all("{root}/.jet/generated") !! return jet_cli_new_failed("E2105", "couldn't create `.jet/generated/`: {err}", fix_io, color)
+    cli_files.write(receipt_path, receipt_text) !! return jet_cli_new_failed("E2105", "couldn't write `{receipt_relative}`: {err}", fix_io, color)
     ^status: ""
     loop file in files -> status = "{status}Created {file.path}\n"
     status = "{status}Recorded {receipt_relative}\nUndo: {command} --remove\n"
@@ -493,7 +493,7 @@ jet_cli_new_app_remove: fn(request: JetCLINewApp, root: String, key: String, rec
     loop entry in receipt.files {
         path: "{root}/{entry.path}"
         if !cli_files.exists(path) -> skip
-        text: cli_files.read(path) ?? return jet_cli_new_failed("E2105", "couldn't read `{entry.path}`, so nothing was removed: {err}", fix_io, color)
+        text: cli_files.read(path) !! return jet_cli_new_failed("E2105", "couldn't read `{entry.path}`, so nothing was removed: {err}", fix_io, color)
         if sha256_hex(text) != entry.hash {
             return jet_cli_new_failed("E2105", "`{entry.path}` changed since `{command}` wrote it, so nothing was removed", "remove the edited file by hand, or restore its generated text and run `{command} --remove` again", color)
         }
@@ -511,10 +511,10 @@ jet_cli_new_app_remove: fn(request: JetCLINewApp, root: String, key: String, rec
         return jet_cli_new_app_output(request, shown, "", fields)
     }
     loop path in present {
-        cli_files.remove("{root}/{path}") ?? return jet_cli_new_failed("E2105", "couldn't remove `{path}`: {err}", fix_io, color)
+        cli_files.remove("{root}/{path}") !! return jet_cli_new_failed("E2105", "couldn't remove `{path}`: {err}", fix_io, color)
     }
     kept: jet_cli_new_app_receipt_text(request, key, receipt.version, "removed", receipt.files)
-    cli_files.write("{root}/{receipt_relative}", kept) ?? return jet_cli_new_failed("E2105", "couldn't write `{receipt_relative}`: {err}", fix_io, color)
+    cli_files.write("{root}/{receipt_relative}", kept) !! return jet_cli_new_failed("E2105", "couldn't write `{receipt_relative}`: {err}", fix_io, color)
     ^status: ""
     loop path in present -> status = "{status}Removed {path}\n"
     status = "{status}Recorded {receipt_relative} as removed\n"

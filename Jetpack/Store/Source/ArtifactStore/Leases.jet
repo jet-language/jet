@@ -27,7 +27,7 @@ ArtifactProcessIdentity: struct {
         pid: sys.pid()
         if store_artifact_lookup_process_start(pid) == {
             .Found(start) -> Ok(ArtifactProcessIdentity.new(pid, start))
-            .Missing | .Unknown -> Ok(ArtifactProcessIdentity.new(pid, "fallback-{pid}-{store_artifact_unique_token()?}"))
+            .Missing | .Unknown -> Ok(ArtifactProcessIdentity.new(pid, "fallback-{pid}-{store_artifact_unique_token()!}"))
         }
     }
 
@@ -109,7 +109,7 @@ ArtifactLease: struct {
     impl Close {
         close: fn(^^self) -[FS]> {
             expected: self.owner_value.owner_line("lease").bytes()
-            bytes: files.read_bytes(self.path_value) ?? return
+            bytes: files.read_bytes(self.path_value) !! return
             if !pkg_bytes_starts_with(bytes, 0, expected) {
                 return
             }
@@ -126,7 +126,7 @@ ArtifactStoreLock: struct {
 
     impl Close {
         close: fn(^^self) -[FS]> {
-            bytes: files.read_bytes(self.path) ?? return
+            bytes: files.read_bytes(self.path) !! return
             if bytes != self.owner_line {
                 return
             }
@@ -144,7 +144,7 @@ ArtifactLeaseRecord: struct {
 // A lease file: the owner line, then one `kind|value` line per pinned entry.
 // Any malformed line refuses the whole file.
 store_artifact_parse_lease: fn(bytes: [U8]) -> ArtifactLeaseRecord? Never! {
-    text: String.from_bytes(bytes) ?? return None
+    text: String.from_bytes(bytes) !! return None
     lines: store_artifact_lines(text)
     if lines.len() == 0 -> return None
     header: lines[0].split("|").to_list()
@@ -165,7 +165,7 @@ store_artifact_parse_lease: fn(bytes: [U8]) -> ArtifactLeaseRecord? Never! {
 
 // The owner of a lock file (`jet.store.v1|lock|<pid>|<start>`).
 store_artifact_parse_owner_line: fn(bytes: [U8]) -> ArtifactProcessIdentity? Never! {
-    ^text: String.from_bytes(bytes) ?? return None
+    ^text: String.from_bytes(bytes) !! return None
     loop text.ends_with("\n") {
         raw: text.bytes()
         text = pkg_bytes_text(raw, 0, raw.len() - 1)
@@ -271,7 +271,7 @@ ArtifactJournalRecord: struct {
 // recorded from a refused line.
 store_artifact_parse_journal_line: fn(line: [U8]) -> ArtifactJournalRecord? Never! {
     end: if line.len() > 0 && (Int{line[line.len() - 1]}) == 13 -> line.len() - 1 else -> line.len()
-    text: String.from_bytes(store_artifact_slice(line, 0, end)) ?? return None
+    text: String.from_bytes(store_artifact_slice(line, 0, end)) !! return None
     fields: text.split("|").to_list()
     if fields.len() != 7 || fields[0] != STORE_ARTIFACT_VERSION -> return None
     // The checksum covers everything before it, trailing separator included.
@@ -303,7 +303,7 @@ store_artifact_journal_tail_sequence: fn(path: String) -[FS]> Int? ArtifactStore
     }
     if length == 0 -> return Ok(Val(0))
     window: if length < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW -> length else -> STORE_ARTIFACT_JOURNAL_TAIL_WINDOW
-    tail: files.read_at(path, length - window, window)?
+    tail: files.read_at(path, length - window, window)!
     if tail.len() == 0 || (Int{tail[tail.len() - 1]}) != 10 -> return Ok(None)
     body_end: tail.len() - 1
     ^start: -1

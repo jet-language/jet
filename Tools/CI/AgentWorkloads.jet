@@ -394,12 +394,12 @@ gate_main: fn(args: [String]) -[FS, Env, Exec, IO, Time.Wait]> Int Never! {
     report: process.env_nonempty("JET_AGENT_WORKLOAD_REPORT") ?? "{root}/{DEFAULT_REPORT_PATH}"
     scratch: process.env_nonempty("JET_AGENT_WORKLOAD_SCRATCH_DIR") ?? (process.env_nonempty("TMPDIR") ?? roots.value("JET_SCRATCH_ROOT"))
     report_parent: if report.rfind("/") > 0 -> String.from_bytes_lossy(report.bytes()[0..<report.rfind("/")]) else -> "."
-    created: process.cmd([String]{"mkdir", "-p", scratch.copy(), report_parent}).run() ?? return uncovered("cannot create {scratch}")
+    created: process.cmd([String]{"mkdir", "-p", scratch.copy(), report_parent}).run() !! return uncovered("cannot create {scratch}")
     if created.code != 0 {
         passthrough(created)
         return 1
     }
-    made: process.cmd([String]{"mktemp", "-d", "{scratch}/agent-workload-gate.XXXXXX"}).run() ?? return uncovered("cannot create a run directory under {scratch}")
+    made: process.cmd([String]{"mktemp", "-d", "{scratch}/agent-workload-gate.XXXXXX"}).run() !! return uncovered("cannot create a run directory under {scratch}")
     if made.code != 0 {
         passthrough(made)
         return 1
@@ -413,13 +413,13 @@ gate_main: fn(args: [String]) -[FS, Env, Exec, IO, Time.Wait]> Int Never! {
 gate_corpus: fn(root: String, run_dir: String, report: String) -[FS, Env, Exec, IO, Time.Wait]> Int Never! {
     jet: process.env_get("JET") ?? ""
     if jet == "" -> return uncovered("JET must name an executable jet binary")
-    executable: process.cmd([String]{"test", "-x", jet.copy()}).run() ?? return uncovered("JET must name an executable jet binary")
+    executable: process.cmd([String]{"test", "-x", jet.copy()}).run() !! return uncovered("JET must name an executable jet binary")
     if executable.code != 0 -> return uncovered("JET must name an executable jet binary")
     receipt: process.cmd([String]{jet.copy(), "test", "{root}/Compiler", "--profile", "cases", "agent_workloads", "--color=never"})
         .env("JET_CI_EVIDENCE_DIR", run_dir)
         .stdout(.Inherit)
         .stderr(.Inherit)
-        .run() ?? return uncovered("jet test Compiler --profile cases agent_workloads could not start")
+        .run() !! return uncovered("jet test Compiler --profile cases agent_workloads could not start")
     if receipt.code != 0 {
         return uncovered("jet test Compiler --profile cases agent_workloads exited {receipt.code}")
     }
@@ -501,14 +501,14 @@ corpus_problems: fn(target: String, column: Int, value: String) -[FS, Env]> Stri
 }
 
 #Test("the matrix passes with one passing report per required OS") {
-    made: process.cmd([String]{"mktemp", "-d"}).run() ?? panic("no scratch directory: {err}")
+    made: process.cmd([String]{"mktemp", "-d"}).run() !! panic("no scratch directory: {err}")
     directory: made.output.trim()
     inputs: frozen_inputs(".", read_text(POLICY_PATH) ?? "")
     manifest: read_text(MANIFEST_PATH) ?? ""
-    files.write("{directory}/linux.tsv", corpus_report(corpus_rows(manifest, inputs.policy_digest, "", 0, ""))) ?? panic("cannot write the linux report")
+    files.write("{directory}/linux.tsv", corpus_report(corpus_rows(manifest, inputs.policy_digest, "", 0, ""))) !! panic("cannot write the linux report")
     ^mac_rows: corpus_rows(manifest, inputs.policy_digest, "", 2, "macos")
     loop index in 0..<mac_rows.len() -> mac_rows[index][2] = "any"
-    files.write("{directory}/macos.tsv", corpus_report(mac_rows)) ?? panic("cannot write the macos report")
+    files.write("{directory}/macos.tsv", corpus_report(mac_rows)) !! panic("cannot write the macos report")
     code: matrix_main([String]{directory.copy()})
     files.remove_all(directory).drop("the matrix reports are scratch")
     assert_eq(code, 0)

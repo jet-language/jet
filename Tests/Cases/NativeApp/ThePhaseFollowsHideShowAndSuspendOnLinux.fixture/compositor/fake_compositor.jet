@@ -84,7 +84,7 @@ fake_text: fn(text: String) -> [U8] {
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
@@ -99,7 +99,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) ?? {
+    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
         if f.phase < 4 -> f.failures.push("send failed: {err}")
         return
     }
@@ -154,7 +154,7 @@ fake_commit: fn(f: ^Fake) {
 // The next step, once the app heard the line `heard` of phases.txt, or a
 // failure when it never does; whether the app heard it.
 fake_heard: fn(f: ^Fake, heard: String) -[FS.Read]> Bool {
-    phases: files.read("phases.txt") ?? ""
+    phases: files.read("phases.txt") !! ""
     if phases.contains(heard) {
         f.checked = 0
         return true
@@ -174,7 +174,7 @@ fake_step: fn(f: ^Fake) -[FS]> {
         return
     }
     if f.phase == 2 && fake_heard(f, "\n3 VisibilityChanged:") {
-        files.write("sleep.go", "") ?? {
+        files.write("sleep.go", "") !! {
             fake_fail(f, "writing sleep.go failed: {err}")
             fake_close(f)
             return
@@ -271,7 +271,7 @@ fake_dispatch: fn(f: ^Fake) {
 // Accepts the one window and serves it until the app hangs up, or for a
 // minute of quiet.
 fake_serve: fn(listener: net.UnixListener) -[FS, Net, Time]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept on wl.sock: {err}")
+    stream: net.unix_accept(listener) !! panic("accept on wl.sock: {err}")
     ^f: Fake{
         stream: stream,
         inbox: [U8]{},
@@ -294,13 +294,13 @@ fake_serve: fn(listener: net.UnixListener) -[FS, Net, Time]> Fake {
     }
     ^idle: 0
     loop idle < 1200 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
         if ready {
             idle = 0
-            message: net.unix_receive(f.stream, 65536) ?? {
+            message: net.unix_receive(f.stream, 65536) !! {
                 if f.phase < 4 -> f.failures.push("receive failed: {err}")
                 return f
             }
@@ -316,8 +316,8 @@ fake_serve: fn(listener: net.UnixListener) -[FS, Net, Time]> Fake {
 }
 
 run: fn() -[FS, IO, Net, Time]> {
-    listener: net.unix_listen("wl.sock") ?? panic("listen on wl.sock: {err}")
-    files.write("compositor.ready", "") ?? panic("write compositor.ready: {err}")
+    listener: net.unix_listen("wl.sock") !! panic("listen on wl.sock: {err}")
+    files.write("compositor.ready", "") !! panic("write compositor.ready: {err}")
     f: fake_serve(listener)
     if f.phase != 4 -> print("FAIL the compositor stopped in phase {f.phase}")
     loop record in f.records -> print(record)

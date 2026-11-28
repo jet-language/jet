@@ -33,10 +33,10 @@ Reader: struct {
     fd: Int,
 
     impl Reader {
-        read_bytes: fn(^self, limit: Int) -> [U8] IOError! { cursor_read(self, limit)? }
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! { cursor_read(self, limit)! }
 
         read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
-            bytes: cursor_read(self, limit) ?? return Err(err)
+            bytes: cursor_read(self, limit) !! return Err(err)
             count: bytes.len()
             buffer.extend(bytes)
             Ok(count)
@@ -55,8 +55,8 @@ StdinHandle: struct {
     // There is no independent unread buffer or close operation.
     // The raw leaf already drops the line's trailing LF and CR bytes.
     read_line: fn(self) -[IO, Time.Wait]> String? IOError! {
-        stdio_checkpoint(.Read, "stdin", "IO.Read")?
-        rt.stdin_line()?
+        stdio_checkpoint(.Read, "stdin", "IO.Read")!
+        rt.stdin_line()!
     }
 
     // Whether standard input is a terminal, mirroring
@@ -69,11 +69,11 @@ StdinHandle: struct {
     impl Reader {
         read_bytes: fn(^self, limit: Int) -[IO, Time.Wait]> [U8] IOError! {
             if limit <= 0 -> return Err(terminal_invalid("the read limit must be positive"))
-            take_bytes(limit)?
+            take_bytes(limit)!
         }
 
         read_into: fn(^self, buffer: ^[U8], limit: Int) -[IO, Time.Wait]> Int IOError! {
-            bytes: self.read_bytes(limit) ?? return Err(err)
+            bytes: self.read_bytes(limit) !! return Err(err)
             count: bytes.len()
             buffer.extend(bytes)
             Ok(count)
@@ -94,16 +94,16 @@ priv __InputLines: struct {
     read_line: fn(^self) -[IO, FS.Read, Time.Wait]> String? IOError! {
         if self.paths.is_empty() {
             handle: stdin()
-            return handle.read_line()?
+            return handle.read_line()!
         }
         loop true {
             if self.open.is_empty() {
                 if self.at == self.paths.len() -> return Ok(None)
-                reader: core.files.open(self.paths[self.at])?
+                reader: core.files.open(self.paths[self.at])!
                 self.open = [FileReader]{reader}
                 self.at += 1
             }
-            line: self.open[0].read_line()?
+            line: self.open[0].read_line()!
             if line != None -> return Ok(line)
             self.open = [FileReader]{}
         }
@@ -117,13 +117,13 @@ Stdout: struct {
     fd: Int,
 
     impl Writer {
-        write_bytes: fn(^self, bytes: [U8]) -[IO]> IOError! { stdio_bytes(bytes, false)? }
+        write_bytes: fn(^self, bytes: [U8]) -[IO]> IOError! { stdio_bytes(bytes, false)! }
 
-        flush: fn(^self) -[IO]> IOError! { stdio_flush(false)? }
+        flush: fn(^self) -[IO]> IOError! { stdio_flush(false)! }
 
-        write: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, false, false)? }
+        write: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, false, false)! }
 
-        write_line: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, true, false)? }
+        write_line: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, true, false)! }
     }
 
     // A pure query: the read receiver lets a temporary ask (`stdout().is_tty()`).
@@ -135,13 +135,13 @@ Stderr: struct {
     fd: Int,
 
     impl Writer {
-        write_bytes: fn(^self, bytes: [U8]) -[IO]> IOError! { stdio_bytes(bytes, true)? }
+        write_bytes: fn(^self, bytes: [U8]) -[IO]> IOError! { stdio_bytes(bytes, true)! }
 
-        flush: fn(^self) -[IO]> IOError! { stdio_flush(true)? }
+        flush: fn(^self) -[IO]> IOError! { stdio_flush(true)! }
 
-        write: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, false, true)? }
+        write: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, false, true)! }
 
-        write_line: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, true, true)? }
+        write_line: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, true, true)! }
     }
 
     is_tty: fn(self) -[IO]> Bool Never! { rt.stderr_terminal() }
@@ -230,31 +230,31 @@ Interaction: trait {
 TerminalInteraction: struct {
     impl Interaction {
         ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
-            terminal_prompt(prompt, false)?
-            line: terminal_line()?
+            terminal_prompt(prompt, false)!
+            line: terminal_line()!
             Ok(line ?? "")
         }
 
         choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
             if options.len() == 0 -> return Err(terminal_invalid("choose needs at least one item"))
-            terminal_prompt(choose_menu(prompt, options), true)?
+            terminal_prompt(choose_menu(prompt, options), true)!
             loop _attempt in 0..<11 {
-                terminal_prompt("> ", true)?
-                read: terminal_line()?
+                terminal_prompt("> ", true)!
+                read: terminal_line()!
                 answer: read ?? return Err(terminal_invalid("the input stream closed before a choice arrived"))
                 index: choose_index(answer)
                 if index != None {
                     n: index
                     if n > 0 && n <= options.len() -> return Ok(options[n - 1])
                 }
-                terminal_prompt("Enter a number from 1 to {options.len()}.\n", true)?
+                terminal_prompt("Enter a number from 1 to {options.len()}.\n", true)!
             }
             Err(terminal_invalid("no valid choice after 10 retries"))
         }
 
         confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool Never! {
-            terminal_prompt("{prompt} [y/N] ", false) ?? return false
-            answer: terminal_line() ?? ""
+            terminal_prompt("{prompt} [y/N] ", false) !! return false
+            answer: terminal_line() !! ""
             confirm_answer(answer)
         }
 
@@ -284,14 +284,14 @@ TerminalInteraction: struct {
             // Without a terminal on stderr the label is a plain stdout line, so a
             // piped run still records its progress.
             if !rt.terminal8_stderr_tty() {
-                terminal_write_preflight("stdout")?
+                terminal_write_preflight("stdout")!
                 line_cause: rt.terminal8_write_stdout("{label}\n", true)
                 if line_cause != None {
                     return Err(terminal_other(.Flush, Val("stdout"), line_cause))
                 }
                 return Ok()
             }
-            terminal_write_preflight("stderr")?
+            terminal_write_preflight("stderr")!
             carriage_return: "\r"
             cause: rt.terminal8_write_stderr("{carriage_return}{label}", true)
             if cause != None -> return Err(terminal_other(.Flush, Val("stderr"), cause))
@@ -321,18 +321,18 @@ eprint: fn(text: String) -[IO, Time.Wait]> Never! {
     _: rt.stdio_put_text("{text}\n", false, true)
 }
 
-ask: fn(prompt: String{""}) -[IO, Time.Wait]> String IOError! { context.interaction.ask(prompt)? }
+ask: fn(prompt: String{""}) -[IO, Time.Wait]> String IOError! { context.interaction.ask(prompt)! }
 
 // jet_std_io_input: the prompt is written and stdout flushed, then one line
 // is read without its line ending; a closed stream reads as "".
 readline: fn(prompt: String{""}) -[IO, Time.Wait]> String IOError! {
-    context.interaction.ask(prompt)?
+    context.interaction.ask(prompt)!
 }
 
-secret: fn(prompt: String) -[IO, Time.Wait]> String IOError! { context.interaction.secret(prompt)? }
+secret: fn(prompt: String) -[IO, Time.Wait]> String IOError! { context.interaction.secret(prompt)! }
 
 input_secret: fn(prompt: String) -[IO, Time.Wait]> String IOError! {
-    context.interaction.secret(prompt)?
+    context.interaction.secret(prompt)!
 }
 
 // Guided prompt for a missing required CLI input: returns `None` when running
@@ -347,16 +347,16 @@ prompt_guided: fn(name: String, help: String, choices: [String]) -[IO, Time.Wait
     if !interactive -> return Ok(None)
     label: if help.is_empty() -> "{name}: " else -> "{name} ({help}): "
     if choices.len() > 0 {
-        chosen: provider.choose(label, choices)?
+        chosen: provider.choose(label, choices)!
         return Ok(Val(chosen))
     }
-    answer: provider.ask(label)?
+    answer: provider.ask(label)!
     if answer.trim().is_empty() -> return Ok(None)
     Ok(Val(answer))
 }
 
 read_all_input: fn() -[IO, Time.Wait]> String IOError! {
-    terminal_read_preflight()?
+    terminal_read_preflight()!
     result: rt.terminal8_read_all()
     if result.read_error != None {
         return Err(terminal_other(.Read, Val("stdin"), result.read_error ?? ""))
@@ -366,7 +366,7 @@ read_all_input: fn() -[IO, Time.Wait]> String IOError! {
 
 read_until: fn(delimiter: String) -[IO, Time.Wait]> String IOError! {
     if delimiter.is_empty() -> return Err(terminal_other(.Read, Val("stdin"), "empty delimiter"))
-    terminal_read_preflight()?
+    terminal_read_preflight()!
     result: rt.terminal8_read_until(delimiter)
     if result.read_error != None {
         return Err(terminal_other(.Read, Val("stdin"), result.read_error ?? ""))
@@ -377,7 +377,7 @@ read_until: fn(delimiter: String) -[IO, Time.Wait]> String IOError! {
 // Up to `n` stdin bytes, waiting until stdin has bytes or ends; [] at EOF.
 take_bytes: fn(n: Int) -[IO, Time.Wait]> [U8] IOError! {
     if n < 0 -> return Err(terminal_other(.Read, Val("stdin"), "negative take"))
-    terminal_read_preflight()?
+    terminal_read_preflight()!
     result: rt.terminal8_take(n)
     if result.read_error != None {
         return Err(terminal_other(.Read, Val("stdin"), result.read_error ?? ""))
@@ -391,7 +391,7 @@ take_bytes: fn(n: Int) -[IO, Time.Wait]> [U8] IOError! {
 // waiting. Every answer, None included, is journaled as a stdin read is.
 take_within: fn(n: Int, wait: Duration) -[IO, Time.Wait]> [U8]? IOError! {
     if n < 0 -> return Err(terminal_other(.Read, Val("stdin"), "negative take"))
-    terminal_read_preflight()?
+    terminal_read_preflight()!
     result: rt.terminal8_take_within(n, wait.ns)
     if result.read_error != None {
         return Err(terminal_other(.Read, Val("stdin"), result.read_error ?? ""))
@@ -407,20 +407,20 @@ priv cursor_read: fn(cursor: Reader, limit: Int) -> [U8] IOError! {
         return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("the read limit must be positive")}))
     }
     left: cursor.remaining()
-    bytes: cursor.take(if limit < left -> limit else -> left) ?? return Err(terminal_other(.Read, None, err))
+    bytes: cursor.take(if limit < left -> limit else -> left) !! return Err(terminal_other(.Read, None, err))
     Ok(bytes)
 }
 
-binread: fn(path: String) -[FS, IO, Time.Wait]> [U8] IOError! { core.files.read_bytes(path)? }
+binread: fn(path: String) -[FS, IO, Time.Wait]> [U8] IOError! { core.files.read_bytes(path)! }
 
 binwrite: fn(path: String, bytes: [U8]) -[FS, IO, Time.Wait]> IOError! {
-    core.files.write_bytes(path, bytes)?
+    core.files.write_bytes(path, bytes)!
 }
 
 confirm: fn(prompt: String) -[IO, Time.Wait]> Bool Never! { context.interaction.confirm(prompt) }
 
 choose: fn(prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
-    context.interaction.choose(prompt, options)?
+    context.interaction.choose(prompt, options)!
 }
 
 stdin: fn() -> StdinHandle Never! { StdinHandle{fd: 0} }
@@ -446,9 +446,9 @@ stdin: fn() -> StdinHandle Never! { StdinHandle{fd: 0} }
         return Ok()
     }
     loop path in paths {
-        text: core.files.read(path) ?? return Err(err)
+        text: core.files.read(path) !! return Err(err)
         edited: input_edit_text(text, change)
-        if edited != text -> core.files.write_atomic(path, edited.bytes()) ?? return Err(err)
+        if edited != text -> core.files.write_atomic(path, edited.bytes()) !! return Err(err)
     }
     Ok()
 }
@@ -497,14 +497,14 @@ style: fn(style: String, text: String) -[IO]> String Never! {
     if !terminal_style_enabled() -> return text.copy()
     code: legacy_style_code(style)
     if code.is_empty() -> return text.copy()
-    esc: String.from_bytes([U8]{27}) ?? ""
+    esc: String.from_bytes([U8]{27}) !! ""
     "{esc}[{code}m{text}{esc}[0m"
 }
 
 style_force: fn(style: String, text: String) -> String Never! {
     codes: sgr(style)
     if codes.len() == 0 -> return text.copy()
-    esc: String.from_bytes([U8]{27}) ?? ""
+    esc: String.from_bytes([U8]{27}) !! ""
     return "{esc}[{codes}m{text}{esc}[0m"
 }
 
@@ -527,7 +527,7 @@ WinSize: struct {
     __progress_items<T>(items, description, template)
 }
 
-progress: fn(label: String) -[IO, Time.Wait]> IOError! { context.interaction.progress(label)? }
+progress: fn(label: String) -[IO, Time.Wait]> IOError! { context.interaction.progress(label)! }
 
 priv decode_key: fn(raw: [U8], platform: Int) -> Key Never! {
     if platform == 0 || raw.len() == 0 -> return .Unknown
@@ -538,11 +538,11 @@ priv decode_key: fn(raw: [U8], platform: Int) -> Key Never! {
         if b == 127 || b == 8 -> return .Backspace
         if b == 9 -> return .Tab
         if platform == 1 && b >= 1 && b <= 26 {
-            text: String.from_bytes([U8]{U8{b + 96}}) ?? ""
+            text: String.from_bytes([U8]{U8{b + 96}}) !! ""
             return .Ctrl(text.chars()[0])
         }
         if b < 128 {
-            text: String.from_bytes(raw) ?? ""
+            text: String.from_bytes(raw) !! ""
             return .Char(text.chars()[0])
         }
     }
@@ -579,7 +579,7 @@ priv decode_key: fn(raw: [U8], platform: Int) -> Key Never! {
         return .Unknown
     }
     if platform == 2 -> return .Unknown
-    text: String.from_bytes(raw) ?? return .Unknown
+    text: String.from_bytes(raw) !! return .Unknown
     chars: text.chars()
     if chars.len() == 0 -> return .Unknown
     Key.Char(chars[0])
@@ -624,7 +624,7 @@ priv terminal_write_preflight: fn(resource: String) -[IO, Time.Wait]> IOError! {
 }
 
 priv terminal_prompt: fn(text: String, choose: Bool) -[IO, Time.Wait]> IOError! {
-    terminal_write_preflight("stdout")?
+    terminal_write_preflight("stdout")!
     cause: rt.terminal8_write_stdout(text, true)
     if cause != None {
         if choose -> return Err(terminal_other(.Write, Val("stdout"), cause))
@@ -752,13 +752,13 @@ priv sgr: fn(spec: String) -> String {
     ^cur: [U8]{}
     loop b in spec.bytes() {
         if b == (U8{32}) || b == (U8{44}) || b == (U8{59}) {
-            token: ascii_lower(String.from_bytes(cur) ?? "")
+            token: ascii_lower(String.from_bytes(cur) !! "")
             cur = [U8]{}
             code: token_code(token)
             if code.len() > 0 -> parts.push(code)
         } else { cur.push(b) }
     }
-    token: ascii_lower(String.from_bytes(cur) ?? "")
+    token: ascii_lower(String.from_bytes(cur) !! "")
     code: token_code(token)
     if code.len() > 0 -> parts.push(code)
     ^out: ""
@@ -811,7 +811,7 @@ priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end -> return String.from_bytes(out) ?? ""
+        if i >= end -> return String.from_bytes(out) !! ""
         out.push(raw[i])
         i += 1
     }
@@ -832,7 +832,7 @@ priv ascii_lower: fn(text: String) -> String {
         n: b
         if n >= 65 && n <= 90 -> out.push(U8{n + 32}) else -> out.push(b)
     }
-    String.from_bytes(out) ?? text
+    String.from_bytes(out) !! text
 }
 
 priv parse_int: fn(text: String) -> Int? {
@@ -886,20 +886,20 @@ priv stdio_result: fn(cause: String?, operation: IOOperation, resource: String) 
 // So a write never asks for a flush of its own.
 priv stdio_write: fn(text: String, newline: Bool, stderr: Bool) -[IO]> IOError! {
     resource: if stderr -> "stderr" else -> "stdout"
-    stdio_checkpoint(.Write, resource, "IO.Write")?
-    stdio_result(rt.stdio_put_text(text, newline, stderr), .Write, resource)?
+    stdio_checkpoint(.Write, resource, "IO.Write")!
+    stdio_result(rt.stdio_put_text(text, newline, stderr), .Write, resource)!
 }
 
 priv stdio_bytes: fn(bytes: [U8], stderr: Bool) -[IO]> IOError! {
     resource: if stderr -> "stderr" else -> "stdout"
-    stdio_checkpoint(.Write, resource, "IO.Write")?
-    stdio_result(rt.stdio_put_bytes(bytes, stderr), .Write, resource)?
+    stdio_checkpoint(.Write, resource, "IO.Write")!
+    stdio_result(rt.stdio_put_bytes(bytes, stderr), .Write, resource)!
 }
 
 priv stdio_flush: fn(stderr: Bool) -[IO]> IOError! {
     resource: if stderr -> "stderr" else -> "stdout"
-    stdio_checkpoint(.Flush, resource, "IO.Flush")?
-    stdio_result(rt.stdio_flush(stderr), .Flush, resource)?
+    stdio_checkpoint(.Flush, resource, "IO.Flush")!
+    stdio_result(rt.stdio_flush(stderr), .Flush, resource)!
 }
 
 #Test("stdio source tokens retain declared fields and record equality") {
@@ -1063,25 +1063,25 @@ priv TestAgentProvider: struct {
     outer: TestScriptProvider{state: outer_state.copy()}
     inner: TestScriptProvider{state: inner_state.copy()}
     #Context(interaction: outer) {
-        assert_eq(ask("Name: ") ?? panic("ask"), "alice")
-        assert_eq(readline("Alias: ") ?? panic("readline"), "bob")
-        assert_eq(choose("Env:", [String]{"dev", "prod"}) ?? panic("choose"), "prod")
+        assert_eq(ask("Name: ") !! panic("ask"), "alice")
+        assert_eq(readline("Alias: ") !! panic("readline"), "bob")
+        assert_eq(choose("Env:", [String]{"dev", "prod"}) !! panic("choose"), "prod")
         assert(confirm("Deploy?"))
-        assert_eq(secret("Token: ") ?? panic("secret"), "tok-1")
-        assert_eq(input_secret("Backup: ") ?? panic("input_secret"), "tok-2")
-        progress("Uploading") ?? panic("progress")
-        assert_eq(prompt_guided("region", "AWS region", [String]{}) ?? panic("guided ask"), "us-east")
-        assert_eq(prompt_guided("tier", "Release tier", [String]{"stable", "canary"}) ?? panic("guided choose"), "canary")
+        assert_eq(secret("Token: ") !! panic("secret"), "tok-1")
+        assert_eq(input_secret("Backup: ") !! panic("input_secret"), "tok-2")
+        progress("Uploading") !! panic("progress")
+        assert_eq(prompt_guided("region", "AWS region", [String]{}) !! panic("guided ask"), "us-east")
+        assert_eq(prompt_guided("tier", "Release tier", [String]{"stable", "canary"}) !! panic("guided choose"), "canary")
         // Nested #Context shadows the outer provider and restores it on exit.
         #Context(interaction: inner) {
-            assert_eq(ask("Nested: ") ?? panic("nested ask"), "inner-override")
+            assert_eq(ask("Nested: ") !! panic("nested ask"), "inner-override")
             assert(!confirm("Nested confirm?"))
         }
         // Spawned tasks inherit the installed Interaction provider.
         worker: task {
-            ask("Task: ") ?? ""
+            ask("Task: ") !! ""
         }
-        assert_eq(worker.join() ?? panic("join"), "from-task")
+        assert_eq(worker.join() !! panic("join"), "from-task")
     }
     outer_events: outer_state.guard_read().value.events.copy()
     assert_eq(outer_events.len(), 10)
@@ -1119,17 +1119,17 @@ priv TestAgentProvider: struct {
     }}
     agent: TestAgentProvider{state: agent_state.copy()}
     #Context(interaction: agent) {
-        assert_eq(ask("Target host: ") ?? panic("agent ask"), "api.example.internal")
-        assert_eq(choose("Release channel:", [String]{"stable", "canary"}) ?? panic("agent choose"), "canary")
+        assert_eq(ask("Target host: ") !! panic("agent ask"), "api.example.internal")
+        assert_eq(choose("Release channel:", [String]{"stable", "canary"}) !! panic("agent choose"), "canary")
         assert(confirm("Proceed with rollout?"))
-        assert_eq(secret("Deploy key: ") ?? panic("agent secret"), "k-live-99")
-        progress("Rollout 50%") ?? panic("agent progress")
+        assert_eq(secret("Deploy key: ") !! panic("agent secret"), "k-live-99")
+        progress("Rollout 50%") !! panic("agent progress")
         ^guided_service: String?{None}
         if prompt_guided("service", "Service name", [String]{}) == .Val(g) {
             guided_service = Val(g)
         }
         assert_eq(guided_service, Val("billing"))
-        assert_eq(prompt_guided("mode", "Rollout mode", [String]{"rolling", "blue-green"}) ?? panic("agent guided choose"), "blue-green")
+        assert_eq(prompt_guided("mode", "Rollout mode", [String]{"rolling", "blue-green"}) !! panic("agent guided choose"), "blue-green")
     }
     calls: agent_state.guard_read().value.calls.copy()
     assert_eq(calls.len(), 7)

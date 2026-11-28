@@ -21,7 +21,7 @@ status_line: fn(status: String, key: String) -> String {
 // The kind of what descriptor `name` holds: a pipe, socket or file is named
 // by its kind alone, since inode numbers and paths differ between starts.
 descriptor: fn(name: String) -> String {
-    target: files.read_link("/proc/self/fd/{name}") ?? return "{name} closed"
+    target: files.read_link("/proc/self/fd/{name}") !! return "{name} closed"
     if target.starts_with("pipe:") -> return "{name} pipe"
     if target.starts_with("socket:") -> return "{name} socket"
     if target.starts_with("/") -> return "{name} file"
@@ -31,7 +31,7 @@ descriptor: fn(name: String) -> String {
 registration: fn() -> [String] {
     ^lines: [String]{}
     lines.push("arguments {process.args().len()}")
-    all_names: sys.vars() ?? [String]{}
+    all_names: sys.vars() !! [String]{}
     ^names: [String]{}
     loop name in all_names {
         // `jet dev` marks each start it runs with JET_DEV=1 (core.web serves
@@ -41,15 +41,15 @@ registration: fn() -> [String] {
     names.sort()
     loop name in names -> lines.push("set {name}")
     lines.push("passed CASE_MARK={sys.get("CASE_MARK") ?? "unset"}")
-    entries: files.list_dir("/proc/self/fd") ?? [DirEntry]{}
+    entries: files.list_dir("/proc/self/fd") !! [DirEntry]{}
     ^numbers: [Int]{}
     loop entry in entries {
-        number: Int.parse(entry.name) ?? skip
+        number: Int.parse(entry.name) !! skip
         if number > 2 -> numbers.push(number)
     }
     numbers.sort()
     loop number in numbers -> lines.push("descriptor {descriptor("{number}")}")
-    status: files.read("/proc/self/status") ?? ""
+    status: files.read("/proc/self/status") !! ""
     loop key in ["SigBlk", "SigIgn", "SigCgt", "Threads"] -> lines.push(status_line(status, key))
     lines
 }
@@ -57,15 +57,15 @@ registration: fn() -> [String] {
 run: fn() {
     record: registration().join("\n")
     if !files.exists("fresh.reg") {
-        files.write("fresh.reg", record) ?? panic("write fresh.reg")
+        files.write("fresh.reg", record) !! panic("write fresh.reg")
         print("fresh: registered {record.split("\n").to_list().len()} lines")
         return
     }
     ^start: 1
     loop files.exists("dev-{start}.reg") -> start += 1
     label: "dev-{start}"
-    files.write("{label}.reg", record) ?? panic("write {label}.reg")
-    fresh: files.read("fresh.reg") ?? panic("read fresh.reg")
+    files.write("{label}.reg", record) !! panic("write {label}.reg")
+    fresh: files.read("fresh.reg") !! panic("read fresh.reg")
     if record == fresh {
         print("{label} (edition {EDITION}): registration matches the fresh run")
         return

@@ -22,20 +22,20 @@ use {
 // The directory outlives this helper, so it is a `tmpdir`: a `temp_dir` would
 // remove it when its `TempDir` drops at return (#6119).
 pkg_facts_test_dir: fn(label: String) -[FS]> String Never! {
-    files.tmpdir("jet-package-{label}") ?? panic("scratch directory")
+    files.tmpdir("jet-package-{label}") !! panic("scratch directory")
 }
 
 pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Never! {
     path: files.join(dir, relative)
-    files.create_dir_all(pkg_path_parent(path)) ?? panic("parent directory")
-    files.write(path, text) ?? panic("write fixture")
+    files.create_dir_all(pkg_path_parent(path)) !! panic("parent directory")
+    files.write(path, text) !! panic("write fixture")
 }
 
 #Test("parses closed output kinds and selects defaults") {
-    facts: PackageFacts.parse("\nname: \"demo\"\noutputs: {{\n    app: .Executable{{ name: \"app\", entry: run }},\n    check: .Check{{ name: \"check\", entry: check }},\n}}\ndefaults: {{ run: app, test: check }}\n", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("\nname: \"demo\"\noutputs: {{\n    app: .Executable{{ name: \"app\", entry: run }},\n    check: .Check{{ name: \"check\", entry: check }},\n}}\ndefaults: {{ run: app, test: check }}\n", "package.jet") !! panic("parses")
     assert(facts.outputs["app"].kind == OutputKind.Executable)
-    assert_eq((facts.select_output("run", None, None) ?? panic("run")).name, "app")
-    assert_eq((facts.select_output("test", None, None) ?? panic("test")).name, "check")
+    assert_eq((facts.select_output("run", None, None) !! panic("run")).name, "app")
+    assert_eq((facts.select_output("test", None, None) !! panic("test")).name, "check")
 }
 
 // Greenfield: a retired `.{` record head is refused by the parser and the
@@ -54,13 +54,13 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
 
 #Test("loadable library uses ratified field and formats round trip") {
     source: "name: \"skyhawk\"\noutputs: {{ mod: .Library{{ entry: Skyhawk, loadable: true }} }}"
-    facts: PackageFacts.parse(source, "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse(source, "package.jet") !! panic("parses")
     output: facts.outputs["mod"]
     assert_eq(output.entry, Val("Skyhawk"))
     assert(output.is_loadable())
-    formatted: pkg_format_source(source, "package.jet") ?? panic("formats")
+    formatted: pkg_format_source(source, "package.jet") !! panic("formats")
     assert(formatted.contains("loadable: true"))
-    reparsed: PackageFacts.parse(formatted, "package.jet") ?? panic("reparses")
+    reparsed: PackageFacts.parse(formatted, "package.jet") !! panic("reparses")
     assert(reparsed.outputs["mod"] == output)
 }
 
@@ -68,29 +68,29 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
 // gives any top-level function, and the manifest still parses.
 #Test("a build function field formats as a function") {
     source: "\nname: \"a\"\nversion: \"0.1.0\"\n    build: fn(b: Build) {{\n    b.generate(\"a_generated\") {{\n        a_generated: fn() -> String {{ \"a\" }}\n        }}\n    target: b.add_library(\"a\", [\"run.jet\"], [])\n    b.default(target)\n}}\n"
-    formatted: pkg_format_source(source, "package.jet") ?? panic("formats")
+    formatted: pkg_format_source(source, "package.jet") !! panic("formats")
     assert_eq(formatted, "name: \"a\"\nversion: \"0.1.0\"\nbuild: fn(b: Build) {{\n    b.generate(\"a_generated\") {{\n        a_generated: fn() -> String {{ \"a\" }}\n    }}\n    target: b.add_library(\"a\", [\"run.jet\"], [])\n    b.default(target)\n}}\n")
-    assert_eq(pkg_format_source(formatted, "package.jet") ?? panic("formats again"), formatted)
-    _: PackageFacts.parse(formatted, "package.jet") ?? panic("reparses")
+    assert_eq(pkg_format_source(formatted, "package.jet") !! panic("formats again"), formatted)
+    _: PackageFacts.parse(formatted, "package.jet") !! panic("reparses")
 }
 
 // Each comment stays with what it sits by, byte for byte, and a second run
 // changes nothing (#6005).
 #Test("formatting keeps comments with what they sit by") {
     source: "// The demo package.\n\nname:    \"demo\" // the package name\nversion: \"0.1.0\"\noutputs: {{ // every output\n        // the app\n    app: .Executable{{ name: \"app\", entry: run }}, // the app output\n    // nothing after the app\n}}\n"
-    formatted: pkg_format_source(source, "package.jet") ?? panic("formats")
+    formatted: pkg_format_source(source, "package.jet") !! panic("formats")
     assert_eq(formatted, "// The demo package.\n\nname: \"demo\" // the package name\nversion: \"0.1.0\"\noutputs: {{ // every output\n    // the app\n    app: .Executable{{\n        name: \"app\",\n        entry: run,\n    }}, // the app output\n    // nothing after the app\n}}\n")
-    assert_eq(pkg_format_source(formatted, "package.jet") ?? panic("formats again"), formatted)
-    _: PackageFacts.parse(formatted, "package.jet") ?? panic("reparses")
+    assert_eq(pkg_format_source(formatted, "package.jet") !! panic("formats again"), formatted)
+    _: PackageFacts.parse(formatted, "package.jet") !! panic("reparses")
 }
 
 // A comment inside a value that is not a record keeps the value as written;
 // `//` inside a string is text, not a comment.
 #Test("formatting keeps a commented list as written") {
     source: "name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [FS, // files\n    IO] }}\ndescription: \"see https://example.com\"\n"
-    formatted: pkg_format_source(source, "package.jet") ?? panic("formats")
+    formatted: pkg_format_source(source, "package.jet") !! panic("formats")
     assert_eq(formatted, "name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{\n    allow: [FS, // files\n    IO]\n}}\ndescription: \"see https://example.com\"\n")
-    assert_eq(pkg_format_source(formatted, "package.jet") ?? panic("formats again"), formatted)
+    assert_eq(pkg_format_source(formatted, "package.jet") !! panic("formats again"), formatted)
 }
 
 #Test("loadable library requires a boolean") {
@@ -102,12 +102,12 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
 
 #Test("native library keeps binding requests structured") {
     source: "name: \"flightlog\"\noutputs: {{ core: .Library{{ entry: Flightlog, native: true, bindings: [c, python, swift] }} }}"
-    facts: PackageFacts.parse(source, "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse(source, "package.jet") !! panic("parses")
     output: facts.outputs["core"]
     assert(output.is_native())
     assert_eq(output.binding_languages(), [String]{"c", "python", "swift"})
-    formatted: pkg_format_source(source, "package.jet") ?? panic("formats")
-    reparsed: PackageFacts.parse(formatted, "package.jet") ?? panic("reparses")
+    formatted: pkg_format_source(source, "package.jet") !! panic("formats")
+    reparsed: PackageFacts.parse(formatted, "package.jet") !! panic("reparses")
     assert(reparsed.outputs["core"] == output)
 }
 
@@ -120,14 +120,14 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
 
 #Test("semantic digest ignores checkout origins") {
     source: "name: \"demo\"\nversion: \"1.0.0\"\n"
-    left: PackageFacts.parse(source, "/checkout/one/package.jet") ?? panic("left")
-    right: PackageFacts.parse(source, "/checkout/two/package.jet") ?? panic("right")
+    left: PackageFacts.parse(source, "/checkout/one/package.jet") !! panic("left")
+    right: PackageFacts.parse(source, "/checkout/two/package.jet") !! panic("right")
     assert_eq(left.semantic_digest(), right.semantic_digest())
 }
 
 #Test("config composition does not publish paths before success") {
     dir: pkg_facts_test_dir("config-transaction")
-    ^facts: PackageFacts.parse_uncomposed("name: \"demo\"\nconfigs: [first, second]\n", files.join(dir, "package.jet")) ?? panic("parses")
+    ^facts: PackageFacts.parse_uncomposed("name: \"demo\"\nconfigs: [first, second]\n", files.join(dir, "package.jet")) !! panic("parses")
     pkg_facts_test_write(dir, "first.jet", "first: Config{{ version: \"1\" }}\n")
     pkg_facts_test_write(dir, "second.jet", "second: Config{{ version: \"2\" }}\n")
     if facts.compose_configs(dir) == {
@@ -139,7 +139,7 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
 }
 
 #Test("output payload keeps json shapes") {
-    facts: PackageFacts.parse("\nname: \"demo\"\noutputs: {{\n    app: Environment{{ name: \"dev\", tools: [\"a\", \"b\"], services: {{ db: {{ enable: true, ports: [5432] }} }}, secrets: {{ token: \"x\" }} }},\n}}\n", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("\nname: \"demo\"\noutputs: {{\n    app: Environment{{ name: \"dev\", tools: [\"a\", \"b\"], services: {{ db: {{ enable: true, ports: [5432] }} }}, secrets: {{ token: \"x\" }} }},\n}}\n", "package.jet") !! panic("parses")
     payload: if facts.outputs["app"].payload == {
         .Object(fields) -> fields
         .Null | .Bool(_) | .Number(_) | .String(_) | .Array(_) -> panic("output payload must remain an object")
@@ -186,9 +186,9 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
     }) ?? panic("package root")
     assert_eq(facts.version, Val("selected"))
     assert(facts.field_provenance("version").contains(files.join(dir, "one.jet")))
-    resolver: AuthorityResolver.open(dir) ?? panic("resolver")
+    resolver: AuthorityResolver.open(dir) !! panic("resolver")
     ^names: [String]{}
-    loop file in facts.source_files_checked(resolver) ?? panic("source files") {
+    loop file in facts.source_files_checked(resolver) !! panic("source files") {
         names.push(pkg_path_file_name(file.path))
     }
     assert(!names.contains("one.jet"))
@@ -214,9 +214,9 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
 }
 
 #Test("scalar config conflict names both sources and does not mutate") {
-    ^facts: PackageFacts.parse_uncomposed("name: \"demo\"\n", "package.jet") ?? panic("parses")
-    first: ConfigFacts.parse("Config{{ version: \"1\" }}", "configs/one.jet") ?? panic("first")
-    second: ConfigFacts.parse("Config{{ version: \"2\" }}", "configs/two.jet") ?? panic("second")
+    ^facts: PackageFacts.parse_uncomposed("name: \"demo\"\n", "package.jet") !! panic("parses")
+    first: ConfigFacts.parse("Config{{ version: \"1\" }}", "configs/one.jet") !! panic("first")
+    second: ConfigFacts.parse("Config{{ version: \"2\" }}", "configs/two.jet") !! panic("second")
     if facts.compose([ConfigFacts]{first, second}) == {
         .Err(error) -> {
             assert(error == ComposeError.Conflict{field: "version", left_origin: "configs/one.jet", right_origin: "configs/two.jet", left: "1", right: "2"})
@@ -228,10 +228,10 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
 }
 
 #Test("equal scalar config contributors keep ordered provenance") {
-    ^facts: PackageFacts.parse_uncomposed("name: \"demo\"\n", "package.jet") ?? panic("parses")
-    first: ConfigFacts.parse("Config{{ version: \"1\" }}", "configs/one.jet") ?? panic("first")
-    second: ConfigFacts.parse("Config{{ version: \"1\" }}", "configs/two.jet") ?? panic("second")
-    facts.compose([ConfigFacts]{first, second}) ?? panic("equal facts compose")
+    ^facts: PackageFacts.parse_uncomposed("name: \"demo\"\n", "package.jet") !! panic("parses")
+    first: ConfigFacts.parse("Config{{ version: \"1\" }}", "configs/one.jet") !! panic("first")
+    second: ConfigFacts.parse("Config{{ version: \"1\" }}", "configs/two.jet") !! panic("second")
+    facts.compose([ConfigFacts]{first, second}) !! panic("equal facts compose")
     assert_eq(facts.version, Val("1"))
     assert_eq(facts.field_provenance("version"), [String]{"configs/one.jet", "configs/two.jet"})
 }
@@ -239,7 +239,7 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
 #Test("entry path only accepts declared top level function") {
     dir: pkg_facts_test_dir("entry")
     pkg_facts_test_write(dir, "run.jet", "run: fn() {{ print(1) }}\n")
-    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: run }} }}", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: run }} }}", "package.jet") !! panic("parses")
     assert_eq(
         if facts.entry_path(dir, facts.outputs["app"]) == {
             .Ok(found) -> found
@@ -253,7 +253,7 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
     dir: pkg_facts_test_dir("canonical-run-with-output")
     pkg_facts_test_write(dir, "run.jet", "run: fn() {{ print(1) }}\n")
     pkg_facts_test_write(dir, "serve.jet", "serve: fn() {{ print(2) }}\n")
-    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: serve }} }}", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: serve }} }}", "package.jet") !! panic("parses")
     assert_eq(
         if facts.resolve_run_entry(dir) == {
             .Ok(found) -> found
@@ -266,7 +266,7 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
 #Test("output entry override resolves one package function") {
     dir: pkg_facts_test_dir("output-entry-override")
     pkg_facts_test_write(dir, "launch.jet", "launch: fn() {{ print(1) }}\n")
-    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: launch }} }}", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: launch }} }}", "package.jet") !! panic("parses")
     assert_eq(
         if facts.resolve_run_entry(dir) == {
             .Ok(found) -> found
@@ -280,7 +280,7 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
     dir: pkg_facts_test_dir("output-entry-nested-main")
     pkg_facts_test_write(dir, "entry.jet", "use app: \"src/cli/main\"\n")
     pkg_facts_test_write(dir, "src/cli/main.jet", "cli_run: fn() {{}}\nrun: fn() {{ cli_run() }}\n")
-    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: app.cli_run }} }}", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: app.cli_run }} }}", "package.jet") !! panic("parses")
     expected: files.join(dir, "src/cli/main.jet")
     assert_eq(
         if facts.entry_path(dir, facts.outputs["app"]) == {
@@ -289,7 +289,7 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
         },
         Val(expected),
     )
-    resolver: AuthorityResolver.open(dir) ?? panic("resolver")
+    resolver: AuthorityResolver.open(dir) !! panic("resolver")
     checked: (if facts.resolve_run_entry_checked(resolver) == {
         .Ok(found) -> found
         .Err(error) -> panic("run entry")
@@ -304,7 +304,7 @@ pkg_facts_test_write: fn(dir: String, relative: String, text: String) -[FS]> Nev
     pkg_facts_test_write(dir, "runner.jet", "use bridge: \"bridge\"\n")
     pkg_facts_test_write(dir, "bridge.jet", "use app: \"src/cli/main\"\n")
     pkg_facts_test_write(dir, "src/cli/main.jet", "cli_run: fn() {{}}\n")
-    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: app.cli_run }} }}", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: app.cli_run }} }}", "package.jet") !! panic("parses")
     assert_eq(
         if facts.entry_path(dir, facts.outputs["app"]) == {
             .Ok(found) -> found
@@ -319,7 +319,7 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
     dir: pkg_facts_test_dir(label)
     pkg_facts_test_write(dir, "entry.jet", entry_source)
     loop fixture in extra -> pkg_facts_test_write(dir, fixture.key, fixture.value)
-    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: app.cli_run }} }}", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: app.cli_run }} }}", "package.jet") !! panic("parses")
     if facts.resolve_run_entry(dir) == {
         .Err(error) -> { assert(error.message.contains("no unique source entry")) }
         .Ok(_) -> panic("an unresolvable nested entry must fail closed")
@@ -342,9 +342,9 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
 #Test("public entry selector run prefers run.jet and never migrates main.jet") {
     dir: pkg_facts_test_dir("canonical-run")
     pkg_facts_test_write(dir, "main.jet", "run: fn() {{ print(1) }}\n")
-    facts: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\noutputs: {{ app: .Executable{{ entry: run }} }}", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\noutputs: {{ app: .Executable{{ entry: run }} }}", "package.jet") !! panic("parses")
     run_path: files.join(dir, "run.jet")
-    assert_eq((facts.select_output("run", Val("app"), None) ?? panic("select")).name, "app")
+    assert_eq((facts.select_output("run", Val("app"), None) !! panic("select")).name, "app")
     if facts.resolve_run_entry(dir) == {
         .Err(error) -> { assert(error.message.contains("no unique source entry")) }
         .Ok(_) -> panic("main.jet is not the `run` entry")
@@ -355,7 +355,7 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
 
     pkg_facts_test_write(dir, "run.jet", "run: fn() {{ print(2) }}\n")
     pkg_facts_test_write(dir, "other.jet", "run: fn() {{ print(3) }}\n")
-    assert_eq((facts.select_output("run", Val("app"), None) ?? panic("select")).name, "app")
+    assert_eq((facts.select_output("run", Val("app"), None) !! panic("select")).name, "app")
     assert_eq(
         if facts.resolve_run_entry(dir) == {
             .Ok(found) -> found
@@ -371,7 +371,7 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
         Val(run_path),
     )
 
-    assert_eq((facts.select_output("run", None, None) ?? panic("select")).name, "app")
+    assert_eq((facts.select_output("run", None, None) !! panic("select")).name, "app")
     assert_eq(
         if facts.resolve_run_entry(dir) == {
             .Ok(found) -> found
@@ -385,7 +385,7 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
     dir: pkg_facts_test_dir("entry-ambiguous")
     pkg_facts_test_write(dir, "one.jet", "run: fn() {{ print(1) }}\n")
     pkg_facts_test_write(dir, "two.jet", "run: fn() {{ print(2) }}\n")
-    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: run }} }}", "package.jet") ?? panic("parses")
+    facts: PackageFacts.parse("name: \"demo\"\noutputs: {{ app: .Executable{{ entry: run }} }}", "package.jet") !! panic("parses")
     if facts.resolve_run_entry(dir) == {
         .Err(error) -> {
             assert(error.message.contains("package.jet"))
@@ -401,7 +401,7 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
         .Ok(found) -> found
         .Err(error) -> panic("parses")
     }) ?? panic("leading inline Package should be found")
-    file_facts: PackageFacts.parse("name: \"inline-demo\"\nversion: \"1.2.3\"\n", "package.jet") ?? panic("file facts")
+    file_facts: PackageFacts.parse("name: \"inline-demo\"\nversion: \"1.2.3\"\n", "package.jet") !! panic("file facts")
     assert_eq(inline.facts.semantic_digest(), file_facts.semantic_digest())
     assert_eq(inline.facts.name, "inline-demo")
     assert_eq(inline.facts.version, Val("1.2.3"))
@@ -413,7 +413,7 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
 // formatter, the build entry and the semantic digest all see them.
 #Test("package header markers are kept beside the fields") {
     source: "// app\n#Traced\n#tools.Audit(level: 2, name: \"x\")\nname: \"demo\"\n"
-    facts: PackageFacts.parse(source, "package.jet") ?? panic("parses: {err}")
+    facts: PackageFacts.parse(source, "package.jet") !! panic("parses: {err}")
     assert_eq(facts.name, "demo")
     assert_eq(facts.markers.len(), 2)
     assert_eq(facts.markers[0].name, "Traced")
@@ -424,7 +424,7 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
     assert_eq(facts.markers[1].args, "level: 2, name: \"x\"")
     // The Jet parser reads each marker alone, at its own offsets.
     assert_eq(pkg_package_marker_source(source, facts.markers[1]), "      \n       \n#tools.Audit(level: 2, name: \"x\")")
-    plain: PackageFacts.parse("name: \"demo\"\n", "package.jet") ?? panic("plain parses")
+    plain: PackageFacts.parse("name: \"demo\"\n", "package.jet") !! panic("plain parses")
     assert(plain.markers.len() == 0)
     assert(facts.semantic_digest() != plain.semantic_digest())
 }
@@ -445,9 +445,9 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
 
 #Test("formatter and build entry keep package markers") {
     source: "#Traced\n#Audit( level: 2 )\nname:  \"demo\"\n"
-    formatted: pkg_format_source(source, "package.jet") ?? panic("formats: {err}")
+    formatted: pkg_format_source(source, "package.jet") !! panic("formats: {err}")
     assert_eq(formatted, "#Traced\n#Audit(level: 2)\nname: \"demo\"\n")
-    reparsed: PackageFacts.parse(formatted, "package.jet") ?? panic("reparses")
+    reparsed: PackageFacts.parse(formatted, "package.jet") !! panic("reparses")
     assert_eq(reparsed.markers.len(), 2)
     with_build: "#Traced\nname: \"demo\"\nbuild: fn(b: Build) {{}}\n"
     entry: pkg_build_entry_source(with_build) ?? panic("the build entry stays")
@@ -458,15 +458,15 @@ pkg_facts_assert_nested_entry_rejected: fn(label: String, entry_source: String, 
 
 #Test("the comments above the header markers stay above them") {
     source: "// The package.\n// Two lines.\n\n#Traced\nname: \"demo\" // the name\n"
-    formatted: pkg_format_source(source, "package.jet") ?? panic("formats: {err}")
+    formatted: pkg_format_source(source, "package.jet") !! panic("formats: {err}")
     assert_eq(formatted, source)
-    assert_eq(pkg_format_source(formatted, "package.jet") ?? panic("reformats: {err}"), formatted)
+    assert_eq(pkg_format_source(formatted, "package.jet") !! panic("reformats: {err}"), formatted)
     tight: "// The package.\n#Traced\n// Before the fields.\nname: \"demo\"\n"
-    assert_eq(pkg_format_source(tight, "package.jet") ?? panic("formats: {err}"), tight)
+    assert_eq(pkg_format_source(tight, "package.jet") !! panic("formats: {err}"), tight)
 }
 
 #Test("parses top-first layers list, grouped layers, and bootstrap records") {
-    list_facts: PackageFacts.parse("name: \"demo\"\nlayers: [ui, app, domain, storage]\n", "package.jet") ?? panic("list layers parse: {err}")
+    list_facts: PackageFacts.parse("name: \"demo\"\nlayers: [ui, app, domain, storage]\n", "package.jet") !! panic("list layers parse: {err}")
     assert_eq(list_facts.layers.len(), 4)
     assert_eq(list_facts.layers[0].name, "ui")
     assert_eq(list_facts.layers[0].modules, [String]{"ui"})
@@ -479,7 +479,7 @@ layers: [
     prelude: ["core.prelude", "core.mem"],
 ]
 `
-    grouped_facts: PackageFacts.parse(grouped, "package.jet") ?? panic("grouped layers parse: {err}")
+    grouped_facts: PackageFacts.parse(grouped, "package.jet") !! panic("grouped layers parse: {err}")
     assert_eq(grouped_facts.layers.len(), 2)
     assert_eq(grouped_facts.layers[0].name, "services")
     assert_eq(grouped_facts.layers[0].modules, [String]{"core.http", "core.web"})
@@ -492,7 +492,7 @@ layers: {
     ui: ["ui"]
 }
 `
-    legacy_facts: PackageFacts.parse(legacy, "package.jet") ?? panic("legacy layers parse: {err}")
+    legacy_facts: PackageFacts.parse(legacy, "package.jet") !! panic("legacy layers parse: {err}")
     assert_eq(legacy_facts.layers.len(), 2)
     assert_eq(legacy_facts.layers[0].name, "ui")
     assert_eq(legacy_facts.layers[1].name, "storage")

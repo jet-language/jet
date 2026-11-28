@@ -163,7 +163,7 @@ word_byte: fn(code: Int) -> Bool Never! {
 name_start_byte: fn(code: Int) -> Bool Never! { lower_byte(code) || upper_byte(code) || code == 95 }
 
 byte_text: fn(bytes: [U8], start: Int, end: Int) -> String Never! {
-    String.from_bytes(bytes.slice(start, end)) ?? ""
+    String.from_bytes(bytes.slice(start, end)) !! ""
 }
 
 code_at: fn(bytes: [U8], at: Int) -> Int Never! { Int{bytes[at]} }
@@ -520,7 +520,7 @@ payload_slot: fn(bytes: [U8], open: Int, body_end: Int) -> String Never! {
     loop byte in bytes.slice(open + 1, close) {
         if !space_byte(Int{byte}) -> kept.push(byte)
     }
-    String.from_bytes(kept) ?? ""
+    String.from_bytes(kept) !! ""
 }
 
 // Whether a Core.rows list can carry `payload`: one unlabeled slot whose type
@@ -1014,7 +1014,7 @@ upper_snake: fn(name: String) -> String Never! {
         }
         out.push(byte)
     }
-    (String.from_bytes(out) ?? "").to_upper()
+    (String.from_bytes(out) !! "").to_upper()
 }
 
 // Whether `payload` (white space dropped) is one slot a single word holds: no
@@ -1164,30 +1164,30 @@ core_rows_main: fn(args: [String]) -[FS]> String CoreRowsError! {
     if args.len() > 1 || (mode != "--check" && mode != "--write") {
         return Err(rows_fail("usage: jet Tools/Agent/CoreRows.jet [--check|--write]"))
     }
-    skeleton_text: files.read(UNITS_PATH) ?? return Err(rows_fail("cannot read {UNITS_PATH}: {err}"))
-    intrinsics_text: files.read(INTRINSICS_PATH) ?? return Err(rows_fail("cannot read {INTRINSICS_PATH}: {err}"))
-    parts_text: files.read(PARTS_PATH) ?? return Err(rows_fail("cannot read {PARTS_PATH}: {err}"))
-    skeleton: skeleton_rows(skeleton_text) ?? return Err(err)
+    skeleton_text: files.read(UNITS_PATH) !! return Err(rows_fail("cannot read {UNITS_PATH}: {err}"))
+    intrinsics_text: files.read(INTRINSICS_PATH) !! return Err(rows_fail("cannot read {INTRINSICS_PATH}: {err}"))
+    parts_text: files.read(PARTS_PATH) !! return Err(rows_fail("cannot read {PARTS_PATH}: {err}"))
+    skeleton: skeleton_rows(skeleton_text) !! return Err(err)
     parts: source_parts(parts_text)
     ^texts: [String:String]{}
     loop unit in skeleton.units {
         loop path in unit_paths(unit, parts) {
             if texts.has_key(path) -> skip
-            texts[path.copy()] = files.read(path) ?? return Err(rows_fail("cannot read {path}, a source of {unit.name}: {err}"))
+            texts[path.copy()] = files.read(path) !! return Err(rows_fail("cannot read {path}, a source of {unit.name}: {err}"))
         }
     }
-    rows: core_rows_text(skeleton, intrinsic_rows(intrinsics_text), parts, texts) ?? return Err(err)
+    rows: core_rows_text(skeleton, intrinsic_rows(intrinsics_text), parts, texts) !! return Err(err)
     undeclared: intrinsic_type_problems(intrinsics_text, rows)
     if undeclared.len() > 0 -> return Err(rows_fail(undeclared.join("\n")))
     ordinals: ordinal_text(ORDINAL_ENUMS, texts)
     if ordinals.problems.len() > 0 {
         return Err(rows_fail("{ORDINALS_PATH}: ORDINAL_ENUMS lists enums no declaration numbers:\n{ordinals.problems.join("\n")}"))
     }
-    traits: core_traits_text(texts, intrinsics_text, rows) ?? return Err(err)
-    written: files.read(ROWS_PATH) ?? ""
+    traits: core_traits_text(texts, intrinsics_text, rows) !! return Err(err)
+    written: files.read(ROWS_PATH) !! ""
     rows_stale: written != rows
-    ordinals_stale: (files.read(ORDINALS_PATH) ?? "") != ordinals.text
-    traits_stale: (files.read(TRAITS_PATH) ?? "") != traits
+    ordinals_stale: (files.read(ORDINALS_PATH) !! "") != ordinals.text
+    traits_stale: (files.read(TRAITS_PATH) !! "") != traits
     if (rows_stale || ordinals_stale || traits_stale) && mode == "--check" {
         ^problems: if rows_stale -> drift_lines(written, rows) else -> [String]{}
         if ordinals_stale -> problems.push("{ORDINALS_PATH}: an enum's ordinals differ from its declaration")
@@ -1195,13 +1195,13 @@ core_rows_main: fn(args: [String]) -[FS]> String CoreRowsError! {
         return Err(rows_fail("{problems.join("\n")}\nrun jet Tools/Agent/CoreRows.jet --write"))
     }
     if rows_stale {
-        files.write(ROWS_PATH, rows) ?? return Err(rows_fail("cannot write {ROWS_PATH}: {err}"))
+        files.write(ROWS_PATH, rows) !! return Err(rows_fail("cannot write {ROWS_PATH}: {err}"))
     }
     if ordinals_stale {
-        files.write(ORDINALS_PATH, ordinals.text) ?? return Err(rows_fail("cannot write {ORDINALS_PATH}: {err}"))
+        files.write(ORDINALS_PATH, ordinals.text) !! return Err(rows_fail("cannot write {ORDINALS_PATH}: {err}"))
     }
     if traits_stale {
-        files.write(TRAITS_PATH, traits) ?? return Err(rows_fail("cannot write {TRAITS_PATH}: {err}"))
+        files.write(TRAITS_PATH, traits) !! return Err(rows_fail("cannot write {TRAITS_PATH}: {err}"))
     }
     if rows_stale || ordinals_stale || traits_stale {
         return Ok("core rows written ({ROWS_PATH} {if rows_stale -> "rewritten" else -> "unchanged"}, enum ordinals {if ordinals_stale -> "rewritten" else -> "unchanged"}, {TRAITS_PATH} {if traits_stale -> "rewritten" else -> "unchanged"})")
@@ -1209,7 +1209,7 @@ core_rows_main: fn(args: [String]) -[FS]> String CoreRowsError! {
     Ok("core rows check passed ({skeleton.units.len()} modules from {texts.len()} Core sources, {ORDINAL_ENUMS.len()} enum ordinal sets)")
 }
 
-run: fn() { print(core_rows_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(core_rows_main(process.args()) !! process.fail(1, err.message)) }
 
 #Test("a source's declarations are its column-0 names with their attributes") {
     text: "// Mode: enum {{ Wrong }}\n#Error\n/// doc\npub Mode: enum {{\n    Fast,\n}}\npriv helper: fn() {{}}\n#Test(faults: [FS.Read]) probe: fn() {{}}\n#[Codable, Error]\nWire: struct<T, U> {{}}\nI8: Signed<8>\nRNG: random.RNG\nlimit: Int{{3}}\n    inner: fn() {{}}\nuse {{\n}}\npackage: {{\n}}\n"
@@ -1249,22 +1249,22 @@ run: fn() { print(core_rows_main(process.args()) ?? process.fail(1, err.message)
     texts["Core/Demo/Demo.jet"] = "Exact: struct {{\n    negative: Bool,\n    scale: Int,\n\n    to_text: fn(self) -> String {{ text() }}\n\n    impl Add {{\n        add: fn(self, rhs: Exact) -> Exact {{ self }}\n    }}\n\n    impl Div {{\n        div: fn(self, rhs: Exact) -> Ratio {{ ratio() }}\n    }}\n}}\nRatio: struct {{\n    num: Int,\n    impl Display {{\n        display: fn(self) -> String {{ text() }}\n    }}\n}}\nWave: struct {{\n    amp: Float,\n}}\n"
     texts["Core/Demo/Show.jet"] = "impl Wave.Display {{\n    display: fn(self) -> String {{ text() }}\n}}\nimpl_probe: fn() {{}}\n"
     rows: "module core.demo exports {{ Exact, Ratio, Wave }} types {{ Exact:plain, Ratio:plain, Wave:plain }} depends_on []\n"
-    traits: core_traits_text(texts, "precise_types {{ Exact, Ratio, Wave }}\n", rows) ?? panic(err.message)
+    traits: core_traits_text(texts, "precise_types {{ Exact, Ratio, Wave }}\n", rows) !! panic(err.message)
     assert(traits.contains("\ndisplay_types {{ Ratio, Wave }}\nprecise_type Exact exact {{ Add, Div:Ratio }}\nprecise_type Ratio exact {{ Display }}\nprecise_type Wave inexact {{ Display }}\n"))
     assert(traits.starts_with(TRAITS_HEADER[0]))
-    missing: core_traits_text(texts, "precise_types {{ Money }}\n", rows) ?? "refused"
+    missing: core_traits_text(texts, "precise_types {{ Money }}\n", rows) !! "refused"
     assert_eq(missing, "refused")
 }
 
 #Test("a module line is the module's declarations, then its intrinsic names") {
-    skeleton: skeleton_rows("// skeleton\nbootstrap Syntax depends_on []\nsource_module core.demo path Core/Demo/Demo.jet alias demo types {{ Mode }}\nmodule core.other\nsource_module core.files path Core/Files/Files.jet alias files\nformat_row JSON core.encoding.json JSON\n") ?? panic(err.message)
+    skeleton: skeleton_rows("// skeleton\nbootstrap Syntax depends_on []\nsource_module core.demo path Core/Demo/Demo.jet alias demo types {{ Mode }}\nmodule core.other\nsource_module core.files path Core/Files/Files.jet alias files\nformat_row JSON core.encoding.json JSON\n") !! panic(err.message)
     parts: source_parts("# module\towner\tpath\talias\n__core_demo_part\tcore.demo\tCore/Demo/Part.jet\t__core_demo_part\t\t\n")
     intrinsics: intrinsic_rows("checker_typed core.demo {{ Typed }}\nmodule core.demo exports {{ go }} types {{ Kind, Wire:plain }}\nmodule core.files exports {{ }} types {{ Wire:plain }}\n")
     ^texts: [String:String]{}
     texts["Core/Demo/Demo.jet"] = "use {{\n    files: core.files\n    core.other.[x]\n}}\n#Error\nMode: enum {{\n    Fast,\n    Slow,\n}}\npriv hidden: fn() {{}}\nrun: fn() {{}}\nTyped: struct {{}}\n"
     texts["Core/Demo/Part.jet"] = "use core.demo\nKind: enum {{\n    One,\n}}\n"
     texts["Core/Files/Files.jet"] = "use __core_demo_part\nWire: enum {{\n    On,\n}}\n"
-    rows: core_rows_text(skeleton, intrinsics, parts, texts) ?? panic(err.message)
+    rows: core_rows_text(skeleton, intrinsics, parts, texts) !! panic(err.message)
     assert(rows.contains("\nbootstrap Syntax depends_on []\n"))
     assert(rows.contains("\nerror_types {{ Mode }}\n"))
     assert(rows.contains("\nmodule core.demo exports {{ Mode, run, go }} types {{ Mode:plain(Fast|Slow), Kind:plain(One), Wire:plain }} depends_on [core.files, core.other]\nsource_module core.demo path Core/Demo/Demo.jet alias demo owns {{ run }} types {{ Mode }}\n"))
@@ -1316,6 +1316,6 @@ run: fn() { print(core_rows_main(process.args()) ?? process.fail(1, err.message)
 }
 
 #Test("Core.rows and CoreEnumABI.jet are what the Core declarations give") {
-    passed: core_rows_main([String]{"--check"}) ?? panic(err.message)
+    passed: core_rows_main([String]{"--check"}) !! panic(err.message)
     assert(passed.starts_with("core rows check passed"))
 }

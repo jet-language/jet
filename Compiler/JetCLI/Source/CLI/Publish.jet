@@ -130,7 +130,7 @@ jet_cli_yank_plan: fn(jet_argv: [String], color: Bool) -> JetCLIPlan Never! {
 
 // The package root at or above the working directory.
 jet_cli_publish_root: fn() -[FS, Env]> String? Never! {
-    jet_cli_inspect_package_root(publish_files.cwd() ?? ".")
+    jet_cli_inspect_package_root(publish_files.cwd() !! ".")
 }
 
 jet_cli_publish_no_root: fn(command: String) -> JetDriverVerbOutput Never! {
@@ -147,7 +147,7 @@ jet_cli_publish_missing: fn(error: IOError) -> Bool Never! {
 // `git status --porcelain` lines; empty when clean, or when the root is not
 // a git work tree (or git is absent), so a non-git project is not broken.
 jet_cli_publish_dirty_files: fn(root: String) -[Env, Exec, Time.Wait]> [String] Never! {
-    status: publish_process.cmd([String]{"git", "status", "--porcelain"}).cwd(root).stdout(.Capture).stderr(.Capture).run() ?? return [String]{}
+    status: publish_process.cmd([String]{"git", "status", "--porcelain"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return [String]{}
     if !status.success -> return [String]{}
     ^dirty: [String]{}
     loop line in status.output.lines() {
@@ -174,7 +174,7 @@ jet_cli_publish_has_metadata_chain: fn(repo: String) -[FS]> Bool Never! {
         }
     }
     if info.is_symlink || !info.is_dir -> return true
-    entries: publish_files.list_dir(metadata) ?? return true
+    entries: publish_files.list_dir(metadata) !! return true
     entries.len() > 0
 }
 
@@ -190,11 +190,11 @@ jet_cli_publish_hashes: fn(root: String, name: String) -[FS, Env]> {content_hash
             if package.name != name && !is_root -> skip
             if package.fingerprint == "" -> break
             recorded: package.content_hash ?? ""
-            content_hash: if recorded != "" -> recorded else -> publication_registry_artifact_hash(root) ?? foundation_tree_hash(root)
+            content_hash: if recorded != "" -> recorded else -> publication_registry_artifact_hash(root) !! foundation_tree_hash(root)
             return {content_hash: content_hash, fingerprint: package.fingerprint}
         }
     }
-    content_hash: publication_registry_artifact_hash(root) ?? foundation_tree_hash(root)
+    content_hash: publication_registry_artifact_hash(root) !! foundation_tree_hash(root)
     {content_hash: content_hash, fingerprint: pkg_lock_compute_fingerprint(content_hash, [String]{}, "")}
 }
 
@@ -202,7 +202,7 @@ jet_cli_publish_hashes: fn(root: String, name: String) -[FS, Env]> {content_hash
 jet_cli_publish_self: fn(root: String, args: [String]) -[Env, Exec, Time.Wait]> {success: Bool, code: Int, stdout: String, stderr: String}? Never! {
     ^argv: [String]{publish_sys.executable()}
     loop arg in args -> argv.push(arg.copy())
-    ran: publish_process.cmd(argv).cwd(root).stdout(.Capture).stderr(.Capture).run() ?? return None
+    ran: publish_process.cmd(argv).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return None
     Val({success: ran.success, code: ran.code, stdout: ran.output, stderr: ran.errors})
 }
 
@@ -372,14 +372,14 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     // registry copy is the baseline, never the local cache, so clearing
     // `.jet/` cannot wave a breaking change through.
     if !quiet -> log.out("[3/3] Checking public API ...")
-    public_api: jet_cli_publish_public_api(root, entry, name, color) ?? JetCLIPublishAPI{rows: [PublicAPIItem]{}, refusal: "The compile stopped before sema produced the package's public API\n"}
+    public_api: jet_cli_publish_public_api(root, entry, name, color) !! JetCLIPublishAPI{rows: [PublicAPIItem]{}, refusal: "The compile stopped before sema produced the package's public API\n"}
     if public_api.refusal != "" {
         log.error("E2104", "the public API snapshot needs a package that compiles; `jet check` must pass before publishing")
         log.err(public_api.refusal)
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     api: public_api.rows
-    source_repo: publication_ensure_index_clone(registry) ?? {
+    source_repo: publication_ensure_index_clone(registry) !! {
         log.render(err.diagnostic)
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
@@ -396,7 +396,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
             return log.finish(JET_DRIVER_EXIT_USER_ERROR)
         }
     }
-    released: publication_read_entries(source_repo, name) ?? {
+    released: publication_read_entries(source_repo, name) !! {
         log.render(publication_e2607("registry index", "{err}"))
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
@@ -451,12 +451,12 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     }
 
     hashes: jet_cli_publish_hashes(root, name)
-    checkout: publication_prepare_publish_checkout(registry) ?? {
+    checkout: publication_prepare_publish_checkout(registry) !! {
         log.render(err.diagnostic)
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     repo: checkout.path
-    existing_entries: publication_read_entries(repo, name) ?? return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err}"))
+    existing_entries: publication_read_entries(repo, name) !! return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err}"))
     // The version check runs on the fresh checkout too: a concurrent publisher may land
     // this version between the source-clone check above and this checkout.
     loop published in existing_entries {
@@ -467,7 +467,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
 
     // #1912: name policy before signing, staging or index mutation; a
     // warning is visible and non-blocking, a block refuses.
-    existing_names: publication_package_names(repo) ?? return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err}"))
+    existing_names: publication_package_names(repo) !! return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err}"))
     name_policy: publication_assess_name(name, existing_names)
     if publication_name_diagnostic(name_policy, name) == .Val(diagnostic) {
         if publication_name_is_blocked(name_policy) {
@@ -491,7 +491,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
                 log.out("    `jet registry key backup` writes this to {generated_seed} — losing it means losing your ability to publish signed updates.")
             }
             seed_path: publication_key_paths(registry.name).seed_path
-            signature = publication_sign(seed_path, hashes.content_hash) ?? return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
+            signature = publication_sign(seed_path, hashes.content_hash) !! return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
             local_public_key: publication_read_public_key(registry.name) ?? ""
             pinned: publication_pinned_public_key(existing_entries) ?? ""
             public_key = if pinned != "" && pinned == local_public_key.trim() -> "" else -> local_public_key
@@ -517,8 +517,8 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         }
     }
 
-    artifact: publication_artifact_path(repo, name, version) ?? return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry artifact path: {err}")
-    index: publication_index_entry_path(repo, name) ?? return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err}")
+    artifact: publication_artifact_path(repo, name, version) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry artifact path: {err}")
+    index: publication_index_entry_path(repo, name) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err}")
     ^paths: [String]{artifact, index}
     if publication_publish_artifact(repo, root, name, version, hashes.content_hash) == .Err(error) {
         return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry source artifact", "{error}"))
@@ -543,7 +543,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     // A keyless first publish has no metadata chain to
     // refresh; an established registry still fails closed without its root key.
     if !no_sign || jet_cli_publish_has_metadata_chain(repo) {
-        metadata: publication_refresh_registry_metadata(repo, registry.name) ?? return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
+        metadata: publication_refresh_registry_metadata(repo, registry.name) !! return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
         loop path in metadata.paths -> paths.push(path)
     }
     if publication_push_index(registry, repo, "publish {name} {version}", paths, Val(entry_record)) == .Err(error) {
@@ -578,7 +578,7 @@ JetCLIPublishAPI: struct {
 }
 
 jet_cli_publish_public_api: fn(root: String, entry: String, package: String, color: Bool) -> JetCLIPublishAPI {
-    compiled: jet_cli_compile_file(entry, color, None, JetDriverCompileMode.Doc)?
+    compiled: jet_cli_compile_file(entry, color, None, JetDriverCompileMode.Doc)!
     if compiled == {
         .Refused(refusal) -> JetCLIPublishAPI{rows: [PublicAPIItem]{}, refusal: refusal.stderr.copy()}
         .Compiled(result, snapshot) -> {
@@ -595,12 +595,12 @@ jet_cli_publish_public_api: fn(root: String, entry: String, package: String, col
 // exports` prints: the rows of every checked module that lives in the package
 // at `root` (not under `.jet/`, not a dependency), canonically ordered.
 jet_cli_public_api_rows: fn(modules: [JetDriverDocModule], root: String, entry: String, package: String) -> [PublicAPIItem] {
-    package_root: publish_files.realpath(root) ?? root
+    package_root: publish_files.realpath(root) !! root
     managed: publish_files.join(package_root, ".jet")
-    entry_path: publish_files.realpath(entry) ?? entry
+    entry_path: publish_files.realpath(entry) !! entry
     ^rows: [PublicAPIItem]{}
     loop doc in modules {
-        path: publish_files.realpath(doc.physical_path) ?? doc.physical_path
+        path: publish_files.realpath(doc.physical_path) !! doc.physical_path
         if !path.starts_with("{package_root}/") || path.starts_with("{managed}/") -> skip
         module_name: if doc.module_name == "" -> doc.alias else -> doc.module_name
         is_entry: path == entry_path
@@ -634,7 +634,7 @@ jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec
         log.error("E2105", "registry root-key pin is unavailable: {error}")
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
-    checkout: publication_prepare_publish_checkout(registry) ?? {
+    checkout: publication_prepare_publish_checkout(registry) !! {
         log.render(err.diagnostic)
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
@@ -655,8 +655,8 @@ jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec
             return jet_cli_publish_checkout_error(log, checkout, "E2105", "couldn't read the yanked registry entry: {error}")
         }
     }
-    index: publication_index_entry_path(repo, name) ?? return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err}")
-    metadata: publication_refresh_registry_metadata(repo, registry.name) ?? return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
+    index: publication_index_entry_path(repo, name) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err}")
+    metadata: publication_refresh_registry_metadata(repo, registry.name) !! return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
     ^paths: [String]{index}
     loop path in metadata.paths -> paths.push(path)
     if publication_push_index(registry, repo, "yank {name} {version}", paths, Val(yanked)) == .Err(error) {

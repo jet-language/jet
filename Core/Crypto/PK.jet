@@ -286,8 +286,8 @@ pk_verify: fn(ctx: ^PKContext, md: hashes.Md?, hash: [U8], sig: [U8]) PKError! {
     own: ctx.kind ?? return Err(.BadInput)
     if hash.len() == 0 -> return Err(.BadInput)
     if own == {
-        .RSA -> rsa_verify_wrap(^ctx.rsa, md, hash, sig)?
-        .ECKey | .ECDSA -> ecdsa_verify_wrap(ctx.ec, hash, sig)?
+        .RSA -> rsa_verify_wrap(^ctx.rsa, md, hash, sig)!
+        .ECKey | .ECDSA -> ecdsa_verify_wrap(ctx.ec, hash, sig)!
         .ECKeyDH | .RSAAlt | .RSASSAPSS | .Opaque -> return Err(.TypeMismatch)
     }
 }
@@ -297,7 +297,7 @@ rsa_verify_wrap: fn(key: ^rsa.RSAContext, md: hashes.Md?, hash: [U8], sig: [U8])
     if md == None && hash.len() > 0xFFFFFFFF -> return Err(.BadInput)
     rsa_len: key.len
     if sig.len() < rsa_len -> return Err(.RSA(.VerifyFailed))
-    rsa.rsa_pkcs1_verify(^key, md, hash, cipher.bytes_of(sig, 0, rsa_len)) ?? return Err(.RSA(err))
+    rsa.rsa_pkcs1_verify(^key, md, hash, cipher.bytes_of(sig, 0, rsa_len)) !! return Err(.RSA(err))
     if sig.len() > rsa_len -> return Err(.SigLenMismatch)
 }
 
@@ -325,7 +325,7 @@ pk_verify_ext: fn(kind: oids.PKType, options: PSSOptions?, ctx: ^PKContext, md: 
             len: pk_get_len(ctx)
             if sig.len() < len -> return Err(.RSA(.VerifyFailed))
             rsa_len: ctx.rsa.len
-            rsa.rsa_rsassa_pss_verify_ext(^ctx.rsa, md, hash, opts.mgf1_hash_id, opts.expected_salt_len, cipher.bytes_of(sig, 0, rsa_len)) ?? return Err(.RSA(err))
+            rsa.rsa_rsassa_pss_verify_ext(^ctx.rsa, md, hash, opts.mgf1_hash_id, opts.expected_salt_len, cipher.bytes_of(sig, 0, rsa_len)) !! return Err(.RSA(err))
             if sig.len() > len -> return Err(.SigLenMismatch)
         }
         .RSA | .ECKey | .ECKeyDH | .ECDSA | .RSAAlt | .Opaque -> {
@@ -333,7 +333,7 @@ pk_verify_ext: fn(kind: oids.PKType, options: PSSOptions?, ctx: ^PKContext, md: 
                 .Val(_) -> return Err(.BadInput)
                 .None -> {}
             }
-            pk_verify(^ctx, md, hash, sig)?
+            pk_verify(^ctx, md, hash, sig)!
         }
     }
 }
@@ -355,7 +355,7 @@ pk_sign: fn<R: RNG>(ctx: ^PKContext, md: hashes.Md?, hash: [U8], sig_size: Int, 
 rsa_sign_wrap: fn<R: RNG>(key: ^rsa.RSAContext, md: hashes.Md?, hash: [U8], sig_size: Int, rng: ^R) -> [U8] PKError! {
     if md == None && hash.len() > 0xFFFFFFFF -> return Err(.BadInput)
     if sig_size < key.len -> return Err(.BufferTooSmall)
-    sig: rsa.rsa_pkcs1_sign(^key, ^rng, md, hash) ?? return Err(.RSA(err))
+    sig: rsa.rsa_pkcs1_sign(^key, ^rng, md, hash) !! return Err(.RSA(err))
     Ok(sig)
 }
 
@@ -363,7 +363,7 @@ rsa_sign_wrap: fn<R: RNG>(key: ^rsa.RSAContext, md: hashes.Md?, hash: [U8], sig_
 // MD_NONE with ECP_BAD_INPUT_DATA.
 ecdsa_sign_wrap: fn<R: RNG>(key: ecp.Keypair, md: hashes.Md?, hash: [U8], sig_size: Int, rng: ^R) -> [U8] PKError! {
     digest: md ?? return Err(.ECDSA(.Ecp(.BadInput)))
-    sig: ecdsa.ecdsa_write_signature(key, digest, hash, sig_size, ^rng) ?? return Err(.ECDSA(err))
+    sig: ecdsa.ecdsa_write_signature(key, digest, hash, sig_size, ^rng) !! return Err(.ECDSA(err))
     Ok(sig)
 }
 
@@ -375,7 +375,7 @@ rsa_alt_sign_wrap: fn(ctx: PKContext, md: hashes.Md?, hash: [U8], sig_size: Int)
     if sig_len > PK_SIGNATURE_MAX_SIZE -> return Err(.BadInput)
     if sig_len > sig_size -> return Err(.BufferTooSmall)
     sign: alt.sign
-    sig: sign(md, hash)?
+    sig: sign(md, hash)!
     Ok(sig)
 }
 
@@ -385,10 +385,10 @@ rsa_alt_sign_wrap: fn(ctx: PKContext, md: hashes.Md?, hash: [U8], sig_size: Int)
 pk_sign_ext: fn<R: RNG>(kind: oids.PKType, ctx: ^PKContext, md: hashes.Md?, hash: [U8], sig_size: Int, rng: ^R) -> [U8] PKError! {
     if ctx.kind == None -> return Err(.BadInput)
     if !pk_can_do(ctx, kind) -> return Err(.TypeMismatch)
-    if kind != .RSASSAPSS -> return pk_sign(^ctx, md, hash, sig_size, ^rng)?
+    if kind != .RSASSAPSS -> return pk_sign(^ctx, md, hash, sig_size, ^rng)!
     if sig_size < pk_get_len(ctx) -> return Err(.BufferTooSmall)
     if hash.len() == 0 -> return Err(.BadInput)
-    sig: rsa.rsa_rsassa_pss_sign_no_mode_check(^ctx.rsa, ^rng, md, hash) ?? return Err(.RSA(err))
+    sig: rsa.rsa_rsassa_pss_sign_no_mode_check(^ctx.rsa, ^rng, md, hash) !! return Err(.RSA(err))
     Ok(sig)
 }
 
@@ -402,7 +402,7 @@ pk_decrypt_fixed: fn<R: RNG>(ctx: ^PKContext, input: [U8], len: Int, rng: ^R) ->
     own: ctx.kind ?? return Err(.BadInput)
     if own == .RSA {
         if input.len() != ctx.rsa.len -> return Err(.RSA(.BadInput(None)))
-        out: rsa.rsa_rsaes_pkcs1_v15_decrypt_fixed(^ctx.rsa, ^rng, input, len) ?? return Err(.RSA(err))
+        out: rsa.rsa_rsaes_pkcs1_v15_decrypt_fixed(^ctx.rsa, ^rng, input, len) !! return Err(.RSA(err))
         return Ok(out)
     }
     if own == .RSAAlt {
@@ -434,7 +434,7 @@ pk_encrypt: fn<R: RNG>(ctx: ^PKContext, input: [U8], osize: Int, rng: ^R) -> [U8
     own: ctx.kind ?? return Err(.BadInput)
     if own != .RSA -> return Err(.TypeMismatch)
     if ctx.rsa.len > osize -> return Err(.RSA(.OutputTooLarge))
-    out: rsa.rsa_pkcs1_encrypt(^ctx.rsa, ^rng, input) ?? return Err(.RSA(err))
+    out: rsa.rsa_pkcs1_encrypt(^ctx.rsa, ^rng, input) !! return Err(.RSA(err))
     Ok(out)
 }
 
@@ -447,15 +447,15 @@ pk_check_pair: fn<R: RNG>(public: ^PKContext, prv: PKContext, rng: ^R) PKError! 
     if prv_kind == {
         .RSA -> {
             if pub_kind != .RSA -> return Err(.TypeMismatch)
-            rsa.rsa_check_pub_priv(public.rsa, prv.rsa) ?? return Err(.RSA(err))
+            rsa.rsa_check_pub_priv(public.rsa, prv.rsa) !! return Err(.RSA(err))
         }
         .RSAAlt -> {
             if pub_kind != .RSA -> return Err(.TypeMismatch)
-            rsa_alt_check_pair(^public, prv) ?? return Err(err)
+            rsa_alt_check_pair(^public, prv) !! return Err(err)
         }
         .ECKey | .ECKeyDH | .ECDSA | .RSASSAPSS | .Opaque -> {
             if pub_kind != prv_kind -> return Err(.TypeMismatch)
-            ecp.check_pub_priv(public.ec, prv.ec, ^rng) ?? return Err(.Ecp(err))
+            ecp.check_pub_priv(public.ec, prv.ec, ^rng) !! return Err(.Ecp(err))
         }
     }
 }
@@ -468,7 +468,7 @@ rsa_alt_check_pair: fn(public: ^PKContext, prv: PKContext) PKError! {
     }
     ^hash: [U8]{}
     loop _ in 0..<32 -> hash.push(U8{0x2a})
-    sig: rsa_alt_sign_wrap(prv, None, hash, rsa.MPI_MAX_SIZE)?
+    sig: rsa_alt_sign_wrap(prv, None, hash, rsa.MPI_MAX_SIZE)!
     if rsa_verify_wrap(^public.rsa, None, hash, sig) == {
         .Ok(_) -> {}
         .Err(_) -> return Err(.RSA(.KeyCheckFailed(None)))
@@ -499,7 +499,7 @@ pk_debug: fn(ctx: PKContext) -> [PKDebugItem] PKError! {
 /// KeyInvalidFormat (mbedtls_pk_ecc_set_group).
 pk_ecc_set_group: fn(ctx: ^PKContext, id: ecp.GroupID) PKError! {
     if ctx.ec.grp.id != .Unknown && ctx.ec.grp.id != id -> return Err(.KeyInvalidFormat(None))
-    ctx.ec.grp = ecp.group_load(id) ?? return Err(.Ecp(err))
+    ctx.ec.grp = ecp.group_load(id) !! return Err(.Ecp(err))
 }
 
 /// Read the private value `key` on the key's curve
@@ -515,13 +515,13 @@ pk_ecc_set_key: fn(ctx: ^PKContext, key: [U8]) PKError! {
 /// Read the public point `point` and check it is on the key's curve
 /// (mbedtls_pk_ecc_set_pubkey).
 pk_ecc_set_pubkey: fn(ctx: ^PKContext, point: [U8]) PKError! {
-    ctx.ec.q = ecp.point_read_binary(ctx.ec.grp, point) ?? return Err(.Ecp(err))
-    ecp.check_pubkey(ctx.ec.grp, ctx.ec.q) ?? return Err(.Ecp(err))
+    ctx.ec.q = ecp.point_read_binary(ctx.ec.grp, point) !! return Err(.Ecp(err))
+    ecp.check_pubkey(ctx.ec.grp, ctx.ec.q) !! return Err(.Ecp(err))
 }
 
 /// Set the public point to d G (mbedtls_pk_ecc_set_pubkey_from_prv).
 pk_ecc_set_pubkey_from_prv: fn<R: RNG>(ctx: ^PKContext, rng: ^R) PKError! {
-    ctx.ec.q = ecp.ecp_mul(ctx.ec.grp, ctx.ec.d, ctx.ec.grp.g, ^rng) ?? return Err(.Ecp(err))
+    ctx.ec.q = ecp.ecp_mul(ctx.ec.grp, ctx.ec.d, ctx.ec.grp.g, ^rng) !! return Err(.Ecp(err))
 }
 
 #Test("A context is nothing until set up once, and each type does its own operations") {
@@ -529,7 +529,7 @@ pk_ecc_set_pubkey_from_prv: fn<R: RNG>(ctx: ^PKContext, rng: ^R) PKError! {
     assert(!pk_can_do(ctx, .RSA) && pk_get_bitlen(ctx) == 0 && pk_get_name(ctx) == "invalid PK" && pk_get_type(ctx) == None)
     assert(pk_setup(ctx, None) == .Err(.BadInput))
     assert(pk_setup(ctx, pk_info_from_type(.RSAAlt)) == .Err(.BadInput))
-    pk_setup(ctx, pk_info_from_type(.ECKeyDH)) ?? panic("setup")
+    pk_setup(ctx, pk_info_from_type(.ECKeyDH)) !! panic("setup")
     assert(pk_setup(ctx, pk_info_from_type(.ECKey)) == .Err(.BadInput))
     assert(pk_get_name(ctx) == "EC_DH" && pk_can_do(ctx, .ECKey) && !pk_can_do(ctx, .ECDSA))
     assert(pk_verify(ctx, .SHA256, [U8]{1}, [U8]{2}) == .Err(.TypeMismatch))

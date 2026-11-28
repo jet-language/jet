@@ -3,15 +3,15 @@ use files: core.files
 TRANSITION_TEST_ENV_PACKAGE: #run "name: \"demo\"\nenvironments: {{ development: Environment{{ tools: [\"git\"] }} }}\n"
 
 env_transition_test_root: fn(label: String) -> String {
-    files.tmpdir("jet-transition-{label}-") ?? panic("claim transition root")
+    files.tmpdir("jet-transition-{label}-") !! panic("claim transition root")
 }
 
 env_transition_test_write: fn(root: String, name: String, text: String) {
-    files.write(files.join(root, name), text) ?? panic("write {name}")
+    files.write(files.join(root, name), text) !! panic("write {name}")
 }
 
 env_transition_test_read: fn(root: String, name: String) -> String {
-    files.read(files.join(root, name)) ?? panic("read {name}")
+    files.read(files.join(root, name)) !! panic("read {name}")
 }
 
 env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: String) -> String {
@@ -69,41 +69,41 @@ env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: 
 #Test("environment split and fold restore exact root") {
     root: env_transition_test_root("env")
     env_transition_test_write(root, TRANSITION_PACKAGE_FILE, TRANSITION_TEST_ENV_PACKAGE)
-    result: env_transition_split(root, SplitTarget.Environment, false) ?? panic("split env")
+    result: env_transition_split(root, SplitTarget.Environment, false) !! panic("split env")
     assert_eq(result.summary.before_fingerprint, result.summary.after_fingerprint)
     assert(files.is_file(files.join(root, "package/env.jet")))
-    env_transition_fold(root, "package/env.jet", false) ?? panic("fold env")
+    env_transition_fold(root, "package/env.jet", false) !! panic("fold env")
     assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), TRANSITION_TEST_ENV_PACKAGE)
     assert(!files.exists(files.join(root, "package/env.jet")))
-    files.remove_all(root) ?? panic("remove root")
+    files.remove_all(root) !! panic("remove root")
 }
 
 #Test("stale split refuses without mutation") {
     root: env_transition_test_root("stale")
     env_transition_test_write(root, TRANSITION_PACKAGE_FILE, "name: \"demo\"\nenvironments: {{ dev: Environment{{ }} }}\n")
-    plan: env_transition_split_plan(root, SplitTarget.Environment) ?? panic("plan split")
+    plan: env_transition_split_plan(root, SplitTarget.Environment) !! panic("plan split")
     env_transition_test_write(root, TRANSITION_PACKAGE_FILE, "name: \"changed\"\n")
     message: env_transition_test_error(plan.apply(), "a stale split")
     assert(message.contains("stale transition"), message)
     assert(!files.exists(files.join(root, "package/env.jet")))
-    files.remove_all(root) ?? panic("remove root")
+    files.remove_all(root) !! panic("remove root")
 }
 
 #Test("package split moves named config and records member") {
     root: env_transition_test_root("member")
     env_transition_test_write(root, TRANSITION_PACKAGE_FILE, "name: \"workspace\"\napp: Config{{ version: \"1\" }}\n")
-    env_transition_split(root, SplitTarget.Package("app"), false) ?? panic("split package")
+    env_transition_split(root, SplitTarget.Package("app"), false) !! panic("split package")
     member: env_transition_test_read(root, "packages/app/package.jet")
     assert(member.contains("name: \"app\""))
     assert(env_transition_test_read(root, TRANSITION_PACKAGE_FILE).contains("members:"))
-    env_transition_fold(root, "packages/app/package.jet", false) ?? panic("fold package")
+    env_transition_fold(root, "packages/app/package.jet", false) !! panic("fold package")
     assert(env_transition_test_read(root, TRANSITION_PACKAGE_FILE).contains("app: Config"))
-    files.remove_all(root) ?? panic("remove root")
+    files.remove_all(root) !! panic("remove root")
 }
 
 #Test("package split rejects duplicate member name before writes") {
     root: env_transition_test_root("member-duplicate")
-    files.create_dir_all(files.join(root, "packages/existing")) ?? panic("create member dir")
+    files.create_dir_all(files.join(root, "packages/existing")) !! panic("create member dir")
     env_transition_test_write(root, "packages/existing/package.jet", "name: \"app\"\n")
     original: "name: \"workspace\"\nmembers: [\"packages/existing\"]\napp: Config{{ version: \"1\" }}\n"
     env_transition_test_write(root, TRANSITION_PACKAGE_FILE, original)
@@ -111,61 +111,61 @@ env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: 
     assert(message.contains("member Package name `app` is declared more than once"), message)
     assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), original)
     assert(!files.exists(files.join(root, "packages/app/package.jet")))
-    files.remove_all(root) ?? panic("remove root")
+    files.remove_all(root) !! panic("remove root")
 }
 
 #Test("fold recovers a journaled partial split without touching live bytes") {
     root: env_transition_test_root("partial")
     env_transition_test_write(root, TRANSITION_PACKAGE_FILE, TRANSITION_TEST_ENV_PACKAGE)
-    plan: env_transition_split_plan(root, SplitTarget.Environment) ?? panic("plan split")
-    env_transition_create_real_dirs(plan.root, files.dirname(plan.journal_path)) ?? panic("create journal dir")
-    env_transition_write_atomic(plan.journal_path, plan.journal) ?? panic("write journal")
+    plan: env_transition_split_plan(root, SplitTarget.Environment) !! panic("plan split")
+    env_transition_create_real_dirs(plan.root, files.dirname(plan.journal_path)) !! panic("create journal dir")
+    env_transition_write_atomic(plan.journal_path, plan.journal) !! panic("write journal")
     generated: files.join(plan.root, "package/env.jet")
     ^generated_after: [U8]?{None}
     loop change in plan.changes {
         if change.relative == "package/env.jet" -> generated_after = change.after
     }
-    env_transition_apply_state(plan.root, generated, generated_after) ?? panic("apply generated state")
+    env_transition_apply_state(plan.root, generated, generated_after) !! panic("apply generated state")
 
-    env_transition_fold(root, "package/env.jet", false) ?? panic("fold partial split")
+    env_transition_fold(root, "package/env.jet", false) !! panic("fold partial split")
 
     assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), TRANSITION_TEST_ENV_PACKAGE)
     assert(!files.exists(generated))
     assert(!files.exists(plan.journal_path))
-    files.remove_all(root) ?? panic("remove root")
+    files.remove_all(root) !! panic("remove root")
 }
 
 #Test("corrupt transition journal refuses fold without mutation") {
     root: env_transition_test_root("corrupt-journal")
     env_transition_test_write(root, TRANSITION_PACKAGE_FILE, TRANSITION_TEST_ENV_PACKAGE)
-    env_transition_split(root, SplitTarget.Environment, false) ?? panic("split env")
+    env_transition_split(root, SplitTarget.Environment, false) !! panic("split env")
     live_package: env_transition_test_read(root, TRANSITION_PACKAGE_FILE)
     journal_dir: files.join(root, TRANSITION_JOURNAL_DIR)
-    journals: files.list_dir(journal_dir) ?? panic("list journals")
+    journals: files.list_dir(journal_dir) !! panic("list journals")
     journal: files.join(journal_dir, journals[0].name)
-    files.write(journal, "corrupt\n") ?? panic("corrupt journal")
+    files.write(journal, "corrupt\n") !! panic("corrupt journal")
     message: env_transition_test_error(env_transition_fold(root, "package/env.jet", false), "a corrupt journal")
     assert(message.contains("unknown format"), message)
     // The split state stays live.
     assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), live_package)
     assert(files.is_file(files.join(root, "package/env.jet")))
-    files.remove_all(root) ?? panic("remove root")
+    files.remove_all(root) !! panic("remove root")
 }
 
 #Test("ambiguous transition journals refuse fold without mutation") {
     root: env_transition_test_root("ambiguous-journal")
     env_transition_test_write(root, TRANSITION_PACKAGE_FILE, TRANSITION_TEST_ENV_PACKAGE)
-    env_transition_split(root, SplitTarget.Environment, false) ?? panic("split env")
+    env_transition_split(root, SplitTarget.Environment, false) !! panic("split env")
     live_package: env_transition_test_read(root, TRANSITION_PACKAGE_FILE)
     journal_dir: files.join(root, TRANSITION_JOURNAL_DIR)
-    journals: files.list_dir(journal_dir) ?? panic("list journals")
-    journal_text: files.read(files.join(journal_dir, journals[0].name)) ?? panic("read journal")
-    files.write(files.join(journal_dir, "duplicate-journal"), journal_text) ?? panic("write duplicate journal")
+    journals: files.list_dir(journal_dir) !! panic("list journals")
+    journal_text: files.read(files.join(journal_dir, journals[0].name)) !! panic("read journal")
+    files.write(files.join(journal_dir, "duplicate-journal"), journal_text) !! panic("write duplicate journal")
     message: env_transition_test_error(env_transition_fold(root, "package/env.jet", false), "ambiguous journals")
     assert(message.contains("found 2"), message)
     // Both live files remain untouched when fold refuses ambiguous journals.
     assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), live_package)
     assert(files.is_file(files.join(root, "package/env.jet")))
-    files.remove_all(root) ?? panic("remove root")
+    files.remove_all(root) !! panic("remove root")
 }
 

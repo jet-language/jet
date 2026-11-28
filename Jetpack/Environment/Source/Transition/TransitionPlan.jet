@@ -84,7 +84,7 @@ TransitionPlan: struct {
     }
 
     apply: fn(self) -[FS, Env, Time]> TransitionResult EnvironmentError! {
-        _held: env_runtime_lock(self.root, "package-transition") ?? return Err(env_transition_error("couldn't lock package transition: {err}"))
+        _held: env_runtime_lock(self.root, "package-transition") !! return Err(env_transition_error("couldn't lock package transition: {err}"))
         if self.apply_locked() == {
             .Ok(result) -> Ok(result)
             .Err(error) -> Err(env_transition_error("couldn't lock package transition: {error.message()}"))
@@ -205,7 +205,7 @@ env_transition_split_plan: fn(root: String, target: SplitTarget) -[FS, Env]> Tra
     canonical: env_transition_canonical_root(root)
     package_path: files.join(canonical, TRANSITION_PACKAGE_FILE)
     package_bytes: env_transition_read_regular(package_path)
-    package_text: String.from_bytes(package_bytes) ?? return Err(env_transition_error("{TRANSITION_PACKAGE_FILE} must be UTF-8"))
+    package_text: String.from_bytes(package_bytes) !! return Err(env_transition_error("{TRANSITION_PACKAGE_FILE} must be UTF-8"))
     loaded: if PackageFacts.load(canonical) == {
         .Ok(found) -> found
         .Err(error) -> {
@@ -234,13 +234,13 @@ env_transition_split_plan: fn(root: String, target: SplitTarget) -[FS, Env]> Tra
             root_after = env_transition_remove_entry(package_text, field.entry)
             root_after = env_transition_add_config_reference(root_after, package.configs, destination)
             config_text: env_transition_render_config(config_name, "environments", field.value)
-            config: ConfigFacts.parse(config_text, destination) ?? return Err(env_transition_parse_error(destination, err))
+            config: ConfigFacts.parse(config_text, destination) !! return Err(env_transition_parse_error(destination, err))
             env_transition_validate_composed_root(root_after, package, config)
             changes.push(TransitionFileChange{relative: destination, before: None, after: Val(config_text.bytes())})
         }
         .Package(name) -> {
             env_transition_validate_name(name, "Package")
-            existing: package.member_names_in(canonical) ?? return Err(env_transition_error(err.message()))
+            existing: package.member_names_in(canonical) !! return Err(env_transition_error(err.message()))
             if existing.contains(name) {
                 return Err(env_transition_error("member Package name `{name}` is declared more than once"))
             }
@@ -248,14 +248,14 @@ env_transition_split_plan: fn(root: String, target: SplitTarget) -[FS, Env]> Tra
             destination: "packages/{name}/package.jet"
             env_transition_ensure_new_file(canonical, destination)
             member: env_transition_render_member_package(name, inline.value)
-            PackageFacts.parse(member, destination) ?? return Err(env_transition_parse_error(destination, err))
-            member_config: ConfigFacts.parse(inline.value, destination) ?? return Err(env_transition_parse_error(destination, err))
+            PackageFacts.parse(member, destination) !! return Err(env_transition_parse_error(destination, err))
+            member_config: ConfigFacts.parse(inline.value, destination) !! return Err(env_transition_parse_error(destination, err))
             root_after = env_transition_remove_entry(package_text, inline.entry)
             root_after = env_transition_add_member_reference(root_after, package.members, destination)
-            root_after_facts: PackageFacts.parse_uncomposed(root_after, package_path) ?? return Err(env_transition_package_error(package_path, err))
-            root_after_facts.validate_members() ?? return Err(env_transition_error(err.message()))
+            root_after_facts: PackageFacts.parse_uncomposed(root_after, package_path) !! return Err(env_transition_package_error(package_path, err))
+            root_after_facts.validate_members() !! return Err(env_transition_error(err.message()))
             ^composed_after: root_after_facts
-            composed_after.compose([ConfigFacts]{member_config}) ?? return Err(env_transition_error(err.message()))
+            composed_after.compose([ConfigFacts]{member_config}) !! return Err(env_transition_error(err.message()))
             semantic_before = env_transition_semantic_fingerprint(package)
             semantic_after = env_transition_semantic_fingerprint(composed_after)
             changes.push(TransitionFileChange{relative: destination, before: None, after: Val(member.bytes())})
@@ -275,11 +275,11 @@ env_transition_fold_plan: fn(root: String, path: String) -[FS, Env]> TransitionP
         return Err(env_transition_error("jet fold needs the generated file named by a split, not package.jet"))
     }
     journal_dir: files.join(canonical, TRANSITION_JOURNAL_DIR)
-    entries: files.list_dir(journal_dir) ?? return Err(env_transition_error("no transition journal for {relative}: {err}"))
+    entries: files.list_dir(journal_dir) !! return Err(env_transition_error("no transition journal for {relative}: {err}"))
     ^matches: [TransitionJournalMatch]{}
     loop entry in entries {
         journal_path: files.join(journal_dir, entry.name)
-        info: files.stat(journal_path) ?? return Err(env_transition_error("couldn't read transition journal: {err}"))
+        info: files.stat(journal_path) !! return Err(env_transition_error("couldn't read transition journal: {err}"))
         if info.is_symlink || !info.is_file -> skip
         journal: env_transition_read_journal(journal_path)
         ^records_relative: false
@@ -315,8 +315,8 @@ env_transition_forward_plan: fn(root: String, operation: String, changes: [Trans
 // the semantic baseline, so file-backed Configs stay visible while the
 // generated contribution is checked for real conflicts and default errors.
 env_transition_validate_composed_root: fn(root_text: String, original: PackageFacts, config: ConfigFacts) EnvironmentError! {
-    PackageFacts.parse_uncomposed(root_text, TRANSITION_PACKAGE_FILE) ?? return Err(env_transition_error(err.message()))
+    PackageFacts.parse_uncomposed(root_text, TRANSITION_PACKAGE_FILE) !! return Err(env_transition_error(err.message()))
     ^candidate: original
-    candidate.compose([ConfigFacts]{config}) ?? return Err(env_transition_error(err.message()))
-    candidate.validate_defaults() ?? return Err(env_transition_error(err.message()))
+    candidate.compose([ConfigFacts]{config}) !! return Err(env_transition_error(err.message()))
+    candidate.validate_defaults() !! return Err(env_transition_error(err.message()))
 }

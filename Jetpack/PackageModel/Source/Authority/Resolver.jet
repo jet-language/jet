@@ -28,18 +28,18 @@ AuthorityResolver: struct {
     // discovery session's, which lists each directory once.
     open_for_authority_walk: fn(cache: ^WorkspaceDeclarationCache, root: String) -[FS, Env]> AuthorityResolver? AuthorityError! {
         effective: pkg_authority_effective_root(root)
-        info: pkg_authority_inspect_root(effective)?
-        if pkg_authority_is_shared_directory(info) || !cache.has_candidate(effective)? {
+        info: pkg_authority_inspect_root(effective)!
+        if pkg_authority_is_shared_directory(info) || !cache.has_candidate(effective)! {
             return Ok(None)
         }
-        Ok(Val(AuthorityResolver.open(effective)?))
+        Ok(Val(AuthorityResolver.open(effective)!))
     }
 
     // Validate and canonicalize a walk start without pinning it.
     authority_walk_root: fn(root: String) -[FS, Env]> String AuthorityError! {
         effective: pkg_authority_effective_root(root)
-        pkg_authority_inspect_root(effective)?
-        pkg_authority_canonicalize_root(effective)?
+        pkg_authority_inspect_root(effective)!
+        pkg_authority_canonicalize_root(effective)!
     }
 
     // The next parent that may participate in authority discovery. Shared
@@ -54,27 +54,27 @@ AuthorityResolver: struct {
 
     // Open and pin a regular authority root directory (single-link files only).
     open: fn(root: String) -[FS, Env]> AuthorityResolver AuthorityError! {
-        AuthorityResolver.open_with_hardlink_policy(root, false)?
+        AuthorityResolver.open_with_hardlink_policy(root, false)!
     }
 
     // Open an immutable store object whose payload files may be shared by
     // hardlink. The caller must have verified the store object first.
     open_store: fn(root: String) -[FS, Env]> AuthorityResolver AuthorityError! {
-        AuthorityResolver.open_with_hardlink_policy(root, true)?
+        AuthorityResolver.open_with_hardlink_policy(root, true)!
     }
 
     open_with_hardlink_policy: fn(root: String, allow_hardlinks: Bool) -[FS, Env]> AuthorityResolver AuthorityError! {
         effective: pkg_authority_effective_root(root)
-        info: pkg_authority_inspect_root(effective)?
+        info: pkg_authority_inspect_root(effective)!
         expected: FileIdentity.from_stat(info, AuthorityKind.Directory)
-        canonical: pkg_authority_canonicalize_root(effective)?
-        final_info: files.stat(effective) ?? return Err(AuthorityError.IO{path: effective, operation: "revalidate", detail: "{err}"})
+        canonical: pkg_authority_canonicalize_root(effective)!
+        final_info: files.stat(effective) !! return Err(AuthorityError.IO{path: effective, operation: "revalidate", detail: "{err}"})
         if final_info.is_symlink -> return Err(AuthorityError.Symlink(effective))
         if !final_info.is_dir || FileIdentity.from_stat(final_info, AuthorityKind.Directory) != expected {
             return Err(AuthorityError.Changed(effective))
         }
-        handle: files.open_directory(canonical) ?? return Err(pkg_authority_map_io(canonical, err, true))
-        held: handle.stat() ?? return Err(AuthorityError.IO{path: canonical, operation: "inspect", detail: "{err}"})
+        handle: files.open_directory(canonical) !! return Err(pkg_authority_map_io(canonical, err, true))
+        held: handle.stat() !! return Err(AuthorityError.IO{path: canonical, operation: "inspect", detail: "{err}"})
         if !held.is_dir {
             return Err(AuthorityError.WrongKind{path: canonical, expected: AUTHORITY_KIND_DIRECTORY, actual: AUTHORITY_KIND_FILE})
         }
@@ -99,52 +99,52 @@ AuthorityResolver: struct {
     // Open one regular file below the pinned root and read its bytes from the
     // same opened object.
     checked_file: fn(self, path: String) -[FS, Env]> CheckedFile AuthorityError! {
-        relative: self.relative_path(path)?
+        relative: self.relative_path(path)!
         full: pkg_authority_join(self.root, relative)
         if relative == "" {
             return Err(AuthorityError.WrongKind{path: full, expected: AUTHORITY_KIND_FILE, actual: AUTHORITY_KIND_DIRECTORY})
         }
-        ^handle: self.root_handle.open(relative) ?? return Err(pkg_authority_map_io(full, err, false))
-        info: handle.stat() ?? return Err(AuthorityError.IO{path: full, operation: "inspect", detail: "{err}"})
+        ^handle: self.root_handle.open(relative) !! return Err(pkg_authority_map_io(full, err, false))
+        info: handle.stat() !! return Err(AuthorityError.IO{path: full, operation: "inspect", detail: "{err}"})
         if !info.is_file {
             return Err(AuthorityError.WrongKind{path: full, expected: AUTHORITY_KIND_FILE, actual: pkg_authority_kind_name(info)})
         }
-        self.check_file_links(full, info)?
+        self.check_file_links(full, info)!
         identity: FileIdentity.from_stat(info, AuthorityKind.File)
         if info.size > PKG_MAX_TREE_FILE_BYTES {
             return Err(pkg_authority_limit_error(full, "authority file exceeds the {PKG_MAX_TREE_FILE_BYTES}-byte read bound"))
         }
         ^bytes: [U8]{}
         loop {
-            chunk: handle.read_bytes(AUTHORITY_READ_CHUNK) ?? return Err(AuthorityError.IO{path: full, operation: "read", detail: "{err}"})
+            chunk: handle.read_bytes(AUTHORITY_READ_CHUNK) !! return Err(AuthorityError.IO{path: full, operation: "read", detail: "{err}"})
             if chunk.len() == 0 -> break
             bytes.extend(chunk)
             if bytes.len() > PKG_MAX_TREE_FILE_BYTES {
                 return Err(pkg_authority_limit_error(full, "authority file exceeds the {PKG_MAX_TREE_FILE_BYTES}-byte read bound"))
             }
         }
-        final_info: handle.stat() ?? return Err(AuthorityError.IO{path: full, operation: "revalidate", detail: "{err}"})
+        final_info: handle.stat() !! return Err(AuthorityError.IO{path: full, operation: "revalidate", detail: "{err}"})
         if !final_info.is_file || FileIdentity.from_stat(final_info, AuthorityKind.File) != identity {
             return Err(AuthorityError.Changed(full))
         }
-        self.check_file_links(full, final_info)?
+        self.check_file_links(full, final_info)!
         checked: CheckedFile{path: full, relative: relative, identity: identity, handle: handle, bytes: bytes}
-        self.revalidate_file(checked)?
+        self.revalidate_file(checked)!
         Ok(checked)
     }
 
     // Open one directory below the pinned root without following links.
     checked_directory: fn(self, path: String) -[FS, Env]> CheckedDirectory AuthorityError! {
-        relative: self.relative_path(path)?
+        relative: self.relative_path(path)!
         full: pkg_authority_join(self.root, relative)
         ^handle: Directory?{None}
         if relative != "" {
-            opened: self.root_handle.open_directory(relative) ?? return Err(pkg_authority_map_io(full, err, true))
+            opened: self.root_handle.open_directory(relative) !! return Err(pkg_authority_map_io(full, err, true))
             handle = Val(opened.move())
         }
         info: if handle == {
-            .Val(opened) -> opened.stat() ?? return Err(AuthorityError.IO{path: full, operation: "inspect", detail: "{err}"})
-            .None -> self.root_handle.stat() ?? return Err(AuthorityError.IO{path: full, operation: "inspect", detail: "{err}"})
+            .Val(opened) -> opened.stat() !! return Err(AuthorityError.IO{path: full, operation: "inspect", detail: "{err}"})
+            .None -> self.root_handle.stat() !! return Err(AuthorityError.IO{path: full, operation: "inspect", detail: "{err}"})
         }
         if !info.is_dir {
             return Err(AuthorityError.WrongKind{path: full, expected: AUTHORITY_KIND_DIRECTORY, actual: pkg_authority_kind_name(info)})
@@ -155,56 +155,56 @@ AuthorityResolver: struct {
             identity: FileIdentity.from_stat(info, AuthorityKind.Directory),
             handle: handle.move(),
         }
-        self.revalidate_directory(checked)?
+        self.revalidate_directory(checked)!
         Ok(checked)
     }
 
     // Open and parse the only accepted manifest, `package.jet`, and check
     // its test profiles' suites against the code suites of test.jet beside it.
     checked_manifest: fn(self, directory: String) -[FS, Env]> CheckedManifest AuthorityError! {
-        relative: self.relative_path(directory)?
-        canonical: self.probe_file(pkg_authority_relative_join(relative, PACKAGE_FILE))?
+        relative: self.relative_path(directory)!
+        canonical: self.probe_file(pkg_authority_relative_join(relative, PACKAGE_FILE))!
         file: canonical ?? return Err(AuthorityError.Missing{path: files.join(pkg_authority_join(self.root, relative), PACKAGE_FILE), cause: "no regular `{PACKAGE_FILE}` entry"})
-        text: file.text()?
-        facts: PackageFacts.parse_uncomposed(text, file.path) ?? return Err(AuthorityError.ManifestParse{path: file.path, error: err})
+        text: file.text()!
+        facts: PackageFacts.parse_uncomposed(text, file.path) !! return Err(AuthorityError.ManifestParse{path: file.path, error: err})
         ^code_suites: [String]{}
-        if self.probe_file(pkg_authority_relative_join(relative, TEST_CODE_SUITES_FILE))? == .Val(test_file) {
-            code_suites = pkg_test_code_suites(test_file.text()?)
-            self.revalidate_file(test_file)?
+        if self.probe_file(pkg_authority_relative_join(relative, TEST_CODE_SUITES_FILE))! == .Val(test_file) {
+            code_suites = pkg_test_code_suites(test_file.text()!)
+            self.revalidate_file(test_file)!
         }
         if facts.test_suites_refusal(code_suites) == .Val(refusal) {
             return Err(AuthorityError.ManifestParse{path: file.path, error: PackageParseError.Composition(refusal)})
         }
-        self.revalidate_file(file)?
-        self.revalidate_root()?
+        self.revalidate_file(file)!
+        self.revalidate_root()!
         Ok(CheckedManifest{file: file.move(), facts: facts})
     }
 
     // Open and parse one package member directory.
     checked_member: fn(self, path: String) -[FS, Env]> CheckedMember AuthorityError! {
-        directory: self.checked_directory(path)?
-        manifest: self.checked_manifest(directory.relative)?
+        directory: self.checked_directory(path)!
+        manifest: self.checked_manifest(directory.relative)!
         member: CheckedMember{directory: directory, manifest: manifest}
-        self.revalidate_member(member)?
+        self.revalidate_member(member)!
         Ok(member)
     }
 
     // Compose one checked Package without reopening its authority paths.
     checked_package: fn(self, path: String) -[FS, Env]> CheckedPackage AuthorityError! {
-        member: self.checked_member(path)?
-        self.complete_checked_package(member)?
+        member: self.checked_member(path)!
+        self.complete_checked_package(member)!
     }
 
     // Compose only the package rooted at this resolver: no `members:` walk
     // and no sibling inspection. Compiler/tool views use this boundary.
     checked_root_package: fn(self) -[FS, Env]> CheckedPackage AuthorityError! {
-        member: self.checked_member(".")?
+        member: self.checked_member(".")!
         ^facts: member.manifest.facts
         manifest_path: member.manifest.file.path
-        facts.compose_configs_checked(self, member.directory) ?? return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
-        facts.validate_guarantees() ?? return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
-        facts.validate_defaults() ?? return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
-        self.revalidate_member(member)?
+        facts.compose_configs_checked(self, member.directory) !! return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
+        facts.validate_guarantees() !! return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
+        facts.validate_defaults() !! return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
+        self.revalidate_member(member)!
         Ok(CheckedPackage{member: member, facts: facts})
     }
 
@@ -214,19 +214,19 @@ AuthorityResolver: struct {
     complete_checked_package: fn(self, member: ^^CheckedMember) -[FS, Env]> CheckedPackage AuthorityError! {
         ^facts: member.manifest.facts
         manifest_path: member.manifest.file.path
-        facts.compose_configs_checked(self, member.directory) ?? return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
-        facts.validate_defaults() ?? return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
-        facts.checked_members_in(self, member.directory)?
-        self.revalidate_member(member)?
+        facts.compose_configs_checked(self, member.directory) !! return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
+        facts.validate_defaults() !! return Err(AuthorityError.Invalid{path: manifest_path, detail: err.message()})
+        facts.checked_members_in(self, member.directory)!
+        self.revalidate_member(member)!
         Ok(CheckedPackage{member: member, facts: facts})
     }
 
     // Discover immediate package member directories. Symlink entries are
     // rejected, even when their target would stay inside the root.
     discover_members: fn(self, path: String) -[FS, Env]> [CheckedMember] AuthorityError! {
-        scan: self.checked_directory(path)?
+        scan: self.checked_directory(path)!
         ^budget: AuthorityWalkBudget.new()
-        entries: pkg_authority_read_sorted_entries(self.directory_handle(scan), scan.path, ^budget)?
+        entries: pkg_authority_read_sorted_entries(self.directory_handle(scan), scan.path, ^budget)!
         ^members: [CheckedMember]{}
         loop entry in entries {
             if entry.info.is_symlink -> return Err(AuthorityError.Symlink(entry.path))
@@ -239,7 +239,7 @@ AuthorityResolver: struct {
             // call is matched directly.)
             if self.checked_member(relative) == {
                 .Ok(member) -> {
-                    self.revalidate_member(member)?
+                    self.revalidate_member(member)!
                     members.push(member)
                 }
                 .Err(error) -> {
@@ -247,16 +247,16 @@ AuthorityResolver: struct {
                 }
             }
         }
-        self.revalidate_directory(scan)?
+        self.revalidate_directory(scan)!
         Ok(members)
     }
 
     // Discover regular files in one checked directory without following
     // candidate links; each returned file is opened and revalidated here.
     discover_files: fn(self, path: String, extension: String?) -[FS, Env]> [CheckedFile] AuthorityError! {
-        scan: self.checked_directory(path)?
+        scan: self.checked_directory(path)!
         ^budget: AuthorityWalkBudget.new()
-        entries: pkg_authority_read_sorted_entries(self.directory_handle(scan), scan.path, ^budget)?
+        entries: pkg_authority_read_sorted_entries(self.directory_handle(scan), scan.path, ^budget)!
         ^found: [CheckedFile]{}
         loop entry in entries {
             relative: pkg_authority_relative_join(scan.relative, entry.name)
@@ -272,12 +272,12 @@ AuthorityResolver: struct {
             if !entry.info.is_file {
                 return Err(AuthorityError.WrongKind{path: files.join(self.root, relative), expected: AUTHORITY_KIND_FILE, actual: pkg_authority_entry_kind_name(entry.info)})
             }
-            file: self.checked_file(relative)?
-            self.revalidate_file(file)?
-            budget.record_file(file.path, file.bytes.len())?
+            file: self.checked_file(relative)!
+            self.revalidate_file(file)!
+            budget.record_file(file.path, file.bytes.len())!
             found.push(file)
         }
-        self.revalidate_directory(scan)?
+        self.revalidate_directory(scan)!
         Ok(found)
     }
 
@@ -286,19 +286,19 @@ AuthorityResolver: struct {
     discover_source_files: fn(self) -[FS, Env]> [CheckedFile] AuthorityError! {
         ^found: [CheckedFile]{}
         ^budget: AuthorityWalkBudget.new()
-        self.discover_source_files_from(".", ^found, ^budget, 0)?
+        self.discover_source_files_from(".", ^found, ^budget, 0)!
         found.sort_by(fn(file) { file.relative })
-        self.revalidate_root()?
+        self.revalidate_root()!
         Ok(found)
     }
 
     // Hash every checked `.jet` file below one checked directory with the
     // package tree identity's path/content shape.
     source_tree_hash: fn(self, directory: CheckedDirectory) -[FS, Env]> String AuthorityError! {
-        self.revalidate_directory(directory)?
+        self.revalidate_directory(directory)!
         ^found: [CheckedFile]{}
         ^budget: AuthorityWalkBudget.new()
-        self.discover_source_files_from(directory.relative, ^found, ^budget, 0)?
+        self.discover_source_files_from(directory.relative, ^found, ^budget, 0)!
         found.sort_by(fn(file) { file.relative })
         ^hasher: crypto.Hasher.new()
         loop file in found {
@@ -312,9 +312,9 @@ AuthorityResolver: struct {
             hasher.update([U8]{U8{0}})
             hasher.update(pkg_u64_be_bytes(file.bytes.len()))
             hasher.update(file.bytes)
-            self.revalidate_file(file)?
+            self.revalidate_file(file)!
         }
-        self.revalidate_directory(directory)?
+        self.revalidate_directory(directory)!
         Ok("sha256-{hasher.digest()}")
     }
 
@@ -323,14 +323,14 @@ AuthorityResolver: struct {
     // membership; the declaration-resolved workspace source remains below
     // only while a root still waits for its list to fold into package.jet.
     resolve_workspace_source: fn(self, cache: ^WorkspaceDeclarationCache) -[FS, Env]> WorkspaceSource? AuthorityError! {
-        self.revalidate_root()?
+        self.revalidate_root()!
         if self.checked_manifest(".") == {
             .Ok(manifest) -> {
                 if manifest.facts.members.len() > 0 {
                     path: manifest.file.path
-                    text: manifest.file.text()?
+                    text: manifest.file.text()!
                     source: WorkspaceSource{path: path, source: text, role: WorkspaceSourceRole.Index, checked: manifest.file.move()}
-                    self.revalidate_source(source)?
+                    self.revalidate_source(source)!
                     return Ok(Val(source))
                 }
             }
@@ -339,25 +339,25 @@ AuthorityResolver: struct {
             }
         }
         ^budget: AuthorityWalkBudget.new()
-        names: pkg_authority_sorted_source_names(self.root_handle, self.root, ^budget)?
+        names: pkg_authority_sorted_source_names(self.root_handle, self.root, ^budget)!
         ^indexes: [WorkspaceSource]{}
         ^authorities: [WorkspaceSource]{}
         ^malformed_canonical: false
         loop name in names {
-            file: self.checked_file(name)?
-            budget.record_file(file.path, file.bytes.len())?
-            source: file.text()?
+            file: self.checked_file(name)!
+            budget.record_file(file.path, file.bytes.len())!
+            source: file.text()!
             if pkg_declares_workspace_module(^cache, source) {
                 role: if name == WORKSPACE_FILE || pkg_declares_workspace_members(^cache, source) -> WorkspaceSourceRole.Index else -> WorkspaceSourceRole.Authority
                 // `file.move()` moves the checked file in; a plain read would copy its FileReader.
                 candidate: WorkspaceSource{path: file.path, source: source, role: role, checked: file.move()}
-                self.revalidate_source(candidate)?
+                self.revalidate_source(candidate)!
                 if role == WorkspaceSourceRole.Index -> indexes.push(candidate) else {
                     authorities.push(candidate)
                 }
             } else if name == WORKSPACE_FILE { malformed_canonical = true }
         }
-        self.revalidate_root()?
+        self.revalidate_root()!
         if malformed_canonical && indexes.len() == 0 -> return Err(AuthorityError.WorkspaceNoModule)
         if indexes.len() > 0 {
             if authorities.len() == 0 -> return Ok(indexes.pop())
@@ -378,23 +378,23 @@ AuthorityResolver: struct {
 
     // Revalidate the root and one checked file before using its bytes.
     revalidate_file: fn(self, file: CheckedFile) -[FS, Env]> AuthorityError! {
-        self.validate_checked_path(file.path, file.relative)?
-        self.revalidate_root()?
-        self.revalidate_file_handle(file.path, file.identity, file.handle)?
+        self.validate_checked_path(file.path, file.relative)!
+        self.revalidate_root()!
+        self.revalidate_file_handle(file.path, file.identity, file.handle)!
     }
 
     // Revalidate the root and one checked directory before using it.
     revalidate_directory: fn(self, directory: CheckedDirectory) -[FS, Env]> AuthorityError! {
-        self.validate_checked_path(directory.path, directory.relative)?
-        self.revalidate_root()?
-        self.revalidate_directory_handle(directory.path, directory.identity, self.directory_handle(directory))?
+        self.validate_checked_path(directory.path, directory.relative)!
+        self.revalidate_root()!
+        self.revalidate_directory_handle(directory.path, directory.identity, self.directory_handle(directory))!
     }
 
     // Revalidate a complete member snapshot before realizing it.
     revalidate_member: fn(self, member: CheckedMember) -[FS, Env]> AuthorityError! {
-        self.revalidate_directory(member.directory)?
-        self.revalidate_file(member.manifest.file)?
-        self.revalidate_root()?
+        self.revalidate_directory(member.directory)!
+        self.revalidate_file(member.manifest.file)!
+        self.revalidate_root()!
     }
 
     // Revalidate a workspace source snapshot before realizing it.
@@ -402,12 +402,12 @@ AuthorityResolver: struct {
         if source.path != source.checked.path || source.source.bytes() != source.checked.bytes {
             return Err(AuthorityError.Changed(source.path))
         }
-        self.revalidate_file(source.checked)?
+        self.revalidate_file(source.checked)!
     }
 
     // The checkout-relative physical identity for a checked path.
     relative_identity: fn(self, directory: CheckedDirectory) -[FS, Env]> String AuthorityError! {
-        self.revalidate_directory(directory)?
+        self.revalidate_directory(directory)!
         if directory.relative == "" -> return Ok(".")
         canonical: files.join(self.root, directory.relative)
         if !pkg_authority_path_within(canonical, self.root) {
@@ -417,7 +417,7 @@ AuthorityResolver: struct {
     }
 
     revalidate_root: fn(self) -[FS, Env]> AuthorityError! {
-        self.revalidate_directory_handle(self.root, self.root_identity, self.root_handle)?
+        self.revalidate_directory_handle(self.root, self.root_identity, self.root_handle)!
     }
 
     // Whether `relative` holds its own project boundary marker. A symlinked
@@ -447,8 +447,8 @@ AuthorityResolver: struct {
         if depth > PKG_MAX_TREE_DEPTH {
             return Err(pkg_authority_limit_error(pkg_authority_join(self.root, path), "authority source walk exceeds the {PKG_MAX_TREE_DEPTH}-level depth bound"))
         }
-        scan: self.checked_directory(path)?
-        entries: pkg_authority_read_sorted_entries(self.directory_handle(scan), scan.path, ^budget)?
+        scan: self.checked_directory(path)!
+        entries: pkg_authority_read_sorted_entries(self.directory_handle(scan), scan.path, ^budget)!
         loop entry in entries {
             relative: pkg_authority_relative_join(scan.relative, entry.name)
             if entry.info.is_symlink {
@@ -458,27 +458,27 @@ AuthorityResolver: struct {
             }
             if pkg_authority_source_walk_skips(entry.name) -> skip
             if entry.info.is_dir {
-                if self.has_nested_project_boundary(relative)? -> skip
+                if self.has_nested_project_boundary(relative)! -> skip
                 if depth >= PKG_MAX_TREE_DEPTH {
                     return Err(pkg_authority_limit_error(files.join(self.root, relative), "authority source walk exceeds the {PKG_MAX_TREE_DEPTH}-level depth bound"))
                 }
-                self.discover_source_files_from(relative, ^found, ^budget, depth + 1)?
+                self.discover_source_files_from(relative, ^found, ^budget, depth + 1)!
             } else if pkg_authority_extension(entry.name) == (Val(FILE_EXT)) {
                 if !entry.info.is_file {
                     return Err(AuthorityError.WrongKind{path: files.join(self.root, relative), expected: AUTHORITY_KIND_FILE, actual: pkg_authority_entry_kind_name(entry.info)})
                 }
-                budget.ensure_file(files.join(self.root, relative), entry.info.size)?
-                file: self.checked_file(relative)?
-                self.revalidate_file(file)?
-                budget.record_file(file.path, file.bytes.len())?
+                budget.ensure_file(files.join(self.root, relative), entry.info.size)!
+                file: self.checked_file(relative)!
+                self.revalidate_file(file)!
+                budget.record_file(file.path, file.bytes.len())!
                 found.push(file)
             }
         }
-        self.revalidate_directory(scan)?
+        self.revalidate_directory(scan)!
     }
 
     probe_file: fn(self, path: String) -[FS, Env]> CheckedFile? AuthorityError! {
-        file: self.checked_file(path) ?? {
+        file: self.checked_file(path) !! {
             if err.is_missing() -> return Ok(None)
             return Err(err)
         }
@@ -508,14 +508,14 @@ AuthorityResolver: struct {
     }
 
     revalidate_file_handle: fn(self, path: String, expected: FileIdentity, handle: FileReader) -[FS, Env]> AuthorityError! {
-        info: handle.stat() ?? return Err(AuthorityError.IO{path: path, operation: "revalidate", detail: "{err}"})
-        self.revalidate_identity(path, AuthorityKind.File, expected, info)?
-        self.check_file_links(path, info)?
+        info: handle.stat() !! return Err(AuthorityError.IO{path: path, operation: "revalidate", detail: "{err}"})
+        self.revalidate_identity(path, AuthorityKind.File, expected, info)!
+        self.check_file_links(path, info)!
     }
 
     revalidate_directory_handle: fn(self, path: String, expected: FileIdentity, handle: Directory) -[FS, Env]> AuthorityError! {
-        info: handle.stat() ?? return Err(AuthorityError.IO{path: path, operation: "revalidate", detail: "{err}"})
-        self.revalidate_identity(path, AuthorityKind.Directory, expected, info)?
+        info: handle.stat() !! return Err(AuthorityError.IO{path: path, operation: "revalidate", detail: "{err}"})
+        self.revalidate_identity(path, AuthorityKind.Directory, expected, info)!
     }
 
     revalidate_identity: fn(self, path: String, kind: AuthorityKind, expected: FileIdentity, info: files.Stat) AuthorityError! {
@@ -532,7 +532,7 @@ AuthorityResolver: struct {
         if self.allow_hardlinks {
             return
         }
-        pkg_authority_require_single_link(path, info)?
+        pkg_authority_require_single_link(path, info)!
     }
 
     validate_checked_path: fn(self, path: String, relative: String) AuthorityError! {

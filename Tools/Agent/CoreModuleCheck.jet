@@ -69,7 +69,7 @@ Lowered: struct {
 }
 
 run: fn() {
-    code: main(process.args()) ?? process.fail(2, "core-module-check: {err.message}")
+    code: main(process.args()) !! process.fail(2, "core-module-check: {err.message}")
     process.exit(code)
 }
 
@@ -77,7 +77,7 @@ run: fn() {
 repo_root: fn() -[Env, FS]> String CheckError! {
     script: sys.executable()
     if script.ends_with(TOOL) -> return script.removesuffix(TOOL)
-    ^dir: files.cwd() ?? return Err(problem("the working directory cannot be read: {err}"))
+    ^dir: files.cwd() !! return Err(problem("the working directory cannot be read: {err}"))
     loop {
         if files.exists("{dir}{TOOL}") -> return dir
         if dir == "/" || dir == "" -> return Err(problem("run from inside the Jet checkout"))
@@ -97,7 +97,7 @@ option: fn(args: [String], name: String) -> String? Never! {
 // The importable Core modules, once each, from `structure` (the output of
 // `jet inspect structure --core --json`).
 core_modules: fn(structure: String) -> [String] CheckError! {
-    answer: json.parse(structure) ?? return Err(problem("`jet inspect structure --core --json` printed no JSON: {err}"))
+    answer: json.parse(structure) !! return Err(problem("`jet inspect structure --core --json` printed no JSON: {err}"))
     core: answer.get("core") ?? return Err(problem("`jet inspect structure --core --json` printed no `core` object"))
     listed: core.get("modules") ?? return Err(problem("`jet inspect structure --core --json` printed no Core modules"))
     rows: if listed == .Array(entries) -> entries.copy() else -> {
@@ -205,14 +205,14 @@ lowered_ceilings: fn(committed: [Ceiling]?, results: [Summary]) -> Lowered Never
 }
 
 read_ceilings: fn(path: String) -[FS]> [Ceiling] CheckError! {
-    text: files.read(path) ?? return Err(problem("`{path}` cannot be read: {err}"))
-    tree: json.parse(text) ?? return Err(problem("`{path}` is not JSON: {err}"))
+    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err}"))
+    tree: json.parse(text) !! return Err(problem("`{path}` is not JSON: {err}"))
     ^ceilings: [Ceiling]{}
     if tree == .Object(entries) {
         loop entry in entries {
             count: if entry.value == {
                 .Int(number) -> number
-                .Number(lexeme) -> Int.parse(lexeme) ?? -1
+                .Number(lexeme) -> Int.parse(lexeme) !! -1
                 .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> -1
             }
             if count < 0 -> return Err(problem("`{path}`: {entry.key} is not an error count"))
@@ -225,7 +225,7 @@ read_ceilings: fn(path: String) -[FS]> [Ceiling] CheckError! {
 
 ceilings_text: fn(ceilings: [Ceiling]) -> String Never! {
     if ceilings.len() == 0 -> return "{{}}\n"
-    rows: ceilings.map(fn(row) { "  {json.dumps(Dyn.Text(row.name.copy())) ?? "\"\""}: {row.errors}" })
+    rows: ceilings.map(fn(row) { "  {json.dumps(Dyn.Text(row.name.copy())) !! "\"\""}: {row.errors}" })
     "{{\n{rows.join(",\n")}\n}}\n"
 }
 
@@ -236,7 +236,7 @@ sweep: fn(jet: String, root: String, modules: [String], every: Bool, jobs: Int, 
     ^names: [String]{}
     loop name in modules {
         file: "{scratch}/{name.replace(".", "_")}.jet"
-        files.write(file, probe_source(name)) ?? return Err(problem("`{file}` cannot be written: {err}"))
+        files.write(file, probe_source(name)) !! return Err(problem("`{file}` cannot be written: {err}"))
         specs.push(check_spec(jet, root, file, scratch))
         names.push(name.copy())
     }
@@ -244,7 +244,7 @@ sweep: fn(jet: String, root: String, modules: [String], every: Bool, jobs: Int, 
         specs.push(check_spec(jet, root, "{root}/Core", scratch))
         names.push(EVERY_BODY)
     }
-    ran: process.run_all(specs, jobs) ?? return Err(problem("the probes cannot run: {err}"))
+    ran: process.run_all(specs, jobs) !! return Err(problem("the probes cannot run: {err}"))
     ^results: [Summary]{}
     loop at in 0..<names.len() {
         results.push(
@@ -270,32 +270,32 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int CheckError! 
         return Err(problem("JET must name the admitted native jet compiler"))
     }
     jobs_text: option(args, "--jobs") ?? "4"
-    jobs: Int.parse(jobs_text) ?? 0
+    jobs: Int.parse(jobs_text) !! 0
     if jobs < 1 || jobs > MAX_JOBS || "{jobs}" != jobs_text {
         return Err(problem("--jobs takes 1..{MAX_JOBS}"))
     }
-    root: repo_root() ?? return Err(err)
-    asked: process.cmd([String]{jet, "inspect", "structure", "--core", "--json"}).env("NO_COLOR", "1").output_limit(4194304).run() ?? return Err(problem("`{jet} inspect structure --core --json` could not start: {err}"))
+    root: repo_root() !! return Err(err)
+    asked: process.cmd([String]{jet, "inspect", "structure", "--core", "--json"}).env("NO_COLOR", "1").output_limit(4194304).run() !! return Err(problem("`{jet} inspect structure --core --json` could not start: {err}"))
     if asked.code != 0 || asked.signal != None {
         return Err(problem("`{jet} inspect structure --core --json` failed: {process.combined_output(asked).trim()}"))
     }
-    known: core_modules(asked.output) ?? return Err(err)
+    known: core_modules(asked.output) !! return Err(err)
     modules: if option(args, "--only") == .Val(only) -> only.split(",").to_list().filter(fn(name) { name != "" }) else -> known.copy()
     unknown: modules.filter(fn(name) { !known.contains(name) })
     if unknown.len() > 0 -> return Err(problem("not a Core module: {unknown.join(", ")}"))
     ratchet_path: "{root}/{RATCHET}"
-    committed: if files.exists(ratchet_path) -> Val(read_ceilings(ratchet_path) ?? return Err(err)) else -> None
+    committed: if files.exists(ratchet_path) -> Val(read_ceilings(ratchet_path) !! return Err(err)) else -> None
     ceilings: committed ?? [Ceiling]{}
     base: option(args, "--scratch") ?? roots.value("JET_SCRATCH_ROOT")
     scratch: "{base}/core-module-check-{sys.pid()}-{time.unix_ns()}"
-    files.create_dir_all(scratch) ?? return Err(problem("`{scratch}` cannot be created: {err}"))
+    files.create_dir_all(scratch) !! return Err(problem("`{scratch}` cannot be created: {err}"))
     ^results: [Summary]{}
     ^failure: ""
     if sweep(jet, root, modules, option(args, "--only") == None, jobs, scratch) == {
         .Ok(found) -> { results = found }
         .Err(problem_found) -> { failure = problem_found.message.copy() }
     }
-    files.remove_all(scratch) ?? return Err(problem("`{scratch}` cannot be removed: {err}"))
+    files.remove_all(scratch) !! return Err(problem("`{scratch}` cannot be removed: {err}"))
     if failure != "" -> return Err(problem(failure))
     failing: results.filter(fn(result) { result.errors > 0 })
     loop result in failing -> print("{result.name}: {result.errors} errors; {result.first}")
@@ -306,7 +306,7 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int CheckError! 
             loop rise in lowered.rises -> term.eprint("core-module-check: {rise}")
             return 1
         }
-        files.write(ratchet_path, ceilings_text(lowered.kept)) ?? return Err(problem("`{ratchet_path}` cannot be written: {err}"))
+        files.write(ratchet_path, ceilings_text(lowered.kept)) !! return Err(problem("`{ratchet_path}` cannot be written: {err}"))
         print("wrote {RATCHET}")
         return 0
     }
@@ -317,7 +317,7 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int CheckError! 
 
 #Test("core modules come from the compiler's Core structure, once each") {
     text: "{{\"core\":{{\"modules\":[{{\"module\":\"core\",\"members\":[\"print\"]}},{{\"module\":\"core.text\",\"members\":[\"trim\"]}},{{\"module\":\"core.text\",\"members\":[\"trim\"]}}]}}}}"
-    assert_eq(core_modules(text) ?? panic("the structure was refused: {err.message}"), [String]{"core", "core.text"})
+    assert_eq(core_modules(text) !! panic("the structure was refused: {err.message}"), [String]{"core", "core.text"})
     assert(core_modules("{{\"core\":{{}}}}") == .Err(_))
 }
 

@@ -97,8 +97,8 @@ store_archive_test_cleanup: fn(root: String) Never! {
     root: store_archive_test_root("signature")
     roots: HangarRoots.at(root)
     key_path: files.join(files.join(root, "trust"), "test.key")
-    files.create_dir_all(files.dirname(key_path)) ?? panic("trust dir")
-    files.write_bytes(key_path, store_archive_test_bytes(7, 32)) ?? panic("key file")
+    files.create_dir_all(files.dirname(key_path)) !! panic("trust dir")
+    files.write_bytes(key_path, store_archive_test_bytes(7, 32)) !! panic("key file")
     decoded.verify_signature(roots, Val(key_path), false) ?? panic("signature must verify")
     signature: decoded.signature ?? panic("decoded archive is signed")
     hex: signature.sig_hex.bytes()
@@ -113,8 +113,8 @@ store_archive_test_cleanup: fn(root: String) Never! {
 #Test("hangar archive broker attestation signs only a content checked unsigned archive") {
     root: store_archive_test_root("broker-attestation")
     source: files.join(root, "source")
-    files.create_dir_all(files.join(source, "bin")) ?? panic("source dir")
-    files.write(files.join(source, "bin/tool"), "verified\n") ?? panic("source tool")
+    files.create_dir_all(files.join(source, "bin")) !! panic("source dir")
+    files.write(files.join(source, "bin/tool"), "verified\n") !! panic("source tool")
     digest: pkg_try_output_hash_of(source) ?? panic("source digest")
     root_mode: (files.stat(source) ?? panic("stat source")).mode
     nodes: store_archive_collect_nodes(source, false) ?? panic("collect nodes")
@@ -122,8 +122,8 @@ store_archive_test_cleanup: fn(root: String) Never! {
     archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
     bytes: archive.encode() ?? panic("encode")
     key_path: files.join(files.join(root, "trust"), "broker.key")
-    files.create_dir_all(files.dirname(key_path)) ?? panic("trust dir")
-    files.write_bytes(key_path, store_archive_test_bytes(9, 32)) ?? panic("key file")
+    files.create_dir_all(files.dirname(key_path)) !! panic("trust dir")
+    files.write_bytes(key_path, store_archive_test_bytes(9, 32)) !! panic("key file")
     roots: HangarRoots.at(root)
     attested: store_attest_archive(roots, bytes, key_path) ?? panic("attest")
     decoded: HangarArchive.decode(attested) ?? panic("decode attested")
@@ -140,9 +140,9 @@ store_archive_test_cleanup: fn(root: String) Never! {
     root: store_archive_test_root("single-file-root")
     roots: HangarRoots.at(root)
     hangar: roots.hangar_dir()
-    files.create_dir_all(hangar) ?? panic("hangar dir")
+    files.create_dir_all(hangar) !! panic("hangar dir")
     source: files.join(root, "setup-hook.sh")
-    files.write(source, "#!/bin/sh\necho single-file-root\n") ?? panic("write root file")
+    files.write(source, "#!/bin/sh\necho single-file-root\n") !! panic("write root file")
     if sys.is_unix() -> files.chmod(source, 0o755) ?? panic("chmod root file")
     digest: pkg_try_output_hash_of_in_hangar(source, hangar, false) ?? panic("hash root file")
     root_mode: (files.stat(source) ?? panic("stat root file")).mode
@@ -161,7 +161,7 @@ store_archive_test_cleanup: fn(root: String) Never! {
     store_archive_write_nodes(restored, decoded.objects[0].nodes, decoded.objects[0].root_mode, true) ?? panic("restore single-file root")
     restored_info: files.stat(restored) ?? panic("stat restored root file")
     assert(restored_info.is_file && !restored_info.is_symlink)
-    assert_eq(files.read(restored) ?? panic("read restored"), "#!/bin/sh\necho single-file-root\n")
+    assert_eq(files.read(restored) !! panic("read restored"), "#!/bin/sh\necho single-file-root\n")
     rehashed: store_archive_output_hash(restored, hangar, true) ?? panic("rehash restored root file")
     assert_eq(rehashed, digest)
     // A `.` directory or `.` mixed with children remains rejected.
@@ -182,11 +182,11 @@ store_archive_test_cleanup: fn(root: String) Never! {
     root: store_archive_test_root("nix-ldso-symlink")
     roots: HangarRoots.at(root)
     hangar: roots.hangar_dir()
-    files.create_dir_all(hangar) ?? panic("hangar dir")
+    files.create_dir_all(hangar) !! panic("hangar dir")
     source: files.join(root, "glibc-like")
-    files.create_dir_all(files.join(source, "lib")) ?? panic("lib dir")
-    files.create_dir_all(files.join(source, "lib64")) ?? panic("lib64 dir")
-    files.create_dir_all(files.join(source, "share")) ?? panic("share dir")
+    files.create_dir_all(files.join(source, "lib")) !! panic("lib dir")
+    files.create_dir_all(files.join(source, "lib64")) !! panic("lib64 dir")
+    files.create_dir_all(files.join(source, "share")) !! panic("share dir")
     nix_ld: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-glibc-2.42/lib/ld-linux-x86-64.so.2"
     files.symlink(nix_ld, files.join(source, "lib/ld-linux-x86-64.so.2")) ?? panic("abs nix link")
     files.symlink("../lib/ld-linux-x86-64.so.2", files.join(source, "lib64/ld-linux-x86-64.so.2")) ?? panic("chained rel link")
@@ -203,9 +203,9 @@ store_archive_test_cleanup: fn(root: String) Never! {
     assert(store_archive_write_nodes(files.join(root, "generic-restored"), decoded.objects[0].nodes, decoded.objects[0].root_mode, false) == .Err(_))
     restored: files.join(root, "nix-restored")
     store_archive_write_nodes(restored, decoded.objects[0].nodes, decoded.objects[0].root_mode, true) ?? panic("restore nix symlink tree")
-    assert_eq(files.read_link(files.join(restored, "lib/ld-linux-x86-64.so.2")) ?? panic("read abs link"), nix_ld)
-    assert_eq(files.read_link(files.join(restored, "lib64/ld-linux-x86-64.so.2")) ?? panic("read rel link"), "../lib/ld-linux-x86-64.so.2")
-    assert_eq(files.read_link(files.join(restored, "share/env")) ?? panic("read env link"), "../../../../../etc/environment")
+    assert_eq(files.read_link(files.join(restored, "lib/ld-linux-x86-64.so.2")) !! panic("read abs link"), nix_ld)
+    assert_eq(files.read_link(files.join(restored, "lib64/ld-linux-x86-64.so.2")) !! panic("read rel link"), "../lib/ld-linux-x86-64.so.2")
+    assert_eq(files.read_link(files.join(restored, "share/env")) !! panic("read env link"), "../../../../../etc/environment")
     rehashed: store_archive_output_hash(restored, hangar, true) ?? panic("rehash restored nix tree")
     assert_eq(rehashed, digest)
     store_archive_test_cleanup(root)
@@ -281,11 +281,11 @@ store_archive_test_cleanup: fn(root: String) Never! {
     ^verification: StoreVerification.new()
 
     shared_src: files.join(root, "stage-shared")
-    files.create_dir_all(files.join(shared_src, "bin")) ?? panic("shared bin")
-    files.create_dir_all(files.join(shared_src, "lib")) ?? panic("shared lib")
-    files.write(files.join(shared_src, "lib/shared.dat"), "shared-runtime-payload\n") ?? panic("shared dat")
+    files.create_dir_all(files.join(shared_src, "bin")) !! panic("shared bin")
+    files.create_dir_all(files.join(shared_src, "lib")) !! panic("shared lib")
+    files.write(files.join(shared_src, "lib/shared.dat"), "shared-runtime-payload\n") !! panic("shared dat")
     shared_bin: files.join(shared_src, "bin/runtime-check")
-    files.write(shared_bin, "#!/bin/sh\nprintf 'runtime-replayed\\n'\n") ?? panic("shared bin write")
+    files.write(shared_bin, "#!/bin/sh\nprintf 'runtime-replayed\\n'\n") !! panic("shared bin write")
     if sys.is_unix() -> files.chmod(shared_bin, 0o755) ?? panic("chmod shared bin")
     shared_obj: store_ingest_tree(
         verification,
@@ -306,11 +306,11 @@ store_archive_test_cleanup: fn(root: String) Never! {
 
     dup_payload: store_archive_test_bytes(42, 4096)
     tool_a_src: files.join(root, "stage-tool-a")
-    files.create_dir_all(files.join(tool_a_src, "bin")) ?? panic("tool-a bin")
-    files.create_dir_all(files.join(tool_a_src, "share")) ?? panic("tool-a share")
-    files.write_bytes(files.join(tool_a_src, "share/dup.bin"), dup_payload) ?? panic("tool-a dup")
+    files.create_dir_all(files.join(tool_a_src, "bin")) !! panic("tool-a bin")
+    files.create_dir_all(files.join(tool_a_src, "share")) !! panic("tool-a share")
+    files.write_bytes(files.join(tool_a_src, "share/dup.bin"), dup_payload) !! panic("tool-a dup")
     tool_a_bin: files.join(tool_a_src, "bin/tool-a")
-    files.write(tool_a_bin, "#!/bin/sh\nprintf 'tool-a-replayed\\n'\n") ?? panic("tool-a bin write")
+    files.write(tool_a_bin, "#!/bin/sh\nprintf 'tool-a-replayed\\n'\n") !! panic("tool-a bin write")
     if sys.is_unix() -> files.chmod(tool_a_bin, 0o755) ?? panic("chmod tool-a bin")
     tool_a_obj: store_ingest_tree(
         verification,
@@ -330,11 +330,11 @@ store_archive_test_cleanup: fn(root: String) Never! {
     tool_a_digest: tool_a_obj.entry.envelope.output_hash
 
     tool_b_src: files.join(root, "stage-tool-b")
-    files.create_dir_all(files.join(tool_b_src, "bin")) ?? panic("tool-b bin")
-    files.create_dir_all(files.join(tool_b_src, "share")) ?? panic("tool-b share")
-    files.write_bytes(files.join(tool_b_src, "share/dup.bin"), dup_payload) ?? panic("tool-b dup")
+    files.create_dir_all(files.join(tool_b_src, "bin")) !! panic("tool-b bin")
+    files.create_dir_all(files.join(tool_b_src, "share")) !! panic("tool-b share")
+    files.write_bytes(files.join(tool_b_src, "share/dup.bin"), dup_payload) !! panic("tool-b dup")
     tool_b_bin: files.join(tool_b_src, "bin/tool-b")
-    files.write(tool_b_bin, "#!/bin/sh\nprintf 'tool-b-replayed\\n'\n") ?? panic("tool-b bin write")
+    files.write(tool_b_bin, "#!/bin/sh\nprintf 'tool-b-replayed\\n'\n") !! panic("tool-b bin write")
     if sys.is_unix() -> files.chmod(tool_b_bin, 0o755) ?? panic("chmod tool-b bin")
     tool_b_obj: store_ingest_tree(
         verification,
@@ -355,14 +355,14 @@ store_archive_test_cleanup: fn(root: String) Never! {
 
     // 3. Stream-export the full closure and verify exact wire parity with in-memory export.
     key_path: files.join(root, "offline.key")
-    files.write_bytes(key_path, store_archive_test_bytes(23, 32)) ?? panic("write key")
+    files.write_bytes(key_path, store_archive_test_bytes(23, 32)) !! panic("write key")
     archive_path: files.join(root, "closure.hangar")
     exported_report: store_export_archive_to_file(verification, src_roots, tool_b_obj.entry.id, true, archive_path, Val(key_path), false) ?? panic("stream export")
     assert_eq(exported_report.objects, 3)
     assert(exported_report.signed)
 
     mem_exported: store_export_archive(verification, src_roots, tool_b_obj.entry.id, true, Val(key_path)) ?? panic("memory export")
-    streamed_bytes: files.read_bytes(archive_path) ?? panic("read streamed archive")
+    streamed_bytes: files.read_bytes(archive_path) !! panic("read streamed archive")
     assert_eq(streamed_bytes, mem_exported.bytes)
 
     // 4. Tampered archive fails closed before mutating the empty destination Hangar.
@@ -370,18 +370,18 @@ store_archive_test_cleanup: fn(root: String) Never! {
     ^tampered_bytes: streamed_bytes.copy()
     flip_at: tampered_bytes.len() - 4
     tampered_bytes[flip_at] = tampered_bytes[flip_at] ~ U8{1}
-    files.write_bytes(tampered_path, tampered_bytes) ?? panic("write tampered archive")
+    files.write_bytes(tampered_path, tampered_bytes) !! panic("write tampered archive")
     assert(store_import_archive_file(verification, dest_roots, tampered_path, Val(key_path), false) == .Err(_))
     dest_objects_dir: files.join(dest_roots.hangar_dir(), STORE_OBJECTS_DIR)
     if files.exists(dest_objects_dir) {
-        assert_eq((files.list_dir(dest_objects_dir) ?? panic("list dest objects")).len(), 0)
+        assert_eq((files.list_dir(dest_objects_dir) !! panic("list dest objects")).len(), 0)
     }
 
     // 5. Stream-import into the empty Hangar and prove shared objects are stored once.
     imported_report: store_import_archive_file(verification, dest_roots, archive_path, Val(key_path), false) ?? panic("stream import")
     assert_eq(imported_report.objects, 3)
     assert(imported_report.signed)
-    assert_eq((files.list_dir(dest_objects_dir) ?? panic("list dest objects after import")).len(), 3)
+    assert_eq((files.list_dir(dest_objects_dir) !! panic("list dest objects after import")).len(), 3)
     assert(files.is_dir(files.join(dest_objects_dir, shared_digest)))
     assert(files.is_dir(files.join(dest_objects_dir, tool_a_digest)))
     assert(files.is_dir(files.join(dest_objects_dir, tool_b_digest)))
@@ -393,7 +393,7 @@ store_archive_test_cleanup: fn(root: String) Never! {
     // Re-importing is idempotent and keeps exactly 3 objects.
     reimported: store_import_archive_file(verification, dest_roots, archive_path, Val(key_path), false) ?? panic("reimport")
     assert_eq(reimported.objects, 3)
-    assert_eq((files.list_dir(dest_objects_dir) ?? panic("list dest objects after reimport")).len(), 3)
+    assert_eq((files.list_dir(dest_objects_dir) !! panic("list dest objects after reimport")).len(), 3)
 
     // 6. Real binaries run after offline replay through verified CacheLeases.
     if sys.is_unix() {

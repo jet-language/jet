@@ -115,7 +115,7 @@ RowsConstant: struct {
 
 // The struct and enum declarations of every file under SHAPES_ROOT.
 read_shapes: fn(out: ^RowsOut) -[FS]> PreludeRowsError! {
-    entries: files.walk_files(SHAPES_ROOT).list() ?? return Err(rows_fail("cannot list {SHAPES_ROOT}: {err}"))
+    entries: files.walk_files(SHAPES_ROOT).list() !! return Err(rows_fail("cannot list {SHAPES_ROOT}: {err}"))
     ^paths: [String]{}
     loop entry in entries.move() {
         if entry.relative.ends_with(".jet") -> paths.push(entry.relative.move())
@@ -123,7 +123,7 @@ read_shapes: fn(out: ^RowsOut) -[FS]> PreludeRowsError! {
     paths.sort()
     loop relative in paths {
         path: files.join(SHAPES_ROOT, relative)
-        text: files.read(path) ?? return Err(rows_fail("cannot read {path}: {err}"))
+        text: files.read(path) !! return Err(rows_fail("cannot read {path}: {err}"))
         parsed: parse_source(text.bytes())
         loop diagnostic in parsed.diagnostics {
             if diagnostic.severity == DIAGNOSTIC_ERROR {
@@ -193,8 +193,8 @@ type_text: fn(out: ^RowsOut, ty: Type, at: String) -> String PreludeRowsError! {
     if ty == .Bool -> return Ok("Bool")
     if ty == .String -> return Ok("String")
     if ty == .IntN(signed, bits) -> return Ok("{if signed -> "I" else -> "U"}{bits}")
-    if ty == .List(element) -> return Ok("[{type_text(^out, element, at) ?? return Err(err)}]")
-    if ty == .Option(inner) -> return Ok("{type_text(^out, inner, at) ?? return Err(err)}?")
+    if ty == .List(element) -> return Ok("[{type_text(^out, element, at) !! return Err(err)}]")
+    if ty == .Option(inner) -> return Ok("{type_text(^out, inner, at) !! return Err(err)}?")
     if ty == .Named(name) {
         if !fixed_int(name) {
             shape: out.index.get(name) ?? return Err(rows_fail("{at}: no struct or enum {name} under {SHAPES_ROOT}"))
@@ -212,7 +212,7 @@ literal: fn(out: ^RowsOut, ty: Type, value: Dyn, top: Bool, at: String, prefix: 
     out.height = 0
     if ty == .Option(inner) {
         if value == .Null -> return Ok("None")
-        text: literal(^out, inner, value, false, at, prefix) ?? return Err(err)
+        text: literal(^out, inner, value, false, at, prefix) !! return Err(err)
         out.height += 1
         return Ok("Val({text})")
     }
@@ -222,7 +222,7 @@ literal: fn(out: ^RowsOut, ty: Type, value: Dyn, top: Bool, at: String, prefix: 
         if {
             value == .Array(items) -> {
                 loop (index, item) in items {
-                    parts.push(literal(^out, element, item, false, "{at}[{index}]", prefix) ?? return Err(err))
+                    parts.push(literal(^out, element, item, false, "{at}[{index}]", prefix) !! return Err(err))
                     if out.height > height -> height = out.height
                 }
             }
@@ -232,7 +232,7 @@ literal: fn(out: ^RowsOut, ty: Type, value: Dyn, top: Bool, at: String, prefix: 
             else -> { return Err(mismatch(at, "a list")) }
         }
         out.height = height + 1
-        return Ok("{type_text(^out, ty, at) ?? return Err(err)}{{{joined(parts, top)}}}")
+        return Ok("{type_text(^out, ty, at) !! return Err(err)}{{{joined(parts, top)}}}")
     }
     if ty == .Int -> return if value == .Int(n) -> Ok("{n}") else -> Err(mismatch(at, "an Int"))
     if ty == .Bool -> return if value == .Bool(b) -> Ok("{b}") else -> Err(mismatch(at, "a Bool"))
@@ -249,7 +249,7 @@ literal: fn(out: ^RowsOut, ty: Type, value: Dyn, top: Bool, at: String, prefix: 
     if ty == .IntN(signed, bits) {
         return if value == .Int(n) -> Ok("{if signed -> "I" else -> "U"}{bits}{{{n}}}") else -> Err(mismatch(at, "an integer"))
     }
-    if ty == .Named(name) -> return named_literal(^out, name, value, top, at, prefix)?
+    if ty == .Named(name) -> return named_literal(^out, name, value, top, at, prefix)!
     Err(rows_fail("{at}: its declared type has no literal spelling here"))
 }
 
@@ -270,7 +270,7 @@ named_literal: fn(out: ^RowsOut, name: String, value: Dyn, top: Bool, at: String
     out.shapes[position].used = true
     shape: out.shapes[position]
     if !shape.is_enum {
-        fields: fields_literal(^out, name, shape.fields, value, top, at, prefix) ?? return Err(err)
+        fields: fields_literal(^out, name, shape.fields, value, top, at, prefix) !! return Err(err)
         return Ok(node(^out, "{name}{{{fields}}}", top, prefix))
     }
     if value == .Text(variant_name) {
@@ -286,7 +286,7 @@ named_literal: fn(out: ^RowsOut, name: String, value: Dyn, top: Bool, at: String
             payload: entries[0].value
             where: "{at}.{variant.name}"
             if variant.single == .Val(single) {
-                text: literal(^out, single, payload, false, where, prefix) ?? return Err(err)
+                text: literal(^out, single, payload, false, where, prefix) !! return Err(err)
                 return Ok(node(^out, "{name}.{variant.name}({text})", top, prefix))
             }
             // A variant with one named field may encode as that field's value.
@@ -294,10 +294,10 @@ named_literal: fn(out: ^RowsOut, name: String, value: Dyn, top: Bool, at: String
             if {
                 !is_object(payload) && variant.fields.len() == 1 -> {
                     field: variant.fields[0]
-                    fields = "{field.name}: {literal(^out, field.ty, payload, false, "{where}.{field.name}", prefix) ?? return Err(err)}"
+                    fields = "{field.name}: {literal(^out, field.ty, payload, false, "{where}.{field.name}", prefix) !! return Err(err)}"
                 }
                 else -> {
-                    fields = fields_literal(^out, name, variant.fields, payload, top, where, prefix) ?? return Err(err)
+                    fields = fields_literal(^out, name, variant.fields, payload, top, where, prefix) !! return Err(err)
                 }
             }
             return Ok(node(^out, "{name}.{variant.name}{{{fields}}}", top, prefix))
@@ -327,7 +327,7 @@ fields_literal: fn(out: ^RowsOut, name: String, fields: [RowField], value: Dyn, 
             loop entry in entries {
                 if entry.key != field.name -> skip
                 found = true
-                parts.push("{field.name}: {literal(^out, field.ty, entry.value, false, "{at}.{field.name}", prefix) ?? return Err(err)}")
+                parts.push("{field.name}: {literal(^out, field.ty, entry.value, false, "{at}.{field.name}", prefix) !! return Err(err)}")
                 if out.height > height -> height = out.height
             }
             if found || field.defaulted -> skip
@@ -369,14 +369,14 @@ named_type: fn(name: String) -> Type Never! { Type.Named{name: name} }
 list_type: fn(name: String) -> Type Never! { Type.List{element: named_type(name)} }
 
 rows_constants: fn() -> [RowsConstant] PreludeRowsError! {
-    marker_decls: sema_marker_module_prelude_decls() ?? return Err(rows_text_fail(err))
-    tags: sema_marker_module_prelude_tags() ?? return Err(rows_text_fail(err))
-    providers: sema_derive_builtin_providers() ?? return Err(rows_text_fail(err))
-    errors: sema_registration_original_error_program() ?? return Err(rows_text_fail(err))
-    rules: sema_registration_rule_program() ?? return Err(rows_text_fail(err))
-    catalog: sema_units_catalog_read() ?? return Err(rows_text_fail(err))
-    batch_loop: sema_call_rule_batch_read(paired: false) ?? return Err(rows_text_fail(err))
-    paired_loop: sema_call_rule_batch_read(paired: true) ?? return Err(rows_text_fail(err))
+    marker_decls: sema_marker_module_prelude_decls() !! return Err(rows_text_fail(err))
+    tags: sema_marker_module_prelude_tags() !! return Err(rows_text_fail(err))
+    providers: sema_derive_builtin_providers() !! return Err(rows_text_fail(err))
+    errors: sema_registration_original_error_program() !! return Err(rows_text_fail(err))
+    rules: sema_registration_rule_program() !! return Err(rows_text_fail(err))
+    catalog: sema_units_catalog_read() !! return Err(rows_text_fail(err))
+    batch_loop: sema_call_rule_batch_read(paired: false) !! return Err(rows_text_fail(err))
+    paired_loop: sema_call_rule_batch_read(paired: true) !! return Err(rows_text_fail(err))
     Ok(
         [RowsConstant]{
             RowsConstant{name: "SEMA_PRELUDE_MARKER_DECLS", ty: list_type("MarkerDecl"), value: marker_decls.encode()},
@@ -396,11 +396,11 @@ HEADER: "// The parsed rows of the Prelude texts the compiler carries and of the
 
 render_rows: fn() -[FS]> String PreludeRowsError! {
     ^out: RowsOut{shapes: [RowShape]{}, index: [String:Int]{}, nodes: [String]{}, height: 0}
-    read_shapes(^out) ?? return Err(err)
+    read_shapes(^out) !! return Err(err)
     ^blocks: [String]{}
-    constants: rows_constants() ?? return Err(err)
+    constants: rows_constants() !! return Err(err)
     loop constant in constants {
-        text: literal(^out, constant.ty, constant.value, true, constant.name, constant.name) ?? return Err(err)
+        text: literal(^out, constant.ty, constant.value, true, constant.name, constant.name) !! return Err(err)
         ^lines: [String]{"{constant.name}: {text}"}
         loop line in compiler_take_rows<String>(^out.nodes) -> lines.push(line)
         blocks.push(lines.join("\n\n"))
@@ -415,14 +415,14 @@ prelude_rows_main: fn(args: [String]) -[FS]> String PreludeRowsError! {
     if args.len() > 1 || (mode != "--check" && mode != "--write") {
         return Err(rows_fail("usage: jet Compiler/Toolchain/PreludeRows/Main.jet [--check|--write]"))
     }
-    generated: render_rows() ?? return Err(err)
-    current: if files.exists(TARGET) -> files.read(TARGET) ?? return Err(rows_fail("cannot read {TARGET}: {err}")) else -> ""
+    generated: render_rows() !! return Err(err)
+    current: if files.exists(TARGET) -> files.read(TARGET) !! return Err(rows_fail("cannot read {TARGET}: {err}")) else -> ""
     if current == generated -> return Ok("prelude rows match: {TARGET}")
     if mode == "--write" {
-        files.write(TARGET, generated) ?? return Err(rows_fail("cannot write {TARGET}: {err}"))
+        files.write(TARGET, generated) !! return Err(rows_fail("cannot write {TARGET}: {err}"))
         return Ok("prelude rows written: {TARGET}")
     }
     Err(rows_fail("{TARGET} differs from what the Prelude texts parse to; run {WRITE_COMMAND} from the checkout root"))
 }
 
-run: fn() { print(prelude_rows_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(prelude_rows_main(process.args()) !! process.fail(1, err.message)) }

@@ -333,7 +333,7 @@ question: fn(query: [U8]) -> Question? {
         from: at + 1
         to: from + Int{query[at]}
         if to > query.len() -> return None
-        label: (String.from_bytes(slice(query, from, to)) ?? return None).to_lower()
+        label: (String.from_bytes(slice(query, from, to)) !! return None).to_lower()
         name = if name == "" -> label else -> "{name}.{label}"
         at = to
     }
@@ -368,7 +368,7 @@ encode: fn(query: [U8], asked: Question, reply: Reply) -> [U8] {
 udp_serve: fn(server: UDPSocket) {
     ^seen: [String:Int]{}
     loop {
-        request: net.udp_receive(server, 512) ?? return
+        request: net.udp_receive(server, 512) !! return
         query: net.udp_packet_bytes(request)
         asked: question(query) ?? skip
         if asked.name == STOP {
@@ -379,10 +379,10 @@ udp_serve: fn(server: UDPSocket) {
         seen[key] = count
         reply: zone(asked.name, asked.kind, false, count)
         loop packet in forgeries(query, asked) {
-            _: net.udp_send_bytes_to(server, packet.copy(), net.udp_packet_addr(request)) ?? 0
+            _: net.udp_send_bytes_to(server, packet.copy(), net.udp_packet_addr(request)) !! 0
         }
         if reply.rcode < 0 -> skip
-        _: net.udp_send_bytes_to(server, broken(query, asked, false) ?? encode(query, asked, reply), net.udp_packet_addr(request)) ?? 0
+        _: net.udp_send_bytes_to(server, broken(query, asked, false) ?? encode(query, asked, reply), net.udp_packet_addr(request)) !! 0
     }
 }
 
@@ -391,7 +391,7 @@ udp_serve: fn(server: UDPSocket) {
 tcp_answer: fn(stream: TCPStream) -> Bool {
     ^pending: [U8]{}
     loop {
-        chunk: net.tcp_read_bytes(stream, 4096) ?? return true
+        chunk: net.tcp_read_bytes(stream, 4096) !! return true
         if chunk.len() == 0 -> return true
         loop b in chunk -> pending.push(b)
         loop pending.len() >= 2 {
@@ -403,14 +403,14 @@ tcp_answer: fn(stream: TCPStream) -> Bool {
             if asked.name == STOP -> return false
             reply: zone(asked.name, asked.kind, true, 1)
             if reply.rcode < 0 -> return true
-            net.tcp_write_all_bytes(stream, framed(broken(query, asked, true) ?? encode(query, asked, reply))) ?? return true
+            net.tcp_write_all_bytes(stream, framed(broken(query, asked, true) ?? encode(query, asked, reply))) !! return true
         }
     }
 }
 
 tcp_serve: fn(listener: TCPListener) {
     loop {
-        stream: net.tcp_accept(listener) ?? return
+        stream: net.tcp_accept(listener) !! return
         serving: tcp_answer(stream)
         close(stream)
         if !serving {
@@ -463,10 +463,10 @@ timed_lookup: fn(name: String, origin: Instant) -> Lookup {
 
 // The process's thread count, from /proc.
 threads: fn() -[FS]> Int {
-    text: files.read("/proc/self/status") ?? panic("read status")
+    text: files.read("/proc/self/status") !! panic("read status")
     loop line in text.lines() {
         if line.starts_with("Threads:") {
-            return Int.parse(line.remove_prefix("Threads:").trim()) ?? -1
+            return Int.parse(line.remove_prefix("Threads:").trim()) !! -1
         }
     }
     -1
@@ -517,7 +517,7 @@ parked: fn() {
     origin: time.instant()
     ticker: task ticks(origin)
     lookups: names.para_map(fn(name: String) { timed_lookup(name, origin) }, limit: PARKED)
-    record: ticker.join() ?? panic("ticker")
+    record: ticker.join() !! panic("ticker")
     ^answered: true
     ^first: lookups[0].start
     ^last: lookups[0].end
@@ -548,8 +548,8 @@ parked: fn() {
 run: fn() {
     arguments: process.args()
     mode: if arguments.len() == 1 -> arguments[0] else -> ""
-    udp: net.udp_bind("127.0.0.1:53") ?? panic("bind UDP 127.0.0.1:53")
-    listener: net.tcp_listen("127.0.0.1:53") ?? panic("listen on TCP 127.0.0.1:53")
+    udp: net.udp_bind("127.0.0.1:53") !! panic("bind UDP 127.0.0.1:53")
+    listener: net.tcp_listen("127.0.0.1:53") !! panic("listen on TCP 127.0.0.1:53")
     udp_server: task udp_serve(udp)
     tcp_server: task tcp_serve(listener)
     if {
@@ -569,11 +569,11 @@ run: fn() {
             }
         }
     }
-    client: net.udp_bind("127.0.0.1:0") ?? panic("bind the stopping client")
-    _: net.udp_send_bytes_to(client, query_for(STOP), net.socket_addr_parse("127.0.0.1:53") ?? panic("server address")) ?? panic("stop UDP")
-    ^stopper: net.tcp_connect("127.0.0.1:53") ?? panic("connect to stop TCP")
-    net.tcp_write_all_bytes(stopper, framed(query_for(STOP))) ?? panic("stop TCP")
-    udp_server.join() ?? panic("UDP server")
-    tcp_server.join() ?? panic("TCP server")
+    client: net.udp_bind("127.0.0.1:0") !! panic("bind the stopping client")
+    _: net.udp_send_bytes_to(client, query_for(STOP), net.socket_addr_parse("127.0.0.1:53") !! panic("server address")) !! panic("stop UDP")
+    ^stopper: net.tcp_connect("127.0.0.1:53") !! panic("connect to stop TCP")
+    net.tcp_write_all_bytes(stopper, framed(query_for(STOP))) !! panic("stop TCP")
+    udp_server.join() !! panic("UDP server")
+    tcp_server.join() !! panic("TCP server")
     close(stopper)
 }

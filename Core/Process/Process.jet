@@ -123,20 +123,20 @@ impl Sh {
     // Runs with the terminal's stdin, stdout and stderr, as a shell runs a
     // plain command line; its exit status as `exit_status` gives it.
     status: fn(self) -[Exec, Time.Wait]> Int IOError! {
-        exit_status(self.spec().stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run()?)
+        exit_status(self.spec().stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run()!)
     }
 
     // Whether the command runs and exits 0; its stdout is discarded and its
     // stderr passed through (`cmd >/dev/null`).
     ok: fn(self) -[Exec, Time.Wait]> Bool Never! {
-        receipt: self.spec().stderr(.Inherit).run() ?? return false
+        receipt: self.spec().stderr(.Inherit).run() !! return false
         receipt.success
     }
 
     // The command's stdout without its trailing newlines, its stderr passed
     // through, whatever its status (`$(cmd)`).
     text: fn(self) -[Exec, Time.Wait]> String IOError! {
-        output: self.spec().stderr(.Inherit).run()?.output
+        output: self.spec().stderr(.Inherit).run()!.output
         bytes: output.bytes()
         ^end: bytes.len()
         loop end > 0 && bytes[end - 1] == (U8{10}) -> end -= 1
@@ -147,11 +147,11 @@ impl Sh {
     // The lines of the command's stdout, its stderr passed through, whatever
     // its status.
     lines: fn(self) -[Exec, Time.Wait]> [String] IOError! {
-        self.spec().stderr(.Inherit).run()?.output.lines()
+        self.spec().stderr(.Inherit).run()!.output.lines()
     }
 
     // The receipt of the command run with its stdout and stderr captured.
-    run: fn(self) -[Exec, Time.Wait]> ProcessReceipt IOError! { self.spec().run()? }
+    run: fn(self) -[Exec, Time.Wait]> ProcessReceipt IOError! { self.spec().run()! }
 }
 
 // A checked `Sh{…}` literal: the grammar splits and unquotes literal words at
@@ -170,7 +170,7 @@ impl Sh.DSL {
     parse: fn(raw: String) -[]> DSLParseResult<ShShape, ShSlot> {
         split: DSLSpan.split_holes(raw, true, false, true, false)
         tokens: sh_dsl_tokens(raw, split.hole_spans)
-        plan: sh_syntax.sh_check_parts(split.parts) ?? {
+        plan: sh_syntax.sh_check_parts(split.parts) !! {
             off: DSLSpan.part_offset(split, err.part, err.offset)
             raw_len: raw.count_bytes()
             clamped: if off < 0 -> 0 else -> if off > raw_len -> raw_len else -> off
@@ -383,20 +383,20 @@ check: fn(receipt: ProcessReceipt) IOError! {
 }
 
 stdin_text: fn(spec: ProcessSpec, text: String) -[Exec, Time.Wait]> IOError! {
-    child: spec.copy().stdin(.Stream).spawn()?
-    child.stdin.write_bytes(text.bytes())?
+    child: spec.copy().stdin(.Stream).spawn()!
+    child.stdin.write_bytes(text.bytes())!
     child.stdin.close()
-    receipt: child.wait()?
-    check(receipt)?
+    receipt: child.wait()!
+    check(receipt)!
 }
 
 getoutput: fn(spec: ProcessSpec) -[Exec, Time.Wait]> String IOError! {
-    receipt: spec.run()?
+    receipt: spec.run()!
     receipt.output
 }
 
 getstatusoutput: fn(spec: ProcessSpec) -[Exec, Time.Wait]> {status: Int, output: String} IOError! {
-    receipt: spec.run()?
+    receipt: spec.run()!
     {status: receipt.code, output: combined_output(receipt)}
 }
 
@@ -556,10 +556,10 @@ pipeline: fn(steps: [ProcessSpec]) -[Exec, Time.Wait]> ProcessReceipt IOError! {
             ),
         )
     }
-    rt.pipeline(steps)?
+    rt.pipeline(steps)!
 }
 
-run_spec: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ProcessReceipt IOError! { spec.run()? }
+run_spec: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ProcessReceipt IOError! { spec.run()! }
 
 // A bounded worker pool. At most `jobs` specs run at once
 // in one task group, and the results keep input order. A nonzero exit is an Ok
@@ -583,7 +583,7 @@ run_all: fn(specs: [ProcessSpec], jobs: Int) -[Exec, Time.Wait]> [ProcessReceipt
     task.group pool(limit: jobs) {
         handles: loop spec in specs -> task run_all_job(rt.spec_parent_death(spec.copy()))
         loop handle in handles {
-            outcome: handle.join() ?? {receipt: None, error: Val(run_all_canceled())}
+            outcome: handle.join() !! {receipt: None, error: Val(run_all_canceled())}
             if outcome.receipt == {
                 .Val(receipt) -> { results.push(Ok(receipt)) }
                 .None -> results.push(Err(outcome.error ?? run_all_canceled()))
@@ -825,19 +825,19 @@ impl ProcessSpec {
     /// spec: cmd(["true"])
     /// spec.plan() == .Err(.InvalidInput(_)) // => true
     /// ```
-    plan: fn(self) -> ProcessPlan IOError! { rt.spec_plan(self)? }
+    plan: fn(self) -> ProcessPlan IOError! { rt.spec_plan(self)! }
 
     /// The open keyed report of what a terminal-backed launch can use.
     abilities: fn(self) -> TerminalFactSet Never! { TerminalFactSet{facts: __spec_abilities(self)} }
 
     /// Runs the child, waits for it and answers its receipt.
-    run: fn(self) -[Exec]> ProcessReceipt IOError! { rt.spec_run(self)? }
+    run: fn(self) -[Exec]> ProcessReceipt IOError! { rt.spec_run(self)! }
 
     /// Runs the child and waits for it; a failed exit is an `IOError`.
-    run_checked: fn(self) -[Exec]> ProcessReceipt IOError! { rt.spec_run_checked(self)? }
+    run_checked: fn(self) -[Exec]> ProcessReceipt IOError! { rt.spec_run_checked(self)! }
 
     /// Starts the child and answers it for incremental interaction.
-    spawn: fn(self) -[Exec]> ProcessChild IOError! { rt.spec_spawn(self)? }
+    spawn: fn(self) -[Exec]> ProcessChild IOError! { rt.spec_spawn(self)! }
 }
 
 // A started child process. Each step reads the child; every one but `id` is
@@ -847,32 +847,32 @@ impl ProcessChild {
     id: fn(self) -> Int Never! { rt.child_id(self) }
 
     /// Waits for the child to exit and answers its receipt.
-    wait: fn(self) -[Exec]> ProcessReceipt IOError! { rt.child_wait(self)? }
+    wait: fn(self) -[Exec]> ProcessReceipt IOError! { rt.child_wait(self)! }
 
     /// Whether the child has exited, without waiting for it.
-    exited: fn(self) -[Exec]> Bool IOError! { rt.child_exited(self)? }
+    exited: fn(self) -[Exec]> Bool IOError! { rt.child_exited(self)! }
 
     /// Stops the child at once (SIGKILL).
-    kill: fn(self) -[Exec]> IOError! { rt.child_kill(self)? }
+    kill: fn(self) -[Exec]> IOError! { rt.child_kill(self)! }
 
     /// Asks the child to stop (SIGTERM).
-    terminate: fn(self) -[Exec]> IOError! { rt.child_terminate(self)? }
+    terminate: fn(self) -[Exec]> IOError! { rt.child_terminate(self)! }
 
     /// Interrupts the child (SIGINT).
-    interrupt: fn(self) -[Exec]> IOError! { rt.child_interrupt(self)? }
+    interrupt: fn(self) -[Exec]> IOError! { rt.child_interrupt(self)! }
 }
 
 // A started child's input pipe. Each step is an Exec step on the pipe.
 impl ProcessStdin {
     /// Writes all of `text` to the child.
-    write: fn(self, text: String) -[Exec]> IOError! { rt.stdin_write_text(self, text)? }
+    write: fn(self, text: String) -[Exec]> IOError! { rt.stdin_write_text(self, text)! }
 
     /// Writes what the pipe takes of `bytes` in one write and answers how many
     /// it took.
-    write_some: fn(self, bytes: [U8]) -[Exec]> Int IOError! { rt.stdin_write(self, bytes)? }
+    write_some: fn(self, bytes: [U8]) -[Exec]> Int IOError! { rt.stdin_write(self, bytes)! }
 
     /// Writes every byte of `bytes` to the child.
-    write_bytes: fn(self, bytes: [U8]) -[Exec]> IOError! { rt.stdin_write_all(self, bytes)? }
+    write_bytes: fn(self, bytes: [U8]) -[Exec]> IOError! { rt.stdin_write_all(self, bytes)! }
 
     /// Closes the pipe, so the child reads the end of its input.
     close: fn(self) -[Exec]> { rt.stdin_close(self) }
@@ -881,7 +881,7 @@ impl ProcessStdin {
 // A started child's output pipe, read in pieces; `lines()` walks its lines.
 impl ProcessStdoutStream {
     /// Up to `max` bytes of output; an empty list at the end of input.
-    read_bytes: fn(self, max: Int) -[Exec]> [U8] IOError! { rt.stdout_read(self, max)? }
+    read_bytes: fn(self, max: Int) -[Exec]> [U8] IOError! { rt.stdout_read(self, max)! }
 
     /// The output as a loop source of pieces of at most `size` bytes.
     chunks: fn(self, size: Int{65536}) -> ProcessChunks Never! {
@@ -892,7 +892,7 @@ impl ProcessStdoutStream {
 // A started child's error-output pipe, read as its output pipe is.
 impl ProcessStderrStream {
     /// Up to `max` bytes of error output; an empty list at the end of input.
-    read_bytes: fn(self, max: Int) -[Exec]> [U8] IOError! { rt.stderr_read(self, max)? }
+    read_bytes: fn(self, max: Int) -[Exec]> [U8] IOError! { rt.stderr_read(self, max)! }
 
     /// The error output as a loop source of pieces of at most `size` bytes.
     chunks: fn(self, size: Int{65536}) -> ProcessChunks Never! {
@@ -903,7 +903,7 @@ impl ProcessStderrStream {
 // A terminal child's session.
 impl TerminalSession {
     /// Gives the child's terminal the window size `size`.
-    resize: fn(self, size: TerminalSize) -[IO]> IOError! { rt.terminal_session_resize(self, size)? }
+    resize: fn(self, size: TerminalSize) -[IO]> IOError! { rt.terminal_session_resize(self, size)! }
 }
 
 status_ok: fn(receipt: ProcessReceipt) -> Bool Never! { receipt.success }
@@ -933,7 +933,7 @@ priv path_is_absolute: fn(path: String) -> Bool Never! {
 
 // A PATH search follows a final link, as a shell does: package managers install tools as links.
 priv resolves_to_file: fn(path: String) -[FS]> Bool Never! {
-    row: files_rt.stat_at(-1, path, true) ?? return false
+    row: files_rt.stat_at(-1, path, true) !! return false
     row[0] == 0
 }
 
@@ -951,16 +951,16 @@ priv path_separator_for_platform: fn(family: String) -> U8 Never! {
 }
 
 call: fn(spec: ProcessSpec) -[Exec, Time.Wait]> Int IOError! {
-    receipt: spec.run()?
+    receipt: spec.run()!
     receipt.code
 }
 
-capture: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ProcessReceipt IOError! { spec.run()? }
+capture: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ProcessReceipt IOError! { spec.run()! }
 
-check_call: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ProcessReceipt IOError! { spec.run_checked()? }
+check_call: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ProcessReceipt IOError! { spec.run_checked()! }
 
 check_output: fn(spec: ProcessSpec) -[Exec, Time.Wait]> String IOError! {
-    receipt: check_call(spec)?
+    receipt: check_call(spec)!
     receipt.output
 }
 
@@ -981,7 +981,7 @@ env_nonempty: fn(name: String) -[Env]> String? Never! {
     if value == "" -> None else -> Val(value)
 }
 
-env_keys: fn() -[Env]> [String] EnvError! { core.sys.vars()? }
+env_keys: fn() -[Env]> [String] EnvError! { core.sys.vars()! }
 
 env_set: fn(spec: ProcessSpec, key: String, value: String) -> ProcessSpec Never! {
     spec.copy().env(key, value)
@@ -1062,7 +1062,7 @@ priv path_parts: fn(value: String, separator: U8) -> [String] Never! {
     loop i <= raw.len() {
         if i == raw.len() || raw[i] == separator {
             if i == start -> out.push(".") else {
-                out.push(String.from_bytes(slice_u8(raw, start, i)) ?? "")
+                out.push(String.from_bytes(slice_u8(raw, start, i)) !! "")
             }
             start = i + 1
         }
@@ -1078,14 +1078,14 @@ priv split_lines: fn(value: String) -> [String] {
     ^i: 0
     loop i < raw.len() {
         if raw[i] == (U8{10}) || raw[i] == (U8{13}) {
-            out.push(String.from_bytes(slice_u8(raw, start, i)) ?? "")
+            out.push(String.from_bytes(slice_u8(raw, start, i)) !! "")
             if raw[i] == (U8{13}) && i + 1 < raw.len() && raw[i + 1] == (U8{10}) -> i += 2 else {
                 i += 1
             }
             start = i
         } else { i += 1 }
     }
-    if start < raw.len() -> out.push(String.from_bytes(slice_u8(raw, start, raw.len())) ?? "")
+    if start < raw.len() -> out.push(String.from_bytes(slice_u8(raw, start, raw.len())) !! "")
     out
 }
 
@@ -1134,7 +1134,7 @@ priv quote_arg: fn(value: String) -> String {
             backslashes -= 1
         }
     }
-    String.from_bytes(out) ?? value.copy()
+    String.from_bytes(out) !! value.copy()
 }
 
 priv slice_u8: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
@@ -1161,7 +1161,7 @@ priv args_from_argv: fn(values: [String]) -> [String] Never! {
 #Test("Sh extends its argv item by item") {
     command: Sh{argv: [String]{"printf", "%s|"}}.extend([String]{"a b", "c"})
     assert(command.argv == [String]{"printf", "%s|", "a b", "c"})
-    assert_eq(command.text() ?? "error", "a b|c|")
+    assert_eq(command.text() !! "error", "a b|c|")
 }
 
 #Test("Sh runs a command whole: its verdict, stdout text and lines, status and receipt") {
@@ -1169,19 +1169,19 @@ priv args_from_argv: fn(values: [String]) -> [String] Never! {
     assert(!Sh{argv: [String]{"false"}}.ok())
     assert(!Sh{argv: [String]{"/nonexistent/jet-sh-test"}}.ok())
     printed: Sh{argv: [String]{"printf", "%s\n", "a b", "c", ""}}
-    assert_eq(printed.text() ?? "error", "a b\nc")
-    assert((printed.lines() ?? [String]{}) == [String]{"a b", "c", ""})
-    assert_eq(Sh{argv: [String]{"printf", "a \n"}}.text() ?? "error", "a ")
-    assert_eq(Sh{argv: [String]{"printf", "plain"}}.text() ?? "error", "plain")
-    assert_eq(Sh{argv: [String]{"true"}}.text() ?? "error", "")
-    assert_eq(Sh{argv: [String]{"sh", "-c", "exit 3"}}.status() ?? -1, 3)
-    assert_eq(Sh{argv: [String]{"sh", "-c", "kill -9 $$"}}.status() ?? -1, 137)
-    receipt: Sh{argv: [String]{"sh", "-c", "echo out; exit 4"}}.run() ?? panic("sh did not start")
+    assert_eq(printed.text() !! "error", "a b\nc")
+    assert((printed.lines() !! [String]{}) == [String]{"a b", "c", ""})
+    assert_eq(Sh{argv: [String]{"printf", "a \n"}}.text() !! "error", "a ")
+    assert_eq(Sh{argv: [String]{"printf", "plain"}}.text() !! "error", "plain")
+    assert_eq(Sh{argv: [String]{"true"}}.text() !! "error", "")
+    assert_eq(Sh{argv: [String]{"sh", "-c", "exit 3"}}.status() !! -1, 3)
+    assert_eq(Sh{argv: [String]{"sh", "-c", "kill -9 $$"}}.status() !! -1, 137)
+    receipt: Sh{argv: [String]{"sh", "-c", "echo out; exit 4"}}.run() !! panic("sh did not start")
     assert(receipt.code == 4 && receipt.output == "out\n")
     assert_eq(exit_status(receipt), 4)
-    killed: Sh{argv: [String]{"sh", "-c", "kill -9 $$"}}.run() ?? panic("sh did not start")
+    killed: Sh{argv: [String]{"sh", "-c", "kill -9 $$"}}.run() !! panic("sh did not start")
     assert_eq(exit_status(killed), 137)
-    stopped: Sh{argv: [String]{"sleep", "10"}}.spec().timeout(1s).run() ?? panic("sleep did not start")
+    stopped: Sh{argv: [String]{"sleep", "10"}}.spec().timeout(1s).run() !! panic("sleep did not start")
     assert_eq(exit_status(stopped), 124)
 }
 
@@ -1190,27 +1190,27 @@ priv args_from_argv: fn(values: [String]) -> [String] Never! {
     assert(env_nonempty("JET_ENV_NONEMPTY_PROBE") == None)
     core.sys.set("JET_ENV_NONEMPTY_PROBE", "value")
     assert_eq(env_nonempty("JET_ENV_NONEMPTY_PROBE"), Val("value"))
-    assert(core.sys.unset("JET_ENV_NONEMPTY_PROBE") ?? false)
+    assert(core.sys.unset("JET_ENV_NONEMPTY_PROBE") !! false)
     assert(env_nonempty("JET_ENV_NONEMPTY_PROBE") == None)
 }
 
 #Test("signals takes each signal as a value until closed") {
-    taken: signals([ProcessSignal]{.Usr1, .Usr2}) ?? panic("process.signals refused Usr1 and Usr2")
+    taken: signals([ProcessSignal]{.Usr1, .Usr2}) !! panic("process.signals refused Usr1 and Usr2")
     assert(Sh{argv: [String]{"kill", "-USR2", "{current_pid()}"}}.ok())
-    got: taken.receiver.receive() ?? panic("the signal receiver closed early")
+    got: taken.receiver.receive() !! panic("the signal receiver closed early")
     assert_eq(signal_number(got), 12)
     taken.close()
-    after: taken.receiver.receive() ?? .Winch
+    after: taken.receiver.receive() !! .Winch
     assert_eq(signal_number(after), 28)
     assert(signals([ProcessSignal]{}) == .Err(.InvalidInput(_)))
 }
 
 #Test("a child's stream read wakes when the collector captures the reply") {
-    child: Sh{argv: [String]{"sh", "-c", "while read -r line; do echo \"$line\"; done"}}.spec().stdin(.Stream).stdout(.Stream).spawn() ?? panic("sh did not start: {err}")
+    child: Sh{argv: [String]{"sh", "-c", "while read -r line; do echo \"$line\"; done"}}.spec().stdin(.Stream).stdout(.Stream).spawn() !! panic("sh did not start: {err}")
     start: core.time.instant()
     loop _ in 0..<100 {
-        child.stdin.write_bytes("x\n".bytes()) ?? panic("write failed: {err}")
-        assert_eq(child.stdout.read_bytes(64) ?? [U8]{}, [U8]{120, 10})
+        child.stdin.write_bytes("x\n".bytes()) !! panic("write failed: {err}")
+        assert_eq(child.stdout.read_bytes(64) !! [U8]{}, [U8]{120, 10})
     }
     elapsed: core.time.instant() - start
     child.stdin.close()
@@ -1227,11 +1227,11 @@ priv args_from_argv: fn(values: [String]) -> [String] Never! {
     // export answers would end twice and the test would crash.
     handed: cmd(["printf", "%s", "handed"])
     marked: rt.spec_parent_death(handed)
-    assert_eq((marked.run() ?? panic("the handed spec did not run: {err}")).output, "handed")
+    assert_eq((marked.run() !! panic("the handed spec did not run: {err}")).output, "handed")
     kept: cmd(["printf", "%s", "kept"])
     copied: rt.spec_parent_death(kept.copy())
-    assert_eq((copied.run() ?? panic("the copied spec did not run: {err}")).output, "kept")
-    assert_eq((kept.run() ?? panic("the kept spec did not run: {err}")).output, "kept")
+    assert_eq((copied.run() !! panic("the copied spec did not run: {err}")).output, "kept")
+    assert_eq((kept.run() !! panic("the kept spec did not run: {err}")).output, "kept")
 }
 
 #Test("the spec builders, launch steps and child steps run their Core bodies") {
@@ -1240,24 +1240,24 @@ priv args_from_argv: fn(values: [String]) -> [String] Never! {
     base: cmd(["sh", "-c", "printf '%s %s|%s|%s|%s' \"$1\" \"$2\" \"$JET_LEAF_A\" \"${{JET_LEAF_B-unset}}\" \"$(pwd)\"", "sh"])
     built: base.copy().arg("first").args_extend([String]{"second"}).env("JET_LEAF_A", "a").env("JET_LEAF_B", "b").env_remove("JET_LEAF_B").cwd("/")
     limited: built.output_limit(1 << 20).memory_limit(1 << 30).open_file_limit(256).cpu_affinity([Int]{0}).io_priority(4)
-    assert_eq((limited.run() ?? panic("the built spec did not run: {err}")).output, "first second|a|unset|/")
-    assert_eq((base.run() ?? panic("the base spec did not run: {err}")).output, " ||unset|{core.sys.current_dir() ?? ""}")
+    assert_eq((limited.run() !! panic("the built spec did not run: {err}")).output, "first second|a|unset|/")
+    assert_eq((base.run() !! panic("the base spec did not run: {err}")).output, " ||unset|{core.sys.current_dir() !! ""}")
     cleared: cmd(["/bin/sh", "-c", "printf %s \"${{HOME-unset}}\""]).env_clear().io_idle()
-    assert_eq((cleared.run_checked() ?? panic("the cleared spec did not run: {err}")).output, "unset")
+    assert_eq((cleared.run_checked() !! panic("the cleared spec did not run: {err}")).output, "unset")
     assert(cmd(["false"]).run_checked() == .Err(_))
     // A plan resolves under an authority policy from `.under(…)` only.
     assert(cmd(["true"]).plan() == .Err(.InvalidInput(_)))
     // A detached child runs apart from this process, so it hands back no output.
-    assert((cmd(["sh", "-c", "printf out"]).detached().run() ?? panic("the detached spec did not run: {err}")).output == "")
-    child: cmd(["sleep", "10"]).spawn() ?? panic("sleep did not start: {err}")
+    assert((cmd(["sh", "-c", "printf out"]).detached().run() !! panic("the detached spec did not run: {err}")).output == "")
+    child: cmd(["sleep", "10"]).spawn() !! panic("sleep did not start: {err}")
     assert(child.id() > 0)
-    assert_eq(child.exited() ?? true, false)
-    child.terminate() ?? panic("terminate failed: {err}")
-    assert_eq(exit_status(child.wait() ?? panic("wait failed: {err}")), 143)
+    assert_eq(child.exited() !! true, false)
+    child.terminate() !! panic("terminate failed: {err}")
+    assert_eq(exit_status(child.wait() !! panic("wait failed: {err}")), 143)
     // A finished child takes every signal as done.
-    child.kill() ?? panic("kill after exit failed: {err}")
-    child.interrupt() ?? panic("interrupt after exit failed: {err}")
-    assert_eq(child.exited() ?? false, true)
+    child.kill() !! panic("kill after exit failed: {err}")
+    child.interrupt() !! panic("interrupt after exit failed: {err}")
+    assert_eq(child.exited() !! false, true)
 }
 
 // Where a spawned child's standard stream goes: a pipe the program reads or
@@ -1354,11 +1354,11 @@ priv default_fields: fn(argv: [String]) -> ProcessFields Never! {
 // `loop line in child.stdout.lines()` calls for each line. They wait on the
 // child execution boundary, not FS.
 #Builtin.Role(.ProcessStdoutLine) priv stdout_next_line: fn(stream: ProcessStdoutStream) -[Exec, Time.Wait]> String? IOError! {
-    pipe_line(rt.stdout_line_bytes(stream)?)?
+    pipe_line(rt.stdout_line_bytes(stream)!)!
 }
 
 #Builtin.Role(.ProcessStderrLine) priv stderr_next_line: fn(stream: ProcessStderrStream) -[Exec, Time.Wait]> String? IOError! {
-    pipe_line(rt.stderr_line_bytes(stream)?)?
+    pipe_line(rt.stderr_line_bytes(stream)!)!
 }
 
 /// A child's output pipe read in pieces: `loop chunk in child.stdout.chunks(size)`
@@ -1390,8 +1390,8 @@ priv ProcessChunkCursor: struct {
         next: fn(^self) -[Exec, Time.Wait]> [U8]? {
             if self.done -> return None
             ^piece: [U8]{}
-            if self.stdout == .Val(stream) -> piece = stream.read_bytes(self.size) ?? [U8]{} else if self.stderr == .Val(stream) {
-                piece = stream.read_bytes(self.size) ?? [U8]{}
+            if self.stdout == .Val(stream) -> piece = stream.read_bytes(self.size) !! [U8]{} else if self.stderr == .Val(stream) {
+                piece = stream.read_bytes(self.size) !! [U8]{}
             }
             if piece.len() == 0 {
                 self.done = true
@@ -1406,7 +1406,7 @@ priv pipe_line: fn(input: ^^[U8]) -> String? IOError! {
     ^bytes: input.move()
     if bytes.len() == 0 -> return Ok(None)
     trim_pipe_line(^bytes)
-    text: String.from_bytes(bytes) ?? return Err(
+    text: String.from_bytes(bytes) !! return Err(
         IOError.Other(
             IOContext{
                 operation: .Read,
@@ -1483,6 +1483,6 @@ continued}
         "echo a\necho b",
     }
     loop text in bad_inputs {
-        if (Sh.parse(text)?).errors.len() == 0 -> panic("expected Sh.parse to refuse `{text}`")
+        if (Sh.parse(text)!).errors.len() == 0 -> panic("expected Sh.parse to refuse `{text}`")
     }
 }

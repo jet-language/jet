@@ -109,7 +109,7 @@ fake_text: fn(text: String) -> [U8] {
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
@@ -124,7 +124,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) ?? {
+    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
         if !f.closed -> f.failures.push("send failed: {err}")
         return
     }
@@ -143,19 +143,19 @@ fake_keymap: fn(f: ^Fake) -[Env, Net, Time]> {
     fake_flush(f)
     ^bytes: KEYMAP.bytes().copy()
     bytes.push(U8{0})
-    size: Int(1..1073741824).from_int(bytes.len()) ?? {
+    size: Int(1..1073741824).from_int(bytes.len()) !! {
         fake_fail(f, "keymap of {bytes.len()} bytes")
         return
     }
-    ^memory: sys.shared_memory(size) ?? {
+    ^memory: sys.shared_memory(size) !! {
         fake_fail(f, "keymap memory: {err}")
         return
     }
-    memory.write(0, bytes) ?? {
+    memory.write(0, bytes) !! {
         fake_fail(f, "keymap write: {err}")
         return
     }
-    fd: memory.descriptor() ?? {
+    fd: memory.descriptor() !! {
         fake_fail(f, "keymap descriptor: {err}")
         return
     }
@@ -163,7 +163,7 @@ fake_keymap: fn(f: ^Fake) -[Env, Net, Time]> {
     fake_event(f, keyboard, 0, fake_words([Int]{1, bytes.len()}))
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{fd}) ?? {
+    net.unix_send(f.stream, out, [sys.Fd]{fd}) !! {
         fake_fail(f, "keymap send failed: {err}")
         return
     }
@@ -321,7 +321,7 @@ fake_dispatch: fn(f: ^Fake) -[Env, Net, Time]> {
 
 // Accepts one window and serves it until it disconnects.
 fake_serve: fn(listener: net.UnixListener, steps: [FakeStep]) -[Env, Net, Time, IO]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept: {err}")
+    stream: net.unix_accept(listener) !! panic("accept: {err}")
     ^f: Fake{
         stream: stream,
         inbox: [U8]{},
@@ -353,7 +353,7 @@ fake_serve: fn(listener: net.UnixListener, steps: [FakeStep]) -[Env, Net, Time, 
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -362,7 +362,7 @@ fake_serve: fn(listener: net.UnixListener, steps: [FakeStep]) -[Env, Net, Time, 
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
+        message: net.unix_receive(f.stream, 65536) !! {
             if !f.closed -> f.failures.push("receive failed: {err}")
             return f
         }
@@ -379,7 +379,7 @@ fake_serve: fn(listener: net.UnixListener, steps: [FakeStep]) -[Env, Net, Time, 
 // Each key event the window reports, one line each; a held key's repeats
 // are counted, not printed, and its release says whether it repeated.
 client: fn() -[Env, IO, Net, Time]> {
-    window: ui.open(width: 200, height: 100, title: "keys") ?? {
+    window: ui.open(width: 200, height: 100, title: "keys") !! {
         print("open failed: {err}")
         return
     }
@@ -425,7 +425,7 @@ client: fn() -[Env, IO, Net, Time]> {
             pixels.push(U8{255})
             count -= 1
         }
-        frame.present(pixels) ?? {
+        frame.present(pixels) !! {
             print("present failed: {err}")
             return
         }
@@ -470,13 +470,13 @@ run: fn() {
         print("WAYLAND_DISPLAY must be an absolute socket path")
         return
     }
-    listener: net.unix_listen(path) ?? {
+    listener: net.unix_listen(path) !! {
         print("listen failed: {err}")
         return
     }
     server: task { fake_serve(listener, script()) }
     client()
-    f: server.join() ?? panic("compositor task failed")
+    f: server.join() !! panic("compositor task failed")
     if f.step != f.steps.len() -> print("FAIL the script stopped at step {f.step}")
     loop failure in f.failures -> print("FAIL {failure}")
 }

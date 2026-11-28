@@ -100,8 +100,8 @@ run: fn(args: LiveArgs) Failure! {
     }
     check(named, "app.js missing relative sourceMappingURL=app.js.map")
 
-    tree: json.parse(served(origin, "{args.prefix}/app.js.map")) ?? return Err(Failure{message: "app.js.map is not JSON: {err}"})
-    map: tree.decode<SourceMapFile>() ?? return Err(Failure{message: "app.js.map is not a version 3 source map: {err[0].path}: {err[0].reason}"})
+    tree: json.parse(served(origin, "{args.prefix}/app.js.map")) !! return Err(Failure{message: "app.js.map is not JSON: {err}"})
+    map: tree.decode<SourceMapFile>() !! return Err(Failure{message: "app.js.map is not a version 3 source map: {err[0].path}: {err[0].reason}"})
     check(map.version == 3, "app.js.map version")
     check(map.sources.len() > 0, "app.js.map sources")
     check(map.sources_content.len() == map.sources.len(), "app.js.map sourcesContent")
@@ -127,8 +127,8 @@ run: fn(args: LiveArgs) Failure! {
     jet_text: (texts[hit.source].get(hit.original_line) ?? "").trim()
     check(jet_text != "", "app.js.map: {jet_file}:{hit.original_line + 1} is empty")
 
-    session: browser.launch("chromium") ?? return Err(Failure{message: "Chromium did not launch: {err}"})
-    paused: pause_in(session, origin, args.prefix, mappings, hit) ?? {
+    session: browser.launch("chromium") !! return Err(Failure{message: "Chromium did not launch: {err}"})
+    paused: pause_in(session, origin, args.prefix, mappings, hit) !! {
         session.close().drop("the engine stops at its last owner's drop as well")
         return Err(err)
     }
@@ -155,12 +155,12 @@ run: fn(args: LiveArgs) Failure! {
 // pause where `mappings` maps the same Jet line as `hit`; the paused position,
 // 0-based, and whether the page's script named its map.
 pause_in: fn(session: Browser, origin: String, prefix: String, mappings: [Mapping], hit: Mapping) -> {line: Int, column: Int, named: Bool} Failure! {
-    timeout: browser.timeout(C_PAUSE_MS) ?? return Err(Failure{message: "the pause timeout is refused: {err}"})
-    context: session.context() ?? return Err(Failure{message: "Chromium opened no browsing context: {err}"})
-    page: context.page() ?? return Err(Failure{message: "Chromium opened no page: {err}"})
-    cdp: page.protocol("cdp") ?? return Err(Failure{message: "the page has no CDP session: {err}"})
-    cdp.subscribe("Debugger.scriptParsed") ?? return Err(Failure{message: "Debugger.scriptParsed cannot be subscribed: {err}"})
-    cdp.subscribe("Debugger.paused") ?? return Err(Failure{message: "Debugger.paused cannot be subscribed: {err}"})
+    timeout: browser.timeout(C_PAUSE_MS) !! return Err(Failure{message: "the pause timeout is refused: {err}"})
+    context: session.context() !! return Err(Failure{message: "Chromium opened no browsing context: {err}"})
+    page: context.page() !! return Err(Failure{message: "Chromium opened no page: {err}"})
+    cdp: page.protocol("cdp") !! return Err(Failure{message: "the page has no CDP session: {err}"})
+    cdp.subscribe("Debugger.scriptParsed") !! return Err(Failure{message: "Debugger.scriptParsed cannot be subscribed: {err}"})
+    cdp.subscribe("Debugger.paused") !! return Err(Failure{message: "Debugger.paused cannot be subscribed: {err}"})
     send(cdp, "Debugger.enable", "{{}}")
     send(cdp, "Debugger.setBreakpointByUrl", json.stringify(BreakpointAt{url: "{origin}{prefix}/app.js", line_number: hit.generated_line, column_number: hit.generated_column}))
     send(cdp, "Page.navigate", json.stringify(Navigation{url: "{origin}{prefix}/"}))
@@ -168,7 +168,7 @@ pause_in: fn(session: Browser, origin: String, prefix: String, mappings: [Mappin
     map_hash: browser.fact_hash("app.js.map")
     ^named: false
     loop {
-        event: cdp.next_event(timeout) ?? return Err(Failure{message: "the page did not pause at app.js:{hit.generated_line + 1}:{hit.generated_column} within {C_PAUSE_MS} ms: {err}"})
+        event: cdp.next_event(timeout) !! return Err(Failure{message: "the page did not pause at app.js:{hit.generated_line + 1}:{hit.generated_column} within {C_PAUSE_MS} ms: {err}"})
         if event.kind() == "Debugger.scriptParsed" && event.source_map_url_hash() == map_hash {
             named = true
         }
@@ -192,7 +192,7 @@ pause_in: fn(session: Browser, origin: String, prefix: String, mappings: [Mappin
 
 // One CDP command on the page's session; its reply is not needed.
 send: fn(cdp: BrowserProtocol, method: String, params: String) Failure! {
-    cdp.send(method, params) ?? return Err(Failure{message: "{method} failed: {err}"})
+    cdp.send(method, params) !! return Err(Failure{message: "{method} failed: {err}"})
     Ok()
 }
 
@@ -254,11 +254,11 @@ decode_vlq: fn(segment: String) -> [Int] Failure! {
 
 // The text of a 2xx response to GET `path` on the static server.
 served: fn(origin: String, path: String) -> String Failure! {
-    response: client.get("{origin}{path}") ?? return Err(Failure{message: "{path} request failed: {err}"})
+    response: client.get("{origin}{path}") !! return Err(Failure{message: "{path} request failed: {err}"})
     if response.status() < 200 || response.status() > 299 {
         return Err(Failure{message: "{path} returned {response.status()}"})
     }
-    body: response.text(C_BODY_LIMIT) ?? return Err(Failure{message: "{path} body is not text: {err}"})
+    body: response.text(C_BODY_LIMIT) !! return Err(Failure{message: "{path} body is not text: {err}"})
     Ok(body)
 }
 

@@ -96,21 +96,21 @@ JetCLIBudgetBuilt: struct {
 // the collected ServiceProbe readiness samples.
 jet_cli_budget_build: fn(root: String, ordered: [JetDriverBudgetSpec], facts: JetDriverBudgetFacts, toolchain: CanonicalJSON, sources: [JetCLIBudgetSource], measured_start: String, profile: String, artifact: JetCLIBudgetArtifact?, services: [JetCLIBudgetService]) -> JetCLIBudgetBuilt JetCLIBudgetFailure! {
     ^providers: [CanonicalJSON]{}
-    loop row in ordered -> providers.push(jet_cli_budget_provider(row.spec.provider)?)
+    loop row in ordered -> providers.push(jet_cli_budget_provider(row.spec.provider)!)
     package: jet_cli_budget_package(root)
     prefix: jet_cli_entry_join(root, "")
     ^measured: [JetCLIBudgetMeasured]{}
     loop (index, row) in ordered {
-        measured.push(jet_cli_budget_base(row, providers[index], package, prefix, profile)?)
+        measured.push(jet_cli_budget_base(row, providers[index], package, prefix, profile)!)
     }
     loop (index, row) in ordered {
-        measured[index].samples = jet_cli_budget_samples(row.spec, facts, artifact, services)?
+        measured[index].samples = jet_cli_budget_samples(row.spec, facts, artifact, services)!
     }
     subject: jet_cli_budget_subject(root, sources, measured_start, jet_cli_rfc3339(cli_time.unix_ns()), profile, jet_cli_budget_artifact_json(artifact))
     subject_fields: jet_cli_budget_fields(subject)
     tool_fields: jet_cli_budget_fields(toolchain)
     loop index in 0..<measured.len() {
-        key: perf_budget_context_key(subject_fields, tool_fields, measured[index].fields) ?? return Err(jet_cli_budget_failure(err.message))
+        key: perf_budget_context_key(subject_fields, tool_fields, measured[index].fields) !! return Err(jet_cli_budget_failure(err.message))
         measured[index].context_key = key
     }
     skeletons: loop row in measured -> jet_cli_budget_measurement(row, CanonicalJSON.Null)
@@ -129,7 +129,7 @@ jet_cli_budget_build: fn(root: String, ordered: [JetDriverBudgetSpec], facts: Je
     ^warn: 0
     ^fail: 0
     loop row in measured.move() {
-        evaluation: perf_evaluate(evidence_id, row.context_key, [String]{}, row.samples, [PerfRational]{}, row.percentile, row.comparison, row.direction, row.enforcement, None) ?? return Err(jet_cli_budget_failure(err.message))
+        evaluation: perf_evaluate(evidence_id, row.context_key, [String]{}, row.samples, [PerfRational]{}, row.percentile, row.comparison, row.direction, row.enforcement, None) !! return Err(jet_cli_budget_failure(err.message))
         if evaluation.outcome == {
             .Pass -> { pass += 1 }
             .Warn -> { warn += 1 }
@@ -137,7 +137,7 @@ jet_cli_budget_build: fn(root: String, ordered: [JetDriverBudgetSpec], facts: Je
         }
         spec: row.located.spec
         reason: "measured estimator {evaluation.point.num} under {spec.comparison_fact.kind} policy"
-        trend: jet_cli_budget_trend(row.direction)?
+        trend: jet_cli_budget_trend(row.direction)!
         decision: perf_report_object_new(
             [CanonicalJSONField]{
                 CanonicalJSONField{key: "evidence", value: CanonicalJSON.String(jet_cli_budget_evidence_name(evaluation.evidence))},
@@ -210,7 +210,7 @@ jet_cli_budget_build: fn(root: String, ordered: [JetDriverBudgetSpec], facts: Je
         },
     )
     bytes: canonical_json_bytes(report)
-    _: perf_verify_budget_report(bytes) ?? return Err(jet_cli_budget_failure(err.message))
+    _: perf_verify_budget_report(bytes) !! return Err(jet_cli_budget_failure(err.message))
     Ok(JetCLIBudgetBuilt{report: report, bytes: bytes, report_id: report_id, results: results, fail: fail})
 }
 
@@ -243,7 +243,7 @@ jet_cli_budget_base: fn(located: JetDriverBudgetSpec, provider: CanonicalJSON, p
     if spec.comparison_fact.kind != "Absolute" {
         return Err(jet_cli_budget_failure("unknown budget comparison `{spec.comparison_fact.kind}`"))
     }
-    limit: jet_cli_budget_quantity(spec.limit_fact.quantity)?
+    limit: jet_cli_budget_quantity(spec.limit_fact.quantity)!
     at_least: spec.limit_fact.kind == "AtLeast"
     comparison_json: perf_report_object_new(
         [CanonicalJSONField]{
@@ -379,7 +379,7 @@ jet_cli_budget_quantity: fn(value: BudgetQuantity) -> PerfRational JetCLIBudgetF
         .DurationNs(count) -> Ok(perf_rational_integer(count))
         .Bytes(count) -> Ok(perf_rational_integer(count))
         .Count(count) -> Ok(perf_rational_integer(count))
-        .Rate(numerator, denominator_ns) -> Ok(perf_rational_new(numerator, denominator_ns) ?? return Err(jet_cli_budget_failure(err.message)))
+        .Rate(numerator, denominator_ns) -> Ok(perf_rational_new(numerator, denominator_ns) !! return Err(jet_cli_budget_failure(err.message)))
         .PercentBasisPoints(_) -> Err(jet_cli_budget_failure("absolute budget cannot use a relative percent limit"))
     }
 }
@@ -407,13 +407,13 @@ jet_cli_budget_provider: fn(provider: String) -> CanonicalJSON JetCLIBudgetFailu
     protocol: jet_cli_budget_provider_version(kind)
     cpu_arch: jet_cli_host_triple(cli_sys.arch(), cli_sys.name()).before("-")
     if cpu_arch == "" -> return Err(jet_cli_budget_failure("host triple has no architecture"))
-    cpuinfo: cli_files.read("/proc/cpuinfo") ?? return Err(jet_cli_budget_failure("cannot read CPU identity: {jet_cli_io_error_text(err)}"))
+    cpuinfo: cli_files.read("/proc/cpuinfo") !! return Err(jet_cli_budget_failure("cannot read CPU identity: {jet_cli_io_error_text(err)}"))
     cpu_model: jet_cli_budget_proc_value(cpuinfo, "model name") ?? (jet_cli_budget_proc_value(cpuinfo, "Hardware") ?? return Err(jet_cli_budget_failure("CPU model is unavailable")))
-    meminfo: cli_files.read("/proc/meminfo") ?? return Err(jet_cli_budget_failure("cannot read memory identity: {jet_cli_io_error_text(err)}"))
+    meminfo: cli_files.read("/proc/meminfo") !! return Err(jet_cli_budget_failure("cannot read memory identity: {jet_cli_io_error_text(err)}"))
     total: jet_cli_budget_proc_value(meminfo, "MemTotal") ?? return Err(jet_cli_budget_failure("memory total is unavailable"))
-    memory_kib: Int.parse(total.before(" ")) ?? return Err(jet_cli_budget_failure("memory total is malformed"))
-    kernel: jet_cli_budget_read_trimmed("/proc/sys/kernel/osrelease", "kernel identity")?
-    power_governor: jet_cli_budget_read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "CPU power governor")?
+    memory_kib: Int.parse(total.before(" ")) !! return Err(jet_cli_budget_failure("memory total is malformed"))
+    kernel: jet_cli_budget_read_trimmed("/proc/sys/kernel/osrelease", "kernel identity")!
+    power_governor: jet_cli_budget_read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "CPU power governor")!
     body: perf_report_object_new(
         [CanonicalJSONField]{
             CanonicalJSONField{key: "cpu_arch", value: CanonicalJSON.String(cpu_arch)},
@@ -447,7 +447,7 @@ jet_cli_budget_proc_value: fn(text: String, key: String) -> String? Never! {
 
 // The trimmed text of the host file `path`; `label` names it in the failure.
 jet_cli_budget_read_trimmed: fn(path: String, label: String) -> String JetCLIBudgetFailure! {
-    text: cli_files.read(path) ?? return Err(jet_cli_budget_failure("cannot read {label}: {jet_cli_io_error_text(err)}"))
+    text: cli_files.read(path) !! return Err(jet_cli_budget_failure("cannot read {label}: {jet_cli_io_error_text(err)}"))
     value: text.trim()
     if value == "" -> return Err(jet_cli_budget_failure("{label} is empty"))
     Ok(value)
@@ -455,7 +455,7 @@ jet_cli_budget_read_trimmed: fn(path: String, label: String) -> String JetCLIBud
 
 // The trend of a measurement without history: insufficient.
 jet_cli_budget_trend: fn(direction: PerfDirection) -> CanonicalJSON JetCLIBudgetFailure! {
-    trend: perf_trend([String]{}, [PerfRational]{}, direction) ?? return Err(jet_cli_budget_failure(err.message))
+    trend: perf_trend([String]{}, [PerfRational]{}, direction) !! return Err(jet_cli_budget_failure(err.message))
     label: if trend.label == {
         .Improving -> "improving"
         .Stable -> "stable"
@@ -570,7 +570,7 @@ jet_cli_budget_count: fn(count: Int, one: String, many: String) -> String Never!
 // a lint), drawn at its spec's line and column in the file it is written in.
 jet_cli_budget_report: fn(row: JetCLIBudgetResult, code: String, message: String, fix: String) -> String {
     ^diagnostic: Diagnostic{severity: if row.outcome == PerfPolicyOutcome.Warn -> DIAGNOSTIC_LINT else -> DIAGNOSTIC_ERROR, code: code, what: message, why: row.reason, fix: fix}
-    text: cli_files.read(row.path) ?? ""
+    text: cli_files.read(row.path) !! ""
     if text != "" {
         start: jet_cli_budget_offset(text, row.line, row.column)
         diagnostic.span = Val(Span{start: start, end: if start < text.count_bytes() -> start + 1 else -> start})
@@ -648,7 +648,7 @@ jet_cli_budget_emit: fn(options: JetCLIBudgetOptions, built: JetCLIBudgetBuilt, 
         stderr = "{stderr}{mark} report {built.report_id} {report_path}{reuse}\n"
     }
     if !options.quiet {
-        short: String.from_bytes(built.report_id.bytes().slice(0, 12)) ?? built.report_id
+        short: String.from_bytes(built.report_id.bytes().slice(0, 12)) !! built.report_id
         warnings: if warn > 0 -> " · {jet_cli_budget_count(warn, "warning", "warnings")}" else -> ""
         passing: if passed > 0 -> "{jet_cli_budget_count(passed, "budget", "budgets")} passed · " else -> ""
         ^line: "budgets: {jet_cli_budget_count(passed, "budget", "budgets")} passed · report {short}"

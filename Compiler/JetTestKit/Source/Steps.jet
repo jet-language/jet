@@ -206,7 +206,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             skip
         }
         if key == "host-port" {
-            port: Int.parse(value) ?? 0
+            port: Int.parse(value) !! 0
             if port < 1 || port > 65535 || plan.host_port != 0 || plan.steps.len() != 0 {
                 plan.error = "line {line_number}: host-port needs one header port in 1..65535"
                 return plan
@@ -615,7 +615,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 plan.steps[i].refused_capability = "process-merge-stderr"
                 skip
             }
-            plan = kit_steps_terminal_line(plan, key, original, joined) ?? {
+            plan = kit_steps_terminal_line(plan, key, original, joined) !! {
                 plan.error = "line {line_number}: {err}"
                 return plan
             }
@@ -698,7 +698,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     return plan
                 }
                 name: kit_steps_byte_slice(bound, 0, equals)
-                amount: Int.parse(kit_steps_byte_slice(bound, equals + 1, bound.count_bytes())) ?? 0
+                amount: Int.parse(kit_steps_byte_slice(bound, equals + 1, bound.count_bytes())) !! 0
                 if amount <= 0 || (name != "time" && name != "cpu" && name != "memory" && name != "resident") {
                     plan.error = "line {line_number}: invalid positive time/cpu/memory/resident limit"
                     return plan
@@ -783,7 +783,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 plan.error = "line {line_number}: elapsed needs B <= k * A"
                 return plan
             }
-            factor: Float.parse(relation[2]) ?? 0.0
+            factor: Float.parse(relation[2]) !! 0.0
             if !(factor > 0.0) || !kit_steps_known_label(plan, relation[0], i + 1) || !kit_steps_known_label(plan, relation[4], i + 1) {
                 plan.error = "line {line_number}: invalid elapsed factor or label"
                 return plan
@@ -1022,7 +1022,7 @@ kit_steps_invoke_step: fn(step: KitStep, env: KitEnv, work: String, scratch: Str
     if step.action == "copy" || step.action == "remove" || step.action == "concat" || step.action == "write" {
         return kit_steps_file_action(step, env, work, scratch, built, snapshots)
     }
-    prepared: kit_steps_prepare(step, env, work, scratch, snapshots, fixture, built, overlay) ?? return kit_exec_failed("{err}")
+    prepared: kit_steps_prepare(step, env, work, scratch, snapshots, fixture, built, overlay) !! return kit_exec_failed("{err}")
     if step.terminal == {
         .Val(terminal) -> kit_exec_invoke_terminal(prepared.env, prepared.argv, prepared.cwd, scratch, prepared.stdin, prepared.overlay, terminal)
         .None -> kit_exec_invoke_with_env(prepared.env, prepared.argv, prepared.cwd, scratch, prepared.stdin, prepared.overlay)
@@ -1030,7 +1030,7 @@ kit_steps_invoke_step: fn(step: KitStep, env: KitEnv, work: String, scratch: Str
 }
 
 kit_steps_prepare: fn(step: KitStep, env: KitEnv, work: String, scratch: String, snapshots: String, fixture: String, built: String, overlay: [KitEnvVar]) -> KitProcessInput Err! {
-    files.create_dir_all(files.join(scratch, "tmp")) ?? return Err("create child temp directory: {err}")
+    files.create_dir_all(files.join(scratch, "tmp")) !! return Err("create child temp directory: {err}")
     policy: kit_steps_policy(step, env) ?? return Err("time limit outside Duration range")
     environment: kit_steps_step_environment(step, policy, work, scratch, built, overlay)
     ^argv: [String]{}
@@ -1052,14 +1052,14 @@ kit_steps_prepare: fn(step: KitStep, env: KitEnv, work: String, scratch: String,
         argv[0] = built
     }
     // The stdin file's exact bytes: a case may feed input that is not UTF-8.
-    stdin: if step.stdin == "" || step.stdin == "null" -> [U8]{} else -> files.read_bytes(kit_steps_snapshot_path(snapshots, fixture, step.stdin)) ?? return Err("stdin snapshot: {err}")
+    stdin: if step.stdin == "" || step.stdin == "null" -> [U8]{} else -> files.read_bytes(kit_steps_snapshot_path(snapshots, fixture, step.stdin)) !! return Err("stdin snapshot: {err}")
     cwd: if step.cwd == "" -> work else -> kit_steps_work_path(step.cwd, env, work, scratch, built) ?? return Err("cwd escapes work directory")
     if step.isolate == "no-nix" {
         bootstrap: if step.action == "spawn" -> files.join(scratch, "child-{step.label}") else -> scratch
-        argv = kit_no_nix_argv(policy, argv, bootstrap, step.isolate_network) ?? return Err("{err}")
+        argv = kit_no_nix_argv(policy, argv, bootstrap, step.isolate_network) !! return Err("{err}")
     }
     if step.isolate == "netns" {
-        argv = kit_netns_argv(policy, argv, scratch) ?? return Err("{err}")
+        argv = kit_netns_argv(policy, argv, scratch) !! return Err("{err}")
     }
     Ok(KitProcessInput{argv: argv, cwd: cwd, stdin: stdin, env: policy, overlay: environment})
 }
@@ -1073,11 +1073,11 @@ kit_steps_policy: fn(step: KitStep, env: KitEnv) -> KitEnv? {
     ^policy: env
     policy.env_clear = step.env_clear
     if step.duration > 0 -> policy.timeout = time.duration_ns(step.duration)
-    if step.limit_time > 0 -> policy.timeout = Duration.seconds(step.limit_time) ?? return None
+    if step.limit_time > 0 -> policy.timeout = Duration.seconds(step.limit_time) !! return None
     // `limit: cpu=` bounds the CPU time of the step's whole process tree, which
     // other load on the host does not raise; it only ever tightens the run's limit.
     if step.limit_cpu > 0 {
-        bound: Duration.seconds(step.limit_cpu) ?? return None
+        bound: Duration.seconds(step.limit_cpu) !! return None
         if policy.cpu_limit == {
             .Val(run_limit) -> {
                 if bound.ns < run_limit.ns -> policy.cpu_limit = Val(bound)
@@ -1114,12 +1114,12 @@ kit_steps_failure: fn(step: KitStep, result: KitRun) -> KitVerdict? {
     }
     isolated: kit_no_nix_failure(step, result)
     if isolated != None -> return isolated
-    if result.code == KIT_EXIT_ICE && (Int.parse(step.exit) ?? -1) == KIT_EXIT_ICE && result.error == "" && !result.timed_out && result.signal == None {
+    if result.code == KIT_EXIT_ICE && (Int.parse(step.exit) !! -1) == KIT_EXIT_ICE && result.error == "" && !result.timed_out && result.signal == None {
         return None
     }
     // A step whose own `exit:` is 128 + N expects the death by signal N, as a
     // shell reports it (kit_steps_status); any other signal death is an ERROR.
-    if result.signal == .Val(signal) && (Int.parse(step.exit) ?? -1) == 128 + signal && result.error == "" && !result.timed_out && result.limit_hit == "" {
+    if result.signal == .Val(signal) && (Int.parse(step.exit) !! -1) == 128 + signal && result.error == "" && !result.timed_out && result.limit_hit == "" {
         return None
     }
     failure: kit_exec_process_failure(result) ?? return None
@@ -1272,13 +1272,13 @@ kit_steps_exit_status: fn(expected: String, code: Int) -> KitVerdict {
         return kit_expect_verdict("PASS", "")
     }
     if expected.starts_with("!=") {
-        forbidden: Int.parse(kit_steps_byte_slice(expected, 2, expected.count_bytes()).trim()) ?? 0
+        forbidden: Int.parse(kit_steps_byte_slice(expected, 2, expected.count_bytes()).trim()) !! 0
         if code == forbidden {
             return kit_expect_verdict("FAIL", "exit equals forbidden status {forbidden}")
         }
         return kit_expect_verdict("PASS", "")
     }
-    if code != (Int.parse(expected) ?? 0) {
+    if code != (Int.parse(expected) !! 0) {
         return kit_expect_verdict("FAIL", "exit {code}; expected {expected}")
     }
     kit_expect_verdict("PASS", "")
@@ -1312,7 +1312,7 @@ kit_steps_artifact: fn(entry: String, source: String, artifact: String) -> Strin
         sources.push(files.join(root, "package.jet"))
     } else { sources.push(files.join(source, entry)) }
     loop path in sources {
-        text: files.read(path) ?? skip
+        text: files.read(path) !! skip
         if kit_steps_build_entry_executable(text) == .Val(target) {
             return files.join(files.join(root, ".jet/build"), target)
         }
@@ -1326,7 +1326,7 @@ kit_steps_artifact: fn(entry: String, source: String, artifact: String) -> Strin
 // build entry: dot names, `target`, `build`, `node_modules`, `bin` and nested
 // packages stay out, as the package source walk skips them.
 kit_steps_package_sources: fn(directory: String, sources: ^[String]) {
-    ^entries: files.list_dir(directory) ?? return
+    ^entries: files.list_dir(directory) !! return
     entries.sort_by(fn(entry) { entry.name })
     loop entry in entries {
         if entry.name.starts_with(".") || kit_expect_named(["target", "build", "node_modules", "bin"], entry.name) {
@@ -1551,7 +1551,7 @@ kit_steps_callable_stem: fn(root: String, callable: String) -> String? {
     ^sources: [String]{}
     kit_steps_package_sources(root, ^sources)
     loop path in sources {
-        text: files.read(path) ?? skip
+        text: files.read(path) !! skip
         loop line in text.split("\n").to_list() {
             if line.starts_with("{callable}: fn") {
                 name: files.basename(path)
@@ -1575,7 +1575,7 @@ kit_steps_build_member: fn(step: KitStep) -> String {
 // The directory under `root` whose `package.jet` declares `name: "NAME"`,
 // walked as kit_steps_package_sources walks; None when no package does.
 kit_steps_member_dir: fn(root: String, name: String) -> String? {
-    ^entries: files.list_dir(root) ?? return None
+    ^entries: files.list_dir(root) !! return None
     entries.sort_by(fn(entry) { entry.name })
     loop entry in entries {
         if !entry.is_dir || entry.name.starts_with(".") || kit_expect_named(["target", "build", "node_modules", "bin"], entry.name) {

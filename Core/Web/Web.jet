@@ -111,7 +111,7 @@ priv __AppCall: struct {
     __page: fn(self, page: WebPage) -> __AppReply Never! { __AppReply.Page(page) }
 
     __json: fn<Value: Encode>(self, value: Value) -> __AppReply Never! {
-        text: live_json.to_string(value.encode()) ?? return __AppReply.Failed(WebRecordedError{public_text: err.public(), detail_text: err.detail()})
+        text: live_json.to_string(value.encode()) !! return __AppReply.Failed(WebRecordedError{public_text: err.public(), detail_text: err.detail()})
         __AppReply.JSON(text)
     }
 
@@ -156,7 +156,7 @@ priv AppHandler: struct {
     // caller receives only `err.public()` while operators receive `err.detail()`.
     run: fn(self, call: __AppCall) -[Net, FS.Read]> __AppReply Never! {
         guard: self.__cell.guard_read()
-        reply: guard.value.call(call) ?? return __AppReply.Failed(WebRecordedError{public_text: err.public(), detail_text: err.detail()})
+        reply: guard.value.call(call) !! return __AppReply.Failed(WebRecordedError{public_text: err.public(), detail_text: err.detail()})
         reply
     }
 }
@@ -808,7 +808,7 @@ App: struct {
         app_install_routes(self)
         app_uploads_clean(app_service_routes(self))
         app_screen_routes(self)
-        http_server.server_bind(address, app_table(self), tls, deadline)?
+        http_server.server_bind(address, app_table(self), tls, deadline)!
     }
 
     // Answer the one connection `listener` accepts next. The first call
@@ -822,7 +822,7 @@ App: struct {
         app_install_routes(self)
         app_uploads_clean(app_service_routes(self))
         app_screen_routes(self)
-        http_server.server_serve_once(listener, app_table(self))?
+        http_server.server_serve_once(listener, app_table(self))!
     }
 }
 
@@ -911,12 +911,12 @@ priv app_request_layer_claimed: fn(app: App) -> Bool Never! {
 // handlers decided: the next layer or route gets the request they hand on, a
 // `.Cancel` is 403 and a `.Fail` is its own response.
 priv app_request_layer: fn(next: HTTPHandler) -[Net, FS.Read]> HTTPHandler Never! {
-    http_server.__handler(fn(asked: HTTPRequest) { app_request_answer(next, asked.copy())? })
+    http_server.__handler(fn(asked: HTTPRequest) { app_request_answer(next, asked.copy())! })
 }
 
 priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
     if requests.run(asked) == {
-        .Continue(kept) -> next.handle(kept)?
+        .Continue(kept) -> next.handle(kept)!
         .Cancel -> Ok(http_server.response(403, "Forbidden"))
         .Fail(reply) -> Ok(reply)
     }
@@ -930,7 +930,7 @@ priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.R
 // (app_settings, app_build_failure); a stop names `at`, the serving call.
 serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time]> Never! {
     settings: app_settings<Settings>(prefix, at)
-    app: build(settings) ?? core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err}"))
+    app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err}"))
     app_serve(app, __app_port(port, at), at)
 }
 
@@ -939,7 +939,7 @@ serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App, port:
 // export `serve` starts (`app_trace_start`).
 bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time]> HTTPServer HTTPError! {
     settings: app_settings<Settings>(prefix, at)
-    app: build(settings) ?? core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err}"))
+    app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err}"))
     app_request_route(app)
     app_image_route(app)
     app_push_route(app)
@@ -947,7 +947,7 @@ bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Setting
     app_uploads_clean(app_service_routes(app))
     app_screen_routes(app)
     _: app_trace_start(app)
-    http_server.server_bind(address, app_table(app), tls, deadline)?
+    http_server.server_bind(address, app_table(app), tls, deadline)!
 }
 
 // The stop report of a `build` that fails on the decoded settings: the app
@@ -964,7 +964,7 @@ priv C_APP_SETTINGS_EXIT: 78
 // EXIT_CONFIG): every failure on its own line, naming the variable and field
 // path, a secret value hidden (core.sys __decode_errors).
 priv app_settings: fn<Settings: Decode>(prefix: String, at: SourceLocation) -[Env, IO, FS, Exec, Time]> Settings Never! {
-    core.sys.decode<Settings>(prefix: prefix) ?? app_stop("E2416", "The app's settings did not decode, so it does not listen:", app_settings_failures(err), at)
+    core.sys.decode<Settings>(prefix: prefix) !! app_stop("E2416", "The app's settings did not decode, so it does not listen:", app_settings_failures(err), at)
 }
 
 // A web app's stop of the registered row `code` at `at`, the user's call that
@@ -1086,8 +1086,8 @@ priv C_APP_DEFAULT_PORT: 8080
 #Builtin.Role(.AppPortEnv) priv __app_port: fn(requested: Int?, at: SourceLocation) -> AppPort Never! {
     asked: if requested == .Val(port) -> "serve(port: {port})" else -> ""
     raw: sys_rt.env_value("JET_APP_PORT") ?? return AppPort{port: requested ?? C_APP_DEFAULT_PORT, source: if asked == "" -> "the default, with no JET_APP_PORT and no serve port" else -> asked}
-    text: String.from_bytes(raw) ?? ""
-    port: Int.parse(text) ?? 0
+    text: String.from_bytes(raw) !! ""
+    port: Int.parse(text) !! 0
     if port < 1 || port > 65535 {
         app_stop("E2809", "The web app can't listen on JET_APP_PORT=`{text}`: a TCP port is a number from 1 to 65535.", "", at)
     }
@@ -1098,7 +1098,7 @@ priv C_APP_DEFAULT_PORT: 8080
 // restarts the program on every change, and the served pages reload.
 #Builtin.Role(.AppDevEnv) priv __app_dev: fn() -> Bool Never! {
     raw: sys_rt.env_value("JET_DEV") ?? return false
-    (String.from_bytes(raw) ?? "") == "1"
+    (String.from_bytes(raw) !! "") == "1"
 }
 
 // Under `jet dev` the table gains the live-reload row and layer. Every GET
@@ -1129,7 +1129,7 @@ priv app_serve: fn(app: App, chosen: AppPort, at: SourceLocation) -[Env, IO, Net
     trace: app_trace_start(app)
     core.term.eprint("web app port {chosen.port}: {chosen.source}")
     server: __app_listen(table, chosen.port, dev, at)
-    _: server.serve() ?? panic("web app server failed: {err}")
+    _: server.serve() !! panic("web app server failed: {err}")
     if trace == .Val(export) -> app_trace_flush(export)
 }
 
@@ -1203,17 +1203,17 @@ priv app_dev_reload_response: fn(boot: String) -> HTTPResponse Never! {
 priv C_APP_DEV_RELOAD_SCRIPT: "<script>(function(){{var boot=null;new EventSource(\"/__jet/reload\").onmessage=function(event){{if(boot===null){{boot=event.data}}else if(event.data!==boot){{location.reload()}}}}}})()</script>"
 
 priv app_dev_layer: fn(next: HTTPHandler) -> HTTPHandler Never! {
-    http_server.__handler(fn(request: HTTPRequest) { app_dev_page(next, request)? })
+    http_server.__handler(fn(request: HTTPRequest) { app_dev_page(next, request)! })
 }
 
 // An HTML page gets the live-reload script before its closing body tag.
 priv app_dev_page: fn(next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
-    ^answered: next.handle(request) ?? return Err(err)
+    ^answered: next.handle(request) !! return Err(err)
     kind: answered.header("content-type") ?? return Ok(answered)
     if !kind.starts_with("text/html") -> return Ok(answered)
     // A response built in the program holds its body, so reading it takes
     // nothing from the page it is spliced back into.
-    document: answered.body.text(1073741824) ?? return Ok(answered)
+    document: answered.body.text(1073741824) !! return Ok(answered)
     if document == "" -> return Ok(answered)
     closing: "</body></html>"
     injected: if document.ends_with(closing) -> "{document.removesuffix(closing)}{C_APP_DEV_RELOAD_SCRIPT}{closing}" else -> "{document}{C_APP_DEV_RELOAD_SCRIPT}"
@@ -1314,7 +1314,7 @@ priv app_navigation: fn(app: App) -> AppNavigation Never! {
 
 // The document a page answer holds.
 priv app_response_text: fn(answered: HTTPResponse) -[Net]> String Never! {
-    answered.body.text(1073741824) ?? ""
+    answered.body.text(1073741824) !! ""
 }
 
 // The page answer a settling navigation gets (`App.settle`).
@@ -1413,9 +1413,9 @@ priv app_session_sign_in: fn(request: HTTPRequest) -[Net]> HTTPResponse Never! {
     if calls.sessions.access_ms() == None {
         return app_json(404, app_error_json("this app signs no native app in"))
     }
-    body: request.json<AppSessionSignIn>() ?? return app_json(400, app_error_json("a sign-in is a JSON object of account, password and device"))
+    body: request.json<AppSessionSignIn>() !! return app_json(400, app_error_json("a sign-in is a JSON object of account, password and device"))
     now: request.__received * 1000
-    tokens: calls.sessions.sign_in(body.account, body.password, body.device, now) ?? return app_json(401, app_error_json("the sign-in is refused"))
+    tokens: calls.sessions.sign_in(body.account, body.password, body.device, now) !! return app_json(401, app_error_json("the sign-in is refused"))
     app_session_tokens(tokens, now)
 }
 
@@ -1427,9 +1427,9 @@ priv app_session_refresh: fn(request: HTTPRequest) -[Net]> HTTPResponse Never! {
     if calls.sessions.access_ms() == None {
         return app_json(404, app_error_json("this app signs no native app in"))
     }
-    body: request.json<AppSessionRefresh>() ?? return app_json(400, app_error_json("a refresh is a JSON object of the refresh token"))
+    body: request.json<AppSessionRefresh>() !! return app_json(400, app_error_json("a refresh is a JSON object of the refresh token"))
     now: request.__received * 1000
-    tokens: calls.sessions.refresh(body.refresh, now) ?? return app_json(401, app_error_json("the refresh token expired or was revoked"))
+    tokens: calls.sessions.refresh(body.refresh, now) !! return app_json(401, app_error_json("the refresh token expired or was revoked"))
     app_session_tokens(tokens, now)
 }
 
@@ -1499,7 +1499,7 @@ priv app_screen_response: fn(app: App, screen: calls.AppScreen, request: HTTPReq
     }
     cut: request.path.partition("?")
     if cut.sep != "" && screen.query.len() > 0 {
-        query: web_http.query_decode_strict(cut.tail) ?? return app_not_found_response(app, request)
+        query: web_http.query_decode_strict(cut.tail) !! return app_not_found_response(app, request)
         loop name in screen.query {
             if web_http.query_get(query, name) == .Val(value) -> fields[name] = value
         }
@@ -1636,7 +1636,7 @@ priv InstallIcon: struct {
 // be read, or is no PNG or JPEG, stops the app before it serves.
 priv app_install_routes: fn(app: App) -[Net, FS.Read]> Never! {
     install: calls.App.__graph().__install() ?? return
-    data: core.files.read_bytes(install.icon) ?? panic("the app's icon `{install.icon}` can't be read: {err}")
+    data: core.files.read_bytes(install.icon) !! panic("the app's icon `{install.icon}` can't be read: {err}")
     if codec.inspect(data, C_IMAGE_LIMITS) == .Err(problem) {
         panic("the app's icon `{install.icon}` is no icon `.installable` can use: {install_icon_problem(problem)}")
     }
@@ -1702,12 +1702,12 @@ priv install_icon: fn(digest: String, size: Int, fill: Int?) -> InstallIcon Neve
 // transparent, or the maskable icon's color, which the image's own
 // transparency shows through to.
 priv install_icon_bytes: fn(data: [U8], icon: InstallIcon) -> [U8] ImageError! {
-    decoded: codec.decode(data, C_IMAGE_LIMITS) ?? return Err(err)
+    decoded: codec.decode(data, C_IMAGE_LIMITS) !! return Err(err)
     box: if icon.fill == None -> icon.size else -> icon.size * 4 /% 5
     longest: if decoded.width > decoded.height -> decoded.width else -> decoded.height
     width: install_icon_side(decoded.width, box, longest)
     height: install_icon_side(decoded.height, box, longest)
-    scaled: codec.resize(decoded, width, height, .Area, C_IMAGE_LIMITS) ?? return Err(err)
+    scaled: codec.resize(decoded, width, height, .Area, C_IMAGE_LIMITS) !! return Err(err)
     shade: icon.fill ?? 0
     opaque: if icon.fill == None -> 0 else -> 255
     back: [Int]{(shade >> 16) & 255, (shade >> 8) & 255, shade & 255, opaque}
@@ -1732,7 +1732,7 @@ priv install_icon_bytes: fn(data: [U8], icon: InstallIcon) -> [U8] ImageError! {
             pixels.push(U8{255})
         }
     }
-    codec.encode(codec.Image{width: icon.size, height: icon.size, pixels: pixels}, .PNG, C_IMAGE_LIMITS)?
+    codec.encode(codec.Image{width: icon.size, height: icon.size, pixels: pixels}, .PNG, C_IMAGE_LIMITS)!
 }
 
 // A side of `side` pixels of an image whose longest side is `longest`,
@@ -1747,7 +1747,7 @@ priv install_icon_side: fn(side: Int, box: Int, longest: Int) -> Int Never! {
 // the icon file can't be read any more.
 priv app_manifest_response: fn(request: HTTPRequest) -[FS.Read]> HTTPResponse Never! {
     install: calls.App.__graph().__install() ?? return http_server.response_body(404, core.http.body_text(""), core.http.headers())
-    data: core.files.read_bytes(install.icon) ?? return http_server.response_body(404, core.http.body_text(""), core.http.headers())
+    data: core.files.read_bytes(install.icon) !! return http_server.response_body(404, core.http.body_text(""), core.http.headers())
     color: app_json_string(install_color(install.color).to_hex())
     name: app_json_string(install.name)
     ^icons: [String]{}
@@ -1810,7 +1810,7 @@ priv app_worker_script: fn(app: App) -[FS.Read]> String Never! {
 priv app_asset_files: fn(root: String, under: String) -[FS.Read]> [String] Never! {
     ^found: [String]{}
     at: if under == "" -> root.copy() else -> "{root}/{under}"
-    entries: core.files.list_dir(at) ?? return found
+    entries: core.files.list_dir(at) !! return found
     loop entry in entries {
         relative: if under == "" -> entry.name.copy() else -> "{under}/{entry.name}"
         if entry.is_dir {
@@ -1906,10 +1906,10 @@ priv app_icon_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTP
     path: "{C_APP_ICONS}{request.param("icon") ?? ""}"
     if app_image_cached(app, path) == .Val(answer) -> return answer
     install: calls.App.__graph().__install() ?? return app_not_found_response(app, request)
-    data: core.files.read_bytes(install.icon) ?? return app_not_found_response(app, request)
+    data: core.files.read_bytes(install.icon) !! return app_not_found_response(app, request)
     loop icon in install_icons(install, data) {
         if icon.path != path -> skip
-        bytes: install_icon_bytes(data, icon) ?? return app_not_found_response(app, request)
+        bytes: install_icon_bytes(data, icon) !! return app_not_found_response(app, request)
         answer: image_response(bytes, .PNG)
         ^guard: app.__state.guard_edit()
         guard.value.image_bytes[path] = bytes
@@ -1926,9 +1926,9 @@ priv app_icon_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTP
         red.push(U8{0})
         red.push(U8{255})
     }
-    source: codec.encode(codec.Image{width: 4, height: 2, pixels: red}, .PNG, C_IMAGE_LIMITS) ?? panic("encode: {err}")
+    source: codec.encode(codec.Image{width: 4, height: 2, pixels: red}, .PNG, C_IMAGE_LIMITS) !! panic("encode: {err}")
     plain: install_icon("digest", 192, None)
-    icon: codec.decode(install_icon_bytes(source, plain) ?? panic("icon: {err}"), C_IMAGE_LIMITS) ?? panic("decode: {err}")
+    icon: codec.decode(install_icon_bytes(source, plain) !! panic("icon: {err}"), C_IMAGE_LIMITS) !! panic("decode: {err}")
     assert_eq(icon.width, 192)
     assert_eq(icon.height, 192)
     // 4 by 2 fits as 192 by 96, centered: rows 48 to 143 are the image.
@@ -1942,7 +1942,7 @@ priv app_icon_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTP
     maskable: install_icon("digest", 512, Val(0x2a5bd7))
     assert(maskable.path != install_icon("digest", 512, None).path)
     assert(maskable.path.starts_with("/__jet/icons/") && maskable.path.ends_with(".512.png"))
-    masked: codec.decode(install_icon_bytes(source, maskable) ?? panic("maskable: {err}"), C_IMAGE_LIMITS) ?? panic("decode: {err}")
+    masked: codec.decode(install_icon_bytes(source, maskable) !! panic("maskable: {err}"), C_IMAGE_LIMITS) !! panic("decode: {err}")
     assert_eq(masked.width, 512)
     // The image is 409 by 205 inside the safe zone; the corners and the
     // margin beside it are the app's color, opaque.
@@ -2001,10 +2001,10 @@ priv crawl_test_open: fn(_graph: calls.App, _fields: [String:String]) -> UINode?
     listed: http_server.__dispatch(table, web_http.server_request("GET", "/sitemap.xml", web_http.body_text(""), fields.copy()))
     assert_eq(listed.status, 200)
     assert_eq(listed.header("content-type"), Val("application/xml; charset=utf-8"))
-    assert_eq(listed.text() ?? "unreadable", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://crew.example/help/a%26b</loc></url></urlset>\n")
+    assert_eq(listed.text() !! "unreadable", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://crew.example/help/a%26b</loc></url></urlset>\n")
     robots: http_server.__dispatch(table, web_http.server_request("GET", "/robots.txt", web_http.body_text(""), fields))
     assert_eq(robots.status, 200)
-    rules: robots.text() ?? "unreadable"
+    rules: robots.text() !! "unreadable"
     assert(rules.starts_with("User-agent: *\n"))
     assert(rules.contains("Disallow: /mail/*$\n"))
     assert(!rules.contains("/help/"))
@@ -2046,23 +2046,23 @@ priv screen_test_inbox_open: fn(graph: calls.App, fields: [String:String]) -> UI
     assert_eq(shown.status, 200)
     assert_eq(shown.header("content-type"), Val("text/html; charset=utf-8"))
     assert_eq(shown.header("cache-control"), String?{None})
-    assert_eq(shown.text() ?? "unreadable", "<!doctype html><html><head><meta charset=\"utf-8\"><title>Crew</title></head><body><p>b 1 &lt;mine&amp;more&gt;</p><script type=\"application/json\" id=\"jet-resume\">[]</script></body></html>")
+    assert_eq(shown.text() !! "unreadable", "<!doctype html><html><head><meta charset=\"utf-8\"><title>Crew</title></head><body><p>b 1 &lt;mine&amp;more&gt;</p><script type=\"application/json\" id=\"jet-resume\">[]</script></body></html>")
     // No `tab`: the address makes no board.
     missing: http_server.__dispatch(table, web_http.server_request("GET", "/boards/b1", web_http.body_text(""), web_http.headers()))
     assert_eq(missing.status, 404)
     refused: http_server.__dispatch(table, web_http.server_request("GET", "/mail/mine", web_http.body_text(""), web_http.headers()))
     assert_eq(refused.status, 401)
     assert_eq(refused.header("cache-control"), Val("private, no-store"))
-    auth.register_user("web-screen-ben", "ben's hash") ?? panic("ben registers: {err}")
+    auth.register_user("web-screen-ben", "ben's hash") !! panic("ben registers: {err}")
     now: core.time.now_utc().to_timestamp()
-    session: auth.password_login("web-screen-ben", "ben's hash", now * 1000, 60000) ?? panic("ben signs in: {err}")
+    session: auth.password_login("web-screen-ben", "ben's hash", now * 1000, 60000) !! panic("ben signs in: {err}")
     ^fields: web_http.headers_set(web_http.headers(), "authorization", "Bearer {auth.session_id(session)}")
     ^request: web_http.server_request("GET", "/mail/mine", web_http.body_text(""), fields)
     request.__received = now
     opened: http_server.__dispatch(table, request)
     assert_eq(opened.status, 200)
     assert_eq(opened.header("cache-control"), Val("private, no-store"))
-    assert((opened.text() ?? "unreadable").contains("<body><p>mine for web-screen-ben</p><script"))
+    assert((opened.text() !! "unreadable").contains("<body><p>mine for web-screen-ben</p><script"))
     assert_eq(calls.maybe_caller(), auth.AccountID?{None})
     // A path the app routes itself stays its own, and a second pass adds
     // nothing.
@@ -2071,7 +2071,7 @@ priv screen_test_inbox_open: fn(graph: calls.App, fields: [String:String]) -> UI
     app_screen_routes(own)
     app_screen_routes(own)
     mine: http_server.__dispatch(app_table(own), web_http.server_request("GET", "/boards/b1?tab=x", web_http.body_text(""), web_http.headers()))
-    assert((mine.text() ?? "unreadable").contains("<title>own</title>"))
+    assert((mine.text() !! "unreadable").contains("<title>own</title>"))
     assert_eq(http_server.mux_routes(app_table(own)).len(), 2)
 }
 
@@ -2094,14 +2094,14 @@ priv screen_test_board_head: fn(board: ScreenTestBoard) -> calls.Head Never! {
     fields: web_http.headers_set(web_http.headers(), "host", "crew.example")
     shown: http_server.__dispatch(app_table(served), web_http.server_request("GET", "/boards/b1?tab=open&from=mail", web_http.body_text(""), fields))
     assert_eq(shown.status, 200)
-    page: shown.text() ?? "unreadable"
+    page: shown.text() !! "unreadable"
     assert(page.contains("<title>Board b1</title><meta name=\"description\" content=\"The open tab\"><link rel=\"canonical\" href=\"http://crew.example/boards/b1?tab=open\">"))
     assert(page.contains("<meta property=\"og:image\" content=\"http://crew.example/brand/b1.png\">"))
     assert(!page.contains("noindex"))
     // A rebuilt graph forgets the head.
     _: calls.new("Crew").__screen<ScreenTestBoard>("/boards/:board", "web.ScreenTestBoard", [String]{"tab"}, false, screen_test_board_open)
     plain: http_server.__dispatch(app_table(served), web_http.server_request("GET", "/boards/b1?tab=open", web_http.body_text(""), fields))
-    assert((plain.text() ?? "unreadable").contains("<head><meta charset=\"utf-8\"><title>Crew</title></head>"))
+    assert((plain.text() !! "unreadable").contains("<head><meta charset=\"utf-8\"><title>Crew</title></head>"))
 }
 
 // The body of a device's registration: its push service (`apns`, `fcm` or
@@ -2125,7 +2125,7 @@ priv C_APP_PUSH_TOKEN_MAX: 4096
 // 400 for a body that names no device and 503 when no store takes it.
 priv app_push_register: fn(request: HTTPRequest) -[Net]> HTTPResponse Never! {
     account: app_session_account(request) ?? return app_json(401, app_error_json("`{C_APP_PUSH_DEVICES}` needs a signed-in caller"))
-    body: request.json<AppPushDevice>() ?? return app_json(400, app_error_json("the device's registration is no JSON object of service, token, key and auth"))
+    body: request.json<AppPushDevice>() !! return app_json(400, app_error_json("the device's registration is no JSON object of service, token, key and auth"))
     if body.service != "apns" && body.service != "fcm" && body.service != "web" {
         return app_json(400, app_error_json("a device's service is apns, fcm or web"))
     }
@@ -2289,7 +2289,7 @@ priv image_key: fn(digest: String, width: Int, format: ImageFormat, quality: Int
 // The asset node of the source `data` read from `source`.
 priv image_node: fn(source: String, data: [U8], settings: ImageSettings) -> ImageNode ImageError! {
     stem: image_url_stem(source) ?? return Err(.Unsupported)
-    info: codec.inspect(data, C_IMAGE_LIMITS) ?? return Err(err)
+    info: codec.inspect(data, C_IMAGE_LIMITS) !! return Err(err)
     if info.format == .GIF -> return Err(.Unsupported)
     digest: crypto.sha256(data).hex()
     ^formats: [ImageFormat]{}
@@ -2317,10 +2317,10 @@ priv image_node: fn(source: String, data: [U8], settings: ImageSettings) -> Imag
 // average, and encoded. A variant in the source's own format that comes out
 // no smaller than the source is the source's bytes.
 priv image_variant_bytes: fn(data: [U8], node: ImageNode, variant: ImageVariant) -> [U8] ImageError! {
-    decoded: codec.decode(data, C_IMAGE_LIMITS) ?? return Err(err)
-    scaled: codec.resize(decoded, variant.width, variant.height, .Area, C_IMAGE_LIMITS) ?? return Err(err)
+    decoded: codec.decode(data, C_IMAGE_LIMITS) !! return Err(err)
+    scaled: codec.resize(decoded, variant.width, variant.height, .Area, C_IMAGE_LIMITS) !! return Err(err)
     quality: if variant.format == .JPEG -> variant.quality else -> C_IMAGE_QUALITY
-    encoded: codec.encode_quality(scaled, variant.format, quality, C_IMAGE_LIMITS) ?? return Err(err)
+    encoded: codec.encode_quality(scaled, variant.format, quality, C_IMAGE_LIMITS) !! return Err(err)
     if variant.format != node.format || encoded.len() < data.len() -> return Ok(encoded)
     ^original: [U8]{}
     loop byte in data { original.push(byte) }
@@ -2404,9 +2404,9 @@ priv app_image: fn(app: App, source: String, alt: String) -[FS.Read]> ImagePage 
     if image_url_stem(source) == None {
         return ImagePage{body: "", failure: "web.image can't use `{source}`: name a file with an extension under the working directory, through no hidden part and no `..`"}
     }
-    data: core.files.read_bytes(source) ?? return ImagePage{body: "", failure: "web.image can't read `{source}`: {err}"}
+    data: core.files.read_bytes(source) !! return ImagePage{body: "", failure: "web.image can't read `{source}`: {err}"}
     ^guard: app.__state.guard_edit()
-    node: image_node(source, data, guard.value.image_settings) ?? return ImagePage{body: "", failure: "web.image can't use `{source}`: {image_problem(err)}"}
+    node: image_node(source, data, guard.value.image_settings) !! return ImagePage{body: "", failure: "web.image can't use `{source}`: {image_problem(err)}"}
     markup: image_picture(node, alt)
     ^known: false
     loop existing in guard.value.images {
@@ -2449,13 +2449,13 @@ priv app_image_answer: fn(app: App, path: String) -[FS.Read]> HTTPResponse? Neve
 
 // The answer to GET `path` when the source at `source` makes it.
 priv app_image_from: fn(app: App, source: String, path: String) -[FS.Read]> HTTPResponse? Never! {
-    data: core.files.read_bytes(source) ?? return None
+    data: core.files.read_bytes(source) !! return None
     ^guard: app.__state.guard_edit()
-    node: image_node(source, data, guard.value.image_settings) ?? return None
+    node: image_node(source, data, guard.value.image_settings) !! return None
     if node.path == path -> return Val(image_response(data, node.format))
     loop variant in node.variants {
         if variant.path != path -> skip
-        bytes: image_variant_bytes(data, node, variant) ?? return None
+        bytes: image_variant_bytes(data, node, variant) !! return None
         answer: image_response(bytes, variant.format)
         guard.value.image_bytes["{path}"] = bytes
         return Val(answer)
@@ -2711,7 +2711,7 @@ priv app_session_account: fn(request: HTTPRequest) -> auth.AccountID? Never! {
 priv app_session_named: fn(request: HTTPRequest, cookie: String) -> auth.AccountID? Never! {
     bearer: request.header("authorization") ?? ""
     id: if bearer.starts_with("Bearer ") -> bearer.slice(7, bearer.len()).trim() else -> cookie
-    session: auth.session_validate(id, request.__received * 1000) ?? return None
+    session: auth.session_validate(id, request.__received * 1000) !! return None
     Val(auth.AccountID.from_string(auth.session_user(session)))
 }
 
@@ -2787,7 +2787,7 @@ priv app_remote_get_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Ne
     if calls.reply_cache.policy(endpoint.reply) == .Val(.Public(_)) {
         at: web_http.index_byte(request.path.bytes(), 63)
         if at < 0 -> return app_remote_call(endpoint, request, Val("[]"))
-        fields: web_http.query_decode_strict(request.path.slice(at + 1, request.path.len())) ?? return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's query is malformed: {err}"}}))
+        fields: web_http.query_decode_strict(request.path.slice(at + 1, request.path.len())) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's query is malformed: {err}"}}))
         return app_remote_call(endpoint, request, Val(web_http.query_get(fields, "args") ?? "[]"))
     }
     refused: app_json(405, app_error_json("`{request.path}` answers POST: only a method whose reply type is cached `.Public` answers GET"))
@@ -2816,9 +2816,9 @@ priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: Strin
     asked: if key == "" -> calls.CallRequest?{None} else -> Val(calls.CallRequest{account: account, key: key, at: request.__received})
     ^text: query ?? ""
     if query == None {
-        text = request.text() ?? return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments can't be read: {err}"}}))
+        text = request.text() !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments can't be read: {err}"}}))
     }
-    tree: live_json.parse(text) ?? return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
+    tree: live_json.parse(text) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
     policy: calls.reply_cache.policy(endpoint.reply)
     now: rt.clock_mono_ns()
     writes: calls.reply_cache.writes()
@@ -2838,7 +2838,7 @@ priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: Strin
     ran: last.copy()
     answering: policy.copy()
     answered: app_transacted(None, asked, fn() {
-        reply: endpoint.answer(RemoteArgs{tree: tree.copy()}) ?? return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: endpoint.answer(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if calls.transactions.current() == .Val(call) -> calls.transactions.answer(call, reply)
         ^guard: ran.guard_edit()
         guard.value = [String]{reply.copy()}
@@ -2940,7 +2940,7 @@ priv app_uploads_clean: fn(uploads: [Shared<AppUploadEndpoint>]) -[Net, FS.Read]
         return
     }
     held: uploads[0].guard_read()
-    _: held.value.upload.files(calls.FileJob{step: .Clean}) ?? return
+    _: held.value.upload.files(calls.FileJob{step: .Clean}) !! return
 }
 
 // The most bytes the body of a call of `upload` may hold: its service's
@@ -2983,13 +2983,13 @@ priv app_upload_checked: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -
         return app_upload_refused(app_limited(wait_ns))
     }
     max: app_upload_max(endpoint.upload)
-    if (Int.parse(request.header("content-length") ?? "0") ?? 0) > max {
+    if (Int.parse(request.header("content-length") ?? "0") !! 0) > max {
         return app_upload_refused(app_json(413, app_error_json("an upload to `{request.path}` is at most {max} bytes")))
     }
-    args: app_upload_query(request, "args", "[]") ?? return app_upload_refused(app_json(422, app_invalid_json(err)))
-    tree: live_json.parse(args) ?? return app_upload_refused(app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}})))
+    args: app_upload_query(request, "args", "[]") !! return app_upload_refused(app_json(422, app_invalid_json(err)))
+    tree: live_json.parse(args) !! return app_upload_refused(app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}})))
     checked: app_transacted(None, None, fn() {
-        reply: endpoint.upload.check(RemoteArgs{tree: tree.copy()}) ?? return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: endpoint.upload.check(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         {response: app_json(if app_reply_failed(reply) -> 403 else -> 200, reply), commit: false}
     })
     if checked.status != 200 -> return app_upload_refused(checked)
@@ -3000,7 +3000,7 @@ priv app_upload_checked: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -
 priv app_upload_query: fn(request: HTTPRequest, name: String, otherwise: String) -> String [FieldError]! {
     at: web_http.index_byte(request.path.bytes(), 63)
     if at < 0 -> return Ok(otherwise.copy())
-    fields: web_http.query_decode_strict(request.path.slice(at + 1, request.path.len())) ?? return Err([FieldError]{FieldError{path: "", reason: "the call's query is malformed: {err}"}})
+    fields: web_http.query_decode_strict(request.path.slice(at + 1, request.path.len())) !! return Err([FieldError]{FieldError{path: "", reason: "the call's query is malformed: {err}"}})
     Ok(web_http.query_get(fields, name) ?? otherwise.copy())
 }
 
@@ -3035,7 +3035,7 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload was not staged"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
-    claimed: endpoint.upload.files(calls.FileJob{step: .Claim(staged)}) ?? {
+    claimed: endpoint.upload.files(calls.FileJob{step: .Claim(staged)}) !! {
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be staged: {err}"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
@@ -3045,7 +3045,7 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
     }
     last: Shared{""}
     answered: app_upload_run(table, endpoint, request, claimed.bytes, last.copy())
-    finished: endpoint.upload.files(calls.FileJob{step: .Finish}) ?? return answered
+    finished: endpoint.upload.files(calls.FileJob{step: .Finish}) !! return answered
     reply: last.guard_read()
     if finished.status == 415 && app_reply_failed(reply.value) -> return app_json(415, reply.value)
     answered
@@ -3055,9 +3055,9 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
 // claimed upload of `bytes` bytes, in a transaction; `last` keeps the reply
 // of its last run.
 priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HTTPRequest, bytes: Int, last: Shared<String>) -[Net, FS.Read]> HTTPResponse Never! {
-    args: app_upload_query(request, "args", "[]") ?? return app_json(422, app_invalid_json(err))
-    name: app_upload_query(request, "name", "upload") ?? return app_json(422, app_invalid_json(err))
-    given: live_json.parse(args) ?? return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
+    args: app_upload_query(request, "args", "[]") !! return app_json(422, app_invalid_json(err))
+    name: app_upload_query(request, "name", "upload") !! return app_json(422, app_invalid_json(err))
+    given: live_json.parse(args) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
     ^items: [Dyn]{}
     if given == .Array(list) -> items = list.copy() else {
         return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not a JSON array"}}))
@@ -3066,7 +3066,7 @@ priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HT
     if at > items.len() {
         return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call has {items.len()} arguments besides its upload, short of {at}"}}))
     }
-    file: live_json.parse("{{\"name\":{app_json_string(name)},\"bytes\":{bytes}}}") ?? {
+    file: live_json.parse("{{\"name\":{app_json_string(name)},\"bytes\":{bytes}}}") !! {
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be described: {err}"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
@@ -3079,7 +3079,7 @@ priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HT
     tree: Dyn.Array(spliced)
     ran: last.copy()
     app_transacted(None, None, fn() {
-        reply: endpoint.remote.answer(RemoteArgs{tree: tree.copy()}) ?? return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: endpoint.remote.answer(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if calls.transactions.current() == .Val(call) -> calls.transactions.answer(call, reply)
         ^kept: ran.guard_edit()
         kept.value = reply.copy()
@@ -3107,7 +3107,7 @@ priv app_upload_spool: fn(held: Shared<AppUploadEndpoint>) -> HTTPSpool Never! {
 // went through (only `Open` gives one), else None.
 priv app_upload_step: fn(held: Shared<AppUploadEndpoint>, job: calls.FileJob) -[Net, FS.Read]> String? Never! {
     entry: held.guard_read()
-    done: entry.value.upload.files(job) ?? return None
+    done: entry.value.upload.files(job) !! return None
     if done.status != 200 -> return None
     Val(done.staged)
 }
@@ -3134,7 +3134,7 @@ priv app_blob_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest
 
 priv app_blob_served: fn(upload: AppUpload, id: String) -[Net, FS.Read]> HTTPResponse Never! {
     missing: app_json(404, app_error_json("no blob `{id}` is here for this caller"))
-    served: upload.files(calls.FileJob{step: .Serve(id)}) ?? return missing
+    served: upload.files(calls.FileJob{step: .Serve(id)}) !! return missing
     if served.status != 200 -> return missing
     ^fields: web_http.headers_set(web_http.headers(), "content-type", served.media)
     fields = web_http.headers_set(fields, "content-disposition", "attachment")
@@ -3221,8 +3221,8 @@ priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallReques
     })
     assert_eq(repeated.status, 200)
     assert_eq(repeated.text(), "{{\"repeated\":\"d-1\"}}")
-    stripe: live_json.parse("{{\"type\":\"charge.succeeded\",\"id\":\"evt_1\"}}") ?? panic("the event parses")
-    numbered: live_json.parse("{{\"id\":1}}") ?? panic("the event parses")
+    stripe: live_json.parse("{{\"type\":\"charge.succeeded\",\"id\":\"evt_1\"}}") !! panic("the event parses")
+    numbered: live_json.parse("{{\"id\":1}}") !! panic("the event parses")
     assert_eq(app_webhook_delivery(Signature.GitHub, Val("g-1"), stripe), "g-1")
     assert_eq(app_webhook_delivery(Signature.GitHub, None, stripe), "")
     assert_eq(app_webhook_delivery(Signature.Stripe, None, stripe), "evt_1")
@@ -3248,10 +3248,10 @@ priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallReques
 }
 
 #Test("a signed-in endpoint runs acting for the account whose session the call carries, and refuses every other call alike with 401") {
-    auth.register_user("web-test-ann", "ann's hash") ?? panic("ann registers: {err}")
+    auth.register_user("web-test-ann", "ann's hash") !! panic("ann registers: {err}")
     now: core.time.now_utc().to_timestamp()
-    live: auth.password_login("web-test-ann", "ann's hash", now * 1000, 60000) ?? panic("ann signs in: {err}")
-    ended: auth.password_login("web-test-ann", "ann's hash", (now - 60) * 1000, 1) ?? panic("ann signed in before: {err}")
+    live: auth.password_login("web-test-ann", "ann's hash", now * 1000, 60000) !! panic("ann signs in: {err}")
+    ended: auth.password_login("web-test-ann", "ann's hash", (now - 60) * 1000, 1) !! panic("ann signed in before: {err}")
     served: app().__remote_signed_in("/api/me", fn(args: RemoteArgs) { Ok(args.__reply_value<String>((calls.maybe_caller() ?? auth.AccountID.from_string("no one")).raw())) }, 0, 0)
     _: app_service_routes(served)
     table: app_table(served)
@@ -3281,7 +3281,7 @@ priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorizati
     ^request: web_http.server_request("POST", "/api/me", web_http.body_text("[]"), fields)
     request.__received = at
     answer: http_server.__dispatch(table, request)
-    "{answer.status} {answer.text() ?? "unreadable"}"
+    "{answer.status} {answer.text() !! "unreadable"}"
 }
 
 #Test("a public reply cached `.Public` carries its max-age and ETag and is answered 304 to a GET that names the ETag; no one keeps a `.Private` or signed-in reply") {
@@ -3296,12 +3296,12 @@ priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorizati
     got: http_server.__dispatch(table, web_http.server_request("GET", "/api/cached?args=%5B%5D", web_http.body_empty(), web_http.headers()))
     assert_eq(got.status, 200)
     assert_eq(got.header("etag") ?? "", etag)
-    assert_eq(got.text() ?? "unreadable", "{{\"ok\":false}}")
+    assert_eq(got.text() !! "unreadable", "{{\"ok\":false}}")
     asked: web_http.headers_set(web_http.headers(), "if-none-match", etag)
     unchanged: http_server.__dispatch(table, web_http.server_request("GET", "/api/cached", web_http.body_empty(), asked))
     assert_eq(unchanged.status, 304)
     assert_eq(unchanged.header("etag") ?? "", etag)
-    assert_eq(unchanged.text() ?? "unreadable", "")
+    assert_eq(unchanged.text() !! "unreadable", "")
     _: calls.new("Cache").__cache<String>("web-test.Cached", calls.CachePolicy.Private)
     kept: http_server.__dispatch(table, web_http.server_request("POST", "/api/cached", web_http.body_text("[]"), web_http.headers()))
     assert_eq(kept.header("cache-control"), Val("private, no-store"))
@@ -3390,19 +3390,19 @@ priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.
     unsigned: app_json(401, app_error_json("`{request.path}` takes only deliveries signed with its key"))
     ^values: [String]{}
     loop name in hook.params { values.push(app_json_string(request.param(name) ?? "")) }
-    params: live_json.parse("[{values.join(",")}]") ?? return unsigned
+    params: live_json.parse("[{values.join(",")}]") !! return unsigned
     // A path parameter the key method can't take, or no key: either is 401.
-    key: hook.key(RemoteArgs{tree: params}) ?? return unsigned
+    key: hook.key(RemoteArgs{tree: params}) !! return unsigned
     sent: request.header(webhook_header(hook.signature)) ?? return unsigned
-    text: request.text() ?? return unsigned
+    text: request.text() !! return unsigned
     if !webhook_signed(hook.signature, key, sent, text) -> return unsigned
-    event: live_json.parse(text) ?? return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err}"}}))
+    event: live_json.parse(text) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err}"}}))
     id: app_webhook_delivery(hook.signature, request.header("x-github-delivery"), event)
     delivery: if id == "" -> calls.CallDelivery?{None} else -> Val(calls.CallDelivery{id: id, at: request.__received})
     values.push(text)
-    arguments: live_json.parse("[{values.join(",")}]") ?? return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err}"}}))
+    arguments: live_json.parse("[{values.join(",")}]") !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err}"}}))
     app_transacted(delivery, None, fn() {
-        reply: hook.answer(RemoteArgs{tree: arguments.copy()}) ?? return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: hook.answer(RemoteArgs{tree: arguments.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if app_reply_failed(reply) -> return {response: app_json(500, reply), commit: false}
         {response: app_json(200, reply), commit: true}
     })
@@ -3545,7 +3545,7 @@ priv C_APP_TRACE_BATCH: 512
 
 priv app_trace_env_put: fn(values: ^[String:String], name: String) Never! {
     raw: sys_rt.env_value(name) ?? return
-    values[name.copy()] = String.from_bytes(raw) ?? return
+    values[name.copy()] = String.from_bytes(raw) !! return
 }
 
 // The export `values` ask for; None when they name no collector or turn the
@@ -3581,7 +3581,7 @@ priv app_trace_settings: fn(values: [String:String]) -> AppTraceSettings? Never!
 // The whole number `name` holds when it is at least `least`, else `fallback`.
 priv app_trace_count: fn(values: [String:String], name: String, fallback: Int, least: Int) -> Int Never! {
     text: values.get(name) ?? return fallback
-    count: Int.parse(text.trim()) ?? return fallback
+    count: Int.parse(text.trim()) !! return fallback
     if count < least -> return fallback
     count
 }
@@ -3646,15 +3646,15 @@ priv app_trace_install: fn(app: App, settings: AppTraceSettings, epoch_ns: Int) 
 }
 
 priv app_trace_handler: fn(export: AppTraceExport, next: HTTPHandler) -> HTTPHandler Never! {
-    http_server.__handler(fn(request: HTTPRequest) { app_trace_apply(export, next, request)? })
+    http_server.__handler(fn(request: HTTPRequest) { app_trace_apply(export, next, request)! })
 }
 
 // One request through the layer: a traced row's answer is timed and queued
 // as a server span; any other request passes straight through.
 priv app_trace_apply: fn(export: AppTraceExport, next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError! {
-    row: app_trace_row(export.rows, request) ?? return next.handle(request)?
+    row: app_trace_row(export.rows, request) ?? return next.handle(request)!
     start: rt.clock_mono_ns()
-    answered: next.handle(request) ?? return app_trace_failed(export, export.rows[row], request, start, err)?
+    answered: next.handle(request) !! return app_trace_failed(export, export.rows[row], request, start, err)!
     app_trace_push(export, app_trace_span(export, export.rows[row], request, start, rt.clock_mono_ns(), answered.status))
     Ok(answered)
 }
@@ -3809,7 +3809,7 @@ priv app_trace_flush: fn(export: AppTraceExport) -[Net, Time.Wait]> Never! {
 priv app_trace_post: fn(settings: AppTraceSettings, batch: [TraceSpan]) -[Net, Time.Wait]> Bool Never! {
     body: log.otlp_traces_json(settings.service, batch)
     sent: web_http.__request("POST", settings.url).__with_header("content-type", "application/json").__with_body(body)
-    answer: sent.send() ?? return false
+    answer: sent.send() !! return false
     answer.status >= 200 && answer.status < 300
 }
 
@@ -3848,7 +3848,7 @@ priv app_trim_slashes: fn(prefix: String) -> String Never! {
     raw: prefix.bytes()
     ^end: raw.len()
     loop end > 0 && raw[end - 1] == (U8{47}) -> end -= 1
-    String.from_bytes(raw.slice(0, end)) ?? ""
+    String.from_bytes(raw.slice(0, end)) !! ""
 }
 
 priv app_push: fn(out: ^[U8], text: String) Never! {
@@ -3876,7 +3876,7 @@ priv app_json_string: fn(value: String) -> String Never! {
         } else { out.push(byte) }
     }
     out.push(U8{34})
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv app_html_attr: fn(value: String) -> String Never! {
@@ -3887,7 +3887,7 @@ priv app_html_attr: fn(value: String) -> String Never! {
             app_push(^out, "&gt;")
         } else if n == 34 { app_push(^out, "&quot;") } else { out.push(byte) }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // JSON inside a `<script>` element: every `<` as `\u003c`.
@@ -3896,7 +3896,7 @@ priv app_script_safe: fn(text: String) -> String Never! {
     loop byte in text.bytes() {
         if byte == (U8{60}) -> app_push(^out, "\\u003c") else -> out.push(byte)
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv app_json_list: fn(values: [String]) -> String Never! {
@@ -3926,7 +3926,7 @@ priv app_route_identity: fn(path: String, handler: String) -> String Never! {
     loop byte in bytes -> hash = wrapping((hash ~ U64{Int{byte}}) * U64{1099511628211})
     ^out: [U8]{}
     loop index in 0..<16 { out.push(app_hex_digit(Int{(hash >> (60 - index * 4)) & U64{15}})) }
-    "route-{String.from_bytes(out) ?? ""}"
+    "route-{String.from_bytes(out) !! ""}"
 }
 
 // One route field of the binding sema serialized: `p:<name>=<Type>` is a
@@ -3941,7 +3941,7 @@ priv app_search_field_json: fn(item: String, codec: String) -> String Never! {
     if parts.len() != 2 -> panic("invalid app search field binding `{item}`")
     raw: parts[1].bytes()
     optional: raw.len() > 0 && raw[raw.len() - 1] == (U8{63})
-    ty: if optional -> String.from_bytes(raw.slice(0, raw.len() - 1)) ?? "" else -> parts[1].copy()
+    ty: if optional -> String.from_bytes(raw.slice(0, raw.len() - 1)) !! "" else -> parts[1].copy()
     app_field_json(parts[0], ty, codec, !optional)
 }
 
@@ -3952,12 +3952,12 @@ priv app_route_facts_json: fn(route: AppRoute) -> String Never! {
     loop item in route.binding.split(";") {
         if item == "" || item == "d" -> skip
         if item.starts_with("p:") {
-            field: String.from_bytes(item.bytes().slice(2, item.bytes().len())) ?? ""
+            field: String.from_bytes(item.bytes().slice(2, item.bytes().len())) !! ""
             parts: field.split("=").to_list()
             if parts.len() != 2 -> panic("invalid app path binding `{item}`")
             path_params.push(app_field_json(parts[0], parts[1], "path", true))
         } else if item.starts_with("s=") {
-            spec: String.from_bytes(item.bytes().slice(2, item.bytes().len())) ?? ""
+            spec: String.from_bytes(item.bytes().slice(2, item.bytes().len())) !! ""
             pieces: spec.split(":").to_list()
             if pieces.len() != 2 -> panic("invalid app search binding `{item}`")
             search_codec = pieces[0].copy()
@@ -4011,8 +4011,8 @@ Mount: struct {
 // contract and are not API operations.
 openapi: fn(source: App | HTTPRouter) -> String OpenAPIError! {
     if source == {
-        .HTTPRouter(router) -> openapi_mux(web_http.router_mux(router))?
-        .App(app) -> openapi_mux(app_table(app))?
+        .HTTPRouter(router) -> openapi_mux(web_http.router_mux(router))!
+        .App(app) -> openapi_mux(app_table(app))!
     }
 }
 
@@ -4025,9 +4025,9 @@ priv openapi_mux: fn(mux: HTTPMux) -> String OpenAPIError! {
     ^routes: [OpenAPIRoute]{}
     loop route in http_server.mux_routes(mux) {
         if route.contract == "" -> skip
-        routes.push(openapi_route_input(route.contract, route.method, route.pattern) ?? return Err(err))
+        routes.push(openapi_route_input(route.contract, route.method, route.pattern) !! return Err(err))
     }
-    openapi_document(routes, "Jet HTTP Router", "1")?
+    openapi_document(routes, "Jet HTTP Router", "1")!
 }
 
 // Why `web.openapi` could not render a document: a route's checked contract
@@ -4210,7 +4210,7 @@ priv openapi_field: fn(fields: [{key: String, value: Dyn}], name: String) -> Dyn
 }
 
 priv openapi_text: fn(fields: [{key: String, value: Dyn}], name: String) -> String OpenAPIError! {
-    value: openapi_field(fields, name) ?? return Err(err)
+    value: openapi_field(fields, name) !! return Err(err)
     if value == {
         .Text(text) -> return Ok(text)
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return Err(openapi_fault("OpenAPI route contract field `{name}` must be text"))
@@ -4218,7 +4218,7 @@ priv openapi_text: fn(fields: [{key: String, value: Dyn}], name: String) -> Stri
 }
 
 priv openapi_optional_text: fn(fields: [{key: String, value: Dyn}], name: String) -> String? OpenAPIError! {
-    value: openapi_field(fields, name) ?? return Err(err)
+    value: openapi_field(fields, name) !! return Err(err)
     if value == {
         .Null -> return Ok(String?{None})
         .Text(text) -> return Ok(Val(text))
@@ -4227,7 +4227,7 @@ priv openapi_optional_text: fn(fields: [{key: String, value: Dyn}], name: String
 }
 
 priv openapi_bool: fn(fields: [{key: String, value: Dyn}], name: String) -> Bool OpenAPIError! {
-    value: openapi_field(fields, name) ?? return Err(err)
+    value: openapi_field(fields, name) !! return Err(err)
     if value == {
         .Bool(flag) -> return Ok(flag)
         .Null | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return Err(openapi_fault("OpenAPI route contract field `{name}` must be boolean"))
@@ -4235,7 +4235,7 @@ priv openapi_bool: fn(fields: [{key: String, value: Dyn}], name: String) -> Bool
 }
 
 priv openapi_array: fn(fields: [{key: String, value: Dyn}], name: String) -> [Dyn] OpenAPIError! {
-    value: openapi_field(fields, name) ?? return Err(err)
+    value: openapi_field(fields, name) !! return Err(err)
     if value == {
         .Array(items) -> return Ok(items)
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> return Err(openapi_fault("OpenAPI route contract field `{name}` must be an array"))
@@ -4243,11 +4243,11 @@ priv openapi_array: fn(fields: [{key: String, value: Dyn}], name: String) -> [Dy
 }
 
 priv openapi_integer: fn(fields: [{key: String, value: Dyn}], name: String) -> Int OpenAPIError! {
-    value: openapi_field(fields, name) ?? return Err(err)
+    value: openapi_field(fields, name) !! return Err(err)
     if value == {
         .Int(number) -> return Ok(number)
         .Number(text) -> {
-            number: Int.parse(text) ?? return Err(openapi_fault("OpenAPI route contract field `{name}` is out of range"))
+            number: Int.parse(text) !! return Err(openapi_fault("OpenAPI route contract field `{name}` is out of range"))
             return Ok(number)
         }
         .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return Err(openapi_fault("OpenAPI route contract field `{name}` must be an integer"))
@@ -4258,9 +4258,9 @@ priv openapi_integer: fn(fields: [{key: String, value: Dyn}], name: String) -> I
 // (object properties by name). Definition problems (validate_definition) are
 // collected in `errors` under `path`.
 priv openapi_schema: fn(value: Dyn, path: String, errors: ^[String]) -> String OpenAPIError! {
-    fields: openapi_object(value) ?? return Err(err)
+    fields: openapi_object(value) !! return Err(err)
     if openapi_member(fields, "type") == .Val(kind) {
-        return openapi_typed_schema(kind, fields, path, ^errors)?
+        return openapi_typed_schema(kind, fields, path, ^errors)!
     }
     if openapi_member(fields, "anyOf") == .Val(any_of) {
         items: if any_of == {
@@ -4271,9 +4271,9 @@ priv openapi_schema: fn(value: Dyn, path: String, errors: ^[String]) -> String O
         }
         if items.len() == 2 && openapi_is_object(items[1]) {
             ^probe: [String]{}
-            second: openapi_schema(items[1], path, ^probe) ?? return Err(err)
+            second: openapi_schema(items[1], path, ^probe) !! return Err(err)
             if second == "{{\"type\":\"null\"}}" {
-                inner: openapi_schema(items[0], path, ^errors) ?? return Err(err)
+                inner: openapi_schema(items[0], path, ^errors) !! return Err(err)
                 return Ok("{{\"anyOf\":[{inner},{{\"type\":\"null\"}}]}}")
             }
         }
@@ -4287,7 +4287,7 @@ priv openapi_schema: fn(value: Dyn, path: String, errors: ^[String]) -> String O
         }
         if items.len() == 0 -> errors.push(openapi_problem(path, "oneOf needs at least one schema"))
         ^rendered: [String]{}
-        loop item in items { rendered.push(openapi_schema(item, path, ^errors) ?? return Err(err)) }
+        loop item in items { rendered.push(openapi_schema(item, path, ^errors) !! return Err(err)) }
         return Ok("{{\"oneOf\":[{rendered.join(",")}]}}")
     }
     Ok("{{}}")
@@ -4306,12 +4306,12 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
     if name == "number" -> return Ok("{{\"type\":\"number\",\"format\":\"double\"}}")
     if name == "string" -> return Ok("{{\"type\":\"string\"}}")
     if name == "array" {
-        items: openapi_field(fields, "items") ?? return Err(err)
-        item: openapi_schema(items, path, ^errors) ?? return Err(err)
+        items: openapi_field(fields, "items") !! return Err(err)
+        item: openapi_schema(items, path, ^errors) !! return Err(err)
         return Ok("{{\"type\":\"array\",\"items\":{item}}}")
     }
     if name != "object" -> return Err(openapi_fault("unsupported OpenAPI schema type `{name}`"))
-    declared: openapi_field(fields, "properties") ?? return Err(err)
+    declared: openapi_field(fields, "properties") !! return Err(err)
     ^properties: if declared == {
         .Object(members) -> members
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {
@@ -4333,7 +4333,7 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
             }
         }
     }
-    additional: openapi_field(fields, "additionalProperties") ?? return Err(err)
+    additional: openapi_field(fields, "additionalProperties") !! return Err(err)
     open: if additional == {
         .Bool(flag) -> flag
         .Null | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
@@ -4344,7 +4344,7 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
     ^rendered: [String]{}
     ^required_names: [String]{}
     loop property in properties {
-        schema: openapi_schema(property.value, "{path}.{property.key}", ^errors) ?? return Err(err)
+        schema: openapi_schema(property.value, "{path}.{property.key}", ^errors) !! return Err(err)
         rendered.push("{app_json_string(property.key)}:{schema}")
         if required.contains(property.key) -> required_names.push(app_json_string(property.key))
     }
@@ -4354,41 +4354,41 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
 }
 
 priv openapi_parameter: fn(value: Dyn) -> OpenAPIParameter OpenAPIError! {
-    fields: openapi_object(value) ?? return Err(err)
-    location_text: openapi_text(fields, "in") ?? return Err(err)
+    fields: openapi_object(value) !! return Err(err)
+    location_text: openapi_text(fields, "in") !! return Err(err)
     location: openapi_index(openapi_locations(), location_text) ?? return Err(openapi_fault("unsupported OpenAPI parameter location `{location_text}`"))
-    name: openapi_text(fields, "name") ?? return Err(err)
-    schema_value: openapi_field(fields, "schema") ?? return Err(err)
+    name: openapi_text(fields, "name") !! return Err(err)
+    schema_value: openapi_field(fields, "schema") !! return Err(err)
     ^schema_errors: [String]{}
-    schema: openapi_schema(schema_value, name, ^schema_errors) ?? return Err(err)
-    required: openapi_bool(fields, "required") ?? return Err(err)
-    catch_all: openapi_bool(fields, "catch_all") ?? return Err(err)
+    schema: openapi_schema(schema_value, name, ^schema_errors) !! return Err(err)
+    required: openapi_bool(fields, "required") !! return Err(err)
+    catch_all: openapi_bool(fields, "catch_all") !! return Err(err)
     Ok(OpenAPIParameter{location: location, name: name, schema: schema, schema_errors: schema_errors, required: required, catch_all: catch_all})
 }
 
 priv openapi_body: fn(value: Dyn) -> OpenAPIBody OpenAPIError! {
-    fields: openapi_object(value) ?? return Err(err)
-    required: openapi_bool(fields, "required") ?? return Err(err)
-    content_type: openapi_text(fields, "content_type") ?? return Err(err)
-    schema_value: openapi_field(fields, "schema") ?? return Err(err)
+    fields: openapi_object(value) !! return Err(err)
+    required: openapi_bool(fields, "required") !! return Err(err)
+    content_type: openapi_text(fields, "content_type") !! return Err(err)
+    schema_value: openapi_field(fields, "schema") !! return Err(err)
     ^schema_errors: [String]{}
-    schema: openapi_schema(schema_value, "requestBody", ^schema_errors) ?? return Err(err)
+    schema: openapi_schema(schema_value, "requestBody", ^schema_errors) !! return Err(err)
     Ok(OpenAPIBody{required: required, content_type: content_type, schema: schema, schema_errors: schema_errors})
 }
 
 priv openapi_response: fn(value: Dyn) -> OpenAPIResponse OpenAPIError! {
-    fields: openapi_object(value) ?? return Err(err)
-    status: openapi_integer(fields, "status") ?? return Err(err)
+    fields: openapi_object(value) !! return Err(err)
+    status: openapi_integer(fields, "status") !! return Err(err)
     if status < 0 || status > 65535 {
         return Err(openapi_fault("OpenAPI response status is outside the u16 range"))
     }
-    schema_value: openapi_field(fields, "schema") ?? return Err(err)
+    schema_value: openapi_field(fields, "schema") !! return Err(err)
     ^schema_errors: [String]{}
     ^schema: String?{None}
     if !(schema_value == Dyn.Null) {
-        schema = Val(openapi_schema(schema_value, "response", ^schema_errors) ?? return Err(err))
+        schema = Val(openapi_schema(schema_value, "response", ^schema_errors) !! return Err(err))
     }
-    description: openapi_text(fields, "description") ?? return Err(err)
+    description: openapi_text(fields, "description") !! return Err(err)
     content_type: if openapi_optional_text(fields, "content_type") == {
         .Ok(text) -> text
         .Err(fault) -> {
@@ -4399,8 +4399,8 @@ priv openapi_response: fn(value: Dyn) -> OpenAPIResponse OpenAPIError! {
 }
 
 priv openapi_security: fn(value: Dyn) -> OpenAPISecurity OpenAPIError! {
-    fields: openapi_object(value) ?? return Err(err)
-    listed: openapi_array(fields, "scopes") ?? return Err(err)
+    fields: openapi_object(value) !! return Err(err)
+    listed: openapi_array(fields, "scopes") !! return Err(err)
     ^scopes: [String]{}
     loop scope in listed {
         if scope == {
@@ -4408,48 +4408,48 @@ priv openapi_security: fn(value: Dyn) -> OpenAPISecurity OpenAPIError! {
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return Err(openapi_fault("OpenAPI security scopes must be text"))
         }
     }
-    scheme: openapi_text(fields, "scheme") ?? return Err(err)
+    scheme: openapi_text(fields, "scheme") !! return Err(err)
     Ok(OpenAPISecurity{scheme: scheme, scopes: scopes})
 }
 
 // jet_openapi_contract_input and JetOpenApiRouteFact::from_input, checked
 // against the method and pattern the mux registered.
 priv openapi_route_input: fn(contract: String, method: String, pattern: String) -> OpenAPIRoute OpenAPIError! {
-    value: live_json.parse(contract) ?? return Err(openapi_fault("invalid checked OpenAPI route contract: {err.reason}"))
-    fields: openapi_object(value) ?? return Err(err)
-    method_text: openapi_text(fields, "method") ?? return Err(err)
+    value: live_json.parse(contract) !! return Err(openapi_fault("invalid checked OpenAPI route contract: {err.reason}"))
+    fields: openapi_object(value) !! return Err(err)
+    method_text: openapi_text(fields, "method") !! return Err(err)
     rank: openapi_method(method_text)
     token: if rank == openapi_methods().len() -> method_text.copy() else -> ""
-    pattern_text: openapi_text(fields, "pattern") ?? return Err(err)
-    parsed: openapi_pattern(pattern_text) ?? return Err(err)
-    path: openapi_text(fields, "path") ?? return Err(err)
+    pattern_text: openapi_text(fields, "pattern") !! return Err(err)
+    parsed: openapi_pattern(pattern_text) !! return Err(err)
+    path: openapi_text(fields, "path") !! return Err(err)
     if path != parsed.path {
         return Err(openapi_fault("checked OpenAPI route path does not match its route pattern"))
     }
-    parameter_values: openapi_array(fields, "parameters") ?? return Err(err)
+    parameter_values: openapi_array(fields, "parameters") !! return Err(err)
     ^parameters: [OpenAPIParameter]{}
-    loop item in parameter_values { parameters.push(openapi_parameter(item) ?? return Err(err)) }
-    response_values: openapi_array(fields, "responses") ?? return Err(err)
+    loop item in parameter_values { parameters.push(openapi_parameter(item) !! return Err(err)) }
+    response_values: openapi_array(fields, "responses") !! return Err(err)
     ^responses: [OpenAPIResponse]{}
-    loop item in response_values { responses.push(openapi_response(item) ?? return Err(err)) }
+    loop item in response_values { responses.push(openapi_response(item) !! return Err(err)) }
     if responses.len() == 0 {
         return Err(openapi_fault("checked OpenAPI route contract has no responses"))
     }
-    security_values: openapi_array(fields, "security") ?? return Err(err)
+    security_values: openapi_array(fields, "security") !! return Err(err)
     ^security: [OpenAPISecurity]{}
-    loop item in security_values { security.push(openapi_security(item) ?? return Err(err)) }
-    operation_id: openapi_text(fields, "operation_id") ?? return Err(err)
-    body_value: openapi_field(fields, "request_body") ?? return Err(err)
+    loop item in security_values { security.push(openapi_security(item) !! return Err(err)) }
+    operation_id: openapi_text(fields, "operation_id") !! return Err(err)
+    body_value: openapi_field(fields, "request_body") !! return Err(err)
     ^body: OpenAPIBody?{None}
-    if !(body_value == Dyn.Null) -> body = Val(openapi_body(body_value) ?? return Err(err))
-    _: openapi_text(fields, "provenance") ?? return Err(err)
+    if !(body_value == Dyn.Null) -> body = Val(openapi_body(body_value) !! return Err(err))
+    _: openapi_text(fields, "provenance") !! return Err(err)
     summary: if openapi_optional_text(fields, "summary") == {
         .Ok(text) -> text
         .Err(fault) -> {
             return Err(fault)
         }
     }
-    registered: openapi_pattern(pattern) ?? return Err(err)
+    registered: openapi_pattern(pattern) !! return Err(err)
     if method != method_text || registered.key != parsed.key {
         return Err(openapi_fault("checked OpenAPI contract does not match route `{method} {pattern}`"))
     }
@@ -4472,7 +4472,7 @@ priv openapi_operation_id: fn(name: String, path: String) -> String Never! {
     loop byte in bytes -> hash = wrapping((hash ~ U64{Int{byte}}) * U64{1099511628211})
     ^out: [U8]{}
     loop index in 0..<16 { out.push(app_hex_digit(Int{(hash >> (60 - index * 4)) & U64{15}})) }
-    "jet_{name}_{String.from_bytes(out) ?? ""}"
+    "jet_{name}_{String.from_bytes(out) !! ""}"
 }
 
 priv openapi_compare_lists: fn(left: [String], right: [String]) -> Ordering Never! {
@@ -4684,14 +4684,14 @@ priv openapi_route_json: fn(route: OpenAPIRoute) -> String Never! {
         params: [String]{"project"},
         key: fn(args: RemoteArgs) {
             assert(calls.callers.system())
-            project: args.__take<String>(0) ?? return Err(err)
+            project: args.__take<String>(0) !! return Err(err)
             if project != "jet" -> return Ok(None)
             Ok(Val("It's a Secret to Everybody"))
         },
         answer: fn(args: RemoteArgs) {
             assert(calls.callers.system())
-            project: args.__take<String>(0) ?? return Err(err)
-            greeting: args.__take<String>(1) ?? return Err(err)
+            project: args.__take<String>(0) !! return Err(err)
+            greeting: args.__take<String>(1) !! return Err(err)
             Ok(args.__reply_value<String>("{project}: {greeting}"))
         },
     }
@@ -4735,9 +4735,9 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
     // serves it.
     assert_eq(app_push_test_status("", 0, apns), 401)
     assert_eq(calls.as_caller(auth.AccountID.from_string("acct_ann"), fn() { app_push_test_status("", 0, "{{\"service\":\"apns\",\"token\":\"a1b2\"}}") }), 401)
-    auth.register_user("acct_ann", "ann's hash") ?? panic("ann registers: {err}")
+    auth.register_user("acct_ann", "ann's hash") !! panic("ann registers: {err}")
     now: core.time.now_utc().to_timestamp()
-    session: auth.password_login("acct_ann", "ann's hash", now * 1000, 60000) ?? panic("ann signs in: {err}")
+    session: auth.password_login("acct_ann", "ann's hash", now * 1000, 60000) !! panic("ann signs in: {err}")
     ann: "Bearer {auth.session_id(session)}"
     statuses: [Int]{
         app_push_test_status(ann, now, apns),
@@ -4773,20 +4773,20 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
 }
 
 #Test("a job's retried run repeats each push's key in any row order, and two sends never share a key") {
-    apns_listener: core.net.tcp_listen("127.0.0.1:0") ?? panic("listen: {err}")
-    apns_port: (core.net.listener_local_socket_addr(apns_listener) ?? panic("address: {err}")).port
-    fcm_listener: core.net.tcp_listen("127.0.0.1:0") ?? panic("listen: {err}")
-    fcm_port: (core.net.listener_local_socket_addr(fcm_listener) ?? panic("address: {err}")).port
-    web_listener: core.net.tcp_listen("127.0.0.1:0") ?? panic("listen: {err}")
-    web_port: (core.net.listener_local_socket_addr(web_listener) ?? panic("address: {err}")).port
+    apns_listener: core.net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
+    apns_port: (core.net.listener_local_socket_addr(apns_listener) !! panic("address: {err}")).port
+    fcm_listener: core.net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
+    fcm_port: (core.net.listener_local_socket_addr(fcm_listener) !! panic("address: {err}")).port
+    web_listener: core.net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
+    web_port: (core.net.listener_local_socket_addr(web_listener) !! panic("address: {err}")).port
     settings: push_wire.PushSettings{
         apns: Val(push_wire.PushAPNs{origin: "http://127.0.0.1:{apns_port}", team_id: "TEAM123456", key_id: "KEY1234567", key: push_wire.push_test_apns_key(), key_from: "the test key", topic: "com.example.crew"}),
         fcm: Val(push_wire.PushFCM{origin: "http://127.0.0.1:{fcm_port}", project: "crew-test", client_email: "push@crew-test.iam.gserviceaccount.com", token_uri: "http://127.0.0.1:{fcm_port}/token", key: push_wire.push_test_fcm_key(), key_from: "the test key"}),
         web: Val(push_wire.PushWeb{contact: "mailto:push@example.com", key: push_wire.push_test_apns_key(), key_from: "the test key"}),
     }
-    calls.push.configure(settings) ?? panic("configure: {err}")
+    calls.push.configure(settings) !! panic("configure: {err}")
     ^rng: push_wire.push_test_rng()
-    ua: push_wire.push_key_pair(push_wire.push_b64("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"), rng) ?? panic("the subscription's key")
+    ua: push_wire.push_key_pair(push_wire.push_b64("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"), rng) !! panic("the subscription's key")
     subscription: calls.PushDevice{account: "acct_ann", service: "web", token: "http://127.0.0.1:{web_port}/push/ann", key: core.encoding.base64.encode_url(ua.public), auth: "BTBZMqHH6r4Tts7J_aSIgg"}
     // ann has a device on each service; ben has an iPhone.
     devices: calls.PushDevices{
@@ -4828,17 +4828,17 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
     ben_9: push_wire.push_collapse_key("job-retried", "acct_ben", "/tasks/9")
     // Each send has a key of its own.
     assert(ann_7 != ann_8 && ann_7 != ben_9 && ann_8 != ben_9)
-    apns_seen: apns_server.join() ?? panic("the APNs fake failed")
+    apns_seen: apns_server.join() !! panic("the APNs fake failed")
     assert_eq(apns_seen.map(fn(seen) { app_push_test_between(seen, ":path: /3/device/", "\n") }), [String]{"a-ann", "a-ann", "a-ben", "a-ann", "a-ben", "a-ann"})
     assert_eq(apns_seen.map(fn(seen) { app_push_test_between(seen, "apns-collapse-id: ", "\n") }), [String]{ann_7, ann_8, ben_9, ann_8, ben_9, ann_7})
-    fcm_seen: fcm_server.join() ?? panic("the FCM fake failed")
+    fcm_seen: fcm_server.join() !! panic("the FCM fake failed")
     sent: fcm_seen.slice(1, fcm_seen.len())
     assert_eq(sent.map(fn(seen) { app_push_test_between(seen, "\"tag\":\"", "\"") }), [String]{ann_7, ann_8, ann_8, ann_7})
     // FCM's messages are non-collapsible: the key is only the tag.
     loop seen in sent -> assert(!seen.contains("collapse_key"))
-    web_seen: web_server.join() ?? panic("the Web Push fake failed")
+    web_seen: web_server.join() !! panic("the Web Push fake failed")
     assert_eq(web_seen.map(fn(seen) { app_push_test_between(seen, "topic: ", "\r\n") }), [String]{ann_7, ann_8, ann_8, ann_7})
-    calls.push.configure(push_wire.PushSettings{apns: None, fcm: None, web: None}) ?? panic("unconfigure: {err}")
+    calls.push.configure(push_wire.PushSettings{apns: None, fcm: None, web: None}) !! panic("unconfigure: {err}")
 }
 
 // One run of a job whose delivery is `key`: a push of each task of `order`
@@ -4881,18 +4881,18 @@ priv app_push_test_status: fn(authorization: String, at: Int, body: String) -[Ne
     served: app()
     app_session_routes(served)
     table: app_table(served)
-    auth.register_user("acct_dev", "dev's hash") ?? panic("dev registers: {err}")
+    auth.register_user("acct_dev", "dev's hash") !! panic("dev registers: {err}")
     now: core.time.now_utc().to_timestamp()
     assert_eq(app_session_test(table, "sign-in", now, "{{\"account\":\"acct_dev\",\"password\":\"wrong\",\"device\":\"laptop\"}}").status, 401)
     assert_eq(app_session_test(table, "sign-in", now, "[1]").status, 400)
-    first: live_json.decode<AppSessionTokens>(app_session_test(table, "sign-in", now, sign_in).body.text(4096) ?? panic("the sign-in answers: {err}")) ?? panic("the sign-in answers tokens: {err}")
+    first: live_json.decode<AppSessionTokens>(app_session_test(table, "sign-in", now, sign_in).body.text(4096) !! panic("the sign-in answers: {err}")) !! panic("the sign-in answers tokens: {err}")
     assert_eq(first.expires_in_ms, 60000)
-    assert_eq(auth.session_user(auth.session_validate(first.access, now * 1000) ?? panic("the access token is a session: {err}")), "acct_dev")
+    assert_eq(auth.session_user(auth.session_validate(first.access, now * 1000) !! panic("the access token is a session: {err}")), "acct_dev")
     refresh: "{{\"refresh\":{app_json_string(first.refresh)}}}"
-    second: live_json.decode<AppSessionTokens>(app_session_test(table, "refresh", now, refresh).body.text(4096) ?? panic("the refresh answers: {err}")) ?? panic("the refresh answers tokens: {err}")
+    second: live_json.decode<AppSessionTokens>(app_session_test(table, "refresh", now, refresh).body.text(4096) !! panic("the refresh answers: {err}")) !! panic("the refresh answers tokens: {err}")
     assert(second.refresh != first.refresh)
     assert_eq(app_session_test(table, "refresh", now, refresh).status, 401)
-    assert(auth.revoke_device("acct_dev", "laptop") ?? panic("revoke: {err}"))
+    assert(auth.revoke_device("acct_dev", "laptop") !! panic("revoke: {err}"))
     assert_eq(app_session_test(table, "refresh", now, "{{\"refresh\":{app_json_string(second.refresh)}}}").status, 401)
 }
 

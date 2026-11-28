@@ -11,14 +11,14 @@ Codec: struct {
 
         read: fn(bytes: [U8]) -> Dyn FormatError! {
             ^reader: Reader{bytes: bytes, at: 0}
-            tree: reader.value() ?? return Err(err)
+            tree: reader.value() !! return Err(err)
             if reader.at != bytes.len() -> return Err(fail("trailing bytes after the value"))
             Ok(tree)
         }
 
         write: fn(tree: Dyn) -> [U8] FormatError! {
             ^out: [U8]{}
-            write_value(tree, ^out) ?? return Err(err)
+            write_value(tree, ^out) !! return Err(err)
             Ok(out)
         }
     }
@@ -67,7 +67,7 @@ write_value: fn(value: Dyn, out: ^[U8]) FormatError! {
                 return Err(fail("an array of {items.len()} items is past this codec's fixarray"))
             }
             out.push(U8{144 | items.len()})
-            loop item in items -> write_value(item, ^out) ?? return Err(err)
+            loop item in items -> write_value(item, ^out) !! return Err(err)
         }
         .Object(entries) -> {
             if entries.len() >= 16 {
@@ -75,8 +75,8 @@ write_value: fn(value: Dyn, out: ^[U8]) FormatError! {
             }
             out.push(U8{128 | entries.len()})
             loop entry in entries {
-                write_value(Dyn.Text(entry.key), ^out) ?? return Err(err)
-                write_value(entry.value, ^out) ?? return Err(err)
+                write_value(Dyn.Text(entry.key), ^out) !! return Err(err)
+                write_value(entry.value, ^out) !! return Err(err)
             }
         }
         .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) -> return Err(fail("this codec writes no such value"))
@@ -96,13 +96,13 @@ Reader: struct {
     }
 
     value: fn(^self) -> Dyn FormatError! {
-        head: self.byte() ?? return Err(err)
+        head: self.byte() !! return Err(err)
         if head < 128 -> return Ok(Dyn.Int(head))
         if head == 192 -> return Ok(Dyn.Null)
         if head == 194 || head == 195 -> return Ok(Dyn.Bool(head == 195))
         if head == 211 {
             ^number: 0
-            loop _ in 0..<8 -> number = (number << 8) | (self.byte() ?? return Err(err))
+            loop _ in 0..<8 -> number = (number << 8) | (self.byte() !! return Err(err))
             // int 64 is two's complement.
             if number >= 1 << 63 -> number -= 1 << 64
             return Ok(Dyn.Int(number))
@@ -110,21 +110,21 @@ Reader: struct {
         if head >= 160 && head < 192 {
             length: head - 160
             if self.at + length > self.bytes.len() -> return Err(fail("the bytes end inside text"))
-            text: String.from_bytes(self.bytes[self.at..<(self.at + length)]) ?? return Err(fail("text that is not UTF-8"))
+            text: String.from_bytes(self.bytes[self.at..<(self.at + length)]) !! return Err(fail("text that is not UTF-8"))
             self.at += length
             return Ok(Dyn.Text(text))
         }
         if head >= 144 && head < 160 {
             ^items: [Dyn]{}
-            loop _ in 0..<(head - 144) -> items.push(self.value() ?? return Err(err))
+            loop _ in 0..<(head - 144) -> items.push(self.value() !! return Err(err))
             return Ok(Dyn.Array(items))
         }
         if head >= 128 && head < 144 {
             ^entries: [{key: String, value: Dyn}]{}
             loop _ in 0..<(head - 128) {
-                key: self.value() ?? return Err(err)
+                key: self.value() !! return Err(err)
                 if key == .Text(name) {
-                    entries.push({key: name, value: self.value() ?? return Err(err)})
+                    entries.push({key: name, value: self.value() !! return Err(err)})
                 } else { return Err(fail("a map key that is not text")) }
             }
             return Ok(Dyn.Object(entries))

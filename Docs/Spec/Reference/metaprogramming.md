@@ -339,7 +339,7 @@ use fs: core.files
 
 run: fn() {
     #Impure("read an explicitly approved ambient input") {
-        config: #run { fs.read("config.txt") ?? "default" }
+        config: #run { fs.read("config.txt") !! "default" }
         print(config.trim())
     }
 }

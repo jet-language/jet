@@ -460,7 +460,7 @@ native_fix_plan: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
     if edit.object.debug.level != image.level {
         return Err(NativeDebugError{detail: "the edit was compiled at O{edit.object.debug.level}, and the program runs O{image.level} code"})
     }
-    diff: native_fix_diff(image, edit, symbols, text, text_address, fixed) ?? return Err(err)
+    diff: native_fix_diff(image, edit, symbols, text, text_address, fixed) !! return Err(err)
     if diff.changed.len() == 0 -> return Ok(diff)
     ^row_of: [Int:Int]{}
     loop (row, function) in edit.functions -> row_of[function.id.value] = row
@@ -475,7 +475,7 @@ native_fix_plan: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
             return Err(NativeDebugError{detail: "the edit changes `{native_fix_shown(edit, row)}`, the program's start, which has already run"})
         }
     }
-    ^laid: native_fix_lay_out(edit, symbols, diff.targets, diff.changed, row_of, loop at in diff.running -> at >= 0) ?? return Err(err)
+    ^laid: native_fix_lay_out(edit, symbols, diff.targets, diff.changed, row_of, loop at in diff.running -> at >= 0) !! return Err(err)
     laid.running = diff.running.move()
     laid.lengths = diff.lengths.move()
     Ok(laid)
@@ -628,7 +628,7 @@ native_fix_place_all: fn(edit: NativeFixEdit, symbols: NativeFixSymbols, plan: N
             if reloc.kind == X64_RELOC_FUNCTION -> pending.push(row_of.get(reloc.target) ?? -1)
         }
     }
-    native_fix_lay_out(edit, symbols, plan.targets, rows, row_of, loop _ in edit.functions -> false, trapped: true)?
+    native_fix_lay_out(edit, symbols, plan.targets, rows, row_of, loop _ in edit.functions -> false, trapped: true)!
 }
 
 // The region that places the functions of `rows`, then each data object
@@ -831,9 +831,9 @@ native_fix_line_address: fn(debug_value: X64FunctionDebug, low: Int, line: Int) 
     edited: X64CompiledFunction{id: X64FunctionID{value: 0}, name: "p.g", code: [U8]{0xb8, 2, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{}, align: 16}
     object: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: [X64FunctionSource]{X64FunctionSource{name: "g", file: -1, line: 3, variables: [X64DebugVariable]{}}, X64FunctionSource{name: "run", file: -1, line: 6, variables: [X64DebugVariable]{}}}}
     rows: [X64FunctionDebug]{}
-    unchanged: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, run, same}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) ?? panic("refused: {err.detail}")
+    unchanged: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, run, same}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
     assert_eq(unchanged.changed.len(), 0)
-    plan: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, run, edited}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) ?? panic("refused: {err.detail}")
+    plan: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, run, edited}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
     assert_eq(plan.changed, [Int]{2})
     assert_eq(native_fix_known(plan.targets, x64_reloc_function(0, 0), [String]{}), Val(0x1010))
     region: native_fix_region(plan, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, run, edited}, debug: rows}, symbols, 0x40000000)
@@ -861,19 +861,19 @@ native_fix_line_address: fn(debug_value: X64FunctionDebug, low: Int, line: Int) 
     object: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: [X64FunctionSource]{X64FunctionSource{name: "eq", file: -1, line: 1, variables: [X64DebugVariable]{}}, X64FunctionSource{name: "eq", file: -1, line: 2, variables: [X64DebugVariable]{}}}}
     rows: [X64FunctionDebug]{}
     // In either order, each runs where its own code is.
-    kept: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, one, two}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) ?? panic("refused: {err.detail}")
+    kept: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, one, two}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
     assert_eq(kept.changed.len(), 0)
     assert_eq(kept.running, [Int]{0x1020, 0x1000, 0x1010})
-    swapped: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, two, one}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) ?? panic("refused: {err.detail}")
+    swapped: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, two, one}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
     assert_eq(swapped.changed.len(), 0)
     assert_eq(swapped.running, [Int]{0x1020, 0x1010, 0x1000})
     // An edit of the second changes the one at its place.
-    edited: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, one, three}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) ?? panic("refused: {err.detail}")
+    edited: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, one, three}, debug: rows}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
     assert_eq(edited.changed, [Int]{2})
     assert_eq(edited.running[2], 0x1010)
     // Once a fix placed it, the program runs the edit there.
     fixed: [NativeFixed]{NativeFixed{name: "p.eq", address: 0x40000000, code: [U8]{0xb8, 3, 0, 0, 0, 0xc3}, was: 0x1010, parameters: ""}}
-    again: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, one, three}, debug: rows}, symbols, text, 0x1000, fixed) ?? panic("refused: {err.detail}")
+    again: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, one, three}, debug: rows}, symbols, text, 0x1000, fixed) !! panic("refused: {err.detail}")
     assert_eq(again.changed.len(), 0)
     assert_eq(again.running, [Int]{0x1020, 0x1000, 0x40000000})
 }
@@ -923,7 +923,7 @@ native_fix_line_address: fn(debug_value: X64FunctionDebug, low: Int, line: Int) 
     edit: NativeFixEdit{object: object, functions: [X64CompiledFunction]{expression}, debug: [X64FunctionDebug]{}}
     targets: NativeFixTargets{functions: [Int:Int]{}, data: [Int:Int]{}, runtime: [String:Int]{}, clashed: [String:Bool]{}}
     found: NativeFixPlan{changed: [Int]{}, pieces: [NativeFixPiece]{}, size: 0, targets: targets, placed: [Int:Int]{}, copied: [Int:Int]{}}
-    plan: native_fix_place_all(edit, symbols, found, "p.eval") ?? panic("refused: {err.detail}")
+    plan: native_fix_place_all(edit, symbols, found, "p.eval") !! panic("refused: {err.detail}")
     assert_eq(plan.absent.get("jet_int_mul"), Val(0))
     assert_eq(plan.traps, 6)
     region: native_fix_region(plan, edit, symbols, 0x40000000)

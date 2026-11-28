@@ -128,7 +128,7 @@ BaselineRow: struct {
 
 census_slice: fn(text: String, start: Int, end: Int) -> String Never! {
     if start >= end -> return ""
-    String.from_bytes(text.bytes()[start..(end - 1)]) ?? panic("a census slice must end on UTF-8 boundaries")
+    String.from_bytes(text.bytes()[start..(end - 1)]) !! panic("a census slice must end on UTF-8 boundaries")
 }
 
 census_add: fn(values: ^[String], value: String) Never! {
@@ -280,13 +280,13 @@ census_keeps: fn(kind: CensusFiles, path: String) -> Bool Never! {
 // and any directory `skip` names.
 census_walk: fn(directory: String, skip: [String], kind: CensusFiles, out: ^[String]) -[FS]> DiagnosticCensusError! {
     if !files.exists(directory) -> return Ok()
-    entries: files.list_dir(directory) ?? return Err(census_fail("cannot list {directory}: {err}"))
+    entries: files.list_dir(directory) !! return Err(census_fail("cannot list {directory}: {err}"))
     loop child in entries {
         if child.name.starts_with(".") -> skip
         if {
             child.is_dir -> {
                 if !skip.contains(child.name) {
-                    census_walk(child.path, skip, kind, ^out) ?? return Err(err)
+                    census_walk(child.path, skip, kind, ^out) !! return Err(err)
                 }
             }
             // copy: the paths outlive the directory listing.
@@ -297,7 +297,7 @@ census_walk: fn(directory: String, skip: [String], kind: CensusFiles, out: ^[Str
 }
 
 census_read: fn(path: String) -[FS]> String DiagnosticCensusError! {
-    files.read(path) ?? return Err(census_fail("cannot read {path}: {err}"))
+    files.read(path) !! return Err(census_fail("cannot read {path}: {err}"))
 }
 
 // What the compiler stages, and apart from them the tools, runtime, Jetpack
@@ -317,11 +317,11 @@ census_rustc_code: fn(code: String) -> Bool Never! { RUSTC_CODES.contains(code) 
 census_emitted: fn() -[FS]> CensusEmitters DiagnosticCensusError! {
     ^paths: [String]{}
     loop root in EMIT_ROOTS {
-        census_walk(root, [String]{"Tests", "Fixtures", "fixtures"}, .Sources, ^paths) ?? return Err(err)
+        census_walk(root, [String]{"Tests", "Fixtures", "fixtures"}, .Sources, ^paths) !! return Err(err)
     }
     ^emitters: CensusEmitters{compiler: CensusTokens{codes: [String]{}, names: [String]{}}, tool: CensusTokens{codes: [String]{}, names: [String]{}}}
     loop path in paths {
-        text: census_read(path) ?? return Err(err)
+        text: census_read(path) !! return Err(err)
         if {
             census_tool_source(path) -> {
                 census_quoted_codes(text, ^emitters.tool.codes)
@@ -369,22 +369,22 @@ census_trail: fn(text: String, names: ^[String]) Never! {
 // What the rendered outputs of the files under `roots` that `kind` keeps show.
 census_tokens: fn(roots: [String], kind: CensusFiles) -[FS]> CensusTokens DiagnosticCensusError! {
     ^paths: [String]{}
-    loop root in roots -> census_walk(root, [String]{}, kind, ^paths) ?? return Err(err)
+    loop root in roots -> census_walk(root, [String]{}, kind, ^paths) !! return Err(err)
     ^tokens: CensusTokens{codes: [String]{}, names: [String]{}}
     loop path in paths {
-        text: census_read(path) ?? return Err(err)
+        text: census_read(path) !! return Err(err)
         census_carried_text(path, text, ^tokens)
     }
     Ok(tokens)
 }
 
 census_carriers: fn() -[FS]> CensusCarriers DiagnosticCensusError! {
-    ui: census_tokens(UI_ROOTS, .Snapshots) ?? return Err(err)
-    ^fixture: census_tokens(FIXTURE_ROOTS, .Snapshots) ?? return Err(err)
-    reports: census_tokens(REPORT_ROOTS, .Reports) ?? return Err(err)
+    ui: census_tokens(UI_ROOTS, .Snapshots) !! return Err(err)
+    ^fixture: census_tokens(FIXTURE_ROOTS, .Snapshots) !! return Err(err)
+    reports: census_tokens(REPORT_ROOTS, .Reports) !! return Err(err)
     loop code in reports.codes -> census_add(^fixture.codes, code)
     loop name in reports.names -> census_add(^fixture.names, name)
-    cases: census_tokens(CASE_ROOTS, .Snapshots) ?? return Err(err)
+    cases: census_tokens(CASE_ROOTS, .Snapshots) !! return Err(err)
     Ok(CensusCarriers{ui: ui, fixture: fixture, cases: cases})
 }
 
@@ -404,7 +404,7 @@ census_carriage: fn(carriers: CensusCarriers, row: CensusRow) -> String Never! {
 // The census of the typed rows `registry` holds, given what the sources emit
 // and what the rendered outputs carry, sorted by code, then name.
 census_rows: fn(registry: String, emitters: CensusEmitters, carriers: CensusCarriers) -> [CensusRow] DiagnosticCensusError! {
-    ^rows: census_registered_rows(registry) ?? return Err(err)
+    ^rows: census_registered_rows(registry) !! return Err(err)
     ^known: [String]{}
     loop row in rows -> census_add(^known, row.code)
     loop codes in ([[String]]{emitters.compiler.codes, emitters.tool.codes}) {
@@ -466,7 +466,7 @@ census_columns: fn(path: String, text: String, width: Int) -> [[String]] Diagnos
 
 census_parse: fn(text: String) -> [CensusRow] DiagnosticCensusError! {
     ^rows: [CensusRow]{}
-    loop columns in census_columns(CENSUS_PATH, text, 5) ?? return Err(err) {
+    loop columns in census_columns(CENSUS_PATH, text, 5) !! return Err(err) {
         rows.push(CensusRow{code: columns[0], name: columns[1], status: columns[2], emitter: columns[3], carriage: columns[4]})
     }
     Ok(rows)
@@ -486,7 +486,7 @@ census_gap: fn(row: CensusRow) -> String Never! {
 
 baseline_parse: fn(text: String) -> [BaselineRow] DiagnosticCensusError! {
     ^rows: [BaselineRow]{}
-    loop columns in census_columns(BASELINE_PATH, text, 4) ?? return Err(err) {
+    loop columns in census_columns(BASELINE_PATH, text, 4) !! return Err(err) {
         rows.push(BaselineRow{code: columns[0], name: columns[1], gap: columns[2], owner: columns[3]})
     }
     Ok(rows)
@@ -602,7 +602,7 @@ census_summary: fn(rows: [CensusRow]) -> String Never! {
 
 // HEAD's baseline text, or None outside a checkout or before HEAD has one.
 baseline_head_text: fn() -[Exec, Time.Wait]> String? Never! {
-    receipt: process.cmd([String]{"git", "show", "HEAD:{BASELINE_PATH}"}).stdout(.Capture).stderr(.Capture).run() ?? return None
+    receipt: process.cmd([String]{"git", "show", "HEAD:{BASELINE_PATH}"}).stdout(.Capture).stderr(.Capture).run() !! return None
     if receipt.code != 0 -> return None
     // copy: the text outlives the receipt.
     Val(receipt.output.copy())
@@ -613,31 +613,31 @@ diagnostic_census_main: fn(args: [String]) -[Exec, FS, Time.Wait]> String Diagno
     if args.len() > 1 || (mode != "--check" && mode != "--write") {
         return Err(census_fail("usage: jet Tools/Agent/DiagnosticCensus.jet [--check|--write]"))
     }
-    registry: census_read(SOURCE_PATH) ?? return Err(err)
-    emitters: census_emitted() ?? return Err(err)
-    carriers: census_carriers() ?? return Err(err)
-    rows: census_rows(registry, emitters, carriers) ?? return Err(err)
+    registry: census_read(SOURCE_PATH) !! return Err(err)
+    emitters: census_emitted() !! return Err(err)
+    carriers: census_carriers() !! return Err(err)
+    rows: census_rows(registry, emitters, carriers) !! return Err(err)
     generated: census_render(rows)
-    current_text: files.read(CENSUS_PATH) ?? ""
-    baseline_text: files.read(BASELINE_PATH) ?? ""
-    ^baseline: baseline_parse(baseline_text) ?? return Err(err)
+    current_text: files.read(CENSUS_PATH) !! ""
+    baseline_text: files.read(BASELINE_PATH) !! ""
+    ^baseline: baseline_parse(baseline_text) !! return Err(err)
     ^before: [BaselineRow]?{None}
     if baseline_head_text() == .Val(head_text) {
-        before = Val(baseline_parse(head_text) ?? return Err(err))
+        before = Val(baseline_parse(head_text) !! return Err(err))
     }
     if {
         mode == "--write" -> {
             if current_text != generated {
-                files.write(CENSUS_PATH, generated) ?? return Err(census_fail("cannot write {CENSUS_PATH}: {err}"))
+                files.write(CENSUS_PATH, generated) !! return Err(census_fail("cannot write {CENSUS_PATH}: {err}"))
             }
             baseline = baseline_shrunk(baseline, rows)
             shrunk: baseline_render(baseline)
             if shrunk != baseline_text {
-                files.write(BASELINE_PATH, shrunk) ?? return Err(census_fail("cannot write {BASELINE_PATH}: {err}"))
+                files.write(BASELINE_PATH, shrunk) !! return Err(census_fail("cannot write {BASELINE_PATH}: {err}"))
             }
         }
         current_text != generated -> {
-            current: census_parse(current_text) ?? return Err(err)
+            current: census_parse(current_text) !! return Err(err)
             changed: census_changed(current, rows, 40)
             return Err(census_fail("{CENSUS_PATH} differs from the tree:\n{changed.join("\n")}\nrun jet Tools/Agent/DiagnosticCensus.jet --write"))
         }
@@ -649,7 +649,7 @@ diagnostic_census_main: fn(args: [String]) -[Exec, FS, Time.Wait]> String Diagno
     Ok("diagnostic census {if mode == "--write" -> "written" else -> "check passed"}: {census_summary(rows)}")
 }
 
-run: fn() { print(diagnostic_census_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(diagnostic_census_main(process.args()) !! process.fail(1, err.message)) }
 
 // A test row named `Jet.T<code>`.
 census_test_row: fn(code: String, status: String, emitter: String, carriage: String) -> CensusRow Never! {
@@ -685,7 +685,7 @@ census_test_entry: fn(code: String, gap: String) -> BaselineRow Never! {
     registry: "{row_a.repeat(100)}B: struct {{\n    impl Diagnostic {{\n        code: \"E0002\",\n        status: .Retired,\n    }}\n}}\nC: struct {{\n    impl Diagnostic {{\n        code: \"E0003\",\n    }}\n}}\nD: struct {{\n    impl Diagnostic {{\n        code: \"E0004\"\n    }}\n}}\n"
     emitters: CensusEmitters{compiler: CensusTokens{codes: [String]{"E0003", "E0004"}, names: [String]{}}, tool: CensusTokens{codes: [String]{"E0009"}, names: [String]{"Jet.B"}}}
     carriers: CensusCarriers{ui: CensusTokens{codes: [String]{"E0004"}, names: [String]{}}, fixture: CensusTokens{codes: [String]{"E0003"}, names: [String]{}}, cases: CensusTokens{codes: [String]{"E0001", "E0003"}, names: [String]{}}}
-    rows: census_rows(registry, emitters, carriers) ?? panic(err.message)
+    rows: census_rows(registry, emitters, carriers) !! panic(err.message)
     assert_eq(census_line(rows[0]), "E0001\tJet.A\tactive\tdead\tcase")
     assert_eq(census_line(rows[100]), "E0002\tJet.B\tretired\ttool\tnone")
     assert_eq(census_line(rows[101]), "E0003\tJet.C\tactive\tcompiler\tfixture")
@@ -695,7 +695,7 @@ census_test_entry: fn(code: String, gap: String) -> BaselineRow Never! {
     assert_eq(census_gap(census_test_row("E0005", "active", "tool", "case")), "")
     assert_eq(census_gap(census_test_row("E0006", "active", "tool", "none")), "uncarried")
     assert(census_tool_source("Jetpack/Source/Fetch.jet") && census_tool_source("Compiler/JetRuntime/Source/Panic.jet") && !census_tool_source("Compiler/JetSema/Source/Check.jet"))
-    assert_eq(census_render(census_parse(census_render(rows)) ?? panic(err.message)), census_render(rows))
+    assert_eq(census_render(census_parse(census_render(rows)) !! panic(err.message)), census_render(rows))
 }
 
 #Test("the gate admits only baseline gaps, and the baseline only shrinks") {
@@ -710,11 +710,11 @@ census_test_entry: fn(code: String, gap: String) -> BaselineRow Never! {
     assert_eq(census_gate(rows, grown, Val([BaselineRow]{census_test_entry("E0002", "dead")})), [String]{"E0003 (Jet.TE0003) is new in Tests/diagnostics_census_baseline.tsv, which only shrinks: emit and carry the code instead"})
     renamed: [BaselineRow]{BaselineRow{code: "E0002", name: "jet.TE0002", gap: "dead", owner: "#1"}, census_test_entry("E0003", "uncarried")}
     assert_eq(census_gate(rows, baseline, Val(renamed)), [String]{})
-    assert_eq(baseline_render(baseline_parse(baseline_render(baseline)) ?? panic(err.message)), baseline_render(baseline))
+    assert_eq(baseline_render(baseline_parse(baseline_render(baseline)) !! panic(err.message)), baseline_render(baseline))
 }
 
 #Test("the committed census matches the tree, and the gate passes") {
-    rows: census_rows(census_read(SOURCE_PATH) ?? panic(err.message), census_emitted() ?? panic(err.message), census_carriers() ?? panic(err.message)) ?? panic(err.message)
-    assert_eq(files.read(CENSUS_PATH) ?? "", census_render(rows))
-    assert_eq(census_gate(rows, baseline_parse(files.read(BASELINE_PATH) ?? "") ?? panic(err.message), None), [String]{})
+    rows: census_rows(census_read(SOURCE_PATH) !! panic(err.message), census_emitted() !! panic(err.message), census_carriers() !! panic(err.message)) !! panic(err.message)
+    assert_eq(files.read(CENSUS_PATH) !! "", census_render(rows))
+    assert_eq(census_gate(rows, baseline_parse(files.read(BASELINE_PATH) !! "") !! panic(err.message), None), [String]{})
 }

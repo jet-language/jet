@@ -24,9 +24,9 @@ crlf: fn() -> String { "\r\n" }
 
 // The handler holds the pool's one connection well past the shutdown grace.
 place_order: fn(pool: DBPool) -> HTTPResponse HTTPError! {
-    lease: pool.acquire(deadline: 1s) ?? return Ok(http_server.response(503, "no connection"))
+    lease: pool.acquire(deadline: 1s) !! return Ok(http_server.response(503, "no connection"))
     time.sleep(800ms)
-    lease.close() ?? return Ok(http_server.response(500, "lease"))
+    lease.close() !! return Ok(http_server.response(500, "lease"))
     Ok(http_server.response(200, "ordered"))
 }
 
@@ -34,7 +34,7 @@ place_order: fn(pool: DBPool) -> HTTPResponse HTTPError! {
 read_all: fn(stream: TCPStream) -> String {
     ^parts: [String]{}
     loop {
-        part: stream.read(8192) ?? break
+        part: stream.read(8192) !! break
         if part == "" -> break
         parts.push(part)
     }
@@ -44,8 +44,8 @@ read_all: fn(stream: TCPStream) -> String {
 // What a load balancer's readiness probe gets: the status and body of
 // `GET /__jet/ready`, or a refused connect.
 probe: fn(addr: String) -> String {
-    stream: net.tcp_connect(addr) ?? return "connect refused"
-    stream.write_bytes("GET /__jet/ready HTTP/1.1{crlf()}Host: local{crlf()}{crlf()}".bytes()) ?? return "write failed"
+    stream: net.tcp_connect(addr) !! return "connect refused"
+    stream.write_bytes("GET /__jet/ready HTTP/1.1{crlf()}Host: local{crlf()}{crlf()}".bytes()) !! return "write failed"
     raw: read_all(stream)
     status: raw.split(" ").to_list()
     body: raw.split("{crlf()}{crlf()}").to_list()
@@ -55,19 +55,19 @@ probe: fn(addr: String) -> String {
 
 run: fn() (HTTPError | NetError | TaskFailure)! {
     // A pool whose store can't open is not ready, so nothing binds.
-    missing: db.pool("missing-dir/orders.sqlite", max: 1) ?? panic("pool")
-    print("store missing, pool ready: {missing.ready() ?? false}")
-    _: missing.drain() ?? panic("drain")
+    missing: db.pool("missing-dir/orders.sqlite", max: 1) !! panic("pool")
+    print("store missing, pool ready: {missing.ready() !! false}")
+    _: missing.drain() !! panic("drain")
 
-    pool: db.pool(":memory:", max: 1) ?? panic("pool")
-    if !(pool.ready() ?? false) -> panic("the pool is not ready")
+    pool: db.pool(":memory:", max: 1) !! panic("pool")
+    if !(pool.ready() !! false) -> panic("the pool is not ready")
     print("1. pool ready before bind")
 
-    app: web.app().post("/order", fn(_req: HTTPRequest) { place_order(pool.copy())? })
-    listening: app.bind("127.0.0.1:0")?
-    addr: listening.local_addr()?
+    app: web.app().post("/order", fn(_req: HTTPRequest) { place_order(pool.copy())! })
+    listening: app.bind("127.0.0.1:0")!
+    addr: listening.local_addr()!
     print("2. bound, not serving yet: readiness {listening.readiness()}")
-    serving: task { listening.serve() ?? panic("serve") }
+    serving: task { listening.serve() !! panic("serve") }
     ^polls: 0
     loop listening.readiness() != .Ready && polls < 400 {
         time.sleep(5ms)
@@ -75,8 +75,8 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     }
     print("3. serving: readiness {listening.readiness()}, probe {probe(addr)}")
 
-    client: net.tcp_connect(addr)?
-    client.write_bytes("POST /order HTTP/1.1{crlf()}Host: local{crlf()}{crlf()}".bytes())?
+    client: net.tcp_connect(addr)!
+    client.write_bytes("POST /order HTTP/1.1{crlf()}Host: local{crlf()}{crlf()}".bytes())!
     polls = 0
     loop pool.receipt().leased == 0 && polls < 400 {
         time.sleep(5ms)
@@ -86,15 +86,15 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
 
     // Shutdown stops admission and waits at most its grace for the handler.
     // While it waits, the server is draining, and the probe is told so.
-    stopping: task { listening.shutdown(300ms) ?? panic("shutdown") }
+    stopping: task { listening.shutdown(300ms) !! panic("shutdown") }
     polls = 0
     loop listening.readiness() != .Draining && polls < 400 {
         time.sleep(5ms)
         polls += 1
     }
     print("5. shutting down: readiness {listening.readiness()}, probe {probe(addr)}")
-    report: stopping.join()?
-    serving.join()?
+    report: stopping.join()!
+    serving.join()!
     print("6. admission stopped: accepted {report.accepted}, overloaded {report.overloaded}, completed {report.completed}, canceled {report.canceled}")
     print("7. reported: readiness {listening.readiness()}, probe {probe(addr)}")
 
@@ -111,12 +111,12 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     answered: response.contains("200")
     print("9. the canceled handler's response was sent: {answered}")
 
-    closed: pool.drain(deadline: 2s) ?? panic("drain")
+    closed: pool.drain(deadline: 2s) !! panic("drain")
     print("10. {closed}")
     print("11. closed")
 
     // A server shut down before it ever served was never ready.
-    unserved: web.app().bind("127.0.0.1:0")?
-    _: unserved.shutdown()?
+    unserved: web.app().bind("127.0.0.1:0")!
+    _: unserved.shutdown()!
     print("shut down before serving: readiness {unserved.readiness()}")
 }

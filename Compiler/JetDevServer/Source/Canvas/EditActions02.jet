@@ -90,7 +90,7 @@ ListScan: struct {
 // ---- Reorder ----
 
 apply_reorder_statements: fn(checker: LSPChecker, path: String, src: String, graph_id: String, moved: Span, anchor: Span, position: String) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)?
+    func: checked_func_for_graph(checker, path, src, graph_id)!
     ^locs: [StatementLoc]{}
     ^block: [Int]{}
     collect_statement_locs(func.tables, src, func.body, ^block, ^locs)
@@ -122,7 +122,7 @@ apply_reorder_statements: fn(checker: LSPChecker, path: String, src: String, gra
     if insert < 0 -> insert = 0
     rest_bytes: rest.bytes()
     if insert > rest_bytes.len() -> insert = rest_bytes.len()
-    write_checked_formatted(checker, path, src, "{foundation_byte_text(rest_bytes, 0, insert)}{chunk}{foundation_byte_text(rest_bytes, insert, rest_bytes.len())}")?
+    write_checked_formatted(checker, path, src, "{foundation_byte_text(rest_bytes, 0, insert)}{chunk}{foundation_byte_text(rest_bytes, insert, rest_bytes.len())}")!
 }
 
 loc_by_anchor: fn(locs: [StatementLoc], anchor: Span) -> Int? Never! {
@@ -143,7 +143,7 @@ same_block: fn(left: [Int], right: [Int]) -> Bool Never! {
 // ---- Execution convergence ----
 
 apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph_id: String, from_span: Span, target_span: Span, from_pin_name: String, strategy: String, function: String, helper_name: String?) -> String Err! {
-    validate_ident(function)?
+    validate_ident(function)!
     if strategy != "extract" && strategy != "helper" && strategy != "duplicate" {
         return Err(edit_error("bad_request", "Canvas convergence strategy must be extract, helper, or duplicate"))
     }
@@ -151,7 +151,7 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
         return Err(edit_error("bad_request", "Canvas convergence needs two different source pins"))
     }
     name_span: graph_id_name_span(graph_id) ?? return Err(edit_error("bad_request", "Canvas graph id is not a function graph"))
-    checked: checked_source(checker, path, src)?
+    checked: checked_source(checker, path, src)!
     doc: checked.modules[checked.at]
     func: find_func_by_name_span(doc.tables, doc.items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
     target: find_expression_selection(func.tables, func.body, target_span, src) ?? return Err(edit_error("not_found", "Canvas convergence target source selection no longer exists"))
@@ -170,7 +170,7 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
         return Err(edit_error("structured_join", "This source already has a structured join after the branch; keep the downstream step single"))
     }
     index: checked.index ?? return Err(edit_error("check", "Canvas could not resolve convergence captures: the check built no semantic index"))
-    params: convergence_params(index, doc.path, target.span)?
+    params: convergence_params(index, doc.path, target.span)!
     arg_names: loop param in params -> param.name
     args: arg_names.join(", ")
     ^call_name: function
@@ -180,7 +180,7 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
         if name == "" {
             return Err(edit_error("bad_request", "Canvas exact-body helper choice has no helper name"))
         }
-        validate_ident(name)?
+        validate_ident(name)!
         if (exact_body_helper_name(doc.tables, doc.items, src, target_text, func.name) ?? "") != name {
             return Err(edit_error("stale", "The selected helper body no longer matches the converged source"))
         }
@@ -200,8 +200,8 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
     }
     incoming: if strategy == "duplicate" -> target_text else -> "{call_name}({args})"
     edits.push(edit(Span{start: insertion.offset, end: insertion.offset}, "{insertion.indent}{incoming}\n"))
-    changed: jet_driver_apply_edits(src, edits) ?? return Err(edit_error("overlap", "Canvas convergence source edits overlapped"))
-    write_checked_formatted(checker, path, src, changed)?
+    changed: jet_driver_apply_edits(src, edits) !! return Err(edit_error("overlap", "Canvas convergence source edits overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
 }
 
 // The locals and parameters `target` reads, in source order, each with the
@@ -392,7 +392,7 @@ exec_branch_index: fn(tables: ASTTables, stmt: StmtNode, pin_name: String) -> In
         return None
     }
     if !pin_name.starts_with("arm") -> return None
-    number: pin_name.slice(3, pin_name.len()).to_int() ?? return None
+    number: pin_name.slice(3, pin_name.len()).to_int() !! return None
     if number < 1 || number > arm_count -> return None
     Val(number - 1)
 }
@@ -535,37 +535,37 @@ function_name_exists: fn(items: [Item], name: String) -> Bool Never! {
 // ---- Pattern arms ----
 
 apply_add_pattern_arm: fn(checker: LSPChecker, path: String, src: String, graph_id: String, node_span: Span, pattern: String) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)?
+    func: checked_func_for_graph(checker, path, src, graph_id)!
     head: normalize_pattern_arm_head(pattern)
     if head == "" -> return Err(edit_error("bad_request", "pattern arm text is empty"))
     ^scan: ArmInsertScan{node_span: node_span, head: head, fresh: fresh_arm_body(func.return_type), found: None}
     find_arm_insert(func.tables, src, func.body, ^scan)
     found: scan.found ?? return Err(edit_error("not_found", "Canvas pattern node no longer exists"))
-    changed: jet_driver_apply_edits(src, [TextEdit]{found}) ?? return Err(edit_error("overlap", "Canvas pattern arm insert overlapped"))
-    write_checked_formatted(checker, path, src, changed)?
+    changed: jet_driver_apply_edits(src, [TextEdit]{found}) !! return Err(edit_error("overlap", "Canvas pattern arm insert overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
 }
 
 apply_edit_pattern_arm: fn(checker: LSPChecker, path: String, src: String, graph_id: String, pattern_span: Span, pattern: String) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)?
+    func: checked_func_for_graph(checker, path, src, graph_id)!
     head: normalize_pattern_arm_head(pattern)
     if head == "" -> return Err(edit_error("bad_request", "pattern arm text is empty"))
     ^scan: ArmSpanScan{pattern_span: pattern_span, found: false, remove_span: Span{start: 0, end: 0}, only_arm: false}
     find_arm_span(func.tables, src, func.body, ^scan)
     if !scan.found -> return Err(edit_error("not_found", "Canvas pattern arm no longer exists"))
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(pattern_span, head)}) ?? return Err(edit_error("overlap", "Canvas pattern arm edit overlapped"))
-    write_checked_formatted(checker, path, src, changed)?
+    changed: jet_driver_apply_edits(src, [TextEdit]{edit(pattern_span, head)}) !! return Err(edit_error("overlap", "Canvas pattern arm edit overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
 }
 
 apply_remove_pattern_arm: fn(checker: LSPChecker, path: String, src: String, graph_id: String, pattern_span: Span) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)?
+    func: checked_func_for_graph(checker, path, src, graph_id)!
     ^scan: ArmSpanScan{pattern_span: pattern_span, found: false, remove_span: Span{start: 0, end: 0}, only_arm: false}
     find_arm_span(func.tables, src, func.body, ^scan)
     if !scan.found -> return Err(edit_error("not_found", "Canvas pattern arm no longer exists"))
     if scan.only_arm {
         return Err(edit_error("bad_request", "can't remove the last pattern arm; the branch would have no path left"))
     }
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(scan.remove_span, "")}) ?? return Err(edit_error("overlap", "Canvas pattern arm delete overlapped"))
-    write_checked_formatted(checker, path, src, changed)?
+    changed: jet_driver_apply_edits(src, [TextEdit]{edit(scan.remove_span, "")}) !! return Err(edit_error("overlap", "Canvas pattern arm delete overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
 }
 
 // The edit that adds an arm to the pattern branch drawn at `scan.node_span`.
@@ -714,12 +714,12 @@ fresh_arm_body: fn(return_type: String?) -> String Never! {
 // ---- Statement state ----
 
 apply_toggle_switch_state: fn(checker: LSPChecker, path: String, src: String, graph_id: String, node_span: Span) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)?
+    func: checked_func_for_graph(checker, path, src, graph_id)!
     ^scan: SwitchedScan{node_span: node_span, marker: None, nested: false}
     find_switched_node(func.tables, func.body, ^scan)
     if scan.marker == .Val(marker_span) {
-        removed: jet_driver_apply_edits(src, [TextEdit]{edit(marker_span, "")}) ?? return Err(edit_error("overlap", "Canvas statement-state toggle overlapped"))
-        return Ok(write_checked_formatted(checker, path, src, removed)?)
+        removed: jet_driver_apply_edits(src, [TextEdit]{edit(marker_span, "")}) !! return Err(edit_error("overlap", "Canvas statement-state toggle overlapped"))
+        return Ok(write_checked_formatted(checker, path, src, removed)!)
     }
     if scan.nested {
         return Err(edit_error("bad_request", "Canvas node is already inside a statement state"))
@@ -728,8 +728,8 @@ apply_toggle_switch_state: fn(checker: LSPChecker, path: String, src: String, gr
         return Err(edit_error("not_found", "Canvas statement node no longer exists"))
     }
     insert: line_start(src, node_span.start)
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: insert, end: insert}, "#Off ")}) ?? return Err(edit_error("overlap", "Canvas statement-state toggle overlapped"))
-    write_checked_formatted(checker, path, src, changed)?
+    changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: insert, end: insert}, "#Off ")}) !! return Err(edit_error("overlap", "Canvas statement-state toggle overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
 }
 
 find_switched_node: fn(tables: ASTTables, stmts: [StmtNode], scan: ^SwitchedScan) Never! {
@@ -761,7 +761,7 @@ statement_contains_span: fn(stmts: [StmtNode], node_span: Span) -> Bool Never! {
 // ---- Multi-input lists ----
 
 apply_append_multi_input: fn(checker: LSPChecker, path: String, src: String, node_span: Span, element: String) -> String Err! {
-    checked: checked_source(checker, path, src)?
+    checked: checked_source(checker, path, src)!
     func: find_func_containing_span(checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
     list: find_list_literal(func.tables, func.body, node_span)
     if !list.found {
@@ -779,20 +779,20 @@ apply_append_multi_input: fn(checker: LSPChecker, path: String, src: String, nod
         insert = node_span.start + close
     }
     prefix: if list.items.len() == 0 -> "" else -> ", "
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: insert, end: insert}, "{prefix}{element}")}) ?? return Err(edit_error("overlap", "Canvas multi-input append overlapped"))
-    write_checked_formatted(checker, path, src, changed)?
+    changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: insert, end: insert}, "{prefix}{element}")}) !! return Err(edit_error("overlap", "Canvas multi-input append overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
 }
 
 apply_remove_multi_input_element: fn(checker: LSPChecker, path: String, src: String, node_span: Span, element_span: Span) -> String Err! {
-    checked: checked_source(checker, path, src)?
+    checked: checked_source(checker, path, src)!
     func: find_func_containing_span(checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
     list: find_list_literal(func.tables, func.body, node_span)
     if !span_listed(list.items, element_span) {
         return Err(edit_error("not_found", "Canvas multi-input element no longer exists"))
     }
-    remove: comma_separated_remove_span(src, node_span, element_span)?
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(remove, "")}) ?? return Err(edit_error("overlap", "Canvas multi-input delete overlapped"))
-    write_checked_formatted(checker, path, src, changed)?
+    remove: comma_separated_remove_span(src, node_span, element_span)!
+    changed: jet_driver_apply_edits(src, [TextEdit]{edit(remove, "")}) !! return Err(edit_error("overlap", "Canvas multi-input delete overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
 }
 
 // The list literal at `node_span` in `body`, with its element spans.
@@ -894,7 +894,7 @@ error_diagnostics: fn(diagnostics: [Diagnostic]) -> [Diagnostic] Never! {
 
 checked_func_for_graph: fn(checker: LSPChecker, path: String, src: String, graph_id: String) -> CanvasFunc Err! {
     name_span: graph_id_name_span(graph_id) ?? return Err(edit_error("bad_request", "Canvas graph id is not a function graph"))
-    checked: checked_source(checker, path, src)?
+    checked: checked_source(checker, path, src)!
     found: find_func_by_name_span(checked.modules[checked.at].tables, checked.modules[checked.at].items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
     Ok(found)
 }

@@ -31,7 +31,7 @@ hot: fn(s: Dyn, f: Dyn) -> String [FieldError]! {
     phase: profile.field("phases").get(f.field("phase").text()) ?? return Ok("(not profiled)")
     ^rows: [String]{}
     loop row in phase.field("inclusive").decode<[Dyn]>().take(3) {
-        rows.push("{(row.get("source") ?? Dyn.Null).decode<String?>()?("source") ?? row.field("symbol").text()?("symbol")} {fmt.decimal(row.field("share").float() * 100.0, 0)}%")
+        rows.push("{(row.get("source") ?? Dyn.Null).decode<String?>()!("source") ?? row.field("symbol").text()!("symbol")} {fmt.decimal(row.field("share").float() * 100.0, 0)}%")
     }
     Ok(rows.join("; "))
 }
@@ -43,7 +43,7 @@ report: fn(receipts: [{file: String, receipt: Dyn}]) -> String [FieldError]! {
         r: loaded.receipt
         compilers: r.field("compilers").decode<[Dyn]>().map(fn(c) { "{c.get("label") ?? "undefined"}={if (c.get("path") ?? Dyn.Null) == Dyn.Null -> "{c.get("template") ?? "undefined"}" else -> "{c.field("path")}"}" })
         out.extend(["Receipt `{loaded.file}`: {r.field("startedAt").text()} to {(r.get("finishedAt") ?? "(running)").text()}, mode {(r.get("mode") ?? "timing").text()}, compilers {compilers.join(", ")}, {r.field("failures").decode<[String]>().len()} failures.", ""])
-        series.extend(r.field("series").decode<[Dyn]>()?("series"))
+        series.extend(r.field("series").decode<[Dyn]>()!("series"))
     }
     out.extend(["Counter-only series gate deterministic work and compile outcomes; their contended wall/RSS observations are not timing samples. Timing floors and 1M projections come only from serial timing-mode series. Unmeasured timing cells remain uncovered, not wins.", "", "## Ladder outcome", "", "| Corpus | Layout | Compiler | Mode | Rungs passed (x: N or lines) | Top rung wall s | Peak RSS GB | Stopped |", "|---|---|---|---|---|---:|---:|---|"])
     // One pass over the series fills every later section in series order.
@@ -63,15 +63,15 @@ report: fn(receipts: [{file: String, receipt: Dyn}]) -> String [FieldError]! {
             top = p
         }
         timed: top != Dyn.Null && mode != "counters"
-        out.push("{cell} {mode} | {if rungs.len() == 0 -> "none" else -> rungs.join(", ")} | {if timed -> fixed(top.field("metrics").field("wall_seconds").float()?("wall_seconds"), 1) else -> "-"} | {if timed -> fixed(Float{top.field("metrics").field("peak_rss_kb").int()} / 1048576.0) else -> "-"} | {(s.get("truncated") ?? Dyn.Null).decode<String?>()?("truncated") ?? ""} |")
+        out.push("{cell} {mode} | {if rungs.len() == 0 -> "none" else -> rungs.join(", ")} | {if timed -> fixed(top.field("metrics").field("wall_seconds").float()!("wall_seconds"), 1) else -> "-"} | {if timed -> fixed(Float{top.field("metrics").field("peak_rss_kb").int()} / 1048576.0) else -> "-"} | {(s.get("truncated") ?? Dyn.Null).decode<String?>()!("truncated") ?? ""} |")
         loop f in (s.get("failures") ?? []).decode<[Dyn]>() {
             kind: f.field("kind").text()
             if kind == "growth" {
-                growth.push("{cell} {mode} | {f.field("metric").text()} | {fixed((f.get("ratio") ?? Dyn.Null).decode<Float?>()?("ratio"))} | {fixed((f.get("exponent") ?? Dyn.Null).decode<Float?>()?("exponent"))} | {(f.get("counter") ?? Dyn.Null).decode<String?>()?("counter") ?? "-"} | {hot(s, f)} |")
+                growth.push("{cell} {mode} | {f.field("metric").text()} | {fixed((f.get("ratio") ?? Dyn.Null).decode<Float?>()!("ratio"))} | {fixed((f.get("exponent") ?? Dyn.Null).decode<Float?>()!("exponent"))} | {(f.get("counter") ?? Dyn.Null).decode<String?>()!("counter") ?? "-"} | {hot(s, f)} |")
             }
             if kind == "floor" -> floors.push("{cell} {f.field("text").text()} |")
             if ["compile", "timeout", "truncated"].contains(kind) {
-                broken.push("{cell} {mode} | {(f.get("phase") ?? Dyn.Null).decode<String?>()?("phase") ?? "-"} | {f.field("text").text()} |")
+                broken.push("{cell} {mode} | {(f.get("phase") ?? Dyn.Null).decode<String?>()!("phase") ?? "-"} | {f.field("text").text()} |")
             }
         }
         if !(s.get("done") ?? s.has("failures")).bool() {
@@ -84,7 +84,7 @@ report: fn(receipts: [{file: String, receipt: Dyn}]) -> String [FieldError]! {
                     skip
                 }
                 ^oks: [Bool]{}
-                loop p in t.field("points").decode<[Dyn]>() -> oks.push(p.field("ok").bool()?("ok"))
+                loop p in t.field("points").decode<[Dyn]>() -> oks.push(p.field("ok").bool()!("ok"))
                 reason = if oks.contains(true) -> "" else -> "timing compilation failed"
                 break
             }
@@ -93,13 +93,13 @@ report: fn(receipts: [{file: String, receipt: Dyn}]) -> String [FieldError]! {
         phases: (s.get("projection") ?? skip).field("phases")
         ^rows: [{key: String, p: Dyn, projected: Float}]{}
         loop key in phases.keys() {
-            p: phases.field(key)?(key)
-            rows.push({key: key, p: p, projected: p.field("projected_s").float()?("projected_s")})
+            p: phases.field(key)!(key)
+            rows.push({key: key, p: p, projected: p.field("projected_s").float()!("projected_s")})
         }
         // The keys keep their JSON order, so the stable sort keeps equal phases in it.
         rows.sort_by(fn(a, b) { b.projected <=> a.projected })
         loop row in rows {
-            projected.push("{cell} {row.p.field("at_lines").int()} | {if row.key == "wall_seconds" -> "**total**" else -> row.key.slice(6..<row.key.len())} | {fixed(row.p.field("measured_s").float()?("measured_s"))} | {fixed(row.p.field("exponent").float()?("exponent"))} | {fixed(row.projected, 1)} |")
+            projected.push("{cell} {row.p.field("at_lines").int()} | {if row.key == "wall_seconds" -> "**total**" else -> row.key.slice(6..<row.key.len())} | {fixed(row.p.field("measured_s").float()!("measured_s"))} | {fixed(row.p.field("exponent").float()!("exponent"))} | {fixed(row.projected, 1)} |")
         }
     }
     Ok("{out.join("\n")}\n{growth.join("\n")}\n{floors.join("\n")}\n{broken.join("\n")}\n{projected.join("\n")}\n{uncovered.join("\n")}\n")

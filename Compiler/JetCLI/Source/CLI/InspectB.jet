@@ -272,14 +272,14 @@ jet_cli_digest_one_line: fn(value: String) -> String Never! {
         space: code == 32 || (code >= 9 && code <= 13)
         if {
             space && start >= 0 -> {
-                words.push(String.from_bytes(bytes[start..<index]) ?? "")
+                words.push(String.from_bytes(bytes[start..<index]) !! "")
                 start = -1
             }
             !space && start < 0 -> start = index
             else -> {}
         }
     }
-    if start >= 0 -> words.push(String.from_bytes(bytes[start..<bytes.len()]) ?? "")
+    if start >= 0 -> words.push(String.from_bytes(bytes[start..<bytes.len()]) !! "")
     words.join(" ")
 }
 
@@ -402,7 +402,7 @@ jet_cli_inspect_find: fn(haystack: String, needle: String, from: Int) -> Int? Ne
 
 jet_cli_inspect_slice: fn(text: String, start: Int, end: Int) -> String Never! {
     if start >= end -> return ""
-    String.from_bytes(text.bytes()[start..<end]) ?? ""
+    String.from_bytes(text.bytes()[start..<end]) !! ""
 }
 
 // `digest_slices`: byte-exact topic ranges of the one digest; the Core index
@@ -574,7 +574,7 @@ jet_cli_named_engine: fn() -[Env]> String? Never! {
 // `candidate` when it is an executable regular file (or a symlink to one).
 jet_cli_engine_candidate: fn(candidate: String) -[FS]> String? Never! {
     if !cli_files.is_file(candidate) -> return None
-    stat: cli_files.stat(candidate) ?? return None
+    stat: cli_files.stat(candidate) !! return None
     if stat.is_symlink || (stat.mode & 73) != 0 -> return Val(candidate)
     None
 }
@@ -611,7 +611,7 @@ jet_cli_version_skew: fn(engine: String, jet_version: String, engine_version: St
 // `query_engine_protocol`: the trimmed stdout of `<engine> --engine-protocol`,
 // or None on any failure (treated as skew, never as compatible).
 jet_cli_query_engine_protocol: fn(bin: String) -[Exec, Time.Wait]> String? Never! {
-    receipt: cli_process.cmd([String]{bin, JET_CLI_ENGINE_PROTOCOL_FLAG}).run() ?? return None
+    receipt: cli_process.cmd([String]{bin, JET_CLI_ENGINE_PROTOCOL_FLAG}).run() !! return None
     if !receipt.success -> return None
     reply: receipt.output.trim()
     if reply.len() == 0 -> return None
@@ -627,7 +627,7 @@ jet_cli_engine_dispatch: fn(engine: String, verb: String, argv: [String]) -[Env,
     ^command: [String]{bin}
     loop argument in argv -> command.push(argument.copy())
     spec: cli_process.cmd(command).env(JET_CLI_ROOT_ENGINE_DISPATCH_PID_ENV, "{cli_process.current_pid()}").stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
-    receipt: spec.run() ?? return jet_cli_report_output("", "E2105", "couldn't run `{bin}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
+    receipt: spec.run() !! return jet_cli_report_output("", "E2105", "couldn't run `{bin}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
     ^exit_code: receipt.code
     if receipt.signal != None -> exit_code = JET_DRIVER_EXIT_USER_ERROR
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
@@ -646,7 +646,7 @@ jet_cli_find_external: fn(name: String) -[FS, Env]> String? Never! {
     loop directory in path.split(":") {
         candidate: jet_cli_authority_path(if directory == "" -> "." else -> directory, "{JET_CLI_BINARY}-{name}")
         if !cli_files.is_file(candidate) -> skip
-        stat: cli_files.stat(candidate) ?? skip
+        stat: cli_files.stat(candidate) !! skip
         if stat.is_symlink || (stat.mode & 73) != 0 -> return Val(candidate)
     }
     None
@@ -657,7 +657,7 @@ jet_cli_find_external: fn(name: String) -[FS, Env]> String? Never! {
 jet_cli_external_run: fn(bin: String, args: [String]) -[Exec, Time.Wait]> JetDriverVerbOutput Never! {
     ^command: [String]{bin}
     loop argument in args -> command.push(argument.copy())
-    receipt: cli_process.cmd(command).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() ?? return jet_cli_report_output("", "E2105", "couldn't run `{bin}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
+    receipt: cli_process.cmd(command).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! return jet_cli_report_output("", "E2105", "couldn't run `{bin}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
     exit_code: if receipt.signal != None -> 0 else -> receipt.code
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
 }
@@ -709,7 +709,7 @@ jet_cli_inspect_absolutize: fn(raw: String) -[FS, Env]> String Never! {
     // copy: `raw` stays with the caller (`raw` is a read parameter: no move out of it, E0201) and
     // the new value owns its own.
     if raw.starts_with("/") -> return raw.copy()
-    cwd: cli_files.cwd() ?? "."
+    cwd: cli_files.cwd() !! "."
     jet_cli_authority_path(cwd, raw)
 }
 
@@ -753,7 +753,7 @@ jet_cli_inspect_env: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> Jet
         break
     }
     if file == "" -> file = if cli_files.is_file(ENV_FILE) -> ENV_FILE else -> CONFIG_FILE
-    source: cli_files.read(file) ?? return jet_cli_inspect_b_fail("E2105", "can't read config surface `{file}`: {jet_cli_io_error_text(err)}", "pass a readable `env.jet` or `config.jet` file", color, json, JET_DRIVER_EXIT_USER_ERROR)
+    source: cli_files.read(file) !! return jet_cli_inspect_b_fail("E2105", "can't read config surface `{file}`: {jet_cli_io_error_text(err)}", "pass a readable `env.jet` or `config.jet` file", color, json, JET_DRIVER_EXIT_USER_ERROR)
     parent: cli_files.dirname(file)
     base_dir: if parent == "" -> "." else -> parent
     JetCLIPlan.InspectB{plan: JetCLIInspectBPlan.Env{file: file, source: source, base_dir: base_dir, color: color, json: json, export: None}}
@@ -877,14 +877,14 @@ jet_cli_schema: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPl
     hint: "error: no package.jet found — run `jet inspect schema` inside a project"
     if verb == {
         "status" -> {
-            if jet_cli_require_inspect_root(cli_files.cwd() ?? ".", hint, color) == {
+            if jet_cli_require_inspect_root(cli_files.cwd() !! ".", hint, color) == {
                 .Root(path) -> return JetCLIPlan.Schema{action: "status", root: path, before: "", color: color, json: json}
                 .Refused(plan) -> return plan
             }
         }
         "squash" -> {
             before: jet_cli_option_value(args, "--before") ?? return jet_cli_inspect_b_report("E2104", "`jet inspect schema squash` needs `--before <version>`", "squash re-baselines to the current shape and marks migrations before a version as no longer required, so it needs that cutoff version", "run `jet inspect schema squash --before 2.0.0` (the version whose migrations you want to retire)", color, json, JET_DRIVER_EXIT_USER_ERROR)
-            if jet_cli_require_inspect_root(cli_files.cwd() ?? ".", hint, color) == {
+            if jet_cli_require_inspect_root(cli_files.cwd() !! ".", hint, color) == {
                 .Root(path) -> return JetCLIPlan.Schema{action: "squash", root: path, before: before, color: color, json: json}
                 .Refused(plan) -> return plan
             }
@@ -930,7 +930,7 @@ jet_cli_audit: fn(args: [String], color: Bool, json: Bool) -[FS, Env, Time]> Jet
     if args.len() > 0 && args[0].ends_with(".jet") {
         return jet_cli_audit_entry_plan(JetCLIAuditSubject.Copies, args, color, json)
     }
-    if jet_cli_require_inspect_root(cli_files.cwd() ?? ".", "error: no package.jet found — run `jet inspect audit` inside a project", color) == {
+    if jet_cli_require_inspect_root(cli_files.cwd() !! ".", "error: no package.jet found — run `jet inspect audit` inside a project", color) == {
         .Root(root) -> JetCLIPlan.Done{output: jet_cli_advisory_audit(root, args, color, json)}
         .Refused(plan) -> plan
     }
@@ -939,7 +939,7 @@ jet_cli_audit: fn(args: [String], color: Bool, json: Bool) -[FS, Env, Time]> Jet
 // `jet inspect sbom [--cyclonedx]`: refused after `require_manifest_root`; the
 // SPDX/CycloneDX writer is not built yet.
 jet_cli_sbom: fn(_args: [String], color: Bool, _json: Bool) -[FS, Env]> JetCLIPlan Never! {
-    if jet_cli_require_inspect_root(cli_files.cwd() ?? ".", "error: no package.jet found — run `jet inspect sbom` inside a project", color) == .Refused(plan) {
+    if jet_cli_require_inspect_root(cli_files.cwd() !! ".", "error: no package.jet found — run `jet inspect sbom` inside a project", color) == .Refused(plan) {
         return plan
     }
     jet_cli_not_ported("inspect sbom", color)
@@ -966,10 +966,10 @@ jet_cli_bind: fn(args: [String], color: Bool) -[FS, Env, Time]> JetCLIPlan Never
             .Done(plan) -> return plan
             .Prepared(job) -> {
                 if job.output != None -> return jet_cli_data_bind_finish(job, "")
-                cwd: cli_files.cwd() ?? "."
+                cwd: cli_files.cwd() !! "."
                 absolute: if job.input_path.starts_with("/") -> job.input_path else -> jet_cli_entry_join(cwd, job.input_path)
                 ^cache: WorkspaceDeclarationCache.new()
-                root: jet_cli_selected_project_root(^cache, jet_cli_parent(absolute) ?? ".") ?? return jet_cli_done("", diagnostic_render_all(job.input_path, job.input, [Diagnostic]{err.diagnostic}, false), JET_DRIVER_EXIT_USER_ERROR)
+                root: jet_cli_selected_project_root(^cache, jet_cli_parent(absolute) ?? ".") !! return jet_cli_done("", diagnostic_render_all(job.input_path, job.input, [Diagnostic]{err.diagnostic}, false), JET_DRIVER_EXIT_USER_ERROR)
                 return jet_cli_data_bind_finish(job, root)
             }
         }

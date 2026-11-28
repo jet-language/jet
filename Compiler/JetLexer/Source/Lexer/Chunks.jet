@@ -94,20 +94,20 @@ LexerChunkOutput: struct {
 }
 
 lex_threads: fn(source: [U8], threads: CompilerThreads) -> LexedThreads {
-    lex_with_terminators_threads(source, false, false, threads)?
+    lex_with_terminators_threads(source, false, false, threads)!
 }
 
 lex_generated_threads: fn(source: [U8], threads: CompilerThreads) -> LexedThreads {
-    lex_with_terminators_threads(source, false, true, threads)?
+    lex_with_terminators_threads(source, false, true, threads)!
 }
 
 // Lexes `source` into verified per-chunk `LexedChunk`s without flattening
 // tokens or merging `TokenTables`.
 lex_chunks_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> LexedChunks {
-    outputs: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)?
+    outputs: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)!
     ^has_fences: false
     ^chunks: [LexedChunk]{}
-    chunks.try_reserve(outputs.len()) ?? ()
+    chunks.try_reserve(outputs.len()) !! ()
     loop output in outputs.move() {
         if output.tables.has_fences -> has_fences = true
         chunks.push(LexedChunk{start: output.start, end: output.end, tokens: output.tokens.move(), tables: output.tables.move(), diagnostics: output.diagnostics.move(), bidi_diagnostics: output.bidi_diagnostics.move(), terminator_diagnostics: output.terminator_diagnostics.move(), line_starts: output.line_starts.move()})
@@ -126,7 +126,7 @@ lexed_threads_single: fn(source: [U8], config_surface: Bool, allow_reserved_iden
 // `first` (the range starts the source), then one past every newline.
 lexer_line_starts: fn(source: [U8], from: Int, to: Int, first: Bool) -> [Int] Never! {
     ^starts: [Int]{}
-    if to > from -> starts.try_reserve((to - from) /% 32 + 2) ?? ()
+    if to > from -> starts.try_reserve((to - from) /% 32 + 2) !! ()
     if first -> starts.push(0)
     ^index: from
     loop index + 4 <= to {
@@ -152,7 +152,7 @@ LEXER_CHUNK_HEAD_WORDS: [String]{"fn", "priv", "struct", "enum", "impl", "trait"
 // scanner still reads as an item head. While the compiler builds,
 // LEXER_CHUNK_HEAD_WORDS_COUNT stops the build naming any other word
 // KEYWORD_NAMES lacks.
-LEXER_CHUNK_HEAD_WORDS_COUNT: #run effect_vocabulary_list_view_count("Lexer/Chunks.jet", LEXER_CHUNK_HEAD_WORDS, "LEXER_CHUNK_HEAD_WORDS", KEYWORD_NAMES, "KEYWORD_NAMES", [String]{"const"})?
+LEXER_CHUNK_HEAD_WORDS_COUNT: #run effect_vocabulary_list_view_count("Lexer/Chunks.jet", LEXER_CHUNK_HEAD_WORDS, "LEXER_CHUNK_HEAD_WORDS", KEYWORD_NAMES, "KEYWORD_NAMES", [String]{"const"})!
 
 // The byte offset of the column-0 `}` immediately before `cut` (`\n}\n` or
 // `\n}\r\n`), or -1 when `cut` does not sit right after a column-0 `}` line.
@@ -263,13 +263,13 @@ lexer_lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_i
         return [LexerChunkOutput]{lexer_lex_chunk_range(source, config_surface, allow_reserved_identifiers, 0, source.len())}
     }
     parts: loop chunk in 0..<(bounds.len() - 1) -> Shared{LexerChunkPart{start: bounds[chunk], end: bounds[chunk + 1], outputs: [LexerChunkOutput]{}}}
-    ^_: lexer_lex_chunk_parts(source, config_surface, allow_reserved_identifiers, parts, 0)?
+    ^_: lexer_lex_chunk_parts(source, config_surface, allow_reserved_identifiers, parts, 0)!
     ^all_clean: true
     chunk_count: parts.len()
     ^clean_flags: [Bool]{}
     ^bodies_flags: [Bool]{}
-    clean_flags.try_reserve(chunk_count) ?? ()
-    bodies_flags.try_reserve(chunk_count) ?? ()
+    clean_flags.try_reserve(chunk_count) !! ()
+    bodies_flags.try_reserve(chunk_count) !! ()
     loop part in parts {
         reads: part.guard_read()
         is_clean: reads.value.outputs.len() == 1 && reads.value.outputs[0].clean
@@ -280,7 +280,7 @@ lexer_lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_i
     }
     if all_clean {
         ^outputs: [LexerChunkOutput]{}
-        outputs.try_reserve(chunk_count) ?? ()
+        outputs.try_reserve(chunk_count) !! ()
         loop part in parts -> outputs.push(lexer_chunk_part_take(part))
         return outputs
     }
@@ -335,7 +335,7 @@ lexer_lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_i
 
 // lex_with_terminators on the admitted compiler threads.
 lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> LexedThreads {
-    ^chunks: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)?
+    ^chunks: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)!
     if chunks.len() == 1 && chunks.pop() == .Val(popped) {
         ^only: popped
         ^diagnostics: only.diagnostics.move()
@@ -349,7 +349,7 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
     // order (`name_table_merge`) assigns exactly those ids. Literal rows follow
     // in the same order.
     ^parts: [Shared<LexerChunkPart>]{}
-    parts.try_reserve(chunks.len()) ?? ()
+    parts.try_reserve(chunks.len()) !! ()
     loop chunk in chunks.move() {
         start: chunk.start
         end: chunk.end
@@ -372,18 +372,18 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
         permit.value.outputs[0].literal_base = literal_base
         literal_base += chunk_literals
     }
-    ^_: lexer_remap_chunk_parts(parts, 1)?
+    ^_: lexer_remap_chunk_parts(parts, 1)!
     ^tokens: first.tokens.move()
-    tokens.try_reserve(total_tokens - tokens.len()) ?? ()
+    tokens.try_reserve(total_tokens - tokens.len()) !! ()
     if total_literals > tables.literals.len() {
-        tables.literals.try_reserve(total_literals - tables.literals.len()) ?? ()
+        tables.literals.try_reserve(total_literals - tables.literals.len()) !! ()
     }
     ^diagnostics: first.diagnostics.move()
     ^bidi_diagnostics: first.bidi_diagnostics.move()
     ^terminator_diagnostics: first.terminator_diagnostics.move()
     ^line_starts: first.line_starts.move()
     if total_line_starts > line_starts.len() {
-        line_starts.try_reserve(total_line_starts - line_starts.len()) ?? ()
+        line_starts.try_reserve(total_line_starts - line_starts.len()) !! ()
     }
     ^runs: [Int]{0}
     loop chunk in 1..<parts.len() {
@@ -426,7 +426,7 @@ lexer_lex_chunk_parts: fn(source: [U8], config_surface: Bool, allow_reserved_ide
     ^lexed: 0
     task.group lexer_chunk_threads {
         head: task lexer_lex_chunk_part(source, config_surface, allow_reserved_identifiers, parts[from])
-        lexed = lexer_lex_chunk_parts(source, config_surface, allow_reserved_identifiers, parts, from + 1)?
+        lexed = lexer_lex_chunk_parts(source, config_surface, allow_reserved_identifiers, parts, from + 1)!
         lexed += compiler_threads_joined(head)
     }
     lexed
@@ -504,7 +504,7 @@ lexer_remap_chunk_parts: fn(parts: [Shared<LexerChunkPart>], from: Int) -> Int {
     ^remapped: 0
     task.group lexer_remap_threads {
         head: task lexer_remap_chunk_part(parts[from])
-        remapped = lexer_remap_chunk_parts(parts, from + 1)?
+        remapped = lexer_remap_chunk_parts(parts, from + 1)!
         remapped += compiler_threads_joined(head)
     }
     remapped

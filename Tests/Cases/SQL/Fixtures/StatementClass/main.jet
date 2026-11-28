@@ -38,10 +38,10 @@ run: fn() {
     m_upd: SQL{UPDATE items SET name = {"b"} WHERE id = 1}
     m_del: SQL{DELETE FROM items WHERE id = 1}
     s_ddl: SQL{CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)}
-    d_raw: raw_sql("SELECT 1", "classify dynamic SQL") ?? panic("raw: {err}")
+    d_raw: raw_sql("SELECT 1", "classify dynamic SQL") !! panic("raw: {err}")
     print("inferred={q_sel.statement_class()},{q_cte.statement_class()},{m_ins.statement_class()},{m_upd.statement_class()},{m_del.statement_class()},{s_ddl.statement_class()},{d_raw.statement_class()}")
 
-    _: store.execute_schema(s_ddl) ?? panic("create: {err}")
+    _: store.execute_schema(s_ddl) !! panic("create: {err}")
 
     // Class survives function return and struct/list storage.
     ret_m: make_mutation(1, "alpha")
@@ -49,15 +49,15 @@ run: fn() {
     saved: SavedStatement{label: "find_one", stmt: ret_q}
     stored_list: [db.SQL]{ret_m}
     print("return_store={stored_list[0].statement_class()},{saved.stmt.statement_class()}")
-    _: store.execute(stored_list[0]) ?? panic("exec stored: {err}")
-    _: store.execute(make_mutation(2, "beta")) ?? panic("exec 2: {err}")
+    _: store.execute(stored_list[0]) !! panic("exec stored: {err}")
+    _: store.execute(make_mutation(2, "beta")) !! panic("exec 2: {err}")
 
     // Class survives web/JSON encode + decode inside a #Codable wrapper.
-    wire: json.to_string(saved) ?? panic("encode saved: {err}")
-    tree: json.parse(wire) ?? panic("parse saved: {err}")
-    reloaded: SavedStatement.decode(tree) ?? panic("decode saved")
-    rows: store.query(reloaded.stmt) ?? panic("query reloaded: {err}")
-    print("decoded={reloaded.stmt.statement_class()}:{db.row_text(rows[0], "name") ?? "?"}")
+    wire: json.to_string(saved) !! panic("encode saved: {err}")
+    tree: json.parse(wire) !! panic("parse saved: {err}")
+    reloaded: SavedStatement.decode(tree) !! panic("decode saved")
+    rows: store.query(reloaded.stmt) !! panic("query reloaded: {err}")
+    print("decoded={reloaded.stmt.statement_class()}:{db.row_text(rows[0], "name") !! "?"}")
 
     // Receiving methods enforce statement classes even across opaque helpers.
     if store.query(as_opaque(m_del.copy())) == {
@@ -78,18 +78,18 @@ run: fn() {
     }
 
     // Forged class tag over transport is refused.
-    mut_wire: json.to_string(m_del) ?? panic("encode mut: {err}")
+    mut_wire: json.to_string(m_del) !! panic("encode mut: {err}")
     forged_tag_wire: mut_wire.replace("\"class\":\"Mutation\"", "\"class\":\"Query\"")
-    forged_tag_tree: json.parse(forged_tag_wire) ?? panic("parse forged tag: {err}")
+    forged_tag_tree: json.parse(forged_tag_wire) !! panic("parse forged tag: {err}")
     if db.SQL.decode(forged_tag_tree) == {
         .Ok(_) -> print("forged_tag=accepted")
         .Err(_) -> print("forged_tag=refused")
     }
 
     // Altered bound parameter over transport is refused.
-    q_wire: json.to_string(make_query(1)) ?? panic("encode q: {err}")
+    q_wire: json.to_string(make_query(1)) !! panic("encode q: {err}")
     altered_bind_wire: q_wire.replace("\"value\":1", "\"value\":2")
-    altered_bind_tree: json.parse(altered_bind_wire) ?? panic("parse altered bind: {err}")
+    altered_bind_tree: json.parse(altered_bind_wire) !! panic("parse altered bind: {err}")
     if db.SQL.decode(altered_bind_tree) == {
         .Ok(_) -> print("altered_bind=accepted")
         .Err(_) -> print("altered_bind=refused")
@@ -97,7 +97,7 @@ run: fn() {
 
     // Stale identity epoch over transport is refused.
     stale_id_wire: q_wire.replace("\"identity\":\"v1:", "\"identity\":\"v0:")
-    stale_id_tree: json.parse(stale_id_wire) ?? panic("parse stale id: {err}")
+    stale_id_tree: json.parse(stale_id_wire) !! panic("parse stale id: {err}")
     if db.SQL.decode(stale_id_tree) == {
         .Ok(_) -> print("stale_id=accepted")
         .Err(_) -> print("stale_id=refused")
@@ -105,7 +105,7 @@ run: fn() {
 
     // Unsealed SQL payload over transport (missing seal) is refused.
     unsealed_wire: q_wire.replace("\"seal\":\"", "\"seal\":\"forged-")
-    unsealed_tree: json.parse(unsealed_wire) ?? panic("parse unsealed: {err}")
+    unsealed_tree: json.parse(unsealed_wire) !! panic("parse unsealed: {err}")
     if db.SQL.decode(unsealed_tree) == {
         .Ok(_) -> print("unsealed=accepted")
         .Err(_) -> print("unsealed=refused")

@@ -494,9 +494,9 @@ jet_cli_perf_samples_read: fn(path: String, words: [U8], source: String, counter
     threads_path: "{path}.threads"
     calls_path: "{path}.syscalls"
     // A file that can't be read reads as empty: no table.
-    image: perf_files.read_bytes(image_path) ?? [U8]{}
-    threads: perf_files.read_bytes(threads_path) ?? [U8]{}
-    calls: perf_files.read_bytes(calls_path) ?? [U8]{}
+    image: perf_files.read_bytes(image_path) !! [U8]{}
+    threads: perf_files.read_bytes(threads_path) !! [U8]{}
+    calls: perf_files.read_bytes(calls_path) !! [U8]{}
     perf_files.remove(path).drop("the session reads its samples once")
     perf_files.remove(image_path).drop("the session reads its samples' image once")
     perf_files.remove(threads_path).drop("the session reads its threads once")
@@ -545,7 +545,7 @@ jet_cli_perf_samples_read: fn(path: String, words: [U8], source: String, counter
 // 2 wrote, is refused, naming its version; so is one with a corrupt cite
 // (jet_cli_perf_cites_corrupt), naming it.
 jet_cli_perf_samples_records: fn(path: String) -[FS]> [U8] JetCLIReadError! {
-    bytes: perf_files.read_bytes(path) ?? return Ok([U8]{})
+    bytes: perf_files.read_bytes(path) !! return Ok([U8]{})
     if bytes.len() == 0 -> return Ok(bytes)
     if bytes.len() < 16 || link_debug_addr(bytes, 0) != JET_CLI_PERF_SAMPLES_MAGIC {
         return Err(jet_cli_read_error("the samples file {path} has no version header, as an older jet's runtime writes it; this jet reads version {JET_CLI_PERF_SAMPLES_VERSION}: build and run the program with this jet"))
@@ -572,7 +572,7 @@ jet_cli_perf_counters_read: fn(samples: String?) -[FS]> [TraceCounter] Never! {
     ^words: [U8]{}
     if samples == .Val(file) {
         path: "{file}.counters"
-        words = perf_files.read_bytes(path) ?? [U8]{}
+        words = perf_files.read_bytes(path) !! [U8]{}
         perf_files.remove(path).drop("the session reads its counters once")
     }
     ^counters: [TraceCounter]{}
@@ -612,7 +612,7 @@ JetCLIPerfSampler: struct {
 jet_cli_perf_pc_read: fn(samples: String?) -[FS]> JetCLIPerfSampler? Never! {
     file: samples ?? return None
     path: "{file}.pc"
-    words: perf_files.read_bytes(path) ?? return None
+    words: perf_files.read_bytes(path) !! return None
     perf_files.remove(path).drop("the session reads its sampler once")
     jet_cli_perf_pc_words(words)
 }
@@ -851,7 +851,7 @@ jet_cli_perf_per_ms: fn(count: U64, ns: U64) -> String Never! {
 // `source` does not resolve.
 jet_cli_perf_samples_owned: fn(table: X64Jetline, source: String) -[FS]> [Bool] Never! {
     ^owned: [Bool]{}
-    real: perf_files.realpath(source) ?? ""
+    real: perf_files.realpath(source) !! ""
     ^files: [String:Bool]{}
     loop function in table.functions {
         file: perf_files.join(function.dir, function.file)
@@ -874,8 +874,8 @@ jet_cli_perf_samples_owned: fn(table: X64Jetline, source: String) -[FS]> [Bool] 
 // none of the toolchain's library does.
 jet_cli_perf_samples_files: fn(table: X64Jetline, source: String) -[FS]> JetCLIPerfFiles Never! {
     ^files: JetCLIPerfFiles{at: [Int]{}, paths: [String]{}}
-    real: perf_files.realpath(source) ?? ""
-    here: perf_files.realpath(".") ?? ""
+    real: perf_files.realpath(source) !! ""
+    here: perf_files.realpath(".") !! ""
     ^named: [String:Int]{}
     loop function in table.functions {
         file: perf_files.join(function.dir, function.file)
@@ -903,7 +903,7 @@ jet_cli_perf_samples_sources: fn(sampled: ^JetCLIPerfSamples, paths: ^^[String])
     sampled.source_at = (loop _ in paths -> -1)
     loop (at, path) in paths.move() {
         if !wanted[at] -> skip
-        text: perf_files.read(path) ?? skip
+        text: perf_files.read(path) !! skip
         sampled.source_at[at] = sampled.sources.len()
         sampled.sources.push(JetCLIPerfProgramSource{identity: SourceIdentity{path: path, sha256: sha256_hex(text), symbols: [{name: String, kind: String}]{}}, ends: jet_cli_perf_line_ends(text)})
     }
@@ -1297,7 +1297,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             peer: if lengths < 0 -> 0 else -> (lengths >> 32) & 65535
             head: if length < 0 -> 0 else -> 6 + (length + own + peer + 7) /% 8
             if length >= 0 && head <= record && at + record * 8 <= words.len() {
-                name: String.from_bytes(words.slice(at + 48, at + 48 + length)) ?? "wait"
+                name: String.from_bytes(words.slice(at + 48, at + 48 + length)) !! "wait"
                 local: if own > 0 -> jet_cli_perf_io_target(JET_CLI_PERF_TARGET_SOCKET, words.slice(at + 48 + length, at + 48 + length + own)) else -> ""
                 remote: if peer > 0 -> jet_cli_perf_io_target(JET_CLI_PERF_TARGET_SOCKET, words.slice(at + 48 + length + own, at + 48 + length + own + peer)) else -> ""
                 object: link_debug_addr(words, at + 32)
@@ -1405,7 +1405,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                         // The point's slot, the name's length and the name.
                         length: link_debug_addr(words, at + 16)
                         if length >= 0 && 3 + (length + 7) /% 8 <= record {
-                            sampled.points[link_debug_addr(words, at + 8)] = String.from_bytes(words.slice(at + 24, at + 24 + length)) ?? "point"
+                            sampled.points[link_debug_addr(words, at + 8)] = String.from_bytes(words.slice(at + 24, at + 24 + length)) !! "point"
                         }
                     }
                     pc == 2 -> {
@@ -1453,7 +1453,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             length: if record >= 4 && at + 32 <= words.len() -> link_debug_addr(words, at + 24) else -> -1
             if length >= 0 && 4 + (length + 7) /% 8 <= record && at + record * 8 <= words.len() {
                 heaps[pc] = sampled.heaps.len()
-                sampled.heaps.push(JetCLIPerfHeap{number: U64{pc}, name: String.from_bytes(words.slice(at + 32, at + 32 + length)) ?? "heap", blocks: checked(U64{link_debug_addr(words, at + 8)}) ?? U64{0}, bytes: checked(U64{link_debug_addr(words, at + 16)}) ?? U64{0}, sites: [JetCLIPerfHeapSite]{}, groups: [Int]{}, live: [JetCLIPerfHeapBlock]{}, frames: [JetCLIPerfHeapFrame]{}, roots: [JetCLIPerfHeapRoot]{}, retained: [JetCLIPerfRetained]{}})
+                sampled.heaps.push(JetCLIPerfHeap{number: U64{pc}, name: String.from_bytes(words.slice(at + 32, at + 32 + length)) !! "heap", blocks: checked(U64{link_debug_addr(words, at + 8)}) ?? U64{0}, bytes: checked(U64{link_debug_addr(words, at + 16)}) ?? U64{0}, sites: [JetCLIPerfHeapSite]{}, groups: [Int]{}, live: [JetCLIPerfHeapBlock]{}, frames: [JetCLIPerfHeapFrame]{}, roots: [JetCLIPerfHeapRoot]{}, retained: [JetCLIPerfRetained]{}})
             }
             at += record * 8
             skip
@@ -2510,8 +2510,8 @@ JetCLIPerfRunPlace: struct {
 jet_cli_perf_run_place: fn(source: JetCLIPerfSource) -> JetCLIPerfRunPlace? JetCLIReadError! {
     span: source.run_span ?? return Ok(None)
     if span.end <= span.start -> return Err(jet_cli_read_error("source sampling span is empty"))
-    start: jet_cli_perf_source_position(source.text, span.start)?
-    end: jet_cli_perf_source_position(source.text, span.end)?
+    start: jet_cli_perf_source_position(source.text, span.start)!
+    end: jet_cli_perf_source_position(source.text, span.end)!
     Ok(Val(JetCLIPerfRunPlace{location: TraceProfileSource{path: source.identity.path, sha256: source.identity.sha256, start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column}, symbol: JetSymbolRef{path: source.identity.path, name: "run"}}))
 }
 
@@ -2528,7 +2528,7 @@ jet_cli_perf_run_row: fn(place: JetCLIPerfRunPlace, clock: String, count: U64) -
 // the `wall` row of all its `wall_samples` observations, as a sampled
 // profile keeps it after its CPU rows (jet_cli_perf_samples_profile).
 jet_cli_perf_source_profile: fn(source: JetCLIPerfSource, wall_samples: U64, cpu_samples: U64, truncated: Bool) -> TraceProfile JetCLIReadError! {
-    place: jet_cli_perf_run_place(source) ?? return Ok(trace_profile_unsupported("checked source attribution requires a parseable top-level `run` function"))
+    place: jet_cli_perf_run_place(source) !! return Ok(trace_profile_unsupported("checked source attribution requires a parseable top-level `run` function"))
     ^rows: [TraceProfileRow]{}
     if cpu_samples > (U64{0}) -> rows.push(jet_cli_perf_run_row(place, "cpu", cpu_samples))
     if wall_samples > (U64{0}) -> rows.push(jet_cli_perf_run_row(place, "wall", wall_samples))
@@ -2572,7 +2572,7 @@ jet_cli_perf_window: fn(profile: ^TraceProfile, window: JetCLIPerfRuntimeWindow)
 // (`capture.task_phases`).
 // The file is removed once read; a row cut short ends the read.
 jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, source: String, origin_ns: Int, timed: [JetCLIPerfTimed]) -[FS]> Never! {
-    bytes: perf_files.read_bytes(path) ?? [U8]{}
+    bytes: perf_files.read_bytes(path) !! [U8]{}
     perf_files.remove(path).drop("the session reads its log spans once")
     ^zones: [JetCLIPerfZoneTotal]{}
     // Each zone name's entry in `zones`, and each plot's in `plots`.
@@ -2613,7 +2613,7 @@ jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, sourc
             at += 32 + length
             skip
         }
-        name: String.from_bytes(bytes.slice(at + 32, at + 32 + length)) ?? break
+        name: String.from_bytes(bytes.slice(at + 32, at + 32 + length)) !! break
         at += 32 + length
         if kind == JET_CLI_PERF_ZONE_REFUSED {
             refused = name
@@ -3250,7 +3250,7 @@ jet_cli_perf_io_read: fn(capture: ^JetCLIPerfCapture, transfers: ^^[JetCLIPerfIO
 // for an abstract one. A peer the kernel named by no address is `socket`.
 jet_cli_perf_io_target: fn(class: Int, bytes: [U8]) -> String Never! {
     if class == JET_CLI_PERF_TARGET_PATH {
-        path: String.from_bytes(bytes) ?? ""
+        path: String.from_bytes(bytes) !! ""
         return if path.len() == 0 -> "file" else -> path
     }
     if class != JET_CLI_PERF_TARGET_SOCKET -> return "descriptor"
@@ -3270,12 +3270,12 @@ jet_cli_perf_io_target: fn(class: Int, bytes: [U8]) -> String Never! {
     // A Unix socket's path runs from byte 2 to its NUL; an abstract one's
     // name follows a leading NUL.
     if bytes[2] == (U8{0}) {
-        name: String.from_bytes(loop k in 3..<bytes.len() -> bytes[k]) ?? ""
+        name: String.from_bytes(loop k in 3..<bytes.len() -> bytes[k]) !! ""
         return if name.len() == 0 -> "socket" else -> "@{name}"
     }
     ^end: 2
     loop end < bytes.len() && bytes[end] != (U8{0}) -> end += 1
-    String.from_bytes(loop k in 2..<end -> bytes[k]) ?? "socket"
+    String.from_bytes(loop k in 2..<end -> bytes[k]) !! "socket"
 }
 
 // How long before a wait's start a wake may end it: a wake that lands

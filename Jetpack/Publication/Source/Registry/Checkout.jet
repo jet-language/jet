@@ -60,7 +60,7 @@ publication_cleanup_publish_checkout: fn(checkout: PublicationPublishCheckout) -
     if !files.exists(checkout.root) {
         return
     }
-    files.remove_all(checkout.root)?
+    files.remove_all(checkout.root)!
 }
 
 // The publication failure after the checkout is removed; a failed removal
@@ -74,13 +74,13 @@ publication_checkout_failure: fn(checkout: PublicationPublishCheckout, primary: 
 
 // Clones a clean publication checkout from the registry's current remote.
 publication_prepare_publish_checkout: fn(registry: PublicationRegistryConfig) -[FS, Env, Exec, Net, Time.Wait]> PublicationPublishCheckout PublicationDiagnosticError! {
-    transport: publication_validate_registry_transport(registry)?
+    transport: publication_validate_registry_transport(registry)!
     // mkdtemp, not temp_dir: a TempDir removes itself when it drops at this
     // return, while the checkout must outlive it until its explicit cleanup.
-    scratch: files.mkdtemp(PUBLICATION_CHECKOUT_PREFIX) ?? return Err(publication_registry_cache_error(registry, "could not create publication checkout: {err}"))
+    scratch: files.mkdtemp(PUBLICATION_CHECKOUT_PREFIX) !! return Err(publication_registry_cache_error(registry, "could not create publication checkout: {err}"))
     checkout: PublicationPublishCheckout{path: files.join(scratch, "checkout"), root: scratch}
-    command: publication_registry_git_command(transport) ?? return Err(publication_checkout_failure(checkout, publication_registry_cache_error(registry, "{err}")))
-    cloned: command.args_extend([String]{"clone", "--", transport.remote(registry.url), checkout.path}).run() ?? return Err(publication_checkout_failure(checkout, publication_registry_cache_error(registry, "{err}")))
+    command: publication_registry_git_command(transport) !! return Err(publication_checkout_failure(checkout, publication_registry_cache_error(registry, "{err}")))
+    cloned: command.args_extend([String]{"clone", "--", transport.remote(registry.url), checkout.path}).run() !! return Err(publication_checkout_failure(checkout, publication_registry_cache_error(registry, "{err}")))
     if !cloned.success {
         return Err(publication_checkout_failure(checkout, publication_registry_cache_error(registry, "git clone exited with {cloned.code}")))
     }
@@ -100,8 +100,8 @@ publication_finish_publish_checkout: fn(checkout: PublicationPublishCheckout, fa
 }
 
 publication_checkout_git: fn(registry: PublicationRegistryConfig, transport: PublicationRegistryTransport, repo: String, args: [String]) -[Env, Exec, Time.Wait]> PublicationGitRun PublicationDiagnosticError! {
-    command: publication_registry_git_command(transport) ?? return Err(publication_registry_cache_error(registry, "{err}"))
-    ran: command.args_extend(args).cwd(repo).run() ?? return Err(publication_registry_cache_error(registry, "{err}"))
+    command: publication_registry_git_command(transport) !! return Err(publication_registry_cache_error(registry, "{err}"))
+    ran: command.args_extend(args).cwd(repo).run() !! return Err(publication_registry_cache_error(registry, "{err}"))
     Ok(PublicationGitRun{success: ran.success, output: ran.output, code: ran.code})
 }
 
@@ -127,15 +127,15 @@ publication_staged_path_allowed: fn(allowed: [String], staged: String) -> Bool N
 // E1235. A rejected push accepts only a byte-identical concurrent winner,
 // else rebuilds once from a fresh remote checkout.
 publication_push_index: fn(registry: PublicationRegistryConfig, repo: String, message: String, paths: [String], expected: PublicationIndexEntry?) -[FS, Env, Exec, Net, Time, Time.Wait]> PublicationDiagnosticError! {
-    publication_push_index_inner(registry, repo, message, paths, expected, true)?
+    publication_push_index_inner(registry, repo, message, paths, expected, true)!
 }
 
 publication_push_index_inner: fn(registry: PublicationRegistryConfig, repo: String, message: String, paths: [String], expected: PublicationIndexEntry?, recover_race: Bool) -[FS, Env, Exec, Net, Time, Time.Wait]> PublicationDiagnosticError! {
-    transport: publication_validate_registry_transport(registry)?
+    transport: publication_validate_registry_transport(registry)!
     // A scratch clone may carry no user identity; set one so `commit` works.
     publication_checkout_git(registry, transport, repo, [String]{"config", "user.email", "jet-publish@localhost"}).drop("a failed identity write surfaces as the commit failure")
     publication_checkout_git(registry, transport, repo, [String]{"config", "user.name", "jet registry publish"}).drop("a failed identity write surfaces as the commit failure")
-    cached: publication_checkout_git(registry, transport, repo, [String]{"diff", "--cached", "--quiet"})?
+    cached: publication_checkout_git(registry, transport, repo, [String]{"diff", "--cached", "--quiet"})!
     if !cached.success {
         return Err(publication_registry_cache_error(registry, "publication checkout contains pre-staged changes"))
     }
@@ -145,7 +145,7 @@ publication_push_index_inner: fn(registry: PublicationRegistryConfig, repo: Stri
     ^stage: paths.copy()
     if expected == .Val(entry) {
         if !entry.yanked {
-            referrers: publication_existing_oci_referrer_root(repo, entry.content_hash) ?? return Err(publication_registry_cache_error(registry, "{err}"))
+            referrers: publication_existing_oci_referrer_root(repo, entry.content_hash) !! return Err(publication_registry_cache_error(registry, "{err}"))
             if !files.is_file(files.join(referrers, PUBLICATION_OCI_REFERRER_INDEX)) {
                 return Err(publication_registry_cache_error(registry, "publication has no complete OCI referrer set; restore or rebuild the package evidence"))
             }
@@ -159,9 +159,9 @@ publication_push_index_inner: fn(registry: PublicationRegistryConfig, repo: Stri
         allowed.push(relative.copy())
         add.push(relative)
     }
-    added: publication_checkout_git(registry, transport, repo, add)?
+    added: publication_checkout_git(registry, transport, repo, add)!
     if !added.success -> return Err(publication_registry_cache_error(registry, "git add failed"))
-    staged: publication_checkout_git(registry, transport, repo, [String]{"diff", "--cached", "--name-only"})?
+    staged: publication_checkout_git(registry, transport, repo, [String]{"diff", "--cached", "--name-only"})!
     if !staged.success {
         return Err(publication_registry_cache_error(registry, "git staged-path inspection failed"))
     }
@@ -171,42 +171,42 @@ publication_push_index_inner: fn(registry: PublicationRegistryConfig, repo: Stri
             return Err(publication_registry_cache_error(registry, "publication attempted to stage a path outside its transaction"))
         }
     }
-    committed: publication_checkout_git(registry, transport, repo, [String]{"commit", "-m", message})?
+    committed: publication_checkout_git(registry, transport, repo, [String]{"commit", "-m", message})!
     if !committed.success && !committed.output.contains("nothing to commit") {
         return Err(publication_registry_cache_error(registry, "git commit failed"))
     }
-    head: publication_checkout_git(registry, transport, repo, [String]{"rev-parse", "--abbrev-ref", "HEAD"})?
+    head: publication_checkout_git(registry, transport, repo, [String]{"rev-parse", "--abbrev-ref", "HEAD"})!
     branch: head.output.trim()
     if branch == "" || branch == "HEAD" || branch == "." || branch == ".." {
         return Err(publication_registry_cache_error(registry, "publication checkout has no named branch"))
     }
-    pushed: publication_checkout_git(registry, transport, repo, [String]{"push", "origin", "HEAD:refs/heads/{branch}"})?
+    pushed: publication_checkout_git(registry, transport, repo, [String]{"push", "origin", "HEAD:refs/heads/{branch}"})!
     if pushed.success {
         return
     }
     // A concurrent publisher may have won the immutable version. Accept only
     // a byte-identical winner; rebasing append-only index files could merge
     // two conflicting same-version lines.
-    fetched: publication_checkout_git(registry, transport, repo, [String]{"fetch", "origin"})?
+    fetched: publication_checkout_git(registry, transport, repo, [String]{"fetch", "origin"})!
     if !fetched.success {
         return Err(publication_registry_cache_error(registry, "git fetch failed after a concurrent push"))
     }
     if expected == .Val(entry) {
         if publication_remote_contains_entry(registry, transport, repo, "origin/{branch}", entry) {
-            winner: publication_verify_remote_winner(registry, entry)?
+            winner: publication_verify_remote_winner(registry, entry)!
             if winner {
                 return
             }
         }
     }
     if recover_race {
-        return publication_rebuild_publication_after_race(registry, repo, message, expected)?
+        return publication_rebuild_publication_after_race(registry, repo, message, expected)!
     }
     Err(publication_registry_cache_error(registry, "concurrent registry publication changed an immutable version"))
 }
 
 publication_verify_remote_winner: fn(registry: PublicationRegistryConfig, expected: PublicationIndexEntry) -[FS, Env, Exec, Net, Time, Time.Wait]> Bool PublicationDiagnosticError! {
-    checkout: publication_prepare_publish_checkout(registry)?
+    checkout: publication_prepare_publish_checkout(registry)!
     ^verdict: false
     ^failure: PublicationDiagnosticError?{None}
     if publication_verify_remote_winner_in(registry, checkout.path, expected) == {
@@ -218,11 +218,11 @@ publication_verify_remote_winner: fn(registry: PublicationRegistryConfig, expect
 }
 
 publication_verify_remote_winner_in: fn(registry: PublicationRegistryConfig, repo: String, expected: PublicationIndexEntry) -[FS, Env, Time]> Bool PublicationDiagnosticError! {
-    entries: publication_verify_registry_package(repo, registry.name, expected.name)?
+    entries: publication_verify_registry_package(repo, registry.name, expected.name)!
     loop actual in entries {
         if actual.version != expected.version -> skip
         if actual != expected -> return Ok(false)
-        publication_snapshot_verified_artifact(repo, actual) ?? return Err(PublicationDiagnosticError{diagnostic: publication_e2607("concurrent registry winner", "{err}")})
+        publication_snapshot_verified_artifact(repo, actual) !! return Err(PublicationDiagnosticError{diagnostic: publication_e2607("concurrent registry winner", "{err}")})
         return Ok(true)
     }
     Ok(false)
@@ -230,7 +230,7 @@ publication_verify_remote_winner_in: fn(registry: PublicationRegistryConfig, rep
 
 publication_rebuild_publication_after_race: fn(registry: PublicationRegistryConfig, stale_repo: String, message: String, expected: PublicationIndexEntry?) -[FS, Env, Exec, Net, Time, Time.Wait]> PublicationDiagnosticError! {
     entry: expected ?? return Err(publication_registry_cache_error(registry, "concurrent publication cannot be rebuilt without an immutable entry"))
-    checkout: publication_prepare_publish_checkout(registry)?
+    checkout: publication_prepare_publish_checkout(registry)!
     ^failure: PublicationDiagnosticError?{None}
     if publication_rebuild_publication_in(registry, checkout.path, stale_repo, message, entry) == .Err(error) {
         failure = Val(error)
@@ -239,10 +239,10 @@ publication_rebuild_publication_after_race: fn(registry: PublicationRegistryConf
 }
 
 publication_rebuild_publication_in: fn(registry: PublicationRegistryConfig, repo: String, stale_repo: String, message: String, expected: PublicationIndexEntry) -[FS, Env, Exec, Net, Time, Time.Wait]> PublicationDiagnosticError! {
-    index: publication_index_entry_path(repo, expected.name) ?? return Err(publication_registry_cache_error(registry, "{err}"))
+    index: publication_index_entry_path(repo, expected.name) !! return Err(publication_registry_cache_error(registry, "{err}"))
     ^paths: [String]{index}
     if expected.yanked {
-        flipped: publication_mark_yanked(repo, expected.name, expected.version) ?? return Err(publication_registry_cache_error(registry, "{err}"))
+        flipped: publication_mark_yanked(repo, expected.name, expected.version) !! return Err(publication_registry_cache_error(registry, "{err}"))
         if !flipped {
             return Err(publication_registry_cache_error(registry, "concurrent yank lost its immutable registry entry"))
         }
@@ -267,16 +267,16 @@ publication_rebuild_publication_in: fn(registry: PublicationRegistryConfig, repo
                 }
             }
         }
-        source: publication_artifact_path(stale_repo, expected.name, expected.version) ?? return Err(publication_registry_cache_error(registry, "{err}"))
+        source: publication_artifact_path(stale_repo, expected.name, expected.version) !! return Err(publication_registry_cache_error(registry, "{err}"))
         if !files.is_dir(source) {
             return Err(publication_registry_cache_error(registry, "concurrent publication lost its staged source artifact"))
         }
-        publication_publish_artifact(repo, source, expected.name, expected.version, expected.content_hash) ?? return Err(publication_registry_cache_error(registry, "{err}"))
-        paths.push(publication_artifact_path(repo, expected.name, expected.version) ?? return Err(publication_registry_cache_error(registry, "{err}")))
+        publication_publish_artifact(repo, source, expected.name, expected.version, expected.content_hash) !! return Err(publication_registry_cache_error(registry, "{err}"))
+        paths.push(publication_artifact_path(repo, expected.name, expected.version) !! return Err(publication_registry_cache_error(registry, "{err}")))
     }
-    metadata: publication_refresh_registry_metadata(repo, registry.name) ?? return Err(publication_registry_cache_error(registry, err.diagnostic.what))
+    metadata: publication_refresh_registry_metadata(repo, registry.name) !! return Err(publication_registry_cache_error(registry, err.diagnostic.what))
     loop path in metadata.paths -> paths.push(path)
-    publication_push_index_inner(registry, repo, message, paths, Val(expected), false)?
+    publication_push_index_inner(registry, repo, message, paths, Val(expected), false)!
 }
 
 publication_checkout_remote_has: fn(registry: PublicationRegistryConfig, transport: PublicationRegistryTransport, repo: String, remote: String, path: String) -[Env, Exec, Time.Wait]> Bool Never! {
@@ -288,7 +288,7 @@ publication_checkout_remote_has: fn(registry: PublicationRegistryConfig, transpo
 }
 
 publication_remote_contains_entry: fn(registry: PublicationRegistryConfig, transport: PublicationRegistryTransport, repo: String, remote: String, expected: PublicationIndexEntry) -[Env, Exec, Time.Wait]> Bool Never! {
-    index: publication_index_entry_path(repo, expected.name) ?? return false
+    index: publication_index_entry_path(repo, expected.name) !! return false
     relative: publication_checkout_relative(repo, index) ?? return false
     shown: if publication_checkout_git(registry, transport, repo, [String]{"show", "{remote}:{relative}"}) == {
         .Ok(ran) -> ran
@@ -304,9 +304,9 @@ publication_remote_contains_entry: fn(registry: PublicationRegistryConfig, trans
         }
     }
     if !matched -> return false
-    artifact: publication_artifact_path(repo, expected.name, expected.version) ?? return false
+    artifact: publication_artifact_path(repo, expected.name, expected.version) !! return false
     if !publication_checkout_remote_has(registry, transport, repo, remote, artifact) -> return false
-    metadata: publication_registry_package_metadata_path(repo, expected.name) ?? return false
+    metadata: publication_registry_package_metadata_path(repo, expected.name) !! return false
     transparency: files.join(repo, "transparency")
     loop path in
         ([String]{metadata, files.join(transparency, "log"), files.join(transparency, "checkpoint")}) {

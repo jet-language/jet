@@ -56,14 +56,14 @@ stop_writes: fn() {
 // watches it and, for each text the device sends, reads the count for it and
 // sends what it read.
 watch_count: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
-    sock: ws.upgrade(req) ?? panic("upgrade")
+    sock: ws.upgrade(req) !! panic("upgrade")
     count: app.live(task_count, "jet")
     app.watch(sock, count)
-    sock.send_text("ready") ?? panic("ready")
+    sock.send_text("ready") !! panic("ready")
     loop {
-        message: sock.recv() ?? break
+        message: sock.recv() !! break
         if message.is_close() -> break
-        if message.is_text() -> sock.send_text(shown(app.state(count))) ?? break
+        if message.is_text() -> sock.send_text(shown(app.state(count))) !! break
     }
     Ok(server.response(500, "unused"))
 }
@@ -73,7 +73,7 @@ watch_count: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
 after_ms: fn(event: String) -> Int? {
     parts: event.split("\"after_ms\":").to_list()
     if parts.len() < 2 -> return None
-    Val(Int.parse(parts[1].split("}}").to_list()[0]) ?? return None)
+    Val(Int.parse(parts[1].split("}}").to_list()[0]) !! return None)
 }
 
 // Every text the device receives up to its read's answer, in order, with a
@@ -84,13 +84,13 @@ Received: struct {
 }
 
 read_once: fn(device: WsConn) -> Received {
-    device.send_text("read") ?? panic("send")
+    device.send_text("read") !! panic("send")
     ^out: [String]{}
     ^hold: Int?{None}
     loop {
-        message: device.recv() ?? panic("device recv")
+        message: device.recv() !! panic("device recv")
         if !message.is_text() -> skip
-        text: message.text() ?? panic("text")
+        text: message.text() !! panic("text")
         if !text.starts_with("{{") {
             out.push(text)
             return Received{texts: out.join(" "), after_ms: hold}
@@ -103,14 +103,14 @@ read_once: fn(device: WsConn) -> Received {
 run: fn() {
     mux: web.app()
     mux.get("/live", fn(req: HTTPRequest) { watch_count(req) })
-    listening: mux.bind("127.0.0.1:0") ?? panic("bind")
-    addr: listening.local_addr() ?? panic("address")
-    serving: task { listening.serve() ?? panic("serve") }
+    listening: mux.bind("127.0.0.1:0") !! panic("bind")
+    addr: listening.local_addr() !! panic("address")
+    serving: task { listening.serve() !! panic("serve") }
     time.sleep(20ms)
 
-    device: ws.connect("ws://{addr}/live") ?? panic("connect")
-    message: device.recv() ?? panic("ready")
-    print("watching: {message.text() ?? "?"}")
+    device: ws.connect("ws://{addr}/live") !! panic("connect")
+    message: device.recv() !! panic("ready")
+    print("watching: {message.text() !! "?"}")
     // A write overtakes the first run: the binding stays stale.
     print("read 1 under writes: {read_once(device).texts}")
     // A write overtakes the second run too: its result is held, and the
@@ -126,8 +126,8 @@ run: fn() {
     time.sleep(time.Duration{ns: hold * 1000000})
     print("read 4 after the hold: {read_once(device).texts}")
 
-    device.finish(1000, "") ?? panic("close")
+    device.finish(1000, "") !! panic("close")
     grace: 100ms
-    listening.shutdown(grace) ?? panic("shutdown")
-    _: serving.join() ?? panic("server join")
+    listening.shutdown(grace) !! panic("shutdown")
+    _: serving.join() !! panic("server join")
 }

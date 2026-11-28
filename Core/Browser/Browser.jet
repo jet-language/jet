@@ -213,12 +213,12 @@ priv BrowserState: struct {
                 return
             }
             id: self.next_id
-            net_rt.ws_set_timeout(self.conn, self.timeout_ms) ?? return
-            self.conn.send_text("{{\"id\":{id},\"method\":\"session.end\",\"params\":{{}}}}") ?? return
+            net_rt.ws_set_timeout(self.conn, self.timeout_ms) !! return
+            self.conn.send_text("{{\"id\":{id},\"method\":\"session.end\",\"params\":{{}}}}") !! return
             loop _ in 0..<C_EVENT_LIMIT {
-                message: self.conn.recv() ?? return
-                body: message.text() ?? return
-                value: json.parse(body) ?? return
+                message: self.conn.recv() !! return
+                body: message.text() !! return
+                value: json.parse(body) !! return
                 if browser_id(value) == .Val(got) {
                     if got == id {
                         return
@@ -271,15 +271,15 @@ Browser: struct {
     }
 
     context: fn(self) -[Net, Time]> BrowserContext BrowserError! {
-        result: browser_command(self, "browser.createUserContext", empty_object())?
-        id: browser_string(result, "userContext")?
+        result: browser_command(self, "browser.createUserContext", empty_object())!
+        id: browser_string(result, "userContext")!
         Ok(BrowserContext{__browser: self, __scope: new_scope(id)})
     }
 
     // A BiDi event; CDP events go through `protocol("cdp").subscribe`.
     subscribe: fn(self, event: String) -[Net, Time]> BrowserError! {
         if event.starts_with("goog:cdp") -> return Err(BrowserError{kind: "unsupported protocol"})
-        browser_command(self, "session.subscribe", obj([{key: "events", value: Dyn.Array([Dyn]{Dyn.Text(event.copy())})}]))?
+        browser_command(self, "session.subscribe", obj([{key: "events", value: Dyn.Array([Dyn]{Dyn.Text(event.copy())})}]))!
         Ok()
     }
 
@@ -288,9 +288,9 @@ Browser: struct {
         if browser_pop_event(self) == .Val(queued) -> return Ok(queued)
         started: time.instant()
         loop {
-            value: browser_recv_json(self, started, timeout.milliseconds)?
+            value: browser_recv_json(self, started, timeout.milliseconds)!
             if browser_late_reply(value, browser_peek_id(self)) -> skip
-            if !browser_capture_event(self, value)? -> return Err(BrowserError{kind: "protocol"})
+            if !browser_capture_event(self, value)! -> return Err(BrowserError{kind: "protocol"})
             event: browser_pop_event(self) ?? return Err(BrowserError{kind: "protocol"})
             return Ok(event)
         }
@@ -298,8 +298,8 @@ Browser: struct {
 
     add_intercept: fn(self, phase: String) -[Net, Time]> BrowserIntercept BrowserError! {
         if !phase_ok(phase) -> return Err(BrowserError{kind: "protocol"})
-        result: browser_command(self, "network.addIntercept", obj([{key: "phases", value: Dyn.Array([Dyn]{Dyn.Text(phase.copy())})}]))?
-        id: browser_string(result, "intercept")?
+        result: browser_command(self, "network.addIntercept", obj([{key: "phases", value: Dyn.Array([Dyn]{Dyn.Text(phase.copy())})}]))!
+        id: browser_string(result, "intercept")!
         Ok(BrowserIntercept{__browser: self, __scope: new_scope(id)})
     }
 
@@ -315,20 +315,20 @@ Browser: struct {
                     {key: "urlPatterns", value: Dyn.Array([Dyn]{pattern.move()})},
                 ],
             ),
-        )?
-        id: browser_string(result, "intercept")?
+        )!
+        id: browser_string(result, "intercept")!
         Ok(BrowserIntercept{__browser: self, __scope: new_scope(id)})
     }
 
     continue_request: fn(self, request_id: String) -[Net, Time]> BrowserError! {
         if request_id.len() == 0 -> return Err(BrowserError{kind: "protocol"})
-        browser_command(self, "network.continueRequest", obj([{key: "request", value: Dyn.Text(request_id.copy())}]))?
+        browser_command(self, "network.continueRequest", obj([{key: "request", value: Dyn.Text(request_id.copy())}]))!
         Ok()
     }
 
     fail_request: fn(self, request_id: String) -[Net, Time]> BrowserError! {
         if request_id.len() == 0 -> return Err(BrowserError{kind: "protocol"})
-        browser_command(self, "network.failRequest", obj([{key: "request", value: Dyn.Text(request_id.copy())}, {key: "errorReason", value: Dyn.Text("Failed")}]))?
+        browser_command(self, "network.failRequest", obj([{key: "request", value: Dyn.Text(request_id.copy())}, {key: "errorReason", value: Dyn.Text("Failed")}]))!
         Ok()
     }
 
@@ -346,7 +346,7 @@ Browser: struct {
                     {key: "body", value: string_value(body)},
                 ],
             ),
-        )?
+        )!
         Ok()
     }
 
@@ -354,7 +354,7 @@ Browser: struct {
     allow_downloads: fn(self, folder: String) -[Net, Time]> BrowserError! {
         if folder.len() == 0 -> return Err(BrowserError{kind: "protocol"})
         behavior: obj([{key: "type", value: Dyn.Text("allowed")}, {key: "destinationFolder", value: Dyn.Text(folder.copy())}])
-        browser_command(self, "browser.setDownloadBehavior", obj([{key: "downloadBehavior", value: behavior}]))?
+        browser_command(self, "browser.setDownloadBehavior", obj([{key: "downloadBehavior", value: behavior}]))!
         Ok()
     }
 
@@ -382,7 +382,7 @@ Browser: struct {
 
     close: fn(self) -[Net, Time]> BrowserError! {
         if browser_closed(self) -> return Ok()
-        if browser_session_started(self) -> browser_command(self, "session.end", empty_object())?
+        if browser_session_started(self) -> browser_command(self, "session.end", empty_object())!
         browser_mark_closed(self)
         Ok()
     }
@@ -393,9 +393,9 @@ BrowserContext: struct {
     __browser: Browser,
     __scope: Shared<BrowserScope>,
 
-    page: fn(self) -[Net, Time]> BrowserPage BrowserError! { context_create_tab(self)? }
+    page: fn(self) -[Net, Time]> BrowserPage BrowserError! { context_create_tab(self)! }
 
-    tab: fn(self) -[Net, Time]> BrowserPage BrowserError! { context_create_tab(self)? }
+    tab: fn(self) -[Net, Time]> BrowserPage BrowserError! { context_create_tab(self)! }
 
     // Contexts are always isolated BiDi user contexts.
     isolated: fn(self) -> Bool Never! { true }
@@ -406,7 +406,7 @@ BrowserContext: struct {
     close: fn(self) -[Net, Time]> BrowserError! {
         if scope_closed(self.__scope) -> return Ok()
         if !browser_closed(self.__browser) {
-            browser_command(self.__browser, "browser.removeUserContext", obj([{key: "userContext", value: Dyn.Text(scope_id(self.__scope))}]))?
+            browser_command(self.__browser, "browser.removeUserContext", obj([{key: "userContext", value: Dyn.Text(scope_id(self.__scope))}]))!
         }
         scope_close(self.__scope)
         Ok()
@@ -420,7 +420,7 @@ BrowserPage: struct {
     __scope: Shared<BrowserScope>,
 
     goto: fn(self, url: String) -[Env, Net, Time]> BrowserError! {
-        page_live(self)?
+        page_live(self)!
         target: navigation_url(url)
         browser_command(
             self.__browser,
@@ -432,14 +432,14 @@ BrowserPage: struct {
                     {key: "wait", value: Dyn.Text("complete")},
                 ],
             ),
-        )?
+        )!
         Ok()
     }
 
     close: fn(self) -[Net, Time]> BrowserError! {
         if scope_closed(self.__scope) -> return Ok()
         if !scope_closed(self.__context) && !browser_closed(self.__browser) {
-            browser_command(self.__browser, "browsingContext.close", obj([{key: "context", value: Dyn.Text(scope_id(self.__scope))}]))?
+            browser_command(self.__browser, "browsingContext.close", obj([{key: "context", value: Dyn.Text(scope_id(self.__scope))}]))!
         }
         scope_close(self.__scope)
         Ok()
@@ -449,7 +449,7 @@ BrowserPage: struct {
     // session, and its events are this page's only. "bidi" is refused: BiDi
     // commands already name their page.
     protocol: fn(self, kind: String) -> BrowserProtocol BrowserError! {
-        page_live(self)?
+        page_live(self)!
         if browser_closed(self.__browser) -> return Err(BrowserError{kind: "closed"})
         if kind != "cdp" || !browser_cdp(self.__browser) {
             return Err(BrowserError{kind: "unsupported protocol"})
@@ -458,17 +458,17 @@ BrowserPage: struct {
     }
 
     main_frame: fn(self) -> BrowserFrame BrowserError! {
-        page_live(self)?
+        page_live(self)!
         Ok(page_frame(self, scope_id(self.__scope)))
     }
 
     frames: fn(self) -[Net, Time]> [BrowserFrame] BrowserError! {
-        page_live(self)?
-        result: browser_command(self.__browser, "browsingContext.getTree", obj([{key: "root", value: Dyn.Text(scope_id(self.__scope))}]))?
+        page_live(self)!
+        result: browser_command(self.__browser, "browsingContext.getTree", obj([{key: "root", value: Dyn.Text(scope_id(self.__scope))}]))!
         contexts: browser_get(result, "contexts") ?? return Err(BrowserError{kind: "protocol"})
         ^ids: [String]{}
         if contexts == .Array(nodes) {
-            loop node in nodes -> collect_frame_ids(node, ^ids)?
+            loop node in nodes -> collect_frame_ids(node, ^ids)!
         } else { return Err(BrowserError{kind: "protocol"}) }
         ^out: [BrowserFrame]{}
         loop id in ids -> out.push(page_frame(self, id))
@@ -477,81 +477,81 @@ BrowserPage: struct {
 
     // A viewport PNG, decoded from the protocol's base64; never traced.
     screenshot: fn(self) -[Net, Time]> [U8] BrowserError! {
-        page_live(self)?
+        page_live(self)!
         format: obj([{key: "type", value: Dyn.Text("image/png")}])
-        result: browser_command(self.__browser, "browsingContext.captureScreenshot", obj([{key: "context", value: Dyn.Text(scope_id(self.__scope))}, {key: "format", value: format}]))?
-        decode_data(result)?
+        result: browser_command(self.__browser, "browsingContext.captureScreenshot", obj([{key: "context", value: Dyn.Text(scope_id(self.__scope))}, {key: "format", value: format}]))!
+        decode_data(result)!
     }
 
     // A print-to-PDF document, decoded from the protocol's base64; never traced.
     pdf: fn(self) -[Net, Time]> [U8] BrowserError! {
-        page_live(self)?
-        result: browser_command(self.__browser, "browsingContext.print", obj([{key: "context", value: Dyn.Text(scope_id(self.__scope))}]))?
-        decode_data(result)?
+        page_live(self)!
+        result: browser_command(self.__browser, "browsingContext.print", obj([{key: "context", value: Dyn.Text(scope_id(self.__scope))}]))!
+        decode_data(result)!
     }
 
     set_cookie: fn(self, name: String, value: String, domain: String) -[Net, Time]> BrowserError! {
-        page_live(self)?
+        page_live(self)!
         if name.len() == 0 || domain.len() == 0 -> return Err(BrowserError{kind: "protocol"})
         cookie: obj([{key: "name", value: Dyn.Text(name.copy())}, {key: "value", value: string_value(value)}, {key: "domain", value: Dyn.Text(domain.copy())}])
-        browser_command(self.__browser, "storage.setCookie", obj([{key: "cookie", value: cookie}, {key: "partition", value: page_partition(self)}]))?
+        browser_command(self.__browser, "storage.setCookie", obj([{key: "cookie", value: cookie}, {key: "partition", value: page_partition(self)}]))!
         Ok()
     }
 
     cookie: fn(self, name: String) -[Net, Time]> String? BrowserError! {
-        page_live(self)?
+        page_live(self)!
         if name.len() == 0 -> return Err(BrowserError{kind: "protocol"})
         filter: obj([{key: "name", value: Dyn.Text(name.copy())}])
-        result: browser_command(self.__browser, "storage.getCookies", obj([{key: "filter", value: filter}, {key: "partition", value: page_partition(self)}]))?
+        result: browser_command(self.__browser, "storage.getCookies", obj([{key: "filter", value: filter}, {key: "partition", value: page_partition(self)}]))!
         cookies: browser_get(result, "cookies") ?? return Err(BrowserError{kind: "protocol"})
         if cookies == .Array(items) {
             if items.len() == 0 -> return Ok(None)
-            found: cookie_string_value(items[0])?
+            found: cookie_string_value(items[0])!
             return Ok(Val(found))
         }
         Err(BrowserError{kind: "protocol"})
     }
 
     clear_cookies: fn(self) -[Net, Time]> BrowserError! {
-        page_live(self)?
-        browser_command(self.__browser, "storage.deleteCookies", obj([{key: "partition", value: page_partition(self)}]))?
+        page_live(self)!
+        browser_command(self.__browser, "storage.deleteCookies", obj([{key: "partition", value: page_partition(self)}]))!
         Ok()
     }
 
     storage_get: fn(self, kind: String, key: String) -[Net, Time]> String? BrowserError! {
         store: storage_name(kind) ?? return Err(BrowserError{kind: "protocol"})
         if key.len() == 0 -> return Err(BrowserError{kind: "protocol"})
-        result: page_storage_call(self, "function(key) {{ return {store}.getItem(key); }}", [Dyn]{string_value(key)})?
-        remote_string(result)?
+        result: page_storage_call(self, "function(key) {{ return {store}.getItem(key); }}", [Dyn]{string_value(key)})!
+        remote_string(result)!
     }
 
     storage_set: fn(self, kind: String, key: String, value: String) -[Net, Time]> BrowserError! {
         store: storage_name(kind) ?? return Err(BrowserError{kind: "protocol"})
         if key.len() == 0 -> return Err(BrowserError{kind: "protocol"})
-        page_storage_call(self, "function(key, value) {{ {store}.setItem(key, value); }}", [Dyn]{string_value(key), string_value(value)})?
+        page_storage_call(self, "function(key, value) {{ {store}.setItem(key, value); }}", [Dyn]{string_value(key), string_value(value)})!
         Ok()
     }
 
     storage_clear: fn(self, kind: String) -[Net, Time]> BrowserError! {
         store: storage_name(kind) ?? return Err(BrowserError{kind: "protocol"})
-        page_storage_call(self, "function() {{ {store}.clear(); }}", [Dyn]{})?
+        page_storage_call(self, "function() {{ {store}.clear(); }}", [Dyn]{})!
         Ok()
     }
 
     url: fn(self) -[Net, Time]> String BrowserError! {
-        page_evaluate_text(self, "String(location.href)")?
+        page_evaluate_text(self, "String(location.href)")!
     }
 
     title: fn(self) -[Net, Time]> String BrowserError! {
-        page_evaluate_text(self, "String(document.title || '')")?
+        page_evaluate_text(self, "String(document.title || '')")!
     }
 
     text: fn(self) -[Net, Time]> String BrowserError! {
-        page_evaluate_text(self, "document.body ? String(document.body.innerText || '') : ''")?
+        page_evaluate_text(self, "document.body ? String(document.body.innerText || '') : ''")!
     }
 
     dom: fn(self) -[Net, Time]> String BrowserError! {
-        page_evaluate_text(self, "document.documentElement ? document.documentElement.outerHTML : ''")?
+        page_evaluate_text(self, "document.documentElement ? document.documentElement.outerHTML : ''")!
     }
 
     get_by_role: fn(self, role: String, name: String) -> BrowserLocator Never! {
@@ -594,7 +594,7 @@ BrowserFrame: struct {
             return Ok()
         }
         id: scope_id(self.__scope)
-        browser_command(self.__browser, "browsingContext.close", obj([{key: "context", value: Dyn.Text(id)}]))?
+        browser_command(self.__browser, "browsingContext.close", obj([{key: "context", value: Dyn.Text(id)}]))!
         scope_close(self.__scope)
         if id == scope_id(self.__page) -> scope_close(self.__page)
         Ok()
@@ -615,8 +615,8 @@ BrowserLocator: struct {
     wait: fn(self, timeout: BrowserTimeout) -[Net, Time, Time.Wait]> BrowserError! {
         started: time.instant()
         loop {
-            remaining: remaining_ms(started, timeout.milliseconds)?
-            if locator_query(self, remaining)? != None -> return Ok()
+            remaining: remaining_ms(started, timeout.milliseconds)!
+            if locator_query(self, remaining)! != None -> return Ok()
             time.sleep(10ms)
         }
     }
@@ -624,31 +624,31 @@ BrowserLocator: struct {
     wait_gone: fn(self, timeout: BrowserTimeout) -[Net, Time, Time.Wait]> BrowserError! {
         started: time.instant()
         loop {
-            remaining: remaining_ms(started, timeout.milliseconds)?
-            if locator_query(self, remaining)? == None -> return Ok()
+            remaining: remaining_ms(started, timeout.milliseconds)!
+            if locator_query(self, remaining)! == None -> return Ok()
             time.sleep(10ms)
         }
     }
 
     // The resolved element's shared id.
     resolve: fn(self) -[Net, Time]> String BrowserError! {
-        found: locator_query(self, browser_timeout_ms(self.__browser)) ?? return Err(BrowserError{kind: "timeout"})
+        found: locator_query(self, browser_timeout_ms(self.__browser)) !! return Err(BrowserError{kind: "timeout"})
         Ok(found)
     }
 
     click: fn(self) -[Net, Time]> BrowserError! {
-        shared_id: self.resolve()?
-        locator_pointer(self, shared_id, true)?
+        shared_id: self.resolve()!
+        locator_pointer(self, shared_id, true)!
     }
 
     hover: fn(self) -[Net, Time]> BrowserError! {
-        shared_id: self.resolve()?
-        locator_pointer(self, shared_id, false)?
+        shared_id: self.resolve()!
+        locator_pointer(self, shared_id, false)!
     }
 
     // Clear, then assign through the DOM value path; no page data enters the trace.
     fill: fn(self, value: String) -[Net, Time]> BrowserError! {
-        shared_id: self.resolve()?
+        shared_id: self.resolve()!
         target: obj([{key: "context", value: Dyn.Text(scope_id(self.__page))}])
         node: obj([{key: "type", value: Dyn.Text("node")}, {key: "sharedId", value: Dyn.Text(shared_id)}])
         browser_command(
@@ -662,23 +662,23 @@ BrowserLocator: struct {
                     {key: "arguments", value: Dyn.Array([Dyn]{node.move(), string_value(value)})},
                 ],
             ),
-        )?
+        )!
         Ok()
     }
 
     press: fn(self, key: String) -[Net, Time]> BrowserError! {
-        shared_id: self.resolve()?
-        locator_pointer(self, shared_id, true)?
+        shared_id: self.resolve()!
+        locator_pointer(self, shared_id, true)!
         down: obj([{key: "type", value: Dyn.Text("keyDown")}, {key: "value", value: Dyn.Text(key.copy())}])
         up: obj([{key: "type", value: Dyn.Text("keyUp")}, {key: "value", value: Dyn.Text(key.copy())}])
         source: obj([{key: "type", value: Dyn.Text("key")}, {key: "id", value: Dyn.Text("keyboard")}, {key: "actions", value: Dyn.Array([Dyn]{down.move(), up.move()})}])
-        browser_command(self.__browser, "input.performActions", obj([{key: "context", value: Dyn.Text(scope_id(self.__page))}, {key: "actions", value: Dyn.Array([Dyn]{source.move()})}]))?
+        browser_command(self.__browser, "input.performActions", obj([{key: "context", value: Dyn.Text(scope_id(self.__page))}, {key: "actions", value: Dyn.Array([Dyn]{source.move()})}]))!
         Ok()
     }
 
     set_files: fn(self, path: String) -[Net, Time]> BrowserError! {
         if path.len() == 0 -> return Err(BrowserError{kind: "protocol"})
-        shared_id: self.resolve()?
+        shared_id: self.resolve()!
         element: obj([{key: "sharedId", value: Dyn.Text(shared_id)}])
         browser_command(
             self.__browser,
@@ -690,7 +690,7 @@ BrowserLocator: struct {
                     {key: "files", value: Dyn.Array([Dyn]{Dyn.Text(path.copy())})},
                 ],
             ),
-        )?
+        )!
         Ok()
     }
 }
@@ -702,7 +702,7 @@ BrowserIntercept: struct {
 
     remove: fn(self) -[Net, Time]> BrowserError! {
         if scope_closed(self.__scope) -> return Ok()
-        browser_command(self.__browser, "network.removeIntercept", obj([{key: "intercept", value: Dyn.Text(scope_id(self.__scope))}]))?
+        browser_command(self.__browser, "network.removeIntercept", obj([{key: "intercept", value: Dyn.Text(scope_id(self.__scope))}]))!
         scope_close(self.__scope)
         Ok()
     }
@@ -725,29 +725,29 @@ BrowserProtocol: struct {
     __session: Shared<BrowserScope>,
 
     send: fn(self, method: String, params_json: String) -[Net, Time]> String BrowserError! {
-        params: json.parse(params_json) ?? return Err(BrowserError{kind: "protocol"})
+        params: json.parse(params_json) !! return Err(BrowserError{kind: "protocol"})
         if !(params == .Object(_)) -> return Err(BrowserError{kind: "protocol"})
         if self.__kind == "bidi" {
             if method.starts_with("goog:cdp.") {
                 return Err(BrowserError{kind: "unsupported protocol"})
             }
-            result: browser_command(self.__browser, method, params)?
-            return Ok(json.dumps(result) ?? return Err(BrowserError{kind: "protocol"}))
+            result: browser_command(self.__browser, method, params)!
+            return Ok(json.dumps(result) !! return Err(BrowserError{kind: "protocol"}))
         }
         if self.__kind != "cdp" || !browser_cdp(self.__browser) {
             return Err(BrowserError{kind: "unsupported protocol"})
         }
         if !cdp_method_ok(method) -> return Err(BrowserError{kind: "protocol"})
-        page_session: protocol_session(self)?
+        page_session: protocol_session(self)!
         ^request: [{key: String, value: Dyn}]{{key: "method", value: Dyn.Text(method.copy())}, {key: "params", value: params}}
         if page_session == .Val(session) -> request.push({key: "session", value: Dyn.Text(session)})
-        result: browser_command(self.__browser, "goog:cdp.sendCommand", obj(request))?
-        Ok(json.dumps(result) ?? return Err(BrowserError{kind: "protocol"}))
+        result: browser_command(self.__browser, "goog:cdp.sendCommand", obj(request))!
+        Ok(json.dumps(result) !! return Err(BrowserError{kind: "protocol"}))
     }
 
     subscribe: fn(self, event: String) -[Net, Time]> BrowserError! {
         if self.__kind == "bidi" {
-            self.__browser.subscribe(event)?
+            self.__browser.subscribe(event)!
             return Ok()
         }
         if self.__kind != "cdp" || !browser_cdp(self.__browser) {
@@ -755,25 +755,25 @@ BrowserProtocol: struct {
         }
         if !cdp_method_ok(event) -> return Err(BrowserError{kind: "protocol"})
         ^request: [{key: String, value: Dyn}]{{key: "events", value: Dyn.Array([Dyn]{Dyn.Text("goog:cdp.{event}")})}}
-        if protocol_session(self)? != None {
+        if protocol_session(self)! != None {
             request.push({key: "contexts", value: Dyn.Array([Dyn]{Dyn.Text(scope_id(self.__page))})})
         }
-        browser_command(self.__browser, "session.subscribe", obj(request))?
+        browser_command(self.__browser, "session.subscribe", obj(request))!
         Ok()
     }
 
     // A page's handle waits for the next event of its own CDP session and
     // leaves every other event queued.
     next_event: fn(self, timeout: BrowserTimeout) -[Net, Time]> BrowserEvent BrowserError! {
-        page_session: protocol_session(self)?
-        session: page_session ?? return self.__browser.next_event(timeout)?
+        page_session: protocol_session(self)!
+        session: page_session ?? return self.__browser.next_event(timeout)!
         if browser_closed(self.__browser) -> return Err(BrowserError{kind: "closed"})
         if browser_pop_session_event(self.__browser, session) == .Val(queued) -> return Ok(queued)
         started: time.instant()
         loop {
-            value: browser_recv_json(self.__browser, started, timeout.milliseconds)?
+            value: browser_recv_json(self.__browser, started, timeout.milliseconds)!
             if browser_late_reply(value, browser_peek_id(self.__browser)) -> skip
-            if !browser_capture_event(self.__browser, value)? {
+            if !browser_capture_event(self.__browser, value)! {
                 return Err(BrowserError{kind: "protocol"})
             }
             if browser_pop_session_event(self.__browser, session) == .Val(event) -> return Ok(event)
@@ -792,8 +792,8 @@ priv protocol_session: fn(protocol: BrowserProtocol) -[Net, Time]> String? Brows
     }
     known: scope_id(protocol.__session)
     if known != "" -> return Ok(Val(known))
-    result: browser_command(protocol.__browser, "goog:cdp.getSession", obj([{key: "context", value: Dyn.Text(page)}]))?
-    session: browser_string(result, "session")?
+    result: browser_command(protocol.__browser, "goog:cdp.getSession", obj([{key: "context", value: Dyn.Text(page)}]))!
+    session: browser_string(result, "session")!
     if session == "" -> return Err(BrowserError{kind: "protocol"})
     scope_set_id(protocol.__session, session)
     Ok(Val(session))
@@ -821,9 +821,9 @@ BrowserLocked: struct {
 
     verify: fn(self) -[FS]> BrowserError! {
         if !files.is_file(self.binary) -> return Err(BrowserError{kind: "missing binary"})
-        size: files.getsize(self.binary) ?? return Err(BrowserError{kind: "missing binary"})
+        size: files.getsize(self.binary) !! return Err(BrowserError{kind: "missing binary"})
         if size != self.size -> return Err(BrowserError{kind: "size mismatch"})
-        verify_driver(self)?
+        verify_driver(self)!
     }
 }
 
@@ -979,7 +979,7 @@ BrowserTestServer: struct {
         ^guard: self.__state.guard_edit()
         if guard.value.child == .Val(child) {
             // A child that already exited cannot be signaled; wait still reaps it.
-            child.kill() ?? ()
+            child.kill() !! ()
             if child.wait() == .Ok(receipt) {
                 guard.value.logs = bounded_text("{receipt.output}{receipt.errors}", C_MAX_SERVER_LOG_BYTES)
             }
@@ -988,15 +988,15 @@ BrowserTestServer: struct {
     }
 }
 
-config: fn() -> BrowserTestConfig BrowserError! { config_from_env()? }
+config: fn() -> BrowserTestConfig BrowserError! { config_from_env()! }
 
 config_from_env: fn() -[Env, FS]> BrowserTestConfig BrowserError! {
     env: core.sys.__startup_env()
     root: env_value(env, "JET_PROJECT_ROOT") ?? "."
-    config_from_snapshot(root, env)?
+    config_from_snapshot(root, env)!
 }
 
-make_profile: fn(name: String) -> BrowserProfile BrowserError! { profile(name)? }
+make_profile: fn(name: String) -> BrowserProfile BrowserError! { profile(name)! }
 
 // No trimming, case folding, timeout clamping, or fallback. Profile refusal uses
 // the BrowserError kind carrier, not protocol enum variants.
@@ -1022,12 +1022,12 @@ locked: fn(engine: String) -[FS, IO]> BrowserLocked BrowserError! {
     if engine != "chromium" && engine != "firefox" && engine != "webkit" {
         return Err(BrowserError{kind: "unknown engine"})
     }
-    raw: files.read(".jet/lock") ?? return Err(BrowserError{kind: "missing lock"})
-    entry: parse_locked(raw, engine)?
+    raw: files.read(".jet/lock") !! return Err(BrowserError{kind: "missing lock"})
+    entry: parse_locked(raw, engine)!
     if !files.is_file(entry.binary) -> return Err(BrowserError{kind: "missing binary"})
-    size: files.getsize(entry.binary) ?? return Err(BrowserError{kind: "missing binary"})
+    size: files.getsize(entry.binary) !! return Err(BrowserError{kind: "missing binary"})
     if size != entry.size -> return Err(BrowserError{kind: "size mismatch"})
-    verify_driver(entry)?
+    verify_driver(entry)!
     Ok(entry)
 }
 
@@ -1035,7 +1035,7 @@ locked: fn(engine: String) -[FS, IO]> BrowserLocked BrowserError! {
 priv verify_driver: fn(entry: BrowserLocked) -[FS]> BrowserError! {
     if entry.driver == "" -> return Ok()
     if !files.is_file(entry.driver) -> return Err(BrowserError{kind: "missing driver"})
-    size: files.getsize(entry.driver) ?? return Err(BrowserError{kind: "missing driver"})
+    size: files.getsize(entry.driver) !! return Err(BrowserError{kind: "missing driver"})
     if size != entry.driver_size -> return Err(BrowserError{kind: "size mismatch"})
     Ok()
 }
@@ -1047,24 +1047,24 @@ priv verify_driver: fn(entry: BrowserLocked) -[FS]> BrowserError! {
 // the engine: it outlives this call (the engine keeps its storage there), and
 // the session's last owner, or close, stops the engine and removes it.
 launch: fn(engine: String) -[Exec, FS, IO, Net, Time, Time.Wait]> Browser BrowserError! {
-    pin: locked(engine)?
-    p: profile(pin.protocol)?
-    if pin.engine == "chromium" -> return launch_chromium(pin, p)?
+    pin: locked(engine)!
+    p: profile(pin.protocol)!
+    if pin.engine == "chromium" -> return launch_chromium(pin, p)!
     if pin.engine != "firefox" -> return Err(BrowserError{kind: "missing driver"})
-    dir: files.mkdtemp("jet-browser-") ?? return Err(BrowserError{kind: "transport"})
+    dir: files.mkdtemp("jet-browser-") !! return Err(BrowserError{kind: "transport"})
     // Port 0 picks a free port, which Firefox records in the profile. The
     // session bus stays off: a desktop D-Bus can stall Firefox's startup
     // after its BiDi server listens and before it answers.
     spec: process.cmd([String]{pin.binary, "--headless", "--no-remote", "--profile", dir, "--remote-debugging-port=0", "about:blank"})
         .env("DBUS_SESSION_BUS_ADDRESS", "disabled:").stdout(.Capture).stderr(.Capture)
-    child: spec.spawn() ?? {
+    child: spec.spawn() !! {
         files.remove_all(dir).drop("a failed launch leaves no profile")
         return Err(BrowserError{kind: "transport"})
     }
     port_file: "{dir}/WebDriverBiDiServer.json"
     held: BrowserEngine{child: child, profile: dir, session_url: ""}
-    port: launched_bidi_port(held, port_file, 60000)?
-    browser: connect_profile("ws://127.0.0.1:{port}/session", p, BrowserTimeout{milliseconds: 30000})?
+    port: launched_bidi_port(held, port_file, 60000)!
+    browser: connect_profile("ws://127.0.0.1:{port}/session", p, BrowserTimeout{milliseconds: 30000})!
     browser_own_engine(browser, held)
     Ok(browser)
 }
@@ -1077,8 +1077,8 @@ launch: fn(engine: String) -[Exec, FS, IO, Net, Time, Time.Wait]> Browser Browse
 // `goog:cdp.*`, so `protocol("cdp")` is available.
 priv launch_chromium: fn(pin: BrowserLocked, p: BrowserProfile) -[Exec, FS, Net, Time, Time.Wait]> Browser BrowserError! {
     if pin.driver == "" -> return Err(BrowserError{kind: "missing driver"})
-    dir: files.mkdtemp("jet-browser-") ?? return Err(BrowserError{kind: "transport"})
-    child: process.cmd([String]{pin.driver, "--port=0"}).stdout(.Capture).stderr(.Capture).spawn() ?? {
+    dir: files.mkdtemp("jet-browser-") !! return Err(BrowserError{kind: "transport"})
+    child: process.cmd([String]{pin.driver, "--port=0"}).stdout(.Capture).stderr(.Capture).spawn() !! {
         files.remove_all(dir).drop("a failed launch leaves no profile")
         return Err(BrowserError{kind: "transport"})
     }
@@ -1096,17 +1096,17 @@ priv launch_chromium: fn(pin: BrowserLocked, p: BrowserProfile) -[Exec, FS, Net,
     args: Dyn.Array([Dyn]{Dyn.Text("--headless=new"), Dyn.Text("--no-first-run"), Dyn.Text("--user-data-dir={held.profile}")})
     options: obj([{key: "binary", value: Dyn.Text(pin.binary.copy())}, {key: "args", value: args}])
     always: obj([{key: "browserName", value: Dyn.Text("chrome")}, {key: "webSocketUrl", value: Dyn.Bool(true)}, {key: "goog:chromeOptions", value: options}])
-    request: json.dumps(obj([{key: "capabilities", value: obj([{key: "alwaysMatch", value: always}])}])) ?? return Err(BrowserError{kind: "protocol"})
-    response: http.post("{driver_url}/session", request) ?? return Err(BrowserError{kind: "transport"})
-    body: response.body.text(C_MAX_SOURCE_BYTES) ?? return Err(BrowserError{kind: "transport"})
-    reply: json.parse(body) ?? return Err(BrowserError{kind: "protocol"})
+    request: json.dumps(obj([{key: "capabilities", value: obj([{key: "alwaysMatch", value: always}])}])) !! return Err(BrowserError{kind: "protocol"})
+    response: http.post("{driver_url}/session", request) !! return Err(BrowserError{kind: "transport"})
+    body: response.body.text(C_MAX_SOURCE_BYTES) !! return Err(BrowserError{kind: "transport"})
+    reply: json.parse(body) !! return Err(BrowserError{kind: "protocol"})
     value: browser_get(reply, "value") ?? return Err(BrowserError{kind: "protocol"})
     session_id: browser_text(value, "sessionId") ?? return Err(BrowserError{kind: "protocol"})
     held.session_url = "{driver_url}/session/{session_id}"
     capabilities: browser_get(value, "capabilities") ?? return Err(BrowserError{kind: "protocol"})
     socket: browser_text(capabilities, "webSocketUrl") ?? return Err(BrowserError{kind: "protocol"})
     if !socket.starts_with("ws://127.0.0.1:") -> return Err(BrowserError{kind: "protocol"})
-    browser: connect_session(socket, p, BrowserTimeout{milliseconds: 30000})?
+    browser: connect_session(socket, p, BrowserTimeout{milliseconds: 30000})!
     browser_own_engine(browser, held)
     Ok(browser)
 }
@@ -1153,14 +1153,14 @@ priv launched_bidi_port: fn(engine: BrowserEngine, path: String, timeout_ms: Int
                 }
             }
         }
-        if engine.child.exited() ?? false -> return Err(BrowserError{kind: "transport"})
+        if engine.child.exited() !! false -> return Err(BrowserError{kind: "transport"})
         if started.elapsed_millis() >= timeout_ms -> return Err(BrowserError{kind: "timeout"})
         time.sleep(20ms)
     }
 }
 
 connect: fn(endpoint: String) -[Net, Time]> Browser BrowserError! {
-    connect_profile(endpoint, profile("bidi-2025.5")?, BrowserTimeout{milliseconds: 30000})?
+    connect_profile(endpoint, profile("bidi-2025.5")!, BrowserTimeout{milliseconds: 30000})!
 }
 
 connect_profile: fn(endpoint: String, p: BrowserProfile, t: BrowserTimeout) -[Net, Time]> Browser BrowserError! {
@@ -1185,16 +1185,16 @@ connect_profile: fn(endpoint: String, p: BrowserProfile, t: BrowserTimeout) -[Ne
             engine: None,
         }},
     }
-    status: browser_command(browser, "session.status", empty_object())?
+    status: browser_command(browser, "session.status", empty_object())!
     if !browser_true_field(status, "ready") || !browser_text_field(status, "message") {
         return Err(BrowserError{kind: "protocol"})
     }
     always: obj([{key: "alwaysMatch", value: empty_object()}])
-    session: browser_command(browser, "session.new", obj([{key: "capabilities", value: always}]))?
+    session: browser_command(browser, "session.new", obj([{key: "capabilities", value: always}]))!
     // The session counts as started before reply validation, so a failed
     // sessionId/capability check still ends the started session on close.
     browser_mark_started(browser)
-    cdp: browser_session_cdp(session)?
+    cdp: browser_session_cdp(session)!
     browser_set_cdp(browser, cdp)
     Ok(browser)
 }
@@ -1238,7 +1238,7 @@ priv browser_session_cdp: fn(session: Dyn) -> Bool BrowserError! {
 }
 
 connect_browser_profile: fn(p: BrowserProfile, t: BrowserTimeout) -[Net, Time]> Browser BrowserError! {
-    connect_profile(p.name, p, t)?
+    connect_profile(p.name, p, t)!
 }
 
 // ---- Session state ----------------------------------------------------------
@@ -1367,28 +1367,28 @@ priv browser_next_id: fn(browser: Browser) -> Int Never! {
 // ---- Command transport ------------------------------------------------------
 
 priv browser_command: fn(browser: Browser, method: String, params: ^^Dyn) -[Net, Time]> Dyn BrowserError! {
-    browser_command_with_timeout(browser, method, params, browser_timeout_ms(browser))?
+    browser_command_with_timeout(browser, method, params, browser_timeout_ms(browser))!
 }
 
 // One command: send `{id, method, params}`, queue interleaved events, drop
 // late replies (browser_late_reply), and accept only the matching success
 // reply before the deadline.
 priv browser_command_with_timeout: fn(browser: Browser, method: String, params: ^^Dyn, timeout_ms: Int) -[Net, Time]> Dyn BrowserError! {
-    browser_check_command(browser, method)?
+    browser_check_command(browser, method)!
     started: time.instant()
-    browser_ws_timeout(browser, remaining_ms(started, timeout_ms)?)?
+    browser_ws_timeout(browser, remaining_ms(started, timeout_ms)!)!
     id: browser_next_id(browser)
     request: obj([{key: "id", value: Dyn.Int(id)}, {key: "method", value: Dyn.Text(method.copy())}, {key: "params", value: params}])
-    wire: json.dumps(request) ?? return Err(BrowserError{kind: "protocol"})
+    wire: json.dumps(request) !! return Err(BrowserError{kind: "protocol"})
     method_hash: fact_hash(method)
     browser_trace_push(browser, "send:{id}:{method_hash}")
-    browser_ws_send(browser, wire)?
+    browser_ws_send(browser, wire)!
     loop {
-        response: browser_recv_json(browser, started, timeout_ms)?
-        if browser_capture_event(browser, response)? -> skip
+        response: browser_recv_json(browser, started, timeout_ms)!
+        if browser_capture_event(browser, response)! -> skip
         if browser_late_reply(response, id) -> skip
         if browser_id(response) != Val(id) -> return Err(BrowserError{kind: "protocol"})
-        response_type: browser_string(response, "type")?
+        response_type: browser_string(response, "type")!
         if response_type == "error" || browser_get(response, "error") != None {
             browser_trace_push(browser, "error:{id}:{method_hash}")
             return Err(BrowserError{kind: "protocol"})
@@ -1408,22 +1408,22 @@ priv remaining_ms: fn(started: Instant, timeout_ms: Int) -[Time]> Int BrowserErr
 
 priv browser_ws_timeout: fn(browser: Browser, timeout_ms: Int) -[Net]> BrowserError! {
     state: browser.__state.guard_read()
-    net_rt.ws_set_timeout(state.value.conn, timeout_ms) ?? return Err(browser_ws_error(err))
+    net_rt.ws_set_timeout(state.value.conn, timeout_ms) !! return Err(browser_ws_error(err))
     Ok()
 }
 
 priv browser_ws_send: fn(browser: Browser, text: String) -[Net]> BrowserError! {
     state: browser.__state.guard_read()
-    state.value.conn.send_text(text) ?? return Err(browser_ws_error(err))
+    state.value.conn.send_text(text) !! return Err(browser_ws_error(err))
     Ok()
 }
 
 priv browser_recv_json: fn(browser: Browser, started: Instant, timeout_ms: Int) -[Net, Time]> Dyn BrowserError! {
-    browser_ws_timeout(browser, remaining_ms(started, timeout_ms)?)?
+    browser_ws_timeout(browser, remaining_ms(started, timeout_ms)!)!
     state: browser.__state.guard_read()
-    message: state.value.conn.recv() ?? return Err(browser_ws_error(err))
-    body: message.text() ?? return Err(browser_ws_error(err))
-    value: json.parse(body) ?? return Err(BrowserError{kind: "protocol"})
+    message: state.value.conn.recv() !! return Err(browser_ws_error(err))
+    body: message.text() !! return Err(browser_ws_error(err))
+    value: json.parse(body) !! return Err(BrowserError{kind: "protocol"})
     if !(value == .Object(_)) -> return Err(BrowserError{kind: "protocol"})
     Ok(value)
 }
@@ -1432,7 +1432,7 @@ priv browser_recv_json: fn(browser: Browser, started: Instant, timeout_ms: Int) 
 priv browser_capture_event: fn(browser: Browser, value: Dyn) -> Bool BrowserError! {
     kind: browser_text(value, "type") ?? return Err(BrowserError{kind: "protocol"})
     if kind != "event" -> return Ok(false)
-    method: browser_string(value, "method")?
+    method: browser_string(value, "method")!
     event: if method.starts_with("goog:cdp.") -> cdp_event_facts(value, method) else -> event_facts(value, method)
     browser_trace_push(browser, "event:{fact_hash(method)}")
     browser_queue_event(browser, event)
@@ -1632,7 +1632,7 @@ priv bytes_fact_hash: fn(value: [U8]) -> String Never! {
         nibble: Int{(hash >> (60 - index * 4)) & U64{15}}
         out.push(digits[nibble])
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv hex_text: fn(value: String, length: Int) -> Bool Never! {
@@ -1725,8 +1725,8 @@ priv scope_set_id: fn(scope: Shared<BrowserScope>, id: String) Never! {
 
 priv context_create_tab: fn(context: BrowserContext) -[Net, Time]> BrowserPage BrowserError! {
     if scope_closed(context.__scope) -> return Err(BrowserError{kind: "closed"})
-    result: browser_command(context.__browser, "browsingContext.create", obj([{key: "type", value: Dyn.Text("tab")}, {key: "userContext", value: Dyn.Text(scope_id(context.__scope))}]))?
-    id: browser_string(result, "context")?
+    result: browser_command(context.__browser, "browsingContext.create", obj([{key: "type", value: Dyn.Text("tab")}, {key: "userContext", value: Dyn.Text(scope_id(context.__scope))}]))!
+    id: browser_string(result, "context")!
     Ok(BrowserPage{__browser: context.__browser, __context: context.__scope, __scope: new_scope(id)})
 }
 
@@ -1742,11 +1742,11 @@ priv page_frame: fn(page: BrowserPage, id: String) -> BrowserFrame Never! {
 }
 
 priv collect_frame_ids: fn(node: Dyn, out: ^[String]) BrowserError! {
-    id: browser_string(node, "context")?
+    id: browser_string(node, "context")!
     out.push(id)
     children: browser_get(node, "children") ?? return Ok()
     if children == .Array(nodes) {
-        loop child in nodes -> collect_frame_ids(child, ^out)?
+        loop child in nodes -> collect_frame_ids(child, ^out)!
         return Ok()
     }
     Err(BrowserError{kind: "protocol"})
@@ -1757,8 +1757,8 @@ priv page_partition: fn(page: BrowserPage) -> Dyn Never! {
 }
 
 priv decode_data: fn(result: Dyn) -> [U8] BrowserError! {
-    data: browser_string(result, "data")?
-    bytes: base64.decode(data) ?? return Err(BrowserError{kind: "protocol"})
+    data: browser_string(result, "data")!
+    bytes: base64.decode(data) !! return Err(BrowserError{kind: "protocol"})
     Ok(bytes)
 }
 
@@ -1766,7 +1766,7 @@ priv cookie_string_value: fn(cookie: Dyn) -> String BrowserError! {
     value: browser_get(cookie, "value") ?? return Err(BrowserError{kind: "protocol"})
     kind: browser_text(value, "type") ?? ""
     if kind != "string" && kind != "base64" -> return Err(BrowserError{kind: "protocol"})
-    browser_string(value, "value")?
+    browser_string(value, "value")!
 }
 
 priv storage_name: fn(kind: String) -> String? Never! {
@@ -1776,7 +1776,7 @@ priv storage_name: fn(kind: String) -> String? Never! {
 }
 
 priv page_storage_call: fn(page: BrowserPage, function: String, arguments: ^^[Dyn]) -[Net, Time]> Dyn BrowserError! {
-    page_live(page)?
+    page_live(page)!
     target: obj([{key: "context", value: Dyn.Text(scope_id(page.__scope))}])
     browser_command(
         page.__browser,
@@ -1789,7 +1789,7 @@ priv page_storage_call: fn(page: BrowserPage, function: String, arguments: ^^[Dy
                 {key: "arguments", value: Dyn.Array(arguments)},
             ],
         ),
-    )?
+    )!
 }
 
 priv remote_string: fn(result: Dyn) -> String? BrowserError! {
@@ -1797,13 +1797,13 @@ priv remote_string: fn(result: Dyn) -> String? BrowserError! {
     kind: browser_text(value, "type") ?? ""
     if kind == "null" || kind == "undefined" -> return Ok(None)
     if kind != "string" -> return Err(BrowserError{kind: "protocol"})
-    found: browser_string(value, "value")?
+    found: browser_string(value, "value")!
     Ok(Val(found))
 }
 
 // A fixed caller expression evaluated in the page; its result stays out of the trace.
 priv page_evaluate_text: fn(page: BrowserPage, expression: String) -[Net, Time]> String BrowserError! {
-    page_live(page)?
+    page_live(page)!
     target: obj([{key: "context", value: Dyn.Text(scope_id(page.__scope))}])
     result: browser_command(
         page.__browser,
@@ -1816,8 +1816,8 @@ priv page_evaluate_text: fn(page: BrowserPage, expression: String) -[Net, Time]>
                 {key: "target", value: target},
             ],
         ),
-    )?
-    found: remote_string(result) ?? return Err(BrowserError{kind: "protocol"})
+    )!
+    found: remote_string(result) !! return Err(BrowserError{kind: "protocol"})
     Ok(found)
 }
 
@@ -1837,7 +1837,7 @@ priv trim_byte_end: fn(value: String, byte: U8) -> String Never! {
     loop end > 0 && raw[end - 1] == byte -> end -= 1
     ^out: [U8]{}
     loop index in 0..<end -> out.push(raw[index])
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv trim_byte_start: fn(value: String, byte: U8) -> String Never! {
@@ -1846,7 +1846,7 @@ priv trim_byte_start: fn(value: String, byte: U8) -> String Never! {
     loop start < raw.len() && raw[start] == byte -> start += 1
     ^out: [U8]{}
     loop index in start..<raw.len() -> out.push(raw[index])
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv css_attr_equals: fn(attr: String, value: String) -> String Never! {
@@ -1855,7 +1855,7 @@ priv css_attr_equals: fn(attr: String, value: String) -> String Never! {
         if b == (U8{92}) || b == (U8{34}) -> out.push(U8{92})
         out.push(b)
     }
-    escaped: String.from_bytes(out) ?? ""
+    escaped: String.from_bytes(out) !! ""
     "[{attr}=\"{escaped}\"]"
 }
 
@@ -1885,7 +1885,7 @@ priv locator_query: fn(locator: BrowserLocator, timeout_ms: Int) -[Net, Time]> S
     if scope_closed(locator.__page) || scope_closed(locator.__context) {
         return Err(BrowserError{kind: "closed"})
     }
-    wire: locator_wire(locator)?
+    wire: locator_wire(locator)!
     result: browser_command_with_timeout(
         locator.__browser,
         "browsingContext.locateNodes",
@@ -1897,11 +1897,11 @@ priv locator_query: fn(locator: BrowserLocator, timeout_ms: Int) -[Net, Time]> S
             ],
         ),
         timeout_ms,
-    )?
+    )!
     nodes: browser_get(result, "nodes") ?? return Err(BrowserError{kind: "protocol"})
     if nodes == .Array(items) {
         if items.len() == 0 -> return Ok(None)
-        found: browser_string(items[0], "sharedId")?
+        found: browser_string(items[0], "sharedId")!
         return Ok(Val(found))
     }
     Err(BrowserError{kind: "protocol"})
@@ -1917,7 +1917,7 @@ priv locator_pointer: fn(locator: BrowserLocator, shared_id: String, down_up: Bo
     }
     parameters: obj([{key: "pointerType", value: Dyn.Text("mouse")}])
     source: obj([{key: "type", value: Dyn.Text("pointer")}, {key: "id", value: Dyn.Text("mouse")}, {key: "parameters", value: parameters}, {key: "actions", value: Dyn.Array(actions)}])
-    browser_command(locator.__browser, "input.performActions", obj([{key: "context", value: Dyn.Text(scope_id(locator.__page))}, {key: "actions", value: Dyn.Array([Dyn]{source.move()})}]))?
+    browser_command(locator.__browser, "input.performActions", obj([{key: "context", value: Dyn.Text(scope_id(locator.__page))}, {key: "actions", value: Dyn.Array([Dyn]{source.move()})}]))!
     Ok()
 }
 
@@ -1982,26 +1982,26 @@ priv test_endpoint: fn(engine: String) -[Env]> String? BrowserError! {
 // events a report records. A failed page open closes the context and
 // browser it opened.
 begin_named: fn(config: BrowserTestConfig, test: String, engine: String, attempt: Int, source_path: String, line: Int, column: Int) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserTestFixture BrowserError! {
-    entry: locked(engine)?
-    if test_endpoint(engine)? == .Val(endpoint) {
-        return fixture_open(connect_profile(endpoint, profile(if entry.protocol.starts_with("bidi-") -> entry.protocol else -> "bidi-2025.5")?, config.timeout)?)?
+    entry: locked(engine)!
+    if test_endpoint(engine)! == .Val(endpoint) {
+        return fixture_open(connect_profile(endpoint, profile(if entry.protocol.starts_with("bidi-") -> entry.protocol else -> "bidi-2025.5")!, config.timeout)!)!
     }
-    fixture_open(launch(engine)?)?
+    fixture_open(launch(engine)!)!
 }
 
 priv fixture_open: fn(b: Browser) -[Net, Time]> BrowserTestFixture BrowserError! {
-    context: b.context()?
-    page: context.page() ?? {
+    context: b.context()!
+    page: context.page() !! {
         // The page's failure is the one reported; closing is best effort.
-        context.close() ?? ()
-        b.close() ?? ()
+        context.close() !! ()
+        b.close() !! ()
         return Err(err)
     }
     // An older profile or engine may lack an optional event; the queue
     // keeps the rest.
     loop event in
         ([String]{"log.entryAdded", "network.beforeRequestSent", "network.responseStarted", "network.fetchError", "browsingContext.consoleMessage"}) {
-        b.subscribe(event) ?? ()
+        b.subscribe(event) !! ()
     }
     Ok(BrowserTestFixture{__browser: b, __context: context, __page: page})
 }
@@ -2036,7 +2036,7 @@ run_case: fn(config: BrowserTestConfig, test: String, body: fn(BrowserPage) -[En
 priv run_attempt: fn(config: BrowserTestConfig, test: String, engine: String, attempt: Int, source: BrowserTestSource, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserTestAttempt Never! {
     started: time.instant()
     ^out: BrowserTestAttempt{test: test.copy(), engine: engine.copy(), attempt: attempt, passed: false, expected_failure: false, duration_ms: 0, source: source.copy(), actions: [BrowserTestAction]{}, snapshots: [BrowserTestSnapshot]{}, events: [BrowserTestEventFact]{}, artifacts: [BrowserTestArtifact]{}, trace: [String]{}, error: ""}
-    fixture: begin_named(config, test, engine, attempt, source.path, source.line, source.column) ?? {
+    fixture: begin_named(config, test, engine, attempt, source.path, source.line, source.column) !! {
         out.error = "{err}"
         out.duration_ms = started.elapsed_millis()
         return out
@@ -2049,9 +2049,9 @@ priv run_attempt: fn(config: BrowserTestConfig, test: String, engine: String, at
     out.duration_ms = started.elapsed_millis()
     if attempt_records(config, attempt) -> record_attempt(config, fixture, ^out)
     // The attempt's outcome is the one reported; closing is best effort.
-    fixture.__page.close() ?? ()
-    fixture.__context.close() ?? ()
-    fixture.__browser.close() ?? ()
+    fixture.__page.close() !! ()
+    fixture.__context.close() !! ()
+    fixture.__browser.close() !! ()
     out
 }
 
@@ -2133,7 +2133,7 @@ priv record_snapshot: fn(out: ^BrowserTestAttempt, kind: String, bytes: [U8], pa
 }
 
 fixture_source: fn(name: String, body: String) -> String BrowserError! {
-    generate_source(name, body, "")?
+    generate_source(name, body, "")!
 }
 
 generate_source: fn(name: String, body: String, base_url: String) -> String BrowserError! {
@@ -2280,7 +2280,7 @@ report_json: fn(report: BrowserTestReport) -> String Never! {
         ],
     )
     // The document holds no Float, so rendering cannot fail.
-    json.to_string_pretty(document) ?? ""
+    json.to_string_pretty(document) !! ""
 }
 
 report_text: fn(report: BrowserTestReport) -> String Never! {
@@ -2332,7 +2332,7 @@ report_html: fn(report: BrowserTestReport) -> String Never! {
         index += 1
     }
     push_str(^out, C_REPORT_HTML_TAIL)
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 write_report: fn(report: BrowserTestReport, path: String) -[FS]> BrowserError! {
@@ -2343,9 +2343,9 @@ write_report: fn(report: BrowserTestReport, path: String) -[FS]> BrowserError! {
         "html" -> report_html(report)
         else -> report_text(report)
     }
-    write_report_text(path, rendered)?
+    write_report_text(path, rendered)!
     if report.ui || report.reporter == "html" || report_traced(report) {
-        write_report_text(files.with_suffix(path, ".html"), report_html(report))?
+        write_report_text(files.with_suffix(path, ".html"), report_html(report))!
     }
     Ok()
 }
@@ -2360,7 +2360,7 @@ priv report_traced: fn(report: BrowserTestReport) -> Bool Never! {
 }
 
 priv write_report_text: fn(path: String, rendered: String) -[FS]> BrowserError! {
-    write_report_bytes(path, rendered.bytes())?
+    write_report_bytes(path, rendered.bytes())!
 }
 
 // Writes a report file or an attempt's payload, creating its folder.
@@ -2368,9 +2368,9 @@ priv write_report_bytes: fn(path: String, bytes: [U8]) -[FS]> BrowserError! {
     if bytes.len() > C_MAX_REPORT_BYTES -> return Err(BrowserError{kind: "protocol"})
     parent: files.dirname(path)
     if parent.len() > 0 {
-        files.create_dir_all(parent) ?? return Err(BrowserError{kind: "transport"})
+        files.create_dir_all(parent) !! return Err(BrowserError{kind: "transport"})
     }
-    files.write_bytes(path, bytes) ?? return Err(BrowserError{kind: "transport"})
+    files.write_bytes(path, bytes) !! return Err(BrowserError{kind: "transport"})
     Ok()
 }
 
@@ -2385,7 +2385,7 @@ server_start: fn(config: BrowserTestConfig) -[Exec, Net, Time, Time.Wait]> Brows
     if config.server_command.len() > 0 {
         ^spec: process.cmd(config.server_command).stdout(.Capture).stderr(.Capture)
         if config.server_cwd.len() > 0 -> spec = spec.cwd(config.server_cwd)
-        child: spec.spawn() ?? return Err(BrowserError{kind: "transport"})
+        child: spec.spawn() !! return Err(BrowserError{kind: "transport"})
         ^guard: server.__state.guard_edit()
         guard.value.child = Val(child)
     }
@@ -2430,11 +2430,11 @@ priv bounded_text: fn(value: String, limit: Int) -> String Never! {
     loop end > 0 && raw[end] >= 128 && raw[end] < 192 -> end -= 1
     ^out: [U8]{}
     loop index in 0..<end -> out.push(raw[index])
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 watch_changed: fn(path: String, last_modified_ms: Int) -[FS, Net]> Bool BrowserError! {
-    modified: files.getmtime(path) ?? return Ok(last_modified_ms >= 0)
+    modified: files.getmtime(path) !! return Ok(last_modified_ms >= 0)
     Ok(modified > last_modified_ms)
 }
 
@@ -2460,7 +2460,7 @@ priv source_name: fn(text: String) -> String Never! {
         } else { out.push(U8{95}) }
     }
     if out.len() == 0 -> return "generated_browser_test"
-    String.from_bytes(out) ?? "generated_browser_test"
+    String.from_bytes(out) !! "generated_browser_test"
 }
 
 priv esc_source: fn(text: String) -> String Never! {
@@ -2476,7 +2476,7 @@ priv esc_source: fn(text: String) -> String Never! {
             }
         }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv C_REPORT_HTML_HEAD: "<!doctype html><html><head><meta charset=\"utf-8\"><title>Jet browser tests</title><style>:root{{color-scheme:dark;font:14px system-ui,sans-serif;background:#10151d;color:#e7edf5}}body{{margin:0;padding:24px;max-width:1400px;margin-inline:auto}}header{{display:flex;gap:16px;align-items:end;justify-content:space-between;border-bottom:1px solid #344052;padding-bottom:16px}}input{{background:#171f2b;border:1px solid #40506a;color:inherit;padding:8px;border-radius:5px;min-width:260px}}main{{display:grid;grid-template-columns:minmax(220px,.8fr) minmax(0,2fr);gap:18px;margin-top:18px}}section{{border:1px solid #344052;border-radius:8px;background:#151c27;padding:14px;margin-bottom:12px}}.tree button{{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;padding:8px;border-radius:4px;cursor:pointer}}.tree button:hover,.tree button.active{{background:#26364b}}.pass{{color:#6ee7a8}}.fail{{color:#ff8e8e}}.muted{{color:#9aabc0}}pre{{white-space:pre-wrap;overflow:auto;background:#0d1118;border-radius:5px;padding:10px;font-size:12px}}.chip{{display:inline-block;border:1px solid #40506a;border-radius:999px;padding:2px 7px;margin:2px;font-size:12px}}@media(max-width:760px){{main{{display:block}}body{{padding:14px}}input{{min-width:0;width:100%}}}}</style></head><body><header><div><div class=\"muted\">Jet browser test viewer</div><h1 id=\"summary\">Loading</h1></div><label>Filter <input id=\"filter\" placeholder=\"test or engine\"></label></header><main><section class=\"tree\"><h2>Test tree</h2><div id=\"tree\"></div></section><section><div id=\"details\"><p class=\"muted\">Select a test.</p></div></section></main><script id=\"jet-browser-data\" type=\"application/json\">"
@@ -2484,8 +2484,8 @@ priv C_REPORT_HTML_HEAD: "<!doctype html><html><head><meta charset=\"utf-8\"><ti
 priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getElementById('jet-browser-data').textContent);\nconst tree=document.getElementById('tree'), details=document.getElementById('details'), filter=document.getElementById('filter');\nconst text=(tag,value,cls='')=>{{const e=document.createElement(tag);e.textContent=value??'';if(cls)e.className=cls;return e;}};\nconst allAttempts=c=>c.attempts||[];\nconst casePassed=c=>{{const last={{}};for(const a of allAttempts(c))last[a.engine]=a.passed;const runs=Object.values(last);return runs.length>0&&runs.every(p=>p);}};\nfunction renderTree(){{tree.replaceChildren();const q=filter.value.toLowerCase();for(const c of data.cases){{if(q&&!(`${{c.name}} ${{allAttempts(c).map(a=>a.engine).join(' ')}}`.toLowerCase().includes(q)))continue;const b=document.createElement('button');const ok=casePassed(c);b.append(text('span',c.selected?(ok?'PASS ':'FAIL '):'SKIP ','',c.selected?(ok?'pass':'fail'):'muted'),text('span',c.name));b.onclick=()=>renderDetails(c);tree.append(b);}}}}\nfunction renderDetails(c){{details.replaceChildren();details.append(text('h2',c.name));for(const a of allAttempts(c)){{const s=document.createElement('section');s.append(text('h3',`${{a.passed?'PASS':'FAIL'}} · ${{a.engine}} · attempt ${{a.attempt}}`,a.passed?'pass':'fail'));s.append(text('p',`Duration ${{a.durationMs}} ms · source ${{a.source.path}}:${{a.source.line}}:${{a.source.column}}`,'muted'));if(a.error)s.append(text('p',`Error: ${{a.error}}`,'fail'));const timeline=document.createElement('div');timeline.append(text('h4','Timeline'));for(const x of a.actions||[])timeline.append(text('span',`${{x.sequence}} ${{x.kind}} ${{x.fact}}`,'chip'));for(const x of a.trace||[])timeline.append(text('span',x,'chip'));s.append(timeline);const dom=document.createElement('div');dom.append(text('h4','DOM snapshots'));for(const x of a.snapshots||[])dom.append(text('p',`${{x.kind}}: ${{x.hash}} · ${{x.bytes}} bytes${{x.path?' · '+x.path:''}}`));s.append(dom);const source=document.createElement('div');source.append(text('h4','Source'));source.append(text('p',`${{a.source.path}}:${{a.source.line}}:${{a.source.column}}`));s.append(source);const logs=document.createElement('div');logs.append(text('h4','Logs / console'));for(const x of (a.events||[]).filter(x=>x.kind==='console'))logs.append(text('p',`${{x.requestMethod||'console'}} · ${{x.urlHash||''}}`));s.append(logs);const network=document.createElement('div');network.append(text('h4','Network'));for(const x of (a.events||[]).filter(x=>x.kind==='network'))network.append(text('p',`${{x.requestMethod||''}} · ${{x.urlHash||''}} · ${{x.statusCode}} · blocked=${{x.isBlocked}}`));s.append(network);const attachments=document.createElement('div');attachments.append(text('h4','Attachments'));for(const x of a.artifacts||[])attachments.append(text('p',`${{x.name}} · ${{x.path}} · ${{x.mime}} · ${{x.bytes}} bytes`));s.append(attachments);details.append(s);}}}}\nsummary.textContent=`${{data.summary}} · exit ${{data.exitCode}}`;filter.addEventListener('input',renderTree);renderTree();if(data.watch)setInterval(()=>location.reload(),1000);\n</script></body></html>"
 
 #Test("browser profiles keep exact version pins") {
-    current: profile("bidi-2025.5") ?? panic("current profile rejected")
-    previous: profile("bidi-2024.11") ?? panic("previous profile rejected")
+    current: profile("bidi-2025.5") !! panic("current profile rejected")
+    previous: profile("bidi-2024.11") !! panic("previous profile rejected")
     assert_eq(current.name, "bidi-2025.5")
     assert_eq(current.version, "2025.5")
     assert_eq(previous.version, "2024.11")
@@ -2501,8 +2501,8 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
 }
 
 #Test("browser timeout preserves both bounds and exact refusal text") {
-    minimum: timeout(1) ?? panic("minimum timeout rejected")
-    maximum: timeout(600000) ?? panic("maximum timeout rejected")
+    minimum: timeout(1) !! panic("minimum timeout rejected")
+    maximum: timeout(600000) !! panic("maximum timeout rejected")
     assert_eq(minimum.milliseconds, 1)
     assert_eq(maximum.milliseconds, 600000)
     loop invalid in ([Int]{-1, 0, 600001, 9223372036854775807}) {
@@ -2556,7 +2556,7 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
 
 #Test("a CDP event is queued as its Domain.event kind with redacted network facts") {
     wire: "{{\"type\":\"event\",\"method\":\"goog:cdp.Network.responseReceived\",\"params\":{{\"event\":\"Network.responseReceived\",\"session\":\"S1\",\"params\":{{\"requestId\":\"R7\",\"request\":{{\"method\":\"GET\",\"url\":\"https://example.test/app.js\"}},\"response\":{{\"status\":200}}}}}}}}"
-    value: json.parse(wire) ?? panic("the CDP event parses")
+    value: json.parse(wire) !! panic("the CDP event parses")
     event: cdp_event_facts(value, "goog:cdp.Network.responseReceived")
     assert_eq(event.kind(), "Network.responseReceived")
     assert_eq(event.request_id(), "R7")
@@ -2566,13 +2566,13 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
     assert_eq(event.frame_line(), -1)
     assert_eq(event.frame_function_hash(), "")
     assert_eq(event.source_map_url_hash(), "")
-    bare: cdp_event_facts(json.parse("{{\"type\":\"event\",\"method\":\"goog:cdp.Debugger.paused\"}}") ?? panic("the bare event parses"), "goog:cdp.Debugger.paused")
+    bare: cdp_event_facts(json.parse("{{\"type\":\"event\",\"method\":\"goog:cdp.Debugger.paused\"}}") !! panic("the bare event parses"), "goog:cdp.Debugger.paused")
     assert_eq("{bare.kind()} {bare.request_id()} {bare.status_code()} {bare.frame_line()} {bare.frame_column()} {bare.frame_function_hash()}", "Debugger.paused  0 -1 -1 ")
 }
 
 #Test("a CDP debugger event keeps its top frame and script facts as hashes and its session in Core") {
     paused_wire: "{{\"type\":\"event\",\"method\":\"goog:cdp.Debugger.paused\",\"params\":{{\"event\":\"Debugger.paused\",\"session\":\"S1\",\"params\":{{\"reason\":\"other\",\"hitBreakpoints\":[\"1:41:0:https://app.example/main.js\"],\"callFrames\":[{{\"callFrameId\":\"F0\",\"functionName\":\"render\",\"location\":{{\"scriptId\":\"42\",\"lineNumber\":41,\"columnNumber\":7}},\"url\":\"https://app.example/main.js\",\"scopeChain\":[],\"this\":{{\"type\":\"undefined\"}}}},{{\"callFrameId\":\"F1\",\"functionName\":\"\",\"location\":{{\"scriptId\":\"42\",\"lineNumber\":90,\"columnNumber\":0}},\"url\":\"https://app.example/main.js\",\"scopeChain\":[],\"this\":{{\"type\":\"undefined\"}}}}]}}}}}}"
-    paused: cdp_event_facts(json.parse(paused_wire) ?? panic("the paused event parses"), "goog:cdp.Debugger.paused")
+    paused: cdp_event_facts(json.parse(paused_wire) !! panic("the paused event parses"), "goog:cdp.Debugger.paused")
     assert_eq(paused.kind(), "Debugger.paused")
     assert_eq(paused.frame_line(), 41)
     assert_eq(paused.frame_column(), 7)
@@ -2580,18 +2580,18 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
     assert_eq(paused.__session, "S1")
     assert_eq(paused.url_hash(), "")
     anonymous_wire: "{{\"type\":\"event\",\"method\":\"goog:cdp.Debugger.paused\",\"params\":{{\"event\":\"Debugger.paused\",\"session\":\"S2\",\"params\":{{\"reason\":\"other\",\"callFrames\":[{{\"callFrameId\":\"F0\",\"functionName\":\"\",\"location\":{{\"scriptId\":\"7\",\"lineNumber\":0}}}}]}}}}}}"
-    anonymous: cdp_event_facts(json.parse(anonymous_wire) ?? panic("the anonymous paused event parses"), "goog:cdp.Debugger.paused")
+    anonymous: cdp_event_facts(json.parse(anonymous_wire) !! panic("the anonymous paused event parses"), "goog:cdp.Debugger.paused")
     assert_eq("{anonymous.frame_line()} {anonymous.frame_column()} {anonymous.frame_function_hash()} {anonymous.__session}", "0 -1 {fact_hash("")} S2")
     parsed_wire: "{{\"type\":\"event\",\"method\":\"goog:cdp.Debugger.scriptParsed\",\"params\":{{\"event\":\"Debugger.scriptParsed\",\"session\":\"S1\",\"params\":{{\"scriptId\":\"42\",\"url\":\"https://app.example/main.js\",\"startLine\":0,\"startColumn\":0,\"endLine\":120,\"endColumn\":0,\"executionContextId\":1,\"hash\":\"abc\",\"sourceMapURL\":\"main.js.map\"}}}}}}"
-    parsed: cdp_event_facts(json.parse(parsed_wire) ?? panic("the scriptParsed event parses"), "goog:cdp.Debugger.scriptParsed")
+    parsed: cdp_event_facts(json.parse(parsed_wire) !! panic("the scriptParsed event parses"), "goog:cdp.Debugger.scriptParsed")
     assert_eq(parsed.kind(), "Debugger.scriptParsed")
     assert_eq(parsed.url_hash(), fact_hash("https://app.example/main.js"))
     assert_eq(parsed.source_map_url_hash(), fact_hash("main.js.map"))
     assert_eq("{parsed.frame_line()} {parsed.frame_column()} {parsed.frame_function_hash()}", "-1 -1 ")
     mapless_wire: "{{\"type\":\"event\",\"method\":\"goog:cdp.Debugger.scriptParsed\",\"params\":{{\"event\":\"Debugger.scriptParsed\",\"session\":\"S1\",\"params\":{{\"scriptId\":\"43\",\"url\":\"\",\"sourceMapURL\":\"\"}}}}}}"
-    mapless: cdp_event_facts(json.parse(mapless_wire) ?? panic("the mapless scriptParsed event parses"), "goog:cdp.Debugger.scriptParsed")
+    mapless: cdp_event_facts(json.parse(mapless_wire) !! panic("the mapless scriptParsed event parses"), "goog:cdp.Debugger.scriptParsed")
     assert_eq("{mapless.url_hash()} {mapless.source_map_url_hash()}", "{fact_hash("")} ")
-    bidi: event_facts(json.parse("{{\"type\":\"event\",\"method\":\"log.entryAdded\",\"params\":{{\"text\":\"x\"}}}}") ?? panic("the BiDi event parses"), "log.entryAdded")
+    bidi: event_facts(json.parse("{{\"type\":\"event\",\"method\":\"log.entryAdded\",\"params\":{{\"text\":\"x\"}}}}") !! panic("the BiDi event parses"), "log.entryAdded")
     assert_eq(bidi.__session, "")
     assert_eq(fact_hash(""), "cbf29ce484222325")
     assert_eq(fact_hash("a"), "af63dc4c8601ec8c")
@@ -2652,8 +2652,8 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
 }
 
 #Test("run_case runs each engine in order, retries a failed attempt, and skips a test the filter leaves out") {
-    root: files.temp_dir("jet-browser-run-") ?? panic("a temporary project root: {err}")
-    ^config: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{}) ?? panic("the default config: {err}")
+    root: files.temp_dir("jet-browser-run-") !! panic("a temporary project root: {err}")
+    ^config: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{}) !! panic("the default config: {err}")
     // Engines no lock can pin fail before any browser starts.
     config.engines = [String]{"lynx", "mosaic"}
     config.retries = 1
@@ -2701,7 +2701,7 @@ priv parse_i64: fn(value: String) -> Int? Never! {
 }
 
 priv config_value: fn(root: String, key: String) -[FS]> String? Never! {
-    raw: files.read(files.join(root, "browser-tests.conf")) ?? return None
+    raw: files.read(files.join(root, "browser-tests.conf")) !! return None
     loop line in parse.split(raw, "\n") {
         pair: parse.split_once(text.trim(line), "=")
         if pair.found && parse.lower(text.trim(pair.head)) == parse.lower(key) {
@@ -2715,7 +2715,7 @@ priv env_value: fn(env: [{name: [U8], value: [U8]}], variable: String) -> String
     key: variable.bytes()
     loop entry in env {
         if entry.name == key {
-            text: String.from_bytes(entry.value) ?? return None
+            text: String.from_bytes(entry.value) !! return None
             return Val(text)
         }
     }
@@ -2753,7 +2753,7 @@ priv test_engines: fn(raw: String) -> [String] BrowserError! {
             token.push(bytes[i])
             skip
         }
-        value: parse.lower(text.trim(String.from_bytes(token) ?? ""))
+        value: parse.lower(text.trim(String.from_bytes(token) !! ""))
         token = [U8]{}
         if value == "" -> skip
         if value != "chromium" && value != "firefox" && value != "webkit" {
@@ -2783,22 +2783,22 @@ priv split_command: fn(raw: String) -> [String] Never! {
             if b == quote -> quote = U8{0} else { value.push(b) }
         } else if b == (U8{39}) || b == (U8{34}) { quote = b } else if ascii_space(b) {
             if value.len() > 0 {
-                command.push(String.from_bytes(value) ?? "")
+                command.push(String.from_bytes(value) !! "")
                 value = [U8]{}
             }
         } else { value.push(b) }
     }
-    if value.len() > 0 -> command.push(String.from_bytes(value) ?? "")
+    if value.len() > 0 -> command.push(String.from_bytes(value) !! "")
     command
 }
 
 priv config_from_snapshot: fn(root: String, env: [{name: [U8], value: [U8]}]) -[FS]> BrowserTestConfig BrowserError! {
     browsers: env_value(env, "JET_TEST_BROWSERS") ?? setting(root, env, "JET_TEST_BROWSER", "browsers") ?? "chromium"
-    engines: test_engines(browsers)?
+    engines: test_engines(browsers)!
     retries: parse_i64(setting(root, env, "JET_TEST_RETRIES", "retries") ?? "") ?? 0
     if retries < 0 || retries > 5 -> return Err(BrowserError{kind: "protocol"})
     timeout_ms: parse_i64(setting(root, env, "JET_TEST_TIMEOUT_MS", "timeout-ms") ?? "") ?? 30000
-    validated_timeout: timeout(timeout_ms)?
+    validated_timeout: timeout(timeout_ms)!
     reporter: parse.lower(setting(root, env, "JET_TEST_REPORTER", "reporter") ?? "text")
     if reporter != "text" && reporter != "json" && reporter != "html" {
         return Err(BrowserError{kind: "protocol"})
@@ -2885,7 +2885,7 @@ priv strip_quotes: fn(raw: String) -> String Never! {
     loop end > start && bytes[end - 1] == (U8{34}) -> end -= 1
     ^out: [U8]{}
     loop i in start..<end -> out.push(bytes[i])
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 #Test("browser configuration helpers preserve Rust numeric and command rules") {
@@ -2941,7 +2941,7 @@ priv strip_quotes: fn(raw: String) -> String Never! {
             {key: "capabilities", value: caps},
         },
     )
-    assert_eq(browser_session_cdp(session) ?? panic("duplicate cdp session reads"), false)
+    assert_eq(browser_session_cdp(session) !! panic("duplicate cdp session reads"), false)
     typed_text: tree.typed_string("typed")
     typed_session: tree.object_from_entries(
         [{key: String, value: Dyn}]{
@@ -2949,7 +2949,7 @@ priv strip_quotes: fn(raw: String) -> String Never! {
             {key: "capabilities", value: tree.object_from_entries([{key: String, value: Dyn}]{})},
         },
     )
-    assert_eq(browser_session_cdp(typed_session) ?? panic("typed session reads"), false)
+    assert_eq(browser_session_cdp(typed_session) !! panic("typed session reads"), false)
     if browser_session_cdp(Dyn.Null) == {
         .Ok(_) -> { panic("non-object session accepted") }
         .Err(error) -> assert_eq(error.kind, "protocol")

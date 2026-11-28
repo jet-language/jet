@@ -57,16 +57,16 @@ JET_CLI_TEST_CORPUS_SETTINGS: [String]{"jobs", "memory", "allow_shrink", "diagno
 // BuildTests.jet). Empty, with no child, when test.jet makes no such call
 // (pkg_test_sets_settings). Err is why the layer can't be read.
 jet_cli_test_code_layer: fn(root: String) -[FS, Env, Exec]> [TestSetting] TestSettingError! {
-    source: cli_files.read(jet_cli_rooted_join(root, TEST_CODE_SUITES_FILE)) ?? return Ok([TestSetting]{})
+    source: cli_files.read(jet_cli_rooted_join(root, TEST_CODE_SUITES_FILE)) !! return Ok([TestSetting]{})
     if !pkg_test_sets_settings(source) -> return Ok([TestSetting]{})
-    scratch: cli_files.temp_dir("jet-test-plan") ?? return Err(TestSettingError{message: "couldn't create a scratch directory for the plan step: {err}"})
+    scratch: cli_files.temp_dir("jet-test-plan") !! return Err(TestSettingError{message: "couldn't create a scratch directory for the plan step: {err}"})
     plan: jet_cli_rooted_join(scratch.path, "settings")
-    ran: cli_process.cmd([String]{cli_sys.executable(), "test", root.copy()}).env(TEST_SETTINGS_PLAN_ENV, plan).stdout(.Capture).stderr(.Capture).run() ?? return Err(TestSettingError{message: "couldn't run the plan step `jet test {root}`: {err}"})
+    ran: cli_process.cmd([String]{cli_sys.executable(), "test", root.copy()}).env(TEST_SETTINGS_PLAN_ENV, plan).stdout(.Capture).stderr(.Capture).run() !! return Err(TestSettingError{message: "couldn't run the plan step `jet test {root}`: {err}"})
     if !ran.success {
         return Err(TestSettingError{message: "The plan step that runs test.jet's `test: fn` stopped (exit code {ran.code}):\n{ran.errors.trim_end()}"})
     }
-    text: cli_files.read(plan) ?? ""
-    test_settings_parse_lines(text, "fn test")?
+    text: cli_files.read(plan) !! ""
+    test_settings_parse_lines(text, "fn test")!
 }
 
 // A `test: fn` layer that can't be read, as its refusal.
@@ -78,7 +78,7 @@ jet_cli_test_code_refusal: fn(what: String, color: Bool) -> JetCLIPlan Never! {
 // (TEST_SETTINGS_ENV), none in a run nothing started.
 jet_cli_test_inherited_settings: fn() -[Env]> [TestSetting] TestSettingError! {
     lines: cli_sys.get(TEST_SETTINGS_ENV) ?? return Ok([TestSetting]{})
-    test_settings_parse_lines(lines, JET_CLI_TEST_FLAG_LAYER)?
+    test_settings_parse_lines(lines, JET_CLI_TEST_FLAG_LAYER)!
 }
 
 // The layer that wrote row `name`, "" when none did.
@@ -125,11 +125,11 @@ jet_cli_test_settings_refusal: fn(settings: [TestSetting], corpus: Bool, color: 
         return Val(jet_cli_fail("E2104", "`{name}` ({jet_cli_test_setting_source(settings, name)}) steers the generated grade, and this run has no `grade`", jet_cli_why("E2104"), "add `--grade=generated`, or drop `{test_setting_flag(name)}`", color, JET_DRIVER_EXIT_USAGE))
     }
     if test_settings_get(settings, "cases") == .Val(list) {
-        _: cli_files.read(list) ?? return Val(jet_cli_fail("E2104", "the `cases` file `{list}` ({jet_cli_test_setting_source(settings, "cases")}) can't be read: {err}", jet_cli_why("E2104"), "name a file that lists one test name or corpus row id per line", color, JET_DRIVER_EXIT_USER_ERROR))
+        _: cli_files.read(list) !! return Val(jet_cli_fail("E2104", "the `cases` file `{list}` ({jet_cli_test_setting_source(settings, "cases")}) can't be read: {err}", jet_cli_why("E2104"), "name a file that lists one test name or corpus row id per line", color, JET_DRIVER_EXIT_USER_ERROR))
     }
     if !test_settings_on(settings, "list") && test_settings_get(settings, "results") == .Val(path) {
         existed: cli_files.exists(path)
-        cli_files.write(path, "") ?? return Val(jet_cli_fail("E2104", "the `results` file `{path}` ({jet_cli_test_setting_source(settings, "results")}) can't be written: {err}", jet_cli_why("E2104"), "name a file in a writable directory", color, JET_DRIVER_EXIT_USER_ERROR))
+        cli_files.write(path, "") !! return Val(jet_cli_fail("E2104", "the `results` file `{path}` ({jet_cli_test_setting_source(settings, "results")}) can't be written: {err}", jet_cli_why("E2104"), "name a file in a writable directory", color, JET_DRIVER_EXIT_USER_ERROR))
         if !existed {
             cli_files.remove(path).drop("the probe only shows the file can be written; the run writes it")
         }
@@ -263,7 +263,7 @@ jet_cli_test_runs_results_write: fn(path: String, scratch: String, names: [Strin
             problems = "{problems}jet test: run `{names[index]}`: no test ran, so `results` holds none of its rows\n"
             skip
         }
-        report: evidence_report_read(report_path) ?? {
+        report: evidence_report_read(report_path) !! {
             problems = "{problems}jet test: run `{names[index]}`: couldn't read its test evidence: {err.message}\n"
             skip
         }
@@ -293,7 +293,7 @@ jet_cli_test_runs_report_write: fn(path: String, scratch: String, names: [String
             problems = "{problems}jet test: run `{name}`: no test ran, so the handed-on evidence holds none of its records\n"
             skip
         }
-        report: evidence_report_read(report_path) ?? {
+        report: evidence_report_read(report_path) !! {
             problems = "{problems}jet test: run `{name}`: couldn't read its test evidence: {err.message}\n"
             skip
         }
@@ -302,8 +302,8 @@ jet_cli_test_runs_report_write: fn(path: String, scratch: String, names: [String
     }
     if records.len() == 0 -> return problems
     report_id: records[0].identity.report_id.copy()
-    merged: evidence_report_try_from_records(report_id, records, derivations) ?? return "{problems}jet test: couldn't merge the runs' test evidence: {evidence_merge_error_text(err)}\n"
-    evidence_report_write(merged, path) ?? return "{problems}jet test: couldn't hand on the runs' test evidence: {err.message}\n"
+    merged: evidence_report_try_from_records(report_id, records, derivations) !! return "{problems}jet test: couldn't merge the runs' test evidence: {evidence_merge_error_text(err)}\n"
+    evidence_report_write(merged, path) !! return "{problems}jet test: couldn't hand on the runs' test evidence: {err.message}\n"
     problems
 }
 
@@ -373,8 +373,8 @@ jet_cli_test_record_results: fn(records: [EvidenceRecord], suite: String, tier: 
 // `results`, whose rows come from `suites` and were made by the compiler
 // `jet`; the problem when it can't.
 jet_cli_test_results_write: fn(path: String, results: [KitCaseResult], suites: [String], jet: String) -[FS]> String? Never! {
-    document: kit_report_document(jet, results, suites) ?? return Val("couldn't encode the `results` document: {err}")
-    cli_files.write(path, document) ?? return Val("couldn't write the `results` file `{path}`: {err}")
+    document: kit_report_document(jet, results, suites) !! return Val("couldn't encode the `results` document: {err}")
+    cli_files.write(path, document) !! return Val("couldn't write the `results` file `{path}`: {err}")
     None
 }
 

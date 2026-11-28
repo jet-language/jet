@@ -56,7 +56,7 @@ usage: fn() -[Exec, IO]> Never {
 // `fallback`; an empty value is unset. A file sys.env_file refuses leaves the
 // environment's.
 root: fn(name: String, fallback: String) -[Env, FS]> String Never! {
-    vars: sys.env_file("{sys.config_dir() ?? ""}/jet/env") ?? sys.environment()
+    vars: sys.env_file("{sys.config_dir() ?? ""}/jet/env") !! sys.environment()
     value: vars.get(name) ?? ""
     if value != "" -> value.copy() else -> fallback.copy()
 }
@@ -81,17 +81,17 @@ Lane: struct {
 // the job's, 128+N for a signal, 124 for a timeout.
 run_in_lane: fn(lane: Lane, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
     loop path in lane.slots {
-        files.create_dir_all(files.dirname(path)) ?? return lane_error(lane, "cannot create {files.dirname(path)}: {err}")
-        files.append_all(path, "") ?? return lane_error(lane, "cannot open slot {path}: {err}")
+        files.create_dir_all(files.dirname(path)) !! return lane_error(lane, "cannot create {files.dirname(path)}: {err}")
+        files.append_all(path, "") !! return lane_error(lane, "cannot open slot {path}: {err}")
     }
-    sys.set_core_file_limit(Val(0), None) ?? ()
+    sys.set_core_file_limit(Val(0), None) !! ()
     // Failed transient scopes linger and collide with reused PIDs ("already loaded").
     if user_scopes() {
         process.cmd([String]{"systemctl", "--user", "reset-failed"}).run().drop("clearing failed scopes is best effort")
     }
     loop {
         loop path in lane.slots {
-            held: files.try_lock(path) ?? skip
+            held: files.try_lock(path) !! skip
             return run_job(lane, argv, held)
         }
         time.sleep(time.duration_ms(lane.wait_ms))
@@ -135,7 +135,7 @@ run_job: fn(lane: Lane, argv: [String], _slot: FileLock) -[Env, Exec, FS, Time, 
     }
     if lane.timeout_s == .Val(seconds) -> spec = spec.timeout(time.duration_seconds(seconds))
     loop pair in lane.env -> spec = spec.env(pair.name, pair.value)
-    results: process.run_all([ProcessSpec]{spec}, 1) ?? return refuse("{lane.name}: {argv[0]} could not start: {err}", 127)
+    results: process.run_all([ProcessSpec]{spec}, 1) !! return refuse("{lane.name}: {argv[0]} could not start: {err}", 127)
     if results[0] == {
         .Ok(receipt) -> job_code(receipt)
         .Err(error) -> if error == {
@@ -279,7 +279,7 @@ proc_field_kb: fn(text: String, key: String) -> Int? Never! {
 }
 
 meminfo_available_kb: fn() -[FS]> Int? Never! {
-    proc_field_kb(files.read("/proc/meminfo") ?? return None, "MemAvailable:")
+    proc_field_kb(files.read("/proc/meminfo") !! return None, "MemAvailable:")
 }
 
 // A /proc command line with its NUL separators as spaces.
@@ -294,13 +294,13 @@ cmdline_text: fn(raw: [U8]) -> String Never! {
 // The largest-RSS eligible process, from /proc.
 largest_victim: fn() -[FS]> Victim? Never! {
     ^best: [Victim]{}
-    entries: files.list_dir("/proc") ?? return None
+    entries: files.list_dir("/proc") !! return None
     loop entry in entries {
         pid: digits_value(entry.name) ?? skip
-        comm: (files.read("/proc/{pid}/comm") ?? skip).trim()
-        cmdline: cmdline_text(files.read_bytes("/proc/{pid}/cmdline") ?? [U8]{})
+        comm: (files.read("/proc/{pid}/comm") !! skip).trim()
+        cmdline: cmdline_text(files.read_bytes("/proc/{pid}/cmdline") !! [U8]{})
         if !eligible(comm, cmdline) -> skip
-        rss: proc_field_kb(files.read("/proc/{pid}/status") ?? skip, "VmRSS:") ?? 0
+        rss: proc_field_kb(files.read("/proc/{pid}/status") !! skip, "VmRSS:") ?? 0
         if best.len() > 0 && best[0].rss_kb >= rss -> skip
         best = [Victim]{Victim{pid: pid, rss_kb: rss, comm: comm}}
     }
@@ -322,10 +322,10 @@ guard: fn() -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
                     #Unsafe("the guard signals only compiler, build and test jobs of this user, chosen by name from /proc") {
                         sys.kill(victim.pid, 9).drop("the victim may exit before its signal")
                     }
-                    files.append_all(log, "{stamp()} avail={available}kB killed pid={victim.pid} rss={victim.rss_kb}kB comm={victim.comm}\n") ?? ()
+                    files.append_all(log, "{stamp()} avail={available}kB killed pid={victim.pid} rss={victim.rss_kb}kB comm={victim.comm}\n") !! ()
                 }
                 .None -> {
-                    files.append_all(log, "{stamp()} avail={available}kB no eligible victim\n") ?? ()
+                    files.append_all(log, "{stamp()} avail={available}kB no eligible victim\n") !! ()
                 }
             }
             time.sleep(5s)
@@ -364,13 +364,13 @@ guard: fn() -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
 }
 
 #Test("a job's exit code is its own, 128+N for a signal and 124 for a timeout") {
-    ok: process.cmd([String]{"false"}).run() ?? panic("false: {err}")
+    ok: process.cmd([String]{"false"}).run() !! panic("false: {err}")
     assert_eq(job_code(ok), 1)
-    child: process.cmd([String]{"sleep", "30"}).spawn() ?? panic("sleep: {err}")
-    child.terminate() ?? panic("terminate: {err}")
-    killed: child.wait() ?? panic("wait: {err}")
+    child: process.cmd([String]{"sleep", "30"}).spawn() !! panic("sleep: {err}")
+    child.terminate() !! panic("terminate: {err}")
+    killed: child.wait() !! panic("wait: {err}")
     assert_eq(job_code(killed), 143)
-    slow: process.cmd([String]{"sleep", "5"}).timeout(100ms).run() ?? panic("sleep: {err}")
+    slow: process.cmd([String]{"sleep", "5"}).timeout(100ms).run() !! panic("sleep: {err}")
     assert_eq(job_code(slow), 124)
 }
 

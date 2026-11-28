@@ -69,10 +69,10 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
     }
     listed: items_at(tool, "cases")
     if listed.len() == 0 -> issues.push("tool.cases is empty")
-    entry_bytes: files.read_bytes(files.join(dir, "entry.json")) ?? return Err("{err}")
+    entry_bytes: files.read_bytes(files.join(dir, "entry.json")) !! return Err("{err}")
     ^provenance: Dyn.object()
     provenance["entry_json_sha256"] = Dyn.Text(crypto.sha256(entry_bytes).hex())
-    provenance["corpus_tree_sha256"] = Dyn.Text(tree_sha256(dir) ?? return Err("{err}"))
+    provenance["corpus_tree_sha256"] = Dyn.Text(tree_sha256(dir) !! return Err("{err}"))
     ^out: Dyn.object()
     put_present(^out, "name", value_at(entry, "name"))
     out["original"] = dyn_at(tool, "original")
@@ -88,7 +88,7 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
     fixtures: if dyn_at(tool, "fixtures") == .Text(path) -> path_joined(dir, path) else -> ""
     ^inner: [EnvSetting]{}
     if jet_bin.contains("/") {
-        named: files.resolve(jet_bin) ?? jet_bin.copy()
+        named: files.resolve(jet_bin) !! jet_bin.copy()
         inner.push(EnvSetting{name: "PATH", value: "{files.dirname(named)}:{sys.get("PATH") ?? ""}"})
         inner.push(EnvSetting{name: "JET", value: named})
     }
@@ -104,7 +104,7 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
         expected_value: dyn_at(item, "expected")
         expected_name: if expected_value == .Null -> "" else -> js_text(expected_value)
         expected_path: path_joined(dir, expected_name)
-        expected: if files.exists(expected_path) -> Val(files.read_bytes(expected_path) ?? return Err("{err}")) else -> None
+        expected: if files.exists(expected_path) -> Val(files.read_bytes(expected_path) !! return Err("{err}")) else -> None
         case: ToolCase{
             args: if dyn_at(item, "args") == .Array(list) -> list.map(fn(arg) { js_text(arg) }) else -> [String]{},
             env: inner.concat(settings),
@@ -124,7 +124,7 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
         loop side in 0..<2 {
             label: TOOL_SIDES[side]
             cwd: files.join(work_dir, "case-{index + 1}-{label}")
-            reason: if expected == None -> "expected output `{expected_name}` does not exist" else -> run_side(env_runner, case, programs[side], dir, cwd, fixtures, jet_bin, timeout_ms)?
+            reason: if expected == None -> "expected output `{expected_name}` does not exist" else -> run_side(env_runner, case, programs[side], dir, cwd, fixtures, jet_bin, timeout_ms)!
             ^verdict: Dyn.object()
             verdict["status"] = Dyn.Text(if reason == "" -> "pass" else -> "fail")
             if reason != "" {
@@ -147,9 +147,9 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
 // or "" when it passes.
 run_side: fn(env_runner: String, case: ToolCase, command: [String], dir: String, cwd: String, fixtures: String, jet_bin: String, timeout_ms: Int) -> String Err! {
     files.remove_all(cwd).drop("a case directory that is absent is already clean")
-    files.create_dir_all(cwd) ?? return Err("{err}")
+    files.create_dir_all(cwd) !! return Err("{err}")
     if fixtures != "" {
-        copied: process.cmd(["cp", "-a", "{fixtures}/.", cwd.copy()]).run() ?? return Err("{err}")
+        copied: process.cmd(["cp", "-a", "{fixtures}/.", cwd.copy()]).run() !! return Err("{err}")
         if copied.code != 0 -> return Err("the fixtures cannot be copied: {copied.errors.trim()}")
     }
     run: run_tool_command(env_runner, cwd, command.concat(case.args), case.env, timeout_ms)
@@ -158,7 +158,7 @@ run_side: fn(env_runner: String, case: ToolCase, command: [String], dir: String,
     }
     if case.check == "" -> return Ok(byte_mismatch(case.expected, run.stdout.bytes()))
     printed: "{cwd}.stdout"
-    files.write(printed, run.stdout) ?? return Err("{err}")
+    files.write(printed, run.stdout) !! return Err("{err}")
     checked: run_tool_command(env_runner, cwd, [jet_bin.copy(), path_joined(dir, case.check), printed.copy()], case.env, timeout_ms)
     files.remove(printed).drop("the printed output is scratch")
     if checked.code != 0 {
@@ -173,7 +173,7 @@ run_side: fn(env_runner: String, case: ToolCase, command: [String], dir: String,
 run_tool_command: fn(env_runner: String, cwd: String, command: [String], env: [EnvSetting], timeout_ms: Int) -> ToolRun {
     ^spec: process.cmd([env_runner].concat(command)).cwd(cwd).timeout(time.duration_ms(timeout_ms))
     loop setting in env -> spec = spec.env(setting.name, setting.value)
-    receipt: spec.run() ?? return ToolRun{code: 127, stdout: "", stderr: "{err}"}
+    receipt: spec.run() !! return ToolRun{code: 127, stdout: "", stderr: "{err}"}
     if receipt.timed_out {
         return ToolRun{code: 124, stdout: receipt.output, stderr: "timeout after {seconds_text(timeout_ms)}s"}
     }
@@ -183,7 +183,7 @@ run_tool_command: fn(env_runner: String, cwd: String, command: [String], env: [E
 // How long a run may take, in milliseconds: $JET_GAUNTLET_TIMEOUT_MS when it
 // is a positive whole number, else 300 seconds.
 tool_timeout_ms: fn() -> Int {
-    value: Int.parse(sys.get("JET_GAUNTLET_TIMEOUT_MS") ?? "") ?? return TOOL_TIMEOUT_MS
+    value: Int.parse(sys.get("JET_GAUNTLET_TIMEOUT_MS") ?? "") !! return TOOL_TIMEOUT_MS
     if value > 0 -> value else -> TOOL_TIMEOUT_MS
 }
 
@@ -229,23 +229,23 @@ shown_bytes: fn(bytes: [U8], at: Int) -> String {
 // are left out and not followed.
 tree_sha256: fn(root: String) -[FS]> String IOError! {
     ^hasher: crypto.Hasher.new()
-    hash_tree(^hasher, root, "")?
+    hash_tree(^hasher, root, "")!
     Ok(hasher.digest())
 }
 
 hash_tree: fn(hasher: ^crypto.Hasher, dir: String, relative: String) IOError! {
-    ^names: files.list_dir(dir)?.map(fn(item) { item.name.copy() })
+    ^names: files.list_dir(dir)!.map(fn(item) { item.name.copy() })
     names.sort()
     loop name in names {
         full: files.join(dir, name)
         below: if relative == "" -> name.copy() else -> "{relative}/{name}"
         if {
             files.is_symlink(full) -> {}
-            files.is_dir(full) -> hash_tree(^hasher, full, below)?
+            files.is_dir(full) -> hash_tree(^hasher, full, below)!
             files.is_file(full) -> {
                 hasher.update(below.bytes())
                 hasher.update([U8{0}])
-                hasher.update(files.read_bytes(full)?)
+                hasher.update(files.read_bytes(full)!)
                 hasher.update([U8{0}])
             }
             else -> {}
@@ -271,15 +271,15 @@ hash_tree: fn(hasher: ^crypto.Hasher, dir: String, relative: String) IOError! {
 }
 
 #Test("a tree digest covers each file path and its bytes, in name order") {
-    dir: files.mkdtemp("tool-cases-") ?? panic("{err}")
-    files.create_dir_all(files.join(dir, "b")) ?? panic("{err}")
-    files.write(files.join(dir, "b/x"), "x") ?? panic("{err}")
-    files.write(files.join(dir, "a"), "a") ?? panic("{err}")
+    dir: files.mkdtemp("tool-cases-") !! panic("{err}")
+    files.create_dir_all(files.join(dir, "b")) !! panic("{err}")
+    files.write(files.join(dir, "b/x"), "x") !! panic("{err}")
+    files.write(files.join(dir, "a"), "a") !! panic("{err}")
     ^want: crypto.Hasher.new()
     loop part in ["a", "a", "b/x", "x"] {
         want.update(part.bytes())
         want.update([U8{0}])
     }
-    assert_eq(tree_sha256(dir) ?? panic("{err}"), want.digest())
-    files.remove_all(dir)?
+    assert_eq(tree_sha256(dir) !! panic("{err}"), want.digest())
+    files.remove_all(dir)!
 }

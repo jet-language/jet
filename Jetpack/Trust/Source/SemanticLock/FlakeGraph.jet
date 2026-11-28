@@ -24,7 +24,7 @@ FlakeGraph: struct {
     // it. Arbitrary Nix expressions stay inside the private compatibility
     // boundary; they surface as unsupported facts, never as opaque Jet data.
     parse: fn(source: String, text: String) -> FlakeGraph TrustError! {
-        FlakeGraph.parse_with_lock(source, text, None, true)?
+        FlakeGraph.parse_with_lock(source, text, None, true)!
     }
 
     // `flake.nix` text plus, when present, its sibling `flake.lock` text.
@@ -80,11 +80,11 @@ FlakeGraph: struct {
             unsupported: unsupported,
         }
         if lock_text == {
-            .Val(lock) -> { graph.apply_flake_lock(lock)? }
+            .Val(lock) -> { graph.apply_flake_lock(lock)! }
             .None -> {}
         }
-        graph.propagate_follows()?
-        if validate -> graph.validate()?
+        graph.propagate_follows()!
+        if validate -> graph.validate()!
         Ok(graph)
     }
 
@@ -93,11 +93,11 @@ FlakeGraph: struct {
     // it is the sole identity source for this graph.
     from_semantic_lock: fn(source: String, lock: SemanticLockFile) -> FlakeGraph TrustError! {
         locked_source: trust_flake_lock_source(lock, source)
-        inputs: trust_flake_lock_inputs(lock, locked_source)?
-        lock_nodes: trust_flake_lock_nodes(lock)?
-        registries: trust_flake_lock_registries(lock)?
-        outputs: trust_flake_lock_outputs(lock, locked_source)?
-        composition: trust_flake_lock_composition(lock)?
+        inputs: trust_flake_lock_inputs(lock, locked_source)!
+        lock_nodes: trust_flake_lock_nodes(lock)!
+        registries: trust_flake_lock_registries(lock)!
+        outputs: trust_flake_lock_outputs(lock, locked_source)!
+        composition: trust_flake_lock_composition(lock)!
         graph: FlakeGraph{
             source: locked_source,
             source_fingerprint: trust_flake_lock_fingerprint(lock),
@@ -108,8 +108,8 @@ FlakeGraph: struct {
             composition: composition,
             unsupported: trust_flake_lock_unsupported(lock),
         }
-        trust_flake_check_semantic_root_inputs(graph)?
-        graph.validate()?
+        trust_flake_check_semantic_root_inputs(graph)!
+        graph.validate()!
         Ok(graph)
     }
 
@@ -125,11 +125,11 @@ FlakeGraph: struct {
         root_inputs: trust_json_object_field(root_node, "inputs") ?? return Err(TrustError.IO("flake.lock has no nodes.root.inputs map"))
         node_names: trust_sorted_keys(nodes)
         ^lock_nodes: [FlakeLockNode]{}
-        loop name in node_names -> lock_nodes.push(trust_flake_read_lock_node(name, nodes[name])?)
+        loop name in node_names -> lock_nodes.push(trust_flake_read_lock_node(name, nodes[name])!)
         self.lock_nodes = trust_flake_sorted_lock_nodes(lock_nodes)
         root_names: trust_sorted_keys(root_inputs)
         loop input_name in root_names {
-            resolved: trust_flake_lock_node_name(Val(root_inputs[input_name]), nodes, "root")?
+            resolved: trust_flake_lock_node_name(Val(root_inputs[input_name]), nodes, "root")!
             node_name: resolved ?? return Err(TrustError.IO("flake.lock root input `{input_name}` has no node reference"))
             if !node_names.contains(node_name) {
                 return Err(TrustError.IO("flake.lock root input points to missing node `{node_name}`"))
@@ -144,7 +144,7 @@ FlakeGraph: struct {
         }
         ^registries: [FlakeRegistryEntry]{}
         loop node in self.lock_nodes {
-            alias: trust_flake_indirect_alias(node.original)?
+            alias: trust_flake_indirect_alias(node.original)!
             if alias == {
                 .Val(name) -> {
                     registries.push(FlakeRegistryEntry{alias: name, node: node.name, original: node.original, locked: node.locked})
@@ -156,11 +156,11 @@ FlakeGraph: struct {
         loop index in 0..<self.inputs.len() {
             input: self.inputs[index].copy()
             reference: root_inputs.get(input.name) ?? return Err(TrustError.IO("flake.lock has no root input `{input.name}`"))
-            resolved: trust_flake_lock_node_name(Val(reference), nodes, "root")?
+            resolved: trust_flake_lock_node_name(Val(reference), nodes, "root")!
             node_name: resolved ?? return Err(TrustError.IO("flake.lock root input `{input.name}` has no node reference"))
             node: trust_flake_find_node(self.lock_nodes, node_name) ?? return Err(TrustError.IO("flake.lock root input `{input.name}` points to missing node `{node_name}`"))
-            trust_flake_check_root_input(input, node_name, node, root_inputs, nodes, false)?
-            locked: trust_flake_node_object(node.locked, node_name)?
+            trust_flake_check_root_input(input, node_name, node, root_inputs, nodes, false)!
+            locked: trust_flake_node_object(node.locked, node_name)!
             if trust_json_string_field(locked, "rev") == {
                 .Val(exact) -> {
                     if {
@@ -185,7 +185,7 @@ FlakeGraph: struct {
         loop index in 0..<self.inputs.len() {
             follows: self.inputs[index].follows
             if follows == "" -> skip
-            if trust_flake_follow_revision(follows, facts, [String]{})? == {
+            if trust_flake_follow_revision(follows, facts, [String]{})! == {
                 .Val(revision) -> { self.inputs[index].revision = revision }
                 .None -> {}
             }
@@ -208,11 +208,11 @@ FlakeGraph: struct {
             }
             lock_names.push(node.name)
         }
-        node_values: trust_flake_lock_node_values(self.lock_nodes)?
+        node_values: trust_flake_lock_node_values(self.lock_nodes)!
         loop node in self.lock_nodes {
             loop edge in node.inputs {
-                reference: trust_json_parse_or_io(edge.target, "flake.lock edge is invalid")?
-                resolved: trust_flake_lock_node_name(Val(reference), node_values, node.name)?
+                reference: trust_json_parse_or_io(edge.target, "flake.lock edge is invalid")!
+                resolved: trust_flake_lock_node_name(Val(reference), node_values, node.name)!
                 target: resolved ?? return Err(TrustError.IO("flake.lock node `{node.name}` input `{edge.name}` has an empty node reference"))
                 if !lock_names.contains(target) {
                     return Err(TrustError.IO("flake.lock node `{node.name}` input `{edge.name}` points to missing node `{target}`"))
@@ -443,7 +443,7 @@ FlakeGraph: struct {
                     "unsupported": trust_json_texts(self.unsupported),
                 ],
             ),
-        ) ?? panic("typed flake graph must be JSON-encodable")
+        ) !! panic("typed flake graph must be JSON-encodable")
     }
 
     // Load-time staleness: `self` is the graph read back from the semantic
@@ -455,7 +455,7 @@ FlakeGraph: struct {
         if self.source_fingerprint != declared.source_fingerprint {
             return Err(TrustError.StaleSemanticLock("flake.nix changed since the lock was written"))
         }
-        trust_flake_validate_lock_shape(declared, self)?
+        trust_flake_validate_lock_shape(declared, self)!
     }
 
     // Fold the facts of imported flake-parts modules into this graph:
@@ -476,15 +476,15 @@ FlakeGraph: struct {
     // match the current source; otherwise the sibling `flake.lock` (if any)
     // supplies exact revisions.
     load: fn(path: String) -[FS, Env]> FlakeGraph TrustError! {
-        text: files.read(path) ?? return Err(TrustError.IO("couldn't read `{path}`: {err}"))
+        text: files.read(path) !! return Err(TrustError.IO("couldn't read `{path}`: {err}"))
         project_dir: trust_flake_project_dir(path)
         if trust_semantic_lock_load(project_dir) == {
             .Val(lock) -> {
                 if trust_flake_lock_has_facts(lock) {
-                    ^source_graph: FlakeGraph.parse_with_lock(path, text, None, false)?
-                    source_graph.attach_composition_sources(path)?
-                    locked: FlakeGraph.from_semantic_lock(path, lock)?
-                    locked.ensure_current(source_graph)?
+                    ^source_graph: FlakeGraph.parse_with_lock(path, text, None, false)!
+                    source_graph.attach_composition_sources(path)!
+                    locked: FlakeGraph.from_semantic_lock(path, lock)!
+                    locked.ensure_current(source_graph)!
                     return Ok(locked)
                 }
             }
@@ -501,9 +501,9 @@ FlakeGraph: struct {
                 }
             }
         }
-        ^graph: FlakeGraph.parse_with_lock(path, text, lock_text, true)?
-        graph.attach_composition_sources(path)?
-        graph.validate()?
+        ^graph: FlakeGraph.parse_with_lock(path, text, lock_text, true)!
+        graph.attach_composition_sources(path)!
+        graph.validate()!
         Ok(graph)
     }
 
@@ -514,7 +514,7 @@ FlakeGraph: struct {
     attach_composition_sources: fn(^self, path: String) -[FS, Env]> TrustError! {
         composition: self.composition ?? return
         project_dir: trust_flake_project_dir(path)
-        project_root: files.canonicalize(project_dir) ?? return Err(TrustError.IO("couldn't resolve flake-parts project root `{project_dir}`: {err}"))
+        project_root: files.canonicalize(project_dir) !! return Err(TrustError.IO("couldn't resolve flake-parts project root `{project_dir}`: {err}"))
         ^pending: [FlakeModuleVisit]{}
         loop module_path in composition.modules {
             pending.push(FlakeModuleVisit{module_path: module_path, base_dir: project_dir.copy(), root_module: true})
@@ -528,14 +528,14 @@ FlakeGraph: struct {
             if files.is_abs(module_path) || (visit.root_module && trust_path_has_parent_component(module_path)) {
                 return Err(TrustError.IO("flake-parts module `{module_path}` must stay inside the flake project"))
             }
-            canonical: files.canonicalize(files.join(visit.base_dir, module_path)) ?? return Err(TrustError.IO("couldn't read flake-parts module `{module_path}`: {err}"))
+            canonical: files.canonicalize(files.join(visit.base_dir, module_path)) !! return Err(TrustError.IO("couldn't read flake-parts module `{module_path}`: {err}"))
             if !trust_path_within(canonical, project_root) || !files.is_file(canonical) {
                 return Err(TrustError.IO("flake-parts module `{module_path}` must be a file inside the flake project"))
             }
             if visited.contains(canonical) -> skip
             visited.push(canonical.copy())
-            bytes: files.read_bytes(canonical) ?? return Err(TrustError.IO("couldn't read flake-parts module `{module_path}`: {err}"))
-            module_text: String.from_bytes(bytes) ?? return Err(TrustError.IO("couldn't read flake-parts module `{module_path}` as UTF-8: invalid utf-8"))
+            bytes: files.read_bytes(canonical) !! return Err(TrustError.IO("couldn't read flake-parts module `{module_path}`: {err}"))
+            module_text: String.from_bytes(bytes) !! return Err(TrustError.IO("couldn't read flake-parts module `{module_path}` as UTF-8: invalid utf-8"))
             source_name: if visit.root_module -> module_path else -> "./{files.relative(canonical, project_root)}"
             module_sources.push(trust_flake_module_source(source_name, bytes))
             // flake-parts places `packages.default` and `devShells.default`
@@ -590,7 +590,7 @@ trust_flake_follow_revision: fn(name: String, facts: [String:FlakeInput], stack:
     if stack.contains(name) -> return Err(TrustError.FollowsCycle(name))
     ^deeper: stack
     deeper.push(name.copy())
-    Ok(trust_flake_follow_revision(fact.follows, facts, deeper)?)
+    Ok(trust_flake_follow_revision(fact.follows, facts, deeper)!)
 }
 
 // The declaration shape a semantic lock must still match: input spelling,
@@ -839,7 +839,7 @@ trust_flake_lock_nodes: fn(lock: SemanticLockFile) -> [FlakeLockNode] TrustError
             return Err(TrustError.StaleSemanticLock("lock has duplicate node record `{name}`"))
         }
         names.push(name.copy())
-        node: trust_flake_parse_lock_node(record.identity.exact)?
+        node: trust_flake_parse_lock_node(record.identity.exact)!
         if node.name != name {
             return Err(TrustError.StaleSemanticLock("lock node record `{name}` names `{node.name}`"))
         }
@@ -861,7 +861,7 @@ trust_flake_lock_registries: fn(lock: SemanticLockFile) -> [FlakeRegistryEntry] 
             return Err(TrustError.StaleSemanticLock("lock has duplicate registry record `{alias}`"))
         }
         aliases.push(alias.copy())
-        entry: trust_flake_parse_registry(record.identity.exact)?
+        entry: trust_flake_parse_registry(record.identity.exact)!
         if entry.alias != alias {
             return Err(TrustError.StaleSemanticLock("registry record `{alias}` names `{entry.alias}`"))
         }
@@ -874,7 +874,7 @@ trust_flake_lock_registries: fn(lock: SemanticLockFile) -> [FlakeRegistryEntry] 
 trust_flake_lock_composition: fn(lock: SemanticLockFile) -> FlakeComposition? TrustError! {
     loop record in lock.records {
         if record.identity.kind == LockRecordKind.FlakeComposition {
-            return Ok(Val(trust_flake_parse_composition(record.identity.exact)?))
+            return Ok(Val(trust_flake_parse_composition(record.identity.exact)!))
         }
     }
     Ok(None)

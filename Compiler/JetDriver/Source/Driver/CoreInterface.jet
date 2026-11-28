@@ -218,7 +218,7 @@ jet_driver_core_interface_units: fn(rows: ^^[JetDriverCoreSource], threads: Comp
         jobs.push(JetDriverCoreInterfaceJob{path: row.path.move(), module_name: row.module_name.move(), owned_members: row.owned_members.move(), runtime: row.runtime, text: text})
     }
     workers: compiler_threads_admit(threads, jobs.len(), work, JET_DRIVER_CORE_INTERFACE_BYTES_PER_THREAD, 0, 0)
-    if workers <= 1 -> return jet_driver_core_interface_part(jobs, catalog, threads)?
+    if workers <= 1 -> return jet_driver_core_interface_part(jobs, catalog, threads)!
     // Consecutive parts of the units, each moved out of `jobs`; the parts
     // are held last first.
     bounds: compiler_threads_partition(weights, workers)
@@ -234,7 +234,7 @@ jet_driver_core_interface_units: fn(rows: ^^[JetDriverCoreSource], threads: Comp
         parts.push(held.move())
     }
     ^made: JetDriverCoreInterfaceMade{units: [JetDriverCoreInterfaceUnit]{}, problem: None}
-    done: jet_driver_core_interface_parts(^parts, catalog)?
+    done: jet_driver_core_interface_parts(^parts, catalog)!
     loop part in done.move() {
         loop unit in part.units.move() -> made.units.push(unit)
         if part.problem != None {
@@ -253,12 +253,12 @@ jet_driver_core_interface_parts: fn(parts: ^[[JetDriverCoreInterfaceJob]], catal
     ^made: [JetDriverCoreInterfaceMade]{}
     part: parts.pop() ?? return made
     if parts.len() == 0 {
-        made.push(jet_driver_core_interface_part(part, catalog, compiler_threads_single())?)
+        made.push(jet_driver_core_interface_part(part, catalog, compiler_threads_single())!)
         return made
     }
     task.group core_interface_threads {
-        head: task jet_driver_core_interface_part(part, catalog, compiler_threads_single())?
-        rest: jet_driver_core_interface_parts(^parts, catalog)?
+        head: task jet_driver_core_interface_part(part, catalog, compiler_threads_single())!
+        rest: jet_driver_core_interface_parts(^parts, catalog)!
         made.push(compiler_threads_joined(head))
         loop done in rest.move() -> made.push(done)
     }
@@ -270,7 +270,7 @@ jet_driver_core_interface_parts: fn(parts: ^[[JetDriverCoreInterfaceJob]], catal
 jet_driver_core_interface_part: fn(jobs: ^^[JetDriverCoreInterfaceJob], catalog: SemaUnitsCatalogNames, threads: CompilerThreads) -> JetDriverCoreInterfaceMade {
     ^made: JetDriverCoreInterfaceMade{units: [JetDriverCoreInterfaceUnit]{}, problem: None}
     loop job in jobs.move() {
-        jet_driver_core_interface_rows(job, catalog, threads, ^made)?
+        jet_driver_core_interface_rows(job, catalog, threads, ^made)!
         if made.problem != None -> return made
     }
     made
@@ -287,9 +287,9 @@ jet_driver_core_interface_part: fn(jobs: ^^[JetDriverCoreInterfaceJob], catalog:
 // put their problem instead.
 jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: SemaUnitsCatalogNames, threads: CompilerThreads, made: ^JetDriverCoreInterfaceMade) {
     text: row.text
-    open: jet_driver_core_open_parse(text, threads)?
+    open: jet_driver_core_open_parse(text, threads)!
     ^loaded: name_table()
-    whole: jet_driver_parse_core_source(text, row.module_name, row.owned_members, row.runtime, false, None, threads, name_table(), ^loaded, keep_dropped: true)?
+    whole: jet_driver_parse_core_source(text, row.module_name, row.owned_members, row.runtime, false, None, threads, name_table(), ^loaded, keep_dropped: true)!
     text_hash: jet_driver_core_interface_text_hash(text)
     whole_rows: JetDriverCoreInterfaceUnit{
         path: row.path,
@@ -304,13 +304,13 @@ jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: Se
         holds: false,
     }
     ^own: name_table()
-    parsed: jet_driver_parse_core_source(text, row.module_name, row.owned_members, row.runtime, false, Val(whole_rows), threads, name_table(), ^own)?
+    parsed: jet_driver_parse_core_source(text, row.module_name, row.owned_members, row.runtime, false, Val(whole_rows), threads, name_table(), ^own)!
     // A heads parse gives back the rows it took; one that fell back to
     // the whole text gave the same words, demand and lines, but no
     // bodies, so its bodies come from the text parsed whole again.
     words: parsed.words.move() ?? jet_driver_unit_no_words()
     ^bodies: parsed.lazy.move()
-    if !parsed.from_heads -> bodies = jet_driver_core_open_parse(text, threads)?.bodies
+    if !parsed.from_heads -> bodies = jet_driver_core_open_parse(text, threads)!.bodies
     ^ready: JetDriverCoreReadyWrite{regions: [JetDriverCoreFragment]{}, held: [JetDriverCoreFragment]{}, bytes: [U8]{}, used_import_names: [String]{}}
     ^mentions: SemaUnitSourceMentions?{None}
     if parsed.from_heads {
@@ -322,9 +322,9 @@ jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: Se
             held_parse = jet_driver_core_whole_parse(whole.parsed.move(), whole.dropped.move(), whole.dropped_at)
         } else {
             hold: if parsed.holds -> Val(JetDriverReachHoldRow{module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime}) else -> JetDriverReachHoldRow?{None}
-            held_parse = jet_driver_reach_parse_source(jet_driver_core_ready_source(text, threads)?, hold, threads)?.parsed
+            held_parse = jet_driver_reach_parse_source(jet_driver_core_ready_source(text, threads)!, hold, threads)!.parsed
         }
-        ready = jet_driver_core_ready_write(row, parsed.parsed.program.items, bodies, words.held, held_parse.move(), open.parsed.move()) ?? {
+        ready = jet_driver_core_ready_write(row, parsed.parsed.program.items, bodies, words.held, held_parse.move(), open.parsed.move()) !! {
             made.problem = Val(err.message)
             return
         }
@@ -453,7 +453,7 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
             write.regions.push(JetDriverCoreFragment{at: write.bytes.len(), size: 0})
             skip
         }
-        fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) ?? return Err(err)
+        fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) !! return Err(err)
         write.regions.push(fragment)
     }
     loop declaration in held {
@@ -476,7 +476,7 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
         loop site in open.program.debug_sites {
             if site.name_start >= from && site.name_start < to -> part.debug_sites.push(site)
         }
-        fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) ?? return Err(err)
+        fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) !! return Err(err)
         write.held.push(fragment)
     }
     Ok(write)
@@ -486,7 +486,7 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
 // as each whole parse the ready parses are cut from reads them.
 jet_driver_core_ready_source: fn(text: String, threads: CompilerThreads) -> [U8] {
     ^source: text.bytes()
-    carrier: jet_driver_inline_package_threads(text, source, threads)?
+    carrier: jet_driver_inline_package_threads(text, source, threads)!
     if carrier.found -> jet_driver_blank_bytes(^source, carrier.start, carrier.end)
     source
 }
@@ -636,7 +636,7 @@ jet_driver_core_ready_programs: fn(reader: JetDriverCoreInterfaceReader?, window
         rows.reverse()
         parts.push(rows.move())
     }
-    decoded: jet_driver_core_ready_parts(^parts)?
+    decoded: jet_driver_core_ready_parts(^parts)!
     ^programs: [JetDriverCoreReadyRead]{}
     loop part in decoded.move() {
         loop program in part.move() -> programs.push(program)
@@ -657,7 +657,7 @@ jet_driver_core_ready_parts: fn(parts: ^[[JetDriverCoreReadyRecord]]) -> [[JetDr
     }
     task.group core_ready_threads {
         head: task jet_driver_core_ready_part(part.move())
-        rest: jet_driver_core_ready_parts(^parts)?
+        rest: jet_driver_core_ready_parts(^parts)!
         decoded.push(compiler_threads_joined(head))
         loop done in rest.move() -> decoded.push(done)
     }
@@ -719,8 +719,8 @@ JetDriverCoreOpenParse: struct {
 }
 
 jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDriverCoreOpenParse {
-    source: jet_driver_core_ready_source(text, threads)?
-    lexed: lex_generated_threads(source, threads)?
+    source: jet_driver_core_ready_source(text, threads)!
+    lexed: lex_generated_threads(source, threads)!
     // Each brace token's byte, in source order, and whether it opens.
     ^braces: [Int]{}
     ^opens: [Bool]{}
@@ -729,7 +729,7 @@ jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDri
         braces.push(token.span.start)
         opens.push(token.kind == TOKEN_LBRACE)
     }
-    parsed: parse_lexed_with_source_threads(lexed.lexed.move(), source, lexed.line_starts, lexed.runs, threads)?
+    parsed: parse_lexed_with_source_threads(lexed.lexed.move(), source, lexed.line_starts, lexed.runs, threads)!
     ^spans: [Span]{}
     loop item in parsed.program.items {
         if item == {
@@ -1052,7 +1052,7 @@ jet_driver_core_interface_string: fn(bytes: [U8], cursor: ^JetDriverCoreInterfac
     if cursor.failed -> return ""
     at: cursor.at
     cursor.at = at + size
-    text: String.from_bytes(bytes[at..<at + size]) ?? return jet_driver_core_interface_malformed(^cursor)
+    text: String.from_bytes(bytes[at..<at + size]) !! return jet_driver_core_interface_malformed(^cursor)
     text
 }
 
@@ -1495,7 +1495,7 @@ jet_driver_core_restore_bodies: fn(request: JetDriverCompileRequest, lazy: [JetD
     // The regions' ready parses in `places` order, each with its plan and
     // region; popped in that order.
     reads_before: window.reads
-    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, places, request.compiler_threads)?
+    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, places, request.compiler_threads)!
     done.fragment_reads = window.reads - reads_before
     parts.reverse()
     loop (owner, plan) in plans {

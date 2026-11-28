@@ -65,7 +65,7 @@ Crew: struct {
                 return Err(TaskError.Failed(failure.message()))
             }
         }
-        _: tasks_in(self.store).put(Task{id: id, title: title, assignee: Val(assignee.copy())}) ?? return Err(TaskError.Failed(err.message()))
+        _: tasks_in(self.store).put(Task{id: id, title: title, assignee: Val(assignee.copy())}) !! return Err(TaskError.Failed(err.message()))
         if before != Val(assignee) -> app.enqueue(fn() { self.tell_assignee(id) })
         if title == "" -> return Err(TaskError.NoTitle)
         Ok(id)
@@ -92,12 +92,12 @@ Crew: struct {
 // Created, keeping its request line and the length of its `Topic` header.
 push_service: fn(listener: net.TCPListener, seen: Shared<[String]>) -[Net, Time]> {
     loop {
-        ^stream: net.tcp_accept(listener) ?? return
+        ^stream: net.tcp_accept(listener) !! return
         ^input: [U8]{}
         ^head: -1
         ^length: 0
         loop head < 0 || input.len() < head + length {
-            read: stream.read_bytes(8192, deadline: time.duration_ms(5000)) ?? return
+            read: stream.read_bytes(8192, deadline: time.duration_ms(5000)) !! return
             if read.len() == 0 {
                 return
             }
@@ -105,18 +105,18 @@ push_service: fn(listener: net.TCPListener, seen: Shared<[String]>) -[Net, Time]
             if head < 0 {
                 head = head_end(input)
                 if head >= 0 {
-                    length = content_length(String.from_bytes(input.slice(0, head)) ?? "")
+                    length = content_length(String.from_bytes(input.slice(0, head)) !! "")
                 }
             }
         }
-        lines: (String.from_bytes(input.slice(0, head)) ?? "").split("\r\n").to_list()
+        lines: (String.from_bytes(input.slice(0, head)) !! "").split("\r\n").to_list()
         ^topic: 0
         loop line in lines {
             if line.lower().starts_with("topic: ") -> topic = line.len() - 7
         }
         ^held: seen.guard_edit()
         held.value.push("{lines[0]}, a topic of {topic} characters, a body of {length} bytes")
-        stream.write_bytes("HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".bytes()) ?? return
+        stream.write_bytes("HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".bytes()) !! return
     }
 }
 
@@ -136,7 +136,7 @@ head_end: fn(input: [U8]) -> Int Never! {
 content_length: fn(head: String) -> Int Never! {
     loop line in head.split("\r\n") {
         if line.lower().starts_with("content-length: ") {
-            return Int.parse(line.slice(16, line.len())) ?? 0
+            return Int.parse(line.slice(16, line.len())) !! 0
         }
     }
     0
@@ -155,7 +155,7 @@ register: fn(addr: String, session: String, pushes: String) -> String HTTPError!
 // What Ben's `update_task` of task `id` with `title`, assigned to Ann,
 // came to.
 assigned: fn(crew: app.Remote<Crew>, id: Int, title: String) -[DB.Read, DB.Write, Net, Time]> String Never! {
-    task: app.as_caller(auth.AccountID.from_string("ben"), fn() { crew.update_task(id, title, auth.AccountID.from_string("ann")) }) ?? return refused(err)
+    task: app.as_caller(auth.AccountID.from_string("ben"), fn() { crew.update_task(id, title, auth.AccountID.from_string("ann")) }) !! return refused(err)
     "task {task} saved"
 }
 
@@ -172,11 +172,11 @@ taken: fn(seen: Shared<[String]>) -> Int Never! { seen.guard_read().value.len() 
 
 run: fn() (HTTPError | NetError | TaskFailure)! {
     _: app.new("Crewboard").screen("/tasks/:id", task_screen).push(web: app.web_push(key_env: "VAPID_KEY", contact: "mailto:crew@example.com"))
-    auth.register_user("ann", "ann's password hash") ?? panic("ann registers")
-    session: auth.password_login("ann", "ann's password hash", time.now_utc().to_unix_ms(), 3600000) ?? panic("ann signs in")
+    auth.register_user("ann", "ann's password hash") !! panic("ann registers")
+    session: auth.password_login("ann", "ann's password hash", time.now_utc().to_unix_ms(), 3600000) !! panic("ann signs in")
     store: db.open("crew.db")
     loop id in 1..<3 {
-        _: tasks_in(store).put(Task{id: id, title: "Task {id}", assignee: None}) ?? panic("task {id} is added")
+        _: tasks_in(store).put(Task{id: id, title: "Task {id}", assignee: None}) !! panic("task {id} is added")
     }
     pushes: net.tcp_listen("127.0.0.1:0")
     seen: Shared{[String]{}}
@@ -184,9 +184,9 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     service.detach()
     // The server starts the push services `.push` read `VAPID_KEY` for as
     // it binds, and without it the program stops before it listens.
-    server: web.app().mount("/api", Crew{store: store.copy()}).bind("127.0.0.1:0") ?? panic("bind crewboard")
-    addr: server.local_addr() ?? panic("crewboard's address")
-    serving: task { server.serve() ?? panic("serve crewboard") }
+    server: web.app().mount("/api", Crew{store: store.copy()}).bind("127.0.0.1:0") !! panic("bind crewboard")
+    addr: server.local_addr() !! panic("crewboard's address")
+    serving: task { server.serve() !! panic("serve crewboard") }
     serving.detach()
     print("ann's browser registers: {register(addr, auth.session_id(session), pushes.local_addr())}")
     crew: app.remote(Crew{store: store.copy()})

@@ -403,7 +403,7 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
         // nothing (`a <> b`): name the operators that do, then read on.
         if operator == TOKEN_LT_GT {
             stray: parser_bump(^state)
-            parser_add_error(^state, stray.span, "something unexpected appeared after this value, found `<>`", "after a value, an expression continues only with an operator: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-`, `*`, `/`, `&&`, `||`, `??` or `|>`", "write the operator you mean, such as `!=` for not equal")
+            parser_add_error(^state, stray.span, "something unexpected appeared after this value, found `<>`", "after a value, an expression continues only with an operator: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-`, `*`, `/`, `&&`, `||`, `??`, `!!` or `|>`", "write the operator you mean, such as `!=` for not equal")
             ^_: parser_parse_operators(^state, minimum, depth + 1, allow_struct_lit, stop_before_comparison)
             break
         }
@@ -1108,7 +1108,7 @@ parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bo
         word: parser_value(state, token)
         if !(word == "@Unsafe" && parser_kind_at(^state, 1) == TOKEN_LPAREN) {
             parser_bump(^state)
-            inner_name: String.from_bytes(word.bytes()[1..<word.bytes().len()]) ?? ""
+            inner_name: String.from_bytes(word.bytes()[1..<word.bytes().len()]) !! ""
             at_span: Span{start: token.span.start, end: token.span.start + 1}
             inner_span: Span{start: token.span.start + 1, end: token.span.end}
             base: if {
@@ -1623,7 +1623,7 @@ parser_parse_selector_fill: fn(state: ^JetParserState, head: String) -> String {
         }
         if part.kind == STRING_PART_TEXT -> fill = "{fill}{parser_part_text(state, part)}"
         if part.kind == STRING_PART_BYTE {
-            byte_text: String.from_bytes([U8]{U8{part.byte}}) ?? ""
+            byte_text: String.from_bytes([U8]{U8{part.byte}}) !! ""
             fill = "{fill}{byte_text}"
         }
     }
@@ -2500,8 +2500,10 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
         }
         if kind == TOKEN_QUESTION {
             operator: parser_bump(^state)
-            // Bare `?` marks a propagating call (`call()?`) or wraps a value
-            // as `x?)`; `x?(note)` adds a failure-context frame.
+            // Bare `?` returns `None` early from a `T?` function when an
+            // optional call, name, field or element is absent (`find(id)?`,
+            // `opt?`), or wraps a value as `x?)`; `x?(note)` adds a
+            // failure-context frame.
             if parser_current_kind(^state) == TOKEN_LPAREN {
                 parser_bump(^state)
                 note: parser_parse_expression(^state, 1, depth + 1)
@@ -2510,8 +2512,8 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                 expression = ParsedExpr{expr: Expr.Try{value: expression.expr, span: note_span, conversion: TryConvert.NoConversion, context: Val(note.expr), is_option: true, id: parser_node_id(^state)}, span: note_span}
                 skip
             }
-            if parser_current_kind(^state) != TOKEN_RPAREN && !parser_expression_is_call(expression.expr) {
-                parser_add_fatal_code(^state, "E-ERR-PROPAGATE", operator.span, "A bare `?` has no meaning.", "Fallible calls propagate automatically; `?(text)` is reserved for adding one failure-context frame.", "remove the trailing `?`, or write `?(text)` to add one context frame.")
+            if parser_current_kind(^state) != TOKEN_RPAREN && !parser_expression_is_call(expression.expr) && !parser_expression_is_optional_place(expression.expr) {
+                parser_add_fatal_code(^state, "E-ERR-PROPAGATE", operator.span, "A bare `?` has no meaning.", "A bare `?` returns `None` early when an optional call, name, field or element is absent (`opt?`); a failure passes up with `!`, and `!(text)` adds one failure-context frame.", "remove the trailing `?`, or write `!` to pass a failure up or `!(text)` to add one context frame.")
                 break
             }
             span: parser_cover(expression.span, operator.span)
@@ -2559,6 +2561,14 @@ parser_expression_is_call: fn(expression: Expr) -> Bool Never! {
     if expression == {
         .Call(_, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .CallValue(_, _, _, _) -> true
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+    }
+}
+
+// A name, field, optional chain or element a bare `?` may unwrap (`opt?`).
+parser_expression_is_optional_place: fn(expression: Expr) -> Bool Never! {
+    if expression == {
+        .Ident(_, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .Index(_, _, _, _, _) -> true
+        .Call(_, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .CallValue(_, _, _, _) | .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
     }
 }
 

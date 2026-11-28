@@ -60,7 +60,7 @@ ExpiringSecret: struct<T> {
     with: fn<R, E>(self, callback: fn(T) -> R E!) -> R (E | Expired)! {
         if self.observer.now() > self.deadline_ms -> take_expired<T>(self.value)
         guard: self.value.guard_read()
-        loan_secret<T, R, E>(guard.value, callback)?
+        loan_secret<T, R, E>(guard.value, callback)!
     }
 
     impl Close {
@@ -88,7 +88,7 @@ priv take_expired: fn<T>(storage: Shared<T?>) Never! {
 // Keep the guard held in `with` until the source callback has returned.
 priv loan_secret: fn<T, R, E>(value: T?, callback: fn(T) -> R E!) -> R (E | Expired)! {
     if value == {
-        .Val(secret) -> Ok(callback(secret)?)
+        .Val(secret) -> Ok(callback(secret)!)
         None -> Err(Expired{})
     }
 }
@@ -139,7 +139,7 @@ priv ExpiryCloseOwner: struct {
     ^clock: time.Clock.new(100)
     wrapped: ExpiringSecret.new(Secret.from_text("credential"), time.Duration{ns: 0}, clock)
     assert_eq(wrapped.expires_at_ms(), 100)
-    assert_eq(wrapped.with(fn(secret) { 7 }) ?? panic("equality must remain live"), 7)
+    assert_eq(wrapped.with(fn(secret) { 7 }) !! panic("equality must remain live"), 7)
     clock.tick(1)
     if wrapped.with(fn(secret) { 7 }) == {
         .Err(_) -> {}
@@ -223,7 +223,7 @@ WrappedVaultKey: struct {
     origin_generation: Int,
     header_len: Int,
 
-    from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! { __wrapped_from_bytes(bytes)? }
+    from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! { __wrapped_from_bytes(bytes)! }
 
     bytes: fn(self) -> [U8] Never! { __wrapped_bytes(self) }
 
@@ -241,7 +241,7 @@ WrappedVaultKey: struct {
 }
 
 priv __wrapped_from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! {
-    meta: wrapped_metadata(bytes) ?? return Err(err)
+    meta: wrapped_metadata(bytes) !! return Err(err)
     Ok(
         WrappedVaultKey{
             encoded: bytes.move(),
@@ -288,45 +288,45 @@ KeyWrapError: struct {
 get: fn(name: String) -[Secret]> String? Never! { crypto_rt.vault_get(name) }
 
 load: fn<T>(key: KeyRef<T>) -[Secret]> T VaultError! {
-    #Unsafe("vault typed load provider boundary") { return vault.load<T>(key)? }
+    #Unsafe("vault typed load provider boundary") { return vault.load<T>(key)! }
 }
 
 current: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    __current_key<T>(name)?
+    __current_key<T>(name)!
 }
 
 // The provider's current version of the key `name`, of the key type T: the
 // compiler lowers its call as the provider call. Its body is what a compiler
 // that does not lower it runs.
 #Builtin.Role(.InlineVaultCurrent) priv __current_key: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
-    #Unsafe("vault typed current provider boundary") { return vault.current<T>(name)? }
+    #Unsafe("vault typed current provider boundary") { return vault.current<T>(name)! }
 }
 
 status: fn<T>(key: KeyRef<T>) -[Secret]> KeyStatus VaultError! {
-    #Unsafe("vault typed status provider boundary") { return vault.status<T>(key)? }
+    #Unsafe("vault typed status provider boundary") { return vault.status<T>(key)! }
 }
 
 versions: fn<T>(name: String) -[Secret]> [KeyRef<T>] VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed versions provider boundary") { return vault.versions<T>(name)? }
+    #Unsafe("vault typed versions provider boundary") { return vault.versions<T>(name)! }
 }
 
 prepare_generate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed generation provider boundary") { return vault.prepare_generate<T>(name)? }
+    #Unsafe("vault typed generation provider boundary") { return vault.prepare_generate<T>(name)! }
 }
 
 prepare_store: fn<T>(name: String, key: ^^T) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed store provider boundary") { return vault.prepare_store<T>(name, key)? }
+    #Unsafe("vault typed store provider boundary") { return vault.prepare_store<T>(name, key)! }
 }
 
 prepare_import_signing: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<SigningKey> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
     if bytes.len() != 32 -> return Err(VaultError.InvalidEncoding)
     #Unsafe("vault key import: signing key material") {
-        return vault.prepare_import_signing(name, bytes)?
+        return vault.prepare_import_signing(name, bytes)!
     }
 }
 
@@ -334,7 +334,7 @@ prepare_import_x25519: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<X
     validate_name(name) ?? return Err(VaultError.InvalidName)
     if bytes.len() != 32 -> return Err(VaultError.InvalidEncoding)
     #Unsafe("vault key import: X25519 secret material") {
-        return vault.prepare_import_x25519(name, bytes)?
+        return vault.prepare_import_x25519(name, bytes)!
     }
 }
 
@@ -344,94 +344,94 @@ prepare_import_wrapped: fn<T>(name: String, wrapped: WrappedVaultKey, unlock: Ke
         return Err(KeyWrapError{reason: "invalid wrapped key length"})
     }
     #Unsafe("vault wrapped import provider boundary") {
-        return vault.prepare_import_wrapped<T>(name, wrapped, unlock)?
+        return vault.prepare_import_wrapped<T>(name, wrapped, unlock)!
     }
 }
 
 prepare_rotate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed rotation provider boundary") { return vault.prepare_rotate<T>(name)? }
+    #Unsafe("vault typed rotation provider boundary") { return vault.prepare_rotate<T>(name)! }
 }
 
 prepare_retire: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
     #Unsafe("vault typed retirement provider boundary") {
-        return vault.prepare_retire<T>(key, reason)?
+        return vault.prepare_retire<T>(key, reason)!
     }
 }
 
 prepare_revoke: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
     #Unsafe("vault typed revocation provider boundary") {
-        return vault.prepare_revoke<T>(key, reason)?
+        return vault.prepare_revoke<T>(key, reason)!
     }
 }
 
 authorize_write: fn<T>(plan: MutationPlan<T>, reason: String) -[Secret]> VaultWrite<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
     #Unsafe("vault write authorization provider boundary") {
-        return vault.authorize_write<T>(plan, reason)?
+        return vault.authorize_write<T>(plan, reason)!
     }
 }
 
 authorize_wrapped_import: fn<T>(plan: WrappedImportPlan<T>, reason: String) -[Secret]> VaultWrite<T> KeyWrapError! {
     validate_reason(reason) ?? return Err(KeyWrapError{reason: "invalid authorization reason"})
     #Unsafe("vault wrapped authorization provider boundary") {
-        return vault.authorize_wrapped_import<T>(plan, reason)?
+        return vault.authorize_wrapped_import<T>(plan, reason)!
     }
 }
 
 commit_generate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> KeyRef<T> VaultError! {
     #Unsafe("vault typed generation commit provider boundary") {
-        return vault.commit_generate<T>(write.move(), plan)?
+        return vault.commit_generate<T>(write.move(), plan)!
     }
 }
 
 commit_store: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> KeyRef<T> VaultError! {
     #Unsafe("vault typed store commit provider boundary") {
-        return vault.commit_store<T>(write.move(), plan)?
+        return vault.commit_store<T>(write.move(), plan)!
     }
 }
 
 commit_import_signing: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> VaultError! {
     #Unsafe("vault key import commit: signing key material") {
-        return vault.commit_import_signing(write, plan)?
+        return vault.commit_import_signing(write, plan)!
     }
 }
 
 commit_import_x25519: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationPlan<X25519SecretKey>) -[Secret]> KeyRef<X25519SecretKey> VaultError! {
     #Unsafe("vault key import commit: X25519 secret material") {
-        return vault.commit_import_x25519(write, plan)?
+        return vault.commit_import_x25519(write, plan)!
     }
 }
 
 commit_import_wrapped: fn<T>(write: ^^VaultWrite<T>, plan: ^^WrappedImportPlan<T>) -[Secret]> KeyRef<T> KeyWrapError! {
     #Unsafe("vault wrapped import commit provider boundary") {
-        return vault.commit_import_wrapped<T>(write.move(), plan)?
+        return vault.commit_import_wrapped<T>(write.move(), plan)!
     }
 }
 
 commit_rotate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> Rotation<T> VaultError! {
     #Unsafe("vault typed rotation commit provider boundary") {
-        return vault.commit_rotate<T>(write.move(), plan)?
+        return vault.commit_rotate<T>(write.move(), plan)!
     }
 }
 
 commit_retire: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> VaultError! {
     #Unsafe("vault typed retirement commit provider boundary") {
-        return vault.commit_retire<T>(write.move(), plan)?
+        return vault.commit_retire<T>(write.move(), plan)!
     }
 }
 
 commit_revoke: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> VaultError! {
     #Unsafe("vault typed revocation commit provider boundary") {
-        return vault.commit_revoke<T>(write.move(), plan)?
+        return vault.commit_revoke<T>(write.move(), plan)!
     }
 }
 
 export_to_passphrase: fn<T>(key: KeyRef<T>, passphrase: Secret) -[Secret]> WrappedVaultKey KeyWrapError! {
     #Unsafe("vault passphrase export provider boundary") {
-        return vault.export_to_passphrase<T>(key, passphrase)?
+        return vault.export_to_passphrase<T>(key, passphrase)!
     }
 }
 
@@ -440,7 +440,7 @@ export_to_recipients: fn<T>(key: KeyRef<T>, recipients: [X25519PublicKey]) -[Sec
         return Err(KeyWrapError{reason: "recipient count must be 1..=16"})
     }
     #Unsafe("vault recipient export provider boundary") {
-        return vault.export_to_recipients<T>(key, recipients)?
+        return vault.export_to_recipients<T>(key, recipients)!
     }
 }
 
@@ -533,7 +533,7 @@ priv wrapped_take: fn(bytes: [U8], at: ^Int, count: Int) -> Int KeyWrapError! {
 }
 
 priv wrapped_uint: fn(bytes: [U8], at: ^Int, width: Int) -> Int KeyWrapError! {
-    start: wrapped_take(bytes, ^at, width) ?? return Err(err)
+    start: wrapped_take(bytes, ^at, width) !! return Err(err)
     ^value: 0
     ^shift: 0
     loop i in 0..<width {
@@ -544,7 +544,7 @@ priv wrapped_uint: fn(bytes: [U8], at: ^Int, width: Int) -> Int KeyWrapError! {
 }
 
 priv wrapped_nonzero: fn(bytes: [U8], at: ^Int, count: Int) -> Bool KeyWrapError! {
-    start: wrapped_take(bytes, ^at, count) ?? return Err(err)
+    start: wrapped_take(bytes, ^at, count) !! return Err(err)
     ^nonzero: false
     loop i in 0..<count {
         if bytes[start + i] != (U8{0}) -> nonzero = true
@@ -568,38 +568,38 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
     }
     if bytes[7] != (U8{0}) -> return Err(wrap_error("invalid wrapped vault key encoding"))
     ^fixed: 8
-    header_len: wrapped_uint(bytes, ^fixed, 4) ?? return Err(err)
-    ciphertext_len: wrapped_uint(bytes, ^fixed, 4) ?? return Err(err)
+    header_len: wrapped_uint(bytes, ^fixed, 4) !! return Err(err)
+    ciphertext_len: wrapped_uint(bytes, ^fixed, 4) !! return Err(err)
     header_end: 16 + header_len
     if ciphertext_len != 64 || header_end + 80 != bytes.len() {
         return Err(wrap_error("invalid wrapped vault key length"))
     }
     ^at: 16
-    repo_nonzero: wrapped_nonzero(bytes, ^at, 16) ?? return Err(err)
-    name_len: wrapped_uint(bytes, ^at, 2) ?? return Err(err)
+    repo_nonzero: wrapped_nonzero(bytes, ^at, 16) !! return Err(err)
+    name_len: wrapped_uint(bytes, ^at, 2) !! return Err(err)
     if name_len < 1 || name_len > 128 -> return Err(wrap_error("invalid wrapped vault key length"))
-    name_at: wrapped_take(bytes, ^at, name_len) ?? return Err(err)
+    name_at: wrapped_take(bytes, ^at, name_len) !! return Err(err)
     ^name_bytes: [U8]{}
     loop i in 0..<name_len -> name_bytes.push(bytes[name_at + i])
-    name: String.from_bytes(name_bytes) ?? return Err(wrap_error("invalid wrapped vault key encoding"))
+    name: String.from_bytes(name_bytes) !! return Err(wrap_error("invalid wrapped vault key encoding"))
     validate_name(name) ?? return Err(wrap_error("invalid wrapped vault key encoding"))
-    generation: wrapped_uint(bytes, ^at, 8) ?? return Err(err)
-    opaque_nonzero: wrapped_nonzero(bytes, ^at, 16) ?? return Err(err)
-    hash_nonzero: wrapped_nonzero(bytes, ^at, 32) ?? return Err(err)
-    wrapped_take(bytes, ^at, 8) ?? return Err(err)
-    export_nonzero: wrapped_nonzero(bytes, ^at, 16) ?? return Err(err)
-    wrapped_take(bytes, ^at, 24) ?? return Err(err)
+    generation: wrapped_uint(bytes, ^at, 8) !! return Err(err)
+    opaque_nonzero: wrapped_nonzero(bytes, ^at, 16) !! return Err(err)
+    hash_nonzero: wrapped_nonzero(bytes, ^at, 32) !! return Err(err)
+    wrapped_take(bytes, ^at, 8) !! return Err(err)
+    export_nonzero: wrapped_nonzero(bytes, ^at, 16) !! return Err(err)
+    wrapped_take(bytes, ^at, 24) !! return Err(err)
     if !repo_nonzero || generation == 0 || !opaque_nonzero || !hash_nonzero || !export_nonzero {
         return Err(wrap_error("invalid wrapped vault key encoding"))
     }
     if mode == 1 {
-        count: wrapped_uint(bytes, ^at, 2) ?? return Err(err)
+        count: wrapped_uint(bytes, ^at, 2) !! return Err(err)
         if count < 1 || count > 16 -> return Err(wrap_error("invalid wrapped vault key length"))
-        wrapped_take(bytes, ^at, 48) ?? return Err(err)
+        wrapped_take(bytes, ^at, 48) !! return Err(err)
         ^previous: -1
         loop _ in 0..<count {
-            recipient: wrapped_take(bytes, ^at, 32) ?? return Err(err)
-            wrapped_take(bytes, ^at, 48) ?? return Err(err)
+            recipient: wrapped_take(bytes, ^at, 32) !! return Err(err)
+            wrapped_take(bytes, ^at, 48) !! return Err(err)
             if previous >= 0 {
                 ^order: 0
                 loop i in 0..<32 {
@@ -619,11 +619,11 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
             previous = recipient
         }
     } else {
-        wrapped_take(bytes, ^at, 16) ?? return Err(err)
-        memory: wrapped_uint(bytes, ^at, 4) ?? return Err(err)
-        iterations: wrapped_uint(bytes, ^at, 4) ?? return Err(err)
-        lanes: wrapped_uint(bytes, ^at, 1) ?? return Err(err)
-        reserved: wrapped_uint(bytes, ^at, 3) ?? return Err(err)
+        wrapped_take(bytes, ^at, 16) !! return Err(err)
+        memory: wrapped_uint(bytes, ^at, 4) !! return Err(err)
+        iterations: wrapped_uint(bytes, ^at, 4) !! return Err(err)
+        lanes: wrapped_uint(bytes, ^at, 1) !! return Err(err)
+        reserved: wrapped_uint(bytes, ^at, 3) !! return Err(err)
         if memory != 65536 || iterations != 3 || lanes != 1 || reserved != 0 {
             return Err(wrap_error("invalid wrapped vault key encoding"))
         }
@@ -636,10 +636,10 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
     assert_eq(validate_name("release"), Val(true))
     assert_eq(validate_name("."), None)
     assert_eq(validate_name("a/b"), None)
-    c1_name: String.from_bytes([U8]{97, 194, 133, 98}) ?? panic("C1 fixture UTF-8")
-    c1_reason: String.from_bytes([U8]{97, 194, 159, 98}) ?? panic("C1 fixture UTF-8")
-    line_separator: String.from_bytes([U8]{97, 226, 128, 168, 98}) ?? panic("line separator fixture UTF-8")
-    decomposed: String.from_bytes([U8]{101, 204, 129}) ?? panic("decomposed fixture UTF-8")
+    c1_name: String.from_bytes([U8]{97, 194, 133, 98}) !! panic("C1 fixture UTF-8")
+    c1_reason: String.from_bytes([U8]{97, 194, 159, 98}) !! panic("C1 fixture UTF-8")
+    line_separator: String.from_bytes([U8]{97, 226, 128, 168, 98}) !! panic("line separator fixture UTF-8")
+    decomposed: String.from_bytes([U8]{101, 204, 129}) !! panic("decomposed fixture UTF-8")
     assert_eq(validate_name(c1_name), None)
     assert_eq(validate_reason(c1_reason), None)
     assert_eq(validate_reason(line_separator), None)
@@ -663,7 +663,7 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
     loop _ in 0..<16 -> bytes.push(U8{0})
     loop b in ([U8]{0, 0, 1, 0, 3, 0, 0, 0, 1, 0, 0, 0}) -> bytes.push(b)
     loop _ in 0..<80 -> bytes.push(U8{0})
-    meta: wrapped_metadata(bytes) ?? panic("valid JVKW fixture rejected")
+    meta: wrapped_metadata(bytes) !! panic("valid JVKW fixture rejected")
     assert_eq(meta.mode, 2)
     assert_eq(meta.key_type, 1)
     assert_eq(meta.name, "name")

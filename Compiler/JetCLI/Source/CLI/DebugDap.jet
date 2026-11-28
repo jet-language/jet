@@ -496,7 +496,7 @@ JetCLIDap: struct {
                     return self.fail(request, "no source has reference {reference}")
                 }
                 path: "{self.sources[reference - 1]}"
-                text: session.source_text(path) ?? return self.fail(request, err.detail)
+                text: session.source_text(path) !! return self.fail(request, err.detail)
                 self.respond(request, "{{\"content\":{foundation_json_quote(text)}}}")
             }
             "disassemble" -> {
@@ -568,7 +568,7 @@ JetCLIDap: struct {
             }
         }
         old: self.placed.get(file) ?? [Int]{}
-        loop number in old { session.delete_breakpoint(number) ?? return Err(err) }
+        loop number in old { session.delete_breakpoint(number) !! return Err(err) }
         ^numbers: [Int]{}
         ^rows: [String]{}
         loop spec in specs {
@@ -589,7 +589,7 @@ JetCLIDap: struct {
                 if session.make_rule(placed, spec.condition, spec.log, "break {file}:{line}") == {
                     .Ok(rule) -> { reason = session.set_rule(placed, rule) }
                     .Err(refused) -> {
-                        session.take_back(placed) ?? return Err(err)
+                        session.take_back(placed) !! return Err(err)
                         rows.push("{{\"verified\":false,\"line\":{line},\"message\":{foundation_json_quote(refused.message)}}}")
                         skip
                     }
@@ -633,7 +633,7 @@ JetCLIDap: struct {
         }
         loop watch in self.data {
             if live && !numbers.contains(watch.number) && session.has_breakpoint(watch.number) {
-                session.delete_breakpoint(watch.number) ?? return Err(err)
+                session.delete_breakpoint(watch.number) !! return Err(err)
             }
         }
         self.data = [JetCLIDapWatch]{}
@@ -653,7 +653,7 @@ JetCLIDap: struct {
                     rows.push(jet_cli_dap_unverified(JET_CLI_DAP_STALE, "data id `{id}` expired when execution resumed"))
                     skip
                 }
-                placed: jet_cli_dap_watch(^session, at.name, at.index) ?? return Err(err)
+                placed: jet_cli_dap_watch(^session, at.name, at.index) !! return Err(err)
                 if placed.refused != "" {
                     rows.push(jet_cli_dap_unverified(NATIVE_DEBUG_REFUSED, placed.refused))
                     skip
@@ -670,18 +670,18 @@ JetCLIDap: struct {
     // as `configurationDone` does: from its start, to the start of its
     // entry (NativeSession.program_entry) under `stopOnEntry`.
     start: fn(self, session: ^NativeSession, word: String) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> NativeSettled NativeDebugError! {
-        if word != "" -> return session.run(word)?
+        if word != "" -> return session.run(word)!
         if !self.stop_on_entry {
-            first: session.launch(self.args) ?? return Err(err)
-            return session.settle_launch(first)?
+            first: session.launch(self.args) !! return Err(err)
+            return session.settle_launch(first)!
         }
         ^entry: -1
         if session.break_in_entry() == {
             .Ok(found) -> entry = found ?? -1
             .Err(failure) -> return Err(failure)
         }
-        stop: session.launch(self.args) ?? return Err(err)
-        if entry >= 0 -> session.delete_breakpoint(entry) ?? return Err(err)
+        stop: session.launch(self.args) !! return Err(err)
+        if entry >= 0 -> session.delete_breakpoint(entry) !! return Err(err)
         Ok(NativeSettled{stop: stop, hit: None, said: [NativeSaid]{}})
     }
 
@@ -697,8 +697,8 @@ JetCLIDap: struct {
             .Ok(found) -> number = found ?? return Ok(None)
             .Err(failure) -> return Err(failure)
         }
-        ^reached: session.run("c") ?? return Err(err)
-        session.delete_breakpoint(number) ?? return Err(err)
+        ^reached: session.run("c") !! return Err(err)
+        session.delete_breakpoint(number) !! return Err(err)
         if (reached.hit ?? -1) == number -> reached.hit = None
         Ok(Val(reached))
     }
@@ -752,7 +752,7 @@ JetCLIDap: struct {
                 "pause" -> {
                     self.respond(request, "{{}}")
                     settled.said = [NativeSaid]{}
-                    if (jet_cli_dap_starting(^session) ?? return self.stopped_by(err)) {
+                    if (jet_cli_dap_starting(^session) !! return self.stopped_by(err)) {
                         if self.to_start(^session) == {
                             .Ok(reached) -> {
                                 if reached.move() == .Val(found) -> settled = found
@@ -795,10 +795,10 @@ JetCLIDap: struct {
     // with `raw`, then its machine frames. A task with no stack yet (a
     // queued one) has none.
     stack: fn(^self, session: ^NativeSession, task: Int, raw: Bool) -> String NativeDebugError! {
-        if !(self.focus(^session, task) ?? return Err(err)) {
+        if !(self.focus(^session, task) !! return Err(err)) {
             return Ok("{{\"stackFrames\":[],\"totalFrames\":0}}")
         }
-        frames: session.backtrace() ?? return Err(err)
+        frames: session.backtrace() !! return Err(err)
         ^rows: [String]{}
         loop (index, frame) in frames {
             if !native_debug_jet_frame(frame) -> skip
@@ -811,7 +811,7 @@ JetCLIDap: struct {
             rows.push("{{\"id\":{id},\"name\":{foundation_json_quote(frame.function)},\"source\":{source},\"line\":{frame.line},\"column\":{column}{pointer}}}")
         }
         if raw {
-            machine: session.unwind() ?? return Err(err)
+            machine: session.unwind() !! return Err(err)
             loop (index, frame) in machine {
                 id: self.frame_id(task, JET_CLI_DAP_RAW + index) ?? return Err(NativeDebugError{detail: "this stop's frames outnumber the frame ids a stop has"})
                 function: if native_function_at(session.image, native_lookup(index, frame.pc)) == .Val(found) -> found.name else -> "?"
@@ -831,8 +831,8 @@ JetCLIDap: struct {
         if path.starts_with(MODULE_CORE_PREFIX) {
             return "{{\"name\":{name},\"path\":{foundation_json_quote(path)},\"sourceReference\":{self.source_reference(path)}}}"
         }
-        found: session.source_file(path) ?? path
-        "{{\"name\":{name},\"path\":{foundation_json_quote(dap_files.resolve(found) ?? found)}}}"
+        found: session.source_file(path) !! path
+        "{{\"name\":{name},\"path\":{foundation_json_quote(dap_files.resolve(found) !! found)}}}"
     }
 
     // One instruction `disassemble` answers: its address, bytes, text and
@@ -853,7 +853,7 @@ JetCLIDap: struct {
     focus: fn(self, session: ^NativeSession, task: Int) -> Bool NativeDebugError! {
         session.focus = None
         if task == self.task -> return Ok(true)
-        session.focus_task(task)?
+        session.focus_task(task)!
     }
 
     // The `sourceReference` of the Core source `path`: its index in
@@ -982,7 +982,7 @@ JetCLIDap: struct {
                 self.refuse_with(request, diagnostic_from_registry("E2105", None, "couldn't open `{path}`, the program's standard input", jet_cli_why("E2105"), "name a readable file in the launch configuration's `stdin`, or drop it"))
                 return None
             }
-            if dap_files.samefile(path, "/dev/stdin") ?? false {
+            if dap_files.samefile(path, "/dev/stdin") !! false {
                 self.refuse(request, NATIVE_ATTACH_INVALID, "field stdin names the adapter's own stdin, which carries the protocol")
                 return None
             }
@@ -1084,26 +1084,26 @@ jet_cli_dap_read: fn() -[IO, Time.Wait]> String? Never! {
     ^length: -1
     ^header: [U8]{}
     loop true {
-        byte: input.read_bytes(1) ?? return None
+        byte: input.read_bytes(1) !! return None
         if byte.len() == 0 -> return None
         if byte[0] != 10 {
             header.push(byte[0])
             skip
         }
-        line: (String.from_bytes(header) ?? "").trim()
+        line: (String.from_bytes(header) !! "").trim()
         header = [U8]{}
         if line == "" && length >= 0 -> break
         if line.to_lower().starts_with("content-length:") {
-            length = Int.parse(line.after(":").trim()) ?? -1
+            length = Int.parse(line.after(":").trim()) !! -1
         }
     }
     ^body: [U8]{}
     loop body.len() < length {
-        chunk: input.read_bytes(length - body.len()) ?? return None
+        chunk: input.read_bytes(length - body.len()) !! return None
         if chunk.len() == 0 -> return None
         body.extend(chunk)
     }
-    Val(String.from_bytes(body) ?? return None)
+    Val(String.from_bytes(body) !! return None)
 }
 
 jet_cli_dap_send: fn(json: String) -[IO, Time.Wait]> Never! {
@@ -1114,7 +1114,7 @@ jet_cli_dap_send: fn(json: String) -[IO, Time.Wait]> Never! {
 // command, and is answered as an unknown one.
 jet_cli_dap_request: fn(text: String) -> JetCLIDapRequest Never! {
     ^request: JetCLIDapRequest{seq: 0, command: "", arguments: [{key: String, value: Dyn}]{}}
-    parsed: dap_json.parse(text) ?? return request
+    parsed: dap_json.parse(text) !! return request
     ^fields: jet_cli_dap_members(parsed.move())
     loop fields.len() > 0 {
         ^field: fields.pop() ?? break
@@ -1215,7 +1215,7 @@ jet_cli_dap_offset: fn(members: [{key: String, value: Dyn}], name: String) -> In
 // `threads`: each task of the stopped program by its id, named by its
 // label, its id and its state, with what it waits on.
 jet_cli_dap_threads: fn(session: ^NativeSession) -> String NativeDebugError! {
-    tasks: session.task_rows() ?? return Err(err)
+    tasks: session.task_rows() !! return Err(err)
     ^rows: [String]{}
     loop row in tasks {
         wait: if row.task.wait != "" && row.task.state != NATIVE_DEBUG_TASK_RUNNING -> ", {row.task.wait}" else -> ""
@@ -1230,7 +1230,7 @@ jet_cli_dap_threads: fn(session: ^NativeSession) -> String NativeDebugError! {
 // the runtime that starts the program.
 jet_cli_dap_starting: fn(session: ^NativeSession) -> Bool NativeDebugError! {
     session.focus = None
-    machine: session.unwind() ?? return Err(err)
+    machine: session.unwind() !! return Err(err)
     loop (index, frame) in machine {
         if native_function_at(session.image, native_lookup(index, frame.pc)) != None {
             return Ok(false)
@@ -1249,7 +1249,7 @@ jet_cli_dap_frame_key: fn(task: Int, index: Int) -> Int Never! {
 // `variables` of the machine frame `index`'s `[raw] Locals`: its pc and
 // canonical frame address.
 jet_cli_dap_raw_variables: fn(session: NativeSession, index: Int) -> String NativeDebugError! {
-    machine: session.unwind() ?? return Err(err)
+    machine: session.unwind() !! return Err(err)
     if index < 0 || index >= machine.len() -> return Ok("{{\"variables\":[]}}")
     pc: "{{\"name\":\"pc\",\"value\":\"{native_debug_hex(machine[index].pc)}\",\"variablesReference\":0}}"
     cfa: "{{\"name\":\"cfa\",\"value\":\"{native_debug_hex(machine[index].cfa)}\",\"variablesReference\":0}}"
@@ -1259,9 +1259,9 @@ jet_cli_dap_raw_variables: fn(session: NativeSession, index: Int) -> String Nati
 // The locals of frame `frame` (an index in the session's backtrace). The
 // innermost frame stays selected, as stepping needs.
 jet_cli_dap_frame_locals: fn(session: ^NativeSession, frame: Int) -> [NativeLocal] NativeDebugError! {
-    if frame > 0 -> _: session.select_frame(frame) ?? return Err(err)
-    locals: session.locals() ?? return Err(err)
-    if frame > 0 -> _: session.select_frame(0) ?? return Err(err)
+    if frame > 0 -> _: session.select_frame(frame) !! return Err(err)
+    locals: session.locals() !! return Err(err)
+    if frame > 0 -> _: session.select_frame(0) !! return Err(err)
     Ok(locals)
 }
 
@@ -1269,14 +1269,14 @@ jet_cli_dap_frame_locals: fn(session: ^NativeSession, frame: Int) -> [NativeLoca
 // JET_CLI_DAP_RAW) as `registers` and `memory` read it; None past the
 // outermost. The innermost frame stays selected, as stepping needs.
 jet_cli_dap_panel_frame: fn(session: ^NativeSession, frame: Int) -> NativePanelFrame? NativeDebugError! {
-    if frame >= JET_CLI_DAP_RAW -> return native_panel_machine(^session, frame - JET_CLI_DAP_RAW)?
-    if frame > 0 -> _: session.select_frame(frame) ?? return Err(err)
+    if frame >= JET_CLI_DAP_RAW -> return native_panel_machine(^session, frame - JET_CLI_DAP_RAW)!
+    if frame > 0 -> _: session.select_frame(frame) !! return Err(err)
     ^at: NativePanelFrame?{None}
     if native_panel_frame(^session) == {
         .Ok(found) -> { at = found }
         .Err(error) -> return Err(error)
     }
-    if frame > 0 -> _: session.select_frame(0) ?? return Err(err)
+    if frame > 0 -> _: session.select_frame(0) !! return Err(err)
     Ok(at)
 }
 
@@ -1286,12 +1286,12 @@ jet_cli_dap_panel_frame: fn(session: ^NativeSession, frame: Int) -> NativePanelF
 // JET_CLI_DAP_RAW), its `[raw] Locals`.
 jet_cli_dap_variables: fn(session: ^NativeSession, frame: Int, registers: Bool{false}) -> String NativeDebugError! {
     if frame < 0 -> return Ok("{{\"variables\":[]}}")
-    if registers -> return jet_cli_dap_registers(^session, frame)?
+    if registers -> return jet_cli_dap_registers(^session, frame)!
     if frame >= JET_CLI_DAP_RAW {
-        raw: jet_cli_dap_raw_variables(session, frame - JET_CLI_DAP_RAW) ?? return Err(err)
+        raw: jet_cli_dap_raw_variables(session, frame - JET_CLI_DAP_RAW) !! return Err(err)
         return Ok(raw)
     }
-    ^locals: jet_cli_dap_frame_locals(^session, frame) ?? return Err(err)
+    ^locals: jet_cli_dap_frame_locals(^session, frame) !! return Err(err)
     locals.sort_by(fn(left: NativeLocal, right: NativeLocal) { left.name <=> right.name })
     ^at: NativePanelFrame?{None}
     if jet_cli_dap_panel_frame(^session, frame) == {
@@ -1357,7 +1357,7 @@ jet_cli_dap_memory: fn(session: NativeSession, address: Int, count: Int) -> Stri
 // selected, as stepping needs.
 jet_cli_dap_evaluate: fn(session: ^NativeSession, text: String, frame: Int) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> String NativeEvalRefused! {
     if frame > 0 {
-        _: session.select_frame(frame) ?? return Err(NativeEvalRefused{message: err.detail})
+        _: session.select_frame(frame) !! return Err(NativeEvalRefused{message: err.detail})
     }
     ^shown: {text: "", type_name: ""}
     ^refusal: ""
@@ -1365,7 +1365,7 @@ jet_cli_dap_evaluate: fn(session: ^NativeSession, text: String, frame: Int) -[FS
         .Ok(value) -> { shown = {text: value.shown, type_name: value.type_name} }
         .Err(failure) -> refusal = failure.message
     }
-    if frame > 0 -> _: session.select_frame(0) ?? return Err(NativeEvalRefused{message: err.detail})
+    if frame > 0 -> _: session.select_frame(0) !! return Err(NativeEvalRefused{message: err.detail})
     if refusal != "" -> return Err(NativeEvalRefused{message: refusal})
     Ok("{{\"result\":{foundation_json_quote(shown.text)},\"type\":{foundation_json_quote(shown.type_name)},\"variablesReference\":0}}")
 }
@@ -1375,9 +1375,9 @@ jet_cli_dap_evaluate: fn(session: ^NativeSession, text: String, frame: Int) -[FS
 // (NativeSession.watch). The innermost frame stays selected, as stepping
 // needs.
 jet_cli_dap_watch: fn(session: ^NativeSession, name: String, frame: Int, place: Bool{true}) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> NativeWatched NativeDebugError! {
-    if frame > 0 -> _: session.select_frame(frame) ?? return Err(err)
-    found: session.watch(name, place: place) ?? return Err(err)
-    if frame > 0 -> _: session.select_frame(0) ?? return Err(err)
+    if frame > 0 -> _: session.select_frame(frame) !! return Err(err)
+    found: session.watch(name, place: place) !! return Err(err)
+    if frame > 0 -> _: session.select_frame(0) !! return Err(err)
     Ok(found)
 }
 
@@ -1386,7 +1386,7 @@ jet_cli_dap_watch: fn(session: ^NativeSession, name: String, frame: Int, place: 
 // lacks.
 jet_cli_dap_data_place: fn(id: String) -> {stop: Int, index: Int, name: String} Never! {
     rest: id.after(":")
-    {stop: Int.parse(id.before(":")) ?? -1, index: Int.parse(rest.before(":")) ?? -1, name: rest.after(":")}
+    {stop: Int.parse(id.before(":")) !! -1, index: Int.parse(rest.before(":")) !! -1, name: rest.after(":")}
 }
 
 // `dataBreakpointInfo` of a place no watch can take: no data id, and

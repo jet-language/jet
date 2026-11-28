@@ -20,7 +20,7 @@ RECIPE_UPDATE_TEST_ARTIFACT: "v1/stable/1.2.3/jet-1.2.3-x86_64-unknown-linux-gnu
 recipe_update_test_tree: fn(label: String) -[FS, Env, Rand]> String {
     token: random.token_hex(8) ?? panic("draw a toolchain update test name")
     path: files.join(sys.temp_dir(), "jet-toolchain-update-{label}-{sys.pid()}-{token}")
-    files.create_dir_all(path) ?? panic("create toolchain update test tree")
+    files.create_dir_all(path) !! panic("create toolchain update test tree")
     path
 }
 
@@ -43,14 +43,14 @@ recipe_update_test_sidecar: fn(domain: String, bytes: [U8], key: crypto.SigningK
 }
 
 recipe_update_test_write_trust_key: fn(path: String, key: crypto.SigningKey) -[FS]> {
-    files.write(path, "{RECIPE_UPDATE_TEST_KEY_ID}:{base64.encode(key.public_key().bytes)}\n") ?? panic("write trust key")
+    files.write(path, "{RECIPE_UPDATE_TEST_KEY_ID}:{base64.encode(key.public_key().bytes)}\n") !! panic("write trust key")
 }
 
 // Publish a one-artifact stable channel under `root`; returns the artifact path.
 recipe_update_test_publication: fn(root: String, artifact_bytes: [U8], key: crypto.SigningKey?) -[FS, Time]> String {
     artifact: files.join(root, RECIPE_UPDATE_TEST_ARTIFACT)
-    files.create_dir_all(files.dirname(artifact)) ?? panic("create channel")
-    files.write_bytes(artifact, artifact_bytes) ?? panic("write artifact")
+    files.create_dir_all(files.dirname(artifact)) !! panic("create channel")
+    files.write_bytes(artifact, artifact_bytes) !! panic("write artifact")
     now: recipe_update_test_now()
     manifest: ToolchainChannelManifest{
         schema: 1,
@@ -72,11 +72,11 @@ recipe_update_test_publication: fn(root: String, artifact_bytes: [U8], key: cryp
     }
     manifest_path: files.join(root, "v1/stable/manifest.json")
     manifest_bytes: manifest.canonical().bytes()
-    files.write_bytes(manifest_path, manifest_bytes) ?? panic("write manifest")
+    files.write_bytes(manifest_path, manifest_bytes) !! panic("write manifest")
     if key == {
         .Val(signing) -> {
-            files.write_bytes("{manifest_path}.sig.json", recipe_update_test_sidecar(TOOLCHAIN_MANIFEST_DOMAIN, manifest_bytes, signing)) ?? panic("write manifest signature")
-            files.write_bytes("{artifact}.sig.json", recipe_update_test_sidecar(TOOLCHAIN_ARTIFACT_DOMAIN, artifact_bytes, signing)) ?? panic("write artifact signature")
+            files.write_bytes("{manifest_path}.sig.json", recipe_update_test_sidecar(TOOLCHAIN_MANIFEST_DOMAIN, manifest_bytes, signing)) !! panic("write manifest signature")
+            files.write_bytes("{artifact}.sig.json", recipe_update_test_sidecar(TOOLCHAIN_ARTIFACT_DOMAIN, artifact_bytes, signing)) !! panic("write artifact signature")
         }
         .None -> {}
     }
@@ -141,8 +141,8 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
     signed: recipe_toolchain_update_run(recipe_update_test_options(tree, trust_key, false, false), None) ?? panic("verify signed channel")
     assert_eq(signed.plan.trust, ToolchainUpdateTrust.Signed)
     assert_eq(signed.plan.key_id, Val(RECIPE_UPDATE_TEST_KEY_ID))
-    files.remove(files.join(tree, "v1/stable/manifest.json.sig.json")) ?? panic("remove manifest signature")
-    files.remove("{artifact}.sig.json") ?? panic("remove artifact signature")
+    files.remove(files.join(tree, "v1/stable/manifest.json.sig.json")) !! panic("remove manifest signature")
+    files.remove("{artifact}.sig.json") !! panic("remove artifact signature")
     refused: recipe_update_test_error(recipe_update_test_options(tree, trust_key, false, false), None)
     assert(refused.contains("signature"))
     unofficial: recipe_toolchain_update_run(recipe_update_test_options(tree, trust_key, true, false), None) ?? panic("verify explicitly selected keyless channel")
@@ -233,12 +233,12 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
     trust_key: files.join(tree, "toolchain.pub")
     recipe_update_test_write_trust_key(trust_key, key)
     artifact: recipe_update_test_publication(tree, "verified bytes".bytes(), Val(key))
-    files.write(artifact, "corrupt! bytes") ?? panic("corrupt artifact")
+    files.write(artifact, "corrupt! bytes") !! panic("corrupt artifact")
     current: files.join(tree, "jet")
-    files.write(current, "current toolchain") ?? panic("write current executable")
+    files.write(current, "current toolchain") !! panic("write current executable")
     error: recipe_update_test_error(recipe_update_test_options(tree, trust_key, false, true), Val(current))
     assert(error.contains("digest"))
-    assert_eq(files.read(current) ?? panic("read current executable"), "current toolchain")
+    assert_eq(files.read(current) !! panic("read current executable"), "current toolchain")
     assert(!files.exists(files.join(tree, ".jet-update-{sys.pid()}.new")))
     files.remove_all(tree).drop("test cleanup")
 }
@@ -250,11 +250,11 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
     tree: recipe_update_test_tree("install")
     current: files.join(tree, "jet")
     replacement: "#!/bin/sh\nexit 0\n".bytes()
-    files.write_bytes(current, replacement) ?? panic("write current executable")
+    files.write_bytes(current, replacement) !! panic("write current executable")
     files.set_mode(current, 0o755) ?? panic("make current executable runnable")
     state_path: files.join(tree, "state/toolchain.state")
     recipe_update_install_verified(current, replacement, recipe_update_test_plan(), state_path, "1.0.0") ?? panic("install verified executable")
-    assert_eq(files.read_bytes(current) ?? panic("read installed executable"), replacement)
+    assert_eq(files.read_bytes(current) !! panic("read installed executable"), replacement)
     assert(!files.exists(files.join(tree, ".jet-update-{sys.pid()}.new")))
     assert(!files.exists(files.join(tree, ".jet-update-{sys.pid()}.old")))
     assert(files.exists(state_path))
@@ -265,14 +265,14 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
     tree: recipe_update_test_tree("staging-collision")
     current: files.join(tree, "jet")
     staged: files.join(tree, ".jet-update-{sys.pid()}.new")
-    files.write(current, "current toolchain") ?? panic("write current executable")
-    files.write(staged, "unrelated staged bytes") ?? panic("write collision file")
+    files.write(current, "current toolchain") !! panic("write current executable")
+    files.write(staged, "unrelated staged bytes") !! panic("write collision file")
     if recipe_update_install_verified(current, "#!/bin/sh\nexit 0\n".bytes(), recipe_update_test_plan(), files.join(tree, "state/toolchain.state"), "1.0.0") == {
         .Ok(_) -> { panic("an existing staging path must stop the update") }
         .Err(error) -> assert(error.message().contains("staging file"))
     }
-    assert_eq(files.read(current) ?? panic("read current executable"), "current toolchain")
-    assert_eq(files.read(staged) ?? panic("read collision file"), "unrelated staged bytes")
+    assert_eq(files.read(current) !! panic("read current executable"), "current toolchain")
+    assert_eq(files.read(staged) !! panic("read collision file"), "unrelated staged bytes")
     files.remove_all(tree).drop("test cleanup")
 }
 

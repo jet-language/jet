@@ -101,7 +101,7 @@ ssl_tls13_fetch_handshake_msg: fn<R: RNG>(ssl: ^ssldefs.SSLContext, hs_type: Int
     // The ServerHello's boundary is checked once it is known to be TLS
     // 1.3's, which TLS 1.2's need not keep.
     may_share_record: hs_type == ssldefs.SSL_HS_NEW_SESSION_TICKET || hs_type == ssldefs.SSL_HS_ENCRYPTED_EXTENSIONS || hs_type == ssldefs.SSL_HS_CERTIFICATE || hs_type == ssldefs.SSL_HS_CERTIFICATE_REQUEST || hs_type == ssldefs.SSL_HS_CERTIFICATE_VERIFY || hs_type == ssldefs.SSL_HS_SERVER_HELLO
-    sslmsg.ssl_read_record(^ssl, false, ^rng) ?? return Err(err)
+    sslmsg.ssl_read_record(^ssl, false, ^rng) !! return Err(err)
     if ssl.in_msgtype != ssldefs.SSL_MSG_HANDSHAKE || ssldefs.ssl_u8(ssl.in_buf, ssl.in_msg) != hs_type || (!may_share_record && ssl.in_hslen != ssl.in_msglen) {
         sslmsg.ssl_pend_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_UNEXPECTED_MESSAGE, .UnexpectedMessage)
         return Err(.UnexpectedMessage)
@@ -116,17 +116,17 @@ ssl_tls13_fetch_handshake_msg: fn<R: RNG>(ssl: ^ssldefs.SSLContext, hs_type: Int
 ssl_tls13_is_supported_versions_ext_present_in_exts: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) -> SSLExtData? ssldefs.SSLError! {
     ^p: buf
     if p == end -> return Ok(None)
-    ssltls.ssl_chk_buf_read(^ssl, p, end, 2) ?? return Err(err)
+    ssltls.ssl_chk_buf_read(^ssl, p, end, 2) !! return Err(err)
     extensions_len: ssldefs.ssl_get_u16(ssl.in_buf, p)
     p += 2
-    ssltls.ssl_chk_buf_read(^ssl, p, end, extensions_len) ?? return Err(err)
+    ssltls.ssl_chk_buf_read(^ssl, p, end, extensions_len) !! return Err(err)
     extensions_end: p + extensions_len
     loop p < extensions_end {
-        ssltls.ssl_chk_buf_read(^ssl, p, extensions_end, 4) ?? return Err(err)
+        ssltls.ssl_chk_buf_read(^ssl, p, extensions_end, 4) !! return Err(err)
         extension_type: ssldefs.ssl_get_u16(ssl.in_buf, p)
         extension_data_len: ssldefs.ssl_get_u16(ssl.in_buf, p + 2)
         p += 4
-        ssltls.ssl_chk_buf_read(^ssl, p, extensions_end, extension_data_len) ?? return Err(err)
+        ssltls.ssl_chk_buf_read(^ssl, p, extensions_end, extension_data_len) !! return Err(err)
         if extension_type == ssldefs.TLS_EXT_SUPPORTED_VERSIONS {
             return Ok(Val(SSLExtData{start: p, end: p + extension_data_len}))
         }
@@ -200,7 +200,7 @@ ssl_tls13_key_fits: fn(key: pk.PKContext, algorithm: Int, kind: oids.PKType) -> 
 // the key.
 ssl_tls13_parse_certificate_verify: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int, verify_buffer: [U8]) ssldefs.SSLError! {
     ^p: buf
-    ssltls.ssl_chk_buf_read(^ssl, p, end, 2) ?? return Err(err)
+    ssltls.ssl_chk_buf_read(^ssl, p, end, 2) !! return Err(err)
     algorithm: ssldefs.ssl_get_u16(ssl.in_buf, p)
     p += 2
     if !ssltls.ssl_sig_alg_is_offered(ssl, algorithm) || !ssltls.ssl_tls13_sig_alg_for_cert_verify_is_supported(algorithm) {
@@ -218,10 +218,10 @@ ssl_tls13_parse_certificate_verify: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: 
         None -> false
     }
     if !key_fits -> return Err(ssl_tls13_certificate_verify_failed(^ssl))
-    ssltls.ssl_chk_buf_read(^ssl, p, end, 2) ?? return Err(err)
+    ssltls.ssl_chk_buf_read(^ssl, p, end, 2) !! return Err(err)
     signature_len: ssldefs.ssl_get_u16(ssl.in_buf, p)
     p += 2
-    ssltls.ssl_chk_buf_read(^ssl, p, end, signature_len) ?? return Err(err)
+    ssltls.ssl_chk_buf_read(^ssl, p, end, signature_len) !! return Err(err)
     verify_hash: hashes.hash(parts.md_alg, verify_buffer)
     options: ssl_tls13_pss_options(parts.pk_type, parts.md_alg)
     signature: ssldefs.ssl_bytes_of(ssl.in_buf, p, signature_len)
@@ -238,7 +238,7 @@ ssl_tls13_parse_certificate_verify: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: 
 /// Read the peer's CertificateVerify and check its signature over the
 /// transcript up to its Certificate (mbedtls_ssl_tls13_process_certificate_verify).
 ssl_tls13_process_certificate_verify: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    body: ssl_tls13_fetch_handshake_msg(^ssl, ssldefs.SSL_HS_CERTIFICATE_VERIFY, ^rng) ?? return Err(err)
+    body: ssl_tls13_fetch_handshake_msg(^ssl, ssldefs.SSL_HS_CERTIFICATE_VERIFY, ^rng) !! return Err(err)
     // The transcript hash is taken before the message joins it.
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
     transcript: if ssltls.ssl_get_handshake_transcript(ssl, cs.mac) == {
@@ -250,7 +250,7 @@ ssl_tls13_process_certificate_verify: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: 
     }
     from: if ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT -> ssldefs.SSL_IS_SERVER else -> ssldefs.SSL_IS_CLIENT
     verify_buffer: ssl_tls13_create_verify_structure(transcript, from)
-    ssl_tls13_parse_certificate_verify(^ssl, body.buf, body.buf + body.len, verify_buffer) ?? return Err(err)
+    ssl_tls13_parse_certificate_verify(^ssl, body.buf, body.buf + body.len, verify_buffer) !! return Err(err)
     ssltls.ssl_add_hs_msg_to_checksum(^ssl.handshake, ssldefs.SSL_HS_CERTIFICATE_VERIFY, ssl.in_buf, body.buf, body.len)
 }
 
@@ -289,11 +289,11 @@ ssl_tls13_own_key_matches_sig_alg: fn(ssl: ssldefs.SSLContext, sig_alg: Int) -> 
 ssl_tls13_write_certificate_verify_body: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: Int, end: Int, rng: ^R) -> Int ssldefs.SSLError! {
     if ssltls.ssl_own_key_cert(ssl) < 0 -> return Err(.InternalError)
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
-    handshake_hash: ssltls.ssl_get_handshake_transcript(ssl, cs.mac) ?? return Err(err)
+    handshake_hash: ssltls.ssl_get_handshake_transcript(ssl, cs.mac) !! return Err(err)
     verify_buffer: ssl_tls13_create_verify_structure(handshake_hash, ssl.conf.endpoint)
     p: buf
     // The algorithm identifier and the signature length.
-    ssltls.ssl_chk_buf(p, end, 4) ?? return Err(err)
+    ssltls.ssl_chk_buf(p, end, 4) !! return Err(err)
     ^chosen: ssldefs.TLS1_3_SIG_NONE
     ^signature: [U8]{}
     received: ssl.handshake.received_sig_algs.copy()
@@ -333,9 +333,9 @@ ssl_tls13_write_certificate_verify_body: fn<R: RNG>(ssl: ^ssldefs.SSLContext, bu
 /// Write our CertificateVerify (mbedtls_ssl_tls13_write_certificate_verify).
 ssl_tls13_write_certificate_verify: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     buf: sslmsg.ssl_start_handshake_msg(^ssl, ssldefs.SSL_HS_CERTIFICATE_VERIFY)
-    msg_len: ssl_tls13_write_certificate_verify_body(^ssl, buf, buf + ssldefs.SSL_OUT_CONTENT_LEN - 4, ^rng) ?? return Err(err)
+    msg_len: ssl_tls13_write_certificate_verify_body(^ssl, buf, buf + ssldefs.SSL_OUT_CONTENT_LEN - 4, ^rng) !! return Err(err)
     ssltls.ssl_add_hs_msg_to_checksum(^ssl.handshake, ssldefs.SSL_HS_CERTIFICATE_VERIFY, ssl.out_buf, buf, msg_len)
-    sslmsg.ssl_finish_handshake_msg(^ssl, msg_len, ^rng) ?? return Err(err)
+    sslmsg.ssl_finish_handshake_msg(^ssl, msg_len, ^rng) !! return Err(err)
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +349,7 @@ ssl_tls13_write_certificate_verify: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R
 /// session that failed to resume, is dropped.
 ssl_tls13_parse_certificate: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) -> [x509crt.X509Crt]? ssldefs.SSLError! {
     ^p: buf
-    ssltls.ssl_chk_buf_read(^ssl, p, end, 4) ?? return Err(err)
+    ssltls.ssl_chk_buf_read(^ssl, p, end, 4) !! return Err(err)
     certificate_request_context_len: ssldefs.ssl_u8(ssl.in_buf, p)
     certificate_list_len: ssldefs.ssl_get_u24(ssl.in_buf, p + 1)
     p += 4
@@ -366,17 +366,17 @@ ssl_tls13_parse_certificate: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ->
         return Ok(None)
     }
     ^chain: [x509crt.X509Crt]{}
-    ssltls.ssl_chk_buf_read(^ssl, p, end, certificate_list_len) ?? return Err(err)
+    ssltls.ssl_chk_buf_read(^ssl, p, end, certificate_list_len) !! return Err(err)
     certificate_list_end: p + certificate_list_len
     loop p < certificate_list_end {
-        ssltls.ssl_chk_buf_read(^ssl, p, certificate_list_end, 3) ?? return Err(err)
+        ssltls.ssl_chk_buf_read(^ssl, p, certificate_list_end, 3) !! return Err(err)
         cert_data_len: ssldefs.ssl_get_u24(ssl.in_buf, p)
         p += 3
         if cert_data_len < 128 || cert_data_len >= 0x10000 {
             sslmsg.ssl_pend_fatal_alert(^ssl, ssldefs.SSL_ALERT_MSG_DECODE_ERROR, .DecodeError)
             return Err(.DecodeError)
         }
-        ssltls.ssl_chk_buf_read(^ssl, p, certificate_list_end, cert_data_len) ?? return Err(err)
+        ssltls.ssl_chk_buf_read(^ssl, p, certificate_list_end, cert_data_len) !! return Err(err)
         if x509crt.x509_crt_parse_der(^chain, ssldefs.ssl_bytes_of(ssl.in_buf, p, cert_data_len)) == {
             .Err(e) -> {
                 if e == {
@@ -401,19 +401,19 @@ ssl_tls13_parse_certificate: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ->
             .Ok(_) -> {}
         }
         p += cert_data_len
-        ssltls.ssl_chk_buf_read(^ssl, p, certificate_list_end, 2) ?? return Err(err)
+        ssltls.ssl_chk_buf_read(^ssl, p, certificate_list_end, 2) !! return Err(err)
         extensions_len: ssldefs.ssl_get_u16(ssl.in_buf, p)
         p += 2
-        ssltls.ssl_chk_buf_read(^ssl, p, certificate_list_end, extensions_len) ?? return Err(err)
+        ssltls.ssl_chk_buf_read(^ssl, p, certificate_list_end, extensions_len) !! return Err(err)
         extensions_end: p + extensions_len
         ssl.handshake.received_extensions = ssldefs.SSL_EXT_MASK_NONE
         loop p < extensions_end {
-            ssltls.ssl_chk_buf_read(^ssl, p, extensions_end, 4) ?? return Err(err)
+            ssltls.ssl_chk_buf_read(^ssl, p, extensions_end, 4) !! return Err(err)
             extension_type: ssldefs.ssl_get_u16(ssl.in_buf, p)
             extension_data_len: ssldefs.ssl_get_u16(ssl.in_buf, p + 2)
             p += 4
-            ssltls.ssl_chk_buf_read(^ssl, p, extensions_end, extension_data_len) ?? return Err(err)
-            ssl_tls13_check_received_extension(^ssl, ssldefs.SSL_HS_CERTIFICATE, extension_type, ssldefs.SSL_TLS1_3_ALLOWED_EXTS_OF_CT) ?? return Err(err)
+            ssltls.ssl_chk_buf_read(^ssl, p, extensions_end, extension_data_len) !! return Err(err)
+            ssl_tls13_check_received_extension(^ssl, ssldefs.SSL_HS_CERTIFICATE, extension_type, ssldefs.SSL_TLS1_3_ALLOWED_EXTS_OF_CT) !! return Err(err)
             // No Certificate extension is acted on.
             p += extension_data_len
         }
@@ -432,7 +432,7 @@ ssl_tls13_parse_certificate: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ->
 ssl_tls13_validate_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, chain: ^[x509crt.X509Crt]?, rng: ^R) ssldefs.SSLError! {
     authmode: if ssl.handshake.sni_authmode != ssldefs.SSL_VERIFY_UNSET -> ssl.handshake.sni_authmode else -> ssl.conf.authmode
     if chain.in_place() == {
-        .Val(c) -> { ssltls.ssl_verify_certificate(^ssl, authmode, ^c, None, ^rng) ?? return Err(err) }
+        .Val(c) -> { ssltls.ssl_verify_certificate(^ssl, authmode, ^c, None, ^rng) !! return Err(err) }
         None -> {
             if ssl.conf.endpoint == ssldefs.SSL_IS_SERVER {
                 // The client knows it was asked for one: no alert.
@@ -452,8 +452,8 @@ ssl_tls13_validate_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, chain: ^[x5
 /// Read, parse and verify the peer's Certificate; the negotiated session
 /// keeps the chain, verified or not (mbedtls_ssl_tls13_process_certificate).
 ssl_tls13_process_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    body: ssl_tls13_fetch_handshake_msg(^ssl, ssldefs.SSL_HS_CERTIFICATE, ^rng) ?? return Err(err)
-    ^chain: ssl_tls13_parse_certificate(^ssl, body.buf, body.buf + body.len)?
+    body: ssl_tls13_fetch_handshake_msg(^ssl, ssldefs.SSL_HS_CERTIFICATE, ^rng) !! return Err(err)
+    ^chain: ssl_tls13_parse_certificate(^ssl, body.buf, body.buf + body.len)!
     sn: ssl.session_negotiate
     if ssl_tls13_validate_certificate(^ssl, ^chain, ^rng) == {
         .Ok(_) -> { ssl.spool[sn].peer_cert = chain }
@@ -473,17 +473,17 @@ ssl_tls13_write_certificate_body: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: In
     context: ssl.handshake.certificate_request_context.copy()
     context_len: context.len()
     ^p: buf
-    ssltls.ssl_chk_buf(p, end, context_len + 1) ?? return Err(err)
+    ssltls.ssl_chk_buf(p, end, context_len + 1) !! return Err(err)
     ssl.out_buf[p] = ssldefs.ssl_byte(context_len)
     p += 1
     ssldefs.ssl_copy_into(^ssl.out_buf, p, context, 0, context_len)
     p += context_len
-    ssltls.ssl_chk_buf(p, end, 3) ?? return Err(err)
+    ssltls.ssl_chk_buf(p, end, 3) !! return Err(err)
     certificate_list_len_at: p
     p += 3
     loop der in ders {
         cert_data_len: der.len()
-        ssltls.ssl_chk_buf(p, end, cert_data_len + 3 + 2) ?? return Err(err)
+        ssltls.ssl_chk_buf(p, end, cert_data_len + 3 + 2) !! return Err(err)
         ssldefs.ssl_put_u24(^ssl.out_buf, p, cert_data_len)
         p += 3
         ssldefs.ssl_copy_into(^ssl.out_buf, p, der, 0, cert_data_len)
@@ -499,9 +499,9 @@ ssl_tls13_write_certificate_body: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: In
 /// Write our Certificate (mbedtls_ssl_tls13_write_certificate).
 ssl_tls13_write_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     buf: sslmsg.ssl_start_handshake_msg(^ssl, ssldefs.SSL_HS_CERTIFICATE)
-    msg_len: ssl_tls13_write_certificate_body(^ssl, buf, buf + ssldefs.SSL_OUT_CONTENT_LEN - 4) ?? return Err(err)
+    msg_len: ssl_tls13_write_certificate_body(^ssl, buf, buf + ssldefs.SSL_OUT_CONTENT_LEN - 4) !! return Err(err)
     ssltls.ssl_add_hs_msg_to_checksum(^ssl.handshake, ssldefs.SSL_HS_CERTIFICATE, ssl.out_buf, buf, msg_len)
-    sslmsg.ssl_finish_handshake_msg(^ssl, msg_len, ^rng) ?? return Err(err)
+    sslmsg.ssl_finish_handshake_msg(^ssl, msg_len, ^rng) !! return Err(err)
 }
 
 // ---------------------------------------------------------------------------
@@ -510,11 +510,11 @@ ssl_tls13_write_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) sslde
 /// Read the peer's Finished and check its verify_data, compared in
 /// constant time (mbedtls_ssl_tls13_process_finished_message).
 ssl_tls13_process_finished_message: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    body: ssl_tls13_fetch_handshake_msg(^ssl, ssldefs.SSL_HS_FINISHED, ^rng) ?? return Err(err)
+    body: ssl_tls13_fetch_handshake_msg(^ssl, ssldefs.SSL_HS_FINISHED, ^rng) !! return Err(err)
     // ssl_tls13_preprocess_finished_message: the peer's expected
     // verify_data, over the transcript before its Finished.
     from: if ssl.conf.endpoint == ssldefs.SSL_IS_CLIENT -> ssldefs.SSL_IS_SERVER else -> ssldefs.SSL_IS_CLIENT
-    digest: keys13.ssl_tls13_calculate_verify_data(^ssl, ssldefs.SSL_TLS1_3_MD_MAX_SIZE, from) ?? return Err(err)
+    digest: keys13.ssl_tls13_calculate_verify_data(^ssl, ssldefs.SSL_TLS1_3_MD_MAX_SIZE, from) !! return Err(err)
     ssldefs.ssl_wipe(^ssl.handshake.finished_digest)
     ssl.handshake.finished_digest = digest
     // ssl_tls13_parse_finished_message.
@@ -534,16 +534,16 @@ ssl_tls13_process_finished_message: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R
 /// (mbedtls_ssl_tls13_write_finished_message).
 ssl_tls13_write_finished_message: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     // ssl_tls13_prepare_finished_message.
-    digest: keys13.ssl_tls13_calculate_verify_data(^ssl, ssldefs.SSL_TLS1_3_MD_MAX_SIZE, ssl.conf.endpoint) ?? return Err(err)
+    digest: keys13.ssl_tls13_calculate_verify_data(^ssl, ssldefs.SSL_TLS1_3_MD_MAX_SIZE, ssl.conf.endpoint) !! return Err(err)
     ssldefs.ssl_wipe(^ssl.handshake.finished_digest)
     ssl.handshake.finished_digest = digest
     buf: sslmsg.ssl_start_handshake_msg(^ssl, ssldefs.SSL_HS_FINISHED)
     // ssl_tls13_write_finished_message_body.
     verify_data_len: ssl.handshake.finished_digest.len()
-    ssltls.ssl_chk_buf(buf, buf + ssldefs.SSL_OUT_CONTENT_LEN - 4, verify_data_len) ?? return Err(err)
+    ssltls.ssl_chk_buf(buf, buf + ssldefs.SSL_OUT_CONTENT_LEN - 4, verify_data_len) !! return Err(err)
     ssldefs.ssl_copy_into(^ssl.out_buf, buf, ssl.handshake.finished_digest, 0, verify_data_len)
     ssltls.ssl_add_hs_msg_to_checksum(^ssl.handshake, ssldefs.SSL_HS_FINISHED, ssl.out_buf, buf, verify_data_len)
-    sslmsg.ssl_finish_handshake_msg(^ssl, verify_data_len, ^rng) ?? return Err(err)
+    sslmsg.ssl_finish_handshake_msg(^ssl, verify_data_len, ^rng) !! return Err(err)
 }
 
 /// End the TLS 1.3 handshake (mbedtls_ssl_tls13_handshake_wrapup): both
@@ -567,7 +567,7 @@ ssl_tls13_write_change_cipher_spec: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R
     ssl.out_buf[ssl.out_msg] = U8{1}
     ssl.out_msglen = 1
     ssl.out_msgtype = ssldefs.SSL_MSG_CHANGE_CIPHER_SPEC
-    sslmsg.ssl_write_record(^ssl, false, ^rng) ?? return Err(err)
+    sslmsg.ssl_write_record(^ssl, false, ^rng) !! return Err(err)
     ssl.handshake.ccs_sent = 1
 }
 
@@ -576,7 +576,7 @@ ssl_tls13_write_change_cipher_spec: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R
 /// (mbedtls_ssl_reset_transcript_for_hrr, RFC 8446 4.4.1).
 ssl_reset_transcript_for_hrr: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
-    hash: ssltls.ssl_get_handshake_transcript(ssl, cs.mac) ?? return Err(err)
+    hash: ssltls.ssl_get_handshake_transcript(ssl, cs.mac) !! return Err(err)
     hash_len: hash.len()
     ^hash_transcript: [U8]{ssldefs.ssl_byte(ssldefs.SSL_HS_MESSAGE_HASH), U8{0}, U8{0}, ssldefs.ssl_byte(hash_len)}
     hash_transcript.extend(hash)
@@ -592,10 +592,10 @@ ssl_reset_transcript_for_hrr: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
 ssl_tls13_read_public_xxdhe_share: fn(ssl: ^ssldefs.SSLContext, buf: Int, buf_len: Int) ssldefs.SSLError! {
     ^p: buf
     end: buf + buf_len
-    ssltls.ssl_chk_buf_read(^ssl, p, end, 2) ?? return Err(err)
+    ssltls.ssl_chk_buf_read(^ssl, p, end, 2) !! return Err(err)
     peerkey_len: ssldefs.ssl_get_u16(ssl.in_buf, p)
     p += 2
-    ssltls.ssl_chk_buf_read(^ssl, p, end, peerkey_len) ?? return Err(err)
+    ssltls.ssl_chk_buf_read(^ssl, p, end, peerkey_len) !! return Err(err)
     if peerkey_len > SSL_TLS1_3_XXDH_PEERKEY_MAX -> return Err(.HandshakeFailure)
     ssl.handshake.xxdh_peerkey = ssldefs.ssl_bytes_of(ssl.in_buf, p, peerkey_len)
 }
@@ -621,10 +621,10 @@ ssl_tls13_generate_and_write_xxdh_key_exchange: fn<R: RNG>(ssl: ^ssldefs.SSLCont
     grp_id: ssltls.ssl_get_ecp_group_id_from_tls_id(named_group)
     if grp_id != ecp.GroupID.Unknown {
         ^ctx: ecdh.ecdh_new()
-        ecdh.ecdh_setup(^ctx, grp_id) ?? return Err(keys13.ssl_tls13_psa_ecp_error(err))
+        ecdh.ecdh_setup(^ctx, grp_id) !! return Err(keys13.ssl_tls13_psa_ecp_error(err))
         if buf_size < (ctx.grp.pbits + 7) /% 8 -> return Err(.BufferTooSmall)
-        pair: ecp.gen_keypair(ctx.grp, ^rng) ?? return Err(keys13.ssl_tls13_psa_ecp_error(err))
-        own_pubkey: ecp.point_write_binary(ctx.grp, pair.q, .Uncompressed, buf_size) ?? return Err(keys13.ssl_tls13_psa_ecp_error(err))
+        pair: ecp.gen_keypair(ctx.grp, ^rng) !! return Err(keys13.ssl_tls13_psa_ecp_error(err))
+        own_pubkey: ecp.point_write_binary(ctx.grp, pair.q, .Uncompressed, buf_size) !! return Err(keys13.ssl_tls13_psa_ecp_error(err))
         ctx.d = pair.d.move()
         ctx.q = pair.q.move()
         ssldefs.ssl_copy_into(^ssl.out_buf, buf, own_pubkey, 0, own_pubkey.len())
@@ -635,14 +635,14 @@ ssl_tls13_generate_and_write_xxdh_key_exchange: fn<R: RNG>(ssl: ^ssldefs.SSLCont
     plen: prime.len()
     if buf_size < plen -> return Err(.BufferTooSmall)
     ^ctx: dhm.dhm_new()
-    ctx.p = bn.read_binary(prime) ?? return Err(keys13.ssl_tls13_psa_mpi_error(err))
+    ctx.p = bn.read_binary(prime) !! return Err(keys13.ssl_tls13_psa_mpi_error(err))
     ctx.g = bn.from_int(2)
     // A draw from [3, p - 1], less one.
-    drawn: bn.random(3, ctx.p, ^rng) ?? return Err(keys13.ssl_tls13_psa_mpi_error(err))
-    ctx.x = bn.sub_int(drawn, 1) ?? return Err(keys13.ssl_tls13_psa_mpi_error(err))
+    drawn: bn.random(3, ctx.p, ^rng) !! return Err(keys13.ssl_tls13_psa_mpi_error(err))
+    ctx.x = bn.sub_int(drawn, 1) !! return Err(keys13.ssl_tls13_psa_mpi_error(err))
     ^rr: bn.mpi()
-    ctx.gx = bn.exp_mod(ctx.g, ctx.x, ctx.p, ^rr) ?? return Err(keys13.ssl_tls13_psa_mpi_error(err))
-    own_pubkey: bn.write_binary(ctx.gx, plen) ?? return Err(keys13.ssl_tls13_psa_mpi_error(err))
+    ctx.gx = bn.exp_mod(ctx.g, ctx.x, ctx.p, ^rr) !! return Err(keys13.ssl_tls13_psa_mpi_error(err))
+    own_pubkey: bn.write_binary(ctx.gx, plen) !! return Err(keys13.ssl_tls13_psa_mpi_error(err))
     ssldefs.ssl_copy_into(^ssl.out_buf, buf, own_pubkey, 0, plen)
     ssl.handshake.dhm_ctx = Val(ctx)
     Ok(plen)

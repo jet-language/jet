@@ -192,14 +192,14 @@ run: fn() -> Never Err! {
         }
     }
     if args["time"] == "" -> return Err("no GNU time on PATH; name it with --time")
-    runs: Int.parse(args["runs"].trim()) ?? 0
-    cold: Int.parse(args["cold"].trim()) ?? 0
+    runs: Int.parse(args["runs"].trim()) !! 0
+    cold: Int.parse(args["cold"].trim()) !! 0
     if runs < 1 || cold < 1 -> return Err("--runs and --cold must be positive integers")
     target_us: tenths_us(args["target-ms"]) ?? return Err("--target-ms takes a decimal number of milliseconds")
     cpus: parse_cpus(args["cpus"])
     work: files.normalize(args["work"])
     out: if args["out"] == "" -> work else -> args["out"]
-    files.remove_all(work) ?? ()
+    files.remove_all(work) !! ()
     ^programs: [Program]{}
     loop program in all_programs() {
         if args["programs"] != "" && !listed(args["programs"], program.name) -> skip
@@ -249,7 +249,7 @@ all_programs: fn() -> [Program] Never! {
     [Program]{
         Program{name: "hello", file: "hello.jet", copied: "", text: "run: fn() {{\n    print(\"hello\")\n}}\n", run_codes: [Int]{0}},
         Program{name: "abs", file: "abs.jet", copied: "", text: "run: fn() {{\n    x: -7\n    print(\"{{x.abs()}}\")\n}}\n", run_codes: [Int]{0}},
-        Program{name: "fread", file: "fread.jet", copied: "", text: "use core.files\n\nrun: fn() {{\n    text: files.read(\"fread.jet\") ?? \"\"\n    print(text.count_bytes())\n}}\n", run_codes: [Int]{0}},
+        Program{name: "fread", file: "fread.jet", copied: "", text: "use core.files\n\nrun: fn() {{\n    text: files.read(\"fread.jet\") !! \"\"\n    print(text.count_bytes())\n}}\n", run_codes: [Int]{0}},
         Program{name: "summarize", file: "Summarize.jet", copied: "Tools/Perf/JetcTrace/Summarize.jet", text: "", run_codes: [Int]{0, 64}},
         Program{name: "rcc", file: "RunColdContext.jet", copied: "Tools/AgentEval/RunColdContext.jet", text: "", run_codes: [Int]{0, 64}},
     }
@@ -268,8 +268,8 @@ parse_cpus: fn(text: String) -> [Int] {
     ^cpus: [Int]{}
     loop part in text.split(",") {
         span: part.trim().partition("-")
-        first: Int.parse(span.head) ?? skip
-        last: if span.sep == "" -> first else -> Int.parse(span.tail) ?? first
+        first: Int.parse(span.head) !! skip
+        last: if span.sep == "" -> first else -> Int.parse(span.tail) !! first
         loop cpu in first..<(last + 1) -> cpus.push(cpu)
     }
     cpus
@@ -278,11 +278,11 @@ parse_cpus: fn(text: String) -> [Int] {
 // "0.55" (ms) as µs; None when it is not a decimal number.
 tenths_us: fn(text: String) -> Int? {
     parts: text.trim().partition(".")
-    whole: Int.parse(parts.head) ?? return None
+    whole: Int.parse(parts.head) !! return None
     if parts.sep == "" -> return Val(whole * 1000)
     ^digits: parts.tail.copy()  // copy: padded below
     loop digits.count_bytes() < 3 -> digits = "{digits}0"
-    fraction: Int.parse(digits.slice(0..<3)) ?? return None
+    fraction: Int.parse(digits.slice(0..<3)) !! return None
     Val(whole * 1000 + fraction)
 }
 
@@ -379,15 +379,15 @@ sample: fn(jet: String, gnu: String, cpus: [Int], work: String, dir: String, arm
     timed: files.read(time_file).trim().split("\n").to_list()
     fields: timed[timed.len() - 1].trim().split(" ").to_list()
     if fields.len() != 3 -> return Err("{label}: GNU time wrote no peak and faults")
-    files.remove_all(store) ?? ()
-    files.remove_all(cache) ?? ()
+    files.remove_all(store) !! ()
+    files.remove_all(cache) !! ()
     Ok(
         Sample{
             wall_ns: wall_ns,
             user_us: (after.user.ns - used.user.ns) /% 1000,
             sys_us: (after.system.ns - used.system.ns) /% 1000,
-            peak_kib: Int.parse(fields[0]) ?? 0,
-            major: Int.parse(fields[1]) ?? 0,
+            peak_kib: Int.parse(fields[0]) !! 0,
+            major: Int.parse(fields[1]) !! 0,
         },
     )
 }
@@ -402,7 +402,7 @@ phases: fn(text: String, dir: String) -> Phases {
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
         if line == "" || line == "[" || line == "]" -> skip
-        event: json.decode<TraceEvent>(line) ?? skip
+        event: json.decode<TraceEvent>(line) !! skip
         if event.ph != "B" && event.ph != "E" -> skip
         tid: event.tid ?? skip
         ^stack: open.remove(tid) ?? [Open]{}
@@ -439,7 +439,7 @@ counters: fn(text: String) -> [Total] {
         line: raw.trim().remove_suffix(",")
         if line == "" || line == "[" || line == "]" -> skip
         if !line.contains("\"ph\":\"C\"") -> skip
-        event: json.decode<TraceEvent>(line) ?? skip
+        event: json.decode<TraceEvent>(line) !! skip
         value: event.args?.value ?? skip
         loop at in 0..<found.len() {
             if found[at].name != event.name -> skip

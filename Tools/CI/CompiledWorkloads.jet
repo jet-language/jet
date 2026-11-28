@@ -155,27 +155,27 @@ Contract: struct {
 }
 
 run: fn() {
-    root: repo_root() ?? process.fail(1, "compiled workload gate: {err.message}")
+    root: repo_root() !! process.fail(1, "compiled workload gate: {err.message}")
     process.exit(main(root, process.args()))
 }
 
 main: fn(root: String, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     if args.len() == 1 && args[0] == "--contract" {
-        contract: static_contract(root) ?? return gate_failed(err)
+        contract: static_contract(root) !! return gate_failed(err)
         term.print(contract.summary)
         return 0
     }
     if args.len() == 2 && args[0] == "--check" {
-        contract: static_contract(root) ?? return gate_failed(err)
+        contract: static_contract(root) !! return gate_failed(err)
         term.print(contract.summary)
-        candidate: current_candidate(root) ?? return gate_failed(err)
-        check_report(contract, args[1], candidate, "{root}/{TOWER_BOARD}") ?? return gate_failed(err)
+        candidate: current_candidate(root) !! return gate_failed(err)
+        check_report(contract, args[1], candidate, "{root}/{TOWER_BOARD}") !! return gate_failed(err)
         term.print("compiled workload gate: pass report={args[1]}")
         return 0
     }
     if args.len() >= 1 && args[0] == "review" {
         dir: if args.len() > 1 -> args[1].copy() else -> "compiled-workload-report"
-        line: review_main(root, absolute(dir), review_inputs(), "{root}/{TOWER_BOARD}") ?? {
+        line: review_main(root, absolute(dir), review_inputs(), "{root}/{TOWER_BOARD}") !! {
             term.eprint("compiled workload review: {err.message}")
             return 1
         }
@@ -199,7 +199,7 @@ gate_failed: fn(failure: Problem) -[IO]> Int {
 repo_root: fn() -[Env, FS]> String Problem! {
     script: sys.executable()
     if script.ends_with(TOOL) -> return script.removesuffix(TOOL)
-    ^dir: files.cwd() ?? return Err(problem("the working directory cannot be read: {err}"))
+    ^dir: files.cwd() !! return Err(problem("the working directory cannot be read: {err}"))
     loop {
         if files.exists("{dir}{TOOL}") -> return dir
         if dir == "/" || dir == "" -> return Err(problem("run from inside the Jet checkout"))
@@ -209,7 +209,7 @@ repo_root: fn() -[Env, FS]> String Problem! {
 
 absolute: fn(path: String) -[Env, FS]> String Never! {
     if path.starts_with("/") -> return path.copy()
-    cwd: files.cwd() ?? return path.copy()
+    cwd: files.cwd() !! return path.copy()
     "{cwd}/{path}"
 }
 
@@ -226,7 +226,7 @@ at: fn(map: [String:String], key: String) -> String Never! {
 has: fn(map: [String:String], key: String) -> Bool Never! { map.get(key) != None }
 
 full: fn(pattern: String, text: String) -> Bool Never! {
-    compiled: regex.compile(pattern) ?? panic("pattern {pattern}: {err}")
+    compiled: regex.compile(pattern) !! panic("pattern {pattern}: {err}")
     compiled.full_match(text)
 }
 
@@ -318,7 +318,7 @@ peer_applies: fn(targets: String, platform: String, target: String) -> Bool Neve
     has_word(targets, platform) || has_word(targets, target) || has_word(targets, alias)
 }
 
-num: fn(text: String) -> Float Never! { Float.parse(text) ?? Float{0.0} }
+num: fn(text: String) -> Float Never! { Float.parse(text) !! Float{0.0} }
 
 absf: fn(value: Float) -> Float Never! {
     if value < (Float{0.0}) -> (Float{0.0}) - value else -> value
@@ -352,7 +352,7 @@ reviewer_is_independent: fn(raw: String) -> Bool Never! {
     if reviewer.contains("compiled-workload-gate") || reviewer.contains("compiled-workload-runner") || reviewer.contains("synthetic") {
         return false
     }
-    tokens: regex.compile("[-_./:]") ?? panic("separator pattern: {err}")
+    tokens: regex.compile("[-_./:]") !! panic("separator pattern: {err}")
     !tokens.split(reviewer).contains("ci")
 }
 
@@ -388,7 +388,7 @@ put_text: fn(buffer: ^[U8], text: String) Never! {
 }
 
 file_sha256: fn(path: String) -[FS]> String Never! {
-    bytes: files.read_bytes(path) ?? return ""
+    bytes: files.read_bytes(path) !! return ""
     crypto.sha256(bytes).hex()
 }
 
@@ -396,12 +396,12 @@ file_sha256: fn(path: String) -[FS]> String Never! {
 
 collect_files: fn(root: String, relative: String, out: ^[String]) -[FS]> Problem! {
     path: "{root}/{relative}"
-    meta: files.stat(path) ?? return Err(problem("`{relative}` cannot be read: {err}"))
+    meta: files.stat(path) !! return Err(problem("`{relative}` cannot be read: {err}"))
     if meta.is_dir {
         if files.basename(path) == ".jet" -> return Ok()
-        listed: files.list_dir(path) ?? return Err(problem("`{relative}` cannot be listed: {err}"))
+        listed: files.list_dir(path) !! return Err(problem("`{relative}` cannot be listed: {err}"))
         loop entry in listed {
-            collect_files(root, "{relative}/{entry.name}", ^out) ?? return Err(err)
+            collect_files(root, "{relative}/{entry.name}", ^out) !! return Err(err)
         }
         return Ok()
     }
@@ -412,12 +412,12 @@ collect_files: fn(root: String, relative: String, out: ^[String]) -[FS]> Problem
 // SHA-256 over `path NUL bytes NUL` of every file under the named roots, by path.
 hash_relative_files: fn(root: String, roots: [String]) -[FS]> String Problem! {
     ^found: [String]{}
-    loop relative in roots -> collect_files(root, relative, ^found) ?? return Err(err)
+    loop relative in roots -> collect_files(root, relative, ^found) !! return Err(err)
     found.sort()
     ^buffer: [U8]{}
     loop relative in found {
         put_text(^buffer, relative)
-        put(^buffer, files.read_bytes("{root}/{relative}") ?? return Err(problem("`{relative}` cannot be read: {err}")))
+        put(^buffer, files.read_bytes("{root}/{relative}") !! return Err(problem("`{relative}` cannot be read: {err}")))
         buffer.push(U8{0})
     }
     crypto.sha256(buffer).hex()
@@ -431,7 +431,7 @@ hash_report_files: fn(dir: String) -[FS]> String Problem! {
         path: "{dir}/{name}"
         if !files.is_file(path) -> return Err(problem("`{name}` is not a file"))
         put_text(^buffer, name)
-        put(^buffer, files.read_bytes(path) ?? return Err(problem("`{name}` cannot be read: {err}")))
+        put(^buffer, files.read_bytes(path) !! return Err(problem("`{name}` cannot be read: {err}")))
         buffer.push(U8{0})
     }
     crypto.sha256(buffer).hex()
@@ -445,16 +445,16 @@ TreeEntry: struct {
 }
 
 walk_tree: fn(relative: String, path: String, out: ^[TreeEntry]) -[FS]> Problem! {
-    meta: files.stat(path) ?? return Err(problem("`{path}` cannot be read: {err}"))
+    meta: files.stat(path) !! return Err(problem("`{path}` cannot be read: {err}"))
     kind: if meta.is_dir -> "dir" else if meta.is_symlink -> "symlink" else if meta.is_file -> "file" else -> ""
     if kind == "" -> return Err(problem("`{path}` is not a file, directory or link"))
     out.push(TreeEntry{relative: relative.copy(), path: path.copy(), kind: kind.copy(), mode: octal(meta.mode % 4096)})
     if kind == "dir" {
-        listed: files.list_dir(path) ?? return Err(problem("`{path}` cannot be listed: {err}"))
+        listed: files.list_dir(path) !! return Err(problem("`{path}` cannot be listed: {err}"))
         loop entry in listed {
             if relative == "." && entry.name == ".fixture-modes.tsv" -> skip
             child: if relative == "." -> entry.name.copy() else -> "{relative}/{entry.name}"
-            walk_tree(child, "{path}/{entry.name}", ^out) ?? return Err(err)
+            walk_tree(child, "{path}/{entry.name}", ^out) !! return Err(err)
         }
     }
     Ok()
@@ -478,11 +478,11 @@ fixture_modes: fn(input: String) -[FS]> FixtureModes Problem! {
     sidecar: "{input}/.fixture-modes.tsv"
     ^found: FixtureModes{sidecar: sidecar.copy(), present: false, bytes: [U8]{}, keys: [String]{}, modes: [String:String]{}}
     if !path_exists(sidecar) -> return found
-    meta: files.stat(sidecar) ?? return Err(problem("`{sidecar}` cannot be read: {err}"))
+    meta: files.stat(sidecar) !! return Err(problem("`{sidecar}` cannot be read: {err}"))
     if !meta.is_file -> return Err(problem("`{sidecar}` is not a file"))
-    found.bytes = files.read_bytes(sidecar) ?? return Err(problem("`{sidecar}` cannot be read: {err}"))
+    found.bytes = files.read_bytes(sidecar) !! return Err(problem("`{sidecar}` cannot be read: {err}"))
     found.present = true
-    text: String.from_bytes(found.bytes.copy()) ?? return Err(problem("`{sidecar}` is not UTF-8"))
+    text: String.from_bytes(found.bytes.copy()) !! return Err(problem("`{sidecar}` is not UTF-8"))
     ^lines: text.split("\n").to_list()
     if lines.len() > 0 && lines[lines.len() - 1] == "" -> ^_: lines.pop()
     loop raw in lines {
@@ -505,19 +505,19 @@ fixture_modes: fn(input: String) -[FS]> FixtureModes Problem! {
 // type, mode (as overridden by its `.fixture-modes.tsv` sidecar), link text
 // and bytes, then the sidecar itself.
 hash_input_path: fn(input: String) -[FS]> String Problem! {
-    root: files.stat(input) ?? return Err(problem("`{input}` cannot be read: {err}"))
+    root: files.stat(input) !! return Err(problem("`{input}` cannot be read: {err}"))
     if !root.is_dir {
         if !root.is_file -> return Err(problem("`{input}` is not a file"))
         return file_sha256(input)
     }
-    spec: fixture_modes(input) ?? return Err(err)
+    spec: fixture_modes(input) !! return Err(err)
     sidecar: spec.sidecar
     has_sidecar: spec.present
     sidecar_bytes: spec.bytes
     override_keys: spec.keys
     overrides: spec.modes
     ^entries: [TreeEntry]{}
-    walk_tree(".", input, ^entries) ?? return Err(err)
+    walk_tree(".", input, ^entries) !! return Err(err)
     loop relative in override_keys {
         ^kind: ""
         loop entry in entries {
@@ -529,14 +529,14 @@ hash_input_path: fn(input: String) -[FS]> String Problem! {
     entries.sort_by(fn(left: TreeEntry, right: TreeEntry) { left.relative <=> right.relative })
     ^buffer: [U8]{}
     loop entry in entries {
-        link: if entry.kind == "symlink" -> files.read_link(entry.path) ?? return Err(problem("`{entry.path}` cannot be read: {err}")) else -> ""
+        link: if entry.kind == "symlink" -> files.read_link(entry.path) !! return Err(problem("`{entry.path}` cannot be read: {err}")) else -> ""
         mode: if has(overrides, entry.relative) -> at(overrides, entry.relative) else -> entry.mode.copy()
         put_text(^buffer, entry.relative)
         put_text(^buffer, entry.kind)
         put_text(^buffer, mode)
         put_text(^buffer, link)
         if entry.kind == "file" {
-            put(^buffer, files.read_bytes(entry.path) ?? return Err(problem("`{entry.path}` cannot be read: {err}")))
+            put(^buffer, files.read_bytes(entry.path) !! return Err(problem("`{entry.path}` cannot be read: {err}")))
         } else if entry.kind == "symlink" { put(^buffer, link.bytes()) }
         buffer.push(U8{0})
     }
@@ -563,9 +563,9 @@ hash_input_path: fn(input: String) -[FS]> String Problem! {
 tower: fn(root: String, board: String, args: [String]) -[Env, Exec, FS, Time, Time.Wait]> Dyn? {
     ^argv: [String]{process.env_get_or("JET", "jet"), "{root}/{TOWER_BOARD_TOOL}"}
     loop arg in args -> argv.push(arg.copy())
-    ran: process.cmd(argv).cwd(root).env("TOWER_DATA", board).run() ?? return None
+    ran: process.cmd(argv).cwd(root).env("TOWER_DATA", board).run() !! return None
     if ran.code != 0 || ran.signal != None -> return None
-    parsed: json.parse(ran.output) ?? return None
+    parsed: json.parse(ran.output) !! return None
     Val(parsed)
 }
 
@@ -581,7 +581,7 @@ field: fn(tree: Dyn, name: String) -> Dyn Never! {
 live_tower_card: fn(root: String, board: String, owner: String) -[Env, Exec, FS, Time, Time.Wait]> Bool {
     if !full("#[0-9]+", owner) -> return false
     card: tower(root, board, [String]{"card", "show", owner, "--json"}) ?? return false
-    number: Int.parse(owner.removeprefix("#")) ?? return false
+    number: Int.parse(owner.removeprefix("#")) !! return false
     if field(card, "archived") == .Bool(true) || field(card, "phase") == .Text("done") || field(card, "phase") == .Text("frozen") {
         return false
     }
@@ -630,13 +630,13 @@ require_manifest_loss_owner: fn(contract: Contract, owners: ^Owners, task: Strin
         shown: if expected == "" -> "missing" else -> expected.copy()
         return Err(problem("loss owner does not match manifest loss_cards: {context} ({owner} != {shown})"))
     }
-    require_live_loss_owner(contract, ^owners, owner, context)?
+    require_live_loss_owner(contract, ^owners, owner, context)!
 }
 
 // --- the frozen contract -----------------------------------------------------
 
 read_contract_file: fn(root: String, name: String) -[FS]> String Never! {
-    files.read("{root}/{CORPUS}/{name}") ?? ""
+    files.read("{root}/{CORPUS}/{name}") !! ""
 }
 
 static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contract Problem! {
@@ -647,7 +647,7 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
         }
     }
     jet: process.env_nonempty("JET") ?? (process.which("jet") ?? "jet")
-    checked: process.cmd([String]{jet, "{root}/{CORE_CHECKER}", "--check"}).cwd(root).run() ?? return Err(problem("Core competitor ledger drifted"))
+    checked: process.cmd([String]{jet, "{root}/{CORE_CHECKER}", "--check"}).cwd(root).run() !! return Err(problem("Core competitor ledger drifted"))
     if checked.errors != "" -> term.eprint(checked.errors.trim_end())
     if checked.code != 0 || checked.signal != None {
         return Err(problem("Core competitor ledger drifted"))
@@ -966,7 +966,7 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
             return Err(problem("measurement policy value is invalid: {metric}"))
         }
         if row[8] != "1.00" -> return Err(problem("peer ratio law drifted: {metric}"))
-        if (Int.parse(row[3]) ?? 0) > (Int.parse(row[2]) ?? 0) {
+        if (Int.parse(row[3]) !! 0) > (Int.parse(row[2]) !! 0) {
             return Err(problem("measurement policy minimum exceeds samples: {metric}"))
         }
         policy_tolerance[metric.copy()] = row[8].copy()
@@ -1180,7 +1180,7 @@ static_contract: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Contrac
 
 current_candidate: fn(root: String) -[Env, Exec, FS, Time, Time.Wait]> String Problem! {
     pinned: process.env_nonempty("JET_COMPILED_WORKLOAD_CANDIDATE_COMMIT") ?? ""
-    candidate: if pinned != "" -> pinned else -> head_commit(root) ?? return Err(problem("current candidate commit is unavailable"))
+    candidate: if pinned != "" -> pinned else -> head_commit(root) !! return Err(problem("current candidate commit is unavailable"))
     if !full("[0-9a-f]{{40}}", candidate) {
         return Err(problem("current candidate commit is not immutable"))
     }
@@ -1188,7 +1188,7 @@ current_candidate: fn(root: String) -[Env, Exec, FS, Time, Time.Wait]> String Pr
 }
 
 head_commit: fn(root: String) -[Env, Exec, FS, Time, Time.Wait]> String Problem! {
-    ran: process.cmd([String]{"git", "rev-parse", "HEAD"}).cwd(root).run() ?? return Err(problem("git cannot start: {err}"))
+    ran: process.cmd([String]{"git", "rev-parse", "HEAD"}).cwd(root).run() !! return Err(problem("git cannot start: {err}"))
     if ran.code != 0 || ran.signal != None -> return Err(problem("git rev-parse HEAD failed"))
     ran.output.trim().copy()
 }
@@ -1256,7 +1256,7 @@ median_of: fn(sorted: [Float]) -> Float Never! {
     (sorted[middle - 1] + sorted[middle]) / Float{2.0}
 }
 
-read_report: fn(dir: String, name: String) -[FS]> String Never! { files.read("{dir}/{name}") ?? "" }
+read_report: fn(dir: String, name: String) -[FS]> String Never! { files.read("{dir}/{name}") !! "" }
 
 // `board` is the Tower store loss owners are checked against.
 check_report: fn(contract: Contract, given: String, candidate: String, board: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
@@ -1427,8 +1427,8 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
     if !at(identity_seen, "environment").starts_with("os={identity_platform};ci=compiled-workload;locale=C;network=") || at(identity_seen, "machine") == "" || at(identity_seen, "jet_tool_version") == "" {
         return Err(problem("report environment identity is incomplete"))
     }
-    contract_hash: hash_relative_files(contract.root, contract_paths()) ?? return Err(problem("report contract identity could not be recomputed"))
-    source_hash: hash_relative_files(contract.root, source_paths()) ?? return Err(problem("report source identity could not be recomputed"))
+    contract_hash: hash_relative_files(contract.root, contract_paths()) !! return Err(problem("report contract identity could not be recomputed"))
+    source_hash: hash_relative_files(contract.root, source_paths()) !! return Err(problem("report source identity could not be recomputed"))
     if at(identity_seen, "contract_sha256") != contract_hash {
         return Err(problem("report contract identity is stale"))
     }
@@ -1527,7 +1527,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         if row[13] != "pass" -> return Err(problem("peer result is not measured: {id}"))
         loss_owner: row[14]
         if jet_status == "loss" {
-            require_manifest_loss_owner(contract, ^owners, id, loss_owner, id) ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, loss_owner, id) !! return Err(err)
         } else if loss_owner != "-" { return Err(problem("unexpected Jet loss owner: {id}")) }
         if row[15] != "pending" || row[16] != "-" {
             return Err(problem("producer report already carries review claims: {id}"))
@@ -1561,7 +1561,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         if !has(contract.metric_unit, metric) || row[6] != at(contract.metric_unit, metric) {
             return Err(problem("sample unit is invalid: {id}/{metric}"))
         }
-        if !full("[1-9][0-9]*", row[4]) || (Int.parse(row[4]) ?? 0) > (Int.parse(at(contract.policy_samples, metric)) ?? 0) {
+        if !full("[1-9][0-9]*", row[4]) || (Int.parse(row[4]) !! 0) > (Int.parse(at(contract.policy_samples, metric)) !! 0) {
             return Err(problem("sample number is invalid: {id}/{language}/{metric}"))
         }
         if !is_decimal(row[5]) || row[7] == "" {
@@ -1624,7 +1624,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
             return Err(problem("peer measurement cannot be a loss: {id}/{metric}"))
         }
         if status == "loss" {
-            require_manifest_loss_owner(contract, ^owners, id, row[9], "{id}/{language}/{metric}") ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, row[9], "{id}/{language}/{metric}") !! return Err(err)
         } else if row[9] != "-" {
             return Err(problem("unexpected metric loss owner: {id}/{language}/{metric}"))
         }
@@ -1647,14 +1647,14 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         }
         loop metric in metrics() {
             jet_key: "{id}|jet|{metric}"
-            loses: metric_is_loss(contract, metric, at(metric_value, jet_key), at(metric_value, "{id}|{peer}|{metric}")) ?? return Err(err)
+            loses: metric_is_loss(contract, metric, at(metric_value, jet_key), at(metric_value, "{id}|{peer}|{metric}")) !! return Err(err)
             if loses {
                 if !loss_tasks.contains(id) -> loss_tasks.push(id.copy())
                 loss_metrics[id.copy()] = "{at(loss_metrics, id)}{metric},"
                 if at(metric_status, jet_key) != "loss" {
                     return Err(problem("Jet metric loss is not recorded: {id}/{metric}"))
                 }
-                require_manifest_loss_owner(contract, ^owners, id, at(metric_owner, jet_key), "{id}/{metric}") ?? return Err(err)
+                require_manifest_loss_owner(contract, ^owners, id, at(metric_owner, jet_key), "{id}/{metric}") !! return Err(err)
                 if at(metric_owner, jet_key) != at(outcome_loss_owner, id) {
                     return Err(problem("Jet loss owners disagree: {id}/{metric}"))
                 }
@@ -1671,7 +1671,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
             if at(outcome_jet_status, id) != "loss" {
                 return Err(problem("Jet outcome hides metric loss: {id}"))
             }
-            require_manifest_loss_owner(contract, ^owners, id, at(outcome_loss_owner, id), id) ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, at(outcome_loss_owner, id), id) !! return Err(err)
         }
     }
 
@@ -1708,7 +1708,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
                 return Err(problem("peer statistics cannot be a loss: {id}/{metric}"))
             }
         } else if status == "loss" {
-            require_manifest_loss_owner(contract, ^owners, id, owner, "{id}/{metric}") ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, owner, "{id}/{metric}") !! return Err(err)
         } else if owner != "-" {
             return Err(problem("unexpected statistics loss owner: {id}/{metric}"))
         }
@@ -1756,18 +1756,18 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         if row[6] != at(contract.peer_adapter_source, key) || row[7] != at(contract.peer_revision, key) {
             return Err(problem("peer coverage source identity drifted: {key}"))
         }
-        source_hash_actual: hash_input_path("{corpus}/{row[6]}") ?? return Err(problem("peer coverage source could not be hashed: {key}"))
+        source_hash_actual: hash_input_path("{corpus}/{row[6]}") !! return Err(problem("peer coverage source could not be hashed: {key}"))
         if row[8] != source_hash_actual {
             return Err(problem("peer coverage source hash drifted: {key}"))
         }
-        input_hash: hash_input_path("{corpus}/{at(contract.task_input, task)}") ?? return Err(problem("peer coverage input could not be hashed: {key}"))
+        input_hash: hash_input_path("{corpus}/{at(contract.task_input, task)}") !! return Err(problem("peer coverage input could not be hashed: {key}"))
         if row[9] != input_hash -> return Err(problem("peer coverage input hash drifted: {key}"))
         expected_hash: file_sha256("{corpus}/{at(contract.task_expected, task)}")
         expected_hostile_hash: file_sha256("{corpus}/Expected/{task}.hostile.out")
         if row[10] != expected_hash {
             return Err(problem("peer coverage expected hash drifted: {key}"))
         }
-        hostile_hash: hash_input_path("{corpus}/{at(contract.peer_adapter_hostile, key)}") ?? return Err(problem("peer coverage hostile input could not be hashed: {key}"))
+        hostile_hash: hash_input_path("{corpus}/{at(contract.peer_adapter_hostile, key)}") !! return Err(problem("peer coverage hostile input could not be hashed: {key}"))
         if row[12] != hostile_hash {
             return Err(problem("peer coverage hostile input hash drifted: {key}"))
         }
@@ -1853,7 +1853,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
             if jet_value == "" || peer_value == "" {
                 return Err(problem("peer comparison is missing a required cell: {key}/{metric}"))
             }
-            loses: metric_is_loss(contract, metric, jet_value, peer_value) ?? return Err(err)
+            loses: metric_is_loss(contract, metric, jet_value, peer_value) !! return Err(err)
             if loses {
                 return Err(problem("peer comparison loss: {key}/{metric} (Jet={jet_value} peer={peer_value})"))
             }
@@ -1926,7 +1926,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
             if language != "jet" {
                 return Err(problem("peer tier cannot be a loss: {key}/{language}"))
             }
-            require_manifest_loss_owner(contract, ^owners, id, loss, key) ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, loss, key) !! return Err(err)
             if !tier_loss_tasks.contains(id) -> tier_loss_tasks.push(id.copy())
             tier_loss_rows[id.copy()] = "{at(tier_loss_rows, id)}{platform}/{target}/{tier},"
             if at(outcome_jet_status, id) != "loss" {
@@ -1970,7 +1970,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
             if at(outcome_jet_status, id) != "loss" {
                 return Err(problem("Jet outcome hides measured loss: {id}"))
             }
-            require_manifest_loss_owner(contract, ^owners, id, at(outcome_loss_owner, id), id) ?? return Err(err)
+            require_manifest_loss_owner(contract, ^owners, id, at(outcome_loss_owner, id), id) !! return Err(err)
         } else if !(at(outcome_jet_status, id) == "pass" && at(outcome_loss_owner, id) == "-") {
             return Err(problem("Jet outcome contradicts measured results: {id}"))
         }
@@ -2028,16 +2028,16 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         if row[13] != at(contract.selected_revision, id) || row[14] != "0" || row[15] != "0" {
             return Err(problem("receipt execution identity is invalid: {id}/{language}"))
         }
-        if row[3] != (hash_input_path("{corpus}/{source}") ?? "") {
+        if row[3] != (hash_input_path("{corpus}/{source}") !! "") {
             return Err(problem("receipt source drifted: {id}/{language}"))
         }
-        if row[4] != (hash_input_path("{corpus}/{at(contract.task_input, id)}") ?? "") {
+        if row[4] != (hash_input_path("{corpus}/{at(contract.task_input, id)}") !! "") {
             return Err(problem("receipt input drifted: {id}/{language}"))
         }
         if row[5] != file_sha256("{corpus}/{at(contract.task_expected, id)}") || row[6] != row[5] {
             return Err(problem("receipt normal output drifted: {id}/{language}"))
         }
-        if row[7] != (hash_input_path("{corpus}/{hostile}") ?? "") {
+        if row[7] != (hash_input_path("{corpus}/{hostile}") !! "") {
             return Err(problem("receipt hostile input drifted: {id}/{language}"))
         }
         if row[8] != file_sha256("{corpus}/Expected/{id}.hostile.out") {
@@ -2175,7 +2175,7 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         if row[5] != at(identity_seen, "source_closure_sha256") {
             return Err(problem("external review source identity disagrees"))
         }
-        digest: hash_report_files(dir) ?? return Err(problem("report digest could not be recomputed"))
+        digest: hash_report_files(dir) !! return Err(problem("report digest could not be recomputed"))
         if row[6] != digest -> return Err(problem("external review report digest disagrees"))
         if row[7..<14].any(fn(verdict) { verdict != "pass" }) {
             return Err(problem("external review fairness or status is not pass"))
@@ -2231,7 +2231,7 @@ table_lines: fn(text: String) -> [String] Never! {
 read_table: fn(dir: String, name: String, width: Int) -[FS]> Table Problem! {
     path: "{dir}/{name}"
     if !path_exists(path) -> return Err(problem("missing {name}"))
-    text: files.read(path) ?? return Err(problem("missing {name}"))
+    text: files.read(path) !! return Err(problem("missing {name}"))
     lines: table_lines(text)
     if lines.len() < 2 -> return Err(problem("{name} has no data rows"))
     header: lines[0].split("\t").to_list()
@@ -2250,7 +2250,7 @@ read_table: fn(dir: String, name: String, width: Int) -[FS]> Table Problem! {
 }
 
 read_ledger: fn(root: String, name: String, label: String) -[FS]> Table Problem! {
-    text: files.read("{root}/{CORPUS}/{name}") ?? return Err(problem("{label} cannot be read"))
+    text: files.read("{root}/{CORPUS}/{name}") !! return Err(problem("{label} cannot be read"))
     lines: table_lines(text)
     if lines.len() == 0 -> return Err(problem("{label} cannot be read"))
     header: lines[0].split("\t").to_list()
@@ -2302,18 +2302,18 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
     provenance_file: inputs.provenance_file
     ^provenance: Dyn.Null
     if provenance_file != "" {
-        text: files.read(provenance_file) ?? return Err(problem("review provenance cannot be read: {err}"))
-        provenance = json.parse(text) ?? return Err(problem("review provenance cannot be read: {err}"))
+        text: files.read(provenance_file) !! return Err(problem("review provenance cannot be read: {err}"))
+        provenance = json.parse(text) !! return Err(problem("review provenance cannot be read: {err}"))
         review_run: field(provenance, "review")
         producer: field(provenance, "producer")
-        trusted: head_commit(root) ?? ""
+        trusted: head_commit(root) !! ""
         producer_id: field(producer, "id")
         integral: if producer_id.int() == .Ok(_) -> true else -> false
         if review_run == Dyn.Null || producer == Dyn.Null || field(review_run, "path") != .Text(".github/workflows/compiled-workload-review.yml") || field(review_run, "event") != .Text("workflow_run") || field(review_run, "head_sha") != .Text(trusted) || field(producer, "name") != .Text("CI") || field(producer, "conclusion") != .Text("success") || !integral || !full("[0-9a-f]{{40}}", text_of(field(producer, "head_sha"))) || text_of(field(producer, "head_sha")) != inputs.candidate_sha {
             return Err(problem("Actions provenance does not identify the trusted review and producer runs"))
         }
     }
-    identity_table: read_table(dir, "identity.tsv", 3) ?? return Err(err)
+    identity_table: read_table(dir, "identity.tsv", 3) !! return Err(err)
     ^identity: [String:String]{}
     loop row in identity_table.rows {
         key: cell(identity_table, row, "key")
@@ -2325,21 +2325,21 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
     if !full("[0-9a-f]{{40}}", candidate) {
         return Err(problem("candidate commit is not immutable"))
     }
-    samples: read_table(dir, "samples.tsv", 11) ?? return Err(err)
-    statistics: read_table(dir, "statistics.tsv", 18) ?? return Err(err)
-    outcomes: read_table(dir, "outcomes.tsv", 17) ?? return Err(err)
-    measurements: read_table(dir, "measurements.tsv", 13) ?? return Err(err)
-    tiers: read_table(dir, "tiers.tsv", 9) ?? return Err(err)
-    receipts: read_table(dir, "receipts.tsv", 20) ?? return Err(err)
-    tier_receipts: read_table(dir, "tier_receipts.tsv", 10) ?? return Err(err)
-    peer_coverage: read_table(dir, "peer_coverage.tsv", 20) ?? return Err(err)
-    peer_measurements: read_table(dir, "peer_measurements.tsv", 17) ?? return Err(err)
-    ledger: read_ledger(root, "peer_ledger.tsv", "peer ledger") ?? return Err(err)
-    adapters: read_ledger(root, "peer_adapter_ledger.tsv", "peer adapter ledger") ?? return Err(err)
-    policy: read_ledger(root, "measurement_policy.tsv", "measurement policy") ?? return Err(err)
+    samples: read_table(dir, "samples.tsv", 11) !! return Err(err)
+    statistics: read_table(dir, "statistics.tsv", 18) !! return Err(err)
+    outcomes: read_table(dir, "outcomes.tsv", 17) !! return Err(err)
+    measurements: read_table(dir, "measurements.tsv", 13) !! return Err(err)
+    tiers: read_table(dir, "tiers.tsv", 9) !! return Err(err)
+    receipts: read_table(dir, "receipts.tsv", 20) !! return Err(err)
+    tier_receipts: read_table(dir, "tier_receipts.tsv", 10) !! return Err(err)
+    peer_coverage: read_table(dir, "peer_coverage.tsv", 20) !! return Err(err)
+    peer_measurements: read_table(dir, "peer_measurements.tsv", 17) !! return Err(err)
+    ledger: read_ledger(root, "peer_ledger.tsv", "peer ledger") !! return Err(err)
+    adapters: read_ledger(root, "peer_adapter_ledger.tsv", "peer adapter ledger") !! return Err(err)
+    policy: read_ledger(root, "measurement_policy.tsv", "measurement policy") !! return Err(err)
     has_platform: has(identity, "platform")
     platform: at(identity, "platform")
-    require_sha(at(identity, "peer_launcher_sha256"), "peer launcher identity") ?? return Err(err)
+    require_sha(at(identity, "peer_launcher_sha256"), "peer launcher identity") !! return Err(err)
     if !full("[1-9][0-9]*", at(identity, "samples")) {
         return Err(problem("sample identity is invalid"))
     }
@@ -2438,14 +2438,14 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
         }
         loop name in
             ([String]{"source_sha256", "input_sha256", "expected_sha256", "hostile_input_sha256"}) {
-            require_sha(cell(peer_coverage, row, name), "peer coverage {key} {name}") ?? return Err(err)
+            require_sha(cell(peer_coverage, row, name), "peer coverage {key} {name}") !! return Err(err)
         }
         status: cell(peer_coverage, row, "status")
         output: cell(peer_coverage, row, "output_sha256")
         hostile_output: cell(peer_coverage, row, "hostile_output_sha256")
         if status == "measured" {
-            require_sha(output, "peer coverage {key} output_sha256") ?? return Err(err)
-            require_sha(hostile_output, "peer coverage {key} hostile_output_sha256") ?? return Err(err)
+            require_sha(output, "peer coverage {key} output_sha256") !! return Err(err)
+            require_sha(hostile_output, "peer coverage {key} hostile_output_sha256") !! return Err(err)
             if output != cell(peer_coverage, row, "expected_sha256") {
                 return Err(problem("peer coverage output drifted: {key}"))
             }
@@ -2550,7 +2550,7 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
     loop row in receipts.rows {
         loop name in
             ([String]{"source_sha256", "input_sha256", "expected_sha256", "output_sha256", "peer_launcher_sha256"}) {
-            require_sha(cell(receipts, row, name), "receipt {cell(receipts, row, "task_id")}/{cell(receipts, row, "language")} {name}") ?? return Err(err)
+            require_sha(cell(receipts, row, name), "receipt {cell(receipts, row, "task_id")}/{cell(receipts, row, "language")} {name}") !! return Err(err)
         }
     }
     loop row in tier_receipts.rows {
@@ -2562,13 +2562,13 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
         label: "{cell(tier_receipts, row, "task_id")}/{language}"
         if status == "pass" || status == "loss" {
             if !(tier == "jit" && language == "jet" && artifact == "-") {
-                require_sha(artifact, "tier receipt {label} artifact") ?? return Err(err)
+                require_sha(artifact, "tier receipt {label} artifact") !! return Err(err)
             }
             if tier != "jit" && cell(tier_receipts, row, "platform") == "cross-target" && cell(tier_receipts, row, "target") != "web" {
                 if output != "-" {
                     return Err(problem("cross-target tier receipt carries output proof: {label}/{tier}"))
                 }
-            } else { require_sha(output, "tier receipt {label} output") ?? return Err(err) }
+            } else { require_sha(output, "tier receipt {label} output") !! return Err(err) }
         } else if artifact != "-" || output != "-" {
             return Err(problem("not-applicable tier receipt carries proof: {label}/{tier}"))
         }
@@ -2579,7 +2579,7 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
     if !full("[1-9][0-9]*|self-check-[1-9][0-9]*", run) || !full("[A-Za-z0-9_.-]+", actor) || actor.contains("synthetic") {
         return Err(problem("review provenance is not authenticated"))
     }
-    digest: hash_report_files(dir) ?? return Err(err)
+    digest: hash_report_files(dir) !! return Err(err)
     row: [String]{
         "1",
         "compiled-workload-review",
@@ -2600,9 +2600,9 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
         run.copy(),
         actor.copy(),
     }
-    files.write("{dir}/review.tsv", "{REVIEW_HEADER}\n{row.join("\t")}\n") ?? return Err(problem("`{dir}/review.tsv` cannot be written: {err}"))
-    contract: static_contract(root) ?? return Err(problem("strict gate rejected reviewed report: compiled workload gate: {err.message}"))
-    check_report(contract, dir, candidate, board) ?? return Err(problem("strict gate rejected reviewed report: compiled workload gate: {err.message}"))
+    files.write("{dir}/review.tsv", "{REVIEW_HEADER}\n{row.join("\t")}\n") !! return Err(problem("`{dir}/review.tsv` cannot be written: {err}"))
+    contract: static_contract(root) !! return Err(problem("strict gate rejected reviewed report: compiled workload gate: {err.message}"))
+    check_report(contract, dir, candidate, board) !! return Err(problem("strict gate rejected reviewed report: compiled workload gate: {err.message}"))
     "compiled workload review: pass report={dir} candidate={candidate} run={run}"
 }
 
@@ -2624,7 +2624,7 @@ dyn_text: fn(value: Dyn) -> String Never! {
 // JavaScript's shortest rendering of a decimal: no trailing zeros or point.
 js_number: fn(text: String) -> String Never! {
     head: text.partition(".").head
-    whole: Int.parse(head) ?? return text.copy()
+    whole: Int.parse(head) !! return text.copy()
     ^tail: text.partition(".").tail.copy()
     loop tail.ends_with("0") -> tail = tail.removesuffix("0")
     if tail == "" -> "{whole}" else -> "{whole}.{tail}"
@@ -2651,23 +2651,23 @@ SelfCheck: struct {
 }
 
 self_check: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
-    contract: static_contract(root) ?? return gate_failed(err)
+    contract: static_contract(root) !! return gate_failed(err)
     term.print(contract.summary)
     // The self-check proves the gate on a synthetic report, so its candidate is
     // a fixed synthetic commit rather than the tree's: an exported release tree
     // has no git history to name one.
     candidate: SELF_CHECK_CANDIDATE
     work: "{scratch_root()}/compiled-workload-gate.{time.unix_ns()}"
-    files.create_dir_all("{work}/pass") ?? {
+    files.create_dir_all("{work}/pass") !! {
         term.eprint("compiled workload gate self-check: `{work}` cannot be created: {err}")
         return 1
     }
     state: SelfCheck{root: root.copy(), contract: contract, candidate: candidate, work: work.copy(), report: "{work}/pass", board: "{work}/tower.json"}
-    code: self_check_in(state) ?? {
+    code: self_check_in(state) !! {
         term.eprint(err.message)
         1
     }
-    files.remove_all(work) ?? return code
+    files.remove_all(work) !! return code
     code
 }
 
@@ -2680,7 +2680,7 @@ write_fixture_board: fn(state: SelfCheck) -[FS]> Problem! {
         owner: at(state.contract.task_loss, id)
         if !full("#[0-9]+", owner) || seen.contains(owner) -> skip
         seen.push(owner.copy())
-        number: Int.parse(owner.removeprefix("#")) ?? return Err(problem("loss owner {owner} is not a card number"))
+        number: Int.parse(owner.removeprefix("#")) !! return Err(problem("loss owner {owner} is not a card number"))
         cards.push(
             Dyn.Object(
                 [String:Dyn]{
@@ -2693,29 +2693,29 @@ write_fixture_board: fn(state: SelfCheck) -[FS]> Problem! {
         )
     }
     board: Dyn.Object([String:Dyn]{"cards": Dyn.Array(cards), "decisions": Dyn.Array([Dyn]{})})
-    text: json.to_string(board) ?? return Err(problem("the fixture board cannot be encoded: {err}"))
-    files.write(state.board, text) ?? return Err(problem("`{state.board}` cannot be written: {err}"))
+    text: json.to_string(board) !! return Err(problem("the fixture board cannot be encoded: {err}"))
+    files.write(state.board, text) !! return Err(problem("`{state.board}` cannot be written: {err}"))
     Ok()
 }
 
 self_check_in: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Problem! {
-    write_fixture_board(state) ?? return Err(err)
-    write_synthetic_report(state) ?? return Err(err)
+    write_fixture_board(state) !! return Err(err)
+    write_synthetic_report(state) !! return Err(err)
     inputs: ReviewInputs{provenance_file: "", candidate_sha: state.candidate.copy(), run: "self-check-1", actor: "validator-self-check"}
-    line: review_main(state.root, state.report, inputs, state.board) ?? return Err(problem("compiled workload review: {err.message}"))
+    line: review_main(state.root, state.report, inputs, state.board) !! return Err(problem("compiled workload review: {err.message}"))
     term.print(line)
     term.print("synthetic external review proof: pass")
     term.print("synthetic receipt proof: pass")
-    check_report(state.contract, state.report, state.candidate, state.board) ?? return Err(problem("compiled workload gate: {err.message}"))
+    check_report(state.contract, state.report, state.candidate, state.board) !! return Err(problem("compiled workload gate: {err.message}"))
     term.print("compiled workload gate: pass report={state.report}")
     rejected: main(state.root, [String]{"--review", state.report.copy()}) == 64 && USAGE.starts_with("usage:")
     if !rejected -> return Err(problem("canary accepted: removed-self-review-command"))
     term.print("canary: removed-self-review-command")
     loop canary in canaries(state) {
         dir: "{state.work}/{canary.name}"
-        files.copy_dir(state.report, dir) ?? return Err(problem("`{dir}` cannot be created: {err}"))
-        loop edit in canary.edits -> apply_edit(dir, edit) ?? return Err(err)
-        if canary.refresh -> refresh_review_digest(dir) ?? return Err(err)
+        files.copy_dir(state.report, dir) !! return Err(problem("`{dir}` cannot be created: {err}"))
+        loop edit in canary.edits -> apply_edit(dir, edit) !! return Err(err)
+        if canary.refresh -> refresh_review_digest(dir) !! return Err(err)
         if check_report(state.contract, dir, state.candidate, state.board) == {
             .Ok(_) -> return Err(problem("canary accepted: {canary.name}"))
             .Err(failure) -> {
@@ -2772,9 +2772,9 @@ canaries: fn(state: SelfCheck) -[FS]> [Canary] Never! {
     zero_commit: "0000000000000000000000000000000000000000"
     zero_sha: "0000000000000000000000000000000000000000000000000000000000000000"
     corpus: "{state.root}/{CORPUS}"
-    ledger: read_rows(files.read("{corpus}/peer_ledger.tsv") ?? "", 13)
+    ledger: read_rows(files.read("{corpus}/peer_ledger.tsv") !! "", 13)
     loss_owner: at(state.contract.task_loss, state.contract.tasks[0])
-    tiers: read_rows(files.read("{state.report}/tiers.tsv") ?? "", 9)
+    tiers: read_rows(files.read("{state.report}/tiers.tsv") !! "", 9)
     ^loss_task: ""
     loop row in tiers {
         if row[0] == "1" && row[2] == "jet" && row[6] == "pass" && loss_task == "" {
@@ -2862,10 +2862,10 @@ canaries: fn(state: SelfCheck) -[FS]> [Canary] Never! {
 apply_edit: fn(dir: String, edit: Edit) -[FS]> Problem! {
     path: "{dir}/{edit.file}"
     if edit.action == "remove" {
-        files.remove(path) ?? return Err(problem("`{path}` cannot be removed: {err}"))
+        files.remove(path) !! return Err(problem("`{path}` cannot be removed: {err}"))
         return Ok()
     }
-    text: files.read(path) ?? return Err(problem("`{path}` cannot be read: {err}"))
+    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err}"))
     rows: records(text)
     ^out: [String]{}
     ^changed: false
@@ -2887,12 +2887,12 @@ apply_edit: fn(dir: String, edit: Edit) -[FS]> Problem! {
         }
         out.push(fields.join("\t"))
     }
-    files.write(path, "{out.join("\n")}\n") ?? return Err(problem("`{path}` cannot be written: {err}"))
+    files.write(path, "{out.join("\n")}\n") !! return Err(problem("`{path}` cannot be written: {err}"))
     Ok()
 }
 
 candidate_replaced: fn(text: String, replacement: String) -> String Never! {
-    pattern: regex.compile("candidate=[0-9a-f]+") ?? panic("candidate pattern: {err}")
+    pattern: regex.compile("candidate=[0-9a-f]+") !! panic("candidate pattern: {err}")
     found: pattern.find(text) ?? return text.copy()
     parts: text.partition(found)
     "{parts.head}{replacement}{parts.tail}"
@@ -2921,12 +2921,12 @@ edit_selects: fn(where: String, index: Int, fields: [String], changed: Bool) -> 
 }
 
 refresh_review_digest: fn(dir: String) -[FS]> Problem! {
-    digest: hash_report_files(dir) ?? return Err(err)
-    apply_edit(dir, set("review.tsv", 7, digest, "row2"))?
+    digest: hash_report_files(dir) !! return Err(err)
+    apply_edit(dir, set("review.tsv", 7, digest, "row2"))!
 }
 
 write_lines: fn(path: String, lines: [String]) -[FS]> Problem! {
-    files.write(path, "{lines.join("\n")}\n") ?? return Err(problem("`{path}` cannot be written: {err}"))
+    files.write(path, "{lines.join("\n")}\n") !! return Err(problem("`{path}` cannot be written: {err}"))
     Ok()
 }
 
@@ -2958,8 +2958,8 @@ write_synthetic_report: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wai
         if row[0] != "1" || row[2] != "best-applicable" -> skip
         commits.push("{row[1]}:{row[6]}")
     }
-    contract_hash: hash_relative_files(state.root, contract_paths()) ?? return Err(err)
-    source_hash: hash_relative_files(state.root, source_paths()) ?? return Err(err)
+    contract_hash: hash_relative_files(state.root, contract_paths()) !! return Err(err)
+    source_hash: hash_relative_files(state.root, source_paths()) !! return Err(err)
     ^identity: [String]{
         IDENTITY_HEADER,
         "1\tcandidate_commit\t{candidate}",
@@ -2982,14 +2982,14 @@ write_synthetic_report: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wai
         identity.push("1\ttoolchain_{language}_sha256\t{file_sha256(path)}")
         identity.push("1\ttoolchain_{language}_version\t{at(tool, language)}")
     }
-    write_lines("{report}/identity.tsv", identity) ?? return Err(err)
+    write_lines("{report}/identity.tsv", identity) !! return Err(err)
 
     metric_rows: read_rows(read_contract_file(state.root, "metric_contract.tsv"), 5).filter(fn(row) { row[0] == "1" })
     policy_rows: read_rows(read_contract_file(state.root, "measurement_policy.tsv"), 9).filter(fn(row) { row[0] == "1" })
     ^sample_count: [String:Int]{}
     ^tolerance: [String:String]{}
     loop row in policy_rows {
-        sample_count[row[1].copy()] = Int.parse(row[2]) ?? 0
+        sample_count[row[1].copy()] = Int.parse(row[2]) !! 0
         tolerance[row[1].copy()] = row[8].copy()
     }
     ^outcomes: [String]{OUTCOME_HEADER}
@@ -3034,10 +3034,10 @@ write_synthetic_report: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wai
             }
         }
     }
-    write_lines("{report}/outcomes.tsv", outcomes) ?? return Err(err)
-    write_lines("{report}/measurements.tsv", measurements) ?? return Err(err)
-    write_lines("{report}/samples.tsv", samples) ?? return Err(err)
-    write_lines("{report}/statistics.tsv", statistics) ?? return Err(err)
+    write_lines("{report}/outcomes.tsv", outcomes) !! return Err(err)
+    write_lines("{report}/measurements.tsv", measurements) !! return Err(err)
+    write_lines("{report}/samples.tsv", samples) !! return Err(err)
+    write_lines("{report}/statistics.tsv", statistics) !! return Err(err)
 
     ^tiers: [String]{TIER_REPORT_HEADER}
     ^tier_receipts: [String]{TIER_RECEIPT_HEADER}
@@ -3077,13 +3077,13 @@ write_synthetic_report: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wai
             tier_receipts.push([String]{"1", id.copy(), side.language.copy(), platform.copy(), target.copy(), tier.copy(), artifact, output, command, side.status.copy()}.join("\t"))
         }
     }
-    write_lines("{report}/tiers.tsv", tiers) ?? return Err(err)
-    write_lines("{report}/tier_receipts.tsv", tier_receipts) ?? return Err(err)
+    write_lines("{report}/tiers.tsv", tiers) !! return Err(err)
+    write_lines("{report}/tier_receipts.tsv", tier_receipts) !! return Err(err)
 
     ^receipts: [String]{RECEIPT_HEADER}
     ^last_receipt: [String:[String]]{}
     loop id in contract.tasks {
-        input_sha: hash_input_path("{corpus}/{at(contract.task_input, id)}") ?? ""
+        input_sha: hash_input_path("{corpus}/{at(contract.task_input, id)}") !! ""
         expected_sha: file_sha256("{corpus}/{at(contract.task_expected, id)}")
         hostile_output_sha: file_sha256("{corpus}/Expected/{id}.hostile.out")
         environment: "os=linux;ci=compiled-workload;locale=C;network={at(contract.task_network, id)}"
@@ -3096,11 +3096,11 @@ write_synthetic_report: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wai
                 "1",
                 id.copy(),
                 language.copy(),
-                hash_input_path("{corpus}/{source}") ?? "",
+                hash_input_path("{corpus}/{source}") !! "",
                 input_sha.copy(),
                 expected_sha.copy(),
                 expected_sha.copy(),
-                hash_input_path("{corpus}/{hostile}") ?? "",
+                hash_input_path("{corpus}/{hostile}") !! "",
                 hostile_output_sha.copy(),
                 environment.copy(),
                 "validator-self-check-machine",
@@ -3118,7 +3118,7 @@ write_synthetic_report: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wai
             last_receipt[id.copy()] = row
         }
     }
-    write_lines("{report}/receipts.tsv", receipts) ?? return Err(err)
+    write_lines("{report}/receipts.tsv", receipts) !! return Err(err)
 
     ^coverage: [String]{PEER_COVERAGE_HEADER}
     ^peer_measurements: [String]{PEER_MEASUREMENT_HEADER}
@@ -3185,8 +3185,8 @@ write_synthetic_report: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wai
             )
         }
     }
-    write_lines("{report}/peer_coverage.tsv", coverage) ?? return Err(err)
-    write_lines("{report}/peer_measurements.tsv", peer_measurements) ?? return Err(err)
+    write_lines("{report}/peer_coverage.tsv", coverage) !! return Err(err)
+    write_lines("{report}/peer_measurements.tsv", peer_measurements) !! return Err(err)
     Ok()
 }
 
@@ -3427,9 +3427,9 @@ producer_main: fn(root: String, args: [String]) -[Env, Exec, FS, IO, Time, Time.
         term.eprint(RUN_USAGE)
         return 64
     }
-    setup: producer_setup(root, platform, report) ?? return producer_failed(err, "")
-    work: producer_work(setup.scratch) ?? return producer_failed(err, "")
-    line: produce(setup, work) ?? return producer_failed(err, work)
+    setup: producer_setup(root, platform, report) !! return producer_failed(err, "")
+    work: producer_work(setup.scratch) !! return producer_failed(err, "")
+    line: produce(setup, work) !! return producer_failed(err, work)
     discard_work(work)
     term.print(line)
     0
@@ -3447,7 +3447,7 @@ discard_work: fn(work: String) -[Env, FS]> {
     if work == "" || (process.env_nonempty("JET_COMPILED_WORKLOAD_KEEP_SCRATCH") ?? "") == "1" {
         return
     }
-    files.remove_all(work) ?? ()
+    files.remove_all(work) !! ()
 }
 
 host_platform: fn() -[Env]> String Never! {
@@ -3484,12 +3484,12 @@ producer_setup: fn(root: String, platform: String, report: String) -[Env, FS]> S
 
 // A fresh `compiled-workload-runner-*` directory under the scratch root.
 producer_work: fn(scratch: String) -[Env, FS]> String Problem! {
-    files.create_dir_all(scratch) ?? return Err(problem("`{scratch}` cannot be created: {err}"))
+    files.create_dir_all(scratch) !! return Err(problem("`{scratch}` cannot be created: {err}"))
     ^attempt: 0
     loop {
         work: "{scratch}/compiled-workload-runner-{sys.pid()}-{attempt}"
         if !path_exists(work) {
-            files.create_dir_all(work) ?? return Err(problem("`{work}` cannot be created: {err}"))
+            files.create_dir_all(work) !! return Err(problem("`{work}` cannot be created: {err}"))
             return work
         }
         attempt += 1
@@ -3510,7 +3510,7 @@ clean_text: fn(value: String) -> String Never! {
         gap = false
         out.push(byte)
     }
-    text: String.from_bytes(out) ?? ""
+    text: String.from_bytes(out) !! ""
     text.trim().copy()
 }
 
@@ -3523,7 +3523,7 @@ failure_text: fn(result: Measured) -> String Never! {
 // Each argument as a JSON string, space-separated.
 command_text: fn(argv: [String]) -> String Never! {
     ^parts: [String]{}
-    loop value in argv -> parts.push(json.to_string(Dyn.Text(value.copy())) ?? "\"\"")
+    loop value in argv -> parts.push(json.to_string(Dyn.Text(value.copy())) !! "\"\"")
     parts.join(" ")
 }
 
@@ -3584,19 +3584,19 @@ require_file: fn(file: String, label: String) -[FS]> Problem! {
 }
 
 require_input_path: fn(file: String, label: String) -[FS]> Problem! {
-    meta: files.stat(file) ?? return Err(problem("missing {label}: {file}"))
+    meta: files.stat(file) !! return Err(problem("missing {label}: {file}"))
     if !meta.is_file && !meta.is_dir -> return Err(problem("missing {label}: {file}"))
     Ok()
 }
 
 file_size: fn(file: String) -[FS]> Int Never! {
-    real: files.canonicalize(file) ?? return 0
-    meta: files.stat(real) ?? return 0
+    real: files.canonicalize(file) !! return 0
+    meta: files.stat(real) !! return 0
     meta.size
 }
 
 ledger_rows: fn(root: String, name: String) -[FS]> [[String:String]] Problem! {
-    table: read_ledger(root, name, "{CORPUS}/{name}") ?? return Err(err)
+    table: read_ledger(root, name, "{CORPUS}/{name}") !! return Err(err)
     ^rows: [[String:String]]{}
     loop row in table.rows {
         ^map: [String:String]{}
@@ -3643,7 +3643,7 @@ version_args: fn(language: String) -> [String] Never! {
 tool_version: fn(command: String, args: [String]) -[Env, Exec, FS, Time, Time.Wait]> String Problem! {
     ^argv: [String]{command.copy()}
     loop arg in args -> argv.push(arg.copy())
-    ran: process.cmd(argv).run() ?? return Err(problem("tool version failed: {command}"))
+    ran: process.cmd(argv).run() !! return Err(problem("tool version failed: {command}"))
     if ran.code != 0 || ran.signal != None -> return Err(problem("tool version failed: {command}"))
     clean_text(ran.output)
 }
@@ -3653,7 +3653,7 @@ toolchain_identity: fn(prefixes: [String:String], language: String, command: Str
     if executable == "" {
         return Err(problem("toolchain executable is unavailable: {language}/{command}"))
     }
-    raw: tool_version(executable, args) ?? return Err(err)
+    raw: tool_version(executable, args) !! return Err(err)
     version: if language == "zig" -> "zig {raw}" else if language == "domain" -> "node {raw}" else -> raw.copy()
     if !version.starts_with(at(prefixes, language)) {
         return Err(problem("toolchain version drifted for {language}: {version}"))
@@ -3668,7 +3668,7 @@ toolchain_identity: fn(prefixes: [String:String], language: String, command: Str
 // --- measurement
 
 measurement_timeout: fn() -[Env]> Int Problem! {
-    value: Int.parse(process.env_nonempty("JET_COMPILED_WORKLOAD_TIMEOUT_MS") ?? "180000") ?? return Err(problem("JET_COMPILED_WORKLOAD_TIMEOUT_MS must be a positive number"))
+    value: Int.parse(process.env_nonempty("JET_COMPILED_WORKLOAD_TIMEOUT_MS") ?? "180000") !! return Err(problem("JET_COMPILED_WORKLOAD_TIMEOUT_MS must be a positive number"))
     if value <= 0 {
         return Err(problem("JET_COMPILED_WORKLOAD_TIMEOUT_MS must be a positive number"))
     }
@@ -3685,21 +3685,21 @@ run_measured: fn(state: Producer, command: String, args: [String], cwd: String, 
     loop pair in extra -> spec = spec.env(pair.name, pair.value)
     spec = spec.env("LC_ALL", "C").env("LANG", "C")
     watch: time.start()
-    child: spec.spawn() ?? return Err(problem("could not measure {shown}: {err}"))
+    child: spec.spawn() !! return Err(problem("could not measure {shown}: {err}"))
     pid: child.id()
     platform: state.platform.copy()
     first: tree_rss(platform, pid)
     stop: channel<Int>()
     receiver: stop.receiver
     sampler: task { peak_rss_until_stopped(platform, pid, receiver) }
-    receipt: child.wait() ?? {
+    receipt: child.wait() !! {
         stop_sampler(stop.sender).drop("a sampler that ended reads no stop")
-        ^_: sampler.join() ?? 0
+        ^_: sampler.join() !! 0
         return Err(problem("could not measure {shown}: {err}"))
     }
     duration: time.elapsed(watch).ns
     stop_sampler(stop.sender).drop("a sampler that ended reads no stop")
-    sampled: sampler.join() ?? 0
+    sampled: sampler.join() !! 0
     peak: if first > sampled -> first else -> sampled
     if peak <= 0 {
         return Err(problem("RSS measurement failed for {shown}: RSS collector produced no measurement"))
@@ -3711,7 +3711,7 @@ run_measured: fn(state: Producer, command: String, args: [String], cwd: String, 
 }
 
 // The stop to the RSS sampler; a refused send means it has already ended.
-stop_sampler: fn(sender: Sender<Int>) Err! { sender.send(1)? }
+stop_sampler: fn(sender: Sender<Int>) Err! { sender.send(1)! }
 
 // Samples every 5 ms until the measured command has closed.
 peak_rss_until_stopped: fn(platform: String, pid: Int, stop: Receiver<Int>) -[Env, Exec, FS, Time, Time.Wait]> Int Never! {
@@ -3760,46 +3760,46 @@ rss_of_tree: fn(root: Int, processes: [ProcessRss]) -> Int Never! {
 // `/proc/*/status`: PPid and the larger of VmHWM and VmRSS.
 linux_processes: fn() -[FS]> [ProcessRss] Never! {
     ^out: [ProcessRss]{}
-    listed: files.list_dir("/proc") ?? return out
+    listed: files.list_dir("/proc") !! return out
     loop entry in listed {
         if !all_digits(entry.name) -> skip
-        text: files.read("/proc/{entry.name}/status") ?? skip
+        text: files.read("/proc/{entry.name}/status") !! skip
         ^ppid: -1
         ^rss: -1
         loop line in text.split("\n").to_list() {
             pair: line.partition(":")
             if pair.sep != ":" -> skip
             value: pair.tail.trim()
-            if pair.head == "PPid" && all_digits(value) -> ppid = Int.parse(value) ?? -1 else if (pair.head == "VmHWM" || pair.head == "VmRSS") && value.ends_with(" kB") {
+            if pair.head == "PPid" && all_digits(value) -> ppid = Int.parse(value) !! -1 else if (pair.head == "VmHWM" || pair.head == "VmRSS") && value.ends_with(" kB") {
                 kb: value.removesuffix(" kB").trim()
                 if all_digits(kb) {
-                    bytes: (Int.parse(kb) ?? 0) * 1024
+                    bytes: (Int.parse(kb) !! 0) * 1024
                     if bytes > rss -> rss = bytes
                 }
             }
         }
         if ppid < 0 -> skip
-        out.push(ProcessRss{pid: Int.parse(entry.name) ?? 0, ppid: ppid, rss: rss})
+        out.push(ProcessRss{pid: Int.parse(entry.name) !! 0, ppid: ppid, rss: rss})
     }
     out
 }
 
 ps_processes: fn() -[Env, Exec, FS, Time, Time.Wait]> [ProcessRss] Never! {
     ^out: [ProcessRss]{}
-    ran: process.cmd([String]{"ps", "-axo", "pid=,ppid=,rss="}).run() ?? return out
+    ran: process.cmd([String]{"ps", "-axo", "pid=,ppid=,rss="}).run() !! return out
     if ran.code != 0 || ran.signal != None -> return out
     loop line in ran.output.split("\n").to_list() {
         fields: words(line.trim())
         if fields.len() != 3 || !all_digits(fields[0]) || !all_digits(fields[1]) || !all_digits(fields[2]) {
             skip
         }
-        out.push(ProcessRss{pid: Int.parse(fields[0]) ?? 0, ppid: Int.parse(fields[1]) ?? 0, rss: (Int.parse(fields[2]) ?? 0) * 1024})
+        out.push(ProcessRss{pid: Int.parse(fields[0]) !! 0, ppid: Int.parse(fields[1]) !! 0, rss: (Int.parse(fields[2]) !! 0) * 1024})
     }
     out
 }
 
 powershell_processes: fn(shell: String) -[Env, Exec, FS, Time, Time.Wait]> [ProcessRss]? Never! {
-    ran: process.cmd([String]{shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_RSS_SCRIPT}).run() ?? return None
+    ran: process.cmd([String]{shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_RSS_SCRIPT}).run() !! return None
     if ran.code != 0 || ran.signal != None -> return None
     ^out: [ProcessRss]{}
     loop line in ran.output.split("\n").to_list() {
@@ -3807,7 +3807,7 @@ powershell_processes: fn(shell: String) -[Env, Exec, FS, Time, Time.Wait]> [Proc
         if fields.len() != 3 || !all_digits(fields[0]) || !all_digits(fields[1]) || !all_digits(fields[2]) {
             skip
         }
-        out.push(ProcessRss{pid: Int.parse(fields[0]) ?? 0, ppid: Int.parse(fields[1]) ?? 0, rss: Int.parse(fields[2]) ?? 0})
+        out.push(ProcessRss{pid: Int.parse(fields[0]) !! 0, ppid: Int.parse(fields[1]) !! 0, rss: Int.parse(fields[2]) !! 0})
     }
     Val(out)
 }
@@ -3816,7 +3816,7 @@ checked: fn(result: Measured, expected: String, label: String) -[FS]> Problem! {
     if result.status != 0 {
         return Err(problem("{label} exited {result.status}: {clean_text(result.stderr)}"))
     }
-    bytes: files.read_bytes(expected) ?? return Err(problem("{label} output differs from {expected}"))
+    bytes: files.read_bytes(expected) !! return Err(problem("{label} output differs from {expected}"))
     if result.stdout.bytes() != bytes {
         return Err(problem("{label} output differs from {expected}"))
     }
@@ -3836,8 +3836,8 @@ launcher_kind: fn(launcher: String) -[Env, FS]> Problem! {
     if lower.ends_with(".exe") {
         return Err(problem("non-Windows peer isolation launcher must not be a Windows executable: {launcher}"))
     }
-    real: files.canonicalize(launcher) ?? return Err(problem("peer isolation launcher cannot be inspected: {err}"))
-    meta: files.stat(real) ?? return Err(problem("peer isolation launcher cannot be inspected: {err}"))
+    real: files.canonicalize(launcher) !! return Err(problem("peer isolation launcher cannot be inspected: {err}"))
+    meta: files.stat(real) !! return Err(problem("peer isolation launcher cannot be inspected: {err}"))
     if !execute_bits(meta.mode) {
         return Err(problem("peer isolation launcher is not executable: {launcher}"))
     }
@@ -3852,23 +3852,23 @@ peer_launcher: fn(root: String, jet: String, suffix: String) -[Env, Exec, FS, Ti
     if configured == "" && !files.exists(path) {
         source: "{root}/Tools/CI/CompiledWorkloadPeerLauncher.jet"
         built: "{root}/Tools/CI/.jet/build/CompiledWorkloadPeerLauncher{suffix}"
-        build: process.cmd([String]{jet, "build", "--quiet", source}).cwd(root).run() ?? return Err(problem("peer isolation launcher build failed: {err}"))
+        build: process.cmd([String]{jet, "build", "--quiet", source}).cwd(root).run() !! return Err(problem("peer isolation launcher build failed: {err}"))
         if build.code != 0 || build.signal != None {
             detail: if clean_text(build.errors) != "" -> clean_text(build.errors) else -> clean_text(build.output)
             return Err(problem("peer isolation launcher build failed: {detail}"))
         }
-        files.create_dir_all(files.dirname(path)) ?? return Err(problem("`{path}` cannot be created: {err}"))
-        files.copy(built, path) ?? return Err(problem("`{built}` cannot be copied: {err}"))
-        files.set_mode(path, 493) ?? return Err(problem("`{path}` cannot be made executable: {err}"))
+        files.create_dir_all(files.dirname(path)) !! return Err(problem("`{path}` cannot be created: {err}"))
+        files.copy(built, path) !! return Err(problem("`{built}` cannot be copied: {err}"))
+        files.set_mode(path, 493) !! return Err(problem("`{path}` cannot be made executable: {err}"))
     }
     launcher: resolve_executable(path)
     if launcher == "" -> return Err(problem("peer isolation launcher is unavailable: {path}"))
-    launcher_kind(launcher) ?? return Err(err)
-    probe: process.cmd([String]{launcher, "--contract"}).cwd(root).run() ?? return Err(problem("peer isolation launcher contract probe failed: {launcher}"))
+    launcher_kind(launcher) !! return Err(err)
+    probe: process.cmd([String]{launcher, "--contract"}).cwd(root).run() !! return Err(problem("peer isolation launcher contract probe failed: {launcher}"))
     if probe.code != 0 || probe.signal != None || clean_text(probe.output) != PEER_LAUNCHER_CONTRACT {
         return Err(problem("peer isolation launcher contract probe failed: {launcher}"))
     }
-    version: tool_version(launcher, [String]{"--version"}) ?? return Err(err)
+    version: tool_version(launcher, [String]{"--version"}) !! return Err(err)
     if version == "" {
         return Err(problem("peer isolation launcher returned no version: {launcher}"))
     }
@@ -3890,14 +3890,14 @@ authority_fields: fn(authority: String) -> AuthorityFields Problem! {
 // authority: one input-root input, scratch cwd, ambient host, no external writes.
 peer_measured: fn(state: Producer, task: [String:String], command: String, args: [String], cwd: String, extra: [EnvVar]) -[Env, Exec, FS, IO, Time, Time.Wait]> Measured Problem! {
     launcher: state.launcher
-    launcher_kind(launcher.path) ?? return Err(err)
+    launcher_kind(launcher.path) !! return Err(err)
     if file_sha256(launcher.path) != launcher.sha256 {
         return Err(problem("peer isolation launcher changed during run"))
     }
     temporary: "{cwd}/.tmp"
-    files.create_dir_all(temporary) ?? return Err(problem("`{temporary}` cannot be created: {err}"))
+    files.create_dir_all(temporary) !! return Err(problem("`{temporary}` cannot be created: {err}"))
     task_id: at(task, "task_id")
-    authority: authority_fields(at(task, "authority")) ?? return Err(err)
+    authority: authority_fields(at(task, "authority")) !! return Err(err)
     values: authority.values
     allowed: [String]{"argv", "build-input", "cwd", "host", "network", "external-write"}
     inputs: (if has(values, "argv") -> 1 else -> 0) + (if has(values, "build-input") -> 1 else -> 0)
@@ -3925,7 +3925,7 @@ peer_measured: fn(state: Producer, task: [String:String], command: String, args:
     ^env: [EnvVar]{env_var("TMPDIR", temporary), env_var("TMP", temporary), env_var("TEMP", temporary)}
     loop pair in extra -> env.push(pair.copy())
     env.push(env_var("JET_COMPILED_WORKLOAD_PEER_CONTRACT", PEER_LAUNCHER_CONTRACT))
-    run_measured(state, launcher.path, launch, cwd, env)?
+    run_measured(state, launcher.path, launch, cwd, env)!
 }
 
 command_family: fn(command: String) -> String Never! {
@@ -3978,57 +3978,57 @@ assert_frozen_peer_command: fn(task_id: String, language: String, phase: String,
 remove_tree: fn(path: String) -[FS]> Problem! {
     if !path_exists(path) -> return Ok()
     if files.is_symlink(path) || !files.is_dir(path) {
-        files.remove(path) ?? return Err(problem("`{path}` cannot be removed: {err}"))
+        files.remove(path) !! return Err(problem("`{path}` cannot be removed: {err}"))
         return Ok()
     }
-    files.remove_all(path) ?? return Err(problem("`{path}` cannot be removed: {err}"))
+    files.remove_all(path) !! return Err(problem("`{path}` cannot be removed: {err}"))
     Ok()
 }
 
 preserve_mode: fn(source: String, destination: String, mode: Int) -[Env, FS]> Problem! {
     if sys.family() == "windows" -> return Ok()
-    files.set_mode(destination, mode) ?? return Err(problem("could not preserve mode for {source}: {err}"))
+    files.set_mode(destination, mode) !! return Err(problem("could not preserve mode for {source}: {err}"))
     Ok()
 }
 
 // Copies files, directories (without `.jet`) and links as links, keeping modes.
 copy_path: fn(source: String, destination: String, exclude_control: Bool) -[Env, FS]> Problem! {
-    meta: files.stat(source) ?? return Err(problem("`{source}` cannot be read: {err}"))
+    meta: files.stat(source) !! return Err(problem("`{source}` cannot be read: {err}"))
     parent: files.dirname(destination)
-    files.create_dir_all(parent) ?? return Err(problem("`{parent}` cannot be created: {err}"))
+    files.create_dir_all(parent) !! return Err(problem("`{parent}` cannot be created: {err}"))
     if meta.is_symlink {
-        remove_tree(destination) ?? return Err(err)
-        link: files.read_link(source) ?? return Err(problem("`{source}` cannot be read: {err}"))
-        files.symlink(link, destination) ?? return Err(problem("`{destination}` cannot be linked: {err}"))
+        remove_tree(destination) !! return Err(err)
+        link: files.read_link(source) !! return Err(problem("`{source}` cannot be read: {err}"))
+        files.symlink(link, destination) !! return Err(problem("`{destination}` cannot be linked: {err}"))
         return Ok()
     }
     if meta.is_dir {
-        files.create_dir_all(destination) ?? return Err(problem("`{destination}` cannot be created: {err}"))
-        listed: files.list_dir(source) ?? return Err(problem("`{source}` cannot be listed: {err}"))
+        files.create_dir_all(destination) !! return Err(problem("`{destination}` cannot be created: {err}"))
+        listed: files.list_dir(source) !! return Err(problem("`{source}` cannot be listed: {err}"))
         loop entry in listed {
             if entry.name == ".jet" || (exclude_control && entry.name == ".fixture-modes.tsv") {
                 skip
             }
-            copy_path("{source}/{entry.name}", "{destination}/{entry.name}", exclude_control) ?? return Err(err)
+            copy_path("{source}/{entry.name}", "{destination}/{entry.name}", exclude_control) !! return Err(err)
         }
-        return preserve_mode(source, destination, meta.mode % 4096)?
+        return preserve_mode(source, destination, meta.mode % 4096)!
     }
     if !meta.is_file -> return Err(problem("unsupported path entry: {source}"))
-    files.copy(source, destination) ?? return Err(problem("`{source}` cannot be copied: {err}"))
-    preserve_mode(source, destination, meta.mode % 4096)?
+    files.copy(source, destination) !! return Err(problem("`{source}` cannot be copied: {err}"))
+    preserve_mode(source, destination, meta.mode % 4096)!
 }
 
 // A fixture copied with its `.fixture-modes.tsv` modes applied, deepest first.
 stage_path: fn(source: String, destination: String) -[Env, FS]> Problem! {
-    remove_tree(destination) ?? return Err(err)
-    meta: files.stat(source) ?? return Err(problem("`{source}` cannot be read: {err}"))
-    if !meta.is_dir -> return copy_path(source, destination, false)?
-    spec: fixture_modes(source) ?? return Err(err)
+    remove_tree(destination) !! return Err(err)
+    meta: files.stat(source) !! return Err(problem("`{source}` cannot be read: {err}"))
+    if !meta.is_dir -> return copy_path(source, destination, false)!
+    spec: fixture_modes(source) !! return Err(err)
     loop relative in spec.keys {
-        target: files.stat("{source}/{relative}") ?? return Err(problem("`{spec.sidecar}` names a missing entry"))
+        target: files.stat("{source}/{relative}") !! return Err(problem("`{spec.sidecar}` names a missing entry"))
         if !target.is_file && !target.is_dir -> return Err(problem("`{spec.sidecar}` names a link"))
     }
-    copy_path(source, destination, true) ?? return Err(err)
+    copy_path(source, destination, true) !! return Err(err)
     ^ordered: spec.keys.copy()
     ordered.sort()
     ^depth: 0
@@ -4040,7 +4040,7 @@ stage_path: fn(source: String, destination: String) -[Env, FS]> Problem! {
         loop relative in ordered {
             if relative.split("/").to_list().len() != depth -> skip
             mode: from_octal(at(spec.modes, relative)) ?? 0
-            preserve_mode("{source}/{relative}", "{destination}/{relative}", mode) ?? return Err(err)
+            preserve_mode("{source}/{relative}", "{destination}/{relative}", mode) !! return Err(err)
         }
         depth -= 1
     }
@@ -4060,7 +4060,7 @@ source_candidates: fn(language: String) -> [String] Never! {
 }
 
 source_entry: fn(source: String, language: String) -[FS]> String Problem! {
-    meta: files.stat(source) ?? return Err(problem("source is not a file or directory: {source}"))
+    meta: files.stat(source) !! return Err(problem("source is not a file or directory: {source}"))
     if meta.is_file -> return source.copy()
     if !meta.is_dir -> return Err(problem("source is not a file or directory: {source}"))
     loop relative in source_candidates(language) {
@@ -4069,8 +4069,8 @@ source_entry: fn(source: String, language: String) -[FS]> String Problem! {
     }
     package: "{source}/package.json"
     if language == "domain" && files.exists(package) {
-        text: files.read(package) ?? return Err(problem("domain source package.json is invalid: {err}"))
-        data: json.parse(text) ?? return Err(problem("domain source package.json is invalid: {err}"))
+        text: files.read(package) !! return Err(problem("domain source package.json is invalid: {err}"))
+        data: json.parse(text) !! return Err(problem("domain source package.json is invalid: {err}"))
         loop name in ([String]{"main", "module", "browser"}) {
             relative: text_of(field(data, name))
             if relative == "" -> skip
@@ -4085,11 +4085,11 @@ source_entry: fn(source: String, language: String) -[FS]> String Problem! {
 }
 
 closure_walk: fn(file: String, out: ^[String]) -[FS]> Problem! {
-    meta: files.stat(file) ?? return Err(problem("`{file}` cannot be read: {err}"))
+    meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err}"))
     if meta.is_dir {
         if files.basename(file) == ".jet" -> return Ok()
-        listed: files.list_dir(file) ?? return Err(problem("`{file}` cannot be listed: {err}"))
-        loop entry in listed -> closure_walk("{file}/{entry.name}", ^out) ?? return Err(err)
+        listed: files.list_dir(file) !! return Err(problem("`{file}` cannot be listed: {err}"))
+        loop entry in listed -> closure_walk("{file}/{entry.name}", ^out) !! return Err(err)
         return Ok()
     }
     if !meta.is_file && !meta.is_symlink {
@@ -4101,32 +4101,32 @@ closure_walk: fn(file: String, out: ^[String]) -[FS]> Problem! {
 
 // A source file, or every file and link under a source directory, by path.
 source_closure_files: fn(source: String) -[FS]> [String] Problem! {
-    meta: files.stat(source) ?? return Err(problem("source is not a file or directory: {source}"))
+    meta: files.stat(source) !! return Err(problem("source is not a file or directory: {source}"))
     if meta.is_file -> return [String]{source.copy()}
     if !meta.is_dir -> return Err(problem("source is not a file or directory: {source}"))
     ^found: [String]{}
-    closure_walk(source, ^found) ?? return Err(err)
+    closure_walk(source, ^found) !! return Err(err)
     found.sort()
     found
 }
 
 stage_source: fn(source: String, destination: String, language: String) -[Env, FS]> Staged Problem! {
-    remove_tree(destination) ?? return Err(err)
-    files.create_dir_all(destination) ?? return Err(problem("`{destination}` cannot be created: {err}"))
-    meta: files.stat(source) ?? return Err(problem("source is not a file or directory: {source}"))
+    remove_tree(destination) !! return Err(err)
+    files.create_dir_all(destination) !! return Err(problem("`{destination}` cannot be created: {err}"))
+    meta: files.stat(source) !! return Err(problem("source is not a file or directory: {source}"))
     if meta.is_file {
         extension: files.suffix(source)
         entry: "{destination}/main{if extension == "" -> ".src" else -> extension.copy()}"
-        copy_path(source, entry, false) ?? return Err(err)
+        copy_path(source, entry, false) !! return Err(err)
         return Staged{root: destination.copy(), entry: entry.copy(), files: [String]{entry.copy()}}
     }
     if !meta.is_dir -> return Err(problem("source is not a file or directory: {source}"))
-    listed: files.list_dir(source) ?? return Err(problem("`{source}` cannot be listed: {err}"))
+    listed: files.list_dir(source) !! return Err(problem("`{source}` cannot be listed: {err}"))
     loop item in listed {
-        copy_path("{source}/{item.name}", "{destination}/{item.name}", false) ?? return Err(err)
+        copy_path("{source}/{item.name}", "{destination}/{item.name}", false) !! return Err(err)
     }
-    entry: source_entry(destination, language) ?? return Err(err)
-    closure: source_closure_files(destination) ?? return Err(err)
+    entry: source_entry(destination, language) !! return Err(err)
+    closure: source_closure_files(destination) !! return Err(err)
     Staged{root: destination.copy(), entry: entry, files: closure}
 }
 
@@ -4176,15 +4176,15 @@ scrub_code: fn(text: String) -> String Never! {
         } else { out.push(blank) }
         index += 1
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 source_effort: fn(source: String) -[FS]> Int Problem! {
     ^lines: 0
-    loop file in source_closure_files(source) ?? return Err(err) {
-        meta: files.stat(file) ?? return Err(problem("`{file}` cannot be read: {err}"))
+    loop file in source_closure_files(source) !! return Err(err) {
+        meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err}"))
         if !meta.is_file -> skip
-        text: files.read(file) ?? return Err(problem("`{file}` cannot be read: {err}"))
+        text: files.read(file) !! return Err(problem("`{file}` cannot be read: {err}"))
         if text == "" -> skip
         lines += text.split("\n").to_list().len() - (if text.ends_with("\n") -> 1 else -> 0)
     }
@@ -4202,13 +4202,13 @@ unsafe_pattern: fn(language: String) -> String Never! {
 }
 
 unsafe_inventory: fn(source: String, language: String) -[FS]> UnsafeSites Problem! {
-    pattern: regex.compile(unsafe_pattern(language)) ?? return Err(problem("unsafe pattern: {err}"))
-    breaks: regex.compile("\n") ?? return Err(problem("line pattern: {err}"))
+    pattern: regex.compile(unsafe_pattern(language)) !! return Err(problem("unsafe pattern: {err}"))
+    breaks: regex.compile("\n") !! return Err(problem("line pattern: {err}"))
     ^sites: [String]{}
-    loop file in source_closure_files(source) ?? return Err(err) {
-        meta: files.stat(file) ?? return Err(problem("`{file}` cannot be read: {err}"))
+    loop file in source_closure_files(source) !! return Err(err) {
+        meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err}"))
         if !meta.is_file -> skip
-        text: files.read(file) ?? return Err(problem("`{file}` cannot be read: {err}"))
+        text: files.read(file) !! return Err(problem("`{file}` cannot be read: {err}"))
         scrubbed: scrub_code(text)
         newlines: breaks.matches(scrubbed)
         lines: scrubbed.split("\n").to_list()
@@ -4226,12 +4226,12 @@ unsafe_inventory: fn(source: String, language: String) -[FS]> UnsafeSites Proble
 
 // The package authority a Jet adapter needs, read from its scrubbed source.
 jet_authority: fn(task: [String:String], source: String) -[FS]> String Problem! {
-    fields: authority_fields(at(task, "authority")) ?? return Err(err)
+    fields: authority_fields(at(task, "authority")) !! return Err(err)
     ^texts: [String]{}
-    loop file in source_closure_files(source) ?? return Err(err) {
-        meta: files.stat(file) ?? return Err(problem("`{file}` cannot be read: {err}"))
+    loop file in source_closure_files(source) !! return Err(err) {
+        meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err}"))
         if !meta.is_file -> skip
-        texts.push(scrub_code(files.read(file) ?? return Err(problem("`{file}` cannot be read: {err}"))))
+        texts.push(scrub_code(files.read(file) !! return Err(problem("`{file}` cannot be read: {err}"))))
     }
     code: texts.join("\n")
     ^allow: [String]{}
@@ -4254,14 +4254,14 @@ jet_authority: fn(task: [String:String], source: String) -[FS]> String Problem! 
 }
 
 matches_somewhere: fn(pattern: String, text: String) -> Bool Never! {
-    compiled: regex.compile(pattern) ?? panic("pattern {pattern}: {err}")
+    compiled: regex.compile(pattern) !! panic("pattern {pattern}: {err}")
     compiled.is_match(text)
 }
 
 write_workload_package: fn(project: String, task: [String:String], source: String) -[FS]> Problem! {
-    allow: jet_authority(task, source) ?? return Err(err)
+    allow: jet_authority(task, source) !! return Err(err)
     path: "{project}/package.jet"
-    files.write(path, "name: \"compiled-workload\"\nversion: \"0.1.0\"\nauthority: {{ allow: [{allow}] }}\n") ?? return Err(problem("`{path}` cannot be written: {err}"))
+    files.write(path, "name: \"compiled-workload\"\nversion: \"0.1.0\"\nauthority: {{ allow: [{allow}] }}\n") !! return Err(problem("`{path}` cannot be written: {err}"))
     Ok()
 }
 
@@ -4306,12 +4306,12 @@ artifact_closure: fn(state: Producer, language: String, artifact: String, source
         if relative == "" -> return Err(problem("domain source closure escaped root: {file}"))
         entries.push(ClosureFile{name: "source/{relative}", file: file.copy()})
     }
-    entries.push(ClosureFile{name: "runtime/node", file: node_path(state) ?? return Err(err)})
+    entries.push(ClosureFile{name: "runtime/node", file: node_path(state) !! return Err(err)})
     Closure{entries: entries, entry: "source/{entry}"}
 }
 
 target_artifact_proof: fn(artifact: String, target: String) -[FS]> String Problem! {
-    bytes: files.read_bytes(artifact) ?? return Err(problem("`{artifact}` cannot be read: {err}"))
+    bytes: files.read_bytes(artifact) !! return Err(problem("`{artifact}` cannot be read: {err}"))
     if target.starts_with("aarch64-") {
         if bytes.len() < 20 || bytes[0] != (U8{127}) || bytes[1] != (U8{69}) || bytes[2] != (U8{76}) || bytes[3] != (U8{70}) || bytes[18] != (U8{183}) || bytes[19] != (U8{0}) {
             return Err(problem("cross-target artifact is not AArch64 ELF: {artifact}"))
@@ -4348,13 +4348,13 @@ unavailable_build: fn(result: Measured, target: String, command: String, args: [
 }
 
 jet_build: fn(state: Producer, task: [String:String], project: String, source: String, target: String, embedded: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Built Problem! {
-    files.create_dir_all(project) ?? return Err(problem("`{project}` cannot be created: {err}"))
+    files.create_dir_all(project) !! return Err(problem("`{project}` cannot be created: {err}"))
     source_path: "{state.corpus}/{source}"
-    staged: stage_source(source_path, project, "jet") ?? return Err(err)
-    write_workload_package(project, task, source_entry(source_path, "jet") ?? return Err(err)) ?? return Err(err)
+    staged: stage_source(source_path, project, "jet") !! return Err(err)
+    write_workload_package(project, task, source_entry(source_path, "jet") !! return Err(err)) !! return Err(err)
     if embedded != "" {
         destination: if files.is_dir(embedded) && !files.is_symlink(embedded) -> "{project}/input-root" else -> "{project}/input.tsv"
-        stage_path(embedded, destination) ?? return Err(err)
+        stage_path(embedded, destination) !! return Err(err)
     }
     ^args: [String]{"build", "--profile=release"}
     if target != "" -> args.push("--target={target}")
@@ -4367,7 +4367,7 @@ jet_build: fn(state: Producer, task: [String:String], project: String, source: S
         env.push(env_var("CC_aarch64_unknown_linux_gnu", process.env_nonempty("CC_CROSS") ?? linker))
         env.push(env_var("AR_aarch64_unknown_linux_gnu", process.env_nonempty("AR_CROSS") ?? "aarch64-linux-gnu-ar"))
     }
-    result: peer_measured(state, task, state.jet, args, project, env) ?? return Err(err)
+    result: peer_measured(state, task, state.jet, args, project, env) !! return Err(err)
     if result.status != 0 {
         if unavailable_target(result, target) {
             return unavailable_build(result, target, state.jet, args, env, staged)
@@ -4375,13 +4375,13 @@ jet_build: fn(state: Producer, task: [String:String], project: String, source: S
         return Err(problem("Jet build failed for {source}: {clean_text(result.stderr)}"))
     }
     binary: "{project}/build/main{state.suffix}"
-    if target != "web" -> require_file(binary, "Jet build artifact") ?? return Err(err)
+    if target != "web" -> require_file(binary, "Jet build artifact") !! return Err(err)
     Built{result: result, unavailable: "", artifact: binary.copy(), closure: program_closure(binary), command: state.jet.copy(), args: args, env: env, source: staged}
 }
 
 peer_build: fn(state: Producer, task: [String:String], ledger: [String:String], language: String, source: String, dir: String, cross: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Built Problem! {
-    files.create_dir_all(dir) ?? return Err(problem("`{dir}` cannot be created: {err}"))
-    staged: stage_source("{state.corpus}/{source}", dir, language) ?? return Err(err)
+    files.create_dir_all(dir) !! return Err(problem("`{dir}` cannot be created: {err}"))
+    staged: stage_source("{state.corpus}/{source}", dir, language) !! return Err(err)
     entry: files.relative(staged.entry, dir)
     output: "{dir}/peer{state.suffix}"
     ^command: ""
@@ -4421,15 +4421,15 @@ peer_build: fn(state: Producer, task: [String:String], ledger: [String:String], 
         args.push("-femit-bin={output}")
     } else if language == "domain" {
         if cross != "" -> return Err(problem("domain peer declared for aarch64"))
-        command = node_path(state) ?? return Err(err)
+        command = node_path(state) !! return Err(err)
         args = [String]{"--check", entry.copy()}
     } else if language == "swift" {
         swift: at(state.toolchain_command, "swift")
         command = if swift == "" -> "swiftc" else -> swift.copy()
         args = [String]{"-O", entry.copy(), "-o", output.copy()}
     } else { return Err(problem("unsupported peer language: {language}")) }
-    assert_frozen_peer_command(at(task, "task_id"), language, "build", command, args, ledger) ?? return Err(err)
-    result: peer_measured(state, task, command, args, dir, env) ?? return Err(err)
+    assert_frozen_peer_command(at(task, "task_id"), language, "build", command, args, ledger) !! return Err(err)
+    result: peer_measured(state, task, command, args, dir, env) !! return Err(err)
     if result.status != 0 {
         if unavailable_target(result, cross) {
             return unavailable_build(result, cross, command, args, env, staged)
@@ -4437,21 +4437,21 @@ peer_build: fn(state: Producer, task: [String:String], ledger: [String:String], 
         return Err(problem("peer build failed for {source}: {clean_text(result.stderr)}"))
     }
     artifact: if language == "domain" -> staged.entry.copy() else -> output.copy()
-    closure: artifact_closure(state, language, artifact, staged.files, staged.root) ?? return Err(err)
+    closure: artifact_closure(state, language, artifact, staged.files, staged.root) !! return Err(err)
     Built{result: result, unavailable: "", artifact: artifact, closure: closure, command: command, args: args, env: env, source: staged}
 }
 
 peer_run: fn(state: Producer, task: [String:String], ledger: [String:String], language: String, artifact: String, input: String, cwd: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Measured Problem! {
     task_id: at(task, "task_id")
     if language == "domain" {
-        node: node_path(state) ?? return Err(err)
+        node: node_path(state) !! return Err(err)
         args: [String]{artifact.copy(), input.copy()}
-        assert_frozen_peer_command(task_id, language, "run", node, args, ledger) ?? return Err(err)
-        return peer_measured(state, task, node, args, cwd, [EnvVar]{})?
+        assert_frozen_peer_command(task_id, language, "run", node, args, ledger) !! return Err(err)
+        return peer_measured(state, task, node, args, cwd, [EnvVar]{})!
     }
     args: [String]{input.copy()}
-    assert_frozen_peer_command(task_id, language, "run", artifact, args, ledger) ?? return Err(err)
-    peer_measured(state, task, artifact, args, cwd, [EnvVar]{})?
+    assert_frozen_peer_command(task_id, language, "run", artifact, args, ledger) !! return Err(err)
+    peer_measured(state, task, artifact, args, cwd, [EnvVar]{})!
 }
 
 // diagnostic-rubric-v1: classification, location, cause, action and source.
@@ -4465,7 +4465,7 @@ rubric_passed: fn(text: String) -> Int Never! {
         "\\b(?:help|fix|suggest|consider|add|remove)\\b",
         "(?:main|diagnostic|\\.jet|\\.rs|\\.go|\\.c(?:c|xx)?|\\.zig|\\.m?js|\\.swift)\\b",
     }) {
-        compiled: regex.compile_with(pattern, insensitive) ?? panic("rubric pattern {pattern}: {err}")
+        compiled: regex.compile_with(pattern, insensitive) !! panic("rubric pattern {pattern}: {err}")
         if compiled.is_match(text) -> passed += 1
     }
     if matches_somewhere("(?:^|\\s|:)\\d+(?::\\d+)?(?:\\b|$)", text) -> passed += 1
@@ -4473,10 +4473,10 @@ rubric_passed: fn(text: String) -> Int Never! {
 }
 
 diagnostic_probe: fn(state: Producer, task: [String:String], language: String, source: String, dir: String, jet: Bool) -[Env, Exec, FS, IO, Time, Time.Wait]> Rubric Problem! {
-    remove_tree(dir) ?? return Err(err)
-    staged: stage_source(source, dir, language) ?? return Err(err)
+    remove_tree(dir) !! return Err(err)
+    staged: stage_source(source, dir, language) !! return Err(err)
     invalid: if language == "rust" || language == "zig" || language == "jet" -> "\n__diagnostic_probe: fn( {{\n" else if language == "go" || language == "swift" -> "\nfunc __diagnostic_probe( {{\n" else if language == "cxx" -> "\nvoid __diagnostic_probe( {{\n" else -> "\nfunction __diagnostic_probe( {{\n"
-    files.append_all(staged.entry, invalid) ?? return Err(problem("`{staged.entry}` cannot be written: {err}"))
+    files.append_all(staged.entry, invalid) !! return Err(problem("`{staged.entry}` cannot be written: {err}"))
     entry: files.relative(staged.entry, dir)
     binary: "{dir}/diagnostic{state.suffix}"
     ^command: ""
@@ -4501,10 +4501,10 @@ diagnostic_probe: fn(state: Producer, task: [String:String], language: String, s
         command = if swift == "" -> "swiftc" else -> swift.copy()
         args = [String]{entry.copy(), "-o", binary.copy()}
     } else {
-        command = node_path(state) ?? return Err(err)
+        command = node_path(state) !! return Err(err)
         args = [String]{"--check", entry.copy()}
     }
-    result: peer_measured(state, task, command, args, dir, [EnvVar]{}) ?? return Err(err)
+    result: peer_measured(state, task, command, args, dir, [EnvVar]{}) !! return Err(err)
     if result.status == 0 -> return Err(problem("diagnostic probe was accepted: {language}"))
     passed: rubric_passed(clean_text("{result.stdout}\n{result.stderr}"))
     if passed < 3 -> return Err(problem("diagnostic rubric failed: {language} ({passed}/5)"))
@@ -4515,12 +4515,12 @@ diagnostic_probe: fn(state: Producer, task: [String:String], language: String, s
 // Copy the closure, prove it unchanged, then run it once on the input.
 deploy_closure: fn(state: Producer, task: [String:String], language: String, closure: Closure, input: String, expected: String, destination: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Problem! {
     watch: time.start()
-    remove_tree(destination) ?? return Err(err)
-    files.create_dir_all(destination) ?? return Err(problem("`{destination}` cannot be created: {err}"))
+    remove_tree(destination) !! return Err(err)
+    files.create_dir_all(destination) !! return Err(problem("`{destination}` cannot be created: {err}"))
     ^deployed: [ClosureFile]{}
     loop entry in closure.entries {
         target: "{destination}/{entry.name}"
-        copy_path(entry.file, target, false) ?? return Err(err)
+        copy_path(entry.file, target, false) !! return Err(err)
         deployed.push(ClosureFile{name: entry.name.copy(), file: target})
     }
     task_id: at(task, "task_id")
@@ -4528,12 +4528,12 @@ deploy_closure: fn(state: Producer, task: [String:String], language: String, clo
         return Err(problem("deployed artifact closure changed: {task_id}/{language}"))
     }
     deployed_input: "{destination}/input-root"
-    stage_path(input, deployed_input) ?? return Err(err)
+    stage_path(input, deployed_input) !! return Err(err)
     artifact: "{destination}/{closure.entry}"
     command: if language == "domain" -> "{destination}/runtime/node" else -> artifact.copy()
     args: if language == "domain" -> [String]{artifact.copy(), deployed_input.copy()} else -> [String]{deployed_input.copy()}
-    result: peer_measured(state, task, command, args, destination, [EnvVar]{}) ?? return Err(err)
-    checked(result, expected, "{task_id}/{language}/deployment") ?? return Err(err)
+    result: peer_measured(state, task, command, args, destination, [EnvVar]{}) !! return Err(err)
+    checked(result, expected, "{task_id}/{language}/deployment") !! return Err(err)
     time.elapsed(watch).ns
 }
 
@@ -4545,7 +4545,7 @@ chromium_executable: fn() -[Env, Exec, FS, Time, Time.Wait]> String Problem! {
     if resolved == "" {
         return Err(problem("cross-platform-notes web tier requires Chromium/Chrome: {configured}"))
     }
-    ran: process.cmd([String]{resolved, "--version"}).run() ?? return Err(problem("configured Chromium/Chrome is unusable: {resolved}"))
+    ran: process.cmd([String]{resolved, "--version"}).run() !! return Err(problem("configured Chromium/Chrome is unusable: {resolved}"))
     text: clean_text("{ran.output} {ran.errors}")
     if ran.code != 0 || ran.signal != None || !(text.contains("Chromium") || text.contains("Chrome")) {
         return Err(problem("configured Chromium/Chrome is unusable: {resolved}"))
@@ -4564,7 +4564,7 @@ chromedriver_executable: fn() -[Env, FS]> String Problem! {
     resolved
 }
 
-json_text: fn(value: String) -> String Never! { json.to_string(Dyn.Text(value.copy())) ?? "\"\"" }
+json_text: fn(value: String) -> String Never! { json.to_string(Dyn.Text(value.copy())) !! "\"\"" }
 
 BrowserRun: struct {
     result: Measured,
@@ -4575,33 +4575,33 @@ BrowserRun: struct {
 // launches Chromium through core.browser, so a private project directory
 // first pins the configured Chromium and chromedriver in its `.jet/lock`.
 web_browser_run: fn(state: Producer, task: [String:String], build_dir: String, expected: String, peer: Bool) -[Env, Exec, FS, IO, Time, Time.Wait]> BrowserRun Problem! {
-    chromium: chromium_executable() ?? return Err(err)
-    driver: chromedriver_executable() ?? return Err(err)
+    chromium: chromium_executable() !! return Err(err)
+    driver: chromedriver_executable() !! return Err(err)
     jetpack: resolve_executable(process.env_nonempty("JETPACK") ?? "jetpack")
     if jetpack == "" {
         return Err(problem("cross-platform-notes web tier requires jetpack to lock Chromium"))
     }
     project: "{build_dir}/.compiled-workload-browser"
-    remove_tree(project) ?? return Err(err)
-    files.create_dir_all("{project}/.jet") ?? return Err(problem("`{project}` cannot be created: {err}"))
-    locked: process.cmd([String]{jetpack, "browser", "lock", "chromium", "--binary", chromium, "--driver", driver}).cwd(project).run() ?? {
-        remove_tree(project) ?? ()
+    remove_tree(project) !! return Err(err)
+    files.create_dir_all("{project}/.jet") !! return Err(problem("`{project}` cannot be created: {err}"))
+    locked: process.cmd([String]{jetpack, "browser", "lock", "chromium", "--binary", chromium, "--driver", driver}).cwd(project).run() !! {
+        remove_tree(project) !! ()
         return Err(problem("jetpack cannot lock Chromium: {err}"))
     }
     if locked.code != 0 {
-        remove_tree(project) ?? ()
+        remove_tree(project) !! ()
         return Err(problem("jetpack cannot lock Chromium: {clean_text(locked.errors)}"))
     }
     harness: [String]{"run", "--allow=Env,Exec,FS,IO,Net,Time", "{state.root}/Tools/WebTest/BrowserRun.jet", "--", state.jet.copy(), "{state.root}/Tools/WebTest/Serve.jet", build_dir.copy(), expected.copy()}
-    result: peer_measured(state, task, state.jet, harness, project, [EnvVar]{}) ?? {
-        remove_tree(project) ?? ()
+    result: peer_measured(state, task, state.jet, harness, project, [EnvVar]{}) !! {
+        remove_tree(project) !! ()
         return Err(err)
     }
     if checked(result, expected, "{at(task, "task_id")}/{if peer -> "peer" else -> "jet"}/web-browser") == .Err(failure) {
-        remove_tree(project) ?? ()
+        remove_tree(project) !! ()
         return Err(failure)
     }
-    remove_tree(project) ?? return Err(err)
+    remove_tree(project) !! return Err(err)
     BrowserRun{result: result, chromium: chromium}
 }
 
@@ -4612,11 +4612,11 @@ PeerWeb: struct {
 }
 
 peer_web_build: fn(state: Producer, source: String, input: String, dir: String) -[Env, FS]> PeerWeb Problem! {
-    remove_tree(dir) ?? return Err(err)
-    files.create_dir_all(dir) ?? return Err(problem("`{dir}` cannot be created: {err}"))
-    staged: stage_source("{state.corpus}/{source}", "{dir}/source", "domain") ?? return Err(err)
+    remove_tree(dir) !! return Err(err)
+    files.create_dir_all(dir) !! return Err(problem("`{dir}` cannot be created: {err}"))
+    staged: stage_source("{state.corpus}/{source}", "{dir}/source", "domain") !! return Err(err)
     index: "{dir}/index.html"
-    raw: if files.is_dir(input) && !files.is_symlink(input) -> json.to_string(Dyn.Object([String:Dyn]{"inputRoot": Dyn.Text(files.basename(input))})) ?? "" else -> files.read(input) ?? return Err(problem("`{input}` cannot be read: {err}"))
+    raw: if files.is_dir(input) && !files.is_symlink(input) -> json.to_string(Dyn.Object([String:Dyn]{"inputRoot": Dyn.Text(files.basename(input))})) !! "" else -> files.read(input) !! return Err(problem("`{input}` cannot be read: {err}"))
     module_path: "./{files.relative(staged.entry, dir)}"
     page: [String]{
         "<!doctype html>",
@@ -4627,7 +4627,7 @@ peer_web_build: fn(state: Producer, source: String, input: String, dir: String) 
         "</script>",
         "",
     }
-    files.write(index, page.join("\n")) ?? return Err(problem("`{index}` cannot be written: {err}"))
+    files.write(index, page.join("\n")) !! return Err(problem("`{index}` cannot be written: {err}"))
     PeerWeb{entry: staged.entry.copy(), index: index, source: staged}
 }
 
@@ -4663,22 +4663,22 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
     corpus: "{root}/{CORPUS}"
     if path_exists(report) {
         if !files.is_dir(report) -> return Err(problem("report path is not a directory: {report}"))
-        listed: files.list_dir(report) ?? return Err(problem("`{report}` cannot be listed: {err}"))
+        listed: files.list_dir(report) !! return Err(problem("`{report}` cannot be listed: {err}"))
         if listed.len() != 0 -> return Err(problem("report directory must be empty: {report}"))
     } else {
-        files.create_dir_all(report) ?? return Err(problem("`{report}` cannot be created: {err}"))
+        files.create_dir_all(report) !! return Err(problem("`{report}` cannot be created: {err}"))
     }
-    files.create_dir_all("{work}/runs") ?? return Err(problem("`{work}/runs` cannot be created: {err}"))
-    ^_: static_contract(root) ?? return Err(problem("frozen contract rejected: {err.message}"))
-    timeout_ms: measurement_timeout() ?? return Err(err)
-    manifest: ledger_rows(root, "manifest.tsv") ?? return Err(err)
-    peers: ledger_rows(root, "peer_ledger.tsv") ?? return Err(err)
-    adapters: ledger_rows(root, "adapter_ledger.tsv") ?? return Err(err)
-    peer_adapters: ledger_rows(root, "peer_adapter_ledger.tsv") ?? return Err(err)
-    metric_rows: ledger_rows(root, "metric_contract.tsv") ?? return Err(err)
-    policy_rows: ledger_rows(root, "measurement_policy.tsv") ?? return Err(err)
-    tier_rows: ledger_rows(root, "tier_matrix.tsv") ?? return Err(err)
-    toolchains: ledger_rows(root, "toolchain_contract.tsv") ?? return Err(err)
+    files.create_dir_all("{work}/runs") !! return Err(problem("`{work}/runs` cannot be created: {err}"))
+    ^_: static_contract(root) !! return Err(problem("frozen contract rejected: {err.message}"))
+    timeout_ms: measurement_timeout() !! return Err(err)
+    manifest: ledger_rows(root, "manifest.tsv") !! return Err(err)
+    peers: ledger_rows(root, "peer_ledger.tsv") !! return Err(err)
+    adapters: ledger_rows(root, "adapter_ledger.tsv") !! return Err(err)
+    peer_adapters: ledger_rows(root, "peer_adapter_ledger.tsv") !! return Err(err)
+    metric_rows: ledger_rows(root, "metric_contract.tsv") !! return Err(err)
+    policy_rows: ledger_rows(root, "measurement_policy.tsv") !! return Err(err)
+    tier_rows: ledger_rows(root, "tier_matrix.tsv") !! return Err(err)
+    toolchains: ledger_rows(root, "toolchain_contract.tsv") !! return Err(err)
     ^commands: [String:String]{}
     ^prefixes: [String:String]{}
     ^languages: [String]{}
@@ -4693,7 +4693,7 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
     }
     ^counts: [String]{}
     loop row in policy_rows -> counts.push(js_float(num(at(row, "samples"))))
-    sample_count: if counts.len() == 0 -> 0 else -> Int.parse(counts[0]) ?? 0
+    sample_count: if counts.len() == 0 -> 0 else -> Int.parse(counts[0]) !! 0
     if distinct_count(counts) != 1 || sample_count < 1 {
         return Err(problem("measurement policy must use one positive sample count"))
     }
@@ -4726,19 +4726,19 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
     }
     loop row in manifest {
         task_id: at(row, "task_id")
-        require_input_path("{corpus}/{at(row, "input")}", "input fixture") ?? return Err(err)
-        require_file("{corpus}/{at(row, "expected")}", "expected fixture") ?? return Err(err)
+        require_input_path("{corpus}/{at(row, "input")}", "input fixture") !! return Err(err)
+        require_file("{corpus}/{at(row, "expected")}", "expected fixture") !! return Err(err)
         adapter: adapter_by_task.get(task_id) ?? return Err(problem("missing selected adapter or peer: {task_id}"))
         peer: selected.get(task_id) ?? return Err(problem("missing selected adapter or peer: {task_id}"))
         commit: at(adapter, "peer_commit")
         if at(peer, "source_revision") != commit || !full("[0-9a-f]{{40}}", commit) {
             return Err(problem("peer identity is not immutable: {task_id}"))
         }
-        require_input_path("{corpus}/{at(adapter, "jet_source")}", "Jet adapter") ?? return Err(err)
-        require_input_path("{corpus}/{at(adapter, "jet_hostile")}", "Jet hostile fixture") ?? return Err(err)
-        require_input_path("{corpus}/{at(adapter, "peer_source")}", "peer adapter") ?? return Err(err)
-        require_input_path("{corpus}/{at(adapter, "peer_hostile")}", "peer hostile fixture") ?? return Err(err)
-        require_file("{corpus}/Expected/{task_id}.hostile.out", "hostile expected output") ?? return Err(err)
+        require_input_path("{corpus}/{at(adapter, "jet_source")}", "Jet adapter") !! return Err(err)
+        require_input_path("{corpus}/{at(adapter, "jet_hostile")}", "Jet hostile fixture") !! return Err(err)
+        require_input_path("{corpus}/{at(adapter, "peer_source")}", "peer adapter") !! return Err(err)
+        require_input_path("{corpus}/{at(adapter, "peer_hostile")}", "peer hostile fixture") !! return Err(err)
+        require_file("{corpus}/Expected/{task_id}.hostile.out", "hostile expected output") !! return Err(err)
     }
     loop peer in peers {
         key: peer_key(peer)
@@ -4746,28 +4746,28 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
         if at(adapter, "task_id") != at(peer, "task_id") || at(adapter, "language") != at(peer, "language") || at(adapter, "selection") != at(peer, "selection") || at(adapter, "peer_commit") != at(peer, "source_revision") {
             return Err(problem("peer adapter row does not bind to ledger: {key}"))
         }
-        require_input_path("{corpus}/{at(adapter, "peer_source")}", "peer candidate adapter") ?? return Err(err)
-        require_input_path("{corpus}/{at(adapter, "peer_hostile")}", "peer candidate hostile fixture") ?? return Err(err)
+        require_input_path("{corpus}/{at(adapter, "peer_source")}", "peer candidate adapter") !! return Err(err)
+        require_input_path("{corpus}/{at(adapter, "peer_hostile")}", "peer candidate hostile fixture") !! return Err(err)
     }
-    candidate: head_commit(root) ?? return Err(err)
+    candidate: head_commit(root) !! return Err(err)
     if !full("[0-9a-f]{{40}}", candidate) {
         return Err(problem("candidate commit is not immutable"))
     }
     jet: setup.jet
-    require_file(jet, "Jet compiler") ?? return Err(err)
+    require_file(jet, "Jet compiler") !! return Err(err)
     if platform != "windows" {
-        real: files.canonicalize(jet) ?? return Err(problem("Jet compiler is not executable: {jet}"))
-        meta: files.stat(real) ?? return Err(problem("Jet compiler is not executable: {jet}"))
+        real: files.canonicalize(jet) !! return Err(problem("Jet compiler is not executable: {jet}"))
+        meta: files.stat(real) !! return Err(problem("Jet compiler is not executable: {jet}"))
         if !execute_bits(meta.mode) -> return Err(problem("Jet compiler is not executable: {jet}"))
     }
     jet_sha: file_sha256(jet)
-    jet_tool: toolchain_identity(prefixes, "jet", jet, [String]{"--version"}) ?? return Err(err)
-    contract_hash: hash_relative_files(root, contract_paths()) ?? return Err(err)
-    source_hash: hash_relative_files(root, source_paths()) ?? return Err(err)
-    launcher: peer_launcher(root, jet, setup.suffix) ?? return Err(err)
+    jet_tool: toolchain_identity(prefixes, "jet", jet, [String]{"--version"}) !! return Err(err)
+    contract_hash: hash_relative_files(root, contract_paths()) !! return Err(err)
+    source_hash: hash_relative_files(root, source_paths()) !! return Err(err)
+    launcher: peer_launcher(root, jet, setup.suffix) !! return Err(err)
     node_found: resolve_executable(if platform == "windows" -> "node.exe" else -> "node")
     ^node: ""
-    if node_found != "" -> node = files.canonicalize(node_found) ?? node_found.copy()
+    if node_found != "" -> node = files.canonicalize(node_found) !! node_found.copy()
     state: Producer{
         root: root.copy(),
         corpus: corpus.copy(),
@@ -4820,16 +4820,16 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
         task_id: at(task, "task_id")
         adapter: adapter_by_task.get(task_id) ?? return Err(problem("missing selected adapter or peer: {task_id}"))
         peer: selected.get(task_id) ?? return Err(problem("missing selected adapter or peer: {task_id}"))
-        measure_task(state, ^rows, task, adapter, peer, jet_tool, tier_rows) ?? return Err(err)
+        measure_task(state, ^rows, task, adapter, peer, jet_tool, tier_rows) !! return Err(err)
     }
     loop peer in peers {
         key: peer_key(peer)
         task: task_by_id.get(at(peer, "task_id")) ?? return Err(problem("peer coverage task or adapter missing: {key}"))
         adapter: peer_adapter_by_key.get(key) ?? return Err(problem("peer coverage task or adapter missing: {key}"))
-        run_peer_coverage(state, ^rows, peer, task, adapter, metric_rows) ?? return Err(err)
+        run_peer_coverage(state, ^rows, peer, task, adapter, metric_rows) !! return Err(err)
     }
-    stats: sample_statistics(rows.samples, policies, selected) ?? return Err(err)
-    loss_rows: stat_losses(stats, selected, task_by_id) ?? return Err(err)
+    stats: sample_statistics(rows.samples, policies, selected) !! return Err(err)
+    loss_rows: stat_losses(stats, selected, task_by_id) !! return Err(err)
     ^statistics: [String]{STATISTICS_HEADER}
     ^measurements: [String]{MEASUREMENT_HEADER}
     loop index in 0..<stats.len() {
@@ -4877,16 +4877,16 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
     loop row in rows.peer_coverage -> coverage.push(row.copy())
     ^peer_measurements: [String]{PEER_MEASUREMENT_HEADER}
     loop row in rows.peer_measurements -> peer_measurements.push(row.copy())
-    write_lines("{report}/peer_coverage.tsv", coverage) ?? return Err(err)
-    write_lines("{report}/peer_measurements.tsv", peer_measurements) ?? return Err(err)
-    write_lines("{report}/identity.tsv", identity) ?? return Err(err)
-    write_lines("{report}/samples.tsv", samples) ?? return Err(err)
-    write_lines("{report}/outcomes.tsv", outcomes) ?? return Err(err)
-    write_lines("{report}/measurements.tsv", measurements) ?? return Err(err)
-    write_lines("{report}/statistics.tsv", statistics) ?? return Err(err)
-    write_lines("{report}/tiers.tsv", tier_reports) ?? return Err(err)
-    write_lines("{report}/receipts.tsv", receipts) ?? return Err(err)
-    write_lines("{report}/tier_receipts.tsv", tier_receipts) ?? return Err(err)
+    write_lines("{report}/peer_coverage.tsv", coverage) !! return Err(err)
+    write_lines("{report}/peer_measurements.tsv", peer_measurements) !! return Err(err)
+    write_lines("{report}/identity.tsv", identity) !! return Err(err)
+    write_lines("{report}/samples.tsv", samples) !! return Err(err)
+    write_lines("{report}/outcomes.tsv", outcomes) !! return Err(err)
+    write_lines("{report}/measurements.tsv", measurements) !! return Err(err)
+    write_lines("{report}/statistics.tsv", statistics) !! return Err(err)
+    write_lines("{report}/tiers.tsv", tier_reports) !! return Err(err)
+    write_lines("{report}/receipts.tsv", receipts) !! return Err(err)
+    write_lines("{report}/tier_receipts.tsv", tier_receipts) !! return Err(err)
     "compiled workload report: produced platform={platform} report={report}"
 }
 
@@ -4902,9 +4902,9 @@ add_samples: fn(state: Producer, rows: ^Rows, task: String, language: String, me
 
 new_side: fn(state: Producer, name: String, language: String, source: String, hostile: String, jet: Bool) -[FS]> Side Problem! {
     source_path: "{state.corpus}/{source}"
-    source_hash: hash_input_path(source_path) ?? return Err(err)
-    effort: source_effort(source_path) ?? return Err(err)
-    sites: unsafe_inventory(source_path, language) ?? return Err(err)
+    source_hash: hash_input_path(source_path) !! return Err(err)
+    effort: source_effort(source_path) !! return Err(err)
+    sites: unsafe_inventory(source_path, language) !! return Err(err)
     Side{
         name: name.copy(),
         language: language.copy(),
@@ -4936,18 +4936,18 @@ new_side: fn(state: Producer, name: String, language: String, source: String, ho
 
 side_build: fn(state: Producer, task: [String:String], peer: [String:String], side: Side, project: String, embedded: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Built Problem! {
     if side.jet {
-        built: jet_build(state, task, project, side.source, "", embedded) ?? return Err(err)
+        built: jet_build(state, task, project, side.source, "", embedded) !! return Err(err)
         return built
     }
-    built: peer_build(state, task, peer, side.language, side.source, project, "") ?? return Err(err)
+    built: peer_build(state, task, peer, side.language, side.source, project, "") !! return Err(err)
     built
 }
 
 side_run: fn(state: Producer, task: [String:String], peer: [String:String], side: Side, input: String, cwd: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Measured Problem! {
     if side.jet {
-        return peer_measured(state, task, side.artifact, [String]{input.copy()}, cwd, [EnvVar]{})?
+        return peer_measured(state, task, side.artifact, [String]{input.copy()}, cwd, [EnvVar]{})!
     }
-    peer_run(state, task, peer, side.language, side.artifact, input, cwd)?
+    peer_run(state, task, peer, side.language, side.artifact, input, cwd)!
 }
 
 // The task's file paths every sample of it reads.
@@ -4965,11 +4965,11 @@ measure_sample: fn(state: Producer, task: [String:String], peer: [String:String]
     task_id: at(task, "task_id")
     normal_input: "{paths.work}/input-{side.name}-{sample}"
     hostile_input: "{paths.work}/hostile-{side.name}-{sample}"
-    stage_path(paths.input, normal_input) ?? return Err(err)
-    stage_path(side.hostile_path, hostile_input) ?? return Err(err)
+    stage_path(paths.input, normal_input) !! return Err(err)
+    stage_path(side.hostile_path, hostile_input) !! return Err(err)
     build_input: at(task, "authority").contains("build-input=")
     build_dir: if side.jet -> "{paths.work}/jet-build-{sample}" else -> "{paths.work}/peer-build-{sample}"
-    build: side_build(state, task, peer, side, build_dir, if build_input -> normal_input.copy() else -> "") ?? return Err(err)
+    build: side_build(state, task, peer, side, build_dir, if build_input -> normal_input.copy() else -> "") !! return Err(err)
     side.artifact = build.artifact.copy()
     side.closure = build.closure.copy()
     side.artifact_sizes.push(closure_size(side.closure.entries))
@@ -4978,18 +4978,18 @@ measure_sample: fn(state: Producer, task: [String:String], peer: [String:String]
     // The edit input stays outside the project: staging the source replaces the project.
     edit_project: "{paths.work}/edit-{side.name}-{sample}"
     edit_input: "{paths.work}/edit-input-{side.name}-{sample}"
-    stage_path(paths.input, edit_input) ?? return Err(err)
-    warm: side_build(state, task, peer, side, edit_project, if build_input -> edit_input.copy() else -> "") ?? return Err(err)
-    files.append_all(warm.source.entry, "\n// measured source edit\n") ?? return Err(problem("`{warm.source.entry}` cannot be written: {err}"))
+    stage_path(paths.input, edit_input) !! return Err(err)
+    warm: side_build(state, task, peer, side, edit_project, if build_input -> edit_input.copy() else -> "") !! return Err(err)
+    files.append_all(warm.source.entry, "\n// measured source edit\n") !! return Err(problem("`{warm.source.entry}` cannot be written: {err}"))
     edit_env: if side.jet -> warm.env.copy() else -> [EnvVar]{}
-    edit: peer_measured(state, task, warm.command, warm.args, edit_project, edit_env) ?? return Err(err)
+    edit: peer_measured(state, task, warm.command, warm.args, edit_project, edit_env) !! return Err(err)
     if edit.status != 0 {
         return Err(problem("{if side.jet -> "Jet" else -> "peer"} source-edit rebuild failed: {task_id}: {clean_text(edit.stderr)}"))
     }
     side.edit_values.push(edit.duration)
-    result: side_run(state, task, peer, side, normal_input, paths.work) ?? return Err(err)
-    checked(result, paths.expected, "{task_id}/{side.name}/native") ?? return Err(err)
-    if (hash_input_path(paths.input) ?? "") != paths.input_hash {
+    result: side_run(state, task, peer, side, normal_input, paths.work) !! return Err(err)
+    checked(result, paths.expected, "{task_id}/{side.name}/native") !! return Err(err)
+    if (hash_input_path(paths.input) !! "") != paths.input_hash {
         return Err(problem("normal input fixture changed during run: {task_id}"))
     }
     side.runtime_values.push(result.duration)
@@ -4998,15 +4998,15 @@ measure_sample: fn(state: Producer, task: [String:String], peer: [String:String]
         side.first_output_hash = text_sha256(result.stdout)
         side.normal_command = result.command.copy()
     }
-    hostile: side_hostile(state, task, peer, side, sample, hostile_input, paths.work) ?? return Err(err)
-    checked(hostile, paths.hostile_expected, "{task_id}/{side.name}/hostile") ?? return Err(err)
+    hostile: side_hostile(state, task, peer, side, sample, hostile_input, paths.work) !! return Err(err)
+    checked(hostile, paths.hostile_expected, "{task_id}/{side.name}/hostile") !! return Err(err)
     side.hostile_status = hostile.status
     side.hostile_hash = text_sha256(hostile.stdout)
-    diagnostic: diagnostic_probe(state, task, side.language, side.source_path, "{paths.work}/diagnostic-{side.name}-{sample}", side.jet) ?? return Err(err)
+    diagnostic: diagnostic_probe(state, task, side.language, side.source_path, "{paths.work}/diagnostic-{side.name}-{sample}", side.jet) !! return Err(err)
     side.diagnostic_values.push(diagnostic.burden)
     side.debugging_values.push(diagnostic.result.duration)
     side.diagnostic_methods.push("{diagnostic.method};debugging-steps={diagnostic.steps};debugging-nanoseconds={diagnostic.result.duration}")
-    deployment: deploy_closure(state, task, side.language, side.closure, paths.input, paths.expected, "{paths.work}/deploy-{side.name}-{sample}") ?? return Err(err)
+    deployment: deploy_closure(state, task, side.language, side.closure, paths.input, paths.expected, "{paths.work}/deploy-{side.name}-{sample}") !! return Err(err)
     side.deployment_values.push(deployment)
     Ok()
 }
@@ -5015,26 +5015,26 @@ measure_sample: fn(state: Producer, task: [String:String], peer: [String:String]
 // is a fresh build around the hostile input.
 side_hostile: fn(state: Producer, task: [String:String], peer: [String:String], side: Side, sample: Int, hostile_input: String, cwd: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Measured Problem! {
     if side.jet && at(task, "task_id") == "cross-platform-notes" {
-        built: jet_build(state, task, "{cwd}/jet-hostile-{sample}", side.source, "", hostile_input) ?? return Err(err)
-        return peer_measured(state, task, built.artifact, [String]{}, cwd, [EnvVar]{})?
+        built: jet_build(state, task, "{cwd}/jet-hostile-{sample}", side.source, "", hostile_input) !! return Err(err)
+        return peer_measured(state, task, built.artifact, [String]{}, cwd, [EnvVar]{})!
     }
-    side_run(state, task, peer, side, hostile_input, cwd)?
+    side_run(state, task, peer, side, hostile_input, cwd)!
 }
 
 side_samples: fn(state: Producer, rows: ^Rows, task_id: String, side: Side, order: String) Problem! {
     count: state.sample_count
     language: side.language
     methods: side.diagnostic_methods.join("|")
-    add_samples(state, ^rows, task_id, language, "source_effort", repeated(side.source_effort, count), "count", "{order};source-closure") ?? return Err(err)
-    add_samples(state, ^rows, task_id, language, "build_time", side.build_values, "nanoseconds", "{order};cold-build") ?? return Err(err)
-    add_samples(state, ^rows, task_id, language, "edit_time", side.edit_values, "nanoseconds", "{order};warmup-then-source-edit-rebuild") ?? return Err(err)
-    add_samples(state, ^rows, task_id, language, "runtime", side.runtime_values, "nanoseconds", "{order};native-run") ?? return Err(err)
-    add_samples(state, ^rows, task_id, language, "memory", side.memory_values, "bytes", "{order};native-maximum-process-tree-rss") ?? return Err(err)
-    add_samples(state, ^rows, task_id, language, "artifact_size", side.artifact_sizes, "bytes", "{order};artifact-closure") ?? return Err(err)
-    add_samples(state, ^rows, task_id, language, "diagnostics", side.diagnostic_values, "count-and-review", "{order};diagnostic-rubric-output-digests={methods}") ?? return Err(err)
-    add_samples(state, ^rows, task_id, language, "debugging", side.debugging_values, "nanoseconds-and-steps", "{order};debugging-replay={methods}") ?? return Err(err)
-    add_samples(state, ^rows, task_id, language, "deployment", side.deployment_values, "count-and-time", "{order};copy-count=1;closure-rehash=1;rerun-count=1") ?? return Err(err)
-    add_samples(state, ^rows, task_id, language, "unsafe_burden", repeated(side.unsafe_sites.count, count), "count-and-review", "{order};{side.unsafe_sites.method}") ?? return Err(err)
+    add_samples(state, ^rows, task_id, language, "source_effort", repeated(side.source_effort, count), "count", "{order};source-closure") !! return Err(err)
+    add_samples(state, ^rows, task_id, language, "build_time", side.build_values, "nanoseconds", "{order};cold-build") !! return Err(err)
+    add_samples(state, ^rows, task_id, language, "edit_time", side.edit_values, "nanoseconds", "{order};warmup-then-source-edit-rebuild") !! return Err(err)
+    add_samples(state, ^rows, task_id, language, "runtime", side.runtime_values, "nanoseconds", "{order};native-run") !! return Err(err)
+    add_samples(state, ^rows, task_id, language, "memory", side.memory_values, "bytes", "{order};native-maximum-process-tree-rss") !! return Err(err)
+    add_samples(state, ^rows, task_id, language, "artifact_size", side.artifact_sizes, "bytes", "{order};artifact-closure") !! return Err(err)
+    add_samples(state, ^rows, task_id, language, "diagnostics", side.diagnostic_values, "count-and-review", "{order};diagnostic-rubric-output-digests={methods}") !! return Err(err)
+    add_samples(state, ^rows, task_id, language, "debugging", side.debugging_values, "nanoseconds-and-steps", "{order};debugging-replay={methods}") !! return Err(err)
+    add_samples(state, ^rows, task_id, language, "deployment", side.deployment_values, "count-and-time", "{order};copy-count=1;closure-rehash=1;rerun-count=1") !! return Err(err)
+    add_samples(state, ^rows, task_id, language, "unsafe_burden", repeated(side.unsafe_sites.count, count), "count-and-review", "{order};{side.unsafe_sites.method}") !! return Err(err)
     Ok()
 }
 
@@ -5046,7 +5046,7 @@ task_environment: fn(platform: String, task: [String:String]) -> String Never! {
 side_receipt: fn(state: Producer, task: [String:String], peer: [String:String], side: Side, paths: TaskPaths, expected_hash: String, tool: String) -[FS]> String Problem! {
     launcher: state.launcher
     authority: at(task, "authority")
-    hostile_input_hash: hash_input_path(side.hostile_path) ?? return Err(err)
+    hostile_input_hash: hash_input_path(side.hostile_path) !! return Err(err)
     command: "build={side.last_build_command};run={side.normal_command};source-hash-method={hash_input_method(side.source_path)};input-hash-method={hash_input_method(paths.input)};hostile-input-hash-method={hash_input_method(side.hostile_path)};launcher={launcher.path};launcher-version={launcher.version};launcher-sha256={launcher.sha256};authority={authority}"
     cells: [String]{
         "1",
@@ -5121,23 +5121,23 @@ tier_evidence: fn(state: Producer, task: [String:String], peer: [String:String],
     task_id: at(task, "task_id")
     authority: at(task, "authority")
     jit_project: "{paths.work}/jet-build-{state.sample_count}"
-    jit_source: source_entry(jit_project, "jet") ?? return Err(err)
+    jit_source: source_entry(jit_project, "jet") !! return Err(err)
     jit_input: "{paths.work}/jit-input"
-    stage_path(paths.input, jit_input) ?? return Err(err)
-    jit: peer_measured(state, task, state.jet, [String]{"run", files.relative(jit_source, jit_project), "--", jit_input}, jit_project, [EnvVar]{env_var("JET_STORE_DIR", "{jit_project}/.jet-store")}) ?? return Err(err)
-    checked(jit, paths.expected, "{task_id}/jet/jit") ?? return Err(err)
+    stage_path(paths.input, jit_input) !! return Err(err)
+    jit: peer_measured(state, task, state.jet, [String]{"run", files.relative(jit_source, jit_project), "--", jit_input}, jit_project, [EnvVar]{env_var("JET_STORE_DIR", "{jit_project}/.jet-store")}) !! return Err(err)
+    checked(jit, paths.expected, "{task_id}/jet/jit") !! return Err(err)
     found.jit_output = text_sha256(jit.stdout)
     found.jit_command = "{jit.command};artifact=none:persistent=false"
     targets: at(peer, "applicable_targets")
     if task_id == "cross-platform-notes" {
         web_project: "{paths.work}/jet-web"
-        ^_: jet_build(state, task, web_project, at(adapter, "jet_source"), "web", paths.input) ?? return Err(err)
+        ^_: jet_build(state, task, web_project, at(adapter, "jet_source"), "web", paths.input) !! return Err(err)
         build: "{web_project}/build"
-        require_file("{build}/app.js", "Jet web JavaScript") ?? return Err(err)
-        require_file("{build}/app.wasm", "Jet web Wasm") ?? return Err(err)
-        require_file("{build}/jet_dom_runtime.js", "Jet web DOM runtime") ?? return Err(err)
-        require_file("{build}/index.html", "Jet web host page") ?? return Err(err)
-        browser: web_browser_run(state, task, build, paths.expected, false) ?? return Err(err)
+        require_file("{build}/app.js", "Jet web JavaScript") !! return Err(err)
+        require_file("{build}/app.wasm", "Jet web Wasm") !! return Err(err)
+        require_file("{build}/jet_dom_runtime.js", "Jet web DOM runtime") !! return Err(err)
+        require_file("{build}/index.html", "Jet web host page") !! return Err(err)
+        browser: web_browser_run(state, task, build, paths.expected, false) !! return Err(err)
         found.jet_web_hash = hash_closure(
             [ClosureFile]{
                 ClosureFile{name: "build/app.js", file: "{build}/app.js"},
@@ -5147,14 +5147,14 @@ tier_evidence: fn(state: Producer, task: [String:String], peer: [String:String],
                 ClosureFile{name: "runtime/chromium", file: browser.chromium.copy()},
             },
         )
-        found.jet_web_proof = target_artifact_proof("{build}/app.wasm", "web") ?? return Err(err)
+        found.jet_web_proof = target_artifact_proof("{build}/app.wasm", "web") !! return Err(err)
         found.jet_web_output = text_sha256(browser.result.stdout)
         found.jet_web_command = "{browser.result.command};authority={authority}"
         if peer_supports(targets, "web") {
             peer_project: "{paths.work}/peer-web"
-            web: peer_web_build(state, at(adapter, "peer_source"), paths.input, peer_project) ?? return Err(err)
-            peer_browser: web_browser_run(state, task, peer_project, paths.expected, true) ?? return Err(err)
-            closure: artifact_closure(state, "domain", web.entry, web.source.files, web.source.root) ?? return Err(err)
+            web: peer_web_build(state, at(adapter, "peer_source"), paths.input, peer_project) !! return Err(err)
+            peer_browser: web_browser_run(state, task, peer_project, paths.expected, true) !! return Err(err)
+            closure: artifact_closure(state, "domain", web.entry, web.source.files, web.source.root) !! return Err(err)
             ^entries: closure.entries.copy()
             entries.push(ClosureFile{name: "build/index.html", file: web.index.copy()})
             entries.push(ClosureFile{name: "runtime/chromium", file: peer_browser.chromium.copy()})
@@ -5166,7 +5166,7 @@ tier_evidence: fn(state: Producer, task: [String:String], peer: [String:String],
         return found
     }
     cross: "aarch64-unknown-linux-gnu"
-    jet_cross: jet_build(state, task, "{paths.work}/jet-cross", at(adapter, "jet_source"), cross, "") ?? return Err(err)
+    jet_cross: jet_build(state, task, "{paths.work}/jet-cross", at(adapter, "jet_source"), cross, "") !! return Err(err)
     if jet_cross.unavailable != "" {
         found.jet_cross_status = "toolchain_unavailable"
         found.jet_cross_proof = jet_cross.unavailable.copy()
@@ -5175,18 +5175,18 @@ tier_evidence: fn(state: Producer, task: [String:String], peer: [String:String],
         return found
     }
     found.jet_cross_hash = hash_closure(program_closure(jet_cross.artifact).entries)
-    found.jet_cross_proof = target_artifact_proof(jet_cross.artifact, cross) ?? return Err(err)
+    found.jet_cross_proof = target_artifact_proof(jet_cross.artifact, cross) !! return Err(err)
     if !peer_supports(targets, cross) -> return found
     language: at(peer, "language")
-    peer_cross: peer_build(state, task, peer, language, at(adapter, "peer_source"), "{paths.work}/peer-cross", cross) ?? return Err(err)
+    peer_cross: peer_build(state, task, peer, language, at(adapter, "peer_source"), "{paths.work}/peer-cross", cross) !! return Err(err)
     if peer_cross.unavailable != "" {
         found.peer_cross_status = "toolchain_unavailable"
         found.peer_cross_proof = peer_cross.unavailable.copy()
         return found
     }
-    closure: artifact_closure(state, language, peer_cross.artifact, peer_cross.source.files, peer_cross.source.root) ?? return Err(err)
+    closure: artifact_closure(state, language, peer_cross.artifact, peer_cross.source.files, peer_cross.source.root) !! return Err(err)
     found.peer_cross_hash = hash_closure(closure.entries)
-    found.peer_cross_proof = target_artifact_proof(peer_cross.artifact, cross) ?? return Err(err)
+    found.peer_cross_proof = target_artifact_proof(peer_cross.artifact, cross) !! return Err(err)
     found
 }
 
@@ -5247,40 +5247,40 @@ tier_rows_for: fn(state: Producer, rows: ^Rows, task: [String:String], peer: [St
 measure_task: fn(state: Producer, rows: ^Rows, task: [String:String], adapter: [String:String], peer: [String:String], jet_tool: ToolInfo, tiers: [[String:String]]) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
     task_id: at(task, "task_id")
     work: "{state.work}/{task_id}"
-    files.create_dir_all(work) ?? return Err(problem("`{work}` cannot be created: {err}"))
+    files.create_dir_all(work) !! return Err(problem("`{work}` cannot be created: {err}"))
     input: "{state.corpus}/{at(task, "input")}"
     expected: "{state.corpus}/{at(task, "expected")}"
     language: at(peer, "language")
     command: at(state.toolchain_command, language)
     ^executable: command.copy()
     if language == "rust" -> executable = process.env_nonempty("RUSTC") ?? command
-    if language == "domain" -> executable = node_path(state) ?? return Err(err)
-    peer_tool: toolchain_identity(state.toolchain_prefix, language, executable, version_args(language)) ?? return Err(err)
+    if language == "domain" -> executable = node_path(state) !! return Err(err)
+    peer_tool: toolchain_identity(state.toolchain_prefix, language, executable, version_args(language)) !! return Err(err)
     remember_tool(^rows, peer_tool.copy())
     rows.toolchain_by_key["{task_id}\tjet"] = jet_tool.version.copy()
     rows.toolchain_by_key["{task_id}\t{language}"] = peer_tool.version.copy()
     paths: TaskPaths{
         work: work.copy(),
         input: input.copy(),
-        input_hash: hash_input_path(input) ?? return Err(err),
+        input_hash: hash_input_path(input) !! return Err(err),
         expected: expected.copy(),
         hostile_expected: "{state.corpus}/Expected/{task_id}.hostile.out",
     }
     expected_hash: file_sha256(expected)
-    ^jet_side: new_side(state, "jet", "jet", at(adapter, "jet_source"), at(adapter, "jet_hostile"), true) ?? return Err(err)
-    ^peer_side: new_side(state, "peer", language, at(adapter, "peer_source"), at(adapter, "peer_hostile"), false) ?? return Err(err)
+    ^jet_side: new_side(state, "jet", "jet", at(adapter, "jet_source"), at(adapter, "jet_hostile"), true) !! return Err(err)
+    ^peer_side: new_side(state, "peer", language, at(adapter, "peer_source"), at(adapter, "peer_hostile"), false) !! return Err(err)
     ^order: [String]{}
     loop sample in 1..<(state.sample_count + 1) {
         order.push("jet:{sample}")
-        measure_sample(state, task, peer, ^jet_side, sample, paths) ?? return Err(err)
+        measure_sample(state, task, peer, ^jet_side, sample, paths) !! return Err(err)
         order.push("peer:{sample}")
-        measure_sample(state, task, peer, ^peer_side, sample, paths) ?? return Err(err)
+        measure_sample(state, task, peer, ^peer_side, sample, paths) !! return Err(err)
     }
     method: "paired-interleave-v1:order={order.join(",")}"
-    side_samples(state, ^rows, task_id, jet_side, method) ?? return Err(err)
-    rows.receipts.push(side_receipt(state, task, peer, jet_side, paths, expected_hash, jet_tool.version) ?? return Err(err))
-    side_samples(state, ^rows, task_id, peer_side, method) ?? return Err(err)
-    rows.receipts.push(side_receipt(state, task, peer, peer_side, paths, expected_hash, peer_tool.version) ?? return Err(err))
+    side_samples(state, ^rows, task_id, jet_side, method) !! return Err(err)
+    rows.receipts.push(side_receipt(state, task, peer, jet_side, paths, expected_hash, jet_tool.version) !! return Err(err))
+    side_samples(state, ^rows, task_id, peer_side, method) !! return Err(err)
+    rows.receipts.push(side_receipt(state, task, peer, peer_side, paths, expected_hash, peer_tool.version) !! return Err(err))
     launcher: state.launcher
     rows.outcomes.push(
         [String]{
@@ -5303,7 +5303,7 @@ measure_task: fn(state: Producer, rows: ^Rows, task: [String:String], adapter: [
             "-",
         },
     )
-    evidence: tier_evidence(state, task, peer, adapter, paths) ?? return Err(err)
+    evidence: tier_evidence(state, task, peer, adapter, paths) !! return Err(err)
     tier_rows_for(state, ^rows, task, peer, tiers, evidence, jet_side, peer_side)
     Ok()
 }
@@ -5325,7 +5325,7 @@ coverage_numbers: fn(values: [Int]) -> String Never! {
 }
 
 coverage_key_path: fn(key: String) -> String Never! {
-    unsafe_run: regex.compile("[^A-Za-z0-9._-]+") ?? panic("coverage key pattern: {err}")
+    unsafe_run: regex.compile("[^A-Za-z0-9._-]+") !! panic("coverage key pattern: {err}")
     unsafe_run.replace(key, "_")
 }
 
@@ -5339,9 +5339,9 @@ run_peer_coverage: fn(state: Producer, rows: ^Rows, peer: [String:String], task:
     input: "{state.corpus}/{at(task, "input")}"
     expected: "{state.corpus}/{at(task, "expected")}"
     hostile_expected: "{state.corpus}/Expected/{task_id}.hostile.out"
-    source_hash: hash_input_path(adapter_path) ?? return Err(err)
-    hostile_input_hash: hash_input_path(hostile_path) ?? return Err(err)
-    input_hash: hash_input_path(input) ?? return Err(err)
+    source_hash: hash_input_path(adapter_path) !! return Err(err)
+    hostile_input_hash: hash_input_path(hostile_path) !! return Err(err)
+    input_hash: hash_input_path(input) !! return Err(err)
     expected_hash: file_sha256(expected)
     head: "1\t{key}\t{task_id}\t{at(peer, "selection")}\t{language}\t{at(peer, "program")}\t{at(adapter, "peer_source")}\t{at(peer, "source_revision")}\t{source_hash}\t{input_hash}\t{expected_hash}"
     if !peer_supports_platform(at(peer, "applicable_targets"), state.platform) {
@@ -5351,11 +5351,11 @@ run_peer_coverage: fn(state: Producer, rows: ^Rows, peer: [String:String], task:
     command: at(state.toolchain_command, language)
     if command == "" -> return Err(problem("peer coverage toolchain missing: {language}"))
     ^executable: command.copy()
-    if language == "domain" -> executable = node_path(state) ?? return Err(err)
-    tool: toolchain_identity(state.toolchain_prefix, language, executable, version_args(language)) ?? return Err(err)
+    if language == "domain" -> executable = node_path(state) !! return Err(err)
+    tool: toolchain_identity(state.toolchain_prefix, language, executable, version_args(language)) !! return Err(err)
     remember_tool(^rows, tool.copy())
-    lines: source_effort(adapter_path) ?? return Err(err)
-    sites: unsafe_inventory(adapter_path, language) ?? return Err(err)
+    lines: source_effort(adapter_path) !! return Err(err)
+    sites: unsafe_inventory(adapter_path, language) !! return Err(err)
     ^build_values: [Int]{}
     ^edit_values: [Int]{}
     ^runtime_values: [Int]{}
@@ -5375,32 +5375,32 @@ run_peer_coverage: fn(state: Producer, rows: ^Rows, peer: [String:String], task:
         run_root: "{state.work}/coverage-{path_key}-{sample}"
         normal_input: "{run_root}/input"
         hostile_input: "{run_root}/hostile"
-        stage_path(input, normal_input) ?? return Err(err)
-        stage_path(hostile_path, hostile_input) ?? return Err(err)
-        build: peer_build(state, task, peer, language, at(adapter, "peer_source"), "{run_root}/build", "") ?? return Err(err)
+        stage_path(input, normal_input) !! return Err(err)
+        stage_path(hostile_path, hostile_input) !! return Err(err)
+        build: peer_build(state, task, peer, language, at(adapter, "peer_source"), "{run_root}/build", "") !! return Err(err)
         artifact_sizes.push(closure_size(build.closure.entries))
         build_values.push(build.result.duration)
         edit_project: "{run_root}/edit"
-        warm: peer_build(state, task, peer, language, at(adapter, "peer_source"), edit_project, "") ?? return Err(err)
-        files.append_all(warm.source.entry, "\n// measured source edit\n") ?? return Err(problem("`{warm.source.entry}` cannot be written: {err}"))
-        edit: peer_measured(state, task, warm.command, warm.args, edit_project, [EnvVar]{}) ?? return Err(err)
+        warm: peer_build(state, task, peer, language, at(adapter, "peer_source"), edit_project, "") !! return Err(err)
+        files.append_all(warm.source.entry, "\n// measured source edit\n") !! return Err(problem("`{warm.source.entry}` cannot be written: {err}"))
+        edit: peer_measured(state, task, warm.command, warm.args, edit_project, [EnvVar]{}) !! return Err(err)
         if edit.status != 0 {
             return Err(problem("peer coverage source-edit rebuild failed: {key}: {clean_text(edit.stderr)}"))
         }
         edit_values.push(edit.duration)
-        result: peer_run(state, task, peer, language, build.artifact, normal_input, run_root) ?? return Err(err)
-        checked(result, expected, "{task_id}/{key}/native") ?? return Err(err)
-        if (hash_input_path(input) ?? "") != input_hash {
+        result: peer_run(state, task, peer, language, build.artifact, normal_input, run_root) !! return Err(err)
+        checked(result, expected, "{task_id}/{key}/native") !! return Err(err)
+        if (hash_input_path(input) !! "") != input_hash {
             return Err(problem("normal input fixture changed during peer coverage: {key}"))
         }
         runtime_values.push(result.duration)
         memory_values.push(result.rss)
-        hostile: peer_run(state, task, peer, language, build.artifact, hostile_input, run_root) ?? return Err(err)
-        checked(hostile, hostile_expected, "{task_id}/{key}/hostile") ?? return Err(err)
-        diagnostic: diagnostic_probe(state, task, language, adapter_path, "{run_root}/diagnostic", false) ?? return Err(err)
+        hostile: peer_run(state, task, peer, language, build.artifact, hostile_input, run_root) !! return Err(err)
+        checked(hostile, hostile_expected, "{task_id}/{key}/hostile") !! return Err(err)
+        diagnostic: diagnostic_probe(state, task, language, adapter_path, "{run_root}/diagnostic", false) !! return Err(err)
         diagnostic_values.push(diagnostic.burden)
         debugging_values.push(diagnostic.result.duration)
-        deployment_values.push(deploy_closure(state, task, language, build.closure, input, expected, "{run_root}/deploy") ?? return Err(err))
+        deployment_values.push(deploy_closure(state, task, language, build.closure, input, expected, "{run_root}/deploy") !! return Err(err))
         if sample == 1 {
             first_output = text_sha256(result.stdout)
             hostile_output = text_sha256(hostile.stdout)

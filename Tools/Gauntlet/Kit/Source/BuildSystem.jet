@@ -69,10 +69,10 @@ BuildSystemReport: struct {
 // checks the contract first, so the axis names its harness.
 run_build_system_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> BuildSystemReport IOError! {
     axis_dir: files.join(run.run_dir, "axes/build_system")
-    files.create_dir_all(axis_dir)?
+    files.create_dir_all(axis_dir)!
     receipt_path: files.join(axis_dir, "receipt.json")
     harness: files.join(run.repo_dir, text_or_empty(axis, "harness"))
-    done: process.cmd(["node", harness, "--jet", run.jet_bin, "--work-dir", files.join(axis_dir, "work"), "--receipt", receipt_path]).cwd(run.repo_dir).stdout(.Inherit).stderr(.Inherit).run()?
+    done: process.cmd(["node", harness, "--jet", run.jet_bin, "--work-dir", files.join(axis_dir, "work"), "--receipt", receipt_path]).cwd(run.repo_dir).stdout(.Inherit).stderr(.Inherit).run()!
     // A missing receipt reads as null: it has no cells and no failures.
     receipt: read_json(receipt_path) ?? Dyn.Null
     ^blockers: if receipt == Dyn.Null -> ["the build-system harness exited {done.code} without a receipt"] else -> texts_at(receipt, "failures")
@@ -116,36 +116,36 @@ run_build_system_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> BuildSystemRe
 
 test_build_axis: fn() -> Dyn {
     cells: BUILD_SYSTEM_CELLS.map(fn(id) { "{{\"id\":\"{id}\",\"jet\":[\"{{jet}}\",\"build\"],\"nix\":[\"nix\",\"build\"],\"target\":{{\"ratio_max\":0.25}}}}" }).join(",")
-    json.parse("{{\"status\":\"required\",\"schema\":\"gauntlet-axis-build-system-v1\",\"metric\":\"wall_ns\",\"harness\":\"Tools/Gauntlet/Harness/BuildSystem.mjs\",\"peers\":[{{\"id\":\"jet\",\"required\":true}},{{\"id\":\"nix\",\"required\":true}}],\"cells\":[{cells}],\"samples\":5,\"warmups\":1}}") ?? panic("axis: {err}")
+    json.parse("{{\"status\":\"required\",\"schema\":\"gauntlet-axis-build-system-v1\",\"metric\":\"wall_ns\",\"harness\":\"Tools/Gauntlet/Harness/BuildSystem.mjs\",\"peers\":[{{\"id\":\"jet\",\"required\":true}},{{\"id\":\"nix\",\"required\":true}}],\"cells\":[{cells}],\"samples\":5,\"warmups\":1}}") !! panic("axis: {err}")
 }
 
 #Test("the manifest's axis has no contract issues, and a missing axis or each wrong field is one") {
     assert_eq(build_system_contract_issues(test_build_axis()).len(), 0)
     assert_eq(build_system_contract_issues(Dyn.Null), ["build_system axis is missing"])
-    wrong: json.parse("{{\"peers\":[{{\"id\":\"jet\",\"required\":true}}],\"cells\":[{{\"id\":\"eval\",\"jet\":[],\"nix\":[\"nix\"],\"target\":{{\"ratio_lt\":1.5}}}}],\"samples\":0}}")?
+    wrong: json.parse("{{\"peers\":[{{\"id\":\"jet\",\"required\":true}}],\"cells\":[{{\"id\":\"eval\",\"jet\":[],\"nix\":[\"nix\"],\"target\":{{\"ratio_lt\":1.5}}}}],\"samples\":0}}")!
     assert_eq(build_system_contract_issues(wrong), ["build_system must be required", "build_system schema must be gauntlet-axis-build-system-v1", "build_system metric must be wall_ns", "build_system harness must be Tools/Gauntlet/Harness/BuildSystem.mjs", "build_system peers must be jet and nix, both required", "build_system cells must be eval, noop, incremental, cold_cache, scratch", "eval: both peers need a command", "eval: target must bound jet/nix at or below 1.00", "build_system needs samples and warmups"])
 }
 
 #Test("a receipt of won cells is complete and ready; a lost cell blocks; no receipt names the exit code") {
     dir: files.mktemp("build-system-")
     receipt: files.join(dir, "run/axes/build_system/receipt.json")
-    files.create_dir_all(files.dirname(receipt))?
+    files.create_dir_all(files.dirname(receipt))!
     harness: files.join(dir, BUILD_SYSTEM_HARNESS)
-    files.create_dir_all(files.dirname(harness))?
-    files.write(harness, "")?
+    files.create_dir_all(files.dirname(harness))!
+    files.write(harness, "")!
     won: BUILD_SYSTEM_CELLS.map(fn(id) { "{{\"id\":\"{id}\",\"target\":{{\"ratio_max\":0.25}},\"status\":\"measured\",\"jet\":{{\"median_ns\":1}},\"nix\":{{\"median_ns\":10}},\"ratio\":0.1,\"verdict\":\"win\"}}" }).join(",")
-    files.write(receipt, "{{\"passed\":true,\"failures\":[],\"cells\":[{won}]}}")?
+    files.write(receipt, "{{\"passed\":true,\"failures\":[],\"cells\":[{won}]}}")!
     run: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "jet", repo_dir: dir}
-    ready: run_build_system_adapter(test_build_axis(), run)?
+    ready: run_build_system_adapter(test_build_axis(), run)!
     assert(ready.status == "complete" && ready.publication.status == "ready" && ready.publication.blockers.len() == 0)
     assert_eq(json.stringify(ready.verdicts), "{{\"nix\":\"win\"}}")
-    files.write(receipt, "{{\"passed\":false,\"failures\":[\"setup\"],\"cells\":[{{\"id\":\"eval\",\"target\":{{\"ratio_max\":0.25}},\"status\":\"unmeasured\",\"jet\":null,\"nix\":null,\"ratio\":null,\"verdict\":\"unmeasured\"}}]}}")?
-    blocked: run_build_system_adapter(test_build_axis(), run)?
+    files.write(receipt, "{{\"passed\":false,\"failures\":[\"setup\"],\"cells\":[{{\"id\":\"eval\",\"target\":{{\"ratio_max\":0.25}},\"status\":\"unmeasured\",\"jet\":null,\"nix\":null,\"ratio\":null,\"verdict\":\"unmeasured\"}}]}}")!
+    blocked: run_build_system_adapter(test_build_axis(), run)!
     assert_eq(blocked.publication.blockers, ["setup", "eval: jet/nix unmeasured misses {{\"ratio_max\":0.25}}"])
     assert_eq(json.stringify(blocked.verdicts), "{{\"nix\":\"unmeasured\"}}")
-    files.remove(receipt)?
-    files.write(harness, "process.exit(3)")?
-    missing: run_build_system_adapter(test_build_axis(), run)?
+    files.remove(receipt)!
+    files.write(harness, "process.exit(3)")!
+    missing: run_build_system_adapter(test_build_axis(), run)!
     assert_eq(missing.publication.blockers, ["the build-system harness exited 3 without a receipt"])
-    files.remove_all(dir)?
+    files.remove_all(dir)!
 }

@@ -51,7 +51,7 @@ foundation_text_has_control: fn(value: String) -> Bool Never! {
 
 // Compact JSON text uses Core's fallible wire projection.
 report_json: fn(value: Dyn) -> String ReportError! {
-    text: json.to_string(value) ?? return Err(ReportError.new(err.reason))
+    text: json.to_string(value) !! return Err(ReportError.new(err.reason))
     Ok(text)
 }
 
@@ -81,12 +81,12 @@ NoFixReason: struct {
     next: String,
 
     new: fn(kind: DiagnosticNoFixReasonKind, next: String) -> NoFixReason Never! {
-        NoFixReason.try_new(kind, next) ?? panic("NoFixReason::new requires a reviewed next action")
+        NoFixReason.try_new(kind, next) !! panic("NoFixReason::new requires a reviewed next action")
     }
 
     try_new: fn(kind: DiagnosticNoFixReasonKind, next: String) -> NoFixReason ReportError! {
         reason: NoFixReason{kind: kind, next: next}
-        reason.validate()?
+        reason.validate()!
         Ok(reason)
     }
 
@@ -113,12 +113,12 @@ StatusFields: struct {
     new: fn() -> StatusFields Never! { StatusFields{entries: [StatusField]{}} }
 
     with: fn(self, name: String, value: Dyn) -> StatusFields Never! {
-        self.try_with(name, value) ?? panic("status fields must have unique, non-empty names")
+        self.try_with(name, value) !! panic("status fields must have unique, non-empty names")
     }
 
     try_with: fn(self, name: String, value: Dyn) -> StatusFields ReportError! {
         ^fields: self
-        fields.insert(name, value)?
+        fields.insert(name, value)!
         Ok(fields)
     }
 
@@ -133,7 +133,7 @@ StatusFields: struct {
     }
 
     extend: fn(^self, fields: StatusFields) ReportError! {
-        loop entry in fields.entries -> self.insert(entry.name, entry.value)?
+        loop entry in fields.entries -> self.insert(entry.name, entry.value)!
     }
 
     is_empty: fn(self) -> Bool Never! { self.entries.len() == 0 }
@@ -142,7 +142,7 @@ StatusFields: struct {
     // by field in document order.
     from_dyn_object: fn(value: [String:Dyn]) -> StatusFields ReportError! {
         ^fields: StatusFields.new()
-        loop entry in value -> fields.insert(entry.key, entry.value)?
+        loop entry in value -> fields.insert(entry.key, entry.value)!
         Ok(fields)
     }
 }
@@ -191,12 +191,12 @@ StatusEnvelope: struct {
     }
 
     with_fields: fn(self, fields: StatusFields) -> StatusEnvelope Never! {
-        self.try_with_fields(fields) ?? panic("status fields must not duplicate envelope fields")
+        self.try_with_fields(fields) !! panic("status fields must not duplicate envelope fields")
     }
 
     try_with_fields: fn(self, fields: StatusFields) -> StatusEnvelope ReportError! {
         ^envelope: self
-        envelope.fields.extend(fields)?
+        envelope.fields.extend(fields)!
         Ok(envelope)
     }
 
@@ -211,11 +211,11 @@ StatusEnvelope: struct {
                 else -> {}
             }
         }
-        loop report in self.reports -> report.validate()?
+        loop report in self.reports -> report.validate()!
     }
 
     to_tree: fn(self) -> Dyn Never! {
-        self.validate() ?? panic("invalid jet.status/v1 envelope")
+        self.validate() !! panic("invalid jet.status/v1 envelope")
         ^object: [String:Dyn]{}
         object["schema"] = Dyn.Text(STATUS_SCHEMA)
         object["action"] = Dyn.Text(self.action.copy())
@@ -227,10 +227,10 @@ StatusEnvelope: struct {
         Dyn.Object(object)
     }
 
-    json: fn(self) -> String ReportError! { report_json(self.to_tree())? }
+    json: fn(self) -> String ReportError! { report_json(self.to_tree())! }
 
     json_line: fn(self) -> String ReportError! {
-        text: self.json() ?? return Err(err)
+        text: self.json() !! return Err(err)
         Ok("{text}\n")
     }
 }
@@ -238,14 +238,14 @@ StatusEnvelope: struct {
 // Render a typed status envelope; reserved keys fail through the one
 // validator every producer shares.
 report_render_status: fn(action: String, ok: Bool, fields: StatusFields) -> String ReportError! {
-    envelope: StatusEnvelope.new(action, ok).try_with_fields(fields) ?? panic("status fields must not duplicate envelope fields")
-    envelope.json()?
+    envelope: StatusEnvelope.new(action, ok).try_with_fields(fields) !! panic("status fields must not duplicate envelope fields")
+    envelope.json()!
 }
 
 // Render one status object with typed report children.
 report_render_status_with_reports: fn(action: String, ok: Bool, reports: [ReportEnvelope], fields: StatusFields) -> String ReportError! {
-    envelope: StatusEnvelope.new(action, ok).with_reports(reports).try_with_fields(fields) ?? panic("status fields must not duplicate envelope fields")
-    envelope.json()?
+    envelope: StatusEnvelope.new(action, ok).with_reports(reports).try_with_fields(fields) !! panic("status fields must not duplicate envelope fields")
+    envelope.json()!
 }
 
 // The promise attached to a machine-applicable edit.
@@ -481,12 +481,12 @@ ReportEnvelope: struct {
 
     with_fix_edits: fn(self, edits: [ReportEdit]) -> ReportEnvelope ReportError! {
         ^report: self
-        loop edit in edits -> report.push_fix_edit(edit)?
+        loop edit in edits -> report.push_fix_edit(edit)!
         Ok(report)
     }
 
     set_no_fix_reason: fn(^self, reason: NoFixReason) ReportError! {
-        reason.validate()?
+        reason.validate()!
         if self.fix_edits.len() > 0 {
             return Err(ReportError.new("a report cannot carry fix_edits and no_fix_reason"))
         }
@@ -495,7 +495,7 @@ ReportEnvelope: struct {
 
     with_no_fix_reason: fn(self, reason: NoFixReason) -> ReportEnvelope ReportError! {
         ^report: self
-        report.set_no_fix_reason(reason)?
+        report.set_no_fix_reason(reason)!
         Ok(report)
     }
 
@@ -514,7 +514,7 @@ ReportEnvelope: struct {
         }
         if self.no_fix_reason == {
             .Val(reason) -> {
-                reason.validate()?
+                reason.validate()!
                 if self.fix_edits.len() > 0 {
                     return Err(ReportError.new("a report cannot carry fix_edits and no_fix_reason"))
                 }
@@ -524,7 +524,7 @@ ReportEnvelope: struct {
     }
 
     to_tree: fn(self) -> Dyn Never! {
-        self.validate() ?? panic("invalid jet.report/v4 envelope")
+        self.validate() !! panic("invalid jet.report/v4 envelope")
         ^object: [String:Dyn]{}
         object["schema"] = Dyn.Text("{self.schema_name}/v{self.schema_version}")
         object["code"] = Dyn.Text(self.code.copy())
@@ -567,10 +567,10 @@ ReportEnvelope: struct {
         Dyn.Object(object)
     }
 
-    json: fn(self) -> String ReportError! { report_json(self.to_tree())? }
+    json: fn(self) -> String ReportError! { report_json(self.to_tree())! }
 
     json_line: fn(self) -> String ReportError! {
-        text: self.json() ?? return Err(err)
+        text: self.json() !! return Err(err)
         Ok("{text}\n")
     }
 }
@@ -591,7 +591,7 @@ report_extension_fields: fn(object: ^[String:Dyn], extension: ReportExtension) N
             }
         }
         .BuildError(report) -> {
-            object["build_error"] = report_status_value_parse(report) ?? panic("a build-error extension is a rendered JSON document")
+            object["build_error"] = report_status_value_parse(report) !! panic("a build-error extension is a rendered JSON document")
         }
     }
 }

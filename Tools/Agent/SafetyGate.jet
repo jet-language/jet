@@ -1360,11 +1360,11 @@ within_limits: fn(v: Value) -> Value Reject! {
     Ok(v)
 }
 
-checked_int: fn(i: Int) -> Value Reject! { within_limits(int_value(i))? }
+checked_int: fn(i: Int) -> Value Reject! { within_limits(int_value(i))! }
 
 arith: fn(op: String, a: Value, b: Value) -> Value Reject! {
     if a.k == "str" {
-        if op == "+" -> return within_limits(str_value("{a.s}{b.s}"))?
+        if op == "+" -> return within_limits(str_value("{a.s}{b.s}"))!
         return Ok(compared(op, a.s <=> b.s))
     }
     x: a.i
@@ -1454,9 +1454,9 @@ eval: fn(m: ^Machine, g: Gen, at: Int) -> Value Reject! {
         "str" -> Ok(str_value(e.s))
         "copy" -> Ok(lookup(m, e.s))
         "var" -> Ok(lookup(m, e.s))
-        "strfmt" -> within_limits(str_value(format(^m, g, e.args) ?? return Err(err)))
-        "neg" -> checked_int(-(eval(^m, g, e.l) ?? return Err(err)).i)
-        "not" -> Ok(Value{k: "bool", i: 0, b: !(eval(^m, g, e.l) ?? return Err(err)).b, s: "", items: [Int]{}})
+        "strfmt" -> within_limits(str_value(format(^m, g, e.args) !! return Err(err)))
+        "neg" -> checked_int(-(eval(^m, g, e.l) !! return Err(err)).i)
+        "not" -> Ok(Value{k: "bool", i: 0, b: !(eval(^m, g, e.l) !! return Err(err)).b, s: "", items: [Int]{}})
         "len" -> {
             value: lookup(m, e.s)
             Ok(int_value(if value.k == "str" -> value.s.len() else -> value.items.len()))
@@ -1464,35 +1464,35 @@ eval: fn(m: ^Machine, g: Gen, at: Int) -> Value Reject! {
         "field" -> Ok(int_value(lookup(m, e.s).items[field_index(g, e.op)]))
         "index" -> {
             list: lookup(m, e.s)
-            i: (eval(^m, g, e.l) ?? return Err(err)).i
+            i: (eval(^m, g, e.l) !! return Err(err)).i
             if i < 0 || i >= list.items.len() -> return Err(reject("index"))
             Ok(int_value(list.items[i]))
         }
         "call" -> call_fn(^m, g, e)
         "ifx" -> {
             loop i in 0..<e.conds.len() {
-                if (eval(^m, g, e.conds[i]) ?? return Err(err)).b -> return eval(^m, g, e.vals[i])?
+                if (eval(^m, g, e.conds[i]) !! return Err(err)).b -> return eval(^m, g, e.vals[i])!
             }
             eval(^m, g, e.r)
         }
-        "list" -> Ok(items_value("list", eval_all(^m, g, e.args) ?? return Err(err)))
-        "struct" -> Ok(items_value("struct", eval_all(^m, g, e.args) ?? return Err(err)))
+        "list" -> Ok(items_value("list", eval_all(^m, g, e.args) !! return Err(err)))
+        "struct" -> Ok(items_value("struct", eval_all(^m, g, e.args) !! return Err(err)))
         else -> eval_bin(^m, g, e)
     }
 }
 
 eval_bin: fn(m: ^Machine, g: Gen, e: Expr) -> Value Reject! {
-    left: eval(^m, g, e.l) ?? return Err(err)
+    left: eval(^m, g, e.l) !! return Err(err)
     if e.op == "&&" && !left.b -> return Ok(left)
     if e.op == "||" && left.b -> return Ok(left)
-    right: eval(^m, g, e.r) ?? return Err(err)
+    right: eval(^m, g, e.r) !! return Err(err)
     if e.op == "&&" || e.op == "||" -> return Ok(right)
-    arith(e.op, left, right)?
+    arith(e.op, left, right)!
 }
 
 eval_all: fn(m: ^Machine, g: Gen, args: [Int]) -> [Int] Reject! {
     ^out: [Int]{}
-    loop arg in args -> out.push((eval(^m, g, arg) ?? return Err(err)).i)
+    loop arg in args -> out.push((eval(^m, g, arg) !! return Err(err)).i)
     Ok(out)
 }
 
@@ -1503,7 +1503,7 @@ format: fn(m: ^Machine, g: Gen, parts: [Int]) -> String Reject! {
             out = "{out}{g.exprs[part].s}"
             skip
         }
-        value: eval(^m, g, part) ?? return Err(err)
+        value: eval(^m, g, part) !! return Err(err)
         out = "{out}{show(g, value)}"
     }
     Ok(out)
@@ -1524,14 +1524,14 @@ call_fn: fn(m: ^Machine, g: Gen, e: Expr) -> Value Reject! {
     if found < 0 -> panic("model: no function {e.s}")
     f: g.fns[found]
     ^args: [Value]{}
-    loop arg in e.args -> args.push(eval(^m, g, arg) ?? return Err(err))
+    loop arg in e.args -> args.push(eval(^m, g, arg) !! return Err(err))
     m.depth += 1
     if m.depth > 64 -> return Err(reject("depth"))
     saved: m.base
     m.base = m.names.len()
     open_scope(^m)
     loop i in 0..<f.params.len() -> define(^m, g.vars[f.params[i]].name, args[i].copy())
-    signal: exec(^m, g, f.body) ?? return Err(err)
+    signal: exec(^m, g, f.body) !! return Err(err)
     close_scope(^m)
     m.base = saved
     m.depth -= 1
@@ -1541,12 +1541,12 @@ call_fn: fn(m: ^Machine, g: Gen, e: Expr) -> Value Reject! {
 
 update: fn(op: String, current: Value, value: Value) -> Value Reject! {
     if op == "=" -> return Ok(value)
-    arith(op[0..<op.len() - 1], current, value)?
+    arith(op[0..<op.len() - 1], current, value)!
 }
 
 exec: fn(m: ^Machine, g: Gen, stmts: [Int]) -> Signal Reject! {
     loop at in stmts {
-        signal: run_stmt(^m, g, at) ?? return Err(err)
+        signal: run_stmt(^m, g, at) !! return Err(err)
         if signal.k != "" -> return Ok(signal)
     }
     Ok(no_signal())
@@ -1555,72 +1555,72 @@ exec: fn(m: ^Machine, g: Gen, stmts: [Int]) -> Signal Reject! {
 // A body in its own scope; `next` ends only this iteration.
 scoped: fn(m: ^Machine, g: Gen, stmts: [Int]) -> Signal Reject! {
     open_scope(^m)
-    signal: exec(^m, g, stmts) ?? return Err(err)
+    signal: exec(^m, g, stmts) !! return Err(err)
     close_scope(^m)
     Ok(signal)
 }
 
 run_stmt: fn(m: ^Machine, g: Gen, at: Int) -> Signal Reject! {
-    tick(^m) ?? return Err(err)
+    tick(^m) !! return Err(err)
     s: g.stmts[at]
     if s.k == {
         "decl" -> {
-            value: eval(^m, g, s.e) ?? return Err(err)
+            value: eval(^m, g, s.e) !! return Err(err)
             define(^m, g.vars[s.binding].name, value)
         }
         "assign" -> {
-            value: eval(^m, g, s.e) ?? return Err(err)
+            value: eval(^m, g, s.e) !! return Err(err)
             where: slot(m, s.name)
-            m.values[where] = update(s.op, m.values[where], value) ?? return Err(err)
+            m.values[where] = update(s.op, m.values[where], value) !! return Err(err)
         }
         "print" -> {
-            value: eval(^m, g, s.e) ?? return Err(err)
-            emit(^m, show(g, value)) ?? return Err(err)
+            value: eval(^m, g, s.e) !! return Err(err)
+            emit(^m, show(g, value)) !! return Err(err)
         }
         "interp" -> {
-            line: format_unchecked(^m, g, s.parts) ?? return Err(err)
-            emit(^m, line) ?? return Err(err)
+            line: format_unchecked(^m, g, s.parts) !! return Err(err)
+            emit(^m, line) !! return Err(err)
         }
         "push" -> {
-            value: eval(^m, g, s.e) ?? return Err(err)
+            value: eval(^m, g, s.e) !! return Err(err)
             where: slot(m, s.name)
             m.values[where].items.push(value.i)
             if m.values[where].items.len() > 1000 -> return Err(reject("list size"))
         }
         "setidx" -> {
             where: slot(m, s.name)
-            i: (eval(^m, g, s.idx) ?? return Err(err)).i
-            value: eval(^m, g, s.e) ?? return Err(err)
+            i: (eval(^m, g, s.idx) !! return Err(err)).i
+            value: eval(^m, g, s.e) !! return Err(err)
             if i < 0 || i >= m.values[where].items.len() -> return Err(reject("index"))
-            updated: update(s.op, int_value(m.values[where].items[i]), value) ?? return Err(err)
+            updated: update(s.op, int_value(m.values[where].items[i]), value) !! return Err(err)
             m.values[where].items[i] = updated.i
         }
         "setfield" -> {
-            value: eval(^m, g, s.e) ?? return Err(err)
+            value: eval(^m, g, s.e) !! return Err(err)
             where: slot(m, s.name)
             f: field_index(g, s.f)
-            updated: update(s.op, int_value(m.values[where].items[f]), value) ?? return Err(err)
+            updated: update(s.op, int_value(m.values[where].items[f]), value) !! return Err(err)
             m.values[where].items[f] = updated.i
         }
         "break" -> return Ok(Signal{k: "break", v: int_value(0)})
         "next" -> return Ok(Signal{k: "next", v: int_value(0)})
-        "return" -> return Ok(Signal{k: "return", v: eval(^m, g, s.e) ?? return Err(err)})
+        "return" -> return Ok(Signal{k: "return", v: eval(^m, g, s.e) !! return Err(err)})
         "if" -> {
             loop i in 0..<s.conds.len() {
-                if (eval(^m, g, s.conds[i]) ?? return Err(err)).b -> return scoped(^m, g, s.bodies[i])?
+                if (eval(^m, g, s.conds[i]) !! return Err(err)).b -> return scoped(^m, g, s.bodies[i])!
             }
-            if s.has_otherwise -> return scoped(^m, g, s.otherwise)?
+            if s.has_otherwise -> return scoped(^m, g, s.otherwise)!
         }
-        "range" -> return run_range(^m, g, s)?
-        "while" -> return run_while(^m, g, s)?
-        "foreach" -> return run_foreach(^m, g, s)?
+        "range" -> return run_range(^m, g, s)!
+        "while" -> return run_while(^m, g, s)!
+        "foreach" -> return run_foreach(^m, g, s)!
         else -> panic("model: {s.k}")
     }
     Ok(no_signal())
 }
 
 // An interpolated print: its text has no String bound.
-format_unchecked: fn(m: ^Machine, g: Gen, parts: [Int]) -> String Reject! { format(^m, g, parts)? }
+format_unchecked: fn(m: ^Machine, g: Gen, parts: [Int]) -> String Reject! { format(^m, g, parts)! }
 
 // What one loop iteration's signal does: "" continues, "break" stops the
 // loop, anything else leaves the loop with that signal.
@@ -1630,15 +1630,15 @@ iteration: fn(signal: Signal) -> String Never! {
 }
 
 run_range: fn(m: ^Machine, g: Gen, s: Stmt) -> Signal Reject! {
-    lo: (eval(^m, g, s.lo) ?? return Err(err)).i
-    top: (eval(^m, g, s.hi) ?? return Err(err)).i
+    lo: (eval(^m, g, s.lo) !! return Err(err)).i
+    top: (eval(^m, g, s.hi) !! return Err(err)).i
     hi: if s.inclusive -> top + 1 else -> top
     ^i: lo
     loop i < hi {
-        tick(^m) ?? return Err(err)
+        tick(^m) !! return Err(err)
         open_scope(^m)
         define(^m, s.name, int_value(i))
-        signal: exec(^m, g, s.body) ?? return Err(err)
+        signal: exec(^m, g, s.body) !! return Err(err)
         close_scope(^m)
         if iteration(signal) == {
             "" -> {}
@@ -1653,9 +1653,9 @@ run_range: fn(m: ^Machine, g: Gen, s: Stmt) -> Signal Reject! {
 run_while: fn(m: ^Machine, g: Gen, s: Stmt) -> Signal Reject! {
     where: slot(m, s.name)
     loop m.values[where].i < s.limit {
-        tick(^m) ?? return Err(err)
+        tick(^m) !! return Err(err)
         m.values[where] = int_value(m.values[where].i + 1)
-        signal: scoped(^m, g, s.body) ?? return Err(err)
+        signal: scoped(^m, g, s.body) !! return Err(err)
         if iteration(signal) == {
             "" -> {}
             "break" -> return Ok(no_signal())
@@ -1668,11 +1668,11 @@ run_while: fn(m: ^Machine, g: Gen, s: Stmt) -> Signal Reject! {
 run_foreach: fn(m: ^Machine, g: Gen, s: Stmt) -> Signal Reject! {
     items: lookup(m, s.name).items
     loop i in 0..<items.len() {
-        tick(^m) ?? return Err(err)
+        tick(^m) !! return Err(err)
         open_scope(^m)
         if s.index != "" -> define(^m, s.index, int_value(i))
         define(^m, s.item, int_value(items[i]))
-        signal: exec(^m, g, s.body) ?? return Err(err)
+        signal: exec(^m, g, s.body) !! return Err(err)
         close_scope(^m)
         if iteration(signal) == {
             "" -> {}
@@ -1754,7 +1754,7 @@ generate_core_case: fn(seed: Int, index: Int) -> Case Never! {
     ^bytes: [Int]{}
     loop _ in 0..<count -> bytes.push(65 + (draw(^rng) * 26) /% WORD)
     statements.push("print(String.from_bytes([U8]{{{bytes.map(fn(b) { "{b}" }).join(", ")}}}) ?? \"bad\")")
-    output.push(String.from_bytes(bytes.map(fn(b) { checked(U8{b}) ?? U8{0} })) ?? "")
+    output.push(String.from_bytes(bytes.map(fn(b) { checked(U8{b}) ?? U8{0} })) !! "")
     invalid: [[Int]]{[Int]{255}, [Int]{128}, [Int]{226, 130}, [Int]{192, 175}, [Int]{237, 160, 128}, [Int]{244, 144, 128, 128}}
     loop sequence in invalid {
         statements.push("print(String.from_bytes([U8]{{{sequence.map(fn(b) { "{b}" }).join(", ")}}}) ?? \"invalid\")")
@@ -1812,7 +1812,7 @@ slug: fn(stem: String) -> String Never! {
         if !open -> out.push(U8{95})
         open = true
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 prepare_corpus: fn(out: String, seed: Int, count: Int) -[FS]> Corpus GateError! {
@@ -1821,13 +1821,13 @@ prepare_corpus: fn(out: String, seed: Int, count: Int) -[FS]> Corpus GateError! 
     ^cases: [Case]{}
     ^digest: [U8]{}
     loop kind in ([String]{"fuzz", "core"}) {
-        files.create_dir_all("{features}/{kind}") ?? return Err(gate_fail("`{features}/{kind}` cannot be created: {err}"))
-        files.create_dir_all("{features}/expected/{kind}") ?? return Err(gate_fail("`{features}/expected/{kind}` cannot be created: {err}"))
+        files.create_dir_all("{features}/{kind}") !! return Err(gate_fail("`{features}/{kind}` cannot be created: {err}"))
+        files.create_dir_all("{features}/expected/{kind}") !! return Err(gate_fail("`{features}/expected/{kind}` cannot be created: {err}"))
         loop index in 0..<count {
             stem: "{kind}/s{seed}_{pad4(index)}"
-            made: if kind == "fuzz" -> generate_case(seed, index) ?? return Err(err) else -> generate_core_case(seed, index)
-            files.write("{features}/{stem}.jet", made.source) ?? return Err(gate_fail("`{stem}.jet` cannot be written: {err}"))
-            files.write("{features}/expected/{stem}.out", made.stdout) ?? return Err(gate_fail("`{stem}.out` cannot be written: {err}"))
+            made: if kind == "fuzz" -> generate_case(seed, index) !! return Err(err) else -> generate_core_case(seed, index)
+            files.write("{features}/{stem}.jet", made.source) !! return Err(gate_fail("`{stem}.jet` cannot be written: {err}"))
+            files.write("{features}/expected/{stem}.out", made.stdout) !! return Err(gate_fail("`{stem}.out` cannot be written: {err}"))
             digest.extend(stem.bytes())
             digest.push(U8{0})
             digest.extend(made.source.bytes())
@@ -1838,7 +1838,7 @@ prepare_corpus: fn(out: String, seed: Int, count: Int) -[FS]> Corpus GateError! 
         }
     }
     case_list: "{out}/fuzz.cases"
-    files.write(case_list, "{cases.map(fn(c) { c.stem.copy() }).join("\n")}\n") ?? return Err(gate_fail("`{case_list}` cannot be written: {err}"))
+    files.write(case_list, "{cases.map(fn(c) { c.stem.copy() }).join("\n")}\n") !! return Err(gate_fail("`{case_list}` cannot be written: {err}"))
     Ok(Corpus{features: features, cases: cases, case_list: case_list, sha256: hash(digest)})
 }
 
@@ -1854,7 +1854,7 @@ collect_golden_entries: fn(examples: String) -[FS]> [Entry] Never! {
 }
 
 visit: fn(root: String, dir: String, entries: ^[Entry]) -[FS]> () {
-    ^children: files.list_dir(dir) ?? return
+    ^children: files.list_dir(dir) !! return
     children.sort_by(fn(left: DirEntry, right: DirEntry) { left.name <=> right.name })
     loop child in children {
         if child.name.starts_with(".") -> skip
@@ -1894,7 +1894,7 @@ falsy: fn(value: Dyn) -> Bool Never! {
         .Bool(flag) -> !flag
         .Text(word) -> word == ""
         .Int(number) -> number == 0
-        .Number(lexeme) -> (Float.parse(lexeme) ?? 1.0) == 0.0
+        .Number(lexeme) -> (Float.parse(lexeme) !! 1.0) == 0.0
         .Float(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> false
     }
 }
@@ -1908,7 +1908,7 @@ has_outputs: fn(base: String) -[FS]> Bool Never! {
 }
 
 compare_native: fn(directory: String, cases: [Case]) -[FS]> [Verdict] Never! {
-    rows: columns(files.read("{directory}/results.tsv") ?? "")
+    rows: columns(files.read("{directory}/results.tsv") !! "")
     ^out: [Verdict]{}
     loop c in cases {
         base: "{directory}/run/{slug(c.stem)}"
@@ -1922,10 +1922,10 @@ compare_native: fn(directory: String, cases: [Case]) -[FS]> [Verdict] Never! {
             out.push(Verdict{stem: c.stem.copy(), verdict: "gap", detail: "native result {result}"})
             skip
         }
-        actual: json.parse(files.read("{base}.status.json") ?? "") ?? Dyn.Null
+        actual: json.parse(files.read("{base}.status.json") !! "") !! Dyn.Null
         status: int_field(actual, "status")
-        stdout: files.read("{base}.stdout") ?? ""
-        stderr: files.read("{base}.stderr") ?? ""
+        stdout: files.read("{base}.stdout") !! ""
+        stderr: files.read("{base}.stderr") !! ""
         differs: status != c.status || !falsy(field(actual, "signal")) || !falsy(field(actual, "error")) || stdout != c.stdout || stderr != c.stderr
         if differs {
             shown: if status == .Val(code) -> "{code}" else -> "null"
@@ -1954,7 +1954,7 @@ text_field: fn(tree: Dyn, name: String) -> String Never! {
 int_field: fn(tree: Dyn, name: String) -> Int? Never! {
     if field(tree, name) == {
         .Int(value) -> Val(value)
-        .Number(lexeme) -> Val(Int.parse(lexeme) ?? return None)
+        .Number(lexeme) -> Val(Int.parse(lexeme) !! return None)
         .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> None
     }
 }
@@ -1964,8 +1964,8 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
 coverage_receipt: fn(input: Dyn, head: String, coverage: String) -[FS]> Bool Never! {
     path: text_field(input, "receipt")
     if path == "" || text_field(input, "sha256") == "" || !files.exists(path) -> return false
-    bytes: files.read_bytes(path) ?? return false
-    receipt: json.parse(String.from_bytes(bytes) ?? return false) ?? return false
+    bytes: files.read_bytes(path) !! return false
+    receipt: json.parse(String.from_bytes(bytes) !! return false) !! return false
     checked_cases: int_field(receipt, "checked_cases") ?? return false
     failures_empty: if field(receipt, "failures") == .Array(items) -> items.len() == 0 else -> false
     hash(bytes) == text_field(input, "sha256") && text_field(receipt, "head") == head && text_field(receipt, "coverage") == coverage && text_field(receipt, "verdict") == "PASS" && checked_cases > 0 && checked_cases <= 9007199254740991 && failures_empty
@@ -1993,12 +1993,12 @@ Ran: struct {
 // OUT/<name>.log.
 command: fn(gate: Gate, name: String, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Never! {
     log: "{gate.out}/{name}.log"
-    receipt: process.cmd(argv).cwd(gate.repo).env("JET_TOOLCHAIN_ROOT", gate.repo).timeout(time.duration_ms(CHECK_TIMEOUT_MS)).output_limit(67108864).run() ?? {
-        files.write(log, "{err}\n") ?? ()
+    receipt: process.cmd(argv).cwd(gate.repo).env("JET_TOOLCHAIN_ROOT", gate.repo).timeout(time.duration_ms(CHECK_TIMEOUT_MS)).output_limit(67108864).run() !! {
+        files.write(log, "{err}\n") !! ()
         return Ran{code: -1, detail: "error {err}", output: ""}
     }
     output: "{receipt.output}{receipt.errors}"
-    files.write(log, output) ?? ()
+    files.write(log, output) !! ()
     detail: if receipt.signal != None || receipt.timed_out -> "signal" else -> "exit {receipt.code}"
     code: if receipt.signal != None || receipt.timed_out -> -1 else -> receipt.code
     Ran{code: code, detail: detail, output: output}
@@ -2036,9 +2036,9 @@ golden_cases: fn(repo: String) -[FS]> [Case] Never! {
     ^out: [Case]{}
     loop entry in collect_golden_entries("{repo}/Examples") {
         if !golden_area(entry.stem) -> skip
-        expected: files.read("{repo}/Examples/{entry.stem}.out") ?? skip
-        stderr: files.read("{repo}/Examples/{entry.stem}.stderr.out") ?? ""
-        out.push(Case{stem: entry.stem.copy(), source: files.read(entry.path) ?? "", stdout: expected, stderr: stderr, status: Val(0)})
+        expected: files.read("{repo}/Examples/{entry.stem}.out") !! skip
+        stderr: files.read("{repo}/Examples/{entry.stem}.stderr.out") !! ""
+        out.push(Case{stem: entry.stem.copy(), source: files.read(entry.path) !! "", stdout: expected, stderr: stderr, status: Val(0)})
     }
     out
 }
@@ -2066,7 +2066,7 @@ json_text: fn(value: String) -> String Never! {
         out.extend(escape.bytes())
     }
     out.push(U8{34})
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 hex_byte: fn(code: Int) -> String Never! {
@@ -2081,14 +2081,14 @@ golden_digest: fn(cases: [Case]) -> String Never! {
 }
 
 run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int GateError! {
-    files.create_dir_all(out) ?? return Err(gate_fail("`{out}` cannot be created: {err}"))
+    files.create_dir_all(out) !! return Err(gate_fail("`{out}` cannot be created: {err}"))
     // Delete neither caller-owned artifacts nor historical receipts; every run has a unique out.
     if files.exists("{out}/safety-summary.json") {
         return Err(gate_fail("receipt already exists: {out}"))
     }
     repo: repo_root()
-    bytes: files.read_bytes(artifacts) ?? return Err(gate_fail("`{artifacts}` cannot be read: {err}"))
-    manifest: json.parse(String.from_bytes(bytes) ?? return Err(gate_fail("`{artifacts}` is not UTF-8"))) ?? return Err(gate_fail("`{artifacts}` is not JSON"))
+    bytes: files.read_bytes(artifacts) !! return Err(gate_fail("`{artifacts}` cannot be read: {err}"))
+    manifest: json.parse(String.from_bytes(bytes) !! return Err(gate_fail("`{artifacts}` is not UTF-8"))) !! return Err(gate_fail("`{artifacts}` is not JSON"))
     head: text_field(manifest, "dev_head")
     if !admitted_head(head) -> return Err(gate_fail("artifacts must name an admitted dev_head"))
     ^gate: Gate{out: out.copy(), repo: repo.copy(), checks: [Check]{}, gaps: [String]{}}
@@ -2098,7 +2098,7 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
     if !source_head.starts_with(head) {
         gate.gaps.push("artifact head {head} differs from audited source {source_head}")
     }
-    corpus: prepare_corpus(out, seed, count) ?? return Err(err)
+    corpus: prepare_corpus(out, seed, count) !! return Err(err)
     ^summary: [String:Dyn]{
         "schema": Dyn.Text("jet-native-safety-v1"),
         "head": Dyn.Text(head.copy()),
@@ -2110,7 +2110,7 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
         "corpus_features": Dyn.Text(corpus.features.copy()),
     }
     if mode == "prepare" {
-        print(json.to_string_pretty(Dyn.Object(summary.copy())) ?? return Err(gate_fail("the summary cannot be encoded: {err}")))
+        print(json.to_string_pretty(Dyn.Object(summary.copy())) !! return Err(gate_fail("the summary cannot be encoded: {err}")))
         return Ok(0)
     }
 
@@ -2123,7 +2123,7 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
     summary["checker"] = checker.copy()
     // Ratchet's lower-count mode rewrites its baseline. Use a private baseline copy.
     baseline: "{out}/safety-baseline.md"
-    files.write(baseline, files.read("{repo}/Docs/Spec/safety.md") ?? return Err(gate_fail("Docs/Spec/safety.md cannot be read: {err}"))) ?? return Err(gate_fail("`{baseline}` cannot be written: {err}"))
+    files.write(baseline, files.read("{repo}/Docs/Spec/safety.md") !! return Err(gate_fail("Docs/Spec/safety.md cannot be read: {err}"))) !! return Err(gate_fail("`{baseline}` cannot be written: {err}"))
     if jet == "" || !files.exists(jet) {
         add(^gate, "core-unsafe-audit", "gap", "no admitted checker to run Tools/Agent/UnsafeRatchet.jet")
     }
@@ -2136,7 +2136,7 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
     goldens: golden_cases(repo)
     golden_hash: golden_digest(goldens)
     golden_list: "{out}/golden.cases"
-    files.write(golden_list, "{goldens.map(fn(c) { c.stem.copy() }).join("\n")}\n") ?? return Err(gate_fail("`{golden_list}` cannot be written: {err}"))
+    files.write(golden_list, "{goldens.map(fn(c) { c.stem.copy() }).join("\n")}\n") !! return Err(gate_fail("`{golden_list}` cannot be written: {err}"))
     summary["golden_sha256"] = Dyn.Text(golden_hash.copy())
     summary["golden_count"] = Dyn.Int(goldens.len())
     if goldens.len() == 0 -> add(^gate, "golden-corpus", "fail", "empty golden coverage")
@@ -2162,12 +2162,12 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
     summary["failures"] = Dyn.Array(failures.map(fn(c) { check_tree(c) }))
     summary["verdict"] = Dyn.Text(verdict)
     summary["exit_code"] = Dyn.Int(code)
-    document: json.to_string_pretty(Dyn.Object(summary.copy())) ?? return Err(gate_fail("the summary cannot be encoded: {err}"))
-    files.write("{out}/safety-summary.json", "{document}\n") ?? return Err(gate_fail("the summary cannot be written: {err}"))
+    document: json.to_string_pretty(Dyn.Object(summary.copy())) !! return Err(gate_fail("the summary cannot be encoded: {err}"))
+    files.write("{out}/safety-summary.json", "{document}\n") !! return Err(gate_fail("the summary cannot be written: {err}"))
     ^report: [String]{"gate: {verdict}", "head: {head}", "seed: {seed}; generated cases: {count * 2}; goldens: {goldens.len()}"}
     loop c in failures -> report.push("FAIL {c.name}: {c.detail}")
     loop gap in gate.gaps -> report.push("GAP {gap}")
-    files.write("{out}/safety-summary.txt", "{report.join("\n")}\n") ?? return Err(gate_fail("the summary text cannot be written: {err}"))
+    files.write("{out}/safety-summary.txt", "{report.join("\n")}\n") !! return Err(gate_fail("the summary text cannot be written: {err}"))
     print(document)
     Ok(code)
 }
@@ -2194,13 +2194,13 @@ native_tier: fn(gate: ^Gate, head: String, seed: Int, count: Int, tier: String, 
     name: "{tier}-{kind}"
     directory: text_field(input, "directory")
     if directory == "" -> return add(^gate, name, "gap", "no admitted native producer output")
-    receipt: json.parse(files.read("{directory}/native-safety-input.json") ?? return add(^gate, name, "gap", "native-safety-input.json cannot be read")) ?? return add(^gate, name, "gap", "native-safety-input.json is not JSON")
+    receipt: json.parse(files.read("{directory}/native-safety-input.json") !! return add(^gate, name, "gap", "native-safety-input.json cannot be read")) !! return add(^gate, name, "gap", "native-safety-input.json is not JSON")
     bound: text_field(receipt, "head") == head && text_field(receipt, "backend") == "jet-native" && text_field(receipt, "tier") == tier && text_field(receipt, "corpus_sha256") == digest && (int_field(receipt, "seed") ?? -1) == seed && (int_field(receipt, "count") ?? -1) == count
     if !bound -> return add(^gate, name, "gap", "native provenance/corpus/seed mismatch")
     loop row in compare_native(directory, cases) {
         add(^gate, "{name}/{row.stem}", row.verdict, row.detail)
     }
-    lint: columns(files.read("{directory}/lint.tsv") ?? "")
+    lint: columns(files.read("{directory}/lint.tsv") !! "")
     loop c in cases {
         if !lint.has_key(c.stem) {
             add(^gate, "{name}-lint/{c.stem}", "gap", "no independent IR Lint receipt")
@@ -2213,7 +2213,7 @@ native_tier: fn(gate: ^Gate, head: String, seed: Int, count: Int, tier: String, 
     }
     runtime: field(input, "runtime")
     library: text_field(runtime, "library")
-    library_hash: if library != "" && files.exists(library) -> hash(files.read_bytes(library) ?? [U8]{}) else -> ""
+    library_hash: if library != "" && files.exists(library) -> hash(files.read_bytes(library) !! [U8]{}) else -> ""
     negative: field(runtime, "negative_control")
     admitted: library_hash != "" && library_hash == text_field(runtime, "sha256") && text_field(runtime, "head") == head && text_field(runtime, "instrumentation") == "address" && text_field(negative, "receipt") != ""
     if !admitted {
@@ -2233,8 +2233,8 @@ native_tier: fn(gate: ^Gate, head: String, seed: Int, count: Int, tier: String, 
 }
 
 negative_control: fn(negative: Dyn, head: String, runtime_sha256: String) -[FS]> Bool Never! {
-    bytes: files.read_bytes(text_field(negative, "receipt")) ?? return false
-    receipt: json.parse(String.from_bytes(bytes) ?? return false) ?? return false
+    bytes: files.read_bytes(text_field(negative, "receipt")) !! return false
+    receipt: json.parse(String.from_bytes(bytes) !! return false) !! return false
     detected: if field(receipt, "detected") == .Array(items) -> items.map(fn(item) { if item == .Text(word) -> word.copy() else -> "" }) else -> [String]{}
     hash(bytes) == text_field(negative, "sha256") && text_field(receipt, "head") == head && text_field(receipt, "runtime_sha256") == runtime_sha256 && ([String]{"heap-buffer-overflow", "heap-use-after-free", "leak"}).all(fn(kind) { detected.contains(kind) })
 }
@@ -2242,20 +2242,20 @@ negative_control: fn(negative: Dyn, head: String, runtime_sha256: String) -[FS]>
 // The VerifyFull leg: the wrapper fixtures under `jet` and the generated
 // corpus, which the model must define in full.
 run_source: fn(out: String, jet: String, seed: Int, count: Int) -[Env, Exec, FS, IO, Time, Time.Wait]> Int GateError! {
-    files.create_dir_all(out) ?? return Err(gate_fail("`{out}` cannot be created: {err}"))
+    files.create_dir_all(out) !! return Err(gate_fail("`{out}` cannot be created: {err}"))
     if files.exists("{out}/safety-summary.txt") {
         return Err(gate_fail("receipt already exists: {out}"))
     }
     ^gate: Gate{out: out.copy(), repo: repo_root(), checks: [Check]{}, gaps: [String]{}}
     wrapper_fixtures(^gate, jet, "", "")
-    corpus: prepare_corpus(out, seed, count) ?? return Err(err)
+    corpus: prepare_corpus(out, seed, count) !! return Err(err)
     add(^gate, "corpus", "pass", "{corpus.cases.len()} model-defined cases; sha256 {corpus.sha256}")
     failures: gate.checks.filter(fn(c) { c.verdict != "pass" })
     verdict: if failures.len() > 0 -> "FAIL" else -> "PASS"
     ^report: [String]{"gate: {verdict} (source)", "seed: {seed}; generated cases: {count * 2}"}
     loop c in gate.checks -> report.push("{c.verdict.upper()} {c.name}: {c.detail}")
     text: "{report.join("\n")}\n"
-    files.write("{out}/safety-summary.txt", text) ?? return Err(gate_fail("the summary text cannot be written: {err}"))
+    files.write("{out}/safety-summary.txt", text) !! return Err(gate_fail("the summary text cannot be written: {err}"))
     print(text.trim_end())
     Ok(if failures.len() > 0 -> 1 else -> 0)
 }
@@ -2264,7 +2264,7 @@ run_source: fn(out: String, jet: String, seed: Int, count: Int) -[Env, Exec, FS,
 repo_root: fn() -[Env, FS]> String Never! {
     script: sys.executable()
     if script.ends_with(TOOL) -> return script.removesuffix(TOOL)
-    ^dir: files.cwd() ?? return ""
+    ^dir: files.cwd() !! return ""
     loop {
         if files.exists("{dir}{TOOL}") -> return dir
         if dir == "/" || dir == "" -> return ""
@@ -2274,29 +2274,29 @@ repo_root: fn() -[Env, FS]> String Never! {
 
 number: fn(text: String, fallback: Int) -> Int GateError! {
     if text == "" -> return Ok(fallback)
-    Ok(Int.parse(text) ?? return Err(gate_fail("seed/count must be integers; count must be positive")))
+    Ok(Int.parse(text) !! return Err(gate_fail("seed/count must be integers; count must be positive")))
 }
 
 safety_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int GateError! {
     if args.len() > 0 && args[0] == "--source" {
         if args.len() < 3 || args.len() > 5 -> return Err(gate_fail(USAGE))
-        seed: number(if args.len() > 3 -> args[3] else -> "", DEFAULT_SEED) ?? return Err(err)
-        count: number(if args.len() > 4 -> args[4] else -> "", DEFAULT_COUNT) ?? return Err(err)
-        return run_source(absolute(args[1]), args[2], seed, count)?
+        seed: number(if args.len() > 3 -> args[3] else -> "", DEFAULT_SEED) !! return Err(err)
+        count: number(if args.len() > 4 -> args[4] else -> "", DEFAULT_COUNT) !! return Err(err)
+        return run_source(absolute(args[1]), args[2], seed, count)!
     }
     if args.len() < 2 || args.len() > 5 || (args.len() == 5 && args[4] != "--prepare") {
         return Err(gate_fail(USAGE))
     }
-    seed: number(if args.len() > 2 -> args[2] else -> "", DEFAULT_SEED) ?? return Err(err)
-    count: number(if args.len() > 3 -> args[3] else -> "", DEFAULT_COUNT) ?? return Err(err)
+    seed: number(if args.len() > 2 -> args[2] else -> "", DEFAULT_SEED) !! return Err(err)
+    count: number(if args.len() > 3 -> args[3] else -> "", DEFAULT_COUNT) !! return Err(err)
     mode: if args.len() == 5 -> "prepare" else -> "gate"
-    run_gate(absolute(args[0]), args[1], seed, count, mode)?
+    run_gate(absolute(args[0]), args[1], seed, count, mode)!
 }
 
-absolute: fn(path: String) -[Env, FS]> String Never! { files.absolute(path) ?? path.copy() }
+absolute: fn(path: String) -[Env, FS]> String Never! { files.absolute(path) !! path.copy() }
 
 run: fn() {
-    code: safety_main(process.args()) ?? process.fail(2, "safety-gate: {err.message}")
+    code: safety_main(process.args()) !! process.fail(2, "safety-gate: {err.message}")
     process.exit(code)
 }
 
@@ -2305,17 +2305,17 @@ run: fn() {
 scratch: fn(name: String) -[Env, FS, Time]> String Never! {
     base: process.env_get("JET_TEST_SCRATCH_DIR") ?? process.env_get("TMPDIR") ?? "/tmp"
     dir: "{base}/safety-gate-{name}-{sys.pid()}-{time.unix_ns()}"
-    files.create_dir_all(dir) ?? panic("{dir}: {err}")
+    files.create_dir_all(dir) !! panic("{dir}: {err}")
     dir
 }
 
 native_result: fn(dir: String, stem: String, verdict: String, stdout: String, stderr: String, status: String) -[FS]> () {
-    files.create_dir_all("{dir}/run") ?? panic("run: {err}")
-    files.write("{dir}/results.tsv", "{stem}\t{verdict}\tfixture\n") ?? panic("results: {err}")
+    files.create_dir_all("{dir}/run") !! panic("run: {err}")
+    files.write("{dir}/results.tsv", "{stem}\t{verdict}\tfixture\n") !! panic("results: {err}")
     base: "{dir}/run/{slug(stem)}"
-    files.write("{base}.stdout", stdout) ?? panic("stdout: {err}")
-    files.write("{base}.stderr", stderr) ?? panic("stderr: {err}")
-    files.write("{base}.status.json", "{{\"status\":{status},\"signal\":null,\"error\":null}}") ?? panic("status: {err}")
+    files.write("{base}.stdout", stdout) !! panic("stdout: {err}")
+    files.write("{base}.stderr", stderr) !! panic("stderr: {err}")
+    files.write("{base}.status.json", "{{\"status\":{status},\"signal\":null,\"error\":null}}") !! panic("status: {err}")
 }
 
 #Test("native O0/O1/O2 are required, with independent output/status/stderr checks") {
@@ -2335,12 +2335,12 @@ native_result: fn(dir: String, stem: String, verdict: String, stdout: String, st
         assert_eq(compare_native(dir, cases)[0].verdict, "fail")
     }
     assert_eq(slug("a/b c.d"), "a_b_c_d")
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("seed-4 model cannot exceed String bounds; Core API programs deterministic and distinct") {
     loop index in 0..<200 {
-        made: generate_case(4, index) ?? panic(err.message)
+        made: generate_case(4, index) !! panic(err.message)
         assert(made.source.contains("run: fn("))
         assert(made.stdout.len() < 2000000)
     }
@@ -2362,44 +2362,44 @@ native_result: fn(dir: String, stem: String, verdict: String, stdout: String, st
     assert(first >= 0 && first <= MASK)
     assert_eq(I64_MAX + 1, 1 << 63)
     assert(checked_int(I64_MAX + 1) == .Err(_))
-    assert_eq((arith("%", int_value(-7), int_value(2)) ?? panic("mod")).i, 1)
-    assert_eq((arith("%%", int_value(-7), int_value(2)) ?? panic("rem")).i, -1)
-    assert_eq((arith("/%", int_value(-7), int_value(2)) ?? panic("div")).i, -4)
+    assert_eq((arith("%", int_value(-7), int_value(2)) !! panic("mod")).i, 1)
+    assert_eq((arith("%%", int_value(-7), int_value(2)) !! panic("rem")).i, -1)
+    assert_eq((arith("/%", int_value(-7), int_value(2)) !! panic("div")).i, -4)
     assert(arith("%", int_value(I64_MIN), int_value(-1)) == .Err(_))
 }
 
 #Test("corpus digest binds model, source, seed and case count") {
-    a: prepare_corpus(scratch("a"), 4, 3) ?? panic(err.message)
-    b: prepare_corpus(scratch("b"), 4, 3) ?? panic(err.message)
-    c: prepare_corpus(scratch("c"), 5, 3) ?? panic(err.message)
+    a: prepare_corpus(scratch("a"), 4, 3) !! panic(err.message)
+    b: prepare_corpus(scratch("b"), 4, 3) !! panic(err.message)
+    c: prepare_corpus(scratch("c"), 5, 3) !! panic(err.message)
     assert_eq(a.cases.len(), 6)
     assert_eq(a.sha256, b.sha256)
     assert(a.sha256 != c.sha256)
-    listed: files.read(a.case_list) ?? panic("case list")
+    listed: files.read(a.case_list) !! panic("case list")
     assert_eq(listed.trim().split("\n").to_list().len(), 6)
     assert(prepare_corpus(scratch("zero"), 4, 0) == .Err(_))
     assert(number("1.5", 0) == .Err(_))
     loop corpus in ([Corpus]{a, b, c}) {
-        files.remove_all(files.dirname(files.dirname(files.dirname(corpus.features)))) ?? ()
+        files.remove_all(files.dirname(files.dirname(files.dirname(corpus.features)))) !! ()
     }
 }
 
 #Test("additional coverage requires exact-head hashed nonempty passing evidence") {
     dir: scratch("coverage")
     path: "{dir}/coverage.json"
-    files.write(path, "{{\"head\":\"abcdef123\",\"coverage\":\"stack\",\"verdict\":\"PASS\",\"checked_cases\":2,\"failures\":[]}}") ?? panic("write")
+    files.write(path, "{{\"head\":\"abcdef123\",\"coverage\":\"stack\",\"verdict\":\"PASS\",\"checked_cases\":2,\"failures\":[]}}") !! panic("write")
     input: receipt_input(path)
     assert(coverage_receipt(input, "abcdef123", "stack"))
     assert(!coverage_receipt(input, "old", "stack"))
     assert(!coverage_receipt(input, "abcdef123", "races"))
     assert(!coverage_receipt(Dyn.Object([String:Dyn]{"receipt": Dyn.Text(path.copy()), "sha256": Dyn.Text("wrong")}), "abcdef123", "stack"))
-    files.write(path, "{{\"head\":\"abcdef123\",\"coverage\":\"stack\",\"verdict\":\"PASS\",\"checked_cases\":0,\"failures\":[]}}") ?? panic("write")
+    files.write(path, "{{\"head\":\"abcdef123\",\"coverage\":\"stack\",\"verdict\":\"PASS\",\"checked_cases\":0,\"failures\":[]}}") !! panic("write")
     assert(!coverage_receipt(receipt_input(path), "abcdef123", "stack"))
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 receipt_input: fn(path: String) -[FS]> Dyn Never! {
-    Dyn.Object([String:Dyn]{"receipt": Dyn.Text(path.copy()), "sha256": Dyn.Text(hash(files.read_bytes(path) ?? panic("read")))})
+    Dyn.Object([String:Dyn]{"receipt": Dyn.Text(path.copy()), "sha256": Dyn.Text(hash(files.read_bytes(path) !! panic("read")))})
 }
 
 #Test("#4754 whole inline moved-payload/Option-unwrap/backedge class stays a required gate") {
@@ -2408,15 +2408,15 @@ receipt_input: fn(path: String) -[FS]> Dyn Never! {
     assert(!coverage_receipt(Dyn.Null, "abcdef123", coverage))
     dir: scratch("payload")
     path: "{dir}/payload-class.json"
-    files.write(path, "{{\"head\":\"abcdef123\",\"coverage\":\"{coverage}\",\"verdict\":\"FAIL\",\"checked_cases\":2,\"failures\":[\"native UAF\"]}}") ?? panic("write")
+    files.write(path, "{{\"head\":\"abcdef123\",\"coverage\":\"{coverage}\",\"verdict\":\"FAIL\",\"checked_cases\":2,\"failures\":[\"native UAF\"]}}") !! panic("write")
     assert(!coverage_receipt(receipt_input(path), "abcdef123", coverage))
-    files.write(path, "{{\"head\":\"abcdef123\",\"coverage\":\"{coverage}\",\"verdict\":\"PASS\",\"checked_cases\":2,\"failures\":[]}}") ?? panic("write")
+    files.write(path, "{{\"head\":\"abcdef123\",\"coverage\":\"{coverage}\",\"verdict\":\"PASS\",\"checked_cases\":2,\"failures\":[]}}") !! panic("write")
     assert(coverage_receipt(receipt_input(path), "abcdef123", coverage))
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("the golden digest is JSON.stringify of the case list") {
-    control: String.from_bytes([U8]{U8{120}, U8{1}}) ?? panic("bytes")
+    control: String.from_bytes([U8]{U8{120}, U8{1}}) !! panic("bytes")
     cases: [Case]{Case{stem: "Memory/a", source: "q\"\\\n\t", stdout: control, stderr: "", status: Val(0)}}
     assert_eq(json_text("q\"\\\n\t"), "\"q\\\"\\\\\\n\\t\"")
     assert_eq(json_text(control), "\"x\\u0001\"")

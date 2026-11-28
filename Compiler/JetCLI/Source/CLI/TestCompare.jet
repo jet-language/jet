@@ -173,8 +173,8 @@ jet_cli_comparison_observation: fn(value: Dyn, prefix: String, relation: Observa
     raw: if child == .Text(text) -> text else -> jet_cli_comparison_canonical_data(child)
     ^observation: ComparisonObservation{raw: raw, typed_failure: jet_cli_comparison_text(value, "{prefix}_failure"), mutation: jet_cli_comparison_text(value, "{prefix}_mutation"), ordered_effects: [String]{}, cleanup: [String]{}}
     if relation == ObservationRelation.OrderedEffects {
-        observation.ordered_effects = jet_cli_comparison_strings(value, "{prefix}_effects")?
-        observation.cleanup = jet_cli_comparison_strings(value, "{prefix}_cleanup")?
+        observation.ordered_effects = jet_cli_comparison_strings(value, "{prefix}_effects")!
+        observation.cleanup = jet_cli_comparison_strings(value, "{prefix}_cleanup")!
     }
     Ok(observation)
 }
@@ -192,15 +192,15 @@ jet_cli_comparison_sample: fn(value: Dyn, index: Int, seed: U64?, source: String
     case_id: jet_cli_comparison_text(value, "case_id") ?? jet_cli_comparison_text(value, "caseId") ?? return Err(jet_cli_comparison_error("case {index} is missing `case_id`"))
     input_id: jet_cli_comparison_text(value, "input_id") ?? jet_cli_comparison_text(value, "inputId") ?? return Err(jet_cli_comparison_error("case `{case_id}` is missing `input_id`"))
     identity: ComparisonIdentity{case_id: case_id, input_id: input_id, seed: jet_cli_comparison_seed(value, seed), source: source, tool: tool, target: target}
-    reference: jet_cli_comparison_observation(value, "reference", relation)?
-    candidate: jet_cli_comparison_observation(value, "candidate", relation)?
+    reference: jet_cli_comparison_observation(value, "reference", relation)!
+    candidate: jet_cli_comparison_observation(value, "candidate", relation)!
     ^reference_replay: ComparisonObservation?{None}
     ^candidate_replay: ComparisonObservation?{None}
     if jet_cli_comparison_value(value, "reference_replay") == .Val(_) {
-        reference_replay = Val(jet_cli_comparison_observation(value, "reference_replay", relation)?)
+        reference_replay = Val(jet_cli_comparison_observation(value, "reference_replay", relation)!)
     }
     if jet_cli_comparison_value(value, "candidate_replay") == .Val(_) {
-        candidate_replay = Val(jet_cli_comparison_observation(value, "candidate_replay", relation)?)
+        candidate_replay = Val(jet_cli_comparison_observation(value, "candidate_replay", relation)!)
     }
     if (reference_replay != None) != (candidate_replay != None) {
         return Err(jet_cli_comparison_error("case `{case_id}` must provide both replay observations"))
@@ -215,14 +215,14 @@ jet_cli_comparison_sample: fn(value: Dyn, index: Int, seed: U64?, source: String
 // refused rather than read as no outcome.
 jet_cli_comparison_terminal: fn(recorded: String?) -[]> ComparisonStatus? JetCLIComparisonError! {
     value: recorded ?? return Ok(None)
-    status: comparison_parse_status(value) ?? return Err(jet_cli_comparison_error("recorded `status` `{value}` is not a comparison status"))
+    status: comparison_parse_status(value) !! return Err(jet_cli_comparison_error("recorded `status` `{value}` is not a comparison status"))
     if status == ComparisonStatus.Matched || status == ComparisonStatus.Mismatch -> return Ok(None)
     Ok(Val(status))
 }
 
 jet_cli_comparison_parse: fn(input: String, relation_override: String?) -> JetCLIComparisonRun JetCLIComparisonError! {
     root: foundation_parse_protocol_json(input) ?? return Err(jet_cli_comparison_error("record is not valid JSON"))
-    binding: jet_cli_comparison_binding(root)?
+    binding: jet_cli_comparison_binding(root)!
     if root == .Object(_) {
 
     } else { return Err(jet_cli_comparison_error("record root must be an object")) }
@@ -246,9 +246,9 @@ jet_cli_comparison_parse: fn(input: String, relation_override: String?) -> JetCL
             return Err(jet_cli_comparison_error("record `cases` must be an array"))
         }
     }
-    samples: loop (index, value) in cases -> jet_cli_comparison_sample(value, index, seed, source, tool, target, relation)?
+    samples: loop (index, value) in cases -> jet_cli_comparison_sample(value, index, seed, source, tool, target, relation)!
     ^record: testing_compare_samples_with_discarded(relation, samples, discarded)
-    if jet_cli_comparison_terminal(jet_cli_comparison_text(root, "status"))? == .Val(status) {
+    if jet_cli_comparison_terminal(jet_cli_comparison_text(root, "status"))! == .Val(status) {
         record.status = status
         record.reason = Val("recorded runner outcome is {comparison_status_as_str(status)}")
         record.universal_proof = false
@@ -311,7 +311,7 @@ JetCLIComparisonRead: enum {
 }
 
 jet_cli_comparison_read: fn(target: String, args: [String], json: Bool) -[FS]> JetCLIComparisonRead Never! {
-    input: comparison_files.read(target) ?? return JetCLIComparisonRead.Failed{output: jet_cli_comparison_error_output("cannot read comparison corpus `{target}`: {err}", json)}
+    input: comparison_files.read(target) !! return JetCLIComparisonRead.Failed{output: jet_cli_comparison_error_output("cannot read comparison corpus `{target}`: {err}", json)}
     ^relation: String?{None}
     loop arg in args {
         if arg.starts_with("--relation=") {

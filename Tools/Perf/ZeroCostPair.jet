@@ -111,21 +111,21 @@ argument: fn(argv: [String], name: String, fallback: String) -> String {
 }
 
 count: fn(text: String, name: String) -> Int {
-    value: Int.parse(text) ?? fail("{name} is not a number: {text}")
+    value: Int.parse(text) !! fail("{name} is not a number: {text}")
     if value <= 0 -> fail("{name} must be above 0")
     value
 }
 
 // One arm built at one level into `dir`, its binary.
 build: fn(root: String, jet: [String], arm: Int, level: String, dir: String) -> String {
-    files.create_dir_all(dir) ?? fail("{dir}: {err}")
+    files.create_dir_all(dir) !! fail("{dir}: {err}")
     loop file in ARM_FILES[arm] {
-        source: files.read(files.join(root, "{PAIR}/{ARMS[arm]}/{file}")) ?? fail("{PAIR}/{ARMS[arm]}/{file}: {err}")
-        files.write(files.join(dir, file), source) ?? fail("{dir}/{file}: {err}")
+        source: files.read(files.join(root, "{PAIR}/{ARMS[arm]}/{file}")) !! fail("{PAIR}/{ARMS[arm]}/{file}: {err}")
+        files.write(files.join(dir, file), source) !! fail("{dir}/{file}: {err}")
     }
     ^argv: jet.copy()
     argv.extend([String]{"build", "--release", level, "main.jet"})
-    built: process.cmd(argv).cwd(dir).run() ?? fail("{argv.join(" ")}: {err}")
+    built: process.cmd(argv).cwd(dir).run() !! fail("{argv.join(" ")}: {err}")
     binary: files.join(dir, ".jet/build/main")
     if !built.success || !files.exists(binary) {
         fail("{ARMS[arm]} {level} does not build:\n{built.output}{built.errors}")
@@ -141,21 +141,21 @@ run_of: fn(report: String) -> Run {
     ^cycles: -1
     loop line in report.split("\n") {
         fields: line.split(" ").to_list()
-        if fields[0] == "cycles" && fields.len() == 2 -> cycles = Int.parse(fields[1]) ?? -1
+        if fields[0] == "cycles" && fields.len() == 2 -> cycles = Int.parse(fields[1]) !! -1
         if fields[0] == "end" -> end = fields
     }
     if end.len() != 8 -> fail("the launcher's report has no end line:\n{report}")
     if end[1] != "0" || end[7] != "0" -> fail("a timed run exited {end[1]} (exec errno {end[7]})")
-    Run{wall_ns: Int.parse(end[2]) ?? fail("wall time {end[2]}"), cycles: cycles, peak_kb: Int.parse(end[4]) ?? fail("peak {end[4]}")}
+    Run{wall_ns: Int.parse(end[2]) !! fail("wall time {end[2]}"), cycles: cycles, peak_kb: Int.parse(end[4]) !! fail("peak {end[4]}")}
 }
 
 // One timed run of `binary`, which must print `expected`.
 timed: fn(launch: String, report: String, binary: String, n: String, expected: String) -> Run {
-    ran: process.cmd([String]{launch, report, binary, "--n", n}).run() ?? fail("{binary}: {err}")
+    ran: process.cmd([String]{launch, report, binary, "--n", n}).run() !! fail("{binary}: {err}")
     if ran.output != expected {
         fail("{binary} --n {n} printed other output than its pair:\n{ran.output}")
     }
-    run_of(files.read(report) ?? fail("{report}: {err}"))
+    run_of(files.read(report) !! fail("{report}: {err}"))
 }
 
 // The shared harness's paired index bootstrap of median(kernel) /
@@ -194,7 +194,7 @@ metric: fn(kernel: [Int], direct: [Int]) -> Metric {
 // trials.
 level_of: fn(launch: String, scratch: String, kernel: String, direct: String, level: String, n: String, trials: Int) -> Level {
     report: files.join(scratch, "report")
-    expected: process.cmd([String]{direct, "--n", n}).run() ?? fail("{direct}: {err}")
+    expected: process.cmd([String]{direct, "--n", n}).run() !! fail("{direct}: {err}")
     if !expected.success -> fail("direct {level} --n {n} exited {expected.code}")
     ^kernel_runs: [Run]{}
     ^direct_runs: [Run]{}
@@ -218,7 +218,7 @@ level_of: fn(launch: String, scratch: String, kernel: String, direct: String, le
 }
 
 cpu_model: fn() -> String? {
-    found: regex.match(Regex{model name\s*:\s*(.*)}, files.read("/proc/cpuinfo") ?? "") ?? return None
+    found: regex.match(Regex{model name\s*:\s*(.*)}, files.read("/proc/cpuinfo") !! "") ?? return None
     Val(found.groups[0].copy())
 }
 
@@ -231,14 +231,14 @@ line_of: fn(name: String, metric: Metric) -> String {
 launcher: fn(root: String, scratch: String) -> String {
     if sys.get("JET_GAUNTLET_LAUNCHER") == .Val(built) && built != "" -> return built
     path: files.join(scratch, "launch")
-    cc: process.cmd([String]{"cc", "-O2", "-o", path, files.join(root, LAUNCH)}).run() ?? fail("cannot build the launcher from {LAUNCH}: {err}")
+    cc: process.cmd([String]{"cc", "-O2", "-o", path, files.join(root, LAUNCH)}).run() !! fail("cannot build the launcher from {LAUNCH}: {err}")
     if !cc.success -> fail("cannot build the launcher from {LAUNCH}:\n{cc.output}{cc.errors}")
     path
 }
 
 run: fn() {
     argv: process.args()
-    root: files.cwd() ?? fail("cannot read the working directory: {err}")
+    root: files.cwd() !! fail("cannot read the working directory: {err}")
     if !files.exists(files.join(root, PAIR)) -> fail("run this from the repository root")
     given: argument(argv, "--jet", "")
     jet: if given == "" -> [String]{files.join(root, JET_ENV), "jet"} else -> [String]{given}
@@ -249,9 +249,9 @@ run: fn() {
     ^check: jet.copy()
     check.extend([String]{"Tools/Perf/CodegenCeiling.jet", "--zero-cost"})
     if given != "" -> check.extend([String]{"--jet", given})
-    checked: process.cmd(check).cwd(root).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() ?? fail("{check.join(" ")}: {err}")
+    checked: process.cmd(check).cwd(root).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! fail("{check.join(" ")}: {err}")
     codegen: if checked.success -> "pass" else -> "fail"
-    scratch_dir: files.temp_dir("zero-cost-pair") ?? fail("cannot make a scratch directory: {err}")
+    scratch_dir: files.temp_dir("zero-cost-pair") !! fail("cannot make a scratch directory: {err}")
     scratch: scratch_dir.path
     launch: launcher(root, scratch)
     ^levels: [Level]{}
@@ -281,7 +281,7 @@ run: fn() {
         verdict: verdict.copy(),
     }
     if output != "" {
-        files.write(output, "{json.to_string_pretty(receipt) ?? fail("the receipt: {err}")}\n") ?? fail("{output}: {err}")
+        files.write(output, "{json.to_string_pretty(receipt) !! fail("the receipt: {err}")}\n") !! fail("{output}: {err}")
     }
     print("zero-cost pair: {verdict} (codegen {codegen})")
     if verdict != "pass" -> process.exit(1)

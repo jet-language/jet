@@ -169,7 +169,7 @@ jet_cli_import_infer_javascript_types: fn(function: ^JetCLIImportFunction, docs:
         if index > 0 -> body_bytes.push(U8{32})
         loop byte in function.body[index].text.bytes() -> body_bytes.push(byte)
     }
-    body: String.from_bytes(body_bytes) ?? panic("JavaScript body UTF-8")
+    body: String.from_bytes(body_bytes) !! panic("JavaScript body UTF-8")
     ^known: [String:String]{}
     loop index in 0..<function.params.len() {
         name: function.params[index].name
@@ -269,7 +269,7 @@ jet_cli_import_infer_javascript_value_type: fn(raw: String, known: [String:Strin
     expression: no_semi.trim().replace("!==", "!=").replace("===", "==")
     found: known.get(expression)
     if found != None -> return found
-    tokens: jet_cli_import_lex(expression) ?? return None
+    tokens: jet_cli_import_lex(expression) !! return None
     ^saw_value: false
     ^has_numeric: false
     ^has_float: false
@@ -395,7 +395,7 @@ jet_cli_import_ascii_lower: fn(raw: String) -> String Never! {
     loop byte in raw.bytes() {
         bytes.push(if byte >= (U8{65}) && byte <= (U8{90}) -> checked(U8{Int{byte} + 32}) ?? panic("ASCII lower") else -> byte)
     }
-    String.from_bytes(bytes) ?? panic("ASCII lower UTF-8")
+    String.from_bytes(bytes) !! panic("ASCII lower UTF-8")
 }
 
 jet_cli_import_first_ascii_identifier_part: fn(raw: String) -> String Never! {
@@ -452,7 +452,7 @@ jet_cli_import_parse_header: fn(line: String) -> JetCLIImportFunction JetCLIImpo
     if !suffix.starts_with("->") {
         return Err(jet_cli_import_text_error("function needs a return annotation"))
     }
-    result: jet_cli_import_map_type(jet_cli_import_trimmed_slice(suffix.bytes(), 2, suffix.bytes().len()))?
+    result: jet_cli_import_map_type(jet_cli_import_trimmed_slice(suffix.bytes(), 2, suffix.bytes().len()))!
     ^params: [{name: String, ty: String}]{}
     raw_params: jet_cli_import_trimmed_slice(body.bytes(), open + 1, close)
     if !raw_params.is_empty() {
@@ -462,7 +462,7 @@ jet_cli_import_parse_header: fn(line: String) -> JetCLIImportFunction JetCLIImpo
             if !jet_cli_import_identifier(param) || param == "self" || param.contains("=") {
                 return Err(jet_cli_import_text_error("parameter {param} has no safe importer mapping"))
             }
-            ty: jet_cli_import_map_type(jet_cli_import_trimmed_slice(raw.bytes(), colon + 1, raw.bytes().len()))?
+            ty: jet_cli_import_map_type(jet_cli_import_trimmed_slice(raw.bytes(), colon + 1, raw.bytes().len()))!
             params.push({name: jet_cli_import_canonical_identifier(param), ty: ty})
         }
     }
@@ -505,7 +505,7 @@ jet_cli_import_translate_body: fn(function: JetCLIImportFunction) -> [String] Je
         if line == "pass" && function.result == "()" -> skip
         if line.starts_with("return ") {
             source_value: jet_cli_import_byte_slice(line.bytes(), 7, line.bytes().len())
-            value: jet_cli_import_parse_expression(source_value) ?? return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
+            value: jet_cli_import_parse_expression(source_value) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
             materialized: jet_cli_import_materialize_borrowed_string(function, source_value, value)
             output.push("return {materialized}")
             skip
@@ -517,8 +517,8 @@ jet_cli_import_translate_body: fn(function: JetCLIImportFunction) -> [String] Je
         if line.starts_with("assert ") {
             value: jet_cli_import_byte_slice(line.bytes(), 7, line.bytes().len())
             pair: jet_cli_import_split_top(value, "==") ?? return Err(JetCLIImportBodyError{line: row.line, message: "only equality assertions have a proven Jet test mapping"})
-            left: jet_cli_import_parse_expression(pair.left) ?? return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
-            right: jet_cli_import_parse_expression(pair.right) ?? return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
+            left: jet_cli_import_parse_expression(pair.left) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
+            right: jet_cli_import_parse_expression(pair.right) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
             output.push("assert_eq({left}, {right})")
             skip
         }
@@ -527,14 +527,14 @@ jet_cli_import_translate_body: fn(function: JetCLIImportFunction) -> [String] Je
             if !jet_cli_import_identifier(name) {
                 return Err(JetCLIImportBodyError{line: row.line, message: "assignment target is not a local name"})
             }
-            value: jet_cli_import_parse_expression(pair.right) ?? return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
+            value: jet_cli_import_parse_expression(pair.right) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
             materialized: jet_cli_import_materialize_borrowed_string(function, pair.right, value)
             target: if bindings.has_key(name) -> "{name} =" else -> "^{name}:"
             bindings[name.move()] = true
             output.push("{target} {materialized}")
             skip
         }
-        output.push(jet_cli_import_parse_expression(line) ?? return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()}))
+        output.push(jet_cli_import_parse_expression(line) !! return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()}))
     }
     Ok(output)
 }
@@ -566,7 +566,7 @@ jet_cli_import_render_function: fn(marker: String, function: JetCLIImportFunctio
         output.push(U8{10})
     }
     loop byte in "}}\n".bytes() -> output.push(byte)
-    String.from_bytes(output) ?? panic("rendered function UTF-8")
+    String.from_bytes(output) !! panic("rendered function UTF-8")
 }
 
 // Shorten to 48 Unicode scalars, never bytes.

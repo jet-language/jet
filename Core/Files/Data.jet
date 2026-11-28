@@ -27,7 +27,7 @@ use {
 /// Read a local file loader's file as its payload; `core.data.snapshot` then
 /// parses and commits it. A failed read is recorded in the loader status.
 read: fn<T>(loader: ^DataLoader<T>) -[FS.Read]> DataError! {
-    core.data.__read_file<T>(^loader, fn(path) { Ok(files.read_bytes(path) ?? return Err("{err}")) })?
+    core.data.__read_file<T>(^loader, fn(path) { Ok(files.read_bytes(path) !! return Err("{err}")) })!
 }
 
 // The CSV record cursor behind `csv_reader<T>`; the first record is the
@@ -52,10 +52,10 @@ priv JSONRowSource: struct {
 // the first record names the fields, and every later record must carry exactly
 // that many. A row failure carries its 1-based data row and stays latched.
 csv_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO]> DataStream<T> DataError! {
-    core.data.data_limits_check(limits) ?? return Err(err)
-    records: csv_codec.reader<FileReader>(reader, limits.encoding) ?? return Err(data_from_encoding("csv_reader", None, err))
+    core.data.data_limits_check(limits) !! return Err(err)
+    records: csv_codec.reader<FileReader>(reader, limits.encoding) !! return Err(data_from_encoding("csv_reader", None, err))
     state: Shared{CSVRowSource{records: records.move(), header: [String]{}, started: false, row: 0}}
-    Ok(core.data.__stream_from<T>(fn() { csv_reader_next<T>(state)? }, limits))
+    Ok(core.data.__stream_from<T>(fn() { csv_reader_next<T>(state)! }, limits))
 }
 
 // One pull of `csv_reader<T>`: the header on the first pull, then one data
@@ -128,11 +128,11 @@ priv data_from_encoding: fn(operation: String, row: Int?, cause: EncodingError) 
 // their typed lexemes, each array element folds to one tree under the reader's
 // allocation budget, and a failure stays latched.
 json_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO]> DataStream<T> DataError! {
-    core.data.data_limits_check(limits) ?? return Err(err)
-    ^parser: encoding_stream.json_reader<FileReader>(reader, limits.encoding, false) ?? return Err(data_from_encoding("json_reader", None, err))
+    core.data.data_limits_check(limits) !! return Err(err)
+    ^parser: encoding_stream.json_reader<FileReader>(reader, limits.encoding, false) !! return Err(data_from_encoding("json_reader", None, err))
     parser.typed_numbers = true
     state: Shared{JSONRowSource{parser: parser.move(), array_started: false, array_done: false, row: 0}}
-    Ok(core.data.__stream_from<T>(fn() { json_reader_next<T>(state)? }, limits))
+    Ok(core.data.__stream_from<T>(fn() { json_reader_next<T>(state)! }, limits))
 }
 
 // One pull of `json_reader<T>`: the opening `[` on the first pull, then one
@@ -208,10 +208,10 @@ require_bridge: fn(provider: String) -[FS, Env]> DataError! {
 priv bridge_provider: fn(provider: String) -> String? Never! {
     ^name: core.data.trim(provider)
     loop name.ends_with(".") {
-        name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 1]) ?? ""
+        name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 1]) !! ""
     }
     if name.ends_with(".*") {
-        name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 2]) ?? ""
+        name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 2]) !! ""
     }
     name = core.data.upper(name)
     if name == "PY" || name == "PYTHON" -> return Val("py.*")
@@ -270,7 +270,7 @@ priv bridge_tool_on_path: fn(tool: String) -[FS, Env]> Bool Never! {
         loop b in tool.bytes() -> directory.push(b)
         ^is_file: false
         #Unsafe("native path bytes originate from the host environment and are split at ASCII boundaries") {
-            is_file = data_rt.host_path_is_file(directory) ?? false
+            is_file = data_rt.host_path_is_file(directory) !! false
         }
         if is_file -> return true
         if at_end -> break

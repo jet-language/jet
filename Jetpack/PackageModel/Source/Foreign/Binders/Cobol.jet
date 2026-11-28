@@ -95,8 +95,8 @@ pkg_cobol_bind: fn(source_path: String, source: String, copybook_path: String, c
     if !pkg_binder_is_ident(lib) {
         return Err(ForeignBindError.Source("`{lib}` is not a valid Jet library name"))
     }
-    program: pkg_cobol_parse_program_id(source)?
-    layout: pkg_cobol_parse_copybook(copybook)?
+    program: pkg_cobol_parse_program_id(source)!
+    layout: pkg_cobol_parse_copybook(copybook)!
     ^packed: [CobolFieldLayout]{}
     loop field in layout.fields {
         if field.kind.is_packed() -> packed.push(field)
@@ -111,7 +111,7 @@ pkg_cobol_bind: fn(source_path: String, source: String, copybook_path: String, c
             break
         }
     }
-    pkg_binder_create_dir_all(cache, "could not create binding cache")?
+    pkg_binder_create_dir_all(cache, "could not create binding cache")!
     stem: "jet_cobol_{lib}"
     object: files.join(cache, "{stem}_program.o")
     bridge_c: files.join(cache, "{stem}_bridge.c")
@@ -120,20 +120,20 @@ pkg_cobol_bind: fn(source_path: String, source: String, copybook_path: String, c
     probe_c: files.join(cache, "{stem}_probe.c")
     probe: files.join(cache, "{stem}_probe")
     copy_dir: files.dirname(copybook_path)
-    pkg_cobol_run([String]{"cobc", "-c", "-I", copy_dir, source_path, "-o", object}, "cobc")?
-    config: pkg_cobol_checked_output([String]{"cob-config", "--cflags"}, "cob-config")?
+    pkg_cobol_run([String]{"cobc", "-c", "-I", copy_dir, source_path, "-o", object}, "cobc")!
+    config: pkg_cobol_checked_output([String]{"cob-config", "--cflags"}, "cob-config")!
     cflags: pkg_binder_words(String.from_bytes_lossy(config.stdout))
-    libs: pkg_cobol_checked_output([String]{"cob-config", "--libs"}, "cob-config")?
+    libs: pkg_cobol_checked_output([String]{"cob-config", "--libs"}, "cob-config")!
     runtime_flags: pkg_binder_words(String.from_bytes_lossy(libs.stdout))
     runtime_dir: pkg_cobol_runtime_dir_from_flags(runtime_flags) ?? return Err(ForeignBindError.Source("cob-config did not report an absolute libcob directory"))
-    pkg_binder_write(bridge_c, pkg_cobol_render_bridge(program, layout, packed[0], input, lib), "could not write the COBOL C bridge")?
+    pkg_binder_write(bridge_c, pkg_cobol_render_bridge(program, layout, packed[0], input, lib), "could not write the COBOL C bridge")!
     ^compile: [String]{"cc", "-c", "-fPIC"}
     loop flag in cflags -> compile.push(flag)
     compile.push(bridge_c.copy())
     compile.push("-o")
     compile.push(bridge_o.copy())
-    pkg_cobol_run(compile, "cc")?
-    pkg_binder_write(probe_c, "int main(void) {{ return 0; }}\n", "could not write the COBOL link probe")?
+    pkg_cobol_run(compile, "cc")!
+    pkg_binder_write(probe_c, "int main(void) {{ return 0; }}\n", "could not write the COBOL link probe")!
     ^link: [String]{"cc", "-Wl,--no-undefined", object, bridge_o, probe_c}
     loop flag in runtime_flags -> link.push(flag)
     tail: [String]{"-pthread", "-ldl", "-lm", "-o", probe}
@@ -145,10 +145,10 @@ pkg_cobol_bind: fn(source_path: String, source: String, copybook_path: String, c
             return Err(error)
         }
     }
-    pkg_cobol_run([String]{"ar", "rcs", archive, object, bridge_o}, "ar")?
+    pkg_cobol_run([String]{"ar", "rcs", archive, object, bridge_o}, "ar")!
     pkg_cobol_remove_scratch([String]{object, bridge_o, bridge_c, probe_c, probe})
     generated_source: pkg_cobol_render_jet(lib, layout, packed[0], input)
-    provenance: pkg_cobol_render_provenance(source_path, source, generated_source, copybook_path, copybook, program, layout, runtime_dir, archive, lib)?
+    provenance: pkg_cobol_render_provenance(source_path, source, generated_source, copybook_path, copybook, program, layout, runtime_dir, archive, lib)!
     Ok(CobolBindResult{source: generated_source, archive: archive, runtime_dir: runtime_dir, program: program, layout: layout, provenance: provenance})
 }
 
@@ -200,8 +200,8 @@ pkg_cobol_parse_copybook: fn(source: String) -> CobolRecordLayout ForeignBindErr
         pic: pkg_binder_ascii_upper(words[3])
         ^clauses: [String]{}
         loop index in 4..<words.len() -> clauses.push(pkg_binder_ascii_upper(words[index]))
-        kind: pkg_cobol_parse_pic(pic, clauses)?
-        width: kind.width()?
+        kind: pkg_cobol_parse_pic(pic, clauses)!
+        width: kind.width()!
         fields.push(CobolFieldLayout{name: name, offset: offset, width: width, kind: kind})
         offset += width
     }
@@ -349,9 +349,9 @@ pkg_cobol_render_provenance: fn(source_path: String, foreign_source: String, gen
     identity.field("program_symbol", program_symbol.bytes())
     identity.field("layout", layout_facts.bytes())
     identity.field("runtime", runtime_dir.bytes())
-    archive_bytes: pkg_binder_read_bytes(archive, "could not read the COBOL archive for provenance")?
+    archive_bytes: pkg_binder_read_bytes(archive, "could not read the COBOL archive for provenance")!
     ^provenance: "schema={COBOL_BIND_SCHEMA}\nidentity={identity.finish()}\ndescriptor={descriptor}\nabi=C\nprogram={program}\nprogram_symbol={program_symbol}\nsource_path={source_path}\nsource_sha256={pkg_sha256_hex(foreign_source.bytes())}\ngenerated_sha256={pkg_sha256_hex(generated_source.bytes())}\ncopybook_path={copybook_path}\ncopybook_sha256={pkg_sha256_hex(copybook.bytes())}\nrecord={layout.name}\nrecord_width={layout.width}\nfields={layout_facts}\nruntime={runtime_dir}\narchive_sha256={pkg_sha256_hex(archive_bytes)}\n"
-    pkg_binder_append_artifact_boundary(^provenance, COBOL_MODULE_ROOT, "COBOL", lib, source_path, archive, "cobc/cc/ar")?
+    pkg_binder_append_artifact_boundary(^provenance, COBOL_MODULE_ROOT, "COBOL", lib, source_path, archive, "cobc/cc/ar")!
     Ok(provenance)
 }
 
@@ -479,11 +479,11 @@ pkg_cobol_render_bridge: fn(program: String, layout: CobolRecordLayout, packed: 
 }
 
 pkg_cobol_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBindError! {
-    pkg_cobol_checked_output(argv, tool)?
+    pkg_cobol_checked_output(argv, tool)!
 }
 
 pkg_cobol_checked_output: fn(argv: [String], tool: String) -[Exec, Time.Wait]> BinderToolOutput ForeignBindError! {
-    output: pkg_binder_capture(argv, None, tool, COBOL_TOOL_ACTION)?
+    output: pkg_binder_capture(argv, None, tool, COBOL_TOOL_ACTION)!
     if !output.success {
         return Err(ForeignBindError.ToolFailed{tool: tool, action: COBOL_TOOL_ACTION, detail: pkg_cobol_launder(output.stderr)})
     }

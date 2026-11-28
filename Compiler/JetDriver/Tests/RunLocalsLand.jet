@@ -29,20 +29,20 @@ RunLocalsTrace: struct {
 
     impl CompilerTraceSink {
         begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> Never! {
-            run_locals_files.append_all(self.path, "> {name} {detail} ({index}/{total})\n") ?? panic("cannot write the trace: {err}")
+            run_locals_files.append_all(self.path, "> {name} {detail} ({index}/{total})\n") !! panic("cannot write the trace: {err}")
         }
 
         begin_item: fn(self, name: String, file: String, item: String) -[FS, Time]> Never! {
-            run_locals_files.append_all(self.path, "> {name} {item} ({file})\n") ?? panic("cannot write the trace: {err}")
+            run_locals_files.append_all(self.path, "> {name} {item} ({file})\n") !! panic("cannot write the trace: {err}")
         }
 
         end: fn(self, name: String, items: Int) -[FS, Time]> Never! {
-            run_locals_files.append_all(self.path, "< {name} items={items}\n") ?? panic("cannot write the trace: {err}")
+            run_locals_files.append_all(self.path, "< {name} items={items}\n") !! panic("cannot write the trace: {err}")
         }
 
         progress: fn(self, name: String, done: Int, total: Int) -[FS, Time]> Never! {
             line: if name.starts_with("counters.") -> "{name} = {done}\n" else -> "~ {name} {done}/{total}\n"
-            run_locals_files.append_all(self.path, line) ?? panic("cannot write the trace: {err}")
+            run_locals_files.append_all(self.path, line) !! panic("cannot write the trace: {err}")
         }
 
         functions: fn(self) -[]> Bool Never! { false }
@@ -95,18 +95,18 @@ run_locals_request: fn(path: String, source: String, threads: Int) -> JetDriverC
 #Test("explicit_run_locals_land") {
     path: run_locals_files.join(run_locals_sys.temp_dir(), "jet-run-locals-land-{run_locals_process.current_pid()}.trace")
     loop verify in ([Bool]{false, true}) {
-        run_locals_files.write(path, "") ?? panic("cannot start the trace: {err}")
+        run_locals_files.write(path, "") !! panic("cannot start the trace: {err}")
         ^request: run_locals_request(path, RUN_LOCALS_SOURCE, 1)
         request.recheck_verify = verify
         front: jet_driver_lowering_inputs(request, None)
-        trace: run_locals_files.read(path) ?? panic("cannot read the trace: {err}")
+        trace: run_locals_files.read(path) !! panic("cannot read the trace: {err}")
         problems: loop diagnostic in front.compile.diagnostics -> "{diagnostic.code} {diagnostic.what}"
         assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "recheck_verify {verify}: the program did not compile: {front.compile.internal_problem:Debug} {problems:Debug}")
         assert(trace.contains("counters.sema.local_values_spliced = "), "recheck_verify {verify}: `big` and `word` did not land in `run`:\n{trace}")
         assert(!trace.contains("counters.sema.local_values_refused"), "recheck_verify {verify}: a pass fell back to the full recheck:\n{trace}")
         assert(!trace.contains("> comptime.body.recheck"), "recheck_verify {verify}: the program was checked again after finalization:\n{trace}")
     }
-    run_locals_files.remove(path) ?? panic("cannot remove the trace: {err}")
+    run_locals_files.remove(path) !! panic("cannot remove the trace: {err}")
 }
 
 // On more than one compiler thread a pass checks the functions its `#run`
@@ -117,9 +117,9 @@ run_locals_request: fn(path: String, source: String, threads: Int) -> JetDriverC
     path: run_locals_files.join(run_locals_sys.temp_dir(), "jet-run-locals-threads-{run_locals_process.current_pid()}.trace")
     ^lowered: [String]{}
     loop threads in ([Int]{1, 4}) {
-        run_locals_files.write(path, "") ?? panic("cannot start the trace: {err}")
+        run_locals_files.write(path, "") !! panic("cannot start the trace: {err}")
         front: jet_driver_lowering_inputs(run_locals_request(path, RUN_LOCALS_REACH_SOURCE, threads), None)
-        trace: run_locals_files.read(path) ?? panic("cannot read the trace: {err}")
+        trace: run_locals_files.read(path) !! panic("cannot read the trace: {err}")
         problems: loop diagnostic in front.compile.diagnostics -> "{diagnostic.code} {diagnostic.what}"
         assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "{threads} threads: the program did not compile: {front.compile.internal_problem:Debug} {problems:Debug}")
         inputs: front.inputs ?? panic("{threads} threads: the program has no lowering inputs")
@@ -135,5 +135,5 @@ run_locals_request: fn(path: String, source: String, threads: Int) -> JetDriverC
         lowered.push("{inputs.functions:Debug}")
     }
     assert(lowered[0] == lowered[1], "the program lowers differently on four threads")
-    run_locals_files.remove(path) ?? panic("cannot remove the trace: {err}")
+    run_locals_files.remove(path) !! panic("cannot remove the trace: {err}")
 }

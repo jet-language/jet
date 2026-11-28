@@ -1,11 +1,12 @@
-// Unconditional failure marks. Every expression that can pass a typed `E!`
-// failure up to its caller writes `?` (or `?(text)` to add a context frame):
-// `parse(text)?`, `files.read(path)?.count_bytes()`, `loop? x in source`, and
-// `{x:Sel?}` for a fallible format selector. When a call yields an optional
-// value AND can fail (`T? E!`), chaining wraps `(call()?)?.member` so `?.`
-// remains unambiguous optional chaining. An unmarked propagating call, loop
-// header, or selector reports E0434 with a Safe edit; a bare `?` on an
-// infallible call, loop, or selector reports L0537 with a Safe removal edit.
+// Unconditional failure marks. Every call that can pass a typed `E!` failure
+// up to its caller writes `!` (or `!(text)` to add a context frame):
+// `parse(text)!`, `files.read(path)!.count_bytes()`; a fallible loop header
+// writes `loop? x in source` and a fallible format selector `{x:Sel?}`. When a
+// call yields an optional value AND can fail (`T? E!`), chaining wraps
+// `(call()!)?.member` so `?.` remains optional chaining. An unmarked
+// propagating call, loop header, or selector reports E0434 with a Safe edit; a
+// bare mark on an infallible call, loop, or selector reports L0537 with a Safe
+// removal edit.
 use jet_foundation.[
     AST_NODE_GENERATED,
     Diagnostic,
@@ -40,8 +41,8 @@ sema_failure_marks_is_call: fn(expr: Expr) -> Bool Never! {
 }
 
 // The node of the receiver `expr` reads a member of or calls a method on.
-// Non-optional receivers chain cleanly as `call()?.member`; an optional
-// receiver (`T? E!`) wraps `(call()?)` so `?.` stays optional chaining.
+// Non-optional receivers chain cleanly as `call()!.member`; an optional
+// receiver (`T? E!`) wraps `(call()!)` so `?.` stays optional chaining.
 sema_failure_marks_receiver: fn(expr: Expr) -> Int Never! {
     if expr == .MethodCall(receiver, _, _, _, _, _, _) -> return expr_node_id(receiver)
     if expr == .OptMethodCall(receiver, _, _, _, _, _, _) -> return expr_node_id(receiver)
@@ -51,7 +52,7 @@ sema_failure_marks_receiver: fn(expr: Expr) -> Int Never! {
 }
 
 // The node of a `CallValue` callee: a mark on that callee must wrap
-// `(callee()?)(args)`, because `callee()?(args)` parses as a context frame.
+// `(callee()!)(args)`, because `callee()!(args)` parses as a context frame.
 sema_failure_marks_callee: fn(expr: Expr) -> Int Never! {
     if expr == .CallValue(callee, _, _, _) -> return expr_node_id(callee)
     AST_NODE_GENERATED
@@ -64,13 +65,13 @@ sema_failure_marks_written: fn(value: Expr, conversion: TryConvert, note: Expr?,
     conversion == .NoConversion && sema_failure_marks_is_call(value)
 }
 
-// Emits L0537 (stale `?` on an infallible expression) with a Safe deletion
-// edit for the `?` span.
+// Emits L0537 (stale `!` on an infallible expression) with a Safe deletion
+// edit for the mark's span.
 sema_failure_marks_warn_unused: fn(mark: Span, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) Never! {
     if mark.end <= mark.start || context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
-    reported: sema_lint("L0537", mark, "this `?` is unnecessary because this expression cannot fail", "a bare `?` marks a failure propagation; leaving it on an infallible call, loop, or selector misleads readers", "remove the unnecessary `?`")
+    reported: sema_lint("L0537", mark, "this `!` is unnecessary because this expression cannot fail", "a `!` mark passes a failure up; leaving it on an infallible call, loop, or selector misleads readers", "remove the unnecessary `!`")
     edit: TextEdit{span: mark, new_text: ""}
     diagnostics.push(diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
 }
@@ -83,7 +84,7 @@ sema_failure_marks_defer_unused: fn(mark: Span, callee: SemaFailureCallee?, scop
     if !found.inferable || found.key == "" || mark.end <= mark.start || context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
-    reported: sema_lint("L0537", mark, "this `?` is unnecessary because this expression cannot fail", "a bare `?` marks a failure propagation; leaving it on an infallible call, loop, or selector misleads readers", "remove the unnecessary `?`")
+    reported: sema_lint("L0537", mark, "this `!` is unnecessary because this expression cannot fail", "a `!` mark passes a failure up; leaving it on an infallible call, loop, or selector misleads readers", "remove the unnecessary `!`")
     edit: TextEdit{span: mark, new_text: ""}
     ^diagnostic: diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
     diagnostic.detail = Val("{sema_failure_marks_stale_mark()}{found.key}")
@@ -108,6 +109,9 @@ sema_failure_marks_check_written: fn(value: Expr, span: Span, expected: Type?, b
     check.context.failure_mark_written = previous_written
     check.context.failure_mark_written_span = previous_written_span
     check.context.failure_mark_consumed = previous_consumed
+    if checked != None && consumed && !bang && span.end > span.start {
+        sema_expression_question_on_fallible("?", "a call that can fail", span, expr_span(value).end, ^check)
+    }
     if checked != None && !consumed && span.end > span.start {
         if bang && sema_expr_unwrap_tag(checked.ty) == .Option(_) {
             check.diagnostics.push(sema_expression_bang_on_optional("!", checked.ty, span))
@@ -118,7 +122,26 @@ sema_failure_marks_check_written: fn(value: Expr, span: Span, expected: Type?, b
     checked
 }
 
-// E0434 for a call that passes a failure up without `?`. The report is an
+// The Safe edit swapping the rail mark `from_mark` (`?` or `??`) written at
+// or past byte `from` (after space and `//` comments) for `to_mark`; None
+// when the source holds another spelling there.
+sema_failure_marks_rail_edit: fn(from: Int, from_mark: String, to_mark: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TextEdit? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    if from < 0 || from > raw.len() -> return None
+    at: sema_failure_marks_skip_space(raw, from)
+    width: from_mark.len()
+    if at + width > raw.len() -> return None
+    loop index in 0..width {
+        if raw[at + index] != (U8{63}) -> return None
+    }
+    // A `?` touching another `?` or `.` is a different token (`??`, `?.`).
+    if at + width < raw.len() && (raw[at + width] == (U8{63}) || (width == 1 && raw[at + width] == (U8{46}))) -> return None
+    Val(TextEdit{span: Span{start: at, end: at + width}, new_text: to_mark})
+}
+
+// E0434 for a call that passes a failure up without `!`. The report is an
 // obligation of the bundle failure solve while the callee's failure set is
 // still inferred: a callee the solve finds infallible owes no mark.
 sema_failure_marks_require: fn(expr: Expr, payload: Type, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
@@ -146,19 +169,19 @@ sema_failure_marks_require: fn(expr: Expr, payload: Type, conversion: TTryConver
     opt_receiver_wrap: id == context.failure_mark_receiver && is_option
     needs_parens: callee_wrap || opt_receiver_wrap
     fix: if {
-        callee_wrap -> "write the call as `(…?)`; a `?` before `(` would read as a context frame"
-        opt_receiver_wrap -> "write the call as `(…?)`; this call yields an optional value, so `?.` would chain into the optional"
-        id == context.failure_mark_receiver -> "write `?` after the call (`call()?.member`), or `?(text)` to add a context frame"
-        else -> "write `?` after the call, or `?(text)` to add a context frame"
+        callee_wrap -> "write the call as `(…!)`; a `!` before `(` would read as a context frame"
+        opt_receiver_wrap -> "write the call as `(…!)`; this call yields an optional value, so its member is read after the failure passes up"
+        id == context.failure_mark_receiver -> "write `!` after the call (`call()!.member`), or `!(text)` to add a context frame"
+        else -> "write `!` after the call, or `!(text)` to add a context frame"
     }
-    reported: sema_error("E0434", expr_span(expr), "{name} can fail, so the call is written with `?`", "every call that can pass a failure up writes `?` so each early exit shows in the text", fix)
+    reported: sema_error("E0434", expr_span(expr), "{name} can fail, so the call is written with `!`", "every call that can pass a failure up writes `!` so each early exit shows in the text", fix)
     close: sema_failure_marks_call_end(expr, environment, program)
     if close == .Val(end) {
         start: expr_source_start(expr)
-        first: if needs_parens -> TextEdit{span: Span{start: start, end: start}, new_text: "("} else -> TextEdit{span: Span{start: end, end: end}, new_text: "?"}
+        first: if needs_parens -> TextEdit{span: Span{start: start, end: start}, new_text: "("} else -> TextEdit{span: Span{start: end, end: end}, new_text: "!"}
         ^diagnostic: diagnostic_with_edit_grade(reported, first, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
         if needs_parens {
-            diagnostic.fix_edits.push(TextEdit{span: Span{start: end, end: end}, new_text: "?)"})
+            diagnostic.fix_edits.push(TextEdit{span: Span{start: end, end: end}, new_text: "!)"})
         }
         diagnostics.push(diagnostic)
     }
@@ -216,15 +239,17 @@ sema_failure_marks_check_selector: fn(selector: StrSelector, conversion: TTryCon
     sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the selector's conversion is already settled")
 }
 
-// Exact span of the `?` in `base?.member`, starting past `base_end` before
-// `member_start`, used for L0537 when `base` is an infallible call.
+// Exact span of the `?` in `base?.member`: the `?.` sits right before
+// `member_start` (a call's source span ends at its head, not its `)`, so
+// `base_end` only bounds the search). Used for E0403 and L0537.
 sema_failure_marks_opt_dot_question_span: fn(base_end: Int, member_start: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Span? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
     if base_end < 0 || member_start > raw.len() || base_end >= member_start -> return None
-    at: sema_failure_marks_skip_space(raw, base_end)
-    if at < member_start && raw[at] == (U8{63}) -> return Val(Span{start: at, end: at + 1})
+    ^at: member_start - 1
+    loop at > base_end && (raw[at] == (U8{32}) || raw[at] == (U8{9}) || raw[at] == (U8{10}) || raw[at] == (U8{13})) -> at -= 1
+    if at > base_end && raw[at] == (U8{46}) && raw[at - 1] == (U8{63}) -> return Val(Span{start: at - 1, end: at})
     None
 }
 

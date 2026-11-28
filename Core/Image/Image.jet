@@ -110,14 +110,14 @@ Image: struct {
 // The header of `data`: its size, format and color, checked against
 // `limits` the way `decode` checks it.
 inspect: fn(data: [U8], limits: Limits) -> ImageInfo ImageError! {
-    format: read_format(data, limits) ?? return Err(err)
+    format: read_format(data, limits) !! return Err(err)
     if format == {
         .PNG -> {
-            header: png_header(data, limits) ?? return Err(err)
+            header: png_header(data, limits) !! return Err(err)
             Ok(ImageInfo{width: header.width, height: header.height, format: .PNG, color: png_color(header.color_type)})
         }
         .JPEG -> {
-            frame: jpeg_frame(data, limits) ?? return Err(err)
+            frame: jpeg_frame(data, limits) !! return Err(err)
             color: if frame.ids.len() == 1 -> ImageColor.Gray else -> ImageColor.RGB
             Ok(ImageInfo{width: frame.width, height: frame.height, format: .JPEG, color: color})
         }
@@ -127,14 +127,14 @@ inspect: fn(data: [U8], limits: Limits) -> ImageInfo ImageError! {
 
 // The pixels of `data`, an encoded image, within `limits`.
 decode: fn(data: [U8], limits: Limits) -> Image ImageError! {
-    format: read_format(data, limits) ?? return Err(err)
+    format: read_format(data, limits) !! return Err(err)
     if format == {
         .PNG -> {
-            header: png_header(data, limits) ?? return Err(err)
+            header: png_header(data, limits) !! return Err(err)
             png_decode(data, header)
         }
         .JPEG -> {
-            frame: jpeg_frame(data, limits) ?? return Err(err)
+            frame: jpeg_frame(data, limits) !! return Err(err)
             jpeg_decode(data, frame, limits)
         }
         .GIF -> Err(.Unsupported)
@@ -146,7 +146,7 @@ decode: fn(data: [U8], limits: Limits) -> Image ImageError! {
 // bytes written against the output budget. An image whose pixels are not
 // `width * height * 4` bytes is `Malformed`.
 encode: fn(image: Image, format: ImageFormat, limits: Limits) -> [U8] ImageError! {
-    encode_quality(image, format, C_JPEG_QUALITY, limits)?
+    encode_quality(image, format, C_JPEG_QUALITY, limits)!
 }
 
 // `encode`, with JPEG at `quality` on libjpeg's 1..100 scale; PNG is lossless
@@ -259,7 +259,7 @@ priv png_header: fn(data: [U8], limits: Limits) -> PNGHeader ImageError! {
 }
 
 priv png_color: fn(color_type: Int) -> ImageColor {
-    ImageColor.from_int(color_type) ?? ImageColor.Gray
+    ImageColor.from_int(color_type) !! ImageColor.Gray
 }
 
 // Samples per pixel for a valid color type and bit depth, else 0.
@@ -312,7 +312,7 @@ priv png_decode: fn(data: [U8], header: PNGHeader) -> Image ImageError! {
     if header.color_type == 3 && (palette.len() == 0 || palette.len() % 3 != 0) {
         return Err(.Malformed)
     }
-    raw: core.archive.decompress(compressed) ?? return Err(.Malformed)
+    raw: core.archive.decompress(compressed) !! return Err(.Malformed)
     width: header.width
     height: header.height
     ^pixels: [U8]{}
@@ -466,7 +466,7 @@ priv png_encode: fn(image: Image, limits: Limits) -> [U8] ImageError! {
         }
         previous = line
     }
-    stream: core.archive.compress(raw) ?? return Err(.TooLarge)
+    stream: core.archive.compress(raw) !! return Err(.TooLarge)
     ^header: [U8]{}
     push_be32(^header, image.width)
     push_be32(^header, image.height)
@@ -615,9 +615,9 @@ priv jpeg_other_frame: fn(marker: Int) -> Bool {
 priv jpeg_frame: fn(data: [U8], limits: Limits) -> JPEGFrame ImageError! {
     ^at: 2
     loop at < data.len() {
-        segment: jpeg_segment(data, at) ?? return Err(err)
+        segment: jpeg_segment(data, at) !! return Err(err)
         marker: segment.marker
-        if marker == 0xC0 || marker == 0xC1 -> return jpeg_frame_header(data, segment, limits)?
+        if marker == 0xC0 || marker == 0xC1 -> return jpeg_frame_header(data, segment, limits)!
         if jpeg_other_frame(marker) -> return Err(.Unsupported)
         if marker == C_JPEG_SOS || marker == C_JPEG_EOI -> return Err(.Malformed)
         at = segment.end
@@ -761,13 +761,13 @@ priv jpeg_symbol: fn(data: [U8], bits: ^JPEGBits, table: JPEGHuffman) -> Int Ima
 // next prediction.
 priv jpeg_block: fn(data: [U8], bits: ^JPEGBits, dc: JPEGHuffman, ac: JPEGHuffman, quant: [Int], table: Int, predictor: Int, coef: ^[Int]) -> Int ImageError! {
     loop index in 0..<64 -> coef[index] = 0
-    size: jpeg_symbol(data, ^bits, dc) ?? return Err(err)
+    size: jpeg_symbol(data, ^bits, dc) !! return Err(err)
     if size > 11 -> return Err(.Malformed)
     value: predictor + (if size == 0 -> 0 else -> jpeg_receive(data, ^bits, size))
     coef[0] = value * quant[table * 64]
     ^at: 1
     loop at < 64 {
-        symbol: jpeg_symbol(data, ^bits, ac) ?? return Err(err)
+        symbol: jpeg_symbol(data, ^bits, ac) !! return Err(err)
         run: symbol >> 4
         bits_size: symbol & 15
         if bits_size == 0 && run != 15 -> break
@@ -957,19 +957,19 @@ priv jpeg_decode: fn(data: [U8], frame: JPEGFrame, limits: Limits) -> Image Imag
     ^scanned: false
     ^at: 2
     loop at < data.len() {
-        segment: jpeg_segment(data, at) ?? return Err(err)
+        segment: jpeg_segment(data, at) !! return Err(err)
         if segment.marker == C_JPEG_EOI -> break
         at = segment.end
         if segment.marker == {
-            C_JPEG_DHT -> { jpeg_read_huffman(data, segment, ^tables) ?? return Err(err) }
-            C_JPEG_DQT -> { jpeg_read_quant(data, segment, ^tables) ?? return Err(err) }
+            C_JPEG_DHT -> { jpeg_read_huffman(data, segment, ^tables) !! return Err(err) }
+            C_JPEG_DQT -> { jpeg_read_quant(data, segment, ^tables) !! return Err(err) }
             C_JPEG_DRI -> {
                 if segment.end - segment.start != 2 -> return Err(.Malformed)
                 tables.interval = be16(data, segment.start)
             }
             C_JPEG_SOS -> {
                 if scanned -> return Err(.Unsupported)
-                at = jpeg_scan(data, segment, frame, tables, ^planes) ?? return Err(err)
+                at = jpeg_scan(data, segment, frame, tables, ^planes) !! return Err(err)
                 scanned = true
             }
             else -> {}
@@ -987,7 +987,7 @@ priv jpeg_scan: fn(data: [U8], segment: JPEGSegment, frame: JPEGFrame, tables: J
     }
     ^dc: [Int]{0, 0, 0}
     ^ac: [Int]{0, 0, 0}
-    order: jpeg_scan_header(data, segment, frame, ^dc, ^ac) ?? return Err(err)
+    order: jpeg_scan_header(data, segment, frame, ^dc, ^ac) !! return Err(err)
     loop _ in 0..<planes.offsets[frame.ids.len()] -> planes.samples.push(U8{0})
     ^bits: JPEGBits{at: segment.end, buffer: 0, count: 0, marker: false}
     ^predictors: zeros(3)
@@ -1010,7 +1010,7 @@ priv jpeg_scan: fn(data: [U8], segment: JPEGSegment, frame: JPEGFrame, tables: J
             stride: planes.strides[component]
             loop block in 0..<(h * v) {
                 predictor: predictors[component]
-                predictors[component] = jpeg_block(data, ^bits, tables.huffman[dc[component]], tables.huffman[4 + ac[component]], tables.quant, frame.tables[component], predictor, ^coef) ?? return Err(err)
+                predictors[component] = jpeg_block(data, ^bits, tables.huffman[dc[component]], tables.huffman[4 + ac[component]], tables.quant, frame.tables[component], predictor, ^coef) !! return Err(err)
                 x: ((mcu % planes.mcus_x) * h + block % h) * 8
                 y: ((mcu /% planes.mcus_x) * v + block /% h) * 8
                 jpeg_idct(coef, ^work, ^rows, ^planes.samples, planes.offsets[component] + y * stride + x, stride)
@@ -1781,7 +1781,7 @@ priv png_bytes: fn(width: Int, height: Int, depth: Int, color_type: Int, interla
     png_chunk(^out, C_PNG_IHDR, header)
     if palette.len() > 0 -> png_chunk(^out, C_PNG_PLTE, palette)
     if key.len() > 0 -> png_chunk(^out, C_PNG_TRNS, key)
-    png_chunk(^out, C_PNG_IDAT, core.archive.compress(raw) ?? panic("compress"))
+    png_chunk(^out, C_PNG_IDAT, core.archive.compress(raw) !! panic("compress"))
     png_chunk(^out, C_PNG_IEND, [U8]{})
     out
 }
@@ -1800,7 +1800,7 @@ priv image_words: fn(image: Image) -> [Int] {
 priv gray_word: fn(value: Int) -> Int { png_rgba(value, value, value, 255) }
 
 priv decoded_words: fn(data: [U8]) -> [Int] {
-    image_words(decode(data, C_TEST_LIMITS) ?? panic("decode: {err:Debug}"))
+    image_words(decode(data, C_TEST_LIMITS) !! panic("decode: {err:Debug}"))
 }
 
 priv decode_error: fn(data: [U8], limits: Limits) -> ImageError {
@@ -1835,7 +1835,7 @@ priv decode_error: fn(data: [U8], limits: Limits) -> ImageError {
 }
 
 #Test("inspect reads the header without decoding") {
-    info: inspect(png_bytes(3, 2, 8, 6, 0, [U8]{}, [U8]{}, [U8]{}), C_TEST_LIMITS) ?? panic("inspect: {err:Debug}")
+    info: inspect(png_bytes(3, 2, 8, 6, 0, [U8]{}, [U8]{}, [U8]{}), C_TEST_LIMITS) !! panic("inspect: {err:Debug}")
     assert_eq("{info.width}x{info.height}", "3x2")
     assert(info.format == .PNG && info.color == .RGBA)
 }
@@ -1981,7 +1981,7 @@ priv test_jpeg: fn(width: Int, height: Int, sof: Int, sampling: [Int], blocks: [
 }
 
 priv jpeg_words: fn(data: [U8]) -> [Int] {
-    image_words(decode(data, C_TEST_JPEG_LIMITS) ?? panic("decode: {err:Debug}"))
+    image_words(decode(data, C_TEST_JPEG_LIMITS) !! panic("decode: {err:Debug}"))
 }
 
 // `rows` rows of `width` gray words, `left` before column `split` and
@@ -2023,7 +2023,7 @@ priv gray_rows: fn(width: Int, rows: Int, split: Int, left: Int, right: Int) -> 
     assert_eq(words[2 + 8], png_rgba(152, 131, 138, 255))
     assert_eq(words[2 + 8 * 16], png_rgba(137, 116, 123, 255))
     assert_eq(words[2 + 255], png_rgba(162, 141, 148, 255))
-    info: inspect(test_jpeg(16, 16, 0xC0, [Int]{0x22, 0x11, 0x11}, blocks, 0), C_TEST_JPEG_LIMITS) ?? panic("inspect: {err:Debug}")
+    info: inspect(test_jpeg(16, 16, 0xC0, [Int]{0x22, 0x11, 0x11}, blocks, 0), C_TEST_JPEG_LIMITS) !! panic("inspect: {err:Debug}")
     assert(info.width == 16 && info.height == 16 && info.format == .JPEG && info.color == .RGB)
 }
 
@@ -3896,8 +3896,8 @@ priv encode_error: fn(image: Image, format: ImageFormat, limits: Limits) -> Imag
 #Test("png encode round-trips through decode") {
     loop alpha in ([Int]{255, -1}) {
         original: test_image(5, 3, alpha)
-        bytes: encode(original, .PNG, C_TEST_LIMITS) ?? panic("encode: {err:Debug}")
-        info: inspect(bytes, C_TEST_LIMITS) ?? panic("inspect: {err:Debug}")
+        bytes: encode(original, .PNG, C_TEST_LIMITS) !! panic("encode: {err:Debug}")
+        info: inspect(bytes, C_TEST_LIMITS) !! panic("inspect: {err:Debug}")
         assert(info.format == .PNG && info.color == (if alpha < 0 -> ImageColor.RGBA else -> ImageColor.RGB))
         assert_eq(decoded_words(bytes), image_words(original))
         // Every chunk carries its CRC-32; IEND's is fixed.
@@ -3949,11 +3949,11 @@ priv squared_error: fn(left: Image, right: Image) -> Int {
     loop gray in 0..<2 {
         // 21 x 13 leaves partial blocks on the right and bottom edges.
         original: smooth_image(21, 13, gray)
-        bytes: encode(original, .JPEG, limits) ?? panic("encode: {err:Debug}")
-        info: inspect(bytes, limits) ?? panic("inspect: {err:Debug}")
+        bytes: encode(original, .JPEG, limits) !! panic("encode: {err:Debug}")
+        info: inspect(bytes, limits) !! panic("inspect: {err:Debug}")
         assert(info.format == .JPEG && info.width == 21 && info.height == 13)
         assert(info.color == (if gray == 1 -> ImageColor.Gray else -> ImageColor.RGB))
-        back: decode(bytes, limits) ?? panic("decode: {err:Debug}")
+        back: decode(bytes, limits) !! panic("decode: {err:Debug}")
         // A PSNR of 35 dB is a mean squared error of at most 20.
         assert(squared_error(original, back) <= 20 * 21 * 13 * 3)
         // JPEG has no alpha: the decoded pixels are opaque.
@@ -3980,16 +3980,16 @@ priv quality_error: fn(picture: Image, quality: Int, limits: Limits) -> ImageErr
     assert_eq(jpeg_quant(C_JPEG_LUMA_QUANT, 100)[0], 1)
     limits: Limits{max_input_bytes: 8192, max_pixels: 1024, max_output_bytes: 8192}
     picture: smooth_image(21, 13, 0)
-    standard: encode(picture, .JPEG, limits) ?? panic("encode: {err:Debug}")
-    at_90: encode_quality(picture, .JPEG, 90, limits) ?? panic("q90: {err:Debug}")
+    standard: encode(picture, .JPEG, limits) !! panic("encode: {err:Debug}")
+    at_90: encode_quality(picture, .JPEG, 90, limits) !! panic("q90: {err:Debug}")
     assert(standard == at_90)
-    at_20: encode_quality(picture, .JPEG, 20, limits) ?? panic("q20: {err:Debug}")
+    at_20: encode_quality(picture, .JPEG, 20, limits) !! panic("q20: {err:Debug}")
     assert(at_20.len() < standard.len())
     assert(quality_error(picture, 0, limits) == Val(ImageError.Unsupported))
     assert(quality_error(picture, 101, limits) == Val(ImageError.Unsupported))
     // PNG is lossless: quality changes nothing.
-    png: encode_quality(picture, .PNG, 20, limits) ?? panic("png: {err:Debug}")
-    assert(png == (encode(picture, .PNG, limits) ?? panic("png: {err:Debug}")))
+    png: encode_quality(picture, .PNG, 20, limits) !! panic("png: {err:Debug}")
+    assert(png == (encode(picture, .PNG, limits) !! panic("png: {err:Debug}")))
 }
 
 priv resize_error: fn(image: Image, width: Int, height: Int, filter: ResizeFilter, limits: Limits) -> ImageError {
@@ -4010,24 +4010,24 @@ priv pixel_image: fn(width: Int, height: Int, words: [Int]) -> Image {
 #Test("area resize averages covered pixels by area and alpha") {
     // 4 x 2 to 2 x 1: each destination pixel averages a 2 x 2 square.
     source: pixel_image(4, 2, [Int]{0x000000FF, 0x646464FF, 0xFF0000FF, 0xFF0000FF, 0x0A0A0AFF, 0x1E1E1EFF, 0x0000FFFF, 0x0000FFFF})
-    halved: resize(source, 2, 1, .Area, C_TEST_LIMITS) ?? panic("resize: {err:Debug}")
+    halved: resize(source, 2, 1, .Area, C_TEST_LIMITS) !! panic("resize: {err:Debug}")
     assert_eq(image_words(halved), [Int]{2, 1, 0x232323FF, 0x800080FF})
     // 3 x 1 to 2 x 1: the middle pixel is split half to each side, so each
     // destination pixel is two parts its own end and one part the middle.
-    thirds: resize(pixel_image(3, 1, [Int]{0x000000FF, 0x606060FF, 0xC0C0C0FF}), 2, 1, .Area, C_TEST_LIMITS) ?? panic("resize: {err:Debug}")
+    thirds: resize(pixel_image(3, 1, [Int]{0x000000FF, 0x606060FF, 0xC0C0C0FF}), 2, 1, .Area, C_TEST_LIMITS) !! panic("resize: {err:Debug}")
     assert_eq(image_words(thirds), [Int]{2, 1, 0x202020FF, 0xA0A0A0FF})
     // A transparent pixel adds no color, only transparency.
-    faded: resize(pixel_image(2, 1, [Int]{0xFF000000, 0x00FF00FF}), 1, 1, .Area, C_TEST_LIMITS) ?? panic("resize: {err:Debug}")
+    faded: resize(pixel_image(2, 1, [Int]{0xFF000000, 0x00FF00FF}), 1, 1, .Area, C_TEST_LIMITS) !! panic("resize: {err:Debug}")
     assert_eq(image_words(faded), [Int]{1, 1, 0x00FF0080})
     // Upscaling repeats a pixel over the cells it covers.
-    doubled: resize(pixel_image(1, 1, [Int]{0x12345678}), 2, 2, .Area, C_TEST_LIMITS) ?? panic("resize: {err:Debug}")
+    doubled: resize(pixel_image(1, 1, [Int]{0x12345678}), 2, 2, .Area, C_TEST_LIMITS) !! panic("resize: {err:Debug}")
     assert_eq(image_words(doubled), [Int]{2, 2, 0x12345678, 0x12345678, 0x12345678, 0x12345678})
 }
 
 #Test("nearest resize takes the pixel under each center") {
     source: pixel_image(4, 1, [Int]{0x01, 0x02, 0x03, 0x04})
-    assert_eq(image_words(resize(source, 2, 1, .Nearest, C_TEST_LIMITS) ?? panic("resize: {err:Debug}")), [Int]{2, 1, 0x02, 0x04})
-    assert_eq(image_words(resize(source, 8, 1, .Nearest, C_TEST_LIMITS) ?? panic("resize: {err:Debug}")), [Int]{8, 1, 0x01, 0x01, 0x02, 0x02, 0x03, 0x03, 0x04, 0x04})
+    assert_eq(image_words(resize(source, 2, 1, .Nearest, C_TEST_LIMITS) !! panic("resize: {err:Debug}")), [Int]{2, 1, 0x02, 0x04})
+    assert_eq(image_words(resize(source, 8, 1, .Nearest, C_TEST_LIMITS) !! panic("resize: {err:Debug}")), [Int]{8, 1, 0x01, 0x01, 0x02, 0x02, 0x03, 0x03, 0x04, 0x04})
 }
 
 #Test("resize refuses bad sizes and budgets") {

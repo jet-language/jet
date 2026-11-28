@@ -82,15 +82,15 @@ LogicalLine: struct {
 }
 
 read_text: fn(path: String) -[FS]> String DocFlagsError! {
-    files.read(path) ?? return Err(DocFlagsError{message: "cannot read {path}: {err}"})
+    files.read(path) !! return Err(DocFlagsError{message: "cannot read {path}: {err}"})
 }
 
 // A guidance document's text. A file that is not UTF-8 is a fixture kept in
 // another encoding on purpose (the gauntlet's Latin-1 capsule), not guidance,
 // so it reads as empty and documents no flag.
 doc_text: fn(path: String) -[FS]> String DocFlagsError! {
-    bytes: files.read_bytes(path) ?? return Err(DocFlagsError{message: "cannot read {path}: {err}"})
-    String.from_bytes(bytes) ?? ""
+    bytes: files.read_bytes(path) !! return Err(DocFlagsError{message: "cannot read {path}: {err}"})
+    String.from_bytes(bytes) !! ""
 }
 
 // ---- documents ----
@@ -142,13 +142,13 @@ join_path: fn(directory: String, name: String) -> String Never! {
 }
 
 visit_docs: fn(directory: String, found: ^[String]) -[FS]> DocFlagsError! {
-    entries: files.list_dir(if directory == "" -> "." else -> directory) ?? return Err(DocFlagsError{message: "cannot list {directory}: {err}"})
+    entries: files.list_dir(if directory == "" -> "." else -> directory) !! return Err(DocFlagsError{message: "cannot list {directory}: {err}"})
     names: ordered_names(entries.map(fn(entry: DirEntry) { entry.name }))
     loop name in names {
         path: join_path(directory, name)
         if files.is_symlink(path) -> skip
         if files.is_dir(path) {
-            if !SKIP_DIRECTORIES.contains(name) -> visit_docs(path, ^found) ?? return Err(err)
+            if !SKIP_DIRECTORIES.contains(name) -> visit_docs(path, ^found) !! return Err(err)
         } else if files.is_file(path) && is_doc(name) { found.push(path) }
     }
     Ok()
@@ -158,7 +158,7 @@ visit_docs: fn(directory: String, found: ^[String]) -[FS]> DocFlagsError! {
 // collation order, skipping symbolic links and build or tool directories.
 doc_files: fn(base: String) -[FS]> [String] DocFlagsError! {
     ^found: [String]{}
-    visit_docs(base, ^found) ?? return Err(err)
+    visit_docs(base, ^found) !! return Err(err)
     Ok(found)
 }
 
@@ -260,7 +260,7 @@ shell_source_flags: fn(source: String) -> [String] Never! {
 }
 
 source_flags: fn(script_path: String) -[FS]> [String] DocFlagsError! {
-    source: read_text(script_path) ?? return Err(err)
+    source: read_text(script_path) !! return Err(err)
     if script_path.ends_with(".js") || script_path.ends_with(".mjs") || script_path.ends_with(".jet") {
         return Ok(argv_source_flags(source))
     }
@@ -273,7 +273,7 @@ source_flags: fn(script_path: String) -[FS]> [String] DocFlagsError! {
 // ---- documentation policy ----
 
 documentation_policy_errors: fn(path: String, text: String) -> [String] Never! {
-    operational: regex.compile_with(OPERATIONAL_TOPIC, regex.flags(true, false, false)) ?? panic("operational heading pattern: {err}")
+    operational: regex.compile_with(OPERATIONAL_TOPIC, regex.flags(true, false, false)) !! panic("operational heading pattern: {err}")
     ^findings: [String]{}
     ^fence: ""
     loop (index, line) in LINE_BREAK.split(text) {
@@ -304,12 +304,12 @@ documentation_policy_errors: fn(path: String, text: String) -> [String] Never! {
 }
 
 check_documentation_policy: fn() -[FS, IO]> Int DocFlagsError! {
-    ^paths: doc_files("Docs/Spec") ?? return Err(err)
-    loop path in doc_files("Docs/Proposals") ?? return Err(err) -> paths.push(path)
+    ^paths: doc_files("Docs/Spec") !! return Err(err)
+    loop path in doc_files("Docs/Proposals") !! return Err(err) -> paths.push(path)
     paths.push("README.md")
     ^failures: [String]{}
     loop path in paths {
-        text: read_text(path) ?? return Err(err)
+        text: read_text(path) !! return Err(err)
         loop failure in documentation_policy_errors(path, text) -> failures.push(failure)
     }
     loop retired in RETIRED_MIRRORS {
@@ -327,15 +327,15 @@ check_documentation_policy: fn() -[FS, IO]> Int DocFlagsError! {
 
 check_doc_flags: fn() -[FS, IO]> Int DocFlagsError! {
     ^findings: [Finding]{}
-    loop doc in doc_files("") ?? return Err(err) {
-        text: doc_text(doc) ?? return Err(err)
+    loop doc in doc_files("") !! return Err(err) {
+        text: doc_text(doc) !! return Err(err)
         loop finding in documented_flags(doc, text) -> findings.push(finding)
     }
     ^accepted: [String:[String]]{}
     ^errors: [String]{}
     loop finding in findings {
         if accepted.get(finding.script_path) == None {
-            accepted[finding.script_path.copy()] = source_flags(finding.script_path) ?? return Err(err)
+            accepted[finding.script_path.copy()] = source_flags(finding.script_path) !! return Err(err)
         }
         flags: accepted.get(finding.script_path) ?? [String]{}
         if flags.contains(finding.flag) -> skip
@@ -354,12 +354,12 @@ check_doc_flags: fn() -[FS, IO]> Int DocFlagsError! {
 }
 
 agent_doc_flags_main: fn(args: [String]) -[FS, IO]> Int DocFlagsError! {
-    if args.contains("--policy-only") -> return check_documentation_policy()?
-    check_doc_flags()?
+    if args.contains("--policy-only") -> return check_documentation_policy()!
+    check_doc_flags()!
 }
 
 run: fn() {
-    code: agent_doc_flags_main(process.args()) ?? process.fail(1, err.message)
+    code: agent_doc_flags_main(process.args()) !! process.fail(1, err.message)
     if code != 0 -> process.exit(code)
 }
 
@@ -416,14 +416,14 @@ error_lines: fn(errors: [String]) -> String Never! {
 }
 
 #Test("a document that is not UTF-8 reads as empty and documents no flag") {
-    directory: files.tmpdir("agent-doc-flags-") ?? panic("fixture directory: {err}")
+    directory: files.tmpdir("agent-doc-flags-") !! panic("fixture directory: {err}")
     latin1: "{directory}/capsule-latin1.md"
-    files.write_bytes(latin1, [U8]{99, 97, 102, 233, 32, 45, 45, 102, 97, 115, 116}) ?? panic("write {latin1}: {err}")
-    assert_eq(doc_text(latin1) ?? panic("read {latin1}: {err.message}"), "")
+    files.write_bytes(latin1, [U8]{99, 97, 102, 233, 32, 45, 45, 102, 97, 115, 116}) !! panic("write {latin1}: {err}")
+    assert_eq(doc_text(latin1) !! panic("read {latin1}: {err.message}"), "")
     utf8: "{directory}/guide.md"
-    files.write(utf8, "café --fast") ?? panic("write {utf8}: {err}")
-    assert_eq(doc_text(utf8) ?? panic("read {utf8}: {err.message}"), "café --fast")
-    files.remove_all(directory) ?? panic("cleanup: {err}")
+    files.write(utf8, "café --fast") !! panic("write {utf8}: {err}")
+    assert_eq(doc_text(utf8) !! panic("read {utf8}: {err.message}"), "café --fast")
+    files.remove_all(directory) !! panic("cleanup: {err}")
 }
 
 #Test("a Jet script's args.contains dispatch accepts its flags") {

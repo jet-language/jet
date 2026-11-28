@@ -118,7 +118,7 @@ jet_cli_perf_pprof_profile: fn(trace: CanonicalJSON) -> [U8] Never! {
     loop byte in functions -> out.push(byte)
     period_type: jet_cli_perf_pprof_value_type(^strings, "cpu", "nanoseconds")
     interval: jet_cli_perf_sample_us(trace)
-    comment: jet_cli_perf_pprof_string(^strings, "jet perf {trace_id(trace) ?? "trace"}: one location per source line; inclusive samples, allocations and counter events are not carried")
+    comment: jet_cli_perf_pprof_string(^strings, "jet perf {trace_id(trace) !! "trace"}: one location per source line; inclusive samples, allocations and counter events are not carried")
     loop text in strings -> jet_cli_perf_pb_text(^out, 6, text)
     jet_cli_perf_pb_message(^out, 11, period_type)
     if interval == .Val(each) -> jet_cli_perf_pb_int(^out, 12, each * 1000)
@@ -147,7 +147,7 @@ jet_cli_perf_hex16: fn(value: Int) -> String Never! {
 // attributes. Times count from the session's start, since a trace records
 // no wall-clock origin.
 jet_cli_perf_otlp: fn(trace: CanonicalJSON) -> String Never! {
-    id: trace_id(trace) ?? ""
+    id: trace_id(trace) !! ""
     trace_hex: if id.len() >= 32 -> id.slice(0..<32) else -> "00000000000000000000000000000001"
     ^spans: [perf_log.TraceSpan]{}
     ^rows: 0
@@ -235,14 +235,14 @@ jet_cli_perf_import: fn(path: String) -[FS]> JetCLIPerfImport JetCLIReadError! {
     if !path.ends_with(".pb.gz") && !path.ends_with(".pb") && !path.ends_with(".json") {
         return Err(jet_cli_read_error("`jet perf view` reads a {artifact_extension()} trace, a pprof `.pb.gz` or `.pb` profile, or an OTLP/JSON `.json` export"))
     }
-    bytes: perf_files.read_bytes(path) ?? return Err(jet_cli_read_error("cannot read {path}: {jet_cli_io_error_text(err)}"))
+    bytes: perf_files.read_bytes(path) !! return Err(jet_cli_read_error("cannot read {path}: {jet_cli_io_error_text(err)}"))
     if path.ends_with(".json") {
-        text: String.from_bytes(bytes) ?? return Err(jet_cli_read_error("`{path}` is not UTF-8"))
-        return jet_cli_perf_otlp_read(text)?
+        text: String.from_bytes(bytes) !! return Err(jet_cli_read_error("`{path}` is not UTF-8"))
+        return jet_cli_perf_otlp_read(text)!
     }
-    if !perf_gzip.is_gzip(bytes) -> return jet_cli_perf_pprof_read(bytes)?
-    raw: perf_gzip.decompress(bytes) ?? return Err(jet_cli_read_error("`{path}` is not a valid gzip file"))
-    jet_cli_perf_pprof_read(raw)?
+    if !perf_gzip.is_gzip(bytes) -> return jet_cli_perf_pprof_read(bytes)!
+    raw: perf_gzip.decompress(bytes) !! return Err(jet_cli_read_error("`{path}` is not a valid gzip file"))
+    jet_cli_perf_pprof_read(raw)!
 }
 
 // A pprof `profile.proto`: each sample's first value at the innermost line
@@ -284,7 +284,7 @@ jet_cli_perf_pprof_read: fn(bytes: [U8]) -> JetCLIPerfImport JetCLIReadError! {
             4 -> jet_cli_perf_pprof_location(bytes, ^cursor, ^location_function, ^location_line)
             5 -> jet_cli_perf_pprof_function(bytes, ^cursor, ^function_name, ^function_file)
             else -> {
-                strings.push(String.from_bytes(bytes.slice(cursor.at, cursor.end)) ?? return Err(jet_cli_read_error("a pprof string is not UTF-8")))
+                strings.push(String.from_bytes(bytes.slice(cursor.at, cursor.end)) !! return Err(jet_cli_read_error("a pprof string is not UTF-8")))
                 cursor.at = cursor.end
             }
         }
@@ -445,19 +445,19 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
     ^spans: 0
     loop line in text.split("\n") {
         if line.trim() == "" -> skip
-        request: perf_json.parse(line) ?? return Err(jet_cli_read_error("an OTLP/JSON line is not JSON"))
+        request: perf_json.parse(line) !! return Err(jet_cli_read_error("an OTLP/JSON line is not JSON"))
         if jet_cli_perf_optional(request, "resourceSpans") == .Val(resources) {
-            loop resource in jet_cli_perf_array(resources)? {
-                loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeSpans")?)? {
-                    loop span in jet_cli_perf_array(jet_cli_perf_field(scope, "spans")?)? {
+            loop resource in jet_cli_perf_array(resources)! {
+                loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeSpans")!)! {
+                    loop span in jet_cli_perf_array(jet_cli_perf_field(scope, "spans")!)! {
                         spans += 1
                         if timeline.len() >= 16 -> skip
-                        name: jet_cli_perf_text(jet_cli_perf_field(span, "name")?)?
-                        start: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "startTimeUnixNano")?)?
-                        end: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "endTimeUnixNano")?)?
+                        name: jet_cli_perf_text(jet_cli_perf_field(span, "name")!)!
+                        start: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "startTimeUnixNano")!)!
+                        end: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "endTimeUnixNano")!)!
                         ^browser: false
-                        if jet_cli_perf_otlp_attribute(span, "jet.kind")? == .Val(kind) {
-                            browser = jet_cli_perf_text(jet_cli_perf_field(kind, "stringValue")?)? == "browser"
+                        if jet_cli_perf_otlp_attribute(span, "jet.kind")! == .Val(kind) {
+                            browser = jet_cli_perf_text(jet_cli_perf_field(kind, "stringValue")!)! == "browser"
                         }
                         timeline.push(if browser -> "[{start}+{end - start}] {name}" else -> "[{start}..{end}] {name}")
                     }
@@ -465,19 +465,19 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
             }
         }
         if jet_cli_perf_optional(request, "resourceMetrics") == .Val(resources) {
-            loop resource in jet_cli_perf_array(resources)? {
-                loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeMetrics")?)? {
-                    loop metric in jet_cli_perf_array(jet_cli_perf_field(scope, "metrics")?)? {
-                        if jet_cli_perf_text(jet_cli_perf_field(metric, "name")?)? != "jet.profile.samples" {
+            loop resource in jet_cli_perf_array(resources)! {
+                loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeMetrics")!)! {
+                    loop metric in jet_cli_perf_array(jet_cli_perf_field(scope, "metrics")!)! {
+                        if jet_cli_perf_text(jet_cli_perf_field(metric, "name")!)! != "jet.profile.samples" {
                             skip
                         }
-                        sum: jet_cli_perf_field(metric, "sum")?
-                        loop point in jet_cli_perf_array(jet_cli_perf_field(sum, "dataPoints")?)? {
-                            path: jet_cli_perf_otlp_text(point, "code.file.path")?
-                            function: jet_cli_perf_otlp_text(point, "code.function.name")?
-                            at: jet_cli_perf_otlp_attribute(point, "code.line.number") ?? return Err(jet_cli_read_error("a jet.profile.samples point has no code.line.number"))
-                            number: jet_cli_perf_otlp_int(jet_cli_perf_field(at, "intValue")?)?
-                            samples: jet_cli_perf_otlp_int(jet_cli_perf_field(point, "asInt")?)?
+                        sum: jet_cli_perf_field(metric, "sum")!
+                        loop point in jet_cli_perf_array(jet_cli_perf_field(sum, "dataPoints")!)! {
+                            path: jet_cli_perf_otlp_text(point, "code.file.path")!
+                            function: jet_cli_perf_otlp_text(point, "code.function.name")!
+                            at: jet_cli_perf_otlp_attribute(point, "code.line.number") !! return Err(jet_cli_read_error("a jet.profile.samples point has no code.line.number"))
+                            number: jet_cli_perf_otlp_int(jet_cli_perf_field(at, "intValue")!)!
+                            samples: jet_cli_perf_otlp_int(jet_cli_perf_field(point, "asInt")!)!
                             path_at: jet_cli_perf_pprof_string(^names, path)
                             function_at: jet_cli_perf_pprof_string(^names, function)
                             rows.push(JetCLIPerfLineTotal{path: path_at, line: number, function: function_at, samples: samples})
@@ -495,9 +495,9 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
 // The value (an OTLP `AnyValue`) of the attribute `key` of `owner`.
 jet_cli_perf_otlp_attribute: fn(owner: Dyn, key: String) -> Dyn? JetCLIReadError! {
     attributes: jet_cli_perf_optional(owner, "attributes") ?? return Ok(None)
-    loop attribute in jet_cli_perf_array(attributes)? {
-        if jet_cli_perf_text(jet_cli_perf_field(attribute, "key")?)? == key {
-            return Ok(Val(jet_cli_perf_field(attribute, "value")?))
+    loop attribute in jet_cli_perf_array(attributes)! {
+        if jet_cli_perf_text(jet_cli_perf_field(attribute, "key")!)! == key {
+            return Ok(Val(jet_cli_perf_field(attribute, "value")!))
         }
     }
     Ok(None)
@@ -505,14 +505,14 @@ jet_cli_perf_otlp_attribute: fn(owner: Dyn, key: String) -> Dyn? JetCLIReadError
 
 // The text of the string attribute `key` of `owner`.
 jet_cli_perf_otlp_text: fn(owner: Dyn, key: String) -> String JetCLIReadError! {
-    value: jet_cli_perf_otlp_attribute(owner, key) ?? return Err(jet_cli_read_error("a jet.profile.samples point has no {key}"))
-    jet_cli_perf_text(jet_cli_perf_field(value, "stringValue")?)?
+    value: jet_cli_perf_otlp_attribute(owner, key) !! return Err(jet_cli_read_error("a jet.profile.samples point has no {key}"))
+    jet_cli_perf_text(jet_cli_perf_field(value, "stringValue")!)!
 }
 
 // An OTLP integer, which OTLP/JSON writes as a decimal string.
 jet_cli_perf_otlp_int: fn(value: Dyn) -> Int JetCLIReadError! {
     if value == .Text(digits) {
-        return Ok(Int.parse(digits) ?? return Err(jet_cli_read_error("an OTLP integer `{digits}` is not decimal")))
+        return Ok(Int.parse(digits) !! return Err(jet_cli_read_error("an OTLP integer `{digits}` is not decimal")))
     }
     Ok(foundation_json_integer(value) ?? return Err(jet_cli_read_error("an OTLP integer is neither a string nor a number")))
 }

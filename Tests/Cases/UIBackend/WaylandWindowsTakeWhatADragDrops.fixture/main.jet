@@ -99,7 +99,7 @@ fake_text: fn(text: String) -> [U8] {
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
@@ -114,7 +114,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) ?? {
+    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
         if !f.closed -> f.failures.push("send failed: {err}")
         return
     }
@@ -129,7 +129,7 @@ fake_fail: fn(f: ^Fake, message: String) {
 fake_write_all: fn(f: ^Fake, fd: sys.Fd, bytes: [U8]) -[Env]> {
     ^at: 0
     loop at < bytes.len() {
-        wrote: fd.write(bytes[at..<bytes.len()].copy(), WAIT_NS) ?? {
+        wrote: fd.write(bytes[at..<bytes.len()].copy(), WAIT_NS) !! {
             fake_fail(f, "pipe write failed: {err}")
             return
         }
@@ -332,7 +332,7 @@ fake_dispatch: fn(f: ^Fake) -[Env, Net, Time]> {
 
 // Accepts one window and serves it until it disconnects.
 fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept: {err}")
+    stream: net.unix_accept(listener) !! panic("accept: {err}")
     ^f: Fake{
         stream: stream,
         inbox: [U8]{},
@@ -364,7 +364,7 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -373,7 +373,7 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
+        message: net.unix_receive(f.stream, 65536) !! {
             if !f.closed -> f.failures.push("receive failed: {err}")
             return f
         }
@@ -389,7 +389,7 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
 
 // Each drop shows where it fell and its items.
 client: fn() -[Env, IO, Net, Time]> {
-    window: ui.open(width: 200, height: 100, title: "drops") ?? {
+    window: ui.open(width: 200, height: 100, title: "drops") !! {
         print("open failed: {err}")
         return
     }
@@ -416,7 +416,7 @@ client: fn() -[Env, IO, Net, Time]> {
             pixels.push(U8{255})
             count -= 1
         }
-        frame.present(pixels) ?? {
+        frame.present(pixels) !! {
             print("present failed: {err}")
             return
         }
@@ -431,13 +431,13 @@ run: fn() {
         print("WAYLAND_DISPLAY must be an absolute socket path")
         return
     }
-    listener: net.unix_listen(path) ?? {
+    listener: net.unix_listen(path) !! {
         print("listen failed: {err}")
         return
     }
     server: task { fake_serve(listener) }
     client()
-    f: server.join() ?? panic("compositor task failed")
+    f: server.join() !! panic("compositor task failed")
     if f.phase != 3 -> print("FAIL the compositor stopped in phase {f.phase}")
     loop record in f.records -> print(record)
     loop failure in f.failures -> print("FAIL {failure}")

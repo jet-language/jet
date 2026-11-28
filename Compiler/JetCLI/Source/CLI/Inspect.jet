@@ -378,7 +378,7 @@ jet_cli_inspect_decisions: fn(request: JetCLIInspectRequest, color: Bool, json: 
 // run_inspect_live: one securely retained, validated snapshot supplies the text
 // renderer and all identity/shape/decision JSON projections.
 jet_cli_inspect_live: fn(plane: String, pid: Int, color: Bool, json: Bool) -[FS, Env, Time]> JetCLIPlan Never! {
-    snapshot: jet_cli_live_read(pid) ?? return jet_cli_inspect_b_report("E2105", err.message, jet_cli_why("E2105"), jet_cli_inspect_live_fix(plane, pid), color, json, JET_DRIVER_EXIT_USER_ERROR)
+    snapshot: jet_cli_live_read(pid) !! return jet_cli_inspect_b_report("E2105", err.message, jet_cli_why("E2105"), jet_cli_inspect_live_fix(plane, pid), color, json, JET_DRIVER_EXIT_USER_ERROR)
     jet_cli_done(jet_cli_inspect_live_view(snapshot, plane, json), "", JET_DRIVER_EXIT_OK)
 }
 
@@ -386,12 +386,12 @@ jet_cli_inspect_live: fn(plane: String, pid: Int, color: Bool, json: Bool) -[FS,
 // for as long as the program publishes one. A first read that fails is the
 // refusal; a later one ends the watch, because the program has stopped.
 jet_cli_inspect_live_watch: fn(pid: Int, color: Bool, json: Bool) -[FS, Env, Time, IO]> JetCLIPlan Never! {
-    first: jet_cli_live_read(pid) ?? return jet_cli_inspect_b_report("E2105", err.message, jet_cli_why("E2105"), jet_cli_inspect_live_fix("live", pid), color, json, JET_DRIVER_EXIT_USER_ERROR)
+    first: jet_cli_live_read(pid) !! return jet_cli_inspect_b_report("E2105", err.message, jet_cli_why("E2105"), jet_cli_inspect_live_fix("live", pid), color, json, JET_DRIVER_EXIT_USER_ERROR)
     jet_cli_write_output(JetDriverVerbOutput{stdout: jet_cli_inspect_live_view(first, "live", json), stderr: "", exit_code: JET_DRIVER_EXIT_OK})
     separator: if json -> "" else -> "\n"
     loop {
         cli_time.sleep(1000ms)
-        snapshot: jet_cli_live_read(pid) ?? return jet_cli_done("", "jet inspect live: stopped watching process {pid}: {err.message}\n", JET_DRIVER_EXIT_OK)
+        snapshot: jet_cli_live_read(pid) !! return jet_cli_done("", "jet inspect live: stopped watching process {pid}: {err.message}\n", JET_DRIVER_EXIT_OK)
         jet_cli_write_output(JetDriverVerbOutput{stdout: "{separator}{jet_cli_inspect_live_view(snapshot, "live", json)}", stderr: "", exit_code: JET_DRIVER_EXIT_OK})
     }
 }
@@ -533,14 +533,14 @@ jet_cli_inspect_absolute: fn(path: String) -[FS, Env]> String Never! {
     // copy: `path` stays with the caller (`path` is a read parameter: no move out of it, E0201) and
     // the new value owns its own.
     if path.starts_with("/") -> return path.copy()
-    cwd: cli_files.cwd() ?? "."
+    cwd: cli_files.cwd() !! "."
     "{cwd}/{path}"
 }
 
 // `find_package_root_checked` over `package.jet` manifests: the canonical
 // directory at or above `start` that holds one.
 jet_cli_inspect_package_root: fn(start: String) -[FS, Env]> String? Never! {
-    directory: cli_files.realpath(start) ?? return None
+    directory: cli_files.realpath(start) !! return None
     jet_cli_manifest_root(directory)
 }
 
@@ -555,7 +555,7 @@ jet_cli_inspect_require_root: fn(start: String, hint: String, color: Bool) -[FS,
 // `inspect_entry_path`: a file target as typed; a package directory, or the
 // working directory's package for every other scope, through its project entry.
 jet_cli_inspect_entry: fn(scope: JetCLIInspectScope, plane: String, color: Bool) -[FS, Env]> JetCLIInspectEntry Never! {
-    ^start: cli_files.cwd() ?? "."
+    ^start: cli_files.cwd() !! "."
     ^hint: "error: no package.jet found — run inspect inside a project"
     if scope == .Target(target) {
         if !cli_files.is_dir(target) -> return JetCLIInspectEntry.File{path: target, notice: ""}
@@ -783,14 +783,14 @@ jet_cli_inspect_coverage: fn(json: Bool, color: Bool) -[FS, Env]> JetCLIPlan Nev
         .Invalid(message) -> return JetCLIPlan.Done{output: jet_cli_ice("registered diagnostic coverage rows must be valid: {message}")}
         .Facts(found) -> facts = found
     }
-    toolchain: if jet_cli_toolchain_root(cli_files.cwd() ?? ".") == {
+    toolchain: if jet_cli_toolchain_root(cli_files.cwd() !! ".") == {
         .Found(root) -> root
         .Missing(what, fix) -> {
             return jet_cli_fail("E2105", what, jet_cli_why("E2105"), fix, color, JET_DRIVER_EXIT_USER_ERROR)
         }
     }
     baseline_path: "{toolchain}/Tests/diagnostics_coverage_baseline.txt"
-    text: cli_files.read(baseline_path) ?? return jet_cli_fail("E2105", "can't read the diagnostic coverage baseline `{baseline_path}`", jet_cli_why("E2105"), "set `{JET_CLI_TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, the directory that holds `tests/`", color, JET_DRIVER_EXIT_USER_ERROR)
+    text: cli_files.read(baseline_path) !! return jet_cli_fail("E2105", "can't read the diagnostic coverage baseline `{baseline_path}`", jet_cli_why("E2105"), "set `{JET_CLI_TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, the directory that holds `tests/`", color, JET_DRIVER_EXIT_USER_ERROR)
     ^baseline: [JetCLICoverageBaselineRow]{}
     if jet_cli_coverage_baseline(text) == {
         .Invalid(message) -> return JetCLIPlan.Done{output: jet_cli_ice("the checked-in diagnostic coverage baseline must parse: {message}")}
@@ -881,12 +881,12 @@ jet_cli_inspect_compiler_error: fn(operation: String, file: String, message: Str
 
 // Can `file` be read as UTF-8 text / as bytes?
 jet_cli_inspect_reads: fn(file: String) -[FS]> Bool Never! {
-    text: cli_files.read(file) ?? return false
+    text: cli_files.read(file) !! return false
     text.len() >= 0
 }
 
 jet_cli_inspect_reads_bytes: fn(file: String) -[FS]> Bool Never! {
-    bytes: cli_files.read_bytes(file) ?? return false
+    bytes: cli_files.read_bytes(file) !! return false
     bytes.len() >= 0
 }
 
@@ -915,9 +915,9 @@ jet_cli_inspect_compiler: fn(args: [String], _color: Bool) -[FS, Env, Exec, IO, 
         return jet_cli_inspect_compiler_error(operation, file, "could not read compiler input: stream did not contain valid UTF-8")
     }
     if operation == "check" {
-        return JetCLIPlan.Done{output: jet_cli_inspect_compiler_check(file, cli_files.read(file) ?? "")}
+        return JetCLIPlan.Done{output: jet_cli_inspect_compiler_check(file, cli_files.read(file) !! "")}
     }
-    source: cli_files.read(file) ?? ""
+    source: cli_files.read(file) !! ""
     // `compiler_json` names source-map `source_map` in both the action and the
     // payload.
     name: if operation == "source-map" -> "source_map" else -> operation
@@ -1143,7 +1143,7 @@ jet_cli_compiler_lexed: fn(file: String, source: String) -> JetCLIStatusValue Ne
         end: token.span.end
         ^text: ""
         if start < end && end <= bytes.len() {
-            text = String.from_bytes(bytes[start..end - 1]) ?? ""
+            text = String.from_bytes(bytes[start..end - 1]) !! ""
         }
         ^kind: ""
         if token.kind >= 0 && token.kind < JET_CLI_TOKEN_KIND_NAMES.len() {
@@ -1689,7 +1689,7 @@ jet_cli_replay_parent_problem: fn(path: String) -[FS]> String? Never! {
         if part == "" || part == "." -> skip
         if part == ".." -> return Val("replay artifact parent contains an unsafe component")
         current = "{current}/{part}"
-        stat: cli_files.stat(current) ?? return Val("could not inspect replay artifact parent `{current}`: {err}")
+        stat: cli_files.stat(current) !! return Val("could not inspect replay artifact parent `{current}`: {err}")
         if stat.is_symlink -> return Val("replay artifact parent is a symlink: {current}")
         if !stat.is_dir -> return Val("replay artifact parent is not a directory: {current}")
     }
@@ -1704,8 +1704,8 @@ jet_cli_inspect_replay_host: fn(job: JetCLIInspectJob) -> JetDriverVerbOutput {
     artifact: job.subject ?? ""
     identity_what: "replay semantic identity could not be established"
     identity_fix: "replay the matching readable project file"
-    ^_: cli_files.read_bytes(job.file) ?? return jet_cli_replay_fail(job, "E3621", identity_what, "could not read `{job.file}`: {err}", identity_fix, JET_DRIVER_EXIT_USER_ERROR)
-    cwd: cli_files.cwd() ?? return jet_cli_replay_fail(job, "E3621", identity_what, "could not resolve the project root: {err}", identity_fix, JET_DRIVER_EXIT_USER_ERROR)
+    ^_: cli_files.read_bytes(job.file) !! return jet_cli_replay_fail(job, "E3621", identity_what, "could not read `{job.file}`: {err}", identity_fix, JET_DRIVER_EXIT_USER_ERROR)
+    cwd: cli_files.cwd() !! return jet_cli_replay_fail(job, "E3621", identity_what, "could not resolve the project root: {err}", identity_fix, JET_DRIVER_EXIT_USER_ERROR)
     absolute: if job.file.starts_with("/") -> job.file else -> jet_cli_entry_join(cwd, job.file)
     prefix: if cwd.ends_with("/") -> cwd else -> "{cwd}/"
     if absolute != cwd && !absolute.starts_with(prefix) {
@@ -1720,7 +1720,7 @@ jet_cli_inspect_replay_host: fn(job: JetCLIInspectJob) -> JetDriverVerbOutput {
         return jet_cli_replay_fail(job, "E3621", identity_what, "entry identity must be a clean project-relative path", identity_fix, JET_DRIVER_EXIT_USER_ERROR)
     }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    compiled: jet_cli_compile_file(job.file, job.color, job.threads, JetDriverCompileMode.Program)?
+    compiled: jet_cli_compile_file(job.file, job.color, job.threads, JetDriverCompileMode.Program)!
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -1763,7 +1763,7 @@ jet_cli_inspect_replay_artifact: fn(job: JetCLIInspectJob, artifact: String, abs
     if jet_cli_replay_parent_problem(resolved) == .Val(problem) {
         return jet_cli_replay_fail(job, "E3622", unavailable, problem, recapture, JET_DRIVER_EXIT_USER_ERROR)
     }
-    stat: cli_files.stat(resolved) ?? return jet_cli_replay_fail(job, "E3622", unavailable, "could not inspect `{path}`: {err}", recapture, JET_DRIVER_EXIT_USER_ERROR)
+    stat: cli_files.stat(resolved) !! return jet_cli_replay_fail(job, "E3622", unavailable, "could not inspect `{path}`: {err}", recapture, JET_DRIVER_EXIT_USER_ERROR)
     if stat.is_symlink || !stat.is_file {
         return jet_cli_replay_fail(job, "E3622", unavailable, "replay artifact is not a regular file: {path}", recapture, JET_DRIVER_EXIT_USER_ERROR)
     }
@@ -1775,7 +1775,7 @@ jet_cli_inspect_replay_artifact: fn(job: JetCLIInspectJob, artifact: String, abs
 // the checked program. Resolution's notices go out first. Unannotated
 // because the compile verbs are (Request.jet `jet_cli_compile_file`).
 jet_cli_inspect_host: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDriverVerbOutput {
-    jet_cli_inspect_noticed(job.notice, jet_cli_inspect_run_job(job, finish)?)
+    jet_cli_inspect_noticed(job.notice, jet_cli_inspect_run_job(job, finish)!)
 }
 
 // A job's output behind resolution's notices.
@@ -1792,41 +1792,41 @@ jet_cli_inspect_finish: fn(job: JetCLIInspectJob, output: ^^JetDriverVerbOutput)
 }
 
 jet_cli_inspect_run_job: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDriverVerbOutput {
-    if job.action == "replay" -> return jet_cli_inspect_replay_host(job)?
-    if job.action == "provenance" -> return jet_cli_inspect_provenance_host(job)?
+    if job.action == "replay" -> return jet_cli_inspect_replay_host(job)!
+    if job.action == "provenance" -> return jet_cli_inspect_provenance_host(job)!
     // The structural audit and the semantic blame check their own revisions.
     if job.action == "semindex-audit" {
-        return jet_cli_semindex_audit(job.subject ?? "", job.file, job.color, job.json)?
+        return jet_cli_semindex_audit(job.subject ?? "", job.file, job.color, job.json)!
     }
     if job.action == "semindex-blame" {
-        return jet_cli_semindex_blame(job.file, job.color, job.json)?
+        return jet_cli_semindex_blame(job.file, job.color, job.json)!
     }
     // Structure prints any retained partial facts ahead of failing diagnostics,
     // so it skips the generic check preflight below.
     if job.action == "structure" {
-        return jet_cli_structure_host(job.file, job.color, job.json, job.threads, job.notice)?
+        return jet_cli_structure_host(job.file, job.color, job.json, job.threads, job.notice)!
     }
     if !cli_files.is_file(job.file) {
         missing: diagnostic_from_registry("E0603", None, "can't find the file `{jet_cli_inspect_absolute(job.file)}`", "a named `.jet` source path must point at an existing file", "check the spelling, or create the missing file")
         return jet_cli_inspect_check_failed(job, "", [Diagnostic]{missing})
     }
-    source: cli_files.read(job.file) ?? ""
-    if job.action == "decisions" -> return jet_cli_inspect_decisions_host(job, source)?
-    if job.action == "memory" -> return jet_cli_inspect_memory_host(job, source)?
-    if job.action == "choices" -> return jet_cli_inspect_choices_host(job, source)?
-    if job.action == "facts" -> return jet_cli_inspect_facts_host(job, source)?
-    if job.action == "footprint" -> return jet_cli_inspect_footprint_host(job, source)?
+    source: cli_files.read(job.file) !! ""
+    if job.action == "decisions" -> return jet_cli_inspect_decisions_host(job, source)!
+    if job.action == "memory" -> return jet_cli_inspect_memory_host(job, source)!
+    if job.action == "choices" -> return jet_cli_inspect_choices_host(job, source)!
+    if job.action == "facts" -> return jet_cli_inspect_facts_host(job, source)!
+    if job.action == "footprint" -> return jet_cli_inspect_footprint_host(job, source)!
     if job.action == "explain-cost" {
-        return jet_cli_explain_cost(job.file, source, job.color, job.json, job.threads)?
+        return jet_cli_explain_cost(job.file, source, job.color, job.json, job.threads)!
     }
     if job.action == "graph" || job.action == "query" || job.action == "explain-build" {
-        return jet_cli_inspect_checked_build_host(job)?
+        return jet_cli_inspect_checked_build_host(job)!
     }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     semantic: job.action == "rights" || job.action == "preview" || job.action == "impact" || job.action == "shapes" || job.action == "exports" || job.action == "expand" || job.action == "web-graph" || job.action == "routes" || job.action == "explain-effects" || job.action == "explain-derivation"
     mode: if semantic -> JetDriverCompileMode.Doc else -> JetDriverCompileMode.Program
     watch: cli_time.start()
-    compiled: jet_cli_compile_entry(job.file, job.color, job.threads, mode, None, None, target_machine: job.target_machine)?
+    compiled: jet_cli_compile_entry(job.file, job.color, job.threads, mode, None, None, target_machine: job.target_machine)!
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -1899,18 +1899,18 @@ jet_cli_inspect_checked_build_host: fn(job: JetCLIInspectJob) -> JetDriverVerbOu
                     }
                 }
                 root: workspace ?? return jet_cli_ice("the selected build entry has no authenticated source root")
-                program: jet_cli_build_record_program_at(snapshot.entry_path, root, cli_files.cwd() ?? return jet_cli_ice("could not read the build host working directory"))
-                store: ArtifactStore.from_env() ?? return jet_cli_execute(jet_cli_inspect_b_report("E2104", "can't open authenticated build execution-node evidence", "{err}", "check the machine-wide artifact store configuration and permissions", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR))?
+                program: jet_cli_build_record_program_at(snapshot.entry_path, root, cli_files.cwd() !! return jet_cli_ice("could not read the build host working directory"))
+                store: ArtifactStore.from_env() !! return jet_cli_execute(jet_cli_inspect_b_report("E2104", "can't open authenticated build execution-node evidence", "{err}", "check the machine-wide artifact store configuration and permissions", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR))!
                 record: if store.last_build_record(root, program) == {
                     .Val(value) -> Val(value)
                     .None -> None
                     .Err(error) -> {
-                        return jet_cli_execute(jet_cli_inspect_b_report("E2104", "can't read authenticated build execution-node evidence", "{error}", "check the selected workspace last-run pointer and artifact store", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR))?
+                        return jet_cli_execute(jet_cli_inspect_b_report("E2104", "can't read authenticated build execution-node evidence", "{error}", "check the selected workspace last-run pointer and artifact store", job.color, job.json, JET_DRIVER_EXIT_USER_ERROR))!
                     }
                 }
-                return jet_cli_build_nodes_host(request, ^scope, job.file, program, record, job.json, job.color, job.verbose)?
+                return jet_cli_build_nodes_host(request, ^scope, job.file, program, record, job.json, job.color, job.verbose)!
             }
-            jet_cli_build_host(request, ^scope, job.file, job.subject, job.json, job.color, job.verbose)?
+            jet_cli_build_host(request, ^scope, job.file, job.subject, job.json, job.color, job.verbose)!
         }
     }
 }

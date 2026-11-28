@@ -9,8 +9,8 @@ impl PackageFacts {
     // are left unchanged.
     compose: fn(^self, configs: [ConfigFacts]) ComposeError! {
         ^candidate: self
-        loop config in configs -> pkg_merge_config(^candidate, config)?
-        candidate.validate_defaults()?
+        loop config in configs -> pkg_merge_config(^candidate, config)!
+        candidate.validate_defaults()!
         self = candidate
     }
 
@@ -19,7 +19,7 @@ impl PackageFacts {
     validate_defaults: fn(self) ComposeError! {
         loop intent in pkg_manifest_sorted(self.defaults.keys().to_list()) {
             output_name: self.defaults[intent]
-            pkg_validate_intent(intent)?
+            pkg_validate_intent(intent)!
             if intent == "test" && self.test_profile(output_name) != None {
                 if self.outputs.has_key(output_name) {
                     return Err(ComposeError.Conflict{field: "defaults.test", left_origin: self.origin, right_origin: self.origin, left: output_name, right: "names both a test profile and an output; rename one"})
@@ -41,8 +41,8 @@ impl PackageFacts {
     // Select one compatible output: explicit, then legacy, then the sole
     // compatible output, then the checked `defaults:` entry.
     select_output: fn(self, intent: String, explicit: String?, legacy: String?) -> OutputFact ComposeError! {
-        self.validate_defaults()?
-        pkg_validate_intent(intent)?
+        self.validate_defaults()!
+        pkg_validate_intent(intent)!
         ^selected: explicit ?? (legacy ?? "")
         if explicit == None && legacy == None {
             ^compatible: [String]{}
@@ -113,14 +113,14 @@ pkg_validate_intent: fn(intent: String) ComposeError! {
 // Merge one Config contribution into the root facts.
 pkg_merge_config: fn(root: ^PackageFacts, config: ConfigFacts) ComposeError! {
     fallback: root.origin
-    root.version = pkg_merge_optional_field(root.version, config.version, "version", fallback, config.origin, ^root.provenance)?
-    root.source = pkg_merge_optional_field(root.source, config.source, "source", fallback, config.origin, ^root.provenance)?
-    pkg_merge_dep_map(^root.deps, config.deps, "deps", fallback, config.origin, ^root.provenance)?
-    pkg_merge_dep_settings(^root.dep_settings, config.dep_settings, fallback, config.origin, ^root.provenance)?
-    pkg_merge_services(^root.services, config.services, "services", fallback, config.origin, ^root.provenance)?
-    pkg_merge_outputs(^root.outputs, config.outputs, "outputs", fallback, config.origin, ^root.provenance)?
-    pkg_merge_environments(^root.environments, config.environments, "environments", fallback, config.origin, ^root.provenance)?
-    pkg_merge_string_map(^root.defaults, config.defaults, "defaults", fallback, config.origin, ^root.provenance)?
+    root.version = pkg_merge_optional_field(root.version, config.version, "version", fallback, config.origin, ^root.provenance)!
+    root.source = pkg_merge_optional_field(root.source, config.source, "source", fallback, config.origin, ^root.provenance)!
+    pkg_merge_dep_map(^root.deps, config.deps, "deps", fallback, config.origin, ^root.provenance)!
+    pkg_merge_dep_settings(^root.dep_settings, config.dep_settings, fallback, config.origin, ^root.provenance)!
+    pkg_merge_services(^root.services, config.services, "services", fallback, config.origin, ^root.provenance)!
+    pkg_merge_outputs(^root.outputs, config.outputs, "outputs", fallback, config.origin, ^root.provenance)!
+    pkg_merge_environments(^root.environments, config.environments, "environments", fallback, config.origin, ^root.provenance)!
+    pkg_merge_string_map(^root.defaults, config.defaults, "defaults", fallback, config.origin, ^root.provenance)!
 }
 
 // Record provenance for one declared top-level field and its keyed children.
@@ -239,7 +239,7 @@ pkg_merge_services: fn(current: ^[String:ServiceFact], incoming: [String:Service
         if current.get(key) == {
             .Val(existing) -> {
                 ^merged: existing
-                pkg_merge_service_fact(^merged, incoming[key], path, fallback, origin, ^provenance)?
+                pkg_merge_service_fact(^merged, incoming[key], path, fallback, origin, ^provenance)!
                 current[key] = merged
             }
             .None -> {
@@ -251,7 +251,7 @@ pkg_merge_services: fn(current: ^[String:ServiceFact], incoming: [String:Service
 }
 
 pkg_merge_service_fact: fn(current: ^ServiceFact, incoming: ServiceFact, path: String, fallback: String, origin: String, provenance: ^[String:[String]]) ComposeError! {
-    pkg_merge_string_fields(^current.fields, incoming.fields, path, fallback, origin, ^provenance)?
+    pkg_merge_string_fields(^current.fields, incoming.fields, path, fallback, origin, ^provenance)!
     if incoming.fields.has_key("enable") -> current.enable = incoming.enable
     if incoming.fields.has_key("ports") -> current.ports = incoming.ports
     if incoming.fields.has_key("ready") -> current.ready = incoming.ready
@@ -270,8 +270,8 @@ pkg_merge_outputs: fn(current: ^[String:OutputFact], incoming: [String:OutputFac
             return Err(ComposeError.Conflict{field: "{path}.kind", left_origin: pkg_provenance_origin(provenance, "{path}.kind", fallback), right_origin: origin, left: existing.kind.debug_name(), right: incoming[key].kind.debug_name()})
         }
         ^merged: existing
-        pkg_merge_output_fields(^merged.fields, incoming[key].fields, path, fallback, origin, ^provenance)?
-        merged.payload = pkg_merge_output_payload(merged.payload, incoming[key].payload, path, fallback, origin, ^provenance)?
+        pkg_merge_output_fields(^merged.fields, incoming[key].fields, path, fallback, origin, ^provenance)!
+        merged.payload = pkg_merge_output_payload(merged.payload, incoming[key].payload, path, fallback, origin, ^provenance)!
         merged.name = if merged.fields.get("name") == {
             .Val(raw) -> pkg_scalar(raw)
             .None -> key
@@ -317,7 +317,7 @@ pkg_merge_output_payload: fn(current: OutputPayload, incoming: OutputPayload, pa
         loop key in pkg_manifest_sorted(incoming_fields.keys().to_list()) {
             field: "{path}.{key}"
             merged[key] = if merged.get(key) == {
-                .Val(existing) -> pkg_merge_output_payload(existing, incoming_fields[key], field, fallback, origin, ^provenance)?
+                .Val(existing) -> pkg_merge_output_payload(existing, incoming_fields[key], field, fallback, origin, ^provenance)!
                 .None -> incoming_fields[key]
             }
             pkg_record_provenance(^provenance, field, origin)
@@ -355,17 +355,17 @@ pkg_merge_environments: fn(current: ^[String:EnvironmentFact], incoming: [String
                 else -> scalar_fields[name] = incoming[key].fields[name]
             }
         }
-        pkg_merge_string_fields(^merged.fields, scalar_fields, path, fallback, origin, ^provenance)?
+        pkg_merge_string_fields(^merged.fields, scalar_fields, path, fallback, origin, ^provenance)!
         if incoming[key].fields.get("name") == .Val(name) {
-            pkg_merge_string_fields(^merged.fields, [String:String]{"name": name}, path, fallback, origin, ^provenance)?
+            pkg_merge_string_fields(^merged.fields, [String:String]{"name": name}, path, fallback, origin, ^provenance)!
         }
         loop tool in incoming[key].tools {
             if !merged.tools.contains(tool) -> merged.tools.push(tool.copy())
         }
         merged.tools = pkg_manifest_sorted(merged.tools)
         pkg_record_provenance(^provenance, "{path}.tools", origin)
-        pkg_merge_string_map(^merged.secrets, incoming[key].secrets, "{path}.secrets", fallback, origin, ^provenance)?
-        pkg_merge_services(^merged.services, incoming[key].services, "{path}.services", fallback, origin, ^provenance)?
+        pkg_merge_string_map(^merged.secrets, incoming[key].secrets, "{path}.secrets", fallback, origin, ^provenance)!
+        pkg_merge_services(^merged.services, incoming[key].services, "{path}.services", fallback, origin, ^provenance)!
         merged.name = if merged.fields.get("name") == {
             .Val(raw) -> pkg_scalar(raw)
             .None -> key

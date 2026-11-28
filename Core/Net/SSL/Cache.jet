@@ -75,9 +75,9 @@ ssl_cache_find_entry: fn(cache: SSLCacheContext, session_id: [U8]) -> Int ssldef
 /// The session stored under `session_id` (mbedtls_ssl_cache_get):
 /// CacheEntryNotFound when there is none or it has expired.
 ssl_cache_get: fn(cache: SSLCacheContext, session_id: [U8]) -> ssldefs.SSLSession ssldefs.SSLError! {
-    i: ssl_cache_find_entry(cache, session_id) ?? return Err(err)
+    i: ssl_cache_find_entry(cache, session_id) !! return Err(err)
     ^session: ssldefs.SSLSession{}
-    sslser.ssl_session_load(^session, cache.chain[i].session) ?? return Err(err)
+    sslser.ssl_session_load(^session, cache.chain[i].session) !! return Err(err)
     Ok(session)
 }
 
@@ -141,8 +141,8 @@ ssl_cache_pick_writing_slot: fn(cache: ^SSLCacheContext, session_id: [U8]) -> In
 /// BadInputData for an ID past 32 bytes, which leaves its entry empty as
 /// C does.
 ssl_cache_set: fn(cache: ^SSLCacheContext, session_id: [U8], session: ssldefs.SSLSession) ssldefs.SSLError! {
-    i: ssl_cache_pick_writing_slot(^cache, session_id) ?? return Err(err)
-    ^serialized: sslser.ssl_session_save(session) ?? return Err(err)
+    i: ssl_cache_pick_writing_slot(^cache, session_id) !! return Err(err)
+    ^serialized: sslser.ssl_session_save(session) !! return Err(err)
     if session_id.len() > SSL_CACHE_SESSION_ID_LEN {
         ssldefs.ssl_wipe(^serialized)
         return Err(.BadInputData)
@@ -184,23 +184,23 @@ ssl_cache_free: fn(cache: ^SSLCacheContext) Never! {
 
 ssl_cache_get_locked: fn(cache: Shared<SSLCacheContext>, session_id: [U8]) -> ssldefs.SSLSession ssldefs.SSLError! {
     guard: cache.guard_edit()
-    ssl_cache_get(guard.value, session_id)?
+    ssl_cache_get(guard.value, session_id)!
 }
 
 ssl_cache_set_locked: fn(cache: Shared<SSLCacheContext>, session_id: [U8], session: ssldefs.SSLSession) -> Bool ssldefs.SSLError! {
     ^guard: cache.guard_edit()
-    ssl_cache_set(^guard.value, session_id, session) ?? return Err(err)
+    ssl_cache_set(^guard.value, session_id, session) !! return Err(err)
     Ok(true)
 }
 
 /// The configuration's cache lookup over a shared cache: C's
 /// mbedtls_ssl_cache_get with the cache as p_cache.
 ssl_cache_get_cb: fn(cache: Shared<SSLCacheContext>) -> ssldefs.SSLCacheGet Never! {
-    ssldefs.SSLCacheGet{call: fn(session_id: [U8]) { ssl_cache_get_locked(cache, session_id)? }}
+    ssldefs.SSLCacheGet{call: fn(session_id: [U8]) { ssl_cache_get_locked(cache, session_id)! }}
 }
 
 /// The configuration's cache store over a shared cache: C's
 /// mbedtls_ssl_cache_set with the cache as p_cache; true once stored.
 ssl_cache_set_cb: fn(cache: Shared<SSLCacheContext>) -> ssldefs.SSLCacheSet Never! {
-    ssldefs.SSLCacheSet{call: fn(session_id: [U8], session: ssldefs.SSLSession) { ssl_cache_set_locked(cache, session_id, session)? }}
+    ssldefs.SSLCacheSet{call: fn(session_id: [U8], session: ssldefs.SSLSession) { ssl_cache_set_locked(cache, session_id, session)! }}
 }

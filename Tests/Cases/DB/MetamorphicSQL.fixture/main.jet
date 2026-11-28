@@ -97,15 +97,15 @@ load_dataset: fn(store: db.Store, data: Dataset, with_index: Bool) -[DB]> db.DBE
         ddl.push(SQL{CREATE INDEX idx_items_cat_score ON items (cat, score)})
         ddl.push(SQL{CREATE INDEX idx_tags_item ON tags (item_id)})
     }
-    _: db.migrate(store.all_rows(), "meta-v1", ddl) ?? return Err(err)
+    _: db.migrate(store.all_rows(), "meta-v1", ddl) !! return Err(err)
     loop item in data.items {
         cat_val: if item.cat == .Val(s) -> db.DBValue.Text(s.copy()) else -> db.DBValue.Null
         score_val: if item.score == .Val(n) -> db.DBValue.Int(n) else -> db.DBValue.Null
         active_val: if item.active == .Val(n) -> db.DBValue.Int(n) else -> db.DBValue.Null
-        _: store.execute(SQL{INSERT INTO items (id, cat, score, active) VALUES ({item.id}, {cat_val}, {score_val}, {active_val})}) ?? return Err(err)
+        _: store.execute(SQL{INSERT INTO items (id, cat, score, active) VALUES ({item.id}, {cat_val}, {score_val}, {active_val})}) !! return Err(err)
     }
     loop tag in data.tags {
-        _: store.execute(SQL{INSERT INTO tags (id, item_id, label) VALUES ({tag.id}, {tag.item_id}, {tag.label})}) ?? return Err(err)
+        _: store.execute(SQL{INSERT INTO tags (id, item_id, label) VALUES ({tag.id}, {tag.item_id}, {tag.label})}) !! return Err(err)
     }
     Ok()
 }
@@ -118,15 +118,15 @@ raw_sql: fn(text: String, reason: String) -> db.SQL db.DBError! {
 
 eval_dataset_sql: fn(data: Dataset, sql_text: String, cols: [String], with_index: Bool) -[DB]> Dyn db.DBError! {
     store: db.open_memory()
-    load_dataset(store, data, with_index) ?? {
+    load_dataset(store, data, with_index) !! {
         _: store.close()
         return Err(err)
     }
-    stmt: raw_sql(sql_text, "metamorphic generated query") ?? {
+    stmt: raw_sql(sql_text, "metamorphic generated query") !! {
         _: store.close()
         return Err(err)
     }
-    rows: store.query(stmt) ?? {
+    rows: store.query(stmt) !! {
         _: store.close()
         return Err(err)
     }
@@ -170,8 +170,8 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
                 if j != i -> cand.push(best[j].copy())
             }
             ds: Dataset{items: cand.copy(), tags: [TagRow]{}}
-            r_val: eval_dataset_sql(ds, ref_sql, cols, false) ?? return Err(err)
-            w_val: eval_dataset_sql(ds, wrong_sql, cols, false) ?? return Err(err)
+            r_val: eval_dataset_sql(ds, ref_sql, cols, false) !! return Err(err)
+            w_val: eval_dataset_sql(ds, wrong_sql, cols, false) !! return Err(err)
             if !r_val.equal_unordered(w_val) {
                 best = cand
                 changed = true
@@ -195,7 +195,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT id, score FROM items WHERE NOT (score IS NULL OR score < 10 OR active != 1) AND active IS NOT NULL ORDER BY id",
         [String]{"id", "score"},
         false,
-    ) ?? panic("pair 1: {err}")
+    ) !! panic("pair 1: {err}")
     assert(testing.assert_equal(p1))
     assert_eq(p1.status, "matched")
     assert_eq(p1.first_difference, -1)
@@ -207,7 +207,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT id, cat FROM items WHERE cat = 'a' OR cat = 'b' ORDER BY id",
         [String]{"id", "cat"},
         false,
-    ) ?? panic("pair 2: {err}")
+    ) !! panic("pair 2: {err}")
     assert(testing.assert_equal(p2))
 
     // Pair 3: BETWEEN vs explicit lower/upper bounds.
@@ -217,7 +217,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT id, score FROM items WHERE score >= -5 AND score <= 25 ORDER BY id",
         [String]{"id", "score"},
         false,
-    ) ?? panic("pair 3: {err}")
+    ) !! panic("pair 3: {err}")
     assert(testing.assert_equal(p3))
 
     // Pair 4: DISTINCT INNER JOIN vs EXISTS semi-join.
@@ -227,7 +227,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT items.id, items.cat FROM items WHERE EXISTS (SELECT 1 FROM tags WHERE tags.item_id = items.id) ORDER BY items.id",
         [String]{"id", "cat"},
         false,
-    ) ?? panic("pair 4: {err}")
+    ) !! panic("pair 4: {err}")
     assert(testing.assert_equal(p4))
 
     // Pair 5: Aggregate partition conservation (score >= 0 + score < 0 + score IS NULL == COUNT(*)).
@@ -237,7 +237,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT (SELECT COUNT(*) FROM items WHERE score >= 0) + (SELECT COUNT(*) FROM items WHERE score < 0) + (SELECT COUNT(*) FROM items WHERE score IS NULL) AS n",
         [String]{"n"},
         false,
-    ) ?? panic("pair 5: {err}")
+    ) !! panic("pair 5: {err}")
     assert(testing.assert_equal(p5))
 
     // Pair 6: DISTINCT vs GROUP BY.
@@ -247,7 +247,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT cat FROM items GROUP BY cat ORDER BY cat",
         [String]{"cat"},
         false,
-    ) ?? panic("pair 6: {err}")
+    ) !! panic("pair 6: {err}")
     assert(testing.assert_equal(p6))
 
     // Pair 7: Index invariance (unindexed scan vs indexed scan).
@@ -257,14 +257,14 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT id, cat, score FROM items WHERE cat = 'a' AND score >= 0 ORDER BY score DESC, id ASC",
         [String]{"id", "cat", "score"},
         true,
-    ) ?? panic("pair 7: {err}")
+    ) !! panic("pair 7: {err}")
     assert(testing.assert_equal(p7))
 
     // 2. Planted wrong query yields `first_difference` and reduces to a minimal replay.
     ref_sql: "SELECT id, score FROM items WHERE score >= 10 AND active = 1 ORDER BY id"
     wrong_sql: "SELECT id, score FROM items WHERE score > 10 AND active = 1 ORDER BY id"
     diff_cols: [String]{"id", "score"}
-    mismatch: run_metamorphic_pair(cases, ref_sql, wrong_sql, diff_cols, false) ?? panic("planted mismatch: {err}")
+    mismatch: run_metamorphic_pair(cases, ref_sql, wrong_sql, diff_cols, false) !! panic("planted mismatch: {err}")
     assert(!testing.assert_equal(mismatch))
     assert_eq(mismatch.status, "mismatch")
     assert(mismatch.first_difference >= 0)
@@ -274,7 +274,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     failing_seed: dyn_to_seed(mismatch.inputs[first_idx])
     orig_data: generate_dataset(failing_seed)
     assert(orig_data.items.len() > 1)
-    reduced_items: reduce_failing_items(orig_data.items, ref_sql, wrong_sql, diff_cols) ?? panic("reduce: {err}")
+    reduced_items: reduce_failing_items(orig_data.items, ref_sql, wrong_sql, diff_cols) !! panic("reduce: {err}")
     assert_eq(reduced_items.len(), 1)
     assert_eq(reduced_items[0].score, Val(10))
     assert_eq(reduced_items[0].active, Val(1))
@@ -285,15 +285,15 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         fn(_in: Dyn) -[DB]> Dyn db.DBError! { eval_dataset_sql(reduced_ds, ref_sql, diff_cols, false) },
         fn(_in: Dyn) -[DB]> Dyn db.DBError! { eval_dataset_sql(reduced_ds, wrong_sql, diff_cols, false) },
         "typed_equality",
-    ) ?? panic("replay: {err}")
+    ) !! panic("replay: {err}")
     assert(!testing.assert_equal(replay))
     assert_eq(replay.status, "mismatch")
     assert_eq(replay.first_difference, 0)
 
     // 3. Malformed SQL inputs report typed DBError.Failed failures (never panic).
     sql_store: db.open_memory()
-    _: db.migrate(sql_store.all_rows(), "err-v1", [SQL{CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)}]) ?? panic("migrate: {err}")
-    _: sql_store.execute(SQL{INSERT INTO t (id, v) VALUES (1, 10)}) ?? panic("seed t: {err}")
+    _: db.migrate(sql_store.all_rows(), "err-v1", [SQL{CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)}]) !! panic("migrate: {err}")
+    _: sql_store.execute(SQL{INSERT INTO t (id, v) VALUES (1, 10)}) !! panic("seed t: {err}")
     bad_queries: [String]{
         "SELECT FROM WHERE",
         "SELECT (1 + 2",
@@ -301,7 +301,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT no_such_col FROM t",
     }
     loop q in bad_queries {
-        bad_stmt: raw_sql(q, "metamorphic invalid SQL probe") ?? panic("raw: {err}")
+        bad_stmt: raw_sql(q, "metamorphic invalid SQL probe") !! panic("raw: {err}")
         if sql_store.query(bad_stmt) == {
             .Ok(_) -> panic("malformed SQL `{q}` unexpectedly succeeded")
             .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
@@ -309,7 +309,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         }
     }
     // Wrong bind parameter count.
-    bad_bind: raw_sql("SELECT ? + ?", "metamorphic bind count probe") ?? panic("raw: {err}")
+    bad_bind: raw_sql("SELECT ? + ?", "metamorphic bind count probe") !! panic("raw: {err}")
     if sql_store.query(bad_bind) == {
         .Ok(_) -> panic("wrong bind count unexpectedly succeeded")
         .Err(.Failed(msg)) -> { assert(msg.contains("Wrong number of parameters")) }
@@ -324,10 +324,10 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     _: sql_store.close()
 
     // 4. Malformed / corrupt DB files report typed DBError failures or non-"ok" integrity_check.
-    work_dir: files.mkdtemp("db_metamorphic_corrupt") ?? panic("mkdtemp: {err}")
+    work_dir: files.mkdtemp("db_metamorphic_corrupt") !! panic("mkdtemp: {err}")
     // 4a. Non-SQLite garbage header bytes.
     bad_magic_path: "{work_dir}/garbage.db"
-    files.write(bad_magic_path, "NOT A SQLITE DATABASE FILE -- INVALID HEADER BYTES 0123456789") ?? panic("write garbage: {err}")
+    files.write(bad_magic_path, "NOT A SQLITE DATABASE FILE -- INVALID HEADER BYTES 0123456789") !! panic("write garbage: {err}")
     s_bad: db.open(bad_magic_path)
     if s_bad.query(SQL{PRAGMA integrity_check}) == {
         .Ok(_) -> panic("garbage DB unexpectedly passed PRAGMA integrity_check")
@@ -339,23 +339,23 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     // 4b. Truncated DB file (valid DB truncated mid-page 1).
     valid_path: "{work_dir}/valid.db"
     sv: db.open(valid_path)
-    _: db.migrate(sv.all_rows(), "corrupt-v1", [SQL{CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT NOT NULL)}]) ?? panic("migrate valid: {err}")
+    _: db.migrate(sv.all_rows(), "corrupt-v1", [SQL{CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT NOT NULL)}]) !! panic("migrate valid: {err}")
     loop k in 1..<40 {
         body: "payload-record-number-{k}-with-enough-bytes-to-span-pages"
-        _: sv.execute(SQL{INSERT INTO docs (id, body) VALUES ({k}, {body})}) ?? panic("insert valid: {err}")
+        _: sv.execute(SQL{INSERT INTO docs (id, body) VALUES ({k}, {body})}) !! panic("insert valid: {err}")
     }
     _: sv.close()
-    valid_bytes: files.read_bytes(valid_path) ?? panic("read valid db: {err}")
+    valid_bytes: files.read_bytes(valid_path) !! panic("read valid db: {err}")
     assert(valid_bytes.len() >= 8192)
     ^trunc_bytes: [U8]{}
     loop i in 0..<120 -> trunc_bytes.push(valid_bytes[i])
     trunc_path: "{work_dir}/truncated.db"
-    files.write_bytes(trunc_path, trunc_bytes) ?? panic("write truncated: {err}")
+    files.write_bytes(trunc_path, trunc_bytes) !! panic("write truncated: {err}")
     s_trunc: db.open(trunc_path)
     if s_trunc.query(SQL{PRAGMA integrity_check}) == {
         .Ok(rows) -> {
             // Either typed DBError.Failed or non-"ok" integrity_check report.
-            assert(rows.len() == 0 || (db.row_text(rows[0], "integrity_check") ?? "") != "ok")
+            assert(rows.len() == 0 || (db.row_text(rows[0], "integrity_check") !! "") != "ok")
         }
         .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
         .Err(.Exists | .Denied) -> panic("expected DBError.Failed for truncated DB")
@@ -366,17 +366,17 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     ^corrupt_bytes: valid_bytes.copy()
     loop i in 4096..<4128 -> corrupt_bytes[i] = U8{255}
     corrupt_path: "{work_dir}/corrupt_btree.db"
-    files.write_bytes(corrupt_path, corrupt_bytes) ?? panic("write corrupt: {err}")
+    files.write_bytes(corrupt_path, corrupt_bytes) !! panic("write corrupt: {err}")
     s_corrupt: db.open(corrupt_path)
     if s_corrupt.query(SQL{PRAGMA integrity_check}) == {
         .Ok(rows) -> {
             assert(rows.len() >= 1)
-            report: db.row_text(rows[0], "integrity_check") ?? ""
+            report: db.row_text(rows[0], "integrity_check") !! ""
             assert(report != "ok" && report.count_bytes() > 0)
         }
         .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
         .Err(.Exists | .Denied) -> panic("expected DBError.Failed for corrupt B-tree DB")
     }
     _: s_corrupt.close()
-    files.remove_all(work_dir) ?? ()
+    files.remove_all(work_dir) !! ()
 }

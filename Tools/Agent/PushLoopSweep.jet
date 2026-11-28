@@ -86,7 +86,7 @@ nested: fn(text: String) -> Bool Never! {
 
 // Whether `text` names the list `name`.
 names_list: fn(text: String, name: String) -> Bool Never! {
-    word: regex.compile("(?:^|[^A-Za-z0-9_.]){name}(?:$|[^A-Za-z0-9_])") ?? return true
+    word: regex.compile("(?:^|[^A-Za-z0-9_.]){name}(?:$|[^A-Za-z0-9_])") !! return true
     word.is_match(text)
 }
 
@@ -117,13 +117,13 @@ plain_header: fn(header: String, name: String) -> Bool Never! {
 
 // Whether a line of the function after the loop changes `name`.
 mutates: fn(line: String, name: String) -> Bool Never! {
-    edits: regex.compile("(?:^|[^A-Za-z0-9_.])\\^?\\^{name}(?:$|[^A-Za-z0-9_])|(?:^|[^A-Za-z0-9_.]){name}(?:\\.(?:push|push_front|insert|remove|pop|pop_front|sort|sort_by|sort_by_key|clear|extend|append|reverse|truncate|swap|set|dedup|retain|drain|resize|move)\\(|(?:\\[[^\\]]*\\])?(?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\s*(?:[-+*/%]|\\|\\||&&)?=(?:[^=]|$)|\\[[^\\]]*\\](?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\.(?:push|push_front|insert|remove|pop|pop_front|sort|sort_by|sort_by_key|clear|extend|append|reverse|truncate|swap|set|dedup|retain|drain|resize)\\()") ?? return true
+    edits: regex.compile("(?:^|[^A-Za-z0-9_.])\\^?\\^{name}(?:$|[^A-Za-z0-9_])|(?:^|[^A-Za-z0-9_.]){name}(?:\\.(?:push|push_front|insert|remove|pop|pop_front|sort|sort_by|sort_by_key|clear|extend|append|reverse|truncate|swap|set|dedup|retain|drain|resize|move)\\(|(?:\\[[^\\]]*\\])?(?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\s*(?:[-+*/%]|\\|\\||&&)?=(?:[^=]|$)|\\[[^\\]]*\\](?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\.(?:push|push_front|insert|remove|pop|pop_front|sort|sort_by|sort_by_key|clear|extend|append|reverse|truncate|swap|set|dedup|retain|drain|resize)\\()") !! return true
     edits.is_match(line)
 }
 
 // The one push of `name` that is all of `line`: its value.
 pushed_value: fn(line: String, prefix: String, name: String) -> String? Never! {
-    push: regex.compile("^{prefix}{name}\\.push\\((.*)\\)$") ?? return None
+    push: regex.compile("^{prefix}{name}\\.push\\((.*)\\)$") !! return None
     found: push.matches(line)
     if found.len() != 1 -> return None
     Val(found[0].groups[0].copy())
@@ -133,7 +133,7 @@ pushed_value: fn(line: String, prefix: String, name: String) -> String? Never! {
 // nothing but push one value each: the site, short of the later-use check.
 loop_site: fn(lines: [String], index: Int, indent: String, name: String) -> Site? Never! {
     line: lines[index + 1]
-    arrow: regex.compile("^{indent}loop (.+) -> {name}\\.push\\((.*)\\)$") ?? return None
+    arrow: regex.compile("^{indent}loop (.+) -> {name}\\.push\\((.*)\\)$") !! return None
     one_line: arrow.matches(line)
     if one_line.len() == 1 {
         return Val(Site{index: index, span: 2, indent: indent.copy(), name: name.copy(), header: one_line[0].groups[0].copy(), guard: "", body: [String]{}, value: one_line[0].groups[1].copy()})
@@ -142,13 +142,13 @@ loop_site: fn(lines: [String], index: Int, indent: String, name: String) -> Site
     if opened.len() != 1 || opened[0].groups[0] != indent || opened[0].groups[2] != "{{" -> return None
     header: opened[0].groups[1].copy()
     if index + 3 >= lines.len() -> return None
-    guarded: regex.compile("^{indent}    if (.+) -> {name}\\.push\\((.*)\\)$") ?? return None
+    guarded: regex.compile("^{indent}    if (.+) -> {name}\\.push\\((.*)\\)$") !! return None
     guard_arrow: guarded.matches(lines[index + 2])
     if guard_arrow.len() == 1 {
         if lines[index + 3] != "{indent}}}" -> return None
         return Val(Site{index: index, span: 4, indent: indent.copy(), name: name.copy(), header: header, guard: guard_arrow[0].groups[0].copy(), body: [String]{}, value: guard_arrow[0].groups[1].copy()})
     }
-    block: regex.compile("^{indent}    if (.+) \\{{$") ?? return None
+    block: regex.compile("^{indent}    if (.+) \\{{$") !! return None
     opened_guard: block.matches(lines[index + 2])
     if opened_guard.len() == 1 && index + 5 < lines.len() && lines[index + 4] == ("{indent}    }}") && lines[index + 5] == ("{indent}}}") {
         if pushed_value(lines[index + 3], "{indent}        ", name) == .Val(value) {
@@ -255,7 +255,7 @@ rewrite: fn(source: String, sites: [Site]) -> String Never! {
 tracked_sources: fn(roots: [String]) -[Exec, IO, Time.Wait]> [String] SweepError! {
     ^argv: [String]{"git", "ls-files", "--"}
     loop root in roots -> argv.push(root.copy())
-    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() ?? return Err(SweepError{message: "cannot run git ls-files: {err}"})
+    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return Err(SweepError{message: "cannot run git ls-files: {err}"})
     if receipt.code != 0 {
         return Err(SweepError{message: "git ls-files failed ({receipt.code}): {receipt.errors}"})
     }
@@ -266,7 +266,7 @@ tracked_sources: fn(roots: [String]) -[Exec, IO, Time.Wait]> [String] SweepError
 read_skips: fn(path: String) -[FS]> [String:Bool] SweepError! {
     ^skips: [String:Bool]{}
     if path == "" -> return Ok(skips)
-    text: files.read(path) ?? return Err(SweepError{message: "cannot read {path}: {err}"})
+    text: files.read(path) !! return Err(SweepError{message: "cannot read {path}: {err}"})
     loop line in text.split("\n") {
         if line.trim() != "" -> skips[line.copy()] = true
     }
@@ -274,11 +274,11 @@ read_skips: fn(path: String) -[FS]> [String:Bool] SweepError! {
 }
 
 sweep_main: fn(write: Bool, skip_path: String, roots: [String]) -[Exec, FS, IO, Time.Wait]> Int SweepError! {
-    skips: read_skips(skip_path) ?? return Err(err)
+    skips: read_skips(skip_path) !! return Err(err)
     ^total: 0
     ^touched: 0
-    loop path in tracked_sources(roots) ?? return Err(err) {
-        source: files.read(path) ?? return Err(SweepError{message: "cannot read {path}: {err}"})
+    loop path in tracked_sources(roots) !! return Err(err) {
+        source: files.read(path) !! return Err(SweepError{message: "cannot read {path}: {err}"})
         if generated(source) -> skip
         sites: sites_in(path, source, skips)
         if sites.len() == 0 -> skip
@@ -286,7 +286,7 @@ sweep_main: fn(write: Bool, skip_path: String, roots: [String]) -[Exec, FS, IO, 
         total += sites.len()
         touched += 1
         if write {
-            files.write(path, rewrite(source, sites)) ?? return Err(SweepError{message: "cannot write {path}: {err}"})
+            files.write(path, rewrite(source, sites)) !! return Err(SweepError{message: "cannot write {path}: {err}"})
         }
     }
     verb: if write -> "rewrote" else -> "found"
@@ -306,7 +306,7 @@ run: fn() {
         } else { roots.push(arg.copy()) }
     }
     if roots.len() == 0 -> roots.push("Compiler")
-    code: sweep_main(write, skip_path, roots) ?? process.fail(1, err.message)
+    code: sweep_main(write, skip_path, roots) !! process.fail(1, err.message)
     if code != 0 -> process.exit(code)
 }
 

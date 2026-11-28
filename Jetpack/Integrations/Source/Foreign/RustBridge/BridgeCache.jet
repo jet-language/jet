@@ -304,7 +304,7 @@ pkg_ffi_bridge_provenance_path: fn(target: String, crate_name: String) -> String
 // The digest rows of a well-formed manifest: `relative -> digest`, or `None`
 // for a wrong schema, malformed row, unsafe path, or repeated artifact.
 pkg_ffi_parse_bridge_manifest: fn(target: String, crate_name: String) -[FS]> [String:String]? Never! {
-    manifest: files.read(pkg_ffi_bridge_manifest_path(target, crate_name)) ?? return None
+    manifest: files.read(pkg_ffi_bridge_manifest_path(target, crate_name)) !! return None
     lines: pkg_bridge_text_lines(manifest)
     if lines.len() == 0 || lines[0] != FFI_BRIDGE_ARTIFACTS_SCHEMA -> return None
     ^expected: [String:String]{}
@@ -322,7 +322,7 @@ pkg_ffi_parse_bridge_manifest: fn(target: String, crate_name: String) -[FS]> [St
 }
 
 pkg_ffi_sha_file_matches: fn(path: String, expected: String) -[FS]> Bool Never! {
-    bytes: files.read_bytes(path) ?? return false
+    bytes: files.read_bytes(path) !! return false
     pkg_sha256_hex(bytes) == expected
 }
 
@@ -337,7 +337,7 @@ pkg_ffi_bridge_cache_verified: fn(target: String, crate_name: String, cache_iden
         digest: expected.get(relative) ?? return false
         if !pkg_ffi_sha_file_matches(path, digest) -> return false
     }
-    provenance: pkg_bridge_read_provenance(pkg_ffi_bridge_provenance_path(target, crate_name)) ?? return false
+    provenance: pkg_bridge_read_provenance(pkg_ffi_bridge_provenance_path(target, crate_name)) !! return false
     if provenance.schema != FOREIGN_BRIDGE_PROVENANCE_SCHEMA || provenance.identity != cache_identity {
         return false
     }
@@ -400,13 +400,13 @@ pkg_ffi_publish_bridge_manifest: fn(target: String, crate_name: String, artifact
     ^manifest: "{FFI_BRIDGE_ARTIFACTS_SCHEMA}\n"
     loop path in artifacts {
         relative: pkg_ffi_artifact_relative_path(target, path) ?? return Err(pkg_bridge_error("FFI artifact escapes the shared target dir: {path}"))
-        bytes: files.read_bytes(path) ?? return Err(pkg_bridge_error("could not read FFI artifact {path}: {err}"))
+        bytes: files.read_bytes(path) !! return Err(pkg_bridge_error("could not read FFI artifact {path}: {err}"))
         manifest = "{manifest}{pkg_sha256_hex(bytes)} {relative}\n"
     }
     manifest_path: pkg_ffi_bridge_manifest_path(target, crate_name)
     temporary: files.join(target, ".{crate_name}.sha256.tmp.{sys.pid()}")
-    files.write_bytes(temporary, manifest.bytes()) ?? return Err(pkg_bridge_error("could not stage {manifest_path}: {err}"))
-    files.rename(temporary, manifest_path) ?? {
+    files.write_bytes(temporary, manifest.bytes()) !! return Err(pkg_bridge_error("could not stage {manifest_path}: {err}"))
+    files.rename(temporary, manifest_path) !! {
         files.remove(temporary).drop("the staged manifest may already be gone")
         return Err(pkg_bridge_error("could not publish {manifest_path}: {err}"))
     }
@@ -417,7 +417,7 @@ pkg_ffi_publish_bridge_manifest: fn(target: String, crate_name: String, artifact
 // contract: C, C++, and Rust keep independent descriptors, identities, and
 // obligation rows in the same provenance sidecar.
 pkg_ffi_inline_boundary_rows: fn(entries: [ExternEntry], cache_identity: String, selected_target: String, crate_name: String, source: String, toolchain_digest: String, artifact_digests: [{name: String, digest: String}]) -[FS]> [{name: String, value: String}] ForeignBridgeError! {
-    source_digest: pkg_bridge_sha_file(source)?
+    source_digest: pkg_bridge_sha_file(source)!
     ^artifact_identity: ForeignIdentityBuilder.new(FOREIGN_BOUNDARY_SCHEMA)
     loop artifact in artifact_digests {
         artifact_identity.field("artifact-path", artifact.name.bytes())
@@ -440,7 +440,7 @@ pkg_ffi_inline_boundary_rows: fn(entries: [ExternEntry], cache_identity: String,
         coverage: ForeignArtifactCoverage.new(loaded_artifact, selected_target, descriptor_stamp).with_transitive_dependencies(transitive).with_reachable_callbacks([String]{}).with_compiler_flags([String]{"cargo-build", "profile=release", "target={selected_target}"})
         identity: ForeignBoundaryIdentity.new("source:{source}:sha256-{source_digest}", "overlay:inline-{language}:sha256-{entry_identity}", descriptor_stamp, "artifact-set:sha256-{artifact_set}", "cargo:{toolchain_digest}", selected_target)
         boundary: ForeignBoundaryContract.new(descriptor, "{crate_name}:{language}", identity).with_artifact_coverage(coverage)
-        boundary.validate()?
+        boundary.validate()!
         loop field in boundary.provenance_fields() -> rows.push(field)
         capability: pkg_foreign_boundary_capability(language)
         rows.push({name: "boundary-mixed-debug", value: pkg_bridge_bool_text(capability.mixed_debug)})
@@ -491,11 +491,11 @@ pkg_ffi_publish_bridge_provenance: fn(path: String, cache_identity: String, sele
     ^artifact_digests: [{name: String, digest: String}]{}
     loop artifact in artifacts {
         relative: pkg_ffi_artifact_relative_path(target, artifact) ?? return Err(pkg_bridge_error("FFI artifact escapes the shared target dir: {artifact}"))
-        bytes: files.read_bytes(artifact) ?? return Err(pkg_bridge_error("could not read FFI artifact {artifact}: {err}"))
+        bytes: files.read_bytes(artifact) !! return Err(pkg_bridge_error("could not read FFI artifact {artifact}: {err}"))
         artifact_digests.push({name: relative, digest: pkg_sha256_hex(bytes)})
     }
     toolchain_digest: pkg_sha256_hex(rust_toolchain.bytes())
-    boundary_rows: pkg_ffi_inline_boundary_rows(entries, cache_identity, selected_target, crate_name, source, toolchain_digest, artifact_digests)?
+    boundary_rows: pkg_ffi_inline_boundary_rows(entries, cache_identity, selected_target, crate_name, source, toolchain_digest, artifact_digests)!
     compile_time: if receipt.compile_time_code -> "present" else -> "none"
     ^fields: [{name: String, value: String}]{
         {name: "target", value: selected_target},
@@ -517,7 +517,7 @@ pkg_ffi_publish_bridge_provenance: fn(path: String, cache_identity: String, sele
     loop fact in handle_facts -> handle_keys.push(fact.stable_key())
     loop key in pkg_ffi_sorted_unique(handle_keys) -> fields.push({name: "handle-fact", value: key})
     fields.push({name: "link-closure", value: link_closure.stable_key()})
-    pkg_bridge_write_provenance(path, cache_identity, fields, artifact_digests)?
+    pkg_bridge_write_provenance(path, cache_identity, fields, artifact_digests)!
 }
 
 // E2604 when an artifact's bytes differ from its blessed digest; `None` when
@@ -528,7 +528,7 @@ pkg_ffi_bridge_artifact_integrity_diagnostic: fn(target: String, crate_name: Str
     loop artifact in artifacts {
         relative: pkg_ffi_artifact_relative_path(target, artifact) ?? return None
         expected_digest: expected.get(relative) ?? return None
-        bytes: files.read_bytes(artifact) ?? return None
+        bytes: files.read_bytes(artifact) !! return None
         actual_digest: pkg_sha256_hex(bytes)
         if actual_digest == expected_digest -> skip
         names: pkg_ffi_sorted_keys(deps)
@@ -574,17 +574,17 @@ pkg_ffi_sync_bridge_lock: fn(project_root: String?, cache_root: String, bridge_i
         return
     }
     cargo_lock: files.join(cache_root, "Cargo.lock")
-    raw: files.read(cargo_lock) ?? return Err(pkg_bridge_error("could not read generated Cargo lock `{cargo_lock}`: {err}"))
-    rlib_bytes: files.read_bytes(rlib) ?? return Err(pkg_bridge_error("could not read FFI artifact `{rlib}`: {err}"))
-    packages: pkg_ffi_cargo_lock_bridge_packages(raw, bridge_identity, "sha256-{pkg_sha256_hex(rlib_bytes)}")?
-    pkg_lock_record_rust_bridge(root, bridge_identity, packages) ?? return Err(pkg_bridge_error(err.message()))
+    raw: files.read(cargo_lock) !! return Err(pkg_bridge_error("could not read generated Cargo lock `{cargo_lock}`: {err}"))
+    rlib_bytes: files.read_bytes(rlib) !! return Err(pkg_bridge_error("could not read FFI artifact `{rlib}`: {err}"))
+    packages: pkg_ffi_cargo_lock_bridge_packages(raw, bridge_identity, "sha256-{pkg_sha256_hex(rlib_bytes)}")!
+    pkg_lock_record_rust_bridge(root, bridge_identity, packages) !! return Err(pkg_bridge_error(err.message()))
 }
 
 // Registry, sparse, and git packages of a Cargo.lock as locked foreign Rust
 // packages carrying the bridge identity in their build provenance.
 pkg_ffi_cargo_lock_bridge_packages: fn(raw: String, bridge_identity: String, output: String) -> [LockedPackage] ForeignBridgeError! {
     ^packages: [LockedPackage]{}
-    loop package in pkg_ffi_parse_cargo_lock(raw)? {
+    loop package in pkg_ffi_parse_cargo_lock(raw)! {
         source: package.source ?? skip
         if !(source.starts_with("registry+") || source.starts_with("sparse+") || source.starts_with("git+")) {
             skip
@@ -615,13 +615,13 @@ pkg_ffi_parse_cargo_lock: fn(raw: String) -> [CargoLockPackage] ForeignBridgeErr
     loop raw_line in pkg_bridge_text_lines(raw) {
         line: raw_line.trim()
         if line == "[[package]]" {
-            pkg_ffi_finish_cargo_lock_package(current, ^packages)?
+            pkg_ffi_finish_cargo_lock_package(current, ^packages)!
             current = Val(CargoLockPackage.empty())
             in_dependencies = false
             skip
         }
         if line.starts_with("[") {
-            pkg_ffi_finish_cargo_lock_package(current, ^packages)?
+            pkg_ffi_finish_cargo_lock_package(current, ^packages)!
             current = None
             in_dependencies = false
             skip
@@ -653,7 +653,7 @@ pkg_ffi_parse_cargo_lock: fn(raw: String) -> [CargoLockPackage] ForeignBridgeErr
         }
         current = Val(package)
     }
-    pkg_ffi_finish_cargo_lock_package(current, ^packages)?
+    pkg_ffi_finish_cargo_lock_package(current, ^packages)!
     Ok(packages)
 }
 
@@ -688,6 +688,6 @@ pkg_ffi_cargo_lock_quoted_value: fn(line: String) -> String? Never! {
 }
 
 pkg_ffi_json_string: fn(text: String) -> String? Never! {
-    tree: json.parse(text) ?? return None
+    tree: json.parse(text) !! return None
     pkg_json_text(tree)
 }

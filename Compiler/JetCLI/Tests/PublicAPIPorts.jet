@@ -26,19 +26,19 @@ PapFixtureRoot: struct {
 pap_root: fn(label: String) -[FS, Env]> String {
     root: pap_files.join(pap_sys.temp_dir(), "jet-public-api-{label}-{pap_process.current_pid()}")
     pap_files.remove_all(root).drop("a stale test root may be absent")
-    pap_files.create_dir_all(root) ?? panic("create public API test root")
-    pap_files.realpath(root) ?? panic("canonical public API test root")
+    pap_files.create_dir_all(root) !! panic("create public API test root")
+    pap_files.realpath(root) !! panic("canonical public API test root")
 }
 
 // The rows `jet registry publish` freezes for a one-file package named
 // `package` whose entry is `source`, in its own directory `root/label`.
 pap_api: fn(root: String, label: String, package: String, source: String) -> [PublicAPIItem] {
     dir: pap_files.join(root, label)
-    pap_files.create_dir_all(dir) ?? panic("create {dir}")
-    pap_files.write(pap_files.join(dir, "package.jet"), "name: \"{package}\"\nversion: \"1.0.0\"\nedition: \"2026\"\n") ?? panic("write {dir}/package.jet")
+    pap_files.create_dir_all(dir) !! panic("create {dir}")
+    pap_files.write(pap_files.join(dir, "package.jet"), "name: \"{package}\"\nversion: \"1.0.0\"\nedition: \"2026\"\n") !! panic("write {dir}/package.jet")
     entry: pap_files.join(dir, "main.jet")
-    pap_files.write(entry, source) ?? panic("write {entry}")
-    api: jet_cli_publish_public_api(dir, entry, package, false)?
+    pap_files.write(entry, source) !! panic("write {entry}")
+    api: jet_cli_publish_public_api(dir, entry, package, false)!
     if api.refusal != "" -> panic("{label} does not compile:\n{api.refusal}")
     api.rows
 }
@@ -71,10 +71,10 @@ pap_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreak
     root: pap_root("sigil")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    write_api: pap_api(root, "write", "bank", "Account: struct {{ balance: Int }}\ndeposit: fn(a: ^Account, amount: Int) -> Int {{\n    a.balance = a.balance + amount\n    a.balance\n}}\n")?
+    write_api: pap_api(root, "write", "bank", "Account: struct {{ balance: Int }}\ndeposit: fn(a: ^Account, amount: Int) -> Int {{\n    a.balance = a.balance + amount\n    a.balance\n}}\n")!
     deposit: pap_find(write_api, "deposit")
     assert(deposit.signature.contains("a: ^Account"), "the write sigil is frozen onto the parameter type, got `{deposit.signature}`")
-    read_api: pap_api(root, "read", "bank", "Account: struct {{ balance: Int }}\ndeposit: fn(a: Account, amount: Int) -> Int {{ a.balance + amount }}\n")?
+    read_api: pap_api(root, "read", "bank", "Account: struct {{ balance: Int }}\ndeposit: fn(a: Account, amount: Int) -> Int {{ a.balance + amount }}\n")!
     assert(pap_changes(read_api, write_api).len() > 0, "a read -> write capability drift on a public fn is a breaking change")
 }
 
@@ -85,7 +85,7 @@ pap_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreak
     root: pap_root("cli-default")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    api: pap_api(root, "config", "config", "#CLI\nConfig: struct {{\n    port: Int{{3000}},\n    required: Int,\n}}\n")?
+    api: pap_api(root, "config", "config", "#CLI\nConfig: struct {{\n    port: Int{{3000}},\n    required: Int,\n}}\n")!
     assert_eq(pap_find(api, "Config").signature, "struct Config")
     port: pap_find(api, "Config.port").signature
     assert_eq(port, "field Config.port: Int = _")
@@ -101,22 +101,22 @@ pap_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreak
     owner: PapFixtureRoot{path: root}
     defer close(owner)
     current: "#UnitFamily(Length, base: meter) {{\n    meter\n    millimeter(scale: 1/1000)\n}}\ndistance: fn() -> Millimeter {{ Millimeter.from_float(1.0) }}\n"
-    current_api: pap_api(root, "current", "physics", current)?
+    current_api: pap_api(root, "current", "physics", current)!
     frozen: pap_frozen("physics", current_api)
     assert_eq(pap_changes(frozen, current_api).len(), 0)
     assert_eq(pap_changes(current_api, frozen).len(), 0)
 
-    changed_api: pap_api(root, "changed", "physics", "#UnitFamily(Length, base: meter) {{\n    meter\n    millimeter(scale: 1/100)\n}}\ndistance: fn() -> Millimeter {{ Millimeter.from_float(1.0) }}\n")?
+    changed_api: pap_api(root, "changed", "physics", "#UnitFamily(Length, base: meter) {{\n    meter\n    millimeter(scale: 1/100)\n}}\ndistance: fn() -> Millimeter {{ Millimeter.from_float(1.0) }}\n")!
     assert_eq(pap_changes(current_api, changed_api).len(), 1)
-    foreign_api: pap_api(root, "foreign", "geometry", current)?
+    foreign_api: pap_api(root, "foreign", "geometry", current)!
     assert_eq(pap_changes(current_api, foreign_api).len(), 1)
 
-    affine_api: pap_api(root, "affine", "physics", "#UnitFamily(Temperature, base: kelvin) {{\n    kelvin\n    celsius(scale: 1, offset: 27315/100)\n}}\ntarget: fn() -> CelsiusPoint {{ CelsiusPoint.from_float(20.0) }}\n")?
-    shifted_api: pap_api(root, "shifted", "physics", "#UnitFamily(Temperature, base: kelvin) {{\n    kelvin\n    celsius(scale: 1, offset: 27415/100)\n}}\ntarget: fn() -> CelsiusPoint {{ CelsiusPoint.from_float(20.0) }}\n")?
+    affine_api: pap_api(root, "affine", "physics", "#UnitFamily(Temperature, base: kelvin) {{\n    kelvin\n    celsius(scale: 1, offset: 27315/100)\n}}\ntarget: fn() -> CelsiusPoint {{ CelsiusPoint.from_float(20.0) }}\n")!
+    shifted_api: pap_api(root, "shifted", "physics", "#UnitFamily(Temperature, base: kelvin) {{\n    kelvin\n    celsius(scale: 1, offset: 27415/100)\n}}\ntarget: fn() -> CelsiusPoint {{ CelsiusPoint.from_float(20.0) }}\n")!
     assert_eq(pap_changes(affine_api, shifted_api).len(), 1)
 
-    length_api: pap_api(root, "length", "physics", "keep: fn<Q: Quantity<Length, .Linear>>(value: ^^Q) -> Q {{ value }}\n")?
-    time_api: pap_api(root, "time", "physics", "keep: fn<Q: Quantity<Time, .Linear>>(value: ^^Q) -> Q {{ value }}\n")?
+    length_api: pap_api(root, "length", "physics", "keep: fn<Q: Quantity<Length, .Linear>>(value: ^^Q) -> Q {{ value }}\n")!
+    time_api: pap_api(root, "time", "physics", "keep: fn<Q: Quantity<Time, .Linear>>(value: ^^Q) -> Q {{ value }}\n")!
     assert_eq(pap_find(length_api, "keep").signature, "fn keep<Q: Quantity<Length, .Linear>>(value: ^^Q) -[]> Q Never!")
     keep_changes: pap_changes(length_api, time_api)
     assert(keep_changes.len() == 1, "{keep_changes.len()} changes\nLength API:\n{pap_text(length_api)}\nTime API:\n{pap_text(time_api)}")
@@ -128,8 +128,8 @@ pap_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreak
     root: pap_root("soft")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    old_api: pap_api(root, "old", "soft", "stable: fn() {{}}\n_unstable: fn() {{}}\n")?
-    new_api: pap_api(root, "new", "soft", "stable: fn() {{}}\n")?
+    old_api: pap_api(root, "old", "soft", "stable: fn() {{}}\n_unstable: fn() {{}}\n")!
+    new_api: pap_api(root, "new", "soft", "stable: fn() {{}}\n")!
     loop row in old_api {
         assert(row.name != "_unstable", "an underscore name is not a public API promise, got `{row.signature}`")
     }
@@ -140,8 +140,8 @@ pap_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreak
     root: pap_root("effect-drift")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    pure_api: pap_api(root, "pure", "report", "report: fn() -> Int {{ 1 }}\n")?
-    io_api: pap_api(root, "io", "report", "report: fn() -> Int {{\n    print(\"report\")\n    1\n}}\n")?
+    pure_api: pap_api(root, "pure", "report", "report: fn() -> Int {{ 1 }}\n")!
+    io_api: pap_api(root, "io", "report", "report: fn() -> Int {{\n    print(\"report\")\n    1\n}}\n")!
     pure: pap_find(pure_api, "report").signature
     io: pap_find(io_api, "report").signature
     assert(pure.contains("-[]>"), pure)
@@ -152,7 +152,7 @@ pap_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreak
 // A package whose `Receipt` is capped `#FX(receipt)`, beside a capped enum,
 // trait and inline module under an `#FX(!Exec)` file head.
 pap_cap_source: fn(receipt: String) -> String {
-    "#FX(!Exec)\nuse fs: core.files\n\n#FX({receipt})\nReceipt: struct {{\n    total: Int,\n\n    show: fn(self) {{ print(\"{{self.total}}\") }}\n}}\n\n#FX(!IO)\nCoin: enum {{\n    Heads,\n    Tails,\n}}\n\n#FX(FS.Read, IO)\nRender: trait {{\n    render: fn(self) -> String,\n}}\n\n#FX(!Net)\npricing: module {{\n    price: fn() -> Int {{ 3 }}\n}}\n\nnote: fn() -> String {{ fs.read(\"note.txt\") ?? \"thanks\" }}\n"
+    "#FX(!Exec)\nuse fs: core.files\n\n#FX({receipt})\nReceipt: struct {{\n    total: Int,\n\n    show: fn(self) {{ print(\"{{self.total}}\") }}\n}}\n\n#FX(!IO)\nCoin: enum {{\n    Heads,\n    Tails,\n}}\n\n#FX(FS.Read, IO)\nRender: trait {{\n    render: fn(self) -> String,\n}}\n\n#FX(!Net)\npricing: module {{\n    price: fn() -> Int {{ 3 }}\n}}\n\nnote: fn() -> String {{ fs.read(\"note.txt\") !! \"thanks\" }}\n"
 }
 
 // A written cap is a `cap` row of its type, trait or module, and the entry
@@ -162,16 +162,16 @@ pap_cap_source: fn(receipt: String) -> String {
     root: pap_root("caps")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    api: pap_api(root, "published", "shop", pap_cap_source("IO, !FS"))?
+    api: pap_api(root, "published", "shop", pap_cap_source("IO, !FS"))!
     ^caps: [String]{}
     loop row in api {
         if row.kind == "cap" -> caps.push(row.signature.copy())
     }
     assert_eq(caps, [String]{"cap Coin #FX(!IO)", "cap Receipt #FX(IO, !FS)", "cap Render #FX(FS.Read, IO)", "cap pricing #FX(!Net)", "cap shop #FX(!Exec)"})
     published: pap_frozen("shop", api)
-    narrowed: pap_api(root, "narrowed", "shop", pap_cap_source("IO, !FS, !Net"))?
+    narrowed: pap_api(root, "narrowed", "shop", pap_cap_source("IO, !FS, !Net"))!
     assert_eq(pap_changes(published, narrowed).len(), 0)
-    widened: pap_api(root, "widened", "shop", pap_cap_source("IO, Net, !FS"))?
+    widened: pap_api(root, "widened", "shop", pap_cap_source("IO, Net, !FS"))!
     assert_eq(loop change in pap_changes(published, widened) -> change.item_name.copy(), [String]{"Receipt"})
 }
 
@@ -184,7 +184,7 @@ pap_cap_source: fn(receipt: String) -> String {
     root: pap_root("inline-leaves")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    current: pap_api(root, "current", "demo", "bench: module {{\n    report: fn() {{}}\n}}\nfiles: module {{\n    report: fn(x: Int) {{}}\n}}\n")?
+    current: pap_api(root, "current", "demo", "bench: module {{\n    report: fn() {{}}\n}}\nfiles: module {{\n    report: fn(x: Int) {{}}\n}}\n")!
     assert(pap_find(current, "bench.report").signature.starts_with("fn bench.report()"), pap_text(current))
     assert(pap_find(current, "files.report").signature.starts_with("fn files.report(x: Int)"), pap_text(current))
     previous: pap_frozen("demo", current)
@@ -195,7 +195,7 @@ pap_cap_source: fn(receipt: String) -> String {
     root: pap_root("open-row")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    api: pap_api(root, "open", "open", "invoke: fn<E>(act: fn() -[..E]> Int) -[..E]> Int {{ act() }}\n")?
+    api: pap_api(root, "open", "open", "invoke: fn<E>(act: fn() -[..E]> Int) -[..E]> Int {{ act() }}\n")!
     invoke: pap_find(api, "invoke").signature
     assert(invoke.contains("-[..E]>"), invoke)
 }
@@ -204,8 +204,8 @@ pap_cap_source: fn(receipt: String) -> String {
     root: pap_root("trait-effect")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    old_api: pap_api(root, "old", "render", "Render: trait {{\n    draw: fn(self) -[IO]> Int,\n}}\n")?
-    new_api: pap_api(root, "new", "render", "Render: trait {{\n    draw: fn(self) -[GPU]> Int,\n}}\n")?
+    old_api: pap_api(root, "old", "render", "Render: trait {{\n    draw: fn(self) -[IO]> Int,\n}}\n")!
+    new_api: pap_api(root, "new", "render", "Render: trait {{\n    draw: fn(self) -[GPU]> Int,\n}}\n")!
     old: pap_find(old_api, "Render.draw").signature
     new: pap_find(new_api, "Render.draw").signature
     assert(old.contains("-[IO]>"), old)
@@ -221,12 +221,12 @@ pap_cap_source: fn(receipt: String) -> String {
     root: pap_root("unit-trait")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    prelude_api: pap_api(root, "prelude", "physics", "Measure: trait {{\n    scale: fn(value: Meter) -> Meter,\n}}\n")?
+    prelude_api: pap_api(root, "prelude", "physics", "Measure: trait {{\n    scale: fn(value: Meter) -> Meter,\n}}\n")!
     method: pap_find(prelude_api, "Measure.scale")
     assert_eq(method.signature, "require Measure.scale(value: Meter[core.units.Length:1]) Meter[core.units.Length:1]")
     frozen: pap_frozen("physics", prelude_api)
     assert_eq(pap_find(frozen, "Measure.scale").signature, method.signature)
-    local_api: pap_api(root, "local", "physics", "#UnitFamily(Length, base: meter) {{\n    meter\n}}\nMeasure: trait {{\n    scale: fn(value: Meter) -> Meter,\n}}\n")?
+    local_api: pap_api(root, "local", "physics", "#UnitFamily(Length, base: meter) {{\n    meter\n}}\nMeasure: trait {{\n    scale: fn(value: Meter) -> Meter,\n}}\n")!
     changes: pap_changes(prelude_api, local_api)
     names: loop change in changes -> change.item_name.copy()
     assert(names == [String]{"Measure.scale"}, "changes {names.join(", ")}\nprelude API:\n{pap_text(prelude_api)}\nlocal API:\n{pap_text(local_api)}")
@@ -238,21 +238,21 @@ pap_cap_source: fn(receipt: String) -> String {
     root: pap_root("reexport")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    lerp_api: pap_api(root, "lerp", "blender", "blend: core.math.lerp\n\nmix: fn() -> Float {{ blend(0.0, 2.0, 0.5) }}\n")?
+    lerp_api: pap_api(root, "lerp", "blender", "blend: core.math.lerp\n\nmix: fn() -> Float {{ blend(0.0, 2.0, 0.5) }}\n")!
     blend: pap_find(lerp_api, "blend")
     assert_eq(blend.kind, "reexport")
     assert(blend.signature.starts_with("reexport blend = fn core.math.lerp(a: Float, b: Float, t: Float)"), pap_text(lerp_api))
     assert_eq(pap_changes(pap_frozen("blender", lerp_api), lerp_api).len(), 0)
     entry: pap_files.join(pap_files.join(root, "lerp"), "main.jet")
-    compiled: jet_cli_compile_file(entry, false, None, JetDriverCompileMode.Doc)?
+    compiled: jet_cli_compile_file(entry, false, None, JetDriverCompileMode.Doc)!
     if compiled == {
         .Refused(refusal) -> { panic("blender does not compile for `jet doc`:\n{refusal.stderr}") }
         .Compiled(result, snapshot) -> {
-            doc: jet_cli_doc_result(entry, pap_files.read(entry) ?? panic("read {entry}"), false, true, JetCLIDocRequest{check: false, out: None}, result, snapshot)
+            doc: jet_cli_doc_result(entry, pap_files.read(entry) !! panic("read {entry}"), false, true, JetCLIDocRequest{check: false, out: None}, result, snapshot)
             assert(doc.stdout.contains("blend: core.math.lerp\\nTarget: fn core.math.lerp(a: Float, b: Float, t: Float)"), "{doc.stdout}{doc.stderr}")
         }
     }
-    clamp_api: pap_api(root, "clamp", "blender", "blend: core.math.clamp_float\n\nmix: fn() -> Float {{ blend(0.0, 2.0, 0.5) }}\n")?
+    clamp_api: pap_api(root, "clamp", "blender", "blend: core.math.clamp_float\n\nmix: fn() -> Float {{ blend(0.0, 2.0, 0.5) }}\n")!
     ^description: ""
     loop change in pap_changes(lerp_api, clamp_api) {
         if change.item_name == "blend" -> description = "{change.description}"
@@ -264,10 +264,10 @@ pap_cap_source: fn(receipt: String) -> String {
     root: pap_root("open-enum")
     owner: PapFixtureRoot{path: root}
     defer close(owner)
-    v1_open: pap_api(root, "v1-open", "net", "#Open\nErrorKind: enum {{\n    NotFound,\n    Timeout,\n}}\n")?
-    v2_open_added: pap_api(root, "v2-open-added", "net", "#Open\nErrorKind: enum {{\n    NotFound,\n    Timeout,\n    Canceled,\n}}\n")?
-    v2_closed: pap_api(root, "v2-closed", "net", "ErrorKind: enum {{\n    NotFound,\n    Timeout,\n}}\n")?
-    v2_open_removed: pap_api(root, "v2-open-removed", "net", "#Open\nErrorKind: enum {{\n    NotFound,\n}}\n")?
+    v1_open: pap_api(root, "v1-open", "net", "#Open\nErrorKind: enum {{\n    NotFound,\n    Timeout,\n}}\n")!
+    v2_open_added: pap_api(root, "v2-open-added", "net", "#Open\nErrorKind: enum {{\n    NotFound,\n    Timeout,\n    Canceled,\n}}\n")!
+    v2_closed: pap_api(root, "v2-closed", "net", "ErrorKind: enum {{\n    NotFound,\n    Timeout,\n}}\n")!
+    v2_open_removed: pap_api(root, "v2-open-removed", "net", "#Open\nErrorKind: enum {{\n    NotFound,\n}}\n")!
     assert_eq(pap_find(v1_open, "ErrorKind").signature, "enum ErrorKind #Open")
     published: pap_frozen("net", v1_open)
     assert_eq(pap_find(published, "ErrorKind").signature, "enum ErrorKind #Open")

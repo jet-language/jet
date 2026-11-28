@@ -78,11 +78,11 @@ run: fn() -> Never Err! {
         root: root,
         here: here,
         jet: options["--jet"],
-        runs: Int.parse(options["--runs"]) ?? 0,
+        runs: Int.parse(options["--runs"]) !! 0,
         cpu: options["--cpu"],
         out: options["--out"],
         levels: options["--levels"].split(",").filter(fn(level) { level != "" }).to_list(),
-        gate: Int.parse(vars["FB_MEM_GATE_GB"]) ?? return Err("FB_MEM_GATE_GB must be a whole number of GiB"),
+        gate: Int.parse(vars["FB_MEM_GATE_GB"]) !! return Err("FB_MEM_GATE_GB must be a whole number of GiB"),
         lane: vars["FB_LANE_MEM"],
     }
     files.create_dir_all(plan.out).drop("mkdir -p reports and goes on")
@@ -103,7 +103,7 @@ run: fn() -> Never Err! {
                 skip
             }
             mem_gate(plan.gate)
-            timing: measure(plan, exe, n, expected) ?? {
+            timing: measure(plan, exe, n, expected) !! {
                 print("{cell}\t{pair}\t{shown}\twrong-output\t-\t-\t-\t-")
                 skip
             }
@@ -126,7 +126,7 @@ mem_gate: fn(gib: Int) Err! {
 
 // MemAvailable in whole GiB, as the script's awk reads it; 0 when it reads none.
 available_gib: fn() -> Int Err! {
-    Int.parse(Sh{awk {"/MemAvailable/ {{print int($2/1048576)}}"} /proc/meminfo}.text()) ?? 0
+    Int.parse(Sh{awk {"/MemAvailable/ {{print int($2/1048576)}}"} /proc/meminfo}.text()) !! 0
 }
 
 // Runs `argv` from the checkout in Jet's development environment, with the
@@ -165,7 +165,7 @@ build: fn(plan: Plan, cell: String) Err! {
         mem_gate(plan.gate)
         log: "{plan.out}/{cell}.{level}.build.log"
         release: if level == "O2" -> ["--release"] else -> [String]{}
-        ran: process.cmd([plan.jet, "Tools/Agent/Cache/Lanes.jet", "small", "Tools/Agent/JetEnv.jet", plan.jet, "build", "--quiet"].concat(release).concat(["{work}/main.jet"])).cwd(plan.root).env("LANES_MEM", plan.lane).stderr(.Stdout).run() ?? {
+        ran: process.cmd([plan.jet, "Tools/Agent/Cache/Lanes.jet", "small", "Tools/Agent/JetEnv.jet", plan.jet, "build", "--quiet"].concat(release).concat(["{work}/main.jet"])).cwd(plan.root).env("LANES_MEM", plan.lane).stderr(.Stdout).run() !! {
             files.write(log, "{plan.jet}: {err}\n")
             term.eprint("{cell} {level}: build failed, see {log}")
             skip
@@ -185,8 +185,8 @@ build: fn(plan: Plan, cell: String) Err! {
 // CPU, or None when the binary's output is not the cell's expected.out.
 measure: fn(plan: Plan, exe: String, n: String, expected: String) -> Timing? Err! {
     pinned: [String]{"taskset", "-c", plan.cpu, exe, n}
-    got: process.cmd(pinned).run() ?? return Ok(None)
-    if regex.replace(Regex{\n+$}, got.output, "") != regex.replace(Regex{\n+$}, files.read(expected) ?? "", "") {
+    got: process.cmd(pinned).run() !! return Ok(None)
+    if regex.replace(Regex{\n+$}, got.output, "") != regex.replace(Regex{\n+$}, files.read(expected) !! "", "") {
         return Ok(None)
     }
     ^samples: [Float]{}
@@ -205,7 +205,7 @@ measure: fn(plan: Plan, exe: String, n: String, expected: String) -> Timing? Err
 // division.
 ratio: fn(program: String, median: String, peer: String?) -> String Never! {
     if !program.starts_with("O") -> return "-"
-    over: Float.parse(peer ?? return "-") ?? 0.0
+    over: Float.parse(peer ?? return "-") !! 0.0
     if !(over > 0.0) -> return ""
-    fmt.decimal((Float.parse(median) ?? 0.0) / over, 2)
+    fmt.decimal((Float.parse(median) !! 0.0) / over, 2)
 }

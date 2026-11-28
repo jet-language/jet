@@ -197,7 +197,7 @@ marked_lines: fn(source: String, table: String) -> [String] CoreRowsError! {
 // The collection-operation reference tables of core-library.md.
 render_operation_tables: fn(source: String) -> String CoreRowsError! {
     ^laws: [CollectionLawRow]{}
-    loop line in marked_lines(source, "COLLECTION LAWS") ?? return Err(err) {
+    loop line in marked_lines(source, "COLLECTION LAWS") !! return Err(err) {
         found: LAW_ROW.match(line) ?? return Err(rows_fail("{OPERATIONS_SOURCE_PATH}: unreadable law row: {line}"))
         law: found.group(1) ?? ""
         loop seen in laws {
@@ -210,7 +210,7 @@ render_operation_tables: fn(source: String) -> String CoreRowsError! {
     }
     ^operations: [CollectionOperation]{}
     ^keys: [String]{}
-    loop line in marked_lines(source, "COLLECTION OPERATIONS") ?? return Err(err) {
+    loop line in marked_lines(source, "COLLECTION OPERATIONS") !! return Err(err) {
         found: OPERATION_ROW.match(line) ?? return Err(rows_fail("{OPERATIONS_SOURCE_PATH}: unreadable operation row: {line}"))
         receivers: found.group(1) ?? ""
         name: found.group(2) ?? ""
@@ -249,7 +249,7 @@ render_operation_tables: fn(source: String) -> String CoreRowsError! {
             }
             args.push(shape)
         }
-        minimum: Int.parse(found.group(3) ?? "") ?? 0
+        minimum: Int.parse(found.group(3) ?? "") !! 0
         operations.push(CollectionOperation{receivers: receivers, name: name, minimum: minimum, args: args, access: access, law: law, empty: found.group(10) ?? "", status: status})
     }
     loop facts in laws {
@@ -338,7 +338,7 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
                     skip
                 }
                 if line.starts_with("#FX(") && line.ends_with(")") && !listed {
-                    kernel = effect_kernel_list(line, known, place) ?? return Err(err)
+                    kernel = effect_kernel_list(line, known, place) !! return Err(err)
                     listed = true
                     skip
                 }
@@ -554,21 +554,21 @@ generated_block_text: fn(text: String, path: String, block: String) -> String Co
 }
 
 read_source: fn(path: String) -[FS]> String CoreRowsError! {
-    files.read(path) ?? return Err(rows_fail("cannot read {path}: {err}"))
+    files.read(path) !! return Err(rows_fail("cannot read {path}: {err}"))
 }
 
 // Every view, rendered from the sources as they are on disk.
 read_core_source_views: fn() -[FS]> CoreSourceViews CoreRowsError! {
-    effects: read_source(EFFECTS_PATH) ?? return Err(err)
-    core_effects: read_source(CORE_EFFECTS_PATH) ?? return Err(err)
-    meta_effects: read_source(META_EFFECTS_PATH) ?? return Err(err)
-    lang: read_source(LANG_PATH) ?? return Err(err)
-    machine: effect_rows(effects, EFFECTS_PATH, None) ?? return Err(err)
+    effects: read_source(EFFECTS_PATH) !! return Err(err)
+    core_effects: read_source(CORE_EFFECTS_PATH) !! return Err(err)
+    meta_effects: read_source(META_EFFECTS_PATH) !! return Err(err)
+    lang: read_source(LANG_PATH) !! return Err(err)
+    machine: effect_rows(effects, EFFECTS_PATH, None) !! return Err(err)
     ^declared: machine.copy()
-    loop row in effect_rows(core_effects, CORE_EFFECTS_PATH, Val(machine)) ?? return Err(err) {
+    loop row in effect_rows(core_effects, CORE_EFFECTS_PATH, Val(machine)) !! return Err(err) {
         declared.push(row)
     }
-    loop row in effect_rows(meta_effects, META_EFFECTS_PATH, Val(machine)) ?? return Err(err) {
+    loop row in effect_rows(meta_effects, META_EFFECTS_PATH, Val(machine)) !! return Err(err) {
         loop seen in declared {
             if seen.name == row.name {
                 return Err(rows_fail("{META_EFFECTS_PATH}: duplicate effect {row.name}"))
@@ -576,8 +576,8 @@ read_core_source_views: fn() -[FS]> CoreSourceViews CoreRowsError! {
         }
         declared.push(row)
     }
-    lang_text: generated_block_text(lang, LANG_PATH, render_lang_block(effect_names(declared, false))) ?? return Err(err)
-    operations_doc: replace_operation_section(read_source(OPERATIONS_DOC_PATH) ?? return Err(err), render_operation_tables(read_source(OPERATIONS_SOURCE_PATH) ?? return Err(err)) ?? return Err(err)) ?? return Err(err)
+    lang_text: generated_block_text(lang, LANG_PATH, render_lang_block(effect_names(declared, false))) !! return Err(err)
+    operations_doc: replace_operation_section(read_source(OPERATIONS_DOC_PATH) !! return Err(err), render_operation_tables(read_source(OPERATIONS_SOURCE_PATH) !! return Err(err)) !! return Err(err)) !! return Err(err)
     outputs: [GeneratedFile]{
         GeneratedFile{path: LANG_PATH, text: lang_text},
         GeneratedFile{path: OPERATIONS_DOC_PATH, text: operations_doc},
@@ -593,7 +593,7 @@ CoreSourceViews: struct {
 // The file's text, or "" when it does not exist.
 current_text: fn(path: String) -[FS]> String CoreRowsError! {
     if !files.exists(path) -> return Ok("")
-    read_source(path)?
+    read_source(path)!
 }
 
 // No flag writes every view; `--check` refuses a stale one.
@@ -602,24 +602,24 @@ core_source_rows_main: fn(args: [String]) -[FS]> String CoreRowsError! {
     if args.len() > 1 || (args.len() == 1 && mode != "--check") {
         return Err(rows_fail("usage: jet Tools/Agent/CoreSourceRows.jet [--check]"))
     }
-    views: read_core_source_views() ?? return Err(err)
+    views: read_core_source_views() !! return Err(err)
     summary: "{views.effects} effects"
     if mode == "--check" {
         loop output in views.files {
-            if (current_text(output.path) ?? return Err(err)) != output.text {
+            if (current_text(output.path) !! return Err(err)) != output.text {
                 return Err(rows_fail("{output.path} is stale; run jet Tools/Agent/CoreSourceRows.jet"))
             }
         }
         return Ok("core source rows are current ({summary})")
     }
     loop output in views.files {
-        files.write(output.path, output.text) ?? return Err(rows_fail("cannot write {output.path}: {err}"))
+        files.write(output.path, output.text) !! return Err(rows_fail("cannot write {output.path}: {err}"))
     }
     written: loop output in views.files -> output.path
     Ok("generated {written.join(", ")} ({summary})")
 }
 
-run: fn() { print(core_source_rows_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(core_source_rows_main(process.args()) !! process.fail(1, err.message)) }
 
 // The error text effect_rows reports for `source`, or "" when it accepts it.
 effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String Never! {
@@ -630,12 +630,12 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String Never! {
 }
 
 #Test("the effect-root views are current and the effect grammar refuses malformed lines") {
-    views: read_core_source_views() ?? panic("the Core source views did not render: {err.message}")
+    views: read_core_source_views() !! panic("the Core source views did not render: {err.message}")
     loop output in views.files {
-        assert_eq(files.read(output.path) ?? panic("{output.path} did not read"), output.text)
+        assert_eq(files.read(output.path) !! panic("{output.path} did not read"), output.text)
     }
     assert(effect_rows_error("Net: struct {{\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ true }}\n    }}\n}}\nFS: enum {{\n    Read,\n    Write,\n\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Write }}\n    }}\n}}\n", None) == "")
-    rows: effect_rows("FS: enum {{\n    Read,\n    Write,\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Write }}\n    }}\n}}\nIO: struct {{\n    impl Effect {{}}\n}}\n", "Effects.jet", None) ?? panic("the family was refused: {err.message}")
+    rows: effect_rows("FS: enum {{\n    Read,\n    Write,\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Write }}\n    }}\n}}\nIO: struct {{\n    impl Effect {{}}\n}}\n", "Effects.jet", None) !! panic("the family was refused: {err.message}")
     assert_eq(rows.len(), 4)
     assert(rows[0].name == "FS" && rows[0].irreversible)
     assert(rows[1].name == "FS.Read" && !rows[1].irreversible)
@@ -647,7 +647,7 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String Never! {
     assert(effect_rows_error("Net: struct {{\n}}\n", None).contains("has no `impl Effect` block"))
     assert(effect_rows_error("// only a comment\n", None).contains("declares no effects"))
     assert(effect_rows_error("#FX(Net)\nNet: struct {{\n    impl Effect {{}}\n}}\n", None).contains("expected `Name: struct {{`"))
-    service: effect_rows("#FX(IO, FS.Write)\nDB: enum {{\n    Read,\n    Write,\n    impl Effect {{}}\n}}\n", "Effects.jet", Val(rows)) ?? panic("the service effect was refused: {err.message}")
+    service: effect_rows("#FX(IO, FS.Write)\nDB: enum {{\n    Read,\n    Write,\n    impl Effect {{}}\n}}\n", "Effects.jet", Val(rows)) !! panic("the service effect was refused: {err.message}")
     assert_eq(service.len(), 3)
     assert(service[0].name == "DB" && service[0].kernel == [String]{"IO", "FS.Write"})
     assert(service[2].name == "DB.Write" && service[2].kernel == [String]{"IO", "FS.Write"})
@@ -658,11 +658,11 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String Never! {
     roots: [String]{"Net", "Rand"}
     block: render_lang_block(roots)
     fresh: "A: enum {{\n    X,\n}}\n\n{block}\n\nB: enum {{\n    Y,\n}}\n"
-    assert_eq(generated_block_text(fresh, "Lang.jet", block) ?? panic("the Lang block was refused: {err.message}"), fresh)
+    assert_eq(generated_block_text(fresh, "Lang.jet", block) !! panic("the Lang block was refused: {err.message}"), fresh)
     // A hand-edited byte inside the block is rewritten, so `--check` fails on it.
     edited: fresh.replace("    Rand,\n", "    Rend,\n")
     assert(edited != fresh)
-    assert_eq(generated_block_text(edited, "Lang.jet", block) ?? panic("the edited Lang block was refused: {err.message}"), fresh)
+    assert_eq(generated_block_text(edited, "Lang.jet", block) !! panic("the edited Lang block was refused: {err.message}"), fresh)
     assert(generated_block_text("Effect: enum {{\n    Net,\n}}\n", "Lang.jet", block) == .Err(_))
     assert(generated_block_text("{LANG_BLOCK_BEGIN}\nEffect: enum {{\n", "Lang.jet", block) == .Err(_))
 }
@@ -670,7 +670,7 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String Never! {
 #Test("the collection-operation tables refuse an unknown law and a law with no operation") {
     law: "    {{law: CollectionLaw.Visit, timing: \"eager\", result: \"r\", callbacks: \"c\", stop: \"s\", failure: \"f\", buffering: \"b\"}},"
     operation: "    {{receivers: CollectionReceivers.List, name: \"map\", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{{CollectionArg.ItemFn}}, result: CollectionResult.Mapped, op: CollectionOp.SeqMap, law: CollectionLaw.Visit, empty: \"empty list\", status: CollectionStatus.Current}},"
-    tables: render_operation_tables("// BEGIN COLLECTION LAWS\nLAWS: {{\n{law}\n}}\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\nOPS: {{\n{operation}\n}}\n// END COLLECTION OPERATIONS\n") ?? panic("the operation tables were refused: {err.message}")
+    tables: render_operation_tables("// BEGIN COLLECTION LAWS\nLAWS: {{\n{law}\n}}\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\nOPS: {{\n{operation}\n}}\n// END COLLECTION OPERATIONS\n") !! panic("the operation tables were refused: {err.message}")
     assert(tables.contains("| Visit | eager | r | c | s | f | b |\n") && tables.contains("| `[T]` | `map(fn(item) {{ T }})` | borrows | Visit | empty list | current |\n"))
     assert(render_operation_tables("// BEGIN COLLECTION LAWS\n{law}\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\n{operation.replace("Visit", "Gone")}\n// END COLLECTION OPERATIONS\n") == .Err(_))
     assert(render_operation_tables("// BEGIN COLLECTION LAWS\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\n{operation}\n// END COLLECTION OPERATIONS\n") == .Err(_))

@@ -82,7 +82,7 @@ cell: fn(text: String) -> String Never! {
 }
 
 ratified_decisions: fn(raw: String) -> [RatifiedDecision] IndexError! {
-    parsed: json.parse(raw) ?? return Err(index_fail("tower decision list --json returned no decision array"))
+    parsed: json.parse(raw) !! return Err(index_fail("tower decision list --json returned no decision array"))
     ^items: [Dyn]{}
     if parsed == {
         .Array(rows) -> items = rows
@@ -155,19 +155,19 @@ decision_index_main: fn(args: [String]) -[Exec, Env, FS, Time.Wait]> String Inde
     loop arg in args {
         if arg == "--check" -> check = true
     }
-    raw: process.check_output(process.cmd([String]{process.env_get_or("JET", "jet"), BOARD_PATH, "decision", "list", "--json"})) ?? return Err(index_fail("tower decision list failed: {err}"))
-    rows: ratified_decisions(raw) ?? return Err(err)
-    spec: files.read(SPEC_PATH) ?? return Err(index_fail("cannot read {SPEC_PATH}: {err}"))
-    next_spec: replace_index(spec, index_body(rows)) ?? return Err(err)
+    raw: process.check_output(process.cmd([String]{process.env_get_or("JET", "jet"), BOARD_PATH, "decision", "list", "--json"})) !! return Err(index_fail("tower decision list failed: {err}"))
+    rows: ratified_decisions(raw) !! return Err(err)
+    spec: files.read(SPEC_PATH) !! return Err(index_fail("cannot read {SPEC_PATH}: {err}"))
+    next_spec: replace_index(spec, index_body(rows)) !! return Err(err)
     if next_spec == spec -> return Ok("decision index up to date ({rows.len()} ratified)")
     if check {
         return Err(index_fail("decision index is stale; run: jet Tools/Agent/DecisionIndex.jet"))
     }
-    files.write(SPEC_PATH, next_spec) ?? return Err(index_fail("cannot write {SPEC_PATH}: {err}"))
+    files.write(SPEC_PATH, next_spec) !! return Err(index_fail("cannot write {SPEC_PATH}: {err}"))
     Ok("wrote decision index: {rows.len()} ratified decisions")
 }
 
-run: fn() { print(decision_index_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(decision_index_main(process.args()) !! process.fail(1, err.message)) }
 
 repeated: fn(text: String, count: Int) -> String Never! {
     ^parts: [String]{}
@@ -189,7 +189,7 @@ repeated: fn(text: String, count: Int) -> String Never! {
 
 #Test("the generated block replaces exactly the marked span") {
     spec: "head\n{OPEN}\nold\n{CLOSE}\ntail\n"
-    replaced: replace_index(spec, "{OPEN}\nnew\n{CLOSE}") ?? panic("markers: {err.message}")
+    replaced: replace_index(spec, "{OPEN}\nnew\n{CLOSE}") !! panic("markers: {err.message}")
     assert_eq(replaced, "head\n{OPEN}\nnew\n{CLOSE}\ntail\n")
     if replace_index("{CLOSE}\n{OPEN}\n", "") == {
         .Ok(text) -> { panic("reversed markers were accepted: {text}") }
@@ -201,11 +201,11 @@ repeated: fn(text: String, count: Int) -> String Never! {
 
 #Test("ratified rows are filtered, sorted by id and read from either list shape") {
     raw: "[{{\"id\":\"B\",\"status\":\"ratified\",\"outcome\":\"two\",\"cardId\":\"c2\"}},{{\"id\":\"A\",\"status\":\"open\"}},{{\"id\":\"A1\",\"status\":\"ratified\",\"cardId\":\"c1\"}}]"
-    rows: ratified_decisions(raw) ?? panic("rows: {err.message}")
+    rows: ratified_decisions(raw) !! panic("rows: {err.message}")
     assert_eq(rows.len(), 2)
     assert_eq(rows[0].id, "A1")
     assert_eq(rows[0].outcome, "")
-    wrapped: ratified_decisions("{{\"decisions\":{raw}}}") ?? panic("wrapped: {err.message}")
+    wrapped: ratified_decisions("{{\"decisions\":{raw}}}") !! panic("wrapped: {err.message}")
     assert_eq(wrapped.len(), 2)
     body: index_body(rows)
     assert(body.contains("| `A1` | — | `c1` |\n| `B` | two | `c2` |"))

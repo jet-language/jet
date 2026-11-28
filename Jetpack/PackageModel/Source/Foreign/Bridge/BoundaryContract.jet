@@ -65,7 +65,7 @@ ForeignSourceAuthority: enum {
 
 // The comparison API's outcome vocabulary: a comparison status, or `unknown`.
 foreign_boundary_comparison_outcome: fn(outcome: String) -[]> Bool {
-    _: comparison_parse_status(outcome) ?? return outcome == "unknown"
+    _: comparison_parse_status(outcome) !! return outcome == "unknown"
     true
 }
 
@@ -166,7 +166,7 @@ pkg_foreign_boundary_capabilities: fn() -> [ForeignBoundaryCapability] Never! {
 pkg_source_import_boundary: fn(root: String, library: String, identity: ForeignBoundaryIdentity, coverage: ForeignArtifactCoverage) -> ForeignBoundaryContract ForeignBridgeError! {
     descriptor: pkg_binder_descriptor(root) ?? return Err(pkg_bridge_error("missing binder descriptor for {pkg_foreign_language_name(root)}"))
     boundary: ForeignBoundaryContract.new(descriptor, library, identity).with_artifact_coverage(coverage)
-    boundary.validate()?
+    boundary.validate()!
     Ok(boundary)
 }
 
@@ -198,7 +198,7 @@ ForeignSourceReceipt: struct {
 
     from_contract: fn(contract: ForeignBoundaryContract, comparison: ComparisonRecord, replacement_identity: String) -> ForeignSourceReceipt ForeignBridgeError! {
         derivation: contract.derivation ?? return Err(pkg_bridge_error("accepted foreign replacement is missing its derivation reference"))
-        comparison_artifact_id: comparison_record_artifact_id(comparison) ?? return Err(pkg_bridge_error(err.message))
+        comparison_artifact_id: comparison_record_artifact_id(comparison) !! return Err(pkg_bridge_error(err.message))
         receipt: ForeignSourceReceipt{
             schema: FOREIGN_SOURCE_RECEIPT_SCHEMA,
             boundary_digest: contract.digest(),
@@ -218,7 +218,7 @@ ForeignSourceReceipt: struct {
             first_difference: comparison.first_difference,
             comparison_reason: comparison.reason,
         }
-        receipt.validate()?
+        receipt.validate()!
         Ok(receipt)
     }
 
@@ -268,10 +268,10 @@ ForeignSourceReceipt: struct {
 
     // Deterministic text form suitable for the existing receipt store.
     render: fn(self) -> String ForeignBridgeError! {
-        self.validate()?
+        self.validate()!
         ^output: ""
         loop field in self.provenance_fields() {
-            pkg_bridge_append_line(^output, field.name, field.value)?
+            pkg_bridge_append_line(^output, field.name, field.value)!
         }
         identity: self.boundary_identity
         output = "{output}source-receipt-boundary-source={identity.source}\nsource-receipt-boundary-overlay={identity.overlay}\nsource-receipt-boundary-generator={identity.generator}\nsource-receipt-boundary-implementation={identity.implementation}\nsource-receipt-boundary-toolchain={identity.toolchain}\nsource-receipt-boundary-target={identity.target}\n"
@@ -402,7 +402,7 @@ ForeignBoundaryContract: struct {
         }
         ^names: [String]{}
         loop obligation in self.obligations {
-            obligation.validate(self.artifact_coverage)?
+            obligation.validate(self.artifact_coverage)!
             if names.contains(obligation.obligation) {
                 return Err(pkg_bridge_error("foreign boundary repeats obligation `{obligation.obligation}`"))
             }
@@ -425,7 +425,7 @@ ForeignBoundaryContract: struct {
                 if !accepted {
                     return Err(pkg_bridge_error("foreign source receipt requires replacement acceptance"))
                 }
-                receipt.validate()?
+                receipt.validate()!
                 if receipt.boundary_digest != self.digest() || receipt.boundary_identity != self.identity || receipt.artifact_coverage_digest != self.artifact_coverage.digest() || receipt.source_authority != self.source_authority {
                     return Err(pkg_bridge_error("foreign source receipt does not match its accepted boundary"))
                 }
@@ -436,7 +436,7 @@ ForeignBoundaryContract: struct {
                 }
             }
         }
-        loop observation in self.observations -> observation.validate()?
+        loop observation in self.observations -> observation.validate()!
         if accepted {
             if self.observations.len() == 0 {
                 return Err(pkg_bridge_error("a foreign replacement requires non-empty matched comparison observations"))
@@ -474,7 +474,7 @@ ForeignBoundaryContract: struct {
 
     // Replace one obligation row without creating a parallel evidence store.
     record_obligation: fn(^self, obligation: ForeignObligationEvidence) ForeignBridgeError! {
-        obligation.validate(self.artifact_coverage)?
+        obligation.validate(self.artifact_coverage)!
         ^replaced: false
         loop index in 0..<self.obligations.len() {
             if self.obligations[index].obligation == obligation.obligation {
@@ -491,7 +491,7 @@ ForeignBoundaryContract: struct {
     // Record one basis/checker/assumption row against this contract's exact
     // loaded artifact coverage.
     set_obligation: fn(^self, name: String, basis: FFIEvidenceBasis, checker: String, assumptions: [String]) ForeignBridgeError! {
-        self.record_obligation(ForeignObligationEvidence.new(name, basis, checker, assumptions, self.artifact_coverage))?
+        self.record_obligation(ForeignObligationEvidence.new(name, basis, checker, assumptions, self.artifact_coverage))!
     }
 
     obligation: fn(self, name: String) -> ForeignObligationEvidence? Never! {
@@ -558,7 +558,7 @@ ForeignBoundaryContract: struct {
     }
 
     attach_evidence: fn(^^self, record: EvidenceRecord) -> ForeignBoundaryContract ForeignBridgeError! {
-        evidence_record_validate(record) ?? return Err(pkg_bridge_error("foreign boundary evidence is invalid: {evidence_expectation_error_text(err)}"))
+        evidence_record_validate(record) !! return Err(pkg_bridge_error("foreign boundary evidence is invalid: {evidence_expectation_error_text(err)}"))
         derivation: record.derivation ?? return Err(pkg_bridge_error("foreign boundary evidence must reference a checked derivation"))
         if self.derivation != Val(derivation) {
             return Err(pkg_bridge_error("foreign boundary evidence and derivation references disagree"))
@@ -578,7 +578,7 @@ ForeignBoundaryContract: struct {
     // a replacement projection may become selectable. The receipt is the only
     // new record; it references the canonical records.
     accept_reasoned_replacement: fn(^self, current_identity: ForeignBoundaryIdentity, current_coverage: ForeignArtifactCoverage, derivation: DerivationRecord, evidence: EvidenceRecord, comparison: ComparisonRecord, replacement_identity: String) -> ForeignSourceReceipt ForeignBridgeError! {
-        self.validate()?
+        self.validate()!
         if self.replacement_accepted() {
             return Err(pkg_bridge_error("foreign replacement is already accepted for this boundary"))
         }
@@ -594,22 +594,22 @@ ForeignBoundaryContract: struct {
         if evidence_outcome_is_failure(evidence.outcome) || evidence_outcome_is_incomplete(evidence.outcome) || evidence.outcome == EvidenceOutcome.Unchecked {
             return Err(pkg_bridge_error("foreign replacement evidence is not a complete successful observation: {evidence_outcome_name(evidence.outcome)}"))
         }
-        comparison_record_assert_equal(comparison) ?? return Err(pkg_bridge_error("foreign replacement comparison was not accepted: {comparison_assertion_error_text(err)}"))
+        comparison_record_assert_equal(comparison) !! return Err(pkg_bridge_error("foreign replacement comparison was not accepted: {comparison_assertion_error_text(err)}"))
         // Exactly one copy, Rust's `self.clone()`; the attach steps consume it.
         ^candidate: self.copy()
-        candidate = candidate.attach_derivation(derivation)?
-        candidate = candidate.attach_evidence(evidence)?
-        candidate.record_comparison(comparison, Val(evidence.identity))?
-        candidate.mark_replacement_accepted()?
-        receipt: ForeignSourceReceipt.from_contract(candidate, comparison, replacement_identity)?
+        candidate = candidate.attach_derivation(derivation)!
+        candidate = candidate.attach_evidence(evidence)!
+        candidate.record_comparison(comparison, Val(evidence.identity))!
+        candidate.mark_replacement_accepted()!
+        receipt: ForeignSourceReceipt.from_contract(candidate, comparison, replacement_identity)!
         candidate.source_receipt = Val(receipt.copy())
-        candidate.validate()?
+        candidate.validate()!
         self = candidate
         Ok(receipt)
     }
 
     record_observation: fn(^self, observation: ^^ForeignBoundaryObservation) ForeignBridgeError! {
-        observation.validate()?
+        observation.validate()!
         self.observations.push(observation)
     }
 
@@ -647,7 +647,7 @@ ForeignBoundaryContract: struct {
             }
             ^observation: ForeignBoundaryObservation.new(sample.identity.case_id, sample.identity.input_id, sample.reference.raw, sample.candidate.raw, outcome).with_assumptions(assumptions)
             if evidence == .Val(identity) -> observation = observation.with_evidence(identity)
-            self.record_observation(observation)?
+            self.record_observation(observation)!
         }
     }
 
@@ -657,7 +657,7 @@ ForeignBoundaryContract: struct {
         if self.source_receipt == None {
             return Err(pkg_bridge_error("use accept_reasoned_replacement to attach the checked source receipt"))
         }
-        self.mark_replacement_accepted()?
+        self.mark_replacement_accepted()!
     }
 
     mark_replacement_accepted: fn(^self) ForeignBridgeError! {

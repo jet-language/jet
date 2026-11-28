@@ -65,17 +65,17 @@ Atom: struct {
     /// targets see as Bool and null.
     impl Decode {
         decode: fn(tree: Dyn) -> Atom [FieldError]! {
-            if tree == .Text(name) -> return atom_field(name)?
+            if tree == .Text(name) -> return atom_field(name)!
             if tree == .Bool(value) -> return Ok(Atom{name: if value -> "true" else -> "false"})
             if tree == .Null -> return Ok(Atom{name: "nil"})
-            if atom_name(tree) == Val(name) -> return atom_field(name)?
+            if atom_name(tree) == Val(name) -> return atom_field(name)!
             Err([FieldError{path: "", reason: "expected an atom, found {tree}"}])
         }
     }
 }
 
 priv atom_field: fn(name: String) -> Atom [FieldError]! {
-    atom: Atom.new(name) ?? return Err([FieldError{path: "", reason: err.reason}])
+    atom: Atom.new(name) !! return Err([FieldError{path: "", reason: err.reason}])
     Ok(atom)
 }
 
@@ -122,8 +122,8 @@ priv scalar_count: fn(text: String) -> Int Never! {
 /// nesting to `max_depth`, and each atom, binary, byte list, bignum and a
 /// compressed term's declared and inflated size to `max_item_bytes`.
 to_json: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> String EncodingError! {
-    tree: read(bytes, true, .Map, .UTF8Binary, limits) ?? return Err(err)
-    text: json.dumps(tree) ?? return Err(err)
+    tree: read(bytes, true, .Map, .UTF8Binary, limits) !! return Err(err)
+    text: json.dumps(tree) !! return Err(err)
     if limits.max_total_bytes == Val(total) && text.bytes().len() > total {
         return Err(etf_error(.Limit, 0, "", "max_total_bytes {total} exceeded by the JSON output"))
     }
@@ -147,7 +147,7 @@ to_json: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> Strin
 ///   Unsupported, as in `to_json`, and so is a non-finite float.
 /// Errors carry the wire path; limits are charged as `to_json` charges them.
 decode: fn<T: Decode>(bytes: [U8], layout: TermLayout{.Map}, strings: StringEncoding{.UTF8Binary}, byte_arrays: ByteEncoding{.Binary}, limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
-    tree: read(bytes, false, layout, strings, limits) ?? return Err([FieldError]{FieldError{path: err.path, reason: "{err.kind:Debug}: {err.reason}"}})
+    tree: read(bytes, false, layout, strings, limits) !! return Err([FieldError]{FieldError{path: err.path, reason: "{err.kind:Debug}: {err.reason}"}})
     previous: rt.etf_strings_enter(if strings == .UTF8Binary -> 1 else -> 2)
     if tree.decode<T>() == {
         .Ok(value) -> {
@@ -176,7 +176,7 @@ decode: fn<T: Decode>(bytes: [U8], layout: TermLayout{.Map}, strings: StringEnco
 /// each payload to `max_item_bytes`.
 encode: fn<T: Encode>(value: T, layout: TermLayout{.Map}, strings: StringEncoding{.UTF8Binary}, byte_arrays: ByteEncoding{.Binary}, limits: EncodingLimits{EncodingLimits.safe()}) -> [U8] EncodingError! {
     ^writer: TermWriter{out: [U8]{U8{131}}, layout: layout, strings: strings, byte_arrays: byte_arrays, limits: limits}
-    writer.term(value.encode(), "$", 1) ?? return Err(err)
+    writer.term(value.encode(), "$", 1) !! return Err(err)
     if limits.max_total_bytes == Val(total) && writer.out.len() > total {
         return Err(etf_error(.Limit, 0, "", "max_total_bytes {total} exceeded by the ETF output"))
     }
@@ -230,14 +230,14 @@ priv read: fn(bytes: [U8], view: Bool, layout: TermLayout, strings: StringEncodi
             return Err(etf_error(.Syntax, 2, "$", "the compressed term declares {size} inflated bytes but inflates to {inflated.len()}"))
         }
         ^reader: TermReader{bytes: inflated, at: 0, compressed_at: 1, limits: limits, view: view, layout: layout, strings: strings}
-        tree: reader.term("$", 1) ?? return Err(err)
+        tree: reader.term("$", 1) !! return Err(err)
         if reader.at != reader.bytes.len() {
             return Err(reader.fail(.Syntax, "$", "trailing bytes after the compressed term"))
         }
         return Ok(tree)
     }
     ^reader: TermReader{bytes: bytes, at: 1, compressed_at: -1, limits: limits, view: view, layout: layout, strings: strings}
-    tree: reader.term("$", 1) ?? return Err(err)
+    tree: reader.term("$", 1) !! return Err(err)
     if reader.at != reader.bytes.len() {
         return Err(reader.fail(.Syntax, "", "trailing bytes after the term"))
     }
@@ -304,7 +304,7 @@ priv TermReader: struct {
         if count > self.limits.max_item_bytes {
             return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by {what} of {count} bytes"))
         }
-        self.need(count, path) ?? return Err(err)
+        self.need(count, path) !! return Err(err)
     }
 
     // An arity is checked against the bytes left (each element takes at
@@ -319,28 +319,28 @@ priv TermReader: struct {
         if depth > self.limits.max_depth {
             return Err(self.fail(.Limit, path, "max_depth {self.limits.max_depth} exceeded"))
         }
-        self.need(1, path) ?? return Err(err)
+        self.need(1, path) !! return Err(err)
         op: self.byte()
         if op == 97 {
-            self.need(1, path) ?? return Err(err)
+            self.need(1, path) !! return Err(err)
             value: self.byte()
             return Ok(Dyn.Int(value))
         }
         if op == 98 {
-            self.need(4, path) ?? return Err(err)
+            self.need(4, path) !! return Err(err)
             raw: self.take_u32()
             return Ok(Dyn.Int(if raw >= 2147483648 -> raw - 4294967296 else -> raw))
         }
         if op == 110 || op == 111 {
-            self.need(if op == 110 -> 2 else -> 5, path) ?? return Err(err)
+            self.need(if op == 110 -> 2 else -> 5, path) !! return Err(err)
             ^count: 0
             if op == 110 -> count = self.byte() else -> count = self.take_u32()
-            self.need(1, path) ?? return Err(err)
+            self.need(1, path) !! return Err(err)
             sign: self.byte()
             if sign > 1 {
                 return Err(self.fail(.Syntax, path, "a bignum sign byte is 0 or 1, not {sign}"))
             }
-            self.item(count, path, "a bignum") ?? return Err(err)
+            self.item(count, path, "a bignum") !! return Err(err)
             ^magnitude: 0
             loop i in 0..<count {
                 magnitude = magnitude * 256 + (Int{self.bytes[self.at + count - 1 - i]})
@@ -349,14 +349,14 @@ priv TermReader: struct {
             return Ok(Dyn.Int(if sign == 1 -> -magnitude else -> magnitude))
         }
         if op == 70 {
-            self.need(8, path) ?? return Err(err)
+            self.need(8, path) !! return Err(err)
             value: binary.unpack_f64be(self.bytes, self.at) ?? return Err(self.fail(.Syntax, path, "a NEW_FLOAT_EXT needs eight bytes"))
             self.at += 8
-            return self.finite(value, path)?
+            return self.finite(value, path)!
         }
         if op == 99 {
             // FLOAT_EXT: 31 bytes of printf text, NUL-padded.
-            self.need(31, path) ?? return Err(err)
+            self.need(31, path) !! return Err(err)
             ^text: [U8]{}
             loop i in 0..<31 {
                 b: self.bytes[self.at + i]
@@ -364,28 +364,28 @@ priv TermReader: struct {
                 text.push(b)
             }
             self.at += 31
-            digits: stream.text_from_bytes(text) ?? return Err(self.fail(.Syntax, path, "a FLOAT_EXT is not ASCII text"))
-            value: Float.parse(digits.trim()) ?? return Err(self.fail(.Syntax, path, "a FLOAT_EXT does not hold a float"))
-            return self.finite(value, path)?
+            digits: stream.text_from_bytes(text) !! return Err(self.fail(.Syntax, path, "a FLOAT_EXT is not ASCII text"))
+            value: Float.parse(digits.trim()) !! return Err(self.fail(.Syntax, path, "a FLOAT_EXT does not hold a float"))
+            return self.finite(value, path)!
         }
         if op == 100 || op == 115 || op == 118 || op == 119 {
-            name: self.atom(op, path) ?? return Err(err)
+            name: self.atom(op, path) !! return Err(err)
             if name == "true" -> return Ok(Dyn.Bool(true))
             if name == "false" -> return Ok(Dyn.Bool(false))
             if name == "nil" && !self.view -> return Ok(Dyn.Null)
             return Ok(Dyn.Text(name))
         }
         if op == 104 || op == 105 {
-            self.need(if op == 104 -> 1 else -> 4, path) ?? return Err(err)
+            self.need(if op == 104 -> 1 else -> 4, path) !! return Err(err)
             ^count: 0
             if op == 104 -> count = self.byte() else -> count = self.take_u32()
-            return self.elements(count, path, depth)?
+            return self.elements(count, path, depth)!
         }
         if op == 106 -> return Ok(Dyn.Array([Dyn]{}))
         if op == 107 {
-            self.need(2, path) ?? return Err(err)
+            self.need(2, path) !! return Err(err)
             count: self.take_u16()
-            self.item(count, path, "a byte list") ?? return Err(err)
+            self.item(count, path, "a byte list") !! return Err(err)
             ^items: [Dyn]{}
             loop _ in 0..<count {
                 value: self.byte()
@@ -394,14 +394,14 @@ priv TermReader: struct {
             return Ok(Dyn.Array(items))
         }
         if op == 108 {
-            self.need(4, path) ?? return Err(err)
+            self.need(4, path) !! return Err(err)
             count: self.take_u32()
             proplist: !self.view && self.layout == .Proplist && count > 0 && self.bytes.len() - self.at >= 2 && Int{self.bytes[self.at]} == 104 && Int{self.bytes[self.at + 1]} == 2
             ^tree: Dyn.Null
-            if proplist -> tree = self.pairs(count, path, depth) ?? return Err(err) else {
-                tree = self.elements(count, path, depth) ?? return Err(err)
+            if proplist -> tree = self.pairs(count, path, depth) !! return Err(err) else {
+                tree = self.elements(count, path, depth) !! return Err(err)
             }
-            self.need(1, path) ?? return Err(err)
+            self.need(1, path) !! return Err(err)
             if (Int{self.bytes[self.at]}) != 106 {
                 return Err(self.fail(.Unsupported, path, "an improper list (its tail is not NIL)"))
             }
@@ -409,7 +409,7 @@ priv TermReader: struct {
             return Ok(tree)
         }
         if op == 109 || op == 77 {
-            self.need(if op == 109 -> 4 else -> 5, path) ?? return Err(err)
+            self.need(if op == 109 -> 4 else -> 5, path) !! return Err(err)
             count: self.take_u32()
             if op == 77 {
                 bits: self.byte()
@@ -417,24 +417,24 @@ priv TermReader: struct {
                     return Err(self.fail(.Unsupported, path, "a bitstring whose last byte holds {bits} bits is not byte-aligned"))
                 }
             }
-            self.item(count, path, "a binary") ?? return Err(err)
+            self.item(count, path, "a binary") !! return Err(err)
             payload: slice(self.bytes, self.at, self.at + count)
             self.at += count
             return Ok(Dyn.Bytes(payload))
         }
         if op == 116 {
-            self.need(4, path) ?? return Err(err)
+            self.need(4, path) !! return Err(err)
             count: self.take_u32()
-            self.arity(count, 2, path) ?? return Err(err)
+            self.arity(count, 2, path) !! return Err(err)
             ^entries: [{key: String, value: Dyn}]{}
             loop i in 0..<count {
-                key: self.key("{path}[key {i}]") ?? return Err(err)
+                key: self.key("{path}[key {i}]") !! return Err(err)
                 loop entry in entries {
                     if entry.key == key {
                         return Err(self.fail(.Syntax, path, "two map keys are the text {key:Debug}"))
                     }
                 }
-                value: self.term("{path}[{key:Debug}]", depth + 1) ?? return Err(err)
+                value: self.term("{path}[{key:Debug}]", depth + 1) !! return Err(err)
                 entries.push({key: key, value: value})
             }
             return Ok(stream.object_from_entries(entries))
@@ -456,10 +456,10 @@ priv TermReader: struct {
     }
 
     elements: fn(^self, count: Int, path: String, depth: Int) -> Dyn EncodingError! {
-        self.arity(count, 1, path) ?? return Err(err)
+        self.arity(count, 1, path) !! return Err(err)
         ^items: [Dyn]{}
         loop i in 0..<count {
-            item: self.term("{path}[{i}]", depth + 1) ?? return Err(err)
+            item: self.term("{path}[{i}]", depth + 1) !! return Err(err)
             items.push(item)
         }
         Ok(Dyn.Array(items))
@@ -467,22 +467,22 @@ priv TermReader: struct {
 
     // A proplist: `count` `{Key, Value}` 2-tuples, read as an object.
     pairs: fn(^self, count: Int, path: String, depth: Int) -> Dyn EncodingError! {
-        self.arity(count, 4, path) ?? return Err(err)
+        self.arity(count, 4, path) !! return Err(err)
         ^entries: [{key: String, value: Dyn}]{}
         loop i in 0..<count {
-            self.need(2, path) ?? return Err(err)
+            self.need(2, path) !! return Err(err)
             tuple: self.byte()
             arity: self.byte()
             if tuple != 104 || arity != 2 {
                 return Err(self.fail(.Syntax, "{path}[{i}]", "a proplist element is a {{Key, Value}} 2-tuple"))
             }
-            key: self.key("{path}[{i}]") ?? return Err(err)
+            key: self.key("{path}[{i}]") !! return Err(err)
             loop entry in entries {
                 if entry.key == key {
                     return Err(self.fail(.Syntax, path, "two proplist keys are the text {key:Debug}"))
                 }
             }
-            value: self.term("{path}[{key:Debug}]", depth + 1) ?? return Err(err)
+            value: self.term("{path}[{key:Debug}]", depth + 1) !! return Err(err)
             entries.push({key: key, value: value})
         }
         Ok(stream.object_from_entries(entries))
@@ -491,16 +491,16 @@ priv TermReader: struct {
     // An atom's text: Latin-1 for the deprecated ATOM_EXT and SMALL_ATOM_EXT,
     // strict UTF-8 of at most 255 characters otherwise.
     atom: fn(^self, op: Int, path: String) -> String EncodingError! {
-        self.need(if op == 100 || op == 118 -> 2 else -> 1, path) ?? return Err(err)
+        self.need(if op == 100 || op == 118 -> 2 else -> 1, path) !! return Err(err)
         ^count: 0
         if op == 100 || op == 118 -> count = self.take_u16() else -> count = self.byte()
-        self.item(count, path, "an atom") ?? return Err(err)
+        self.item(count, path, "an atom") !! return Err(err)
         ^raw: [U8]{}
         if op == 100 || op == 115 {
             loop i in 0..<count -> append_scalar(^raw, Int{self.bytes[self.at + i]})
         } else { raw = slice(self.bytes, self.at, self.at + count) }
         self.at += count
-        text: stream.text_from_bytes(raw) ?? return Err(self.fail(.Syntax, path, "an atom is not valid UTF-8"))
+        text: stream.text_from_bytes(raw) !! return Err(self.fail(.Syntax, path, "an atom is not valid UTF-8"))
         if scalar_count(text) > 255 {
             return Err(self.fail(.Syntax, path, "an atom has more than 255 characters"))
         }
@@ -511,42 +511,42 @@ priv TermReader: struct {
     // byte list. The JSON view reads a list's elements as Unicode scalars;
     // typed decode reads them as UTF-8 bytes.
     key: fn(^self, path: String) -> String EncodingError! {
-        self.need(1, path) ?? return Err(err)
+        self.need(1, path) !! return Err(err)
         op: self.byte()
-        if op == 100 || op == 115 || op == 118 || op == 119 -> return self.atom(op, path)?
+        if op == 100 || op == 115 || op == 118 || op == 119 -> return self.atom(op, path)!
         if op == 109 {
-            self.need(4, path) ?? return Err(err)
+            self.need(4, path) !! return Err(err)
             count: self.take_u32()
-            self.item(count, path, "a binary key") ?? return Err(err)
+            self.item(count, path, "a binary key") !! return Err(err)
             raw: slice(self.bytes, self.at, self.at + count)
             self.at += count
-            text: stream.text_from_bytes(raw) ?? return Err(self.fail(.Syntax, path, "a binary key is not valid UTF-8"))
+            text: stream.text_from_bytes(raw) !! return Err(self.fail(.Syntax, path, "a binary key is not valid UTF-8"))
             return Ok(text)
         }
         if op == 106 -> return Ok("")
         if op == 107 || op == 108 {
             ^raw: [U8]{}
             if op == 107 {
-                self.need(2, path) ?? return Err(err)
+                self.need(2, path) !! return Err(err)
                 count: self.take_u16()
-                self.item(count, path, "a byte-list key") ?? return Err(err)
+                self.item(count, path, "a byte-list key") !! return Err(err)
                 loop _ in 0..<count {
                     element: self.byte()
                     if self.view -> append_scalar(^raw, element) else -> raw.push(U8{element})
                 }
             } else {
-                self.need(4, path) ?? return Err(err)
+                self.need(4, path) !! return Err(err)
                 count: self.take_u32()
-                self.arity(count, 2, path) ?? return Err(err)
+                self.arity(count, 2, path) !! return Err(err)
                 loop _ in 0..<count {
-                    self.need(1, path) ?? return Err(err)
+                    self.need(1, path) !! return Err(err)
                     element: self.byte()
                     ^scalar: -1
                     if element == 97 {
-                        self.need(1, path) ?? return Err(err)
+                        self.need(1, path) !! return Err(err)
                         scalar = self.byte()
                     } else if element == 98 {
-                        self.need(4, path) ?? return Err(err)
+                        self.need(4, path) !! return Err(err)
                         scalar = self.take_u32()
                     }
                     if self.view {
@@ -564,13 +564,13 @@ priv TermReader: struct {
                         return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a list key"))
                     }
                 }
-                self.need(1, path) ?? return Err(err)
+                self.need(1, path) !! return Err(err)
                 tail: self.byte()
                 if tail != 106 {
                     return Err(self.fail(.Unsupported, path, "an improper list (its tail is not NIL)"))
                 }
             }
-            text: stream.text_from_bytes(raw) ?? return Err(self.fail(.Syntax, path, "a list key is not UTF-8 text"))
+            text: stream.text_from_bytes(raw) !! return Err(self.fail(.Syntax, path, "a list key is not UTF-8 text"))
             return Ok(text)
         }
         if identity_name(op) == Val(name) {
@@ -616,47 +616,47 @@ priv TermWriter: struct {
         }
         #Unsafe("inspect private typed carriers without changing public Dyn variants") {
             if tree == {
-                .Null -> { self.atom("nil", path) ?? return Err(err) }
+                .Null -> { self.atom("nil", path) !! return Err(err) }
                 .Bool(value) -> {
-                    self.atom(if value -> "true" else -> "false", path) ?? return Err(err)
+                    self.atom(if value -> "true" else -> "false", path) !! return Err(err)
                 }
-                .Int(value) -> { self.put_int(value, path) ?? return Err(err) }
-                .Float(value) -> { self.put_float(value, path) ?? return Err(err) }
+                .Int(value) -> { self.put_int(value, path) !! return Err(err) }
+                .Float(value) -> { self.put_float(value, path) !! return Err(err) }
                 // A Number lexeme is its exact Int when integral, else its float64.
                 .Number(_) -> {
                     if tree.decode<Int>() == {
-                        .Ok(value) -> { self.put_int(value, path) ?? return Err(err) }
+                        .Ok(value) -> { self.put_int(value, path) !! return Err(err) }
                         .Err(_) -> {
-                            self.put_float(tree.decode<Float>() ?? return Err(etf_error(.Unsupported, self.out.len(), path, "number {tree} is outside the ETF Int and float range")), path) ?? return Err(err)
+                            self.put_float(tree.decode<Float>() !! return Err(etf_error(.Unsupported, self.out.len(), path, "number {tree} is outside the ETF Int and float range")), path) !! return Err(err)
                         }
                     }
                 }
                 .Text(text) -> {
-                    self.payload(text.bytes(), self.strings == .UTF8Binary, path) ?? return Err(err)
+                    self.payload(text.bytes(), self.strings == .UTF8Binary, path) !! return Err(err)
                 }
                 .Bytes(bytes) -> {
-                    self.payload(bytes, self.byte_arrays == .Binary, path) ?? return Err(err)
+                    self.payload(bytes, self.byte_arrays == .Binary, path) !! return Err(err)
                 }
                 .DateTime(_) -> {
-                    self.payload((tree.to_text() ?? "").bytes(), self.strings == .UTF8Binary, path) ?? return Err(err)
+                    self.payload((tree.to_text() ?? "").bytes(), self.strings == .UTF8Binary, path) !! return Err(err)
                 }
                 .Array(items) -> {
                     if items.len() == 0 {
                         self.put(106)
                         return
                     }
-                    self.item(items.len(), path, "a list") ?? return Err(err)
+                    self.item(items.len(), path, "a list") !! return Err(err)
                     self.put(108)
                     self.put_u32(items.len())
                     loop i in 0..<items.len() {
-                        self.term(items[i], "{path}[{i}]", depth + 1) ?? return Err(err)
+                        self.term(items[i], "{path}[{i}]", depth + 1) !! return Err(err)
                     }
                     self.put(106)
                 }
                 .Object(_) -> {
-                    if atom_name(tree) == Val(name) -> return self.atom(name, path)?
+                    if atom_name(tree) == Val(name) -> return self.atom(name, path)!
                     entries: stream.object_entries(tree)
-                    self.item(entries.len(), path, "a map") ?? return Err(err)
+                    self.item(entries.len(), path, "a map") !! return Err(err)
                     if self.layout == .Map {
                         self.put(116)
                         self.put_u32(entries.len())
@@ -673,8 +673,8 @@ priv TermWriter: struct {
                             self.put(104)
                             self.put(2)
                         }
-                        self.atom(entry.key, "{path}[{entry.key:Debug}]") ?? return Err(err)
-                        self.term(entry.value, "{path}[{entry.key:Debug}]", depth + 1) ?? return Err(err)
+                        self.atom(entry.key, "{path}[{entry.key:Debug}]") !! return Err(err)
+                        self.term(entry.value, "{path}[{entry.key:Debug}]", depth + 1) !! return Err(err)
                     }
                     if self.layout == .Proplist -> self.put(106)
                 }
@@ -714,7 +714,7 @@ priv TermWriter: struct {
             digits.push(U8{rest % 256})
             rest = rest /% 256
         }
-        self.item(digits.len(), path, "a bignum") ?? return Err(err)
+        self.item(digits.len(), path, "a bignum") !! return Err(err)
         if digits.len() <= 255 {
             self.put(110)
             self.put(digits.len())
@@ -730,7 +730,7 @@ priv TermWriter: struct {
         if !math.is_finite(value) {
             return Err(etf_error(.Unsupported, self.out.len(), path, "a non-finite float has no ETF form"))
         }
-        bits: binary.pack_f64be(value) ?? return Err(etf_error(.Unsupported, self.out.len(), path, "a float has no ETF form"))
+        bits: binary.pack_f64be(value) !! return Err(etf_error(.Unsupported, self.out.len(), path, "a float has no ETF form"))
         self.put(70)
         loop b in bits -> self.out.push(b)
     }
@@ -738,7 +738,7 @@ priv TermWriter: struct {
     // Bytes as a binary, or as a byte list: NIL when empty, STRING_EXT up to
     // 65535 bytes, else a LIST_EXT of small integers.
     payload: fn(^self, bytes: [U8], as_binary: Bool, path: String) EncodingError! {
-        self.item(bytes.len(), path, if as_binary -> "a binary" else -> "a byte list") ?? return Err(err)
+        self.item(bytes.len(), path, if as_binary -> "a binary" else -> "a byte list") !! return Err(err)
         if as_binary {
             self.put(109)
             self.put_u32(bytes.len())
@@ -785,7 +785,7 @@ priv append_scalar: fn(out: ^[U8], scalar: Int) Never! {
 #Test("ETF COUNT-ETF-131 fixtures, JSON view and typed round trip") {
     binary_key: [U8]{131, 116, 0, 0, 0, 1, 109, 0, 0, 0, 5, 99, 111, 117, 110, 116, 97, 2}
     atom_key: [U8]{131, 116, 0, 0, 0, 1, 119, 5, 99, 111, 117, 110, 116, 97, 2}
-    assert_eq(to_json(binary_key) ?? panic("binary-key ETF converts"), "{{\"count\":2}}")
-    assert_eq(to_json(atom_key) ?? panic("atom-key ETF converts"), "{{\"count\":2}}")
-    assert_eq(encode(stream.object_from_entries([{key: String, value: Dyn}]{{key: "count", value: Dyn.Int(2)}})) ?? panic("object encodes"), atom_key)
+    assert_eq(to_json(binary_key) !! panic("binary-key ETF converts"), "{{\"count\":2}}")
+    assert_eq(to_json(atom_key) !! panic("atom-key ETF converts"), "{{\"count\":2}}")
+    assert_eq(encode(stream.object_from_entries([{key: String, value: Dyn}]{{key: "count", value: Dyn.Int(2)}})) !! panic("object encodes"), atom_key)
 }

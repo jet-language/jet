@@ -81,16 +81,16 @@ priv PROFILE_F64: "F64Strict+Reproducible"
 
 priv PROFILE_F32: "F32Strict+Reproducible"
 
-zeros: fn(shape: [Int]) -> Tensor ComputeError! { filled(shape, 0.0, "Auto")? }
+zeros: fn(shape: [Int]) -> Tensor ComputeError! { filled(shape, 0.0, "Auto")! }
 
-ones: fn(shape: [Int]) -> Tensor ComputeError! { filled(shape, 1.0, "Auto")? }
+ones: fn(shape: [Int]) -> Tensor ComputeError! { filled(shape, 1.0, "Auto")! }
 
-full: fn(shape: [Int], value: Float) -> Tensor ComputeError! { filled(shape, value, "Auto")? }
+full: fn(shape: [Int], value: Float) -> Tensor ComputeError! { filled(shape, value, "Auto")! }
 
 from_list: fn(values: [Float]) -> Tensor ComputeError! {
     if !all_finite(values) -> return Err(ComputeError.Arithmetic)
     shape: [Int]{values.len()}
-    ^_: storage_len(shape)?
+    ^_: storage_len(shape)!
     Ok(Tensor{shape: shape, data: values.copy(), device: "CPU", numeric_profile: PROFILE_F64, requested: "Auto", reason: "", transfer: "", node: -1})
 }
 
@@ -98,12 +98,12 @@ from_list: fn(values: [Float]) -> Tensor ComputeError! {
 // and request the CPU explicitly.
 vec: fn(length: Int, value: Float) -> Tensor ComputeError! {
     if length < 0 -> return Err(ComputeError.Shape)
-    filled([Int]{length}, value, "CPU")?
+    filled([Int]{length}, value, "CPU")!
 }
 
 matrix: fn(rows: Int, cols: Int, value: Float) -> Tensor ComputeError! {
     if rows < 0 || cols < 0 -> return Err(ComputeError.Shape)
-    filled([Int]{rows, cols}, value, "CPU")?
+    filled([Int]{rows, cols}, value, "CPU")!
 }
 
 shape: fn(tensor: Tensor) -> [Int] Never! { tensor.shape.copy() }
@@ -186,8 +186,8 @@ placement: fn(tensor: Tensor) -> String Never! {
 }
 
 get: fn(tensor: Tensor, index: [Int]) -> Float ComputeError! {
-    ^_: checked(tensor)?
-    at: offset(tensor, index)?
+    ^_: checked(tensor)!
+    at: offset(tensor, index)!
     Ok(tensor.data[at])
 }
 
@@ -196,14 +196,14 @@ set: fn(tensor: ^Tensor, index: [Int], value: Float) ComputeError! {
     if tensor.numeric_profile == PROFILE_F32 && !f32_exact(value) {
         return Err(ComputeError.Arithmetic)
     }
-    ^_: checked(tensor)?
-    at: offset(tensor, index)?
+    ^_: checked(tensor)!
+    at: offset(tensor, index)!
     tensor.data[at] = value
 }
 
 reshape: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
-    ^_: checked(tensor)?
-    n: storage_len(new_shape)?
+    ^_: checked(tensor)!
+    n: storage_len(new_shape)!
     if n != tensor.data.len() -> return Err(ComputeError.Shape)
     ^out: like(tensor, new_shape.copy(), tensor.data.copy())
     if tensor.node >= 0 -> out.node = ad_record("reshape", [Tensor]{tensor.copy()}, 0)
@@ -211,17 +211,17 @@ reshape: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
 }
 
 broadcast_to: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
-    out: broadcast_shape(tensor.shape, new_shape)?
+    out: broadcast_shape(tensor.shape, new_shape)!
     if out != new_shape -> return Err(ComputeError.Shape)
-    ^_: checked(tensor)?
-    data: expand(tensor, new_shape)?
+    ^_: checked(tensor)!
+    data: expand(tensor, new_shape)!
     ^result: like(tensor, new_shape.copy(), data)
     if tensor.node >= 0 -> result.node = ad_record("broadcast_to", [Tensor]{tensor.copy()}, 0)
     Ok(result)
 }
 
 transpose: fn(tensor: Tensor) -> Tensor ComputeError! {
-    ^_: checked(tensor)?
+    ^_: checked(tensor)!
     if tensor.shape.len() != 2 -> return Err(ComputeError.RankMismatch)
     rows: tensor.shape[0]
     cols: tensor.shape[1]
@@ -237,7 +237,7 @@ transpose: fn(tensor: Tensor) -> Tensor ComputeError! {
 // Sum over `axis`; the result drops that axis, and a rank-one input sums to
 // shape [1].
 sum_axis: fn(tensor: Tensor, axis: Int) -> Tensor ComputeError! {
-    ^_: checked(tensor)?
+    ^_: checked(tensor)!
     if axis < 0 || axis >= tensor.shape.len() -> return Err(ComputeError.OutOfBounds)
     ^out_shape: [Int]{}
     ^outer: 1
@@ -262,7 +262,7 @@ sum_axis: fn(tensor: Tensor, axis: Int) -> Tensor ComputeError! {
         loop _ in 0..<extent {
             loop at in start..<(start + inner) {
                 sum: tensor.data[next] + data[at]
-                data[at] = if f32 -> narrow(sum, true)? else -> sum
+                data[at] = if f32 -> narrow(sum, true)! else -> sum
                 next += 1
             }
         }
@@ -277,50 +277,50 @@ sum_axis: fn(tensor: Tensor, axis: Int) -> Tensor ComputeError! {
 // total that is not stays so: one test after the loop finds it and returns
 // ComputeError.Arithmetic.
 sum: fn(tensor: Tensor) -> Float ComputeError! {
-    ^_: checked(tensor)?
+    ^_: checked(tensor)!
     f32: tensor.numeric_profile == PROFILE_F32
     ^total: Float{0.0}
     loop value in tensor.data {
         added: total + value
-        total = if f32 -> narrow(added, true)? else -> added
+        total = if f32 -> narrow(added, true)! else -> added
     }
     if !math.is_finite(total) -> return Err(ComputeError.Arithmetic)
     Ok(total)
 }
 
-add: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("add", 0, a, b)? }
+add: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("add", 0, a, b)! }
 
-sub: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("sub", 1, a, b)? }
+sub: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("sub", 1, a, b)! }
 
-mul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("mul", 2, a, b)? }
+mul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("mul", 2, a, b)! }
 
-div: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("div", 3, a, b)? }
+div: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("div", 3, a, b)! }
 
-maximum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("maximum", 4, a, b)? }
+maximum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("maximum", 4, a, b)! }
 
-minimum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("minimum", 5, a, b)? }
+minimum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("minimum", 5, a, b)! }
 
-negate: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("negate", tensor)? }
+negate: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("negate", tensor)! }
 
-abs: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("abs", tensor)? }
+abs: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("abs", tensor)! }
 
-exp: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("exp", tensor)? }
+exp: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("exp", tensor)! }
 
-log: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("log", tensor)? }
+log: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("log", tensor)! }
 
-sqrt: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("sqrt", tensor)? }
+sqrt: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("sqrt", tensor)! }
 
 matmul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if a.shape.len() != 2 || b.shape.len() != 2 -> return Err(ComputeError.RankMismatch)
-    ^_: checked(a)?
-    ^_: checked(b)?
-    same_contract(a, b)?
+    ^_: checked(a)!
+    ^_: checked(b)!
+    same_contract(a, b)!
     rows: a.shape[0]
     inner: a.shape[1]
     cols: b.shape[1]
     if inner != b.shape[0] -> return Err(ComputeError.RankMismatch)
     out_shape: [Int]{rows, cols}
-    ^_: storage_len(out_shape)?
+    ^_: storage_len(out_shape)!
     f32: a.numeric_profile == PROFILE_F32
     ^data: [Float]{}
     loop i in 0..<rows {
@@ -328,7 +328,7 @@ matmul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
             ^sum: Float{0.0}
             loop t in 0..<inner {
                 product: a.data[i * inner + t] * b.data[t * cols + j]
-                sum = if f32 -> narrow(narrow(product, true)? + sum, true)? else -> sum + product
+                sum = if f32 -> narrow(narrow(product, true)! + sum, true)! else -> sum + product
                 if !math.is_finite(sum) -> return Err(ComputeError.Arithmetic)
             }
             data.push(sum)
@@ -351,19 +351,19 @@ priv TILE: 8
 
 matmul_f32_tile: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if a.shape.len() != 2 || b.shape.len() != 2 -> return Err(ComputeError.RankMismatch)
-    ^_: checked(a)?
-    ^_: checked(b)?
+    ^_: checked(a)!
+    ^_: checked(b)!
     rows: a.shape[0]
     inner: a.shape[1]
     cols: b.shape[1]
     if inner != b.shape[0] -> return Err(ComputeError.RankMismatch)
     out_shape: [Int]{rows, cols}
-    ^_: storage_len(out_shape)?
+    ^_: storage_len(out_shape)!
     ^left: [Float]{}
-    loop value in a.data -> left.push(narrow(value, true)?)
+    loop value in a.data -> left.push(narrow(value, true)!)
     ^packed: [Float]{}
     loop column in 0..<cols {
-        loop row in 0..<inner -> packed.push(narrow(b.data[row * cols + column], true)?)
+        loop row in 0..<inner -> packed.push(narrow(b.data[row * cols + column], true)!)
     }
     lanes: simd_lanes()
     ^data: [Float]{}
@@ -376,7 +376,7 @@ matmul_f32_tile: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
             column_end: if column_tile + TILE < cols -> column_tile + TILE else -> cols
             loop row in row_tile..<row_end {
                 loop column in column_tile..<column_end {
-                    data[row * cols + column] = dot_f32(left, row * inner, packed, column * inner, inner, lanes)?
+                    data[row * cols + column] = dot_f32(left, row * inner, packed, column * inner, inner, lanes)!
                 }
             }
             column_tile += TILE
@@ -401,14 +401,14 @@ priv dot_f32: fn(left: [Float], l: Int, right: [Float], r: Int, count: Int, lane
     ^index: 0
     loop index < limit {
         loop lane in 0..<lanes {
-            acc[lane] = narrow(acc[lane] + narrow(left[l + index + lane] * right[r + index + lane], true)?, true)?
+            acc[lane] = narrow(acc[lane] + narrow(left[l + index + lane] * right[r + index + lane], true)!, true)!
         }
         index += lanes
     }
     ^sum: Float{0.0}
-    loop lane in acc -> sum = narrow(sum + lane, true)?
+    loop lane in acc -> sum = narrow(sum + lane, true)!
     loop index < count {
-        sum = narrow(sum + narrow(left[l + index] * right[r + index], true)?, true)?
+        sum = narrow(sum + narrow(left[l + index] * right[r + index], true)!, true)!
         index += 1
     }
     sum
@@ -440,7 +440,7 @@ profile_show: fn() -> String Never! { profile_f32_strict() }
 // the contract only; no closure becomes a native kernel here.
 kernel_bounds_ok: fn(shape: [Int], index: [Int]) -> Bool ComputeError! {
     if shape.len() != index.len() -> return Err(ComputeError.RankMismatch)
-    ^_: storage_len(shape)?
+    ^_: storage_len(shape)!
     loop (axis, coordinate) in index {
         if coordinate < 0 || coordinate >= shape[axis] -> return Err(ComputeError.OutOfBounds)
     }
@@ -518,7 +518,7 @@ accelerator: fn<A: Accelerator>(provider: A) -[GPU]> ComputeDevice ComputeError!
     if !caps.contains(KERNEL_IR) -> return Err(ComputeError.Unsupported)
     loop kernel in caps {
         if kernel == KERNEL_IR -> skip
-        ^_: launch(provider, kernel, reference_operands(kernel))?
+        ^_: launch(provider, kernel, reference_operands(kernel))!
     }
     Ok(ComputeDevice{name: provider.name()})
 }
@@ -555,8 +555,8 @@ launch: fn<A: Accelerator>(provider: A, kernel: String, operands: [Tensor]) -[GP
         buffers.push(operand.data.copy())
         shapes.push(operand.shape.copy())
     }
-    expected: kernel_reference(kernel, cpu)?
-    answer: provider.launch(kernel, buffers, shapes)?
+    expected: kernel_reference(kernel, cpu)!
+    answer: provider.launch(kernel, buffers, shapes)!
     if answer != expected.data -> return Err(ComputeError.Device)
     Ok(Tensor{shape: expected.shape, data: answer, device: name, numeric_profile: PROFILE_F64, requested: name, reason: "provider kind={provider.kind()}; kernel={kernel}; checked=cpu-oracle", transfer: "", node: -1})
 }
@@ -572,15 +572,15 @@ priv kernel_arity: fn(kernel: String) -> Int Never! {
 
 // The CPU oracle's answer to `kernel` over `operands`, as many as its arity.
 priv kernel_reference: fn(kernel: String, operands: [Tensor]) -> Tensor ComputeError! {
-    if kernel_arity(kernel) == 1 -> return unary(kernel, operands[0])?
+    if kernel_arity(kernel) == 1 -> return unary(kernel, operands[0])!
     if kernel == {
-        "matmul" -> matmul(operands[0], operands[1])?
-        "add" -> binary(0, operands[0], operands[1])?
-        "sub" -> binary(1, operands[0], operands[1])?
-        "mul" -> binary(2, operands[0], operands[1])?
-        "div" -> binary(3, operands[0], operands[1])?
-        "maximum" -> binary(4, operands[0], operands[1])?
-        else -> binary(5, operands[0], operands[1])?
+        "matmul" -> matmul(operands[0], operands[1])!
+        "add" -> binary(0, operands[0], operands[1])!
+        "sub" -> binary(1, operands[0], operands[1])!
+        "mul" -> binary(2, operands[0], operands[1])!
+        "div" -> binary(3, operands[0], operands[1])!
+        "maximum" -> binary(4, operands[0], operands[1])!
+        else -> binary(5, operands[0], operands[1])!
     }
 }
 
@@ -593,8 +593,8 @@ priv select: fn(target: ComputeDevice) -> String ComputeError! {
 // `tensor` placed on `target`: the same values and profile, requested as
 // `target`, with a fresh placement and no transfer receipt.
 on_device: fn(tensor: Tensor, target: ComputeDevice) -> Tensor ComputeError! {
-    ^_: checked(tensor)?
-    selected: select(target)?
+    ^_: checked(tensor)!
+    selected: select(target)!
     ^out: Tensor{shape: tensor.shape.copy(), data: tensor.data.copy(), device: selected, numeric_profile: tensor.numeric_profile.copy(), requested: target.name.copy(), reason: "", transfer: "", node: -1}
     if tensor.node >= 0 -> out.node = ad_record("identity", [Tensor]{tensor.copy()}, 0)
     Ok(out)
@@ -608,7 +608,7 @@ on_device: fn(tensor: Tensor, target: ComputeDevice) -> Tensor ComputeError! {
 transfer: fn(tensor: Tensor, target: ComputeDevice) -> Tensor ComputeError! {
     from: tensor.device.copy()
     width: if tensor.numeric_profile == PROFILE_F32 -> 4 else -> 8
-    ^moved: on_device(tensor, target)?
+    ^moved: on_device(tensor, target)!
     same: from == moved.device
     bytes: if same -> 0 else -> tensor.data.len() * width
     kind: if same -> "no-op; same backend and allocation" else -> "copy; selected backend"
@@ -630,7 +630,7 @@ transfer_show: fn(tensor: Tensor) -> String Never! {
 // the checksum is the FNV-1a 64 hash of the text before `;checksum=`, as 16
 // lowercase hex digits.
 serialize: fn(tensor: Tensor) -> String ComputeError! {
-    ^_: checked(tensor)?
+    ^_: checked(tensor)!
     axes: loop dim in tensor.shape -> "{dim}"
     values: loop value in tensor.data -> "{value}"
     body: "shape={axes.join(",")};data={values.join(",")};profile={tensor.numeric_profile}"
@@ -655,7 +655,7 @@ deserialize: fn(payload: String) -> Tensor ComputeError! {
     if axes_text == "" -> return Err(ComputeError.Serialization)
     ^shape: [Int]{}
     loop axis_text in axes_text.split(",") {
-        axis: Int.parse(axis_text) ?? return Err(ComputeError.Serialization)
+        axis: Int.parse(axis_text) !! return Err(ComputeError.Serialization)
         if "{axis}" != axis_text -> return Err(ComputeError.Serialization)
         shape.push(axis)
     }
@@ -663,7 +663,7 @@ deserialize: fn(payload: String) -> Tensor ComputeError! {
     ^data: [Float]{}
     if values_text != "" {
         loop value_text in values_text.split(",") {
-            value: Float.parse(value_text) ?? return Err(ComputeError.Serialization)
+            value: Float.parse(value_text) !! return Err(ComputeError.Serialization)
             if !math.is_finite(value) || "{value}" != value_text {
                 return Err(ComputeError.Serialization)
             }
@@ -680,7 +680,7 @@ deserialize: fn(payload: String) -> Tensor ComputeError! {
     if fields[3].removeprefix("checksum=") != wire_checksum("{fields[0]};{fields[1]};{fields[2]}") {
         return Err(ComputeError.Serialization)
     }
-    if storage_len(shape)? != data.len() -> return Err(ComputeError.Serialization)
+    if storage_len(shape)! != data.len() -> return Err(ComputeError.Serialization)
     Ok(Tensor{shape: shape, data: data, device: "CPU", numeric_profile: profile.copy(), requested: "CPU", reason: "deserialized canonical Tensor", transfer: "", node: -1})
 }
 
@@ -694,7 +694,7 @@ priv wire_checksum: fn(body: String) -> String Never! {
         nibble: Int{(hash >> (60 - index * 4)) & U64{15}}
         out.push(digits[nibble])
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // A stream orders work on its device. The CPU oracle runs each operation to
@@ -702,7 +702,7 @@ priv wire_checksum: fn(body: String) -> String Never! {
 stream_new: fn() -> ComputeStream Never! { ComputeStream{device: "CPU"} }
 
 stream_new_on: fn(target: ComputeDevice) -> ComputeStream ComputeError! {
-    Ok(ComputeStream{device: select(target)?})
+    Ok(ComputeStream{device: select(target)!})
 }
 
 stream_sync: fn(stream: ComputeStream) ComputeError! {
@@ -717,7 +717,7 @@ stream_show: fn(stream: ComputeStream) -> String Never! { "ComputeStream(device=
 // indexes row r's nonzero `values` and their `col_idx` columns.
 to_sparse: fn(tensor: Tensor) -> SparseTensor ComputeError! {
     if tensor.shape.len() != 2 -> return Err(ComputeError.RankMismatch)
-    ^_: checked(tensor)?
+    ^_: checked(tensor)!
     rows: tensor.shape[0]
     cols: tensor.shape[1]
     ^row_ptr: [Int]{0}
@@ -744,7 +744,7 @@ sparse_show: fn(sparse: SparseTensor) -> String Never! {
 
 // `sparse` times a length-`cols` vector: a fresh F64 CPU tensor of `rows`.
 sparse_mv: fn(sparse: SparseTensor, vector: Tensor) -> Tensor ComputeError! {
-    ^_: checked(vector)?
+    ^_: checked(vector)!
     if vector.shape.len() != 1 || vector.shape[0] != sparse.cols {
         return Err(ComputeError.RankMismatch)
     }
@@ -770,7 +770,7 @@ priv PIVOT_EPSILON: Float{0.000000000000001}
 eye: fn(n: Int) -> Tensor ComputeError! {
     if n < 0 -> return Err(ComputeError.Shape)
     shape: [Int]{n, n}
-    ^_: storage_len(shape)?
+    ^_: storage_len(shape)!
     ^data: [Float]{}
     loop i in 0..<n {
         loop j in 0..<n {
@@ -784,7 +784,7 @@ eye: fn(n: Int) -> Tensor ComputeError! {
 
 // Gaussian elimination with partial pivoting; each row swap flips the sign.
 det: fn(tensor: Tensor) -> Float ComputeError! {
-    ^_: checked(tensor)?
+    ^_: checked(tensor)!
     if tensor.shape.len() != 2 || tensor.shape[0] != tensor.shape[1] {
         return Err(ComputeError.RankMismatch)
     }
@@ -826,7 +826,7 @@ inv: fn(tensor: Tensor) -> Tensor ComputeError! {
     if tensor.shape.len() != 2 || tensor.shape[0] != tensor.shape[1] {
         return Err(ComputeError.RankMismatch)
     }
-    ^_: checked(tensor)?
+    ^_: checked(tensor)!
     n: tensor.shape[0]
     width: n * 2
     if n * width > MAX_ELEMENTS -> return Err(ComputeError.Shape)
@@ -881,8 +881,8 @@ inv: fn(tensor: Tensor) -> Tensor ComputeError! {
 // n-row matrix and the result has b's shape.
 solve: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if a.shape.len() != 2 || a.shape[0] != a.shape[1] -> return Err(ComputeError.RankMismatch)
-    ^_: checked(a)?
-    ^_: checked(b)?
+    ^_: checked(a)!
+    ^_: checked(b)!
     n: a.shape[0]
     ^rhs: 0
     if b.shape.len() == 1 && b.shape[0] == n -> rhs = 1 else if b.shape.len() == 2 && b.shape[0] == n && b.shape[1] >= 0 {
@@ -939,10 +939,10 @@ solve: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
 // butterflies; any other length runs Bluestein's chirp convolution over a
 // padded power of two. Under the F32 profile every step rounds to F32.
 fft: fn(tensor: Tensor) -> Tensor ComputeError! {
-    n: checked(tensor)?
+    n: checked(tensor)!
     if tensor.shape.len() != 1 -> return Err(ComputeError.RankMismatch)
     shape: [Int]{n * 2}
-    ^_: storage_len(shape)?
+    ^_: storage_len(shape)!
     f32: tensor.numeric_profile == PROFILE_F32
     ^data: [Float]{}
     if n > 0 {
@@ -950,8 +950,8 @@ fft: fn(tensor: Tensor) -> Tensor ComputeError! {
         if power_of_two(n) {
             ^imaginary: [Float]{}
             loop _ in 0..<n -> imaginary.push(Float{0.0})
-            spectrum = radix2(tensor.data.copy(), imaginary, false, f32)?
-        } else { spectrum = bluestein(tensor.data, f32)? }
+            spectrum = radix2(tensor.data.copy(), imaginary, false, f32)!
+        } else { spectrum = bluestein(tensor.data, f32)! }
         loop index in 0..<n {
             data.push(spectrum.real[index])
             data.push(spectrum.imaginary[index])
@@ -983,14 +983,14 @@ priv Butterfly: struct {
 // One radix-2 butterfly under the F32 profile: every product, sum and
 // difference is rounded to F32 (narrow).
 priv butterfly_f32: fn(cosine: Float, sine: Float, even_real: Float, even_imaginary: Float, odd_real: Float, odd_imaginary: Float) -> Butterfly ComputeError! {
-    product_real: narrow(narrow(cosine * odd_real, true)? - narrow(sine * odd_imaginary, true)?, true)?
-    product_imaginary: narrow(narrow(cosine * odd_imaginary, true)? + narrow(sine * odd_real, true)?, true)?
+    product_real: narrow(narrow(cosine * odd_real, true)! - narrow(sine * odd_imaginary, true)!, true)!
+    product_imaginary: narrow(narrow(cosine * odd_imaginary, true)! + narrow(sine * odd_real, true)!, true)!
     Ok(
         Butterfly{
-            even_real: narrow(even_real + product_real, true)?,
-            even_imaginary: narrow(even_imaginary + product_imaginary, true)?,
-            odd_real: narrow(even_real - product_real, true)?,
-            odd_imaginary: narrow(even_imaginary - product_imaginary, true)?,
+            even_real: narrow(even_real + product_real, true)!,
+            even_imaginary: narrow(even_imaginary + product_imaginary, true)!,
+            odd_real: narrow(even_real - product_real, true)!,
+            odd_imaginary: narrow(even_imaginary - product_imaginary, true)!,
         },
     )
 }
@@ -1004,14 +1004,14 @@ priv radix2: fn(real_in: ^^[Float], imaginary_in: ^^[Float], inverse: Bool, f32:
     if n <= 1 -> return Spectrum{real: real, imaginary: imaginary}
     ^direction: Float{-2.0}
     if inverse -> direction = Float{2.0}
-    length: narrow(Float{n}, f32)?
-    phase: narrow(narrow(direction * narrow(math.PI, f32)?, f32)? / length, f32)?
+    length: narrow(Float{n}, f32)!
+    phase: narrow(narrow(direction * narrow(math.PI, f32)!, f32)! / length, f32)!
     ^sines: [Float]{}
     ^cosines: [Float]{}
     loop index in 0..<(n /% 2) {
-        angle: narrow(phase * narrow(Float{index}, f32)?, f32)?
-        sines.push(narrow(math.sin(angle), f32)?)
-        cosines.push(narrow(math.cos(angle), f32)?)
+        angle: narrow(phase * narrow(Float{index}, f32)!, f32)!
+        sines.push(narrow(math.sin(angle), f32)!)
+        cosines.push(narrow(math.cos(angle), f32)!)
     }
     ^reversed: 0
     loop index in 1..<n {
@@ -1052,7 +1052,7 @@ priv radix2: fn(real_in: ^^[Float], imaginary_in: ^^[Float], inverse: Bool, f32:
                 ^next_odd_real: even_real - product_real
                 ^next_odd_imaginary: even_imaginary - product_imaginary
                 if f32 {
-                    rounded: butterfly_f32(cosine, sine, even_real, even_imaginary, odd_real, odd_imaginary)?
+                    rounded: butterfly_f32(cosine, sine, even_real, even_imaginary, odd_real, odd_imaginary)!
                     next_even_real = rounded.even_real
                     next_even_imaginary = rounded.even_imaginary
                     next_odd_real = rounded.odd_real
@@ -1075,10 +1075,10 @@ priv radix2: fn(real_in: ^^[Float], imaginary_in: ^^[Float], inverse: Bool, f32:
     // step would.
     if !f32 && (!all_finite(real) || !all_finite(imaginary)) -> return Err(ComputeError.Arithmetic)
     if inverse {
-        scale: narrow(Float{1.0} / length, f32)?
+        scale: narrow(Float{1.0} / length, f32)!
         loop index in 0..<n {
-            real[index] = narrow(real[index] * scale, f32)?
-            imaginary[index] = narrow(imaginary[index] * scale, f32)?
+            real[index] = narrow(real[index] * scale, f32)!
+            imaginary[index] = narrow(imaginary[index] * scale, f32)!
         }
     }
     Ok(Spectrum{real: real, imaginary: imaginary})
@@ -1100,20 +1100,20 @@ priv bluestein: fn(values: [Float], f32: Bool) -> Spectrum ComputeError! {
         kernel_real.push(Float{0.0})
         kernel_imaginary.push(Float{0.0})
     }
-    pi: narrow(math.PI, f32)?
-    length: narrow(Float{n}, f32)?
+    pi: narrow(math.PI, f32)!
+    length: narrow(Float{n}, f32)!
     ^sines: [Float]{}
     ^cosines: [Float]{}
     loop index in 0..<n {
         square: (index * index) % (2 * n)
-        angle: narrow(narrow(pi * narrow(Float{square}, f32)?, f32)? / length, f32)?
-        sine: narrow(math.sin(angle), f32)?
-        cosine: narrow(math.cos(angle), f32)?
+        angle: narrow(narrow(pi * narrow(Float{square}, f32)!, f32)! / length, f32)!
+        sine: narrow(math.sin(angle), f32)!
+        cosine: narrow(math.cos(angle), f32)!
         sines.push(sine)
         cosines.push(cosine)
         value: values[index]
-        real[index] = narrow(value * cosine, f32)?
-        imaginary[index] = narrow(-value * sine, f32)?
+        real[index] = narrow(value * cosine, f32)!
+        imaginary[index] = narrow(-value * sine, f32)!
         kernel_real[index] = cosine
         kernel_imaginary[index] = sine
         if index != 0 {
@@ -1121,8 +1121,8 @@ priv bluestein: fn(values: [Float], f32: Bool) -> Spectrum ComputeError! {
             kernel_imaginary[padded - index] = sine
         }
     }
-    signal: radix2(real, imaginary, false, f32)?
-    kernel: radix2(kernel_real, kernel_imaginary, false, f32)?
+    signal: radix2(real, imaginary, false, f32)!
+    kernel: radix2(kernel_real, kernel_imaginary, false, f32)!
     ^convolved_real: [Float]{}
     ^convolved_imaginary: [Float]{}
     loop index in 0..<padded {
@@ -1130,24 +1130,24 @@ priv bluestein: fn(values: [Float], f32: Bool) -> Spectrum ComputeError! {
         si: signal.imaginary[index]
         kr: kernel.real[index]
         ki: kernel.imaginary[index]
-        convolved_real.push(narrow(narrow(sr * kr, f32)? - narrow(si * ki, f32)?, f32)?)
-        convolved_imaginary.push(narrow(narrow(sr * ki, f32)? + narrow(si * kr, f32)?, f32)?)
+        convolved_real.push(narrow(narrow(sr * kr, f32)! - narrow(si * ki, f32)!, f32)!)
+        convolved_imaginary.push(narrow(narrow(sr * ki, f32)! + narrow(si * kr, f32)!, f32)!)
     }
-    convolved: radix2(convolved_real, convolved_imaginary, true, f32)?
+    convolved: radix2(convolved_real, convolved_imaginary, true, f32)!
     ^out_real: [Float]{}
     ^out_imaginary: [Float]{}
     loop index in 0..<n {
         cr: convolved.real[index]
         ci: convolved.imaginary[index]
-        out_real.push(narrow(narrow(cr * cosines[index], f32)? + narrow(ci * sines[index], f32)?, f32)?)
-        out_imaginary.push(narrow(narrow(ci * cosines[index], f32)? - narrow(cr * sines[index], f32)?, f32)?)
+        out_real.push(narrow(narrow(cr * cosines[index], f32)! + narrow(ci * sines[index], f32)!, f32)!)
+        out_imaginary.push(narrow(narrow(ci * cosines[index], f32)! - narrow(cr * sines[index], f32)!, f32)!)
     }
     Ok(Spectrum{real: out_real, imaginary: out_imaginary})
 }
 
 priv filled: fn(shape: [Int], value: Float, requested: String) -> Tensor ComputeError! {
     if !math.is_finite(value) -> return Err(ComputeError.Arithmetic)
-    n: storage_len(shape)?
+    n: storage_len(shape)!
     ^data: [Float]{}
     loop _ in 0..<n -> data.push(value)
     Ok(Tensor{shape: shape.copy(), data: data, device: "CPU", numeric_profile: PROFILE_F64, requested: requested.copy(), reason: "", transfer: "", node: -1})
@@ -1187,7 +1187,7 @@ priv checked: fn(tensor: Tensor) -> Int ComputeError! {
     }
     if tensor.device != "CPU" -> return Err(ComputeError.Device)
     if tensor.requested != "Auto" && tensor.requested != "CPU" -> return Err(ComputeError.Device)
-    n: storage_len(tensor.shape)?
+    n: storage_len(tensor.shape)!
     if tensor.data.len() != n -> return Err(ComputeError.Shape)
     if !all_finite(tensor.data) -> return Err(ComputeError.Arithmetic)
     if tensor.numeric_profile == PROFILE_F32 {
@@ -1244,7 +1244,7 @@ priv broadcast_shape: fn(a: [Int], b: [Int]) -> [Int] ComputeError! {
             return Err(ComputeError.RankMismatch)
         }
     }
-    ^_: storage_len(out)?
+    ^_: storage_len(out)!
     Ok(out)
 }
 
@@ -1258,8 +1258,8 @@ priv expand: fn(tensor: Tensor, target: [Int]) -> [Float] ComputeError! {
     rank: target.len()
     if source_rank == 0 || source_rank > rank -> return Err(ComputeError.RankMismatch)
     if tensor.shape == target -> return Ok(tensor.data.copy())
-    if broadcast_shape(tensor.shape, target)? != target -> return Err(ComputeError.Shape)
-    n: storage_len(target)?
+    if broadcast_shape(tensor.shape, target)! != target -> return Err(ComputeError.Shape)
+    n: storage_len(target)!
     lead: rank - source_rank
     ^strides: [Int]{}
     loop _ in 0..<rank -> strides.push(0)
@@ -1292,14 +1292,14 @@ priv expand: fn(tensor: Tensor, target: [Int]) -> [Float] ComputeError! {
 // `a` and `b` combined element by element by the operator `code`: 0 add,
 // 1 sub, 2 mul, 3 div, 4 maximum, 5 minimum.
 priv binary: fn(code: Int, a: Tensor, b: Tensor) -> Tensor ComputeError! {
-    ^_: checked(a)?
-    ^_: checked(b)?
-    same_contract(a, b)?
-    shape: broadcast_shape(a.shape, b.shape)?
+    ^_: checked(a)!
+    ^_: checked(b)!
+    same_contract(a, b)!
+    shape: broadcast_shape(a.shape, b.shape)!
     // Operands that already have the result shape are read in place; others
     // are expanded to it first.
     if a.shape != shape || b.shape != shape {
-        return binary(code, like(a, shape.copy(), expand(a, shape)?), like(b, shape.copy(), expand(b, shape)?))?
+        return binary(code, like(a, shape.copy(), expand(a, shape)!), like(b, shape.copy(), expand(b, shape)!))!
     }
     f32: a.numeric_profile == PROFILE_F32
     ^data: [Float]{}
@@ -1313,7 +1313,7 @@ priv binary: fn(code: Int, a: Tensor, b: Tensor) -> Tensor ComputeError! {
             4 -> if y > x -> y else -> x
             else -> if y < x -> y else -> x
         }
-        data.push(if f32 -> narrow(value, true)? else -> value)
+        data.push(if f32 -> narrow(value, true)! else -> value)
     }
     // A non-finite value fails here, and x / 0.0 is never finite.
     if !all_finite(data) -> return Err(ComputeError.Arithmetic)
@@ -1321,7 +1321,7 @@ priv binary: fn(code: Int, a: Tensor, b: Tensor) -> Tensor ComputeError! {
 }
 
 priv unary: fn(op: String, tensor: Tensor) -> Tensor ComputeError! {
-    ^_: checked(tensor)?
+    ^_: checked(tensor)!
     f32: tensor.numeric_profile == PROFILE_F32
     ^data: [Float]{}
     loop x in tensor.data {
@@ -1334,7 +1334,7 @@ priv unary: fn(op: String, tensor: Tensor) -> Tensor ComputeError! {
             "log" -> math.ln(x)
             else -> math.sqrt(x)
         }
-        data.push(narrow(value, f32)?)
+        data.push(narrow(value, f32)!)
     }
     Ok(like(tensor, tensor.shape.copy(), data))
 }
@@ -1344,14 +1344,14 @@ priv unary: fn(op: String, tensor: Tensor) -> Tensor ComputeError! {
 priv narrow: fn(value: Float, f32: Bool) -> Float ComputeError! {
     if !math.is_finite(value) -> return Err(ComputeError.Arithmetic)
     if !f32 -> return value
-    single: F32.from_float(value) ?? return Err(ComputeError.Arithmetic)
+    single: F32.from_float(value) !! return Err(ComputeError.Arithmetic)
     rounded: Float.from_f32(single)
     if !math.is_finite(rounded) -> return Err(ComputeError.Arithmetic)
     rounded
 }
 
 priv f32_exact: fn(value: Float) -> Bool Never! {
-    single: F32.from_float(value) ?? return false
+    single: F32.from_float(value) !! return false
     Float.from_f32(single) == value
 }
 
@@ -1447,7 +1447,7 @@ priv ADTape: struct {
 // The gradient of the sum of `out`'s elements with respect to `leaf`: zeros
 // of `leaf`'s shape when `out` does not depend on it.
 #Builtin.Role(.TapeGradient) priv __ad_gradient: fn(out: Tensor, leaf: Tensor) -> Tensor Never! {
-    ^gradient: ad_backward(out, leaf) ?? panic("compute.gradient: a derivative rule failed")
+    ^gradient: ad_backward(out, leaf) !! panic("compute.gradient: a derivative rule failed")
     if ad_depth() <= 1 -> gradient.node = -1
     gradient
 }
@@ -1458,7 +1458,7 @@ priv ADTape: struct {
     if seed.shape != out.shape {
         panic("compute.vjp: the seed has shape {seed.shape} but the value has shape {out.shape}")
     }
-    ^gradient: ad_backward_seeded(out, leaf, seed) ?? panic("compute.vjp: a derivative rule failed")
+    ^gradient: ad_backward_seeded(out, leaf, seed) !! panic("compute.vjp: a derivative rule failed")
     if ad_depth() <= 1 -> gradient.node = -1
     gradient
 }
@@ -1475,10 +1475,10 @@ priv ADTape: struct {
         if direction.shape != leaf.shape {
             panic("compute.jvp: tangent {index} has shape {direction.shape} but its primal has shape {leaf.shape}")
         }
-        pullback: ad_backward_seeded(out, leaf, seed) ?? panic("compute.jvp: a derivative rule failed")
-        along: mul(pullback, direction) ?? panic("compute.jvp: a derivative rule failed")
-        share: ad_backward(along, seed) ?? panic("compute.jvp: a derivative rule failed")
-        tangent = add(tangent, share) ?? panic("compute.jvp: a derivative rule failed")
+        pullback: ad_backward_seeded(out, leaf, seed) !! panic("compute.jvp: a derivative rule failed")
+        along: mul(pullback, direction) !! panic("compute.jvp: a derivative rule failed")
+        share: ad_backward(along, seed) !! panic("compute.jvp: a derivative rule failed")
+        tangent = add(tangent, share) !! panic("compute.jvp: a derivative rule failed")
     }
     if ad_depth() <= 1 -> tangent.node = -1
     tangent
@@ -1529,7 +1529,7 @@ priv autodiff: module {
     // Each node from `out` back to `leaf` hands its adjoint to its inputs; the
     // seed is ones of `out`'s shape.
     ad_backward: fn(out: Tensor, leaf: Tensor) -> Tensor ComputeError! {
-        ad_backward_seeded(out, leaf, like(out, out.shape.copy(), ad_fill(out.data.len(), 1.0)))?
+        ad_backward_seeded(out, leaf, like(out, out.shape.copy(), ad_fill(out.data.len(), 1.0)))!
     }
 
     // ad_backward with `seed` as `out`'s adjoint. A tracked seed records the
@@ -1551,8 +1551,8 @@ priv autodiff: module {
             loop (index, input) in node.inputs {
                 if input.node < leaf.node -> skip
                 if !rule -> panic("compute.gradient: `{node.op}` has no derivative rule")
-                contribution: ad_rule(node, index, adjoint)?
-                adjoints[input.node] = Val(if adjoints[input.node] == .Val(total) -> add(total, contribution)? else -> contribution)
+                contribution: ad_rule(node, index, adjoint)!
+                adjoints[input.node] = Val(if adjoints[input.node] == .Val(total) -> add(total, contribution)! else -> contribution)
             }
         }
         Ok(adjoints[leaf.node] ?? zero)
@@ -1571,25 +1571,25 @@ priv autodiff: module {
             if g.node >= 0 -> back.node = ad_record("identity", [Tensor]{g.copy()}, 0)
             return Ok(back)
         }
-        if op == "negate" -> return Ok(negate(g)?)
-        if op == "exp" -> return Ok(mul(g, exp(a)?)?)
-        if op == "log" -> return Ok(div(g, a)?)
+        if op == "negate" -> return Ok(negate(g)!)
+        if op == "exp" -> return Ok(mul(g, exp(a)!)!)
+        if op == "log" -> return Ok(div(g, a)!)
         if op == "sqrt" {
-            root: sqrt(a)?
-            return Ok(div(g, add(root, root)?)?)
+            root: sqrt(a)!
+            return Ok(div(g, add(root, root)!)!)
         }
-        if op == "abs" -> return Ok(mul(g, ad_sign(a))?)
-        if op == "transpose" -> return Ok(transpose(g)?)
-        if op == "reshape" -> return Ok(reshape(g, a.shape)?)
-        if op == "broadcast_to" -> return Ok(ad_unbroadcast(g, a.shape)?)
+        if op == "abs" -> return Ok(mul(g, ad_sign(a))!)
+        if op == "transpose" -> return Ok(transpose(g)!)
+        if op == "reshape" -> return Ok(reshape(g, a.shape)!)
+        if op == "broadcast_to" -> return Ok(ad_unbroadcast(g, a.shape)!)
         if op == "sum_axis" {
             ^kept: a.shape.copy()
             kept[node.axis] = 1
-            return Ok(broadcast_to(reshape(g, kept)?, a.shape)?)
+            return Ok(broadcast_to(reshape(g, kept)!, a.shape)!)
         }
         b: node.inputs[1]
         if op == "matmul" {
-            return Ok(if index == 0 -> matmul(g, transpose(b)?)? else -> matmul(transpose(a)?, g)?)
+            return Ok(if index == 0 -> matmul(g, transpose(b)!)! else -> matmul(transpose(a)!, g)!)
         }
         // The f32 tile kernel differentiates on the CPU oracle, in its inputs'
         // contract: its f32 adjoint is read as `a`'s profile. A tracked
@@ -1598,27 +1598,27 @@ priv autodiff: module {
         if op == "matmul_f32_tile" {
             ^oracle: like(a, g.shape.copy(), g.data.copy())
             if g.node >= 0 -> oracle.node = ad_record("identity", [Tensor]{g.copy()}, 0)
-            return Ok(if index == 0 -> matmul(oracle, transpose(b)?)? else -> matmul(transpose(a)?, oracle)?)
+            return Ok(if index == 0 -> matmul(oracle, transpose(b)!)! else -> matmul(transpose(a)!, oracle)!)
         }
         contribution: if op == {
             "add" -> g.copy()
-            "sub" -> if index == 0 -> g.copy() else -> negate(g)?
-            "mul" -> if index == 0 -> mul(g, b)? else -> mul(g, a)?
-            "div" -> if index == 0 -> div(g, b)? else -> negate(div(mul(g, a)?, mul(b, b)?)?)?
-            else -> mul(g, ad_select(a, b, op, index)?)?
+            "sub" -> if index == 0 -> g.copy() else -> negate(g)!
+            "mul" -> if index == 0 -> mul(g, b)! else -> mul(g, a)!
+            "div" -> if index == 0 -> div(g, b)! else -> negate(div(mul(g, a)!, mul(b, b)!)!)!
+            else -> mul(g, ad_select(a, b, op, index)!)!
         }
-        Ok(ad_unbroadcast(contribution, node.inputs[index].shape)?)
+        Ok(ad_unbroadcast(contribution, node.inputs[index].shape)!)
     }
 
     // `g` summed back to `shape` over the axes a broadcast added or stretched.
     ad_unbroadcast: fn(g: Tensor, shape: [Int]) -> Tensor ComputeError! {
         ^out: g.copy()
-        loop out.shape.len() > shape.len() -> out = sum_axis(out, 0)?
+        loop out.shape.len() > shape.len() -> out = sum_axis(out, 0)!
         loop (axis, dim) in shape {
             if dim == 1 && out.shape[axis] != 1 {
                 ^kept: out.shape.copy()
                 kept[axis] = 1
-                out = reshape(sum_axis(out, axis)?, kept)?
+                out = reshape(sum_axis(out, axis)!, kept)!
             }
         }
         Ok(out)
@@ -1627,9 +1627,9 @@ priv autodiff: module {
     // 1.0 where `maximum` or `minimum` of `a` and `b` took input `index` (`a` on
     // a tie, as `binary` does), else 0.0, over the broadcast shape.
     ad_select: fn(a: Tensor, b: Tensor, op: String, index: Int) -> Tensor ComputeError! {
-        shape: broadcast_shape(a.shape, b.shape)?
-        xs: expand(a, shape)?
-        ys: expand(b, shape)?
+        shape: broadcast_shape(a.shape, b.shape)!
+        xs: expand(a, shape)!
+        ys: expand(b, shape)!
         ^data: [Float]{}
         loop (at, x) in xs {
             y: ys[at]
@@ -1658,13 +1658,13 @@ priv autodiff: module {
     }
 
     ad_binary: fn(op: String, code: Int, a: Tensor, b: Tensor) -> Tensor ComputeError! {
-        ^out: binary(code, a, b)?
+        ^out: binary(code, a, b)!
         if a.node >= 0 || b.node >= 0 -> out.node = ad_record(op, [Tensor]{a.copy(), b.copy()}, 0)
         Ok(out)
     }
 
     ad_unary: fn(op: String, tensor: Tensor) -> Tensor ComputeError! {
-        ^out: unary(op, tensor)?
+        ^out: unary(op, tensor)!
         if tensor.node >= 0 -> out.node = ad_record(op, [Tensor]{tensor.copy()}, 0)
         Ok(out)
     }

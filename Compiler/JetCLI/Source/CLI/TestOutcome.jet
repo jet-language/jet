@@ -109,7 +109,7 @@ jet_cli_test_env: fn(name: String, fallback: String) -[Env]> String Never! {
 
 jet_cli_test_text: fn(bytes: [U8], start: Int, end: Int) -> String Never! {
     if start >= end -> return ""
-    String.from_bytes(bytes.slice(start, end)) ?? ""
+    String.from_bytes(bytes.slice(start, end)) !! ""
 }
 
 jet_cli_test_stop: fn(stderr: String) -> JetCLITestStop? Never! {
@@ -127,7 +127,7 @@ jet_cli_test_stop: fn(stderr: String) -> JetCLITestStop? Never! {
                 colon: path_line.rfind(":")
                 if colon > 0 {
                     path_bytes: path_line.bytes()
-                    number: Int.parse(jet_cli_test_text(path_bytes, colon + 1, path_bytes.len())) ?? -1
+                    number: Int.parse(jet_cli_test_text(path_bytes, colon + 1, path_bytes.len())) !! -1
                     if number >= 0 {
                         stop.file = jet_cli_test_text(path_bytes, 0, colon)
                         stop.line = checked(U32{number}) ?? U32{0}
@@ -152,7 +152,7 @@ jet_cli_test_property_failure: fn(stderr: String) -> JetCLITestPropertyFailure? 
         seed_at: line.find(" (seed ")
         semi: line.find("; ")
         if of <= head.len() || seed_at <= of || semi <= seed_at -> return None
-        number: Int.parse(jet_cli_test_text(bytes, head.len(), of)) ?? return None
+        number: Int.parse(jet_cli_test_text(bytes, head.len(), of)) !! return None
         seed: jet_cli_test_text(bytes, seed_at + " (seed ".len(), semi)
         ^minimized: ""
         if index + 1 < lines.len() && lines[index + 1].starts_with("minimized_inputs: ") {
@@ -215,7 +215,7 @@ jet_cli_test_law_text: fn(parts: [String], separator: String) -> String Never! {
 // may raise it, and a member that lowers it is E1215.
 jet_cli_test_claims_floor: fn(root: JetDriverAuthorizedSourceRoot) -[FS, Env]> ClaimsGrade? ManifestError! {
     facts: jet_cli_root_package_facts(root) ?? return Ok(None)
-    jet_cli_member_claims_floor(root.canonical_path, facts)?
+    jet_cli_member_claims_floor(root.canonical_path, facts)!
 }
 
 // The floor of the package `facts` at `dir`, held to its Package root's.
@@ -226,10 +226,10 @@ jet_cli_member_claims_floor: fn(dir: String, facts: PackageFacts) -[FS, Env]> Cl
     // A malformed root is its load's own diagnostic; the floor stays the
     // member's until that root parses.
     ^cache: WorkspaceDeclarationCache.new()
-    owner_dir: jet_cli_find_workspace_root_checked(^cache, dir) ?? return Ok(own)
+    owner_dir: jet_cli_find_workspace_root_checked(^cache, dir) !! return Ok(own)
     manifest: "{owner_dir}/package.jet"
-    text: cli_files.read(manifest) ?? return Ok(own)
-    owner: PackageFacts.parse_uncomposed(text, manifest) ?? return Ok(own)
+    text: cli_files.read(manifest) !! return Ok(own)
+    owner: PackageFacts.parse_uncomposed(text, manifest) !! return Ok(own)
     if owner.members.len() == 0 -> return Ok(own)
     prefix: "{owner_dir}/"
     relative: dir.removeprefix(prefix)
@@ -312,7 +312,7 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
     ^report: evidence_report_new(report_id, EvidenceProducerKind.Test, EvidenceSource{path: file, line: U32{0}, column: U32{1}}, build.copy(), revision.copy())
     ^tally: JetCLITestTally{passed: 0, failed: 0, skipped: 0, expected_failures: 0, unexpected_passes: 0}
     loop (index, wire) in wires {
-        parts: jet_cli_native_test_wire_parts(wire) ?? return Err(err.message)
+        parts: jet_cli_native_test_wire_parts(wire) !! return Err(err.message)
         has_claim: index < tests.len()
         claim_kind: if has_claim -> tests[index].kind else -> 0
         claim_file: if has_claim -> tests[index].file else -> file
@@ -345,7 +345,7 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
         // A property's record counts the generated cases that ran where
         // others have a line; the cases its `#Pre` rejected never count.
         line: if claim_kind == 3 -> checked(U32{parts.property.map(fn(run) { run.cases }) ?? 0}) ?? (U32{0}) else -> claim_line
-        ^record: evidence_record_from_test_codes(claim_kind, state, parts.name, message, claim_file, line, report_id, build, revision) ?? return Err(err.message)
+        ^record: evidence_record_from_test_codes(claim_kind, state, parts.name, message, claim_file, line, report_id, build, revision) !! return Err(err.message)
         if has_mismatch && tests[index].mismatch == .Val(found) {
             record.diagnostics = [EvidenceDiagnostic]{EvidenceDiagnostic{code: found.code, message: found.message, source: Val(EvidenceSource{path: found.file, line: found.line, column: U32{1}})}}
         }
@@ -360,13 +360,13 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
             }
         }
         if expected_failure && !skipped {
-            evidence_record_set_expectation(^record, EvidenceExpectation.ExpectedFailure) ?? return Err(evidence_expectation_error_text(err))
+            evidence_record_set_expectation(^record, EvidenceExpectation.ExpectedFailure) !! return Err(evidence_expectation_error_text(err))
         }
         derivation: evidence_record_checked_derivation(record)
-        evidence_report_add_record_with_derivation(^report, record, derivation) ?? return Err(evidence_merge_error_text(err))
+        evidence_report_add_record_with_derivation(^report, record, derivation) !! return Err(evidence_merge_error_text(err))
         if stop == .Val(found) {
             place: if found.file == "" -> file else -> found.file
-            ^observed: evidence_record_from_test_codes(2, 1, found.code, found.message, place, found.line, report_id, build, revision) ?? return Err(err.message)
+            ^observed: evidence_record_from_test_codes(2, 1, found.code, found.message, place, found.line, report_id, build, revision) !! return Err(err.message)
             // A property case and a failed assertion catch their stop; any
             // other stop (flag 8) ended the test at a runtime stop.
             caught: if {
@@ -384,7 +384,7 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
                 observed.identity.evidence_id = evidence_stable_token([String]{observed.identity.evidence_id, "caught_by", caught})
             }
             if expected_failure {
-                evidence_record_set_expectation(^observed, EvidenceExpectation.ExpectedFailure) ?? return Err(evidence_expectation_error_text(err))
+                evidence_record_set_expectation(^observed, EvidenceExpectation.ExpectedFailure) !! return Err(evidence_expectation_error_text(err))
             }
             observed_derivation: evidence_record_checked_derivation(observed)
             // A stop of the same code at the same place under another
@@ -400,9 +400,9 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
     // fail with their expectations, so the claims projection is taken first.
     // A clause that fails inside an expected failure doesn't fail the floor.
     loop contract in contracts {
-        record: jet_cli_test_contract_record(contract, file, report_id, build, revision) ?? return Err(err.message)
+        record: jet_cli_test_contract_record(contract, file, report_id, build, revision) !! return Err(err.message)
         derivation: evidence_record_checked_derivation(record)
-        evidence_report_add_record_with_derivation(^report, record, derivation) ?? return Err(evidence_merge_error_text(err))
+        evidence_report_add_record_with_derivation(^report, record, derivation) !! return Err(evidence_merge_error_text(err))
     }
     grade: projection.grade.render()
     ^floor_text: String?{None}
@@ -462,8 +462,8 @@ jet_cli_test_contract_record: fn(contract: JetNativeTestContract, file: String, 
     if fields.len() < 4 || (fields[0] != "Pre" && fields[0] != "Post") {
         return Err("native contract site `{contract.site}` is malformed")
     }
-    line: Int.parse(fields[1]) ?? return Err("native contract site line is invalid")
-    column: Int.parse(fields[2]) ?? return Err("native contract site column is invalid")
+    line: Int.parse(fields[1]) !! return Err("native contract site line is invalid")
+    column: Int.parse(fields[2]) !! return Err("native contract site column is invalid")
     ^named: fields[3]
     loop index in 4..<fields.len() -> named = "{named}\t{fields[index]}"
     source: EvidenceSource{
@@ -495,13 +495,13 @@ jet_cli_test_contract_record: fn(contract: JetNativeTestContract, file: String, 
 jet_cli_test_persist: fn(report: EvidenceReport) -> String {
     if cli_sys.get(EVIDENCE_REPORT_ENV) == .Val(handoff) {
         if handoff != "" {
-            evidence_report_write(report, handoff) ?? return jet_cli_history_notice("handing test evidence to `jet prove`", err.message)
+            evidence_report_write(report, handoff) !! return jet_cli_history_notice("handing test evidence to `jet prove`", err.message)
             return ""
         }
     }
     if report.records.len() == 0 -> return ""
-    bytes: evidence_report_encode(report) ?? return jet_cli_history_notice("writing test evidence", err.message)
+    bytes: evidence_report_encode(report) !! return jet_cli_history_notice("writing test evidence", err.message)
     ^cache: WorkspaceDeclarationCache.new()
-    jet_cli_evidence_persist(^cache, report, bytes, report.identity.report_id, report.revision.source, false) ?? return jet_cli_history_notice("writing test evidence", err.message)
+    jet_cli_evidence_persist(^cache, report, bytes, report.identity.report_id, report.revision.source, false) !! return jet_cli_history_notice("writing test evidence", err.message)
     ""
 }

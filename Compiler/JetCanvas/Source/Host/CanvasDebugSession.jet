@@ -229,10 +229,10 @@ CanvasDebugSessions: struct {
             .None -> "canvas-debug-{self.next_id}"
         }
         ^session: if requested == {
-            .Val(wanted) -> self.resume(wanted, source_id, revision, tier, commands.len()) ?? return Err(err)
+            .Val(wanted) -> self.resume(wanted, source_id, revision, tier, commands.len()) !! return Err(err)
             .None -> if {
-                tier.name == CANVAS_DEBUG_DUMP -> canvas_debug_open_dump(file, source_id, revision, tier.target, self.next_id) ?? return Err(err)
-                else -> canvas_debug_open(host, self.jet, file, source_id, revision, tier, self.next_id) ?? return Err(err)
+                tier.name == CANVAS_DEBUG_DUMP -> canvas_debug_open_dump(file, source_id, revision, tier.target, self.next_id) !! return Err(err)
+                else -> canvas_debug_open(host, self.jet, file, source_id, revision, tier, self.next_id) !! return Err(err)
             }
         }
         if requested == None -> self.next_id += 1
@@ -404,13 +404,13 @@ canvas_debug_unavailable: fn(error: NativeDebugError) -> CanvasDebugError Never!
 // A source that does not build answers the build's own report, a recording
 // that can't be replayed its refusal.
 canvas_debug_open: fn(host: CanvasDebugHost, jet: String, file: String, source_id: String, revision: String, tier: CanvasDebugTier, serial: Int) -> CanvasDebugSession CanvasDebugError! {
-    src: read_source_without_symlinks(file) ?? return Err(canvas_debug_error("io", "couldn't read the debug source: {err.message}"))
+    src: read_source_without_symlinks(file) !! return Err(canvas_debug_error("io", "couldn't read the debug source: {err.message}"))
     // The session keeps the directory until it closes (a replay builds and
     // reruns from it), so it is no TempDir, which would go when this returns.
-    dir: session_files.tmpdir("jet-canvas-debug") ?? return Err(canvas_debug_error("io", "couldn't create the Canvas debug build directory: {err}"))
+    dir: session_files.tmpdir("jet-canvas-debug") !! return Err(canvas_debug_error("io", "couldn't create the Canvas debug build directory: {err}"))
     out_dir: session_files.join(dir, "out")
     host.building(file)
-    built: session_process.cmd(native_debug_build_argv(jet, file, out_dir, DeepChecks{})).stdout(.Capture).stderr(.Capture).run() ?? {
+    built: session_process.cmd(native_debug_build_argv(jet, file, out_dir, DeepChecks{})).stdout(.Capture).stderr(.Capture).run() !! {
         canvas_debug_remove(dir)
         return Err(canvas_debug_error("io", "couldn't run the Canvas debug build: {err}"))
     }
@@ -419,7 +419,7 @@ canvas_debug_open: fn(host: CanvasDebugHost, jet: String, file: String, source_i
         return Err(canvas_debug_error("diagnostic", "{built.output}{built.errors}"))
     }
     image: native_debug_image(file, out_dir)
-    ^live: NativeSession.start(image, session_files.join(dir, "output.txt")) ?? {
+    ^live: NativeSession.start(image, session_files.join(dir, "output.txt")) !! {
         canvas_debug_remove(dir)
         return Err(canvas_debug_unavailable(err))
     }
@@ -450,7 +450,7 @@ canvas_debug_open: fn(host: CanvasDebugHost, jet: String, file: String, source_i
     }
     ^trail: [Int]{}
     if first.stop.frame == .Val(frame) -> trail.push(frame.line)
-    trail_depth: live.jet_depth() ?? -1
+    trail_depth: live.jet_depth() !! -1
     Ok(
         CanvasDebugSession{
             source_id: source_id,
@@ -482,24 +482,24 @@ canvas_debug_open_dump: fn(file: String, source_id: String, revision: String, na
         return Err(canvas_debug_error("bad_request", "Canvas debug `dump` must be a path ending with .jetdump"))
     }
     path: session_files.join(session_files.dirname(file), named)
-    opened: native_dump_open(path) ?? return Err(canvas_debug_unavailable(err))
+    opened: native_dump_open(path) !! return Err(canvas_debug_unavailable(err))
     ^live: opened.session.move()
     entry: live.entry_source()
     changed: native_dump_sources(path, live.image).changed.contains("{entry}")
     program: native_dump_source(path, entry)
-    if (session_files.realpath(program) ?? program) != (session_files.realpath(file) ?? file) {
+    if (session_files.realpath(program) !! program) != (session_files.realpath(file) !! file) {
         return Err(canvas_debug_error("bad_request", "the dump `{named}` is of `{program}`, not of the entry `{session_files.basename(file)}` this session is bound to"))
     }
     if changed {
         return Err(canvas_debug_error("bad_request", "the dump `{named}` is of another build of `{session_files.basename(file)}`: the source has changed since that build, so its stop is not this source's"))
     }
-    src: read_source_without_symlinks(file) ?? return Err(canvas_debug_error("io", "couldn't read the debug source: {err.message}"))
+    src: read_source_without_symlinks(file) !! return Err(canvas_debug_error("io", "couldn't read the debug source: {err.message}"))
     jet_file: session_files.basename(file)
     jet_lines: src.split("\n").to_list()
-    frames: live.backtrace() ?? return Err(canvas_debug_unavailable(err))
+    frames: live.backtrace() !! return Err(canvas_debug_unavailable(err))
     stop: native_dump_jet_frame(frames, 0) ?? 0
-    ^_: live.select_frame(stop) ?? return Err(canvas_debug_unavailable(err))
-    shown: native_dump_frame(^live, frames, stop, jet_file, jet_lines) ?? return Err(canvas_debug_unavailable(err))
+    ^_: live.select_frame(stop) !! return Err(canvas_debug_unavailable(err))
+    shown: native_dump_frame(^live, frames, stop, jet_file, jet_lines) !! return Err(canvas_debug_unavailable(err))
     events: native_dump_events(live.image, opened.ring, opened.routines)
     transcript: "Dump of process {opened.pid}, {events.len()} flight events\n{shown}"
     Ok(
@@ -528,11 +528,11 @@ canvas_debug_open_dump: fn(file: String, source_id: String, revision: String, na
 canvas_debug_step: fn(session: ^CanvasDebugSession, input: String) -> String NativeDebugError! {
     if session.stop.kind != NativeStopKind.Paused -> return Ok("")
     if canvas_debug_tier_name(session) == CANVAS_DEBUG_DUMP {
-        answer: native_dump_command(^session.live, input, session.events, session.jet_file, session.jet_lines) ?? return Err(err)
+        answer: native_dump_command(^session.live, input, session.events, session.jet_file, session.jet_lines) !! return Err(err)
         session.transcript = "{session.transcript}{answer.text}"
         return Ok("")
     }
-    step: session.live.command(input, session.stop, session.jet_file, session.jet_lines) ?? return Err(err)
+    step: session.live.command(input, session.stop, session.jet_file, session.jet_lines) !! return Err(err)
     session.transcript = "{session.transcript}{step.text}"
     session.stop = step.stop
     Ok(step.moved)
@@ -544,7 +544,7 @@ canvas_debug_step: fn(session: ^CanvasDebugSession, input: String) -> String Nat
 // at its stop, and a command that runs nothing keeps it.
 canvas_debug_follow: fn(session: ^CanvasDebugSession, input: String) NativeDebugError! {
     left: session.stop.frame
-    moved: canvas_debug_step(^session, input) ?? return Err(err)
+    moved: canvas_debug_step(^session, input) !! return Err(err)
     if moved == "" -> return Ok()
     reached: if session.stop.kind == NativeStopKind.Paused -> session.stop.frame else -> None
     frame: reached ?? {
@@ -552,7 +552,7 @@ canvas_debug_follow: fn(session: ^CanvasDebugSession, input: String) NativeDebug
         session.trail_depth = -1
         return Ok()
     }
-    depth: session.live.jet_depth() ?? return Err(err)
+    depth: session.live.jet_depth() !! return Err(err)
     last: if session.trail.len() > 0 -> session.trail[session.trail.len() - 1] else -> -1
     if (moved == "s" || moved == "n") && depth == session.trail_depth && left == .Val(from) && from.file == frame.file && from.line == last {
         if frame.line != last -> session.trail.push(frame.line)
@@ -587,10 +587,10 @@ canvas_debug_remove: fn(dir: String) {
 canvas_debug_answer: fn(debugs: ^CanvasDebugSessions, host: CanvasDebugHost, state: Shared<CanvasHostState>, file: String, source_id: String, taken: CanvasHostEdit) {
     if canvas_debug_payload(^debugs, host, state, file, source_id, taken.body) == {
         .Ok(answer) -> {
-            taken.reply.send(CanvasHostReply{status: 200, body: canvas_machine_output("canvas.debug", true, answer.document)})?
+            taken.reply.send(CanvasHostReply{status: 200, body: canvas_machine_output("canvas.debug", true, answer.document)})!
         }
         .Err(failure) -> {
-            taken.reply.send(CanvasHostReply{status: 409, body: canvas_machine_output("canvas.debug", false, canvas_debug_error_json(failure.kind, failure.message))})?
+            taken.reply.send(CanvasHostReply{status: 409, body: canvas_machine_output("canvas.debug", false, canvas_debug_error_json(failure.kind, failure.message))})!
         }
     }
 }
@@ -599,7 +599,7 @@ canvas_debug_answer: fn(debugs: ^CanvasDebugSessions, host: CanvasDebugHost, sta
 // is `entry_source`), placed on the graph `state` holds, with `host` for a
 // session it opens.
 canvas_debug_payload: fn(debugs: ^CanvasDebugSessions, host: CanvasDebugHost, state: Shared<CanvasHostState>, file: String, entry_source: String, body: String) -> CanvasDebugAnswer CanvasDebugError! {
-    parsed: foundation_json_parse(body) ?? return Err(canvas_debug_error("bad_request", "Canvas debug request is not JSON: {err.message}"))
+    parsed: foundation_json_parse(body) !! return Err(canvas_debug_error("bad_request", "Canvas debug request is not JSON: {err.message}"))
     request: canvas_debug_request(parsed.move())
     revision: request.revision ?? return Err(canvas_debug_error("bad_request", "missing `revision`"))
     if request.schema_version != CANVAS_DEBUG_SCHEMA {
@@ -607,21 +607,21 @@ canvas_debug_payload: fn(debugs: ^CanvasDebugSessions, host: CanvasDebugHost, st
     }
     source_id: request.source_id ?? return Err(canvas_debug_error("bad_request", "missing `source_id`"))
     session_id: request.session_id
-    tier: canvas_debug_tier(request) ?? return Err(err)
+    tier: canvas_debug_tier(request) !! return Err(err)
     if source_id != entry_source {
         if session_id != None {
             return Err(canvas_debug_error("conflict", "the request names `{source_id}`, not the source `{entry_source}` the debug session is bound to"))
         }
         return Err(canvas_debug_error("not_found", "Canvas debug source_id must name the projected entry `{entry_source}`"))
     }
-    src: read_source_without_symlinks(file) ?? {
+    src: read_source_without_symlinks(file) !! {
         if session_id == .Val(id) -> debugs.release(id)
         return Err(canvas_debug_error("io", err.message))
     }
     current_revision: source_revision(src)
     if request.stop {
         id: session_id ?? return Err(canvas_debug_error("bad_request", "missing `session_id`"))
-        stopped: debugs.stop(id, revision, current_revision, tier) ?? return Err(err)
+        stopped: debugs.stop(id, revision, current_revision, tier) !! return Err(err)
         return Ok(CanvasDebugAnswer{document: canvas_debug_stopped(src, id, stopped, source_id), id: "", running: false, image: "", snapshot: None})
     }
     if revision != current_revision {
@@ -672,10 +672,10 @@ canvas_debug_payload: fn(debugs: ^CanvasDebugSessions, host: CanvasDebugHost, st
         watches.push(own)
     }
     commands: request.commands.move()
-    canvas_debug_limits(commands, breakpoints, request.watches) ?? return Err(err)
-    canvas_debug_read_limits(request.folded, request.reads) ?? return Err(err)
-    ran: debugs.run(host, file, source_id, revision, session_id, tier, commands, breakpoints, request.folded.move(), request.reads.move()) ?? return Err(err)
-    after: read_source_without_symlinks(file) ?? {
+    canvas_debug_limits(commands, breakpoints, request.watches) !! return Err(err)
+    canvas_debug_read_limits(request.folded, request.reads) !! return Err(err)
+    ran: debugs.run(host, file, source_id, revision, session_id, tier, commands, breakpoints, request.folded.move(), request.reads.move()) !! return Err(err)
+    after: read_source_without_symlinks(file) !! {
         debugs.release(ran.id)
         return Err(canvas_debug_error("io", "couldn't read the debug source again: {err.message}"))
     }
@@ -987,8 +987,8 @@ canvas_debug_line_of: fn(src: String, offset: Int) -> Int Never! {
 // character boundaries.
 canvas_debug_anchor_span: fn(src: String, anchor: String) -> Span? Never! {
     parts: anchor.split_once(":") ?? return None
-    start: Int.parse(parts.before) ?? return None
-    end: Int.parse(parts.after) ?? return None
+    start: Int.parse(parts.before) !! return None
+    end: Int.parse(parts.after) !! return None
     bytes: src.bytes()
     if start < 0 || start >= bytes.len() || start > end || end > bytes.len() -> return None
     if !canvas_debug_boundary(bytes, start) || !canvas_debug_boundary(bytes, end) -> return None
@@ -1008,7 +1008,7 @@ canvas_debug_bounded: fn(text: String, max_bytes: Int) -> CanvasDebugList Never!
     bytes: text.bytes()
     ^end: if max_bytes > marker.len() -> max_bytes - marker.len() else -> 0
     loop end > 0 && (Int{bytes[end]}) >= 128 && (Int{bytes[end]}) < 192 -> end -= 1
-    prefix: String.from_bytes(bytes[0..<end]) ?? ""
+    prefix: String.from_bytes(bytes[0..<end]) !! ""
     CanvasDebugList{json: "{prefix}{marker}", truncated: true}
 }
 
@@ -1213,7 +1213,7 @@ canvas_debug_panels: fn(session: ^CanvasDebugSession, folded: [String], reads: [
     }
     ^answered: [String]{}
     loop read in reads {
-        answered.push(canvas_debug_read_json(^session, read, pc) ?? return Err(err))
+        answered.push(canvas_debug_read_json(^session, read, pc) !! return Err(err))
     }
     panels.reads = answered.join(",")
     Ok(panels)
@@ -1279,7 +1279,7 @@ canvas_debug_read_json: fn(session: ^CanvasDebugSession, read: CanvasDebugRead, 
     typed: if read.type_name == "" -> "" else -> " as {read.type_name}"
     ask: native_memory_ask("{read.where}{count}{typed}")
     path: native_memory_path(^session.live, ask)
-    found: native_memory_read(^session.live, ask, path) ?? return Err(err)
+    found: native_memory_read(^session.live, ask, path) !! return Err(err)
     head: "\"kind\":\"memory\",\"where\":{foundation_json_quote(read.where)},\"type\":{foundation_json_quote(read.type_name)}"
     if found.aim.answer != "" {
         return Ok("{{{head},\"ok\":false,\"refused\":{found.aim.refused},\"message\":{foundation_json_quote(found.aim.answer.trim())}}}")
@@ -1317,6 +1317,6 @@ canvas_debug_read_json: fn(session: ^CanvasDebugSession, read: CanvasDebugRead, 
             }
         }
     }
-    shown: String.from_bytes(state) ?? ""
+    shown: String.from_bytes(state) !! ""
     Ok("{{{head},\"ok\":true,\"address\":\"0x{native_panel_hex(found.aim.address)}\",\"heading\":{foundation_json_quote(found.aim.heading)},\"bytes\":{foundation_json_quote(session_hex.encode(bytes))},\"state\":{foundation_json_quote(shown)},\"pointers\":[{pointers.join(",")}],\"labels\":[{labels.join(",")}],\"values\":[{values.join(",")}],\"note\":{foundation_json_quote(found.after.trim())}}}")
 }

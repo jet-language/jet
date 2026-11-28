@@ -39,24 +39,24 @@ use {
     assert_eq(join_idx_kws.len(), 8)
     assert_eq(reserved_kws.len(), 61)
     loop word in fallback_kws {
-        assert_eq((SQL.parse("CREATE TABLE {word} ({word} TEXT)")?).errors.len(), 0, "fallback keyword {word} must be accepted as unquoted identifier")
+        assert_eq((SQL.parse("CREATE TABLE {word} ({word} TEXT)")!).errors.len(), 0, "fallback keyword {word} must be accepted as unquoted identifier")
     }
     loop word in join_idx_kws {
-        assert_eq((SQL.parse("CREATE TABLE {word} ({word} TEXT)")?).errors.len(), 0, "JOIN_KW/INDEXED keyword {word} must be accepted as unquoted identifier")
+        assert_eq((SQL.parse("CREATE TABLE {word} ({word} TEXT)")!).errors.len(), 0, "JOIN_KW/INDEXED keyword {word} must be accepted as unquoted identifier")
     }
     loop word in reserved_kws {
-        res: SQL.parse("CREATE TABLE {word} (x TEXT)")?
+        res: SQL.parse("CREATE TABLE {word} (x TEXT)")!
         assert(res.errors.len() > 0, "hard-reserved SQL keyword {word} must be refused unquoted")
         assert(res.errors[0].message.contains("reserved SQL word"), "expected reserved-word reason for {word}, got: {res.errors[0].message}")
-        assert_eq((SQL.parse("CREATE TABLE \"{word}\" (\"{word}\" TEXT)")?).errors.len(), 0, "quoted reserved keyword \"{word}\" must be accepted")
+        assert_eq((SQL.parse("CREATE TABLE \"{word}\" (\"{word}\" TEXT)")!).errors.len(), 0, "quoted reserved keyword \"{word}\" must be accepted")
     }
 }
 
 #Test("SQL grammar accepts full SQLite 3.45.0 DDL, DML, CTE, window, UPSERT, trigger, and utility forms") {
     val: 7
     title: "hello"
-    tbl: SQL.ident("items") ?? panic("tbl")
-    col: SQL.ident("title") ?? panic("col")
+    tbl: SQL.ident("items") !! panic("tbl")
+    col: SQL.ident("title") !! panic("col")
 
     q_cte: SQL{WITH RECURSIVE cnt(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM cnt WHERE x < {val}) SELECT x FROM cnt}
     assert_eq(q_cte.params(), [DBValue]{.Int(7)})
@@ -87,7 +87,7 @@ use {
 #Test("SQLName quoting, slot classification, InString detection, and live SQLite execution") {
     assert(SQL.ident("") == .Err(_))
     assert(SQL.ident("a\u{0}b") == .Err(_))
-    weird: SQL.ident("odd\"table") ?? panic("weird")
+    weird: SQL.ident("odd\"table") !! panic("weird")
     assert_eq(weird.text(), "odd\"table")
     assert_eq(weird.quoted(), "\"odd\"\"table\"")
 
@@ -111,21 +111,21 @@ use {
     assert(c_esc_sq.holes[0].slot == .Operand)
 
     // Syntax refusals with accurate DSLSpan
-    bad_typo: SQL.parse("SELEC id FROM t")?
+    bad_typo: SQL.parse("SELEC id FROM t")!
     assert(bad_typo.errors.len() > 0)
     assert_eq(bad_typo.errors[0].span.start, 0)
-    assert((SQL.parse("")?).errors.len() > 0)
-    assert((SQL.parse("   ")?).errors.len() > 0)
-    assert((SQL.parse("SELECT 'unterminated")?).errors.len() > 0)
+    assert((SQL.parse("")!).errors.len() > 0)
+    assert((SQL.parse("   ")!).errors.len() > 0)
+    assert((SQL.parse("SELECT 'unterminated")!).errors.len() > 0)
 
     // Live SQLite execution with SQLName + [U8] blob + scalar values
     store: db.open_memory()
     scope: store.all_rows()
-    col: SQL.ident("label\"col") ?? panic("col")
+    col: SQL.ident("label\"col") !! panic("col")
     blob: [U8]{U8{1}, U8{2}, U8{255}}
-    _: db.migrate(scope, "v1", [SQL]{SQL{CREATE TABLE {weird} (id INTEGER PRIMARY KEY, {col} TEXT NOT NULL, raw BLOB NOT NULL)}}) ?? panic("migrate: {err}")
-    _: scope.execute(SQL{INSERT INTO {weird} (id, {col}, raw) VALUES ({1}, {"o'brien"}, {blob})}) ?? panic("insert: {err}")
-    found: scope.query_one(SQL{SELECT {col}, raw FROM {weird} WHERE id = {1}}) ?? panic("expected one row")
-    assert_eq(db.row_text(found, "label\"col") ?? panic("text"), "o'brien")
-    assert_eq(db.row_value(found, "raw") ?? panic("raw"), DBValue.Blob(blob))
+    _: db.migrate(scope, "v1", [SQL]{SQL{CREATE TABLE {weird} (id INTEGER PRIMARY KEY, {col} TEXT NOT NULL, raw BLOB NOT NULL)}}) !! panic("migrate: {err}")
+    _: scope.execute(SQL{INSERT INTO {weird} (id, {col}, raw) VALUES ({1}, {"o'brien"}, {blob})}) !! panic("insert: {err}")
+    found: scope.query_one(SQL{SELECT {col}, raw FROM {weird} WHERE id = {1}}) !! panic("expected one row")
+    assert_eq(db.row_text(found, "label\"col") !! panic("text"), "o'brien")
+    assert_eq(db.row_value(found, "raw") !! panic("raw"), DBValue.Blob(blob))
 }

@@ -541,7 +541,7 @@ parse_diagnostic: fn(text: String) -> Dyn? {
     loop line in text.split("\n") {
         trimmed: line.trim()
         if !trimmed.starts_with("{{") -> skip
-        candidate: json.parse(trimmed.copy()) ?? skip
+        candidate: json.parse(trimmed.copy()) !! skip
         if at(candidate, "schema") == Dyn.Text("jet.report/v1") || !unset.contains(at(candidate, "code")) {
             return Val(candidate)
         }
@@ -563,7 +563,7 @@ same_file: fn(seen: SeenSpan?, want: String) -> Bool {
 }
 
 diagnostic_matches: fn(actual: Dyn?, want: ExpectedDiagnostic) -> Bool {
-    seen: (actual ?? return false).decode<SeenDiagnostic>() ?? return false
+    seen: (actual ?? return false).decode<SeenDiagnostic>() !! return false
     ^fixed: false
     edits: seen.fix_edits ?? [FixEdit]{}
     loop edit in edits {
@@ -681,7 +681,7 @@ jet_mode: fn(study: Study, workload: Workload, mode: String, workspace: String, 
 // The build mode: the foreign provider, the release build, then the built
 // program held to the workload's run case.
 jet_build: fn(study: Study, workload: Workload, mode: String, workspace: String, env: [Setting]) -> Record (IOError | Refusal | [FieldError])! {
-    built: native_provider(study, workload, workspace, env) ?? Record{status: "completed", tree: Dyn.Null}
+    built: native_provider(study, workload, workspace, env) !! Record{status: "completed", tree: Dyn.Null}
     ^build: Dyn{[String:Dyn]{"native": built.tree}}
     if built.status != "completed" {
         build["compiler"] = Dyn.Null
@@ -758,7 +758,7 @@ validate_capture: fn(capture: Dyn, study: Study, workload: Workload) -> Record {
     if at(capture, "readiness") == Dyn.Bool(true) || at(capture, "portApproval") == Dyn.Text("approved") {
         return verdict("rejected", "reasoning capture cannot grant readiness or port approval")
     }
-    entries: at(capture, "tasks").decode<[Dyn]>() ?? [Dyn]{}
+    entries: at(capture, "tasks").decode<[Dyn]>() !! [Dyn]{}
     ids: entries.map(fn(entry) { at(entry, "id") })
     if entries.len() != REASONING_TASKS.len() -> return verdict("rejected", ONE_EACH)
     loop id in REASONING_TASKS {
@@ -767,8 +767,8 @@ validate_capture: fn(capture: Dyn, study: Study, workload: Workload) -> Record {
     ^tasks: [Dyn]{}
     loop id in REASONING_TASKS {
         entry: entries[ids.index_of(Dyn.Text(id.copy())) ?? 0]
-        observation: at(entry, "observation").decode<String>() ?? ""
-        class: at(entry, "evidenceClass").decode<String>() ?? ""
+        observation: at(entry, "observation").decode<String>() !! ""
+        class: at(entry, "evidenceClass").decode<String>() !! ""
         source: at(entry, "source")
         if {
             observation == "" -> return verdict("rejected", "reasoning task has no observation: {id}")
@@ -785,7 +785,7 @@ load_reasoning: fn(path: String?, study: Study, workload: Workload) -> Record {
     if !files.exists(file) {
         return Record{status: "unavailable", tree: Dyn{[String:Dyn]{"status": "unavailable", "reason": "missing reasoning capture: {file}", "tasks": reasoning_template(workload)}}}
     }
-    capture: json.parse(files.read(file) ?? return verdict("rejected", "invalid reasoning JSON: {err}")) ?? return verdict("rejected", "invalid reasoning JSON: {err}")
+    capture: json.parse(files.read(file) !! return verdict("rejected", "invalid reasoning JSON: {err}")) !! return verdict("rejected", "invalid reasoning JSON: {err}")
     validate_capture(capture, study, workload)
 }
 
@@ -879,7 +879,7 @@ evaluate: fn(study: Study, workload: Workload, options: Options, run_root: Strin
     workspace: fresh_workspace(source, files.join(run_root, workload.id))
     identity: identity_for(source)
     complexity: complexity_for(source)
-    reasoning: load_reasoning(options.reasoning_file.map(fn(file) { files.resolve(file) ?? file }), study, workload)
+    reasoning: load_reasoning(options.reasoning_file.map(fn(file) { files.resolve(file) !! file }), study, workload)
     ^rows: workload.supported_modes.map(fn(mode) { ModeRow{mode: mode, status: "unrun", record: None} })
     ^records: [Dyn]{}
     ^jet: [Dyn]{}
@@ -953,8 +953,8 @@ failed_workload: fn(id: String, error: String) -> Evaluated {
 summarize: fn(items: [Evaluated]) -> Dyn {
     ^counts: Dyn.object()
     loop item in items {
-        status: at(item.tree, "status").text() ?? ""
-        counts[status] = Dyn.Int((at(counts, status).int() ?? 0) + 1)
+        status: at(item.tree, "status").text() !! ""
+        counts[status] = Dyn.Int((at(counts, status).int() !! 0) + 1)
     }
     counts
 }
@@ -994,7 +994,7 @@ receipt_for: fn(study: Study, options: Options) -> Dyn (IOError | Refusal)! {
     loop workload in study.manifest.workloads {
         if options.workloads.len() > 0 && !options.workloads.contains(workload.id) -> skip
         ids.push(workload.id.copy())
-        items.push(evaluate(study, workload, options, run_root) ?? failed_workload(workload.id, "{err}"))
+        items.push(evaluate(study, workload, options, run_root) !! failed_workload(workload.id, "{err}"))
     }
     decision: go_no_go(items, study)
     manifest_path: files.join(study.home, "manifest.json")
@@ -1023,7 +1023,7 @@ run: fn() -> Never (EncodingError | IOError | [FieldError])! {
     home: files.join(repo, "Tools/Perf/Selfhost")
     manifest: json.parse(files.read(files.join(home, "manifest.json"))).decode<Manifest>()
     study: Study{repo: repo, home: home, jet_env: files.join(repo, "Tools/Agent/JetEnv.jet"), manifest: manifest}
-    options: parse_args(process.args(), study.manifest.workloads) ?? process.fail(2, "selfhost driver error: Error: {err}")
+    options: parse_args(process.args(), study.manifest.workloads) !! process.fail(2, "selfhost driver error: Error: {err}")
     if {
         options.help -> print(USAGE.join("\n"))
         options.list -> {
@@ -1033,7 +1033,7 @@ run: fn() -> Never (EncodingError | IOError | [FieldError])! {
         }
         !options.all && options.phase == None -> print(USAGE.join("\n"))
         else -> {
-            receipt: receipt_for(study, options) ?? process.fail(2, "selfhost driver error: Error: {err}")
+            receipt: receipt_for(study, options) !! process.fail(2, "selfhost driver error: Error: {err}")
             serialized: json.stringify(receipt, 2)
             if options.output == .Val(output) {
                 path: files.resolve(output)

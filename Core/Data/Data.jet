@@ -466,7 +466,7 @@ Query: struct<T> {
     // A watch over the query (DataWatch), which keeps its rows and maintains
     // them from the edits of the `data.track` rows the query reads. Only
     // such a query can be watched.
-    watch: fn(self) -[Time]> DataWatch<T> DataError! { query_watch<T>(self)? }
+    watch: fn(self) -[Time]> DataWatch<T> DataError! { query_watch<T>(self)! }
 
     // The rows in a stable order of `key`'s text, at most `max_sort_rows`.
     sort_by: fn(self, key: ^^fn(T) -[]> String) -> Query<T> Never! { __query_sort_by<T>(self, key) }
@@ -497,7 +497,7 @@ Query: struct<T> {
     #ReplaySafe group_by: fn<K: Comparable>(self, key: ^^fn(T) -[]> K) -> DataGroupedQuery<T, K> Never! { __query_group_by<T, K>(self, key) }
 
     // The rows, at most `max_output_rows` of them.
-    collect: fn(self) -> [T] DataError! { __query_collect<T>(self)? }
+    collect: fn(self) -> [T] DataError! { __query_collect<T>(self)! }
 
     // Grouped row counts over an `Int` key: runs a single SQL `GROUP BY` query
     // when `column` names a table's field column and the source supports SQL
@@ -524,11 +524,11 @@ Query: struct<T> {
                 .Err(failure) -> return Err(failure)
             }
         }
-        rows: self.collect() ?? return Err(err)
+        rows: self.collect() !! return Err(err)
         limits: self.__limits.copy()
         ^out: [Int:Int]{}
         loop row in rows {
-            group_key: key(row.copy()) ?? return Err(data_error(DataErrorKind.State, "group key callback failed", "query.count_by"))
+            group_key: key(row.copy()) !! return Err(data_error(DataErrorKind.State, "group key callback failed", "query.count_by"))
             if out.get(group_key) == .Val(held) -> out[group_key] = held + 1 else {
                 if out.len() >= limits.max_groups {
                     return Err(data_error(DataErrorKind.Limit, "max_groups {limits.max_groups} exceeded", "query.count_by"))
@@ -555,11 +555,11 @@ Query: struct<T> {
                 .Err(failure) -> return Err(failure)
             }
         }
-        rows: self.collect() ?? return Err(err)
+        rows: self.collect() !! return Err(err)
         limits: self.__limits.copy()
         ^out: [String:Int]{}
         loop row in rows {
-            group_key: key(row.copy()) ?? return Err(data_error(DataErrorKind.State, "group key callback failed", "query.count_by"))
+            group_key: key(row.copy()) !! return Err(data_error(DataErrorKind.State, "group key callback failed", "query.count_by"))
             if out.get(group_key) == .Val(held) -> out[group_key] = held + 1 else {
                 if out.len() >= limits.max_groups {
                     return Err(data_error(DataErrorKind.Limit, "max_groups {limits.max_groups} exceeded", "query.count_by"))
@@ -594,11 +594,11 @@ Query: struct<T> {
                 .Err(failure) -> return Err(failure)
             }
         }
-        rows: self.collect() ?? return Err(err)
+        rows: self.collect() !! return Err(err)
         limits: self.__limits.copy()
         ^out: [Bool:Int]{}
         loop row in rows {
-            group_key: key(row.copy()) ?? return Err(data_error(DataErrorKind.State, "group key callback failed", "query.count_by"))
+            group_key: key(row.copy()) !! return Err(data_error(DataErrorKind.State, "group key callback failed", "query.count_by"))
             if out.get(group_key) == .Val(held) -> out[group_key] = held + 1 else {
                 if out.len() >= limits.max_groups {
                     return Err(data_error(DataErrorKind.Limit, "max_groups {limits.max_groups} exceeded", "query.count_by"))
@@ -688,14 +688,14 @@ DataTracked: struct<T, K: Comparable> {
     query: fn(self) -> Query<T> Never! { __query_tracked<T, K>(self) }
 
     // Adds `row`, whose key must not be tracked yet.
-    insert: fn(self, row: T) DataError! { tracked_insert<T, K>(self, row)? }
+    insert: fn(self, row: T) DataError! { tracked_insert<T, K>(self, row)! }
 
     // Replaces the row tracked under `key` with `row`, whose own key must be
     // `key`: a replace never adds a row.
-    replace: fn(self, key: K, row: T) DataError! { tracked_replace<T, K>(self, key, row)? }
+    replace: fn(self, key: K, row: T) DataError! { tracked_replace<T, K>(self, key, row)! }
 
     // Removes the row tracked under `key`.
-    remove: fn(self, key: K) DataError! { tracked_remove<T, K>(self, key)? }
+    remove: fn(self, key: K) DataError! { tracked_remove<T, K>(self, key)! }
 }
 
 // A tracked table's rows: `keys[i]` is the key of `rows[i]` and `orders[i]`
@@ -844,7 +844,7 @@ DataWatch: struct<T> {
     __source: Shared<WatchSource<T>>,
     __state: Shared<WatchState<T>>,
 
-    get: fn(self) -[Time]> [T] DataError! { watch_get<T>(self)? }
+    get: fn(self) -[Time]> [T] DataError! { watch_get<T>(self)! }
 
     status: fn(self) -[Time]> DataWatchStatus Never! { watch_status<T>(self) }
 
@@ -1163,12 +1163,12 @@ track: fn<T, K: Comparable>(rows: [T], key: ^^fn(T) -> K) -> DataTracked<T, K> D
         revision: 0,
         changes: [TrackedChange<T>]{},
         key: fn(row: T) {
-            value: key(row) ?? return Err(data_error(DataErrorKind.State, "track key callback failed", "data.track"))
+            value: key(row) !! return Err(data_error(DataErrorKind.State, "track key callback failed", "data.track"))
             Ok(value)
         },
     }
     loop row in rows {
-        value: table.key(row.copy()) ?? return Err(err)
+        value: table.key(row.copy()) !! return Err(err)
         found: group_find<K>(table.keys, table.by_key, value)
         if found >= 0 {
             return Err(data_error(DataErrorKind.DuplicateKey, "two rows have the same key", "data.track"))
@@ -1183,7 +1183,7 @@ track: fn<T, K: Comparable>(rows: [T], key: ^^fn(T) -> K) -> DataTracked<T, K> D
 
 priv tracked_insert: fn<T, K: Comparable>(tracked: DataTracked<T, K>, row: T) DataError! {
     ^table: tracked.__table.guard_edit()
-    key: table.value.key(row.copy()) ?? return Err(err)
+    key: table.value.key(row.copy()) !! return Err(err)
     found: group_find<K>(table.value.keys, table.value.by_key, key)
     if found >= 0 {
         return Err(data_error(DataErrorKind.DuplicateKey, "the key is already tracked", "tracked.insert"))
@@ -1207,7 +1207,7 @@ priv tracked_replace: fn<T, K: Comparable>(tracked: DataTracked<T, K>, key: K, r
     if found < 0 {
         return Err(data_error(DataErrorKind.MissingKey, "the key is not tracked", "tracked.replace"))
     }
-    own: table.value.key(row.copy()) ?? return Err(err)
+    own: table.value.key(row.copy()) !! return Err(err)
     if (own <=> key) != Ordering.Equal {
         return Err(data_error(DataErrorKind.InvalidValue, "the row's key differs from the key it replaces", "tracked.replace"))
     }
@@ -1275,7 +1275,7 @@ priv tracked_changes: fn<T, K>(table: Shared<TrackedTable<T, K>>, since: Int) ->
 }
 
 priv query_make: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn() -[DB.Read, FS.Read]> [T] DataError!) -> Query<T> Never! {
-    query_narrowing<T>(steps, one_shot, limits, fn(_condition: String, _values: [String]) { run()? })
+    query_narrowing<T>(steps, one_shot, limits, fn(_condition: String, _values: [String]) { run()! })
 }
 
 priv query_narrowing: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -[DB.Read, FS.Read]> [T] DataError!) -> Query<T> Never! {
@@ -1301,7 +1301,7 @@ priv query_steps: fn(steps: [String], step: String) -> [String] Never! {
 
 // The rows a query produces, without the output bound of `collect`; a
 // one-shot computation runs at most once.
-priv query_rows: fn<T>(query: Query<T>) -> [T] DataError! { query_read<T>(query, "", [String]{})? }
+priv query_rows: fn<T>(query: Query<T>) -> [T] DataError! { query_read<T>(query, "", [String]{})! }
 
 // The rows a query produces that the SQL `condition` may hold for (QueryCell).
 // A limited query (`__take`) reads its cell unnarrowed: the rows it gives
@@ -1316,8 +1316,8 @@ priv query_read: fn<T>(query: Query<T>, condition: String, values: [String]) -> 
         state.value.consumed = true
     }
     cell: query.__cell.guard_read()
-    most: query.__take ?? return cell.value.run(condition, values)?
-    rows: cell.value.run("", [String]{}) ?? return Err(err)
+    most: query.__take ?? return cell.value.run(condition, values)!
+    rows: cell.value.run("", [String]{}) !! return Err(err)
     ^out: [T]{}
     loop row in rows {
         if out.len() >= most -> break
@@ -1340,7 +1340,7 @@ priv query_count_by_sql: fn<T>(query: Query<T>, column: String, condition: Strin
         }
         state.value.consumed = true
     }
-    counter(column, condition, values)?
+    counter(column, condition, values)!
 }
 
 // A reusable query over a source that reads its rows narrowed by a SQL
@@ -1443,7 +1443,7 @@ priv __stream_collect: fn<T>(stream: ^DataStream<T>) -> [T] DataError! {
     }
     ^out: [T]{}
     loop {
-        item: __stream_pull<T>(^stream)?
+        item: __stream_pull<T>(^stream)!
         row: item ?? return Ok(out)
         if limit >= 0 && out.len() >= limit {
             failure: data_error(DataErrorKind.Limit, "max_output_rows {limit} exceeded", "collect")
@@ -1642,7 +1642,7 @@ priv stream_keyed: fn<K, T>(stream: ^^Stream<StreamEvent<T>>, key: ^^fn(T) -> K 
 
 // Event time as Unix nanoseconds; the window arithmetic is exact `Int`.
 priv stream_event_ns: fn(at: DateTime) -> Int Never! {
-    at.to_unix_ns() ?? panic("stream event time {at} is outside the Unix nanosecond range")
+    at.to_unix_ns() !! panic("stream event time {at} is outside the Unix nanosecond range")
 }
 
 priv stream_windows_ready: fn<K, T>(keys: [K], pending: ^[PendingWindow<T>], width_ns: Int, watermark_ns: Int, flush: Bool) -> [Window<K, T>] Never! {
@@ -1668,14 +1668,14 @@ priv stream_windows_ready: fn<K, T>(keys: [K], pending: ^[PendingWindow<T>], wid
             held: snapshot_table.guard_read()
             TrackedSnapshot<T>{revision: held.value.revision, orders: held.value.orders.copy(), rows: held.value.rows.copy()}
         },
-        changes: fn(since: Int) { tracked_changes<T, K>(changes_table, since)? },
+        changes: fn(since: Int) { tracked_changes<T, K>(changes_table, since)! },
     }
     live: Shared{QueryLive<T>{reader: Val(Shared{reader}), steps: [WatchStep<T>]{}, derived: None}}
     query_live<T>(query_make<T>([String]{"track"}, false, DataLimits.safe(), fn() { Ok(rows_table.guard_read().value.rows.copy()) }), Val(live))
 }
 
 priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
-    rows: query_rows<T>(query) ?? return Err(err)
+    rows: query_rows<T>(query) !! return Err(err)
     limits: query.__limits.copy()
     if rows.len() > limits.max_output_rows {
         return Err(data_error(DataErrorKind.Limit, "max_output_rows {limits.max_output_rows} exceeded", "query.collect"))
@@ -1690,7 +1690,7 @@ priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
 #Builtin.Role(.QueryFilter) priv __query_filter: fn<T>(query: Query<T>, condition: String, values: [String], predicate: ^^fn(T) -> Bool) -> Query<T> Never! {
     keep: Shared{QueryKeyCell<T, Bool>{
         key: fn(row: T) {
-            kept: predicate(row) ?? return Err(data_error(DataErrorKind.State, "filter callback failed", "query.filter"))
+            kept: predicate(row) !! return Err(data_error(DataErrorKind.State, "filter callback failed", "query.filter"))
             Ok(kept)
         },
     }}
@@ -1700,7 +1700,7 @@ priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
         held: derive_keep.guard_read()
         ^out: [WatchEntry<T>]{}
         loop entry in entries {
-            kept: held.value.key(entry.value.copy()) ?? return Err(err)
+            kept: held.value.key(entry.value.copy()) !! return Err(err)
             if kept -> out.push(entry.copy())
         }
         Ok(out)
@@ -1713,7 +1713,7 @@ priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
             ^joined: filter_values.copy()
             joined.extend(bound.copy())
             narrowed: if outer == "" -> filter_condition.copy() else -> "({filter_condition}) AND ({outer})"
-            query_count_by_sql<T>(source, column, narrowed, joined)?
+            query_count_by_sql<T>(source, column, narrowed, joined)!
         })
     } else -> None
     filtered: query_narrowing_grouped<T>(
@@ -1724,11 +1724,11 @@ priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
             ^joined: if condition == "" -> [String]{} else -> values.copy()
             joined.extend(bound.copy())
             narrowed: if condition == "" -> outer.copy() else if outer == "" -> condition.copy() else -> "({condition}) AND ({outer})"
-            rows: query_read<T>(query, narrowed, joined) ?? return Err(err)
+            rows: query_read<T>(query, narrowed, joined) !! return Err(err)
             held: batch_keep.guard_read()
             ^out: [T]{}
             loop row in rows {
-                kept: held.value.key(row.copy()) ?? return Err(err)
+                kept: held.value.key(row.copy()) !! return Err(err)
                 if kept -> out.push(row.copy())
             }
             Ok(out)
@@ -1742,7 +1742,7 @@ priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
 priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -[]> String) -> Query<T> Never! {
     key_cell: Shared{QueryKeyCell<T, String>{
         key: fn(row: T) {
-            text: key(row) ?? return Err(data_error(DataErrorKind.State, "sort key callback failed", "query.sort_by"))
+            text: key(row) !! return Err(data_error(DataErrorKind.State, "sort key callback failed", "query.sort_by"))
             Ok(text)
         },
     }}
@@ -1756,7 +1756,7 @@ priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -[]> String) -> Query<
         held: derive_key.guard_read()
         ^keys: [String]{}
         loop entry in entries {
-            text: held.value.key(entry.value.copy()) ?? return Err(err)
+            text: held.value.key(entry.value.copy()) !! return Err(err)
             keys.push(text)
         }
         ^out: [WatchEntry<T>]{}
@@ -1764,7 +1764,7 @@ priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -[]> String) -> Query<
         Ok(out)
     })
     sorted: query_make<T>(query_steps(query.__steps, "sort_by"), false, query.__limits.copy(), fn() {
-        rows: query_rows<T>(query) ?? return Err(err)
+        rows: query_rows<T>(query) !! return Err(err)
         limits: query.__limits.copy()
         if rows.len() > limits.max_sort_rows {
             return Err(data_error(DataErrorKind.Limit, "max_sort_rows {limits.max_sort_rows} exceeded", "query.sort_by"))
@@ -1772,7 +1772,7 @@ priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -[]> String) -> Query<
         held: batch_key.guard_read()
         ^keys: [String]{}
         loop row in rows {
-            text: held.value.key(row.copy()) ?? return Err(err)
+            text: held.value.key(row.copy()) !! return Err(err)
             keys.push(text)
         }
         ^out: [T]{}
@@ -1808,7 +1808,7 @@ priv query_order_before: fn(keys: [String], left: Int, right: Int, sql_order: Bo
     order < 0
 }
 
-priv query_number: fn(text: String) -> Float? Never! { Val(Float.parse(text) ?? return None) }
+priv query_number: fn(text: String) -> Float? Never! { Val(Float.parse(text) !! return None) }
 
 // A bottom-up merge sort of the key positions.
 priv query_merge_order: fn(keys: [String], sql_order: Bool, descending: Bool) -> [Int] Never! {
@@ -1850,7 +1850,7 @@ priv query_merge_order: fn(keys: [String], sql_order: Bool, descending: Bool) ->
 priv __query_map: fn<T, U>(query: Query<T>, mapper: ^^fn(T) -> U) -> Query<U> Never! {
     map_cell: Shared{QueryKeyCell<T, U>{
         key: fn(row: T) {
-            value: mapper(row) ?? return Err(data_error(DataErrorKind.State, "map callback failed", "query.map"))
+            value: mapper(row) !! return Err(data_error(DataErrorKind.State, "map callback failed", "query.map"))
             Ok(value)
         },
     }}
@@ -1859,17 +1859,17 @@ priv __query_map: fn<T, U>(query: Query<T>, mapper: ^^fn(T) -> U) -> Query<U> Ne
         held: derive_map.guard_read()
         ^out: [WatchEntry<U>]{}
         loop entry in entries {
-            value: held.value.key(entry.value.copy()) ?? return Err(err)
+            value: held.value.key(entry.value.copy()) !! return Err(err)
             out.push(WatchEntry<U>{order: entry.order, keys: [String]{}, value: value})
         }
         Ok(out)
     })
     mapped: query_make<U>(query_steps(query.__steps, "map"), true, query.__limits.copy(), fn() {
-        rows: query_rows<T>(query) ?? return Err(err)
+        rows: query_rows<T>(query) !! return Err(err)
         held: map_cell.guard_read()
         ^out: [U]{}
         loop row in rows {
-            value: held.value.key(row.copy()) ?? return Err(err)
+            value: held.value.key(row.copy()) !! return Err(err)
             out.push(value)
         }
         Ok(out)
@@ -1884,7 +1884,7 @@ priv query_extreme: fn<T, V: Comparable>(query: Query<T>, key: ^^fn(T) -> V, max
     key_operation: operation.copy()
     key_cell: Shared{QueryKeyCell<T, V>{
         key: fn(row: T) {
-            found: key(row) ?? return Err(data_error(DataErrorKind.State, "extreme key callback failed", key_operation))
+            found: key(row) !! return Err(data_error(DataErrorKind.State, "extreme key callback failed", key_operation))
             Ok(found)
         },
     }}
@@ -1894,21 +1894,21 @@ priv query_extreme: fn<T, V: Comparable>(query: Query<T>, key: ^^fn(T) -> V, max
         held: derive_key.guard_read()
         ^candidates: [V]{}
         loop entry in entries {
-            candidate: held.value.key(entry.value.copy()) ?? return Err(err)
+            candidate: held.value.key(entry.value.copy()) !! return Err(err)
             candidates.push(candidate)
         }
-        selected: query_extreme_pick<V>(candidates, maximum, derive_operation) ?? return Err(err)
+        selected: query_extreme_pick<V>(candidates, maximum, derive_operation) !! return Err(err)
         Ok([WatchEntry<V>]{WatchEntry<V>{order: 0, keys: [String]{}, value: selected}})
     })
     extreme: query_make<V>(query_steps(query.__steps, step), true, query.__limits.copy(), fn() {
-        rows: query_rows<T>(query) ?? return Err(err)
+        rows: query_rows<T>(query) !! return Err(err)
         held: key_cell.guard_read()
         ^candidates: [V]{}
         loop row in rows {
-            candidate: held.value.key(row.copy()) ?? return Err(err)
+            candidate: held.value.key(row.copy()) !! return Err(err)
             candidates.push(candidate)
         }
-        selected: query_extreme_pick<V>(candidates, maximum, operation) ?? return Err(err)
+        selected: query_extreme_pick<V>(candidates, maximum, operation) !! return Err(err)
         Ok([V]{selected})
     })
     query_live<V>(extreme, live)
@@ -1931,14 +1931,14 @@ priv __query_inner_join: fn<T, U>(left: Query<T>, right: Query<U>, left_key: ^^f
     right_cell: query_join_cell<U>(right_key, "right", "inner_join")
     join: Shared{WatchJoin<T, U, DataJoin<T, U>>{
         run: fn(left_rows: [T], right_rows: [U]) {
-            left_keys: query_join_keys<T>(left_rows, left_cell) ?? return Err(err)
-            right_keys: query_join_keys<U>(right_rows, right_cell) ?? return Err(err)
-            inner_join_keyed<T, U>(left_rows, right_rows, left_keys, right_keys)?
+            left_keys: query_join_keys<T>(left_rows, left_cell) !! return Err(err)
+            right_keys: query_join_keys<U>(right_rows, right_cell) !! return Err(err)
+            inner_join_keyed<T, U>(left_rows, right_rows, left_keys, right_keys)!
         },
     }}
     left_side: left.copy()
     right_side: right.copy()
-    query_join<T, U, DataJoin<T, U>>(left, right, join, "inner_join", fn() { query_rows<T>(left_side)? }, fn() { query_rows<U>(right_side)? })
+    query_join<T, U, DataJoin<T, U>>(left, right, join, "inner_join", fn() { query_rows<T>(left_side)! }, fn() { query_rows<U>(right_side)! })
 }
 
 priv __query_left_join: fn<T, U>(left: Query<T>, right: Query<U>, left_key: ^^fn(T) -> String, right_key: ^^fn(U) -> String) -> Query<DataJoin<T, U?>> Never! {
@@ -1946,14 +1946,14 @@ priv __query_left_join: fn<T, U>(left: Query<T>, right: Query<U>, left_key: ^^fn
     right_cell: query_join_cell<U>(right_key, "right", "left_join")
     join: Shared{WatchJoin<T, U, DataJoin<T, U?>>{
         run: fn(left_rows: [T], right_rows: [U]) {
-            left_keys: query_join_keys<T>(left_rows, left_cell) ?? return Err(err)
-            right_keys: query_join_keys<U>(right_rows, right_cell) ?? return Err(err)
-            left_join_keyed<T, U>(left_rows, right_rows, left_keys, right_keys)?
+            left_keys: query_join_keys<T>(left_rows, left_cell) !! return Err(err)
+            right_keys: query_join_keys<U>(right_rows, right_cell) !! return Err(err)
+            left_join_keyed<T, U>(left_rows, right_rows, left_keys, right_keys)!
         },
     }}
     left_side: left.copy()
     right_side: right.copy()
-    query_join<T, U, DataJoin<T, U?>>(left, right, join, "left_join", fn() { query_rows<T>(left_side)? }, fn() { query_rows<U>(right_side)? })
+    query_join<T, U, DataJoin<T, U?>>(left, right, join, "left_join", fn() { query_rows<T>(left_side)! }, fn() { query_rows<U>(right_side)! })
 }
 
 // The join of `left`'s rows with `right`'s, and its maintained result
@@ -1965,15 +1965,15 @@ priv query_join: fn<T, U, O>(left: Query<T>, right: Query<U>, join: Shared<Watch
     batch_left: left.copy()
     batch_right: right.copy()
     joined: query_make<O>(query_steps(left.__steps, step), true, left.__limits.copy(), fn() {
-        left_rows: query_rows<T>(batch_left) ?? return Err(err)
-        right_rows: query_rows<U>(batch_right) ?? return Err(err)
-        batch_join.guard_read().value.run(left_rows, right_rows)?
+        left_rows: query_rows<T>(batch_left) !! return Err(err)
+        right_rows: query_rows<U>(batch_right) !! return Err(err)
+        batch_join.guard_read().value.run(left_rows, right_rows)!
     })
     if !query_maintained<T>(left) && !query_maintained<U>(right) -> return joined
     left_query: left.copy()
     right_query: right.copy()
-    left_static: Shared{QueryRowsCell<T>{read: fn() { left_read()? }}}
-    right_static: Shared{QueryRowsCell<U>{read: fn() { right_read()? }}}
+    left_static: Shared{QueryRowsCell<T>{read: fn() { left_read()! }}}
+    right_static: Shared{QueryRowsCell<U>{read: fn() { right_read()! }}}
     query_live<O>(
         joined,
         Val(Shared{QueryLive<O>{
@@ -1995,7 +1995,7 @@ priv query_join: fn<T, U, O>(left: Query<T>, right: Query<U>, join: Shared<Watch
 priv query_join_cell: fn<T>(key: ^^fn(T) -> String, side: String, api: String) -> Shared<QueryKeyCell<T, String>> Never! {
     Shared{QueryKeyCell<T, String>{
         key: fn(row: T) {
-            found: key(row) ?? return Err(data_error(DataErrorKind.Decode, "{side} join key failed", api))
+            found: key(row) !! return Err(data_error(DataErrorKind.Decode, "{side} join key failed", api))
             Ok(found)
         },
     }}
@@ -2005,7 +2005,7 @@ priv query_join_keys: fn<T>(rows: [T], key: Shared<QueryKeyCell<T, String>>) -> 
     held: key.guard_read()
     ^keys: [String]{}
     loop row in rows {
-        found: held.value.key(row.copy()) ?? return Err(err)
+        found: held.value.key(row.copy()) !! return Err(err)
         keys.push(found)
     }
     Ok(keys)
@@ -2016,7 +2016,7 @@ priv __query_group_by: fn<T, K: Comparable>(query: Query<T>, key: ^^fn(T) -> K) 
         __query: query,
         __key: Shared{QueryKeyCell<T, K>{
             key: fn(row: T) {
-                value: key(row) ?? return Err(data_error(DataErrorKind.State, "group key callback failed", "query.group_by"))
+                value: key(row) !! return Err(data_error(DataErrorKind.State, "group key callback failed", "query.group_by"))
                 Ok(value)
             },
         }},
@@ -2059,14 +2059,14 @@ priv __group_count: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>) -> Que
     one: Shared{QueryKeyCell<T, Int>{key: fn(_row: T) { Ok(1) }}}
     live: group_live<T, K, Int>(grouped, one, fn(values: [Int]) { Ok(values.len()) }, "query.group_by.count", "incremental")
     counted: query_make<Group<K, Int>>(group_steps<T, K>(grouped, "count"), true, grouped.__query.__limits.copy(), fn() {
-        rows: query_rows<T>(grouped.__query) ?? return Err(err)
+        rows: query_rows<T>(grouped.__query) !! return Err(err)
         limits: grouped.__query.__limits.copy()
         cell: grouped.__key.guard_read()
         ^keys: [K]{}
         ^order: [Int]{}
         ^counts: [Int]{}
         loop row in rows {
-            group_key: cell.value.key(row.copy()) ?? return Err(err)
+            group_key: cell.value.key(row.copy()) !! return Err(err)
             found: group_find<K>(keys, order, group_key)
             if found >= 0 -> counts[found] = counts[found] + 1 else {
                 if keys.len() >= limits.max_groups {
@@ -2092,21 +2092,21 @@ priv __group_count: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>) -> Que
 priv __group_sum: fn<T, K: Comparable, V>(grouped: DataGroupedQuery<T, K>, value: ^^fn(T) -> V, add: ^^fn(V, V) -> V, mode: String) -> Query<Group<K, V>> Never! {
     value_cell: Shared{QueryKeyCell<T, V>{
         key: fn(row: T) {
-            found: value(row) ?? return Err(data_error(DataErrorKind.State, "group value callback failed", "query.group_by.sum"))
+            found: value(row) !! return Err(data_error(DataErrorKind.State, "group value callback failed", "query.group_by.sum"))
             Ok(found)
         },
     }}
     add_cell: Shared{QueryAddCell<V>{
         add: fn(left: V, right: V) {
-            total: add(left, right) ?? return Err(data_error(DataErrorKind.Overflow, "group sum overflowed", "query.group_by.sum"))
+            total: add(left, right) !! return Err(data_error(DataErrorKind.Overflow, "group sum overflowed", "query.group_by.sum"))
             Ok(total)
         },
     }}
     batch_value: value_cell.copy()
     batch_add: add_cell.copy()
-    live: group_live<T, K, V>(grouped, value_cell, fn(values: [V]) { group_total<V>(values, add_cell)? }, "query.group_by.sum", mode)
+    live: group_live<T, K, V>(grouped, value_cell, fn(values: [V]) { group_total<V>(values, add_cell)! }, "query.group_by.sum", mode)
     summed: query_make<Group<K, V>>(group_steps<T, K>(grouped, "sum"), true, grouped.__query.__limits.copy(), fn() {
-        rows: query_rows<T>(grouped.__query) ?? return Err(err)
+        rows: query_rows<T>(grouped.__query) !! return Err(err)
         limits: grouped.__query.__limits.copy()
         cell: grouped.__key.guard_read()
         values: batch_value.guard_read()
@@ -2115,11 +2115,11 @@ priv __group_sum: fn<T, K: Comparable, V>(grouped: DataGroupedQuery<T, K>, value
         ^order: [Int]{}
         ^totals: [V]{}
         loop row in rows {
-            group_key: cell.value.key(row.copy()) ?? return Err(err)
-            group_value: values.value.key(row.copy()) ?? return Err(err)
+            group_key: cell.value.key(row.copy()) !! return Err(err)
+            group_value: values.value.key(row.copy()) !! return Err(err)
             found: group_find<K>(keys, order, group_key)
             if found >= 0 {
-                total: adder.value.add(totals[found].copy(), group_value) ?? return Err(err)
+                total: adder.value.add(totals[found].copy(), group_value) !! return Err(err)
                 totals[found] = total
             } else {
                 if keys.len() >= limits.max_groups {
@@ -2149,7 +2149,7 @@ priv group_total: fn<V>(values: [V], add: Shared<QueryAddCell<V>>) -> V DataErro
     held: add.guard_read()
     ^total: values[0].copy()
     loop index in 1..<values.len() {
-        next_total: held.value.add(total, values[index].copy()) ?? return Err(err)
+        next_total: held.value.add(total, values[index].copy()) !! return Err(err)
         total = next_total
     }
     Ok(total)
@@ -2202,7 +2202,7 @@ priv group_total: fn<V>(values: [V], add: Shared<QueryAddCell<V>>) -> V DataErro
 priv __group_mean: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>, value: ^^fn(T) -> Float) -> Query<Group<K, Float>> Never! {
     value_cell: Shared{QueryKeyCell<T, Float>{
         key: fn(row: T) {
-            found: value(row) ?? return Err(data_error(DataErrorKind.State, "group value callback failed", "query.group_by.mean"))
+            found: value(row) !! return Err(data_error(DataErrorKind.State, "group value callback failed", "query.group_by.mean"))
             if nonfinite(found) {
                 return Err(data_error(DataErrorKind.NonFinite, "group values must be finite", "query.group_by.mean"))
             }
@@ -2225,7 +2225,7 @@ priv __group_mean: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>, value: 
         "recomputed",
     )
     averaged: query_make<Group<K, Float>>(group_steps<T, K>(grouped, "mean"), true, grouped.__query.__limits.copy(), fn() {
-        rows: query_rows<T>(grouped.__query) ?? return Err(err)
+        rows: query_rows<T>(grouped.__query) !! return Err(err)
         limits: grouped.__query.__limits.copy()
         cell: grouped.__key.guard_read()
         values: batch_value.guard_read()
@@ -2234,8 +2234,8 @@ priv __group_mean: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>, value: 
         ^totals: [Float]{}
         ^counts: [Int]{}
         loop row in rows {
-            group_key: cell.value.key(row.copy()) ?? return Err(err)
-            group_value: values.value.key(row.copy()) ?? return Err(err)
+            group_key: cell.value.key(row.copy()) !! return Err(err)
+            group_value: values.value.key(row.copy()) !! return Err(err)
             found: group_find<K>(keys, order, group_key)
             if found >= 0 {
                 totals[found] = totals[found] + group_value
@@ -2322,19 +2322,19 @@ priv watch_tracked: fn<T>(reader: Shared<TrackedReader<T>>, steps: [WatchStep<T>
     refresh_steps: steps.copy()
     refresh_limits: limits.copy()
     WatchSource<T>{
-        initial: fn() { watch_tracked_read<T>(initial_reader, initial_steps, initial_limits, false)? },
+        initial: fn() { watch_tracked_read<T>(initial_reader, initial_steps, initial_limits, false)! },
         refresh: fn(revision: Int, prior: [WatchEntry<T>]) {
-            delta: reader.guard_read().value.changes(revision) ?? return Err(err)
+            delta: reader.guard_read().value.changes(revision) !! return Err(err)
             if delta.revision == revision {
                 return Ok(watch_unchanged<T>(revision, "incremental", delta.retained_rows))
             }
             if !delta.complete {
-                return watch_tracked_read<T>(reader, refresh_steps, refresh_limits, true)?
+                return watch_tracked_read<T>(reader, refresh_steps, refresh_limits, true)!
             }
-            watch_sort_limit<T>(refresh_steps, delta.retained_rows, refresh_limits) ?? return Err(err)
+            watch_sort_limit<T>(refresh_steps, delta.retained_rows, refresh_limits) !! return Err(err)
             ^entries: prior.copy()
             loop change in delta.changes {
-                watch_apply<T>(^entries, refresh_steps, change) ?? return Err(err)
+                watch_apply<T>(^entries, refresh_steps, change) !! return Err(err)
             }
             Ok(WatchView<T>{entries: entries, revision: delta.revision, mode: "incremental", recomputed: false, changed: true, retained_rows: delta.retained_rows, commit: fn() {}})
         },
@@ -2343,11 +2343,11 @@ priv watch_tracked: fn<T>(reader: Shared<TrackedReader<T>>, steps: [WatchStep<T>
 
 priv watch_tracked_read: fn<T>(reader: Shared<TrackedReader<T>>, steps: [WatchStep<T>], limits: DataLimits, recomputed: Bool) -> WatchView<T> DataError! {
     snapshot: reader.guard_read().value.snapshot()
-    watch_sort_limit<T>(steps, snapshot.rows.len(), limits) ?? return Err(err)
+    watch_sort_limit<T>(steps, snapshot.rows.len(), limits) !! return Err(err)
     ^entries: [WatchEntry<T>]{}
     loop index in 0..<snapshot.rows.len() {
         ^keys: [String]{}
-        kept: watch_place<T>(steps, snapshot.rows[index], ^keys) ?? return Err(err)
+        kept: watch_place<T>(steps, snapshot.rows[index], ^keys) !! return Err(err)
         if !kept -> skip
         entries.push(WatchEntry<T>{order: snapshot.orders[index], keys: keys, value: snapshot.rows[index].copy()})
     }
@@ -2370,12 +2370,12 @@ priv watch_place: fn<T>(steps: [WatchStep<T>], row: T, keys: ^[String]) -> Bool 
     loop step in steps {
         keep: step.keep.copy()
         if keep == .Val(cell) {
-            kept: cell.guard_read().value.key(row.copy()) ?? return Err(err)
+            kept: cell.guard_read().value.key(row.copy()) !! return Err(err)
             if !kept -> return Ok(false)
         }
         key: step.key.copy()
         if key == .Val(cell) {
-            text: cell.guard_read().value.key(row.copy()) ?? return Err(err)
+            text: cell.guard_read().value.key(row.copy()) !! return Err(err)
             keys.insert(0, text)
         }
     }
@@ -2430,7 +2430,7 @@ priv watch_apply: fn<T>(entries: ^[WatchEntry<T>], steps: [WatchStep<T>], change
     }
     row: change.row.copy() ?? return Ok()
     ^keys: [String]{}
-    kept: watch_place<T>(steps, row, ^keys) ?? return Err(err)
+    kept: watch_place<T>(steps, row, ^keys) !! return Err(err)
     if !kept -> return Ok()
     watch_insert<T>(^entries, WatchEntry<T>{order: change.order, keys: keys, value: row})
     Ok()
@@ -2449,28 +2449,28 @@ priv watch_derived: fn<S, T>(inner: ^^WatchSource<S>, derive: Shared<WatchDerive
     initial_derive: derive.copy()
     WatchSource<T>{
         initial: fn() {
-            view: initial_source.guard_read().value.initial() ?? return Err(err)
-            watch_derive<S, T>(view, initial_derive, initial_base)?
+            view: initial_source.guard_read().value.initial() !! return Err(err)
+            watch_derive<S, T>(view, initial_derive, initial_base)!
         },
         refresh: fn(revision: Int, _prior: [WatchEntry<T>]) {
-            view: watch_derived_refresh<S>(source, base, revision) ?? return Err(err)
+            view: watch_derived_refresh<S>(source, base, revision) !! return Err(err)
             if !view.changed {
                 return Ok(watch_unchanged<T>(view.revision, view.mode, view.retained_rows))
             }
-            watch_derive<S, T>(view, derive, base)?
+            watch_derive<S, T>(view, derive, base)!
         },
     }
 }
 
 priv watch_derived_refresh: fn<S>(source: Shared<WatchSource<S>>, base: Shared<[WatchEntry<S>]>, revision: Int) -> WatchView<S> DataError! {
     held: base.guard_read()
-    source.guard_read().value.refresh(revision, held.value)?
+    source.guard_read().value.refresh(revision, held.value)!
 }
 
 // `view` derived, with a commit that runs `view`'s and then records its
 // entries as the base.
 priv watch_derive: fn<S, T>(view: ^^WatchView<S>, derive: Shared<WatchDerive<S, T>>, base: Shared<[WatchEntry<S>]>) -> WatchView<T> DataError! {
-    entries: derive.guard_read().value.run(view.entries) ?? return Err(err)
+    entries: derive.guard_read().value.run(view.entries) !! return Err(err)
     revision: view.revision
     mode: view.mode.copy()
     recomputed: view.recomputed
@@ -2519,25 +2519,25 @@ priv watch_join: fn<T, U, O>(left: ^^WatchSource<T>, right: ^^WatchSource<U>, jo
     WatchSource<O>{
         initial: fn() {
             pair: initial_sources.guard_read()
-            left_view: pair.value.left.initial() ?? return Err(err)
-            right_view: pair.value.right.initial() ?? return Err(err)
+            left_view: pair.value.left.initial() !! return Err(err)
+            right_view: pair.value.right.initial() !! return Err(err)
             revision: if left_view.revision > right_view.revision -> left_view.revision else -> right_view.revision
             empty: WatchJoinState<T, U>{left: [WatchEntry<T>]{}, right: [WatchEntry<U>]{}, left_revision: 0, right_revision: 0, revision: 0}
-            watch_join_view<T, U, O>(left_view, right_view, empty, initial_join, initial_state, revision)?
+            watch_join_view<T, U, O>(left_view, right_view, empty, initial_join, initial_state, revision)!
         },
-        refresh: fn(_revision: Int, _prior: [WatchEntry<O>]) { watch_join_refresh<T, U, O>(sources, state, join)? },
+        refresh: fn(_revision: Int, _prior: [WatchEntry<O>]) { watch_join_refresh<T, U, O>(sources, state, join)! },
     }
 }
 
 priv watch_join_refresh: fn<T, U, O>(sources: Shared<WatchPair<T, U>>, state: Shared<WatchJoinState<T, U>>, join: Shared<WatchJoin<T, U, O>>) -> WatchView<O> DataError! {
     held: state.guard_read()
     pair: sources.guard_read()
-    left_view: pair.value.left.refresh(held.value.left_revision, held.value.left) ?? return Err(err)
-    right_view: pair.value.right.refresh(held.value.right_revision, held.value.right) ?? return Err(err)
+    left_view: pair.value.left.refresh(held.value.left_revision, held.value.left) !! return Err(err)
+    right_view: pair.value.right.refresh(held.value.right_revision, held.value.right) !! return Err(err)
     if !left_view.changed && !right_view.changed {
         return Ok(watch_unchanged<O>(held.value.revision, watch_join_mode(left_view.mode, right_view.mode), left_view.retained_rows + right_view.retained_rows))
     }
-    watch_join_view<T, U, O>(left_view, right_view, held.value, join, state, held.value.revision + 1)?
+    watch_join_view<T, U, O>(left_view, right_view, held.value, join, state, held.value.revision + 1)!
 }
 
 // The join of both sides' results at `revision`; an unchanged side joins
@@ -2557,7 +2557,7 @@ priv watch_join_view: fn<T, U, O>(left: ^^WatchView<T>, right: ^^WatchView<U>, p
     loop entry in next.left -> left_rows.push(entry.value.copy())
     ^right_rows: [U]{}
     loop entry in next.right -> right_rows.push(entry.value.copy())
-    rows: join.guard_read().value.run(left_rows, right_rows) ?? return Err(err)
+    rows: join.guard_read().value.run(left_rows, right_rows) !! return Err(err)
     ^entries: [WatchEntry<O>]{}
     loop index in 0..<rows.len() {
         entries.push(WatchEntry<O>{order: index, keys: [String]{}, value: rows[index].copy()})
@@ -2597,7 +2597,7 @@ priv watch_static: fn<T>(source: Shared<QueryRowsCell<T>>) -> WatchSource<T> Nev
     initial_count: count.copy()
     WatchSource<T>{
         initial: fn() {
-            rows: reader.guard_read().value.read() ?? return Err(err)
+            rows: reader.guard_read().value.read() !! return Err(err)
             ^entries: [WatchEntry<T>]{}
             loop index in 0..<rows.len() {
                 entries.push(WatchEntry<T>{order: index, keys: [String]{}, value: rows[index].copy()})
@@ -2658,18 +2658,18 @@ priv watch_group: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>) -> Watc
     initial_state: state.copy()
     refresh_plan: plan.copy()
     WatchSource<Group<K, V>>{
-        initial: fn() { watch_group_read<T, K, V>(initial_plan, initial_state, false)? },
-        refresh: fn(_revision: Int, _prior: [WatchEntry<Group<K, V>>]) { watch_group_refresh<T, K, V>(refresh_plan, state)? },
+        initial: fn() { watch_group_read<T, K, V>(initial_plan, initial_state, false)! },
+        refresh: fn(_revision: Int, _prior: [WatchEntry<Group<K, V>>]) { watch_group_refresh<T, K, V>(refresh_plan, state)! },
     }
 }
 
 priv watch_group_read: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>, state: Shared<GroupWatchState<K, V>>, recomputed: Bool) -> WatchView<Group<K, V>> DataError! {
     snapshot: plan.reader.guard_read().value.snapshot()
-    watch_sort_limit<T>(plan.steps, snapshot.rows.len(), plan.limits) ?? return Err(err)
+    watch_sort_limit<T>(plan.steps, snapshot.rows.len(), plan.limits) !! return Err(err)
     ^groups: GroupWatchState<K, V>{revision: snapshot.revision, keys: [K]{}, members: [[WatchEntry<V>]]{}, values: [V]{}, group_of: [Int:K]{}}
     ^touched: [K]{}
     loop index in 0..<snapshot.rows.len() {
-        group_watch_add<T, K, V>(^groups, ^touched, plan, snapshot.orders[index], snapshot.rows[index], true) ?? return Err(err)
+        group_watch_add<T, K, V>(^groups, ^touched, plan, snapshot.orders[index], snapshot.rows[index], true) !! return Err(err)
     }
     loop index in 0..<groups.members.len() {
         if groups.members[index][0].keys.len() > 0 {
@@ -2677,26 +2677,26 @@ priv watch_group_read: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>, st
         }
     }
     mode: if recomputed -> "recomputed" else -> plan.mode.copy()
-    watch_group_view<T, K, V>(groups, touched, plan, state, mode, recomputed, snapshot.rows.len())?
+    watch_group_view<T, K, V>(groups, touched, plan, state, mode, recomputed, snapshot.rows.len())!
 }
 
 priv watch_group_refresh: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>, state: Shared<GroupWatchState<K, V>>) -> WatchView<Group<K, V>> DataError! {
     held: state.guard_read()
-    delta: plan.reader.guard_read().value.changes(held.value.revision) ?? return Err(err)
+    delta: plan.reader.guard_read().value.changes(held.value.revision) !! return Err(err)
     if delta.revision == held.value.revision {
         return Ok(watch_unchanged<Group<K, V>>(delta.revision, plan.mode, delta.retained_rows))
     }
-    if !delta.complete -> return watch_group_read<T, K, V>(plan, state, true)?
-    watch_sort_limit<T>(plan.steps, delta.retained_rows, plan.limits) ?? return Err(err)
+    if !delta.complete -> return watch_group_read<T, K, V>(plan, state, true)!
+    watch_sort_limit<T>(plan.steps, delta.retained_rows, plan.limits) !! return Err(err)
     ^groups: held.value.copy()
     ^touched: [K]{}
     loop change in delta.changes {
         group_watch_remove<K, V>(^groups, ^touched, change.order)
         row: change.row.copy() ?? skip
-        group_watch_add<T, K, V>(^groups, ^touched, plan, change.order, row, false) ?? return Err(err)
+        group_watch_add<T, K, V>(^groups, ^touched, plan, change.order, row, false) !! return Err(err)
     }
     groups.revision = delta.revision
-    watch_group_view<T, K, V>(groups, touched, plan, state, plan.mode, plan.mode == "recomputed", delta.retained_rows)?
+    watch_group_view<T, K, V>(groups, touched, plan, state, plan.mode, plan.mode == "recomputed", delta.retained_rows)!
 }
 
 // Adds the row stamped `order` to its group, a new group if its key has
@@ -2704,10 +2704,10 @@ priv watch_group_refresh: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>,
 // of every row in stamp order does before it sorts the groups.
 priv group_watch_add: fn<T, K: Comparable, V>(groups: ^GroupWatchState<K, V>, touched: ^[K], plan: GroupWatchPlan<T, K, V>, order: Int, row: T, append: Bool) DataError! {
     ^keys: [String]{}
-    kept: watch_place<T>(plan.steps, row, ^keys) ?? return Err(err)
+    kept: watch_place<T>(plan.steps, row, ^keys) !! return Err(err)
     if !kept -> return Ok()
-    group_key: plan.key.guard_read().value.key(row.copy()) ?? return Err(err)
-    member: plan.value.guard_read().value.key(row.copy()) ?? return Err(err)
+    group_key: plan.key.guard_read().value.key(row.copy()) !! return Err(err)
+    member: plan.value.guard_read().value.key(row.copy()) !! return Err(err)
     found: group_watch_find<K>(groups.keys, group_key)
     ^index: found
     if found < 0 {
@@ -2776,7 +2776,7 @@ priv watch_group_view: fn<T, K: Comparable, V>(reduced: ^^GroupWatchState<K, V>,
         if marked[index] {
             ^values: [V]{}
             loop member in groups.members[index] -> values.push(member.value.copy())
-            total: aggregate.value.key(values) ?? return Err(err)
+            total: aggregate.value.key(values) !! return Err(err)
             groups.values[index] = total
         }
     }
@@ -2798,7 +2798,7 @@ priv watch_group_view: fn<T, K: Comparable, V>(reduced: ^^GroupWatchState<K, V>,
 // Unsupported.
 priv query_watch: fn<T>(query: Query<T>) -[Time]> DataWatch<T> DataError! {
     source: query_watch_source<T>(query) ?? return Err(data_error(DataErrorKind.Unsupported, "watch requires a maintained data.track source", "query.watch"))
-    view: source.initial() ?? return Err(err)
+    view: source.initial() !! return Err(err)
     limit: query.__limits.max_output_rows
     if view.entries.len() > limit {
         return Err(data_error(DataErrorKind.Limit, "max_output_rows {limit} exceeded", "query.watch"))
@@ -2826,7 +2826,7 @@ priv query_watch: fn<T>(query: Query<T>) -[Time]> DataWatch<T> DataError! {
 priv watch_get: fn<T>(watch: DataWatch<T>) -[Time]> [T] DataError! {
     publications: watch.__state.guard_read().value.publications
     dirty: watch.__state.guard_read().value.dirty
-    view: watch_refresh<T>(watch) ?? {
+    view: watch_refresh<T>(watch) !! {
         watch_fail<T>(watch, publications, "{err}")
         return Err(err)
     }
@@ -2866,7 +2866,7 @@ priv watch_refresh: fn<T>(watch: DataWatch<T>) -> WatchView<T> DataError! {
     if held.value.canceled {
         return Err(data_error(DataErrorKind.State, "the watch was canceled", "watch.get"))
     }
-    watch.__source.guard_read().value.refresh(held.value.revision, held.value.entries)?
+    watch.__source.guard_read().value.refresh(held.value.revision, held.value.entries)!
 }
 
 // A failed refresh keeps the published result and its revision, and marks
@@ -2976,7 +2976,7 @@ priv schema_unqualified: fn(name: String) -> String Never! {
         out.push(byte)
     }
     loop kept in word -> out.push(kept)
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // Whether `byte` continues a word of a type's name: an ASCII letter, digit or
@@ -3042,7 +3042,7 @@ priv column_identity: fn(name: String, type_name: String) -> String Never! {
         shift: checked(U64{60 - index * 4}) ?? U64{0}
         out.push(digits[Int{(hash >> shift) & U64{15}}])
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 #Codable
@@ -3059,34 +3059,34 @@ priv __query_test_sales: fn() -> [QueryTestSale] Never! {
     rows: __query_test_sales()
     big: __query_filter<QueryTestSale>(query<QueryTestSale>(rows), "", [String]{}, fn(sale) { sale.cents >= 80 })
     assert_eq(big.plan(), [String]{"scan", "filter"})
-    sorted: __query_collect<QueryTestSale>(__query_sort_by<QueryTestSale>(big, fn(sale) { sale.item })) ?? panic("sort_by")
+    sorted: __query_collect<QueryTestSale>(__query_sort_by<QueryTestSale>(big, fn(sale) { sale.item })) !! panic("sort_by")
     assert_eq(sorted.len(), 3)
     assert_eq(sorted[0].item, "apps")
     assert_eq(sorted[1].cents, 90)
     assert_eq(sorted[2].item, "tools")
-    assert_eq((__query_collect<QueryTestSale>(big) ?? panic("reuse")).len(), 3)
+    assert_eq((__query_collect<QueryTestSale>(big) !! panic("reuse")).len(), 3)
     mapped: __query_map<QueryTestSale, Int>(query<QueryTestSale>(rows), fn(sale) { sale.cents * 2 })
-    assert_eq(__query_collect<Int>(mapped) ?? panic("map"), [Int]{250, 80, 160, 180})
+    assert_eq(__query_collect<Int>(mapped) !! panic("map"), [Int]{250, 80, 160, 180})
     if __query_collect<Int>(mapped) == .Ok(_) -> panic("a mapped query collects once")
-    assert_eq(__query_collect<Int>(query_extreme<QueryTestSale, Int>(query<QueryTestSale>(rows), fn(sale) { sale.cents }, false)) ?? panic("min"), [Int]{40})
-    assert_eq(__query_collect<String>(query_extreme<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }, true)) ?? panic("max"), [String]{"tools"})
+    assert_eq(__query_collect<Int>(query_extreme<QueryTestSale, Int>(query<QueryTestSale>(rows), fn(sale) { sale.cents }, false)) !! panic("min"), [Int]{40})
+    assert_eq(__query_collect<String>(query_extreme<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }, true)) !! panic("max"), [String]{"tools"})
     if __query_collect<Int>(query_extreme<QueryTestSale, Int>(query<QueryTestSale>([QueryTestSale]{}), fn(sale) { sale.cents }, false)) == .Ok(_) {
         panic("an empty query has no minimum")
     }
-    sums: __query_collect<Group<String, Int>>(__group_sum_int<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }), fn(sale) { sale.cents })) ?? panic("sum")
+    sums: __query_collect<Group<String, Int>>(__group_sum_int<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }), fn(sale) { sale.cents })) !! panic("sum")
     assert_eq(sums.len(), 3)
     assert_eq(sums[0].key, "apps")
     assert_eq(sums[2].key, "tools")
     assert_eq(sums[1].key, "core")
     assert_eq(sums[1].value, 130)
-    counts: __query_collect<Group<String, Int>>(__group_count<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }))) ?? panic("count")
+    counts: __query_collect<Group<String, Int>>(__group_count<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }))) !! panic("count")
     assert_eq(counts[1].value, 2)
-    means: __query_collect<Group<String, Float>>(__group_mean<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }), fn(sale) { Float{sale.cents} })) ?? panic("mean")
+    means: __query_collect<Group<String, Float>>(__group_mean<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(query<QueryTestSale>(rows), fn(sale) { sale.item }), fn(sale) { Float{sale.cents} })) !! panic("mean")
     assert_eq(means[1].value, 65.0)
-    joined: __query_collect<DataJoin<QueryTestSale, QueryTestSale?>>(__query_left_join<QueryTestSale, QueryTestSale>(query<QueryTestSale>(rows), query<QueryTestSale>(sorted), fn(sale) { sale.item }, fn(sale) { sale.item })) ?? panic("left_join")
+    joined: __query_collect<DataJoin<QueryTestSale, QueryTestSale?>>(__query_left_join<QueryTestSale, QueryTestSale>(query<QueryTestSale>(rows), query<QueryTestSale>(sorted), fn(sale) { sale.item }, fn(sale) { sale.item })) !! panic("left_join")
     assert_eq(joined.len(), 4)
     assert_eq((joined[1].right ?? panic("the core row joins its sorted match")).cents, 90)
-    unmatched: __query_collect<DataJoin<QueryTestSale, QueryTestSale?>>(__query_left_join<QueryTestSale, QueryTestSale>(query<QueryTestSale>(rows), query<QueryTestSale>([QueryTestSale]{}), fn(sale) { sale.item }, fn(sale) { sale.item })) ?? panic("unmatched left_join")
+    unmatched: __query_collect<DataJoin<QueryTestSale, QueryTestSale?>>(__query_left_join<QueryTestSale, QueryTestSale>(query<QueryTestSale>(rows), query<QueryTestSale>([QueryTestSale]{}), fn(sale) { sale.item }, fn(sale) { sale.item })) !! panic("unmatched left_join")
     assert_eq(unmatched.len(), 4)
     assert(unmatched[1].right == None)
 }
@@ -3102,11 +3102,11 @@ priv __query_test_sales: fn() -> [QueryTestSale] Never! {
     core: __query_filter<QueryTestSale>(cheap, "item = ?", [String]{"core"}, fn(sale) { sale.item == "core" })
     loose: __query_filter<QueryTestSale>(core, "", [String]{}, fn(sale) { sale.cents > 50 })
     assert_eq(loose.plan(), [String]{"table", "filter", "filter", "filter"})
-    rows: __query_collect<QueryTestSale>(loose) ?? panic("the narrowed query collects")
+    rows: __query_collect<QueryTestSale>(loose) !! panic("the narrowed query collects")
     assert_eq(rows.len(), 1)
     assert_eq(rows[0].cents, 90)
     sorted: __query_sort_by<QueryTestSale>(source, fn(sale) { sale.item })
-    _: __query_collect<QueryTestSale>(__query_filter<QueryTestSale>(sorted, "price > CAST(? AS INTEGER)", [String]{"50"}, fn(sale) { sale.cents > 50 })) ?? panic("the sorted query collects")
+    _: __query_collect<QueryTestSale>(__query_filter<QueryTestSale>(sorted, "price > CAST(? AS INTEGER)", [String]{"50"}, fn(sale) { sale.cents > 50 })) !! panic("the sorted query collects")
     assert_eq(asked.guard_read().value, [String]{"(price < CAST(? AS INTEGER)) AND (item = ?) 100,core", " "})
 }
 
@@ -3115,13 +3115,13 @@ priv __query_test_sales: fn() -> [QueryTestSale] Never! {
     big: __query_filter<QueryTestSale>(query<QueryTestSale>(rows), "", [String]{}, fn(sale) { sale.cents >= 80 })
     first: big.limit(2)
     assert_eq(first.plan(), [String]{"scan", "filter", "limit"})
-    kept: __query_collect<QueryTestSale>(first) ?? panic("the limited query collects")
+    kept: __query_collect<QueryTestSale>(first) !! panic("the limited query collects")
     assert_eq(kept.len(), 2)
     assert_eq(kept[0].item, "tools")
     assert_eq(kept[1].item, "apps")
-    assert_eq((__query_collect<QueryTestSale>(big.limit(10)) ?? panic("a large limit")).len(), 3)
-    assert_eq((__query_collect<QueryTestSale>(big.limit(0)) ?? panic("a zero limit")).len(), 0)
-    assert_eq((__query_collect<QueryTestSale>(first.limit(5)) ?? panic("a wider limit after a limit")).len(), 2)
+    assert_eq((__query_collect<QueryTestSale>(big.limit(10)) !! panic("a large limit")).len(), 3)
+    assert_eq((__query_collect<QueryTestSale>(big.limit(0)) !! panic("a zero limit")).len(), 0)
+    assert_eq((__query_collect<QueryTestSale>(first.limit(5)) !! panic("a wider limit after a limit")).len(), 2)
     asked: Shared{[String]{}}
     source: __query_narrowed<QueryTestSale>("table", fn(condition: String, values: [String]) {
         ^seen: asked.guard_edit()
@@ -3130,7 +3130,7 @@ priv __query_test_sales: fn() -> [QueryTestSale] Never! {
     })
     narrowed: __query_filter<QueryTestSale>(source.limit(2), "item = ?", [String]{"core"}, fn(sale) { sale.item == "core" })
     assert_eq(narrowed.plan(), [String]{"table", "limit", "filter"})
-    found: __query_collect<QueryTestSale>(narrowed) ?? panic("a filter after a limit collects")
+    found: __query_collect<QueryTestSale>(narrowed) !! panic("a filter after a limit collects")
     assert_eq(found.len(), 1)
     assert_eq(found[0].cents, 40)
     assert_eq(asked.guard_read().value, [String]{" "})
@@ -3143,7 +3143,7 @@ priv __watch_test_items: fn(rows: [QueryTestSale]) -> [String] Never! {
 }
 
 #Test("a watch keeps its rows: a get with no change runs no callback, and each tracked change updates the rows") {
-    tracked: track<QueryTestSale, Int>(__query_test_sales(), fn(sale) { sale.cents }) ?? panic("track")
+    tracked: track<QueryTestSale, Int>(__query_test_sales(), fn(sale) { sale.cents }) !! panic("track")
     calls: Shared{0}
     counted: calls.copy()
     big: __query_filter<QueryTestSale>(__query_tracked<QueryTestSale, Int>(tracked), "", [String]{}, fn(sale) {
@@ -3151,27 +3151,27 @@ priv __watch_test_items: fn(rows: [QueryTestSale]) -> [String] Never! {
         sale.cents >= 80
     })
     sorted: __query_sort_by<QueryTestSale>(big, fn(sale) { sale.item })
-    watch: query_watch<QueryTestSale>(sorted) ?? panic("watch")
-    assert_eq(__watch_test_items(watch_get<QueryTestSale>(watch) ?? panic("get")), [String]{"apps:80", "core:90", "tools:125"})
+    watch: query_watch<QueryTestSale>(sorted) !! panic("watch")
+    assert_eq(__watch_test_items(watch_get<QueryTestSale>(watch) !! panic("get")), [String]{"apps:80", "core:90", "tools:125"})
     seen: calls.guard_read().value
-    assert_eq(__watch_test_items(watch_get<QueryTestSale>(watch) ?? panic("get again")), [String]{"apps:80", "core:90", "tools:125"})
+    assert_eq(__watch_test_items(watch_get<QueryTestSale>(watch) !! panic("get again")), [String]{"apps:80", "core:90", "tools:125"})
     assert_eq(calls.guard_read().value, seen)
     unchanged: watch_status<QueryTestSale>(watch)
     assert_eq(unchanged.mode, "incremental")
     assert_eq(unchanged.revision, 0)
     assert_eq(unchanged.recomputations, 0)
     assert_eq(unchanged.retained_rows, 4)
-    tracked_insert<QueryTestSale, Int>(tracked, QueryTestSale{item: "bits", cents: 99}) ?? panic("insert")
-    tracked_replace<QueryTestSale, Int>(tracked, 125, QueryTestSale{item: "aaa", cents: 125}) ?? panic("replace")
-    tracked_remove<QueryTestSale, Int>(tracked, 80) ?? panic("remove")
+    tracked_insert<QueryTestSale, Int>(tracked, QueryTestSale{item: "bits", cents: 99}) !! panic("insert")
+    tracked_replace<QueryTestSale, Int>(tracked, 125, QueryTestSale{item: "aaa", cents: 125}) !! panic("replace")
+    tracked_remove<QueryTestSale, Int>(tracked, 80) !! panic("remove")
     before: calls.guard_read().value
-    assert_eq(__watch_test_items(watch_get<QueryTestSale>(watch) ?? panic("get after changes")), [String]{"aaa:125", "bits:99", "core:90"})
+    assert_eq(__watch_test_items(watch_get<QueryTestSale>(watch) !! panic("get after changes")), [String]{"aaa:125", "bits:99", "core:90"})
     assert_eq(calls.guard_read().value - before, 2)
     changed: watch_status<QueryTestSale>(watch)
     assert_eq(changed.revision, 3)
     assert_eq(changed.recomputations, 0)
     assert_eq(changed.retained_rows, 4)
-    assert_eq(__watch_test_items(__query_collect<QueryTestSale>(sorted) ?? panic("the batch query still collects")), [String]{"aaa:125", "bits:99", "core:90"})
+    assert_eq(__watch_test_items(__query_collect<QueryTestSale>(sorted) !! panic("the batch query still collects")), [String]{"aaa:125", "bits:99", "core:90"})
     if tracked_insert<QueryTestSale, Int>(tracked, QueryTestSale{item: "again", cents: 99}) == .Ok(_) {
         panic("a tracked key is unique")
     }
@@ -3181,46 +3181,46 @@ priv __watch_test_items: fn(rows: [QueryTestSale]) -> [String] Never! {
 }
 
 #Test("derived, grouped and joined watches follow tracked changes, a failed get keeps the published rows, and a canceled watch fails") {
-    tracked: track<QueryTestSale, Int>(__query_test_sales(), fn(sale) { sale.cents }) ?? panic("track")
+    tracked: track<QueryTestSale, Int>(__query_test_sales(), fn(sale) { sale.cents }) !! panic("track")
     source: __query_tracked<QueryTestSale, Int>(tracked)
-    doubled: query_watch<Int>(__query_map<QueryTestSale, Int>(source, fn(sale) { sale.cents * 2 })) ?? panic("map watch")
-    cheapest: query_watch<Int>(query_extreme<QueryTestSale, Int>(source, fn(sale) { sale.cents }, false)) ?? panic("min watch")
-    sums: query_watch<Group<String, Int>>(__group_sum_int<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(source, fn(sale) { sale.item }), fn(sale) { sale.cents })) ?? panic("sum watch")
-    means: query_watch<Group<String, Float>>(__group_mean<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(source, fn(sale) { sale.item }), fn(sale) { Float{sale.cents} })) ?? panic("mean watch")
+    doubled: query_watch<Int>(__query_map<QueryTestSale, Int>(source, fn(sale) { sale.cents * 2 })) !! panic("map watch")
+    cheapest: query_watch<Int>(query_extreme<QueryTestSale, Int>(source, fn(sale) { sale.cents }, false)) !! panic("min watch")
+    sums: query_watch<Group<String, Int>>(__group_sum_int<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(source, fn(sale) { sale.item }), fn(sale) { sale.cents })) !! panic("sum watch")
+    means: query_watch<Group<String, Float>>(__group_mean<QueryTestSale, String>(__query_group_by<QueryTestSale, String>(source, fn(sale) { sale.item }), fn(sale) { Float{sale.cents} })) !! panic("mean watch")
     labels: query<QueryTestSale>([QueryTestSale]{QueryTestSale{item: "core", cents: 1}})
-    joined: query_watch<DataJoin<QueryTestSale, QueryTestSale>>(__query_inner_join<QueryTestSale, QueryTestSale>(source, labels, fn(sale) { sale.item }, fn(sale) { sale.item })) ?? panic("join watch")
-    first: query_watch<QueryTestSale>(source.limit(2)) ?? panic("limit watch")
-    dear: query_watch<Int>(query_extreme<QueryTestSale, Int>(__query_filter<QueryTestSale>(source, "", [String]{}, fn(sale) { sale.cents > 100 }), fn(sale) { sale.cents }, false)) ?? panic("filtered min watch")
-    assert_eq(watch_get<Int>(doubled) ?? panic("map"), [Int]{250, 80, 160, 180})
-    assert_eq(watch_get<Int>(cheapest) ?? panic("min"), [Int]{40})
-    assert_eq((watch_get<Group<String, Int>>(sums) ?? panic("sum"))[1].value, 130)
-    assert_eq((watch_get<DataJoin<QueryTestSale, QueryTestSale>>(joined) ?? panic("join")).len(), 2)
-    assert_eq(__watch_test_items(watch_get<QueryTestSale>(first) ?? panic("limit")), [String]{"tools:125", "core:40"})
-    assert_eq(watch_get<Int>(dear) ?? panic("filtered min"), [Int]{125})
+    joined: query_watch<DataJoin<QueryTestSale, QueryTestSale>>(__query_inner_join<QueryTestSale, QueryTestSale>(source, labels, fn(sale) { sale.item }, fn(sale) { sale.item })) !! panic("join watch")
+    first: query_watch<QueryTestSale>(source.limit(2)) !! panic("limit watch")
+    dear: query_watch<Int>(query_extreme<QueryTestSale, Int>(__query_filter<QueryTestSale>(source, "", [String]{}, fn(sale) { sale.cents > 100 }), fn(sale) { sale.cents }, false)) !! panic("filtered min watch")
+    assert_eq(watch_get<Int>(doubled) !! panic("map"), [Int]{250, 80, 160, 180})
+    assert_eq(watch_get<Int>(cheapest) !! panic("min"), [Int]{40})
+    assert_eq((watch_get<Group<String, Int>>(sums) !! panic("sum"))[1].value, 130)
+    assert_eq((watch_get<DataJoin<QueryTestSale, QueryTestSale>>(joined) !! panic("join")).len(), 2)
+    assert_eq(__watch_test_items(watch_get<QueryTestSale>(first) !! panic("limit")), [String]{"tools:125", "core:40"})
+    assert_eq(watch_get<Int>(dear) !! panic("filtered min"), [Int]{125})
     assert_eq(watch_status<Group<String, Float>>(means).mode, "recomputed")
-    assert_eq(watch_get<Int>(doubled) ?? panic("map again"), [Int]{250, 80, 160, 180})
+    assert_eq(watch_get<Int>(doubled) !! panic("map again"), [Int]{250, 80, 160, 180})
     assert_eq(watch_status<Int>(doubled).recomputations, 0)
-    tracked_insert<QueryTestSale, Int>(tracked, QueryTestSale{item: "core", cents: 10}) ?? panic("insert")
-    tracked_remove<QueryTestSale, Int>(tracked, 125) ?? panic("remove")
-    assert_eq(watch_get<Int>(doubled) ?? panic("map after changes"), [Int]{80, 160, 180, 20})
-    assert_eq(watch_get<Int>(cheapest) ?? panic("min after changes"), [Int]{10})
-    grouped: watch_get<Group<String, Int>>(sums) ?? panic("sum after changes")
+    tracked_insert<QueryTestSale, Int>(tracked, QueryTestSale{item: "core", cents: 10}) !! panic("insert")
+    tracked_remove<QueryTestSale, Int>(tracked, 125) !! panic("remove")
+    assert_eq(watch_get<Int>(doubled) !! panic("map after changes"), [Int]{80, 160, 180, 20})
+    assert_eq(watch_get<Int>(cheapest) !! panic("min after changes"), [Int]{10})
+    grouped: watch_get<Group<String, Int>>(sums) !! panic("sum after changes")
     assert_eq(grouped.len(), 2)
     assert_eq(grouped[1].key, "core")
     assert_eq(grouped[1].value, 140)
     assert_eq(watch_status<Group<String, Int>>(sums).mode, "incremental")
-    assert_eq((watch_get<Group<String, Float>>(means) ?? panic("mean after changes"))[1].value, 140.0 / 3.0)
+    assert_eq((watch_get<Group<String, Float>>(means) !! panic("mean after changes"))[1].value, 140.0 / 3.0)
     assert_eq(watch_status<Group<String, Float>>(means).recomputations, 1)
-    assert_eq((watch_get<DataJoin<QueryTestSale, QueryTestSale>>(joined) ?? panic("join after changes")).len(), 3)
+    assert_eq((watch_get<DataJoin<QueryTestSale, QueryTestSale>>(joined) !! panic("join after changes")).len(), 3)
     assert_eq(watch_status<DataJoin<QueryTestSale, QueryTestSale>>(joined).revision, 1)
-    assert_eq(__watch_test_items(watch_get<QueryTestSale>(first) ?? panic("limit after changes")), [String]{"core:40", "apps:80"})
+    assert_eq(__watch_test_items(watch_get<QueryTestSale>(first) !! panic("limit after changes")), [String]{"core:40", "apps:80"})
     if watch_get<Int>(dear) == .Ok(_) -> panic("no row is dear after the remove")
     failed: watch_status<Int>(dear)
     assert(failed.dirty)
     assert(failed.error != "")
     assert_eq(failed.revision, 0)
-    tracked_insert<QueryTestSale, Int>(tracked, QueryTestSale{item: "gear", cents: 300}) ?? panic("insert a dear row")
-    assert_eq(watch_get<Int>(dear) ?? panic("filtered min recovers"), [Int]{300})
+    tracked_insert<QueryTestSale, Int>(tracked, QueryTestSale{item: "gear", cents: 300}) !! panic("insert a dear row")
+    assert_eq(watch_get<Int>(dear) !! panic("filtered min recovers"), [Int]{300})
     recovered: watch_status<Int>(dear)
     assert(!recovered.dirty)
     assert_eq(recovered.error, "")
@@ -3256,15 +3256,15 @@ priv __watch_test_items: fn(rows: [QueryTestSale]) -> [String] Never! {
 }
 
 file: fn<T>(path: String, format: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    make_loader<T>(DataLoaderKind.File, path, "", [String]{}, format, "local", limits)?
+    make_loader<T>(DataLoaderKind.File, path, "", [String]{}, format, "local", limits)!
 }
 
 file_member: fn<T>(path: String, member: String, format: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    make_loader<T>(DataLoaderKind.File, path, member, [String]{}, format, "local", limits)?
+    make_loader<T>(DataLoaderKind.File, path, member, [String]{}, format, "local", limits)!
 }
 
 url: fn<T>(href: String, format: String, authority: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    make_loader<T>(DataLoaderKind.URL, href, "", [String]{}, format, authority, limits)?
+    make_loader<T>(DataLoaderKind.URL, href, "", [String]{}, format, authority, limits)!
 }
 
 /// A file loader whose payload the `Format` `F` reads, a package's as well as
@@ -3272,7 +3272,7 @@ url: fn<T>(href: String, format: String, authority: String, limits: DataLimits) 
 /// `core.files.data.read` reads the file, its rows come from
 /// `core.data.loader.stream_as<Row, F>`.
 file_as: fn<T, F: Format>(path: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    ^loader: make_loader<T>(DataLoaderKind.File, path, "", [String]{}, "json", "local", limits) ?? return Err(err)
+    ^loader: make_loader<T>(DataLoaderKind.File, path, "", [String]{}, "json", "local", limits) !! return Err(err)
     loader.format = None
     loader.codec = Val(F.name)
     Ok(loader)
@@ -3280,21 +3280,21 @@ file_as: fn<T, F: Format>(path: String, limits: DataLimits) -> DataLoader<T> Dat
 
 /// A URL loader whose payload the `Format` `F` reads; see `file_as`.
 url_as: fn<T, F: Format>(href: String, authority: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    ^loader: make_loader<T>(DataLoaderKind.URL, href, "", [String]{}, "json", authority, limits) ?? return Err(err)
+    ^loader: make_loader<T>(DataLoaderKind.URL, href, "", [String]{}, "json", authority, limits) !! return Err(err)
     loader.format = None
     loader.codec = Val(F.name)
     Ok(loader)
 }
 
 database: fn<T>(query: String, parameters: [String], authority: String, limits: DataLimits) -> DataLoader<T> DataError! {
-    make_loader<T>(DataLoaderKind.Database, query, "", parameters, "json", authority, limits)?
+    make_loader<T>(DataLoaderKind.Database, query, "", parameters, "json", authority, limits)!
 }
 
 value: fn<T: Encode>(value: T, limits: DataLimits) -> DataLoader<T> DataError! {
     ^payload: [U8]{}
     data_loader_render(^payload, value.encode())
-    data_loader_check_payload(limits, payload.len(), "data.value") ?? return Err(err)
-    ^loader: make_loader<T>(DataLoaderKind.Value, "value", "", [String]{}, "json", "local", limits) ?? return Err(err)
+    data_loader_check_payload(limits, payload.len(), "data.value") !! return Err(err)
+    ^loader: make_loader<T>(DataLoaderKind.Value, "value", "", [String]{}, "json", "local", limits) !! return Err(err)
     loader.payload = Val(payload)
     Ok(loader)
 }
@@ -3302,11 +3302,11 @@ value: fn<T: Encode>(value: T, limits: DataLimits) -> DataLoader<T> DataError! {
 /// Infer a core format from the final path extension, without reading the
 /// source. Query/fragment suffixes do not participate in format detection.
 load_default: fn<T>(locator: String) -[FS, Net, DB]> DataLoader<T> DataError! {
-    load<T>(locator, DataLimits.safe())?
+    load<T>(locator, DataLimits.safe())!
 }
 
 load: fn<T>(locator: String, limits: DataLimits) -[FS, Net, DB]> DataLoader<T> DataError! {
-    format: locator_format(locator)?
+    format: locator_format(locator)!
     if locator.starts_with("http://") || locator.starts_with("https://") {
         if url<T>(locator, format, "network", limits) == {
             .Ok(loader) -> return Ok(loader)
@@ -3338,10 +3338,10 @@ priv locator_format: fn(locator: String) -> String DataError! {
 }
 
 #Test("load discovers the final path extension before query and fragment") {
-    local: load_default<Int>("dir.with.dot/items.CSV?version=.json#part") ?? panic("local loader")
+    local: load_default<Int>("dir.with.dot/items.CSV?version=.json#part") !! panic("local loader")
     assert_eq(local.source.locator, "dir.with.dot/items.CSV?version=.json#part")
     assert(local.format == Val(DataFormat.CSV))
-    remote: load_default<Int>("https://example.test/items.ndjson#part.json") ?? panic("remote loader")
+    remote: load_default<Int>("https://example.test/items.ndjson#part.json") !! panic("remote loader")
     assert(remote.source.kind == .URL)
     assert(remote.format == Val(DataFormat.JSONL))
     assert_eq(remote.authority.scope, "network")
@@ -3375,15 +3375,15 @@ data_decode_error: fn(errors: [FieldError], operation: String) -> DataError Neve
 }
 
 csv: fn<T: Decode>(text: String) -> [T] DataError! {
-    csv_codec.decode<T>(text) ?? return Err(data_decode_error(err, "data.csv"))
+    csv_codec.decode<T>(text) !! return Err(data_decode_error(err, "data.csv"))
 }
 
 json: fn<T: Decode>(text: String) -> [T] DataError! {
-    json_codec.decode<[T]>(text) ?? return Err(data_decode_error(err, "data.json"))
+    json_codec.decode<[T]>(text) !! return Err(data_decode_error(err, "data.json"))
 }
 
 #Test("typed data JSON reuses exact number decoding") {
-    rows: json<Int>("[9007199254740993,1e2,-9007199254740993]") ?? panic("typed data JSON")
+    rows: json<Int>("[9007199254740993,1e2,-9007199254740993]") !! panic("typed data JSON")
     assert_eq(rows, [Int]{9007199254740993, 100, -9007199254740993})
 }
 
@@ -3409,10 +3409,10 @@ snapshot: fn<T: [Encode, Decode]>(loader: ^DataLoader<T>) -[FS, Net, DB]> DataSn
     }
     // A package `Format`'s payload has no Core data format to snapshot by.
     format: loader.format ?? return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.Bridge, "data.loader", "a loader made by `file_as` or `url_as` gives its rows to `core.data.loader.stream_as`")))
-    data_loader_validate<T>(loader) ?? return Err(data_loader_fail<T>(^loader, err))
-    data_limits_check(loader.limits) ?? return Err(data_loader_fail<T>(^loader, err))
-    payload: data_loader_payload<T>(loader) ?? return Err(data_loader_fail<T>(^loader, err))
-    tree: data_loader_tree(payload.data, format, loader.limits) ?? return Err(data_loader_fail<T>(^loader, err))
+    data_loader_validate<T>(loader) !! return Err(data_loader_fail<T>(^loader, err))
+    data_limits_check(loader.limits) !! return Err(data_loader_fail<T>(^loader, err))
+    payload: data_loader_payload<T>(loader) !! return Err(data_loader_fail<T>(^loader, err))
+    tree: data_loader_tree(payload.data, format, loader.limits) !! return Err(data_loader_fail<T>(^loader, err))
     value: if data_loader_decode<T>(tree, format == DataFormat.CSV) == {
         .Ok(result) -> result
         .Err(failures) -> {
@@ -3429,7 +3429,7 @@ snapshot: fn<T: [Encode, Decode]>(loader: ^DataLoader<T>) -[FS, Net, DB]> DataSn
     provenance_format: format
     provenance: DataProvenance{source: provenance_source, format: provenance_format, authority: provenance_authority}
     // PreludeDataFlow::commit_snapshot
-    data_loader_check_payload(loader.limits, canonical.len(), "data.snapshot") ?? return Err(data_loader_fail<T>(^loader, err))
+    data_loader_check_payload(loader.limits, canonical.len(), "data.snapshot") !! return Err(data_loader_fail<T>(^loader, err))
     content_id: data_loader_digest(canonical)
     ^source_material: ""
     source_material = data_loader_identity_part(source_material, data_loader_kind_text(loader.source.kind))
@@ -3495,7 +3495,7 @@ describe: fn(values: [Float]) -> DataSummary DataError! {
     if values.len() > DataLimits.safe().max_sort_rows {
         return Err(data_error(DataErrorKind.Empty, "median failed while describing data", "describe"))
     }
-    middle: finite_quantile(values, Float{0.5}) ?? return Err(data_error(DataErrorKind.Empty, "median failed while describing data", "describe"))
+    middle: finite_quantile(values, Float{0.5}) !! return Err(data_error(DataErrorKind.Empty, "median failed while describing data", "describe"))
     ^spread: Float{0.0}
     if variance(values) == {
         .Ok(value) -> spread = value
@@ -3519,7 +3519,7 @@ describe: fn(values: [Float]) -> DataSummary DataError! {
     )
 }
 
-sum: fn(values: [Float]) -> Float DataError! { compensated_sum(values, "sum")? }
+sum: fn(values: [Float]) -> Float DataError! { compensated_sum(values, "sum")! }
 
 mean: fn(values: [Float]) -> Float DataError! {
     if values.len() == 0 {
@@ -3631,7 +3631,7 @@ quantile: fn(values: [Float], q: Float) -> Float DataError! {
             return Err(data_error(DataErrorKind.NonFinite, "numeric input must be finite", "quantile"))
         }
     }
-    finite_quantile(values, q)?
+    finite_quantile(values, q)!
 }
 
 rolling_mean: fn(values: [Float], window: Int) -> [Float] DataError! {
@@ -3670,10 +3670,10 @@ rolling_mean: fn(values: [Float], window: Int) -> [Float] DataError! {
 // fails fails the join with that failure, unchanged.
 inner_join: fn<T, U, E>(left: [T], right: [U], left_key: fn(T) -> String E!, right_key: fn(U) -> String E!) -> [DataJoin<T, U>] (DataError | E)! {
     ^left_keys: [String]{}
-    loop row in left -> left_keys.push(left_key(row)?)
+    loop row in left -> left_keys.push(left_key(row)!)
     ^right_keys: [String]{}
-    loop row in right -> right_keys.push(right_key(row)?)
-    joined: inner_join_keyed<T, U>(left, right, left_keys, right_keys)?
+    loop row in right -> right_keys.push(right_key(row)!)
+    joined: inner_join_keyed<T, U>(left, right, left_keys, right_keys)!
     Ok(joined)
 }
 
@@ -3708,10 +3708,10 @@ priv inner_join_keyed: fn<T, U>(left: [T], right: [U], left_keys: [String], righ
 // key that fails fails the join with that failure, unchanged.
 left_join: fn<T, U, E>(left: [T], right: [U], left_key: fn(T) -> String E!, right_key: fn(U) -> String E!) -> [DataJoin<T, U?>] (DataError | E)! {
     ^left_keys: [String]{}
-    loop row in left -> left_keys.push(left_key(row)?)
+    loop row in left -> left_keys.push(left_key(row)!)
     ^right_keys: [String]{}
-    loop row in right -> right_keys.push(right_key(row)?)
-    joined: left_join_keyed<T, U>(left, right, left_keys, right_keys)?
+    loop row in right -> right_keys.push(right_key(row)!)
+    joined: left_join_keyed<T, U>(left, right, left_keys, right_keys)!
     Ok(joined)
 }
 
@@ -3780,9 +3780,9 @@ pivot_sum: fn<T, E>(rows: [T], row_key: fn(T) -> String E!, column_key: fn(T) ->
     ^cells: [DataPivotCell]{}
     loop index in 0..<rows.len() {
         row: rows[index]
-        row_name: row_key(row)?
-        column_name: column_key(row)?
-        amount: value_fn(row)?
+        row_name: row_key(row)!
+        column_name: column_key(row)!
+        amount: value_fn(row)!
         if nonfinite(amount) {
             return Err(data_error_at(DataErrorKind.NonFinite, "pivot values must be finite", "pivot_sum", index))
         }
@@ -3825,34 +3825,34 @@ pivot_sum: fn<T, E>(rows: [T], row_key: fn(T) -> String E!, column_key: fn(T) ->
     Ok(cells)
 }
 
-plot: fn<T: Encode>(rows: [T]) -> JetDataPlot<T> DataError! { core.data.plot<T>(rows)? }
+plot: fn<T: Encode>(rows: [T]) -> JetDataPlot<T> DataError! { core.data.plot<T>(rows)! }
 
 inspect: fn<T>(plot: JetDataPlot<T>) -> JetDataPlotInspection DataError! {
-    plan: normalize_plot_plan(plot.plan)?
+    plan: normalize_plot_plan(plot.plan)!
     Ok(JetDataPlotInspection{text: plot_inspection_text(plan, plot.rows.len())})
 }
 
 inspect_json: fn<T>(plot: JetDataPlot<T>) -> String DataError! {
-    plan: normalize_plot_plan(plot.plan)?
+    plan: normalize_plot_plan(plot.plan)!
     Ok(plot_plan_json(plan))
 }
 
 text: fn<T>(plot: JetDataPlot<T>) -> String DataError! {
-    plan: normalize_plot_plan(plot.plan)?
+    plan: normalize_plot_plan(plot.plan)!
     Ok(render_plot_text(plan))
 }
 
 svg: fn<T>(plot: JetDataPlot<T>) -> String DataError! {
-    plan: normalize_plot_plan(plot.plan)?
+    plan: normalize_plot_plan(plot.plan)!
     Ok(render_plot_svg(plan))
 }
 
 show: fn<T>(plot: JetDataPlot<T>) -> JetDataPlotRender DataError! {
-    render<T>(plot, JetDataPlotBackend.Browser)?
+    render<T>(plot, JetDataPlotBackend.Browser)!
 }
 
 render: fn<T>(plot: JetDataPlot<T>, backend: JetDataPlotBackend) -> JetDataPlotRender DataError! {
-    plan: normalize_plot_plan(plot.plan)?
+    plan: normalize_plot_plan(plot.plan)!
     if backend == JetDataPlotBackend.Terminal {
         return Ok(JetDataPlotRender{format: JetDataPlotRenderFormat.Text, body: render_plot_text(plan)})
     }
@@ -3862,7 +3862,7 @@ render: fn<T>(plot: JetDataPlot<T>, backend: JetDataPlotBackend) -> JetDataPlotR
 // One row per group: the key, a bar of one `#` per count (at most 40), then
 // the count.
 bar_text: fn(groups: [Group<String, Int>]) -> String DataError! {
-    _: validate_bar_counts(groups, "bar_text")?
+    _: validate_bar_counts(groups, "bar_text")!
     ^out: ""
     loop index in 0..<groups.len() {
         group: groups[index]
@@ -3878,7 +3878,7 @@ bar_text: fn(groups: [Group<String, Int>]) -> String DataError! {
 // A 320-wide chart: one 24px row per group, bars scaled to the largest count
 // over 200px, the count printed after each bar.
 bar_svg: fn(groups: [Group<String, Int>]) -> String DataError! {
-    _: validate_bar_counts(groups, "bar_svg")?
+    _: validate_bar_counts(groups, "bar_svg")!
     height: 24 + 24 * groups.len()
     ^maximum: 1
     loop group in groups {
@@ -3906,7 +3906,7 @@ priv validate_bar_counts: fn(groups: [Group<String, Int>], operation: String) Da
 }
 
 line_text: fn(groups: [Group<String, Float>], options: DataLineOptions) -> String DataError! {
-    _: validate_line_options(options, "line_text")?
+    _: validate_line_options(options, "line_text")!
     ^labels: [String]{}
     ^values: [Float]{}
     loop index in 0..<groups.len() {
@@ -3921,7 +3921,7 @@ line_text: fn(groups: [Group<String, Float>], options: DataLineOptions) -> Strin
 }
 
 line_svg: fn(groups: [Group<String, Float>], options: DataLineOptions) -> String DataError! {
-    _: validate_line_options(options, "line_svg")?
+    _: validate_line_options(options, "line_svg")!
     ^labels: [String]{}
     ^values: [Float]{}
     loop index in 0..<groups.len() {
@@ -4089,7 +4089,7 @@ priv normalize_zero: fn(value: Float) -> Float Never! {
 }
 
 priv compensated_sum: fn(values: [Float], operation: String) -> Float DataError! {
-    compensated_sum_range(values, 0, values.len(), operation)?
+    compensated_sum_range(values, 0, values.len(), operation)!
 }
 
 priv compensated_sum_range: fn(values: [Float], start: Int, end: Int, operation: String) -> Float DataError! {
@@ -4178,7 +4178,7 @@ priv quantile_select: module {
         if (Float{lo}) < pos -> hi = lo + 1
         if hi >= values.len() -> hi = values.len() - 1
         frac: pos - Float{lo}
-        if ascending(values) -> return interpolated(values[lo], values[hi], frac)?
+        if ascending(values) -> return interpolated(values[lo], values[hi], frac)!
         ^work: [Float]{}
         loop value in values -> work.push(value)
         low: select_rank(^work, 0, work.len(), lo)
@@ -4189,7 +4189,7 @@ priv quantile_select: module {
         loop index in hi..<work.len() {
             if work[index] < high -> high = work[index]
         }
-        interpolated(low, high, frac)?
+        interpolated(low, high, frac)!
     }
 
     // Whether each value is at or above the one before it.
@@ -4308,9 +4308,9 @@ priv quantile_select: module {
     ascending: [Float]{-3.0, -0.0, 0.0, 0.0, 1.5, 2.0, 2.0, 2.0, 7.25, 9.0, 11.0}
     shuffled: [Float]{2.0, 11.0, -0.0, 7.25, 0.0, -3.0, 2.0, 9.0, 1.5, 0.0, 2.0}
     loop q in ([Float]{0.0, 0.1, 0.25, 0.37, 0.5, 0.75, 0.9, 1.0}) {
-        assert_eq(quantile(ascending, q) ?? panic("ascending quantile"), quantile(shuffled, q) ?? panic("shuffled quantile"))
+        assert_eq(quantile(ascending, q) !! panic("ascending quantile"), quantile(shuffled, q) !! panic("shuffled quantile"))
     }
-    assert_eq(quantile([Float]{1.0, 2.0}, 0.5) ?? panic("median of two"), Float{1.5})
+    assert_eq(quantile([Float]{1.0, 2.0}, 0.5) !! panic("median of two"), Float{1.5})
 }
 
 // rank_select_prototype (#3018): the private worst-case-linear selection with a
@@ -4326,7 +4326,7 @@ priv rank_order: module {
         if rank < 0 || rank >= values.len() -> panic("rank {rank} is outside 0..<{values.len()}")
         ^order: [Int]{}
         loop index in 0..<values.len() -> order.push(index)
-        rank_select_range<T, E>(values, ^order, 0, order.len(), rank, before)?
+        rank_select_range<T, E>(values, ^order, 0, order.len(), rank, before)!
     }
 
     // Selects over order[lo..<hi]. On return the indices before `rank` in the
@@ -4337,10 +4337,10 @@ priv rank_order: module {
         ^end: hi
         loop {
             if end - start <= 5 {
-                rank_sort_small<T, E>(values, ^order, start, end, before)?
+                rank_sort_small<T, E>(values, ^order, start, end, before)!
                 return order[rank]
             }
-            pivot: rank_pivot<T, E>(values, ^order, start, end, before)?
+            pivot: rank_pivot<T, E>(values, ^order, start, end, before)!
             // [start, less) before pivot, [less, more) equivalent, [more, end) after.
             ^less: start
             ^index: start
@@ -4348,13 +4348,13 @@ priv rank_order: module {
             loop index < more {
                 current: order[index]
                 if {
-                    before(values[current], values[pivot])? -> {
+                    before(values[current], values[pivot])! -> {
                         order[index] = order[less]
                         order[less] = current
                         less += 1
                         index += 1
                     }
-                    before(values[pivot], values[current])? -> {
+                    before(values[pivot], values[current])! -> {
                         more -= 1
                         order[index] = order[more]
                         order[more] = current
@@ -4378,7 +4378,7 @@ priv rank_order: module {
         loop start < hi {
             ^end: start + 5
             if end > hi -> end = hi
-            rank_sort_small<T, E>(values, ^order, start, end, before)?
+            rank_sort_small<T, E>(values, ^order, start, end, before)!
             middle: start + (end - start - 1) /% 2
             median: order[middle]
             order[middle] = order[lo + count]
@@ -4386,7 +4386,7 @@ priv rank_order: module {
             count += 1
             start = end
         }
-        rank_select_range<T, E>(values, ^order, lo, lo + count, lo + (count - 1) /% 2, before)?
+        rank_select_range<T, E>(values, ^order, lo, lo + count, lo + (count - 1) /% 2, before)!
     }
 
     // Insertion sort of at most five indices by their values.
@@ -4394,7 +4394,7 @@ priv rank_order: module {
         loop i in lo + 1..<hi {
             ^j: i
             loop j > lo {
-                if !before(values[order[j]], values[order[j - 1]])? -> break
+                if !before(values[order[j]], values[order[j - 1]])! -> break
                 current: order[j]
                 order[j] = order[j - 1]
                 order[j - 1] = current
@@ -4798,12 +4798,12 @@ priv xml_escape: fn(text: String) -> String Never! {
             entity = "&apos;"
         }
         if entity.len() > 0 {
-            chunk_text: String.from_bytes(chunk) ?? ""
+            chunk_text: String.from_bytes(chunk) !! ""
             out = "{out}{chunk_text}{entity}"
             chunk = [U8]{}
         } else { chunk.push(byte) }
     }
-    tail: String.from_bytes(chunk) ?? ""
+    tail: String.from_bytes(chunk) !! ""
     out = "{out}{tail}"
     out
 }
@@ -4820,9 +4820,9 @@ trim: fn(text: String) -> String Never! {
         n: raw[e - 1]
         if n == 32 || n == 9 || n == 10 || n == 13 -> e -= 1 else { break }
     }
-    if s == 0 && e == raw.len() -> return String.from_bytes(raw) ?? ""
+    if s == 0 && e == raw.len() -> return String.from_bytes(raw) !! ""
     if e <= s -> return ""
-    String.from_bytes(raw[s..(e - 1)]) ?? ""
+    String.from_bytes(raw[s..(e - 1)]) !! ""
 }
 
 upper: fn(text: String) -> String Never! {
@@ -4831,7 +4831,7 @@ upper: fn(text: String) -> String Never! {
         n: b
         if n >= 97 && n <= 122 -> out.push(U8{n - 32}) else -> out.push(b)
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // Native `jet_data_loader_canonical_tree` sorts object keys by UTF-8 lexical
@@ -4943,7 +4943,7 @@ priv data_loader_bounded_text: fn(value: String) -> String Never! {
     if raw.len() <= 1024 -> return value.copy()
     ^end: 1024 - 14
     loop end > 0 && raw[end] >= (U8{128}) && raw[end] < (U8{192}) -> end -= 1
-    prefix: if end == 0 -> "" else -> String.from_bytes(raw[0..(end - 1)]) ?? ""
+    prefix: if end == 0 -> "" else -> String.from_bytes(raw[0..(end - 1)]) !! ""
     "{prefix}...<truncated>"
 }
 
@@ -5023,14 +5023,14 @@ priv __read_file: fn<T>(loader: ^DataLoader<T>, read: fn(String) -[FS.Read]> [U8
     if loader.canceled {
         return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.State, "data.loader", "loader was canceled before read")))
     }
-    data_loader_validate<T>(loader) ?? return Err(data_loader_fail<T>(^loader, err))
-    data_limits_check(loader.limits) ?? return Err(data_loader_fail<T>(^loader, err))
+    data_loader_validate<T>(loader) !! return Err(data_loader_fail<T>(^loader, err))
+    data_limits_check(loader.limits) !! return Err(data_loader_fail<T>(^loader, err))
     if loader.source.kind != DataLoaderKind.File || loader.source.member.len() > 0 {
         return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.InvalidArgument, "data.loader.file", "only a local file loader reads its file")))
     }
     if loader.offline && loader.last_good != None -> return Ok()
-    bytes: read(loader.source.locator) ?? return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.IO, "data.loader.file", "could not read `{loader.source.locator}`: {err}")))
-    data_loader_check_payload(loader.limits, bytes.len(), "data.loader.file") ?? return Err(data_loader_fail<T>(^loader, err))
+    bytes: read(loader.source.locator) !! return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.IO, "data.loader.file", "could not read `{loader.source.locator}`: {err}")))
+    data_loader_check_payload(loader.limits, bytes.len(), "data.loader.file") !! return Err(data_loader_fail<T>(^loader, err))
     loader.payload = Val(bytes)
     Ok()
 }
@@ -5041,12 +5041,12 @@ priv __read_file: fn<T>(loader: ^DataLoader<T>, read: fn(String) -[FS.Read]> [U8
 // payload.
 priv data_loader_payload: fn<T>(loader: DataLoader<T>) -> {data: [U8], offline: Bool} DataError! {
     if loader.payload == .Val(bound) {
-        data_loader_check_payload(loader.limits, bound.len(), "data.loader") ?? return Err(err)
+        data_loader_check_payload(loader.limits, bound.len(), "data.loader") !! return Err(err)
         return Ok({data: bound.copy(), offline: loader.offline})
     }
     if loader.offline || loader.source.kind == DataLoaderKind.Value {
         if loader.last_good == .Val(good) {
-            data_loader_check_payload(loader.limits, good.len(), "data.loader.offline") ?? return Err(err)
+            data_loader_check_payload(loader.limits, good.len(), "data.loader.offline") !! return Err(err)
             return Ok({data: good.copy(), offline: loader.offline})
         }
     }
@@ -5084,7 +5084,7 @@ priv data_loader_tree: fn(payload: [U8], format: DataFormat, limits: DataLimits)
     if format == DataFormat.Arrow {
         return Err(data_loader_error(DataErrorKind.Bridge, "data.loader", "Arrow IPC has a separate provider boundary; Parquet is the registered reader"))
     }
-    text: String.from_bytes(payload) ?? return Err(data_loader_error(DataErrorKind.Decode, "data.loader", "payload is not UTF-8"))
+    text: String.from_bytes(payload) !! return Err(data_loader_error(DataErrorKind.Decode, "data.loader", "payload is not UTF-8"))
     ^tree: Dyn.Null
     if format == DataFormat.JSON {
         if json_codec.parse(text) == {
@@ -5092,8 +5092,8 @@ priv data_loader_tree: fn(payload: [U8], format: DataFormat, limits: DataLimits)
             .Err(failure) -> return Err(data_loader_error(DataErrorKind.Decode, "data.loader.json", data_loader_json_reason("invalid JSON", failure)))
         }
     } else if format == DataFormat.CSV {
-        tree = data_loader_csv_tree(text, limits) ?? return Err(err)
-    } else { tree = data_loader_jsonl_tree(text, limits) ?? return Err(err) }
+        tree = data_loader_csv_tree(text, limits) !! return Err(err)
+    } else { tree = data_loader_jsonl_tree(text, limits) !! return Err(err) }
     if tree == .Array(rows) {
         if rows.len() > limits.max_output_rows {
             return Err(data_loader_error(DataErrorKind.Limit, "data.loader", "max_output_rows {limits.max_output_rows} exceeded"))
@@ -5131,7 +5131,7 @@ priv data_loader_decode: fn<T: Decode>(tree: Dyn, text_cells: Bool) -> T [FieldE
 
 // Header-named Text cells; a record whose cell count differs from the header's is a decode error.
 priv data_loader_csv_tree: fn(text: String, limits: DataLimits) -> Dyn DataError! {
-    records: csv_codec.rows(text, ",", false, false) ?? return Err(data_loader_error(DataErrorKind.Decode, "data.loader.csv", err.reason))
+    records: csv_codec.rows(text, ",", false, false) !! return Err(data_loader_error(DataErrorKind.Decode, "data.loader.csv", err.reason))
     if records.len() == 0 -> return Ok(Dyn.Array([Dyn]{}))
     header: records[0].fields
     loop (index, name) in header {
@@ -5308,7 +5308,7 @@ priv DataLoaderPortRecord: struct {
 
 #Test("value loader preserves canonical payload and user-record return type") {
     record: DataLoaderPortRecord{z: Float{2.0}, a: "x"}
-    loader: value<DataLoaderPortRecord>(record, DataLimits.safe()) ?? panic("value loader")
+    loader: value<DataLoaderPortRecord>(record, DataLimits.safe()) !! panic("value loader")
     payload: loader.payload ?? panic("value payload")
     assert_eq(payload, [U8]{123, 34, 97, 34, 58, 34, 120, 34, 44, 34, 122, 34, 58, 50, 46, 48, 125})
     assert_eq(loader.source.kind, DataLoaderKind.Value)
@@ -5333,7 +5333,7 @@ priv DataLoaderPortRecord: struct {
 }
 
 #Test("value canonical strings retain native C0 and C1 control escaping") {
-    text: encoding_stream.text_from_bytes([U8]{8, 127, 194, 128, 194, 159, 9}) ?? panic("control text")
+    text: encoding_stream.text_from_bytes([U8]{8, 127, 194, 128, 194, 159, 9}) !! panic("control text")
     ^out: [U8]{}
     data_loader_quote(out, text)
     assert_eq(out, [U8]{34, 92, 117, 48, 48, 48, 56, 92, 117, 48, 48, 55, 102, 92, 117, 48, 48, 56, 48, 92, 117, 48, 48, 57, 102, 92, 116, 34})

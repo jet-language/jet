@@ -94,7 +94,7 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
         }
         if flag == "--attach" || flag.starts_with("--attach=") {
             value: if flag == "--attach" && index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> flag.after("--attach=")
-            attach = Int.parse(value) ?? return jet_cli_fail("E2104", "`--attach {value}` isn't a process id", jet_cli_why("E2104"), "name the running program's process id, as `jet debug --attach 4242`", color, JET_DRIVER_EXIT_USAGE)
+            attach = Int.parse(value) !! return jet_cli_fail("E2104", "`--attach {value}` isn't a process id", jet_cli_why("E2104"), "name the running program's process id, as `jet debug --attach 4242`", color, JET_DRIVER_EXIT_USAGE)
             skip
         }
         if flag == "--raw-frames" -> return jet_cli_not_ported("debug --raw-frames", color)
@@ -190,10 +190,10 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
     if input != "" && !cli_files.can_read(input) {
         return jet_cli_fail("E2105", "couldn't open `{input}`, the program's standard input", jet_cli_why("E2105"), "check that the file exists and is readable, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     }
-    if input != "" && !cli_term.stdin().is_tty() && (cli_files.samefile(input, "/dev/stdin") ?? false) {
+    if input != "" && !cli_term.stdin().is_tty() && (cli_files.samefile(input, "/dev/stdin") !! false) {
         return jet_cli_fail("E2104", "`--stdin={input}` names the console's own stdin, which carries its commands", jet_cli_why("E2104"), "give the program another file, or the console its commands through another pipe", color, JET_DRIVER_EXIT_USAGE)
     }
-    scratch: cli_files.temp_dir("jet-debug") ?? return jet_cli_fail("E2105", "couldn't create the debug build directory: {err}", jet_cli_why("E2105"), "check that the temporary directory is writable, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
+    scratch: cli_files.temp_dir("jet-debug") !! return jet_cli_fail("E2105", "couldn't create the debug build directory: {err}", jet_cli_why("E2105"), "check that the temporary directory is writable, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     plan: if attach >= 0 -> jet_cli_debug_attach(attach, scratch.path, deep_checks, dos, color) else -> jet_cli_debug_target(args[1], scratch.path, deep_checks, breaks, program_args, input, dap, replay, record, dos, color)
     if cli_files.remove_all(scratch.path) == {
         .Err(_) -> {}
@@ -211,7 +211,7 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
 // are refused.
 jet_cli_debug_target: fn(entry: String, scratch: String, deep_checks: DeepChecks, breaks: [NativeBreak], program_args: [String], input: String, dap: Bool, replay: String, record: String, dos: [String], color: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI.Asm]> JetCLIPlan Never! {
     if record != "" {
-        made: jet_cli_debug_record_begin(record, entry, scratch) ?? return jet_cli_debug_unbegun(err, dap: dap, color: color)
+        made: jet_cli_debug_record_begin(record, entry, scratch) !! return jet_cli_debug_unbegun(err, dap: dap, color: color)
         env: jet_cli_launch_env([JetCLIEnvVar]{JetCLIEnvVar{name: ENV_JET_RECORD, value: made.log}, JetCLIEnvVar{name: ENV_JET_REPLAY, value: ""}}) ?? [String]{}
         return jet_cli_debug_launch(entry, scratch, deep_checks, breaks, program_args, input, dap, Val(env), Val(made), dos, color)
     }
@@ -219,7 +219,7 @@ jet_cli_debug_target: fn(entry: String, scratch: String, deep_checks: DeepChecks
         return jet_cli_debug_launch(entry, scratch, deep_checks, breaks, program_args, input, dap, None, None, dos, color)
     }
     ^recorded: [String]{}
-    env: jet_cli_debug_replay_env(replay, entry, scratch, ^recorded) ?? return jet_cli_debug_unbegun(err, dap: dap, color: color)
+    env: jet_cli_debug_replay_env(replay, entry, scratch, ^recorded) !! return jet_cli_debug_unbegun(err, dap: dap, color: color)
     if program_args.len() > 0 && !jet_cli_debug_same_args(program_args, recorded) {
         shown: if recorded.len() == 0 -> "no arguments" else -> "`{recorded.join(" ")}`"
         return jet_cli_debug_unbegun(JetCLIProveRefusal{code: "E2104", what: "`--replay={replay}` reruns a run that had other program arguments", why: "the recording ran with {shown}, and a replay reproduces that run, so it takes its arguments from the recording", fix: "drop the words after `--`", exit_code: JET_DRIVER_EXIT_USAGE}, dap: dap, color: color)
@@ -248,7 +248,7 @@ jet_cli_debug_record_begin: fn(name: String, entry: String, scratch: String) -> 
     if !entry.ends_with(".jet") {
         return Err(JetCLIProveRefusal{code: "E2104", what: "`jet debug --record` records a run of a `.jet` source file, but `{entry}` is a built image", why: "a recording binds the source its run was built from, and an image names none", fix: "record the source with `jet debug --record={name} <file.jet>`, then replay this image with `jet debug --replay={name} {entry}`", exit_code: JET_DRIVER_EXIT_USAGE})
     }
-    begun: jet_cli_replay_record_begin(entry, [String]{entry}, name, "", [BuildSettingOverride]{}) ?? return Err(err)
+    begun: jet_cli_replay_record_begin(entry, [String]{entry}, name, "", [BuildSettingOverride]{}) !! return Err(err)
     Ok(JetCLIDebugRecord{record: begun, log: cli_files.join(scratch, "sync.log")})
 }
 
@@ -302,24 +302,24 @@ jet_cli_debug_replay_env: fn(name: String, entry: String, scratch: String, args:
     }
     relative: if path_given -> name else -> jet_cli_replay_record_path(name)
     ^cache: WorkspaceDeclarationCache.new()
-    start: if entry.ends_with(".jet") -> jet_cli_parent(cli_files.realpath(entry) ?? entry) ?? "." else -> "."
+    start: if entry.ends_with(".jet") -> jet_cli_parent(cli_files.realpath(entry) !! entry) ?? "." else -> "."
     root: jet_cli_receipt_project_root(^cache, start)
     if !cli_files.lexists(jet_cli_entry_join(root, relative)) {
         return Err(jet_cli_replay_refusal("E3622", "no recording `{relative}`", "`jet debug --replay={name}` reads it in the project at `{root}`, where it isn't", "record the run first with `jet run --record={name} <file.jet>`"))
     }
-    artifact: jet_cli_replay_verify_file(root, relative, relative) ?? return Err(jet_cli_replay_fault_refusal(err))
+    artifact: jet_cli_replay_verify_file(root, relative, relative) !! return Err(jet_cli_replay_fault_refusal(err))
     if artifact.sync.len() == 0 {
         return Err(JetCLIProveRefusal{code: "E2104", what: "`{relative}` holds no run to replay", why: "it is a recording `jet test --record` made, which has no sync-order log", fix: "replay a recording `jet run --record=NAME` made", exit_code: JET_DRIVER_EXIT_USAGE})
     }
     if entry.ends_with(".jet") {
-        now: jet_cli_replay_source_identity(entry, [String]{entry}) ?? return Err(err)
+        now: jet_cli_replay_source_identity(entry, [String]{entry}) !! return Err(err)
         if jet_cli_replay_field_value(artifact.identity, "source_digest") != now.identity.source_digest {
             return Err(jet_cli_replay_refusal("E3621", "replay semantic identity does not match", "`{entry}` is not the source `{relative}` recorded: the recorded `source_digest` differs from this source's", "replay the source as it was recorded, or record this one with `jet run --record={name} {entry}`"))
         }
     }
     loop arg in artifact.args -> args.push("{arg}")
     log: cli_files.join(scratch, "replay.log")
-    cli_files.write_bytes(log, artifact.sync) ?? return Err(JetCLIProveRefusal{code: "E2105", what: "couldn't write the replay's sync-order log", why: "{err}", fix: "check that the temporary directory is writable, then run the command again", exit_code: JET_DRIVER_EXIT_USER_ERROR})
+    cli_files.write_bytes(log, artifact.sync) !! return Err(JetCLIProveRefusal{code: "E2105", what: "couldn't write the replay's sync-order log", why: "{err}", fix: "check that the temporary directory is writable, then run the command again", exit_code: JET_DRIVER_EXIT_USER_ERROR})
     Ok(jet_cli_launch_env([JetCLIEnvVar]{JetCLIEnvVar{name: ENV_JET_RECORD, value: ""}, JetCLIEnvVar{name: ENV_JET_REPLAY, value: log}}) ?? [String]{})
 }
 
@@ -338,7 +338,7 @@ jet_cli_debug_break: fn(spec: String) -> NativeBreak? Never! {
     if colon <= 0 -> return None
     // `rfind` counts bytes, so the file and line are cut from the bytes.
     bytes: spec.bytes()
-    line: Int.parse(foundation_byte_text(bytes, colon + 1, bytes.len())) ?? return None
+    line: Int.parse(foundation_byte_text(bytes, colon + 1, bytes.len())) !! return None
     if line < 1 -> return None
     Val(NativeBreak{file: foundation_byte_text(bytes, 0, colon), line: line})
 }
@@ -352,11 +352,11 @@ jet_cli_debug_break: fn(spec: String) -> NativeBreak? Never! {
 // flags of the image's level, O0, so it opens while the image builds,
 // whose debug info records the sources it was built from.
 jet_cli_debug_build: fn(entry: String, scratch: String, deep_checks: DeepChecks, breaks: [NativeBreak], program_args: [String], input: String, dap: Bool, env: [String]?, record: JetCLIDebugRecord?, dos: [String], color: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI.Asm]> JetCLIPlan Never! {
-    source: cli_files.read(entry) ?? return jet_cli_fail("E2105", "couldn't read `{entry}`: {err}", jet_cli_why("E2105"), "check the path, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
+    source: cli_files.read(entry) !! return jet_cli_fail("E2105", "couldn't read `{entry}`: {err}", jet_cli_why("E2105"), "check the path, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     held: jet_cli_debug_eval_held_slot()
     jet_cli_debug_eval_held_start(held, entry, jet_cli_debug_eval_argv(deep_checks, 0), color: color, program: true)
     out_dir: cli_files.join(scratch, "out")
-    built: cli_process.cmd(native_debug_build_argv(cli_sys.executable(), entry, out_dir, deep_checks)).stdout(.Capture).stderr(.Capture).run() ?? return jet_cli_fail("E2105", "couldn't run the debug build: {err}", jet_cli_why("E2105"), "check that this `jet` can run, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
+    built: cli_process.cmd(native_debug_build_argv(cli_sys.executable(), entry, out_dir, deep_checks)).stdout(.Capture).stderr(.Capture).run() !! return jet_cli_fail("E2105", "couldn't run the debug build: {err}", jet_cli_why("E2105"), "check that this `jet` can run, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     code: if built.code == 0 -> JET_DRIVER_EXIT_USER_ERROR else -> built.code
     if !built.success && dap -> return jet_cli_done("", "{built.output}{built.errors}", code)
     if !built.success -> return jet_cli_done(built.output, built.errors, code)
@@ -378,7 +378,7 @@ jet_cli_debug_build: fn(entry: String, scratch: String, deep_checks: DeepChecks,
 // before anything starts, even for an image the debugger can't run; the
 // rest run behind the console once the program has started.
 jet_cli_debug_session: fn(image: String, entry: String, lines: [String], scratch: String, breaks: [NativeBreak], program_args: [String], input: String, deep_checks: DeepChecks, dap: Bool, env: [String]?, record: JetCLIDebugRecord?, dos: [String], color: Bool, held: JetCLIDebugEvalHeldShared) -[FS, Env, Exec, IO, Net, Time, Rand, FFI.Asm]> JetCLIPlan Never! {
-    answered: if dos.len() > 0 -> jet_cli_debug_file_answers(image, entry, lines, dos) ?? return jet_cli_debug_unavailable(err, color) else -> JetCLIDebugAnswered{count: 0, refused: false}
+    answered: if dos.len() > 0 -> jet_cli_debug_file_answers(image, entry, lines, dos) !! return jet_cli_debug_unavailable(err, color) else -> JetCLIDebugAnswered{count: 0, refused: false}
     if dos.len() > 0 && answered.count == dos.len() {
         if jet_cli_debug_recorded(-1, [String]{}, record) == .Val(refusal) {
             return jet_cli_debug_replay_refused(refusal, color)
@@ -389,7 +389,7 @@ jet_cli_debug_session: fn(image: String, entry: String, lines: [String], scratch
     loop (index, command) in dos {
         if index >= answered.count -> script.push("{command}")
     }
-    ^session: NativeSession.start(image, cli_files.join(scratch, "output.txt")) ?? return jet_cli_debug_unavailable(err, color)
+    ^session: NativeSession.start(image, cli_files.join(scratch, "output.txt")) !! return jet_cli_debug_unavailable(err, color)
     if env != None && !session.replay_start {
         session.close()
         refused: jet_cli_debug_unstarted(image, if record == None -> "replay its recording" else -> "be recorded")
@@ -440,12 +440,12 @@ jet_cli_debug_recorded: fn(status: Int, argv: ^^[String], record: JetCLIDebugRec
     if status < 0 {
         return Val(jet_cli_replay_unfinalized("the session ended the program before it did, so its runtime wrote no sync-order log"))
     }
-    sync: if cli_files.exists(made.log) -> cli_files.read_bytes(made.log) ?? [U8]{} else -> [U8]{}
+    sync: if cli_files.exists(made.log) -> cli_files.read_bytes(made.log) !! [U8]{} else -> [U8]{}
     ^args: [String]{}
     loop (index, arg) in argv.move() {
         if index > 0 -> args.push(arg)
     }
-    path: jet_cli_replay_record_run(made.record, status, sync, args) ?? return Val(err)
+    path: jet_cli_replay_record_run(made.record, status, sync, args) !! return Val(err)
     cli_term.eprint("jet debug: recorded replay `{path}`")
     None
 }
@@ -455,8 +455,8 @@ jet_cli_debug_recorded: fn(status: Int, argv: ^^[String], record: JetCLIDebugRec
 // `dos` when there are any; the end of stdin or of `dos`, and `quit`, let
 // it go on.
 jet_cli_debug_attach: fn(pid: Int, scratch: String, deep_checks: DeepChecks, dos: [String], color: Bool) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> JetCLIPlan Never! {
-    binary: native_attach_program(pid, "") ?? return jet_cli_debug_refused(err, color)
-    ^session: NativeSession.start(binary, cli_files.join(scratch, "output.txt")) ?? return jet_cli_debug_refused(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: err.detail}, color)
+    binary: native_attach_program(pid, "") !! return jet_cli_debug_refused(err, color)
+    ^session: NativeSession.start(binary, cli_files.join(scratch, "output.txt")) !! return jet_cli_debug_refused(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: err.detail}, color)
     source_file: session.entry_file()
     level: session.level()
     argv: jet_cli_debug_eval_argv(deep_checks, level)
@@ -468,7 +468,7 @@ jet_cli_debug_attach: fn(pid: Int, scratch: String, deep_checks: DeepChecks, dos
     session.evaluate_with(JetCLIDebugEvaluator{entry: source_file, argv: argv, color: color, held: held})
     lines: session.entry_lines()
     file: cli_files.basename(source_file)
-    stop: session.attach(pid, "") ?? return jet_cli_debug_refused(err, color)
+    stop: session.attach(pid, "") !! return jet_cli_debug_refused(err, color)
     ^plan: jet_cli_done("", "", JET_DRIVER_EXIT_OK)
     if session.attach_report(stop, pid, file, lines) == {
         .Ok(first) -> {
@@ -502,7 +502,7 @@ jet_cli_debug_unavailable: fn(error: NativeDebugError, color: Bool) -> JetCLIPla
 jet_cli_debug_console: fn(session: ^NativeSession, file: String, lines: [String], breaks: [NativeBreak], program_args: [String], entry: String, scratch: String, deep_checks: DeepChecks, script: [String], color: Bool, held: JetCLIDebugEvalHeldShared, refused: Bool{false}) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> JetCLIPlan Never! {
     ^opened: NativeDebugStep?{None}
     if breaks.len() > 0 {
-        opened = Val(session.run_to(breaks, file, lines, program_args) ?? return jet_cli_debug_unavailable(err, color))
+        opened = Val(session.run_to(breaks, file, lines, program_args) !! return jet_cli_debug_unavailable(err, color))
     }
     if breaks.len() == 0 {
         if session.open(file, lines, program_args) == {
@@ -534,7 +534,7 @@ JetCLIDebugAnswered: struct {
 // `lines`, is the program's source; "" is the source the image's line
 // table names, read if it is there.
 jet_cli_debug_file_answers: fn(image: String, entry: String, lines: [String], dos: [String]) -[Env, FFI.Asm, FS, IO, Time.Wait]> JetCLIDebugAnswered NativeDebugError! {
-    ^file: native_image_session(image) ?? return Err(err)
+    ^file: native_image_session(image) !! return Err(err)
     file.scripted = true
     source: if entry == "" -> file.entry_file() else -> entry
     text: if entry == "" -> file.entry_lines() else -> lines
@@ -625,15 +625,15 @@ jet_cli_debug_commands: fn(session: ^NativeSession, first: NativeDebugStep, file
         }
         if command == "fix" {
             jet_cli_debug_write(jet_cli_debug_fix(^session, entry, deep_checks, color))
-            edited = (cli_files.read(entry) ?? "").split("\n").to_list()
+            edited = (cli_files.read(entry) !! "").split("\n").to_list()
             skip
         }
         if command == "why" || command.starts_with("why ") {
-            answer: jet_cli_debug_why(^session, command.after("why").trim(), entry, scratch, deep_checks, ^recovery) ?? return jet_cli_debug_unavailable(err, color)
+            answer: jet_cli_debug_why(^session, command.after("why").trim(), entry, scratch, deep_checks, ^recovery) !! return jet_cli_debug_unavailable(err, color)
             jet_cli_debug_write(answer)
             skip
         }
-        step: session.command(command, stop, file, if edited.len() > 0 -> edited else -> lines) ?? return jet_cli_debug_unavailable(err, color)
+        step: session.command(command, stop, file, if edited.len() > 0 -> edited else -> lines) !! return jet_cli_debug_unavailable(err, color)
         jet_cli_debug_write(step.text)
         refused = refused || step.refused
         stop = step.stop
@@ -653,19 +653,19 @@ jet_cli_debug_commands: fn(session: ^NativeSession, first: NativeDebugStep, file
 // recording (NativeSession.recovered): built into `scratch` with
 // `deep_checks` the first time, its image then in `recovery`.
 jet_cli_debug_why: fn(session: ^NativeSession, operand: String, entry: String, scratch: String, deep_checks: DeepChecks, recovery: ^String) -[FS, Env, Exec, IO, Net, Time, FFI.Asm]> String NativeDebugError! {
-    asked: session.why(operand) ?? return Err(err)
+    asked: session.why(operand) !! return Err(err)
     if !asked.recover || entry != "" -> return Ok(asked.text)
     source: session.entry_source()
     if source == "" || !cli_files.exists(source) -> return Ok(asked.text)
     if recovery == "" {
         out_dir: cli_files.join(scratch, "why")
-        built: cli_process.cmd(native_debug_build_argv(cli_sys.executable(), source, out_dir, deep_checks)).stdout(.Capture).stderr(.Capture).run() ?? return Ok("{asked.text}The -O0 build of `{source}` couldn't run: {err}\n")
+        built: cli_process.cmd(native_debug_build_argv(cli_sys.executable(), source, out_dir, deep_checks)).stdout(.Capture).stderr(.Capture).run() !! return Ok("{asked.text}The -O0 build of `{source}` couldn't run: {err}\n")
         if !built.success {
             return Ok("{asked.text}The -O0 build of `{source}` failed:\n{built.output}{built.errors}")
         }
         recovery = native_debug_image(source, out_dir)
     }
-    session.recovered(operand, recovery, cli_files.join(scratch, "why-output.txt"))?
+    session.recovered(operand, recovery, cli_files.join(scratch, "why-output.txt"))!
 }
 
 jet_cli_debug_write: fn(text: String) -[IO, Time.Wait]> Never! {

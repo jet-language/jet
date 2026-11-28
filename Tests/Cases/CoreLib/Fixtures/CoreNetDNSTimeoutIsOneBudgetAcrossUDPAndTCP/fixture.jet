@@ -7,16 +7,16 @@ use {
 }
 
 fixture_build: fn(address: String) {
-    original: files.read("guest.template") ?? panic("read original guest")
+    original: files.read("guest.template") !! panic("read original guest")
     source: original.replace("@ADDR@", address)
-    files.write("guest.jet", source) ?? panic("write guest")
+    files.write("guest.jet", source) !! panic("write guest")
     jet: sys.get("JET_BIN") ?? panic("JET_BIN missing")
-    build: process.cmd([jet, "build", "guest.jet"]).stdout(.Capture).stderr(.Capture).run() ?? panic("build guest")
+    build: process.cmd([jet, "build", "guest.jet"]).stdout(.Capture).stderr(.Capture).run() !! panic("build guest")
     assert(build.code == 0, "original guest compilation must succeed")
 }
 
 fixture_run: fn() -> ProcessReceipt {
-    process.cmd([".jet/build/guest"]).stdout(.Capture).stderr(.Capture).run() ?? panic("run original guest")
+    process.cmd([".jet/build/guest"]).stdout(.Capture).stderr(.Capture).run() !! panic("run original guest")
 }
 
 fixture_copy: fn(out: ^[U8], bytes: [U8], start: Int, end: Int) {
@@ -53,14 +53,14 @@ fixture_truncated: fn(query: [U8]) -> [U8] {
 }
 
 fixture_send: fn(socket: net.UDPSocket, packet: net.UDPPacket, bytes: [U8]) {
-    peer: net.socket_addr(packet.host, packet.port) ?? panic("peer")
-    (net.udp_send_bytes_to(socket, bytes, peer) ?? panic("send fixture response")).drop("the fixture reply needs no sent byte count")
+    peer: net.socket_addr(packet.host, packet.port) !! panic("peer")
+    (net.udp_send_bytes_to(socket, bytes, peer) !! panic("send fixture response")).drop("the fixture reply needs no sent byte count")
 }
 
 fixture_read_exact: fn(stream: net.TCPStream, n: Int) -> [U8] {
     ^out: [U8]{}
     loop out.len() < n {
-        chunk: net.tcp_read_bytes(stream, n - out.len()) ?? panic("read exact")
+        chunk: net.tcp_read_bytes(stream, n - out.len()) !! panic("read exact")
         assert(chunk.len() != 0, "unexpected EOF reading DNS TCP frame")
         fixture_copy(out, chunk, 0, chunk.len())
     }
@@ -68,16 +68,16 @@ fixture_read_exact: fn(stream: net.TCPStream, n: Int) -> [U8] {
 }
 
 #Test("core_net_dns_timeout_is_one_budget_across_udp_and_tcp") {
-    tcp: net.tcp_listen("127.0.0.1:0") ?? panic("TCP bind")
-    addr: net.listener_local_socket_addr(tcp) ?? panic("TCP address")
-    socket: net.udp_bind_addr(addr) ?? panic("UDP dual bind")
+    tcp: net.tcp_listen("127.0.0.1:0") !! panic("TCP bind")
+    addr: net.listener_local_socket_addr(tcp) !! panic("TCP address")
+    socket: net.udp_bind_addr(addr) !! panic("UDP dual bind")
     address: net.socket_to_string(addr)
     server: task {
-        packet: net.udp_recv_from(socket, 512) ?? panic("receive UDP")
+        packet: net.udp_recv_from(socket, 512) !! panic("receive UDP")
         started: time.start()
         time.sleep(70ms)
         fixture_send(socket, packet, fixture_truncated(packet.data))
-        stream: net.tcp_accept(tcp) ?? panic("TCP accept")
+        stream: net.tcp_accept(tcp) !! panic("TCP accept")
         #Deadline(500ms) {
             prefix: fixture_read_exact(stream, 2)
             n: Int{prefix[0]} * 256 + Int{prefix[1]}
@@ -88,7 +88,7 @@ fixture_read_exact: fn(stream: net.TCPStream, n: Int) -> [U8] {
     }
     fixture_build(address)
     observed: fixture_run()
-    elapsed: server.join() ?? panic("peer failed")
+    elapsed: server.join() !! panic("peer failed")
     assert(observed.code != 0, "stalled TCP fallback must fail")
     assert(observed.errors.contains("dns total timeout"), "original timeout witness")
     assert(elapsed < 190, "UDP and TCP must share one budget")

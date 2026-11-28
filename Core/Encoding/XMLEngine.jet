@@ -850,12 +850,12 @@ finish_byte_element: fn(frame: ^^ByteElementFrame, close_lexical: ^^Dyn) -> Dyn 
 }
 
 parse_document: fn(source: String) -> Dyn XMLFault! {
-    parse_document_with(source, ParseOptions.safe())?
+    parse_document_with(source, ParseOptions.safe())!
 }
 
 parse_document_with: fn(source: String, options: ParseOptions) -> Dyn XMLFault! {
-    options.limits.validate() ?? return Err(err)
-    ^scanner: Scanner.with_options(source.bytes(), options) ?? return Err(err)
+    options.limits.validate() !! return Err(err)
+    ^scanner: Scanner.with_options(source.bytes(), options) !! return Err(err)
     ^document_children: [Dyn]{}
     ^stack: [ElementFrame]{}
     loop {
@@ -912,14 +912,14 @@ parse_document_with: fn(source: String, options: ParseOptions) -> Dyn XMLFault! 
 }
 
 parse_document_bytes: fn(bytes: [U8]) -> Dyn XMLFault! {
-    parse_document_bytes_with(bytes, ParseOptions.safe())?
+    parse_document_bytes_with(bytes, ParseOptions.safe())!
 }
 
 parse_document_bytes_with: fn(bytes: [U8], options: ParseOptions) -> Dyn XMLFault! {
-    options.limits.validate() ?? return Err(err)
-    ^scanner: StreamScanner.new(max(bytes.len(), 4), options) ?? return Err(err)
-    scanner.push(bytes[0..<bytes.len()]) ?? return Err(err)
-    scanner.finish_input() ?? return Err(err)
+    options.limits.validate() !! return Err(err)
+    ^scanner: StreamScanner.new(max(bytes.len(), 4), options) !! return Err(err)
+    scanner.push(bytes[0..<bytes.len()]) !! return Err(err)
+    scanner.finish_input() !! return Err(err)
     ^events: [Dyn]{}
     loop {
         if scanner.next() == {
@@ -928,7 +928,7 @@ parse_document_bytes_with: fn(bytes: [U8], options: ParseOptions) -> Dyn XMLFaul
             .Err(error) -> { return Err(error) }
         }
     }
-    fold_events(events)?
+    fold_events(events)!
 }
 
 fold_events: fn(events: [Dyn]) -> Dyn XMLFault! {
@@ -938,10 +938,10 @@ fold_events: fn(events: [Dyn]) -> Dyn XMLFault! {
     ^ended: false
     loop event in events {
         if ended -> return Err(XMLFault.shape("XML event after document_end"))
-        kind: required_text(event, "$xml_event") ?? return Err(err)
+        kind: required_text(event, "$xml_event") !! return Err(err)
         node: if kind == {
             "document_start" -> {
-                exact_keys(event, ["$xml_event", "encoding", "bom"]) ?? return Err(err)
+                exact_keys(event, ["$xml_event", "encoding", "bom"]) !! return Err(err)
                 if !(document_start == .None) {
                     return Err(XMLFault.shape("duplicate XML document_start"))
                 }
@@ -951,7 +951,7 @@ fold_events: fn(events: [Dyn]) -> Dyn XMLFault! {
                 None
             }
             "document_end" -> {
-                exact_keys(event, ["$xml_event"]) ?? return Err(err)
+                exact_keys(event, ["$xml_event"]) !! return Err(err)
                 if document_start == .None || !stack.is_empty() {
                     return Err(XMLFault.shape("document_end requires one closed root element"))
                 }
@@ -962,8 +962,8 @@ fold_events: fn(events: [Dyn]) -> Dyn XMLFault! {
                 if document_start == .None {
                     return Err(XMLFault.shape("XML event before document_start"))
                 }
-                exact_keys(event, ["$xml_event", "name", "namespaces", "attributes", "empty_style", "open_lexical"]) ?? return Err(err)
-                style: required_text(event, "empty_style") ?? return Err(err)
+                exact_keys(event, ["$xml_event", "name", "namespaces", "attributes", "empty_style", "open_lexical"]) !! return Err(err)
+                style: required_text(event, "empty_style") !! return Err(err)
                 empty: if style == {
                     "empty" -> true
                     "explicit" -> false
@@ -985,10 +985,10 @@ fold_events: fn(events: [Dyn]) -> Dyn XMLFault! {
                 }
             }
             "element_end" -> {
-                exact_keys(event, ["$xml_event", "name", "close_lexical"]) ?? return Err(err)
-                end_name: parse_name(field(event, "name") ?? return Err(XMLFault.shape("element_end lacks name"))) ?? return Err(err)
+                exact_keys(event, ["$xml_event", "name", "close_lexical"]) !! return Err(err)
+                end_name: parse_name(field(event, "name") ?? return Err(XMLFault.shape("element_end lacks name"))) !! return Err(err)
                 frame: stack.pop() ?? return Err(XMLFault.shape("element stack underflow"))
-                open_name: parse_name(frame.name) ?? return Err(err)
+                open_name: parse_name(frame.name) !! return Err(err)
                 if open_name.local != end_name.local || open_name.namespace_uri != end_name.namespace_uri {
                     return Err(XMLFault.at_kind(0, Reason.MismatchedTag, "element_end does not match the open expanded name"))
                 }
@@ -1028,7 +1028,7 @@ fold_events: fn(events: [Dyn]) -> Dyn XMLFault! {
     start: document_start ?? return Err(XMLFault.shape("XML event stream lacks document_start"))
     ^roots: 0
     loop node in document_children {
-        kind: required_text(node, "$xml") ?? ""
+        kind: required_text(node, "$xml") !! ""
         if kind == "element" -> roots += 1
     }
     if roots != 1 {
@@ -1056,11 +1056,11 @@ event_from_node: fn(value: Dyn) -> Dyn XMLFault! {
 }
 
 push_node: fn(value: Dyn, output: ^[Dyn]) XMLFault! {
-    kind: required_text(value, "$xml") ?? return Err(err)
+    kind: required_text(value, "$xml") !! return Err(err)
     if kind == "element" {
-        exact_keys(value, ["$xml", "name", "namespaces", "attributes", "children", "empty_style", "open_lexical", "close_lexical"]) ?? return Err(err)
+        exact_keys(value, ["$xml", "name", "namespaces", "attributes", "children", "empty_style", "open_lexical", "close_lexical"]) !! return Err(err)
         children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML element children must be an Array"))
-        style: required_text(value, "empty_style") ?? return Err(err)
+        style: required_text(value, "empty_style") !! return Err(err)
         close_kind: field_kind(field(value, "close_lexical"))
         if style == {
             "empty" -> {
@@ -1087,7 +1087,7 @@ push_node: fn(value: Dyn, output: ^[Dyn]) XMLFault! {
                 ],
             ),
         )
-        loop child in children -> push_node(child, ^output) ?? return Err(err)
+        loop child in children -> push_node(child, ^output) !! return Err(err)
         if style == "explicit" {
             output.push(
                 object(
@@ -1104,12 +1104,12 @@ push_node: fn(value: Dyn, output: ^[Dyn]) XMLFault! {
     if !["declaration", "document_whitespace", "doctype", "text", "cdata", "entity_ref", "comment", "processing_instruction"].contains(kind) {
         return Err(XMLFault.shape("{kind} is not legal as an XML document or element child"))
     }
-    output.push(event_from_node(value) ?? return Err(err))
+    output.push(event_from_node(value) !! return Err(err))
 }
 
 unfold_events: fn(value: Dyn) -> [Dyn] XMLFault! {
-    exact_keys(value, ["$xml", "encoding", "bom", "children"]) ?? return Err(err)
-    kind: required_text(value, "$xml") ?? return Err(err)
+    exact_keys(value, ["$xml", "encoding", "bom", "children"]) !! return Err(err)
+    kind: required_text(value, "$xml") !! return Err(err)
     if kind != "document" -> return Err(XMLFault.shape("XML whole value must be a document"))
     children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML document children must be an Array"))
     ^output: [Dyn]{
@@ -1121,7 +1121,7 @@ unfold_events: fn(value: Dyn) -> [Dyn] XMLFault! {
             ],
         ),
     }
-    loop child in children -> push_node(child, ^output) ?? return Err(err)
+    loop child in children -> push_node(child, ^output) !! return Err(err)
     output.push(object([{key: "$xml_event", value: text("document_end")}]))
     output.move()
 }
@@ -1162,9 +1162,9 @@ escape_attribute: fn(value: String, quote: String) -> String Never! {
 
 deterministic_leaf: fn(value: Dyn, kind: String) -> String XMLFault! {
     if kind == {
-        "document_whitespace" -> required_text(value, "value") ?? return Err(err)
+        "document_whitespace" -> required_text(value, "value") !! return Err(err)
         "declaration" -> {
-            version: required_text(value, "version") ?? return Err(err)
+            version: required_text(value, "version") !! return Err(err)
             ^output: "<?xml version=\"{version}\""
             declared: if optional_text_field(value, "encoding") == {
                 .Val(name) -> Val(name)
@@ -1184,7 +1184,7 @@ deterministic_leaf: fn(value: Dyn, kind: String) -> String XMLFault! {
             output.move()
         }
         "doctype" -> {
-            name: required_text(value, "name") ?? return Err(err)
+            name: required_text(value, "name") !! return Err(err)
             ^output: "<!DOCTYPE {name}"
             public: if optional_text_field(value, "public_id") == {
                 .Val(public_name) -> Val(public_name)
@@ -1216,29 +1216,29 @@ deterministic_leaf: fn(value: Dyn, kind: String) -> String XMLFault! {
             output.move()
         }
         "text" -> {
-            body: required_text(value, "value") ?? return Err(err)
+            body: required_text(value, "value") !! return Err(err)
             escape_text(body)
         }
         "cdata" -> {
-            body: required_text(value, "value") ?? return Err(err)
+            body: required_text(value, "value") !! return Err(err)
             if body.contains("]]>") -> return Err(XMLFault.shape("CDATA value contains ]]>"))
             "<![CDATA[{body}]]>"
         }
         "entity_ref" -> {
-            name: required_text(value, "name") ?? return Err(err)
+            name: required_text(value, "name") !! return Err(err)
             "&{name};"
         }
         "comment" -> {
-            body: required_text(value, "value") ?? return Err(err)
+            body: required_text(value, "value") !! return Err(err)
             if body.contains("--") || body.ends_with("-") {
                 return Err(XMLFault.shape("XML comment contains forbidden --"))
             }
             "<!--{body}-->"
         }
         "processing_instruction" -> {
-            body: required_text(value, "value") ?? return Err(err)
+            body: required_text(value, "value") !! return Err(err)
             separator: if body.is_empty() -> "" else -> " "
-            target: required_text(value, "target") ?? return Err(err)
+            target: required_text(value, "target") !! return Err(err)
             "<?{target}{separator}{body}?>"
         }
         else -> Err(XMLFault.shape("unsupported XML node tag {kind}"))
@@ -1247,7 +1247,7 @@ deterministic_leaf: fn(value: Dyn, kind: String) -> String XMLFault! {
 
 render_element_open: fn(value: Dyn, output: ^String) XMLFault! {
     name: field(value, "name") ?? return Err(XMLFault.shape("XML element lacks name"))
-    raw_name: required_text(name, "raw") ?? return Err(err)
+    raw_name: required_text(name, "raw") !! return Err(err)
     output += "<{raw_name}"
     namespaces: array_value(field(value, "namespaces")) ?? return Err(XMLFault.shape("XML namespaces must be an array"))
     loop namespace in namespaces {
@@ -1260,17 +1260,17 @@ render_element_open: fn(value: Dyn, output: ^String) XMLFault! {
             }
         }
         if prefix == .Val(prefix_text) -> output += ":{prefix_text}"
-        style: required_text(namespace, "quote") ?? return Err(err)
+        style: required_text(namespace, "quote") !! return Err(err)
         quote: if style == "single" -> "'" else -> "\""
-        uri: required_text(namespace, "namespace_uri") ?? return Err(err)
+        uri: required_text(namespace, "namespace_uri") !! return Err(err)
         escaped: escape_attribute(uri, quote)
         output += "={quote}{escaped}{quote}"
     }
     attributes: array_value(field(value, "attributes")) ?? return Err(XMLFault.shape("XML attributes must be an array"))
     loop attribute in attributes {
         attribute_name: field(attribute, "name") ?? return Err(XMLFault.shape("XML attribute lacks name"))
-        raw_attribute_name: required_text(attribute_name, "raw") ?? return Err(err)
-        style: required_text(attribute, "quote") ?? return Err(err)
+        raw_attribute_name: required_text(attribute_name, "raw") !! return Err(err)
+        style: required_text(attribute, "quote") !! return Err(err)
         quote: if style == "single" -> "'" else -> "\""
         output += " {raw_attribute_name}={quote}"
         normalized: if optional_text_field(attribute, "normalized_value") == {
@@ -1283,22 +1283,22 @@ render_element_open: fn(value: Dyn, output: ^String) XMLFault! {
         if normalized == .Val(body) -> output += escape_attribute(body, quote) else {
             parts: array_value(field(attribute, "parts")) ?? return Err(XMLFault.shape("XML attribute parts must be an array"))
             loop part in parts {
-                kind: required_text(part, "$xml") ?? return Err(err)
-                rendered: deterministic_leaf(part, kind) ?? return Err(err)
+                kind: required_text(part, "$xml") !! return Err(err)
+                rendered: deterministic_leaf(part, kind) !! return Err(err)
                 output += rendered
             }
         }
         output += "{quote}"
     }
-    style: required_text(value, "empty_style") ?? return Err(err)
+    style: required_text(value, "empty_style") !! return Err(err)
     if style == "empty" -> output += "/>" else -> output += ">"
 }
 
 render_node: fn(value: Dyn, output: ^String) XMLFault! {
-    kind: required_text(value, "$xml") ?? return Err(err)
+    kind: required_text(value, "$xml") !! return Err(err)
     if kind == "document" {
         children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML document children must be an array"))
-        loop child in children -> render_node(child, ^output) ?? return Err(err)
+        loop child in children -> render_node(child, ^output) !! return Err(err)
         return
     }
     if kind == "element" {
@@ -1308,27 +1308,27 @@ render_node: fn(value: Dyn, output: ^String) XMLFault! {
         style: field(value, "empty_style") ?? return Err(XMLFault.shape("XML element lacks empty_style"))
         open_semantic: strip_lexical(object([{key: "name", value: name.copy()}, {key: "namespaces", value: namespaces.copy()}, {key: "attributes", value: attributes.copy()}, {key: "empty_style", value: style.copy()}]))
         if lexical_raw(value, "open_lexical", open_semantic) == .Val(raw) -> output += raw else {
-            render_element_open(value, ^output) ?? return Err(err)
+            render_element_open(value, ^output) !! return Err(err)
         }
         children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML element children must be an array"))
-        loop child in children -> render_node(child, ^output) ?? return Err(err)
+        loop child in children -> render_node(child, ^output) !! return Err(err)
         close_semantic: object([{key: "name", value: name.copy()}])
         if lexical_raw(value, "close_lexical", close_semantic) == .Val(raw) -> output += raw else if style == (Dyn.Text("explicit")) {
-            raw_name: required_text(name, "raw") ?? return Err(err)
+            raw_name: required_text(name, "raw") !! return Err(err)
             output += "</{raw_name}>"
         }
         return
     }
     semantic: strip_lexical(value)
     if lexical_raw(value, "lexical", semantic) == .Val(raw) -> output += raw else {
-        rendered: deterministic_leaf(value, kind) ?? return Err(err)
+        rendered: deterministic_leaf(value, kind) !! return Err(err)
         output += rendered
     }
 }
 
 render_document: fn(value: Dyn) -> String XMLFault! {
     ^output: ""
-    render_node(value, ^output) ?? return Err(err)
+    render_node(value, ^output) !! return Err(err)
     output.move()
 }
 
@@ -1380,16 +1380,16 @@ StreamWriter: struct {
             return Err(XMLFault.state("XML writer received an event after document_end"))
         }
         ^next: self.copy()
-        bytes: next.write_inner(event) ?? return Err(err)
+        bytes: next.write_inner(event) !! return Err(err)
         self = next.move()
         bytes
     }
 
     write_inner: fn(self: ^StreamWriter, event: Dyn) -> [U8] XMLFault! {
-        kind: required_text(event, "$xml_event") ?? return Err(err)
+        kind: required_text(event, "$xml_event") !! return Err(err)
         ^deterministic: ""
         if kind == "document_start" {
-            exact_keys(event, ["$xml_event", "encoding", "bom"]) ?? return Err(err)
+            exact_keys(event, ["$xml_event", "encoding", "bom"]) !! return Err(err)
             if self.started -> return Err(XMLFault.state("duplicate XML document_start"))
             source: if optional_text_field(event, "encoding") == {
                 .Val(name) -> Val(name)
@@ -1398,7 +1398,7 @@ StreamWriter: struct {
                     return Err(error)
                 }
             }
-            bom: byte_array(field(event, "bom") ?? return Err(XMLFault.shape("document_start lacks bom"))) ?? return Err(err)
+            bom: byte_array(field(event, "bom") ?? return Err(XMLFault.shape("document_start lacks bom"))) !! return Err(err)
             self.source_matches = source_encoding_matches(source, bom, self.encoding)
             self.started = true
             return target_bom(self.encoding)
@@ -1406,11 +1406,11 @@ StreamWriter: struct {
         if !self.started -> return Err(XMLFault.state("XML writer expects document_start first"))
         if kind == {
             "declaration" -> {
-                exact_keys(event, ["$xml_event", "version", "encoding", "standalone", "lexical"]) ?? return Err(err)
+                exact_keys(event, ["$xml_event", "version", "encoding", "standalone", "lexical"]) !! return Err(err)
                 if self.declaration || self.doctype || self.root_seen {
                     return Err(XMLFault.state("XML declaration is out of order"))
                 }
-                version: required_text(event, "version") ?? return Err(err)
+                version: required_text(event, "version") !! return Err(err)
                 if version != "1.0" {
                     return Err(XMLFault.at_kind(0, Reason.Unsupported, "only XML version 1.0 is supported"))
                 }
@@ -1422,7 +1422,7 @@ StreamWriter: struct {
                     }
                 }
                 if declared == .Val(name) {
-                    validate_declared_encoding(name, self.encoding) ?? return Err(err)
+                    validate_declared_encoding(name, self.encoding) !! return Err(err)
                 }
                 standalone_field: field(event, "standalone") ?? return Err(XMLFault.shape("declaration standalone must be Bool or Null"))
                 standalone: if standalone_field == {
@@ -1443,31 +1443,31 @@ StreamWriter: struct {
                 deterministic += "?>"
             }
             "document_whitespace" -> {
-                exact_keys(event, ["$xml_event", "value", "lexical"]) ?? return Err(err)
+                exact_keys(event, ["$xml_event", "value", "lexical"]) !! return Err(err)
                 if self.root_seen && !self.root_closed {
                     return Err(XMLFault.state("document_whitespace is not legal inside an element"))
                 }
-                value: required_text(event, "value") ?? return Err(err)
+                value: required_text(event, "value") !! return Err(err)
                 if value.is_empty() || !value.bytes().all(fn(c) { c == (U8{32}) || c == (U8{9}) || c == (U8{13}) || c == (U8{10}) }) {
                     return Err(XMLFault.shape("document_whitespace contains a non-XML-S character"))
                 }
                 deterministic = value
             }
             "doctype" -> {
-                exact_keys(event, ["$xml_event", "name", "public_id", "system_id", "internal_subset", "lexical"]) ?? return Err(err)
+                exact_keys(event, ["$xml_event", "name", "public_id", "system_id", "internal_subset", "lexical"]) !! return Err(err)
                 if self.doctype || self.root_seen {
                     return Err(XMLFault.state("XML DOCTYPE is out of order"))
                 }
                 self.doctype = true
-                deterministic = deterministic_event_node(event, "doctype") ?? return Err(err)
+                deterministic = deterministic_event_node(event, "doctype") !! return Err(err)
             }
             "element_start" -> {
-                exact_keys(event, ["$xml_event", "name", "namespaces", "attributes", "empty_style", "open_lexical"]) ?? return Err(err)
+                exact_keys(event, ["$xml_event", "name", "namespaces", "attributes", "empty_style", "open_lexical"]) !! return Err(err)
                 if self.root_closed {
                     return Err(XMLFault.state("XML document already has its root element"))
                 }
-                name: parse_name(field(event, "name") ?? return Err(XMLFault.shape("element_start lacks name"))) ?? return Err(err)
-                style: required_text(event, "empty_style") ?? return Err(err)
+                name: parse_name(field(event, "name") ?? return Err(XMLFault.shape("element_start lacks name"))) !! return Err(err)
+                style: required_text(event, "empty_style") !! return Err(err)
                 empty: if style == {
                     "empty" -> true
                     "explicit" -> false
@@ -1476,10 +1476,10 @@ StreamWriter: struct {
                     }
                 }
                 parent: self.namespaces.last().map(fn(context) { context.copy() }) ?? base_namespaces()
-                context: validate_start(event, name, parent) ?? return Err(err)
+                context: validate_start(event, name, parent) !! return Err(err)
                 if self.stack.is_empty() -> self.root_seen = true
-                node: event_element_node(event) ?? return Err(err)
-                render_element_open(node, ^deterministic) ?? return Err(err)
+                node: event_element_node(event) !! return Err(err)
+                render_element_open(node, ^deterministic) !! return Err(err)
                 if empty {
                     if self.stack.is_empty() -> self.root_closed = true
                 } else {
@@ -1488,8 +1488,8 @@ StreamWriter: struct {
                 }
             }
             "element_end" -> {
-                exact_keys(event, ["$xml_event", "name", "close_lexical"]) ?? return Err(err)
-                name: parse_name(field(event, "name") ?? return Err(XMLFault.shape("element_end lacks name"))) ?? return Err(err)
+                exact_keys(event, ["$xml_event", "name", "close_lexical"]) !! return Err(err)
+                name: parse_name(field(event, "name") ?? return Err(XMLFault.shape("element_end lacks name"))) !! return Err(err)
                 open: self.stack.last() ?? return Err(XMLFault.state("element_end has no open element"))
                 if open.local != name.local || open.namespace_uri != name.namespace_uri {
                     return Err(XMLFault.at_kind(0, Reason.MismatchedTag, "element_end does not match the open expanded name"))
@@ -1500,7 +1500,7 @@ StreamWriter: struct {
                 deterministic = "</{name.raw}>"
             }
             "document_end" -> {
-                exact_keys(event, ["$xml_event"]) ?? return Err(err)
+                exact_keys(event, ["$xml_event"]) !! return Err(err)
                 if !self.root_seen || !self.root_closed || !self.stack.is_empty() {
                     return Err(XMLFault.state("document_end requires one closed root element"))
                 }
@@ -1510,12 +1510,12 @@ StreamWriter: struct {
                 if self.stack.is_empty() {
                     return Err(XMLFault.state("XML child event requires an open element"))
                 }
-                exact_leaf_keys(event, kind) ?? return Err(err)
-                deterministic = deterministic_event_node(event, kind) ?? return Err(err)
+                exact_leaf_keys(event, kind) !! return Err(err)
+                deterministic = deterministic_event_node(event, kind) !! return Err(err)
             }
             "comment" | "processing_instruction" -> {
-                exact_leaf_keys(event, kind) ?? return Err(err)
-                deterministic = deterministic_event_node(event, kind) ?? return Err(err)
+                exact_leaf_keys(event, kind) !! return Err(err)
+                deterministic = deterministic_event_node(event, kind) !! return Err(err)
             }
             else -> return Err(XMLFault.shape("unknown XML event `{kind}`"))
         }
@@ -1527,11 +1527,11 @@ StreamWriter: struct {
 }
 
 render_document_bytes: fn(value: Dyn, encoding: RenderEncoding, lexical: LexicalPolicy) -> [U8] XMLFault! {
-    events: unfold_events(value) ?? return Err(err)
+    events: unfold_events(value) !! return Err(err)
     ^writer: StreamWriter.new(encoding, lexical)
     ^output: [U8]{}
     loop event in events {
-        bytes: writer.write(event) ?? return Err(err)
+        bytes: writer.write(event) !! return Err(err)
         loop byte in bytes -> output.push(byte)
     }
     output
@@ -1558,9 +1558,9 @@ exact_keys: fn(value: Dyn, expected: [String]) XMLFault! {
 
 exact_leaf_keys: fn(value: Dyn, kind: String) XMLFault! {
     if kind == {
-        "text" | "cdata" | "comment" -> exact_keys(value, ["$xml_event", "value", "lexical"])?
-        "entity_ref" -> exact_keys(value, ["$xml_event", "name", "resolved_value", "lexical"])?
-        "processing_instruction" -> exact_keys(value, ["$xml_event", "target", "value", "lexical"])?
+        "text" | "cdata" | "comment" -> exact_keys(value, ["$xml_event", "value", "lexical"])!
+        "entity_ref" -> exact_keys(value, ["$xml_event", "name", "resolved_value", "lexical"])!
+        "processing_instruction" -> exact_keys(value, ["$xml_event", "target", "value", "lexical"])!
         else -> return Err(XMLFault.shape("unknown XML leaf event"))
     }
 }
@@ -1591,8 +1591,8 @@ base_namespaces: fn() -> NamespaceScope Never! {
 }
 
 parse_name: fn(value: Dyn) -> Name XMLFault! {
-    exact_keys(value, ["raw", "prefix", "local", "namespace_uri"]) ?? return Err(err)
-    raw: required_text(value, "raw") ?? return Err(err)
+    exact_keys(value, ["raw", "prefix", "local", "namespace_uri"]) !! return Err(err)
+    raw: required_text(value, "raw") !! return Err(err)
     prefix: if optional_text_field(value, "prefix") == {
         .Val(name) -> Val(name)
         .None -> String?{None}
@@ -1600,7 +1600,7 @@ parse_name: fn(value: Dyn) -> Name XMLFault! {
             return Err(error)
         }
     }
-    local: required_text(value, "local") ?? return Err(err)
+    local: required_text(value, "local") !! return Err(err)
     namespace_uri: if optional_text_field(value, "namespace_uri") == {
         .Val(uri) -> Val(uri)
         .None -> String?{None}
@@ -1623,8 +1623,8 @@ validate_start: fn(event: Dyn, name: Name, inherited: ^^NamespaceScope) -> Names
     namespaces: array_value(field(event, "namespaces")) ?? return Err(XMLFault.shape("element namespaces must be an Array"))
     ^declared: NamespaceSet.new()
     loop namespace in namespaces {
-        exact_keys(namespace, ["$xml", "prefix", "namespace_uri", "quote", "lexical"]) ?? return Err(err)
-        kind: required_text(namespace, "$xml") ?? return Err(err)
+        exact_keys(namespace, ["$xml", "prefix", "namespace_uri", "quote", "lexical"]) !! return Err(err)
+        kind: required_text(namespace, "$xml") !! return Err(err)
         if kind != "namespace" {
             return Err(XMLFault.shape("namespaces contains a non-namespace node"))
         }
@@ -1635,8 +1635,8 @@ validate_start: fn(event: Dyn, name: Name, inherited: ^^NamespaceScope) -> Names
                 return Err(error)
             }
         }
-        uri: required_text(namespace, "namespace_uri") ?? return Err(err)
-        quote: required_text(namespace, "quote") ?? return Err(err)
+        uri: required_text(namespace, "namespace_uri") !! return Err(err)
+        quote: required_text(namespace, "quote") !! return Err(err)
         if quote != "single" && quote != "double" {
             return Err(XMLFault.shape("namespace quote must be single or double"))
         }
@@ -1655,12 +1655,12 @@ validate_start: fn(event: Dyn, name: Name, inherited: ^^NamespaceScope) -> Names
     attributes: array_value(field(event, "attributes")) ?? return Err(XMLFault.shape("element attributes must be an Array"))
     ^expanded: ExpandedNames.new()
     loop attribute in attributes {
-        exact_keys(attribute, ["$xml", "name", "parts", "normalized_value", "quote", "lexical"]) ?? return Err(err)
-        kind: required_text(attribute, "$xml") ?? return Err(err)
+        exact_keys(attribute, ["$xml", "name", "parts", "normalized_value", "quote", "lexical"]) !! return Err(err)
+        kind: required_text(attribute, "$xml") !! return Err(err)
         if kind != "attribute" {
             return Err(XMLFault.shape("attributes contains a non-attribute node"))
         }
-        attr: parse_name(field(attribute, "name") ?? return Err(XMLFault.shape("attribute lacks name"))) ?? return Err(err)
+        attr: parse_name(field(attribute, "name") ?? return Err(XMLFault.shape("attribute lacks name"))) !! return Err(err)
         attribute_uri: if attr.prefix == .Val(prefix) -> context.get(Val(prefix)) else -> None
         if attribute_uri != attr.namespace_uri {
             return Err(XMLFault.at_kind(0, Reason.Namespace, "attribute expanded name disagrees with namespace bindings"))
@@ -1668,13 +1668,13 @@ validate_start: fn(event: Dyn, name: Name, inherited: ^^NamespaceScope) -> Names
         if expanded.insert(attr.namespace_uri, attr.local) {
             return Err(XMLFault.at_kind(0, Reason.DuplicateAttribute, "duplicate expanded attribute name"))
         }
-        quote: required_text(attribute, "quote") ?? return Err(err)
+        quote: required_text(attribute, "quote") !! return Err(err)
         if quote != "single" && quote != "double" {
             return Err(XMLFault.shape("attribute quote must be single or double"))
         }
         parts: array_value(field(attribute, "parts")) ?? return Err(XMLFault.shape("attribute parts must be an Array"))
         loop part in parts {
-            part_kind: required_text(part, "$xml") ?? return Err(err)
+            part_kind: required_text(part, "$xml") !! return Err(err)
             if part_kind != "text" && part_kind != "entity_ref" {
                 return Err(XMLFault.shape("attribute parts contains an illegal node"))
             }
@@ -1705,7 +1705,7 @@ deterministic_event_node: fn(event: Dyn, kind: String) -> String XMLFault! {
             fields.push({key: entry.key.copy(), value: entry.value.copy()})
         }
     }
-    deterministic_leaf(object(fields), kind) ?? return Err(err)
+    deterministic_leaf(object(fields), kind) !! return Err(err)
 }
 
 valid_event_raw_bytes: fn(event: Dyn, kind: String) -> [U8]? Never! {
@@ -1720,7 +1720,7 @@ valid_event_raw_bytes: fn(event: Dyn, kind: String) -> [U8]? Never! {
     lexical: field(event, key) ?? return None
     expected: lexical_semantic(event, key) ?? return None
     if !lexical_evidence_matches(lexical, expected) -> return None
-    bytes: byte_array(field(lexical, "raw_bytes") ?? return None) ?? return None
+    bytes: byte_array(field(lexical, "raw_bytes") ?? return None) !! return None
     Val(bytes)
 }
 
@@ -1813,12 +1813,12 @@ canonical_document: fn(value: Dyn, options: CanonicalOptions) -> String XMLFault
     if options.mode == CanonicalMode.Inclusive11 && !options.inclusive_prefixes.is_empty() {
         return Err(XMLFault.shape("inclusive_prefixes is legal only for Exclusive10"))
     }
-    kind: required_text(value, "$xml") ?? return Err(err)
+    kind: required_text(value, "$xml") !! return Err(err)
     if kind != "document" -> return Err(XMLFault.shape("XML canonical input must be a document"))
     children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML document children must be an array"))
     ^roots: 0
     loop child in children {
-        child_tag: required_text(child, "$xml") ?? skip
+        child_tag: required_text(child, "$xml") !! skip
         if child_tag == "element" -> roots += 1
     }
     if roots != 1 {
@@ -1829,17 +1829,17 @@ canonical_document: fn(value: Dyn, options: CanonicalOptions) -> String XMLFault
     base: base_namespaces()
     rendered: NamespaceScope.new()
     loop child in children {
-        child_kind: required_text(child, "$xml") ?? return Err(err)
+        child_kind: required_text(child, "$xml") !! return Err(err)
         if child_kind == {
             "declaration" | "doctype" | "document_whitespace" -> {}
             "element" -> {
                 root_seen = true
-                canonical_node(child, options, base, rendered, ^output) ?? return Err(err)
+                canonical_node(child, options, base, rendered, ^output) !! return Err(err)
             }
             "comment" | "processing_instruction" -> {
                 if child_kind == "comment" && !options.comments -> skip
                 if root_seen -> output += "\n"
-                canonical_leaf(child, child_kind, ^output) ?? return Err(err)
+                canonical_leaf(child, child_kind, ^output) !! return Err(err)
                 if !root_seen -> output += "\n"
             }
             else -> return Err(XMLFault.shape("illegal node outside XML root element"))
@@ -1849,9 +1849,9 @@ canonical_document: fn(value: Dyn, options: CanonicalOptions) -> String XMLFault
 }
 
 canonical_node: fn(value: Dyn, options: CanonicalOptions, parent_scope: NamespaceScope, parent_rendered: NamespaceScope, output: ^String) XMLFault! {
-    kind: required_text(value, "$xml") ?? return Err(err)
-    if kind != "element" -> return canonical_leaf(value, kind, ^output)?
-    name: parse_name(field(value, "name") ?? return Err(XMLFault.shape("element lacks name"))) ?? return Err(err)
+    kind: required_text(value, "$xml") !! return Err(err)
+    if kind != "element" -> return canonical_leaf(value, kind, ^output)!
+    name: parse_name(field(value, "name") ?? return Err(XMLFault.shape("element lacks name"))) !! return Err(err)
     ^scope: parent_scope.copy()
     namespaces: array_value(field(value, "namespaces")) ?? return Err(XMLFault.shape("element namespaces must be an array"))
     loop namespace in namespaces {
@@ -1862,7 +1862,7 @@ canonical_node: fn(value: Dyn, options: CanonicalOptions, parent_scope: Namespac
                 return Err(error)
             }
         }
-        uri: required_text(namespace, "namespace_uri") ?? return Err(err)
+        uri: required_text(namespace, "namespace_uri") !! return Err(err)
         if !uri.is_empty() && !uri.contains(":") {
             return Err(XMLFault.at_kind(0, Reason.Namespace, "relative namespace URI cannot be canonicalized"))
         }
@@ -1878,13 +1878,13 @@ canonical_node: fn(value: Dyn, options: CanonicalOptions, parent_scope: Namespac
         _: visible.insert(None)
     }
     loop attribute in attributes {
-        attr_name: parse_name(field(attribute, "name") ?? return Err(XMLFault.shape("attribute lacks name"))) ?? return Err(err)
+        attr_name: parse_name(field(attribute, "name") ?? return Err(XMLFault.shape("attribute lacks name"))) !! return Err(err)
         if attr_name.prefix == .Val(prefix) -> _: visible.insert(Val(prefix))
         resolved: if attr_name.prefix == .Val(prefix) -> scope.get(Val(prefix)) else -> None
         if resolved != attr_name.namespace_uri {
             return Err(XMLFault.at_kind(0, Reason.Namespace, "attribute expanded name disagrees with namespace bindings"))
         }
-        content: canonical_attribute_value(attribute) ?? return Err(err)
+        content: canonical_attribute_value(attribute) !! return Err(err)
         attrs.push(CanonicalAttribute{namespace_uri: attr_name.namespace_uri ?? "", local: attr_name.local, raw: attr_name.raw, value: content})
     }
     loop prefix in options.inclusive_prefixes {
@@ -1915,9 +1915,9 @@ canonical_node: fn(value: Dyn, options: CanonicalOptions, parent_scope: Namespac
     output += ">"
     children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("element children must be an array"))
     loop child in children {
-        child_kind: required_text(child, "$xml") ?? return Err(err)
+        child_kind: required_text(child, "$xml") !! return Err(err)
         if child_kind == "comment" && !options.comments -> skip
-        canonical_node(child, options, scope, rendered, ^output) ?? return Err(err)
+        canonical_node(child, options, scope, rendered, ^output) !! return Err(err)
     }
     output += "</{name.raw}>"
 }
@@ -1934,9 +1934,9 @@ canonical_attribute_value: fn(attribute: Dyn) -> String XMLFault! {
     parts: array_value(field(attribute, "parts")) ?? return Err(XMLFault.shape("attribute parts must be an array"))
     ^output: ""
     loop part in parts {
-        kind: required_text(part, "$xml") ?? return Err(err)
+        kind: required_text(part, "$xml") !! return Err(err)
         if kind == {
-            "text" -> { output += (required_text(part, "value") ?? return Err(err)) }
+            "text" -> { output += (required_text(part, "value") !! return Err(err)) }
             "entity_ref" -> {
                 resolved: if optional_text_field(part, "resolved_value") == {
                     .Val(content) -> Val(content)
@@ -1956,7 +1956,7 @@ canonical_attribute_value: fn(attribute: Dyn) -> String XMLFault! {
 canonical_leaf: fn(value: Dyn, kind: String, output: ^String) XMLFault! {
     if kind == {
         "text" | "cdata" -> {
-            content: required_text(value, "value") ?? return Err(err)
+            content: required_text(value, "value") !! return Err(err)
             output += canonical_text_escape(content)
         }
         "entity_ref" -> {
@@ -1971,12 +1971,12 @@ canonical_leaf: fn(value: Dyn, kind: String, output: ^String) XMLFault! {
             output += canonical_text_escape(content)
         }
         "comment" -> {
-            content: required_text(value, "value") ?? return Err(err)
+            content: required_text(value, "value") !! return Err(err)
             output += "<!--{normalize_lines(content)}-->"
         }
         "processing_instruction" -> {
-            target: required_text(value, "target") ?? return Err(err)
-            content: required_text(value, "value") ?? return Err(err)
+            target: required_text(value, "target") !! return Err(err)
+            content: required_text(value, "value") !! return Err(err)
             body: normalize_lines(content)
             output += "<?{target}"
             if !body.is_empty() -> output += " {body}"
@@ -1987,7 +1987,7 @@ canonical_leaf: fn(value: Dyn, kind: String, output: ^String) XMLFault! {
 }
 
 normalize_lines: fn(value: String) -> String Never! {
-    cr: unicode.encode_cp(13) ?? panic("carriage return is a Unicode scalar")
+    cr: unicode.encode_cp(13) !! panic("carriage return is a Unicode scalar")
     value.replace("{cr}\n", "\n").replace(cr, "\n")
 }
 
@@ -1996,7 +1996,7 @@ canonical_text_escape: fn(value: String) -> String Never! {
 }
 
 canonical_attr_escape: fn(value: String) -> String Never! {
-    cr: unicode.encode_cp(13) ?? panic("carriage return is a Unicode scalar")
+    cr: unicode.encode_cp(13) !! panic("carriage return is a Unicode scalar")
     value.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;").replace("\t", "&#x9;").replace("\n", "&#xA;").replace(cr, "&#xD;")
 }
 
@@ -2016,7 +2016,7 @@ clark_key: fn(local: String, namespace_uri: String?) -> String Never! {
 }
 
 read_name_parts: fn(name: Dyn, path: String) -> Name XMLFault! {
-    raw: required_text(name, "raw") ?? return Err(projection_err(path, err.reason))
+    raw: required_text(name, "raw") !! return Err(projection_err(path, err.reason))
     prefix: if optional_text_field(name, "prefix") == {
         .Val(value) -> Val(value)
         .None -> String?{None}
@@ -2024,7 +2024,7 @@ read_name_parts: fn(name: Dyn, path: String) -> Name XMLFault! {
             return Err(projection_err(path, error.reason))
         }
     }
-    local: required_text(name, "local") ?? return Err(projection_err(path, err.reason))
+    local: required_text(name, "local") !! return Err(projection_err(path, err.reason))
     namespace_uri: if optional_text_field(name, "namespace_uri") == {
         .Val(value) -> Val(value)
         .None -> String?{None}
@@ -2049,7 +2049,7 @@ text_like_chars: fn(node: Dyn) -> String? XMLFault! {
     kind: xml_tag_of(node) ?? return None
     if kind == {
         "text" | "cdata" -> {
-            content: required_text(node, "value") ?? return Err(projection_err("$", err.reason))
+            content: required_text(node, "value") !! return Err(projection_err("$", err.reason))
             Val(content)
         }
         "entity_ref" -> if optional_text_field(node, "resolved_value") == {
@@ -2104,7 +2104,7 @@ expanded_name_parts: fn(node: Dyn) -> {raw: String, prefix: String?, local: Stri
         else -> return Err(projection_err("$", "expanded_name requires an element, attribute, or namespace node; found {kind}"))
     }
     name: field(node, "name") ?? return Err(projection_err("$", "XML name object missing"))
-    parts: read_name_parts(name, "$") ?? return Err(err)
+    parts: read_name_parts(name, "$") !! return Err(err)
     {raw: parts.raw.move(), prefix: parts.prefix.move(), local: parts.local.move(), namespace_uri: parts.namespace_uri.move()}
 }
 
@@ -2124,7 +2124,7 @@ lookup_attribute: fn(element: Dyn, name: String) -> String? XMLFault! {
             return Err(projection_err("$", "XML attributes array must contain attribute nodes"))
         }
         attr_name: field(attribute, "name") ?? return Err(projection_err("$", "XML attribute name missing"))
-        parts: read_name_parts(attr_name, "$") ?? return Err(err)
+        parts: read_name_parts(attr_name, "$") !! return Err(err)
         if !selector_matches(parts.local, parts.namespace_uri, name) -> skip
         normalized: if optional_text_field(attribute, "normalized_value") == {
             .Val(attribute_text) -> Val(attribute_text)
@@ -2176,7 +2176,7 @@ project_element_value: fn(element: Dyn, path: String) -> Dyn XMLFault! {
             return Err(projection_err(path, "XML attributes array must contain attribute nodes"))
         }
         attr_name: field(attribute, "name") ?? return Err(projection_err(path, "XML attribute name missing"))
-        parts: read_name_parts(attr_name, path)?
+        parts: read_name_parts(attr_name, path)!
         key: "@{clark_key(parts.local, parts.namespace_uri)}"
         child_path: if path == "$" -> key else -> "{path}.{key}"
         normalized: if optional_text_field(attribute, "normalized_value") == {
@@ -2213,10 +2213,10 @@ project_element_value: fn(element: Dyn, path: String) -> Dyn XMLFault! {
         content.push(child.copy())
         if xml_tag_of(child) != Val("element") -> skip
         name: field(child, "name") ?? return Err(projection_err(path, "XML child element name missing"))
-        parts: read_name_parts(name, path)?
+        parts: read_name_parts(name, path)!
         key: clark_key(parts.local, parts.namespace_uri)
         child_path: if path == "$" -> key else -> "{path}.{key}"
-        projected: project_element_value(child, child_path) ?? return Err(err)
+        projected: project_element_value(child, child_path) !! return Err(err)
         if key_index.get(key) == .Val(index) {
             last: child_keys.len() - 1
             child_keys.__swap(index, last)
@@ -2244,8 +2244,8 @@ project_element_value: fn(element: Dyn, path: String) -> Dyn XMLFault! {
 }
 
 project_document_for_decode: fn(document: Dyn) -> Dyn XMLFault! {
-    root: document_root(document) ?? return Err(err)
-    project_element_value(root, "$") ?? return Err(err)
+    root: document_root(document) !! return Err(err)
+    project_element_value(root, "$") !! return Err(err)
 }
 
 #Error
@@ -2473,18 +2473,18 @@ ByteLexer: struct {
         }
         if self.encoding == None {
             loop byte in bytes -> self.undecided.push(byte)
-            self.choose_encoding(false) ?? return Err(err)
+            self.choose_encoding(false) !! return Err(err)
         } else {
             loop byte in bytes -> self.pending.push(byte)
         }
-        self.decode_pending(false)?
+        self.decode_pending(false)!
     }
 
     finish_input: fn(self: ^ByteLexer) XMLFault! {
         if self.terminal == .Val(error) -> return Err(error.copy())
         self.eof = true
-        self.choose_encoding(true) ?? return Err(err)
-        self.decode_pending(true)?
+        self.choose_encoding(true) !! return Err(err)
+        self.decode_pending(true)!
     }
 
     retain: fn(self: ^ByteLexer, scalar: Int, raw: ^^[U8]) XMLFault! {
@@ -2510,7 +2510,7 @@ ByteLexer: struct {
                     if self.pending.len() < width -> break
                     scalar: wire_utf8_scalar(self.pending[0..<width], width) ?? return Err(self.fail(Reason.InvalidEncoding, "invalid UTF-8 sequence"))
                     raw: take_bytes(^self.pending, width)
-                    self.retain(scalar, raw) ?? return Err(err)
+                    self.retain(scalar, raw) !! return Err(err)
                 }
                 .UTF16Le | .UTF16Be -> {
                     if self.pending.len() < 2 -> break
@@ -2531,7 +2531,7 @@ ByteLexer: struct {
                         }
                         0x10000 + (unit - 0xd800) * 1024 + low - 0xdc00
                     }
-                    self.retain(scalar, raw) ?? return Err(err)
+                    self.retain(scalar, raw) !! return Err(err)
                 }
             }
         }
@@ -2594,7 +2594,7 @@ ByteLexer: struct {
 
     next_token: fn(self: ^ByteLexer) -> ByteToken? XMLFault! {
         if self.terminal == .Val(error) -> return Err(error.copy())
-        self.decode_pending(self.eof) ?? return Err(err)
+        self.decode_pending(self.eof) !! return Err(err)
         boundary: self.boundary() ?? {
             if self.eof && !self.units.is_empty() {
                 return Err(self.fail(Reason.Malformed, "unterminated XML token at end of input"))
@@ -2606,11 +2606,11 @@ ByteLexer: struct {
         ^scalar_bytes: [Int]{}
         ^text: ""
         ^raw_bytes: [U8]{}
-        scalar_bytes.try_reserve(count) ?? return Err(XMLFault.limit("XML token scalar allocation failed"))
+        scalar_bytes.try_reserve(count) !! return Err(XMLFault.limit("XML token scalar allocation failed"))
         loop index in 0..<count {
             scalar: self.units[index].scalar
             scalar_bytes.push(self.units[index].raw.len())
-            text += unicode.encode_cp(scalar) ?? return Err(self.fail(Reason.InvalidEncoding, "invalid Unicode scalar in decoded XML token"))
+            text += unicode.encode_cp(scalar) !! return Err(self.fail(Reason.InvalidEncoding, "invalid Unicode scalar in decoded XML token"))
             loop byte in self.units[index].raw -> raw_bytes.push(byte)
         }
         self.retained_bytes -= raw_bytes.len()
@@ -2672,13 +2672,13 @@ StreamScanner: struct {
     terminal: XMLFault?,
 
     new: fn(max_item_bytes: Int, options: ParseOptions) -> StreamScanner XMLFault! {
-        options.limits.validate() ?? return Err(err)
+        options.limits.validate() !! return Err(err)
         StreamScanner{lexer: ByteLexer.new(max_item_bytes), options: options.copy(), started: false, ended: false, root_seen: false, root_closed: false, declaration_seen: false, doctype_seen: false, declared_entities: [String:DeclaredEntityKind]{}, stack: [], nodes: 0, text_bytes: 0, entity_replacement_bytes: 0, wire_consumed: 0, line: 1, column: 1, terminal: None}
     }
 
     push: fn(self: ^StreamScanner, bytes: View<U8>) XMLFault! {
         if self.terminal == .Val(error) -> return Err(error.copy())
-        self.lexer.push(bytes) ?? {
+        self.lexer.push(bytes) !! {
             self.terminal = Val(err.copy())
             return Err(err)
         }
@@ -2686,7 +2686,7 @@ StreamScanner: struct {
 
     finish_input: fn(self: ^StreamScanner) XMLFault! {
         if self.terminal == .Val(error) -> return Err(error.copy())
-        self.lexer.finish_input() ?? {
+        self.lexer.finish_input() !! {
             self.terminal = Val(err.copy())
             return Err(err)
         }
@@ -2813,7 +2813,7 @@ Scanner: struct {
     }
 
     with_options: fn(source: [U8], options: ParseOptions) -> Scanner XMLFault! {
-        options.limits.validate() ?? return Err(err)
+        options.limits.validate() !! return Err(err)
         ^scanner: Scanner.new(source)
         scanner.options = options.copy()
         scanner.move()
@@ -2887,7 +2887,7 @@ Scanner: struct {
                     return Err(self.limit("XML entity replacement exceeds max_entity_replacement_bytes ({self.options.limits.max_entity_replacement_bytes})"))
                 }
                 self.entity_replacement_bytes = total
-                self.charge_text(bytes, "entity replacement") ?? return Err(err)
+                self.charge_text(bytes, "entity replacement") !! return Err(err)
                 Val(value.copy())
             }
         }
@@ -2914,7 +2914,7 @@ Scanner: struct {
         start: self.offset
         rel: byte_find_text(self.source[0..<self.source.len()], self.offset, end) ?? return Err(self.fail(reason))
         token_end: self.offset + rel + end.count_bytes()
-        self.validate_characters(start, token_end) ?? return Err(err)
+        self.validate_characters(start, token_end) !! return Err(err)
         self.offset = token_end
         TakenText{raw: byte_text(self.source[0..<self.source.len()], start, self.offset), body: byte_text(self.source[0..<self.source.len()], start, self.offset - end.count_bytes())}
     }
@@ -2941,7 +2941,7 @@ Scanner: struct {
     }
 
     resolved_name: fn(self: Scanner, raw: String, local: View<NamespaceBinding>, attribute: Bool) -> Name XMLFault! {
-        self.check_name(raw, "name") ?? return Err(err)
+        self.check_name(raw, "name") !! return Err(err)
         if !valid_name(raw) -> return Err(self.fail("invalid XML name `{raw}`"))
         split: split_name(raw)
         prefix: split.prefix.move()
@@ -2959,7 +2959,7 @@ Scanner: struct {
         end: byte_find_text(self.source[0..<self.source.len()], start, ";") ?? return Err(self.fail("unterminated entity reference"))
         name: byte_text(self.source[0..<self.source.len()], start + 1, start + end)
         if name.is_empty() -> return Err(self.fail("empty entity reference"))
-        self.validate_characters(start, start + end + 1) ?? return Err(err)
+        self.validate_characters(start, start + end + 1) !! return Err(err)
         resolved: if self.resolve_entity(name) == {
             .Val(value) -> Val(value)
             .None -> String?{None}
@@ -3031,7 +3031,7 @@ Scanner: struct {
             end += 1
         }
         if end == self.source.len() -> return Err(self.fail("unterminated opening tag"))
-        self.validate_characters(start, end + 1) ?? return Err(err)
+        self.validate_characters(start, end + 1) !! return Err(err)
         trimmed_end: trim_byte_end(self.source[0..<self.source.len()], start + 1, end)
         empty: trimmed_end > start + 1 && self.source[trimmed_end - 1] == (U8{47})
         inner_end: if empty -> trimmed_end - 1 else -> end
@@ -3067,7 +3067,7 @@ Scanner: struct {
                 if (prefix ?? "") == "xmlns" || ((prefix ?? "") == "xml" && value != "http://www.w3.org/XML/1998/namespace") {
                     return Err(self.fail("reserved namespace prefix binding"))
                 }
-                parsed: self.parse_parts(value, value_source_base) ?? return Err(err)
+                parsed: self.parse_parts(value, value_source_base) !! return Err(err)
                 namespace_uri: parsed.normalized.move() ?? return Err(self.fail("namespace URI contains unresolved entity reference"))
                 declarations.push(DeclaredNamespace{prefix: prefix.move(), uri: namespace_uri, quote: attribute.quote.copy(), raw: raw.copy()})
             }
@@ -3076,7 +3076,7 @@ Scanner: struct {
         loop declaration in declarations {
             local.push(NamespaceBinding{prefix: declaration.prefix.copy(), uri: declaration.uri.copy()})
         }
-        name: self.resolved_name(raw_name, local[0..<local.len()], false) ?? return Err(err)
+        name: self.resolved_name(raw_name, local[0..<local.len()], false) !! return Err(err)
         ^namespaces: [Namespace]{}
         loop declaration in declarations {
             namespaces.push(Namespace{prefix: declaration.prefix.move(), namespace_uri: declaration.uri.move(), quote: declaration.quote.move(), raw: declaration.raw.move()})
@@ -3090,11 +3090,11 @@ Scanner: struct {
             q: attribute.quote.move()
             raw: attribute.raw.move()
             if key == "xmlns" || key.starts_with("xmlns:") -> skip
-            aname: self.resolved_name(key, local[0..<local.len()], true) ?? return Err(err)
+            aname: self.resolved_name(key, local[0..<local.len()], true) !! return Err(err)
             if expanded.insert(aname.namespace_uri, aname.local) {
                 return Err(self.fail("duplicate expanded XML attribute"))
             }
-            parsed: self.parse_parts(value, value_source_base) ?? return Err(err)
+            parsed: self.parse_parts(value, value_source_base) !! return Err(err)
             attributes.push(Attribute{name: aname.move(), parts: parsed.parts.move(), normalized: parsed.normalized.move(), quote: q, raw: raw.move()})
         }
         self.offset = end + 1
@@ -3115,7 +3115,7 @@ Scanner: struct {
 
     charge_event: fn(self: ^Scanner, event: ScanEvent) XMLFault! {
         if event == {
-            .DocumentStart -> self.charge_nodes(1) ?? return Err(err)
+            .DocumentStart -> self.charge_nodes(1) !! return Err(err)
             .DocumentEnd | .ElementEnd(_, _) -> {}
             .ElementStart(name, namespaces, attributes, empty, _) -> {
                 ^depth: self.stack.len()
@@ -3126,69 +3126,69 @@ Scanner: struct {
                 if attributes.len() > self.options.limits.max_attributes_per_element {
                     return Err(self.limit("XML element exceeds max_attributes_per_element ({self.options.limits.max_attributes_per_element})"))
                 }
-                self.check_name(name.raw, "element name") ?? return Err(err)
-                self.check_name(name.local, "local name") ?? return Err(err)
+                self.check_name(name.raw, "element name") !! return Err(err)
+                self.check_name(name.local, "local name") !! return Err(err)
                 if name.prefix == .Val(prefix) {
-                    self.check_name(prefix, "name prefix") ?? return Err(err)
+                    self.check_name(prefix, "name prefix") !! return Err(err)
                 }
                 if name.namespace_uri == .Val(uri) {
-                    self.check_name(uri, "namespace URI") ?? return Err(err)
+                    self.check_name(uri, "namespace URI") !! return Err(err)
                 }
                 loop namespace in namespaces {
                     if namespace.prefix == .Val(prefix) {
-                        self.check_name(prefix, "namespace prefix") ?? return Err(err)
+                        self.check_name(prefix, "namespace prefix") !! return Err(err)
                     }
-                    self.check_name(namespace.namespace_uri, "namespace URI") ?? return Err(err)
+                    self.check_name(namespace.namespace_uri, "namespace URI") !! return Err(err)
                 }
                 loop attribute in attributes {
-                    self.check_name(attribute.name.raw, "attribute name") ?? return Err(err)
-                    self.check_name(attribute.name.local, "attribute local name") ?? return Err(err)
+                    self.check_name(attribute.name.raw, "attribute name") !! return Err(err)
+                    self.check_name(attribute.name.local, "attribute local name") !! return Err(err)
                     if attribute.name.prefix == .Val(prefix) {
-                        self.check_name(prefix, "attribute prefix") ?? return Err(err)
+                        self.check_name(prefix, "attribute prefix") !! return Err(err)
                     }
                     if attribute.name.namespace_uri == .Val(uri) {
-                        self.check_name(uri, "attribute namespace URI") ?? return Err(err)
+                        self.check_name(uri, "attribute namespace URI") !! return Err(err)
                     }
                     loop part in attribute.parts {
                         if part == .Text(value, _) {
-                            self.charge_text(value.count_bytes(), "attribute text") ?? return Err(err)
+                            self.charge_text(value.count_bytes(), "attribute text") !! return Err(err)
                         }
                     }
                 }
-                self.charge_nodes(1 + namespaces.len() + attributes.len()) ?? return Err(err)
+                self.charge_nodes(1 + namespaces.len() + attributes.len()) !! return Err(err)
             }
             .Declaration(version, encoding, _, _) -> {
-                self.check_name(version, "XML version") ?? return Err(err)
+                self.check_name(version, "XML version") !! return Err(err)
                 if encoding == .Val(name) {
-                    self.check_name(name, "XML encoding") ?? return Err(err)
+                    self.check_name(name, "XML encoding") !! return Err(err)
                 }
-                self.charge_nodes(1) ?? return Err(err)
+                self.charge_nodes(1) !! return Err(err)
             }
             .Doctype(name, public_id, system_id, internal_subset, _) -> {
-                self.check_name(name, "DOCTYPE name") ?? return Err(err)
+                self.check_name(name, "DOCTYPE name") !! return Err(err)
                 if public_id == .Val(value) {
-                    self.check_name(value, "DOCTYPE identifier") ?? return Err(err)
+                    self.check_name(value, "DOCTYPE identifier") !! return Err(err)
                 }
                 if system_id == .Val(value) {
-                    self.check_name(value, "DOCTYPE identifier") ?? return Err(err)
+                    self.check_name(value, "DOCTYPE identifier") !! return Err(err)
                 }
                 if internal_subset == .Val(value) {
-                    self.charge_text(value.count_bytes(), "DOCTYPE internal subset") ?? return Err(err)
+                    self.charge_text(value.count_bytes(), "DOCTYPE internal subset") !! return Err(err)
                 }
-                self.charge_nodes(1) ?? return Err(err)
+                self.charge_nodes(1) !! return Err(err)
             }
             .ProcessingInstruction(target, value, _) -> {
-                self.check_name(target, "processing instruction target") ?? return Err(err)
-                self.charge_text(value.count_bytes(), "processing instruction text") ?? return Err(err)
-                self.charge_nodes(1) ?? return Err(err)
+                self.check_name(target, "processing instruction target") !! return Err(err)
+                self.charge_text(value.count_bytes(), "processing instruction text") !! return Err(err)
+                self.charge_nodes(1) !! return Err(err)
             }
             .DocumentWhitespace(value, _) | .Text(value, _) | .Cdata(value, _) | .Comment(value, _) -> {
-                self.charge_text(value.count_bytes(), "text") ?? return Err(err)
-                self.charge_nodes(1) ?? return Err(err)
+                self.charge_text(value.count_bytes(), "text") !! return Err(err)
+                self.charge_nodes(1) !! return Err(err)
             }
             .EntityRef(name, _, _) -> {
-                self.check_name(name, "entity name") ?? return Err(err)
-                self.charge_nodes(1) ?? return Err(err)
+                self.check_name(name, "entity name") !! return Err(err)
+                self.charge_nodes(1) !! return Err(err)
             }
         }
     }
@@ -3208,7 +3208,7 @@ Scanner: struct {
             return Val(ScanEvent.DocumentEnd)
         }
         if self.starts("<!--") {
-            taken: self.take_until("-->", "unterminated XML comment") ?? return Err(err)
+            taken: self.take_until("-->", "unterminated XML comment") !! return Err(err)
             raw: taken.raw.move()
             value: taken.body.slice(4, taken.body.len())
             if value.contains("--") -> return Err(self.fail("XML comment contains --"))
@@ -3216,17 +3216,17 @@ Scanner: struct {
         }
         if self.starts("<![CDATA[") {
             if self.stack.is_empty() -> return Err(self.fail("CDATA outside root element"))
-            taken: self.take_until("]]>", "unterminated CDATA") ?? return Err(err)
+            taken: self.take_until("]]>", "unterminated CDATA") !! return Err(err)
             return Val(ScanEvent.Cdata{value: taken.body.slice(9, taken.body.len()), raw: taken.raw.move()})
         }
         if self.starts("<?xml") {
             if self.declaration_seen || self.root_seen || self.offset != 0 {
                 return Err(self.fail("XML declaration is out of order"))
             }
-            taken: self.take_until("?>", "unterminated XML declaration") ?? return Err(err)
+            taken: self.take_until("?>", "unterminated XML declaration") !! return Err(err)
             raw: taken.raw.move()
             data: taken.body.slice(5, taken.body.len()).trim()
-            declaration: declaration_fields(data) ?? return Err(err)
+            declaration: declaration_fields(data) !! return Err(err)
             version: declaration.version.move()
             encoding: declaration.encoding.move()
             standalone: declaration.standalone
@@ -3239,7 +3239,7 @@ Scanner: struct {
             return Val(ScanEvent.Declaration{version: version.move(), encoding: encoding, standalone: standalone, raw: raw.move()})
         }
         if self.starts("<?") {
-            taken: self.take_until("?>", "unterminated processing instruction") ?? return Err(err)
+            taken: self.take_until("?>", "unterminated processing instruction") !! return Err(err)
             raw: taken.raw.move()
             data: taken.body.slice(2, taken.body.len())
             bytes: data.bytes()
@@ -3271,11 +3271,11 @@ Scanner: struct {
                 i += 1
             }
             if i == self.source.len() -> return Err(self.fail("unterminated DOCTYPE"))
-            self.validate_characters(start, i + 1) ?? return Err(err)
+            self.validate_characters(start, i + 1) !! return Err(err)
             self.offset = i + 1
             raw: byte_text(self.source[0..<self.source.len()], start, self.offset)
             inside: byte_text(self.source[0..<self.source.len()], start + 9, i).trim()
-            doctype: doctype_fields(inside) ?? {
+            doctype: doctype_fields(inside) !! {
                 error: err.move()
                 return Err(XMLFault.at(start + 9 + error.offset, error.reason))
             }
@@ -3283,7 +3283,7 @@ Scanner: struct {
             public_id: doctype.public_id.move()
             system_id: doctype.system_id.move()
             internal_subset: doctype.internal_subset.move()
-            table: declared_entity_table(internal_subset) ?? {
+            table: declared_entity_table(internal_subset) !! {
                 error: err.move()
                 ^mapped: XMLFault.at_kind(start + 9 + error.offset, error.kind, error.reason.copy())
                 mapped.path = error.path.move()
@@ -3297,7 +3297,7 @@ Scanner: struct {
             ^ordered: declared_entities.keys().collect()
             ordered.sort()
             loop entity_name in ordered {
-                self.check_name(entity_name, "entity name") ?? return Err(err)
+                self.check_name(entity_name, "entity name") !! return Err(err)
             }
             self.declared_entities = declared_entities.move()
             self.doctype_seen = true
@@ -3306,11 +3306,11 @@ Scanner: struct {
         if self.starts("</") {
             start: self.offset
             rel: byte_find_text(self.source[0..<self.source.len()], start, ">") ?? return Err(self.fail("unterminated closing tag"))
-            self.validate_characters(start, start + rel + 1) ?? return Err(err)
+            self.validate_characters(start, start + rel + 1) !! return Err(err)
             raw_name: byte_text(self.source[0..<self.source.len()], start + 2, start + rel).trim()
             frame: self.stack.last() ?? return Err(XMLFault.at(start, "closing tag without opener"))
             local: [NamespaceBinding]{}
-            name: self.resolved_name(raw_name, local[0..<0], false) ?? return Err(err)
+            name: self.resolved_name(raw_name, local[0..<0], false) !! return Err(err)
             if name.namespace_uri != frame.name.namespace_uri || name.local != frame.name.local {
                 return Err(self.fail("mismatched XML closing tag"))
             }
@@ -3321,14 +3321,14 @@ Scanner: struct {
         }
         if self.starts("<") {
             if self.root_closed -> return Err(self.fail("multiple XML root elements"))
-            event: self.open() ?? return Err(err)
+            event: self.open() !! return Err(err)
             return Val(event)
         }
         if self.starts("&") {
             if self.stack.is_empty() {
                 return Err(self.fail("entity reference outside root element"))
             }
-            reference: self.reference() ?? return Err(err)
+            reference: self.reference() !! return Err(err)
             return Val(ScanEvent.EntityRef{name: reference.name.move(), resolved: reference.resolved.move(), raw: reference.raw.move()})
         }
         start: self.offset
@@ -3336,7 +3336,7 @@ Scanner: struct {
         loop start + rel < self.source.len() && self.source[start + rel] != (U8{60}) && self.source[start + rel] != (U8{38}) {
             rel += 1
         }
-        self.validate_characters(start, start + rel) ?? return Err(err)
+        self.validate_characters(start, start + rel) !! return Err(err)
         self.offset += rel
         raw: byte_text(self.source[0..<self.source.len()], start, self.offset)
         if self.stack.is_empty() -> {
@@ -3362,7 +3362,7 @@ Scanner: struct {
                 return Err(error.located(self.source[0..<self.source.len()], self.path()))
             }
         }
-        self.charge_event(value) ?? {
+        self.charge_event(value) !! {
             ^located: err.move()
             Scanner.classify(^located)
             return Err(located.located(self.source[0..<self.source.len()], self.path()))
@@ -3627,7 +3627,7 @@ declared_entity_table: fn(subset: String?) -> DeclaredEntityTable XMLFault! {
     ^count: 0
     source: subset ?? return DeclaredEntityTable{names: names.move(), count: count}
     bytes: source.bytes()
-    reject_parameter_entity_markup(bytes[0..<bytes.len()], 0) ?? return Err(err)
+    reject_parameter_entity_markup(bytes[0..<bytes.len()], 0) !! return Err(err)
     ^search_from: 0
     loop {
         rel: byte_find_text(bytes[0..<bytes.len()], search_from, "<!ENTITY") ?? break
@@ -3654,16 +3654,16 @@ declared_entity_table: fn(subset: String?) -> DeclaredEntityTable XMLFault! {
         if byte_prefix_text(bytes[0..<bytes.len()], cursor, "SYSTEM") || byte_prefix_text(bytes[0..<bytes.len()], cursor, "PUBLIC") {
             if byte_prefix_text(bytes[0..<bytes.len()], cursor, "PUBLIC") {
                 cursor += 6
-                _: take_entity_literal(bytes[0..<bytes.len()], ^cursor) ?? return Err(err)
+                _: take_entity_literal(bytes[0..<bytes.len()], ^cursor) !! return Err(err)
             } else { cursor += 6 }
-            _: take_entity_literal(bytes[0..<bytes.len()], ^cursor) ?? return Err(err)
+            _: take_entity_literal(bytes[0..<bytes.len()], ^cursor) !! return Err(err)
             skip_ascii_space(bytes[0..<bytes.len()], ^cursor)
             if byte_prefix_text(bytes[0..<bytes.len()], cursor, "NDATA") {
                 return Err(XMLFault.at_kind(start, Reason.Unsupported, "unparsed external entities are unsupported"))
             }
             kind = DeclaredEntityKind.External
         } else if cursor < bytes.len() && (bytes[cursor] == (U8{39}) || bytes[cursor] == (U8{34})) {
-            value: take_entity_literal(bytes[0..<bytes.len()], ^cursor) ?? return Err(err)
+            value: take_entity_literal(bytes[0..<bytes.len()], ^cursor) !! return Err(err)
             replacements[name.copy()] = value.move()
         } else { return Err(XMLFault.at(start, "ENTITY declaration lacks value")) }
         if names.get(name) != None -> return Err(XMLFault.at(start, "duplicate ENTITY declaration"))
@@ -3804,7 +3804,7 @@ declaration_matches_input: fn(name: String, encoding: WireEncoding?) -> Bool Nev
         ],
     )
     assert_eq(
-        deterministic_leaf(declaration, "declaration") ?? panic("declaration"),
+        deterministic_leaf(declaration, "declaration") !! panic("declaration"),
         "<?xml version=\"1.0\"?>",
     )
     invalid: object(
@@ -3842,7 +3842,7 @@ declaration_matches_input: fn(name: String, encoding: WireEncoding?) -> Bool Nev
 #Test("XML quote delimiters and CR policy retain their literal semantics") {
     assert_eq(escape_attribute("a'b", "'"), "a&apos;b")
     assert_eq(escape_attribute("a\"b", "\""), "a&quot;b")
-    cr: unicode.encode_cp(13) ?? panic("carriage return is a Unicode scalar")
+    cr: unicode.encode_cp(13) !! panic("carriage return is a Unicode scalar")
     assert_eq(normalize_lines("a{cr}\nb{cr}c"), "a\nb\nc")
     assert_eq(canonical_attr_escape(cr), "&#xD;")
 }
@@ -3850,17 +3850,17 @@ declaration_matches_input: fn(name: String, encoding: WireEncoding?) -> Bool Nev
 #Test("XML UTF16 lexer reconstructs supplementary code points as text") {
     bytes: [U8]{0xff, 0xfe, 0x3d, 0xd8, 0x42, 0xde}
     ^lexer: ByteLexer.new(1024)
-    lexer.push(bytes[0..<bytes.len()]) ?? panic("push")
-    lexer.finish_input() ?? panic("finish")
-    token: lexer.next_token() ?? panic("UTF16 supplementary text did not produce a token")
+    lexer.push(bytes[0..<bytes.len()]) !! panic("push")
+    lexer.finish_input() !! panic("finish")
+    token: lexer.next_token() !! panic("UTF16 supplementary text did not produce a token")
     assert_eq(token.text, "🙂")
     assert_eq(token.scalar_bytes, [Int]{4})
     assert_eq(token.raw_bytes, [U8]{0x3d, 0xd8, 0x42, 0xde})
 }
 
 #Test("XML repeated child projections retain insertion order and append every value") {
-    document: parse_document("<r><x>a</x><y>other</y><x>b</x><x>c</x></r>") ?? panic("parse repeated children")
-    projected: project_document_for_decode(document) ?? panic("project repeated children")
+    document: parse_document("<r><x>a</x><y>other</y><x>b</x><x>c</x></r>") !! panic("parse repeated children")
+    projected: project_document_for_decode(document) !! panic("project repeated children")
     values: array_value(field(projected, "x")) ?? panic("repeated x must be an array")
     assert_eq(values.len(), 3)
     expected: ["a", "b", "c"]

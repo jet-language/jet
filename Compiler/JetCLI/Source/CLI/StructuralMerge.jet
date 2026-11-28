@@ -79,8 +79,8 @@ jet_cli_struct_index_error: fn(context: String, diagnostics: [Diagnostic]) -> Je
 }
 
 jet_cli_struct_load: fn(path: String) -> JetCLIStructLoaded {
-    source: cli_files.read(path) ?? return JetCLIStructLoaded.Failed{output: jet_cli_struct_fail("could not read `{path}`: {jet_cli_io_error_text(err)}", "pass a readable Jet source file")}
-    if jet_cli_compile_file(path, false, None, JetDriverCompileMode.Doc)? == {
+    source: cli_files.read(path) !! return JetCLIStructLoaded.Failed{output: jet_cli_struct_fail("could not read `{path}`: {jet_cli_io_error_text(err)}", "pass a readable Jet source file")}
+    if jet_cli_compile_file(path, false, None, JetDriverCompileMode.Doc)! == {
         .Refused(refusal) -> JetCLIStructLoaded.Failed{output: refusal}
         .Compiled(result, _) -> {
             if jet_cli_errors(result.diagnostics).len() > 0 {
@@ -94,7 +94,7 @@ jet_cli_struct_load: fn(path: String) -> JetCLIStructLoaded {
             // A fact's module path is its display path, relative to the entry
             // root; the file's own module is the one whose canonical path is
             // this file's.
-            real: cli_files.realpath(absolute) ?? return JetCLIStructLoaded.Failed{output: jet_cli_struct_fail("could not resolve `{path}`: {jet_cli_io_error_text(err)}", "pass a readable Jet source file")}
+            real: cli_files.realpath(absolute) !! return JetCLIStructLoaded.Failed{output: jet_cli_struct_fail("could not resolve `{path}`: {jet_cli_io_error_text(err)}", "pass a readable Jet source file")}
             ^own: -1
             loop (row, doc_module) in result.doc_modules {
                 if doc_module.physical_path == real -> own = row
@@ -423,7 +423,7 @@ jet_cli_struct_conflicts: fn(conflicts: [JetCLIStructConflict], json: Bool) -> J
 
 jet_cli_struct_install: fn(argv: [String]) -> JetDriverVerbOutput {
     repo: jet_cli_option_value(argv, "--repo") ?? "."
-    receipt: cli_process.cmd([String]{"git", "-C", repo, "rev-parse", "--git-path", "config"}).run() ?? return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
+    receipt: cli_process.cmd([String]{"git", "-C", repo, "rev-parse", "--git-path", "config"}).run() !! return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
     if !receipt.success {
         return jet_cli_struct_fail("`{repo}` is not a Git worktree", "run inside a Git repository or pass --repo <path>")
     }
@@ -436,14 +436,14 @@ jet_cli_struct_install: fn(argv: [String]) -> JetDriverVerbOutput {
     values: [String]{"Jet structural merge", "jet merge --structural %O %A %B --out %A"}
     loop row in 0..<keys.len() {
         key: keys[row]
-        written: cli_process.cmd([String]{"git", "config", "--file", config.copy(), "--replace-all", key.copy(), values[row]}).run() ?? return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
+        written: cli_process.cmd([String]{"git", "config", "--file", config.copy(), "--replace-all", key.copy(), values[row]}).run() !! return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
         if !written.success {
             return jet_cli_struct_fail("could not update Git config `{key}`", "fix repository config permissions")
         }
     }
     loop row in 0..<keys.len() {
         key: keys[row]
-        read: cli_process.cmd([String]{"git", "config", "--file", config.copy(), "--get", key.copy()}).run() ?? return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
+        read: cli_process.cmd([String]{"git", "config", "--file", config.copy(), "--get", key.copy()}).run() !! return jet_cli_struct_fail("could not run Git: {jet_cli_io_error_text(err)}", "install Git before enabling its merge driver")
         if !read.success {
             return jet_cli_struct_fail("could not read back Git config `{key}`", "repair the repository config")
         }
@@ -452,7 +452,7 @@ jet_cli_struct_install: fn(argv: [String]) -> JetDriverVerbOutput {
         }
     }
     path: "{repo}/.gitattributes"
-    ^attrs: cli_files.read(path) ?? ""
+    ^attrs: cli_files.read(path) !! ""
     line: "*.jet merge=jetstruct"
     ^found: false
     loop existing in attrs.lines() {
@@ -460,7 +460,7 @@ jet_cli_struct_install: fn(argv: [String]) -> JetDriverVerbOutput {
     }
     if !found {
         if attrs != "" && !attrs.ends_with("\n") -> attrs = "{attrs}\n"
-        cli_files.write(path, "{attrs}{line}\n") ?? return jet_cli_struct_fail("could not write `{path}`: {jet_cli_io_error_text(err)}", "fix repository permissions")
+        cli_files.write(path, "{attrs}{line}\n") !! return jet_cli_struct_fail("could not write `{path}`: {jet_cli_io_error_text(err)}", "fix repository permissions")
     }
     JetDriverVerbOutput{stdout: "Installed structural merge driver in {repo}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
@@ -498,7 +498,7 @@ jet_cli_structural: fn(argv: [String], command: String, json: Bool) -> JetDriver
     }
     ^documents: [JetCLIStructDocument]{}
     loop path in paths {
-        loaded: jet_cli_struct_load(path)?
+        loaded: jet_cli_struct_load(path)!
         if loaded == {
             .Failed(output) -> return output.move()
             .Document(document) -> documents.push(document)
@@ -534,7 +534,7 @@ jet_cli_structural: fn(argv: [String], command: String, json: Bool) -> JetDriver
         return jet_cli_struct_fail("structural merge produced source that does not parse", "resolve edits manually; no output was written")
     }
     output: jet_cli_report_path(jet_cli_report_cwd(), jet_cli_option_value(argv, "--out") ?? paths[1])
-    compiled: jet_cli_compile_overlays(paths[1], output, [JetDriverSourceDocument]{JetDriverSourceDocument{path: output, source: formatted.text}}, false, None, JetDriverCompileMode.Doc, None)?
+    compiled: jet_cli_compile_overlays(paths[1], output, [JetDriverSourceDocument]{JetDriverSourceDocument{path: output, source: formatted.text}}, false, None, JetDriverCompileMode.Doc, None)!
     if compiled == {
         .Refused(refusal) -> return refusal.move()
         .Compiled(result, _) -> {
@@ -544,7 +544,7 @@ jet_cli_structural: fn(argv: [String], command: String, json: Bool) -> JetDriver
             if result.internal_problem == .Val(problem) -> return jet_cli_ice(problem)
         }
     }
-    cli_files.write(output, formatted.text) ?? return jet_cli_struct_fail("could not write `{output}`: {jet_cli_io_error_text(err)}", "choose a writable --out path")
+    cli_files.write(output, formatted.text) !! return jet_cli_struct_fail("could not write `{output}`: {jet_cli_io_error_text(err)}", "choose a writable --out path")
     stdout: if json -> "{jet_cli_status_render("merge.structural", true, [JetCLIStatusField]{jet_cli_status_field("structural_merge", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("output", jet_cli_status_text(output))}))})}\n" else -> "Merged: {output}\n"
     JetDriverVerbOutput{stdout: stdout, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }

@@ -215,7 +215,7 @@ file_class: fn(path: String, first_line: String) -> FileClass Never! {
 // else "".
 first_line_of: fn(repo: String, path: String) -[FS]> String Never! {
     if !extensionless(path) -> return ""
-    head: files.read_at(files.join(repo, path), 0, 256) ?? return ""
+    head: files.read_at(files.join(repo, path), 0, 256) !! return ""
     String.from_bytes_lossy(head).partition("\n").head.copy()
 }
 
@@ -230,7 +230,7 @@ class_of: fn(repo: String, path: String) -[FS]> FileClass Never! {
 js_imports: fn(repo: String, path: String) -[FS]> [String] Never! {
     ^out: [String]{}
     if !path.ends_with(".mjs") && !path.ends_with(".js") -> return out
-    text: files.read(files.join(repo, path)) ?? return out
+    text: files.read(files.join(repo, path)) !! return out
     dir: files.dirname(path)
     ^statement: ""
     loop line in text.lines() {
@@ -260,7 +260,7 @@ js_imports: fn(repo: String, path: String) -[FS]> [String] Never! {
 subdirectories: fn(repo: String, root: String, found: ^Entries) -[FS]> [String] Never! {
     ^names: [String]{}
     if !files.is_dir(files.join(repo, root)) -> return names
-    listed: files.list_dir(files.join(repo, root)) ?? {
+    listed: files.list_dir(files.join(repo, root)) !! {
         found.problems.push("{root} cannot be listed: {err}")
         return names
     }
@@ -277,8 +277,8 @@ subdirectories: fn(repo: String, root: String, found: ^Entries) -[FS]> [String] 
 read_entries: fn(repo: String, paths: [String]) -[FS]> Entries Never! {
     ^found: Entries{pairings: [Pairing]{}, links: [Link]{}, problems: [String]{}}
     loop name in subdirectories(repo, ENTRIES_ROOT, ^found) {
-        text: files.read(files.join(repo, "{ENTRIES_ROOT}/{name}/entry.json")) ?? skip
-        tree: json.parse(text) ?? skip
+        text: files.read(files.join(repo, "{ENTRIES_ROOT}/{name}/entry.json")) !! skip
+        tree: json.parse(text) !! skip
         if text_field(tree, "mode") == "tool" -> tool_entry(repo, name, tree, ^found)
     }
     loop path in paths {
@@ -481,7 +481,7 @@ GitScope: enum {
 git_lines: fn(repo: String, args: [String], scope: GitScope) -[Exec, Time.Wait]> [String] PairingError! {
     ^argv: [String]{"git", "-c", "core.quotepath=off"}
     argv.extend(args.copy())
-    receipt: git_command(repo, argv, scope).output_limit(268435456).run() ?? return Err(pairing_fail("git cannot start: {err}"))
+    receipt: git_command(repo, argv, scope).output_limit(268435456).run() !! return Err(pairing_fail("git cannot start: {err}"))
     if receipt.code != 0 || receipt.signal != None {
         return Err(pairing_fail("{argv.join(" ")} failed ({receipt.code}): {receipt.errors.trim()}"))
     }
@@ -504,8 +504,8 @@ git_command: fn(repo: String, argv: [String], scope: GitScope) -> process.Proces
 // The files added since `base`, staged, unstaged or untracked; a rename is
 // not an addition.
 added_files: fn(repo: String, base: String, scope: GitScope) -[Exec, Time.Wait]> [String] PairingError! {
-    added: git_lines(repo, [String]{"diff", "--name-only", "--find-renames", "--diff-filter=A", base, "--"}, scope) ?? return Err(err)
-    untracked: git_lines(repo, [String]{"ls-files", "--others", "--exclude-standard"}, scope) ?? return Err(err)
+    added: git_lines(repo, [String]{"diff", "--name-only", "--find-renames", "--diff-filter=A", base, "--"}, scope) !! return Err(err)
+    untracked: git_lines(repo, [String]{"ls-files", "--others", "--exclude-standard"}, scope) !! return Err(err)
     ^out: added.copy()
     loop path in untracked {
         if !out.contains(path) -> out.push(path.copy())
@@ -517,8 +517,8 @@ added_files: fn(repo: String, base: String, scope: GitScope) -[Exec, Time.Wait]>
 // Every file changed since `base`, staged, unstaged or untracked; a rename
 // is both of its paths.
 changed_files: fn(repo: String, base: String, scope: GitScope) -[Exec, Time.Wait]> [String] PairingError! {
-    changed: git_lines(repo, [String]{"diff", "--name-only", "--no-renames", base, "--"}, scope) ?? return Err(err)
-    untracked: git_lines(repo, [String]{"ls-files", "--others", "--exclude-standard"}, scope) ?? return Err(err)
+    changed: git_lines(repo, [String]{"diff", "--name-only", "--no-renames", base, "--"}, scope) !! return Err(err)
+    untracked: git_lines(repo, [String]{"ls-files", "--others", "--exclude-standard"}, scope) !! return Err(err)
     ^out: changed.copy()
     loop path in untracked {
         if !out.contains(path) -> out.push(path.copy())
@@ -548,7 +548,7 @@ judge_refusals: fn(repo: String, names: [String]) -[Env, Exec, Time.Wait]> [Stri
     ^out: [String]{}
     loop name in names {
         command: "{JUDGE} --entry {name}"
-        receipt: process.cmd([String]{jet.copy(), files.join(repo, JUDGE), "--repo", repo.copy(), "--entry", name.copy()}).cwd(repo).output_limit(268435456).run() ?? {
+        receipt: process.cmd([String]{jet.copy(), files.join(repo, JUDGE), "--repo", repo.copy(), "--entry", name.copy()}).cwd(repo).output_limit(268435456).run() !! {
             out.push("tool entry `{ENTRIES_ROOT}/{name}` switches to its Jet twin, but `{command}` cannot start: {err}")
             skip
         }
@@ -568,7 +568,7 @@ judge_refusals: fn(repo: String, names: [String]) -[Env, Exec, Time.Wait]> [Stri
 
 // Every file of the checkout, tracked or untracked and not ignored.
 checkout_files: fn(repo: String, scope: GitScope) -[Exec, Time.Wait]> [String] PairingError! {
-    listed: git_lines(repo, [String]{"ls-files", "--cached", "--others", "--exclude-standard"}, scope) ?? return Err(err)
+    listed: git_lines(repo, [String]{"ls-files", "--cached", "--others", "--exclude-standard"}, scope) !! return Err(err)
     ^out: listed.copy()
     out.sort()
     Ok(out)
@@ -620,7 +620,7 @@ repo_root: fn() -[Env, FS]> String Never! {
     tool: "/Tools/Agent/ScriptPairing.jet"
     script: sys.executable()
     if script.ends_with(tool) -> return script.removesuffix(tool)
-    files.cwd() ?? "."
+    files.cwd() !! "."
 }
 
 usage: fn() -[Exec, IO]> Never {
@@ -631,7 +631,7 @@ run: fn() {
     args: process.args()
     repo: repo_root()
     if args.len() == 1 && args[0] == "--census" {
-        paths: checkout_files(repo, .Caller) ?? process.fail(64, err.message)
+        paths: checkout_files(repo, .Caller) !! process.fail(64, err.message)
         rows: census_rows(repo, paths, read_entries(repo, paths))
         loop row in rows -> print(row)
         print(census_counts(rows))
@@ -640,9 +640,9 @@ run: fn() {
     if args.len() == 0 || args[0] != "--check" -> usage()
     base: if args.len() == 3 && args[1] == "--base" -> args[2].copy() else -> "HEAD"
     if args.len() != 1 && args.len() != 3 -> usage()
-    added: added_files(repo, base, .Caller) ?? process.fail(64, err.message)
-    changed: changed_files(repo, base, .Caller) ?? process.fail(64, err.message)
-    entries: read_entries(repo, checkout_files(repo, .Caller) ?? process.fail(64, err.message))
+    added: added_files(repo, base, .Caller) !! process.fail(64, err.message)
+    changed: changed_files(repo, base, .Caller) !! process.fail(64, err.message)
+    entries: read_entries(repo, checkout_files(repo, .Caller) !! process.fail(64, err.message))
     ^refused: refusals(repo, added, entries)
     refused.extend(judge_refusals(repo, switched_entries(entries, changed)))
     if refused.len() == 0 {
@@ -679,23 +679,23 @@ run: fn() {
 // A scratch checkout with one commit, for the planted cases; its git sees it
 // alone, as the planted reads (GitScope.Own) do.
 planted_repo: fn() -[Env, Exec, FS, Time.Wait]> String Never! {
-    dir: files.mkdtemp("script-pairing") ?? panic("a temporary directory cannot be made: {err}")
-    files.write("{dir}/README.md", "planted\n") ?? panic("{dir}: {err}")
+    dir: files.mkdtemp("script-pairing") !! panic("a temporary directory cannot be made: {err}")
+    files.write("{dir}/README.md", "planted\n") !! panic("{dir}: {err}")
     steps: [[String]]{
         [String]{"git", "init", "-q"},
         [String]{"git", "add", "README.md"},
         [String]{"git", "-c", "user.name=planted", "-c", "user.email=planted@example.invalid", "commit", "-q", "-m", "base"},
     }
     loop argv in steps {
-        receipt: git_command(dir, argv, .Own).run() ?? panic("git cannot start: {err}")
+        receipt: git_command(dir, argv, .Own).run() !! panic("git cannot start: {err}")
         assert_eq(receipt.code, 0)
     }
     dir
 }
 
 plant: fn(dir: String, path: String, text: String) -[FS]> () {
-    files.create_dir_all(files.dirname(files.join(dir, path))) ?? panic("{path}: {err}")
-    files.write(files.join(dir, path), text) ?? panic("{path}: {err}")
+    files.create_dir_all(files.dirname(files.join(dir, path))) !! panic("{path}: {err}")
+    files.write(files.join(dir, path), text) !! panic("{path}: {err}")
 }
 
 #Test("a planted unpaired in-scope script is refused by name; a paired one passes; scripts and entries out of scope are only counted") {
@@ -713,9 +713,9 @@ plant: fn(dir: String, path: String, text: String) -[FS]> () {
     plant(dir, "{ENTRIES_ROOT}/far/entry.json", "{{\"name\": \"far\", \"mode\": \"tool\", \"tool\": {{\"original\": \"Tools/Perf/far.py\", \"jet\": \"Tools/Perf/Far.jet\"}}}}\n")
     plant(dir, "Compiler/JetCanvas/Source/CanvasAssets/JS/clock.js", "export const now = () => 0;\n")
     plant(dir, "Tests/Cases/port_python/input.py", "print(4)\n")
-    added: added_files(dir, "HEAD", .Own) ?? panic(err.message)
+    added: added_files(dir, "HEAD", .Own) !! panic(err.message)
     assert(added.contains("Tools/Agent/stray/report.mjs") && added.contains("Compiler/JetCanvas/Source/CanvasAssets/JS/clock.js"))
-    listed: checkout_files(dir, .Own) ?? panic(err.message)
+    listed: checkout_files(dir, .Own) !! panic(err.message)
     entries: read_entries(dir, listed)
     refused: refusals(dir, added, entries)
     assert_eq(refused.len(), 2)
@@ -729,7 +729,7 @@ plant: fn(dir: String, path: String, text: String) -[FS]> () {
     assert(rows.contains("Compiler/JetCanvas/Source/CanvasAssets/JS/clock.js\tout of scope\t"))
     assert(rows.contains("Tests/Cases/port_python/input.py\tout of scope\t"))
     assert_eq(census_counts(rows), "scripts 7: paired 1, covered 0, unpaired 2, out of scope 4")
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("a library its in-scope importers cover: every script that imports it, directly or through others, is paired or covered; a test counts with its imports") {
@@ -753,11 +753,11 @@ plant: fn(dir: String, path: String, text: String) -[FS]> () {
     plant(dir, "Tools/Agent/ring/a.mjs", "import {{ b }} from './b.mjs';\nexport const a = 1;\n")
     plant(dir, "Tools/Agent/ring/b.mjs", "import {{ a }} from './a.mjs';\nexport const b = 1;\n")
     plant(dir, "Tools/Agent/ring/a.test.mjs", "import {{ a }} from \"./a.mjs\";\n")
-    listed: checkout_files(dir, .Own) ?? panic(err.message)
+    listed: checkout_files(dir, .Own) !! panic(err.message)
     entries: read_entries(dir, listed)
     assert_eq(js_imports(dir, "Tools/Agent/one/one.mjs"), [String]{"Tools/Agent/one/solo.mjs", "Tools/Agent/common/shared.mjs", "Tools/Agent/one/mid.mjs"})
     assert_eq(js_imports(dir, "Tools/Gauntlet/Harness/user.mjs"), [String]{"Tools/Agent/one/solo.mjs"})
-    refused: refusals(dir, added_files(dir, "HEAD", .Own) ?? panic(err.message), entries)
+    refused: refusals(dir, added_files(dir, "HEAD", .Own) !! panic(err.message), entries)
     assert_eq(refused.len(), 5)
     assert(refused[0].starts_with("Tools/Agent/common/shared.mjs: a script in another language with no gauntlet pair (missing: Tools/Agent/loose/loose.mjs); "))
     assert(refused[1].starts_with("Tools/Agent/loose/loose.mjs: a script in another language with no gauntlet pair; "))
@@ -773,18 +773,18 @@ plant: fn(dir: String, path: String, text: String) -[FS]> () {
     assert(rows.contains("Tools/Agent/common/shared.mjs\tunpaired\tmissing: Tools/Agent/loose/loose.mjs"))
     assert(rows.contains("Tools/Gauntlet/Harness/user.mjs\tout of scope\t"))
     assert_eq(census_counts(rows), "scripts 11: paired 1, covered 4, unpaired 5, out of scope 1")
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("an in-scope tool entry missing its twin, fixtures or parity check is refused part by part") {
     dir: planted_repo()
     plant(dir, "Tools/Agent/count/count.py", "print(3)\n")
     plant(dir, "{ENTRIES_ROOT}/count/entry.json", "{{\"name\": \"count\", \"mode\": \"tool\", \"tool\": {{\"original\": \"Tools/Agent/count/count.py\", \"jet\": \"Tools/Agent/count/Count.jet\", \"fixtures\": \"fixtures\", \"cases\": [{{\"expected\": \"expected/plain.out\", \"check\": \"check.sh\"}}]}}}}\n")
-    refused: refusals(dir, added_files(dir, "HEAD", .Own) ?? panic(err.message), read_entries(dir, checkout_files(dir, .Own) ?? panic(err.message)))
+    refused: refusals(dir, added_files(dir, "HEAD", .Own) !! panic(err.message), read_entries(dir, checkout_files(dir, .Own) !! panic(err.message)))
     assert_eq(refused.len(), 2)
     assert(refused[0].starts_with("Tools/Agent/count/count.py: a script in another language with no gauntlet pair; "))
     assert_eq(refused[1], "tool entry `{ENTRIES_ROOT}/count`: its Jet twin `Tools/Agent/count/Count.jet` does not exist; its fixtures `{ENTRIES_ROOT}/count/fixtures` are not a directory; case 1 has no `args` array; case 1's expected output `{ENTRIES_ROOT}/count/expected/plain.out` does not exist; case 1's check `{ENTRIES_ROOT}/count/check.sh` is not a Jet program")
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("a tool entry whose original moved into its own directory has switched over, and a change to it asks the port-bar judge") {
@@ -805,7 +805,7 @@ plant: fn(dir: String, path: String, text: String) -[FS]> () {
 #Test("a planted read sees its own checkout under an exported GIT_DIR, GIT_INDEX_FILE and GIT_WORK_TREE; a caller read follows them") {
     decoy: planted_repo()
     plant(decoy, "Tools/decoy/fetch.py", "print(0)\n")
-    bare: files.mkdtemp("script-pairing-tree") ?? panic("a temporary directory cannot be made: {err}")
+    bare: files.mkdtemp("script-pairing-tree") !! panic("a temporary directory cannot be made: {err}")
     names: ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"]
     saved: names.map(fn(name) { sys.get(name) })
     sys.set("GIT_DIR", "{decoy}/.git")
@@ -813,17 +813,17 @@ plant: fn(dir: String, path: String, text: String) -[FS]> () {
     sys.set("GIT_WORK_TREE", decoy)
     dir: planted_repo()
     plant(dir, "Tools/stray/report.mjs", "console.log(1)\n")
-    added: added_files(dir, "HEAD", .Own) ?? [String]{err.message}
-    listed: checkout_files(dir, .Own) ?? [String]{err.message}
-    followed: added_files(bare, "HEAD", .Caller) ?? [String]{err.message}
+    added: added_files(dir, "HEAD", .Own) !! [String]{err.message}
+    listed: checkout_files(dir, .Own) !! [String]{err.message}
+    followed: added_files(bare, "HEAD", .Caller) !! [String]{err.message}
     loop index in 0..<names.len() {
         if saved[index] == {
             .Val(value) -> { sys.set(names[index], value) }
-            .None -> sys.unset(names[index]) ?? false
+            .None -> sys.unset(names[index]) !! false
         }
     }
     assert_eq(added, [String]{"Tools/stray/report.mjs"})
     assert_eq(listed, [String]{"README.md", "Tools/stray/report.mjs"})
     assert_eq(followed, [String]{"Tools/decoy/fetch.py"})
-    loop path in [dir, decoy, bare] -> files.remove_all(path) ?? ()
+    loop path in [dir, decoy, bare] -> files.remove_all(path) !! ()
 }

@@ -30,8 +30,8 @@ contracts, generated collection/module indexes, and non-obvious invariants.
   only the Core declarations reachable from the program; `jet check Core` checks
   all of `Core/` including uncalled functions and Core's own lints.
 - **Errors and optional values:** Fallible APIs return typed `#Error` results
-  (`T E!`). Use `??` for fallback or error propagation and `?` / `Option` for
-  absence; never use sentinel return values (`-1`, empty string) for failure.
+  (`T E!`). Use `!` to pass a failure up and `!!` to recover it, and `?` /
+  `??` / `Option` for absence; never use sentinel return values (`-1`, empty string) for failure.
 - **Byte streams:** Streaming readers/writers implement the shared `Reader` and
   `Writer` contracts (`Core/IO/`) so codecs, compression, TLS, and files compose
   without buffering whole payloads into memory.

@@ -162,10 +162,10 @@ witness_class: fn(result_class: String) -> String Never! {
 build_manifest: fn(inputs: Inputs) -> Manifest Err! {
     core: parse_core(inputs.core_sources)
     if core.errors.len() > 0 -> return Err("Core sources do not parse: {core.errors.join("; ")}")
-    specials: parse_special_routes(inputs.specials_text) ?? return Err(err)
+    specials: parse_special_routes(inputs.specials_text) !! return Err(err)
     facts: surface(core, specials, inputs.special_files, inputs.route_files)
     if facts.errors.len() > 0 -> return Err(facts.errors.join("; "))
-    exclusions: parse_exclusions(inputs.exclusions_text) ?? return Err(err)
+    exclusions: parse_exclusions(inputs.exclusions_text) !! return Err(err)
     ^row_index: [String:Int]{}
     loop (index, row) in facts.rows -> row_index[row.id.copy()] = index
     ^excluded: [String:Int]{}
@@ -490,7 +490,7 @@ relation_row_dyn: fn(row: ManifestRow, snapshot: Snapshot) -> Dyn Never! {
 // Seal an object: its content_digest is the SHA-256 of its canonical JSON
 // without that member, the rule `jet inspect claims` checks.
 sealed: fn(entries: [String:Dyn]) -> Dyn Err! {
-    unsealed: json.canonical(Dyn.Object(entries.copy())) ?? return Err("cannot render canonical JSON: {err}")
+    unsealed: json.canonical(Dyn.Object(entries.copy())) !! return Err("cannot render canonical JSON: {err}")
     ^out: entries.copy()
     out["content_digest"] = Dyn.Text(digest(unsealed))
     Ok(Dyn.Object(out))
@@ -546,7 +546,7 @@ relation_dyn: fn(manifest: Manifest) -> Dyn Err! {
             "schema_version": Dyn.Int(1),
             "source_snapshot_hash": Dyn.Text(manifest.snapshot.hash.copy()),
         },
-    )?
+    )!
 }
 
 count_where: fn(manifest: Manifest, field: String, value: String) -> Int Never! {
@@ -595,7 +595,7 @@ manifest_dyn: fn(manifest: Manifest) -> Dyn Err! {
     loop file in manifest.snapshot.files {
         files.push(Dyn.Object([String:Dyn]{"path": Dyn.Text(file.path.copy()), "sha256": Dyn.Text(file.sha256.copy())}))
     }
-    relation: relation_dyn(manifest) ?? return Err(err)
+    relation: relation_dyn(manifest) !! return Err(err)
     row_total: manifest.rows.len()
     file_total: manifest.snapshot.files.len()
     sealed(
@@ -625,18 +625,18 @@ manifest_dyn: fn(manifest: Manifest) -> Dyn Err! {
                 },
             ),
         },
-    )?
+    )!
 }
 
 // Canonical JSON plus a final newline: the exact bytes `--write` stores.
 render_manifest: fn(manifest: Manifest) -> String Err! {
-    tree: manifest_dyn(manifest) ?? return Err(err)
-    text: json.canonical(tree) ?? return Err("cannot render canonical JSON: {err}")
+    tree: manifest_dyn(manifest) !! return Err(err)
+    text: json.canonical(tree) !! return Err("cannot render canonical JSON: {err}")
     Ok("{text}\n")
 }
 
 dyn_text: fn(tree: Dyn, pointer: String) -> String Never! {
-    value: json.pointer(tree, pointer) ?? return ""
+    value: json.pointer(tree, pointer) !! return ""
     if value == .Text(text) -> return text.copy()
     ""
 }
@@ -647,7 +647,7 @@ dyn_text: fn(tree: Dyn, pointer: String) -> String Never! {
 // bytes means the stored manifest was edited by hand.
 check_manifest_text: fn(stored: String, fresh: Manifest, fresh_text: String) -> [String] Never! {
     if stored == fresh_text -> return [String]{}
-    tree: json.parse(stored) ?? return [String]{"stored manifest is not JSON: {err}"}
+    tree: json.parse(stored) !! return [String]{"stored manifest is not JSON: {err}"}
     ^errors: [String]{}
     stored_hash: dyn_text(tree, "/source_snapshot/hash")
     if stored_hash != fresh.snapshot.hash {
@@ -658,7 +658,7 @@ check_manifest_text: fn(stored: String, fresh: Manifest, fresh_text: String) -> 
         }
         return errors
     }
-    stored_rows: json.pointer(tree, "/rows") ?? Dyn.Null
+    stored_rows: json.pointer(tree, "/rows") !! Dyn.Null
     if stored_rows == .Array(items) {
         if items.len() != fresh.rows.len() {
             errors.push("stored manifest has {items.len()} rows; the tree has {fresh.rows.len()}")

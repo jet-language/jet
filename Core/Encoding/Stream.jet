@@ -61,7 +61,7 @@ priv __ReserveFailure: enum {
 }
 
 reserve: fn<T>(allocation: ^AllocationBudget, values: ^[T], additional: Int) -> Bool Never! {
-    __reserve_checked<T>(^allocation, ^values, additional) ?? return false
+    __reserve_checked<T>(^allocation, ^values, additional) !! return false
     true
 }
 
@@ -336,7 +336,7 @@ JSONPull: struct<R: Reader> {
             // A Reader may grow the buffer past its reserve (FileReader keeps
             // its error words there); the growth is charged like any other.
             capacity: mem.__list_capacity<U8>(self.buffer)
-            count: self.input.read_into(^self.buffer, self.limits.buffer_bytes) ?? return Err(io_error(self.offset, self.line, self.column, io_cause(err)))
+            count: self.input.read_into(^self.buffer, self.limits.buffer_bytes) !! return Err(io_error(self.offset, self.line, self.column, io_cause(err)))
             grown: mem.__list_capacity<U8>(self.buffer) - capacity
             if grown > 0 && !self.allocation.charge(grown) {
                 return Err(self.item_error("read buffer"))
@@ -348,7 +348,7 @@ JSONPull: struct<R: Reader> {
 
     consume: fn(^self) -[IO, Time.Wait]> U8? EncodingError! {
         if self.buffered == self.buffer.len() {
-            next_byte: self.fill()?
+            next_byte: self.fill()!
             if next_byte == None -> return Ok(None)
         }
         byte: self.buffer[self.buffered]
@@ -368,7 +368,7 @@ JSONPull: struct<R: Reader> {
     skip_ws: fn(^self) -[IO, Time.Wait]> EncodingError! {
         loop {
             if self.buffered == self.buffer.len() {
-                next_byte: self.fill()?
+                next_byte: self.fill()!
                 if next_byte == None {
                     return
                 }
@@ -377,12 +377,12 @@ JSONPull: struct<R: Reader> {
             if byte != (U8{32}) && byte != (U8{9}) && (self.record_mode || (byte != (U8{10}) && byte != (U8{13}))) {
                 return
             }
-            _: self.consume()?
+            _: self.consume()!
         }
     }
 
     expect: fn(^self, want: U8, context: String) -[IO, Time.Wait]> EncodingError! {
-        byte: self.consume()?
+        byte: self.consume()!
         if byte == .Val(got) {
             if got == want {
                 return
@@ -411,7 +411,7 @@ JSONPull: struct<R: Reader> {
     hex4: fn(^self) -[IO, Time.Wait]> Int EncodingError! {
         ^value: 0
         loop _ in 0..<4 {
-            byte: self.consume()?
+            byte: self.consume()!
             if byte == None -> return Err(self.error(.Truncated, "incomplete Unicode escape"))
             got: byte
             digit: encoding.hex_value(got) ?? return Err(stream_error(.Syntax, self.offset - 1, self.line, self.column - 1, "Unicode escape contains a non-hex digit"))
@@ -440,7 +440,7 @@ JSONPull: struct<R: Reader> {
             self.total += count + 1
             self.offset += count + 1
             self.column += count + 1
-            text: String.from_bytes(self.buffer[start..<at]) ?? {
+            text: String.from_bytes(self.buffer[start..<at]) !! {
                 self.allocation.release(count)
                 return Err(self.error(.Syntax, "JSON string is not valid UTF-8"))
             }
@@ -448,12 +448,12 @@ JSONPull: struct<R: Reader> {
             return Ok(text)
         }
         ^bytes: [U8]{}
-        self.read_string_bytes(^bytes) ?? {
+        self.read_string_bytes(^bytes) !! {
             self.allocation.release(mem.__list_capacity<U8>(bytes))
             return Err(err)
         }
         capacity: mem.__list_capacity<U8>(bytes)
-        rt.utf8_validate(bytes) ?? {
+        rt.utf8_validate(bytes) !! {
             self.allocation.release(capacity)
             return Err(self.error(.Syntax, "JSON string is not valid UTF-8"))
         }
@@ -505,8 +505,8 @@ JSONPull: struct<R: Reader> {
 
     read_string_bytes: fn(^self, bytes: ^[U8]) -[IO, Time.Wait]> EncodingError! {
         loop {
-            self.take_plain(^bytes)?
-            byte: self.consume()?
+            self.take_plain(^bytes)!
+            byte: self.consume()!
             if byte == None -> return Err(self.error(.Truncated, "unterminated JSON string"))
             got: byte
             if got == (U8{34}) {
@@ -516,24 +516,24 @@ JSONPull: struct<R: Reader> {
                 return Err(stream_error(.Syntax, self.offset - 1, self.line, self.column - 1, "unescaped control byte in JSON string"))
             }
             if got != (U8{92}) {
-                self.append(^bytes, got, "string")?
+                self.append(^bytes, got, "string")!
                 skip
             }
-            escaped: self.consume()?
+            escaped: self.consume()!
             if escaped == None -> return Err(self.error(.Truncated, "incomplete JSON escape"))
             esc: escaped
             if esc == (U8{34}) || esc == (U8{92}) || esc == (U8{47}) {
-                self.append(^bytes, esc, "string")?
-            } else if esc == (U8{98}) { self.append(^bytes, U8{8}, "string")? } else if esc == (U8{102}) {
-                self.append(^bytes, U8{12}, "string")?
-            } else if esc == (U8{110}) { self.append(^bytes, U8{10}, "string")? } else if esc == (U8{114}) {
-                self.append(^bytes, U8{13}, "string")?
-            } else if esc == (U8{116}) { self.append(^bytes, U8{9}, "string")? } else if esc == (U8{117}) {
-                ^cp: self.hex4()?
+                self.append(^bytes, esc, "string")!
+            } else if esc == (U8{98}) { self.append(^bytes, U8{8}, "string")! } else if esc == (U8{102}) {
+                self.append(^bytes, U8{12}, "string")!
+            } else if esc == (U8{110}) { self.append(^bytes, U8{10}, "string")! } else if esc == (U8{114}) {
+                self.append(^bytes, U8{13}, "string")!
+            } else if esc == (U8{116}) { self.append(^bytes, U8{9}, "string")! } else if esc == (U8{117}) {
+                ^cp: self.hex4()!
                 if cp >= 55296 && cp <= 56319 {
-                    self.expect(U8{92}, "a low-surrogate escape")?
-                    self.expect(U8{117}, "a low-surrogate escape")?
-                    low: self.hex4()?
+                    self.expect(U8{92}, "a low-surrogate escape")!
+                    self.expect(U8{117}, "a low-surrogate escape")!
+                    low: self.hex4()!
                     if low < 56320 || low > 57343 {
                         return Err(stream_error(.Syntax, self.offset - 4, self.line, self.column - 4, "high surrogate is not followed by a low surrogate"))
                     }
@@ -541,18 +541,18 @@ JSONPull: struct<R: Reader> {
                 } else if cp >= 56320 && cp <= 57343 {
                     return Err(stream_error(.Syntax, self.offset - 4, self.line, self.column - 4, "unpaired low surrogate"))
                 }
-                if cp < 128 -> self.append(^bytes, U8{cp}, "string")? else if cp < 2048 {
-                    self.append(^bytes, U8{(192) | cp >> 6}, "string")?
-                    self.append(^bytes, U8{(128) | cp & 63}, "string")?
+                if cp < 128 -> self.append(^bytes, U8{cp}, "string")! else if cp < 2048 {
+                    self.append(^bytes, U8{(192) | cp >> 6}, "string")!
+                    self.append(^bytes, U8{(128) | cp & 63}, "string")!
                 } else if cp < 65536 {
-                    self.append(^bytes, U8{(224) | cp >> 12}, "string")?
-                    self.append(^bytes, U8{(128) | (cp >> 6) & 63}, "string")?
-                    self.append(^bytes, U8{(128) | cp & 63}, "string")?
+                    self.append(^bytes, U8{(224) | cp >> 12}, "string")!
+                    self.append(^bytes, U8{(128) | (cp >> 6) & 63}, "string")!
+                    self.append(^bytes, U8{(128) | cp & 63}, "string")!
                 } else {
-                    self.append(^bytes, U8{(240) | cp >> 18}, "string")?
-                    self.append(^bytes, U8{(128) | (cp >> 12) & 63}, "string")?
-                    self.append(^bytes, U8{(128) | (cp >> 6) & 63}, "string")?
-                    self.append(^bytes, U8{(128) | cp & 63}, "string")?
+                    self.append(^bytes, U8{(240) | cp >> 18}, "string")!
+                    self.append(^bytes, U8{(128) | (cp >> 12) & 63}, "string")!
+                    self.append(^bytes, U8{(128) | (cp >> 6) & 63}, "string")!
+                    self.append(^bytes, U8{(128) | cp & 63}, "string")!
                 }
             } else {
                 return Err(stream_error(.Syntax, self.offset - 1, self.line, self.column - 1, "unknown JSON escape"))
@@ -598,7 +598,7 @@ JSONPull: struct<R: Reader> {
 
     number: fn(^self, first: U8) -[IO, Time.Wait]> DataEvent EncodingError! {
         ^bytes: [U8]{}
-        self.number_bytes(^bytes, first) ?? {
+        self.number_bytes(^bytes, first) !! {
             self.allocation.release(mem.__list_capacity<U8>(bytes))
             return Err(err)
         }
@@ -608,7 +608,7 @@ JSONPull: struct<R: Reader> {
             return Err(stream_error(.Syntax, start, self.line, self.column, "invalid JSON number"))
         }
         capacity: mem.__list_capacity<U8>(bytes)
-        rt.utf8_validate(bytes) ?? {
+        rt.utf8_validate(bytes) !! {
             self.allocation.release(capacity)
             return Err(stream_error(.Syntax, start, self.line, self.column, "JSON number is not valid UTF-8"))
         }
@@ -626,7 +626,7 @@ JSONPull: struct<R: Reader> {
             self.allocation.release(capacity)
             return Ok(DataEvent.Int(value))
         }
-        value: Float.parse(text) ?? {
+        value: Float.parse(text) !! {
             self.allocation.release(capacity)
             return Err(stream_error(.Unsupported, start, self.line, self.column, "JSON number is outside the Dyn numeric range"))
         }
@@ -638,9 +638,9 @@ JSONPull: struct<R: Reader> {
     }
 
     number_bytes: fn(^self, bytes: ^[U8], first: U8) -[IO, Time.Wait]> EncodingError! {
-        self.append(^bytes, first, "number")?
+        self.append(^bytes, first, "number")!
         loop {
-            byte: self.fill()?
+            byte: self.fill()!
             if byte == None {
                 return
             }
@@ -649,13 +649,13 @@ JSONPull: struct<R: Reader> {
             if !((n >= 48 && n <= 57) || n == 45 || n == 43 || n == 46 || n == 101 || n == 69) {
                 return
             }
-            self.append(^bytes, got, "number")?
-            _: self.consume()?
+            self.append(^bytes, got, "number")!
+            _: self.consume()!
         }
     }
 
     literal: fn(^self, tail: [U8#4], count: Int, value: DataEvent) -[IO, Time.Wait]> DataEvent EncodingError! {
-        loop i in 0..<count -> self.expect(tail[i], "JSON literal")?
+        loop i in 0..<count -> self.expect(tail[i], "JSON literal")!
         Ok(value)
     }
 
@@ -672,19 +672,19 @@ JSONPull: struct<R: Reader> {
     }
 
     parse_value: fn(^self) -[IO, Time.Wait]> DataEvent EncodingError! {
-        self.skip_ws()?
-        first: self.consume()?
+        self.skip_ws()!
+        first: self.consume()!
         if first == None -> return Err(self.error(.Truncated, "expected a JSON value"))
         byte: first
-        if byte == (U8{110}) -> return self.literal([U8#4]{117, 108, 108, 0}, 3, DataEvent.Null)?
+        if byte == (U8{110}) -> return self.literal([U8#4]{117, 108, 108, 0}, 3, DataEvent.Null)!
         if byte == (U8{116}) {
-            return self.literal([U8#4]{114, 117, 101, 0}, 3, DataEvent.Bool(true))?
+            return self.literal([U8#4]{114, 117, 101, 0}, 3, DataEvent.Bool(true))!
         }
         if byte == (U8{102}) {
-            return self.literal([U8#4]{97, 108, 115, 101}, 4, DataEvent.Bool(false))?
+            return self.literal([U8#4]{97, 108, 115, 101}, 4, DataEvent.Bool(false))!
         }
         if byte == (U8{34}) {
-            text: self.read_string()?
+            text: self.read_string()!
             return Ok(DataEvent.Text(text))
         }
         if byte == (U8{91}) || byte == (U8{123}) {
@@ -692,10 +692,10 @@ JSONPull: struct<R: Reader> {
                 return Err(stream_error(.Limit, self.offset - 1, self.line, self.column - 1, "max_depth {self.limits.max_depth} exceeded"))
             }
             if byte == (U8{91}) {
-                self.push_frame(.ArrayValueOrEnd{first: true, index: U64{0}})?
+                self.push_frame(.ArrayValueOrEnd{first: true, index: U64{0}})!
                 return Ok(DataEvent.ArrayStart)
             }
-            self.push_frame(.ObjectKeyOrEnd(true))?
+            self.push_frame(.ObjectKeyOrEnd(true))!
             self.seen_starts.push(self.seen_keys.len())
             return Ok(DataEvent.ObjectStart)
         }
@@ -703,7 +703,7 @@ JSONPull: struct<R: Reader> {
             if !self.typed_numbers && self.small_int(byte) == .Val(value) {
                 return Ok(DataEvent.Int(value))
             }
-            return self.number(byte)?
+            return self.number(byte)!
         }
         return Err(stream_error(.Syntax, self.offset - 1, self.line, self.column - 1, "unexpected byte {debug_byte(byte)} while reading a JSON value"))
     }
@@ -711,29 +711,29 @@ JSONPull: struct<R: Reader> {
     next_inner: fn(^self) -[IO, Time.Wait]> DataEvent? EncodingError! {
         if self.eof -> return Ok(None)
         loop {
-            self.skip_ws()?
+            self.skip_ws()!
             count: self.frames.len()
             if count == 0 {
                 if !self.root_started {
                     self.root_started = true
-                    value: self.parse_value()?
+                    value: self.parse_value()!
                     return Ok(Val(value))
                 }
-                byte: self.fill()?
+                byte: self.fill()!
                 if byte == None {
                     self.eof = true
                     return Ok(None)
                 }
                 if self.record_mode {
                     if byte == (Val(U8{13})) {
-                        _: self.consume()?
-                        if self.fill()? != (Val(U8{10})) {
+                        _: self.consume()!
+                        if self.fill()! != (Val(U8{10})) {
                             return Err(stream_error(.Syntax, self.offset - 1, self.line, self.column - 1, "JSONL records use LF or CRLF; bare CR is not a record ending"))
                         }
                     } else if byte != (Val(U8{10})) {
                         return Err(self.error(.Syntax, "trailing input after JSONL record value"))
                     }
-                    _: self.consume()?
+                    _: self.consume()!
                     self.root_started = false
                     return Ok(None)
                 }
@@ -742,12 +742,12 @@ JSONPull: struct<R: Reader> {
             frame: self.frames[count - 1]
             if frame == {
                 .ArrayValueOrEnd(first, index) -> {
-                    byte: self.fill()?
+                    byte: self.fill()!
                     if byte == (Val(U8{93})) {
                         if !first {
                             return Err(self.error(.Syntax, "expected a JSON value after `,`"))
                         }
-                        _: self.consume()?
+                        _: self.consume()!
                         _: self.frames.pop()
                         return Ok(Val(DataEvent.ArrayEnd))
                     }
@@ -755,16 +755,16 @@ JSONPull: struct<R: Reader> {
                         return Err(self.error(.Truncated, "unterminated JSON array"))
                     }
                     self.frames[count - 1] = .ArrayCommaOrEnd(index)
-                    event: self.parse_value()?
+                    event: self.parse_value()!
                     return Ok(Val(event))
                 }
                 .ArrayCommaOrEnd(index) -> {
-                    byte: self.fill()?
+                    byte: self.fill()!
                     if byte == (Val(U8{44})) {
-                        _: self.consume()?
+                        _: self.consume()!
                         self.frames[count - 1] = .ArrayValueOrEnd{first: false, index: index + U64{1}}
                     } else if byte == (Val(U8{93})) {
-                        _: self.consume()?
+                        _: self.consume()!
                         _: self.frames.pop()
                         return Ok(Val(DataEvent.ArrayEnd))
                     } else {
@@ -775,12 +775,12 @@ JSONPull: struct<R: Reader> {
                     }
                 }
                 .ObjectKeyOrEnd(first) -> {
-                    byte: self.fill()?
+                    byte: self.fill()!
                     if byte == (Val(U8{125})) {
                         if !first {
                             return Err(self.error(.Syntax, "expected an object key after `,`"))
                         }
-                        _: self.consume()?
+                        _: self.consume()!
                         _: self.frames.pop()
                         self.close_seen()
                         return Ok(Val(DataEvent.ObjectEnd))
@@ -793,8 +793,8 @@ JSONPull: struct<R: Reader> {
                     }
                     line: self.line
                     column: self.column
-                    _: self.consume()?
-                    key: self.read_string()?
+                    _: self.consume()!
+                    key: self.read_string()!
                     start: self.seen_starts[self.seen_starts.len() - 1]
                     if self.allow_duplicates -> self.drop_keys(start) else {
                         loop index in start..<self.seen_keys.len() {
@@ -816,17 +816,17 @@ JSONPull: struct<R: Reader> {
                 }
                 .ObjectColonValue -> {
                     self.frames[count - 1] = .ObjectCommaOrEnd
-                    self.expect(U8{58}, "`:` after object key")?
-                    event: self.parse_value()?
+                    self.expect(U8{58}, "`:` after object key")!
+                    event: self.parse_value()!
                     return Ok(Val(event))
                 }
                 .ObjectCommaOrEnd -> {
-                    byte: self.fill()?
+                    byte: self.fill()!
                     if byte == (Val(U8{44})) {
-                        _: self.consume()?
+                        _: self.consume()!
                         self.frames[count - 1] = .ObjectKeyOrEnd(false)
                     } else if byte == (Val(U8{125})) {
-                        _: self.consume()?
+                        _: self.consume()!
                         _: self.frames.pop()
                         self.close_seen()
                         return Ok(Val(DataEvent.ObjectEnd))
@@ -849,7 +849,7 @@ JSONPull: struct<R: Reader> {
     }
 
     fold_text: fn(^self, value: ^^String, heap: ^FoldBudget) -> String EncodingError! {
-        self.fold_charge(value.count_bytes(), ^heap)?
+        self.fold_charge(value.count_bytes(), ^heap)!
         #Unsafe("transfer already validated UTF-8 storage to inspect its actual owned capacity") {
             bytes: value.bytes()
             capacity: mem.__list_capacity<U8>(bytes)
@@ -862,51 +862,51 @@ JSONPull: struct<R: Reader> {
     fold: fn(^self, event: ^^DataEvent, heap: ^FoldBudget) -[IO, Time.Wait]> Dyn EncodingError! {
         #Unsafe("the private numeric event is projected only into the matching typed tree carrier") {
             if event == .Number(value) {
-                text: self.fold_text(value, ^heap)?
+                text: self.fold_text(value, ^heap)!
                 return Ok(Dyn.Number(text))
             }
         }
         if event == {
             .Null -> {
-                self.fold_charge(1, ^heap)?
+                self.fold_charge(1, ^heap)!
                 return Ok(Dyn.Null)
             }
             .Bool(value) -> {
-                self.fold_charge(1, ^heap)?
+                self.fold_charge(1, ^heap)!
                 return Ok(Dyn.Bool(value))
             }
             .Int(value) -> {
-                self.fold_charge(8, ^heap)?
+                self.fold_charge(8, ^heap)!
                 return Ok(Dyn.Int(value))
             }
             .Float(value) -> {
-                self.fold_charge(8, ^heap)?
+                self.fold_charge(8, ^heap)!
                 return Ok(Dyn.Float(value))
             }
             .Text(value) -> {
-                text: self.fold_text(value, ^heap)?
+                text: self.fold_text(value, ^heap)!
                 return Ok(Dyn.Text(text))
             }
             .ArrayStart -> {
-                self.fold_charge(1, ^heap)?
+                self.fold_charge(1, ^heap)!
                 ^values: [Dyn]{}
                 loop {
-                    child: self.next()?
+                    child: self.next()!
                     if child == None {
                         return Err(self.error(.Truncated, "unterminated JSON array"))
                     }
                     item: child
                     if item == .ArrayEnd -> return Ok(Dyn.Array(values))
-                    value: self.fold(item, ^heap)?
-                    fold_reserve<Dyn, R>(^self, ^values, ^heap)?
+                    value: self.fold(item, ^heap)!
+                    fold_reserve<Dyn, R>(^self, ^values, ^heap)!
                     values.push(value)
                 }
             }
             .ObjectStart -> {
-                self.fold_charge(1, ^heap)?
+                self.fold_charge(1, ^heap)!
                 ^entries: [{key: String, value: Dyn}]{}
                 loop {
-                    child: self.next()?
+                    child: self.next()!
                     if child == None {
                         return Err(self.error(.Truncated, "unterminated JSON object"))
                     }
@@ -918,13 +918,13 @@ JSONPull: struct<R: Reader> {
                                 return Err(self.error(.Syntax, "duplicate object key `{key}`"))
                             }
                         }
-                        owned_key: self.fold_text(key, ^heap)?
-                        first: self.next()?
+                        owned_key: self.fold_text(key, ^heap)!
+                        first: self.next()!
                         if first == None {
                             return Err(self.error(.Truncated, "object key has no value"))
                         }
-                        value: self.fold(first, ^heap)?
-                        fold_reserve<{key: String, value: Dyn}, R>(^self, ^entries, ^heap)?
+                        value: self.fold(first, ^heap)!
+                        fold_reserve<{key: String, value: Dyn}, R>(^self, ^entries, ^heap)!
                         entries.push({key: owned_key, value: value})
                     } else { return Err(self.error(.State, "expected an object key")) }
                 }
@@ -948,7 +948,7 @@ fold_reserve: fn<T, R: Reader>(parser: ^JSONPull<R>, values: ^[T], heap: ^FoldBu
 }
 
 json_reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits, allow_duplicates: Bool) -> JSONPull<R> EncodingError! {
-    validate_limits(limits)?
+    validate_limits(limits)!
     Ok(JSONPull<R>{input: input, limits: limits, total: 0, offset: 0, line: 1, column: 1, buffer: [U8]{}, buffered: 0, frames: [ReadFrame]{}, root_started: false, eof: false, record_mode: false, typed_numbers: false, terminal: None, allocation: budget(limits), output_heap: 0, allow_duplicates: allow_duplicates, seen_keys: [String]{}, seen_places: [Int]{}, seen_starts: [Int]{}})
 }
 
@@ -985,7 +985,7 @@ debug_byte: fn(byte: U8) -> String Never! {
         bytes.push(U8{(192) | (n >> 6)})
         bytes.push(U8{(128) | (n & 63)})
     }
-    shown: (String.from_bytes(bytes) ?? "").debug()
+    shown: (String.from_bytes(bytes) !! "").debug()
     "'{shown.slice(1, shown.len() - 1)}'"
 }
 
@@ -1031,7 +1031,7 @@ jcs_number: fn(value: Float) -> String Never! {
     if decimal < 0 -> decimal = digits.len()
     ^exponent: 0
     if exponent_bytes.len() > 0 {
-        exponent = Int.parse(String.from_bytes(exponent_bytes) ?? "0") ?? 0
+        exponent = Int.parse(String.from_bytes(exponent_bytes) !! "0") !! 0
     }
     ^leading: 0
     loop leading < digits.len() && digits[leading] == (U8{48}) -> leading += 1
@@ -1053,13 +1053,13 @@ jcs_number: fn(value: Float) -> String Never! {
             out.push(U8{46})
             loop i in n..<k -> out.push(significant[i])
         }
-        return String.from_bytes(out) ?? ""
+        return String.from_bytes(out) !! ""
     }
     if n > -6 && n <= 0 {
         write_ascii(^out, "0.")
         loop _ in 0..<(0 - n) -> out.push(U8{48})
         loop b in significant -> out.push(b)
-        return String.from_bytes(out) ?? ""
+        return String.from_bytes(out) !! ""
     }
     out.push(significant[0])
     if k > 1 {
@@ -1070,7 +1070,7 @@ jcs_number: fn(value: Float) -> String Never! {
     e: n - 1
     if e >= 0 -> out.push(U8{43})
     write_ascii(^out, "{e}")
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // Float display gives shortest round-trip digits but may round an exact tie
@@ -1097,7 +1097,7 @@ jcs_shortest: fn(magnitude: Float) -> String Never! {
         if replacement < 0 || replacement > 9 -> skip
         ^candidate: bytes.copy()
         candidate[index] = checked(U8{48 + replacement}) ?? panic("ASCII digit")
-        text: String.from_bytes(candidate) ?? panic("ASCII float candidate")
+        text: String.from_bytes(candidate) !! panic("ASCII float candidate")
         if Float.parse(text) == .Ok(parsed) && math.to_bits(parsed) == bits -> candidates.push(text)
     }
     if candidates.len() == 0 -> return shortest
@@ -1148,7 +1148,7 @@ jcs_distance: fn(text: String, significand: Int, power: Int) -> Int Never! {
     }
     ^exponent: 0
     if exponent_bytes.len() > 0 {
-        exponent = Int.parse(String.from_bytes(exponent_bytes) ?? "0") ?? 0
+        exponent = Int.parse(String.from_bytes(exponent_bytes) !! "0") !! 0
     }
     decimal_power: exponent - fraction_digits
     ^left: digits
@@ -1247,7 +1247,7 @@ sort_by_units: fn(units: [[Int]]) -> [Int] Never! {
 
 // `bytes` as text: the validated copy, or the UTF-8 error's message.
 text_from_bytes: fn(bytes: ^^[U8]) -> String EncodingError! {
-    text: String.from_bytes(bytes) ?? return Err(stream_error(.Syntax, 0, 1, 1, err.message))
+    text: String.from_bytes(bytes) !! return Err(stream_error(.Syntax, 0, 1, 1, err.message))
     Ok(text)
 }
 
@@ -1314,35 +1314,35 @@ JSONPush: struct<W: Writer> {
     }
 
     write_bytes: fn(^self, bytes: View<U8>) -[IO]> EncodingError! {
-        self.ensure_total(bytes.len())?
+        self.ensure_total(bytes.len())!
         self.out.clear()
         loop byte in bytes -> self.out.push(byte)
-        self.output.write_bytes(self.out) ?? return Err(io_error(self.total, 1, self.total + 1, io_cause(err)))
+        self.output.write_bytes(self.out) !! return Err(io_error(self.total, 1, self.total + 1, io_cause(err)))
         self.total += bytes.len()
     }
 
     write_byte: fn(^self, value: U8) -[IO]> EncodingError! {
         buffer: [U8#1]{value}
         window: buffer[0..<1]
-        self.write_bytes(window)?
+        self.write_bytes(window)!
     }
 
     write_literal: fn(^self, bytes: [U8#5], count: Int) -[IO]> EncodingError! {
         window: bytes[0..<count]
-        self.write_bytes(window)?
+        self.write_bytes(window)!
     }
 
     canonical_byte: fn(^self, value: U8) -[IO]> EncodingError! {
         buffer: [U8#1]{value}
         window: buffer[0..<1]
-        self.canonical_emit(window)?
+        self.canonical_emit(window)!
     }
 
     write_text: fn(^self, text: String) -[IO]> EncodingError! {
-        self.ensure_total(text.count_bytes())?
+        self.ensure_total(text.count_bytes())!
         self.out.clear()
         loop i in 0..<text.count_bytes() -> self.out.push(byte_at(text, i))
-        self.output.write_bytes(self.out) ?? return Err(io_error(self.total, 1, self.total + 1, io_cause(err)))
+        self.output.write_bytes(self.out) !! return Err(io_error(self.total, 1, self.total + 1, io_cause(err)))
         self.total += text.count_bytes()
     }
 
@@ -1371,17 +1371,17 @@ JSONPush: struct<W: Writer> {
     }
 
     write_quoted: fn(^self, text: String) -[IO]> EncodingError! {
-        _: self.quoted_len(text)?
-        self.write_byte(U8{34})?
+        _: self.quoted_len(text)!
+        self.write_byte(U8{34})!
         ^i: 0
         loop i < text.count_bytes() {
             ^scratch: [U8#6]{0, 0, 0, 0, 0, 0}
             count: escaped_unit(text, i, ^scratch)
             window: scratch[0..<count]
-            self.write_bytes(window)?
+            self.write_bytes(window)!
             i += scalar_width(byte_at(text, i))
         }
-        self.write_byte(U8{34})?
+        self.write_byte(U8{34})!
     }
 
     value_prefix_len: fn(self) -> Int EncodingError! {
@@ -1409,7 +1409,7 @@ JSONPush: struct<W: Writer> {
         at: self.frames.len() - 1
         if self.frames[at] == {
             .Array(first) -> {
-                if !first -> self.write_byte(U8{44})?
+                if !first -> self.write_byte(U8{44})!
                 self.frames[at] = .Array(false)
             }
             .ObjectValue -> self.frames[at] = .ObjectKey(false)
@@ -1420,13 +1420,13 @@ JSONPush: struct<W: Writer> {
     write: fn(^self, event: ^^DataEvent) -[IO]> EncodingError! {
         if self.terminal == .Val(error) -> return Err(error)
         if self.canonical {
-            self.write_canonical(event) ?? {
+            self.write_canonical(event) !! {
                 self.discard()
                 self.terminal = Val(err)
                 return Err(err)
             }
         } else {
-            self.write_normal(event) ?? {
+            self.write_normal(event) !! {
                 self.discard()
                 self.terminal = Val(err)
                 return Err(err)
@@ -1446,11 +1446,11 @@ JSONPush: struct<W: Writer> {
                 if self.frames[at] == .ObjectKey(is_first) -> first = is_first else {
                     return Err(self.state_error("Key is only valid while an object expects a key"))
                 }
-                inner: self.quoted_len(key)?
-                self.ensure_total(inner + 3 + if first -> 0 else -> 1)?
-                if !first -> self.write_byte(U8{44})?
-                self.write_quoted(key)?
-                self.write_byte(U8{58})?
+                inner: self.quoted_len(key)!
+                self.ensure_total(inner + 3 + if first -> 0 else -> 1)!
+                if !first -> self.write_byte(U8{44})!
+                self.write_quoted(key)!
+                self.write_byte(U8{58})!
                 self.frames[at] = .ObjectValue
                 return
             }
@@ -1462,7 +1462,7 @@ JSONPush: struct<W: Writer> {
                     .Array(_) -> {}
                     .ObjectKey(_) | .ObjectValue -> return Err(self.state_error("ArrayEnd does not match an open array"))
                 }
-                self.write_byte(U8{93})?
+                self.write_byte(U8{93})!
                 _: self.frames.pop()
                 return
             }
@@ -1477,7 +1477,7 @@ JSONPush: struct<W: Writer> {
                     .ObjectKey(_) -> {}
                     .Array(_) | .ObjectValue -> return Err(self.state_error("ObjectEnd does not match an open object"))
                 }
-                self.write_byte(U8{125})?
+                self.write_byte(U8{125})!
                 _: self.frames.pop()
                 return
             }
@@ -1499,7 +1499,7 @@ JSONPush: struct<W: Writer> {
                 payload = wire_float(value)
                 size = payload.count_bytes()
             }
-            .Text(value) -> size = self.quoted_len(value)? + 2
+            .Text(value) -> size = self.quoted_len(value)! + 2
             .ArrayStart | .ObjectStart -> {
                 if self.frames.len() >= self.limits.max_depth {
                     return Err(self.error(.Limit, "max_depth {self.limits.max_depth} exceeded"))
@@ -1508,26 +1508,26 @@ JSONPush: struct<W: Writer> {
             }
             .Number(_) | .Bytes(_) | .ArrayEnd | .Key(_) | .ObjectEnd -> return Err(self.error(.Unsupported, "internal JSON carriers cannot be written as DataEvent values"))
         }
-        self.ensure_total(self.value_prefix_len()? + size)?
-        self.before_value()?
+        self.ensure_total(self.value_prefix_len()! + size)!
+        self.before_value()!
         if event == {
-            .Null -> { self.write_literal([U8#5]{110, 117, 108, 108, 0}, 4)? }
+            .Null -> { self.write_literal([U8#5]{110, 117, 108, 108, 0}, 4)! }
             .Bool(value) -> {
-                if value -> self.write_literal([U8#5]{116, 114, 117, 101, 0}, 4)? else {
-                    self.write_literal([U8#5]{102, 97, 108, 115, 101}, 5)?
+                if value -> self.write_literal([U8#5]{116, 114, 117, 101, 0}, 4)! else {
+                    self.write_literal([U8#5]{102, 97, 108, 115, 101}, 5)!
                 }
             }
-            .Text(value) -> { self.write_quoted(value)? }
+            .Text(value) -> { self.write_quoted(value)! }
             .ArrayStart -> {
-                self.write_byte(U8{91})?
+                self.write_byte(U8{91})!
                 self.frames.push(.Array(true))
             }
             .ObjectStart -> {
-                self.write_byte(U8{123})?
+                self.write_byte(U8{123})!
                 self.frames.push(.ObjectKey(true))
             }
             .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .ArrayEnd | .Key(_) | .ObjectEnd -> {
-                self.write_text(payload)?
+                self.write_text(payload)!
             }
         }
     }
@@ -1559,16 +1559,16 @@ JSONPush: struct<W: Writer> {
             }
             capacity: mem.__list_capacity<U8>(self.canonical_frames[at].value)
             growth: if needed > capacity -> needed - capacity else -> 0
-            self.canonical_charge(at, growth)?
+            self.canonical_charge(at, growth)!
             if growth > 0 && !mem.__list_reserve_exact<U8>(^self.canonical_frames[at].value, growth) {
                 return Err(self.error(.Limit, "canonical JSON object allocation failed within configured bounds"))
             }
             loop byte in bytes -> self.canonical_frames[at].value.push(byte)
-        } else { self.write_bytes(bytes)? }
+        } else { self.write_bytes(bytes)! }
     }
 
     canonical_quote: fn(self, text: String) -> [U8] EncodingError! {
-        size: self.quoted_len(text)? + 2
+        size: self.quoted_len(text)! + 2
         ^out: [U8]{}
         if !mem.__list_reserve_exact<U8>(^out, size) {
             return Err(self.error(.Limit, "canonical JSON string allocation failed within configured bounds"))
@@ -1587,7 +1587,7 @@ JSONPush: struct<W: Writer> {
         }
         at: self.canonical_frames.len() - 1
         if !self.canonical_frames[at].is_object {
-            if !self.canonical_frames[at].first -> self.canonical_byte(U8{44})?
+            if !self.canonical_frames[at].first -> self.canonical_byte(U8{44})!
             self.canonical_frames[at].first = false
         } else {
             if self.canonical_frames[at].key == None {
@@ -1611,7 +1611,7 @@ JSONPush: struct<W: Writer> {
         length: self.canonical_frames[at].entries.len()
         growth: if length == capacity -> (if capacity < 1 -> 2 else -> capacity * 2) - capacity else -> 0
         bytes: growth * mem.__type_size<{key: String, value: [U8]}>()
-        self.canonical_charge(at, bytes)?
+        self.canonical_charge(at, bytes)!
         if growth > 0 && !mem.__list_reserve_exact<{key: String, value: [U8]}>(^self.canonical_frames[at].entries, growth) {
             return Err(self.error(.Limit, "canonical JSON entry allocation failed within configured bounds"))
         }
@@ -1645,7 +1645,7 @@ JSONPush: struct<W: Writer> {
         ^size: 2
         ^quoted: [[U8]]{}
         loop i in 0..<frame.entries.len() {
-            text: self.canonical_quote(frame.entries[i].key)?
+            text: self.canonical_quote(frame.entries[i].key)!
             size += (if i > 0 -> 1 else -> 0) + text.len() + 1 + frame.entries[i].value.len()
             quoted.push(text)
         }
@@ -1689,7 +1689,7 @@ JSONPush: struct<W: Writer> {
                         return Err(self.error(.Syntax, "JCS requires unique object keys"))
                     }
                 }
-                self.canonical_charge(at, key.count_bytes())?
+                self.canonical_charge(at, key.count_bytes())!
                 self.canonical_frames[at].key = Val(key)
                 return
             }
@@ -1697,9 +1697,9 @@ JSONPush: struct<W: Writer> {
                 if self.canonical_frames.len() == 0 || self.canonical_frames[self.canonical_frames.len() - 1].is_object {
                     return Err(self.state_error("ArrayEnd does not match an open array"))
                 }
-                self.canonical_byte(U8{93})?
+                self.canonical_byte(U8{93})!
                 _: self.canonical_frames.pop()
-                self.canonical_complete_value()?
+                self.canonical_complete_value()!
                 return
             }
             .ObjectEnd -> {
@@ -1713,10 +1713,10 @@ JSONPush: struct<W: Writer> {
                 if !self.canonical_frames[at].is_object {
                     return Err(self.state_error("ObjectEnd does not match an open object"))
                 }
-                object: self.canonical_render_object()?
+                object: self.canonical_render_object()!
                 window: object[0..<object.len()]
-                self.canonical_emit(window)?
-                self.canonical_complete_value()?
+                self.canonical_emit(window)!
+                self.canonical_complete_value()!
                 return
             }
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .ArrayStart | .ObjectStart -> {}
@@ -1742,29 +1742,29 @@ JSONPush: struct<W: Writer> {
                 number: jcs_number(value)
                 encoded = number.bytes()
             }
-            .Text(value) -> encoded = self.canonical_quote(value)?
+            .Text(value) -> encoded = self.canonical_quote(value)!
             .ArrayStart | .ObjectStart -> {}
             .Bytes(_) -> return Err(self.error(.Unsupported, "JSON cannot encode Bytes; encode bytes as Text explicitly"))
             .Number(_) | .ArrayEnd | .Key(_) | .ObjectEnd -> return Err(self.error(.Unsupported, "internal JSON carriers cannot be written as DataEvent values"))
         }
-        self.canonical_before_value()?
+        self.canonical_before_value()!
         if event == {
             .ArrayStart -> {
-                self.canonical_byte(U8{91})?
+                self.canonical_byte(U8{91})!
                 self.canonical_frames.push(canonical_frame(false))
             }
             .ObjectStart -> self.canonical_frames.push(canonical_frame(true))
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .ArrayEnd | .Key(_) | .ObjectEnd -> {
                 window: encoded[0..<encoded.len()]
-                self.canonical_emit(window)?
-                self.canonical_complete_value()?
+                self.canonical_emit(window)!
+                self.canonical_complete_value()!
             }
         }
     }
 
     flush: fn(^self) -[IO]> EncodingError! {
         if self.terminal == .Val(error) -> return Err(error)
-        self.output.flush() ?? {
+        self.output.flush() !! {
             error: io_error(self.total, 1, self.total + 1, io_cause(err))
             self.discard()
             self.terminal = Val(error)
@@ -1784,7 +1784,7 @@ JSONPush: struct<W: Writer> {
             self.terminal = Val(error)
             return Err(error)
         }
-        self.flush()?
+        self.flush()!
         self.finished = true
     }
 }
@@ -1816,7 +1816,7 @@ escaped_unit: fn(text: String, at: Int, out: ^[U8#6]) -> Int Never! {
 }
 
 json_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits, canonical: Bool) -> JSONPush<W> EncodingError! {
-    validate_limits(limits)?
+    validate_limits(limits)!
     Ok(JSONPush<W>{output: output, out: [U8]{}, limits: limits, frames: [WriteFrame]{}, root_written: false, finished: false, terminal: None, total: 0, canonical: canonical, canonical_frames: [CanonicalFrame]{}, canonical_retained: 0})
 }
 
@@ -1893,7 +1893,7 @@ parse_int64: fn(text: String) -> Int? Never! {
 }
 
 ascii_text: fn(bytes: ^^[U8]) -> String Never! {
-    rt.utf8_validate(bytes) ?? panic("Core ASCII formatter produced invalid UTF-8")
+    rt.utf8_validate(bytes) !! panic("Core ASCII formatter produced invalid UTF-8")
     ^out: ""
     #Unsafe("the shared UTF-8 validator accepted this exact owned formatter buffer") {
         out = rt.bytes_into_text(bytes)
@@ -2019,27 +2019,27 @@ JSONLinesPull: struct<R: Reader> {
 
     next_inner: fn(^self) -[IO, Time.Wait]> Dyn? EncodingError! {
         loop {
-            self.parser.skip_ws()?
-            byte: self.parser.fill()?
+            self.parser.skip_ws()!
+            byte: self.parser.fill()!
             if byte == None -> return Ok(None)
             if byte == (Val(U8{10})) {
-                _: self.parser.consume()?
+                _: self.parser.consume()!
                 skip
             }
             if byte == (Val(U8{13})) {
-                _: self.parser.consume()?
-                if self.parser.fill()? != (Val(U8{10})) {
+                _: self.parser.consume()!
+                if self.parser.fill()! != (Val(U8{10})) {
                     return Err(self.parser.error(.Syntax, "JSONL records use LF or CRLF; bare CR is not a record ending"))
                 }
-                _: self.parser.consume()?
+                _: self.parser.consume()!
                 skip
             }
             break
         }
-        first: self.parser.next()?
+        first: self.parser.next()!
         if first == None -> return Ok(None)
         ^heap: FoldBudget{decoded: 0, tracked: 0}
-        tree: self.parser.fold(first, ^heap) ?? {
+        tree: self.parser.fold(first, ^heap) !! {
             self.parser.allocation.release(heap.tracked)
             return Err(err)
         }
@@ -2061,7 +2061,7 @@ JSONLinesPull: struct<R: Reader> {
 
 jsonl_reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits, typed_numbers: Bool) -> JSONLinesPull<R> EncodingError! {
     // The record fold rejects a repeated key itself while building each record.
-    ^parser: json_reader<R>(input, limits, true) ?? return Err(err)
+    ^parser: json_reader<R>(input, limits, true) !! return Err(err)
     parser.record_mode = true
     parser.typed_numbers = typed_numbers
     Ok(JSONLinesPull<R>{parser: parser, record_index: 0, terminal: None})
@@ -2069,35 +2069,35 @@ jsonl_reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits, typed_numbers: B
 
 write_tree: fn<W: Writer>(writer: ^JSONPush<W>, value: Dyn) -[IO]> EncodingError! {
     if value == {
-        .Null -> { writer.write(DataEvent.Null)? }
-        .Bool(v) -> { writer.write(DataEvent.Bool(v))? }
-        .Int(v) -> { writer.write(DataEvent.Int(v))? }
-        .Float(v) -> { writer.write(DataEvent.Float(v))? }
+        .Null -> { writer.write(DataEvent.Null)! }
+        .Bool(v) -> { writer.write(DataEvent.Bool(v))! }
+        .Int(v) -> { writer.write(DataEvent.Int(v))! }
+        .Float(v) -> { writer.write(DataEvent.Float(v))! }
         .Number(text) -> {
             #Unsafe("retain a validated number lexeme in the private event carrier") {
-                writer.write(DataEvent.Number(text))?
+                writer.write(DataEvent.Number(text))!
             }
         }
         .Bytes(bytes) -> {
             #Unsafe("project the native compiler-private Bytes carrier into its event") {
-                writer.write(DataEvent.Bytes(bytes))?
+                writer.write(DataEvent.Bytes(bytes))!
             }
         }
         // As in JSON event projection: a temporal value is its RFC 3339 text.
-        .DateTime(_) -> { writer.write(DataEvent.Text(value.to_text() ?? ""))? }
-        .Text(v) -> { writer.write(DataEvent.Text(v))? }
+        .DateTime(_) -> { writer.write(DataEvent.Text(value.to_text() ?? ""))! }
+        .Text(v) -> { writer.write(DataEvent.Text(v))! }
         .Array(values) -> {
-            writer.write(DataEvent.ArrayStart)?
-            loop child in values -> write_tree(^writer, child)?
-            writer.write(DataEvent.ArrayEnd)?
+            writer.write(DataEvent.ArrayStart)!
+            loop child in values -> write_tree(^writer, child)!
+            writer.write(DataEvent.ArrayEnd)!
         }
         .Object(_) -> {
-            writer.write(DataEvent.ObjectStart)?
+            writer.write(DataEvent.ObjectStart)!
             loop entry in object_entries(value) {
-                writer.write(DataEvent.Key(entry.key))?
-                write_tree(^writer, entry.value)?
+                writer.write(DataEvent.Key(entry.key))!
+                write_tree(^writer, entry.value)!
             }
-            writer.write(DataEvent.ObjectEnd)?
+            writer.write(DataEvent.ObjectEnd)!
         }
     }
 }
@@ -2131,14 +2131,14 @@ jsonl_tree_size: fn(value: Dyn, depth: Int, limits: EncodingLimits) -> Int Encod
         .Array(items) -> {
             size = 1
             loop index in 0..<items.len() {
-                child: jsonl_tree_size(items[index], depth + 1, limits) ?? return Err(jsonl_under(err, "$[{index}]"))
+                child: jsonl_tree_size(items[index], depth + 1, limits) !! return Err(jsonl_under(err, "$[{index}]"))
                 size += child
             }
         }
         .Object(_) -> {
             size = 1
             loop entry in object_entries(value) {
-                child: jsonl_tree_size(entry.value, depth + 1, limits) ?? return Err(jsonl_under(err, "$[{quote_path(entry.key)}]"))
+                child: jsonl_tree_size(entry.value, depth + 1, limits) !! return Err(jsonl_under(err, "$[{quote_path(entry.key)}]"))
                 size += entry.key.count_bytes() + child
             }
         }
@@ -2177,13 +2177,13 @@ jsonl_wire_size: fn<W: Writer>(writer: JSONPush<W>, value: Dyn) -> Int EncodingE
         .Bool(flag) -> Ok(if flag -> 4 else -> 5)
         .Int(number) -> Ok("{number}".count_bytes())
         .Float(number) -> Ok(wire_float(number).count_bytes())
-        .Text(text) -> jsonl_wire_add(writer, writer.quoted_len(text) ?? return Err(err), 2)
+        .Text(text) -> jsonl_wire_add(writer, writer.quoted_len(text) !! return Err(err), 2)
         .Array(items) -> {
             ^size: 2
             loop index in 0..<items.len() {
-                size = jsonl_wire_add(writer, size, if index > 0 -> 1 else -> 0) ?? return Err(err)
-                child: jsonl_wire_size(writer, items[index]) ?? return Err(err)
-                size = jsonl_wire_add(writer, size, child) ?? return Err(err)
+                size = jsonl_wire_add(writer, size, if index > 0 -> 1 else -> 0) !! return Err(err)
+                child: jsonl_wire_size(writer, items[index]) !! return Err(err)
+                size = jsonl_wire_add(writer, size, child) !! return Err(err)
             }
             Ok(size)
         }
@@ -2191,12 +2191,12 @@ jsonl_wire_size: fn<W: Writer>(writer: JSONPush<W>, value: Dyn) -> Int EncodingE
             ^size: 2
             ^first: true
             loop entry in object_entries(value) {
-                size = jsonl_wire_add(writer, size, if first -> 0 else -> 1) ?? return Err(err)
-                key: writer.quoted_len(entry.key) ?? return Err(err)
-                size = jsonl_wire_add(writer, size, key) ?? return Err(err)
-                size = jsonl_wire_add(writer, size, 3) ?? return Err(err)
-                child: jsonl_wire_size(writer, entry.value) ?? return Err(err)
-                size = jsonl_wire_add(writer, size, child) ?? return Err(err)
+                size = jsonl_wire_add(writer, size, if first -> 0 else -> 1) !! return Err(err)
+                key: writer.quoted_len(entry.key) !! return Err(err)
+                size = jsonl_wire_add(writer, size, key) !! return Err(err)
+                size = jsonl_wire_add(writer, size, 3) !! return Err(err)
+                child: jsonl_wire_size(writer, entry.value) !! return Err(err)
+                size = jsonl_wire_add(writer, size, child) !! return Err(err)
                 first = false
             }
             Ok(size)
@@ -2219,30 +2219,30 @@ JSONLinesPush: struct<W: Writer> {
         if !self.pending_lf {
             return
         }
-        self.writer.ensure_total(1) ?? return self.fail(err)?
-        self.writer.write_byte(U8{10}) ?? return self.fail(err)?
+        self.writer.ensure_total(1) !! return self.fail(err)!
+        self.writer.write_byte(U8{10}) !! return self.fail(err)!
         self.pending_lf = false
     }
 
     write: fn(^self, value: ^^Dyn) -[IO]> EncodingError! {
         if self.terminal == .Val(error) -> return Err(error)
-        if self.finished -> return self.fail(self.writer.state_error("write called after finish"))?
-        self.close_line() ?? return Err(err)
-        _: jsonl_tree_size(value, 0, self.writer.limits) ?? {
+        if self.finished -> return self.fail(self.writer.state_error("write called after finish"))!
+        self.close_line() !! return Err(err)
+        _: jsonl_tree_size(value, 0, self.writer.limits) !! {
             ^out: err
             out.byte_offset = self.writer.total
             out.line = Val(self.record_index + 1)
             out.column = Val(1)
-            return self.fail(out)?
+            return self.fail(out)!
         }
-        wire: jsonl_wire_size(self.writer, value) ?? return self.fail(err)?
+        wire: jsonl_wire_size(self.writer, value) !! return self.fail(err)!
         if wire == 18446744073709551615 {
-            return self.fail(stream_error(.Limit, self.writer.total, self.record_index + 1, 1, "JSONL record wire size overflow"))?
+            return self.fail(stream_error(.Limit, self.writer.total, self.record_index + 1, 1, "JSONL record wire size overflow"))!
         }
-        self.writer.ensure_total(wire + 1) ?? return self.fail(err)?
-        write_tree(^self.writer, value) ?? return self.fail(err)?
+        self.writer.ensure_total(wire + 1) !! return self.fail(err)!
+        write_tree(^self.writer, value) !! return self.fail(err)!
         if self.writer.frames.len() != 0 {
-            return self.fail(self.writer.state_error("JSONL record writer left an open container"))?
+            return self.fail(self.writer.state_error("JSONL record writer left an open container"))!
         }
         self.writer.root_written = false
         self.pending_lf = true
@@ -2260,8 +2260,8 @@ JSONLinesPush: struct<W: Writer> {
 
     flush: fn(^self) -[IO]> EncodingError! {
         if self.terminal == .Val(error) -> return Err(error)
-        self.close_line() ?? return Err(err)
-        self.writer.flush() ?? return self.fail(err)?
+        self.close_line() !! return Err(err)
+        self.writer.flush() !! return self.fail(err)!
     }
 
     finish: fn(^self) -[IO]> EncodingError! {
@@ -2269,13 +2269,13 @@ JSONLinesPush: struct<W: Writer> {
         if self.finished {
             return
         }
-        self.flush()?
+        self.flush()!
         self.finished = true
     }
 }
 
 jsonl_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits) -> JSONLinesPush<W> EncodingError! {
-    writer: json_writer(output, limits, false) ?? {
+    writer: json_writer(output, limits, false) !! {
         ^error: err
         error.format = .JSONL
         return Err(error)
@@ -2297,7 +2297,7 @@ jsonl_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits) -> JSONLinesPus
 }
 
 #Test("owned UTF8 transfers preserve byte storage contents") {
-    original: String.from_bytes([U8]{97, 240, 159, 153, 130, 122}) ?? panic("UTF-8 text")
+    original: String.from_bytes([U8]{97, 240, 159, 153, 130, 122}) !! panic("UTF-8 text")
     bytes: original.bytes()
     #Unsafe("owned validated UTF-8 allocation transfers in the encoding source seam") {
         capacity: mem.__list_capacity<U8>(bytes)
@@ -2320,7 +2320,7 @@ jsonl_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits) -> JSONLinesPus
 
 #Test("JSONL preflight counts decoded tree bytes and retains nested error paths") {
     ^limits: EncodingLimits.safe()
-    assert_eq(jsonl_tree_size(Dyn.Int(4), 0, limits) ?? panic("size"), 8)
+    assert_eq(jsonl_tree_size(Dyn.Int(4), 0, limits) !! panic("size"), 8)
     limits.max_item_bytes = 4
     value: object_from_entries([{key: "a", value: Dyn.Text("longer")}])
     if jsonl_tree_size(value, 0, limits) == {

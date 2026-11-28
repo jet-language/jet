@@ -68,14 +68,14 @@ run: fn() {
     args: process.args()
     port: option(args, "--port") ?? ""
     engine: option(args, "--browser") ?? "chromium"
-    if (Int.parse(port) ?? 0) <= 0 {
+    if (Int.parse(port) !! 0) <= 0 {
         process.fail(2, "usage: Acceptance.jet --port <port> [--browser chromium|firefox]")
     }
     origin: "http://127.0.0.1:{port}"
     prefixes: [String]{"/click", "/reactive", "/compute", "/callback", "/lifecycle"}
-    loop prefix in prefixes { check_bundle(origin, prefix) ?? fail(err.message) }
-    driver: open(engine) ?? fail(err.message)
-    matrix(driver, origin) ?? {
+    loop prefix in prefixes { check_bundle(origin, prefix) !! fail(err.message) }
+    driver: open(engine) !! fail(err.message)
+    matrix(driver, origin) !! {
         driver.session.close().drop("the engine also stops with the session's last owner")
         fail(err.message)
     }
@@ -84,15 +84,15 @@ run: fn() {
 }
 
 check_bundle: fn(origin: String, prefix: String) Failure! {
-    manifest: json.parse(fetch_text(origin, "{prefix}/web.manifest.json")) ?? return Err(Failure{message: "{prefix} manifest is not JSON: {err}"})
+    manifest: json.parse(fetch_text(origin, "{prefix}/web.manifest.json")) !! return Err(Failure{message: "{prefix} manifest is not JSON: {err}"})
     check(text(field(manifest, "target")) == "web", "{prefix} manifest target")
     check(text(field(manifest, "entry")) == "app.js", "{prefix} manifest entry")
     check(text(field(manifest, "host")) == "jet_dom_runtime.js", "{prefix} manifest host")
     check(text(field(field(manifest, "binding"), "artifactIdentity")) != "", "{prefix} manifest binding")
     modules: loop partition in items(field(manifest, "partitions")) -> text(field(partition, "module"))
     check(modules.join(",") == "rt.wasm,app.wasm", "{prefix} manifest partitions: {modules.join(",")}")
-    map: json.parse(fetch_text(origin, "{prefix}/app.wasm.map")) ?? return Err(Failure{message: "{prefix} source map is not JSON: {err}"})
-    check((field(map, "version").int() ?? 0) == 3, "{prefix} source map version")
+    map: json.parse(fetch_text(origin, "{prefix}/app.wasm.map")) !! return Err(Failure{message: "{prefix} source map is not JSON: {err}"})
+    check((field(map, "version").int() !! 0) == 3, "{prefix} source map version")
     check(text(field(map, "file")) == "app.wasm", "{prefix} source map file")
     check(text(field(map, "mappings")) != "", "{prefix} source map mappings")
     check(items(field(map, "sources")).len() > 0, "{prefix} source map sources")
@@ -159,13 +159,13 @@ wait_box: fn(d: Driver, fragment: String, label: String) -> DomBox Failure! {
     started: time.instant()
     loop started.elapsed_millis() < C_WAIT_MS {
         if evaluate(d, C_DOM_BOX) == .Val(raw) && raw != "null" {
-            tree: json.parse(raw) ?? return Err(Failure{message: "{label}: the DOM facts are not JSON: {err}"})
+            tree: json.parse(raw) !! return Err(Failure{message: "{label}: the DOM facts are not JSON: {err}"})
             found: DomBox{children: number(field(tree, "children")), text: text(field(tree, "text")), background: text(field(tree, "background"))}
             if found.text.contains(fragment) -> return Ok(found)
         }
         time.sleep(time.duration_ms(C_POLL_MS))
     }
-    page: evaluate(d, "document.location.href + ' ' + document.body.innerHTML.slice(0, 400) + ' logs: ' + (window.__jetAcceptanceLogs || []).join(' | ')") ?? "unreadable"
+    page: evaluate(d, "document.location.href + ' ' + document.body.innerHTML.slice(0, 400) + ' logs: ' + (window.__jetAcceptanceLogs || []).join(' | ')") !! "unreadable"
     Err(Failure{message: "timed out waiting for {label}; the page is {page}"})
 }
 
@@ -175,7 +175,7 @@ wait_labels: fn(d: Driver, count: Int, label: String) -> [String] Failure! {
     started: time.instant()
     loop started.elapsed_millis() < C_WAIT_MS {
         if evaluate(d, C_LIFECYCLE_LABELS) == .Val(raw) {
-            tree: json.parse(raw) ?? return Err(Failure{message: "{label}: the labels are not JSON: {err}"})
+            tree: json.parse(raw) !! return Err(Failure{message: "{label}: the labels are not JSON: {err}"})
             ^labels: [String]{}
             loop entry in items(tree) -> labels.push(text(entry))
             if labels.len() == count && (count != 1 || labels[0] == "keep") -> return Ok(labels)
@@ -201,7 +201,7 @@ perform: fn(d: Driver, expression: String) Failure! {
         .Err(error) -> { Err(error) }
         .Ok(value) -> {
             if value != None -> return Ok()
-            page: evaluate(d, "document.body.innerHTML.slice(0, 600)") ?? "unreadable"
+            page: evaluate(d, "document.body.innerHTML.slice(0, 600)") !! "unreadable"
             Err(Failure{message: "page action threw: {expression}; the page is {page}"})
         }
     }
@@ -240,8 +240,8 @@ navigate: fn(d: Driver, address: String) Failure! {
 
 // Launch the locked engine and open one tab.
 open: fn(engine: String) -> Driver Failure! {
-    session: browser.launch(engine) ?? return Err(Failure{message: "{engine} launch failed: {err}"})
-    bidi: session.protocol("bidi") ?? return Err(Failure{message: "BiDi protocol unavailable: {err}"})
+    session: browser.launch(engine) !! return Err(Failure{message: "{engine} launch failed: {err}"})
+    bidi: session.protocol("bidi") !! return Err(Failure{message: "BiDi protocol unavailable: {err}"})
     created: command(bidi, "browsingContext.create", Dyn.Object([{key: String, value: Dyn}]{{key: "type", value: Dyn.Text("tab")}}))
     context: text(field(created, "context"))
     if context == "" -> return Err(Failure{message: "browsingContext.create returned no context"})
@@ -249,14 +249,14 @@ open: fn(engine: String) -> Driver Failure! {
 }
 
 command: fn(bidi: BrowserProtocol, method: String, params: Dyn) -> Dyn Failure! {
-    wire: json.to_string(params) ?? return Err(Failure{message: "{method} parameters cannot be encoded: {err}"})
-    reply: bidi.send(method, wire) ?? return Err(Failure{message: "{method} failed: {err}"})
-    tree: json.parse(reply) ?? return Err(Failure{message: "{method} reply is not JSON: {err}"})
+    wire: json.to_string(params) !! return Err(Failure{message: "{method} parameters cannot be encoded: {err}"})
+    reply: bidi.send(method, wire) !! return Err(Failure{message: "{method} failed: {err}"})
+    tree: json.parse(reply) !! return Err(Failure{message: "{method} reply is not JSON: {err}"})
     Ok(tree)
 }
 
 fetch_response: fn(origin: String, path: String) -> HTTPResponse Failure! {
-    response: client.get("{origin}{path}") ?? return Err(Failure{message: "{path} request failed: {err}"})
+    response: client.get("{origin}{path}") !! return Err(Failure{message: "{path} request failed: {err}"})
     if response.status() < 200 || response.status() > 299 {
         return Err(Failure{message: "{path} returned {response.status()}"})
     }
@@ -265,13 +265,13 @@ fetch_response: fn(origin: String, path: String) -> HTTPResponse Failure! {
 
 fetch_text: fn(origin: String, path: String) -> String Failure! {
     response: fetch_response(origin, path)
-    body: response.text(C_BODY_LIMIT) ?? return Err(Failure{message: "{path} body is not text: {err}"})
+    body: response.text(C_BODY_LIMIT) !! return Err(Failure{message: "{path} body is not text: {err}"})
     Ok(body)
 }
 
 fetch_bytes: fn(origin: String, path: String) -> Int Failure! {
     response: fetch_response(origin, path)
-    body: response.body().bytes(C_BODY_LIMIT) ?? return Err(Failure{message: "{path} body cannot be read: {err}"})
+    body: response.body().bytes(C_BODY_LIMIT) !! return Err(Failure{message: "{path} body cannot be read: {err}"})
     Ok(body.len())
 }
 
@@ -300,7 +300,7 @@ text: fn(tree: Dyn) -> String {
 }
 
 // A count the page sent as decimal text; -1 when it is not one.
-number: fn(tree: Dyn) -> Int { Int.parse(text(tree)) ?? (0 - 1) }
+number: fn(tree: Dyn) -> Int { Int.parse(text(tree)) !! (0 - 1) }
 
 option: fn(args: [String], name: String) -> String? {
     loop index in 0..<args.len() {

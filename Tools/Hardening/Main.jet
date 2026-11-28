@@ -75,7 +75,7 @@ parse_args: fn(args: [String]) -> Options Err! {
                     arg == "--commit" -> options.commit = value.copy()
                     arg == "--seed" -> options.seed = value.copy()
                     arg == "--cases" -> {
-                        options.cases = Int.parse(value) ?? return Err("--cases needs a number, not `{value}`")
+                        options.cases = Int.parse(value) !! return Err("--cases needs a number, not `{value}`")
                     }
                     else -> options.source_out = value.copy()
                 }
@@ -114,19 +114,19 @@ summary: fn(manifest: Manifest) -> String Never! {
 // Generate and self-validate; a manifest that breaks its own contract is
 // never written.
 generate: fn(root: String) -[FS]> {manifest: Manifest, text: String} Err! {
-    inputs: load_inputs(root) ?? return Err(err)
-    manifest: build_manifest(inputs) ?? return Err(err)
+    inputs: load_inputs(root) !! return Err(err)
+    manifest: build_manifest(inputs) !! return Err(err)
     problems: validate_manifest(manifest)
     if problems.len() > 0 {
         return Err("generated manifest breaks its contract:\n{problems.join("\n")}")
     }
-    text: render_manifest(manifest) ?? return Err(err)
+    text: render_manifest(manifest) !! return Err(err)
     Ok({manifest: manifest, text: text})
 }
 
 read_bundle: fn(path: String) -[FS]> Dyn Err! {
-    text: files.read(path) ?? return Err("unreadable repro bundle {path}: {err}")
-    parsed: json.parse(text) ?? return Err("repro bundle {path} is not JSON: {err}")
+    text: files.read(path) !! return Err("unreadable repro bundle {path}: {err}")
+    parsed: json.parse(text) !! return Err("repro bundle {path} is not JSON: {err}")
     Ok(parsed)
 }
 
@@ -138,7 +138,7 @@ run_commit: fn(options: Options) -[Exec, Time.Wait]> String Err! {
         }
         return Ok(options.commit.copy())
     }
-    head: process.cmd([String]{"git", "-C", options.root, "rev-parse", "HEAD"}).run() ?? return Err("git did not start: {err}")
+    head: process.cmd([String]{"git", "-C", options.root, "rev-parse", "HEAD"}).run() !! return Err("git did not start: {err}")
     if head.code != 0 {
         return Err("{options.command} records the commit; outside a git checkout pass --commit SHA ({head.errors.trim()})")
     }
@@ -148,10 +148,10 @@ run_commit: fn(options: Options) -[Exec, Time.Wait]> String Err! {
 // Who runs, on what: the compiler's digest, the commit and the registry
 // snapshot, for every bundle the run writes under options.path.
 run_identity: fn(options: Options, jet: String, label: String) -[FS, Env, Exec, Time, Time.Wait]> RunIdentity Err! {
-    inputs: load_inputs(options.root) ?? return Err(err)
+    inputs: load_inputs(options.root) !! return Err(err)
     snapshot: build_snapshot(inputs)
-    commit: run_commit(options) ?? return Err(err)
-    files.create_dir_all(options.path) ?? return Err("cannot create {options.path}: {err}")
+    commit: run_commit(options) !! return Err(err)
+    files.create_dir_all(options.path) !! return Err("cannot create {options.path}: {err}")
     started: time.isoformat(time.now())
     Ok(
         RunIdentity{
@@ -159,7 +159,7 @@ run_identity: fn(options: Options, jet: String, label: String) -[FS, Env, Exec, 
             started: started.copy(),
             finished: started.copy(),
             commit: commit,
-            binary_sha256: binary_digest(jet) ?? return Err(err),
+            binary_sha256: binary_digest(jet) !! return Err(err),
             host: sys.platform(),
             target: sys.platform(),
             registry_snapshot_hash: snapshot.hash.copy(),
@@ -168,8 +168,8 @@ run_identity: fn(options: Options, jet: String, label: String) -[FS, Env, Exec, 
 }
 
 write_bundle: fn(bundle: Dyn, path: String) -[FS]> Bool Err! {
-    text: json.canonical(bundle) ?? return Err("the finding at {path} has no canonical form: {err}")
-    files.write(path, "{text}\n") ?? return Err("cannot write {path}: {err}")
+    text: json.canonical(bundle) !! return Err("the finding at {path} has no canonical form: {err}")
+    files.write(path, "{text}\n") !! return Err("cannot write {path}: {err}")
     Ok(true)
 }
 
@@ -177,17 +177,17 @@ write_bundle: fn(bundle: Dyn, path: String) -[FS]> Bool Err! {
 // Without --invert a finding fails the run; with it, a seed the check
 // misses fails it.
 regressions: fn(options: Options) -[FS, IO, Env, Exec, Time, Time.Wait]> Bool Err! {
-    jet: compiler_path() ?? return Err(err)
-    ^identity: run_identity(options, jet, "regressions") ?? return Err(err)
+    jet: compiler_path() !! return Err(err)
+    ^identity: run_identity(options, jet, "regressions") !! return Err(err)
     ^passed: true
     loop seed in regression_seeds() {
-        runs: run_seed(seed, jet, files.join(options.path, "seeds"), invert: options.invert) ?? return Err(err)
+        runs: run_seed(seed, jet, files.join(options.path, "seeds"), invert: options.invert) !! return Err(err)
         identity.finished = time.isoformat(time.now())
         arm: if options.invert -> inversion_arm(seed) else -> "none"
-        findings: seed_finding(seed, runs, identity, arm) ?? return Err(err)
+        findings: seed_finding(seed, runs, identity, arm) !! return Err(err)
         loop bundle in findings {
             path: files.join(options.path, "{seed.seed}.repro.json")
-            write_bundle(bundle, path) ?? return Err(err)
+            write_bundle(bundle, path) !! return Err(err)
             print("finding {seed.surface}: {path}")
             if !options.invert -> passed = false
         }
@@ -213,16 +213,16 @@ generation: fn(options: Options) -[FS, IO, Env, Exec, Time, Time.Wait]> Bool Err
         term.eprint("hardening generator: negative controls passed the layer: {survived.join(", ")}")
         return Ok(false)
     }
-    programs: generate_programs(options.seed, options.cases) ?? return Err(err)
-    jet: compiler_path() ?? return Err(err)
-    ^identity: run_identity(options, jet, "generate") ?? return Err(err)
+    programs: generate_programs(options.seed, options.cases) !! return Err(err)
+    jet: compiler_path() !! return Err(err)
+    ^identity: run_identity(options, jet, "generate") !! return Err(err)
     scratch: files.join(options.path, "cases")
     ^passed: true
     ^stable: [String]{}
     loop program in programs {
         construct: primary_instance(program).construct_id
         plant: if options.invert -> plant_for(program.index) else -> ""
-        run: run_case(program, jet, scratch, plant) ?? return Err(err)
+        run: run_case(program, jet, scratch, plant) !! return Err(err)
         verdict: classify(program, run)
         if verdict.class == AGREEMENT {
             print("agreement {program.case_id} {construct}")
@@ -237,13 +237,13 @@ generation: fn(options: Options) -[FS, IO, Env, Exec, Time, Time.Wait]> Bool Err
             passed = false
         }
         if !options.invert -> passed = false
-        found: minimize(program, run, jet, scratch, plant) ?? return Err(err)
+        found: minimize(program, run, jet, scratch, plant) !! return Err(err)
         identity.finished = time.isoformat(time.now())
         arm: if options.invert -> "planted:{AOT_RELEASE}:{plant}" else -> "none"
-        bundle: finding_bundle(found, identity, arm) ?? return Err(err)
+        bundle: finding_bundle(found, identity, arm) !! return Err(err)
         path: files.join(options.path, "{program.case_id}.repro.json")
-        write_bundle(bundle, path) ?? return Err(err)
-        stable.push(stable_digest(bundle) ?? return Err(err))
+        write_bundle(bundle, path) !! return Err(err)
+        stable.push(stable_digest(bundle) !! return Err(err))
         print("finding {program.case_id} {verdict.class} {construct} ({found.dropped.len()} instances dropped): {path}")
     }
     print("generated {programs.len()} programs from seed {options.seed}: {stable.len()} findings, stable digest {digest(stable.join("\n"))}")
@@ -251,22 +251,22 @@ generation: fn(options: Options) -[FS, IO, Env, Exec, Time, Time.Wait]> Bool Err
 }
 
 hardening_main: fn(args: [String]) -[FS, IO, Env, Exec, Time, Time.Wait]> Bool Err! {
-    options: parse_args(args) ?? return Err(err)
-    if options.command == "--regressions" -> return regressions(options)?
-    if options.command == "--generate" -> return generation(options)?
+    options: parse_args(args) !! return Err(err)
+    if options.command == "--regressions" -> return regressions(options)!
+    if options.command == "--generate" -> return generation(options)!
     if options.command == "--write" {
-        fresh: generate(options.root) ?? return Err(err)
+        fresh: generate(options.root) !! return Err(err)
         parent: options.path.rpartition("/").head
         if parent != "" {
-            files.create_dir_all(parent) ?? return Err("cannot create {parent}: {err}")
+            files.create_dir_all(parent) !! return Err("cannot create {parent}: {err}")
         }
-        files.write(options.path, fresh.text) ?? return Err("cannot write {options.path}: {err}")
+        files.write(options.path, fresh.text) !! return Err("cannot write {options.path}: {err}")
         print("hardening manifest: wrote {options.path}: {summary(fresh.manifest)}")
         return Ok(true)
     }
     if options.command == "--check" {
-        fresh: generate(options.root) ?? return Err(err)
-        stored: files.read(options.path) ?? return Err("cannot read {options.path}: {err}")
+        fresh: generate(options.root) !! return Err(err)
+        stored: files.read(options.path) !! return Err("cannot read {options.path}: {err}")
         problems: check_manifest_text(stored, fresh.manifest, fresh.text)
         if problems.len() > 0 {
             term.eprint("hardening manifest: {options.path} is not current:\n{problems.join("\n")}")
@@ -275,9 +275,9 @@ hardening_main: fn(args: [String]) -[FS, IO, Env, Exec, Time, Time.Wait]> Bool E
         print("hardening manifest: {options.path} is current: {summary(fresh.manifest)}")
         return Ok(true)
     }
-    bundle: read_bundle(options.path) ?? return Err(err)
+    bundle: read_bundle(options.path) !! return Err(err)
     if options.command == "--repro-check" {
-        inputs: load_inputs(options.root) ?? return Err(err)
+        inputs: load_inputs(options.root) !! return Err(err)
         snapshot: build_snapshot(inputs)
         check: validate_repro(bundle, snapshot.hash)
         if check.errors.len() > 0 {
@@ -287,20 +287,20 @@ hardening_main: fn(args: [String]) -[FS, IO, Env, Exec, Time, Time.Wait]> Bool E
         print("hardening repro: {options.path} is sealed and current")
         return Ok(true)
     }
-    rebuilt: reconstruct_repro(bundle, options.tier) ?? return Err(err)
-    files.write(options.source_out, rebuilt.source) ?? return Err("cannot write {options.source_out}: {err}")
-    command: replay_command(bundle, options.tier, options.source_out) ?? return Err(err)
+    rebuilt: reconstruct_repro(bundle, options.tier) !! return Err(err)
+    files.write(options.source_out, rebuilt.source) !! return Err("cannot write {options.source_out}: {err}")
+    command: replay_command(bundle, options.tier, options.source_out) !! return Err(err)
     if rebuilt.stdin.len() == 0 {
         print(command)
         return Ok(true)
     }
     stdin_path: "{options.source_out}.stdin"
-    files.write_bytes(stdin_path, rebuilt.stdin) ?? return Err("cannot write {stdin_path}: {err}")
+    files.write_bytes(stdin_path, rebuilt.stdin) !! return Err("cannot write {stdin_path}: {err}")
     print("{command} < {stdin_path}")
     Ok(true)
 }
 
 run: fn() {
-    passed: hardening_main(process.args()) ?? process.fail(1, "hardening: {err}")
+    passed: hardening_main(process.args()) !! process.fail(1, "hardening: {err}")
     if !passed -> process.exit(1)
 }

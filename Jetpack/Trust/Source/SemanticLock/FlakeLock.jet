@@ -89,7 +89,7 @@ trust_json_parse_lenient: fn(input: String) -> TrustJSONDocument Never! {
         }
         start = end
     }
-    if trust_json_parse(String.from_bytes(kept) ?? input.copy()) == {
+    if trust_json_parse(String.from_bytes(kept) !! input.copy()) == {
         .Parsed(tree) -> TrustJSONDocument.Parsed(tree)
         .Failed(reason) -> TrustJSONDocument.Failed(trust_json_with_noise(reason, noise))
     }
@@ -189,20 +189,20 @@ trust_json_object_field: fn(value: Dyn, key: String) -> [String:Dyn]? Never! {
 
 // Compact JSON, object keys in document order.
 trust_json_canonical: fn(value: Dyn) -> String TrustError! {
-    text: json.to_string(value) ?? return Err(TrustError.InvalidAssignment(err.reason))
+    text: json.to_string(value) !! return Err(TrustError.InvalidAssignment(err.reason))
     Ok(text)
 }
 
 // The field's JSON, or `{}` when absent.
 trust_json_canonical_field: fn(object: [String:Dyn], key: String) -> String TrustError! {
     value: object.get(key) ?? return Ok("{{}}")
-    trust_json_canonical(value)?
+    trust_json_canonical(value)!
 }
 
 // A `trust_json_canonical` text as its tree again: the stored lock-node and
 // registry fields are canonical JSON, so the re-render is byte-identical.
 trust_json_value: fn(text: String) -> Dyn Never! {
-    json.parse(text) ?? panic("canonical flake JSON must re-parse: {err.kind:Debug}")
+    json.parse(text) !! panic("canonical flake JSON must re-parse: {err.kind:Debug}")
 }
 
 trust_json_texts: fn(values: [String]) -> Dyn Never! {
@@ -220,7 +220,7 @@ trust_json_object_tree: fn(fields: [TrustJSONField]) -> Dyn Never! {
 
 // An object rendered with its fields in the given order.
 trust_json_object_text: fn(fields: [TrustJSONField]) -> String TrustError! {
-    trust_json_canonical(trust_json_object_tree(fields))?
+    trust_json_canonical(trust_json_object_tree(fields))!
 }
 
 trust_flake_find_node: fn(nodes: [FlakeLockNode], name: String) -> FlakeLockNode? Never! {
@@ -264,7 +264,7 @@ trust_sorted_keys: fn(object: [String:Dyn]) -> [String] Never! {
 // The node a `flake.lock` input reference names.
 trust_flake_lock_node_name: fn(reference: Dyn?, nodes: [String:Dyn], start_node: String) -> String? TrustError! {
     value: reference ?? return Ok(None)
-    trust_flake_resolve_reference(value, nodes, [FlakeFollowStep]{}, start_node)?
+    trust_flake_resolve_reference(value, nodes, [FlakeFollowStep]{}, start_node)!
 }
 
 trust_flake_resolve_reference: fn(value: Dyn, nodes: [String:Dyn], path: [FlakeFollowStep], start_node: String) -> String? TrustError! {
@@ -273,7 +273,7 @@ trust_flake_resolve_reference: fn(value: Dyn, nodes: [String:Dyn], path: [FlakeF
             if name == "" -> return Err(TrustError.IO("flake.lock node reference is empty"))
             return Ok(Val(name))
         }
-        .Array(segments) -> return trust_flake_resolve_follow_path(segments, nodes, path, start_node)?
+        .Array(segments) -> return trust_flake_resolve_follow_path(segments, nodes, path, start_node)!
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> return Err(TrustError.IO("flake.lock node reference must be a node name or node list"))
     }
 }
@@ -304,7 +304,7 @@ trust_flake_resolve_follow_path: fn(segments: [Dyn], nodes: [String:Dyn], path: 
         target: inputs.get(segment) ?? return Err(TrustError.IO("flake.lock follow path `{segment}` is missing from node `{current}`"))
         ^deeper: path
         deeper.push(step)
-        resolved: trust_flake_resolve_reference(target, nodes, deeper, current)?
+        resolved: trust_flake_resolve_reference(target, nodes, deeper, current)!
         current = resolved ?? return Err(TrustError.IO("flake.lock follow path `{segment}` resolves to an empty node reference"))
     }
     Ok(Val(current))
@@ -317,7 +317,7 @@ trust_flake_lock_node_values: fn(nodes: [FlakeLockNode]) -> [String:Dyn] TrustEr
     loop node in nodes {
         ^inputs: [String:Dyn]{}
         loop edge in node.inputs {
-            target: trust_json_parse_or_io(edge.target, "flake.lock node `{node.name}` input `{edge.name}` is invalid")?
+            target: trust_json_parse_or_io(edge.target, "flake.lock node `{node.name}` input `{edge.name}` is invalid")!
             if inputs.get(edge.name) == None -> inputs[edge.name] = target
         }
         ^wrapper: [String:Dyn]{}
@@ -329,7 +329,7 @@ trust_flake_lock_node_values: fn(nodes: [FlakeLockNode]) -> [String:Dyn] TrustEr
 
 // The registry alias an `original` object names when its type is `indirect`.
 trust_flake_indirect_alias: fn(original: String) -> String? TrustError! {
-    tree: trust_json_parse_or_io(original, "flake.lock original metadata is invalid")?
+    tree: trust_json_parse_or_io(original, "flake.lock original metadata is invalid")!
     object: trust_json_object(tree) ?? return Err(TrustError.IO("flake.lock original metadata is invalid: {TRUST_JSON_NOT_OBJECT}"))
     kind_value: object.get("type") ?? return Ok(None)
     kind: trust_json_string(kind_value) ?? return Err(TrustError.IO("flake.lock original type is invalid: {TRUST_JSON_NOT_STRING}"))
@@ -342,18 +342,18 @@ trust_flake_indirect_alias: fn(original: String) -> String? TrustError! {
 
 // One lock node's `original` or `locked` object.
 trust_flake_node_object: fn(text: String, node_name: String) -> [String:Dyn] TrustError! {
-    tree: trust_json_parse_or_io(text, "flake.lock node `{node_name}` is invalid")?
+    tree: trust_json_parse_or_io(text, "flake.lock node `{node_name}` is invalid")!
     trust_json_object(tree) ?? return Err(TrustError.IO("flake.lock node `{node_name}` is invalid: {TRUST_JSON_NOT_OBJECT}"))
 }
 
 // The lock node a root input maps to must be the source its flake.nix URL (or
 // follows edge) names.
 trust_flake_check_root_input: fn(input: FlakeInput, node_name: String, node: FlakeLockNode, root_inputs: [String:Dyn], nodes: [String:Dyn], validate_revision: Bool) TrustError! {
-    original: trust_flake_node_object(node.original, node_name)?
-    locked: trust_flake_node_object(node.locked, node_name)?
+    original: trust_flake_node_object(node.original, node_name)!
+    locked: trust_flake_node_object(node.locked, node_name)!
     if input.follows != "" {
         follows_reference: root_inputs.get(input.follows) ?? return Err(TrustError.IO("flake.lock root input `{input.name}` follows missing root input `{input.follows}`"))
-        resolved: trust_flake_lock_node_name(Val(follows_reference), nodes, "root")?
+        resolved: trust_flake_lock_node_name(Val(follows_reference), nodes, "root")!
         follows: resolved ?? return Err(TrustError.IO("flake.lock root input `{input.name}` follows an empty root input `{input.follows}`"))
         if follows != node_name {
             return Err(TrustError.IO("flake.lock root input `{input.name}` follows `{input.follows}` but maps to node `{node_name}`"))
@@ -365,7 +365,7 @@ trust_flake_check_root_input: fn(input: FlakeInput, node_name: String, node: Fla
     }
     // Keep malformed indirect metadata fail-closed even when source identity
     // parsing falls back to the generic URL form.
-    _: trust_flake_indirect_alias(node.original)?
+    _: trust_flake_indirect_alias(node.original)!
     if !trust_flake_source_matches(input, original, locked, validate_revision) {
         return Err(TrustError.IO("flake.lock root input `{input.name}` maps to node `{node_name}` with a different source URL or indirect alias"))
     }
@@ -431,7 +431,7 @@ trust_flake_revision_matches: fn(revision: String?, input: FlakeInput, locked: [
 // to its source.
 trust_flake_check_semantic_root_inputs: fn(graph: FlakeGraph) TrustError! {
     root: trust_flake_find_node(graph.lock_nodes, "root") ?? return
-    nodes: trust_flake_lock_node_values(graph.lock_nodes)?
+    nodes: trust_flake_lock_node_values(graph.lock_nodes)!
     ^root_inputs: [String:Dyn]{}
     loop edge in root.inputs {
         if trust_json_parse(edge.target) == {
@@ -448,10 +448,10 @@ trust_flake_check_semantic_root_inputs: fn(graph: FlakeGraph) TrustError! {
     }
     loop input in graph.inputs {
         reference: root_inputs.get(input.name) ?? return Err(TrustError.StaleSemanticLock("root input `{input.name}` is missing from the lock"))
-        resolved: trust_flake_lock_node_name(Val(reference), nodes, "root")?
+        resolved: trust_flake_lock_node_name(Val(reference), nodes, "root")!
         node_name: resolved ?? return Err(TrustError.StaleSemanticLock("root input `{input.name}` has no node reference"))
         node: trust_flake_find_node(graph.lock_nodes, node_name) ?? return Err(TrustError.StaleSemanticLock("root input `{input.name}` points to missing node `{node_name}`"))
-        trust_flake_check_root_input(input, node_name, node, root_inputs, nodes, true)?
+        trust_flake_check_root_input(input, node_name, node, root_inputs, nodes, true)!
     }
 }
 
@@ -481,14 +481,14 @@ trust_flake_read_lock_node: fn(name: String, value: Dyn) -> FlakeLockNode TrustE
         .Val(declared) -> {
             edges: trust_json_object(declared) ?? return Err(TrustError.IO("flake.lock node `{name}` inputs are invalid: {TRUST_JSON_NOT_OBJECT}"))
             loop edge in edges {
-                target: trust_json_canonical(edge.value) ?? return Err(err)
+                target: trust_json_canonical(edge.value) !! return Err(err)
                 inputs.push(FlakeLockEdge{name: edge.key, target: target})
             }
         }
         .None -> {}
     }
-    original: trust_json_canonical_field(object, "original") ?? return Err(err)
-    locked: trust_json_canonical_field(object, "locked") ?? return Err(err)
+    original: trust_json_canonical_field(object, "original") !! return Err(err)
+    locked: trust_json_canonical_field(object, "locked") !! return Err(err)
     Ok(FlakeLockNode{name: name, original: original, locked: locked, inputs: inputs})
 }
 
@@ -502,7 +502,7 @@ trust_flake_lock_node_tree: fn(node: FlakeLockNode) -> Dyn Never! {
 }
 
 trust_flake_lock_node_json: fn(node: FlakeLockNode) -> String Never! {
-    trust_json_canonical(trust_flake_lock_node_tree(node)) ?? panic("typed flake lock node must be JSON-encodable")
+    trust_json_canonical(trust_flake_lock_node_tree(node)) !! panic("typed flake lock node must be JSON-encodable")
 }
 
 // Keys in serde_json's sorted order.
@@ -511,7 +511,7 @@ trust_flake_registry_tree: fn(entry: FlakeRegistryEntry) -> Dyn Never! {
 }
 
 trust_flake_registry_json: fn(entry: FlakeRegistryEntry) -> String Never! {
-    trust_json_canonical(trust_flake_registry_tree(entry)) ?? panic("typed flake registry entry must be JSON-encodable")
+    trust_json_canonical(trust_flake_registry_tree(entry)) !! panic("typed flake registry entry must be JSON-encodable")
 }
 
 trust_flake_composition_tree: fn(composition: FlakeComposition) -> Dyn Never! {
@@ -528,12 +528,12 @@ trust_flake_composition_tree: fn(composition: FlakeComposition) -> Dyn Never! {
 
 trust_flake_composition_json: fn(composition: FlakeComposition) -> String Never! {
     // This closed schema has only Text, Bool, and arrays of Text.
-    trust_json_canonical(trust_flake_composition_tree(composition)) ?? panic("typed flake composition must be JSON-encodable")
+    trust_json_canonical(trust_flake_composition_tree(composition)) !! panic("typed flake composition must be JSON-encodable")
 }
 
 // A `flake-lock-node:` record's exact JSON.
 trust_flake_parse_lock_node: fn(raw: String) -> FlakeLockNode TrustError! {
-    object: trust_json_parse_record(raw)?
+    object: trust_json_parse_record(raw)!
     declared: object.get("inputs") ?? return Err(TrustError.InvalidAssignment("missing lock node inputs"))
     items: trust_json_array(declared) ?? return Err(TrustError.InvalidAssignment(TRUST_JSON_NOT_ARRAY))
     ^inputs: [FlakeLockEdge]{}
@@ -542,7 +542,7 @@ trust_flake_parse_lock_node: fn(raw: String) -> FlakeLockNode TrustError! {
         edge_name: edge.get("name") ?? return Err(TrustError.InvalidAssignment("missing lock edge name"))
         name: trust_json_string(edge_name) ?? return Err(TrustError.InvalidAssignment(TRUST_JSON_NOT_STRING))
         target: edge.get("target") ?? return Err(TrustError.InvalidAssignment("missing lock edge target"))
-        encoded: trust_json_canonical(target) ?? return Err(err)
+        encoded: trust_json_canonical(target) !! return Err(err)
         inputs.push(FlakeLockEdge{name: name, target: encoded})
     }
     original: object.get("original") ?? return Err(TrustError.InvalidAssignment("missing lock node original"))
@@ -558,14 +558,14 @@ trust_flake_parse_lock_node: fn(raw: String) -> FlakeLockNode TrustError! {
         name != "root" && empty -> return Err(TrustError.InvalidAssignment("non-root lock node original/locked must be non-empty objects"))
         else -> {}
     }
-    original_json: trust_json_canonical(original) ?? return Err(err)
-    locked_json: trust_json_canonical(locked) ?? return Err(err)
+    original_json: trust_json_canonical(original) !! return Err(err)
+    locked_json: trust_json_canonical(locked) !! return Err(err)
     Ok(FlakeLockNode{name: name, original: original_json, locked: locked_json, inputs: trust_flake_sorted_edges(inputs)})
 }
 
 // A `flake-registry:` record's exact JSON.
 trust_flake_parse_registry: fn(raw: String) -> FlakeRegistryEntry TrustError! {
-    object: trust_json_parse_record(raw)?
+    object: trust_json_parse_record(raw)!
     original: object.get("original") ?? return Err(TrustError.InvalidAssignment("missing registry original"))
     locked: object.get("locked") ?? return Err(TrustError.InvalidAssignment("missing registry locked"))
     original_fields: trust_json_object(original) ?? return Err(TrustError.InvalidAssignment("registry original/locked must be objects"))
@@ -575,29 +575,29 @@ trust_flake_parse_registry: fn(raw: String) -> FlakeRegistryEntry TrustError! {
     }
     alias_value: object.get("alias") ?? return Err(TrustError.InvalidAssignment("missing registry field `alias`"))
     alias: trust_json_string(alias_value) ?? return Err(TrustError.InvalidAssignment(TRUST_JSON_NOT_STRING))
-    original_json: trust_json_canonical(original) ?? return Err(err)
-    recorded: trust_flake_indirect_alias(original_json)?
+    original_json: trust_json_canonical(original) !! return Err(err)
+    recorded: trust_flake_indirect_alias(original_json)!
     if !trust_text_is(recorded, alias) {
         return Err(TrustError.InvalidAssignment("registry record original is not the recorded indirect alias"))
     }
     node_value: object.get("node") ?? return Err(TrustError.InvalidAssignment("missing registry field `node`"))
     node: trust_json_string(node_value) ?? return Err(TrustError.InvalidAssignment(TRUST_JSON_NOT_STRING))
-    locked_json: trust_json_canonical(locked) ?? return Err(err)
+    locked_json: trust_json_canonical(locked) !! return Err(err)
     Ok(FlakeRegistryEntry{alias: alias, node: node, original: original_json, locked: locked_json})
 }
 
 // A `flake-composition:` record's JSON.
 trust_flake_parse_composition: fn(raw: String) -> FlakeComposition TrustError! {
-    object: trust_json_parse_record(raw)?
+    object: trust_json_parse_record(raw)!
     framework_value: object.get("framework") ?? return Err(TrustError.InvalidAssignment("missing composition framework"))
     framework: trust_json_string(framework_value) ?? return Err(TrustError.InvalidAssignment(TRUST_JSON_NOT_STRING))
     per_system: trust_json_bool(object.get("perSystem") ?? Dyn.Null) ?? return Err(TrustError.InvalidAssignment("composition perSystem is not boolean"))
     ^module_sources: [String]{}
     if object.has_key("moduleSources") {
-        module_sources = trust_flake_composition_strings(object, "moduleSources")?
+        module_sources = trust_flake_composition_strings(object, "moduleSources")!
     }
-    modules: trust_flake_composition_strings(object, "modules")?
-    systems: trust_flake_composition_strings(object, "systems")?
+    modules: trust_flake_composition_strings(object, "modules")!
+    systems: trust_flake_composition_strings(object, "systems")!
     Ok(FlakeComposition{framework: framework, modules: modules, module_sources: module_sources, systems: systems, per_system: per_system})
 }
 

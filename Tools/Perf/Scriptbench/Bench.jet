@@ -116,14 +116,14 @@ fail: fn(message: String) -> Never {
     process.exit(2)
 }
 
-member: fn(d: Dyn, name: String) -> Dyn { d.field(name) ?? fail("manifest: no `{name}`") }
+member: fn(d: Dyn, name: String) -> Dyn { d.field(name) !! fail("manifest: no `{name}`") }
 
 text_of: fn(d: Dyn, name: String) -> String {
-    member(d, name).text() ?? fail("manifest: `{name}` is not text")
+    member(d, name).text() !! fail("manifest: `{name}` is not text")
 }
 
 int_of: fn(d: Dyn, name: String) -> Int {
-    member(d, name).int() ?? fail("manifest: `{name}` is not an integer")
+    member(d, name).int() !! fail("manifest: `{name}` is not an integer")
 }
 
 items: fn(d: Dyn) -> [Dyn] {
@@ -136,14 +136,14 @@ items: fn(d: Dyn) -> [Dyn] {
 texts_of: fn(d: Dyn, name: String) -> [String] {
     ^out: [String]{}
     loop item in items(member(d, name)) {
-        out.push(item.text() ?? fail("manifest: `{name}` holds a non-text item"))
+        out.push(item.text() !! fail("manifest: `{name}` holds a non-text item"))
     }
     out
 }
 
 load: fn(path: String) -> Manifest {
-    raw: fs.read(path) ?? fail("can't read {path}")
-    tree: json.parse(raw) ?? fail("{path} is not JSON")
+    raw: fs.read(path) !! fail("can't read {path}")
+    tree: json.parse(raw) !! fail("{path} is not JSON")
     md: member(tree, "method")
     method: Method{
         rounds: int_of(md, "rounds"),
@@ -259,10 +259,10 @@ micros: fn(d: Dyn) -> Int {
     lower: spelled.to_lower()
     halves: lower.split("e").to_list()
     exp_text: if halves.len() > 1 -> halves[1].copy() else -> "0"
-    exp: Int.parse(if exp_text.starts_with("+") -> exp_text.slice(1, exp_text.count_bytes()) else -> exp_text) ?? 0
+    exp: Int.parse(if exp_text.starts_with("+") -> exp_text.slice(1, exp_text.count_bytes()) else -> exp_text) !! 0
     parts: halves[0].split(".").to_list()
     frac: if parts.len() > 1 -> parts[1].copy() else -> ""
-    digits: Int.parse("{parts[0]}{frac}") ?? fail("hyperfine: bad number {spelled}")
+    digits: Int.parse("{parts[0]}{frac}") !! fail("hyperfine: bad number {spelled}")
     ^k: exp - frac.count_bytes() + 6
     ^value: digits
     if k > 0 -> value *= (10).pow(k)
@@ -316,7 +316,7 @@ LAUNCHER: "Tools/Gauntlet/Harness/launch.c"
 // Builds the launcher into OUT and returns its path.
 build_launcher: fn(root: String, out: String) -> String {
     built: "{out}/launch"
-    receipt: process.cmd(["cc", "-O2", "-o", built.copy(), "{root}/{LAUNCHER}"]).output_limit(16777216).run() ?? fail("cc could not start")
+    receipt: process.cmd(["cc", "-O2", "-o", built.copy(), "{root}/{LAUNCHER}"]).output_limit(16777216).run() !! fail("cc could not start")
     if !receipt.success -> fail("the launcher {LAUNCHER} does not build: {receipt.errors}")
     built
 }
@@ -327,19 +327,19 @@ EDIT_HEAD: "bench_edit: fn() -> Int {{ "
 // `Bench.jet --edit FILE`: counts up the last line of a jet-run-edit copy, so
 // the next run compiles an edited declaration and the output stays the same.
 edit: fn(file: String) -> Int {
-    source: fs.read(file) ?? fail("can't read {file}")
+    source: fs.read(file) !! fail("can't read {file}")
     parts: source.rpartition(EDIT_HEAD)
     if parts.sep == "" -> fail("{file} has no `{EDIT_HEAD}` line")
-    count: Int.parse(parts.tail.partition(" ").head) ?? fail("{file}: the `{EDIT_HEAD}` line holds no count")
-    fs.write(file, "{parts.head}{EDIT_HEAD}{count + 1} }}\n") ?? fail("can't write {file}")
+    count: Int.parse(parts.tail.partition(" ").head) !! fail("{file}: the `{EDIT_HEAD}` line holds no count")
+    fs.write(file, "{parts.head}{EDIT_HEAD}{count + 1} }}\n") !! fail("can't write {file}")
     0
 }
 
 // Builds run.jet at one level into OUT/bin/ID/LEVEL and returns the binary.
 build: fn(opts: Options, bench: String, w: Workload, level: String, flag: String) -> String? {
     out: "{opts.out}/bin/{w.id}/{level}"
-    fs.create_dir_all(out) ?? fail("mkdir {out}")
-    receipt: process.cmd([opts.jet.copy(), "build", flag.copy(), "--output-dir={out}", "{bench}/{w.dir}/run.jet"]).output_limit(16777216).run() ?? fail("{opts.jet} could not start")
+    fs.create_dir_all(out) !! fail("mkdir {out}")
+    receipt: process.cmd([opts.jet.copy(), "build", flag.copy(), "--output-dir={out}", "{bench}/{w.dir}/run.jet"]).output_limit(16777216).run() !! fail("{opts.jet} could not start")
     if !receipt.success {
         print("  {w.id} build {level} FAILED (exit {receipt.code})")
         loop line in "{receipt.output}{receipt.errors}".lines().take(12) -> print("    {line}")
@@ -353,7 +353,7 @@ build: fn(opts: Options, bench: String, w: Workload, level: String, flag: String
 check: fn(m: Manifest, opts: Options, c: Command, expected: String, wid: String) -> Int? {
     started: time.instant()
     spec: with_cache(with_path(process.cmd(c.argv.copy()).cwd(opts.data).timeout(time.duration_ms(m.method.timeout_s * 1000)).output_limit(67108864), m), c)
-    receipt: spec.run() ?? {
+    receipt: spec.run() !! {
         print("  {wid} {c.name}: could not start {c.argv[0]}")
         return None
     }
@@ -390,13 +390,13 @@ round: fn(m: Manifest, opts: Options, c: Command, file: String, launcher: String
         argv.push(c.prepare.copy())
     }
     argv.push(c.argv.join(" "))
-    receipt: with_cache(with_path(process.cmd(argv).cwd(opts.data).output_limit(16777216), m), c).run() ?? fail("hyperfine could not start")
+    receipt: with_cache(with_path(process.cmd(argv).cwd(opts.data).output_limit(16777216), m), c).run() !! fail("hyperfine could not start")
     if !receipt.success {
         print("  {c.name}: hyperfine failed (exit {receipt.code})")
         loop line in "{receipt.output}{receipt.errors}".lines().take(6) -> print("    {line}")
         return None
     }
-    tree: json.parse(fs.read(file) ?? fail("can't read {file}")) ?? fail("{file} is not JSON")
+    tree: json.parse(fs.read(file) !! fail("can't read {file}")) !! fail("{file} is not JSON")
     result: items(member(tree, "results"))[0]
     ^sample: Sample{walls: [Int]{}, cpu: [Int]{}, rss: [Int]{}}
     loop t in items(member(result, "times")) -> sample.walls.push(micros(t))
@@ -411,7 +411,7 @@ round: fn(m: Manifest, opts: Options, c: Command, file: String, launcher: String
 // why the run failed.
 peak_memory: fn(m: Manifest, opts: Options, c: Command, launcher: String, report: String) -> Int? {
     if c.prepare != "" {
-        prepared: with_cache(with_path(process.cmd(c.prepare.split(" ").to_list()).cwd(opts.data).output_limit(16777216), m), c).run() ?? fail("the prepare command of {c.name} could not start")
+        prepared: with_cache(with_path(process.cmd(c.prepare.split(" ").to_list()).cwd(opts.data).output_limit(16777216), m), c).run() !! fail("the prepare command of {c.name} could not start")
         if !prepared.success {
             print("  {c.name}: the prepare command failed (exit {prepared.code})")
             return None
@@ -419,11 +419,11 @@ peak_memory: fn(m: Manifest, opts: Options, c: Command, launcher: String, report
     }
     ^argv: [launcher.copy(), report.copy()]
     argv.extend(c.argv.copy())
-    receipt: with_cache(with_path(process.cmd(argv).cwd(opts.data).timeout(time.duration_ms(m.method.timeout_s * 1000)).output_limit(67108864), m), c).run() ?? fail("the launcher could not start")
+    receipt: with_cache(with_path(process.cmd(argv).cwd(opts.data).timeout(time.duration_ms(m.method.timeout_s * 1000)).output_limit(67108864), m), c).run() !! fail("the launcher could not start")
     // The launcher's end line: exit code, wall ns, first stdout ns, peak KiB,
     // user us, system us, exec errno.
     ^end: [String]{}
-    loop line in (fs.read(report) ?? "").lines() {
+    loop line in (fs.read(report) !! "").lines() {
         fields: line.split(" ").to_list()
         if fields[0] == "end" -> end = fields
     }
@@ -432,7 +432,7 @@ peak_memory: fn(m: Manifest, opts: Options, c: Command, launcher: String, report
         loop line in receipt.errors.lines().take(6) -> print("    {line}")
         return None
     }
-    .Val((Int.parse(end[4]) ?? 0) * 1024)
+    .Val((Int.parse(end[4]) !! 0) * 1024)
 }
 
 // The workload whose release binary is the hello of the floor check.
@@ -459,8 +459,8 @@ median: fn(values: [Int]) -> Int {
 reader_kb: fn(reader: String, report: String, argv: [String], cwd: String) -> Int {
     ^full: [reader.copy(), report.copy()]
     full.extend(argv.copy())
-    receipt: process.cmd(full).cwd(cwd).output_limit(16777216).run() ?? fail("the reader could not start")
-    kb: Int.parse((fs.read(report) ?? "").trim().removeprefix("vmhwm ")) ?? -1
+    receipt: process.cmd(full).cwd(cwd).output_limit(16777216).run() !! fail("the reader could not start")
+    kb: Int.parse((fs.read(report) !! "").trim().removeprefix("vmhwm ")) !! -1
     if !receipt.success || kb < 0 {
         fail("the reader's run of {argv[0]} failed (exit {receipt.code}): {receipt.errors}")
     }
@@ -473,7 +473,7 @@ reader_kb: fn(reader: String, report: String, argv: [String], cwd: String) -> In
 // unless each launcher median sits within FLOOR_PERCENT of its VmHWM.
 check_floor: fn(m: Manifest, opts: Options, root: String, bench: String, launcher: String) -> Int {
     reader: "{opts.out}/vmhwm"
-    built: process.cmd(["cc", "-O2", "-o", reader, "{root}/{READER}"]).output_limit(16777216).run() ?? fail("cc could not start")
+    built: process.cmd(["cc", "-O2", "-o", reader, "{root}/{READER}"]).output_limit(16777216).run() !! fail("cc could not start")
     if !built.success -> fail("the reader {READER} does not build: {built.errors}")
     ^hello: ""
     loop w in m.workloads {
@@ -552,7 +552,7 @@ start_servers: fn(m: Manifest, bench: String, w: Workload) -> [ProcessChild] {
     ^children: [ProcessChild]{}
     loop s in w.servers {
         argv: [m.server[0].copy(), "{bench}/{m.server[1]}", "{s.port}", "{s.delay_ms}"]
-        child: process.cmd(argv).stdout(.Inherit).spawn() ?? fail("the fixture server could not start")
+        child: process.cmd(argv).stdout(.Inherit).spawn() !! fail("the fixture server could not start")
         children.push(child)
         ^ready: false
         loop _ in 0..<100 {
@@ -570,21 +570,21 @@ start_servers: fn(m: Manifest, bench: String, w: Workload) -> [ProcessChild] {
 run: fn() {
     ^opts: options()
     if opts.edit != "" -> process.exit(edit(opts.edit))
-    root: sys.current_dir() ?? fail("no working directory")
+    root: sys.current_dir() !! fail("no working directory")
     bench: "{root}/Tools/Perf/Scriptbench"
     m: load("{bench}/manifest.json")
     if opts.list -> process.exit(list(m))
     if opts.check_floor && opts.out != "" && opts.jet != "" {
-        fs.create_dir_all(opts.out) ?? fail("mkdir {opts.out}")
+        fs.create_dir_all(opts.out) !! fail("mkdir {opts.out}")
         floor_opts: Options{list: false, check_floor: true, only: [String]{}, data: opts.out.copy(), out: opts.out.copy(), jet: opts.jet.copy(), edit: ""}
         process.exit(check_floor(m, floor_opts, root, bench, build_launcher(root, opts.out)))
     }
     if opts.data == "" || opts.out == "" || opts.jet == "" {
         fail("--data, --out and a jet compiler (--jet or PATH) are required; --check-floor needs --out and the compiler")
     }
-    fs.create_dir_all("{opts.out}/json") ?? fail("mkdir {opts.out}/json")
+    fs.create_dir_all("{opts.out}/json") !! fail("mkdir {opts.out}/json")
     launcher: build_launcher(root, opts.out)
-    gen: process.cmd([opts.jet.copy(), "run", "{bench}/Gen.jet", "--", opts.data.copy()]).output_limit(16777216).run() ?? fail("Gen.jet could not start")
+    gen: process.cmd([opts.jet.copy(), "run", "{bench}/Gen.jet", "--", opts.data.copy()]).output_limit(16777216).run() !! fail("Gen.jet could not start")
     if !gen.success -> fail("Gen.jet failed (exit {gen.code}): {gen.output}{gen.errors}")
     ^errors: 0
     ^losses: 0
@@ -592,7 +592,7 @@ run: fn() {
     loop w in m.workloads {
         if opts.only.len() > 0 && !opts.only.contains(w.id) -> skip
         print("== {w.id} {w.dir}: {w.what} ({w.cards.join(", ")})")
-        expected: fs.read("{bench}/{w.dir}/expected.out") ?? fail("no {w.dir}/expected.out")
+        expected: fs.read("{bench}/{w.dir}/expected.out") !! fail("no {w.dir}/expected.out")
         levels: ["O0", "O1", "O2"]
         flags: ["-O0", "-O1", "--release"]
         ^bins: [String]{}
@@ -614,9 +614,9 @@ run: fn() {
         loop a in w.args -> bin_argv.push(a.copy())
         candidates.push(Command{name: "jet-bin", argv: bin_argv, slow: false, cache: "", prepare: ""})
         edit_dir: "{opts.out}/edit/{w.id}"
-        fs.create_dir_all(edit_dir) ?? fail("mkdir {edit_dir}")
-        source: fs.read("{bench}/{w.dir}/run.jet") ?? fail("can't read {w.dir}/run.jet")
-        fs.write("{edit_dir}/run.jet", "{source}\n{EDIT_HEAD}0 }}\n") ?? fail("can't write {edit_dir}/run.jet")
+        fs.create_dir_all(edit_dir) !! fail("mkdir {edit_dir}")
+        source: fs.read("{bench}/{w.dir}/run.jet") !! fail("can't read {w.dir}/run.jet")
+        fs.write("{edit_dir}/run.jet", "{source}\n{EDIT_HEAD}0 }}\n") !! fail("can't write {edit_dir}/run.jet")
         phases: ["first", "edit"]
         loop phase in phases {
             cache: "{opts.out}/cache/{w.id}-{phase}"
@@ -692,7 +692,7 @@ run: fn() {
             }
         } else { errors += 1 }
     }
-    fs.write("{opts.out}/cells.tsv", "{rows.join("\n")}\n") ?? fail("can't write {opts.out}/cells.tsv")
+    fs.write("{opts.out}/cells.tsv", "{rows.join("\n")}\n") !! fail("can't write {opts.out}/cells.tsv")
     print("scriptbench: {rows.len() - 1} cells, {losses} LOSS, {errors} errors; cells in {opts.out}/cells.tsv")
     if losses > 0 || errors > 0 -> process.exit(1)
 }

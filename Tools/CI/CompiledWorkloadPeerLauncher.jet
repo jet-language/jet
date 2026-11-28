@@ -80,13 +80,13 @@ run: fn() {
         return
     }
     if args.len() == 1 && args[0] == "--contract" {
-        capability_check() ?? fail(err.message)
+        capability_check() !! fail(err.message)
         print(CONTRACT)
         return
     }
-    invocation: parse_invocation(args) ?? fail(err.message)
-    capability_check() ?? fail(err.message)
-    end: run_linux(invocation) ?? fail("task `{invocation.task_id}`: {err.message}")
+    invocation: parse_invocation(args) !! fail(err.message)
+    capability_check() !! fail(err.message)
+    end: run_linux(invocation) !! fail("task `{invocation.task_id}`: {err.message}")
     finish(end)
 }
 
@@ -152,7 +152,7 @@ parse_invocation: fn(args: [String]) -[FS]> Invocation LaunchError! {
             }
             name == "root" -> root = Val(value.copy())
             name == "cwd" -> cwd = Val(value.copy())
-            name == "network" -> network = Val(network_policy(value)?)
+            name == "network" -> network = Val(network_policy(value)!)
             name == "external-write" -> {
                 if value != "disabled" {
                     return Err(launch_error("unsupported external-write authority `{value}`"))
@@ -171,9 +171,9 @@ parse_invocation: fn(args: [String]) -[FS]> Invocation LaunchError! {
     if !separator -> return Err(launch_error("missing `--` command separator"))
     task_text: task_id ?? return Err(launch_error("missing --task-id"))
     root_text: root ?? return Err(launch_error("missing --root"))
-    root_path: canonical_directory("root", root_text)?
+    root_path: canonical_directory("root", root_text)!
     cwd_text: cwd ?? return Err(launch_error("missing --cwd"))
-    cwd_path: canonical_directory("cwd", cwd_text)?
+    cwd_path: canonical_directory("cwd", cwd_text)!
     if root_path == "/" || root_path == "" {
         return Err(launch_error("root must not be a filesystem root"))
     }
@@ -214,8 +214,8 @@ valid_task_id: fn(value: String) -> Bool Never! {
 // failed `stat` corrupts later file operations in the seed runtime (a0_010).
 canonical_directory: fn(what: String, value: String) -[FS]> String LaunchError! {
     if value == "" || has_nul(value) -> return Err(launch_error("{what} is empty or contains NUL"))
-    canonical: files.canonicalize(value) ?? return Err(launch_error("{what} `{value}` is unavailable: {err}"))
-    info: files.stat(value) ?? return Err(launch_error("{what} `{value}` is unavailable: {err}"))
+    canonical: files.canonicalize(value) !! return Err(launch_error("{what} `{value}` is unavailable: {err}"))
+    info: files.stat(value) !! return Err(launch_error("{what} `{value}` is unavailable: {err}"))
     if !info.is_dir -> return Err(launch_error("{what} `{value}` is not a directory"))
     Ok(canonical)
 }
@@ -284,7 +284,7 @@ path_join: fn(directory: String, name: String) -> String Never! {
 // A regular file after following links, judged on its canonical path (see
 // `canonical_directory`).
 regular_file: fn(path: String) -[FS]> Bool Never! {
-    canonical: files.canonicalize(path) ?? return false
+    canonical: files.canonicalize(path) !! return false
     if files.stat(canonical) == {
         .Ok(info) -> info.is_file
         .Err(_) -> false
@@ -302,13 +302,13 @@ find_on_path: fn(program: String) -[FS, Env]> String? Never! {
 
 resolve_program: fn(program: String) -[FS, Env]> String LaunchError! {
     if program.starts_with("/") || byte_position(program, 47) >= 0 {
-        return files.canonicalize(program) ?? return Err(launch_error("command `{program}` is unavailable: {err}"))
+        return files.canonicalize(program) !! return Err(launch_error("command `{program}` is unavailable: {err}"))
     }
     path: process.env_get("PATH") ?? return Err(launch_error("PATH is unavailable"))
     loop directory in path_entries(path) {
         candidate: path_join(directory, program)
         if regular_file(candidate) {
-            return files.canonicalize(candidate) ?? return Err(launch_error("command `{program}` cannot be canonicalized: {err}"))
+            return files.canonicalize(candidate) !! return Err(launch_error("command `{program}` cannot be canonicalized: {err}"))
         }
     }
     Err(launch_error("command `{program}` is unavailable on PATH"))
@@ -319,7 +319,7 @@ launcher_path: fn() -[FS, Env]> String LaunchError! {
     if executable == "" {
         return Err(launch_error("Linux peer isolation unavailable: launcher path cannot be resolved: the host reports no executable path"))
     }
-    files.canonicalize(executable) ?? return Err(launch_error("Linux peer isolation unavailable: launcher path cannot be resolved: {err}"))
+    files.canonicalize(executable) !! return Err(launch_error("Linux peer isolation unavailable: launcher path cannot be resolved: {err}"))
 }
 
 clean_probe_stderr: fn(text: String) -> String Never! {
@@ -346,9 +346,9 @@ capability_check: fn() -[FS, Env, Exec, Time, Time.Wait]> LaunchError! {
     }
     bwrap: find_on_path("bwrap") ?? return Err(launch_error("Linux peer isolation unavailable: bubblewrap (`bwrap`) is not available on PATH"))
     ip: find_on_path("ip") ?? return Err(launch_error("Linux peer isolation unavailable: `ip` is required to enable loopback-only networking"))
-    launcher: launcher_path()?
-    filter: socket_filter()?
-    root: probe_root()?
+    launcher: launcher_path()!
+    filter: socket_filter()!
+    root: probe_root()!
     if probe_policies(bwrap, ip, launcher, filter, root) == .Err(error) {
         files.remove_all(root).drop("the capability probe root is scratch")
         return Err(error)
@@ -359,7 +359,7 @@ capability_check: fn() -[FS, Env, Exec, Time, Time.Wait]> LaunchError! {
 
 probe_policies: fn(bwrap: String, ip: String, launcher: String, filter: [U8], root: String) -[FS, Env, Exec, Time, Time.Wait]> LaunchError! {
     filter_path: "{root}/.compiled-workload-peer-seccomp"
-    files.write_bytes(filter_path, filter) ?? return Err(launch_error("Linux peer isolation unavailable: seccomp socket filter cannot be staged at `{filter_path}`: {err}"))
+    files.write_bytes(filter_path, filter) !! return Err(launch_error("Linux peer isolation unavailable: seccomp socket filter cannot be staged at `{filter_path}`: {err}"))
     loop choice in ([NetworkPolicy]{NetworkPolicy.Disabled, NetworkPolicy.LoopbackOnly}) {
         mode: if choice == .LoopbackOnly -> "--internal-loopback" else -> "--internal-disabled"
         ^inner: [String]{launcher.copy(), mode}
@@ -367,9 +367,9 @@ probe_policies: fn(bwrap: String, ip: String, launcher: String, filter: [U8], ro
         // The probe workload is the launcher itself: `--version` exits 0.
         inner.push(launcher.copy())
         inner.push("--version")
-        spec: sandbox_spec(bwrap, filter_path, root, root, choice, inner) ?? return Err(err)
+        spec: sandbox_spec(bwrap, filter_path, root, root, choice, inner) !! return Err(err)
         named: if choice == .LoopbackOnly -> "LoopbackOnly" else -> "Disabled"
-        receipt: spec.stdin(.Capture).stdout(.Capture).stderr(.Capture).run() ?? return Err(launch_error("Linux peer isolation unavailable: bubblewrap {named} probe failed: {err}"))
+        receipt: spec.stdin(.Capture).stdout(.Capture).stderr(.Capture).run() !! return Err(launch_error("Linux peer isolation unavailable: bubblewrap {named} probe failed: {err}"))
         if !receipt.success {
             return Err(launch_error("Linux peer isolation unavailable: bubblewrap {named} probe exited {status_text(child_end(receipt))}{clean_probe_stderr(receipt.errors)}"))
         }
@@ -382,12 +382,12 @@ probe_root: fn() -[FS, Env, Time]> String LaunchError! {
     if base == "" {
         return Err(launch_error("cannot locate a disk-backed capability probe directory"))
     }
-    files.create_dir_all(base) ?? return Err(launch_error("capability probe root `{base}` cannot be created: {err}"))
+    files.create_dir_all(base) !! return Err(launch_error("capability probe root `{base}` cannot be created: {err}"))
     root: "{base}/compiled-workload-peer-probe-{sys.pid()}-{time.unix_ns()}"
     if files.exists(root) {
         return Err(launch_error("capability probe root `{root}` cannot be created: it already exists"))
     }
-    files.create_dir_all(root) ?? return Err(launch_error("capability probe root `{root}` cannot be created: {err}"))
+    files.create_dir_all(root) !! return Err(launch_error("capability probe root `{root}` cannot be created: {err}"))
     Ok(root)
 }
 
@@ -489,30 +489,30 @@ sandbox_spec: fn(bwrap: String, filter_path: String, root: String, cwd: String, 
     loop word in inner -> argv.push(word.copy())
     spec: process.cmd(argv)
     if network == .LoopbackOnly -> return Ok(spec)
-    filter: files.open(filter_path) ?? return Err(launch_error("Linux peer isolation seccomp socket filter cannot be opened at `{filter_path}`: {err}"))
+    filter: files.open(filter_path) !! return Err(launch_error("Linux peer isolation seccomp socket filter cannot be opened at `{filter_path}`: {err}"))
     Ok(spec.keep_open(filter, at: 3))
 }
 
 run_linux: fn(invocation: Invocation) -[FS, Env, Exec, IO, Time, Time.Wait]> ChildEnd LaunchError! {
     bwrap: find_on_path("bwrap") ?? return Err(launch_error("Linux peer isolation unavailable: bubblewrap disappeared from PATH"))
     ip: find_on_path("ip") ?? return Err(launch_error("Linux peer isolation unavailable: `ip` disappeared from PATH"))
-    launcher: launcher_path()?
-    command: resolve_program(invocation.command)?
-    filter: socket_filter()?
+    launcher: launcher_path()!
+    command: resolve_program(invocation.command)!
+    filter: socket_filter()!
     stamp: "{sys.pid()}-{time.unix_ns()}"
     status_file: "{invocation.root}/.compiled-workload-peer-status-{stamp}"
     filter_path: "{invocation.root}/.compiled-workload-peer-seccomp-{stamp}"
-    files.create(status_file, if_exists: .Refuse) ?? return Err(launch_error("Linux peer isolation signal status cannot be created at `{status_file}`: {err}"))
+    files.create(status_file, if_exists: .Refuse) !! return Err(launch_error("Linux peer isolation signal status cannot be created at `{status_file}`: {err}"))
     if invocation.network == .Disabled {
-        ^staged: files.create(filter_path, if_exists: .Refuse) ?? {
+        ^staged: files.create(filter_path, if_exists: .Refuse) !! {
             files.remove(status_file).drop("the signal status file is scratch")
             return Err(launch_error("Linux peer isolation seccomp socket filter cannot be created at `{filter_path}`: {err}"))
         }
-        staged.write_bytes(filter) ?? {
+        staged.write_bytes(filter) !! {
             files.remove(status_file).drop("the signal status file is scratch")
             return Err(launch_error("Linux peer isolation seccomp socket filter cannot be written to `{filter_path}`: {err}"))
         }
-        staged.flush() ?? {
+        staged.flush() !! {
             files.remove(status_file).drop("the signal status file is scratch")
             return Err(launch_error("Linux peer isolation seccomp socket filter cannot be written to `{filter_path}`: {err}"))
         }
@@ -536,7 +536,7 @@ run_linux: fn(invocation: Invocation) -[FS, Env, Exec, IO, Time, Time.Wait]> Chi
         .Err(error) -> failure = error.message
     }
     if invocation.network == .Disabled {
-        files.remove(filter_path) ?? return Err(launch_error("Linux peer isolation seccomp socket filter cannot be removed from `{filter_path}`: {err}"))
+        files.remove(filter_path) !! return Err(launch_error("Linux peer isolation seccomp socket filter cannot be removed from `{filter_path}`: {err}"))
     }
     ^reported: 0
     if read_linux_signal(status_file) == {
@@ -545,7 +545,7 @@ run_linux: fn(invocation: Invocation) -[FS, Env, Exec, IO, Time, Time.Wait]> Chi
             if failure == "" -> failure = error.message
         }
     }
-    files.remove(status_file) ?? return Err(launch_error("Linux peer isolation signal status cannot be removed from `{status_file}`: {err}"))
+    files.remove(status_file) !! return Err(launch_error("Linux peer isolation signal status cannot be removed from `{status_file}`: {err}"))
     if failure != "" -> return Err(launch_error(failure))
     if reported > 0 {
         raise_default(reported)
@@ -556,7 +556,7 @@ run_linux: fn(invocation: Invocation) -[FS, Env, Exec, IO, Time, Time.Wait]> Chi
 
 // The signal the supervisor reported, or 0 when the command was not ended by one.
 read_linux_signal: fn(path: String) -[FS]> Int LaunchError! {
-    bytes: files.read_bytes(path) ?? return Err(launch_error("Linux peer isolation signal status cannot be read from `{path}`: {err}"))
+    bytes: files.read_bytes(path) !! return Err(launch_error("Linux peer isolation signal status cannot be read from `{path}`: {err}"))
     if bytes.len() == 0 -> return Ok(0)
     if bytes.len() == 1 {
         number: Int{bytes[0]}
@@ -571,7 +571,7 @@ read_linux_signal: fn(path: String) -[FS]> Int LaunchError! {
 // child as the leader of its own process group and, once the leader exits,
 // kills whatever is left in that group.
 run_child: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ChildEnd LaunchError! {
-    receipt: spec.copy().stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() ?? return Err(launch_error("native peer isolation child could not start: {err}"))
+    receipt: spec.copy().stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! return Err(launch_error("native peer isolation child could not start: {err}"))
     Ok(child_end(receipt))
 }
 
@@ -594,18 +594,18 @@ internal_main: fn(args: [String], loopback: Bool) -[FS, Env, Exec, IO, Time, Tim
     if loopback -> rest = loopback_command(rest)
     // Bubblewrap loaded the socket filter before running this process;
     // refuse to supervise anything without it.
-    if !loopback -> require_socket_filter() ?? fail(err.message)
+    if !loopback -> require_socket_filter() !! fail(err.message)
     if rest.len() == 0 -> fail("internal runner received no command")
-    end: run_child(process.cmd(rest)) ?? fail(err.message)
+    end: run_child(process.cmd(rest)) !! fail(err.message)
     // A leader may leave a background descendant outside its process group.
     // Every other process in the private PID namespace is closed before the
     // status is reported.
-    sweep_namespace(15) ?? fail(err.message)
+    sweep_namespace(15) !! fail(err.message)
     time.sleep(25ms)
-    sweep_namespace(9) ?? fail(err.message)
+    sweep_namespace(9) !! fail(err.message)
     if status_file != "" && end.signal > 0 {
         byte: checked(U8{end.signal}) ?? fail("internal runner signal status could not propagate: signal {end.signal} is out of range")
-        files.write_bytes(status_file, [U8]{byte}) ?? fail("internal runner signal status could not propagate: {err}")
+        files.write_bytes(status_file, [U8]{byte}) !! fail("internal runner signal status could not propagate: {err}")
     }
     finish(end)
 }
@@ -616,7 +616,7 @@ loopback_command: fn(args: [String]) -[Exec, IO, Time.Wait]> [String] Never! {
     if args.len() == 0 -> fail("loopback-only internal runner received no ip command")
     ip: args[0].copy()
     if args.len() < 2 -> fail("loopback-only internal runner received no command")
-    receipt: process.cmd([String]{ip.copy(), "link", "set", "lo", "up"}).stdin(.Capture).stdout(.Capture).stderr(.Capture).run() ?? fail("loopback-only internal runner could not start `{ip}`: {err}")
+    receipt: process.cmd([String]{ip.copy(), "link", "set", "lo", "up"}).stdin(.Capture).stdout(.Capture).stderr(.Capture).run() !! fail("loopback-only internal runner could not start `{ip}`: {err}")
     if !receipt.success {
         fail("loopback-only internal runner `{ip}` exited {status_text(child_end(receipt))}")
     }
@@ -625,7 +625,7 @@ loopback_command: fn(args: [String]) -[Exec, IO, Time.Wait]> [String] Never! {
 
 // Seccomp filter mode with no_new_privs, as `bwrap --seccomp` leaves it.
 require_socket_filter: fn() -[FS]> LaunchError! {
-    status: files.read("/proc/self/status") ?? return Err(launch_error("disabled-network internal runner cannot read its seccomp status: {err}"))
+    status: files.read("/proc/self/status") !! return Err(launch_error("disabled-network internal runner cannot read its seccomp status: {err}"))
     ^filtered: false
     ^no_new_privs: false
     loop line in status.split("\n") {
@@ -642,7 +642,7 @@ require_socket_filter: fn() -[FS]> LaunchError! {
 
 sweep_namespace: fn(signal: Int) -[FS, Env]> LaunchError! {
     own: sys.pid()
-    entries: files.list_dir("/proc") ?? return Err(launch_error("Linux peer process tree cannot be enumerated: {err}"))
+    entries: files.list_dir("/proc") !! return Err(launch_error("Linux peer process tree cannot be enumerated: {err}"))
     loop entry in entries {
         pid: digits_value(entry.name) ?? skip
         if pid <= 1 || pid == own -> skip
@@ -691,7 +691,7 @@ finish: fn(end: ChildEnd) -[Env, Exec, Time]> Never {
 }
 
 #Test("the seccomp program is four sock_filter rows") {
-    filter: socket_filter() ?? panic("socket filter: {err}")
+    filter: socket_filter() !! panic("socket filter: {err}")
     assert_eq(filter.len(), 32)
     if sys.arch() == "x86_64" -> assert_eq(Int{filter[12]}, 41)
 }

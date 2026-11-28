@@ -62,15 +62,15 @@ run: fn() {
     args: process.args()
     port_text: option(args, "--port") ?? ""
     root_arg: option(args, "--root") ?? ""
-    port: Int.parse(port_text) ?? -1
+    port: Int.parse(port_text) !! -1
     if port < 0 || root_arg == "" -> process.fail(2, "usage: Serve.jet --port <port> --root <dir>")
-    real: files.realpath(root_arg) ?? fail("root does not exist: {root_arg}")
-    directory: files.open_directory(real) ?? fail("root cannot be opened: {root_arg}")
-    stat: directory.stat() ?? fail("root cannot be opened: {root_arg}")
+    real: files.realpath(root_arg) !! fail("root does not exist: {root_arg}")
+    directory: files.open_directory(real) !! fail("root cannot be opened: {root_arg}")
+    stat: directory.stat() !! fail("root cannot be opened: {root_arg}")
     if !stat.is_dir || !has_identity(stat) -> fail("root cannot be opened: {root_arg}")
     root: ServeRoot{path: real.copy(), parts: path_parts(real), directory: directory, stat: stat}
-    listener: net.tcp_listen("127.0.0.1:{port}") ?? fail("cannot listen on 127.0.0.1:{port}")
-    bound: listener.local_addr() ?? fail("cannot read the listening address")
+    listener: net.tcp_listen("127.0.0.1:{port}") !! fail("cannot listen on 127.0.0.1:{port}")
+    bound: listener.local_addr() !! fail("cannot read the listening address")
     address: "{bound}".split(":").to_list()
     print("serving {root_arg} on {address[address.len() - 1]}")
     loop -> serve_one(root, listener)
@@ -94,7 +94,7 @@ path_parts: fn(path: String) -> [String] {
 }
 
 serve_one: fn(root: ServeRoot, listener: TCPListener) {
-    ^stream: net.tcp_accept(listener) ?? return
+    ^stream: net.tcp_accept(listener) !! return
     reply: if request_target(stream) == {
         .Val(target) -> answer(root, target)
         None -> refused(400)
@@ -108,7 +108,7 @@ request_target: fn(stream: ^TCPStream) -> String? {
     ^head: [U8]{}
     loop head.len() < C_MAX_HEAD_BYTES {
         // A silent client is given up on after 5 s.
-        chunk: stream.read_bytes(4096, deadline: 5s) ?? return None
+        chunk: stream.read_bytes(4096, deadline: 5s) !! return None
         if chunk.len() == 0 -> return None
         loop byte in chunk -> head.push(byte)
         if head_end(head) {
@@ -149,7 +149,7 @@ refused: fn(status: Int) -> Reply {
 
 answer: fn(root: ServeRoot, target: String) -> Reply {
     parts: safe_parts(root.parts, target) ?? return refused(400)
-    current: files.lstat(root.path) ?? return refused(400)
+    current: files.lstat(root.path) !! return refused(400)
     if !current.is_dir || !same_file(root.stat, current) -> return refused(400)
     walk(root, root.directory, root.path, parts, 0)
 }
@@ -158,7 +158,7 @@ answer: fn(root: ServeRoot, target: String) -> Reply {
 // decoded path is malformed or resolves outside the root.
 safe_parts: fn(root_parts: [String], target: String) -> [String]? {
     raw: target.split("?").to_list()[0]
-    decoded: url.percent_decode(raw) ?? return None
+    decoded: url.percent_decode(raw) !! return None
     bytes: decoded.bytes()
     loop byte in bytes {
         if byte == (U8{92}) || byte == (U8{0}) -> return None
@@ -210,12 +210,12 @@ walk: fn(root: ServeRoot, parent: Directory, at: String, parts: [String], index:
 }
 
 open_entry: fn(root: ServeRoot, parent: Directory, candidate: String, name: String, need_dir: Bool) -> Opened {
-    before: files.lstat(candidate) ?? return Opened.Refused(404)
+    before: files.lstat(candidate) !! return Opened.Refused(404)
     if before.is_symlink -> return Opened.Refused(400)
     if need_dir && !before.is_dir -> return Opened.Refused(404)
     if before.is_dir {
-        directory: parent.open_directory(name) ?? return open_failed(candidate)
-        opened: directory.stat() ?? return Opened.Refused(404)
+        directory: parent.open_directory(name) !! return open_failed(candidate)
+        opened: directory.stat() !! return Opened.Refused(404)
         if !unchanged(before, opened, candidate) || !contained(root.path, candidate) {
             return Opened.Refused(400)
         }
@@ -223,8 +223,8 @@ open_entry: fn(root: ServeRoot, parent: Directory, candidate: String, name: Stri
         return Opened.Dir(HeldDir{directory: directory})
     }
     if !before.is_file -> return Opened.Refused(400)
-    reader: parent.open(name) ?? return open_failed(candidate)
-    opened: reader.stat() ?? return Opened.Refused(404)
+    reader: parent.open(name) !! return open_failed(candidate)
+    opened: reader.stat() !! return Opened.Refused(404)
     if !unchanged(before, opened, candidate) || !contained(root.path, candidate) {
         return Opened.Refused(400)
     }
@@ -233,7 +233,7 @@ open_entry: fn(root: ServeRoot, parent: Directory, candidate: String, name: Stri
 
 // An open that the no-follow walk refused: a part that became a link is 400.
 open_failed: fn(candidate: String) -> Opened {
-    after: files.lstat(candidate) ?? return Opened.Refused(404)
+    after: files.lstat(candidate) !! return Opened.Refused(404)
     if after.is_symlink -> return Opened.Refused(400)
     Opened.Refused(404)
 }
@@ -243,11 +243,11 @@ file_reply: fn(file: ^^HeldFile, served: String) -> Reply {
     ^held: file
     ^body: [U8]{}
     loop {
-        chunk: held.reader.read_bytes(C_READ_BYTES) ?? return refused(404)
+        chunk: held.reader.read_bytes(C_READ_BYTES) !! return refused(404)
         if chunk.len() == 0 -> break
         loop byte in chunk -> body.push(byte)
     }
-    current: held.reader.stat() ?? return refused(404)
+    current: held.reader.stat() !! return refused(404)
     if !current.is_file || current.links != 1 || !same_file(held.stat, current) {
         return refused(400)
     }
@@ -255,12 +255,12 @@ file_reply: fn(file: ^^HeldFile, served: String) -> Reply {
 }
 
 unchanged: fn(before: Stat, opened: Stat, candidate: String) -> Bool {
-    after: files.lstat(candidate) ?? return false
+    after: files.lstat(candidate) !! return false
     !after.is_symlink && same_file(before, opened) && same_file(after, opened)
 }
 
 contained: fn(root: String, candidate: String) -> Bool {
-    actual: files.realpath(candidate) ?? return false
+    actual: files.realpath(candidate) !! return false
     prefix: if root.ends_with("/") -> root.copy() else -> "{root}/"
     actual.starts_with(prefix) && actual != prefix
 }

@@ -20,7 +20,7 @@ titles: fn(state: Loadable<[[String:db.DBValue]], db.DBError>) -> String {
     if state == {
         .Loaded(rows) -> {
             ^out: [String]{}
-            loop row in rows -> out.push(db.row_text(row, "title") ?? "?")
+            loop row in rows -> out.push(db.row_text(row, "title") !! "?")
             "[{out.join(",")}]"
         }
         .Failed(reason) -> "failed {reason.message()}"
@@ -37,13 +37,13 @@ counts: fn() -> String {
 }
 
 alice_on: fn(store: db.Store) -> db.DBScope {
-    policy: db.policy("tasks", "owner == user") ?? panic("policy")
+    policy: db.policy("tasks", "owner == user") !! panic("policy")
     store.with_policy(policy, "alice")
 }
 
 insert: fn(scope: db.DBScope, title: String) {
     owner: "alice"
-    _: scope.execute(SQL{INSERT INTO tasks (owner, title) VALUES ({owner}, {title})}) ?? panic("insert")
+    _: scope.execute(SQL{INSERT INTO tasks (owner, title) VALUES ({owner}, {title})}) !! panic("insert")
 }
 
 // Server A: writes one task and ends.
@@ -59,19 +59,19 @@ run: fn() {
     }
     leftovers: [String]{FILE, "{FILE}-journal", "{FILE}-wal", "{FILE}-shm"}
     loop leftover in leftovers {
-        if fs.exists(leftover) -> fs.remove(leftover) ?? panic("clear {leftover}")
+        if fs.exists(leftover) -> fs.remove(leftover) !! panic("clear {leftover}")
     }
     alice: alice_on(db.open(FILE))
-    _: db.migrate(alice, "tasks-v1", [db.SQL]{SQL{CREATE TABLE tasks (owner TEXT, title TEXT)}}) ?? panic("migrate")
+    _: db.migrate(alice, "tasks-v1", [db.SQL]{SQL{CREATE TABLE tasks (owner TEXT, title TEXT)}}) !! panic("migrate")
     insert(alice, "from server b")
-    mine: alice.live(SQL{SELECT title FROM tasks ORDER BY title}) ?? panic("live")
+    mine: alice.live(SQL{SELECT title FROM tasks ORDER BY title}) !! panic("live")
     print("server b binds {titles(app.state(mine))}, {counts()}")
 
     other: process.cmd([sys.executable(), "--server-a"])
         .stdout(.Stream)
-        .spawn() ?? panic("start server a")
+        .spawn() !! panic("start server a")
     loop line in other.stdout.lines() -> print(line.trim())
-    _: other.wait() ?? panic("server a ends")
+    _: other.wait() !! panic("server a ends")
 
     // B's next poll re-runs its binding; it reads until it does, or 3 s.
     ^waited: 0

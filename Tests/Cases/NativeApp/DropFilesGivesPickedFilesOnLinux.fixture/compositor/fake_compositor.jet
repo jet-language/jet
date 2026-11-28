@@ -89,7 +89,7 @@ fake_text: fn(text: String) -> [U8] {
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
@@ -104,7 +104,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) ?? {
+    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
         if f.phase < 2 -> f.failures.push("send failed: {err}")
         return
     }
@@ -119,7 +119,7 @@ fake_fail: fn(f: ^Fake, message: String) {
 fake_write_all: fn(f: ^Fake, fd: sys.Fd, bytes: [U8]) -[Env]> {
     ^at: 0
     loop at < bytes.len() {
-        wrote: fd.write(bytes[at..<bytes.len()].copy(), WAIT_NS) ?? {
+        wrote: fd.write(bytes[at..<bytes.len()].copy(), WAIT_NS) !! {
             fake_fail(f, "pipe write failed: {err}")
             return
         }
@@ -312,7 +312,7 @@ fake_dispatch: fn(f: ^Fake) -[Env]> {
 // Accepts the one window and serves it until the app hangs up, or for a
 // minute.
 fake_serve: fn(listener: net.UnixListener, uris: String) -[Env, Net, Time]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept on wl.sock: {err}")
+    stream: net.unix_accept(listener) !! panic("accept on wl.sock: {err}")
     ^f: Fake{
         stream: stream,
         inbox: [U8]{},
@@ -343,7 +343,7 @@ fake_serve: fn(listener: net.UnixListener, uris: String) -[Env, Net, Time]> Fake
     }
     ^idle: 0
     loop idle < 1200 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -352,7 +352,7 @@ fake_serve: fn(listener: net.UnixListener, uris: String) -[Env, Net, Time]> Fake
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
+        message: net.unix_receive(f.stream, 65536) !! {
             if f.phase < 2 -> f.failures.push("receive failed: {err}")
             return f
         }
@@ -367,12 +367,12 @@ fake_serve: fn(listener: net.UnixListener, uris: String) -[Env, Net, Time]> Fake
 }
 
 run: fn() -[Env, FS, IO, Net, Time]> {
-    here: files.cwd() ?? panic("the working directory: {err}")
+    here: files.cwd() !! panic("the working directory: {err}")
     // The second CSV's name is percent-encoded, as a file manager may send
     // it; the comment line is no item.
     uris: "file://{here}/drops/tasks.csv\r\n# from the file manager\r\nfile://{here}/drops/notes.txt\r\nhttps://example.com/board.csv\r\nfile://{here}/drops/board%2Ecsv\r\n"
-    listener: net.unix_listen("wl.sock") ?? panic("listen on wl.sock: {err}")
-    files.write("compositor.ready", "") ?? panic("write compositor.ready: {err}")
+    listener: net.unix_listen("wl.sock") !! panic("listen on wl.sock: {err}")
+    files.write("compositor.ready", "") !! panic("write compositor.ready: {err}")
     f: fake_serve(listener, uris)
     if f.phase != 2 -> print("FAIL the compositor stopped in phase {f.phase}")
     loop record in f.records -> print(record)

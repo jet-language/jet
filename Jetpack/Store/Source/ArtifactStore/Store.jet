@@ -169,7 +169,7 @@ store_artifact_journal_checksum_before: fn(window: [U8], end: Int, whole: Bool) 
     ^field: end - 1
     loop field > start && (Int{window[field - 1]}) != 124 -> field -= 1
     if field == start -> return None
-    text: String.from_bytes(store_artifact_slice(window, field, end - 1)) ?? return None
+    text: String.from_bytes(store_artifact_slice(window, field, end - 1)) !! return None
     Val(text.trim())
 }
 
@@ -177,7 +177,7 @@ store_artifact_journal_checksum_before: fn(window: [U8], end: Int, whole: Bool) 
 store_artifact_journal_final_checksum: fn(journal_path: String, journal_bytes: Int) -[FS]> String? Never! {
     if journal_bytes == 0 -> return Val("-")
     window: if journal_bytes < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW -> journal_bytes else -> STORE_ARTIFACT_JOURNAL_TAIL_WINDOW
-    tail: files.read_at(journal_path, journal_bytes - window, window) ?? return None
+    tail: files.read_at(journal_path, journal_bytes - window, window) !! return None
     if tail.len() != window -> return None
     store_artifact_journal_checksum_before(tail, tail.len(), window == journal_bytes)
 }
@@ -185,7 +185,7 @@ store_artifact_journal_final_checksum: fn(journal_path: String, journal_bytes: I
 // The tally at `tally_path` brought up to the journal's `journal_bytes`; None
 // when it has to be rebuilt by a scan.
 store_artifact_footprint_replay: fn(tally_path: String, journal_path: String, journal_bytes: Int) -[FS]> ArtifactFootprintTally? Never! {
-    text: files.read(tally_path) ?? return None
+    text: files.read(tally_path) !! return None
     fields: text.trim().split("|").to_list()
     if fields.len() != 5 || fields[0] != STORE_ARTIFACT_VERSION || fields[1] != "footprint" {
         return None
@@ -202,7 +202,7 @@ store_artifact_footprint_replay: fn(tally_path: String, journal_path: String, jo
     // The window holds the line the tally ends at, then every line after it.
     before: if offset < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW -> offset else -> STORE_ARTIFACT_JOURNAL_TAIL_WINDOW
     length: before + journal_bytes - offset
-    window: files.read_at(journal_path, offset - before, length) ?? return None
+    window: files.read_at(journal_path, offset - before, length) !! return None
     if window.len() != length -> return None
     found: store_artifact_journal_checksum_before(window, before, offset == before) ?? return None
     if found != fields[4] -> return None
@@ -239,17 +239,17 @@ ArtifactStore: struct {
         if config.root() == "" {
             return Err(ArtifactStoreError.Config("store root cannot be empty"))
         }
-        store: ArtifactStore{config_value: config, owner_value: ArtifactProcessIdentity.current()?}
-        store.ensure_layout()?
+        store: ArtifactStore{config_value: config, owner_value: ArtifactProcessIdentity.current()!}
+        store.ensure_layout()!
         Ok(store)
     }
 
     new: fn(root: String) -[FS, Env, Rand]> ArtifactStore ArtifactStoreError! {
-        ArtifactStore.open(ArtifactStoreConfig.new(root))?
+        ArtifactStore.open(ArtifactStoreConfig.new(root))!
     }
 
     from_env: fn() -[FS, Env, Rand]> ArtifactStore ArtifactStoreError! {
-        ArtifactStore.open(ArtifactStoreConfig.from_env()?)?
+        ArtifactStore.open(ArtifactStoreConfig.from_env()!)!
     }
 
     config: fn(self) -> ArtifactStoreConfig Never! { self.config_value }
@@ -283,13 +283,13 @@ ArtifactStore: struct {
     }
 
     publish_blob: fn(self, bytes: [U8]) -[FS, Env, Exec, Time, Rand]> ObjectHandle ArtifactStoreError! {
-        self.publish_blob_entry(bytes, durable: true)?
+        self.publish_blob_entry(bytes, durable: true)!
     }
 
     // `publish_blob`, written with its disk syncs when `durable`.
     publish_blob_entry: fn(self, bytes: [U8], durable: Bool) -[FS, Env, Exec, Time, Rand]> ObjectHandle ArtifactStoreError! {
         object: ObjectHandle.from_bytes(bytes)
-        self.publish_data(ArtifactEntryKey.Blob(object.key()), self.object_path(object), bytes, durable)?
+        self.publish_data(ArtifactEntryKey.Blob(object.key()), self.object_path(object), bytes, durable)!
         Ok(object)
     }
 
@@ -298,13 +298,13 @@ ArtifactStore: struct {
         if actual != object {
             return Err(ArtifactStoreError.Corrupt{path: self.object_path(object), reason: "published bytes are {actual.text()}, expected {object.text()}"})
         }
-        self.publish_data(ArtifactEntryKey.Blob(object.key()), self.object_path(object), bytes, durable: true)?
+        self.publish_data(ArtifactEntryKey.Blob(object.key()), self.object_path(object), bytes, durable: true)!
     }
 
     get_blob: fn(self, object: ObjectHandle) -[FS, Env, Exec, Time, Rand]> [U8]? ArtifactStoreError! {
         key: ArtifactEntryKey.Blob(object.key())
         path: self.object_path(object)
-        if store_artifact_read_file(path)? == {
+        if store_artifact_read_file(path)! == {
             .Missing -> Ok(None)
             .Corrupt(reason) -> {
                 self.quarantine_after_read(key, path, reason)
@@ -326,7 +326,7 @@ ArtifactStore: struct {
     blob_by_digest: fn(self, digest: ArtifactDigest) -[FS, Env, Exec, Time, Rand]> [U8]? ArtifactStoreError! {
         key: ArtifactEntryKey.Blob(digest.to_hex())
         path: files.join(files.join(self.root(), "cas"), digest.to_hex())
-        if store_artifact_read_file(path)? == {
+        if store_artifact_read_file(path)! == {
             .Missing -> Ok(None)
             .Corrupt(reason) -> {
                 self.quarantine_after_read(key, path, reason)
@@ -347,43 +347,43 @@ ArtifactStore: struct {
     // is the caller's content key. The per-program last-run pointer is
     // workspace state, never a machine-wide store pointer.
     publish_build_record: fn(self, key: String, record: BuildRecord) -[FS, Env, Exec, Time, Rand]> ObjectHandle ArtifactStoreError! {
-        object: self.publish_blob(record.to_json().bytes())?
-        self.ensure_layout()?
+        object: self.publish_blob(record.to_json().bytes())!
+        self.ensure_layout()!
         pointer: self.build_record_pointer_path(key)
-        if self.read_build_pointer(pointer)? == {
+        if self.read_build_pointer(pointer)! == {
             .Val(existing) -> {
                 if existing != object {
-                    if self.build_record(key)? != Val(record) {
+                    if self.build_record(key)! != Val(record) {
                         return Err(ArtifactStoreError.Conflict{path: pointer})
                     }
                 }
             }
             .None -> {}
         }
-        lock: self.acquire_lock() ?? return Err(err)
+        lock: self.acquire_lock() !! return Err(err)
         defer close(lock)
-        store_artifact_atomic_write(pointer, object.text().bytes())?
+        store_artifact_atomic_write(pointer, object.text().bytes())!
         Ok(object)
     }
 
     // The last-run pointer belongs to the selected workspace, not the cache.
     publish_last_build_record: fn(self, workspace_root: String, key: String, record: BuildRecord) -[FS, Env, Exec, Time, Rand, Time.Wait]> ObjectHandle ArtifactStoreError! {
-        object: self.publish_build_record(key, record)?
-        store_build_write_last_run(workspace_root, record.program, key)?
+        object: self.publish_build_record(key, record)!
+        store_build_write_last_run(workspace_root, record.program, key)!
         Ok(object)
     }
 
     last_build_record: fn(self, workspace_root: String, program: String) -[FS, Env, Exec, Time, Rand, Time.Wait]> BuildRecord? ArtifactStoreError! {
         key: store_build_last_run(workspace_root, program) ?? return Ok(None)
-        self.build_record(key)?
+        self.build_record(key)!
     }
 
     // Load an immutable build record addressed by its content key.
     build_record: fn(self, key: String) -[FS, Env, Exec, Time, Rand]> BuildRecord? ArtifactStoreError! {
         pointer: self.build_record_pointer_path(key)
-        object: self.read_build_pointer(pointer) ?? return Ok(None)
-        bytes: self.get_blob(object) ?? return Ok(None)
-        payload: String.from_bytes(bytes) ?? return Err(ArtifactStoreError.Corrupt{path: pointer, reason: "build record blob is not UTF-8"})
+        object: self.read_build_pointer(pointer) !! return Ok(None)
+        bytes: self.get_blob(object) !! return Ok(None)
+        payload: String.from_bytes(bytes) !! return Err(ArtifactStoreError.Corrupt{path: pointer, reason: "build record blob is not UTF-8"})
         if BuildRecord.from_json(payload) == {
             .Ok(record) -> Ok(Val(record))
             .Err(error) -> Err(ArtifactStoreError.Corrupt{path: self.build_record_pointer_path(key), reason: error.reason})
@@ -395,7 +395,7 @@ ArtifactStore: struct {
     }
 
     read_build_pointer: fn(self, path: String) -[FS]> ObjectHandle? ArtifactStoreError! {
-        bytes: if store_artifact_read_file(path)? == {
+        bytes: if store_artifact_read_file(path)! == {
             .Missing -> {
                 return Ok(None)
             }
@@ -404,24 +404,24 @@ ArtifactStore: struct {
             }
             .Bytes(read) -> read
         }
-        text: String.from_bytes(bytes) ?? return Err(ArtifactStoreError.Corrupt{path: path, reason: "build record pointer is not UTF-8"})
+        text: String.from_bytes(bytes) !! return Err(ArtifactStoreError.Corrupt{path: path, reason: "build record pointer is not UTF-8"})
         parts: store_artifact_split_once(text.trim(), ":") ?? return Err(ArtifactStoreError.Corrupt{path: path, reason: "build record pointer has invalid handle"})
-        digest: ArtifactDigest.from_hex(parts.before)?
+        digest: ArtifactDigest.from_hex(parts.before)!
         length: store_artifact_parse_count(parts.after) ?? return Err(ArtifactStoreError.Corrupt{path: path, reason: "build record pointer has invalid length"})
         Ok(Val(ObjectHandle.new(digest, length)))
     }
 
     get_object: fn(self, object: ObjectHandle) -[FS, Env, Exec, Time, Rand]> [U8]? ArtifactStoreError! {
-        self.get_blob(object)?
+        self.get_blob(object)!
     }
 
     contains: fn(self, object: ObjectHandle) -[FS, Env, Exec, Time, Rand]> Bool ArtifactStoreError! {
-        found: self.get_blob(object)?
+        found: self.get_blob(object)!
         Ok(found != None)
     }
 
     publish_action: fn(self, action: ActionHandle, record: [U8]) -[FS, Env, Exec, Time, Rand]> ArtifactStoreError! {
-        self.publish_action_entry(action, record, durable: true)?
+        self.publish_action_entry(action, record, durable: true)!
     }
 
     // `publish_action`, written with its disk syncs when `durable`.
@@ -429,29 +429,29 @@ ArtifactStore: struct {
         path: self.action_path(action)
         key: ArtifactEntryKey.Action(action.key())
         encoded: store_artifact_encode_action(action, record)
-        self.ensure_layout()?
-        lock: self.acquire_lock() ?? return Err(err)
+        self.ensure_layout()!
+        lock: self.acquire_lock() !! return Err(err)
         defer close(lock)
-        if store_artifact_read_file(path)? == {
+        if store_artifact_read_file(path)! == {
             .Missing -> {}
-            .Corrupt(reason) -> { self.quarantine_locked(key, path, reason)? }
+            .Corrupt(reason) -> { self.quarantine_locked(key, path, reason)! }
             .Bytes(existing) -> {
                 if store_artifact_decode_action(action, existing) == {
                     .Ok(value) -> {
                         if value != record -> return Err(ArtifactStoreError.Conflict{path: path})
-                        return self.append_journal_locked("touch", key, existing.len(), durable: false)?
+                        return self.append_journal_locked("touch", key, existing.len(), durable: false)!
                     }
-                    .Err(error) -> self.quarantine_locked(key, path, error.reason)?
+                    .Err(error) -> self.quarantine_locked(key, path, error.reason)!
                 }
             }
         }
-        self.ensure_capacity_locked(encoded.len(), path)?
-        store_artifact_replace_file(path, encoded, durable)?
-        self.append_journal_locked("put", key, encoded.len(), durable)?
+        self.ensure_capacity_locked(encoded.len(), path)!
+        store_artifact_replace_file(path, encoded, durable)!
+        self.append_journal_locked("put", key, encoded.len(), durable)!
     }
 
     get_action: fn(self, action: ActionHandle) -[FS, Env, Exec, Time, Rand]> [U8]? ArtifactStoreError! {
-        record: self.get_action_untouched(action)?
+        record: self.get_action_untouched(action)!
         if record != None -> self.touch_actions([ActionHandle]{action})
         Ok(record)
     }
@@ -462,7 +462,7 @@ ArtifactStore: struct {
     get_action_untouched: fn(self, action: ActionHandle) -[FS, Env, Exec, Time, Rand]> [U8]? ArtifactStoreError! {
         key: ArtifactEntryKey.Action(action.key())
         path: self.action_path(action)
-        if store_artifact_read_file(path)? == {
+        if store_artifact_read_file(path)! == {
             .Missing -> Ok(None)
             .Corrupt(reason) -> {
                 self.quarantine_after_read(key, path, reason)
@@ -485,11 +485,11 @@ ArtifactStore: struct {
         if actions.len() == 0 {
             return
         }
-        lock: self.acquire_lock() ?? return
+        lock: self.acquire_lock() !! return
         defer close(lock)
         ^entries: [ArtifactJournalAppend]{}
         loop action in actions {
-            info: files.stat(self.action_path(action)) ?? skip
+            info: files.stat(self.action_path(action)) !! skip
             entries.push(ArtifactJournalAppend{operation: "touch", key: ArtifactEntryKey.Action(action.key()), length: info.size})
         }
         self.append_journal_entries_locked(entries, durable: false).drop("recency is advisory; a failed touch only costs eviction order")
@@ -499,7 +499,7 @@ ArtifactStore: struct {
     // journal write. A key that already holds different bytes is left as it
     // is (the `Conflict` of `publish_action`); the others still land.
     publish_actions: fn(self, records: [ArtifactActionPublication]) -[FS, Env, Exec, Time, Rand]> ArtifactStoreError! {
-        self.publish_action_batch(records, true)?
+        self.publish_action_batch(records, true)!
     }
 
     // `publish_actions` for records that only cache recomputable results: each
@@ -507,24 +507,24 @@ ArtifactStore: struct {
     // record against its digest, so a record a crash lost or tore reads as
     // missing and its result is recomputed.
     publish_cache_actions: fn(self, records: [ArtifactActionPublication]) -[FS, Env, Exec, Time, Rand]> ArtifactStoreError! {
-        self.publish_action_batch(records, false)?
+        self.publish_action_batch(records, false)!
     }
 
     publish_action_batch: fn(self, records: [ArtifactActionPublication], durable: Bool) -[FS, Env, Exec, Time, Rand]> ArtifactStoreError! {
         if records.len() == 0 {
             return
         }
-        self.ensure_layout()?
-        lock: self.acquire_lock() ?? return Err(err)
+        self.ensure_layout()!
+        lock: self.acquire_lock() !! return Err(err)
         defer close(lock)
         ^journal: [ArtifactJournalAppend]{}
         ^pending: [ArtifactPendingWrite]{}
         loop record in records {
             path: self.action_path(record.action)
             key: ArtifactEntryKey.Action(record.action.key())
-            if store_artifact_read_file(path)? == {
+            if store_artifact_read_file(path)! == {
                 .Missing -> {}
-                .Corrupt(reason) -> { self.quarantine_locked(key, path, reason)? }
+                .Corrupt(reason) -> { self.quarantine_locked(key, path, reason)! }
                 .Bytes(existing) -> {
                     if store_artifact_decode_action(record.action, existing) == {
                         .Ok(value) -> {
@@ -533,7 +533,7 @@ ArtifactStore: struct {
                             }
                             skip
                         }
-                        .Err(error) -> self.quarantine_locked(key, path, error.reason)?
+                        .Err(error) -> self.quarantine_locked(key, path, error.reason)!
                     }
                 }
             }
@@ -544,32 +544,32 @@ ArtifactStore: struct {
             loop write in pending {
                 incoming = store_artifact_saturating_add(incoming, write.encoded.len())
             }
-            self.ensure_capacity_locked(incoming, pending[0].path)?
+            self.ensure_capacity_locked(incoming, pending[0].path)!
         }
         loop write in pending {
-            if durable -> store_artifact_atomic_write(write.path, write.encoded)? else {
-                store_artifact_replace_unsynced(write.path, write.encoded)?
+            if durable -> store_artifact_atomic_write(write.path, write.encoded)! else {
+                store_artifact_replace_unsynced(write.path, write.encoded)!
             }
             journal.push(ArtifactJournalAppend{operation: "put", key: write.key, length: write.encoded.len()})
         }
-        self.append_journal_entries_locked(journal, durable)?
+        self.append_journal_entries_locked(journal, durable)!
     }
 
     action: fn(self, key: String) -> ActionHandle Never! { ActionHandle.from_key(key) }
 
     publish_lto: fn(self, namespace: String, bytes: [U8]) -[FS, Env, Exec, Time, Rand]> ObjectHandle ArtifactStoreError! {
-        valid: LTONamespace.new(namespace)?
+        valid: LTONamespace.new(namespace)!
         object: ObjectHandle.from_bytes(bytes)
         key: ArtifactEntryKey.LTO{namespace: valid.name(), key: object.key()}
-        self.publish_data(key, self.lto_path(valid.name(), object), bytes, durable: true)?
+        self.publish_data(key, self.lto_path(valid.name(), object), bytes, durable: true)!
         Ok(object)
     }
 
     get_lto: fn(self, namespace: String, object: ObjectHandle) -[FS, Env, Exec, Time, Rand]> [U8]? ArtifactStoreError! {
-        valid: LTONamespace.new(namespace)?
+        valid: LTONamespace.new(namespace)!
         key: ArtifactEntryKey.LTO{namespace: valid.name(), key: object.key()}
         path: self.lto_path(valid.name(), object)
-        if store_artifact_read_file(path)? == {
+        if store_artifact_read_file(path)! == {
             .Missing -> Ok(None)
             .Corrupt(reason) -> {
                 self.quarantine_after_read(key, path, reason)
@@ -587,41 +587,41 @@ ArtifactStore: struct {
     }
 
     lto_namespace: fn(self, namespace: String) -> LTONamespace ArtifactStoreError! {
-        LTONamespace.new(namespace)?
+        LTONamespace.new(namespace)!
     }
 
     acquire_lease: fn(self, objects: [ObjectHandle]) -[FS, Env, Time, Rand]> ArtifactLease ArtifactStoreError! {
         ^targets: [LeaseTarget]{}
         loop object in objects -> targets.push(LeaseTarget.Blob(object))
-        self.acquire_artifact_lease(targets)?
+        self.acquire_artifact_lease(targets)!
     }
 
     lease: fn(self, objects: [ObjectHandle]) -[FS, Env, Time, Rand]> ArtifactLease ArtifactStoreError! {
-        self.acquire_lease(objects)?
+        self.acquire_lease(objects)!
     }
 
     // Pin `targets` from pruning until the returned lease is closed.
     acquire_artifact_lease: fn(self, targets: [LeaseTarget]) -[FS, Env, Time, Rand]> ArtifactLease ArtifactStoreError! {
-        self.ensure_layout()?
-        lock: self.acquire_lock() ?? return Err(err)
+        self.ensure_layout()!
+        lock: self.acquire_lock() !! return Err(err)
         defer close(lock)
         directory: files.join(self.root(), "leases")
-        path: files.join(directory, "lease-{self.owner_value.pid()}-{store_artifact_unique_token()?}")
+        path: files.join(directory, "lease-{self.owner_value.pid()}-{store_artifact_unique_token()!}")
         ^keys: [ArtifactEntryKey]{}
         loop target in targets -> keys.push(target.entry_key())
         ^text: self.owner_value.owner_line("lease")
         loop key in store_artifact_unique_keys(keys) {
             text = "{text}{key.kind_name()}|{key.wire_value()}\n"
         }
-        store_artifact_create_new(path, text.bytes())?
+        store_artifact_create_new(path, text.bytes())!
         Ok(ArtifactLease{path_value: path, owner_value: self.owner_value})
     }
 
     status: fn(self) -[FS, Env, Exec, Time, Rand]> ArtifactStoreStatus ArtifactStoreError! {
-        self.ensure_layout()?
-        lock: self.acquire_lock() ?? return Err(err)
+        self.ensure_layout()!
+        lock: self.acquire_lock() !! return Err(err)
         defer close(lock)
-        self.status_locked()?
+        self.status_locked()!
     }
 
     // The persisted machine-level cap, if one was configured.
@@ -634,23 +634,23 @@ ArtifactStore: struct {
                 return Err(ArtifactStoreError.IO(error))
             }
         }
-        text: String.from_bytes(bytes) ?? return Err(ArtifactStoreError.Config("host limit is not valid UTF-8: {path}"))
+        text: String.from_bytes(bytes) !! return Err(ArtifactStoreError.Config("host limit is not valid UTF-8: {path}"))
         value: text.trim()
         if value == "" -> return Err(ArtifactStoreError.Config("host limit is empty: {path}"))
-        Ok(Val(store_artifact_parse_size(value)?))
+        Ok(Val(store_artifact_parse_size(value)!))
     }
 
     // Persist or clear the stricter machine-level cap.
     set_host_limit: fn(self, limit_bytes: Int?) -[FS, Env, Time, Rand]> ArtifactStoreError! {
-        self.ensure_layout()?
-        lock: self.acquire_lock() ?? return Err(err)
+        self.ensure_layout()!
+        lock: self.acquire_lock() !! return Err(err)
         defer close(lock)
         path: self.host_limit_path()
         if limit_bytes == {
-            .Val(limit) -> { store_artifact_atomic_write(path, "{limit}\n".bytes())? }
+            .Val(limit) -> { store_artifact_atomic_write(path, "{limit}\n".bytes())! }
             .None -> {
                 if files.remove(path) == {
-                    .Ok(_) -> { store_artifact_sync_dir(self.root())? }
+                    .Ok(_) -> { store_artifact_sync_dir(self.root())! }
                     .Err(error) -> {
                         if store_artifact_io_missing(error) {
                             return
@@ -663,18 +663,18 @@ ArtifactStore: struct {
     }
 
     prune: fn(self, target_bytes: Int?) -[FS, Env, Exec, Time, Rand]> ArtifactPruneReport ArtifactStoreError! {
-        self.ensure_layout()?
-        lock: self.acquire_lock() ?? return Err(err)
+        self.ensure_layout()!
+        lock: self.acquire_lock() !! return Err(err)
         defer close(lock)
         target: if target_bytes == {
             .Val(bytes) -> bytes
             .None -> self.limit()
         }
-        self.prune_locked(target)?
+        self.prune_locked(target)!
     }
 
     prune_to: fn(self, target_bytes: Int) -[FS, Env, Exec, Time, Rand]> ArtifactPruneReport ArtifactStoreError! {
-        self.prune(Val(target_bytes))?
+        self.prune(Val(target_bytes))!
     }
 
     // Publish a file as one CAS blob and an immutable action record keyed by
@@ -684,12 +684,12 @@ ArtifactStore: struct {
     // reads as missing and is built again. The source is checked and read
     // before the key is decoded.
     publish_file: fn(self, key: String, source: String, durable: Bool) -[FS, Env, Exec, Time, Rand]> StoredArtifact ArtifactStoreError! {
-        metadata: files.stat(source)?
+        metadata: files.stat(source)!
         if metadata.is_symlink || !metadata.is_file {
             return Err(ArtifactStoreError.Corrupt{path: source, reason: "published artifact is not a regular file"})
         }
-        bytes: files.read_bytes(source)?
-        self.publish_bytes(key, bytes, store_artifact_is_executable(metadata), durable)?
+        bytes: files.read_bytes(source)!
+        self.publish_bytes(key, bytes, store_artifact_is_executable(metadata), durable)!
     }
 
     // Publish in-memory bytes as one CAS blob and an immutable action record
@@ -698,20 +698,20 @@ ArtifactStore: struct {
     // written atomically under that digest, so the returned handle names
     // exactly these bytes.
     publish_bytes: fn(self, key: String, bytes: [U8], executable: Bool, durable: Bool) -[FS, Env, Exec, Time, Rand]> StoredArtifact ArtifactStoreError! {
-        action: store_artifact_action_for_key(key)?
+        action: store_artifact_action_for_key(key)!
         object: ObjectHandle.from_bytes(bytes)
         path: self.object_path(object)
-        self.publish_data(ArtifactEntryKey.Blob(object.key()), path, bytes, durable)?
-        self.publish_action_entry(action, store_artifact_encode_record(object, executable), durable)?
+        self.publish_data(ArtifactEntryKey.Blob(object.key()), path, bytes, durable)!
+        self.publish_action_entry(action, store_artifact_encode_record(object, executable), durable)!
         Ok(StoredArtifact{action: action, object: object, path: path, executable: executable})
     }
 
     // Verify and locate a named artifact without copying it.
     lookup_artifact: fn(self, key: String) -[FS, Env, Exec, Time, Rand]> ArtifactLookup ArtifactStoreError! {
-        action: store_artifact_action_for_key(key)?
+        action: store_artifact_action_for_key(key)!
         action_key: ArtifactEntryKey.Action(action.key())
         action_path: self.action_path(action)
-        record: if store_artifact_read_file(action_path)? == {
+        record: if store_artifact_read_file(action_path)! == {
             .Missing -> {
                 return Ok(ArtifactLookup.Missing)
             }
@@ -740,7 +740,7 @@ ArtifactStore: struct {
         object: decoded.object
         object_key: ArtifactEntryKey.Blob(object.key())
         object_path: self.object_path(object)
-        if store_artifact_read_file(object_path)? == {
+        if store_artifact_read_file(object_path)! == {
             .Missing -> {
                 self.quarantine_after_read(action_key, action_path, "artifact record references a missing object")
                 Ok(ArtifactLookup.Corrupt)
@@ -768,15 +768,15 @@ ArtifactStore: struct {
     // again, so it is written without disk syncs. Corrupt entries are removed
     // from the active namespace.
     restore_file: fn(self, key: String, destination: String) -[FS, Env, Exec, Time, Rand]> ArtifactRestore ArtifactStoreError! {
-        if self.lookup_artifact(key)? == {
+        if self.lookup_artifact(key)! == {
             .Missing -> Ok(ArtifactRestore.Missing)
             .Corrupt -> Ok(ArtifactRestore.Corrupt)
             .Hit(artifact) -> {
-                lease: self.acquire_artifact_lease([LeaseTarget]{LeaseTarget.Action(artifact.action), LeaseTarget.Blob(artifact.object)}) ?? return Err(err)
+                lease: self.acquire_artifact_lease([LeaseTarget]{LeaseTarget.Action(artifact.action), LeaseTarget.Blob(artifact.object)}) !! return Err(err)
                 defer close(lease)
-                bytes: files.read_bytes(artifact.path)?
-                store_artifact_replace_unsynced(destination, bytes)?
-                store_artifact_set_executable(destination, artifact.executable)?
+                bytes: files.read_bytes(artifact.path)!
+                store_artifact_replace_unsynced(destination, bytes)!
+                store_artifact_set_executable(destination, artifact.executable)!
                 Ok(ArtifactRestore.Hit{object: artifact.object, executable: artifact.executable})
             }
         }
@@ -785,28 +785,28 @@ ArtifactStore: struct {
     // Publish one entry's bytes at `path`, with their disk syncs when
     // `durable`.
     publish_data: fn(self, key: ArtifactEntryKey, path: String, bytes: [U8], durable: Bool) -[FS, Env, Exec, Time, Rand]> ArtifactStoreError! {
-        self.ensure_layout()?
-        lock: self.acquire_lock() ?? return Err(err)
+        self.ensure_layout()!
+        lock: self.acquire_lock() !! return Err(err)
         defer close(lock)
-        if store_artifact_read_file(path)? == {
+        if store_artifact_read_file(path)! == {
             .Missing -> {}
-            .Corrupt(reason) -> { self.quarantine_locked(key, path, reason)? }
+            .Corrupt(reason) -> { self.quarantine_locked(key, path, reason)! }
             .Bytes(existing) -> {
                 if existing == bytes {
-                    return self.append_journal_locked("touch", key, existing.len(), durable: false)?
+                    return self.append_journal_locked("touch", key, existing.len(), durable: false)!
                 }
-                self.quarantine_locked(key, path, "existing bytes do not match their key")?
+                self.quarantine_locked(key, path, "existing bytes do not match their key")!
             }
         }
-        self.ensure_capacity_locked(bytes.len(), path)?
-        store_artifact_replace_file(path, bytes, durable)?
-        self.append_journal_locked("put", key, bytes.len(), durable)?
+        self.ensure_capacity_locked(bytes.len(), path)!
+        store_artifact_replace_file(path, bytes, durable)!
+        self.append_journal_locked("put", key, bytes.len(), durable)!
     }
 
     // Scanned entries with their last use and whether a live lease pins them.
     // `pinned` is keyed by entry identity.
     annotated_entries: fn(self, journal: ArtifactJournalState, pinned: [String:Bool]) -[FS]> [ArtifactStoredEntry] ArtifactStoreError! {
-        ^entries: self.scan_entries()?
+        ^entries: self.scan_entries()!
         loop index in 0..<entries.len() {
             entries[index].last_use = journal.last_use_of(entries[index].key)
             entries[index].pinned = pinned.has_key(entries[index].key.identity())
@@ -824,13 +824,13 @@ ArtifactStore: struct {
 
     status_locked: fn(self) -[FS, Env, Exec, Time, Rand]> ArtifactStoreStatus ArtifactStoreError! {
         journal_path: files.join(self.root(), "journal")
-        ^journal: store_artifact_read_journal(journal_path)?
+        ^journal: store_artifact_read_journal(journal_path)!
         if !journal.valid {
-            self.compact_journal_locked()?
-            journal = store_artifact_read_journal(journal_path)?
+            self.compact_journal_locked()!
+            journal = store_artifact_read_journal(journal_path)!
         }
-        leases: self.read_leases_locked(true)?
-        entries: store_artifact_sort_entries(self.annotated_entries(journal, self.pinned_identities(leases))?)
+        leases: self.read_leases_locked(true)!
+        entries: store_artifact_sort_entries(self.annotated_entries(journal, self.pinned_identities(leases))!)
         footprint: store_artifact_footprint(entries)
         disk: store_artifact_filesystem_stats(self.root())
         total: if disk == {
@@ -851,7 +851,7 @@ ArtifactStore: struct {
                 reserve_bytes: self.config_value.reserve_bytes(),
                 available_bytes: available,
                 live_leases: leases.len(),
-                host_limit_bytes: self.host_limit()?,
+                host_limit_bytes: self.host_limit()!,
                 entries: statuses,
                 tiers: [String]{"local"},
             },
@@ -861,9 +861,9 @@ ArtifactStore: struct {
     // Remove unpinned entries, least recently used first (ties by key), until
     // the footprint fits `target_bytes`.
     prune_locked: fn(self, target_bytes: Int) -[FS, Env, Rand]> ArtifactPruneReport ArtifactStoreError! {
-        journal: store_artifact_read_journal(files.join(self.root(), "journal"))?
-        leases: self.read_leases_locked(true)?
-        entries: self.annotated_entries(journal, self.pinned_identities(leases))?
+        journal: store_artifact_read_journal(files.join(self.root(), "journal"))!
+        leases: self.read_leases_locked(true)!
+        entries: self.annotated_entries(journal, self.pinned_identities(leases))!
         before: store_artifact_footprint(entries)
         ^pinned_bytes: 0
         loop entry in entries {
@@ -883,9 +883,9 @@ ArtifactStore: struct {
             if entry.pinned -> skip
             if files.remove(entry.path) == {
                 .Ok(_) -> {
-                    store_artifact_sync_dir(files.dirname(entry.path))?
+                    store_artifact_sync_dir(files.dirname(entry.path))!
                     after = store_artifact_saturating_sub(after, entry.size_bytes)
-                    self.append_journal_locked("remove", entry.key, entry.size_bytes, durable: true)?
+                    self.append_journal_locked("remove", entry.key, entry.size_bytes, durable: true)!
                     removed.push(entry.status())
                 }
                 .Err(error) -> {
@@ -894,7 +894,7 @@ ArtifactStore: struct {
             }
         }
         if removed.len() > 0 || journal.bytes > STORE_ARTIFACT_MAX_JOURNAL_BYTES {
-            self.compact_journal_locked()?
+            self.compact_journal_locked()!
         }
         Ok(
             ArtifactPruneReport{
@@ -924,12 +924,12 @@ ArtifactStore: struct {
         if incoming > limit {
             return Err(ArtifactStoreError.Capacity{path: path, needed_bytes: incoming, available_bytes: available, limit_bytes: limit})
         }
-        footprint: self.footprint_locked()?
+        footprint: self.footprint_locked()!
         ^after: footprint
         if store_artifact_saturating_add(footprint, incoming) > limit {
             // Discard the report, never a prune failure.
-            _: self.prune_locked(store_artifact_saturating_sub(limit, incoming))?
-            after = self.footprint_locked()?
+            _: self.prune_locked(store_artifact_saturating_sub(limit, incoming))!
+            after = self.footprint_locked()!
         }
         disk_needed: store_artifact_saturating_add(store_artifact_saturating_mul(incoming, 2), self.config_value.reserve_bytes())
         disk_ok: if available == {
@@ -960,7 +960,7 @@ ArtifactStore: struct {
             store_artifact_replace_unsynced(tally_path, store_artifact_footprint_tally_text(tally).bytes()).drop("a lost tally only costs a later scan")
             return Ok(tally.entry_bytes)
         }
-        total: store_artifact_footprint(self.scan_entries()?)
+        total: store_artifact_footprint(self.scan_entries()!)
         if store_artifact_journal_final_checksum(journal_path, journal_bytes) == .Val(checksum) {
             store_artifact_replace_unsynced(tally_path, store_artifact_footprint_tally_text(ArtifactFootprintTally{journal_bytes: journal_bytes, entry_bytes: total, checksum: checksum}).bytes()).drop("a lost tally only costs a later scan")
         }
@@ -993,26 +993,26 @@ ArtifactStore: struct {
     // one with what it held, which the store reads as misses, and any later
     // run recreates it.
     ensure_layout: fn(self) -[FS]> ArtifactStoreError! {
-        files.create_dir_all(self.root())?
+        files.create_dir_all(self.root())!
         layout: [String]{"cas", "ac", "lto", "locks", "leases", "quarantine", "build-records"}
         loop name in layout {
-            store_artifact_ensure_dir(files.join(self.root(), name), durable: false)?
+            store_artifact_ensure_dir(files.join(self.root(), name), durable: false)!
         }
         records: files.join(self.root(), "build-records")
-        store_artifact_ensure_dir(files.join(records, "records"), durable: false)?
+        store_artifact_ensure_dir(files.join(records, "records"), durable: false)!
     }
 
     // Best-effort quarantine after a failed verification: a lock or rename
     // failure leaves the entry for the next reader.
     quarantine_after_read: fn(self, key: ArtifactEntryKey, path: String, reason: String) -[FS, Env, Time, Rand]> Never! {
-        lock: self.acquire_lock() ?? return
+        lock: self.acquire_lock() !! return
         defer close(lock)
         self.quarantine_locked(key, path, reason).drop("a reader reports the miss whether or not the quarantine lands")
     }
 
     // Best-effort journal touch after a verified read.
     touch_after_read: fn(self, key: ArtifactEntryKey, length: Int) -[FS, Env, Time, Rand]> Never! {
-        lock: self.acquire_lock() ?? return
+        lock: self.acquire_lock() !! return
         defer close(lock)
         self.append_journal_locked("touch", key, length, durable: false).drop("recency is advisory; the verified bytes are returned regardless")
     }
@@ -1022,17 +1022,17 @@ ArtifactStore: struct {
             return
         }
         quarantine: files.join(self.root(), "quarantine")
-        store_artifact_ensure_dir(quarantine, durable: false)?
-        destination: files.join(quarantine, "{key.kind_name()}-{key.storage_key()}-{store_artifact_unique_token()?}")
+        store_artifact_ensure_dir(quarantine, durable: false)!
+        destination: files.join(quarantine, "{key.kind_name()}-{key.storage_key()}-{store_artifact_unique_token()!}")
         if files.rename(path, destination) == {
             .Ok(_) -> {
-                store_artifact_sync_dir(files.dirname(path))?
-                store_artifact_sync_dir(quarantine)?
+                store_artifact_sync_dir(files.dirname(path))!
+                store_artifact_sync_dir(quarantine)!
                 length: if files.stat(destination) == {
                     .Ok(info) -> info.size
                     .Err(_) -> 0
                 }
-                self.append_journal_locked("remove", key, length, durable: true)?
+                self.append_journal_locked("remove", key, length, durable: true)!
             }
             .Err(error) -> {
                 if store_artifact_io_missing(error) {
@@ -1044,7 +1044,7 @@ ArtifactStore: struct {
     }
 
     append_journal_locked: fn(self, operation: String, key: ArtifactEntryKey, length: Int, durable: Bool) -[FS, Env, Rand]> ArtifactStoreError! {
-        self.append_journal_entries_locked([ArtifactJournalAppend]{ArtifactJournalAppend{operation: operation, key: key, length: length}}, durable)?
+        self.append_journal_entries_locked([ArtifactJournalAppend]{ArtifactJournalAppend{operation: operation, key: key, length: length}}, durable)!
     }
 
     // One journal line per entry after one read of the journal's final line and
@@ -1056,10 +1056,10 @@ ArtifactStore: struct {
             return
         }
         journal_path: files.join(self.root(), "journal")
-        ^last_sequence: store_artifact_journal_tail_sequence(journal_path)?
+        ^last_sequence: store_artifact_journal_tail_sequence(journal_path)!
         if last_sequence == None {
-            self.compact_journal_locked()?
-            compacted: store_artifact_read_journal(journal_path)?
+            self.compact_journal_locked()!
+            compacted: store_artifact_read_journal(journal_path)!
             last_sequence = Val(compacted.last_sequence)
         }
         base: last_sequence ?? 0
@@ -1067,21 +1067,21 @@ ArtifactStore: struct {
         loop (index, entry) in entries {
             lines.push(store_artifact_journal_line(entry.operation, entry.key, entry.length, store_artifact_saturating_add(base, index + 1)))
         }
-        store_artifact_append(journal_path, lines.join("").bytes(), durable)?
+        store_artifact_append(journal_path, lines.join("").bytes(), durable)!
     }
 
     // Rewrite the journal as one `put` per present entry, oldest use first.
     compact_journal_locked: fn(self) -[FS, Env, Rand]> ArtifactStoreError! {
         journal_path: files.join(self.root(), "journal")
-        journal: store_artifact_read_journal(journal_path)?
-        ^entries: self.annotated_entries(journal, [String:Bool]{})?
+        journal: store_artifact_read_journal(journal_path)!
+        ^entries: self.annotated_entries(journal, [String:Bool]{})!
         entries = loop fresh_item in entries -> fresh_item
         entries.sort_by(fn(left: ArtifactStoredEntry, right: ArtifactStoredEntry) { (left.last_use <=> right.last_use).then(store_artifact_entry_order(left, right)) })
         ^lines: [String]{}
         loop index in 0..<entries.len() {
             lines.push(store_artifact_journal_line("put", entries[index].key, entries[index].size_bytes, index + 1))
         }
-        store_artifact_atomic_write(journal_path, lines.join("").bytes())?
+        store_artifact_atomic_write(journal_path, lines.join("").bytes())!
     }
 
     // The parsed leases whose owners may still be running. Leases of dead
@@ -1089,7 +1089,7 @@ ArtifactStore: struct {
     read_leases_locked: fn(self, clean_stale: Bool) -[FS, Env]> [ArtifactLeaseRecord] ArtifactStoreError! {
         directory: files.join(self.root(), "leases")
         ^live: [ArtifactLeaseRecord]{}
-        loop path in store_artifact_sorted_children(directory)? {
+        loop path in store_artifact_sorted_children(directory)! {
             if !files.basename(path).starts_with("lease-") -> skip
             bytes: if files.read_bytes(path) == {
                 .Ok(read) -> read
@@ -1112,10 +1112,10 @@ ArtifactStore: struct {
 
     scan_entries: fn(self) -[FS]> [ArtifactStoredEntry] ArtifactStoreError! {
         ^entries: [ArtifactStoredEntry]{}
-        store_artifact_scan_flat_namespace(files.join(self.root(), "cas"), .Blob, None, ^entries)?
-        store_artifact_scan_flat_namespace(files.join(self.root(), "ac"), .Action, None, ^entries)?
+        store_artifact_scan_flat_namespace(files.join(self.root(), "cas"), .Blob, None, ^entries)!
+        store_artifact_scan_flat_namespace(files.join(self.root(), "ac"), .Action, None, ^entries)!
         lto_root: files.join(self.root(), "lto")
-        loop namespace_path in store_artifact_sorted_children(lto_root)? {
+        loop namespace_path in store_artifact_sorted_children(lto_root)! {
             metadata: if files.stat(namespace_path) == {
                 .Ok(info) -> info
                 .Err(error) -> {
@@ -1125,8 +1125,8 @@ ArtifactStore: struct {
             }
             if !metadata.is_dir || metadata.is_symlink -> skip
             namespace: files.basename(namespace_path)
-            LTONamespace.new(namespace) ?? skip
-            store_artifact_scan_flat_namespace(namespace_path, .LTO, Val(namespace), ^entries)?
+            LTONamespace.new(namespace) !! skip
+            store_artifact_scan_flat_namespace(namespace_path, .LTO, Val(namespace), ^entries)!
         }
         Ok(store_artifact_sort_entries(entries))
     }
@@ -1145,7 +1145,7 @@ ArtifactStore: struct {
             if files.create(path, if_exists: .Refuse) == {
                 .Ok(created) -> {
                     ^writer: created
-                    writer.write_bytes(owner_line.bytes())?
+                    writer.write_bytes(owner_line.bytes())!
                     close(writer)
                     return Ok(ArtifactStoreLock{path: path, owner_line: owner_line.bytes()})
                 }
@@ -1187,7 +1187,7 @@ ArtifactStore: struct {
 
 // Append the regular, digest-named files of one namespace directory.
 store_artifact_scan_flat_namespace: fn(directory: String, kind: ArtifactEntryKind, namespace: String?, output: ^[ArtifactStoredEntry]) -[FS]> ArtifactStoreError! {
-    loop path in store_artifact_sorted_children(directory)? {
+    loop path in store_artifact_sorted_children(directory)! {
         metadata: if files.stat(path) == {
             .Ok(info) -> info
             .Err(error) -> {
@@ -1197,7 +1197,7 @@ store_artifact_scan_flat_namespace: fn(directory: String, kind: ArtifactEntryKin
         }
         if metadata.is_symlink || !metadata.is_file -> skip
         name: files.basename(path)
-        ArtifactDigest.from_hex(name) ?? skip
+        ArtifactDigest.from_hex(name) !! skip
         key: if kind == {
             .Blob -> ArtifactEntryKey.Blob(name)
             .Action -> ArtifactEntryKey.Action(name)

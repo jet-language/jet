@@ -246,7 +246,7 @@ rl_walk: fn(path: String, out: ^[String]) {
         if path.ends_with(".jet") -> out.push(path.copy())
         return
     }
-    loop child in (rl_files.list_dir(path) ?? panic("list {path}: {err}")) {
+    loop child in (rl_files.list_dir(path) !! panic("list {path}: {err}")) {
         rl_walk(child.path, ^out)
     }
 }
@@ -595,7 +595,7 @@ RLIntWords: struct {
 rl_ascii: fn(text: String) -> String Never! {
     ^out: [U8]{}
     loop byte in text.bytes() -> out.push(if byte < 128 -> byte else -> U8{63})
-    String.from_bytes(out) ?? panic("ASCII bytes are valid UTF-8")
+    String.from_bytes(out) !! panic("ASCII bytes are valid UTF-8")
 }
 
 // ASCII `text` with each `//` comment cut and each string literal emptied
@@ -628,7 +628,7 @@ rl_blank: fn(text: String) -> String Never! {
         if byte == 34 -> quoted = true
         out.push(byte)
     }
-    String.from_bytes(out) ?? panic("ASCII bytes are valid UTF-8")
+    String.from_bytes(out) !! panic("ASCII bytes are valid UTF-8")
 }
 
 rl_ident: fn(byte: U8) -> Bool Never! {
@@ -888,7 +888,7 @@ rl_classify: fn(functions: [String:RLFunction], text: String, name: String, dept
         expr = expr.slice(1, expr.len() - 1).trim()
     }
     if expr.starts_with("I64{{") && expr.ends_with("}}") {
-        value: Int.parse(expr.slice(4, expr.len() - 1)) ?? return [String]{"{name}: `{expr}` is native"}
+        value: Int.parse(expr.slice(4, expr.len() - 1)) !! return [String]{"{name}: `{expr}` is native"}
         if value >= -RL_INLINE && value < RL_INLINE -> return [String]{}
         return [String]{"{name}: `{expr}` is beyond the inline range"}
     }
@@ -980,7 +980,7 @@ rl_stores: fn(functions: [String:RLFunction], name: String, param: String, depth
                 reasons.push(reason)
                 skip
             }
-            j: Int.parse(reason.slice(1, reason.len())) ?? skip
+            j: Int.parse(reason.slice(1, reason.len())) !! skip
             if j < call.args.len() {
                 loop inner in rl_classify(functions, call.args[j], name, depth) {
                     reasons.push(inner)
@@ -1066,7 +1066,7 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
             word: if at < 0 -> "its returned word" else -> "out word `{export.params[at]}`"
             reasons: if at < 0 -> rl_returns(functions, binding.symbol, 0) else -> rl_stores(functions, binding.symbol, export.params[at], 0)
             loop reason in reasons {
-                j: if reason.starts_with("=") -> Int.parse(reason.slice(1, reason.len())) ?? -1 else -> -1
+                j: if reason.starts_with("=") -> Int.parse(reason.slice(1, reason.len())) !! -1 else -> -1
                 why: if j >= 0 && j < export.params.len() -> "{binding.symbol} answers its argument `{export.params[j]}`" else -> reason
                 findings.push("{name}: {word} must be an owned exact-Int carrier; {why}")
             }
@@ -1082,20 +1082,20 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
 
 #Test("every jet.runtime binding crosses the words its runtime export reads") {
     guards_enter_root()
-    bindings: rl_bindings(rl_files.read(RL_INTERFACE_PATH) ?? panic("read {RL_INTERFACE_PATH}: {err}"))
+    bindings: rl_bindings(rl_files.read(RL_INTERFACE_PATH) !! panic("read {RL_INTERFACE_PATH}: {err}"))
     assert(bindings.len() > 400, "the interface has only {bindings.len()} bindings")
     ^sources: [String]{}
     rl_walk(RL_RUNTIME_SOURCES, ^sources)
     ^exports: [String:RLExport]{}
     ^taken: [String]{}
     loop path in sources {
-        text: rl_files.read(path) ?? panic("read {path}: {err}")
+        text: rl_files.read(path) !! panic("read {path}: {err}")
         rl_exports(text, ^exports)
         if path.starts_with(RL_PUBLIC_SOURCES) {
             loop finding in rl_taken_findings(text, bindings) -> taken.push(finding)
         }
     }
-    rows: rl_rows(rl_files.read(RL_CORE_ROWS_PATH) ?? panic("read {RL_CORE_ROWS_PATH}: {err}"))
+    rows: rl_rows(rl_files.read(RL_CORE_ROWS_PATH) !! panic("read {RL_CORE_ROWS_PATH}: {err}"))
     // All Core ABI export rows have moved to Jet declarations in Core/.
     assert(rows.len() == 0, "Core.rows must not reintroduce hand export rows")
     assert_eq(rl_findings(bindings, exports, rows, RL_FIELD_WORDS).join("\n"), "")
@@ -1104,13 +1104,13 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
 
 #Test("every jet.runtime binding's export reads a lent Int whole and answers an Int as an owned carrier") {
     guards_enter_root()
-    bindings: rl_bindings(rl_files.read(RL_INTERFACE_PATH) ?? panic("read {RL_INTERFACE_PATH}: {err}"))
+    bindings: rl_bindings(rl_files.read(RL_INTERFACE_PATH) !! panic("read {RL_INTERFACE_PATH}: {err}"))
     ^sources: [String]{}
     rl_walk(RL_RUNTIME_SOURCES, ^sources)
     ^functions: [String:RLFunction]{}
     loop path in sources {
         if path.starts_with(RL_PUBLIC_SOURCES) -> skip
-        rl_functions(rl_ascii(rl_files.read(path) ?? panic("read {path}: {err}")), ^functions)
+        rl_functions(rl_ascii(rl_files.read(path) !! panic("read {path}: {err}")), ^functions)
     }
     // A parse that finds few functions checks little.
     assert(functions.len() > 5000, "the runtime sources declare only {functions.len()} functions")

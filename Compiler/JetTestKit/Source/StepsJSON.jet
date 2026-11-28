@@ -16,7 +16,7 @@ kit_steps_json_path: fn(path: String) -> [String]? {
                 projection_start: i
                 loop i < bytes.len() && bytes[i] != (U8{125}) -> i += 1
                 if i == bytes.len() -> return None
-                part: String.from_bytes(bytes.slice(projection_start, i + 1)) ?? return None
+                part: String.from_bytes(bytes.slice(projection_start, i + 1)) !! return None
                 if !kit_steps_json_projection_valid(part) -> return None
                 parts.push(part)
                 i += 1
@@ -31,7 +31,7 @@ kit_steps_json_path: fn(path: String) -> [String]? {
                 i += 1
             }
             if i == key_start -> return None
-            parts.push(String.from_bytes(bytes.slice(start, i)) ?? return None)
+            parts.push(String.from_bytes(bytes.slice(start, i)) !! return None)
         } else if bytes[i] == (U8{91}) {
             i += 1
             start: i
@@ -51,15 +51,15 @@ kit_steps_json_path: fn(path: String) -> [String]? {
                 i += 1
             }
             if i == bytes.len() || quoted -> return None
-            token: String.from_bytes(bytes.slice(start, i)) ?? return None
+            token: String.from_bytes(bytes.slice(start, i)) !! return None
             if token.starts_with("?") {
                 if kit_steps_json_filter(kit_steps_json_preview(token)) == None -> return None
             } else if token != "*" {
                 if token.starts_with("\"") {
-                    key: json.parse(token) ?? return None
+                    key: json.parse(token) !! return None
                     if kit_steps_json_type(key) != "string" -> return None
                 } else {
-                    number: Int.parse(token) ?? return None
+                    number: Int.parse(token) !! return None
                     if token != "{number}" -> return None
                 }
             }
@@ -71,7 +71,7 @@ kit_steps_json_path: fn(path: String) -> [String]? {
 }
 
 kit_steps_json_integer: fn(text: String) -> Int? {
-    value: Int.parse(text) ?? {
+    value: Int.parse(text) !! {
         return None
     }
     Val(value)
@@ -119,7 +119,7 @@ kit_steps_json_equal: fn(left: Dyn, right: Dyn) -> Bool Never! {
             if right == {
                 .Int(b) -> return a == Float{b}
                 .Float(b) -> return a == b
-                .Number(text) -> return a == (Float.parse(text) ?? return false)
+                .Number(text) -> return a == (Float.parse(text) !! return false)
                 .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return false
             }
         }
@@ -137,14 +137,14 @@ kit_steps_json_equal: fn(left: Dyn, right: Dyn) -> Bool Never! {
                     if !a.contains(".") && !a.contains("e") && !a.contains("E") && !b.contains(".") && !b.contains("e") && !b.contains("E") {
                         return false
                     }
-                    return (Float.parse(a) ?? return false) == (Float.parse(b) ?? return false)
+                    return (Float.parse(a) !! return false) == (Float.parse(b) !! return false)
                 }
                 .Int(b) -> {
                     if kit_steps_json_integer(a) == .Val(integer) -> return integer == b
                     if !a.contains(".") && !a.contains("e") && !a.contains("E") -> return false
-                    return (Float.parse(a) ?? return false) == Float{b}
+                    return (Float.parse(a) !! return false) == Float{b}
                 }
-                .Float(b) -> return (Float.parse(a) ?? return false) == b
+                .Float(b) -> return (Float.parse(a) !! return false) == b
                 .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return false
             }
         }
@@ -231,7 +231,7 @@ kit_steps_json_has: fn(value: Dyn, expected: Dyn) -> String? {
                             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {}
                         }
                     }
-                    shown: json.to_string(expected) ?? {
+                    shown: json.to_string(expected) !! {
                         return Val("JSON expected value could not be encoded: {err}")
                     }
                     return Val("JSON array has no object matching {shown}")
@@ -244,7 +244,7 @@ kit_steps_json_has: fn(value: Dyn, expected: Dyn) -> String? {
 }
 
 // A JSON value's text in a failure, as the canonical encoder spells it.
-kit_steps_json_text: fn(value: Dyn) -> String { json.to_string(value) ?? "an unencodable value" }
+kit_steps_json_text: fn(value: Dyn) -> String { json.to_string(value) !! "an unencodable value" }
 
 // The failure of `value`, selected at `path`, against `op` and `expected`,
 // None when it holds. A failed comparison names the path, the operator, the
@@ -324,10 +324,10 @@ kit_steps_json_leaf: fn(value: Dyn, path: String, op: String, expected: Dyn, exp
     }
     if op == "=" {
         if kit_steps_json_equal(value, expected) -> return None
-        wanted: json.to_string(expected) ?? {
+        wanted: json.to_string(expected) !! {
             return Val("JSON expected value could not be encoded: {err}")
         }
-        actual: json.to_string(value) ?? {
+        actual: json.to_string(value) !! {
             return Val("JSON actual value could not be encoded: {err}")
         }
         return Val("JSON value differs: expected {wanted}, got {actual}")
@@ -366,7 +366,7 @@ kit_steps_json_test: fn(text: String, mode: String, path: String, op: String, li
     }
     selected: kit_steps_json_values(text, mode, path) ?? {
         if op == "!=" {
-            return kit_steps_json_leaf(Dyn.Null, path, op, json.parse(kit_steps_arithmetic(literal) ?? literal) ?? return Val("invalid expected JSON"), "", 0)
+            return kit_steps_json_leaf(Dyn.Null, path, op, json.parse(kit_steps_arithmetic(literal) ?? literal) !! return Val("invalid expected JSON"), "", 0)
         }
         return Val("JSON parse or path failed: {path}")
     }
@@ -380,7 +380,7 @@ kit_steps_json_test: fn(text: String, mode: String, path: String, op: String, li
     ^count: 0
     if kit_expect_named(["=", "!=", "has", "!has", "in", "keys", ">", ">=", "<", "<="], op) {
         evaluated: if kit_steps_json_numeric_op(op) -> kit_steps_arithmetic(literal) ?? literal else -> literal
-        expected = json.parse(evaluated) ?? return Val("expected JSON literal: {err}")
+        expected = json.parse(evaluated) !! return Val("expected JSON literal: {err}")
         if op == "=" && path.contains("[*]") && kit_steps_json_type(expected) == "array" {
             return if kit_steps_json_equal(Dyn.Array(selected), expected) -> None else -> Val("JSON ordered projection differs")
         }
@@ -390,7 +390,7 @@ kit_steps_json_test: fn(text: String, mode: String, path: String, op: String, li
             return Val("unknown JSON type: {literal}")
         }
     } else if kit_expect_named(["~", "!~", "^=", "$=", "any~"], op) { expected_type = literal } else if op.starts_with("#") {
-        count = Int.parse(literal) ?? return Val("JSON count must be a nonnegative integer")
+        count = Int.parse(literal) !! return Val("JSON count must be a nonnegative integer")
         if count < 0 -> return Val("JSON count must be a nonnegative integer")
     } else { return Val("unknown JSON operator: {op}") }
     if op == "#distinct=" {
@@ -424,7 +424,7 @@ kit_steps_json_test: fn(text: String, mode: String, path: String, op: String, li
 
 // True when the text, with its substitution slots stubbed, parses as a JSON value.
 kit_steps_json_literal: fn(text: String) -> Bool {
-    _: json.parse(kit_steps_json_preview(text)) ?? return false
+    _: json.parse(kit_steps_json_preview(text)) !! return false
     true
 }
 
@@ -471,7 +471,7 @@ kit_steps_json_assertion: fn(value: String) -> KitAssertion? {
         name: kit_steps_byte_slice(bound, 0, bound.count_bytes() - 1)
         if !kit_steps_env_name(name) -> return None
         inner: kit_steps_byte_slice(value, tokens[6 + offset].start, value.count_bytes()).trim().copy()
-        preview: kit_steps_json_row_expand(inner.replace("{{{name}}}", "$"), name, None, true) ?? return None
+        preview: kit_steps_json_row_expand(inner.replace("{{{name}}}", "$"), name, None, true) !! return None
         _: kit_steps_json_assertion("stdout {mode} {preview}") ?? return None
         return Val(KitAssertion{stream: stream, path: if offset == 1 -> tokens[1].text else -> "", mode: "json", value: inner, json_mode: mode, json_path: rows, json_op: "each", extra: name, transform: transform})
     }
@@ -505,7 +505,7 @@ kit_steps_json_assertion: fn(value: String) -> KitAssertion? {
     if kit_expect_named(["=", "!=", "has", "!has", "in", ">", ">=", "<", "<="], op) {
         preview: kit_steps_json_preview(literal)
         if !kit_steps_json_numeric_op(op) || kit_steps_arithmetic(preview) == None {
-            parsed: json.parse(preview) ?? return None
+            parsed: json.parse(preview) !! return None
             // `has` looks for a key, an element, or the pinned fields of a
             // nonempty object; an array or an empty object pins nothing.
             if op == "has" {

@@ -169,13 +169,13 @@ parse_row: fn(line: String, constants: [String]) -> LedgerRow LedgerError! {
     ^spelling: ""
     ^after: ""
     if value.starts_with("\"") {
-        literal: quoted_text(value, "spelling") ?? return Err(err)
+        literal: quoted_text(value, "spelling") !! return Err(err)
         spelling = literal.value
         after = literal.rest
     } else {
         end: name_len(value)
         if end == 0 -> return Err(ledger_fail("unparsed LexicalEntry row in {SYNTAX}: {body}"))
-        spelling = resolve_constant(constants, String.from_bytes_lossy(value.bytes()[0..<end])) ?? return Err(err)
+        spelling = resolve_constant(constants, String.from_bytes_lossy(value.bytes()[0..<end])) !! return Err(err)
         after = byte_tail(value, end)
     }
     separator: after.trim_start()
@@ -186,7 +186,7 @@ parse_row: fn(line: String, constants: [String]) -> LedgerRow LedgerError! {
     if !field.starts_with("meaning:") {
         return Err(ledger_fail("unparsed LexicalEntry row in {SYNTAX}: {body}"))
     }
-    meaning: quoted_text(field.removeprefix("meaning:").trim_start(), "meaning") ?? return Err(err)
+    meaning: quoted_text(field.removeprefix("meaning:").trim_start(), "meaning") !! return Err(err)
     close: meaning.rest.trim()
     if close != "}}" && close != "}}," {
         return Err(ledger_fail("unparsed LexicalEntry row in {SYNTAX}: {body}"))
@@ -210,7 +210,7 @@ read_rows: fn(syntax: String, constants: [String]) -> [LedgerRow] LedgerError! {
             break
         }
         if line.trim() == "" -> skip
-        row: parse_row(line, constants) ?? return Err(err)
+        row: parse_row(line, constants) !! return Err(err)
         loop seen in rows {
             if seen.spelling == row.spelling {
                 return Err(ledger_fail("duplicate LexicalEntry spelling `{row.spelling}` in {SYNTAX}"))
@@ -225,14 +225,14 @@ read_rows: fn(syntax: String, constants: [String]) -> [LedgerRow] LedgerError! {
 }
 
 read_ledger: fn() -[FS]> [LedgerRow] LedgerError! {
-    syntax: files.read(SYNTAX) ?? return Err(ledger_fail("could not read {SYNTAX}: {err}"))
+    syntax: files.read(SYNTAX) !! return Err(ledger_fail("could not read {SYNTAX}: {err}"))
     ^constants: [String]{}
-    module_files: files.glob("{SYNTAX_DIR}/*.jet") ?? return Err(ledger_fail("could not list {SYNTAX_DIR}: {err}"))
+    module_files: files.glob("{SYNTAX_DIR}/*.jet") !! return Err(ledger_fail("could not list {SYNTAX_DIR}: {err}"))
     loop path in module_files {
-        text: files.read(path) ?? return Err(ledger_fail("could not read {path}: {err}"))
+        text: files.read(path) !! return Err(ledger_fail("could not read {path}: {err}"))
         loop line in text.lines() -> constants.push(line)
     }
-    read_rows(syntax, constants)?
+    read_rows(syntax, constants)!
 }
 
 escape_html: fn(value: String) -> String Never! {
@@ -293,25 +293,25 @@ lexical_ledger_main: fn(args: [String]) -[FS]> String LedgerError! {
         }
     }
     if check && write -> return Err(ledger_fail("choose --check or --write"))
-    rows: read_ledger() ?? return Err(err)
-    spec: files.read(SPEC) ?? return Err(ledger_fail("could not read {SPEC}: {err}"))
-    next_spec: replace_block(spec, render_ledger(rows)) ?? return Err(err)
+    rows: read_ledger() !! return Err(err)
+    spec: files.read(SPEC) !! return Err(ledger_fail("could not read {SPEC}: {err}"))
+    next_spec: replace_block(spec, render_ledger(rows)) !! return Err(err)
     if next_spec == spec -> return Ok("lexical ledger up to date ({rows.len()} rows)")
     if check {
         return Err(LedgerError{message: "lexical ledger is stale; run: jet Tools/Agent/LexicalLedger.jet --write"})
     }
-    files.write(SPEC, next_spec) ?? return Err(ledger_fail("could not write {SPEC}: {err}"))
+    files.write(SPEC, next_spec) !! return Err(ledger_fail("could not write {SPEC}: {err}"))
     Ok("wrote lexical ledger: {rows.len()} rows")
 }
 
-run: fn() { print(lexical_ledger_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(lexical_ledger_main(process.args()) !! process.fail(1, err.message)) }
 
 #Test("a row resolves a constant spelling and unescapes literal braces") {
     constants: [String]{"KW_X: \"comptime\"", "OTHER: 1"}
-    row: parse_row("    {{ spelling: KW_X, meaning: \"a {{{{block}}}} \\\"quoted\\\"\" }},", constants) ?? panic("row: {err.message}")
+    row: parse_row("    {{ spelling: KW_X, meaning: \"a {{{{block}}}} \\\"quoted\\\"\" }},", constants) !! panic("row: {err.message}")
     assert_eq(row.spelling, "comptime")
     assert_eq(row.meaning, "a {{block}} \"quoted\"")
-    literal: parse_row("{{ spelling: \"`\", meaning: \"a | b\" }}", constants) ?? panic("literal row: {err.message}")
+    literal: parse_row("{{ spelling: \"`\", meaning: \"a | b\" }}", constants) !! panic("literal row: {err.message}")
     assert_eq(render_ledger([LedgerRow]{literal}).lines()[7], "| <code>`</code> | a \\| b |")
     if parse_row("{{ spelling: MISSING, meaning: \"m\" }}", constants) == {
         .Ok(_) -> { assert(false) }
@@ -327,7 +327,7 @@ run: fn() { print(lexical_ledger_main(process.args()) ?? process.fail(1, err.mes
 
 #Test("the block replaces the marked region") {
     spec: "head\n{OPEN}\nstale\n{CLOSE}\ntail\n"
-    assert_eq(replace_block(spec, "NEW") ?? "", "head\nNEW\ntail\n")
+    assert_eq(replace_block(spec, "NEW") !! "", "head\nNEW\ntail\n")
     if replace_block("head\n{OPEN}\n", "NEW") == {
         .Ok(_) -> { assert(false) }
         .Err(error) -> {

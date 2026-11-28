@@ -37,8 +37,8 @@ peer_seed: fn() -> [U8] {
 }
 
 peer_signature: fn(bytes: [U8]) -> String {
-    key: crypto.SigningKey.from_bytes(peer_seed()) ?? panic("fixture signing key")
-    base64.encode((crypto.sign(key, bytes) ?? panic("fixture signature")).bytes)
+    key: crypto.SigningKey.from_bytes(peer_seed()) !! panic("fixture signing key")
+    base64.encode((crypto.sign(key, bytes) !! panic("fixture signature")).bytes)
 }
 
 peer_sidecar: fn(domain: String, text: String) -> [U8] {
@@ -47,8 +47,8 @@ peer_sidecar: fn(domain: String, text: String) -> [U8] {
 }
 
 peer_write: fn(path: String, text: String) {
-    files.create_dir_all(files.dirname(path)) ?? panic("fixture mkdir")
-    files.write(path, text) ?? panic("fixture write")
+    files.create_dir_all(files.dirname(path)) !! panic("fixture mkdir")
+    files.write(path, text) !! panic("fixture write")
 }
 
 peer_nar_token: fn(out: ^[U8], token: [U8]) {
@@ -61,10 +61,10 @@ peer_nar_token: fn(out: ^[U8], token: [U8]) {
 peer_nar_node: fn(out: ^[U8], path: String) {
     peer_nar_token(out, "(".bytes())
     peer_nar_token(out, "type".bytes())
-    info: files.stat(path) ?? panic("fixture NAR stat")
+    info: files.stat(path) !! panic("fixture NAR stat")
     if info.is_dir {
         peer_nar_token(out, "directory".bytes())
-        ^entries: files.list_dir(path) ?? panic("fixture NAR directory")
+        ^entries: files.list_dir(path) !! panic("fixture NAR directory")
         entries.sort_by(fn(entry) { entry.name })
         loop entry in entries {
             peer_nar_token(out, "entry".bytes())
@@ -83,25 +83,25 @@ peer_nar_node: fn(out: ^[U8], path: String) {
             peer_nar_token(out, "".bytes())
         }
         peer_nar_token(out, "contents".bytes())
-        peer_nar_token(out, files.read_bytes(path) ?? panic("fixture NAR read"))
+        peer_nar_token(out, files.read_bytes(path) !! panic("fixture NAR read"))
     }
     peer_nar_token(out, ")".bytes())
 }
 
 peer_nar: fn(source: String, kind: String) -> [U8] {
-    if files.exists(source) -> files.remove_all(source) ?? panic("remove NAR source")
-    files.create_dir_all(source) ?? panic("create NAR source")
+    if files.exists(source) -> files.remove_all(source) !! panic("remove NAR source")
+    files.create_dir_all(source) !! panic("create NAR source")
     if kind == "root" {
         path: files.join(source, "bin/rg")
         peer_write(path, "#!/bin/sh\necho ripgrep 15.2.0\n")
-        files.chmod(path, 0o755) ?? panic("fixture executable mode")
+        files.chmod(path, 0o755) !! panic("fixture executable mode")
     } else if kind == "lib" { peer_write(files.join(source, "lib/marker"), "library") } else {
         peer_write(files.join(source, "share/marker"), "runtime")
     }
     ^out: [U8]{}
     peer_nar_token(out, "nix-archive-1".bytes())
     peer_nar_node(out, source)
-    files.remove_all(source) ?? panic("remove encoded NAR source")
+    files.remove_all(source) !! panic("remove encoded NAR source")
     out
 }
 
@@ -119,7 +119,7 @@ peer_nix_base32: fn(bytes: [U8]) -> String {
         }
         out.push(alphabet[digit])
     }
-    String.from_bytes(out) ?? panic("base32 ASCII")
+    String.from_bytes(out) !! panic("base32 ASCII")
 }
 
 peer_narinfo: fn(store_path: String, nar_name: String, nar: [U8], references: [String]) -> [U8] {
@@ -159,7 +159,7 @@ peer_routes: fn(endpoint: String, root: String, source: String) -> [String:[U8]]
         routes["/{name.slice(0, 32)}.narinfo"] = peer_narinfo(path, "{kinds[i]}.nar", nar, references)
         routes["/nar/{kinds[i]}.nar"] = nar
     }
-    key: crypto.SigningKey.from_bytes(peer_seed()) ?? panic("public fixture key")
+    key: crypto.SigningKey.from_bytes(peer_seed()) !! panic("public fixture key")
     public_key: base64.encode(key.public_key().bytes)
     peer_write(files.join(root, "config/nix-index-v1.endpoint"), "{index_endpoint}\n")
     peer_write(files.join(root, "trust/nix-index-v1.ed25519.pub"), "fixture-index-signer-v1:{public_key}\n")
@@ -174,16 +174,16 @@ peer_object_count: fn(counts: [String:Int], path: String, kind: String) -> Int {
 }
 
 peer_control: fn(port: String, path: String) {
-    ^stream: net.tcp_connect("127.0.0.1:{port}") ?? panic("connect fixture control")
-    net.tcp_write_text(stream, "GET /{path} HTTP/1.1{PEER_CRLF}Host: 127.0.0.1{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") ?? panic("write fixture control")
+    ^stream: net.tcp_connect("127.0.0.1:{port}") !! panic("connect fixture control")
+    net.tcp_write_text(stream, "GET /{path} HTTP/1.1{PEER_CRLF}Host: 127.0.0.1{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write fixture control")
     ^bytes: [U8]{}
     loop {
-        chunk: net.tcp_read_bytes(stream, 16384) ?? panic("read fixture control")
+        chunk: net.tcp_read_bytes(stream, 16384) !! panic("read fixture control")
         if chunk.len() == 0 -> break
         loop byte in chunk -> bytes.push(byte)
     }
-    net.tcp_close(stream) ?? panic("close fixture control")
-    response: String.from_bytes(bytes) ?? panic("control response UTF-8")
+    net.tcp_close(stream) !! panic("close fixture control")
+    response: String.from_bytes(bytes) !! panic("control response UTF-8")
     assert(response.starts_with("HTTP/1.1 200 OK{PEER_CRLF}"))
     start: response.index("{PEER_CRLF}{PEER_CRLF}") ?? panic("control response header")
     print(response.slice(start + 4, response.len()))
@@ -202,27 +202,27 @@ run: fn() {
     root: argv[1]
     ready: argv[2]
     source: argv[3]
-    listener: net.tcp_listen("127.0.0.1:0") ?? panic("bind Nix fixture peer")
-    address: net.listener_local_socket_addr(listener) ?? panic("Nix fixture address")
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("bind Nix fixture peer")
+    address: net.listener_local_socket_addr(listener) !! panic("Nix fixture address")
     port: net.socket_port(address)
     routes: peer_routes("http://127.0.0.1:{port}", root, source)
     // Publish READY only after the listener AND signed fixture config exist.
     peer_write("{ready}.tmp", "{port}")
-    files.rename("{ready}.tmp", ready) ?? panic("publish fixture READY")
+    files.rename("{ready}.tmp", ready) !! panic("publish fixture READY")
     ^counts: [String:Int]{}
     loop {
-        ^stream: net.tcp_accept(listener) ?? panic("accept Nix fixture request")
+        ^stream: net.tcp_accept(listener) !! panic("accept Nix fixture request")
         ^request: [U8]{}
         ^first_line: false
         loop !first_line {
-            chunk: net.tcp_read_bytes(stream, 16384) ?? panic("read Nix fixture request")
+            chunk: net.tcp_read_bytes(stream, 16384) !! panic("read Nix fixture request")
             assert(chunk.len() > 0)
             loop byte in chunk {
                 request.push(byte)
                 if byte == (U8{10}) -> first_line = true
             }
         }
-        text: String.from_bytes(request) ?? ""
+        text: String.from_bytes(request) !! ""
         first: text.split("\n").to_list()[0].copy()
         words: first.split(" ").to_list()
         target: if words.len() >= 2 -> words[1].copy() else -> "/"
@@ -232,14 +232,14 @@ run: fn() {
         body: if path == "/counts" -> Val("{{\"root\":{peer_object_count(counts, PEER_ROOT, "root")},\"lib\":{peer_object_count(counts, PEER_LIB, "lib")},\"runtime\":{peer_object_count(counts, PEER_RUNTIME, "runtime")}}}".bytes()) else if stop -> Val("".bytes()) else -> routes.get(path)
         if body == {
             .Val(bytes) -> {
-                net.tcp_write_text(stream, "HTTP/1.1 200 OK{PEER_CRLF}Content-Length: {bytes.len()}{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") ?? panic("write Nix fixture header")
-                net.tcp_write_all_bytes(stream, bytes) ?? panic("write Nix fixture bytes")
+                net.tcp_write_text(stream, "HTTP/1.1 200 OK{PEER_CRLF}Content-Length: {bytes.len()}{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write Nix fixture header")
+                net.tcp_write_all_bytes(stream, bytes) !! panic("write Nix fixture bytes")
             }
             .None -> {
-                net.tcp_write_text(stream, "HTTP/1.1 503 Service Unavailable{PEER_CRLF}Content-Length: 0{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") ?? panic("write Nix fixture miss")
+                net.tcp_write_text(stream, "HTTP/1.1 503 Service Unavailable{PEER_CRLF}Content-Length: 0{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write Nix fixture miss")
             }
         }
-        net.tcp_close(stream) ?? panic("close Nix fixture request")
+        net.tcp_close(stream) !! panic("close Nix fixture request")
         if stop -> break
     }
 }

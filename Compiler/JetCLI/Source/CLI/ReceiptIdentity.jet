@@ -39,7 +39,7 @@ jet_cli_receipt_secret_name: fn(name: String) -> Bool Never! {
             if !upper && !lower && !digit -> skip
         }
         normalized: if upper -> (U8{Int{byte} + 32}) else -> byte
-        component = "{component}{String.from_bytes([U8]{normalized}) ?? ""}"
+        component = "{component}{String.from_bytes([U8]{normalized}) !! ""}"
     }
     jet_cli_receipt_secret_component(component)
 }
@@ -119,9 +119,9 @@ jet_cli_receipt_context_identity: fn(verb: String, argv: [String], terminal: [U8
     }
     ^out: jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_MAGIC)
     jet_driver_run_receipt_frame(^out, verb.bytes())
-    jet_driver_run_receipt_frame(^out, (cli_sys.current_dir() ?? ".").bytes())
+    jet_driver_run_receipt_frame(^out, (cli_sys.current_dir() !! ".").bytes())
     jet_driver_run_receipt_frame(^out, jet_cli_receipt_argv_identity(argv))
-    names: cli_sys.vars() ?? return Err(jet_cli_read_error("could not read receipt environment: {err}"))
+    names: cli_sys.vars() !! return Err(jet_cli_read_error("could not read receipt environment: {err}"))
     jet_driver_run_receipt_frame(^out, jet_cli_receipt_environment_identity(names))
     ^tools: [U8]{}
     loop name in ([String]{"jet", "jetpack", "rustc", "cargo", "wasm-tools"}) {
@@ -150,7 +150,7 @@ jet_cli_receipt_context_identity: fn(verb: String, argv: [String], terminal: [U8
 // Checked root discovery is authoritative; the lexical floor retains changed
 // malformed authorities so they cannot make an old claim appear current.
 jet_cli_receipt_authority_roots: fn(cache: ^WorkspaceDeclarationCache, start: String) -[FS, Env]> [String] Never! {
-    ^root: cli_files.realpath(start) ?? start
+    ^root: cli_files.realpath(start) !! start
     if {
         jet_cli_find_workspace_root_checked(^cache, start) == .Ok(found) && found == .Val(found_root) -> {
             root = found_root
@@ -179,7 +179,7 @@ jet_cli_receipt_authority_roots: fn(cache: ^WorkspaceDeclarationCache, start: St
 }
 
 jet_cli_receipt_generated_paths: fn(path: String, strict: Bool, paths: ^[String]) -[FS]> JetCLIReadError! {
-    info: cli_files.stat(path) ?? {
+    info: cli_files.stat(path) !! {
         if jet_cli_rooted_missing(err) {
             return
         }
@@ -201,40 +201,40 @@ jet_cli_receipt_generated_paths: fn(path: String, strict: Bool, paths: ^[String]
     if !info.is_dir {
         return
     }
-    held: JetCLIRootedDirectory.open(path, [String]{}, false) ?? return Err(err)
-    entries: held.list() ?? return Err(err)
+    held: JetCLIRootedDirectory.open(path, [String]{}, false) !! return Err(err)
+    entries: held.list() !! return Err(err)
     loop entry in entries {
         if entry.is_dir && ([String]{".git", "target", "build"}).contains(entry.name) && !strict {
             skip
         }
-        jet_cli_receipt_generated_paths(jet_cli_rooted_join(path, entry.name), strict, ^paths)?
+        jet_cli_receipt_generated_paths(jet_cli_rooted_join(path, entry.name), strict, ^paths)!
     }
 }
 
 jet_cli_comparison_input_paths: fn(cache: ^WorkspaceDeclarationCache, target: String) -[FS, Env]> [String] JetCLIReadError! {
-    absolute: cli_files.realpath(target) ?? return Err(jet_cli_read_error("could not canonicalize input {target}: {jet_cli_io_error_text(err)}"))
+    absolute: cli_files.realpath(target) !! return Err(jet_cli_read_error("could not canonicalize input {target}: {jet_cli_io_error_text(err)}"))
     if !jet_cli_receipt_regular(target) {
         return Err(jet_cli_read_error("receipt input is not a regular file: {target}"))
     }
     // The authority walk starts at the corpus file's directory, not the file.
-    directory: AuthorityResolver.authority_walk_root(jet_cli_parent(absolute) ?? "/") ?? return Err(jet_cli_read_error("could not resolve comparison corpus directory"))
+    directory: AuthorityResolver.authority_walk_root(jet_cli_parent(absolute) ?? "/") !! return Err(jet_cli_read_error("could not resolve comparison corpus directory"))
     ^paths: [String]{absolute}
     loop root in jet_cli_receipt_authority_roots(^cache, directory) {
         loop name in ([String]{"package.jet", "pkg.jet", "workspace.jet", "build.jet", ".jet/lock"}) {
             path: jet_cli_rooted_join(root, name)
             if jet_cli_receipt_regular(path) -> paths.push(path)
         }
-        jet_cli_receipt_generated_paths(jet_cli_rooted_join(root, ".jet/generated"), false, ^paths)?
+        jet_cli_receipt_generated_paths(jet_cli_rooted_join(root, ".jet/generated"), false, ^paths)!
     }
     Ok(jet_cli_lock_canonical(paths))
 }
 
 jet_cli_receipt_claim: fn(verb: String, paths: [String], argv: [String], terminal: [U8]) -[FS, Env, Time.Wait]> JetDriverRunReceiptClaim JetCLIReadError! {
-    identity: jet_cli_receipt_context_identity(verb, argv, terminal)?
+    identity: jet_cli_receipt_context_identity(verb, argv, terminal)!
     ^inputs: [JetDriverRunReceiptInput]{}
     loop path in paths {
-        canonical: cli_files.realpath(path) ?? return Err(jet_cli_read_error("could not canonicalize input {path}: {jet_cli_io_error_text(err)}"))
-        observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: canonical, digest: ""})?
+        canonical: cli_files.realpath(path) !! return Err(jet_cli_read_error("could not canonicalize input {path}: {jet_cli_io_error_text(err)}"))
+        observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: canonical, digest: ""})!
         inputs.push(observed)
     }
     Ok(jet_cli_receipt_claim_of(verb, identity, inputs))
@@ -262,7 +262,7 @@ jet_cli_receipt_claim_of: fn(verb: String, identity: [U8], inputs: [JetDriverRun
 // longest first, so redaction never leaves the tail of a longer secret behind.
 jet_cli_receipt_secret_values: fn(argv: [String]) -[Env]> [String] Never! {
     ^values: [String]{}
-    names: cli_sys.vars() ?? [String]{}
+    names: cli_sys.vars() !! [String]{}
     loop name in names {
         if !jet_cli_receipt_secret_environment(name) -> skip
         value: cli_sys.get(name) ?? skip
@@ -321,7 +321,7 @@ JetCLICanonicalTargetIdentity: struct {
 // the working directory's, or, `rooted`, the authority root's: the same
 // target then has the same identity from any working directory.
 jet_cli_receipt_target_identity: fn(cache: ^WorkspaceDeclarationCache, target: String, inputs: [JetDriverRunReceiptInput], rooted: Bool{false}) -[FS, Env, Time.Wait]> JetCLICanonicalTargetIdentity JetCLIReadError! {
-    target_info: cli_files.stat(target) ?? return Err(jet_cli_read_error("couldn't inspect canonical target `{target}`: {jet_cli_io_error_text(err)}"))
+    target_info: cli_files.stat(target) !! return Err(jet_cli_read_error("couldn't inspect canonical target `{target}`: {jet_cli_io_error_text(err)}"))
     if target_info.is_symlink {
         return Err(jet_cli_read_error("canonical target `{target}` must not be a symlink"))
     }
@@ -330,11 +330,11 @@ jet_cli_receipt_target_identity: fn(cache: ^WorkspaceDeclarationCache, target: S
     directory: if {
         target_info.is_dir -> target
         else -> {
-            absolute: cli_files.realpath(target) ?? return Err(jet_cli_read_error("could not canonicalize canonical target `{target}`: {jet_cli_io_error_text(err)}"))
+            absolute: cli_files.realpath(target) !! return Err(jet_cli_read_error("could not canonicalize canonical target `{target}`: {jet_cli_io_error_text(err)}"))
             jet_cli_parent(absolute) ?? "/"
         }
     }
-    start: AuthorityResolver.authority_walk_root(directory) ?? return Err(jet_cli_read_error("couldn't resolve canonical target directory"))
+    start: AuthorityResolver.authority_walk_root(directory) !! return Err(jet_cli_read_error("couldn't resolve canonical target directory"))
     ^roots: [String]{}
     if jet_cli_find_workspace_root_checked(^cache, start) == {
         .Ok(found) -> {
@@ -352,14 +352,14 @@ jet_cli_receipt_target_identity: fn(cache: ^WorkspaceDeclarationCache, target: S
             return Err(jet_cli_read_error("couldn't resolve package authority for `{target}`: {error.diagnostic}"))
         }
     }
-    authority_root: jet_cli_selected_project_root(^cache, start) ?? return Err(jet_cli_read_error("couldn't resolve the workspace root for `{target}`: {err.diagnostic}"))
-    cwd: if rooted -> "{authority_root}" else -> cli_sys.current_dir() ?? "."
+    authority_root: jet_cli_selected_project_root(^cache, start) !! return Err(jet_cli_read_error("couldn't resolve the workspace root for `{target}`: {err.diagnostic}"))
+    cwd: if rooted -> "{authority_root}" else -> cli_sys.current_dir() !! "."
     ^members: [JetDriverRunReceiptInput]{}
-    loop input in inputs -> jet_cli_receipt_canonical_member(input, cwd, ^members)?
+    loop input in inputs -> jet_cli_receipt_canonical_member(input, cwd, ^members)!
     loop root in jet_cli_lock_canonical(roots) {
         loop name in ([String]{"package.jet", "pkg.jet", "workspace.jet", "build.jet", ".jet/lock"}) {
             path: jet_cli_rooted_join(root, name)
-            info: cli_files.stat(path) ?? {
+            info: cli_files.stat(path) !! {
                 if jet_cli_rooted_missing(err) -> skip
                 return Err(jet_cli_read_error("couldn't inspect canonical authority input `{path}`: {jet_cli_io_error_text(err)}"))
             }
@@ -367,14 +367,14 @@ jet_cli_receipt_target_identity: fn(cache: ^WorkspaceDeclarationCache, target: S
                 return Err(jet_cli_read_error("canonical authority input `{path}` must not be a symlink"))
             }
             if !info.is_file -> skip
-            observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: path, digest: ""})?
-            jet_cli_receipt_canonical_member(observed, cwd, ^members)?
+            observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: path, digest: ""})!
+            jet_cli_receipt_canonical_member(observed, cwd, ^members)!
         }
         ^generated: [String]{}
-        jet_cli_receipt_generated_paths(jet_cli_rooted_join(root, ".jet/generated"), true, ^generated)?
+        jet_cli_receipt_generated_paths(jet_cli_rooted_join(root, ".jet/generated"), true, ^generated)!
         loop path in generated {
-            observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: path, digest: ""})?
-            jet_cli_receipt_canonical_member(observed, cwd, ^members)?
+            observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: path, digest: ""})!
+            jet_cli_receipt_canonical_member(observed, cwd, ^members)!
         }
     }
     members.sort_by(fn(left: JetDriverRunReceiptInput, right: JetDriverRunReceiptInput) { left.path <=> right.path })

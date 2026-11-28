@@ -75,34 +75,34 @@ LinearSolver: struct {
 dense: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     shape: compute.shape(a)
     data: compute.to_list(a)
-    profile: tensor_profile(a)?
-    validate_matrix(shape, data, profile)?
+    profile: tensor_profile(a)!
+    validate_matrix(shape, data, profile)!
     rhs_shape: compute.shape(b)
     rhs: compute.to_list(b)
-    validate_rhs(rhs_shape, rhs, tensor_profile(b)?)?
+    validate_rhs(rhs_shape, rhs, tensor_profile(b)!)!
     device: compute.device(a)
     if device != compute.device(b) -> return Err(ComputeError.Device)
     if device != "CPU" -> return Err(ComputeError.Unsupported)
-    if tensor_profile(b)? != profile -> return Err(ComputeError.Device)
+    if tensor_profile(b)! != profile -> return Err(ComputeError.Device)
     n: shape[0]
     if rhs_shape[0] != n -> return Err(ComputeError.Shape)
     ^rhs_cols: 1
     if rhs_shape.len() == 2 -> rhs_cols = rhs_shape[1]
-    factors: factorize(data, n, profile)?
-    solution: solve_factors(factors, n, rhs, rhs_cols, profile)?
-    flat: compute.from_list(solution)?
-    compute.reshape(flat, rhs_shape)?
+    factors: factorize(data, n, profile)!
+    solution: solve_factors(factors, n, rhs, rhs_cols, profile)!
+    flat: compute.from_list(solution)!
+    compute.reshape(flat, rhs_shape)!
 }
 
 lu: fn(a: Tensor) -> LinearSolver ComputeError! {
     shape: compute.shape(a)
     data: compute.to_list(a)
-    profile: tensor_profile(a)?
-    validate_matrix(shape, data, profile)?
+    profile: tensor_profile(a)!
+    validate_matrix(shape, data, profile)!
     device: compute.device(a)
     if device != "CPU" -> return Err(ComputeError.Unsupported)
     n: shape[0]
-    factors: factorize(data, n, profile)?
+    factors: factorize(data, n, profile)!
     Ok(LinearSolver{kind: "lu", dimension: n, factors: factors.factors, pivots: factors.pivots, device: device})
 }
 
@@ -118,7 +118,7 @@ priv validate_matrix: fn(shape: [Int], data: [Float], profile: String) ComputeEr
     if shape.len() != 2 -> return Err(ComputeError.RankMismatch)
     if shape[0] != shape[1] -> return Err(ComputeError.Shape)
     if shape[0] < 0 || shape[1] < 0 -> return Err(ComputeError.Shape)
-    expected: checked_numel(shape)?
+    expected: checked_numel(shape)!
     if expected != data.len() -> return Err(ComputeError.Shape)
     if profile != "F64Strict+Reproducible" && profile != "F32Strict+Reproducible" {
         return Err(ComputeError.Serialization)
@@ -126,7 +126,7 @@ priv validate_matrix: fn(shape: [Int], data: [Float], profile: String) ComputeEr
     loop value in data {
         if !math_is_finite(value) -> return Err(ComputeError.Arithmetic)
         if profile == "F32Strict+Reproducible" {
-            representable: f32_representable(value)?
+            representable: f32_representable(value)!
             if !representable -> return Err(ComputeError.Arithmetic)
         }
     }
@@ -135,7 +135,7 @@ priv validate_matrix: fn(shape: [Int], data: [Float], profile: String) ComputeEr
 
 priv validate_rhs: fn(shape: [Int], data: [Float], profile: String) ComputeError! {
     if shape.len() != 1 && shape.len() != 2 -> return Err(ComputeError.RankMismatch)
-    expected: checked_numel(shape)?
+    expected: checked_numel(shape)!
     if expected != data.len() -> return Err(ComputeError.Shape)
     if profile != "F64Strict+Reproducible" && profile != "F32Strict+Reproducible" {
         return Err(ComputeError.Serialization)
@@ -143,7 +143,7 @@ priv validate_rhs: fn(shape: [Int], data: [Float], profile: String) ComputeError
     loop value in data {
         if !math_is_finite(value) -> return Err(ComputeError.Arithmetic)
         if profile == "F32Strict+Reproducible" {
-            representable: f32_representable(value)?
+            representable: f32_representable(value)!
             if !representable -> return Err(ComputeError.Arithmetic)
         }
     }
@@ -174,7 +174,7 @@ priv factorize: fn(input: ^^[Float], n: Int, profile: String) -> Factorization C
         if magnitude > matrix_scale -> matrix_scale = magnitude
     }
     pivot_tolerance: Float{0.000000000000001}
-    pivot_threshold: profile_round(matrix_scale * pivot_tolerance, profile) ?? return Err(ComputeError.Arithmetic)
+    pivot_threshold: profile_round(matrix_scale * pivot_tolerance, profile) !! return Err(ComputeError.Arithmetic)
     loop k in 0..<n {
         ^pivot: k
         ^best: abs_f(factors[k * n + k])
@@ -195,10 +195,10 @@ priv factorize: fn(input: ^^[Float], n: Int, profile: String) -> Factorization C
             }
         }
         loop i in (k + 1)..<n {
-            multiplier: profile_round(factors[i * n + k] / factors[k * n + k], profile) ?? return Err(ComputeError.Arithmetic)
+            multiplier: profile_round(factors[i * n + k] / factors[k * n + k], profile) !! return Err(ComputeError.Arithmetic)
             factors[i * n + k] = multiplier
             loop j in (k + 1)..<n {
-                value: profile_round(factors[i * n + j] - multiplier * factors[k * n + j], profile) ?? return Err(ComputeError.Arithmetic)
+                value: profile_round(factors[i * n + j] - multiplier * factors[k * n + j], profile) !! return Err(ComputeError.Arithmetic)
                 factors[i * n + j] = value
             }
         }
@@ -224,7 +224,7 @@ priv solve_factors: fn(factors: Factorization, n: Int, rhs: [Float], rhs_cols: I
         loop j in 0..<rhs_cols {
             ^value: work[i * rhs_cols + j]
             loop k in 0..<i {
-                value = profile_round(value - factors.factors[i * n + k] * work[k * rhs_cols + j], profile) ?? return Err(ComputeError.Arithmetic)
+                value = profile_round(value - factors.factors[i * n + k] * work[k * rhs_cols + j], profile) !! return Err(ComputeError.Arithmetic)
             }
             work[i * rhs_cols + j] = value
         }
@@ -237,9 +237,9 @@ priv solve_factors: fn(factors: Factorization, n: Int, rhs: [Float], rhs_cols: I
         loop j in 0..<rhs_cols {
             ^value: work[i * rhs_cols + j]
             loop k in (i + 1)..<n {
-                value = profile_round(value - factors.factors[i * n + k] * work[k * rhs_cols + j], profile) ?? return Err(ComputeError.Arithmetic)
+                value = profile_round(value - factors.factors[i * n + k] * work[k * rhs_cols + j], profile) !! return Err(ComputeError.Arithmetic)
             }
-            value = profile_round(value / diagonal, profile) ?? return Err(ComputeError.Arithmetic)
+            value = profile_round(value / diagonal, profile) !! return Err(ComputeError.Arithmetic)
             work[i * rhs_cols + j] = value
         }
     }
@@ -284,7 +284,7 @@ priv f32_range_ok: fn(value: Float) -> Bool Never! {
 
 priv f32_representable: fn(value: Float) -> Bool ComputeError! {
     if !f32_range_ok(value) -> return false
-    rounded: f32_round_value(value)?
+    rounded: f32_round_value(value)!
     rounded == value
 }
 
@@ -301,7 +301,7 @@ priv profile_round: fn(value: Float, profile: String) -> Float ComputeError! {
     if !math_is_finite(value) -> return Err(ComputeError.Arithmetic)
     if profile == "F32Strict+Reproducible" {
         if !f32_range_ok(value) -> return Err(ComputeError.Arithmetic)
-        return f32_round_value(value)?
+        return f32_round_value(value)!
     }
     value
 }

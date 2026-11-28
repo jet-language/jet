@@ -311,7 +311,7 @@ bytes_to_hex: fn(bytes: [U8]) -> String Never! {
         out.push(hex_nibble(n /% 16))
         out.push(hex_nibble(n %% 16))
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 /// Decode a hex string into bytes. Whitespace is rejected; length must be even.
@@ -360,8 +360,8 @@ Decode: trait {
 // An F32: a Float decode inside the F32 range.
 impl F32.Decode {
     decode: fn(tree: Dyn) -> F32 [FieldError]! {
-        value: tree.decode<Float>() ?? return Err(err)
-        single: F32.from_float(value) ?? return Err([FieldError]{FieldError{path: "", reason: "expected F32, found out-of-range Float"}})
+        value: tree.decode<Float>() !! return Err(err)
+        single: F32.from_float(value) !! return Err([FieldError]{FieldError{path: "", reason: "expected F32, found out-of-range Float"}})
         Ok(single)
     }
 }
@@ -407,7 +407,7 @@ impl Dyn.Encode {
             ^failures: [FieldError]{}
             loop (index, item) in items {
                 // `??` hands each decoded item over; a match would copy it out.
-                value: item.decode<Item>() ?? {
+                value: item.decode<Item>() !! {
                     loop error in err -> failures.push(decode_under("[{index}]", error))
                     skip
                 }
@@ -422,7 +422,7 @@ impl Dyn.Encode {
 
 // A fixed List `[Item#length]`: the List decode of exactly `length` items.
 #Builtin.Role(.DecodeFixedList) priv __decode_fixed_list: fn<Item: Decode>(tree: Dyn, length: Int) -> [Item] [FieldError]! {
-    values: tree.decode<[Item]>() ?? return Err(err)
+    values: tree.decode<[Item]>() !! return Err(err)
     if values.len() != length {
         return Err([FieldError]{FieldError{path: "", reason: "expected a fixed list of length {length}, found {values.len()}"}})
     }
@@ -435,7 +435,7 @@ impl Dyn.Encode {
     if tree == {
         .Bytes(bytes) -> Ok(bytes.copy())
         .Text(text) -> {
-            bytes: base64.decode(text) ?? return Err([FieldError]{FieldError{path: "", reason: err.reason}})
+            bytes: base64.decode(text) !! return Err([FieldError]{FieldError{path: "", reason: err.reason}})
             Ok(bytes)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .DateTime(_) | .Array(_) | .Object(_) -> __decode_list<U8>(tree)
@@ -448,7 +448,7 @@ impl Dyn.Encode {
     if tree == {
         .Null -> Ok(None)
         .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
-            value: tree.decode<Item>() ?? return Err(err)
+            value: tree.decode<Item>() !! return Err(err)
             Ok(Val(value))
         }
     }
@@ -523,7 +523,7 @@ priv __DecodeSource: trait {
 #Allow(Jet.StaticOnlyStruct, "JetIR lowers `read` and its siblings by its role (ir_decoding_read)")
 priv __Decoding: struct {
     #Builtin.Role(.TypedDecodeRead) read: fn<Target: Decode, Source: __DecodeSource>(reader: ^Source) -> Target [FieldError]! {
-        value: reader.capture().decode<Target>() ?? return Err(err)
+        value: reader.capture().decode<Target>() !! return Err(err)
         Ok(value)
     }
 
@@ -531,7 +531,7 @@ priv __Decoding: struct {
     // `[index]`. Any value but an Array decodes as a tree, for its error.
     read_list: fn<Item: Decode, Source: __DecodeSource>(reader: ^Source) -> [Item] [FieldError]! {
         if !reader.begin_array() {
-            listed: reader.capture().decode<[Item]>() ?? return Err(err)
+            listed: reader.capture().decode<[Item]>() !! return Err(err)
             return Ok(listed)
         }
         ^values: [Item]{}
@@ -541,7 +541,7 @@ priv __Decoding: struct {
             at: index
             index += 1
             // `??` hands each read item over; a match would copy it out.
-            value: __Decoding.read<Item, Source>(^reader) ?? {
+            value: __Decoding.read<Item, Source>(^reader) !! {
                 loop error in err -> failures.push(decode_under("[{at}]", error))
                 skip
             }
@@ -555,7 +555,7 @@ priv __Decoding: struct {
     // whose errors pass through unframed.
     read_option: fn<Item: Decode, Source: __DecodeSource>(reader: ^Source) -> Item? [FieldError]! {
         if reader.take_null() -> return Ok(None)
-        value: __Decoding.read<Item, Source>(^reader)?
+        value: __Decoding.read<Item, Source>(^reader)!
         Ok(Val(value))
     }
 
@@ -564,7 +564,7 @@ priv __Decoding: struct {
     // decodes as a tree, for its error.
     read_map: fn<Item: Decode, Source: __DecodeSource>(reader: ^Source) -> [String:Item] [FieldError]! {
         if !reader.begin_object() {
-            mapped: reader.capture().decode<[String:Item]>() ?? return Err(err)
+            mapped: reader.capture().decode<[String:Item]>() !! return Err(err)
             return Ok(mapped)
         }
         ^values: [String:Item]{}
@@ -582,18 +582,18 @@ priv __Decoding: struct {
         Ok(values)
     }
 
-    read_int: fn<Source: __DecodeSource>(reader: ^Source) -> Int [FieldError]! { reader.read_int()? }
+    read_int: fn<Source: __DecodeSource>(reader: ^Source) -> Int [FieldError]! { reader.read_int()! }
 
     read_bool: fn<Source: __DecodeSource>(reader: ^Source) -> Bool [FieldError]! {
-        reader.read_bool()?
+        reader.read_bool()!
     }
 
     read_float: fn<Source: __DecodeSource>(reader: ^Source) -> Float [FieldError]! {
-        reader.read_float()?
+        reader.read_float()!
     }
 
     read_string: fn<Source: __DecodeSource>(reader: ^Source) -> String [FieldError]! {
-        reader.read_string()?
+        reader.read_string()!
     }
 }
 
@@ -719,22 +719,22 @@ priv __DecodeTree: struct {
         }
 
         read_int: fn(^self) -> Int [FieldError]! {
-            value: self.pending.decode<Int>() ?? return Err(err)
+            value: self.pending.decode<Int>() !! return Err(err)
             Ok(value)
         }
 
         read_bool: fn(^self) -> Bool [FieldError]! {
-            value: self.pending.decode<Bool>() ?? return Err(err)
+            value: self.pending.decode<Bool>() !! return Err(err)
             Ok(value)
         }
 
         read_float: fn(^self) -> Float [FieldError]! {
-            value: self.pending.decode<Float>() ?? return Err(err)
+            value: self.pending.decode<Float>() !! return Err(err)
             Ok(value)
         }
 
         read_string: fn(^self) -> String [FieldError]! {
-            value: self.pending.decode<String>() ?? return Err(err)
+            value: self.pending.decode<String>() !! return Err(err)
             Ok(value)
         }
     }

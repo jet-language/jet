@@ -155,7 +155,7 @@ build_snapshot_declared_inputs: fn(base: String, action: HermeticBuildAction, *,
     task.group snapshots(limit: sys.cpu_count()) {
         reads: loop input in action.inputs -> task build_snapshot_input(base, input, file_limit)
         loop (index, handle) in reads {
-            read: handle.join() ?? {capture: None, error: Val(BuildIOError.new(.Other, "reading `{action.inputs[index]}` stopped"))}
+            read: handle.join() !! {capture: None, error: Val(BuildIOError.new(.Other, "reading `{action.inputs[index]}` stopped"))}
             if failure != None -> skip
             if read.capture == {
                 .Val(capture) -> {
@@ -189,14 +189,14 @@ build_snapshot_input: fn(base: String, input: String, limit: Int) -[FS]> {captur
 }
 
 build_capture_input: fn(base: String, input: String, limit: Int) -[FS]> ActionInputCapture BuildIOError! {
-    path: build_resolve_under(base, input)?
-    streamed: build_stream_file_digest(base, path, limit, shown: input) ?? return Err(err)
+    path: build_resolve_under(base, input)!
+    streamed: build_stream_file_digest(base, path, limit, shown: input) !! return Err(err)
     Ok(ActionInputCapture{snapshot: ActionInputSnapshot{path: input, digest: streamed.digest, byte_len: streamed.byte_len, executable: streamed.executable}, source: path})
 }
 
 // Whether the file at `path` has its owner's execute bit.
 build_owner_executable: fn(path: String) -[FS]> Bool BuildIOError! {
-    mode: (files.stat(path) ?? return Err(BuildIOError.from(err))).mode
+    mode: (files.stat(path) !! return Err(BuildIOError.from(err))).mode
     Ok((mode /% 64) % 2 == 1)
 }
 
@@ -210,22 +210,22 @@ build_owner_executable: fn(path: String) -[FS]> Bool BuildIOError! {
 build_snapshot_folders: fn(stamps: ^StampTable, base: String, action: HermeticBuildAction) -[FS, Env]> [ActionInputSnapshot] BuildIOError! {
     ^snapshots: [ActionInputSnapshot]{}
     loop folder in action.folders {
-        root: build_folder_source(base, folder) ?? return Err(err)
+        root: build_folder_source(base, folder) !! return Err(err)
         if !files.is_dir(root) {
             return Err(BuildIOError.new(.NotFound, "step `{action.name}` reads the folder `{folder.path}`, and `{root}` is not a folder"))
         }
-        real: files.realpath(root) ?? return Err(BuildIOError.from(err))
+        real: files.realpath(root) !! return Err(BuildIOError.from(err))
         loop walked in files.walk(real, Val(".gitignore")) {
-            entry: walked ?? return Err(BuildIOError.from(err))
+            entry: walked !! return Err(BuildIOError.from(err))
             if entry.is_dir || build_folder_skipped(entry.relative) -> skip
             path: if folder.path == "." -> entry.relative.copy() else -> "{folder.path}/{entry.relative}"
-            info: files.stat(entry.path) ?? return Err(BuildIOError.from(err))
+            info: files.stat(entry.path) !! return Err(BuildIOError.from(err))
             if info.is_symlink {
-                resolved: files.realpath(entry.path) ?? return Err(BuildIOError.new(.NotFound, "`{path}` in the folder step `{action.name}` reads is a link that leads nowhere"))
+                resolved: files.realpath(entry.path) !! return Err(BuildIOError.new(.NotFound, "`{path}` in the folder step `{action.name}` reads is a link that leads nowhere"))
                 if resolved == real || !cli_paths.is_relative_to(cli_paths.of(resolved), cli_paths.of(real)) {
                     return Err(BuildIOError.new(.PermissionDenied, "`{path}` in the folder step `{action.name}` reads is a link that leads out of it, to `{resolved}`"))
                 }
-                target: files.read_link(entry.path) ?? return Err(BuildIOError.from(err))
+                target: files.read_link(entry.path) !! return Err(BuildIOError.from(err))
                 snapshots.push(ActionInputSnapshot{path: path, digest: ContentDigest.from_bytes("link:{target}".bytes()), byte_len: 0})
                 skip
             }
@@ -243,7 +243,7 @@ build_snapshot_folders: fn(stamps: ^StampTable, base: String, action: HermeticBu
 // the project root `base`.
 build_folder_source: fn(base: String, folder: ActionFolder) -> String BuildIOError! {
     if folder.source == .Val(source) -> return Ok(source.copy())
-    build_resolve_under(base, folder.path)?
+    build_resolve_under(base, folder.path)!
 }
 
 // Whether a folder's file at `relative` is outside what its readers see:
@@ -259,11 +259,11 @@ build_capture_declared_outputs: fn(store: BuildArtifactStoreHandle, base: String
     ^outputs: [ActionOutputRecord]{}
     ^total: 0
     loop output in action.outputs {
-        path: build_resolve_under(base, output)?
-        bytes: build_secure_read_file(base, path, build_read_budget(total))?
+        path: build_resolve_under(base, output)!
+        bytes: build_secure_read_file(base, path, build_read_budget(total))!
         total += bytes.len()
-        digest: store.put_blob(bytes)?
-        executable: build_owner_executable(path) ?? return Err(err)
+        digest: store.put_blob(bytes)!
+        executable: build_owner_executable(path) !! return Err(err)
         outputs.push(ActionOutputRecord{path: output, digest: digest, byte_len: bytes.len(), executable: executable})
     }
     Ok(ActionResultRecord{key: key, outcome: outcome, outputs: outputs, failure_report: None, status: status})
@@ -294,7 +294,7 @@ build_restore_action_outputs: fn(store: BuildArtifactStoreHandle, base: String, 
     loop output in record.outputs {
         ^write: BuildOutputWrite.Write
         if build_kept_output(action, output.path) == .Val(kept) {
-            write = build_output_write(base, kept, output.digest)?
+            write = build_output_write(base, kept, output.digest)!
         }
         if write == .HandEdited -> return Ok(Val(output.path.copy()))
         writes.push(write)
@@ -302,7 +302,7 @@ build_restore_action_outputs: fn(store: BuildArtifactStoreHandle, base: String, 
     loop index in 0..<record.outputs.len() {
         if writes[index] == .Unchanged -> skip
         output: record.outputs[index]
-        path: build_resolve_under(base, output.path)?
+        path: build_resolve_under(base, output.path)!
         found: if store.get_blob(output.digest) == {
             .Val(blob) -> blob
             .None -> {
@@ -312,7 +312,7 @@ build_restore_action_outputs: fn(store: BuildArtifactStoreHandle, base: String, 
                 return Err(error)
             }
         }
-        build_atomic_restore_file(base, path, found, executable: output.executable)?
+        build_atomic_restore_file(base, path, found, executable: output.executable)!
     }
     Ok(None)
 }
@@ -342,7 +342,7 @@ build_kept_output: fn(action: HermeticBuildAction, output: String) -> KeptOutput
 // build wrote there (`kept.written`) was edited by hand. With no build
 // before (a fresh checkout), the file is written whenever its bytes differ.
 build_output_write: fn(base: String, kept: KeptOutput, made: ContentDigest, *, bounded: Bool{true}) -[FS]> BuildOutputWrite BuildIOError! {
-    path: build_resolve_under(base, kept.path)?
+    path: build_resolve_under(base, kept.path)!
     limit: if bounded -> BUILD_MAX_ACTION_FILE_BYTES else -> BUILD_NO_BYTE_LIMIT
     streamed: if build_stream_file_digest(base, path, limit, shown: kept.path) == {
         .Ok(found) -> found
@@ -383,16 +383,16 @@ build_chunk_size: fn(total: Int, limit: Int) -> Int Never! {
 // Stream-hash `path` under `base` without following links and without
 // holding the file bytes in memory. Enforces `limit` only when `limit >= 0`.
 build_stream_file_digest: fn(base: String, path: String, limit: Int, *, shown: String{""}) -[FS]> {digest: ContentDigest, byte_len: Int, executable: Bool} BuildIOError! {
-    parts: build_relative_components(base, path, "cache path escapes root")?
+    parts: build_relative_components(base, path, "cache path escapes root")!
     if parts.len() == 0 {
         return Err(BuildIOError.new(.InvalidInput, "cache path has no file name"))
     }
     label: if shown != "" -> shown else -> path
-    directory: build_held_parent(base, parts) ?? return Err(err)
+    directory: build_held_parent(base, parts) !! return Err(err)
     name: parts[parts.len() - 1]
-    entry: build_regular_entry(directory, name, limit, shown: label) ?? return Err(err)
-    ^reader: files.open_nonblocking(files.join(directory.path, name)) ?? return Err(BuildIOError.from(err))
-    info: reader.stat() ?? return Err(BuildIOError.from(err))
+    entry: build_regular_entry(directory, name, limit, shown: label) !! return Err(err)
+    ^reader: files.open_nonblocking(files.join(directory.path, name)) !! return Err(BuildIOError.from(err))
+    info: reader.stat() !! return Err(BuildIOError.from(err))
     if !info.is_file {
         return Err(BuildIOError.new(.PermissionDenied, "cache entry is not a regular file"))
     }
@@ -407,7 +407,7 @@ build_stream_file_digest: fn(base: String, path: String, limit: Int, *, shown: S
     loop {
         want: build_chunk_size(total, limit)
         if want <= 0 -> break
-        chunk: reader.read_bytes(want) ?? return Err(BuildIOError.from(err))
+        chunk: reader.read_bytes(want) !! return Err(BuildIOError.from(err))
         if chunk.len() == 0 -> break
         total += chunk.len()
         if limit >= 0 && total > limit {
@@ -415,20 +415,20 @@ build_stream_file_digest: fn(base: String, path: String, limit: Int, *, shown: S
         }
         hasher.update(chunk)
     }
-    digest: ContentDigest.parse("sha256:{hasher.digest()}") ?? return Err(BuildIOError.new(.InvalidData, err.message))
+    digest: ContentDigest.parse("sha256:{hasher.digest()}") !! return Err(BuildIOError.new(.InvalidData, err.message))
     Ok({digest: digest, byte_len: total, executable: (info.mode /% 64) % 2 == 1})
 }
 
 // Stream-hash a host file `path` without holding its bytes in memory.
 build_stream_host_digest: fn(path: String) -[FS]> ContentDigest BuildIOError! {
-    ^reader: files.open(path) ?? return Err(BuildIOError.from(err))
+    ^reader: files.open(path) !! return Err(BuildIOError.from(err))
     ^hasher: crypto.Hasher.new()
     loop {
-        chunk: reader.read_bytes(BUILD_READ_CHUNK_BYTES) ?? return Err(BuildIOError.from(err))
+        chunk: reader.read_bytes(BUILD_READ_CHUNK_BYTES) !! return Err(BuildIOError.from(err))
         if chunk.len() == 0 -> break
         hasher.update(chunk)
     }
-    ContentDigest.parse("sha256:{hasher.digest()}") ?? return Err(BuildIOError.new(.InvalidData, err.message))
+    ContentDigest.parse("sha256:{hasher.digest()}") !! return Err(BuildIOError.new(.InvalidData, err.message))
 }
 
 // Open `base` as a real directory and walk every parent component without
@@ -439,15 +439,15 @@ build_stream_host_digest: fn(path: String) -[FS]> ContentDigest BuildIOError! {
 // inode. Its size is checked against `limit` before any byte is read (when
 // `limit >= 0`), and the read stops one byte past `limit`.
 build_secure_read_file: fn(base: String, path: String, limit: Int) -[FS]> [U8] BuildIOError! {
-    parts: build_relative_components(base, path, "cache path escapes root")?
+    parts: build_relative_components(base, path, "cache path escapes root")!
     if parts.len() == 0 {
         return Err(BuildIOError.new(.InvalidInput, "cache path has no file name"))
     }
-    directory: build_held_parent(base, parts) ?? return Err(err)
+    directory: build_held_parent(base, parts) !! return Err(err)
     name: parts[parts.len() - 1]
-    entry: build_regular_entry(directory, name, limit, shown: path) ?? return Err(err)
-    ^reader: files.open_nonblocking(files.join(directory.path, name)) ?? return Err(BuildIOError.from(err))
-    info: reader.stat() ?? return Err(BuildIOError.from(err))
+    entry: build_regular_entry(directory, name, limit, shown: path) !! return Err(err)
+    ^reader: files.open_nonblocking(files.join(directory.path, name)) !! return Err(BuildIOError.from(err))
+    info: reader.stat() !! return Err(BuildIOError.from(err))
     if !info.is_file {
         return Err(BuildIOError.new(.PermissionDenied, "cache entry is not a regular file"))
     }
@@ -461,7 +461,7 @@ build_secure_read_file: fn(base: String, path: String, limit: Int) -[FS]> [U8] B
     loop limit < 0 || bytes.len() <= limit {
         want: build_chunk_size(bytes.len(), limit)
         if want <= 0 -> break
-        chunk: reader.read_bytes(want) ?? return Err(BuildIOError.from(err))
+        chunk: reader.read_bytes(want) !! return Err(BuildIOError.from(err))
         if chunk.len() == 0 -> break
         bytes.extend(chunk)
     }
@@ -474,9 +474,9 @@ build_secure_read_file: fn(base: String, path: String, limit: Int) -[FS]> [U8] B
 // The held real directory holding the last of `parts` below `base`: `base`
 // and every parent component opened without following a link.
 build_held_parent: fn(base: String, parts: [String]) -[FS]> files.Directory BuildIOError! {
-    ^directory: files.open_directory(base) ?? return Err(BuildIOError.from(err))
+    ^directory: files.open_directory(base) !! return Err(BuildIOError.from(err))
     loop index in 0..<parts.len() - 1 {
-        directory = directory.open_directory(parts[index]) ?? return Err(BuildIOError.from(err))
+        directory = directory.open_directory(parts[index]) !! return Err(BuildIOError.from(err))
     }
     Ok(directory)
 }
@@ -484,7 +484,7 @@ build_held_parent: fn(base: String, parts: [String]) -[FS]> files.Directory Buil
 // The entry `name` of `directory`, inspected without following a link: a
 // regular file, bounded by `limit` bytes when `limit >= 0`.
 build_regular_entry: fn(directory: files.Directory, name: String, limit: Int, *, shown: String{""}) -[FS]> files.Stat BuildIOError! {
-    entry: directory.entry_stat(name) ?? return Err(BuildIOError.from(err))
+    entry: directory.entry_stat(name) !! return Err(BuildIOError.from(err))
     if entry.is_symlink || !entry.is_file {
         return Err(BuildIOError.new(.PermissionDenied, "cache entry is not a regular file"))
     }
@@ -500,13 +500,13 @@ build_regular_entry: fn(directory: files.Directory, name: String, limit: Int, *,
 // way, a regular file, at most `limit` bytes when `limit >= 0`) without
 // reading a byte: build_move_output publishes it by renaming it.
 build_work_output_size: fn(base: String, path: String, limit: Int, *, shown: String{""}) -[FS]> Int BuildIOError! {
-    parts: build_relative_components(base, path, "cache path escapes root")?
+    parts: build_relative_components(base, path, "cache path escapes root")!
     if parts.len() == 0 {
         return Err(BuildIOError.new(.InvalidInput, "cache path has no file name"))
     }
-    directory: build_held_parent(base, parts) ?? return Err(err)
+    directory: build_held_parent(base, parts) !! return Err(err)
     label: if shown != "" -> shown else -> path
-    entry: build_regular_entry(directory, parts[parts.len() - 1], limit, shown: label) ?? return Err(err)
+    entry: build_regular_entry(directory, parts[parts.len() - 1], limit, shown: label) !! return Err(err)
     Ok(entry.size)
 }
 
@@ -519,43 +519,43 @@ build_work_output_size: fn(base: String, path: String, limit: Int, *, shown: Str
 // move (another file system), is streamed into a temporary file and renamed
 // instead without buffering the whole file in memory.
 build_move_output: fn(work: String, from: String, base: String, path: String, *, limit: Int{BUILD_MAX_ACTION_FILE_BYTES}, shown: String{""}) -[FS, Rand]> BuildIOError! {
-    source_parts: build_relative_components(work, from, "cache path escapes root")?
+    source_parts: build_relative_components(work, from, "cache path escapes root")!
     if source_parts.len() == 0 {
         return Err(BuildIOError.new(.InvalidInput, "cache path has no file name"))
     }
-    source: build_held_parent(work, source_parts) ?? return Err(err)
+    source: build_held_parent(work, source_parts) !! return Err(err)
     name: source_parts[source_parts.len() - 1]
     label: if shown != "" -> shown else -> from
-    entry: build_regular_entry(source, name, limit, shown: label) ?? return Err(err)
+    entry: build_regular_entry(source, name, limit, shown: label) !! return Err(err)
     executable: (entry.mode /% 64) % 2 == 1
     if entry.links == 1 {
-        files.set_mode(from, if executable -> 0o755 else -> 0o600) ?? return Err(BuildIOError.from(err))
-        files.fsync(from) ?? return Err(BuildIOError.from(err))
-        parts: build_relative_components(base, path, "build output escapes root")?
+        files.set_mode(from, if executable -> 0o755 else -> 0o600) !! return Err(BuildIOError.from(err))
+        files.fsync(from) !! return Err(BuildIOError.from(err))
+        parts: build_relative_components(base, path, "build output escapes root")!
         if parts.len() == 0 {
             return Err(BuildIOError.new(.InvalidInput, "build output has no file name"))
         }
-        directory: build_output_parent(base, parts) ?? return Err(err)
+        directory: build_output_parent(base, parts) !! return Err(err)
         if source.rename(name, parts[parts.len() - 1], into: Val(directory)) == .Ok(_) {
             return
         }
     }
-    build_atomic_stream_copy(work, from, base, path, executable: executable, limit: limit, shown: label) ?? return Err(err)
+    build_atomic_stream_copy(work, from, base, path, executable: executable, limit: limit, shown: label) !! return Err(err)
 }
 
 // Atomically copy regular file `from` under `work` to `path` under `base`
 // by streaming chunks into `.jet-restore-<nonce>`, fsyncing, and renaming.
 build_atomic_stream_copy: fn(work: String, from: String, base: String, path: String, *, executable: Bool, limit: Int, shown: String{""}) -[FS, Rand]> BuildIOError! {
-    source_parts: build_relative_components(work, from, "cache path escapes root")?
+    source_parts: build_relative_components(work, from, "cache path escapes root")!
     if source_parts.len() == 0 {
         return Err(BuildIOError.new(.InvalidInput, "cache path has no file name"))
     }
-    source_dir: build_held_parent(work, source_parts) ?? return Err(err)
+    source_dir: build_held_parent(work, source_parts) !! return Err(err)
     source_name: source_parts[source_parts.len() - 1]
     label: if shown != "" -> shown else -> from
-    entry: build_regular_entry(source_dir, source_name, limit, shown: label) ?? return Err(err)
-    ^reader: files.open_nonblocking(files.join(source_dir.path, source_name)) ?? return Err(BuildIOError.from(err))
-    info: reader.stat() ?? return Err(BuildIOError.from(err))
+    entry: build_regular_entry(source_dir, source_name, limit, shown: label) !! return Err(err)
+    ^reader: files.open_nonblocking(files.join(source_dir.path, source_name)) !! return Err(BuildIOError.from(err))
+    info: reader.stat() !! return Err(BuildIOError.from(err))
     if !info.is_file {
         return Err(BuildIOError.new(.PermissionDenied, "cache entry is not a regular file"))
     }
@@ -565,14 +565,14 @@ build_atomic_stream_copy: fn(work: String, from: String, base: String, path: Str
     if limit >= 0 && info.size > limit {
         return Err(BuildIOError.new(.InvalidData, "cache entry `{label}` ({info.size} bytes) exceeds its byte limit ({limit} bytes)"))
     }
-    parts: build_relative_components(base, path, "build output escapes root")?
+    parts: build_relative_components(base, path, "build output escapes root")!
     if parts.len() == 0 {
         return Err(BuildIOError.new(.InvalidInput, "build output has no file name"))
     }
-    directory: build_output_parent(base, parts) ?? return Err(err)
+    directory: build_output_parent(base, parts) !! return Err(err)
     final_name: parts[parts.len() - 1]
     loop {
-        random_bytes: random.bytes(16) ?? return Err(BuildIOError.new(.Other, "{err}"))
+        random_bytes: random.bytes(16) !! return Err(BuildIOError.new(.Other, "{err}"))
         temp_name: ".jet-restore-{build_hex_encode(random_bytes)}"
         if directory.create(temp_name, if_exists: .Refuse, mode: Val(if executable -> 0o755 else -> 0o600)) == {
             .Ok(created) -> {
@@ -581,7 +581,7 @@ build_atomic_stream_copy: fn(work: String, from: String, base: String, path: Str
                 loop {
                     want: build_chunk_size(total, limit)
                     if want <= 0 -> break
-                    chunk: reader.read_bytes(want) ?? {
+                    chunk: reader.read_bytes(want) !! {
                         close(writer)
                         directory.remove(temp_name).drop("cleanup partial stream restore")
                         return Err(BuildIOError.from(err))
@@ -593,13 +593,13 @@ build_atomic_stream_copy: fn(work: String, from: String, base: String, path: Str
                         directory.remove(temp_name).drop("cleanup over-limit stream restore")
                         return Err(BuildIOError.new(.InvalidData, "cache entry `{label}` ({total} bytes) exceeds its byte limit ({limit} bytes)"))
                     }
-                    writer.write_bytes(chunk) ?? {
+                    writer.write_bytes(chunk) !! {
                         close(writer)
                         directory.remove(temp_name).drop("cleanup failed stream restore")
                         return Err(BuildIOError.from(err))
                     }
                 }
-                writer.fsync() ?? {
+                writer.fsync() !! {
                     close(writer)
                     directory.remove(temp_name).drop("cleanup failed fsync restore")
                     return Err(BuildIOError.from(err))
@@ -623,7 +623,7 @@ build_atomic_stream_copy: fn(work: String, from: String, base: String, path: Str
 // The held real directory holding the last of `parts` below `base`, every
 // parent walked without following a link and created (0755) when missing.
 build_output_parent: fn(base: String, parts: [String]) -[FS]> files.Directory BuildIOError! {
-    ^directory: files.open_directory(base) ?? return Err(BuildIOError.from(err))
+    ^directory: files.open_directory(base) !! return Err(BuildIOError.from(err))
     loop index in 0..<parts.len() - 1 {
         part: parts[index]
         if directory.open_directory(part) == {
@@ -636,7 +636,7 @@ build_output_parent: fn(base: String, parts: [String]) -[FS]> files.Directory Bu
                         if !(created == .AlreadyExists(_)) -> return Err(BuildIOError.from(created))
                     }
                 }
-                directory = directory.open_directory(part) ?? return Err(BuildIOError.from(err))
+                directory = directory.open_directory(part) !! return Err(BuildIOError.from(err))
             }
         }
     }
@@ -647,20 +647,20 @@ build_output_parent: fn(base: String, parts: [String]) -[FS]> files.Directory Bu
 // `.jet-restore-<nonce>` exclusively (0600, or 0755 when `executable`), fsync
 // it, then rename it over the final name inside the held directory.
 build_atomic_restore_file: fn(base: String, path: String, bytes: [U8], *, executable: Bool) -[FS, Rand]> BuildIOError! {
-    parts: build_relative_components(base, path, "build output escapes root")?
+    parts: build_relative_components(base, path, "build output escapes root")!
     if parts.len() == 0 {
         return Err(BuildIOError.new(.InvalidInput, "build output has no file name"))
     }
-    directory: build_output_parent(base, parts) ?? return Err(err)
+    directory: build_output_parent(base, parts) !! return Err(err)
     final_name: parts[parts.len() - 1]
     loop {
-        random_bytes: random.bytes(16) ?? return Err(BuildIOError.new(.Other, "{err}"))
+        random_bytes: random.bytes(16) !! return Err(BuildIOError.new(.Other, "{err}"))
         temp_name: ".jet-restore-{build_hex_encode(random_bytes)}"
         if directory.create(temp_name, if_exists: .Refuse, mode: Val(if executable -> 0o755 else -> 0o600)) == {
             .Ok(created) -> {
                 ^writer: created
-                writer.write_bytes(bytes) ?? return Err(BuildIOError.from(err))
-                writer.fsync() ?? return Err(BuildIOError.from(err))
+                writer.write_bytes(bytes) !! return Err(BuildIOError.from(err))
+                writer.fsync() !! return Err(BuildIOError.from(err))
                 close(writer)
                 if directory.rename(temp_name, final_name) == {
                     .Ok(_) -> return
@@ -687,7 +687,7 @@ build_ensure_real_directory: fn(path: String) -[FS]> BuildIOError! {
             return Err(BuildIOError.new(.InvalidInput, "directory path contains `..`"))
         }
         current = if current == "" -> part else -> files.join(current, part)
-        build_ensure_real_directory_step(current, "directory path `{current}` is a symlink", "directory path `{current}` is not a directory", "directory path `{current}` is not a real directory")?
+        build_ensure_real_directory_step(current, "directory path `{current}` is a symlink", "directory path `{current}` is not a directory", "directory path `{current}` is not a real directory")!
     }
 }
 
@@ -706,7 +706,7 @@ build_ensure_real_directory_step: fn(current: String, symlink: String, not_direc
                 .Ok(_) -> {}
                 .Err(created) -> {
                     if !(created == .AlreadyExists(_)) -> return Err(BuildIOError.from(created))
-                    again: files.stat(current) ?? return Err(BuildIOError.from(err))
+                    again: files.stat(current) !! return Err(BuildIOError.from(err))
                     if again.is_symlink || !again.is_dir {
                         return Err(BuildIOError.new(.PermissionDenied, not_real))
                     }
@@ -720,15 +720,15 @@ build_ensure_real_directory_step: fn(current: String, symlink: String, not_direc
 // missing); a final link is removed so the restore never writes through it.
 build_prepare_output_destination: fn(root: String, output: String) -[FS]> BuildIOError! {
     parent: files.dirname(output)
-    parts: build_relative_components(root, if parent == "" -> root else -> parent, "build output parent escapes project root")?
+    parts: build_relative_components(root, if parent == "" -> root else -> parent, "build output parent escapes project root")!
     ^current: root
     loop part in parts {
         current = files.join(current, part)
-        build_ensure_real_directory_step(current, "build output parent `{current}` is a symlink", "build output parent `{current}` is not a directory", "build output parent `{current}` is not a real directory")?
+        build_ensure_real_directory_step(current, "build output parent `{current}` is a symlink", "build output parent `{current}` is not a directory", "build output parent `{current}` is not a real directory")!
     }
     if files.stat(output) == {
         .Ok(info) -> {
-            if info.is_symlink -> files.remove(output) ?? return Err(BuildIOError.from(err))
+            if info.is_symlink -> files.remove(output) !! return Err(BuildIOError.from(err))
         }
         .Err(_) -> {}
     }
@@ -742,7 +742,7 @@ build_hex_encode: fn(bytes: [U8]) -> String Never! {
         out.push(digits[value >> 4])
         out.push(digits[value & 15])
     }
-    String.from_bytes(out) ?? panic("hex digits are ASCII")
+    String.from_bytes(out) !! panic("hex digits are ASCII")
 }
 
 build_hex_decode: fn(value: String) -> [U8] BuildIOError! {
@@ -797,7 +797,7 @@ build_parse_i32: fn(text: String) -> Int? Never! {
         if code < 48 || code > 57 -> return None
     }
     if digits.len() > 10 -> return None
-    value: Int.parse(text.removeprefix("+")) ?? return None
+    value: Int.parse(text.removeprefix("+")) !! return None
     if value < -2147483648 || value > 2147483647 -> return None
     Val(value)
 }
@@ -808,7 +808,7 @@ build_parse_u64: fn(text: String) -> Int? Never! {
         code: Int{byte}
         if code < 48 || code > 57 -> return None
     }
-    value: Int.parse(text) ?? return None
+    value: Int.parse(text) !! return None
     if value < 0 -> return None
     Val(value)
 }
@@ -816,13 +816,13 @@ build_parse_u64: fn(text: String) -> Int? Never! {
 build_write_action_record: fn(store: BuildArtifactStoreHandle, key: String, record: ActionResultRecord) -[FS, Env, Exec, Time, Rand]> BuildIOError! {
     ^text: "{record.key}\noutcome={build_encode_outcome(record.outcome)}\n"
     if record.failure_report == .Val(report) {
-        wire: build_report_to_json(report)?
+        wire: build_report_to_json(report)!
         text = "{text}failure={build_hex_encode(wire.bytes())}\n"
     }
     loop output in record.outputs {
         text = "{text}{output.path}\t{output.digest.as_str()}\t{output.byte_len}{if output.executable -> "\tx" else -> ""}\n"
     }
-    store.put_record(key, text.bytes())?
+    store.put_record(key, text.bytes())!
 }
 
 build_cache_restore_miss_reason: fn(error: BuildIOError) -> CacheMissReason Never! {
@@ -836,9 +836,9 @@ build_cache_restore_miss_reason: fn(error: BuildIOError) -> CacheMissReason Neve
 // The first line names the key; one outcome; a failure report exactly when the
 // outcome failed, and then no outputs.
 build_read_action_record: fn(store: BuildArtifactStoreHandle, key: String) -[FS, Env, Exec, Time, Rand]> ActionResultRecord? BuildIOError! {
-    stored: store.get_record(key)?
+    stored: store.get_record(key)!
     bytes: stored ?? return Ok(None)
-    text: String.from_bytes(bytes) ?? return Err(BuildIOError.new(.InvalidData, "action record is not UTF-8"))
+    text: String.from_bytes(bytes) !! return Err(BuildIOError.new(.InvalidData, "action record is not UTF-8"))
     lines: build_record_lines(text)
     if lines.len() == 0 || lines[0] != key {
         return Err(BuildIOError.new(.InvalidData, "action record key does not match its cache path"))
@@ -852,7 +852,7 @@ build_read_action_record: fn(store: BuildArtifactStoreHandle, key: String) -[FS,
             if outcome != None {
                 return Err(BuildIOError.new(.InvalidData, "action record has duplicate outcome"))
             }
-            outcome = Val(build_parse_outcome(line.removeprefix("outcome="))?)
+            outcome = Val(build_parse_outcome(line.removeprefix("outcome="))!)
             skip
         }
         if line.starts_with("failure=") {
@@ -860,9 +860,9 @@ build_read_action_record: fn(store: BuildArtifactStoreHandle, key: String) -[FS,
             if failure_report != None || value == "" {
                 return Err(BuildIOError.new(.InvalidData, "action record has an invalid failure report"))
             }
-            decoded: build_hex_decode(value)?
-            report_text: String.from_bytes(decoded) ?? return Err(BuildIOError.new(.InvalidData, "action failure report is not UTF-8"))
-            report: build_report_from_json(report_text) ?? return Err(BuildIOError.new(.InvalidData, "action failure report is invalid: {err.message}"))
+            decoded: build_hex_decode(value)!
+            report_text: String.from_bytes(decoded) !! return Err(BuildIOError.new(.InvalidData, "action failure report is not UTF-8"))
+            report: build_report_from_json(report_text) !! return Err(BuildIOError.new(.InvalidData, "action failure report is invalid: {err.message}"))
             failure_report = Val(report)
             skip
         }
@@ -871,8 +871,8 @@ build_read_action_record: fn(store: BuildArtifactStoreHandle, key: String) -[FS,
         if fields.len() != 3 && (fields.len() != 4 || fields[3] != "x") {
             return Err(BuildIOError.new(.InvalidData, "malformed action output record"))
         }
-        path: build_path_new(fields[0]) ?? return Err(BuildIOError.new(.InvalidData, "malformed action output record"))
-        digest: ContentDigest.parse(fields[1]) ?? return Err(BuildIOError.new(.InvalidData, err.message))
+        path: build_path_new(fields[0]) !! return Err(BuildIOError.new(.InvalidData, "malformed action output record"))
+        digest: ContentDigest.parse(fields[1]) !! return Err(BuildIOError.new(.InvalidData, err.message))
         byte_len: build_parse_u64(fields[2]) ?? return Err(BuildIOError.new(.InvalidData, "malformed action output record"))
         outputs.push(ActionOutputRecord{path: path, digest: digest, byte_len: byte_len, executable: fields.len() == 4})
     }
@@ -897,7 +897,7 @@ build_record_lines: fn(text: String) -> [String] Never! {
         raw: line.bytes()
         // A CR (13) before the LF belongs to the line ending.
         if raw.len() > 0 && (Int{raw[raw.len() - 1]}) == 13 {
-            lines.push(String.from_bytes(raw.slice(0, raw.len() - 1)) ?? line)
+            lines.push(String.from_bytes(raw.slice(0, raw.len() - 1)) !! line)
         } else { lines.push(line) }
     }
     if lines.len() > 0 && lines[lines.len() - 1] == "" -> ^_: lines.pop()
@@ -957,7 +957,7 @@ build_record_cache_event: fn(action: String, key: String, status: ActionCacheSta
     if parent != "" {
         files.create_dir_all(parent).drop("cache observation evidence is best-effort")
     }
-    ^writer: files.append(path, links: .Refuse) ?? return
+    ^writer: files.append(path, links: .Refuse) !! return
     writer.write_bytes(payload.bytes()).drop("cache observation evidence is best-effort")
     writer.flush().drop("cache observation evidence is best-effort")
 }
@@ -966,7 +966,7 @@ build_record_cache_event: fn(action: String, key: String, status: ActionCacheSta
 // origin frame, and the executor's reports never carry a journey, so neither
 // field is written.
 build_report_to_json: fn(report: DiagnosticBuildError) -> String BuildIOError! {
-    Ok(pkg_json_render(build_report_tree(report)?))
+    Ok(pkg_json_render(build_report_tree(report)!))
 }
 
 // A detail field's value is JSON wire text; one that doesn't parse is refused
@@ -978,10 +978,10 @@ build_report_tree: fn(report: DiagnosticBuildError) -> Dyn BuildIOError! {
     }
     cause: if report.causes.len() == {
         0 -> Dyn.Null
-        1 -> build_report_tree(report.causes[0])?
+        1 -> build_report_tree(report.causes[0])!
         else -> {
             ^causes: [Dyn]{}
-            loop item in report.causes -> causes.push(build_report_tree(item)?)
+            loop item in report.causes -> causes.push(build_report_tree(item)!)
             Dyn.Array(causes)
         }
     }
@@ -1011,7 +1011,7 @@ build_report_tree: fn(report: DiagnosticBuildError) -> Dyn BuildIOError! {
     if report.details == .Val(details) {
         ^detail_fields: [{key: String, value: Dyn}]{}
         loop field in details.fields {
-            value: json.parse(field.value) ?? return Err(build_report_invalid("error report field `{field.name}` is not JSON: {err.reason}"))
+            value: json.parse(field.value) !! return Err(build_report_invalid("error report field `{field.name}` is not JSON: {err.reason}"))
             detail_fields.push({key: field.name, value: value})
         }
         span: if details.source_span == {
@@ -1026,9 +1026,9 @@ build_report_tree: fn(report: DiagnosticBuildError) -> Dyn BuildIOError! {
 // Decode the canonical wire and refuse any spelling `build_report_to_json`
 // would not write back byte for byte.
 build_report_from_json: fn(text: String) -> DiagnosticBuildError BuildIOError! {
-    tree: json.parse(text) ?? return Err(build_report_invalid("invalid error report: {err.reason}"))
-    report: build_report_from_tree(tree)?
-    if build_report_to_json(report)? != text {
+    tree: json.parse(text) !! return Err(build_report_invalid("invalid error report: {err.reason}"))
+    report: build_report_from_tree(tree)!
+    if build_report_to_json(report)! != text {
         return Err(build_report_invalid("error report is not canonical"))
     }
     Ok(report)
@@ -1059,40 +1059,40 @@ build_report_u32: fn(value: Dyn, name: String) -> Int BuildIOError! {
 }
 
 build_report_from_tree: fn(value: Dyn) -> DiagnosticBuildError BuildIOError! {
-    fields: build_report_object(value, "report")?
-    if build_report_text(build_report_field(fields, "schema")?, "schema")? != "jet.err/v1" {
+    fields: build_report_object(value, "report")!
+    if build_report_text(build_report_field(fields, "schema")!, "schema")! != "jet.err/v1" {
         return Err(build_report_invalid("unsupported error report schema"))
     }
-    message: build_report_text(build_report_field(fields, "message")?, "message")?
-    code_value: build_report_field(fields, "code")?
+    message: build_report_text(build_report_field(fields, "message")!, "message")!
+    code_value: build_report_field(fields, "code")!
     code: if code_value == {
         .Null -> String?{None}
-        .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> Val(build_report_text(code_value, "code")?)
+        .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> Val(build_report_text(code_value, "code")!)
     }
-    cause_value: build_report_field(fields, "cause")?
+    cause_value: build_report_field(fields, "cause")!
     ^causes: [DiagnosticBuildError]{}
     if cause_value == {
         .Null -> {}
-        .Object(_) -> causes.push(build_report_from_tree(cause_value)?)
+        .Object(_) -> causes.push(build_report_from_tree(cause_value)!)
         .Array(items) -> {
-            loop item in items -> causes.push(build_report_from_tree(item)?)
+            loop item in items -> causes.push(build_report_from_tree(item)!)
         }
         .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> return Err(build_report_invalid("error report cause is not null, an object, or an array"))
     }
     ^typed_identity: String?{None}
     if fields.get("typed_identity") == .Val(identity) {
-        typed_identity = Val(build_report_text(identity, "typed_identity")?)
+        typed_identity = Val(build_report_text(identity, "typed_identity")!)
     }
     ^context_frames: [DiagnosticErrorContextFrame]{}
     if fields.get("context_frames") == .Val(raw) {
         items: pkg_json_array(raw) ?? return Err(build_report_invalid("error report context_frames is not an array"))
         loop item in items {
-            frame: build_report_object(item, "context frame")?
+            frame: build_report_object(item, "context frame")!
             context_frames.push(
                 DiagnosticErrorContextFrame{
-                    text: build_report_text(build_report_field(frame, "text")?, "context text")?,
-                    file: build_report_text(build_report_field(frame, "file")?, "context file")?,
-                    line: build_report_u32(build_report_field(frame, "line")?, "context line")?,
+                    text: build_report_text(build_report_field(frame, "text")!, "context text")!,
+                    file: build_report_text(build_report_field(frame, "file")!, "context file")!,
+                    line: build_report_u32(build_report_field(frame, "line")!, "context line")!,
                 },
             )
         }
@@ -1106,19 +1106,19 @@ build_report_from_tree: fn(value: Dyn) -> DiagnosticBuildError BuildIOError! {
     if fields.get("conversion_history") == .Val(raw) {
         items: pkg_json_array(raw) ?? return Err(build_report_invalid("error report conversion_history is not an array"))
         loop item in items {
-            conversion: build_report_object(item, "conversion")?
+            conversion: build_report_object(item, "conversion")!
             conversion_history.push(
                 DiagnosticErrorConversion{
-                    source: build_report_text(build_report_field(conversion, "source")?, "conversion source")?,
-                    target: build_report_text(build_report_field(conversion, "target")?, "conversion target")?,
+                    source: build_report_text(build_report_field(conversion, "source")!, "conversion source")!,
+                    target: build_report_text(build_report_field(conversion, "target")!, "conversion target")!,
                 },
             )
         }
     }
     ^details: DiagnosticErrorDetails?{None}
     if fields.get("details") == .Val(raw) {
-        detail: build_report_object(raw, "details")?
-        values: build_report_field(detail, "fields")?
+        detail: build_report_object(raw, "details")!
+        values: build_report_field(detail, "fields")!
         pairs: if values == {
             .Object(entries) -> entries
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {
@@ -1126,13 +1126,13 @@ build_report_from_tree: fn(value: Dyn) -> DiagnosticBuildError BuildIOError! {
             }
         }
         detail_fields: loop pair in pairs -> DiagnosticErrorField{name: pair.key, value: pkg_json_render(pair.value)}
-        span_value: build_report_field(detail, "source_span")?
+        span_value: build_report_field(detail, "source_span")!
         ^source_span: DiagnosticErrorSpan?{None}
         if span_value != .Null {
-            span: build_report_object(span_value, "source span")?
-            source_span = Val(DiagnosticErrorSpan{start: build_report_u32(build_report_field(span, "start")?, "span start")?, end: build_report_u32(build_report_field(span, "end")?, "span end")?})
+            span: build_report_object(span_value, "source span")!
+            source_span = Val(DiagnosticErrorSpan{start: build_report_u32(build_report_field(span, "start")!, "span start")!, end: build_report_u32(build_report_field(span, "end")!, "span end")!})
         }
-        details = Val(DiagnosticErrorDetails{variant: build_report_text(build_report_field(detail, "variant")?, "detail variant")?, fields: detail_fields, source_span: source_span})
+        details = Val(DiagnosticErrorDetails{variant: build_report_text(build_report_field(detail, "variant")!, "detail variant")!, fields: detail_fields, source_span: source_span})
     }
     Ok(DiagnosticBuildError{code: code, message: message, typed_identity: typed_identity, causes: causes, context_frames: context_frames, conversion_history: conversion_history, details: details})
 }

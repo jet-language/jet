@@ -766,7 +766,7 @@ sema_check_body_stream_end: fn(handle: SemaStreamHandle, failed: Bool) {
 // when a stream thread failed first, or the wait was canceled.
 sema_check_body_stream_await: fn(cells: SemaStreamCells, stream_module: Int, changed: Condition) -> Bool {
     held: cells.outs[stream_module].guard_edit()
-    held.wait(changed, fn(value) { value.ready || value.failed }) ?? return false
+    held.wait(changed, fn(value) { value.ready || value.failed }) !! return false
     !held.value.failed
 }
 
@@ -1100,7 +1100,7 @@ sema_check_bodies_parallel: fn(shared: Shared<SemaCheckShared>, module_index_val
         slot: Shared{SemaBodyPart{scopes: sema_scope_init(module_none()), bodies: [SemaClaimedBody]{}}}
         slot
     }
-    ^_: sema_check_body_parts(shared, slots, plan, queue, 0, module_index_value, trace_sink)?
+    ^_: sema_check_body_parts(shared, slots, plan, queue, 0, module_index_value, trace_sink)!
     restored: sema_check_shared_return_scope(shared)
     prepared.scopes.push(restored)
     ^placed: [SemaParallelBody?]{}
@@ -1196,7 +1196,7 @@ sema_check_body_part_guarded: fn(shared: Shared<SemaCheckShared>, slot: Shared<S
         ^recovered: false
         task.group sema_body_guard {
             worker: task sema_check_body_part(shared, slot, plan, queue, module_index_value, None)
-            checked += compiler_threads_try_join(worker) ?? {
+            checked += compiler_threads_try_join(worker) !! {
                 if !sema_check_body_part_recover(shared, slot, module_index_value, compiler_threads_failure_text(err)) {
                     compiler_threads_failed(err)
                 }
@@ -1215,14 +1215,14 @@ sema_check_body_part_guarded: fn(shared: Shared<SemaCheckShared>, slot: Shared<S
 sema_check_body_parts: fn(shared: Shared<SemaCheckShared>, slots: [Shared<SemaBodyPart>], plan: Shared<SemaBodyPlan>, queue: SemaBodyQueue, from: Int, module_index_value: Int, trace_sink: CompilerTraceSink?) -> Int {
     if from >= slots.len() - 1 {
         if trace_sink == None {
-            return sema_check_body_part_guarded(shared, slots[from], plan, queue, module_index_value)?
+            return sema_check_body_part_guarded(shared, slots[from], plan, queue, module_index_value)!
         }
         return sema_check_body_part(shared, slots[from], plan, queue, module_index_value, trace_sink)
     }
     ^checked: 0
     task.group sema_threads {
-        head: task sema_check_body_part_guarded(shared, slots[from], plan, queue, module_index_value)?
-        checked = sema_check_body_parts(shared, slots, plan, queue, from + 1, module_index_value, trace_sink)?
+        head: task sema_check_body_part_guarded(shared, slots[from], plan, queue, module_index_value)!
+        checked = sema_check_body_parts(shared, slots, plan, queue, from + 1, module_index_value, trace_sink)!
         checked += compiler_threads_joined(head)
     }
     checked
@@ -1262,7 +1262,7 @@ sema_check_body_stream_parts: fn(shared: Shared<SemaCheckShared>, cells: SemaStr
                 ^recovered: false
                 task.group sema_body_stream_watch {
                     thread: task sema_check_body_stream_part(shared, cells, handle, state, args, kind)
-                    ^_: compiler_threads_try_join(thread) ?? {
+                    ^_: compiler_threads_try_join(thread) !! {
                         if !sema_check_body_stream_recover(shared, cells, handle, state, compiler_threads_failure_text(err)) {
                             sema_check_body_stream_stop(cells, handle, true)
                             compiler_threads_failed(err)
@@ -1274,7 +1274,7 @@ sema_check_body_stream_parts: fn(shared: Shared<SemaCheckShared>, cells: SemaStr
                 if !recovered -> break
             }
         }
-        sema_check_body_stream_parts(shared, cells, handle, tasks - 1, ^environment, host_hooks, args, kind, phase, trace_sink, slot_of_orig, ^modules, ^checked_functions, ^done)?
+        sema_check_body_stream_parts(shared, cells, handle, tasks - 1, ^environment, host_hooks, args, kind, phase, trace_sink, slot_of_orig, ^modules, ^checked_functions, ^done)!
         compiler_threads_joined(head)
     }
 }
@@ -1670,7 +1670,7 @@ sema_check_body_stream_scan_parts: fn(environment: SemaScopeEnvironment, program
     }
     task.group sema_stream_scan_group {
         head: task sema_check_body_stream_scan_range(environment, program, selected, args, kind, method_job_bytes, lo, hi)
-        rest: sema_check_body_stream_scan_parts(environment, program, selected, args, kind, method_job_bytes, from + 1, workers)?
+        rest: sema_check_body_stream_scan_parts(environment, program, selected, args, kind, method_job_bytes, from + 1, workers)!
         done.push(compiler_threads_joined(head))
         loop part in rest.move() -> done.push(part)
     }
@@ -1685,7 +1685,7 @@ sema_check_body_stream_scan_in_shared: fn(shared_state: Shared<SemaCheckShared>,
     if max_workers <= 1 {
         return sema_check_body_stream_scan_range(inputs.value.environments[0], inputs.value.programs[0], selected, args, kind, method_job_bytes, 0, selected.len())
     }
-    ^parts: sema_check_body_stream_scan_parts(inputs.value.environments[0], inputs.value.programs[0], selected, args, kind, method_job_bytes, 0, max_workers)?
+    ^parts: sema_check_body_stream_scan_parts(inputs.value.environments[0], inputs.value.programs[0], selected, args, kind, method_job_bytes, 0, max_workers)!
     parts.reverse()
     ^out: [SemaStreamModuleScan]{}
     loop parts.len() > 0 {
@@ -1709,7 +1709,7 @@ sema_check_body_stream: fn(shared_state: Shared<SemaCheckShared>, host_hooks: Se
         else -> 0
     }
     args: SemaStreamFinishArgs{values: values, comptime_functions: comptime_functions, comptime_rows: comptime_rows, pending_obligations: pending_obligations}
-    ^scanned: sema_check_body_stream_scan_in_shared(shared_state, selected, args, kind, method_job_bytes, threads)?
+    ^scanned: sema_check_body_stream_scan_in_shared(shared_state, selected, args, kind, method_job_bytes, threads)!
     ^job_count: 0
     ^body_work: 0
     ^scope_rows: 0
@@ -1738,7 +1738,7 @@ sema_check_body_stream: fn(shared_state: Shared<SemaCheckShared>, host_hooks: Se
                 bodies.started = starts.pop()
             }
             sema_check_module_trace_begin_in_shared(shared_state, module_index, phase, trace_sink)
-            checked: sema_check_module_in_shared(shared_state, host_hooks, module_index, values, comptime_functions, comptime_rows, pending_obligations, bodies, threads, phase, trace_sink)?
+            checked: sema_check_module_in_shared(shared_state, host_hooks, module_index, values, comptime_functions, comptime_rows, pending_obligations, bodies, threads, phase, trace_sink)!
             if trace_sink == .Val(sink) -> sink.end("sema.module", checked.functions.len())
             checked_functions += checked.functions.len()
             modules.push(checked)
@@ -1820,7 +1820,7 @@ sema_check_body_stream: fn(shared_state: Shared<SemaCheckShared>, host_hooks: Se
     prep_environment: environment.copy()
     sema_check_shared_put_environment(shared_state, prep_environment)
     ^done: 0
-    sema_check_body_stream_parts(shared_state, cells, handle, workers - 1, ^environment, host_hooks, args, kind, phase, trace_sink, slot_of_orig, ^modules, ^checked_functions, ^done)?
+    sema_check_body_stream_parts(shared_state, cells, handle, workers - 1, ^environment, host_hooks, args, kind, phase, trace_sink, slot_of_orig, ^modules, ^checked_functions, ^done)!
     if done < selected.len() -> panic("a body stream's lead left a module unchecked")
     ^_: sema_check_shared_take_environment(shared_state)
     sema_check_shared_put_environment(shared_state, environment)
@@ -1887,7 +1887,7 @@ sema_check_body_stream_queue_lead: fn(handle: SemaStreamHandle, stream_module: I
 // or its wait is canceled.
 sema_check_body_stream_next: fn(handle: SemaStreamHandle, preferred: Int) -> SemaStreamStep {
     held: handle.stream.guard_edit()
-    held.wait(handle.work, fn(value) { sema_check_body_stream_has_step(value) }) ?? return sema_check_body_stream_step(SemaStreamAction.Stop)
+    held.wait(handle.work, fn(value) { sema_check_body_stream_has_step(value) }) !! return sema_check_body_stream_step(SemaStreamAction.Stop)
     if held.value.failed || held.value.finished {
         return sema_check_body_stream_step(SemaStreamAction.Stop)
     }
@@ -1908,7 +1908,7 @@ sema_check_body_stream_next: fn(handle: SemaStreamHandle, preferred: Int) -> Sem
 
 sema_check_body_stream_lead_parallel_step: fn(handle: SemaStreamHandle, preferred: Int) -> SemaStreamStep {
     held: handle.stream.guard_edit()
-    held.wait(handle.work, fn(value) { sema_check_body_stream_lead_has_step(value) }) ?? return sema_check_body_stream_step(SemaStreamAction.Stop)
+    held.wait(handle.work, fn(value) { sema_check_body_stream_lead_has_step(value) }) !! return sema_check_body_stream_step(SemaStreamAction.Stop)
     if held.value.failed || held.value.finished {
         return sema_check_body_stream_step(SemaStreamAction.Stop)
     }
@@ -1996,7 +1996,7 @@ sema_check_body_stream_open_module: fn(stream: SemaBodyStream, preferred: Int) -
 // job, else wait for its claimed jobs.
 sema_check_body_stream_lead_step: fn(handle: SemaStreamHandle, stream_module: Int) -> SemaStreamStep {
     held: handle.stream.guard_edit()
-    held.wait(handle.work, fn(value) { value.failed || value.stages[stream_module] != SemaStreamStage.Preparing }) ?? return sema_check_body_stream_step(SemaStreamAction.Stop)
+    held.wait(handle.work, fn(value) { value.failed || value.stages[stream_module] != SemaStreamStage.Preparing }) !! return sema_check_body_stream_step(SemaStreamAction.Stop)
     if held.value.failed -> return sema_check_body_stream_step(SemaStreamAction.Stop)
     if held.value.stages[stream_module] == SemaStreamStage.Waiting {
         held.value.prep_next = stream_module + 1
@@ -2239,14 +2239,14 @@ sema_check_prepare_module: fn(shared_state: Shared<SemaCheckShared>, host_hooks:
     ^summary_checked: 0
     scopes: sema_check_module_summary_scopes(^environment, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, None, counter_phase, trace_sink, ^summary_checked)
     sema_check_shared_fill(shared_state, environment, program, memory_plan)
-    sema_check_bodies_parallel(shared_state, module_index_value, scopes, jobs, weights, workers, trace_sink)?
+    sema_check_bodies_parallel(shared_state, module_index_value, scopes, jobs, weights, workers, trace_sink)!
 }
 
 sema_check_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, host_hooks: SemaHostHookAccess?, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
     environment: sema_check_shared_take_environment(shared_state)
     program: sema_check_shared_take_program(shared_state)
     memory_plan: sema_check_shared_take_memory_plan(shared_state)
-    checked: sema_check_registration_module(environment, program, host_hooks, memory_plan, module_index_value, values, comptime_functions, comptime_rows, true, pending_obligations, prepared, Val(SemaMethodScheduling{shared_state: shared_state, threads: threads}), counter_phase, trace_sink)?
+    checked: sema_check_registration_module(environment, program, host_hooks, memory_plan, module_index_value, values, comptime_functions, comptime_rows, true, pending_obligations, prepared, Val(SemaMethodScheduling{shared_state: shared_state, threads: threads}), counter_phase, trace_sink)!
     restored_environment: checked.environment.move()
     restored_program: checked.program.move()
     restored_memory_plan: checked.memory_plan.move()

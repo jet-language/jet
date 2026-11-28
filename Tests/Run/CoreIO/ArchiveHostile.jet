@@ -14,7 +14,7 @@ use {
 }
 
 archive_case: fn(label: String, data: [U8]) {
-    body: ar.inflate(data) ?? {
+    body: ar.inflate(data) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
@@ -28,7 +28,7 @@ archive_case: fn(label: String, data: [U8]) {
 }
 
 gzip_case: fn(label: String, data: [U8]) {
-    body: gz.decompress(data) ?? {
+    body: gz.decompress(data) !! {
         kind: if err == {
             .Read -> "Read"
             .Write -> "Write"
@@ -43,7 +43,7 @@ gzip_case: fn(label: String, data: [U8]) {
 }
 
 zstd_case: fn(label: String, data: [U8]) {
-    body: zs.decompress(data) ?? {
+    body: zs.decompress(data) !! {
         kind: if err == {
             .Read -> "Read"
             .Write -> "Write"
@@ -58,7 +58,7 @@ zstd_case: fn(label: String, data: [U8]) {
 }
 
 zip_case: fn(label: String, data: [U8]) {
-    names: ar.list(data) ?? {
+    names: ar.list(data) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
@@ -72,7 +72,7 @@ zip_case: fn(label: String, data: [U8]) {
 }
 
 tar_case: fn(label: String, data: [U8], name: String) {
-    body: ar.tar_get(data, name) ?? {
+    body: ar.tar_get(data, name) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
@@ -86,7 +86,7 @@ tar_case: fn(label: String, data: [U8], name: String) {
 }
 
 zip_create_case: fn(label: String, name: String, data: [U8]) {
-    written: ar.create(name, data) ?? {
+    written: ar.create(name, data) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
@@ -100,7 +100,7 @@ zip_create_case: fn(label: String, name: String, data: [U8]) {
 }
 
 tar_add_case: fn(label: String, archive: [U8], name: String, data: [U8]) {
-    written: ar.tar_add(archive, name, data) ?? {
+    written: ar.tar_add(archive, name, data) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
@@ -241,7 +241,7 @@ run: fn() {
 
     // deflate: truncated stored block, a fixed-Huffman copy that points
     // before the start of the output, and a small valid expansion.
-    good_deflate: ar.deflate(hello) ?? panic("deflate")
+    good_deflate: ar.deflate(hello) !! panic("deflate")
     archive_case("roundtrip", good_deflate)
     archive_case("truncated", good_deflate[0..<(good_deflate.len() - 4)])
     archive_case("copy before start", deflate_repeat(false, 1))
@@ -249,7 +249,7 @@ run: fn() {
 
     // gzip: truncated member, bad CRC, a wrong ISIZE trailer, and a member
     // whose deflate payload copies before the start of its output.
-    good_gz: gz.compress(hello) ?? panic("gzip compress")
+    good_gz: gz.compress(hello) !! panic("gzip compress")
     gzip_case("roundtrip", good_gz)
     gzip_case("truncated", good_gz[0..<(good_gz.len() - 5)])
     ^bad_crc: good_gz.copy()
@@ -265,7 +265,7 @@ run: fn() {
 
     // zstd: truncated frame, bad content checksum, dictionary frame, and a
     // frame declaring 64 MiB + 1 bytes of content.
-    good_zs: zs.compress(hello) ?? panic("zstd compress")
+    good_zs: zs.compress(hello) !! panic("zstd compress")
     zstd_case("roundtrip", good_zs)
     zstd_case("truncated", good_zs[0..<(good_zs.len() - 3)])
     // FHD 0x24: single segment, 1-byte content size, content checksum.
@@ -281,7 +281,7 @@ run: fn() {
 
     // zip: truncated archive, bad CRC, a declared size over 64 MiB, traversal
     // and absolute names on read, and one entry over the 4,096-entry cap.
-    good_zip: ar.create("entry.txt", hello) ?? panic("zip create")
+    good_zip: ar.create("entry.txt", hello) !! panic("zip create")
     zip_case("roundtrip", good_zip)
     zip_case("truncated", good_zip[0..<(good_zip.len() - 10)])
     ^bad_zip_crc: good_zip.copy()
@@ -290,24 +290,24 @@ run: fn() {
     ^zip_bomb: good_zip.copy()
     loop k in 0..<4 -> zip_bomb[22 + k] = byte(0x04000001 >> (8 * k))
     zip_case("declared output bomb", zip_bomb)
-    dotted: ar.create("..xevil", hello) ?? panic("zip create")
+    dotted: ar.create("..xevil", hello) !! panic("zip create")
     zip_case("../ name", patch_all(dotted, "..xevil".bytes(), "../evil".bytes()))
-    rooted: ar.create("xetc", hello) ?? panic("zip create")
+    rooted: ar.create("xetc", hello) !! panic("zip create")
     zip_case("absolute name", patch_all(rooted, "xetc".bytes(), "/etc".bytes()))
     zip_case("4096 entries", zip_entries(4096))
     zip_case("4097 entries", zip_entries(4097))
 
     // tar: bad header checksum, missing end marker, traversal name on read,
     // and one entry over the 4,096-entry cap.
-    good_tar: ar.tar_add([U8]{}, "entry.txt", hello) ?? panic("tar add")
+    good_tar: ar.tar_add([U8]{}, "entry.txt", hello) !! panic("tar add")
     tar_case("roundtrip", good_tar, "entry.txt")
     ^bad_tar_sum: good_tar.copy()
     bad_tar_sum[0] = U8{69}
     tar_case("bad checksum", bad_tar_sum, "entry.txt")
     tar_case("missing end", good_tar[0..<(good_tar.len() - 1024)], "entry.txt")
-    tar_dotted: ar.tar_add([U8]{}, "xx/evil", hello) ?? panic("tar add")
+    tar_dotted: ar.tar_add([U8]{}, "xx/evil", hello) !! panic("tar add")
     tar_case("../ name", fix_tar_checksum(patch_all(tar_dotted, "xx/evil".bytes(), "../evil".bytes())), "../evil")
-    one: ar.tar_add([U8]{}, "e", [U8]{}) ?? panic("tar add")
+    one: ar.tar_add([U8]{}, "e", [U8]{}) !! panic("tar add")
     ^many: [U8]{}
     loop _ in 0..<4097 {
         loop k in 0..<512 -> many.push(one[k])

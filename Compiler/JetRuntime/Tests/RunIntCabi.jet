@@ -133,7 +133,7 @@ value_row: fn(label: String, expression: String, expected: Int) -> String {
 corpus: fn() -> Corpus {
     ^statements: [String]{}
     ^count: 0
-    ^values: [Int]{0, 1, -1, pow2(62) - 1, 0 - pow2(62), pow2(62), 0 - pow2(62) - 1, pow2(63) - 1, 0 - pow2(63), pow2(64), 0 - pow2(64), Int.parse("123456789012345678901234567890123456789") ?? 0}
+    ^values: [Int]{0, 1, -1, pow2(62) - 1, 0 - pow2(62), pow2(62), 0 - pow2(62) - 1, pow2(63) - 1, 0 - pow2(63), pow2(64), 0 - pow2(64), Int.parse("123456789012345678901234567890123456789") !! 0}
     loop i in 0..<values.len() {
         a: values[i]
         ^rows: [String]{value_row("parse-{i}", raw(a), a), value_row("clone-{i}", "jet_rt_int_clone({raw(a)})", a)}
@@ -282,7 +282,7 @@ foreign: fn(symbols: Symbols) -> [String] {
 }
 
 load_policy: fn(root: String) -> Policy {
-    text: files.read("{root}/{POLICY}") ?? fail("cannot read {POLICY}: {err}")
+    text: files.read("{root}/{POLICY}") !! fail("cannot read {POLICY}: {err}")
     ^flags: [String]{}
     ^removed: [String]{}
     lines: text.split("\n").to_list()
@@ -314,17 +314,17 @@ native_cc: fn(policy: Policy, args: [String]) -> ProcessSpec {
 }
 
 write: fn(path: String, text: String) {
-    files.write(path, text) ?? fail("cannot write {path}: {err}")
+    files.write(path, text) !! fail("cannot write {path}: {err}")
 }
 
 run: fn() {
-    root: files.cwd() ?? fail("cannot read the working directory: {err}")
+    root: files.cwd() !! fail("cannot read the working directory: {err}")
     args: process.args()
     if args.len() < 2 || args[0] == "" || args[1].starts_with("-") {
         fail("usage: RunIntCabi.jet OUT JET_ONLY_RUNTIME_OBJECT [LINK_INPUT...]")
     }
     out: resolve(root, args[0])
-    files.create_dir_all(out) ?? fail("cannot create {out}: {err}")
+    files.create_dir_all(out) !! fail("cannot create {out}: {err}")
     generated: corpus()
     text: "static void int_corpus(void) {{\n{generated.statements.join("\n")}\n}}\n"
     write("{out}/int-corpus.inc", text)
@@ -339,14 +339,14 @@ run: fn() {
         cc_args.push(if input.starts_with("-") -> input.copy() else -> resolve(root, input))
     }
     cc_args.extend([String]{"-ldl", "-lpthread", "-lm", "-o", binary.copy()})
-    built: native_cc(load_policy(root), cc_args).run() ?? fail("jet: link: {err}")
+    built: native_cc(load_policy(root), cc_args).run() !! fail("jet: link: {err}")
     write("{out}/jet-build.log", "{built.output}{built.errors}")
     if built.signal != None || built.code != 0 -> failures.push("jet: link") else {
         ^runs: [String]{"values"}
         runs.extend(STOPS)
         loop name in runs {
             spec: if name == "values" -> process.cmd([String]{binary.copy()}) else -> process.cmd([String]{binary.copy(), name.copy()})
-            ran: spec.run() ?? fail("jet: {name}: {err}")
+            ran: spec.run() !! fail("jet: {name}: {err}")
             write("{out}/jet-{name}.stdout", ran.output)
             write("{out}/jet-{name}.stderr", ran.errors)
             status: if ran.signal == .Val(number) -> "{{\"status\":null,\"signal\":{number}}}\n" else -> "{{\"status\":{ran.code},\"signal\":null}}\n"
@@ -355,7 +355,7 @@ run: fn() {
             if ran.signal != None || ran.code != wanted -> failures.push("jet: {name}")
         }
     }
-    bytes: files.read_bytes(object) ?? fail("cannot read {object}: {err}")
+    bytes: files.read_bytes(object) !! fail("cannot read {object}: {err}")
     symbols: elf_symbols(bytes) ?? fail("{object} is not an ELF64 little-endian object")
     write("{out}/undefined-symbols.txt", "{symbols.undefined.join("\n")}\n")
     write("{out}/defined-symbols.txt", "{symbols.defined.join("\n")}\n")

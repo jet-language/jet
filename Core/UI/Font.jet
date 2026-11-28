@@ -196,7 +196,7 @@ Face: struct {
         ^points: [OutlinePoint]{}
         ^ends: [Int]{}
         // The face checked every glyph when it loaded.
-        glyph_points(self, glyph, 0, UNSCALED, ^points, ^ends) ?? return GlyphOutline{contours: [[OutlinePoint]]{}}
+        glyph_points(self, glyph, 0, UNSCALED, ^points, ^ends) !! return GlyphOutline{contours: [[OutlinePoint]]{}}
         ^contours: [[OutlinePoint]]{}
         ^first: 0
         loop end in ends {
@@ -293,7 +293,7 @@ face: fn(bytes: [U8]) -> Face FontError! {
     if version != 65536 && version != 1953658213 {
         return Err(font_error("not a TrueType font (sfnt version {version})"))
     }
-    tables: directory(bytes)?
+    tables: directory(bytes)!
     head: table(tables, "head") ?? return Err(font_error("the font has no head table"))
     maxp: table(tables, "maxp") ?? return Err(font_error("the font has no maxp table"))
     hhea: table(tables, "hhea") ?? return Err(font_error("the font has no hhea table"))
@@ -301,9 +301,9 @@ face: fn(bytes: [U8]) -> Face FontError! {
     cmap: table(tables, "cmap") ?? return Err(font_error("the font has no cmap table"))
     glyf: table(tables, "glyf") ?? return Err(font_error(if table(tables, "CFF ") == .Val(_) -> "CFF (PostScript) outlines are not supported; use a TrueType (glyf) build" else -> "the font has no glyf table"))
     loca: table(tables, "loca") ?? return Err(font_error("the font has no loca table"))
-    within(head, 54, "head")?
-    within(maxp, 6, "maxp")?
-    within(hhea, 36, "hhea")?
+    within(head, 54, "head")!
+    within(maxp, 6, "maxp")!
+    within(hhea, 36, "hhea")!
     units: raw16(bytes, head.offset + 18)
     if units < 16 || units > 16384 {
         return Err(font_error("head: units per em {units} is outside 16..16384"))
@@ -318,11 +318,11 @@ face: fn(bytes: [U8]) -> Face FontError! {
     if hmetrics == 0 || hmetrics > glyph_count {
         return Err(font_error("hhea: {hmetrics} horizontal metrics for {glyph_count} glyphs"))
     }
-    within(hmtx, hmetrics * 4, "hmtx")?
+    within(hmtx, hmetrics * 4, "hmtx")!
     loca_width: if loca_format == 1 -> 4 else -> 2
-    within(loca, (glyph_count + 1) * loca_width, "loca")?
-    vertical: vertical_metrics(bytes, hhea, table(tables, "OS/2"))?
-    picked: pick_cmap(bytes, cmap)?
+    within(loca, (glyph_count + 1) * loca_width, "loca")!
+    vertical: vertical_metrics(bytes, hhea, table(tables, "OS/2"))!
+    picked: pick_cmap(bytes, cmap)!
     ^out: Face{
         bytes: bytes.copy(),
         glyph_count: glyph_count,
@@ -348,26 +348,26 @@ face: fn(bytes: [U8]) -> Face FontError! {
     loop id in 0..<glyph_count {
         ^points: [OutlinePoint]{}
         ^ends: [Int]{}
-        glyph_points(out, id, 0, UNSCALED, ^points, ^ends)?
+        glyph_points(out, id, 0, UNSCALED, ^points, ^ends)!
     }
-    if table(tables, "GPOS") == .Val(gpos) -> out.lookups = kerning_lookups(bytes, gpos)?
+    if table(tables, "GPOS") == .Val(gpos) -> out.lookups = kerning_lookups(bytes, gpos)!
     if out.lookups.len() == 0 && table(tables, "kern") == .Val(kern) {
-        out.kern_pairs = kern_table(bytes, kern)?
+        out.kern_pairs = kern_table(bytes, kern)!
     }
     ^mask: 0
     loop lookup in out.lookups -> mask |= lookup.skip_mask
-    if mask != 0 && table(tables, "GDEF") == .Val(gdef) -> out.classes = glyph_classes(bytes, gdef)?
+    if mask != 0 && table(tables, "GDEF") == .Val(gdef) -> out.classes = glyph_classes(bytes, gdef)!
     Ok(out)
 }
 
 /// The built-in face, Atkinson Hyperlegible Next Regular.
 regular: fn() -> Face {
-    face(data.FONT_REGULAR) ?? panic("the built-in regular font does not load: {err:Debug}")
+    face(data.FONT_REGULAR) !! panic("the built-in regular font does not load: {err:Debug}")
 }
 
 /// The built-in face, Atkinson Hyperlegible Next Bold.
 bold: fn() -> Face {
-    face(data.FONT_BOLD) ?? panic("the built-in bold font does not load: {err:Debug}")
+    face(data.FONT_BOLD) !! panic("the built-in bold font does not load: {err:Debug}")
 }
 
 /// The license of the built-in faces: the SIL Open Font License 1.1, with
@@ -570,25 +570,25 @@ priv internal: module {
     }
 
     u16: fn(b: [U8], at: Int, what: String) -> Int FontError! {
-        need(b, at, 2, what)?
+        need(b, at, 2, what)!
         Ok(raw16(b, at))
     }
 
     u32: fn(b: [U8], at: Int, what: String) -> Int FontError! {
-        need(b, at, 4, what)?
+        need(b, at, 4, what)!
         Ok(raw32(b, at))
     }
 
     tag_text: fn(value: Int) -> String Never! {
         ^out: [U8]{}
         loop k in 0..<4 -> out.push(U8{(value >> (24 - k * 8)) & 255})
-        String.from_bytes(out) ?? ""
+        String.from_bytes(out) !! ""
     }
 
     // The table directory: each table's tag and span, checked against the font.
     directory: fn(b: [U8]) -> [String:TableSpan] FontError! {
-        count: u16(b, 4, "table directory")?
-        need(b, 12, count * 16, "table directory")?
+        count: u16(b, 4, "table directory")!
+        need(b, 12, count * 16, "table directory")!
         ^out: [String:TableSpan]{}
         loop i in 0..<count {
             at: 12 + i * 16
@@ -651,42 +651,42 @@ priv internal: module {
     }
 
     coverage_table: fn(b: [U8], at: Int) -> Ranges FontError! {
-        format: u16(b, at, "GPOS coverage")?
-        count: u16(b, at + 2, "GPOS coverage")?
+        format: u16(b, at, "GPOS coverage")!
+        count: u16(b, at + 2, "GPOS coverage")!
         ^out: no_ranges()
         if format == 1 {
-            need(b, at + 4, count * 2, "GPOS coverage")?
+            need(b, at + 4, count * 2, "GPOS coverage")!
             loop i in 0..<count {
                 glyph: raw16(b, at + 4 + i * 2)
-                push_range(^out, glyph, glyph, i, "GPOS coverage")?
+                push_range(^out, glyph, glyph, i, "GPOS coverage")!
             }
         } else if format == 2 {
-            need(b, at + 4, count * 6, "GPOS coverage")?
+            need(b, at + 4, count * 6, "GPOS coverage")!
             loop i in 0..<count {
                 row: at + 4 + i * 6
-                push_range(^out, raw16(b, row), raw16(b, row + 2), raw16(b, row + 4), "GPOS coverage")?
+                push_range(^out, raw16(b, row), raw16(b, row + 2), raw16(b, row + 4), "GPOS coverage")!
             }
         } else { return Err(font_error("GPOS coverage: format {format} is neither 1 nor 2")) }
         Ok(out)
     }
 
     class_table: fn(b: [U8], at: Int, what: String) -> Ranges FontError! {
-        format: u16(b, at, what)?
+        format: u16(b, at, what)!
         ^out: no_ranges()
         if format == 1 {
-            first: u16(b, at + 2, what)?
-            count: u16(b, at + 4, what)?
-            need(b, at + 6, count * 2, what)?
+            first: u16(b, at + 2, what)!
+            count: u16(b, at + 4, what)!
+            need(b, at + 6, count * 2, what)!
             loop i in 0..<count {
                 value: raw16(b, at + 6 + i * 2)
-                if value != 0 -> push_range(^out, first + i, first + i, value, what)?
+                if value != 0 -> push_range(^out, first + i, first + i, value, what)!
             }
         } else if format == 2 {
-            count: u16(b, at + 2, what)?
-            need(b, at + 4, count * 6, what)?
+            count: u16(b, at + 2, what)!
+            need(b, at + 4, count * 6, what)!
             loop i in 0..<count {
                 row: at + 4 + i * 6
-                push_range(^out, raw16(b, row), raw16(b, row + 2), raw16(b, row + 4), what)?
+                push_range(^out, raw16(b, row), raw16(b, row + 2), raw16(b, row + 4), what)!
             }
         } else { return Err(font_error("{what}: class format {format} is neither 1 nor 2")) }
         Ok(out)
@@ -721,15 +721,15 @@ priv internal: module {
     // The Unicode subtable to read: full-repertoire format 12 first, then BMP
     // format 4, Windows before Unicode platform. Its arrays are checked here.
     pick_cmap: fn(b: [U8], cmap: TableSpan) -> CmapPick FontError! {
-        count: u16(b, cmap.offset + 2, "cmap")?
-        need(b, cmap.offset + 4, count * 8, "cmap")?
+        count: u16(b, cmap.offset + 2, "cmap")!
+        need(b, cmap.offset + 4, count * 8, "cmap")!
         ^best: CmapPick{offset: -1, format: 0, count: 0, rank: 0}
         loop i in 0..<count {
             row: cmap.offset + 4 + i * 8
             platform: raw16(b, row)
             encoding: raw16(b, row + 2)
             offset: cmap.offset + raw32(b, row + 4)
-            format: u16(b, offset, "cmap")?
+            format: u16(b, offset, "cmap")!
             unicode: platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10))
             if !unicode || (format != 4 && format != 12) -> skip
             rank: (if format == 12 -> 4 else -> 0) + (if platform == 3 -> 2 else -> 1)
@@ -739,8 +739,8 @@ priv internal: module {
         }
         if best.offset < 0 -> return Err(font_error("cmap: no Unicode subtable in format 4 or 12"))
         if best.format == 12 {
-            groups: u32(b, best.offset + 12, "cmap format 12")?
-            need(b, best.offset + 16, groups * 12, "cmap format 12")?
+            groups: u32(b, best.offset + 12, "cmap format 12")!
+            need(b, best.offset + 16, groups * 12, "cmap format 12")!
             ^previous: Int{-1}
             loop g in 0..<groups {
                 row: best.offset + 16 + g * 12
@@ -753,9 +753,9 @@ priv internal: module {
             }
             best.count = groups
         } else {
-            segments: u16(b, best.offset + 6, "cmap format 4")? /% 2
+            segments: u16(b, best.offset + 6, "cmap format 4")! /% 2
             if segments == 0 -> return Err(font_error("cmap format 4: no segments"))
-            need(b, best.offset + 14, segments * 8 + 2, "cmap format 4")?
+            need(b, best.offset + 14, segments * 8 + 2, "cmap format 4")!
             ^previous: Int{-1}
             loop s in 0..<segments {
                 last: raw16(b, best.offset + 14 + s * 2)
@@ -838,14 +838,14 @@ priv internal: module {
     // for none), applied as FreeType applies it: to each point and to each
     // component offset, so a composite rounds as FreeType's does.
     glyph_points: fn(face: Face, id: Int, depth: Int, scale: Int, points: ^[OutlinePoint], ends: ^[Int]) FontError! {
-        span: glyph_span(face, id)?
+        span: glyph_span(face, id)!
         if span.length == 0 -> return Ok()
         if span.length < 10 {
             return Err(font_error("glyf: glyph {id} has {span.length} bytes, less than its header"))
         }
         contours: signed16(raw16(face.bytes, span.offset))
-        if contours >= 0 -> return simple_points(face, id, span, contours, scale, ^points, ^ends)?
-        composite_points(face, id, span, depth, scale, ^points, ^ends)?
+        if contours >= 0 -> return simple_points(face, id, span, contours, scale, ^points, ^ends)!
+        composite_points(face, id, span, depth, scale, ^points, ^ends)!
     }
 
     simple_points: fn(face: Face, id: Int, span: TableSpan, contours: Int, scale: Int, points: ^[OutlinePoint], ends: ^[Int]) FontError! {
@@ -997,7 +997,7 @@ priv internal: module {
             at += scale_bytes
             ^part: [OutlinePoint]{}
             ^part_ends: [Int]{}
-            glyph_points(face, child, depth + 1, scale, ^part, ^part_ends)?
+            glyph_points(face, child, depth + 1, scale, ^part, ^part_ends)!
             if points.len() + part.len() > GLYPH_POINTS_MAX {
                 return Err(font_error("glyf: glyph {id} has more than {GLYPH_POINTS_MAX} points"))
             }
@@ -1062,14 +1062,14 @@ priv internal: module {
     // The GPOS lookups the `kern` feature names for Latin text (script latn,
     // else DFLT, default language), in lookup order, read into pair tables.
     kerning_lookups: fn(b: [U8], gpos: TableSpan) -> [PairLookup] FontError! {
-        within(gpos, 10, "GPOS")?
+        within(gpos, 10, "GPOS")!
         major: raw16(b, gpos.offset)
         if major != 1 -> return Ok([PairLookup]{})
         scripts_at: gpos.offset + raw16(b, gpos.offset + 4)
         features_at: gpos.offset + raw16(b, gpos.offset + 6)
         lookups_at: gpos.offset + raw16(b, gpos.offset + 8)
-        script_count: u16(b, scripts_at, "GPOS scripts")?
-        need(b, scripts_at + 2, script_count * 6, "GPOS scripts")?
+        script_count: u16(b, scripts_at, "GPOS scripts")!
+        need(b, scripts_at + 2, script_count * 6, "GPOS scripts")!
         ^script: Int{-1}
         loop i in 0..<script_count {
             row: scripts_at + 2 + i * 6
@@ -1079,17 +1079,17 @@ priv internal: module {
             }
         }
         if script < 0 -> return Ok([PairLookup]{})
-        lang_offset: u16(b, script, "GPOS script")?
+        lang_offset: u16(b, script, "GPOS script")!
         if lang_offset == 0 -> return Ok([PairLookup]{})
         lang: script + lang_offset
-        required: u16(b, lang + 2, "GPOS language")?
-        feature_count: u16(b, lang + 4, "GPOS language")?
-        need(b, lang + 6, feature_count * 2, "GPOS language")?
+        required: u16(b, lang + 2, "GPOS language")!
+        feature_count: u16(b, lang + 4, "GPOS language")!
+        need(b, lang + 6, feature_count * 2, "GPOS language")!
         ^indices: [Int]{}
         if required != 65535 -> indices.push(required)
         loop i in 0..<feature_count -> indices.push(raw16(b, lang + 6 + i * 2))
-        all_features: u16(b, features_at, "GPOS features")?
-        need(b, features_at + 2, all_features * 6, "GPOS features")?
+        all_features: u16(b, features_at, "GPOS features")!
+        need(b, features_at + 2, all_features * 6, "GPOS features")!
         ^chosen: [Int]{}
         loop index in indices {
             if index >= all_features {
@@ -1098,8 +1098,8 @@ priv internal: module {
             row: features_at + 2 + index * 6
             if tag_text(raw32(b, row)) != "kern" -> skip
             feature: features_at + raw16(b, row + 4)
-            count: u16(b, feature + 2, "GPOS feature")?
-            need(b, feature + 4, count * 2, "GPOS feature")?
+            count: u16(b, feature + 2, "GPOS feature")!
+            need(b, feature + 4, count * 2, "GPOS feature")!
             loop k in 0..<count {
                 lookup: raw16(b, feature + 4 + k * 2)
                 ^known: false
@@ -1110,28 +1110,28 @@ priv internal: module {
             }
         }
         chosen.sort()
-        lookup_count: u16(b, lookups_at, "GPOS lookups")?
-        need(b, lookups_at + 2, lookup_count * 2, "GPOS lookups")?
+        lookup_count: u16(b, lookups_at, "GPOS lookups")!
+        need(b, lookups_at + 2, lookup_count * 2, "GPOS lookups")!
         ^out: [PairLookup]{}
         loop index in chosen {
             if index >= lookup_count {
                 return Err(font_error("GPOS feature kern: lookup {index} of {lookup_count}"))
             }
             lookup: lookups_at + raw16(b, lookups_at + 2 + index * 2)
-            kind: u16(b, lookup, "GPOS lookup")?
-            flag: u16(b, lookup + 2, "GPOS lookup")?
-            count: u16(b, lookup + 4, "GPOS lookup")?
-            need(b, lookup + 6, count * 2, "GPOS lookup")?
+            kind: u16(b, lookup, "GPOS lookup")!
+            flag: u16(b, lookup + 2, "GPOS lookup")!
+            count: u16(b, lookup + 4, "GPOS lookup")!
+            need(b, lookup + 6, count * 2, "GPOS lookup")!
             ^subtables: [PairSubtable]{}
             loop k in 0..<count {
                 ^sub: lookup + raw16(b, lookup + 6 + k * 2)
                 ^sub_kind: kind
                 if kind == 9 {
                     // An extension subtable points to the real one.
-                    sub_kind = u16(b, sub + 2, "GPOS extension")?
-                    sub += u32(b, sub + 4, "GPOS extension")?
+                    sub_kind = u16(b, sub + 2, "GPOS extension")!
+                    sub += u32(b, sub + 4, "GPOS extension")!
                 }
-                if sub_kind == 2 -> subtables.push(pair_subtable(b, sub)?)
+                if sub_kind == 2 -> subtables.push(pair_subtable(b, sub)!)
             }
             if subtables.len() > 0 {
                 out.push(PairLookup{skip_mask: flag & 14, subtables: subtables})
@@ -1141,10 +1141,10 @@ priv internal: module {
     }
 
     pair_subtable: fn(b: [U8], at: Int) -> PairSubtable FontError! {
-        format: u16(b, at, "GPOS pair")?
-        coverage: coverage_table(b, at + u16(b, at + 2, "GPOS pair")?)?
-        format1: u16(b, at + 4, "GPOS pair")?
-        format2: u16(b, at + 6, "GPOS pair")?
+        format: u16(b, at, "GPOS pair")!
+        coverage: coverage_table(b, at + u16(b, at + 2, "GPOS pair")!)!
+        format1: u16(b, at + 4, "GPOS pair")!
+        format2: u16(b, at + 6, "GPOS pair")!
         size1: value_size(format1)
         size2: value_size(format2)
         ^out: PairSubtable{
@@ -1159,13 +1159,13 @@ priv internal: module {
             takes_second: format2 != 0,
         }
         if format == 1 {
-            sets: u16(b, at + 8, "GPOS pair")?
-            need(b, at + 10, sets * 2, "GPOS pair")?
+            sets: u16(b, at + 8, "GPOS pair")!
+            need(b, at + 10, sets * 2, "GPOS pair")!
             loop s in 0..<sets {
                 set: at + raw16(b, at + 10 + s * 2)
-                count: u16(b, set, "GPOS pair set")?
+                count: u16(b, set, "GPOS pair set")!
                 stride: 2 + size1 + size2
-                need(b, set + 2, count * stride, "GPOS pair set")?
+                need(b, set + 2, count * stride, "GPOS pair set")!
                 out.set_starts.push(out.seconds.len())
                 ^previous: Int{-1}
                 loop p in 0..<count {
@@ -1181,12 +1181,12 @@ priv internal: module {
             }
             out.set_starts.push(out.seconds.len())
         } else if format == 2 {
-            out.class1 = class_table(b, at + u16(b, at + 8, "GPOS pair")?, "GPOS pair class")?
-            out.class2 = class_table(b, at + u16(b, at + 10, "GPOS pair")?, "GPOS pair class")?
-            count1: u16(b, at + 12, "GPOS pair")?
-            count2: u16(b, at + 14, "GPOS pair")?
+            out.class1 = class_table(b, at + u16(b, at + 8, "GPOS pair")!, "GPOS pair class")!
+            out.class2 = class_table(b, at + u16(b, at + 10, "GPOS pair")!, "GPOS pair class")!
+            count1: u16(b, at + 12, "GPOS pair")!
+            count2: u16(b, at + 14, "GPOS pair")!
             stride: size1 + size2
-            need(b, at + 16, count1 * count2 * stride, "GPOS pair classes")?
+            need(b, at + 16, count1 * count2 * stride, "GPOS pair classes")!
             loop c in 0..<(count1 * count2) {
                 row: at + 16 + c * stride
                 out.adjusts.push(adjust_of(value_record(b, row, format1), value_record(b, row + size1, format2)))
@@ -1227,28 +1227,28 @@ priv internal: module {
 
     // GDEF's glyph classes, which lookup flags skip by.
     glyph_classes: fn(b: [U8], gdef: TableSpan) -> Ranges FontError! {
-        within(gdef, 6, "GDEF")?
+        within(gdef, 6, "GDEF")!
         offset: raw16(b, gdef.offset + 4)
         if offset == 0 -> return Ok(no_ranges())
-        class_table(b, gdef.offset + offset, "GDEF glyph classes")?
+        class_table(b, gdef.offset + offset, "GDEF glyph classes")!
     }
 
     // The kern table's horizontal format 0 pairs, summed over its subtables.
     kern_table: fn(b: [U8], kern: TableSpan) -> [Int:Int] FontError! {
         ^out: [Int:Int]{}
-        within(kern, 4, "kern")?
+        within(kern, 4, "kern")!
         if raw16(b, kern.offset) != 0 -> return Ok(out)
         count: raw16(b, kern.offset + 2)
         ^at: kern.offset + 4
         loop _ in 0..<count {
-            need(b, at, 6, "kern")?
+            need(b, at, 6, "kern")!
             length: raw16(b, at + 2)
             coverage: raw16(b, at + 4)
             if length < 6 -> return Err(font_error("kern: a subtable of {length} bytes"))
             // Format 0, horizontal, neither minimum nor cross-stream.
             if coverage >> 8 == 0 && coverage & 7 == 1 {
-                pairs: u16(b, at + 6, "kern")?
-                need(b, at + 14, pairs * 6, "kern")?
+                pairs: u16(b, at + 6, "kern")!
+                need(b, at + 14, pairs * 6, "kern")!
                 loop p in 0..<pairs {
                     row: at + 14 + p * 6
                     key: (raw16(b, row) << 16) + raw16(b, row + 2)
@@ -1342,7 +1342,7 @@ priv internal: module {
     // The width of bytes `start..<end` as one line.
     span_width: fn(face: Face, bytes: [U8], start: Int, end: Int, size_px: Float) -> Float {
         if end <= start -> return Float{0.0}
-        face.layout(String.from_bytes(bytes[start..<end]) ?? "", size_px).advance
+        face.layout(String.from_bytes(bytes[start..<end]) !! "", size_px).advance
     }
 
     // Greedy filling of one paragraph, bytes `start..<stop` without its "\n".
@@ -1469,7 +1469,7 @@ priv internal: module {
         ^points: [OutlinePoint]{}
         ^ends: [Int]{}
         // The face checked every glyph when it loaded.
-        glyph_points(face, glyph, 0, scale, ^points, ^ends) ?? return empty
+        glyph_points(face, glyph, 0, scale, ^points, ^ends) !! return empty
         mask_of(points, ends, shift)
     }
 
@@ -1894,7 +1894,7 @@ priv internal: module {
 }
 
 #Test("cmap format 12 and the kern table work without GPOS") {
-    face: face(tiny_font()) ?? panic("the tiny font does not load: {err:Debug}")
+    face: face(tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
     assert_eq(face.glyph(0x1F600), 1)
     assert_eq(face.glyph(65), 0)
     run: face.layout("😀😀", 1024.0)
@@ -1908,7 +1908,7 @@ priv internal: module {
 }
 
 #Test("raster covers a square exactly, at whole and half pixel positions") {
-    face: face(tiny_font()) ?? panic("the tiny font does not load: {err:Debug}")
+    face: face(tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
     whole: face.raster(1, 1024.0, 0.0)
     assert_eq(whole.width, 100)
     assert_eq(whole.height, 100)

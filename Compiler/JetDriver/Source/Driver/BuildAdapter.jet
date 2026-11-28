@@ -310,7 +310,7 @@ jet_driver_build_tree_keyed: fn(session: ^BuildSession, host: JetDriverBuildAdap
     if tree == "" {
         method: jet_driver_build_method_name(member)
         inputs: host.inputs ?? return jet_driver_build_host_failure(session, span, "`b.{method}` hashes the toolchain tree that holds the build, and this build has no file host")
-        tree = inputs.source_key(host.base_dir) ?? return jet_driver_build_host_failure(session, span, "`b.{method}` can't hash the toolchain tree that holds `{host.base_dir}`: {err.message}")
+        tree = inputs.source_key(host.base_dir) !! return jet_driver_build_host_failure(session, span, "`b.{method}` can't hash the toolchain tree that holds `{host.base_dir}`: {err.message}")
         build_session_set_tree_source(session, tree)
     }
     values.push(BuildSessionValue.Text{value: tree})
@@ -808,7 +808,7 @@ jet_driver_code_writes_unsafe: fn(source: String) -> Bool Never! {
     tokens: lex(bytes).tokens
     loop index in 1..<tokens.len() {
         if tokens[index - 1].kind != TOKEN_HASH || tokens[index].kind != TOKEN_IDENT -> skip
-        word: String.from_bytes(bytes.slice(tokens[index].span.start, tokens[index].span.end)) ?? ""
+        word: String.from_bytes(bytes.slice(tokens[index].span.start, tokens[index].span.end)) !! ""
         if word == "Unsafe" -> return true
     }
     false
@@ -1060,11 +1060,11 @@ jet_driver_build_within: fn(path: String, root: String) -> Bool Never! {
 // `checked_embed_path`: `relative` under `root`, every link followed, still
 // inside the real root. `None` when it names nothing.
 jet_driver_build_checked_path: fn(host: JetDriverSharedBuildInputs, root: String, relative: String) -[FS.Read]> JetDriverBuildPath? JetDriverBuildInputError! {
-    real_root: host.resolve(root) ?? return Err(err)
+    real_root: host.resolve(root) !! return Err(err)
     if !real_root.exists {
         return Err(JetDriverBuildInputError{message: JET_DRIVER_BUILD_NOT_FOUND})
     }
-    real: host.resolve(jet_driver_build_join(real_root.path, relative)) ?? return Err(err)
+    real: host.resolve(jet_driver_build_join(real_root.path, relative)) !! return Err(err)
     if !real.exists -> return Ok(None)
     if !jet_driver_build_within(real.path, real_root.path) {
         return Err(JetDriverBuildInputError{message: "embedded path escapes the real source root"})
@@ -1147,7 +1147,7 @@ jet_driver_build_glob_match: fn(pattern: [String], pi: Int, path: [String], qi: 
 
 // `walk_find`: entries in name order, never through a link.
 jet_driver_build_walk: fn(host: JetDriverSharedBuildInputs, directory: String, logical: String, pattern: [String], depth: Int, max_depth: Int, out: ^[String]) -[FS.Read]> String? {
-    ^entries: host.entries(directory) ?? return Val(err.message)
+    ^entries: host.entries(directory) !! return Val(err.message)
     entries = loop fresh_item in entries -> fresh_item
     entries.sort_by(fn(left: JetDriverBuildEntry, right: JetDriverBuildEntry) { left.name <=> right.name })
     loop entry in entries {
@@ -1233,7 +1233,7 @@ jet_driver_build_find: fn(host: JetDriverSharedBuildInputs, base_dir: String, ra
     matches.sort()
     ^values: [BuildSessionValue]{}
     loop relative in matches.move() {
-        ^_: host.read_rooted(base_dir, relative, JET_DRIVER_BUILD_MAX_FILE_BYTES) ?? return jet_driver_build_input_fail("E0955", "`find` can't open `{relative}`", "{err.message} (matched while expanding `{raw}`)", "check the path — it is relative to the file's own directory", span)
+        ^_: host.read_rooted(base_dir, relative, JET_DRIVER_BUILD_MAX_FILE_BYTES) !! return jet_driver_build_input_fail("E0955", "`find` can't open `{relative}`", "{err.message} (matched while expanding `{raw}`)", "check the path — it is relative to the file's own directory", span)
         values.push(BuildSessionValue.Text{value: relative.move()})
     }
     BuildSessionReply.Value{value: BuildSessionValue.List{values: values.move()}}
@@ -1268,13 +1268,13 @@ jet_driver_build_public_address: fn(address: [U8]) -> Bool Never! {
 
 jet_driver_build_http_length: fn(headers: [[U8]]) JetDriverBuildHTTPError! {
     loop bytes in headers {
-        line: String.from_bytes(bytes) ?? skip
+        line: String.from_bytes(bytes) !! skip
         colon: line.find(":")
         if colon < 0 -> skip
         // `find` counts bytes, so the name and value are cut from the bytes.
         if foundation_byte_text(bytes, 0, colon).lower() != "content-length" -> skip
         value: foundation_byte_text(bytes, colon + 1, bytes.len()).trim()
-        length: Int.parse(value) ?? return Err(JetDriverBuildHTTPError{message: "invalid Content-Length"})
+        length: Int.parse(value) !! return Err(JetDriverBuildHTTPError{message: "invalid Content-Length"})
         if length < 0 || length > 18446744073709551615 {
             return Err(JetDriverBuildHTTPError{message: "invalid Content-Length"})
         }
@@ -1316,10 +1316,10 @@ jet_driver_build_fetch: fn(inputs: JetDriverSharedBuildInputs?, http_inputs: Jet
     ^bytes: [U8]{}
     if url.starts_with("http://") || url.starts_with("https://") {
         transport: http_inputs ?? return BuildSessionReply.HostRequest{method: "fetch", args: [BuildSessionValue]{}}
-        parsed: build_input_url.parse(url) ?? return jet_driver_build_fetch_error(url, "invalid URL", span)
+        parsed: build_input_url.parse(url) !! return jet_driver_build_fetch_error(url, "invalid URL", span)
         host: parsed.host() ?? return jet_driver_build_fetch_error(url, "URL has no host", span)
         port: parsed.port() ?? parsed.default_port() ?? return jet_driver_build_fetch_error(url, "URL has no port", span)
-        addresses: transport.resolve(host, port) ?? return jet_driver_build_http_error(url, err.message, span)
+        addresses: transport.resolve(host, port) !! return jet_driver_build_http_error(url, err.message, span)
         if addresses.len() == 0 {
             return jet_driver_build_http_error(url, "compile-time network destination is not public", span)
         }
@@ -1330,7 +1330,7 @@ jet_driver_build_fetch: fn(inputs: JetDriverSharedBuildInputs?, http_inputs: Jet
         }
         // DNS is performed once. The leaf can connect ONLY to this exact
         // checked address set; the URL's host is retained for Host/SNI.
-        response: transport.get(url, addresses, port, 30000, JET_DRIVER_BUILD_MAX_FETCH_BYTES) ?? return jet_driver_build_http_error(url, err.message, span)
+        response: transport.get(url, addresses, port, 30000, JET_DRIVER_BUILD_MAX_FETCH_BYTES) !! return jet_driver_build_http_error(url, err.message, span)
         if jet_driver_build_http_length(response.headers) == .Err(detail) {
             return jet_driver_build_http_error(url, detail.message, span)
         }
@@ -1345,7 +1345,7 @@ jet_driver_build_fetch: fn(inputs: JetDriverSharedBuildInputs?, http_inputs: Jet
         }
         host: inputs ?? return BuildSessionReply.HostRequest{method: "fetch", args: [BuildSessionValue]{}}
         raw: url.slice(7..<url.len())
-        root: host.resolve(base_dir) ?? return jet_driver_build_fetch_error(url, err.message, span)
+        root: host.resolve(base_dir) !! return jet_driver_build_fetch_error(url, err.message, span)
         if !root.exists {
             return jet_driver_build_fetch_error(url, JET_DRIVER_BUILD_NOT_FOUND, span)
         }
@@ -1359,7 +1359,7 @@ jet_driver_build_fetch: fn(inputs: JetDriverSharedBuildInputs?, http_inputs: Jet
         } else -> {
             jet_driver_build_join(root.path, raw)
         }
-        target: host.resolve(requested) ?? return jet_driver_build_fetch_error(url, err.message, span)
+        target: host.resolve(requested) !! return jet_driver_build_fetch_error(url, err.message, span)
         if !target.exists {
             return jet_driver_build_fetch_error(url, JET_DRIVER_BUILD_NOT_FOUND, span)
         }
@@ -1369,12 +1369,12 @@ jet_driver_build_fetch: fn(inputs: JetDriverSharedBuildInputs?, http_inputs: Jet
         if !target.file || target.links != 1 {
             return jet_driver_build_fetch_error(url, "file URL must name a regular, unshared file", span)
         }
-        bytes = host.read(target.path, JET_DRIVER_BUILD_MAX_FETCH_BYTES) ?? return jet_driver_build_fetch_error(url, err.message, span)
+        bytes = host.read(target.path, JET_DRIVER_BUILD_MAX_FETCH_BYTES) !! return jet_driver_build_fetch_error(url, err.message, span)
     }
     actual: build_input_crypto.sha256(bytes).hex()
     if actual != expected {
         return jet_driver_build_input_fail("E3413", "fetch: sha256 mismatch for `{url}`", "expected `{expected}` but content hashes to `{actual}`", "update the `sha256:` pin to match the content, or verify the URL is correct", span)
     }
-    text: String.from_bytes(bytes) ?? return jet_driver_build_input_fail("E3414", "fetch: content at `{url}` is not valid UTF-8", "the downloaded bytes could not be decoded as UTF-8 text", "binary content is not supported by comptime fetch; use `embed_bytes` for binary data", span)
+    text: String.from_bytes(bytes) !! return jet_driver_build_input_fail("E3414", "fetch: content at `{url}` is not valid UTF-8", "the downloaded bytes could not be decoded as UTF-8 text", "binary content is not supported by comptime fetch; use `embed_bytes` for binary data", span)
     return BuildSessionReply.Value{value: BuildSessionValue.Text{value: text.move()}}
 }

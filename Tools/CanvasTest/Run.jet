@@ -111,35 +111,35 @@ scenario_mode: fn(args: [String]) {
     name: option(args, "--scenario", "", "")
     if name == "" -> usage("unknown scenario: (missing)")
     browser: option(args, "--browser", "JET_CANVAS_BROWSER", "chromium")
-    port: Int.parse(option(args, "--port", "JET_CANVAS_PORT", "0")) ?? 0
+    port: Int.parse(option(args, "--port", "JET_CANVAS_PORT", "0")) !! 0
     out_dir: option(args, "--out-dir", "", "{process.env_get("TMPDIR") ?? "/tmp"}/canvas-scenarios")
     if port > 0 {
         canvas_url: "http://127.0.0.1:{port}/canvas?session={option(args, "--session", "", "")}"
-        scenario_on(browser, name, canvas_url, out_dir) ?? fail("{browser} {name}: {err.message}")
+        scenario_on(browser, name, canvas_url, out_dir) !! fail("{browser} {name}: {err.message}")
         print("PASS {browser} {name}")
         return
     }
     jet: process.env_get("JET_BIN") ?? usage("JET_BIN is required without --port")
     source: option(args, "--source", "JET_SOURCE", "Examples/Tooling/CanvasBlueprintDemo.jet")
-    original: files.read(source) ?? fail("cannot read {source}: {err}")
-    scratch: files.temp_dir("canvas-scenario") ?? fail("cannot make a scratch folder: {err}")
+    original: files.read(source) !! fail("cannot read {source}: {err}")
+    scratch: files.temp_dir("canvas-scenario") !! fail("cannot make a scratch folder: {err}")
     // The copy keeps the source's name, which the session's source id is.
     entry: files.basename(source)
-    files.write("{scratch.path}/{entry}", original) ?? fail("cannot write {scratch.path}/{entry}: {err}")
+    files.write("{scratch.path}/{entry}", original) !! fail("cannot write {scratch.path}/{entry}: {err}")
     // The compiled run a replay scenario debugs, recorded with the source's
     // package and its authority.
     record: option(args, "--record", "", "")
     if record != "" {
         package: files.join(files.dirname(source), "package.jet")
-        files.write("{scratch.path}/package.jet", files.read(package) ?? fail("cannot read {package}: {err}")) ?? fail("cannot write the package: {err}")
-        recorded: process.cmd([String]{jet, "run", "--record={record}", entry}).cwd(scratch.path).stdout(.Capture).stderr(.Capture).run() ?? fail("cannot run jet run --record: {err}")
+        files.write("{scratch.path}/package.jet", files.read(package) !! fail("cannot read {package}: {err}")) !! fail("cannot write the package: {err}")
+        recorded: process.cmd([String]{jet, "run", "--record={record}", entry}).cwd(scratch.path).stdout(.Capture).stderr(.Capture).run() !! fail("cannot run jet run --record: {err}")
         if !recorded.success {
             fail("jet run --record={record} {entry} failed: {recorded.output}{recorded.errors}")
         }
     }
     server: process.cmd([String]{jet, "dev", entry, "--canvas"}).cwd(scratch.path)
         .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
-        .stdout(.Capture).stderr(.Capture).spawn() ?? fail("cannot start jet dev: {err}")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err}")
     ^canvas_url: ""
     loop line in server.stdout.lines() {
         if line.starts_with("Canvas: http") {
@@ -164,27 +164,27 @@ scenario_mode: fn(args: [String]) {
 
 // Run scenario `name` in a fresh `browser` tab on the Canvas at `canvas_url`.
 scenario_on: fn(browser: String, name: String, canvas_url: String, out_dir: String) Failure! {
-    d: driver_launch(browser)?
+    d: driver_launch(browser)!
     origin: url_origin(canvas_url).split(":").to_list()
-    port: Int.parse(origin[origin.len() - 1]) ?? 0
+    port: Int.parse(origin[origin.len() - 1]) !! 0
     c: Ctx{d: d, port: port, session: url_param(canvas_url, "session"), out_dir: "{out_dir}", scenario: "{name}"}
     if run_scenario(c) == .Err(problem) {
-        driver_close(d)?
+        driver_close(d)!
         return Err(problem)
     }
-    driver_close(d)?
+    driver_close(d)!
 }
 
 run_scenario: fn(c: Ctx) Failure! {
     if c.scenario == {
-        "breakpoint_gestures" -> breakpoint_gestures(c)?
-        "debug_values_at_breakpoint" -> debug_values_at_breakpoint(c)?
-        "debug_paused_locals" -> debug_paused_locals(c)?
-        "debug_disconnect_not_live" -> debug_disconnect_not_live(c)?
-        "debug_overlay" -> debug_overlay(c)?
-        "debug_live_session_round_trip" -> debug_live_session_round_trip(c)?
-        "debug_compiled_session_round_trip" -> debug_compiled_session_round_trip(c)?
-        "debug_first_paint" -> debug_first_paint(c)?
+        "breakpoint_gestures" -> breakpoint_gestures(c)!
+        "debug_values_at_breakpoint" -> debug_values_at_breakpoint(c)!
+        "debug_paused_locals" -> debug_paused_locals(c)!
+        "debug_disconnect_not_live" -> debug_disconnect_not_live(c)!
+        "debug_overlay" -> debug_overlay(c)!
+        "debug_live_session_round_trip" -> debug_live_session_round_trip(c)!
+        "debug_compiled_session_round_trip" -> debug_compiled_session_round_trip(c)!
+        "debug_first_paint" -> debug_first_paint(c)!
         else -> Err(fail_with("scenario {c.scenario} is not ported to Jet yet"))
     }
 }
@@ -192,36 +192,36 @@ run_scenario: fn(c: Ctx) Failure! {
 // --- driver and gecko lifecycles ---------------------------------------------------
 
 driver_lifecycle: fn(args: [String]) {
-    count: if args.len() > 0 -> Int.parse(args[0]) ?? 0 else -> 4
+    count: if args.len() > 0 -> Int.parse(args[0]) !! 0 else -> 4
     if count < 1 -> usage("driver-lifecycle COUNT must be a positive number")
     ^drivers: [Driver]{}
     loop _ in 0..<count {
-        d: driver_launch("chromium") ?? fail(err.message)
+        d: driver_launch("chromium") !! fail(err.message)
         drivers.push(d)
     }
     loop d in drivers {
-        answer_bidi(d) ?? fail(err.message)
-        cdp: d.session.protocol("cdp") ?? fail("Chromium has no CDP channel: {err}")
-        reply: cdp.send("Browser.getVersion", "{{}}") ?? fail("Browser.getVersion failed: {err}")
-        product: text(at(json.parse(reply) ?? Dyn.Null, "result.product"))
+        answer_bidi(d) !! fail(err.message)
+        cdp: d.session.protocol("cdp") !! fail("Chromium has no CDP channel: {err}")
+        reply: cdp.send("Browser.getVersion", "{{}}") !! fail("Browser.getVersion failed: {err}")
+        product: text(at(json.parse(reply) !! Dyn.Null, "result.product"))
         if product == "" -> fail("Browser.getVersion named no product: {reply}")
         if !d.session.privacy().isolated_profiles() {
             fail("Chromium sessions do not have isolated profiles")
         }
     }
-    loop d in drivers -> closed_for_good(d) ?? fail(err.message)
+    loop d in drivers -> closed_for_good(d) !! fail(err.message)
     print("PASS {count} isolated Chromium lifecycles")
 }
 
 gecko_lifecycle: fn() {
-    d: driver_launch("firefox") ?? fail(err.message)
-    answer_bidi(d) ?? fail(err.message)
-    closed_for_good(d) ?? fail(err.message)
+    d: driver_launch("firefox") !! fail(err.message)
+    answer_bidi(d) !! fail(err.message)
+    closed_for_good(d) !! fail(err.message)
     print("PASS Gecko session close ends the session and its browser")
 }
 
 answer_bidi: fn(d: Driver) Failure! {
-    value: driver_eval(d, "1 + 1")?
+    value: driver_eval(d, "1 + 1")!
     if int(value) != 2 -> return Err(fail_with("{d.engine} evaluated 1 + 1 as {js(value)}"))
     Ok()
 }
@@ -229,14 +229,14 @@ answer_bidi: fn(d: Driver) Failure! {
 // Close the session; it must refuse further commands, report itself cleaned,
 // and close again without error.
 closed_for_good: fn(d: Driver) Failure! {
-    driver_close(d)?
+    driver_close(d)!
     if d.session.protocol("bidi") == .Ok(_) {
         return Err(fail_with("a closed {d.engine} session still offers BiDi"))
     }
     if !d.session.receipt().cleaned() {
         return Err(fail_with("a closed {d.engine} session does not report its cleanup"))
     }
-    driver_close(d)?
+    driver_close(d)!
     Ok()
 }
 
@@ -250,7 +250,7 @@ native_lifecycle: fn() {
 
     missing: process.cmd([String]{jet, "dev", "missing-canvas-lifecycle.jet", "--canvas"})
         .env("JET_CANVAS_BROWSER", missing_browser).env("TMPDIR", tmpdir)
-        .timeout(15000ms).run() ?? fail("cannot run jet dev: {err}")
+        .timeout(15000ms).run() !! fail("cannot run jet dev: {err}")
     if missing.timed_out {
         fail("jet dev did not exit for a missing source\n{missing.output}\n{missing.errors}")
     }
@@ -265,10 +265,10 @@ native_lifecycle: fn() {
     // child keeps an ignored signal across exec, so the interrupt below
     // would never end it. Holding SIGINT here makes it a caught signal,
     // which exec resets to the default in the child.
-    interrupts: process.signals([process.ProcessSignal]{.Int}) ?? fail("cannot take SIGINT: {err}")
+    interrupts: process.signals([process.ProcessSignal]{.Int}) !! fail("cannot take SIGINT: {err}")
     ^server: process.cmd([String]{jet, "dev", source, "--canvas"})
         .env("JET_CANVAS_BROWSER", missing_browser).env("TMPDIR", tmpdir)
-        .stdout(.Capture).stderr(.Capture).spawn() ?? fail("cannot start jet dev: {err}")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err}")
     ^canvas_url: ""
     loop line in server.stdout.lines() {
         if line.starts_with("Canvas: http") {
@@ -299,9 +299,9 @@ native_lifecycle: fn() {
         server.wait().drop("the receipt is not needed")
         fail(problem.message)
     }
-    server.interrupt() ?? fail("cannot send Ctrl-C to jet dev: {err}")
-    server.wait() ?? fail("jet dev did not exit on Ctrl-C: {err}")
-    wait_closed(status) ?? fail(err.message)
+    server.interrupt() !! fail("cannot send Ctrl-C to jet dev: {err}")
+    server.wait() !! fail("jet dev did not exit on Ctrl-C: {err}")
+    wait_closed(status) !! fail(err.message)
     interrupts.close()
     print("PASS native jet dev --canvas lifecycle: source-not-found, launch failure, browser close, second request, Ctrl-C cleanup")
 }
@@ -314,7 +314,7 @@ native_serve: fn() {
     // A browser that cannot start: the probe drives the routes itself.
     ^server: process.cmd([String]{jet, "dev", source, "--canvas"})
         .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
-        .stdout(.Capture).stderr(.Capture).spawn() ?? fail("cannot start jet dev: {err}")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err}")
     ^canvas_url: ""
     loop line in server.stdout.lines() {
         if line.starts_with("Canvas: http") {
@@ -340,27 +340,27 @@ native_serve: fn() {
 serve_routes: fn(canvas_url: String) Failure! {
     origin: url_origin(canvas_url)
     token: url_param(canvas_url, "session")
-    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))?
+    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))!
     if text(at(initial, "state")) != "ready" {
         return Err(fail_with("jet dev --canvas must be ready once its entry checks: {js(initial)}"))
     }
-    page: canvas_get(canvas_url, "")?
+    page: canvas_get(canvas_url, "")!
     if page.status != 200 || !page.body.contains("<title>Jet Canvas</title>") {
         return Err(fail_with("the Canvas URL must serve the Canvas page: HTTP {page.status}"))
     }
-    session_reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)?
+    session_reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)!
     if session_reply.status != 200 {
         return Err(fail_with("the session route answered HTTP {session_reply.status}: {session_reply.body}"))
     }
-    session_id: text(at(json.parse(session_reply.body) ?? Dyn.Null, "session.id"))
+    session_id: text(at(json.parse(session_reply.body) !! Dyn.Null, "session.id"))
     if !session_id.starts_with("jet-session-") {
         return Err(fail_with("the session route must name the resident session: {session_reply.body}"))
     }
-    graph_reply: canvas_get(dev_url(canvas_url, "/canvas/graph"), token)?
+    graph_reply: canvas_get(dev_url(canvas_url, "/canvas/graph"), token)!
     if graph_reply.status != 200 {
         return Err(fail_with("the graph route answered HTTP {graph_reply.status}: {graph_reply.body}"))
     }
-    graph: json.parse(graph_reply.body) ?? Dyn.Null
+    graph: json.parse(graph_reply.body) !! Dyn.Null
     if text(at(graph, "action")) != "canvas.graph" || !truthy(at(graph, "ok")) {
         return Err(fail_with("the graph route must answer an ok canvas.graph report: {short_text(graph_reply.body, 400)}"))
     }
@@ -372,19 +372,19 @@ serve_routes: fn(canvas_url: String) Failure! {
     if titles.join(",") != "helper,square,summarize,run" {
         return Err(fail_with("the graph must project helper, square, summarize and run, not {titles.join(",")}"))
     }
-    source_reply: canvas_get(dev_url(canvas_url, "/canvas/source"), token)?
+    source_reply: canvas_get(dev_url(canvas_url, "/canvas/source"), token)!
     if source_reply.status != 200 || !source_reply.body.contains("summarize: fn(limit: Int) -> Int") {
         return Err(fail_with("the source route must serve the entry's text: HTTP {source_reply.status}"))
     }
-    bare: canvas_get("{origin}/canvas/graph", "")?
+    bare: canvas_get("{origin}/canvas/graph", "")!
     if bare.status != 401 {
         return Err(fail_with("a graph request without the session secret must be refused with 401, not {bare.status}"))
     }
-    wrong: canvas_get("{origin}/canvas/graph", "0000000000000000000000000000000000000000000000000000000000000000")?
+    wrong: canvas_get("{origin}/canvas/graph", "0000000000000000000000000000000000000000000000000000000000000000")!
     if wrong.status != 401 {
         return Err(fail_with("a graph request with a wrong session secret must be refused with 401, not {wrong.status}"))
     }
-    unknown: canvas_get(dev_url(canvas_url, "/canvas/not-a-route"), token)?
+    unknown: canvas_get(dev_url(canvas_url, "/canvas/not-a-route"), token)!
     if unknown.status != 401 {
         return Err(fail_with("a Canvas path the host does not serve must be refused with 401, not {unknown.status}"))
     }
@@ -396,14 +396,14 @@ serve_routes: fn(canvas_url: String) Failure! {
 native_edit: fn() {
     jet: process.env_get("JET_BIN") ?? usage("JET_BIN is required")
     source: process.env_get("JET_SOURCE") ?? "Examples/Tooling/CanvasBlueprintDemo.jet"
-    original: files.read(source) ?? fail("cannot read {source}: {err}")
+    original: files.read(source) !! fail("cannot read {source}: {err}")
     // The copy has a folder of its own, so it is the session's only source.
-    scratch: files.temp_dir("canvas-edit") ?? fail("cannot make a scratch folder: {err}")
+    scratch: files.temp_dir("canvas-edit") !! fail("cannot make a scratch folder: {err}")
     entry: "{scratch.path}/main.jet"
-    files.write(entry, original) ?? fail("cannot write {entry}: {err}")
+    files.write(entry, original) !! fail("cannot write {entry}: {err}")
     ^server: process.cmd([String]{jet, "dev", entry, "--canvas"})
         .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
-        .stdout(.Capture).stderr(.Capture).spawn() ?? fail("cannot start jet dev: {err}")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err}")
     ^canvas_url: ""
     loop line in server.stdout.lines() {
         if line.starts_with("Canvas: http") {
@@ -428,23 +428,23 @@ native_edit: fn() {
 
 edit_transactions: fn(canvas_url: String, entry: String, original: String) Failure! {
     token: url_param(canvas_url, "session")
-    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))?
+    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))!
     if text(at(initial, "state")) != "ready" {
         return Err(fail_with("jet dev --canvas must be ready once its entry checks: {js(initial)}"))
     }
-    project_reply: canvas_get(dev_url(canvas_url, "/canvas/project"), token)?
+    project_reply: canvas_get(dev_url(canvas_url, "/canvas/project"), token)!
     if project_reply.status != 200 {
         return Err(fail_with("the project route answered HTTP {project_reply.status}: {project_reply.body}"))
     }
-    project: json.parse(project_reply.body) ?? Dyn.Null
+    project: json.parse(project_reply.body) !! Dyn.Null
     if text(at(project, "action")) != "canvas.project" || !truthy(at(project, "ok")) || text(at(project, "canvas.protocol")) != "jet.canvas.project" {
         return Err(fail_with("the project route must answer an ok canvas.project report: {short_text(project_reply.body, 400)}"))
     }
     if text(at(project, "canvas.mode")) != "single_file" || text(at(project, "canvas.entry")) != "main.jet" {
         return Err(fail_with("a lone entry's project must be single_file with entry main.jet: {short_text(project_reply.body, 400)}"))
     }
-    session_reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)?
-    start: text(at(json.parse(session_reply.body) ?? Dyn.Null, "session.source_revision"))
+    session_reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)!
+    start: text(at(json.parse(session_reply.body) !! Dyn.Null, "session.source_revision"))
     ^listed: ""
     loop file in items(at(project, "canvas.files")) {
         if text(at(file, "path")) == "main.jet" && text(at(file, "kind")) == "source" {
@@ -456,47 +456,47 @@ edit_transactions: fn(canvas_url: String, entry: String, original: String) Failu
     }
     transaction: dev_url(canvas_url, "/canvas/transaction")
 
-    noop: canvas_post(transaction, token, edit_request("noop", start, None))?
+    noop: canvas_post(transaction, token, edit_request("noop", start, None))!
     if noop.status != 200 || text(at(noop.tree, "canvas.protocol")) != "jet.canvas.edit" || truthy(at(noop.tree, "canvas.changed")) {
         return Err(fail_with("a noop at the current revision must apply unchanged: HTTP {noop.status} {short_text(noop.body, 400)}"))
     }
 
     added: "{original.trim_end()}\n\nextra: fn() -> Int {{ 1 }}\n"
-    stale: canvas_post(transaction, token, edit_request("replace_source", "stale-revision", Val(added)))?
+    stale: canvas_post(transaction, token, edit_request("replace_source", "stale-revision", Val(added)))!
     if stale.status != 409 || text(at(stale.tree, "canvas.kind")) != "conflict" || text(at(stale.tree, "canvas.current_revision")) != start {
         return Err(fail_with("a replace_source at a stale revision must be refused as a conflict naming {start}: HTTP {stale.status} {short_text(stale.body, 400)}"))
     }
-    if (files.read(entry) ?? "") != original {
+    if (files.read(entry) !! "") != original {
         return Err(fail_with("a refused stale transaction must leave the entry as written"))
     }
 
-    replaced: canvas_post(transaction, token, edit_request("replace_source", start, Val(added)))?
+    replaced: canvas_post(transaction, token, edit_request("replace_source", start, Val(added)))!
     if replaced.status != 200 || !truthy(at(replaced.tree, "canvas.changed")) {
         return Err(fail_with("a replace_source at the current revision must apply: HTTP {replaced.status} {short_text(replaced.body, 600)}"))
     }
-    written: files.read(entry) ?? ""
+    written: files.read(entry) !! ""
     if written != text(at(replaced.tree, "canvas.source_text")) || !written.contains("extra: fn() -> Int") {
         return Err(fail_with("the entry must hold the applied source_text, not:\n{short_text(written, 600)}"))
     }
     after: text(at(replaced.tree, "canvas.revision"))
-    graph_reply: canvas_get(dev_url(canvas_url, "/canvas/graph"), token)?
+    graph_reply: canvas_get(dev_url(canvas_url, "/canvas/graph"), token)!
     ^titles: [String]{}
-    loop item in items(at(json.parse(graph_reply.body) ?? Dyn.Null, "canvas.graphs")) {
+    loop item in items(at(json.parse(graph_reply.body) !! Dyn.Null, "canvas.graphs")) {
         titles.push(text(at(item, "title")))
     }
     if !titles.contains("extra") {
         return Err(fail_with("the graph must be projected again with `extra` once the transaction applies, not {titles.join(",")}"))
     }
 
-    broken: canvas_post(transaction, token, edit_request("replace_source", after, Val("{written.trim_end()}\n\nbroken: fn() -> Int {{ \"text\" }}\n")))?
+    broken: canvas_post(transaction, token, edit_request("replace_source", after, Val("{written.trim_end()}\n\nbroken: fn() -> Int {{ \"text\" }}\n")))!
     if broken.status != 409 || text(at(broken.tree, "canvas.kind")) != "diagnostic" || items(at(broken.tree, "canvas.diagnostics")).len() == 0 {
         return Err(fail_with("a candidate that does not check must be refused with its diagnostics: HTTP {broken.status} {short_text(broken.body, 600)}"))
     }
-    if (files.read(entry) ?? "") != written {
+    if (files.read(entry) !! "") != written {
         return Err(fail_with("a refused candidate must leave the entry as written"))
     }
 
-    unknown: canvas_post(transaction, token, edit_request("not_a_canvas_op", after, None))?
+    unknown: canvas_post(transaction, token, edit_request("not_a_canvas_op", after, None))!
     if unknown.status != 409 || text(at(unknown.tree, "canvas.kind")) != "unsupported" {
         return Err(fail_with("an unknown operation must be refused as unsupported: HTTP {unknown.status} {short_text(unknown.body, 400)}"))
     }
@@ -511,11 +511,11 @@ edit_transactions: fn(canvas_url: String, entry: String, original: String) Failu
         return Err(fail_with("the session history must hold {expected}, not {receipts.join(",")}: {js(history)}"))
     }
 
-    read_transaction: canvas_get(transaction, token)?
+    read_transaction: canvas_get(transaction, token)!
     if read_transaction.status != 405 {
         return Err(fail_with("a GET of the transaction route must be refused with 405, not {read_transaction.status}"))
     }
-    project_transaction: canvas_post(dev_url(canvas_url, "/canvas/project/transaction"), token, edit_request("noop", after, None))?
+    project_transaction: canvas_post(dev_url(canvas_url, "/canvas/project/transaction"), token, edit_request("noop", after, None))!
     if project_transaction.status != 501 {
         return Err(fail_with("project transactions are not served yet and must answer 501, not {project_transaction.status}"))
     }
@@ -527,13 +527,13 @@ edit_transactions: fn(canvas_url: String, entry: String, original: String) Failu
 native_history: fn() {
     jet: process.env_get("JET_BIN") ?? usage("JET_BIN is required")
     source: process.env_get("JET_SOURCE") ?? "Examples/Tooling/CanvasBlueprintDemo.jet"
-    original: files.read(source) ?? fail("cannot read {source}: {err}")
-    scratch: files.temp_dir("canvas-history") ?? fail("cannot make a scratch folder: {err}")
+    original: files.read(source) !! fail("cannot read {source}: {err}")
+    scratch: files.temp_dir("canvas-history") !! fail("cannot make a scratch folder: {err}")
     entry: "{scratch.path}/main.jet"
-    files.write(entry, original) ?? fail("cannot write {entry}: {err}")
+    files.write(entry, original) !! fail("cannot write {entry}: {err}")
     server: process.cmd([String]{jet, "dev", entry, "--canvas"})
         .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
-        .stdout(.Capture).stderr(.Capture).spawn() ?? fail("cannot start jet dev: {err}")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err}")
     ^canvas_url: ""
     loop line in server.stdout.lines() {
         if line.starts_with("Canvas: http") {
@@ -565,46 +565,46 @@ native_history: fn() {
 // revisions before and after.
 history_transactions: fn(canvas_url: String, entry: String, original: String) Failure! {
     token: url_param(canvas_url, "session")
-    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))?
+    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))!
     if text(at(initial, "state")) != "ready" {
         return Err(fail_with("jet dev --canvas must be ready once its entry checks: {js(initial)}"))
     }
-    session_reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)?
-    start: text(at(json.parse(session_reply.body) ?? Dyn.Null, "session.source_revision"))
+    session_reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)!
+    start: text(at(json.parse(session_reply.body) !! Dyn.Null, "session.source_revision"))
     if start == "" {
         return Err(fail_with("the session must name its source revision: {short_text(session_reply.body, 400)}"))
     }
     transaction: dev_url(canvas_url, "/canvas/transaction")
 
     graph_text: "{original.trim_end()}\n\nfrom_graph: fn() -> Int {{ 1 }}\n"
-    graph: canvas_post(transaction, token, edit_request("replace_source", start, Val(graph_text), client: "canvas-graph"))?
+    graph: canvas_post(transaction, token, edit_request("replace_source", start, Val(graph_text), client: "canvas-graph"))!
     if graph.status != 200 || !truthy(at(graph.tree, "canvas.changed")) {
         return Err(fail_with("the graph's edit at the current revision must apply: HTTP {graph.status} {short_text(graph.body, 600)}"))
     }
     edited: text(at(graph.tree, "canvas.revision"))
-    written: files.read(entry) ?? ""
+    written: files.read(entry) !! ""
 
-    conflict: canvas_post(transaction, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nfrom_code: fn() -> Int {{ 2 }}\n"), client: "canvas-code"))?
+    conflict: canvas_post(transaction, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nfrom_code: fn() -> Int {{ 2 }}\n"), client: "canvas-code"))!
     if conflict.status != 409 || text(at(conflict.tree, "canvas.kind")) != "conflict" || text(at(conflict.tree, "canvas.current_revision")) != edited {
         return Err(fail_with("the code editor's edit drawn before the graph's must be refused as a conflict naming {edited}: HTTP {conflict.status} {short_text(conflict.body, 400)}"))
     }
-    if (files.read(entry) ?? "") != written {
+    if (files.read(entry) !! "") != written {
         return Err(fail_with("a refused conflict must leave the graph's edit as written"))
     }
 
-    undo: canvas_post(transaction, token, edit_request("replace_source", edited, Val(original), client: "canvas-code", undo: true))?
+    undo: canvas_post(transaction, token, edit_request("replace_source", edited, Val(original), client: "canvas-code", undo: true))!
     if undo.status != 200 || !truthy(at(undo.tree, "canvas.changed")) || text(at(undo.tree, "canvas.revision")) != start {
         return Err(fail_with("the code editor's undo of the graph's edit must restore revision {start}: HTTP {undo.status} {short_text(undo.body, 400)}"))
     }
-    if (files.read(entry) ?? "") != original {
+    if (files.read(entry) !! "") != original {
         return Err(fail_with("an undo must restore the entry's text exactly"))
     }
 
-    stale: canvas_post(transaction, token, edit_request("replace_source", edited, Val("{written.trim_end()}\n\nagain: fn() -> Int {{ 3 }}\n"), client: "canvas-graph"))?
+    stale: canvas_post(transaction, token, edit_request("replace_source", edited, Val("{written.trim_end()}\n\nagain: fn() -> Int {{ 3 }}\n"), client: "canvas-graph"))!
     if stale.status != 409 || text(at(stale.tree, "canvas.kind")) != "conflict" || text(at(stale.tree, "canvas.current_revision")) != start {
         return Err(fail_with("the graph's edit drawn on the revision the undo replaced must be refused as stale, naming {start}: HTTP {stale.status} {short_text(stale.body, 400)}"))
     }
-    if (files.read(entry) ?? "") != original {
+    if (files.read(entry) !! "") != original {
         return Err(fail_with("a refused stale edit must leave the undone entry as written"))
     }
 
@@ -629,13 +629,13 @@ history_transactions: fn(canvas_url: String, entry: String, original: String) Fa
 native_debug_panels: fn() {
     jet: process.env_get("JET_BIN") ?? usage("JET_BIN is required")
     source: process.env_get("JET_SOURCE") ?? "Examples/Tooling/CanvasBlueprintDemo.jet"
-    original: files.read(source) ?? fail("cannot read {source}: {err}")
-    scratch: files.temp_dir("canvas-panels") ?? fail("cannot make a scratch folder: {err}")
+    original: files.read(source) !! fail("cannot read {source}: {err}")
+    scratch: files.temp_dir("canvas-panels") !! fail("cannot make a scratch folder: {err}")
     entry: "{scratch.path}/main.jet"
-    files.write(entry, original) ?? fail("cannot write {entry}: {err}")
+    files.write(entry, original) !! fail("cannot write {entry}: {err}")
     ^server: process.cmd([String]{jet, "dev", entry, "--canvas"})
         .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
-        .stdout(.Capture).stderr(.Capture).spawn() ?? fail("cannot start jet dev: {err}")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err}")
     ^canvas_url: ""
     loop line in server.stdout.lines() {
         if line.starts_with("Canvas: http") {
@@ -660,23 +660,23 @@ native_debug_panels: fn() {
 
 debug_panels: fn(jet: String, dir: String, canvas_url: String, original: String) Failure! {
     token: url_param(canvas_url, "session")
-    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))?
+    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))!
     if text(at(initial, "state")) != "ready" {
         return Err(fail_with("jet dev --canvas must be ready once its entry checks: {js(initial)}"))
     }
-    page: canvas_get(canvas_url, "")?
+    page: canvas_get(canvas_url, "")!
     needles: [String]{"id=\"debug-view\"", "data-view-mode=\"debug\"", "id=\"debug-locals\"", "id=\"debug-watches\"", "id=\"debug-tasks\"", "id=\"debug-console\"", "id=\"profile-view\"", "data-view-mode=\"profile\"", "id=\"profile-timeline\""}
     loop needle in needles {
         if !page.body.contains(needle) {
             return Err(fail_with("the Canvas page must carry {needle}"))
         }
     }
-    app: canvas_get(dev_url(canvas_url, "/__jet_canvas/app.js"), token)?
+    app: canvas_get(dev_url(canvas_url, "/__jet_canvas/app.js"), token)!
     if app.status != 200 || !app.body.contains("function renderDebugView") || !app.body.contains("function requestProfile") {
         return Err(fail_with("the Canvas script must render the Debug and Profile views: HTTP {app.status}"))
     }
-    session_reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)?
-    revision: text(at(json.parse(session_reply.body) ?? Dyn.Null, "session.source_revision"))
+    session_reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)!
+    revision: text(at(json.parse(session_reply.body) !! Dyn.Null, "session.source_revision"))
     if revision == "" {
         return Err(fail_with("the session must name its source revision: {short_text(session_reply.body, 400)}"))
     }
@@ -703,7 +703,7 @@ debug_panels: fn(jet: String, dir: String, canvas_url: String, original: String)
                 },
             ),
         ),
-    )?
+    )!
     overlay: at(started.tree, "canvas.overlay")
     if started.status != 200 || int(at(overlay, "active_line")) != stop_line {
         return Err(fail_with("continue must stop at the breakpoint on line {stop_line}: HTTP {started.status} {short_text(started.body, 800)}"))
@@ -762,13 +762,13 @@ debug_panels: fn(jet: String, dir: String, canvas_url: String, original: String)
                 },
             ),
         ),
-    )?
+    )!
     if stopped.status != 200 || text(at(stopped.tree, "canvas.session.state")) != "stopped" {
         return Err(fail_with("a stop must end the debug session: HTTP {stopped.status} {short_text(stopped.body, 400)}"))
     }
 
     profile_url: dev_url(canvas_url, "/__jet_canvas/profile")
-    profiled: canvas_post(profile_url, token, profile_request(revision, None, None, None, 64))?
+    profiled: canvas_post(profile_url, token, profile_request(revision, None, None, None, 64))!
     if profiled.status != 200 || text(at(profiled.tree, "canvas.protocol")) != "jet.canvas.profile" {
         return Err(fail_with("a profile request must profile the entry: HTTP {profiled.status} {short_text(profiled.body, 800)}"))
     }
@@ -782,19 +782,19 @@ debug_panels: fn(jet: String, dir: String, canvas_url: String, original: String)
     // two marks. The window comes from the first span's own mark, since how
     // long each span takes depends on the machine's load.
     spans: "{dir}/spans.jet"
-    files.write(spans, CANVAS_PANELS_SPANS) ?? return Err(fail_with("cannot write {spans}: {err}"))
-    recorded: process.cmd([String]{jet, "perf", "run", spans, "--out", "{dir}/spans.jettrace"}).stdout(.Capture).stderr(.Capture).run() ?? return Err(fail_with("cannot run jet perf run: {err}"))
+    files.write(spans, CANVAS_PANELS_SPANS) !! return Err(fail_with("cannot write {spans}: {err}"))
+    recorded: process.cmd([String]{jet, "perf", "run", spans, "--out", "{dir}/spans.jettrace"}).stdout(.Capture).stderr(.Capture).run() !! return Err(fail_with("cannot run jet perf run: {err}"))
     if !recorded.success {
         return Err(fail_with("jet perf run of the spans program failed: {recorded.errors}"))
     }
-    whole: canvas_post(profile_url, token, profile_request(revision, Val("{dir}/spans.jettrace"), None, None, 64))?
+    whole: canvas_post(profile_url, token, profile_request(revision, Val("{dir}/spans.jettrace"), None, None, 64))!
     zones: zone_labels(whole.tree)
     if whole.status != 200 || zones.len() != 4 || !zones[0].ends_with("#frame") {
         return Err(fail_with("the opened trace must draw its four log spans in the zones lane: HTTP {whole.status} {short_text(whole.body, 800)}"))
     }
     low: int(at(whole.tree, "canvas.lanes.1.marks.0.start_ns"))
     inside: low + (int(at(whole.tree, "canvas.lanes.1.marks.0.end_ns")) - low).div_euclid(2)
-    zoomed: canvas_post(profile_url, token, profile_request(revision, Val("{dir}/spans.jettrace"), Val(low), Val(inside), 64))?
+    zoomed: canvas_post(profile_url, token, profile_request(revision, Val("{dir}/spans.jettrace"), Val(low), Val(inside), 64))!
     if zoomed.status != 200 || int(at(zoomed.tree, "canvas.window.from_ns")) != low || int(at(zoomed.tree, "canvas.window.to_ns")) != inside {
         return Err(fail_with("a zoom must answer the window {low}..{inside}: HTTP {zoomed.status} {short_text(zoomed.body, 600)}"))
     }
@@ -802,21 +802,21 @@ debug_panels: fn(jet: String, dir: String, canvas_url: String, original: String)
     if shown_zones < 1 || shown_zones >= 4 {
         return Err(fail_with("a window inside the first span must show some but not all four spans, not {shown_zones}: {short_text(zoomed.body, 800)}"))
     }
-    reduced: canvas_post(profile_url, token, profile_request(revision, Val("{dir}/spans.jettrace"), None, None, 2))?
+    reduced: canvas_post(profile_url, token, profile_request(revision, Val("{dir}/spans.jettrace"), None, None, 2))!
     lane: at(reduced.tree, "canvas.lanes.1")
     ^covered: 0
     loop mark in items(at(lane, "marks")) -> covered += int(at(mark, "count"))
     if reduced.status != 200 || items(at(lane, "marks")).len() > 2 || covered != 4 || !truthy(at(lane, "reduced")) {
         return Err(fail_with("a width of 2 must reduce the four spans to at most two marks that count all four: {short_text(reduced.body, 800)}"))
     }
-    refused: canvas_post(profile_url, token, profile_request(revision, Val("notes.txt"), None, None, 64))?
+    refused: canvas_post(profile_url, token, profile_request(revision, Val("notes.txt"), None, None, 64))!
     if refused.status != 409 || text(at(refused.tree, "canvas.kind")) != "bad_request" {
         return Err(fail_with("a path that is not a trace must be refused as bad_request: HTTP {refused.status} {short_text(refused.body, 400)}"))
     }
     // A function the trace has no instruction samples of is refused as
     // Jet.PerfNoInstructions; one it has would answer `jet perf view
     // --instructions --json`'s rows.
-    missed: canvas_post(profile_url, token, profile_request(revision, Val("{dir}/spans.jettrace"), None, None, 64, Val("no_such_function")))?
+    missed: canvas_post(profile_url, token, profile_request(revision, Val("{dir}/spans.jettrace"), None, None, 64, Val("no_such_function")))!
     if missed.status != 409 || text(at(missed.tree, "canvas.kind")) != "instructions" || !text(at(missed.tree, "canvas.message")).starts_with("Jet.PerfNoInstructions: ") {
         return Err(fail_with("instructions of a function the trace has no samples of must be refused as Jet.PerfNoInstructions: HTTP {missed.status} {short_text(missed.body, 400)}"))
     }
@@ -840,18 +840,18 @@ native_debug_replay: fn(args: [String]) {
     program: option(args, "--replay-source", "", "Tests/Cases/Debug/ReplayReverse.fixture/prog.jet")
     crash: option(args, "--dump-source", "", "Tests/Cases/Debug/CrashDumpOpensTyped.fixture/crash.jet")
     // The replayed program, with its package's authority, recorded once.
-    replay_dir: files.temp_dir("canvas-replay") ?? fail("cannot make a scratch folder: {err}")
+    replay_dir: files.temp_dir("canvas-replay") !! fail("cannot make a scratch folder: {err}")
     entry: "{replay_dir.path}/main.jet"
-    files.write(entry, files.read(program) ?? fail("cannot read {program}: {err}")) ?? fail("cannot write {entry}: {err}")
+    files.write(entry, files.read(program) !! fail("cannot read {program}: {err}")) !! fail("cannot write {entry}: {err}")
     package: "{files.dirname(program)}/package.jet"
-    files.write("{replay_dir.path}/package.jet", files.read(package) ?? fail("cannot read {package}: {err}")) ?? fail("cannot write the package: {err}")
-    recorded: process.cmd([String]{jet, "run", "--record=canvas", "main.jet"}).cwd(replay_dir.path).stdout(.Capture).stderr(.Capture).run() ?? fail("cannot run jet run --record: {err}")
+    files.write("{replay_dir.path}/package.jet", files.read(package) !! fail("cannot read {package}: {err}")) !! fail("cannot write the package: {err}")
+    recorded: process.cmd([String]{jet, "run", "--record=canvas", "main.jet"}).cwd(replay_dir.path).stdout(.Capture).stderr(.Capture).run() !! fail("cannot run jet run --record: {err}")
     if !recorded.success {
         fail("jet run --record=canvas main.jet failed: {recorded.output}{recorded.errors}")
     }
     ^server: process.cmd([String]{jet, "dev", entry, "--canvas"})
         .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
-        .stdout(.Capture).stderr(.Capture).spawn() ?? fail("cannot start jet dev: {err}")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err}")
     ^canvas_url: ""
     loop line in server.stdout.lines() {
         if line.starts_with("Canvas: http") {
@@ -872,16 +872,16 @@ native_debug_replay: fn(args: [String]) {
     server.kill().drop("the session has answered every request")
     server.wait().drop("a killed jet dev has no status to check")
     // The crashing program, run observed once: its stop writes one dump.
-    dump_dir: files.temp_dir("canvas-dump") ?? fail("cannot make a scratch folder: {err}")
+    dump_dir: files.temp_dir("canvas-dump") !! fail("cannot make a scratch folder: {err}")
     crash_entry: "{dump_dir.path}/crash.jet"
-    files.write(crash_entry, files.read(crash) ?? fail("cannot read {crash}: {err}")) ?? fail("cannot write {crash_entry}: {err}")
-    observed: process.cmd([String]{jet, "run", "--observe", "crash.jet"}).cwd(dump_dir.path).stdout(.Capture).stderr(.Capture).run() ?? fail("cannot run jet run --observe: {err}")
+    files.write(crash_entry, files.read(crash) !! fail("cannot read {crash}: {err}")) !! fail("cannot write {crash_entry}: {err}")
+    observed: process.cmd([String]{jet, "run", "--observe", "crash.jet"}).cwd(dump_dir.path).stdout(.Capture).stderr(.Capture).run() !! fail("cannot run jet run --observe: {err}")
     if observed.success -> fail("jet run --observe crash.jet must stop at its panic")
-    dumps: files.list_dir("{dump_dir.path}/.jet/dumps", matching: "*.jetdump") ?? fail("the observed stop must write a dump: {err}\n{observed.errors}")
+    dumps: files.list_dir("{dump_dir.path}/.jet/dumps", matching: "*.jetdump") !! fail("the observed stop must write a dump: {err}\n{observed.errors}")
     if dumps.len() != 1 -> fail("one observed stop must write one dump, not {dumps.len()}")
     ^dumped: process.cmd([String]{jet, "dev", crash_entry, "--canvas"})
         .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
-        .stdout(.Capture).stderr(.Capture).spawn() ?? fail("cannot start jet dev: {err}")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err}")
     ^dump_url: ""
     loop line in dumped.stdout.lines() {
         if line.starts_with("Canvas: http") {
@@ -908,11 +908,11 @@ native_debug_replay: fn(args: [String]) {
 // 21 adds its result `d` to `total`.
 debug_replay: fn(canvas_url: String) Failure! {
     token: url_param(canvas_url, "session")
-    revision: canvas_revision(canvas_url, token)?
+    revision: canvas_revision(canvas_url, token)!
     debug_url: dev_url(canvas_url, "/__jet_canvas/debug")
     // The third pass of line 21, where `total` holds the 2 its second pass
     // wrote.
-    replayed: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "tier", value: "native-recorded"}, {key: "recording", value: "canvas"}}, [Int]{21}, [String]{"continue", "continue", "continue", "why total"}))?
+    replayed: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "tier", value: "native-recorded"}, {key: "recording", value: "canvas"}}, [Int]{21}, [String]{"continue", "continue", "continue", "why total"}))!
     overlay: at(replayed.tree, "canvas.overlay")
     if replayed.status != 200 || int(at(overlay, "active_line")) != 21 || text(at(replayed.tree, "canvas.session.tier")) != "native-recorded" {
         return Err(fail_with("a native-recorded session must stop at the breakpoint on line 21: HTTP {replayed.status} {short_text(replayed.body, 800)}"))
@@ -923,22 +923,22 @@ debug_replay: fn(canvas_url: String) Failure! {
         return Err(fail_with("`why total` must name line 21's write of 2: {said.join(" | ")}"))
     }
     session_id: text(at(replayed.tree, "canvas.session.id"))
-    back: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "tier", value: "native-recorded"}, {key: "session_id", value: session_id.copy()}}, [Int]{}, [String]{"reverse-continue"}))?
+    back: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "tier", value: "native-recorded"}, {key: "session_id", value: session_id.copy()}}, [Int]{}, [String]{"reverse-continue"}))!
     if back.status != 200 || int(at(back.tree, "canvas.overlay.active_line")) != 21 || !locals_of(at(back.tree, "canvas.overlay")).contains("d=2") {
         return Err(fail_with("reverse-continue must go back to the second pass of line 21, where d=2: HTTP {back.status} {short_text(back.body, 800)}"))
     }
-    before: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "session_id", value: session_id.copy()}}, [Int]{}, [String]{"reverse-next"}))?
+    before: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "session_id", value: session_id.copy()}}, [Int]{}, [String]{"reverse-next"}))!
     if before.status != 200 || int(at(before.tree, "canvas.overlay.active_line")) != 20 {
         return Err(fail_with("reverse-next must go back to line 20: HTTP {before.status} {short_text(before.body, 800)}"))
     }
     // The refusal is the E3622 report as the renderer writes it, its
     // headline sentence-cased (`No recording …`).
-    missing: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "recording", value: "missing"}}, [Int]{}, [String]{}))?
+    missing: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "recording", value: "missing"}}, [Int]{}, [String]{}))!
     refused: text(at(missing.tree, "canvas.message"))
     if missing.status != 409 || text(at(missing.tree, "canvas.kind")) != "diagnostic" || !refused.contains("Jet.CorruptReplay: No recording") || !refused.contains("jet-lang.dev/e/Jet.CorruptReplay") {
         return Err(fail_with("a recording that is not there must be refused with its E3622 report: HTTP {missing.status} {short_text(missing.body, 800)}"))
     }
-    unnamed: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "tier", value: "native-recorded"}}, [Int]{}, [String]{}))?
+    unnamed: canvas_post(debug_url, token, debug_request(revision, "main.jet", [{key: String, value: String}]{{key: "tier", value: "native-recorded"}}, [Int]{}, [String]{}))!
     if unnamed.status != 409 || text(at(unnamed.tree, "canvas.kind")) != "bad_request" {
         return Err(fail_with("a native-recorded session without a recording must be refused as bad_request: HTTP {unnamed.status} {short_text(unnamed.body, 400)}"))
     }
@@ -949,9 +949,9 @@ debug_replay: fn(canvas_url: String) Failure! {
 // check(), called from run() on line 21, holding a Secret `key`.
 debug_dump: fn(canvas_url: String, dump: String) Failure! {
     token: url_param(canvas_url, "session")
-    revision: canvas_revision(canvas_url, token)?
+    revision: canvas_revision(canvas_url, token)!
     debug_url: dev_url(canvas_url, "/__jet_canvas/debug")
-    opened: canvas_post(debug_url, token, debug_request(revision, "crash.jet", [{key: String, value: String}]{{key: "dump", value: dump.copy()}}, [Int]{}, [String]{"continue"}))?
+    opened: canvas_post(debug_url, token, debug_request(revision, "crash.jet", [{key: String, value: String}]{{key: "dump", value: dump.copy()}}, [Int]{}, [String]{"continue"}))!
     overlay: at(opened.tree, "canvas.overlay")
     if opened.status != 200 || int(at(overlay, "active_line")) != 9 || text(at(opened.tree, "canvas.session.tier")) != "native-dump" {
         return Err(fail_with("a native-dump session must show the stopping line 9: HTTP {opened.status} {short_text(opened.body, 800)}"))
@@ -983,12 +983,12 @@ debug_dump: fn(canvas_url: String, dump: String) Failure! {
 
 // The source revision the Canvas session at `canvas_url` names.
 canvas_revision: fn(canvas_url: String, token: String) -> String Failure! {
-    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))?
+    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))!
     if text(at(initial, "state")) != "ready" {
         return Err(fail_with("jet dev --canvas must be ready once its entry checks: {js(initial)}"))
     }
-    reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)?
-    revision: text(at(json.parse(reply.body) ?? Dyn.Null, "session.source_revision"))
+    reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)!
+    revision: text(at(json.parse(reply.body) !! Dyn.Null, "session.source_revision"))
     if revision == "" {
         return Err(fail_with("the session must name its source revision: {short_text(reply.body, 400)}"))
     }
@@ -1052,9 +1052,9 @@ CanvasPosted: struct {
 // status, and the body's JSON (Null when it is not JSON).
 canvas_post: fn(url: String, token: String, body: String) -> CanvasPosted Failure! {
     s: client.session_header(client.session_header(client.session(), "Origin", url_origin(url)), "Authorization", "Bearer {token}")
-    response: client.session_post(s, url, body) ?? return Err(fail_with("{url} request failed: {err}"))
-    text: response.text(16777216) ?? return Err(fail_with("{url} body is not text: {err}"))
-    Ok(CanvasPosted{status: response.status(), tree: json.parse(text) ?? Dyn.Null, body: text})
+    response: client.session_post(s, url, body) !! return Err(fail_with("{url} request failed: {err}"))
+    text: response.text(16777216) !! return Err(fail_with("{url} body is not text: {err}"))
+    Ok(CanvasPosted{status: response.status(), tree: json.parse(text) !! Dyn.Null, body: text})
 }
 
 CanvasReply: struct {
@@ -1067,21 +1067,21 @@ CanvasReply: struct {
 canvas_get: fn(url: String, token: String) -> CanvasReply Failure! {
     with_origin: client.session_header(client.session(), "Origin", url_origin(url))
     s: if token == "" -> with_origin else -> client.session_header(with_origin, "Authorization", "Bearer {token}")
-    response: client.session_get(s, url) ?? return Err(fail_with("{url} request failed: {err}"))
-    body: response.text(16777216) ?? return Err(fail_with("{url} body is not text: {err}"))
+    response: client.session_get(s, url) !! return Err(fail_with("{url} request failed: {err}"))
+    body: response.text(16777216) !! return Err(fail_with("{url} body is not text: {err}"))
     Ok(CanvasReply{status: response.status(), body: body})
 }
 
 // The resident host stays ready across two browser sessions, which share
 // one Canvas session.
 reuse_sessions: fn(canvas_url: String, status: String) Failure! {
-    initial: wait_status(status)?
+    initial: wait_status(status)!
     if text(at(initial, "state")) != "ready" {
         return Err(fail_with("browser-launch failure must leave resident dev ready: {js(initial)}"))
     }
-    first: visit_canvas(canvas_url)?
-    wait_status(status)?
-    second: visit_canvas(canvas_url)?
+    first: visit_canvas(canvas_url)!
+    wait_status(status)!
+    second: visit_canvas(canvas_url)!
     if first != second {
         return Err(fail_with("second Canvas request must reuse resident session: {first} then {second}"))
     }
@@ -1090,21 +1090,21 @@ reuse_sessions: fn(canvas_url: String, status: String) Failure! {
 
 // Open the Canvas in a fresh Chromium, read the resident session id, close.
 visit_canvas: fn(canvas_url: String) -> String Failure! {
-    d: driver_launch("chromium")?
-    driver_navigate(d, canvas_url)?
+    d: driver_launch("chromium")!
+    driver_navigate(d, canvas_url)!
     w: deadline(15000)
     ^loaded: false
     loop alive(w) && !loaded {
-        page: driver_eval(d, "({{ readyState: document.readyState, title: document.title }})")?
+        page: driver_eval(d, "({{ readyState: document.readyState, title: document.title }})")!
         loaded = text(at(page, "readyState")) == "complete" && text(at(page, "title")) == "Jet Canvas"
         if !loaded -> sleep_ms(50)
     }
     if !loaded {
-        driver_close(d)?
+        driver_close(d)!
         return Err(fail_with("Canvas page did not finish loading"))
     }
-    body: authorized_get(dev_url(canvas_url, "/__jet_canvas/session"))?
-    driver_close(d)?
+    body: authorized_get(dev_url(canvas_url, "/__jet_canvas/session"))!
+    driver_close(d)!
     ^session: at(body, "session")
     if is_null(session) -> session = at(body, "canvas.session")
     id: text(at(session, "id"))
@@ -1139,12 +1139,12 @@ url_param: fn(url: String, name: String) -> String {
 // GET with the dev server's bearer token and origin; the JSON body.
 authorized_get: fn(url: String) -> Dyn Failure! {
     s: client.session_header(client.session_header(client.session(), "Authorization", "Bearer {url_param(url, "session")}"), "Origin", url_origin(url))
-    response: client.session_get(s, url) ?? return Err(fail_with("{url} request failed: {err}"))
+    response: client.session_get(s, url) !! return Err(fail_with("{url} request failed: {err}"))
     if response.status() < 200 || response.status() > 299 {
         return Err(fail_with("{url} returned HTTP {response.status()}"))
     }
-    body: response.text(1048576) ?? return Err(fail_with("{url} body is not text: {err}"))
-    tree: json.parse(body) ?? return Err(fail_with("{url} body is not JSON: {err}"))
+    body: response.text(1048576) !! return Err(fail_with("{url} body is not text: {err}"))
+    tree: json.parse(body) !! return Err(fail_with("{url} body is not JSON: {err}"))
     Ok(tree)
 }
 

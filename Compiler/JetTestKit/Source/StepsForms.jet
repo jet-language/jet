@@ -7,20 +7,20 @@ kit_steps_numeric: fn(text: String) -> Int? {
     plus: kit_steps_byte_index(text, "+") ?? -1
     if plus > 0 {
         left: kit_steps_numeric(kit_steps_byte_slice(text, 0, plus)) ?? return None
-        right: Int.parse(kit_steps_byte_slice(text, plus + 1, text.count_bytes())) ?? return None
+        right: Int.parse(kit_steps_byte_slice(text, plus + 1, text.count_bytes())) !! return None
         if right < 0 || left > 9223372036854775807 - right -> return None
         return Val(left + right)
     }
     star: kit_steps_byte_index(text, "*") ?? -1
     if star > 0 {
-        left: Int.parse(kit_steps_byte_slice(text, 0, star)) ?? return None
+        left: Int.parse(kit_steps_byte_slice(text, 0, star)) !! return None
         right: kit_steps_numeric(kit_steps_byte_slice(text, star + 1, text.count_bytes())) ?? return None
         if left < 0 || right < 0 || (right > 0 && left > 9223372036854775807 /% right) {
             return None
         }
         return Val(left * right)
     }
-    number: Int.parse(text) ?? return None
+    number: Int.parse(text) !! return None
     if number < 0 -> return None
     Val(number)
 }
@@ -49,7 +49,7 @@ kit_steps_batch_assertion: fn(stream: String, path: String, transform: String, o
         return if words.len() == 1 -> Val(assertion) else -> None
     }
     if mode == "delta" {
-        if words.len() != 4 || words[2].text != "<=" || (Int.parse(words[3].text) ?? -1) < 0 {
+        if words.len() != 4 || words[2].text != "<=" || (Int.parse(words[3].text) !! -1) < 0 {
             return None
         }
         assertion.value = words[1].text
@@ -136,7 +136,7 @@ kit_steps_batch_assertion: fn(stream: String, path: String, transform: String, o
             return None
         }
         if assertion.extra == "=" {
-            expected: json.parse(assertion.value) ?? return None
+            expected: json.parse(assertion.value) !! return None
             if kit_steps_json_type(expected) != "array" -> return None
             if mode == "lines" && kit_steps_string_array(assertion.value) == None -> return None
         }
@@ -180,7 +180,7 @@ kit_steps_i64: fn(text: String) -> Bool {
 kit_steps_float_lines: fn(text: String) -> [Float]? {
     ^result: [Float]{}
     loop line in kit_steps_rust_lines(text) {
-        result.push(Float.parse(line.trim()) ?? return None)
+        result.push(Float.parse(line.trim()) !! return None)
     }
     Val(result)
 }
@@ -192,9 +192,9 @@ kit_steps_batch_test: fn(actual: String, assertion: KitAssertion, value: String,
     // What a failed count compared: its operator, bound and actual count.
     ^compared: ""
     if mode == "delta" {
-        left: Int.parse(actual) ?? return Val(kit_expect_verdict("FAIL", "delta subject is not an integer"))
-        right: Int.parse(value) ?? return Val(kit_expect_verdict("FAIL", "delta reference is not an integer"))
-        bound: Int.parse(extra) ?? return Val(kit_expect_verdict("ERROR", "delta bound is not an integer"))
+        left: Int.parse(actual) !! return Val(kit_expect_verdict("FAIL", "delta subject is not an integer"))
+        right: Int.parse(value) !! return Val(kit_expect_verdict("FAIL", "delta reference is not an integer"))
+        bound: Int.parse(extra) !! return Val(kit_expect_verdict("ERROR", "delta bound is not an integer"))
         within: if left < 0 && right >= 0 -> left >= -bound && right <= bound + left else if right < 0 && left >= 0 -> right >= -bound && left <= bound + right else if left >= right -> left - right <= bound else -> right - left <= bound
         return Val(if within -> kit_expect_verdict("PASS", "") else -> kit_expect_verdict("FAIL", "integer absolute difference exceeds bound: |{left} - {right}| <= {bound} is false"))
     }
@@ -207,7 +207,7 @@ kit_steps_batch_test: fn(actual: String, assertion: KitAssertion, value: String,
         return Val(verdict)
     }
     if mode == "is-i64" -> matches = kit_steps_i64(actual) else if mode == "is-u32" {
-        matches = kit_steps_i64(actual) && !actual.starts_with("-") && (Int.parse(actual) ?? -1) >= 0 && (Int.parse(actual) ?? -1) <= 4294967295
+        matches = kit_steps_i64(actual) && !actual.starts_with("-") && (Int.parse(actual) !! -1) >= 0 && (Int.parse(actual) !! -1) <= 4294967295
     } else if mode == "lines-array" {
         matches = kit_steps_rust_lines(actual) == (kit_steps_string_array(value) ?? return Val(kit_expect_verdict("ERROR", "invalid expected line list")))
     } else if mode == "numeric-lines" {
@@ -217,7 +217,7 @@ kit_steps_batch_test: fn(actual: String, assertion: KitAssertion, value: String,
             previous: kit_steps_history_stream(value, assertion.stream, state.history, false) ?? return Val(kit_expect_verdict("ERROR", "numeric-lines label missing"))
             right = kit_steps_float_lines(previous) ?? return Val(kit_expect_verdict("FAIL", "prior non-numeric line"))
         } else {
-            tree: json.parse(value) ?? return Val(kit_expect_verdict("ERROR", "invalid expected numeric lines"))
+            tree: json.parse(value) !! return Val(kit_expect_verdict("ERROR", "invalid expected numeric lines"))
             if tree == {
                 .Array(items) -> {
                     loop item in items {
@@ -230,12 +230,12 @@ kit_steps_batch_test: fn(actual: String, assertion: KitAssertion, value: String,
         }
         matches = left == right
     } else if mode == "sorted-lines" {
-        expected: files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, value)) ?? return Val(kit_expect_verdict("ERROR", "sorted-lines snapshot: {err}"))
+        expected: files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, value)) !! return Val(kit_expect_verdict("ERROR", "sorted-lines snapshot: {err}"))
         ^lines: kit_steps_rust_lines(actual)
         lines.sort()
         matches = lines == kit_steps_rust_lines(expected)
     } else if mode == "$=" {
-        expected: if extra == "file" -> files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, value)) ?? return Val(kit_expect_verdict("ERROR", "suffix snapshot: {err}")) else -> value
+        expected: if extra == "file" -> files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, value)) !! return Val(kit_expect_verdict("ERROR", "suffix snapshot: {err}")) else -> value
         matches = actual.ends_with(expected)
     } else if mode == "len" || mode == "lines" {
         expected: kit_steps_line_count_target(value, assertion, state.history) ?? return Val(kit_expect_verdict("ERROR", "numeric RHS unavailable"))
@@ -252,7 +252,7 @@ kit_steps_batch_test: fn(actual: String, assertion: KitAssertion, value: String,
         expected: kit_steps_numeric(value) ?? return Val(kit_expect_verdict("ERROR", "invalid list RHS"))
         matches = true
         loop line in kit_steps_rust_lines(actual) {
-            number: Int.parse(line) ?? return Val(kit_expect_verdict("FAIL", "list item is not an integer"))
+            number: Int.parse(line) !! return Val(kit_expect_verdict("FAIL", "list item is not an integer"))
             if !kit_steps_compare(number, extra, expected) && matches {
                 matches = false
                 compared = ": {extra} {expected}: actual {number}"

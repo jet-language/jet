@@ -38,7 +38,7 @@ json_error: fn(status: Int, message: String) -> HTTPResponse HTTPError! {
 
 handle_sum: fn(req: HTTPRequest, limit: Int) -> HTTPResponse HTTPError! {
     if !req.under_limit(limit) -> return json_error(413, "body-too-large")
-    request: req.json<SumRequest>() ?? return json_error(400, "malformed-json")
+    request: req.json<SumRequest>() !! return json_error(400, "malformed-json")
     ^total: 0
     loop value in request.numbers -> total += value
     return Ok(http_server.json(200, SumResponse{sum: total}))
@@ -52,40 +52,40 @@ handle_ready: fn(_req: HTTPRequest, ready_at: Int) -> HTTPResponse HTTPError! {
 status_from: fn(response: HTTPResponse) -> Int HTTPError! {
     if {
         response.status() == 200 -> {
-            _: response.json<StatusResponse>() ?? panic("invalid status response")
+            _: response.json<StatusResponse>() !! panic("invalid status response")
         }
-        else -> { _: response.json<ErrorResponse>() ?? panic("invalid error response") }
+        else -> { _: response.json<ErrorResponse>() !! panic("invalid error response") }
     }
     return response.status()
 }
 
 get_status: fn(url: String) -> Int HTTPError! {
-    response: http_client.get(url) ?? panic("GET failed")
+    response: http_client.get(url) !! panic("GET failed")
     return status_from(response)
 }
 
 post_sum: fn(url: String, body: String) -> Int HTTPError! {
-    response: http_client.post(url, body) ?? panic("POST failed")
-    value: response.json<SumResponse>() ?? panic("invalid sum response")
+    response: http_client.post(url, body) !! panic("POST failed")
+    value: response.json<SumResponse>() !! panic("invalid sum response")
     return value.sum
 }
 
 post_error_status: fn(url: String, body: String) -> Int HTTPError! {
-    response: http_client.post(url, body) ?? panic("POST failed")
-    _: response.json<ErrorResponse>() ?? panic("invalid error response")
+    response: http_client.post(url, body) !! panic("POST failed")
+    _: response.json<ErrorResponse>() !! panic("invalid error response")
     return response.status()
 }
 
 unknown_status: fn(url: String, body: String) -> Int HTTPError! {
     request: http_client.request("PUT", url).body(body)
-    response: request.send() ?? panic("PUT failed")
-    _: response.json<ErrorResponse>() ?? panic("invalid missing response")
+    response: request.send() !! panic("PUT failed")
+    _: response.json<ErrorResponse>() !! panic("invalid missing response")
     return response.status()
 }
 
 slow_client: fn(address: String, timeout_ms: Int) {
-    stream: net.tcp_connect(address) ?? panic("slow client connect failed")
-    wait: Duration.milliseconds(timeout_ms) ?? panic("slow client duration failed")
+    stream: net.tcp_connect(address) !! panic("slow client connect failed")
+    wait: Duration.milliseconds(timeout_ms) !! panic("slow client duration failed")
     ^headers: "".bytes()
     loop line in
         ["POST /sum HTTP/1.1", "Host: loopback", "Content-Type: application/json", "Content-Length: 20", "Connection: close", ""] {
@@ -93,7 +93,7 @@ slow_client: fn(address: String, timeout_ms: Int) {
         headers.push(13)
         headers.push(10)
     }
-    _: stream.write_bytes(headers, deadline: wait) ?? panic("slow client write failed")
+    _: stream.write_bytes(headers, deadline: wait) !! panic("slow client write failed")
     time.sleep(wait)
     _: stream.close() ?? panic("slow client close failed")
 }
@@ -102,17 +102,17 @@ run_concurrent: fn(url: String, body: String, count: Int, workers: Int) {
     task.group bounded(limit: workers) {
         if {
             count == 2 -> {
-                values: task.all {post_sum(url, body), post_sum(url, body)} ?? panic("concurrent requests failed")
-                first: values[0] ?? panic("concurrent request failed")
-                second: values[1] ?? panic("concurrent request failed")
+                values: task.all {post_sum(url, body), post_sum(url, body)} !! panic("concurrent requests failed")
+                first: values[0] !! panic("concurrent request failed")
+                second: values[1] !! panic("concurrent request failed")
                 if first != 6 || second != 6 -> panic("concurrent sum mismatch")
                 print("concurrent=2")
             }
             count == 3 -> {
-                values: task.all {post_sum(url, body), post_sum(url, body), post_sum(url, body)} ?? panic("concurrent requests failed")
-                first: values[0] ?? panic("concurrent request failed")
-                second: values[1] ?? panic("concurrent request failed")
-                third: values[2] ?? panic("concurrent request failed")
+                values: task.all {post_sum(url, body), post_sum(url, body), post_sum(url, body)} !! panic("concurrent requests failed")
+                first: values[0] !! panic("concurrent request failed")
+                second: values[1] !! panic("concurrent request failed")
+                third: values[2] !! panic("concurrent request failed")
                 if first != 12 || second != 12 || third != 12 -> panic("concurrent sum mismatch")
                 print("concurrent=3")
             }
@@ -122,7 +122,7 @@ run_concurrent: fn(url: String, body: String, count: Int, workers: Int) {
 }
 
 run: fn(args: WorkloadArgs) {
-    raw: fs.read(args.input) ?? panic("read input")
+    raw: fs.read(args.input) !! panic("read input")
     lines: raw.lines()
     ^mode: "beginner"
     ^bind: "127.0.0.1:0"
@@ -141,11 +141,11 @@ run: fn(args: WorkloadArgs) {
             mode = fields[1]
             if fields.len() == 8 {
                 bind = fields[2]
-                workers = Int.parse(fields[3]) ?? panic("invalid workers")
-                timeout_ms = Int.parse(fields[4]) ?? panic("invalid timeout")
-                shutdown_ms = Int.parse(fields[5]) ?? panic("invalid shutdown")
-                body_limit = Int.parse(fields[6]) ?? panic("invalid body limit")
-                ready_after_ms = Int.parse(fields[7]) ?? panic("invalid readiness delay")
+                workers = Int.parse(fields[3]) !! panic("invalid workers")
+                timeout_ms = Int.parse(fields[4]) !! panic("invalid timeout")
+                shutdown_ms = Int.parse(fields[5]) !! panic("invalid shutdown")
+                body_limit = Int.parse(fields[6]) !! panic("invalid body limit")
+                ready_after_ms = Int.parse(fields[7]) !! panic("invalid readiness delay")
             }
         }
     }
@@ -162,10 +162,10 @@ run: fn(args: WorkloadArgs) {
     mux.post("/sum", fn(req: HTTPRequest) { handle_sum(req, body_limit) })
     mux.put("/unknown", fn(_req: HTTPRequest) { json_error(404, "not-found") })
 
-    server: mux.bind(bind) ?? panic("bind failed")
-    address: server.local_addr() ?? panic("local address failed")
+    server: mux.bind(bind) !! panic("bind failed")
+    address: server.local_addr() !! panic("local address failed")
     serving: task {
-        server.serve() ?? panic("serve failed")
+        server.serve() !! panic("serve failed")
     }
     base: "http://{address}"
     ^requests: 0
@@ -178,8 +178,8 @@ run: fn(args: WorkloadArgs) {
         if op != "CONFIG" {
             if {
                 op == "WAIT" -> {
-                    wait_ms: Int.parse(fields[1]) ?? panic("invalid wait")
-                    wait: Duration.milliseconds(wait_ms) ?? panic("invalid wait duration")
+                    wait_ms: Int.parse(fields[1]) !! panic("invalid wait")
+                    wait: Duration.milliseconds(wait_ms) !! panic("invalid wait duration")
                     time.sleep(wait)
                 }
                 op == "GET" || op == "POST" || op == "PUT" || op == "PATCH" || op == "DELETE" -> {
@@ -206,7 +206,7 @@ run: fn(args: WorkloadArgs) {
                     requests += 1
                 }
                 op == "CONCURRENT" -> {
-                    count: Int.parse(fields[3]) ?? panic("invalid concurrent count")
+                    count: Int.parse(fields[3]) !! panic("invalid concurrent count")
                     run_concurrent("{base}{fields[1]}", fields[2], count, workers)
                     requests += count
                 }
@@ -227,8 +227,8 @@ run: fn(args: WorkloadArgs) {
                     requests += 1
                 }
                 op == "SHUTDOWN" -> {
-                    grace: Duration.milliseconds(shutdown_ms) ?? panic("invalid shutdown duration")
-                    server.shutdown(grace) ?? panic("shutdown failed")
+                    grace: Duration.milliseconds(shutdown_ms) !! panic("invalid shutdown duration")
+                    server.shutdown(grace) !! panic("shutdown failed")
                     stopped = true
                     print("shutdown=clean")
                 }
@@ -237,10 +237,10 @@ run: fn(args: WorkloadArgs) {
         }
     }
     if !stopped {
-        grace: Duration.milliseconds(shutdown_ms) ?? panic("invalid shutdown duration")
-        server.shutdown(grace) ?? panic("shutdown failed")
+        grace: Duration.milliseconds(shutdown_ms) !! panic("invalid shutdown duration")
+        server.shutdown(grace) !! panic("shutdown failed")
         print("shutdown=clean")
     }
-    serving.join() ?? panic("serve join failed")
+    serving.join() !! panic("serve join failed")
     print("requests={requests}")
 }

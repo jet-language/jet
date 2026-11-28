@@ -41,14 +41,14 @@ text_of: fn(value: Dyn?) -> String Never! {
     ""
 }
 
-json_text: fn(value: String) -> String Never! { json.to_string(Dyn.Text(value.copy())) ?? "\"\"" }
+json_text: fn(value: String) -> String Never! { json.to_string(Dyn.Text(value.copy())) !! "\"\"" }
 
 run: fn() {
     args: process.args()
     if args.len() != 4 -> fail("usage: BrowserRun.jet <jet> <Serve.jet> <build-dir> <expected>")
-    expected: files.read(args[3]) ?? fail("cannot read the expected output `{args[3]}`: {err}")
+    expected: files.read(args[3]) !! fail("cannot read the expected output `{args[3]}`: {err}")
     ^server: process.cmd([String]{args[0], "run", "--allow=Env,FS,IO,Net,Time", args[1], "--", "--port", "0", "--root", args[2]})
-        .stdout(.Capture).stderr(.Capture).spawn() ?? fail("cannot start the web server: {err}")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start the web server: {err}")
     ^port: ""
     loop line in server.stdout.lines() {
         words: line.trim().split(" ").to_list()
@@ -66,27 +66,27 @@ run: fn() {
     server.wait().drop("the server receipt is not reported")
     if outcome != "" -> fail(outcome)
     ^out: term.stdout()
-    out.write(expected) ?? fail("cannot write the output: {err}")
+    out.write(expected) !! fail("cannot write the output: {err}")
 }
 
 // Drive the page and compare; "" on a match, else the failure.
 drive: fn(url: String, expected: String) -[Exec, FS, IO, Net, Time, Time.Wait]> String Never! {
-    session: browser.launch("chromium") ?? return "Chromium did not launch: {err}"
-    bidi: session.protocol("bidi") ?? return "BiDi is unavailable: {err}"
-    tree: bidi.send("browsingContext.getTree", "{{\"maxDepth\":0}}") ?? return "browsingContext.getTree failed: {err}"
-    parsed: json.parse(tree) ?? return "browsingContext.getTree replied with bad JSON"
+    session: browser.launch("chromium") !! return "Chromium did not launch: {err}"
+    bidi: session.protocol("bidi") !! return "BiDi is unavailable: {err}"
+    tree: bidi.send("browsingContext.getTree", "{{\"maxDepth\":0}}") !! return "browsingContext.getTree failed: {err}"
+    parsed: json.parse(tree) !! return "browsingContext.getTree replied with bad JSON"
     contexts: field(parsed, "contexts") ?? return "browsingContext.getTree has no contexts"
     ^context: ""
     if contexts == .Array(items) && items.len() > 0 -> context = text_of(field(items[0], "context"))
     if context == "" -> return "Chromium has no top-level browsing context"
-    bidi.send("script.addPreloadScript", "{{\"functionDeclaration\":{json_text(C_HOOK)}}}") ?? return "the console hook was refused: {err}"
-    bidi.send("browsingContext.navigate", "{{\"context\":{json_text(context)},\"url\":{json_text(url)},\"wait\":\"complete\"}}") ?? return "navigation failed: {err}"
+    bidi.send("script.addPreloadScript", "{{\"functionDeclaration\":{json_text(C_HOOK)}}}") !! return "the console hook was refused: {err}"
+    bidi.send("browsingContext.navigate", "{{\"context\":{json_text(context)},\"url\":{json_text(url)},\"wait\":\"complete\"}}") !! return "navigation failed: {err}"
     want: expected.trim_end().replace("\r\n", "\n")
     ^logs: ""
     ^attempt: 0
     loop attempt < 400 {
-        reply: bidi.send("script.evaluate", "{{\"expression\":{json_text(C_LOGS)},\"target\":{{\"context\":{json_text(context)}}},\"awaitPromise\":false}}") ?? return "reading the console failed: {err}"
-        value: json.parse(reply) ?? return "script.evaluate replied with bad JSON"
+        reply: bidi.send("script.evaluate", "{{\"expression\":{json_text(C_LOGS)},\"target\":{{\"context\":{json_text(context)}}},\"awaitPromise\":false}}") !! return "reading the console failed: {err}"
+        value: json.parse(reply) !! return "script.evaluate replied with bad JSON"
         logs = text_of(field(field(value, "result") ?? Dyn.Null, "value"))
         if logs == want -> break
         time.sleep(50ms)

@@ -349,7 +349,7 @@ jet_cli_prove_replay_checks: fn(identity: JetCLIProveIdentity, members: [JetCLIP
         return Ok(JetCLIReplayRun{time_ms: jet_cli_replay_clock_ms(), identity: expected, site_id: site_id, rand_site_id: rand_site_id, io_site_id: io_site_id, net_site_id: net_site_id, sensitive: request.sensitive, roots: roots, replayed: None})
     }
     raw: replay ?? return Err(JetCLIProveStop{output: jet_cli_ice("prove replay checks ran without --capture or --replay")})
-    artifact: jet_cli_replay_input(root, raw, sites, expected, rand_site_id, io_site_id, net_site_id) ?? return Err(JetCLIProveStop{output: jet_cli_prove_refused(err, color, json)})
+    artifact: jet_cli_replay_input(root, raw, sites, expected, rand_site_id, io_site_id, net_site_id) !! return Err(JetCLIProveStop{output: jet_cli_prove_refused(err, color, json)})
     Ok(JetCLIReplayRun{time_ms: artifact.unix_ns /% 1000000, identity: expected, site_id: site_id, rand_site_id: rand_site_id, io_site_id: io_site_id, net_site_id: net_site_id, sensitive: artifact.sensitive, roots: artifact.roots, replayed: Val(artifact)})
 }
 
@@ -432,7 +432,7 @@ jet_cli_replay_consent: fn(identity: JetCLIProveIdentity, members: [JetCLIProveM
     hosts: if roots.contains("Net") -> "the hosts the program's HTTP requests name, decided as it runs" else -> "none"
     cli_term.eprint("jet prove --capture-sensitive stores raw values from this run in a file that is not encrypted:\n  Authorities: {roots.join(", ")}\n  Hosts: {hosts}\n  Byte limits: {JET_CLI_REPLAY_MAX_PAYLOAD} bytes per record, {JET_CLI_REPLAY_MAX_FRAMES} records, {JET_CLI_REPLAY_MAX_ARTIFACT} bytes per artifact\n  May disclose: {disclosed}paths, host names, panic text and run metadata\n  Destination: {destination} (mode 0600)\nType `{JET_CLI_REPLAY_CONSENT}` to record it:")
     input: cli_term.stdin()
-    answer: input.read_line() ?? ""
+    answer: input.read_line() !! ""
     if answer.removesuffix("\n").removesuffix("\r") == JET_CLI_REPLAY_CONSENT -> return None
     Val(jet_cli_replay_refusal("E3627", "replay capture refused sensitive data", "the consent phrase was not typed, so no raw Rand/IO/Net value is recorded", "run again and type `capture sensitive` exactly, or use safe `--capture` for Time-only roots"))
 }
@@ -583,7 +583,7 @@ jet_cli_replay_encode: fn(run: JetCLIReplayRun, reads: [JetCLIReplayRead], salt:
     ^rand_calls: 0
     ^io_calls: 0
     ^net_calls: 0
-    salt_bytes: replay_base64.decode_url(salt) ?? panic("the capture's privacy salt is base64url")
+    salt_bytes: replay_base64.decode_url(salt) !! panic("the capture's privacy salt is base64url")
     loop read in reads {
         if read.kind == JET_CLI_REPLAY_JOURNAL_RAND {
             payloads.push(
@@ -861,7 +861,7 @@ jet_cli_replay_cursor_bytes: fn(cursor: ^JetCLIReplayCursor) -> [U8] Never! {
 
 jet_cli_replay_cursor_text: fn(cursor: ^JetCLIReplayCursor) -> String Never! {
     bytes: jet_cli_replay_cursor_bytes(^cursor)
-    text: String.from_bytes(bytes) ?? {
+    text: String.from_bytes(bytes) !! {
         cursor.bad = true
         return ""
     }
@@ -1036,24 +1036,24 @@ jet_cli_replay_put_le: fn(out: ^[U8], value: Int, width: Int) Never! {
 // the indexed copy at `.jet/replays/<id>`.
 jet_cli_replay_capture_write: fn(identity: JetCLIProveIdentity, request: JetCLIProveCapture, run: JetCLIReplayRun, journal: JetCLIReplayJournal, status: Int) -> String JetCLIProveRefusal! {
     root: identity.authority_root
-    reads: jet_cli_replay_journal_reads(journal, run) ?? return Err(err)
-    salt: replay_random.token_urlsafe(32) ?? return Err(jet_cli_replay_unfinalized("the OS gave no randomness for the privacy salt"))
+    reads: jet_cli_replay_journal_reads(journal, run) !! return Err(err)
+    salt: replay_random.token_urlsafe(32) !! return Err(jet_cli_replay_unfinalized("the OS gave no randomness for the privacy salt"))
     bytes: jet_cli_replay_encode(run, reads, salt, status, [U8]{}, [String]{})
-    verified: jet_cli_replay_verify(bytes) ?? return Err(jet_cli_replay_capture_fault(err))
+    verified: jet_cli_replay_verify(bytes) !! return Err(jet_cli_replay_capture_fault(err))
     id: verified.artifact_id
     entry: jet_cli_replay_field_value(run.identity, "entry")
     name: if request.path == None -> "{jet_cli_replay_entry_stem(entry)}-{id.slice(0, 12)}.jetproof-replay" else -> "{id}.jetproof-replay"
-    jet_cli_replay_publish(root, [String]{".jet", "replays"}, name, bytes)?
+    jet_cli_replay_publish(root, [String]{".jet", "replays"}, name, bytes)!
     if request.path == .Val(path) {
         parts: path.split("/").to_list()
         folders: loop index in 0..<(parts.len() - 1) -> parts[index].copy()
-        jet_cli_replay_publish(root, folders, parts[parts.len() - 1], bytes)?
+        jet_cli_replay_publish(root, folders, parts[parts.len() - 1], bytes)!
     }
     indexed: ".jet/replays/{name}"
-    ^index: jet_cli_record_index_load(root) ?? return Err(jet_cli_replay_unfinalized(err.message))
+    ^index: jet_cli_record_index_load(root) !! return Err(jet_cli_replay_unfinalized(err.message))
     record: JetCLIRecordIdentity{target_inputs_sha256: identity.input_sha256, tool_version: JET_VERSION, engine: "jet-prove-v1"}
-    row: jet_cli_comparison_index_entry(index, record, "replay", id, indexed, bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, false) ?? return Err(jet_cli_replay_unfinalized(err.message))
-    jet_cli_record_index_publish_and_store(^index, root, row) ?? return Err(jet_cli_replay_unfinalized(err.message))
+    row: jet_cli_comparison_index_entry(index, record, "replay", id, indexed, bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, false) !! return Err(jet_cli_replay_unfinalized(err.message))
+    jet_cli_record_index_publish_and_store(^index, root, row) !! return Err(jet_cli_replay_unfinalized(err.message))
     Ok(indexed)
 }
 
@@ -1079,7 +1079,7 @@ jet_cli_replay_record_begin: fn(file: String, files: [String], name: String, pro
     if jet_cli_replay_name_problem(name) == .Val(problem) {
         return Err(JetCLIProveRefusal{code: "E2104", what: "invalid replay name", why: problem, fix: "write `--record=NAME` with letters, digits, `-`, or `_`", exit_code: JET_DRIVER_EXIT_USAGE})
     }
-    source: jet_cli_replay_source_identity(file, files) ?? return Err(err)
+    source: jet_cli_replay_source_identity(file, files) !! return Err(err)
     members: source.members.move()
     base: source.identity.move()
     selected: if profile == "" -> base.profile else -> profile
@@ -1125,13 +1125,13 @@ jet_cli_replay_record_begin: fn(file: String, files: [String], name: String, pro
 // directory.
 jet_cli_replay_source_identity: fn(file: String, files: [String]) -> {identity: JetCLIProveIdentity, members: [JetCLIProveMember]} JetCLIProveRefusal! {
     target: JetCLIProveTarget{kind: "file", root: file, members: [String]{file}}
-    members: jet_cli_prove_members(target) ?? return Err(err)
+    members: jet_cli_prove_members(target) !! return Err(err)
     ^authorized: [String]{}
     loop path in files {
-        authorized.push(cli_files.realpath(path) ?? return Err(jet_cli_prove_target_refusal("couldn't resolve recorded input `{path}`: {jet_cli_io_error_text(err)}")))
+        authorized.push(cli_files.realpath(path) !! return Err(jet_cli_prove_target_refusal("couldn't resolve recorded input `{path}`: {jet_cli_io_error_text(err)}")))
     }
     group: JetCLIProveGroup{entry: 0, diagnostics: [Diagnostic]{}, files: authorized, has_tests: true, sites: [JetCLIProveTestSite]{}, floor: None}
-    identity: jet_cli_prove_identity(target, members, [JetCLIProveGroup]{group}, rooted: true) ?? return Err(err)
+    identity: jet_cli_prove_identity(target, members, [JetCLIProveGroup]{group}, rooted: true) !! return Err(err)
     Ok({identity: identity, members: members})
 }
 
@@ -1146,15 +1146,15 @@ jet_cli_replay_record_path: fn(name: String) -> String Never! {
 // record index update's is.
 jet_cli_replay_record_finish: fn(record: JetCLIReplayRecord, status: Int, sync: [U8], args: [String]) -> String JetCLIProveRefusal! {
     root: record.identity.authority_root
-    salt: replay_random.token_urlsafe(32) ?? return Err(jet_cli_replay_unfinalized("the OS gave no randomness for the privacy salt"))
+    salt: replay_random.token_urlsafe(32) !! return Err(jet_cli_replay_unfinalized("the OS gave no randomness for the privacy salt"))
     bytes: jet_cli_replay_encode(record.run, [JetCLIReplayRead]{}, salt, status, sync, args)
-    verified: jet_cli_replay_verify(bytes) ?? return Err(jet_cli_replay_capture_fault(err))
-    jet_cli_replay_publish(root, [String]{".jet", "replays"}, "{record.name}.jetproof-replay", bytes) ?? return Err(err)
+    verified: jet_cli_replay_verify(bytes) !! return Err(jet_cli_replay_capture_fault(err))
+    jet_cli_replay_publish(root, [String]{".jet", "replays"}, "{record.name}.jetproof-replay", bytes) !! return Err(err)
     path: jet_cli_replay_record_path(record.name)
-    ^index: jet_cli_record_index_load(root) ?? return Err(jet_cli_replay_record_index_failed(err.message))
+    ^index: jet_cli_record_index_load(root) !! return Err(jet_cli_replay_record_index_failed(err.message))
     identity: JetCLIRecordIdentity{target_inputs_sha256: record.identity.input_sha256, tool_version: JET_VERSION, engine: "jet-prove-v1"}
-    row: jet_cli_comparison_index_entry(index, identity, "replay", verified.artifact_id, path, bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, true) ?? return Err(jet_cli_replay_record_index_failed(err.message))
-    jet_cli_record_index_publish_and_store(^index, root, row) ?? return Err(jet_cli_replay_record_index_failed(err.message))
+    row: jet_cli_comparison_index_entry(index, identity, "replay", verified.artifact_id, path, bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, true) !! return Err(jet_cli_replay_record_index_failed(err.message))
+    jet_cli_record_index_publish_and_store(^index, root, row) !! return Err(jet_cli_replay_record_index_failed(err.message))
     Ok(path)
 }
 
@@ -1169,7 +1169,7 @@ jet_cli_replay_record_run: fn(record: JetCLIReplayRecord, status: Int, sync: [U8
     if sync.len() == 0 {
         return Err(jet_cli_replay_unfinalized("the program ended (status {code}) without writing its sync-order log"))
     }
-    jet_cli_replay_record_finish(record, code, sync, args)?
+    jet_cli_replay_record_finish(record, code, sync, args)!
 }
 
 jet_cli_replay_record_index_failed: fn(why: String) -> JetCLIProveRefusal Never! {
@@ -1196,7 +1196,7 @@ jet_cli_replay_journal_open: fn(run: JetCLIReplayRun, folder: String) -> JetCLIR
         }
     }
     path: jet_cli_rooted_join(folder, "records.bin")
-    cli_files.write_bytes(path, records) ?? return Err(jet_cli_prove_evidence_refusal("couldn't write the replay records: {jet_cli_io_error_text(err)}"))
+    cli_files.write_bytes(path, records) !! return Err(jet_cli_prove_evidence_refusal("couldn't write the replay records: {jet_cli_io_error_text(err)}"))
     Ok(JetCLIReplayJournal{capture: "", records: path, trace: jet_cli_rooted_join(folder, "trace.bin")})
 }
 
@@ -1208,7 +1208,7 @@ jet_cli_replay_journal_open: fn(run: JetCLIReplayRun, folder: String) -> JetCLIR
 jet_cli_replay_journal_reads: fn(journal: JetCLIReplayJournal, run: JetCLIReplayRun) -> [JetCLIReplayRead] JetCLIProveRefusal! {
     ^reads: [JetCLIReplayRead]{}
     if journal.capture == "" || !cli_files.exists(journal.capture) -> return Ok(reads)
-    bytes: cli_files.read_bytes(journal.capture) ?? return Err(jet_cli_replay_unfinalized("couldn't read the capture journal: {jet_cli_io_error_text(err)}"))
+    bytes: cli_files.read_bytes(journal.capture) !! return Err(jet_cli_replay_unfinalized("couldn't read the capture journal: {jet_cli_io_error_text(err)}"))
     ^at: 0
     // The TimeWall frame, then one frame per Rand read, per stdin read an
     // IORead frame and its IOChunk frames or IOEnd frame, and per HTTP hop
@@ -1291,7 +1291,7 @@ jet_cli_replay_journal_u64: fn(bytes: [U8], at: Int) -> Int Never! {
 // none: the rerun then reads end of input, which its own record shows.
 jet_cli_replay_journal_stdin: fn(path: String) -> [U8] Never! {
     ^typed: [U8]{}
-    bytes: cli_files.read_bytes(path) ?? return typed
+    bytes: cli_files.read_bytes(path) !! return typed
     ^at: 0
     loop at + JET_CLI_REPLAY_JOURNAL_HEAD <= bytes.len() {
         kind: Int{bytes[at]}
@@ -1312,7 +1312,7 @@ jet_cli_replay_journal_stdin: fn(path: String) -> [U8] Never! {
 // recorded NetRequest field for field.
 jet_cli_replay_journal_divergence: fn(journal: JetCLIReplayJournal, artifact: JetCLIReplayArtifact) -> JetCLIProveRefusal? {
     if journal.records == "" -> return None
-    trace: if cli_files.exists(journal.trace) -> cli_files.read_bytes(journal.trace) ?? [U8]{} else -> [U8]{}
+    trace: if cli_files.exists(journal.trace) -> cli_files.read_bytes(journal.trace) !! [U8]{} else -> [U8]{}
     ^served: 0
     ^hops: 0
     ^at: 0
@@ -1358,7 +1358,7 @@ jet_cli_replay_net_divergence: fn(request: [U8], artifact: JetCLIReplayArtifact,
     if cursor.bad || cursor.at != request.len() {
         return Val(jet_cli_replay_diverged("HTTP request {index + 1} of the replayed run reached the trace malformed"))
     }
-    parsed: jet_cli_replay_json(seen.payload, "NetRequest payload") ?? return Val(jet_cli_replay_diverged("the recorded HTTP request {index + 1} is not valid JSON"))
+    parsed: jet_cli_replay_json(seen.payload, "NetRequest payload") !! return Val(jet_cli_replay_diverged("the recorded HTTP request {index + 1} is not valid JSON"))
     recorded: if parsed == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> [CanonicalJSONField]{}
@@ -1392,8 +1392,8 @@ jet_cli_replay_capture_fault: fn(fault: JetCLIReplayFault) -> JetCLIProveRefusal
 // Publishes `bytes` as `name` in the real folders `parts` below `root`,
 // through a mode-0600 temporary, never replacing different bytes.
 jet_cli_replay_publish: fn(root: String, parts: [String], name: String, bytes: [U8]) JetCLIProveRefusal! {
-    held: JetCLIRootedDirectory.open(root, parts, true) ?? return Err(jet_cli_replay_unfinalized(err.message))
-    _: held.publish_immutable(name, bytes, Val(0o600), JET_CLI_REPLAY_MAX_ARTIFACT) ?? return Err(jet_cli_replay_unfinalized(err.message))
+    held: JetCLIRootedDirectory.open(root, parts, true) !! return Err(jet_cli_replay_unfinalized(err.message))
+    _: held.publish_immutable(name, bytes, Val(0o600), JET_CLI_REPLAY_MAX_ARTIFACT) !! return Err(jet_cli_replay_unfinalized(err.message))
 }
 
 jet_cli_replay_unfinalized: fn(why: String) -> JetCLIProveRefusal Never! {
@@ -1411,7 +1411,7 @@ jet_cli_replay_entry_stem: fn(entry: String) -> String Never! {
         out.push(if retain -> byte else -> U8{95})
     }
     if out.len() == 0 -> return "replay"
-    String.from_bytes(out) ?? "replay"
+    String.from_bytes(out) !! "replay"
 }
 
 // --- capture -----------------------------------------------------------------
@@ -1507,7 +1507,7 @@ jet_cli_replay_unmodeled: fn(operation: String, why: String, fix: String) -> Jet
 // identity (E3621), before any value could be injected; the target preflight
 // runs first when there is no artifact to read.
 jet_cli_replay_input: fn(root: String, raw: String, sites: [JetCLIReplaySite], expected: [CanonicalJSONField], rand_site_id: String, io_site_id: String, net_site_id: String) -> JetCLIReplayArtifact JetCLIProveRefusal! {
-    index: jet_cli_record_index_load(root) ?? return Err(jet_cli_replay_refusal("E2105", "could not load the replay record index", err.message, "repair or remove the project's `.jet/records` index, then run the command again"))
+    index: jet_cli_record_index_load(root) !! return Err(jet_cli_replay_refusal("E2105", "could not load the replay record index", err.message, "repair or remove the project's `.jet/records` index, then run the command again"))
     found: jet_cli_record_index_find(index, "replay", raw, true)
     if found == None {
         if jet_cli_replay_input_problem(raw) == .Val(problem) {
@@ -1521,7 +1521,7 @@ jet_cli_replay_input: fn(root: String, raw: String, sites: [JetCLIReplaySite], e
             return Err(refusal)
         }
     }
-    artifact: jet_cli_replay_verify_file(root, relative, raw) ?? return Err(jet_cli_replay_fault_refusal(err))
+    artifact: jet_cli_replay_verify_file(root, relative, raw) !! return Err(jet_cli_replay_fault_refusal(err))
     if jet_cli_replay_identity_change(artifact.identity, expected) == .Val(key) {
         return Err(jet_cli_replay_refusal("E3621", "replay semantic identity does not match", "the recorded `{key}` differs from the current target's", "replay the exact recorded revision, or recapture this one"))
     }
@@ -1644,7 +1644,7 @@ jet_cli_replay_verify_file: fn(root: String, relative: String, shown: String) ->
     loop index in 0..<(parts.len() - 1) {
         current = jet_cli_entry_join(current, parts[index])
         parent = if parent == "" -> parts[index].copy() else -> "{parent}/{parts[index]}"
-        stat: cli_files.stat(current) ?? return Err(jet_cli_replay_corrupt("could not inspect replay artifact parent `{parent}`: {jet_cli_io_error_text(err)}"))
+        stat: cli_files.stat(current) !! return Err(jet_cli_replay_corrupt("could not inspect replay artifact parent `{parent}`: {jet_cli_io_error_text(err)}"))
         if stat.is_symlink {
             return Err(jet_cli_replay_corrupt("replay artifact parent `{parent}` is a symlink"))
         }
@@ -1653,18 +1653,18 @@ jet_cli_replay_verify_file: fn(root: String, relative: String, shown: String) ->
         }
     }
     path: jet_cli_entry_join(root, relative)
-    stat: cli_files.stat(path) ?? return Err(jet_cli_replay_corrupt("could not inspect `{shown}`: {jet_cli_io_error_text(err)}"))
+    stat: cli_files.stat(path) !! return Err(jet_cli_replay_corrupt("could not inspect `{shown}`: {jet_cli_io_error_text(err)}"))
     if stat.is_symlink || !stat.is_file {
         return Err(jet_cli_replay_corrupt("replay artifact `{shown}` is not a regular file"))
     }
     if stat.size > JET_CLI_REPLAY_MAX_ARTIFACT {
         return Err(jet_cli_replay_limit("replay artifact exceeds the {JET_CLI_REPLAY_MAX_ARTIFACT}-byte limit"))
     }
-    bytes: cli_files.read_bytes(path) ?? return Err(jet_cli_replay_corrupt("could not read `{shown}`: {jet_cli_io_error_text(err)}"))
+    bytes: cli_files.read_bytes(path) !! return Err(jet_cli_replay_corrupt("could not read `{shown}`: {jet_cli_io_error_text(err)}"))
     if bytes.len() > JET_CLI_REPLAY_MAX_ARTIFACT {
         return Err(jet_cli_replay_limit("replay artifact exceeds the {JET_CLI_REPLAY_MAX_ARTIFACT}-byte limit"))
     }
-    jet_cli_replay_verify(bytes)?
+    jet_cli_replay_verify(bytes)!
 }
 
 // The v1 wire format: `JREPLAY\0`, u16 major and minor, u32 header length,
@@ -1695,15 +1695,15 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
         return Err(jet_cli_replay_corrupt("footer hash mismatch"))
     }
     header: bytes.slice(16, header_end)
-    _: String.from_bytes(header) ?? return Err(jet_cli_replay_corrupt("header is not UTF-8"))
-    root: jet_cli_replay_json(header, "header")?
+    _: String.from_bytes(header) !! return Err(jet_cli_replay_corrupt("header is not UTF-8"))
+    root: jet_cli_replay_json(header, "header")!
     fields: if root == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("header must be a JSON object"))
         }
     }
-    ^artifact: jet_cli_replay_header(fields)?
+    ^artifact: jet_cli_replay_header(fields)!
     ^at: header_end
     ^frames: 0
     ^payload_bytes: 0
@@ -1744,7 +1744,7 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
             return Err(jet_cli_replay_corrupt("replay frame ordering or kind is invalid"))
         }
         payload: bytes.slice(at + 15, payload_end)
-        _: String.from_bytes(payload) ?? return Err(jet_cli_replay_corrupt("replay frame payload is not UTF-8"))
+        _: String.from_bytes(payload) !! return Err(jet_cli_replay_corrupt("replay frame payload is not UTF-8"))
         // An open read that delivered chunks ends at the first frame that is
         // not its next chunk; one with none needs its first chunk or IOEnd.
         if open != None && kind != JET_CLI_REPLAY_KIND_IO_CHUNK {
@@ -1771,13 +1771,13 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
         if {
             kind == JET_CLI_REPLAY_KIND_TIME -> {
                 time_frames += 1
-                artifact.unix_ns = jet_cli_replay_time_payload(payload)?
+                artifact.unix_ns = jet_cli_replay_time_payload(payload)!
             }
             kind == JET_CLI_REPLAY_KIND_RAND -> {
                 if !artifact.roots.contains("Rand") {
                     return Err(jet_cli_replay_corrupt("a RandBits frame needs the capture root `Rand`"))
                 }
-                drawn: jet_cli_replay_rand_payload(payload, rand_calls)?
+                drawn: jet_cli_replay_rand_payload(payload, rand_calls)!
                 artifact.reads.push(drawn)
                 rand_calls += 1
             }
@@ -1785,7 +1785,7 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if !artifact.roots.contains("IO") {
                     return Err(jet_cli_replay_corrupt("an IORead frame needs the capture root `IO`"))
                 }
-                started: jet_cli_replay_io_read_payload(payload, io_calls, frames)?
+                started: jet_cli_replay_io_read_payload(payload, io_calls, frames)!
                 open = Val(started)
                 stream = frames
                 chunks = 0
@@ -1793,13 +1793,13 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
             }
             kind == JET_CLI_REPLAY_KIND_IO_CHUNK -> {
                 read: open ?? return Err(jet_cli_replay_corrupt("an IOChunk frame has no open IORead"))
-                grown: jet_cli_replay_io_chunk_payload(payload, read, stream, chunks)?
+                grown: jet_cli_replay_io_chunk_payload(payload, read, stream, chunks)!
                 open = Val(grown)
                 chunks += 1
             }
             kind == JET_CLI_REPLAY_KIND_IO_END -> {
                 read: open ?? return Err(jet_cli_replay_corrupt("an IOEnd frame has no open IORead"))
-                ended: jet_cli_replay_io_end_payload(payload, read, stream)?
+                ended: jet_cli_replay_io_end_payload(payload, read, stream)!
                 artifact.reads.push(ended)
                 open = None
             }
@@ -1807,7 +1807,7 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if !artifact.roots.contains("Net") {
                     return Err(jet_cli_replay_corrupt("a NetRequest frame needs the capture root `Net`"))
                 }
-                site: jet_cli_replay_net_request_payload(payload, net_calls, frames)?
+                site: jet_cli_replay_net_request_payload(payload, net_calls, frames)!
                 artifact.requests.push(JetCLIReplayNetSeen{request_id: frames, payload: payload.copy()})
                 net = Val(JetCLIReplayNetOpen{request_id: frames, site_id: site, resolved: false, answered: false, chunks: 0, stream: [U8]{}})
                 net_calls += 1
@@ -1817,7 +1817,7 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if hop.resolved || hop.answered || hop.chunks > 0 {
                     return Err(jet_cli_replay_corrupt("a NetDns frame must come right after its NetRequest"))
                 }
-                jet_cli_replay_net_dns_payload(payload, hop.request_id)?
+                jet_cli_replay_net_dns_payload(payload, hop.request_id)!
                 hop.resolved = true
                 net = Val(hop)
             }
@@ -1826,7 +1826,7 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if !hop.resolved || hop.answered || hop.chunks > 0 {
                     return Err(jet_cli_replay_corrupt("a NetResponse frame must follow its NetDns frame, before any NetChunk"))
                 }
-                jet_cli_replay_net_response_payload(payload, hop.request_id)?
+                jet_cli_replay_net_response_payload(payload, hop.request_id)!
                 hop.answered = true
                 net = Val(hop)
             }
@@ -1835,29 +1835,29 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
                 if !hop.resolved {
                     return Err(jet_cli_replay_corrupt("a NetChunk frame must follow its NetDns frame"))
                 }
-                bytes_read: jet_cli_replay_net_chunk_payload(payload, hop.request_id, hop.chunks)?
+                bytes_read: jet_cli_replay_net_chunk_payload(payload, hop.request_id, hop.chunks)!
                 hop.stream.extend(bytes_read)
                 hop.chunks += 1
                 net = Val(hop)
             }
             kind == JET_CLI_REPLAY_KIND_NET_END -> {
                 hop: net ?? return Err(jet_cli_replay_corrupt("a NetEnd frame has no open NetRequest"))
-                ended: jet_cli_replay_net_end_payload(payload, hop)?
+                ended: jet_cli_replay_net_end_payload(payload, hop)!
                 artifact.reads.push(ended)
                 net = None
             }
             kind == JET_CLI_REPLAY_KIND_SYNC -> {
-                artifact.sync.extend(jet_cli_replay_sync_payload(payload, sync_chunks)?)
+                artifact.sync.extend(jet_cli_replay_sync_payload(payload, sync_chunks)!)
                 sync_chunks += 1
             }
             kind == JET_CLI_REPLAY_KIND_ARGS -> {
                 if args_frames > 0 {
                     return Err(jet_cli_replay_corrupt("a replay holds at most one RunArgs frame"))
                 }
-                artifact.args = jet_cli_replay_args_payload(payload)?
+                artifact.args = jet_cli_replay_args_payload(payload)!
                 args_frames += 1
             }
-            else -> { jet_cli_replay_act_payload(payload)? }
+            else -> { jet_cli_replay_act_payload(payload)! }
         }
         frames += 1
         payload_bytes += length
@@ -1901,38 +1901,38 @@ jet_cli_replay_verify: fn(bytes: [U8]) -> JetCLIReplayArtifact JetCLIReplayFault
 // The header fields every v1 artifact carries, as the artifact they describe
 // (its Time value comes from its frame).
 jet_cli_replay_header: fn(fields: [CanonicalJSONField]) -> JetCLIReplayArtifact JetCLIReplayFault! {
-    jet_cli_replay_keys(fields, "header", [String]{"artifact_id", "capture", "identity", "limits", "privacy_salt", "producer", "run", "schema", "version"}, [String]{"extensions"}, "E3620")?
-    version: jet_cli_replay_object(fields, "version", "header")?
-    jet_cli_replay_keys(version, "header version", [String]{"major", "minor"}, [String]{}, "E3620")?
+    jet_cli_replay_keys(fields, "header", [String]{"artifact_id", "capture", "identity", "limits", "privacy_salt", "producer", "run", "schema", "version"}, [String]{"extensions"}, "E3620")!
+    version: jet_cli_replay_object(fields, "version", "header")!
+    jet_cli_replay_keys(version, "header version", [String]{"major", "minor"}, [String]{}, "E3620")!
     if !jet_cli_replay_integer_is(version, "major", "1") || !jet_cli_replay_integer_is(version, "minor", "0") {
         return Err(jet_cli_replay_unsupported("header version disagrees with the replay prefix 1.0"))
     }
-    schema: jet_cli_replay_text(fields, "schema", "header")?
+    schema: jet_cli_replay_text(fields, "schema", "header")!
     if schema != "jet.replay" -> return Err(jet_cli_replay_corrupt("unexpected schema `{schema}`"))
-    artifact_id: jet_cli_replay_text(fields, "artifact_id", "header")?
+    artifact_id: jet_cli_replay_text(fields, "artifact_id", "header")!
     if !jet_cli_replay_lower_hex(artifact_id, 24) {
         return Err(jet_cli_replay_corrupt("header artifact_id is not 24 lowercase hex digits"))
     }
-    producer: jet_cli_replay_text(fields, "producer", "header")?
+    producer: jet_cli_replay_text(fields, "producer", "header")!
     if producer != "jet-prove" {
         return Err(jet_cli_replay_corrupt("header producer `{producer}` is not jet-prove"))
     }
-    salt: jet_cli_replay_text(fields, "privacy_salt", "header")?
+    salt: jet_cli_replay_text(fields, "privacy_salt", "header")!
     if !jet_cli_replay_salt(salt) {
         return Err(jet_cli_replay_corrupt("header privacy_salt is not 32 bytes of unpadded base64url"))
     }
     if jet_cli_replay_has(fields, "extensions") && !jet_cli_replay_is_kind(fields, "extensions", "object") {
         return Err(jet_cli_replay_corrupt("header `extensions` must be an object"))
     }
-    identity: jet_cli_replay_object(fields, "identity", "header")?
-    jet_cli_replay_identity(identity)?
-    capture: jet_cli_replay_object(fields, "capture", "header")?
-    jet_cli_replay_keys(capture, "header capture", [String]{"mode", "roots"}, [String]{}, "E3620")?
-    mode: jet_cli_replay_text(capture, "mode", "header capture")?
+    identity: jet_cli_replay_object(fields, "identity", "header")!
+    jet_cli_replay_identity(identity)!
+    capture: jet_cli_replay_object(fields, "capture", "header")!
+    jet_cli_replay_keys(capture, "header capture", [String]{"mode", "roots"}, [String]{}, "E3620")!
+    mode: jet_cli_replay_text(capture, "mode", "header capture")!
     if mode != "safe" && mode != "sensitive" {
         return Err(jet_cli_replay_corrupt("header capture mode `{mode}` is invalid"))
     }
-    roots: jet_cli_replay_roots(capture)?
+    roots: jet_cli_replay_roots(capture)!
     if mode == "safe" && (roots.len() != 1 || roots[0] != "Time") {
         return Err(jet_cli_replay_corrupt("safe capture roots must be exactly `Time`"))
     }
@@ -1951,15 +1951,15 @@ jet_cli_replay_header: fn(fields: [CanonicalJSONField]) -> JetCLIReplayArtifact 
             return Err(jet_cli_replay_corrupt("sensitive capture roots must include `Time`"))
         }
     }
-    limits: jet_cli_replay_object(fields, "limits", "header")?
-    jet_cli_replay_keys(limits, "header limits", [String]{"frames", "payload_bytes"}, [String]{}, "E3620")?
+    limits: jet_cli_replay_object(fields, "limits", "header")!
+    jet_cli_replay_keys(limits, "header limits", [String]{"frames", "payload_bytes"}, [String]{}, "E3620")!
     if !jet_cli_replay_integer_is(limits, "frames", "{JET_CLI_REPLAY_MAX_FRAMES}") || !jet_cli_replay_integer_is(limits, "payload_bytes", "{JET_CLI_REPLAY_MAX_ARTIFACT}") {
         return Err(jet_cli_replay_corrupt("header limits are not the v1 bounds"))
     }
-    run: jet_cli_replay_object(fields, "run", "header")?
-    jet_cli_replay_keys(run, "header run", [String]{"outcome", "status"}, [String]{}, "E3620")?
-    outcome: jet_cli_replay_text(run, "outcome", "header run")?
-    status: Int.parse(jet_cli_replay_integer(run, "status") ?? "-1") ?? -1
+    run: jet_cli_replay_object(fields, "run", "header")!
+    jet_cli_replay_keys(run, "header run", [String]{"outcome", "status"}, [String]{}, "E3620")!
+    outcome: jet_cli_replay_text(run, "outcome", "header run")!
+    status: Int.parse(jet_cli_replay_integer(run, "status") ?? "-1") !! -1
     if outcome != "exit" && outcome != "panic" {
         return Err(jet_cli_replay_corrupt("header run outcome `{outcome}` is invalid"))
     }
@@ -1969,52 +1969,52 @@ jet_cli_replay_header: fn(fields: [CanonicalJSONField]) -> JetCLIReplayArtifact 
     if (outcome == "panic") != (status == JET_CLI_EXIT_RUNTIME_STOP) {
         return Err(jet_cli_replay_corrupt("header run outcome and status disagree"))
     }
-    salt_bytes: replay_base64.decode_url(salt) ?? return Err(jet_cli_replay_corrupt("header privacy_salt is not 32 bytes of unpadded base64url"))
+    salt_bytes: replay_base64.decode_url(salt) !! return Err(jet_cli_replay_corrupt("header privacy_salt is not 32 bytes of unpadded base64url"))
     Ok(JetCLIReplayArtifact{artifact_id: artifact_id, identity: identity, sensitive: mode == "sensitive", roots: roots, salt: salt_bytes, unix_ns: 0, reads: [JetCLIReplayRead]{}, requests: [JetCLIReplayNetSeen]{}, status: status})
 }
 
 // The target identity a replay is bound to.
 jet_cli_replay_identity: fn(identity: [CanonicalJSONField]) JetCLIReplayFault! {
-    jet_cli_replay_keys(identity, "header identity", JET_CLI_REPLAY_IDENTITY_KEYS, [String]{}, "E3620")?
+    jet_cli_replay_keys(identity, "header identity", JET_CLI_REPLAY_IDENTITY_KEYS, [String]{}, "E3620")!
     loop key in
         ([String]{"build_digest", "lock_digest", "optimized_mir_hash", "semantic_mir_hash", "source_digest", "time_site_id"}) {
-        value: jet_cli_replay_text(identity, key, "header identity")?
+        value: jet_cli_replay_text(identity, key, "header identity")!
         if !jet_cli_replay_lower_hex(value, 64) {
             return Err(jet_cli_replay_corrupt("header identity `{key}` is not lowercase SHA-256 hex"))
         }
     }
     loop key in ([String]{"abi", "core_abi", "mir_schema", "profile", "target_triple"}) {
-        value: jet_cli_replay_text(identity, key, "header identity")?
+        value: jet_cli_replay_text(identity, key, "header identity")!
         if value == "" -> return Err(jet_cli_replay_corrupt("header identity `{key}` is empty"))
     }
-    entry: jet_cli_replay_text(identity, "entry", "header identity")?
+    entry: jet_cli_replay_text(identity, "entry", "header identity")!
     if jet_cli_replay_entry_problem(entry) {
         return Err(jet_cli_replay_corrupt("header identity `entry` is not a project-relative path"))
     }
-    adapter: jet_cli_replay_text(identity, "execution_adapter", "header identity")?
+    adapter: jet_cli_replay_text(identity, "execution_adapter", "header identity")!
     if adapter != JET_CLI_REPLAY_ADAPTER {
         return Err(jet_cli_replay_unsupported("execution adapter `{adapter}` is not supported by this reader"))
     }
-    mir_schema: jet_cli_replay_text(identity, "mir_schema", "header identity")?
+    mir_schema: jet_cli_replay_text(identity, "mir_schema", "header identity")!
     if mir_schema != JET_CLI_REPLAY_ADAPTER {
         return Err(jet_cli_replay_unsupported("MIR schema `{mir_schema}` is not supported by this reader"))
     }
-    mir: jet_cli_replay_text(identity, "mir_identity", "header identity")?
-    value: jet_cli_replay_json(mir.bytes(), "mir_identity")?
+    mir: jet_cli_replay_text(identity, "mir_identity", "header identity")!
+    value: jet_cli_replay_json(mir.bytes(), "mir_identity")!
     fields: if value == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("mir_identity must be a JSON object"))
         }
     }
-    jet_cli_replay_keys(fields, "mir_identity", JET_CLI_REPLAY_MIR_KEYS, [String]{}, "E3622")?
+    jet_cli_replay_keys(fields, "mir_identity", JET_CLI_REPLAY_MIR_KEYS, [String]{}, "E3622")!
     loop key in ([String]{"identity_digest", "optimized_hash", "semantic_hash"}) {
-        hash: jet_cli_replay_text(fields, key, "mir_identity")?
+        hash: jet_cli_replay_text(fields, key, "mir_identity")!
         if !jet_cli_replay_lower_hex(hash, 64) {
             return Err(jet_cli_replay_corrupt("mir_identity `{key}` is not lowercase SHA-256 hex"))
         }
     }
-    schema: jet_cli_replay_text(fields, "schema", "mir_identity")?
+    schema: jet_cli_replay_text(fields, "schema", "mir_identity")!
     if schema != JET_CLI_REPLAY_ADAPTER {
         return Err(jet_cli_replay_unsupported("mir_identity schema `{schema}` is not supported by this reader"))
     }
@@ -2037,28 +2037,28 @@ jet_cli_replay_entry_problem: fn(entry: String) -> Bool Never! {
 // A TimeWall record: `{call_id, site_id, unix_ns}` with `unix_ns` a tagged
 // 64-bit integer. Returns the recorded nanoseconds.
 jet_cli_replay_time_payload: fn(payload: [U8]) -> Int JetCLIReplayFault! {
-    value: jet_cli_replay_json(payload, "Time payload")?
+    value: jet_cli_replay_json(payload, "Time payload")!
     fields: if value == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("Time payload must be an object"))
         }
     }
-    jet_cli_replay_keys(fields, "Time payload", [String]{"call_id", "site_id", "unix_ns"}, [String]{}, "E3622")?
+    jet_cli_replay_keys(fields, "Time payload", [String]{"call_id", "site_id", "unix_ns"}, [String]{}, "E3622")!
     if !jet_cli_replay_integer_is(fields, "call_id", "0") {
         return Err(jet_cli_replay_corrupt("Time payload call_id is invalid"))
     }
-    site: jet_cli_replay_text(fields, "site_id", "Time payload")?
+    site: jet_cli_replay_text(fields, "site_id", "Time payload")!
     if !jet_cli_replay_lower_hex(site, 64) || site == "0".repeat(64) {
         return Err(jet_cli_replay_corrupt("Time payload site_id is invalid"))
     }
-    unix_ns: jet_cli_replay_object(fields, "unix_ns", "Time payload")?
-    jet_cli_replay_keys(unix_ns, "Time payload unix_ns", [String]{"bits", "t", "v"}, [String]{}, "E3622")?
-    shape: jet_cli_replay_text(unix_ns, "t", "Time payload unix_ns")?
+    unix_ns: jet_cli_replay_object(fields, "unix_ns", "Time payload")!
+    jet_cli_replay_keys(unix_ns, "Time payload unix_ns", [String]{"bits", "t", "v"}, [String]{}, "E3622")!
+    shape: jet_cli_replay_text(unix_ns, "t", "Time payload unix_ns")!
     if !jet_cli_replay_integer_is(unix_ns, "bits", "64") || shape != "int" {
         return Err(jet_cli_replay_corrupt("Time payload unix_ns type is invalid"))
     }
-    number: jet_cli_replay_text(unix_ns, "v", "Time payload unix_ns")?
+    number: jet_cli_replay_text(unix_ns, "v", "Time payload unix_ns")!
     if !jet_cli_replay_canonical_u64(number) {
         return Err(jet_cli_replay_corrupt("Time payload unix_ns value is invalid"))
     }
@@ -2072,7 +2072,7 @@ jet_cli_replay_time_payload: fn(payload: [U8]) -> Int JetCLIReplayFault! {
 // other text is decimal. None above the signed 64-bit range.
 jet_cli_replay_u64_value: fn(text: String) -> Int? Never! {
     if text.len() != 16 || (jet_cli_replay_digits(text) && !text.starts_with("0")) {
-        decimal: Int.parse(text) ?? return None
+        decimal: Int.parse(text) !! return None
         return Val(decimal)
     }
     ^value: 0
@@ -2106,13 +2106,13 @@ jet_cli_replay_u64_text: fn(value: Int) -> String Never! {
 // times their count, and `call_id` the record's place among the Rand reads.
 jet_cli_replay_rand_payload: fn(payload: [U8], call: Int) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "Rand payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bits", "call_id", "requested_bits", "site_id"})?
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bits", "call_id", "requested_bits", "site_id"})!
     if !jet_cli_replay_integer_is(fields, "call_id", "{call}") {
         return Err(jet_cli_replay_corrupt("Rand payload call_id is out of order"))
     }
-    site: jet_cli_replay_payload_site(fields, what)?
-    bytes: jet_cli_replay_payload_bytes(fields, "bits", what)?
-    count: jet_cli_replay_payload_uint(fields, "requested_bits", what)?
+    site: jet_cli_replay_payload_site(fields, what)!
+    bytes: jet_cli_replay_payload_bytes(fields, "bits", what)!
+    count: jet_cli_replay_payload_uint(fields, "requested_bits", what)!
     if count != bytes.len() * 8 {
         return Err(jet_cli_replay_corrupt("Rand payload requested_bits disagrees with its bits"))
     }
@@ -2124,13 +2124,13 @@ jet_cli_replay_rand_payload: fn(payload: [U8], call: Int) -> JetCLIReplayRead Je
 // own frame sequence. Returns the read, which the next records complete.
 jet_cli_replay_io_read_payload: fn(payload: [U8], call: Int, sequence: Int) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "IORead payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"call_id", "requested_bytes", "site_id", "stream_id"})?
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"call_id", "requested_bytes", "site_id", "stream_id"})!
     if !jet_cli_replay_integer_is(fields, "call_id", "{call}") {
         return Err(jet_cli_replay_corrupt("IORead payload call_id is out of order"))
     }
-    site: jet_cli_replay_payload_site(fields, what)?
-    jet_cli_replay_payload_stream(fields, what, sequence)?
-    requested: jet_cli_replay_payload_uint(fields, "requested_bytes", what)?
+    site: jet_cli_replay_payload_site(fields, what)!
+    jet_cli_replay_payload_stream(fields, what, sequence)!
+    requested: jet_cli_replay_payload_uint(fields, "requested_bytes", what)!
     if requested <= 0 {
         return Err(jet_cli_replay_corrupt("IORead payload requested_bytes must be positive"))
     }
@@ -2142,12 +2142,12 @@ jet_cli_replay_io_read_payload: fn(payload: [U8], call: Int, sequence: Int) -> J
 // read's request. Returns the read with these bytes added.
 jet_cli_replay_io_chunk_payload: fn(payload: [U8], open: JetCLIReplayRead, stream: Int, chunk: Int) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "IOChunk payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index", "stream_id"})?
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index", "stream_id"})!
     if !jet_cli_replay_integer_is(fields, "chunk_index", "{chunk}") {
         return Err(jet_cli_replay_corrupt("IOChunk payload chunk_index is out of order"))
     }
-    jet_cli_replay_payload_stream(fields, what, stream)?
-    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)?
+    jet_cli_replay_payload_stream(fields, what, stream)!
+    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)!
     if bytes.len() == 0 || bytes.len() > JET_CLI_REPLAY_IO_CHUNK_BYTES || open.result != chunk * JET_CLI_REPLAY_IO_CHUNK_BYTES || open.result + bytes.len() > open.request {
         return Err(jet_cli_replay_corrupt("IOChunk payload bytes disagree with their IORead"))
     }
@@ -2161,25 +2161,25 @@ jet_cli_replay_io_chunk_payload: fn(payload: [U8], open: JetCLIReplayRead, strea
 // I/O error.
 jet_cli_replay_io_end_payload: fn(payload: [U8], open: JetCLIReplayRead, stream: Int) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "IOEnd payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"chunks", "outcome", "stream_id", "total_bytes"})?
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"chunks", "outcome", "stream_id", "total_bytes"})!
     if !jet_cli_replay_integer_is(fields, "chunks", "0") {
         return Err(jet_cli_replay_corrupt("IOEnd payload chunks disagree with the stream"))
     }
-    jet_cli_replay_payload_stream(fields, what, stream)?
-    counted: jet_cli_replay_payload_uint(fields, "total_bytes", what)?
+    jet_cli_replay_payload_stream(fields, what, stream)!
+    counted: jet_cli_replay_payload_uint(fields, "total_bytes", what)!
     if counted != 0 {
         return Err(jet_cli_replay_corrupt("IOEnd payload total_bytes disagree with the stream"))
     }
-    outcome: jet_cli_replay_object(fields, "outcome", what)?
-    jet_cli_replay_keys(outcome, "IOEnd outcome", [String]{"kind"}, [String]{"error"}, "E3622")?
-    ending: jet_cli_replay_text(outcome, "kind", "IOEnd outcome")?
+    outcome: jet_cli_replay_object(fields, "outcome", what)!
+    jet_cli_replay_keys(outcome, "IOEnd outcome", [String]{"kind"}, [String]{"error"}, "E3622")!
+    ending: jet_cli_replay_text(outcome, "kind", "IOEnd outcome")!
     if ending == "eof" && outcome.len() == 1 {
         return Ok(JetCLIReplayRead{kind: JET_CLI_REPLAY_JOURNAL_STDIN, site_id: open.site_id, request: open.request, result: 0, bytes: [U8]{}})
     }
     if ending != "error" || outcome.len() != 2 {
         return Err(jet_cli_replay_corrupt("IOEnd outcome is neither `eof` nor an error"))
     }
-    name: jet_cli_replay_text(outcome, "error", "IOEnd outcome")?
+    name: jet_cli_replay_text(outcome, "error", "IOEnd outcome")!
     errno: jet_cli_replay_io_errno(name) ?? return Err(jet_cli_replay_corrupt("IOEnd outcome error `{name}` is not a portable I/O error this reader replays"))
     Ok(JetCLIReplayRead{kind: JET_CLI_REPLAY_JOURNAL_STDIN_FAILED, site_id: open.site_id, request: open.request, result: errno, bytes: [U8]{}})
 }
@@ -2191,25 +2191,25 @@ jet_cli_replay_io_end_payload: fn(payload: [U8], open: JetCLIReplayRead, stream:
 // redirect chain and `request_id` its own frame sequence. Returns its site.
 jet_cli_replay_net_request_payload: fn(payload: [U8], call: Int, sequence: Int) -> String JetCLIReplayFault! {
     what: "NetRequest payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"body_digest", "call_id", "header_digests", "host", "method", "path", "port", "redirect_index", "request_id", "scheme", "site_id"})?
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"body_digest", "call_id", "header_digests", "host", "method", "path", "port", "redirect_index", "request_id", "scheme", "site_id"})!
     if !jet_cli_replay_integer_is(fields, "call_id", "{call}") {
         return Err(jet_cli_replay_corrupt("NetRequest payload call_id is out of order"))
     }
-    jet_cli_replay_net_id(fields, what, sequence)?
-    site: jet_cli_replay_payload_site(fields, what)?
-    scheme: jet_cli_replay_text(fields, "scheme", what)?
+    jet_cli_replay_net_id(fields, what, sequence)!
+    site: jet_cli_replay_payload_site(fields, what)!
+    scheme: jet_cli_replay_text(fields, "scheme", what)!
     if scheme != "http" && scheme != "https" {
         return Err(jet_cli_replay_corrupt("{what} scheme `{scheme}` is neither http nor https"))
     }
-    method: jet_cli_replay_text(fields, "method", what)?
+    method: jet_cli_replay_text(fields, "method", what)!
     if method == "" -> return Err(jet_cli_replay_corrupt("{what} method is empty"))
-    _: jet_cli_replay_text(fields, "host", what)?
-    _: jet_cli_replay_text(fields, "path", what)?
-    port: Int.parse(jet_cli_replay_integer(fields, "port") ?? "-1") ?? -1
+    _: jet_cli_replay_text(fields, "host", what)!
+    _: jet_cli_replay_text(fields, "path", what)!
+    port: Int.parse(jet_cli_replay_integer(fields, "port") ?? "-1") !! -1
     if port < 1 || port > 65535 {
         return Err(jet_cli_replay_corrupt("{what} port is not a TCP port"))
     }
-    redirect: Int.parse(jet_cli_replay_integer(fields, "redirect_index") ?? "-1") ?? -1
+    redirect: Int.parse(jet_cli_replay_integer(fields, "redirect_index") ?? "-1") !! -1
     if redirect < 0 -> return Err(jet_cli_replay_corrupt("{what} redirect_index is not a count"))
     loop field in fields {
         if field.key != "body_digest" -> skip
@@ -2222,7 +2222,7 @@ jet_cli_replay_net_request_payload: fn(payload: [U8], call: Int, sequence: Int) 
             return Err(jet_cli_replay_corrupt("{what} body_digest is neither null nor a SHA-256 digest"))
         }
     }
-    loop entry in jet_cli_replay_net_pairs(fields, "header_digests", [String]{"digest_sha256", "name"}, what)? {
+    loop entry in jet_cli_replay_net_pairs(fields, "header_digests", [String]{"digest_sha256", "name"}, what)! {
         if !jet_cli_replay_lower_hex(jet_cli_replay_field_value(entry, "digest_sha256"), 64) {
             return Err(jet_cli_replay_corrupt("{what} header digest is not a SHA-256 digest"))
         }
@@ -2234,9 +2234,9 @@ jet_cli_replay_net_request_payload: fn(payload: [U8], call: Int, sequence: Int) 
 // order as canonical IP text.
 jet_cli_replay_net_dns_payload: fn(payload: [U8], request: Int) JetCLIReplayFault! {
     what: "NetDns payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"addresses", "request_id"})?
-    jet_cli_replay_net_id(fields, what, request)?
-    loop item in jet_cli_replay_array(fields, "addresses", what)? {
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"addresses", "request_id"})!
+    jet_cli_replay_net_id(fields, what, request)!
+    loop item in jet_cli_replay_array(fields, "addresses", what)! {
         address: if item == {
             .String(text) -> text.copy()
             .Null | .Bool(_) | .Integer(_) | .Array(_) | .Object(_) -> {
@@ -2253,25 +2253,25 @@ jet_cli_replay_net_dns_payload: fn(payload: [U8], request: Int) JetCLIReplayFaul
 // program saw, for readers; replay parses the recorded bytes again.
 jet_cli_replay_net_response_payload: fn(payload: [U8], request: Int) JetCLIReplayFault! {
     what: "NetResponse payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"headers", "request_id", "status"})?
-    jet_cli_replay_net_id(fields, what, request)?
-    status: Int.parse(jet_cli_replay_integer(fields, "status") ?? "-1") ?? -1
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"headers", "request_id", "status"})!
+    jet_cli_replay_net_id(fields, what, request)!
+    status: Int.parse(jet_cli_replay_integer(fields, "status") ?? "-1") !! -1
     if status < 100 || status > 999 {
         return Err(jet_cli_replay_corrupt("{what} status is not an HTTP status"))
     }
-    _: jet_cli_replay_net_pairs(fields, "headers", [String]{"name", "value"}, what)?
+    _: jet_cli_replay_net_pairs(fields, "headers", [String]{"name", "value"}, what)!
 }
 
 // A NetChunk record: `{bytes, chunk_index, request_id}`, the hop's next
 // bytes read. Returns them.
 jet_cli_replay_net_chunk_payload: fn(payload: [U8], request: Int, chunk: Int) -> [U8] JetCLIReplayFault! {
     what: "NetChunk payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index", "request_id"})?
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index", "request_id"})!
     if !jet_cli_replay_integer_is(fields, "chunk_index", "{chunk}") {
         return Err(jet_cli_replay_corrupt("NetChunk payload chunk_index is out of order"))
     }
-    jet_cli_replay_net_id(fields, what, request)?
-    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)?
+    jet_cli_replay_net_id(fields, what, request)!
+    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)!
     if bytes.len() == 0 || bytes.len() > JET_CLI_REPLAY_NET_CHUNK_BYTES {
         return Err(jet_cli_replay_corrupt("NetChunk payload holds no bytes or more than one chunk"))
     }
@@ -2285,15 +2285,15 @@ jet_cli_replay_net_chunk_payload: fn(payload: [U8], request: Int, chunk: Int) ->
 // length, the stream, then the ending.
 jet_cli_replay_net_end_payload: fn(payload: [U8], open: JetCLIReplayNetOpen) -> JetCLIReplayRead JetCLIReplayFault! {
     what: "NetEnd payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"chunks", "outcome", "phase", "request_id", "sends", "total_bytes"})?
-    jet_cli_replay_net_id(fields, what, open.request_id)?
-    total: jet_cli_replay_payload_uint(fields, "total_bytes", what)?
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"chunks", "outcome", "phase", "request_id", "sends", "total_bytes"})!
+    jet_cli_replay_net_id(fields, what, open.request_id)!
+    total: jet_cli_replay_payload_uint(fields, "total_bytes", what)!
     full: (total + JET_CLI_REPLAY_NET_CHUNK_BYTES - 1) /% JET_CLI_REPLAY_NET_CHUNK_BYTES
     if !jet_cli_replay_integer_is(fields, "chunks", "{open.chunks}") || total != open.stream.len() || open.chunks != full {
         return Err(jet_cli_replay_corrupt("NetEnd payload counts disagree with the hop's NetChunk frames"))
     }
-    sends: jet_cli_replay_payload_uint(fields, "sends", what)?
-    phase: jet_cli_replay_text(fields, "phase", what)?
+    sends: jet_cli_replay_payload_uint(fields, "sends", what)!
+    phase: jet_cli_replay_text(fields, "phase", what)!
     ^stage: -1
     loop (at, name) in JET_CLI_REPLAY_NET_PHASES {
         if name == phase -> stage = at
@@ -2302,12 +2302,12 @@ jet_cli_replay_net_end_payload: fn(payload: [U8], open: JetCLIReplayNetOpen) -> 
     if open.resolved != (stage >= 1) || (open.answered && stage != 3) || (open.chunks > 0 && stage < 2) {
         return Err(jet_cli_replay_corrupt("{what} phase disagrees with the hop's frames"))
     }
-    outcome: jet_cli_replay_object(fields, "outcome", what)?
-    jet_cli_replay_keys(outcome, "NetEnd outcome", [String]{"kind"}, [String]{"error"}, "E3622")?
-    form: jet_cli_replay_text(outcome, "kind", "NetEnd outcome")?
+    outcome: jet_cli_replay_object(fields, "outcome", what)!
+    jet_cli_replay_keys(outcome, "NetEnd outcome", [String]{"kind"}, [String]{"error"}, "E3622")!
+    form: jet_cli_replay_text(outcome, "kind", "NetEnd outcome")!
     ^ending: "eof"
     if form == "error" && outcome.len() == 2 {
-        ending = jet_cli_replay_text(outcome, "error", "NetEnd outcome")?
+        ending = jet_cli_replay_text(outcome, "error", "NetEnd outcome")!
         if !CLI_REPLAY_NET_ERRORS.contains(ending) {
             return Err(jet_cli_replay_corrupt("NetEnd outcome error `{ending}` is not a portable error"))
         }
@@ -2338,15 +2338,15 @@ jet_cli_replay_net_id: fn(fields: [CanonicalJSONField], what: String, request: I
 // A record's array of objects with exactly the text fields `keys`.
 jet_cli_replay_net_pairs: fn(fields: [CanonicalJSONField], key: String, keys: [String], what: String) -> [[CanonicalJSONField]] JetCLIReplayFault! {
     ^entries: [[CanonicalJSONField]]{}
-    loop item in jet_cli_replay_array(fields, key, what)? {
+    loop item in jet_cli_replay_array(fields, key, what)! {
         entry: if item == {
             .Object(found) -> found
             .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
                 return Err(jet_cli_replay_corrupt("{what} {key} must hold objects"))
             }
         }
-        jet_cli_replay_keys(entry, "{what} {key}", keys, [String]{}, "E3622")?
-        loop name in keys -> _: jet_cli_replay_text(entry, name, "{what} {key}")?
+        jet_cli_replay_keys(entry, "{what} {key}", keys, [String]{}, "E3622")!
+        loop name in keys -> _: jet_cli_replay_text(entry, name, "{what} {key}")!
         entries.push(entry)
     }
     Ok(entries)
@@ -2391,7 +2391,7 @@ jet_cli_replay_ip_bytes: fn(text: String) -> [U8]? Never! {
             if !jet_cli_replay_digits(part) || (part.len() > 1 && part.starts_with("0")) {
                 return None
             }
-            value: Int.parse(part) ?? return None
+            value: Int.parse(part) !! return None
             out.push(checked(U8{value}) ?? return None)
         }
         return Val(out)
@@ -2415,20 +2415,20 @@ jet_cli_replay_ip_bytes: fn(text: String) -> [U8]? Never! {
 
 // A record payload's object, with exactly `keys`.
 jet_cli_replay_payload_fields: fn(payload: [U8], what: String, keys: [String]) -> [CanonicalJSONField] JetCLIReplayFault! {
-    value: jet_cli_replay_json(payload, what)?
+    value: jet_cli_replay_json(payload, what)!
     fields: if value == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("{what} must be an object"))
         }
     }
-    jet_cli_replay_keys(fields, what, keys, [String]{}, "E3622")?
+    jet_cli_replay_keys(fields, what, keys, [String]{}, "E3622")!
     Ok(fields)
 }
 
 // A record's `site_id`: lowercase SHA-256 hex, not all zero.
 jet_cli_replay_payload_site: fn(fields: [CanonicalJSONField], what: String) -> String JetCLIReplayFault! {
-    site: jet_cli_replay_text(fields, "site_id", what)?
+    site: jet_cli_replay_text(fields, "site_id", what)!
     if !jet_cli_replay_lower_hex(site, 64) || site == "0".repeat(64) {
         return Err(jet_cli_replay_corrupt("{what} site_id is invalid"))
     }
@@ -2444,12 +2444,12 @@ jet_cli_replay_payload_stream: fn(fields: [CanonicalJSONField], what: String, st
 
 // A record's canonical Jet bytes `{"t":"bytes","v":"<unpadded base64url>"}`.
 jet_cli_replay_payload_bytes: fn(fields: [CanonicalJSONField], key: String, what: String) -> [U8] JetCLIReplayFault! {
-    value: jet_cli_replay_object(fields, key, what)?
-    jet_cli_replay_keys(value, "{what} {key}", [String]{"t", "v"}, [String]{}, "E3622")?
-    shape: jet_cli_replay_text(value, "t", "{what} {key}")?
+    value: jet_cli_replay_object(fields, key, what)!
+    jet_cli_replay_keys(value, "{what} {key}", [String]{"t", "v"}, [String]{}, "E3622")!
+    shape: jet_cli_replay_text(value, "t", "{what} {key}")!
     if shape != "bytes" -> return Err(jet_cli_replay_corrupt("{what} {key} type is invalid"))
-    text: jet_cli_replay_text(value, "v", "{what} {key}")?
-    bytes: replay_base64.decode_url(text) ?? return Err(jet_cli_replay_corrupt("{what} {key} are not base64url"))
+    text: jet_cli_replay_text(value, "v", "{what} {key}")!
+    bytes: replay_base64.decode_url(text) !! return Err(jet_cli_replay_corrupt("{what} {key} are not base64url"))
     if replay_base64.encode_url(bytes) != text {
         return Err(jet_cli_replay_corrupt("{what} {key} are not canonical unpadded base64url"))
     }
@@ -2458,14 +2458,14 @@ jet_cli_replay_payload_bytes: fn(fields: [CanonicalJSONField], key: String, what
 
 // A record's tagged `{"bits":64,"t":"uint","v":"<decimal>"}` count.
 jet_cli_replay_payload_uint: fn(fields: [CanonicalJSONField], key: String, what: String) -> Int JetCLIReplayFault! {
-    value: jet_cli_replay_object(fields, key, what)?
-    jet_cli_replay_keys(value, "{what} {key}", [String]{"bits", "t", "v"}, [String]{}, "E3622")?
-    width: jet_cli_replay_text(value, "t", "{what} {key}")?
+    value: jet_cli_replay_object(fields, key, what)!
+    jet_cli_replay_keys(value, "{what} {key}", [String]{"bits", "t", "v"}, [String]{}, "E3622")!
+    width: jet_cli_replay_text(value, "t", "{what} {key}")!
     if !jet_cli_replay_integer_is(value, "bits", "64") || width != "uint" {
         return Err(jet_cli_replay_corrupt("{what} {key} type is invalid"))
     }
-    count: jet_cli_replay_text(value, "v", "{what} {key}")?
-    parsed: Int.parse(count) ?? return Err(jet_cli_replay_corrupt("{what} {key} is not a count"))
+    count: jet_cli_replay_text(value, "v", "{what} {key}")!
+    parsed: Int.parse(count) !! return Err(jet_cli_replay_corrupt("{what} {key} is not a count"))
     if parsed < 0 || count != "{parsed}" {
         return Err(jet_cli_replay_corrupt("{what} {key} is not a canonical count"))
     }
@@ -2476,11 +2476,11 @@ jet_cli_replay_payload_uint: fn(fields: [CanonicalJSONField], key: String, what:
 // of the run's sync-order log.
 jet_cli_replay_sync_payload: fn(payload: [U8], chunk: Int) -> [U8] JetCLIReplayFault! {
     what: "recorded sync payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index"})?
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"bytes", "chunk_index"})!
     if !jet_cli_replay_integer_is(fields, "chunk_index", "{chunk}") {
         return Err(jet_cli_replay_corrupt("{what} chunk_index is not {chunk}"))
     }
-    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)?
+    bytes: jet_cli_replay_payload_bytes(fields, "bytes", what)!
     if bytes.len() == 0 -> return Err(jet_cli_replay_corrupt("{what} is empty"))
     Ok(bytes)
 }
@@ -2489,9 +2489,9 @@ jet_cli_replay_sync_payload: fn(payload: [U8], chunk: Int) -> [U8] JetCLIReplayF
 // order, at least one.
 jet_cli_replay_args_payload: fn(payload: [U8]) -> [String] JetCLIReplayFault! {
     what: "recorded args payload"
-    fields: jet_cli_replay_payload_fields(payload, what, [String]{"args"})?
+    fields: jet_cli_replay_payload_fields(payload, what, [String]{"args"})!
     ^args: [String]{}
-    loop item in jet_cli_replay_array(fields, "args", what)? {
+    loop item in jet_cli_replay_array(fields, "args", what)! {
         if item == {
             .String(text) -> args.push("{text}")
             .Null | .Bool(_) | .Integer(_) | .Array(_) | .Object(_) -> {
@@ -2505,17 +2505,17 @@ jet_cli_replay_args_payload: fn(payload: [U8]) -> [String] JetCLIReplayFault! {
 
 // A RunAct extension record: `{function, line, locals}`.
 jet_cli_replay_act_payload: fn(payload: [U8]) JetCLIReplayFault! {
-    value: jet_cli_replay_json(payload, "recorded act payload")?
+    value: jet_cli_replay_json(payload, "recorded act payload")!
     fields: if value == {
         .Object(found) -> found
         .Null | .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> {
             return Err(jet_cli_replay_corrupt("recorded act payload must be an object"))
         }
     }
-    jet_cli_replay_keys(fields, "recorded act payload", [String]{"function", "line", "locals"}, [String]{}, "E3622")?
-    function: jet_cli_replay_text(fields, "function", "recorded act")?
+    jet_cli_replay_keys(fields, "recorded act payload", [String]{"function", "line", "locals"}, [String]{}, "E3622")!
+    function: jet_cli_replay_text(fields, "function", "recorded act")!
     if function == "" -> return Err(jet_cli_replay_corrupt("recorded act function is empty"))
-    line: Int.parse(jet_cli_replay_integer(fields, "line") ?? "0") ?? 0
+    line: Int.parse(jet_cli_replay_integer(fields, "line") ?? "0") !! 0
     if line < 1 {
         return Err(jet_cli_replay_corrupt("recorded act line must be a positive integer"))
     }
@@ -2528,7 +2528,7 @@ jet_cli_replay_act_payload: fn(payload: [U8]) JetCLIReplayFault! {
             if locals.len() > JET_CLI_REPLAY_MAX_FRAMES {
                 return Err(jet_cli_replay_corrupt("recorded act has too many locals"))
             }
-            loop item in locals -> jet_cli_replay_act_local(item)?
+            loop item in locals -> jet_cli_replay_act_local(item)!
         }
     }
 }
@@ -2541,10 +2541,10 @@ jet_cli_replay_act_local: fn(item: CanonicalJSON) JetCLIReplayFault! {
             return Err(jet_cli_replay_corrupt("recorded act local must be an object"))
         }
     }
-    jet_cli_replay_keys(entry, "recorded act local", [String]{"name", "type", "value"}, [String]{}, "E3622")?
-    name: jet_cli_replay_text(entry, "name", "recorded act local")?
-    type_name: jet_cli_replay_text(entry, "type", "recorded act local")?
-    _: jet_cli_replay_text(entry, "value", "recorded act local")?
+    jet_cli_replay_keys(entry, "recorded act local", [String]{"name", "type", "value"}, [String]{}, "E3622")!
+    name: jet_cli_replay_text(entry, "name", "recorded act local")!
+    type_name: jet_cli_replay_text(entry, "type", "recorded act local")!
+    _: jet_cli_replay_text(entry, "value", "recorded act local")!
     if name == "" || type_name == "" {
         return Err(jet_cli_replay_corrupt("recorded act local name and type must be non-empty"))
     }
@@ -2556,7 +2556,7 @@ jet_cli_replay_act_local: fn(item: CanonicalJSON) JetCLIReplayFault! {
 // the bytes its canonical rendering writes.
 jet_cli_replay_json: fn(bytes: [U8], name: String) -> CanonicalJSON JetCLIReplayFault! {
     ^parser: CanonicalJSONParser{bytes: bytes, at: 0}
-    value: canonical_json_value(^parser) ?? return Err(jet_cli_replay_corrupt("{name} is not valid JSON"))
+    value: canonical_json_value(^parser) !! return Err(jet_cli_replay_corrupt("{name} is not valid JSON"))
     if parser.at != bytes.len() -> return Err(jet_cli_replay_corrupt("{name} is not valid JSON"))
     rendered: canonical_json_bytes(value)
     if rendered.slice(0, rendered.len() - 1) != bytes {
@@ -2677,7 +2677,7 @@ jet_cli_replay_canonical_u64: fn(text: String) -> Bool Never! {
     if jet_cli_replay_digits(text) {
         if text.len() > 1 && text.starts_with("0") -> return false
         if text.len() > 16 -> return false
-        value: Int.parse(text) ?? -1
+        value: Int.parse(text) !! -1
         return value >= 0 && value <= JET_CLI_REPLAY_MAX_EXACT
     }
     jet_cli_replay_lower_hex(text, 16)

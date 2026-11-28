@@ -241,7 +241,7 @@ WebModuleSwapSnapshot: struct {
 
     new: fn(identity: WebModuleSwapIdentity, source_revision: String, build_revision: String, page: WebPageFact, modules: [WebModuleFact], state: [WebModuleSwapStateFact]) -> WebModuleSwapSnapshot WebModuleSwapError! {
         ^snapshot: WebModuleSwapSnapshot{identity, source_revision, build_revision, page, modules, state}
-        snapshot.normalize()?
+        snapshot.normalize()!
         snapshot
     }
 
@@ -376,8 +376,8 @@ WebModuleSwapPlan: struct {
     from_hot_swap_decision: fn(base: WebModuleSwapSnapshot, candidate: WebModuleSwapSnapshot) -> WebModuleSwapPlan WebModuleSwapError! {
         ^checked_base: base
         ^checked_candidate: candidate
-        checked_base.normalize()?
-        checked_candidate.normalize()?
+        checked_base.normalize()!
+        checked_candidate.normalize()!
         Err(WebModuleSwapError.Unavailable{feature: "checked hot-swap decision"})
     }
 
@@ -514,7 +514,7 @@ WebModuleSwapState: struct {
 
     new: fn(snapshot: WebModuleSwapSnapshot) -> WebModuleSwapState WebModuleSwapError! {
         ^checked: snapshot
-        checked.normalize()?
+        checked.normalize()!
         WebModuleSwapState{committed_snapshot: checked, pending_plan: None, active_snapshot: checked, current_phase: WebModuleSwapPhase.Committed}
     }
 
@@ -530,7 +530,7 @@ WebModuleSwapState: struct {
         if self.current_phase != WebModuleSwapPhase.Committed || self.pending_plan != None {
             return Err(WebModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Pause, phase: self.current_phase})
         }
-        self.validate_base(plan)?
+        self.validate_base(plan)!
         if !plan.base.identity.matches(plan.candidate.identity) {
             return Err(WebModuleSwapError.IdentityMismatch{expected: plan.base.identity, found: plan.candidate.identity})
         }
@@ -547,7 +547,7 @@ WebModuleSwapState: struct {
             return Err(WebModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Apply, phase: self.current_phase})
         }
         plan: self.pending_plan ?? return Err(WebModuleSwapError.NoPendingPlan)
-        self.validate_base(plan)?
+        self.validate_base(plan)!
         if !plan.is_compatible() {
             return Err(WebModuleSwapError.Incompatible{reason_codes: plan.compatibility.reason_codes()})
         }
@@ -561,7 +561,7 @@ WebModuleSwapState: struct {
             return Err(WebModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Commit, phase: self.current_phase})
         }
         plan: self.pending_plan ?? return Err(WebModuleSwapError.NoAppliedPlan)
-        self.validate_base(plan)?
+        self.validate_base(plan)!
         if !self.active_snapshot.identity.matches(plan.candidate.identity) {
             return Err(WebModuleSwapError.IdentityMismatch{expected: plan.candidate.identity, found: self.active_snapshot.identity})
         }
@@ -599,13 +599,13 @@ WebModuleSwapState: struct {
 
     // Compatible plans pause, apply and commit as one transaction; any failure rolls back.
     apply_decision: fn(^self, plan: WebModuleSwapPlan) -> WebModuleSwapReceipt WebModuleSwapError! {
-        if !plan.is_compatible() -> return self.restart(plan)?
-        self.pause(plan)?
-        _: self.apply() ?? {
+        if !plan.is_compatible() -> return self.restart(plan)!
+        self.pause(plan)!
+        _: self.apply() !! {
             _: self.rollback()
             return Err(err)
         }
-        receipt: self.commit() ?? {
+        receipt: self.commit() !! {
             _: self.rollback()
             return Err(err)
         }
@@ -616,7 +616,7 @@ WebModuleSwapState: struct {
         if self.current_phase != WebModuleSwapPhase.Committed || self.pending_plan != None {
             return Err(WebModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Restart, phase: self.current_phase})
         }
-        self.validate_base(plan)?
+        self.validate_base(plan)!
         if !plan.base.identity.matches(plan.candidate.identity) {
             return Err(WebModuleSwapError.IdentityMismatch{expected: plan.base.identity, found: plan.candidate.identity})
         }

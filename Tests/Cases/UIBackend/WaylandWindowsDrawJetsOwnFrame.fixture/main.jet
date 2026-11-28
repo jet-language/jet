@@ -161,7 +161,7 @@ fake_i32: fn(bytes: [U8], at: Int) -> Int {
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
@@ -174,7 +174,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     if f.out.len() == 0 {
         return
     }
-    net.unix_send(f.stream, f.out, [sys.Fd]{}) ?? {
+    net.unix_send(f.stream, f.out, [sys.Fd]{}) !! {
         if !f.closing -> f.failures.push("send failed: {err}")
         return
     }
@@ -245,11 +245,11 @@ fake_pixel: fn(f: ^Fake, buffer: FakeBuffer, x: Int, y: Int) -> [U8] {
         fake_fail(f, "pixel {x},{y} is outside buffer {buffer.id}")
         return [U8]{}
     }
-    at: Int(0..9223372036854775807).from_int(buffer.offset + (y * buffer.width + x) * 4) ?? {
+    at: Int(0..9223372036854775807).from_int(buffer.offset + (y * buffer.width + x) * 4) !! {
         fake_fail(f, "pixel {x},{y} lies before the start of its pool")
         return [U8]{}
     }
-    f.fds[buffer.pool].read_at(at, 4) ?? {
+    f.fds[buffer.pool].read_at(at, 4) !! {
         fake_fail(f, "reading a pool failed: {err}")
         [U8]{}
     }
@@ -631,7 +631,7 @@ fake_chrome: fn() -> FakeChrome {
 
 // Accepts one window and serves it until it disconnects.
 fake_serve: fn(listener: net.UnixListener, mode: FakeMode) -[Env, Net, Time, IO]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept: {err}")
+    stream: net.unix_accept(listener) !! panic("accept: {err}")
     ^f: Fake{
         stream: stream,
         mode: mode,
@@ -694,7 +694,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode) -[Env, Net, Time, IO]
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -703,7 +703,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode) -[Env, Net, Time, IO]
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
+        message: net.unix_receive(f.stream, 65536) !! {
             if !f.closing -> f.failures.push("receive failed: {err}")
             fake_hung_up(f)
             return f
@@ -728,7 +728,7 @@ fake_hung_up: fn(f: ^Fake) {
 
 // A window that presents a frame of its current size until `.Close`.
 client: fn(label: String) -[Env, IO, Net, Time]> {
-    window: ui.open(width: 400, height: 300, title: "Notes") ?? {
+    window: ui.open(width: 400, height: 300, title: "Notes") !! {
         print("{label}: open failed: {err}")
         return
     }
@@ -751,7 +751,7 @@ client: fn(label: String) -[Env, IO, Net, Time]> {
             pixels.push(U8{255})
             count -= 1
         }
-        frame.present(pixels) ?? {
+        frame.present(pixels) !! {
             print("{label}: present failed: {err}")
             return
         }
@@ -780,7 +780,7 @@ run: fn() {
         print("WAYLAND_DISPLAY must be an absolute socket path")
         return
     }
-    listener: net.unix_listen(path) ?? {
+    listener: net.unix_listen(path) !! {
         print("listen failed: {err}")
         return
     }
@@ -788,7 +788,7 @@ run: fn() {
     loop mode in modes {
         server: task { fake_serve(listener, mode) }
         client(mode_name(mode))
-        f: server.join() ?? panic("compositor task failed")
+        f: server.join() !! panic("compositor task failed")
         loop line in f.report -> print("  {line}")
         loop failure in f.failures -> print("  FAIL {failure}")
     }

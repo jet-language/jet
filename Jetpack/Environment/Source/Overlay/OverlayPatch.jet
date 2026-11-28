@@ -36,7 +36,7 @@ ENV_OVERLAY_HARD_LINKED: "is hard-linked (multiple directory entries)"
 // because it is hard-linked (ENV_OVERLAY_HARD_LINKED).
 env_overlay_identity: fn(info: Stat) -> OverlayInputIdentity? Never! {
     if info.links != 1 -> return None
-    Val(OverlayInputIdentity{length: info.size, modified_ns: info.modified.to_unix_ns() ?? panic("file times fit Unix nanoseconds"), id: info.id, links: info.links})
+    Val(OverlayInputIdentity{length: info.size, modified_ns: info.modified.to_unix_ns() !! panic("file times fit Unix nanoseconds"), id: info.id, links: info.links})
 }
 
 env_overlay_io: fn(cause: String) -> IOError Never! {
@@ -86,7 +86,7 @@ OverlayAuthority: struct {
     resolver: AuthorityResolver,
 
     open: fn(path: String, label: String) -[FS, Env]> OverlayAuthority OverlayError! {
-        resolver: AuthorityResolver.open(path) ?? return Err(OverlayError.IO("could not open {label} authority `{path}`: {err.message()}"))
+        resolver: AuthorityResolver.open(path) !! return Err(OverlayError.IO("could not open {label} authority `{path}`: {err.message()}"))
         Ok(OverlayAuthority{resolver: resolver.move()})
     }
 
@@ -98,7 +98,7 @@ OverlayAuthority: struct {
     open_relative_file: fn(self, relative: String, label: String) -[FS, Env]> OverlayHeldFile OverlayError! {
         parent_relative: files.dirname(relative)
         parent_path: files.join(self.resolver.root, parent_relative)
-        parent: self.resolver.checked_directory(parent_relative) ?? return Err(OverlayError.IO("could not open {label} parent `{parent_path}`: {err.message()}"))
+        parent: self.resolver.checked_directory(parent_relative) !! return Err(OverlayError.IO("could not open {label} parent `{parent_path}`: {err.message()}"))
         name: files.basename(relative)
         if name == "" {
             return Err(OverlayError.Patch("{label} `{relative}` has no ordinary final name"))
@@ -114,18 +114,18 @@ OverlayAuthority: struct {
                 return Err(OverlayError.IO("could not read {label} `{path}`: {error}"))
             }
         }
-        info: handle.stat() ?? return Err(OverlayError.IO("could not inspect {label} `{path}`: {err}"))
+        info: handle.stat() !! return Err(OverlayError.IO("could not inspect {label} `{path}`: {err}"))
         if !info.is_file {
             return Err(OverlayError.Patch("{label} `{path}` must be a regular file"))
         }
         identity: env_overlay_identity(info) ?? return Err(OverlayError.Patch("{label} `{path}` {ENV_OVERLAY_HARD_LINKED}"))
         ^bytes: [U8]{}
         loop {
-            chunk: handle.read_bytes(65536) ?? return Err(OverlayError.IO("could not read {label} `{path}`: {err}"))
+            chunk: handle.read_bytes(65536) !! return Err(OverlayError.IO("could not read {label} `{path}`: {err}"))
             if chunk.len() == 0 -> break
             bytes.extend(chunk)
         }
-        after: handle.stat() ?? return Err(OverlayError.IO("could not revalidate {label} `{path}`: {err}"))
+        after: handle.stat() !! return Err(OverlayError.IO("could not revalidate {label} `{path}`: {err}"))
         unchanged: after.is_file && if env_overlay_identity(after) == {
             .Val(current) -> current == identity
             .None -> false
@@ -137,7 +137,7 @@ OverlayAuthority: struct {
 
 // Whether `name` in `parent` is a link (the no-follow open refused it).
 env_overlay_is_symlink: fn(parent: Directory, name: String) -[FS]> Bool Never! {
-    info: parent.entry_stat(name) ?? return false
+    info: parent.entry_stat(name) !! return false
     info.is_symlink
 }
 
@@ -150,7 +150,7 @@ env_apply_overlay_patches: fn(workspace_root: String, source_root: String, packa
     ^applied: [PatchApplication]{}
     loop patch in package.patches {
         patch_file: workspace.open_file(patch, "patch")
-        text: String.from_bytes(patch_file.bytes) ?? return Err(OverlayError.IO("could not read patch `{patch_file.path}`: patch is not valid UTF-8"))
+        text: String.from_bytes(patch_file.bytes) !! return Err(OverlayError.IO("could not read patch `{patch_file.path}`: patch is not valid UTF-8"))
         applications: env_overlay_apply_unified_patch_staged(source, text, stage)
         loop application in applications -> applied.push(application)
     }
@@ -173,7 +173,7 @@ env_overlay_lines: fn(text: String) -> [String] Never! {
 env_overlay_strip_carriage_return: fn(line: String) -> String Never! {
     bytes: line.bytes()
     if bytes.len() == 0 || bytes[bytes.len() - 1] != (U8{13}) -> return line.copy()
-    String.from_bytes(bytes[0..<bytes.len() - 1]) ?? line
+    String.from_bytes(bytes[0..<bytes.len() - 1]) !! line
 }
 
 // Stage one unified diff against `source`; repeated files compose in order.
@@ -205,7 +205,7 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
             }
         }
         original: stage.entries[relative].output
-        text: String.from_bytes(original) ?? return Err(OverlayError.Patch("patched file `{target}` is not valid UTF-8"))
+        text: String.from_bytes(original) !! return Err(OverlayError.Patch("patched file `{target}` is not valid UTF-8"))
         ^file_lines: env_overlay_lines(text)
         trailing_newline: text.ends_with("\n")
         ^added: 0
@@ -226,7 +226,7 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
                 at += 1
                 if hunk_line == OVERLAY_NO_NEWLINE_MARKER -> skip
                 if hunk_line == "" -> return Err(OverlayError.Patch("unsupported empty patch line"))
-                body: String.from_bytes(hunk_line.bytes()[1..<hunk_line.bytes().len()]) ?? ""
+                body: String.from_bytes(hunk_line.bytes()[1..<hunk_line.bytes().len()]) !! ""
                 if {
                     hunk_line.starts_with(" ") -> {
                         if index >= file_lines.len() || file_lines[index] != body {
@@ -304,7 +304,7 @@ env_overlay_has_control: fn(raw: String) -> Bool Never! {
 // written and report both the commit and any rollback failure. `after_commit`
 // borrows the committed path; the stage retains all of its descriptor owners.
 env_overlay_commit_staged: fn(source: OverlayAuthority, stage: OverlayStage, after_commit: fn(String) -[FS]> Never!) -[FS, Env, Rand]> OverlayError! {
-    root: source.resolver.checked_directory(".") ?? return Err(OverlayError.IO("could not validate source authority: {err.message()}"))
+    root: source.resolver.checked_directory(".") !! return Err(OverlayError.IO("could not validate source authority: {err.message()}"))
     root_handle: source.resolver.directory_handle(root)
     ^committed: [String]{}
     keys: stage.sorted_keys()
@@ -367,7 +367,7 @@ env_overlay_write_atomically: fn(entry: OverlayStagedFile, root_handle: Director
     }
     ^collision: IOError?{None}
     loop _ in 0..<OVERLAY_TEMP_ATTEMPTS {
-        token: random.token_hex(8) ?? return Err(env_overlay_io("could not draw an overlay temporary name"))
+        token: random.token_hex(8) !! return Err(env_overlay_io("could not draw an overlay temporary name"))
         temporary: ".{entry.name}.jet-overlay-{sys.pid()}-{token}"
         ^file: if parent.create(temporary, if_exists: .Refuse, mode: Val(OVERLAY_TEMP_MODE)) == {
             .Ok(created) -> created
@@ -443,7 +443,7 @@ env_overlay_parse_count: fn(text: String) -> Int? Never! {
     loop byte in digits.bytes() {
         if byte < 48 || byte > 57 -> return None
     }
-    parsed: Int.parse(digits) ?? return None
+    parsed: Int.parse(digits) !! return None
     Val(parsed)
 }
 

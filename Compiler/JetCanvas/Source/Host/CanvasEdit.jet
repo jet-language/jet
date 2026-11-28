@@ -77,44 +77,44 @@ CanvasProjectFile: struct {
 // (when given) naming the entry, and an operation this host applies.
 canvas_host_edit_admit: fn(state: Shared<CanvasHostState>, taken: CanvasHostEdit) -> CanvasEditStep {
     reply: taken.reply
-    request: foundation_json_parse(taken.body) ?? return canvas_host_edit_refused(state, reply, "", "", "", canvas_edit_error("bad_request", "Canvas edit request is not JSON: {err.message}"))?
+    request: foundation_json_parse(taken.body) !! return canvas_host_edit_refused(state, reply, "", "", "", canvas_edit_error("bad_request", "Canvas edit request is not JSON: {err.message}"))!
     op: canvas_edit_text(request, "op") ?? ""
     revision: canvas_edit_text(request, "revision") ?? ""
     client: canvas_edit_text(request, "client_id") ?? ""
     entry: canvas_host_entry_path(state)
-    before: read_source_without_symlinks(entry) ?? return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("io", err.message))?
+    before: read_source_without_symlinks(entry) !! return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("io", err.message))!
     current: source_revision(before)
     if canvas_edit_text(request, "revision") == None {
-        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("bad_request", "missing `revision`"))?
+        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("bad_request", "missing `revision`"))!
     }
     if revision != current {
-        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_conflict("source changed since this Canvas graph was drawn", current))?
+        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_conflict("source changed since this Canvas graph was drawn", current))!
     }
     schema: foundation_json_integer(canvas_edit_field(request, "schema_version") ?? Dyn.Null) ?? 0
     if schema != CANVAS_EDIT_SCHEMA_VERSION {
-        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("schema", "Canvas edit schema_version must be 1"))?
+        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("schema", "Canvas edit schema_version must be 1"))!
     }
     if canvas_edit_text(request, "source_id") == .Val(wanted) {
         if wanted != canvas_host_entry_source(state) {
-            return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("not_found", "Canvas source_id must name a projected Jet source file"))?
+            return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("not_found", "Canvas source_id must name a projected Jet source file"))!
         }
     }
     if op == "" {
-        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("bad_request", "missing `op`"))?
+        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("bad_request", "missing `op`"))!
     }
     if op == "noop" {
         same: before.copy()  // copy: a noop checks the text it keeps
         return CanvasEditStep.Admitted{edit: CanvasEdit{op: op, revision: revision, client: client, before: before, format: false, reply: reply}, candidate: same}
     }
     if op != "replace_source" {
-        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("unsupported", "Canvas edit operation `{op}` is not one this jet applies; it applies `noop` and `replace_source`"))?
+        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("unsupported", "Canvas edit operation `{op}` is not one this jet applies; it applies `noop` and `replace_source`"))!
     }
     if canvas_edit_text(request, "source_edit") == .Val(kind) {
         if kind == "exec_convergence" {
-            return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("unsupported", "Canvas `replace_source` with `source_edit:\"exec_convergence\"` is not built in this jet yet"))?
+            return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("unsupported", "Canvas `replace_source` with `source_edit:\"exec_convergence\"` is not built in this jet yet"))!
         }
     }
-    source: canvas_edit_text(request, "source") ?? return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("bad_request", "missing `source`"))?
+    source: canvas_edit_text(request, "source") ?? return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("bad_request", "missing `source`"))!
     // An undo restores the exact text it saved; every other replacement is
     // formatted first.
     restore: canvas_edit_has(request, "undo_restore")
@@ -162,13 +162,13 @@ canvas_host_edit_accept: fn(state: Shared<CanvasHostState>, edit: CanvasEdit, ca
     revision: source_revision(candidate)
     payload: "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{CANVAS_EDIT_SCHEMA_VERSION},\"changed\":{json_bool(changed)},\"revision\":{json_str(revision)},\"source_text\":{json_str(candidate)}}}"
     canvas_host_note_receipt(state, CanvasHostReceipt{kind: edit.op.copy(), status: "accepted", before: edit.revision.copy(), after: revision, client: edit.client.copy()})  // copy: the receipt keeps its own words
-    edit.reply.send(CanvasHostReply{status: 200, body: canvas_machine_output("canvas.edit", true, payload)})?
+    edit.reply.send(CanvasHostReply{status: 200, body: canvas_machine_output("canvas.edit", true, payload)})!
 }
 
 canvas_host_edit_refused: fn(state: Shared<CanvasHostState>, reply: Sender<CanvasHostReply>, op: String, revision: String, client: String, payload: String) -> CanvasEditStep {
     after: canvas_host_disk_revision(canvas_host_entry_path(state))
     canvas_host_note_receipt(state, CanvasHostReceipt{kind: op.copy(), status: "refused", before: revision.copy(), after: after, client: client.copy()})  // copy: the receipt keeps its own words
-    reply.send(CanvasHostReply{status: 409, body: canvas_machine_output("canvas.edit", false, payload)})?
+    reply.send(CanvasHostReply{status: 409, body: canvas_machine_output("canvas.edit", false, payload)})!
     CanvasEditStep.Answered
 }
 
@@ -188,7 +188,7 @@ canvas_host_entry_path: fn(state: Shared<CanvasHostState>) -> String {
 
 // The entry's revision on disk now; "missing" when it cannot be read.
 canvas_host_disk_revision: fn(entry: String) -> String {
-    text: read_source_without_symlinks(entry) ?? return "missing"
+    text: read_source_without_symlinks(entry) !! return "missing"
     source_revision(text)
 }
 
@@ -279,8 +279,8 @@ canvas_host_transaction: fn(state: Shared<CanvasHostState>, request: HTTPRequest
     }
     body: canvas_host_body_text(request) ?? return canvas_host_response(400, CANVAS_HOST_TEXT, "a Canvas {what} must be UTF-8 JSON")
     { sender: reply, receiver: answer }: channel<CanvasHostReply>(capacity: 1)
-    edits.send(CanvasHostEdit{body: body, route: route, reply: reply})?
-    answered: answer.receive() ?? return canvas_host_response(503, CANVAS_HOST_TEXT, "the Canvas dev loop stopped before it answered this {what}")
+    edits.send(CanvasHostEdit{body: body, route: route, reply: reply})!
+    answered: answer.receive() !! return canvas_host_response(503, CANVAS_HOST_TEXT, "the Canvas dev loop stopped before it answered this {what}")
     // A debug or profile answer names its own session (the debugged
     // program's); only a transaction carries the host's.
     if route != .Transaction {
@@ -291,6 +291,6 @@ canvas_host_transaction: fn(state: Shared<CanvasHostState>, request: HTTPRequest
 
 // The transaction's UTF-8 text; the read takes the request's body.
 canvas_host_body_text: fn(request: HTTPRequest) -> String? Never! {
-    text: request.text() ?? return None
+    text: request.text() !! return None
     Val(text)
 }

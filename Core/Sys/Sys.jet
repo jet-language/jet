@@ -88,11 +88,11 @@ set: fn(name: String, value: String) -[Env]> Never! {
 }
 
 unset: fn(name: String) -[Env]> Bool EnvError! {
-    validate_env_name(name)?
-    sys_rt.env_remove(name)?
+    validate_env_name(name)!
+    sys_rt.env_remove(name)!
 }
 
-vars: fn() -[Env]> [String] EnvError! { entry_names(__env_snapshot())? }
+vars: fn() -[Env]> [String] EnvError! { entry_names(__env_snapshot())! }
 
 /// The process environment as a map: every variable whose name and value are
 /// UTF-8 text (one that is not is left out, as `get` reads it as unset).
@@ -104,8 +104,8 @@ vars: fn() -[Env]> [String] EnvError! { entry_names(__env_snapshot())? }
 environment: fn() -[Env]> [String:String] Never! {
     ^found: [String:String]{}
     loop entry in __env_snapshot() {
-        name: String.from_bytes(entry.name) ?? skip
-        found[name] = String.from_bytes(entry.value) ?? skip
+        name: String.from_bytes(entry.name) !! skip
+        found[name] = String.from_bytes(entry.value) !! skip
     }
     found
 }
@@ -132,8 +132,8 @@ priv context_dir_current: fn() -> String Never! {
 priv context_env_current: fn() -> [String:String] Never! {
     ^found: [String:String]{}
     loop entry in __env_snapshot() {
-        name: String.from_bytes(entry.name) ?? skip
-        found[name] = String.from_bytes(entry.value) ?? skip
+        name: String.from_bytes(entry.name) !! skip
+        found[name] = String.from_bytes(entry.value) !! skip
     }
     found
 }
@@ -221,7 +221,7 @@ priv entry_index: fn(entries: [{name: [U8], value: [U8]}], key: [U8]) -> Int Nev
 priv read_entry: fn(entries: [{name: [U8], value: [U8]}], key: [U8]) -> String? Never! {
     index: entry_index(entries, key)
     if index < 0 -> return None
-    Val(String.from_bytes(entries[index].value) ?? return None)
+    Val(String.from_bytes(entries[index].value) !! return None)
 }
 
 priv remove_entry: fn(entries: ^[{name: [U8], value: [U8]}], key: [U8]) -> Bool Never! {
@@ -240,8 +240,8 @@ priv entry_names: fn(entries: [{name: [U8], value: [U8]}]) -> [String] EnvError!
     ^raw: [[U8]]{}
     ^names: [String]{}
     loop entry in entries {
-        name: String.from_bytes(entry.name) ?? return Err(EnvError.NonUnicode)
-        _: String.from_bytes(entry.value) ?? return Err(EnvError.NonUnicode)
+        name: String.from_bytes(entry.name) !! return Err(EnvError.NonUnicode)
+        _: String.from_bytes(entry.value) !! return Err(EnvError.NonUnicode)
         raw.push(entry.name)
         names.push(name)
     }
@@ -287,8 +287,8 @@ priv env_key_order: fn(keys: [[U8]]) -> [Int] Never! {
     loop name in ([String]{"PATH", "B", "HOME", "A", "TERM", "C", "A_1"}) {
         entries.push({name: name.bytes(), value: "v".bytes()})
     }
-    assert_eq(entry_names(entries) ?? panic("Unicode names enumerate"), [String]{"A", "A_1", "B", "C", "HOME", "PATH", "TERM"})
-    assert_eq(entry_names([{name: [U8], value: [U8]}]{}) ?? panic("no names enumerate"), [String]{})
+    assert_eq(entry_names(entries) !! panic("Unicode names enumerate"), [String]{"A", "A_1", "B", "C", "HOME", "PATH", "TERM"})
+    assert_eq(entry_names([{name: [U8], value: [U8]}]{}) !! panic("no names enumerate"), [String]{})
 }
 
 #Test("logical environment replacement and removal retain one last spelling") {
@@ -297,7 +297,7 @@ priv env_key_order: fn(keys: [[U8]]) -> [Int] Never! {
     replace_entry(entries, "JET_ENV_B".bytes(), "other".bytes())
     replace_entry(entries, "JET_ENV_A".bytes(), "".bytes())
     assert_eq(entries.len(), 2)
-    assert_eq(String.from_bytes(entries[0].name) ?? panic("name is UTF-8"), "JET_ENV_B")
+    assert_eq(String.from_bytes(entries[0].name) !! panic("name is UTF-8"), "JET_ENV_B")
     assert_eq(read_entry(entries, "JET_ENV_A".bytes()), Val(""))
     assert(remove_entry(entries, "JET_ENV_A".bytes()))
     assert(!remove_entry(entries, "JET_ENV_A".bytes()))
@@ -320,7 +320,7 @@ priv env_key_order: fn(keys: [[U8]]) -> [Int] Never! {
         {name: "JET_ENV_Z".bytes(), value: "".bytes()},
         {name: "JET_ENV_A".bytes(), value: "z".bytes()},
     }
-    assert_eq(entry_names(entries) ?? panic("Unicode entries"), [String]{"JET_ENV_A", "JET_ENV_Z"})
+    assert_eq(entry_names(entries) !! panic("Unicode entries"), [String]{"JET_ENV_A", "JET_ENV_Z"})
 }
 
 #Test("child environment applies sets before removals and retains raw values") {
@@ -334,9 +334,9 @@ priv env_key_order: fn(keys: [[U8]]) -> [Int] Never! {
         [String]{"JET_ENV_B", "JET_ENV_B"},
         [String]{"first", "second"},
         [String]{"JET_ENV_B"},
-    ) ?? panic("valid overlay")
+    ) !! panic("valid overlay")
     assert_eq(composed, [{name: [U8], value: [U8]}]{snapshot[0]})
-    assert_eq(__env_compose(snapshot, true, [String]{}, [String]{}, [String]{}) ?? panic("clear"), [{name: [U8], value: [U8]}]{})
+    assert_eq(__env_compose(snapshot, true, [String]{}, [String]{}, [String]{}) !! panic("clear"), [{name: [U8], value: [U8]}]{})
 }
 
 current_dir: fn() -[FS, Env]> String IOError! {
@@ -415,7 +415,7 @@ priv under_home: fn(under: String) -[Env, FS.Read]> String? Never! {
 /// ```
 priv account_home: fn() -[Env, FS.Read]> String? Never! {
     if family() == "windows" -> return get("USERPROFILE")
-    Val((user_by_id(getuid()) ?? return None).home)
+    Val((user_by_id(getuid()) !! return None).home)
 }
 
 name: fn() -[Env]> String Never! { sys_rt.name() }
@@ -453,10 +453,10 @@ username: fn() -[Env]> String Never! {
 release: fn() -[Env, FS, Exec, Time.Wait]> String Never! {
     platform: name()
     if platform == "linux" {
-        kernel: files.read("/proc/sys/kernel/osrelease") ?? ""
+        kernel: files.read("/proc/sys/kernel/osrelease") !! ""
         trimmed: kernel.trim().copy()
         if trimmed != "" -> return trimmed
-        config: files.read("/etc/os-release") ?? return ""
+        config: files.read("/etc/os-release") !! return ""
         return release_field(config, "VERSION_ID=") ?? ""
     }
     if platform == "macos" -> return command_fact([String]{"uname", "-r"})
@@ -467,7 +467,7 @@ release: fn() -[Env, FS, Exec, Time.Wait]> String Never! {
 version: fn() -[Env, FS, Exec, Time.Wait]> String Never! {
     platform: name()
     if platform == "linux" {
-        config: files.read("/etc/os-release") ?? ""
+        config: files.read("/etc/os-release") !! ""
         value: release_field(config, "PRETTY_NAME=")
         if value != None -> return value
         return release()
@@ -488,7 +488,7 @@ expand: fn(value: String) -[Env]> String Never! {
     ^out: [U8]{}
     ^i: 0
     loop {
-        if i >= raw.len() -> return String.from_bytes(out) ?? ""
+        if i >= raw.len() -> return String.from_bytes(out) !! ""
         byte: raw[i]
         if byte == (U8{36}) && i + 1 < raw.len() {
             after: raw[i + 1]
@@ -546,7 +546,7 @@ env_file: fn(path: String) -[Env, FS.Read]> [String:String] IOError! {
         .Err(.NotFound(_)) -> return Ok(vars)
         .Err(error) -> return Err(error)
     }
-    Ok(vars.merge(env_text(text, vars, path) ?? return Err(err)))
+    Ok(vars.merge(env_text(text, vars, path) !! return Err(err)))
 }
 
 /// The variables `text` assigns as an env file, each with its value, as `.`
@@ -577,12 +577,12 @@ env_file: fn(path: String) -[Env, FS.Read]> [String:String] IOError! {
 ///
 /// ```jet
 /// vars: [String: String]{"HOME": "/home/ada"}
-/// read: env_text("export A='x y'\nB=\"$A/z\" # a note\nC=${{UNSET:-$HOME}}\n", vars) ?? panic("{err}")
+/// read: env_text("export A='x y'\nB=\"$A/z\" # a note\nC=${{UNSET:-$HOME}}\n", vars) !! panic("{err}")
 /// read.get("B") == Val("x y/z") && read.get("C") == Val("/home/ada") // => true
-/// forms: env_text("A=1 B=${{A:+on}}; C=x; C+=~/y\nreadonly D=${{E:=e}}$1\n", vars) ?? panic("{err}")
+/// forms: env_text("A=1 B=${{A:+on}}; C=x; C+=~/y\nreadonly D=${{E:=e}}$1\n", vars) !! panic("{err}")
 /// forms.get("B") == Val("on") && forms.get("C") == Val("x/home/ada/y") && forms.get("D") == Val("e") && forms.get("E") == Val("e") // => true
-/// (env_text("A=$(date)", vars) ?? [String: String]{"failed": "yes"}).get("failed") == Val("yes") // => true
-/// (env_text("readonly D=1\nD=2", vars) ?? [String: String]{"failed": "yes"}).get("failed") == Val("yes") // => true
+/// (env_text("A=$(date)", vars) !! [String: String]{"failed": "yes"}).get("failed") == Val("yes") // => true
+/// (env_text("readonly D=1\nD=2", vars) !! [String: String]{"failed": "yes"}).get("failed") == Val("yes") // => true
 /// ```
 env_text: fn(text: String, vars: [String:String], source: String{"env text"}) -> [String:String] IOError! {
     ^scope: EnvScope{vars: vars, assigned: [String:String]{}, readonly: [String]{}}
@@ -684,7 +684,7 @@ priv env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
         }
         reason: env_word(^line, ^scope, ^value, true, false)
         if reason != None -> return reason
-        text: String.from_bytes(value) ?? return Val("the value of {name} is not UTF-8")
+        text: String.from_bytes(value) !! return Val("the value of {name} is not UTF-8")
         if keyword != "" {
             later.push({name: name, value: Val(text)})
             skip
@@ -963,9 +963,9 @@ priv env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) ->
         return None
     }
     if op == (U8{63}) && word.len() == 0 -> return Val("{name}: parameter null or not set")
-    if op == (U8{63}) -> return Val("{name}: {String.from_bytes(word) ?? ""}")
+    if op == (U8{63}) -> return Val("{name}: {String.from_bytes(word) !! ""}")
     if op == (U8{61}) {
-        text: String.from_bytes(word) ?? return Val("the value of {name} is not UTF-8")
+        text: String.from_bytes(word) !! return Val("the value of {name} is not UTF-8")
         refused: env_assign(^scope, name, text)
         if refused != None -> return refused
     }
@@ -1056,10 +1056,10 @@ success: fn(code: Int) -> Bool Never! { code == 0 }
 
 uptime: fn() -[Time, Env, FS]> Float Never! {
     if name() != "linux" -> return 0.0
-    contents: files.read("/proc/uptime") ?? return 0.0
+    contents: files.read("/proc/uptime") !! return 0.0
     fields: contents.words()
     if fields.len() == 0 -> return 0.0
-    Float.parse(fields[0]) ?? 0.0
+    Float.parse(fields[0]) !! 0.0
 }
 
 getgroups: fn() -[Env]> [Int] Never! {
@@ -1126,56 +1126,56 @@ priv SYS_LIMIT_AS: 9
 /// This program's CPU-time limit; None is unlimited. The kernel counts whole
 /// seconds, so a fractional Duration rounds up when set.
 cpu_time_limit: fn() -[Env]> {soft: Duration?, hard: Duration?} IOError! {
-    row: limit_read(SYS_LIMIT_CPU, "cpu_time_limit")?
+    row: limit_read(SYS_LIMIT_CPU, "cpu_time_limit")!
     Ok({soft: limit_duration(row.soft), hard: limit_duration(row.hard)})
 }
 
 /// This program's address-space limit in bytes; None is unlimited.
 memory_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
-    limit_read(SYS_LIMIT_AS, "memory_limit")?
+    limit_read(SYS_LIMIT_AS, "memory_limit")!
 }
 
 /// This program's open-file limit; None is unlimited.
 open_file_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
-    limit_read(SYS_LIMIT_NOFILE, "open_file_limit")?
+    limit_read(SYS_LIMIT_NOFILE, "open_file_limit")!
 }
 
 /// This program's core-file size limit in bytes; None is unlimited.
 core_file_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
-    limit_read(SYS_LIMIT_CORE, "core_file_limit")?
+    limit_read(SYS_LIMIT_CORE, "core_file_limit")!
 }
 
 /// This program's stack size limit in bytes; None is unlimited.
 stack_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
-    limit_read(SYS_LIMIT_STACK, "stack_limit")?
+    limit_read(SYS_LIMIT_STACK, "stack_limit")!
 }
 
 /// Set this program's CPU-time limit; children inherit it. None is unlimited.
 set_cpu_time_limit: fn(soft: Duration?, hard: Duration?) -[Env, Exec]> IOError! {
-    low: limit_seconds(soft, "set_cpu_time_limit")?
-    high: limit_seconds(hard, "set_cpu_time_limit")?
-    limit_write(SYS_LIMIT_CPU, low, high, "set_cpu_time_limit")?
+    low: limit_seconds(soft, "set_cpu_time_limit")!
+    high: limit_seconds(hard, "set_cpu_time_limit")!
+    limit_write(SYS_LIMIT_CPU, low, high, "set_cpu_time_limit")!
 }
 
 /// Set this program's address-space limit in bytes; children inherit it.
 set_memory_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
-    limit_write(SYS_LIMIT_AS, soft, hard, "set_memory_limit")?
+    limit_write(SYS_LIMIT_AS, soft, hard, "set_memory_limit")!
 }
 
 /// Set this program's open-file limit; children inherit it.
 set_open_file_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
-    limit_write(SYS_LIMIT_NOFILE, soft, hard, "set_open_file_limit")?
+    limit_write(SYS_LIMIT_NOFILE, soft, hard, "set_open_file_limit")!
 }
 
 /// Set this program's core-file size limit in bytes; `(0, hard)` turns off
 /// core dumps for this program and the children it starts afterwards.
 set_core_file_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
-    limit_write(SYS_LIMIT_CORE, soft, hard, "set_core_file_limit")?
+    limit_write(SYS_LIMIT_CORE, soft, hard, "set_core_file_limit")!
 }
 
 /// Set this program's stack size limit in bytes; children inherit it.
 set_stack_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
-    limit_write(SYS_LIMIT_STACK, soft, hard, "set_stack_limit")?
+    limit_write(SYS_LIMIT_STACK, soft, hard, "set_stack_limit")!
 }
 
 /// CPU time and peak memory of this program, or the sum over every child it
@@ -1188,8 +1188,8 @@ usage: fn(of: UsageOf{.Program}) -[Env]> ResourceUsage IOError! {
     row: sys_rt.rusage(who)
     if !row.available -> return Err(unsupported("usage"))
     if row.errno != 0 -> return Err(limit_error(.Read, "usage", row.errno))
-    user: Duration.microseconds(row.user) ?? return Err(syscall_input(.Read, Val("usage"), "user CPU time is outside Duration's range"))
-    system: Duration.microseconds(row.system) ?? return Err(syscall_input(.Read, Val("usage"), "system CPU time is outside Duration's range"))
+    user: Duration.microseconds(row.user) !! return Err(syscall_input(.Read, Val("usage"), "user CPU time is outside Duration's range"))
+    system: Duration.microseconds(row.system) !! return Err(syscall_input(.Read, Val("usage"), "system CPU time is outside Duration's range"))
     Ok(ResourceUsage{user: user, system: system, peak_memory: row.peak})
 }
 
@@ -1204,7 +1204,7 @@ usage: fn(of: UsageOf{.Program}) -[Env]> ResourceUsage IOError! {
 lock_memory: fn(future: Bool{false}) -[Env]> IOError! {
     // MCL_CURRENT 1 | MCL_ONFAULT 4, plus MCL_FUTURE 2.
     flags: if future -> 7 else -> 5
-    call_unit(sys_rt.mlockall(flags), "lock_memory", .Write, None)?
+    call_unit(sys_rt.mlockall(flags), "lock_memory", .Write, None)!
 }
 
 /// How the kernel shares the CPU among processes (sched(7)). `Normal` is the
@@ -1285,7 +1285,7 @@ round_robin_interval: fn(pid: Int{0}) -[Env]> Duration IOError! {
     row: sys_rt.sched_rr_interval(pid)
     if !row.available -> return Err(unsupported("round_robin_interval"))
     if row.errno != 0 -> return Err(process_error(.Read, "round_robin_interval", row.errno))
-    Ok(Duration.nanoseconds(row.value) ?? return Err(syscall_input(.Read, Val("round_robin_interval"), "the slice is outside Duration's range")))
+    Ok(Duration.nanoseconds(row.value) !! return Err(syscall_input(.Read, Val("round_robin_interval"), "the slice is outside Duration's range")))
 }
 
 /// The CPU time process `pid` has used, this program when 0: the user and
@@ -1302,7 +1302,7 @@ cpu_time: fn(pid: Int{0}) -[Env]> Duration IOError! {
     row: sys_rt.cpu_clock(pid)
     if !row.available -> return Err(unsupported("cpu_time"))
     if row.errno != 0 -> return Err(process_error(.Read, "cpu_time", row.errno))
-    Ok(Duration.nanoseconds(row.value) ?? return Err(syscall_input(.Read, Val("cpu_time"), "the CPU time is outside Duration's range")))
+    Ok(Duration.nanoseconds(row.value) !! return Err(syscall_input(.Read, Val("cpu_time"), "the CPU time is outside Duration's range")))
 }
 
 /// The CPU time process `pid` (this program when 0) and its descendants have
@@ -1330,21 +1330,21 @@ tree_cpu_time: fn(pid: Int{0}) -[Env, FS.Read]> Duration IOError! {
     loop at < queue.len() {
         current: queue[at]
         at += 1
-        stat: files.read("/proc/{current}/stat") ?? {
+        stat: files.read("/proc/{current}/stat") !! {
             if current == root -> return Err(process_error(.Read, "tree_cpu_time", 3))
             skip
         }
         total += tree_stat_ticks(stat)
-        threads: files.list_dir("/proc/{current}/task") ?? skip
+        threads: files.list_dir("/proc/{current}/task") !! skip
         loop thread in threads {
-            children: files.read(files.join(thread.path, "children")) ?? skip
+            children: files.read(files.join(thread.path, "children")) !! skip
             loop word in children.words() {
-                child: Int.parse(word) ?? skip
+                child: Int.parse(word) !! skip
                 queue.push(child)
             }
         }
     }
-    Ok(Duration.nanoseconds(total * (1000000000 /% ticks)) ?? return Err(syscall_input(.Read, Val("tree_cpu_time"), "the CPU time is outside Duration's range")))
+    Ok(Duration.nanoseconds(total * (1000000000 /% ticks)) !! return Err(syscall_input(.Read, Val("tree_cpu_time"), "the CPU time is outside Duration's range")))
 }
 
 // utime, stime, cutime and cstime of a /proc/<pid>/stat row, in clock ticks:
@@ -1358,11 +1358,11 @@ priv tree_stat_ticks: fn(stat: String) -> Int Never! {
     }
     if close < 0 -> return 0
     after: close + 1
-    fields: (String.from_bytes(raw[after..<raw.len()]) ?? "").words()
+    fields: (String.from_bytes(raw[after..<raw.len()]) !! "").words()
     // fields[0] is field 3, the state.
     if fields.len() < 15 -> return 0
     ^sum: 0
-    loop index in 11..<15 -> sum += Int.parse(fields[index]) ?? 0
+    loop index in 11..<15 -> sum += Int.parse(fields[index]) !! 0
     sum
 }
 
@@ -1370,7 +1370,7 @@ priv tree_stat_ticks: fn(stat: String) -> Int Never! {
     assert_eq(tree_stat_ticks("42 (a b) c) S 1 42 42 0 -1 4194560 100 0 0 0 7 3 2 1 20 0 1 0 5 0 0"), 13)
     assert_eq(tree_stat_ticks("garbled"), 0)
     if name() == "linux" {
-        own: tree_cpu_time() ?? panic("tree_cpu_time: {err}")
+        own: tree_cpu_time() !! panic("tree_cpu_time: {err}")
         assert(own.ns >= 0)
         assert(tree_cpu_time(4194305) == .Err(.NotFound(_)))
         assert(tree_cpu_time(-1) == .Err(.InvalidInput(_)))
@@ -1383,7 +1383,7 @@ priv tree_stat_ticks: fn(stat: String) -> Int Never! {
 /// `IOError.PermissionDenied`. A time before 1970 is `IOError.InvalidInput`.
 #Unsafe("posix set_wall_clock: the caller owns the machine's wall clock, which every process reads")
 set_wall_clock: fn(time: DateTime) -[Env]> IOError! {
-    ns: time.to_unix_ns() ?? -1
+    ns: time.to_unix_ns() !! -1
     if ns < 0 {
         return Err(
             IOError.InvalidInput(
@@ -1483,13 +1483,13 @@ priv limit_error: fn(kind: IOOperation, operation: String, errno: Int) -> IOErro
 
 getpgid: fn(pid: Int) -[Env]> Int IOError! {
     #Unsafe("posix getpgid: inspect a process group") {
-        return call_value(sys_rt.getpgid(pid), "getpgid", .Resolve, None)?
+        return call_value(sys_rt.getpgid(pid), "getpgid", .Resolve, None)!
     }
 }
 
 getsid: fn(pid: Int) -[Env]> Int IOError! {
     #Unsafe("posix getsid: inspect a process session") {
-        return call_value(sys_rt.getsid(pid), "getsid", .Resolve, None)?
+        return call_value(sys_rt.getsid(pid), "getsid", .Resolve, None)!
     }
 }
 
@@ -1503,7 +1503,7 @@ getpriority: fn(which: Int) -[Env]> Int IOError! {
 
 #Unsafe("posix setpriority: the caller owns the scheduling priority of the process it changes")
 setpriority: fn(which: Int, priority: Int) -[Env]> IOError! {
-    call_unit(sys_rt.setpriority(which, priority), "setpriority", .Write, None)?
+    call_unit(sys_rt.setpriority(which, priority), "setpriority", .Write, None)!
 }
 
 #Unsafe("posix utime: the caller owns the file whose timestamps it rewrites")
@@ -1511,7 +1511,7 @@ utime: fn(path: String, atime: Int, mtime: Int) -[FS, Env]> IOError! {
     if is_unix() && has_nul(path) {
         return Err(syscall_input(.Write, Val(path), "path contains NUL"))
     }
-    call_unit(sys_rt.utime(path, atime, mtime), "utime", .Write, Val(path))?
+    call_unit(sys_rt.utime(path, atime, mtime), "utime", .Write, Val(path))!
 }
 
 sync: fn() -[FS, Env]> Never! { sys_rt.sync() }
@@ -1529,7 +1529,7 @@ set_current_dir: fn(path: String) -[FS, Env]> IOError! {
 #Unsafe("posix pipe: the caller owns both returned descriptors and closes each exactly once")
 pipe: fn() -[FS, Env]> [Int] IOError! {
     row: sys_rt.pipe()
-    _: call_value({available: row.available, value: row.value, errno: row.errno}, "pipe", .Resolve, None)?
+    _: call_value({available: row.available, value: row.value, errno: row.errno}, "pipe", .Resolve, None)!
     Ok([Int]{row.read_fd, row.write_fd})
 }
 
@@ -1554,24 +1554,24 @@ Fd: struct {
     // (fewer at its end; none past it). Both bounds are in the types, so a
     // runtime value comes through `Int(lo..hi).from_int(n)?` first.
     read_at: fn(self, offset: Int(0..9223372036854775807), max: Int(1..16777216)) -[Env]> [U8] IOError! {
-        sys_rt.fd_read_at(self.token, offset, max)?
+        sys_rt.fd_read_at(self.token, offset, max)!
     }
 
     // The size in bytes of the file behind the descriptor.
-    size: fn(self) -[Env]> Int IOError! { sys_rt.fd_size(self.token)? }
+    size: fn(self) -[Env]> Int IOError! { sys_rt.fd_size(self.token)! }
 
     // A second descriptor for the same open file, owned on its own.
-    duplicate: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)?}) }
+    duplicate: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)!}) }
 
     // The foreground process group of the terminal the descriptor is open
     // on. A descriptor that is no terminal fails (ENOTTY).
-    process_group: fn(self) -[Env]> Int IOError! { sys_rt.fd_process_group(self.token)? }
+    process_group: fn(self) -[Env]> Int IOError! { sys_rt.fd_process_group(self.token)! }
 
     // Makes `group`, a process group of this terminal's session, the
     // terminal's foreground group (job control: a shell hands it the
     // terminal, then takes it back).
     set_process_group: fn(self, group: Int(1..2147483647)) -[Env]> IOError! {
-        sys_rt.fd_set_process_group(self.token, group)?
+        sys_rt.fd_set_process_group(self.token, group)!
     }
 
     // At most `max` bytes, 1 B to 16 MiB, read from a pipe or socket once
@@ -1579,7 +1579,7 @@ Fd: struct {
     // limit). Empty means the writer closed its end; a wait that runs out
     // fails with `.TimedOut`.
     read: fn(self, max: Int(1..16777216), timeout_ns: Int) -[Env]> [U8] IOError! {
-        sys_rt.fd_read(self.token, max, timeout_ns)?
+        sys_rt.fd_read(self.token, max, timeout_ns)!
     }
 
     // Writes the first of `bytes`, at most 4096, once a pipe or socket has
@@ -1588,14 +1588,14 @@ Fd: struct {
     // wait that runs out fails with `.TimedOut`, a closed reader with
     // `.Closed`.
     write: fn(self, bytes: [U8], timeout_ns: Int) -[Env]> Int IOError! {
-        sys_rt.fd_write(self.token, bytes, timeout_ns)?
+        sys_rt.fd_write(self.token, bytes, timeout_ns)!
     }
 }
 
 // A new pipe: its read end, then its write end. Both block, so either can
 // go to another process; `Fd.read` and `Fd.write` wait with a timeout.
 open_pipe: fn() -[Env]> [Fd] IOError! {
-    packed: sys_rt.fd_pipe()?
+    packed: sys_rt.fd_pipe()!
     Ok([Fd]{Fd{token: packed_word(packed, 0)}, Fd{token: packed_word(packed, 1)}})
 }
 
@@ -1603,7 +1603,7 @@ open_pipe: fn() -[Env]> [Fd] IOError! {
 // what the other writes. Both block, so either can go to another process;
 // `Fd.read` and `Fd.write` wait with a timeout.
 open_socket_pair: fn() -[Env]> [Fd] IOError! {
-    packed: sys_rt.fd_socket_pair()?
+    packed: sys_rt.fd_socket_pair()!
     Ok([Fd]{Fd{token: packed_word(packed, 0)}, Fd{token: packed_word(packed, 1)}})
 }
 
@@ -1623,7 +1623,7 @@ PseudoTerminal: struct {
 // can claim it first. Neither end becomes this process's controlling
 // terminal.
 open_pseudoterminal: fn() -[Env]> PseudoTerminal IOError! {
-    packed: sys_rt.fd_pseudoterminal()?
+    packed: sys_rt.fd_pseudoterminal()!
     Ok(PseudoTerminal{primary: Fd{token: packed_word(packed, 0)}, secondary: Fd{token: packed_word(packed, 1)}, path: "/dev/pts/{packed_word(packed, 2)}"})
 }
 
@@ -1651,11 +1651,11 @@ SharedMemory: struct {
 
     // Copies `bytes` in at byte `offset`.
     write: fn(^self, offset: Int(0..1073741824), bytes: [U8]) -[Env]> IOError! {
-        count: Int(0..1073741824).from_int(bytes.len()) ?? return Err(syscall_input(.Write, None, "shared memory write is out of bounds"))
+        count: Int(0..1073741824).from_int(bytes.len()) !! return Err(syscall_input(.Write, None, "shared memory write is out of bounds"))
         if !shared_range_valid(self, offset, count) {
             return Err(syscall_input(.Write, None, "shared memory write is out of bounds"))
         }
-        sys_rt.shared_write(self.token, offset, bytes)?
+        sys_rt.shared_write(self.token, offset, bytes)!
     }
 
     // `count` bytes from byte `offset`.
@@ -1663,7 +1663,7 @@ SharedMemory: struct {
         if !shared_range_valid(self, offset, count) {
             return Err(syscall_input(.Read, None, "shared memory read is out of bounds"))
         }
-        sys_rt.shared_read(self.token, offset, count)?
+        sys_rt.shared_read(self.token, offset, count)!
     }
 
     // Copies the rectangle at (`x`, `y`), `width` by `height` pixels, of an
@@ -1685,22 +1685,22 @@ SharedMemory: struct {
         if height > 0 && end > rgba.len() {
             return Err(syscall_input(.Write, None, "the pixel rectangle lies outside the RGBA image"))
         }
-        span: Int(0..1073741824).from_int(end) ?? return Err(syscall_input(.Write, None, "shared memory write is out of bounds"))
+        span: Int(0..1073741824).from_int(end) !! return Err(syscall_input(.Write, None, "shared memory write is out of bounds"))
         if height > 0 && !shared_range_valid(self, offset, span) {
             return Err(syscall_input(.Write, None, "shared memory write is out of bounds"))
         }
         order: if format == .XRGB8888 -> 0 else -> 1
-        sys_rt.shared_write_pixels(self.token, offset, rgba, row, x, y, width, height, order)?
+        sys_rt.shared_write_pixels(self.token, offset, rgba, row, x, y, width, height, order)!
     }
 
     // Stores `count` little-endian copies of the 32-bit `value` from byte
     // `offset`: a solid run of pixels.
     fill_u32: fn(^self, offset: Int(0..1073741824), count: Int(0..268435456), value: Int(0..4294967295)) -[Env]> IOError! {
-        bytes: Int(0..1073741824).from_int(wrapping(count * 4)) ?? return Err(syscall_input(.Write, None, "shared memory fill is out of bounds"))
+        bytes: Int(0..1073741824).from_int(wrapping(count * 4)) !! return Err(syscall_input(.Write, None, "shared memory fill is out of bounds"))
         if !shared_range_valid(self, offset, bytes) {
             return Err(syscall_input(.Write, None, "shared memory fill is out of bounds"))
         }
-        sys_rt.shared_fill(self.token, offset, count, value)?
+        sys_rt.shared_fill(self.token, offset, count, value)!
     }
 
     // The signed 64-bit word at byte `offset`, read atomically. A word
@@ -1714,7 +1714,7 @@ SharedMemory: struct {
         if !shared_word_valid(self, offset) {
             return Err(syscall_input(.Read, None, "a shared word is 8 aligned bytes inside the memory"))
         }
-        sys_rt.shared_load(self.token, offset)?
+        sys_rt.shared_load(self.token, offset)!
     }
 
     // Stores `value` atomically into the word at byte `offset`.
@@ -1725,7 +1725,7 @@ SharedMemory: struct {
         if !shared_word_fits(value) {
             return Err(syscall_input(.Write, None, "a shared word holds a signed 64-bit value"))
         }
-        sys_rt.shared_store(self.token, offset, value)?
+        sys_rt.shared_store(self.token, offset, value)!
     }
 
     // Atomically replaces the word at byte `offset` with `replacement` if it
@@ -1737,12 +1737,12 @@ SharedMemory: struct {
         if !shared_word_fits(expected) || !shared_word_fits(replacement) {
             return Err(syscall_input(.Write, None, "a shared word holds a signed 64-bit value"))
         }
-        swapped: sys_rt.shared_compare_exchange(self.token, offset, expected, replacement)?
+        swapped: sys_rt.shared_compare_exchange(self.token, offset, expected, replacement)!
         Ok(swapped == 1)
     }
 
     // A new descriptor for this memory, to pass to another process.
-    descriptor: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)?}) }
+    descriptor: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)!}) }
 }
 
 priv FD_READ_MAX: 16777216
@@ -1751,7 +1751,7 @@ priv SHARED_MEMORY_MAX: 1073741824
 
 // `size` zeroed bytes of shared memory, 1 B to 1 GiB.
 shared_memory: fn(size: Int(1..1073741824)) -[Env]> SharedMemory IOError! {
-    Ok(SharedMemory{token: sys_rt.shared_create(size)?, size: size})
+    Ok(SharedMemory{token: sys_rt.shared_create(size)!, size: size})
 }
 
 // How SharedMemory bounds its accesses: not part of the sys surface. Offsets
@@ -1805,7 +1805,7 @@ mkfifo: fn(path: String, mode: Int) -[FS, Env]> IOError! {
     if is_unix() && has_nul(path) {
         return Err(syscall_input(.Resolve, Val(path), "path contains NUL"))
     }
-    call_unit(sys_rt.mkfifo(path, mode), "mkfifo", .Resolve, Val(path))?
+    call_unit(sys_rt.mkfifo(path, mode), "mkfifo", .Resolve, Val(path))!
 }
 
 /// The kind of device file `mknod` makes: a character device reads and
@@ -1838,34 +1838,34 @@ mknod: fn(path: String, mode: Int, kind: DeviceKind, major: Int, minor: Int) -[F
         .Character -> 8192
         .Block -> 24576
     }
-    call_unit(sys_rt.mknod(path, mode + file_type, dev), "mknod", .Resolve, Val(path))?
+    call_unit(sys_rt.mknod(path, mode + file_type, dev), "mknod", .Resolve, Val(path))!
 }
 
 #Unsafe("posix fork: the caller handles both the parent and the child return and reaps the child")
-fork: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.fork(), "fork", .Resolve, None)? }
+fork: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.fork(), "fork", .Resolve, None)! }
 
 #Unsafe("posix setsid: the caller owns the process session topology it changes")
-setsid: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.setsid(), "setsid", .Write, None)? }
+setsid: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.setsid(), "setsid", .Write, None)! }
 
 #Unsafe("posix wait: the caller owns the child processes it reaps")
 wait: fn() -[Env, Time.Wait]> Int IOError! {
     row: sys_rt.wait()
-    _: call_value({available: row.available, value: row.value, errno: row.errno}, "wait", .Close, None)?
+    _: call_value({available: row.available, value: row.value, errno: row.errno}, "wait", .Close, None)!
     Ok(row.status)
 }
 
 #Unsafe("posix waitpid: the caller owns the child process it reaps")
 waitpid: fn(pid: Int, options: Int) -[Env, Time.Wait]> Int IOError! {
     row: sys_rt.waitpid(pid, options)
-    _: call_value({available: row.available, value: row.value, errno: row.errno}, "waitpid", .Close, None)?
+    _: call_value({available: row.available, value: row.value, errno: row.errno}, "waitpid", .Close, None)!
     Ok(row.status)
 }
 
 #Unsafe("posix setuid: the caller drops or changes process credentials deliberately")
-setuid: fn(uid: Int) -[Env]> IOError! { call_unit(sys_rt.setuid(uid), "setuid", .Write, None)? }
+setuid: fn(uid: Int) -[Env]> IOError! { call_unit(sys_rt.setuid(uid), "setuid", .Write, None)! }
 
 #Unsafe("posix setgid: the caller drops or changes process credentials deliberately")
-setgid: fn(gid: Int) -[Env]> IOError! { call_unit(sys_rt.setgid(gid), "setgid", .Write, None)? }
+setgid: fn(gid: Int) -[Env]> IOError! { call_unit(sys_rt.setgid(gid), "setgid", .Write, None)! }
 
 /// A process's real, effective and saved user or group IDs. The kernel
 /// checks access against `effective`; `saved` lets a privileged program give
@@ -1877,10 +1877,10 @@ Ids: struct {
 }
 
 /// This program's real, effective and saved user IDs (getresuid).
-user_ids: fn() -[Env]> Ids IOError! { ids_of(0, "user_ids")? }
+user_ids: fn() -[Env]> Ids IOError! { ids_of(0, "user_ids")! }
 
 /// This program's real, effective and saved group IDs (getresgid).
-group_ids: fn() -[Env]> Ids IOError! { ids_of(1, "group_ids")? }
+group_ids: fn() -[Env]> Ids IOError! { ids_of(1, "group_ids")! }
 
 /// Set this program's real, effective and saved user IDs together
 /// (setresuid); `None` keeps an ID. Every thread changes at once. Without
@@ -1890,7 +1890,7 @@ group_ids: fn() -[Env]> Ids IOError! { ids_of(1, "group_ids")? }
 /// `setreuid` names the saved ID that it sets implicitly.
 #Unsafe("posix set_user_ids: the caller drops or changes process credentials deliberately")
 set_user_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[Env]> IOError! {
-    set_ids(0, real, effective, saved, "set_user_ids")?
+    set_ids(0, real, effective, saved, "set_user_ids")!
 }
 
 /// Set this program's real, effective and saved group IDs together
@@ -1898,7 +1898,7 @@ set_user_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[E
 /// stay as they are; `initgroups` sets them.
 #Unsafe("posix set_group_ids: the caller drops or changes process credentials deliberately")
 set_group_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[Env]> IOError! {
-    set_ids(1, real, effective, saved, "set_group_ids")?
+    set_ids(1, real, effective, saved, "set_group_ids")!
 }
 
 /// One account of the user database, a line of /etc/passwd.
@@ -1925,7 +1925,7 @@ Group: struct {
 /// outside 0..4294967294 is skipped.
 users: fn() -[FS.Read]> [User] IOError! {
     ^out: [User]{}
-    loop line in database_lines(files.read_bytes("/etc/passwd")?) {
+    loop line in database_lines(files.read_bytes("/etc/passwd")!) {
         out.push(passwd_entry(line) ?? skip)
     }
     Ok(out)
@@ -1933,7 +1933,7 @@ users: fn() -[FS.Read]> [User] IOError! {
 
 /// The first account in /etc/passwd named `name`, as `users` reads it.
 user: fn(name: String) -[FS.Read]> User? IOError! {
-    loop line in database_lines(files.read_bytes("/etc/passwd")?) {
+    loop line in database_lines(files.read_bytes("/etc/passwd")!) {
         entry: passwd_entry(line) ?? skip
         if entry.name == name -> return Ok(Val(entry))
     }
@@ -1942,7 +1942,7 @@ user: fn(name: String) -[FS.Read]> User? IOError! {
 
 /// The first account in /etc/passwd with user ID `uid`, as `users` reads it.
 user_by_id: fn(uid: Int) -[FS.Read]> User? IOError! {
-    loop line in database_lines(files.read_bytes("/etc/passwd")?) {
+    loop line in database_lines(files.read_bytes("/etc/passwd")!) {
         entry: passwd_entry(line) ?? skip
         if entry.uid == uid -> return Ok(Val(entry))
     }
@@ -1952,7 +1952,7 @@ user_by_id: fn(uid: Int) -[FS.Read]> User? IOError! {
 /// Every group in /etc/group, in file order, skipping lines as `users` does.
 groups: fn() -[FS.Read]> [Group] IOError! {
     ^out: [Group]{}
-    loop line in database_lines(files.read_bytes("/etc/group")?) {
+    loop line in database_lines(files.read_bytes("/etc/group")!) {
         out.push(group_entry(line) ?? skip)
     }
     Ok(out)
@@ -1960,7 +1960,7 @@ groups: fn() -[FS.Read]> [Group] IOError! {
 
 /// The first group in /etc/group named `name`, as `groups` reads it.
 group: fn(name: String) -[FS.Read]> Group? IOError! {
-    loop line in database_lines(files.read_bytes("/etc/group")?) {
+    loop line in database_lines(files.read_bytes("/etc/group")!) {
         entry: group_entry(line) ?? skip
         if entry.name == name -> return Ok(Val(entry))
     }
@@ -1969,7 +1969,7 @@ group: fn(name: String) -[FS.Read]> Group? IOError! {
 
 /// The first group in /etc/group with group ID `gid`, as `groups` reads it.
 group_by_id: fn(gid: Int) -[FS.Read]> Group? IOError! {
-    loop line in database_lines(files.read_bytes("/etc/group")?) {
+    loop line in database_lines(files.read_bytes("/etc/group")!) {
         entry: group_entry(line) ?? skip
         if entry.gid == gid -> return Ok(Val(entry))
     }
@@ -1988,10 +1988,10 @@ priv id_rows: module {
 
     // The route keeps an ID given as -1.
     set_ids: fn(group: Int, real: Int?, effective: Int?, saved: Int?, operation: String) IOError! {
-        id_input(real, operation)?
-        id_input(effective, operation)?
-        id_input(saved, operation)?
-        call_unit(sys_rt.set_resid(group, real ?? -1, effective ?? -1, saved ?? -1), operation, .Write, None)?
+        id_input(real, operation)!
+        id_input(effective, operation)!
+        id_input(saved, operation)!
+        call_unit(sys_rt.set_resid(group, real ?? -1, effective ?? -1, saved ?? -1), operation, .Write, None)!
     }
 
     // 4294967295 is (uid_t)-1, which the kernel reads as "keep".
@@ -2021,7 +2021,7 @@ priv id_rows: module {
             loop end < raw.len() && raw[end] != (U8{10}) -> end += 1
             first: start
             start = end + 1
-            out.push(String.from_bytes(raw[first..<end]) ?? skip)
+            out.push(String.from_bytes(raw[first..<end]) !! skip)
         }
         out
     }
@@ -2071,7 +2071,7 @@ priv id_rows: module {
         loop byte in raw {
             if byte < (U8{48}) || byte > (U8{57}) -> return None
         }
-        value: Int.parse(text) ?? return None
+        value: Int.parse(text) !! return None
         if value > 4294967294 -> return None
         Val(value)
     }
@@ -2096,16 +2096,16 @@ priv id_rows: module {
 }
 
 #Unsafe("posix setpgrp: the caller owns the process group topology it changes")
-setpgrp: fn() -[Env]> IOError! { call_unit(sys_rt.setpgrp(), "setpgrp", .Write, None)? }
+setpgrp: fn() -[Env]> IOError! { call_unit(sys_rt.setpgrp(), "setpgrp", .Write, None)! }
 
 #Unsafe("posix setpgid: the caller owns the process group topology it changes")
 setpgid: fn(pid: Int, pgid: Int) -[Env]> IOError! {
-    call_unit(sys_rt.setpgid(pid, pgid), "setpgid", .Write, None)?
+    call_unit(sys_rt.setpgid(pid, pgid), "setpgid", .Write, None)!
 }
 
 #Unsafe("posix kill: the caller owns or is entitled to signal the target process")
 kill: fn(pid: Int, signal: Int) -[Env]> IOError! {
-    call_unit(sys_rt.kill(pid, signal), "kill", .Write, None)?
+    call_unit(sys_rt.kill(pid, signal), "kill", .Write, None)!
 }
 
 /// Restores signal `number`'s default action (SIG_DFL), so the signal raised
@@ -2113,7 +2113,7 @@ kill: fn(pid: Int, signal: Int) -[Env]> IOError! {
 /// signal number, the fault signals too.
 #Unsafe("posix signal reset: the caller owns the process signal disposition it resets")
 reset_signal: fn(number: Int) -[Env]> IOError! {
-    call_unit(sys_rt.reset_signal(number), "reset_signal", .Write, None)?
+    call_unit(sys_rt.reset_signal(number), "reset_signal", .Write, None)!
 }
 
 #Unsafe("posix initgroups: the caller changes supplementary groups deliberately")
@@ -2121,7 +2121,7 @@ initgroups: fn(user: String, group: Int) -[Env]> IOError! {
     if is_unix() && has_nul(user) {
         return Err(syscall_input(.Write, None, "username contains NUL"))
     }
-    call_unit(sys_rt.initgroups(user, group), "initgroups", .Write, None)?
+    call_unit(sys_rt.initgroups(user, group), "initgroups", .Write, None)!
 }
 
 platform: fn() -[Env]> String Never! { "{name()}-{arch()}" }
@@ -2170,7 +2170,7 @@ priv slice_ascii: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end -> return String.from_bytes(out) ?? ""
+        if i >= end -> return String.from_bytes(out) !! ""
         out.push(raw[i])
         i += 1
     }
@@ -2182,7 +2182,7 @@ priv ascii_lower: fn(text: String) -> String {
         n: byte
         if n >= 65 && n <= 90 -> out.push(U8{n + 32}) else -> out.push(byte)
     }
-    String.from_bytes(out) ?? text
+    String.from_bytes(out) !! text
 }
 
 // A platform with no POSIX identity syscall keeps the public zero fact.
@@ -2208,7 +2208,7 @@ priv posix_identity: fn(value: Int?) -> Int Never! { value ?? 0 }
     vars["EMPTY"] = ""
     vars["JET_SCRATCH_ROOT"] = "/from/env"
     text: "# a comment\n\n  export A=\"${{JET_SCRATCH_ROOT:-/mnt/x}}\"  # kept from the environment\nB=\"${{UNSET_NAME:-$HOME/.cache/jet}}\"\nC='lit $HOME'\nD=${{EMPTY:-e}}:${{EMPTY-f}}:$A/b\\ c\nE=\"q\\\"\\$x\\\\\"\nF=${{UNSET_NAME:-${{B}}/n}}\nG=${{A:-${{UNSET_NAME:?unused}}}}\nexport H=\nI=a#b\nJ=$:$/\"$\"\r\n"
-    found: env_text(text, vars) ?? panic("the env text did not read: {err}")
+    found: env_text(text, vars) !! panic("the env text did not read: {err}")
     assert_eq(found.get("A"), Val("/from/env"))
     assert_eq(found.get("B"), Val("/home/u/.cache/jet"))
     assert_eq(found.get("C"), Val("lit $HOME"))
@@ -2229,7 +2229,7 @@ priv posix_identity: fn(value: Int?) -> Int Never! { value ?? 0 }
     vars["EMPTY"] = ""
     // bash 5 printed these values after `env -i HOME=/h EMPTY= bash -c '. ./t.env'`.
     text: "A=0\nA=1 B=$A\nexport A=2 C=$A\nD=x; D+=y; export E+=$D\nF=~/a:~/b G=\"~/q\" H=a~ Q=x:~/c\nreadonly R=r\nI=${{U:=set}} J=$U K=${{A+alt}} L=${{UNSET+alt}} M=${{EMPTY:+alt}} N=${{A:+alt}}\nP=${{1:-pos}} S=${{X=~/z}}\nexport A\n"
-    found: env_text(text, vars) ?? panic("the env text did not read: {err}")
+    found: env_text(text, vars) !! panic("the env text did not read: {err}")
     assert_eq(found.get("A"), Val("2"))
     assert_eq(found.get("B"), Val("1"))
     assert_eq(found.get("C"), Val("1"))
@@ -2272,27 +2272,27 @@ priv posix_identity: fn(value: Int?) -> Int Never! { value ?? 0 }
 }
 
 #Test("env_file applies a file over the environment and reads a missing one as the environment") {
-    dir: files.mkdtemp("jet-env-file") ?? panic("no temp dir")
-    files.write("{dir}/env", "export JET_ENV_FILE_A=\"$JET_ENV_FILE_HOME/a\"\nJET_ENV_FILE_B=$JET_ENV_FILE_A/b\nJET_ENV_FILE_KEPT=${{JET_ENV_FILE_KEPT:-file}}\nJET_ENV_FILE_HOME=/file\n") ?? panic("cannot write the env file")
+    dir: files.mkdtemp("jet-env-file") !! panic("no temp dir")
+    files.write("{dir}/env", "export JET_ENV_FILE_A=\"$JET_ENV_FILE_HOME/a\"\nJET_ENV_FILE_B=$JET_ENV_FILE_A/b\nJET_ENV_FILE_KEPT=${{JET_ENV_FILE_KEPT:-file}}\nJET_ENV_FILE_HOME=/file\n") !! panic("cannot write the env file")
     set("JET_ENV_FILE_HOME", "/h")
     set("JET_ENV_FILE_KEPT", "env")
-    found: env_file("{dir}/env") ?? panic("the env file did not read: {err}")
+    found: env_file("{dir}/env") !! panic("the env file did not read: {err}")
     assert_eq(found.get("JET_ENV_FILE_A"), Val("/h/a"))
     assert_eq(found.get("JET_ENV_FILE_B"), Val("/h/a/b"))
     assert_eq(found.get("JET_ENV_FILE_KEPT"), Val("env"))
     assert_eq(found.get("JET_ENV_FILE_HOME"), Val("/file"))
-    missing: env_file("{dir}/missing") ?? panic("a missing file is an error")
+    missing: env_file("{dir}/missing") !! panic("a missing file is an error")
     assert(missing.get("JET_ENV_FILE_A") == None)
     assert_eq(missing.get("JET_ENV_FILE_HOME"), Val("/h"))
-    assert(unset("JET_ENV_FILE_HOME") ?? false)
-    assert(unset("JET_ENV_FILE_KEPT") ?? false)
-    files.remove_all(dir) ?? ()
+    assert(unset("JET_ENV_FILE_HOME") !! false)
+    assert(unset("JET_ENV_FILE_KEPT") !! false)
+    files.remove_all(dir) !! ()
 }
 
 #Test("environment holds the process's variables") {
     set("JET_ENVIRONMENT_PROBE", "value")
     assert_eq(environment().get("JET_ENVIRONMENT_PROBE"), Val("value"))
-    assert(unset("JET_ENVIRONMENT_PROBE") ?? false)
+    assert(unset("JET_ENVIRONMENT_PROBE") !! false)
     assert(environment().get("JET_ENVIRONMENT_PROBE") == None)
 }
 
@@ -2300,7 +2300,7 @@ priv host_env: fn(name: String) -[Env]> String? Never! { decode_host_env(sys_rt.
 
 priv decode_host_env: fn(raw: [U8]?) -> String? Never! {
     bytes: raw ?? return None
-    Val(String.from_bytes(bytes) ?? return None)
+    Val(String.from_bytes(bytes) !! return None)
 }
 
 #Test("host environment bytes decode as UTF-8 text") {
@@ -2343,7 +2343,7 @@ priv release_field: fn(config: String, key: String) -> String? Never! {
 }
 
 priv command_fact: fn(argv: [String]) -[Exec, Time.Wait]> String Never! {
-    receipt: process_api.cmd(argv).run() ?? return ""
+    receipt: process_api.cmd(argv).run() !! return ""
     receipt.output.trim().copy()
 }
 
@@ -2391,9 +2391,9 @@ priv has_nul: fn(value: String) -> Bool {
 }
 
 #Test("POSIX result policy preserves zero, errors, and availability") {
-    assert((call_value({available: true, value: 0, errno: 0}, "fork", .Resolve, None) ?? -1) == 0)
-    assert((call_value({available: false, value: 0, errno: 0}, "fork", .Resolve, None) ?? -1) == -1)
-    assert(has_nul(String.from_bytes([U8]{65, 0, 66}) ?? ""))
+    assert((call_value({available: true, value: 0, errno: 0}, "fork", .Resolve, None) !! -1) == 0)
+    assert((call_value({available: false, value: 0, errno: 0}, "fork", .Resolve, None) !! -1) == -1)
+    assert(has_nul(String.from_bytes([U8]{65, 0, 66}) !! ""))
 }
 
 // Each call reads its answer from the slot the runtime export writes it to:
@@ -2405,7 +2405,7 @@ priv has_nul: fn(value: String) -> Bool {
         return
     }
     pid: process_api.current_pid()
-    status: files.read("/proc/self/status") ?? panic("no /proc/self/status: {err}")
+    status: files.read("/proc/self/status") !! panic("no /proc/self/status: {err}")
     ^proc_ids: [String]{}
     loop line in status.split("\n") {
         if line.starts_with("Uid:") || line.starts_with("Gid:") {
@@ -2413,66 +2413,66 @@ priv has_nul: fn(value: String) -> Bool {
             proc_ids.push(fields[1])
         }
     }
-    users: user_ids() ?? panic("user_ids: {err}")
-    groups: group_ids() ?? panic("group_ids: {err}")
+    users: user_ids() !! panic("user_ids: {err}")
+    groups: group_ids() !! panic("group_ids: {err}")
     assert_eq("{users.real}", proc_ids[0])
     assert_eq("{groups.real}", proc_ids[1])
-    core_limit: core_file_limit() ?? panic("core_file_limit: {err}")
-    set_core_file_limit(Val(0), core_limit.hard) ?? panic("set_core_file_limit: {err}")
-    assert_eq((core_file_limit() ?? panic("core_file_limit: {err}")).soft, Val(0))
+    core_limit: core_file_limit() !! panic("core_file_limit: {err}")
+    set_core_file_limit(Val(0), core_limit.hard) !! panic("set_core_file_limit: {err}")
+    assert_eq((core_file_limit() !! panic("core_file_limit: {err}")).soft, Val(0))
     if core_limit.hard == .Val(hard) {
         assert(set_core_file_limit(Val(hard + 1), Val(hard)) == .Err(.InvalidInput(_)))
     }
-    set_core_file_limit(core_limit.soft, core_limit.hard) ?? panic("restore the core-file limit: {err}")
-    assert((core_file_limit() ?? panic("core_file_limit: {err}")).soft == core_limit.soft)
-    assert((stack_limit() ?? panic("stack_limit: {err}")).soft != Val(0))
-    assert((open_file_limit() ?? panic("open_file_limit: {err}")).soft != Val(0))
-    memory_limit() ?? panic("memory_limit: {err}")
-    cpu_time_limit() ?? panic("cpu_time_limit: {err}")
-    assert((usage() ?? panic("usage: {err}")).peak_memory > 1048576)
+    set_core_file_limit(core_limit.soft, core_limit.hard) !! panic("restore the core-file limit: {err}")
+    assert((core_file_limit() !! panic("core_file_limit: {err}")).soft == core_limit.soft)
+    assert((stack_limit() !! panic("stack_limit: {err}")).soft != Val(0))
+    assert((open_file_limit() !! panic("open_file_limit: {err}")).soft != Val(0))
+    memory_limit() !! panic("memory_limit: {err}")
+    cpu_time_limit() !! panic("cpu_time_limit: {err}")
+    assert((usage() !! panic("usage: {err}")).peak_memory > 1048576)
     clock: times()
     assert_eq(clock.len(), 5)
     assert(clock[4] > 0.0)
-    policy: scheduling() ?? panic("scheduling: {err}")
-    round_robin_interval() ?? panic("round_robin_interval: {err}")
-    cpu_time() ?? panic("cpu_time: {err}")
+    policy: scheduling() !! panic("scheduling: {err}")
+    round_robin_interval() !! panic("round_robin_interval: {err}")
+    cpu_time() !! panic("cpu_time: {err}")
     assert(cpu_time(4194305) == .Err(.NotFound(_)))
-    group: getpgid(0) ?? panic("getpgid: {err}")
+    group: getpgid(0) !! panic("getpgid: {err}")
     assert(group > 0)
-    assert_eq(getpgid(pid) ?? -1, group)
-    assert((getsid(0) ?? -1) > 0)
+    assert_eq(getpgid(pid) !! -1, group)
+    assert((getsid(0) !! -1) > 0)
     assert_eq(value_failure(getpgid(4194305)), "{syscall_error(.Resolve, None, 3)}")
-    dir: files.mkdtemp("jet-sys-slots") ?? panic("no temp dir: {err}")
-    files.write("{dir}/file", "x") ?? panic("write: {err}")
+    dir: files.mkdtemp("jet-sys-slots") !! panic("no temp dir: {err}")
+    files.write("{dir}/file", "x") !! panic("write: {err}")
     #Unsafe("the test owns the files under its temporary directory and its own process's settings, which it puts back") {
-        set_scheduling(policy) ?? panic("set_scheduling: {err}")
-        nice: getpriority(0) ?? panic("getpriority: {err}")
-        setpriority(0, nice) ?? panic("setpriority: {err}")
-        assert_eq(getpriority(0) ?? -100, nice)
-        utime("{dir}/file", 1000000000, 1000000000) ?? panic("utime: {err}")
+        set_scheduling(policy) !! panic("set_scheduling: {err}")
+        nice: getpriority(0) !! panic("getpriority: {err}")
+        setpriority(0, nice) !! panic("setpriority: {err}")
+        assert_eq(getpriority(0) !! -100, nice)
+        utime("{dir}/file", 1000000000, 1000000000) !! panic("utime: {err}")
         assert_eq(unit_failure(utime("{dir}/missing", 0, 0)), "{syscall_error(.Write, Val("{dir}/missing"), 2)}")
-        fds: pipe() ?? panic("pipe: {err}")
+        fds: pipe() !! panic("pipe: {err}")
         assert(fds[0] >= 0 && fds[1] >= 0 && fds[0] != fds[1])
         close_fd(fds[0])
         close_fd(fds[1])
-        mkfifo("{dir}/fifo", 384) ?? panic("mkfifo: {err}")
+        mkfifo("{dir}/fifo", 384) !! panic("mkfifo: {err}")
         assert_eq(unit_failure(mkfifo("{dir}/fifo", 384)), "{syscall_error(.Resolve, Val("{dir}/fifo"), 17)}")
         assert_eq(unit_failure(mknod("{dir}/fifo", 384, .Character, 1, 3)), "{syscall_error(.Resolve, Val("{dir}/fifo"), 17)}")
-        kill(pid, 0) ?? panic("kill: {err}")
+        kill(pid, 0) !! panic("kill: {err}")
         assert_eq(unit_failure(kill(4194305, 0)), "{syscall_error(.Write, None, 3)}")
-        reset_signal(23) ?? panic("reset_signal: {err}")
+        reset_signal(23) !! panic("reset_signal: {err}")
         assert_eq(unit_failure(reset_signal(9)), "{syscall_error(.Write, None, 22)}")
         assert_eq(unit_failure(setpgid(0, -1)), "{syscall_error(.Write, None, 22)}")
-        set_user_ids(effective: Val(users.effective)) ?? panic("set_user_ids: {err}")
-        set_group_ids(effective: Val(groups.effective)) ?? panic("set_group_ids: {err}")
-        setuid(users.real) ?? panic("setuid: {err}")
-        setgid(groups.real) ?? panic("setgid: {err}")
+        set_user_ids(effective: Val(users.effective)) !! panic("set_user_ids: {err}")
+        set_group_ids(effective: Val(groups.effective)) !! panic("set_group_ids: {err}")
+        setuid(users.real) !! panic("setuid: {err}")
+        setgid(groups.real) !! panic("setgid: {err}")
         if users.effective != 0 {
             assert_eq(unit_failure(initgroups("root", 0)), "{syscall_error(.Write, None, 1)}")
             assert(set_wall_clock(core.time.now()) == .Err(.PermissionDenied(_)))
         }
     }
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 // The error a failed call answered, as text, for the slot test above.
@@ -2502,7 +2502,7 @@ priv value_failure: fn(result: Int IOError!) -> String Never! {
 // `.env` and no names.
 decode: fn<T: Decode>(prefix: String{""}, file: String{".env"}, allow: [String]{}) -[FS, Env, Exec]> T [FieldError]! {
     names: T.__env_names
-    found: __decode_tree(prefix, file, allow, names) ?? return Err(err)
+    found: __decode_tree(prefix, file, allow, names) !! return Err(err)
     previous: rt.text_cells_enter()
     if found.tree.decode<T>() == {
         .Ok(value) -> {
@@ -2538,11 +2538,11 @@ priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{e
     }
     ^process: [{name: String, value: String}]{}
     loop entry in __env_snapshot() {
-        name: String.from_bytes(entry.name) ?? skip
-        value: String.from_bytes(entry.value) ?? skip
+        name: String.from_bytes(entry.name) !! skip
+        value: String.from_bytes(entry.value) !! skip
         process.push({name: name, value: value})
     }
-    values: config_entries(prefix, dotenv, allow, process) ?? return Err(err)
+    values: config_entries(prefix, dotenv, allow, process) !! return Err(err)
     ^tree: ConfigTree.Object([{key: String, value: ConfigTree}]{})
     ^origins: [{name: String, path: String}]{}
     loop entry in values {
@@ -2648,7 +2648,7 @@ priv ascii_upper: fn(value: String) -> String Never! {
             out.push(byte)
         }
     }
-    String.from_bytes(out) ?? panic("ASCII fold preserves UTF-8")
+    String.from_bytes(out) !! panic("ASCII fold preserves UTF-8")
 }
 
 priv config_allowed: fn(name: String, allow: [String]) -> Bool Never! {
@@ -2811,7 +2811,7 @@ priv config_tree: fn(tree: ^^ConfigTree) -> Dyn Never! {
 
 #Test("Dotenv overlay preserves folded order, process precedence, empty values and nested names") {
     process: [{name: String, value: String}]{{name: "App_PORT", value: "9000"}}
-    entries: config_entries("APP_", Val("APP_PORT=8000\nAPP_DB__HOST='local'\nAPP_EMPTY=\n"), [String]{}, process) ?? panic("valid config")
+    entries: config_entries("APP_", Val("APP_PORT=8000\nAPP_DB__HOST='local'\nAPP_EMPTY=\n"), [String]{}, process) !! panic("valid config")
     assert_eq(entries[0].name, "APP_DB__HOST")
     assert_eq(entries[0].segments, [String]{"db", "host"})
     assert_eq(entries[0].value, "local")
@@ -2882,7 +2882,7 @@ priv config_tree: fn(tree: ^^ConfigTree) -> Dyn Never! {
     set("JET_SYS_BASE_DIR_PROBE", "")
     home: get("HOME") ?? account_home() ?? panic("no home directory")
     assert_eq(base_dir("JET_SYS_BASE_DIR_PROBE", ".local/share"), Val(files.join_all([String]{home, ".local/share"})))
-    assert(unset("JET_SYS_BASE_DIR_PROBE") ?? false)
+    assert(unset("JET_SYS_BASE_DIR_PROBE") !! false)
     assert_eq(base_dir("JET_SYS_BASE_DIR_PROBE", ".config"), Val(files.join_all([String]{home, ".config"})))
 }
 
@@ -2909,5 +2909,5 @@ priv restore_env: fn(name: String, saved: String?) -[Env]> Never! {
         set(name, value)
         return
     }
-    _: unset(name) ?? false
+    _: unset(name) !! false
 }

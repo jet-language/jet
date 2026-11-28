@@ -42,8 +42,8 @@ store_project_state_dir: fn(workspace_root: String) -> String Never! {
 
 // Replace a workspace state file without disk syncs, creating its parents.
 store_project_write_atomic: fn(path: String, bytes: [U8]) -[FS, Env, Rand]> ArtifactStoreError! {
-    files.create_dir_all(files.dirname(path))?
-    store_artifact_replace_unsynced(path, bytes)?
+    files.create_dir_all(files.dirname(path))!
+    store_artifact_replace_unsynced(path, bytes)!
 }
 
 // Identity of one file's current bytes on disk, short of reading them.
@@ -60,10 +60,10 @@ ProjectFileStamp: struct {
 // rehashed.
 store_project_stamp: fn(path: String) -[FS, Env]> ProjectFileStamp? Never! {
     if !sys.is_unix() -> return None
-    info: files.stat(path) ?? return None
+    info: files.stat(path) !! return None
     if !info.is_file || info.is_symlink -> return None
-    modified_ns: info.modified.to_unix_ns() ?? return None
-    changed_ns: info.changed.to_unix_ns() ?? return None
+    modified_ns: info.modified.to_unix_ns() !! return None
+    changed_ns: info.changed.to_unix_ns() !! return None
     Val(ProjectFileStamp{size: info.size, modified_ns: modified_ns, changed_ns: changed_ns, inode: info.id.inode})
 }
 
@@ -98,7 +98,7 @@ StampTable: struct {
 
     load: fn(workspace_root: String) -[FS]> StampTable Never! {
         ^table: StampTable{entries: [String:ProjectStampedDigest]{}, changed: false}
-        bytes: files.read_bytes(files.join(store_project_state_dir(workspace_root), "stamps")) ?? return table
+        bytes: files.read_bytes(files.join(store_project_state_dir(workspace_root), "stamps")) !! return table
         reader: record_open_schema(bytes, STORE_PROJECT_STAMPS_SCHEMA).reader ?? return table
         entries: record_elements(reader, STORE_PROJECT_SECTION_ENTRIES).value ?? return table
         loop entry in entries {
@@ -122,7 +122,7 @@ StampTable: struct {
                 if recorded.stamp == current -> return Val(recorded.digest)
             }
         }
-        bytes: files.read_bytes(path) ?? return None
+        bytes: files.read_bytes(path) !! return None
         digest: record_blob_key(bytes[0..<bytes.len()])
         // Only a stamp taken before the read and still equal after it may be
         // stored, so a write racing the read is never remembered.
@@ -161,6 +161,6 @@ StampTable: struct {
         }
         encoded: record_encode(STORE_PROJECT_STAMPS_SCHEMA, [RecordSection]{RecordSection{id: STORE_PROJECT_SECTION_ENTRIES, elements: entries}})
         bytes: encoded.bytes ?? return Err(ArtifactStoreError.Config(encoded.problem ?? "stamp table encoding failed"))
-        store_project_write_atomic(files.join(store_project_state_dir(workspace_root), "stamps"), bytes)?
+        store_project_write_atomic(files.join(store_project_state_dir(workspace_root), "stamps"), bytes)!
     }
 }

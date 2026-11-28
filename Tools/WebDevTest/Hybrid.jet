@@ -65,11 +65,11 @@ run: fn() {
     args: process.args()
     options: Options{port: option(args, "--port") ?? "", source: option(args, "--source") ?? "", transcript: option(args, "--terminal-transcript") ?? ""}
     engine: option(args, "--browser") ?? "chromium"
-    if (Int.parse(options.port) ?? 0) <= 0 || options.source == "" {
+    if (Int.parse(options.port) !! 0) <= 0 || options.source == "" {
         process.fail(2, "usage: Hybrid.jet --port <port> --source <app.jet> [--terminal-transcript <file>] [--browser chromium|firefox]")
     }
-    driver: open(engine) ?? fail(err.message)
-    matrix(driver, options) ?? {
+    driver: open(engine) !! fail(err.message)
+    matrix(driver, options) !! {
         driver.session.close().drop("the engine also stops with the session's last owner")
         fail(err.message)
     }
@@ -78,7 +78,7 @@ run: fn() {
 }
 
 matrix: fn(d: Driver, o: Options) Failure! {
-    original: files.read(o.source) ?? return Err(Failure{message: "cannot read {o.source}: {err}"})
+    original: files.read(o.source) !! return Err(Failure{message: "cannot read {o.source}: {err}"})
     broken: original.replace("print(size.height)", "missing_hybrid_symbol()")
     recovered: original.replace("ui.node(\"hello\",", "ui.node(\"hello there\",")
     check(broken != original && recovered != original, "fixture markers missing")
@@ -90,9 +90,9 @@ matrix: fn(d: Driver, o: Options) Failure! {
     initial_js: value(d, C_FETCH_APP_JS)
     perform(d, "window.__jetReconnectProbe = 'must disappear on recovery'")
 
-    files.write(o.source, broken) ?? return Err(Failure{message: "cannot write {o.source}: {err}"})
+    files.write(o.source, broken) !! return Err(Failure{message: "cannot write {o.source}: {err}"})
     wait_for(d, "document.getElementById('jet-dev-overlay')?.style.display === 'flex'", "expanded build-error overlay")
-    overlay: json.parse(value(d, C_OVERLAY)) ?? return Err(Failure{message: "overlay facts are not JSON: {err}"})
+    overlay: json.parse(value(d, C_OVERLAY)) !! return Err(Failure{message: "overlay facts are not JSON: {err}"})
     title: text(field(overlay, "title"))
     body: text(field(overlay, "body"))
     check(title.contains("Build failed — app.jet"), "bad overlay title: {title}")
@@ -101,7 +101,7 @@ matrix: fn(d: Driver, o: Options) Failure! {
     check(text(field(overlay, "footer")).starts_with(text(field(overlay, "pill"))), "overlay footer drifted from parity pill")
     check(value(d, C_FETCH_APP_JS) == initial_js, "broken rebuild replaced last-good app.js")
 
-    press(d, String.from_bytes(C_ESCAPE_UTF8) ?? "")
+    press(d, String.from_bytes(C_ESCAPE_UTF8) !! "")
     wait_for(d, "document.getElementById('jet-dev-overlay')?.style.display === 'none'", "Esc overlay collapse")
     check(value(d, "{C_PILL}.startsWith('error')") == "true", "Esc hid shared error status")
 
@@ -113,15 +113,15 @@ matrix: fn(d: Driver, o: Options) Failure! {
         wait_log(o, 0, "jet dev  [reconnecting]", reconnects_before + 1, "missing_hybrid_symbol", "matching terminal reconnect state over retained error")
     }
     reconnect_error: status(o)
-    check(text(field(reconnect_error, "state")) == "reconnecting", "server did not override error: {json.to_string(reconnect_error) ?? ""}")
-    check(text(field(reconnect_error, "code")) == "E0102", "reconnect lost error code: {json.to_string(reconnect_error) ?? ""}")
-    check(text(field(reconnect_error, "diagnostic")).contains("missing_hybrid_symbol"), "reconnect lost diagnostic: {json.to_string(reconnect_error) ?? ""}")
+    check(text(field(reconnect_error, "state")) == "reconnecting", "server did not override error: {json.to_string(reconnect_error) !! ""}")
+    check(text(field(reconnect_error, "code")) == "E0102", "reconnect lost error code: {json.to_string(reconnect_error) !! ""}")
+    check(text(field(reconnect_error, "diagnostic")).contains("missing_hybrid_symbol"), "reconnect lost diagnostic: {json.to_string(reconnect_error) !! ""}")
 
     // Rebuild clean while the transport stays offline: the browser keeps its
     // local reconnect state, and the terminal keeps the shared reconnect
     // override across building -> ready, publishing the rebuild underneath.
     offline_offset: transcript(o).len()
-    files.write(o.source, recovered) ?? return Err(Failure{message: "cannot write {o.source}: {err}"})
+    files.write(o.source, recovered) !! return Err(Failure{message: "cannot write {o.source}: {err}"})
     if o.transcript != "" {
         wait_log(o, offline_offset, "save app.jet  →  rebuilt", 1, "", "offline clean rebuild under reconnect override")
         log: transcript(o)
@@ -131,9 +131,9 @@ matrix: fn(d: Driver, o: Options) Failure! {
         check(!offline_build.contains("jet dev  [ready]"), "ready leaked through reconnect: {offline_build}")
     }
     reconnect_ready: status(o)
-    check(text(field(reconnect_ready, "state")) == "reconnecting", "server did not override rebuilt ready: {json.to_string(reconnect_ready) ?? ""}")
-    check(text(field(reconnect_ready, "code")) == "", "clean rebuild retained stale error: {json.to_string(reconnect_ready) ?? ""}")
-    check(number(field(reconnect_ready, "last_build_ms")) > 0, "reconnect lost last build: {json.to_string(reconnect_ready) ?? ""}")
+    check(text(field(reconnect_ready, "state")) == "reconnecting", "server did not override rebuilt ready: {json.to_string(reconnect_ready) !! ""}")
+    check(text(field(reconnect_ready, "code")) == "", "clean rebuild retained stale error: {json.to_string(reconnect_ready) !! ""}")
+    check(number(field(reconnect_ready, "last_build_ms")) > 0, "reconnect lost last build: {json.to_string(reconnect_ready) !! ""}")
 
     readies_before: transcript(o).count("jet dev  [ready]")
     set_offline(d, false)
@@ -150,13 +150,13 @@ matrix: fn(d: Driver, o: Options) Failure! {
 // The terminal transcript so far; empty when the run records none.
 transcript: fn(o: Options) -> String {
     if o.transcript == "" -> return ""
-    files.read(o.transcript) ?? ""
+    files.read(o.transcript) !! ""
 }
 
 status: fn(o: Options) -> Dyn Failure! {
-    response: client.get("http://127.0.0.1:{o.port}/__jet_dev_status") ?? return Err(Failure{message: "/__jet_dev_status request failed: {err}"})
-    body: response.text(C_BODY_LIMIT) ?? return Err(Failure{message: "/__jet_dev_status body is not text: {err}"})
-    tree: json.parse(body) ?? return Err(Failure{message: "/__jet_dev_status is not JSON: {err}"})
+    response: client.get("http://127.0.0.1:{o.port}/__jet_dev_status") !! return Err(Failure{message: "/__jet_dev_status request failed: {err}"})
+    body: response.text(C_BODY_LIMIT) !! return Err(Failure{message: "/__jet_dev_status body is not text: {err}"})
+    tree: json.parse(body) !! return Err(Failure{message: "/__jet_dev_status is not JSON: {err}"})
     Ok(tree)
 }
 
@@ -262,8 +262,8 @@ navigate: fn(d: Driver, address: String) Failure! {
 
 // Launch the locked engine and open one tab.
 open: fn(engine: String) -> Driver Failure! {
-    session: browser.launch(engine) ?? return Err(Failure{message: "{engine} launch failed: {err}"})
-    bidi: session.protocol("bidi") ?? return Err(Failure{message: "BiDi protocol unavailable: {err}"})
+    session: browser.launch(engine) !! return Err(Failure{message: "{engine} launch failed: {err}"})
+    bidi: session.protocol("bidi") !! return Err(Failure{message: "BiDi protocol unavailable: {err}"})
     created: command(bidi, "browsingContext.create", Dyn.Object([{key: String, value: Dyn}]{{key: "type", value: Dyn.Text("tab")}}))
     context: text(field(created, "context"))
     if context == "" -> return Err(Failure{message: "browsingContext.create returned no context"})
@@ -271,9 +271,9 @@ open: fn(engine: String) -> Driver Failure! {
 }
 
 command: fn(bidi: BrowserProtocol, method: String, params: Dyn) -> Dyn Failure! {
-    wire: json.to_string(params) ?? return Err(Failure{message: "{method} parameters cannot be encoded: {err}"})
-    reply: bidi.send(method, wire) ?? return Err(Failure{message: "{method} failed: {err}"})
-    tree: json.parse(reply) ?? return Err(Failure{message: "{method} reply is not JSON: {err}"})
+    wire: json.to_string(params) !! return Err(Failure{message: "{method} parameters cannot be encoded: {err}"})
+    reply: bidi.send(method, wire) !! return Err(Failure{message: "{method} failed: {err}"})
+    tree: json.parse(reply) !! return Err(Failure{message: "{method} reply is not JSON: {err}"})
     Ok(tree)
 }
 
@@ -296,7 +296,7 @@ text: fn(tree: Dyn) -> String {
     ""
 }
 
-number: fn(tree: Dyn) -> Int { tree.int() ?? (0 - 1) }
+number: fn(tree: Dyn) -> Int { tree.int() !! (0 - 1) }
 
 option: fn(args: [String], name: String) -> String? {
     loop index in 0..<args.len() {

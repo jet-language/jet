@@ -27,8 +27,8 @@ http_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, Time, Time.Wait]> 
     path: if truthy_at(probe, "path") -> js_text(dyn_at(probe, "path")) else -> "/"
     ^request: client.request(method, "http://127.0.0.1:{port}{path}").timeout(timeout_ms).redirects(0)
     if value_at(probe, "body") == .Val(sent) -> request = request.body(js_text(sent))
-    answer: request.send() ?? return failed_probe(probe_error(err, port, started, timeout_ms), started)
-    body: answer.text() ?? return failed_probe(probe_error(err, port, started, timeout_ms), started)
+    answer: request.send() !! return failed_probe(probe_error(err, port, started, timeout_ms), started)
+    body: answer.text() !! return failed_probe(probe_error(err, port, started, timeout_ms), started)
     ^out: Dyn.object()
     out["ok"] = Dyn.Bool(true)
     out["status"] = Dyn.Int(answer.status())
@@ -136,7 +136,7 @@ node_headers: fn(fields: [http.Header]) -> Dyn {
 
 // Connects to `address`, giving up once `timeout_ms` pass.
 #Deadline(time.duration_ms(timeout_ms)) connect_within: fn(address: SocketAddr, timeout_ms: Int) -[Net, Time.Wait]> TCPStream NetError! {
-    net.tcp_connect_addr(address)?
+    net.tcp_connect_addr(address)!
 }
 
 // What one probe of the line service on local `port` answered: `ok` and
@@ -146,22 +146,22 @@ node_headers: fn(fields: [http.Header]) -> Dyn {
 // unanswered once `timeout_ms` pass fails.
 line_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, Time, Time.Wait]> Dyn {
     started: time.instant()
-    address: net.socket_addr_parse("127.0.0.1:{port}") ?? return failed_probe("{err}", started)
-    ^stream: connect_within(address, timeout_ms) ?? return failed_probe(line_error(started, timeout_ms, "connect ECONNREFUSED 127.0.0.1:{port}"), started)
+    address: net.socket_addr_parse("127.0.0.1:{port}") !! return failed_probe("{err}", started)
+    ^stream: connect_within(address, timeout_ms) !! return failed_probe(line_error(started, timeout_ms, "connect ECONNREFUSED 127.0.0.1:{port}"), started)
     sent: if dyn_at(probe, "send") == .Null -> "" else -> js_text(dyn_at(probe, "send"))
-    net.tcp_write_text(stream, sent) ?? return closed_probe(stream, failed_probe("{err}", started))
-    net.tcp_shutdown(stream, NetShutdown.Write) ?? return closed_probe(stream, failed_probe("{err}", started))
+    net.tcp_write_text(stream, sent) !! return closed_probe(stream, failed_probe("{err}", started))
+    net.tcp_shutdown(stream, NetShutdown.Write) !! return closed_probe(stream, failed_probe("{err}", started))
     ^body: [U8]{}
     loop {
         remaining: timeout_ms - started.elapsed_millis()
         if remaining <= 0 {
             return closed_probe(stream, failed_probe("line probe timeout", started))
         }
-        ready: net.tcp_ready(stream, NetReadyInterest.Read, remaining) ?? return closed_probe(stream, failed_probe(line_error(started, timeout_ms, "{err}"), started))
+        ready: net.tcp_ready(stream, NetReadyInterest.Read, remaining) !! return closed_probe(stream, failed_probe(line_error(started, timeout_ms, "{err}"), started))
         if !net.ready_readable(ready) {
             return closed_probe(stream, failed_probe("line probe timeout", started))
         }
-        part: net.tcp_read_bytes(stream, 8192) ?? return closed_probe(stream, failed_probe("{err}", started))
+        part: net.tcp_read_bytes(stream, 8192) !! return closed_probe(stream, failed_probe("{err}", started))
         if part.len() == 0 -> break
         body = body.concat(part)
         text: String.from_bytes_lossy(body)

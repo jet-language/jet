@@ -116,7 +116,7 @@ first_owner: fn(store: db.Store, row: Member, account: auth.AccountID) -[DB.Read
         .None -> return Ok(false)
         .Err(failure) -> return Err(failure)
     }
-    rows: (members_in(store).query() ?? return Err(err)).collect() ?? return Err(db.DBError.Failed("the members do not collect"))
+    rows: (members_in(store).query() !! return Err(err)).collect() !! return Err(db.DBError.Failed("the members do not collect"))
     loop member in rows {
         if member.project == row.project -> return Ok(false)
     }
@@ -216,22 +216,22 @@ member_deleted: fn(key: MemberKey) -[DB.Read, DB.Write]> String {
 create_project: fn(id: Int, name: String) -[DB]> String {
     me: app.maybe_caller() ?? return "no one is signed in"
     crew: tables()
-    transaction: crew.store.begin() ?? return "the transaction did not begin"
+    transaction: crew.store.begin() !! return "the transaction did not begin"
     made: project_wrote(crew.projects.add(Project{id: id, name: name, created_by: me}))
     owned: member_wrote(crew.members.add(Member{project: id, account: me, owner: true}))
     if made == "ok" && owned == "ok" {
-        transaction.commit() ?? return "the transaction did not commit"
+        transaction.commit() !! return "the transaction did not commit"
         return "ok"
     }
-    transaction.rollback() ?? return "the transaction did not roll back"
+    transaction.rollback() !! return "the transaction did not roll back"
     "project {made}, owner {owned}"
 }
 
 // The caller's projects, each with its number of tasks.
 my_projects: fn() -[DB.Read]> String {
     crew: tables()
-    projects: (crew.projects.query() ?? return "unreadable").collect() ?? return "uncollected"
-    tasks: (crew.tasks.query() ?? return "unreadable").collect() ?? return "uncollected"
+    projects: (crew.projects.query() !! return "unreadable").collect() !! return "uncollected"
+    tasks: (crew.tasks.query() !! return "unreadable").collect() !! return "uncollected"
     ^cards: [String]{}
     loop project in projects {
         ^count: 0
@@ -245,7 +245,7 @@ my_projects: fn() -[DB.Read]> String {
 
 // The caller's tasks whose title holds `words`.
 search: fn(words: String) -[DB.Read]> String {
-    tasks: (tables().tasks.query() ?? return "unreadable").collect() ?? return "uncollected"
+    tasks: (tables().tasks.query() !! return "unreadable").collect() !! return "uncollected"
     ^found: [String]{}
     loop task in tasks {
         if task.title.contains(words) -> found.push(task.title)
@@ -254,7 +254,7 @@ search: fn(words: String) -[DB.Read]> String {
 }
 
 members_read: fn(project: Int) -[DB.Read]> String {
-    rows: (tables().members.query() ?? return "unreadable").collect() ?? return "uncollected"
+    rows: (tables().members.query() !! return "unreadable").collect() !! return "uncollected"
     ^names: [String]{}
     loop row in rows {
         if row.project == project {
@@ -271,15 +271,15 @@ members_read: fn(project: Int) -[DB.Read]> String {
 // number of members, the policies' included.
 board: fn(project: Int) -[DB.Read]> String {
     crew: tables()
-    query: crew.tasks.query() ?? return "unreadable"
-    tasks: query.filter(fn(row: Task) { row.project == project }).collect() ?? return "uncollected"
+    query: crew.tasks.query() !! return "unreadable"
+    tasks: query.filter(fn(row: Task) { row.project == project }).collect() !! return "uncollected"
     ^keys: [MemberKey]{}
     loop task in tasks {
         if task.assignee == .Val(account) {
             keys.push(MemberKey{project: project, account: account})
         }
     }
-    assigned: crew.members.get_many(keys) ?? return "unreadable"
+    assigned: crew.members.get_many(keys) !! return "unreadable"
     ^shown: [String]{}
     loop task in tasks {
         ^place: "unassigned"

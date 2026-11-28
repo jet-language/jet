@@ -54,21 +54,21 @@ canvas_debug_anchor_text: fn(anchor: String) -> String Never! {
 }
 
 read_source_without_symlinks: fn(path: String) -> String CanvasSourceError! {
-    bytes: read_file_without_symlinks(path)?
-    String.from_bytes(bytes) ?? return Err(canvas_source_error("Canvas source `{path}` is not UTF-8 text"))
+    bytes: read_file_without_symlinks(path)!
+    String.from_bytes(bytes) !! return Err(canvas_source_error("Canvas source `{path}` is not UTF-8 text"))
 }
 
 read_file_without_symlinks: fn(path: String) -> [U8] CanvasSourceError! {
-    held: source_open_parent(path)?
-    current: source_read_current(held.parent, held.name)?
+    held: source_open_parent(path)!
+    current: source_read_current(held.parent, held.name)!
     file: current ?? return Err(canvas_source_error("Canvas source `{path}` does not exist"))
     Ok(file.bytes)
 }
 
 // Create every missing directory of `path`, refusing link components.
 ensure_no_symlink_directory: fn(path: String) CanvasSourceError! {
-    ^directory: source_open_base(path)?
-    loop name in source_components(path)? {
+    ^directory: source_open_base(path)!
+    loop name in source_components(path)! {
         if directory.entry_stat(name) == {
             .Ok(_) -> {}
             .Err(_) -> {
@@ -81,15 +81,15 @@ ensure_no_symlink_directory: fn(path: String) CanvasSourceError! {
                 }
             }
         }
-        directory = directory.open_directory(name) ?? return Err(canvas_source_error("Canvas paths must not traverse symlinks: `{name}`: {err}"))
+        directory = directory.open_directory(name) !! return Err(canvas_source_error("Canvas paths must not traverse symlinks: `{name}`: {err}"))
     }
     Ok()
 }
 
 // Create `path` with `bytes`; an existing entry, link or not, is refused.
 write_new_file_without_symlinks: fn(path: String, bytes: [U8]) CanvasSourceError! {
-    held: source_open_parent(path)?
-    ^writer: held.parent.create(held.name, if_exists: .Refuse, mode: Val(SOURCE_NEW_FILE_MODE)) ?? return Err(canvas_source_error("couldn't create Canvas source `{path}`: {err}"))
+    held: source_open_parent(path)!
+    ^writer: held.parent.create(held.name, if_exists: .Refuse, mode: Val(SOURCE_NEW_FILE_MODE)) !! return Err(canvas_source_error("couldn't create Canvas source `{path}`: {err}"))
     if source_write_all(^writer, bytes) == .Err(error) {
         source_remove_quietly(held.parent, held.name)
         return Err(error)
@@ -100,24 +100,24 @@ write_new_file_without_symlinks: fn(path: String, bytes: [U8]) CanvasSourceError
 // Canvas source transactions run on the devserver's one request task, so a
 // transaction is the action itself; there is no second writer to exclude.
 with_source_transaction: fn<T>(action: fn() -> T SourceWriteError!) -> T SourceWriteError! {
-    action()?
+    action()!
 }
 
 write_source_if_unchanged: fn(path: String, expected: String, candidate: String) SourceWriteError! {
-    replace_source_if_unchanged_locked(path, Val(expected), Val(candidate))?
+    replace_source_if_unchanged_locked(path, Val(expected), Val(candidate))!
 }
 
 // Replace (or, with no candidate, remove) `path` when its bytes are exactly
 // `expected` (or, with no expectation, when it does not exist).
 replace_source_if_unchanged_locked: fn(path: String, expected: String?, candidate: String?) SourceWriteError! {
-    result: source_replace_if_unchanged(path, expected, candidate) ?? return Err(SourceWriteError.Failed{error: err})
+    result: source_replace_if_unchanged(path, expected, candidate) !! return Err(SourceWriteError.Failed{error: err})
     if result == .Conflict -> return Err(SourceWriteError.Conflict)
     Ok()
 }
 
 source_replace_if_unchanged: fn(path: String, expected: String?, candidate: String?) -> ReplaceResult CanvasSourceError! {
-    held: source_open_parent(path)?
-    current: source_read_current(held.parent, held.name)?
+    held: source_open_parent(path)!
+    current: source_read_current(held.parent, held.name)!
     matches: if expected == {
         .Val(text) -> if current == {
             .Val(file) -> file.bytes == text.bytes()
@@ -131,14 +131,14 @@ source_replace_if_unchanged: fn(path: String, expected: String?, candidate: Stri
             if current == {
                 .Val(file) -> {
                     if file.bytes == text.bytes() -> return Ok(ReplaceResult.Applied)
-                    source_replace(held, text.bytes(), Val(file.mode))?
+                    source_replace(held, text.bytes(), Val(file.mode))!
                 }
-                .None -> source_replace(held, text.bytes(), None)?
+                .None -> source_replace(held, text.bytes(), None)!
             }
         }
         .None -> {
             if current != None {
-                held.parent.remove(held.name) ?? return Err(canvas_source_error("couldn't remove Canvas source `{path}`: {err}"))
+                held.parent.remove(held.name) !! return Err(canvas_source_error("couldn't remove Canvas source `{path}`: {err}"))
             }
         }
     }
@@ -158,7 +158,7 @@ SourceCurrentFile: struct {
 
 source_open_base: fn(path: String) -> Directory CanvasSourceError! {
     base: if path.starts_with("/") -> "/" else -> "."
-    source_files.open_directory(base) ?? return Err(canvas_source_error("couldn't open Canvas base directory `{base}`: {err}"))
+    source_files.open_directory(base) !! return Err(canvas_source_error("couldn't open Canvas base directory `{base}`: {err}"))
 }
 
 // The normal components of `path`; `..` is refused, `.` and empty are skipped.
@@ -175,13 +175,13 @@ source_components: fn(path: String) -> [String] CanvasSourceError! {
 }
 
 source_open_parent: fn(path: String) -> SourceTarget CanvasSourceError! {
-    names: source_components(path)?
+    names: source_components(path)!
     if names.len() == 0 || path.ends_with("/") {
         return Err(canvas_source_error("Canvas source path has no file name"))
     }
-    ^parent: source_open_base(path)?
+    ^parent: source_open_base(path)!
     loop index in 0..<names.len() - 1 {
-        parent = parent.open_directory(names[index]) ?? return Err(canvas_source_error("Canvas source paths must not traverse symlinks: `{names[index]}`: {err}"))
+        parent = parent.open_directory(names[index]) !! return Err(canvas_source_error("Canvas source paths must not traverse symlinks: `{names[index]}`: {err}"))
     }
     Ok(SourceTarget{parent: parent, name: names[names.len() - 1]})
 }
@@ -191,22 +191,22 @@ source_open_parent: fn(path: String) -> SourceTarget CanvasSourceError! {
 // read is refused.
 source_read_current: fn(parent: Directory, name: String) -> SourceCurrentFile? CanvasSourceError! {
     if parent.entry_stat(name) == .Err(_) -> return Ok(None)
-    ^reader: parent.open(name) ?? return Err(canvas_source_error("Canvas source paths must not traverse symlinks: `{name}`: {err}"))
-    before: reader.stat() ?? return Err(canvas_source_error("couldn't inspect Canvas source `{name}`: {err}"))
-    source_require_regular(before, name)?
+    ^reader: parent.open(name) !! return Err(canvas_source_error("Canvas source paths must not traverse symlinks: `{name}`: {err}"))
+    before: reader.stat() !! return Err(canvas_source_error("couldn't inspect Canvas source `{name}`: {err}"))
+    source_require_regular(before, name)!
     if before.size > SOURCE_MAX_BYTES {
         return Err(canvas_source_error("file exceeds the devserver response limit"))
     }
     ^bytes: [U8]{}
     loop {
-        chunk: reader.read_bytes(SOURCE_MAX_BYTES + 1 - bytes.len()) ?? return Err(canvas_source_error("couldn't read Canvas source `{name}`: {err}"))
+        chunk: reader.read_bytes(SOURCE_MAX_BYTES + 1 - bytes.len()) !! return Err(canvas_source_error("couldn't read Canvas source `{name}`: {err}"))
         if chunk.len() == 0 -> break
         loop byte in chunk -> bytes.push(byte)
         if bytes.len() > SOURCE_MAX_BYTES {
             return Err(canvas_source_error("file exceeds the devserver response limit"))
         }
     }
-    after: reader.stat() ?? return Err(canvas_source_error("couldn't inspect Canvas source `{name}`: {err}"))
+    after: reader.stat() !! return Err(canvas_source_error("couldn't inspect Canvas source `{name}`: {err}"))
     if after.id != before.id || !after.is_file || after.links != 1 {
         return Err(canvas_source_error("Canvas source changed while it was being read"))
     }
@@ -224,8 +224,8 @@ source_require_regular: fn(stat: Stat, name: String) CanvasSourceError! {
 }
 
 source_write_all: fn(writer: ^FileWriter, bytes: [U8]) CanvasSourceError! {
-    writer.write_bytes(bytes) ?? return Err(canvas_source_error("couldn't write Canvas source `{writer.path}`: {err}"))
-    writer.fsync() ?? return Err(canvas_source_error("couldn't sync Canvas source `{writer.path}`: {err}"))
+    writer.write_bytes(bytes) !! return Err(canvas_source_error("couldn't write Canvas source `{writer.path}`: {err}"))
+    writer.fsync() !! return Err(canvas_source_error("couldn't sync Canvas source `{writer.path}`: {err}"))
     Ok()
 }
 
@@ -248,7 +248,7 @@ source_replace: fn(target: SourceTarget, bytes: [U8], mode: Int?) CanvasSourceEr
                     return Err(error)
                 }
                 if mode != None {
-                    writer.set_mode(file_mode) ?? return Err(canvas_source_error("couldn't set Canvas source mode: {err}"))
+                    writer.set_mode(file_mode) !! return Err(canvas_source_error("couldn't set Canvas source mode: {err}"))
                 }
                 temporary = name
                 break

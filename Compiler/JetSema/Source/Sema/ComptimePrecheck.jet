@@ -721,7 +721,7 @@ sema_comptime_precheck_items: fn(environments: ^[SemaScopeEnvironment], programs
     ^start: 0
     loop start < module_positions.len() {
         end: sema_comptime_precheck_wave_end(shared_state, module_identities, start)
-        sema_comptime_precheck_wave(shared_state, module_identities, module_positions, start, end, sources, sema_comptime_available_version(available), threads, seed, ^checks, ^memory_plan)?
+        sema_comptime_precheck_wave(shared_state, module_identities, module_positions, start, end, sources, sema_comptime_available_version(available), threads, seed, ^checks, ^memory_plan)!
         start = end
     }
     permit: shared_state.guard_edit()
@@ -823,7 +823,7 @@ sema_comptime_precheck_enter_spawn: fn(run: SemaPrecheckEnterRun, module_identit
     }
     task.group sema_precheck_enter_threads {
         head: task sema_comptime_precheck_enter_worker(run, module_identities, start, count, version, queue)
-        sema_comptime_precheck_enter_spawn(run, module_identities, start, count, version, queue, from + 1, workers)?
+        sema_comptime_precheck_enter_spawn(run, module_identities, start, count, version, queue, from + 1, workers)!
         ^_: compiler_threads_joined(head)
     }
 }
@@ -846,7 +846,7 @@ sema_comptime_precheck_wave: fn(shared_state: Shared<SemaPrecheckShared>, module
         loop _ in 0..<wave_modules -> empty_rows.push([SemaPrecheckEntered]{})
         run: SemaPrecheckEnterRun{state: shared_state, out: Shared{SemaPrecheckEnterBatch{entered: empty_rows.move()}}}
         queue: SemaFinalizeCoreQueue{next: 0}
-        sema_comptime_precheck_enter_spawn(run, module_identities, start, wave_modules, version, queue, 0, enter_workers)?
+        sema_comptime_precheck_enter_spawn(run, module_identities, start, wave_modules, version, queue, 0, enter_workers)!
         permit: shared_state.guard_edit()
         loop offset in 0..<wave_modules {
             entered: sema_comptime_precheck_enter_take(run, offset)
@@ -902,7 +902,7 @@ sema_comptime_precheck_wave: fn(shared_state: Shared<SemaPrecheckShared>, module
         }
         plan: Shared{SemaPrecheckPlan{positions: positions.move(), modules: job_modules.move(), order: order.move(), next: 0}}
         ^done: [SemaPrecheckDone]{}
-        sema_comptime_precheck_claimers(shared_state, plan, threads, 0, workers, ^done, ^memory_plan)?
+        sema_comptime_precheck_claimers(shared_state, plan, threads, 0, workers, ^done, ^memory_plan)!
         loop done.len() > 0 {
             row: done.pop() ?? break
             checks[row.position] = row.check.move()
@@ -1084,7 +1084,7 @@ sema_comptime_precheck_claimers: fn(shared_state: Shared<SemaPrecheckShared>, pl
     }
     task.group sema_precheck_threads {
         head: task sema_comptime_precheck_claimed(shared_state, plan)
-        sema_comptime_precheck_claimers(shared_state, plan, threads, from + 1, workers, ^done, ^memory_plan)?
+        sema_comptime_precheck_claimers(shared_state, plan, threads, from + 1, workers, ^done, ^memory_plan)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             row: claimed.pop() ?? break
@@ -1381,14 +1381,14 @@ sema_comptime_function_thread_program: fn(program: SemaProgramTables) -> SemaPro
 // (sema_comptime_walk_close): `workers` tasks, each claiming queued jobs
 // under watch (sema_comptime_walk_watched). The result is the number of
 // checks the threads made.
-sema_comptime_walk_run: fn(walk: SemaComptimeWalk) -> Int { sema_comptime_walk_threads(walk, 0)? }
+sema_comptime_walk_run: fn(walk: SemaComptimeWalk) -> Int { sema_comptime_walk_threads(walk, 0)! }
 
 sema_comptime_walk_threads: fn(walk: SemaComptimeWalk, from: Int) -> Int {
     if from >= walk.workers -> return 0
     ^made: 0
     task.group sema_comptime_walk_group {
-        head: task sema_comptime_walk_watched(walk)?
-        made += sema_comptime_walk_threads(walk, from + 1)?
+        head: task sema_comptime_walk_watched(walk)!
+        made += sema_comptime_walk_threads(walk, from + 1)!
         made += compiler_threads_joined(head)
     }
     made
@@ -1401,7 +1401,7 @@ sema_comptime_walk_watched: fn(walk: SemaComptimeWalk) -> Int {
     ^made: 0
     task.group sema_comptime_walk_watch {
         thread: task sema_comptime_walk_claimed(walk)
-        made = thread.join() ?? {
+        made = thread.join() !! {
             sema_comptime_walk_fail(walk)
             compiler_threads_failed(err)
         }
@@ -1473,7 +1473,7 @@ sema_comptime_walk_stop_step: fn() -> SemaComptimeWalkStep {
 
 sema_comptime_walk_next_step: fn(walk: SemaComptimeWalk, preferred_slot: Int) -> SemaComptimeWalkStep {
     permit: walk.queue.guard_edit()
-    permit.wait(walk.changed, fn(value) { value.unclaimed > 0 || value.prep_next < value.prep_slots.len() || value.closed }) ?? return sema_comptime_walk_stop_step()
+    permit.wait(walk.changed, fn(value) { value.unclaimed > 0 || value.prep_next < value.prep_slots.len() || value.closed }) !! return sema_comptime_walk_stop_step()
     if preferred_slot >= 0 && preferred_slot < permit.value.slot_queues.len() && permit.value.slot_state[preferred_slot] == 2 && permit.value.pending[preferred_slot] > 0 {
         ^cursor: permit.value.slot_next[preferred_slot]
         limit: permit.value.slot_queues[preferred_slot].len()
@@ -1588,7 +1588,7 @@ sema_comptime_walk_finish: fn(walk: SemaComptimeWalk, job: SemaComptimeFunctionJ
 // driver queues more.
 sema_comptime_walk_take: fn(walk: SemaComptimeWalk) -> [SemaComptimeWalkDone] {
     permit: walk.queue.guard_edit()
-    permit.wait(walk.done_changed, fn(value) { value.done.len() > 0 || value.failed || (value.unclaimed <= 0 && value.busy == 0 && value.prep_pending == 0) }) ?? return [SemaComptimeWalkDone]{}
+    permit.wait(walk.done_changed, fn(value) { value.done.len() > 0 || value.failed || (value.unclaimed <= 0 && value.busy == 0 && value.prep_pending == 0) }) !! return [SemaComptimeWalkDone]{}
     if permit.value.failed -> return [SemaComptimeWalkDone]{}
     ^taken: [SemaComptimeWalkDone]{}
     loop permit.value.done.len() > 0 {

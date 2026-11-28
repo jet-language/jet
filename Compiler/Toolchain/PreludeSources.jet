@@ -53,7 +53,7 @@ sources_fail: fn(message: String) -> PreludeSourcesError Never! {
 }
 
 read_text: fn(path: String) -[FS]> String PreludeSourcesError! {
-    files.read(path) ?? return Err(sources_fail("cannot read {path}: {err}"))
+    files.read(path) !! return Err(sources_fail("cannot read {path}: {err}"))
 }
 
 TextFile: struct {
@@ -86,7 +86,7 @@ render_targets: fn(copies: [PreludeCopy], read: [TextFile]) -> [TextFile] Prelud
             }
         }
         if !known -> return Err(sources_fail("no text for {row.source}"))
-        block: render_copy(row, source) ?? return Err(err)
+        block: render_copy(row, source) !! return Err(err)
         ^found: -1
         loop (index, file) in out {
             if file.path == row.target -> found = index
@@ -102,9 +102,9 @@ render_targets: fn(copies: [PreludeCopy], read: [TextFile]) -> [TextFile] Prelud
 generated_files: fn() -[FS]> [TextFile] PreludeSourcesError! {
     ^read: [TextFile]{}
     loop row in COPIES {
-        read.push(TextFile{path: row.source.copy(), text: read_text(row.source) ?? return Err(err)})
+        read.push(TextFile{path: row.source.copy(), text: read_text(row.source) !! return Err(err)})
     }
-    render_targets(COPIES, read)?
+    render_targets(COPIES, read)!
 }
 
 prelude_sources_main: fn(args: [String]) -[FS]> String PreludeSourcesError! {
@@ -112,14 +112,14 @@ prelude_sources_main: fn(args: [String]) -[FS]> String PreludeSourcesError! {
     if args.len() > 1 || (mode != "--check" && mode != "--write") {
         return Err(sources_fail("usage: jet Toolchain/PreludeSources.jet [--check|--write]"))
     }
-    generated: generated_files() ?? return Err(err)
+    generated: generated_files() !! return Err(err)
     ^differing: [String]{}
     loop file in generated {
-        current: if files.exists(file.path) -> read_text(file.path) ?? return Err(err) else -> ""
+        current: if files.exists(file.path) -> read_text(file.path) !! return Err(err) else -> ""
         if current == file.text -> skip
         differing.push(file.path.copy())
         if mode == "--write" {
-            files.write(file.path, file.text) ?? return Err(sources_fail("cannot write {file.path}: {err}"))
+            files.write(file.path, file.text) !! return Err(sources_fail("cannot write {file.path}: {err}"))
         }
     }
     if mode == "--write" {
@@ -131,7 +131,7 @@ prelude_sources_main: fn(args: [String]) -[FS]> String PreludeSourcesError! {
     Err(sources_fail("{differing.join(", ")} differ from what Compiler/Prelude generates (a generated file takes no hand edit, inside its raw strings or outside them); run jet build Compiler"))
 }
 
-run: fn() { print(prelude_sources_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(prelude_sources_main(process.args()) !! process.fail(1, err.message)) }
 
 #Test("a target is generated whole, its copies one blank line apart") {
     copies: [PreludeCopy]{
@@ -140,7 +140,7 @@ run: fn() { print(prelude_sources_main(process.args()) ?? process.fail(1, err.me
         PreludeCopy{source: "a.jet", target: "u.jet", constant: "C", comment: "Sea.", path: ""},
     }
     read: [TextFile]{TextFile{path: "a.jet", text: "a: 1\n"}, TextFile{path: "b.jet", text: "b: 2\n"}}
-    out: render_targets(copies, read) ?? panic(err.message)
+    out: render_targets(copies, read) !! panic(err.message)
     assert_eq(out.len(), 2)
     assert_eq(out[0].path, "t.jet")
     assert_eq(out[0].text, "// First.\n// Second.\nA: #run {{ ```a: 1\n``` }}\n\n// Bee.\nB_PATH: \"jet:b.jet\"\n\nB: #run {{ ```b: 2\n``` }}\n")

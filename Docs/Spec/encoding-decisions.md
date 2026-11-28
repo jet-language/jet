@@ -262,8 +262,8 @@ use {
 }
 
 run: fn() (EncodingError | IOError)! {
-    input: files.open("catalog.json") ?? return
-    reader: json.reader(input, limits: encoding.EncodingLimits.safe()) ?? return
+    input: files.open("catalog.json") !! return
+    reader: json.reader(input, limits: encoding.EncodingLimits.safe()) !! return
     loop event in reader {
         if event == .Key("item") { print("item") }
     }
@@ -746,19 +746,19 @@ Book: struct {
 
 run: fn() (XMLError | [FieldError])! {
     source: "<catalog><book id=\"7\"><title>Hi</title></book></catalog>"
-    document: xml.parse(source) ?? return
-    root: xml.root(document) ?? return
-    name: xml.expanded_name(root) ?? return
+    document: xml.parse(source) !! return
+    root: xml.root(document) !! return
+    name: xml.expanded_name(root) !! return
     print(name.local)
-    print((xml.attribute(root, "id")) ?? "missing")
-    children: xml.content(root) ?? return
+    print((xml.attribute(root, "id") !! None) ?? "missing")
+    children: xml.content(root) !! return
     loop child in children {
-        child_name: xml.expanded_name(child) ?? return
+        child_name: xml.expanded_name(child) !! return
         print(child_name.local)
     }
-    catalog: xml.decode<Catalog>(source) ?? return
-    wire: xml.to_bytes(document, xml.XMLRenderOptions.safe()) ?? return
-    decoded: xml.decode_bytes<Catalog>(wire) ?? return
+    catalog: xml.decode<Catalog>(source) !! return
+    wire: xml.to_bytes(document, xml.XMLRenderOptions.safe()) !! return
+    decoded: xml.decode_bytes<Catalog>(wire) !! return
     print(catalog.book.len())
     print(decoded.book[0].title)
 }
@@ -772,12 +772,12 @@ use xml: core.encoding.xml
 
 inspect: fn() (XMLError | [FieldError])! {
     source: "<!DOCTYPE p [<!ENTITY legal 'ok'>]><p a='1'>hi <b>x</b><!--c--><![CDATA[<&]]>&legal;</p>"
-    document: xml.parse(source) ?? return
-    root: xml.root(document) ?? return
-    name: xml.expanded_name(root) ?? return
+    document: xml.parse(source) !! return
+    root: xml.root(document) !! return
+    name: xml.expanded_name(root) !! return
     print(name.local)
-    print((xml.attribute(root, "a")) ?? "missing")
-    children: xml.content(root) ?? return
+    print((xml.attribute(root, "a") !! None) ?? "missing")
+    children: xml.content(root) !! return
     print(children.len())
 }
 ```
@@ -893,8 +893,8 @@ I4-gated, while runtime `EncodingError` text follows the shared law.
 use json: core.encoding.json
 
 run: fn() {
-    data: json.parse(`{"b":-0.0,"a":1e30}`) ?? panic("parse")
-    canonical: json.canonical(data) ?? panic("canonical")
+    data: json.parse(`{"b":-0.0,"a":1e30}`) !! panic("parse")
+    canonical: json.canonical(data) !! panic("canonical")
 
     print(canonical)
 }
@@ -923,9 +923,9 @@ Tick: struct { count: Int }
 
 run: fn() {
     tick: Tick{ count: 1 }
-    bytes: cbor.to_bytes(tick) ?? panic("encode")
-    back: cbor.decode<Tick>(bytes) ?? panic("decode")
-    hash: crypto.sha256(cbor.to_bytes_canonical(tick) ?? panic("canonical"))
+    bytes: cbor.to_bytes(tick) !! panic("encode")
+    back: cbor.decode<Tick>(bytes) !! panic("decode")
+    hash: crypto.sha256(cbor.to_bytes_canonical(tick) !! panic("canonical"))
     _: back
     print(hash)
 }
@@ -1080,16 +1080,16 @@ Header: struct { id: Int }
 
 run: fn() {
     packet: Packet{ id: 7, payload: [U8]{222, 173} }
-    bytes: cbor.to_bytes(packet) ?? panic("encode")
-    decoded: cbor.decode<Packet>(bytes) ?? panic("decode")
-    stable: cbor.to_bytes_canonical(packet) ?? panic("canonical")
-    data: cbor.parse(cbor.to_bytes(Header{ id: 7 }) ?? panic("header"), cbor.CBOROptions.safe()) ?? panic("parse")
+    bytes: cbor.to_bytes(packet) !! panic("encode")
+    decoded: cbor.decode<Packet>(bytes) !! panic("decode")
+    stable: cbor.to_bytes_canonical(packet) !! panic("canonical")
+    data: cbor.parse(cbor.to_bytes(Header{ id: 7 }) !! panic("header"), cbor.CBOROptions.safe()) !! panic("parse")
     _: decoded
     _: stable
     _: data
 
     malformed: [U8]{0xA2, 0x62, 0x69, 0x64, 0x07, 0x67, 0x70, 0x61, 0x79, 0x6C, 0x6F, 0x61, 0x64, 0x42, 0xDE}
-    failed: cbor.decode<Packet>(malformed) ?? panic("expected failure")
+    failed: cbor.decode<Packet>(malformed) !! panic("expected failure")
     _: failed
 }
 
@@ -1283,16 +1283,16 @@ run: fn() {
     body: "Zg=="
     token: "Zg=="
     text: "my======"
-    raw: base64.decode("Zg==") ?? panic("decode")
+    raw: base64.decode("Zg==") !! panic("decode")
     print(raw.len())
-    bad: base64.decode("Zg==\n") ?? panic("expected failure")
+    bad: base64.decode("Zg==\n") !! panic("expected failure")
     _: bad
     // Err("invalid base64 at byte 4: ASCII whitespace is not allowed")
 
-    mime: base64.decode(body, allow_whitespace: true) ?? panic("mime")
-    url: base64.decode_url(token, allow_padding: true) ?? panic("url")
-    legacy_id: base32.decode(text, allow_lowercase: true, allow_missing_padding: true) ?? panic("base32")
-    bytes: base32.decode(text, allow_whitespace: true, allow_missing_padding: true, allow_lowercase: true) ?? panic("base32")
+    mime: base64.decode(body, allow_whitespace: true) !! panic("mime")
+    url: base64.decode_url(token, allow_padding: true) !! panic("url")
+    legacy_id: base32.decode(text, allow_lowercase: true, allow_missing_padding: true) !! panic("base32")
+    bytes: base32.decode(text, allow_whitespace: true, allow_missing_padding: true, allow_lowercase: true) !! panic("base32")
     _: mime
     _: url
     _: legacy_id

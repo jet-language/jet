@@ -62,7 +62,7 @@ Request: struct {
 }
 
 run: fn() {
-    request: parse(process.args()) ?? process.fail(64, err.message)
+    request: parse(process.args()) !! process.fail(64, err.message)
     process.exit(launch(request))
 }
 
@@ -93,7 +93,7 @@ launch: fn(request: Request) -[Env, Exec, FS, IO, Time.Wait]> Int Never! {
         return 64
     }
     jet: compiler(repo)
-    shell_vars: dev_shell(repo, request.shell) ?? {
+    shell_vars: dev_shell(repo, request.shell) !! {
         term.eprint("JetEnv: {err.message}")
         return 1
     }
@@ -116,7 +116,7 @@ launch: fn(request: Request) -[Env, Exec, FS, IO, Time.Wait]> Int Never! {
     if command[0] == "jet" && jet != "" -> command[0] = jet.copy()
     ^spec: process.cmd(command).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
     loop (name, value) in vars -> spec = spec.env(name, value)
-    receipt: spec.run() ?? {
+    receipt: spec.run() !! {
         term.eprint("JetEnv: {command[0]} could not start: {err}")
         return 127
     }
@@ -128,7 +128,7 @@ launch: fn(request: Request) -[Env, Exec, FS, IO, Time.Wait]> Int Never! {
 repo_root: fn() -[Env, FS]> String Never! {
     script: sys.executable()
     if script.ends_with(TOOL) -> return script.removesuffix(TOOL)
-    ^dir: files.cwd() ?? return ""
+    ^dir: files.cwd() !! return ""
     loop {
         if files.exists("{dir}{TOOL}") -> return dir
         if dir == "/" || dir == "" -> return ""
@@ -160,7 +160,7 @@ scratch_values: fn(vars: [String:String]) -[Env]> [String:String] Never! {
 scratch_on_tmp: fn(values: [String:String]) -[FS]> String? Never! {
     loop name in SCRATCH_VARS {
         value: values.get(name) ?? skip
-        resolved: files.realpath(value) ?? value.copy()
+        resolved: files.realpath(value) !! value.copy()
         if resolved == "/tmp" || resolved.starts_with("/tmp/") {
             return Val("JetEnv: {name}={value} is on tmpfs /tmp (RAM-backed); artifacts there cause OOM crashes, so use the configured disk-backed scratch filesystem")
         }
@@ -173,7 +173,7 @@ scratch_on_tmp: fn(values: [String:String]) -[FS]> String? Never! {
 dev_shell: fn(repo: String, shell: String) -[Env, Exec, FS, IO, Time.Wait]> [String:String] Err! {
     ^nix_bytes: [U8]{}
     loop name in FLAKE_FILES {
-        bytes: files.read_bytes(files.join(repo, name)) ?? return Err("cannot read {repo}/{name}: {err}")
+        bytes: files.read_bytes(files.join(repo, name)) !! return Err("cannot read {repo}/{name}: {err}")
         nix_bytes.extend(crypto.sha256(bytes).hex().bytes())
         nix_bytes.push(10)
     }
@@ -183,27 +183,27 @@ dev_shell: fn(repo: String, shell: String) -[Env, Exec, FS, IO, Time.Wait]> [Str
     if !files.exists(profile) && build_profile(repo, cache, key, shell, profile) == .Err(why) {
         return Err(why)
     }
-    text: files.read(profile) ?? return Err("cannot read the dev-shell profile {profile}: {err}")
-    shell_vars: exported(text) ?? return Err("the dev-shell profile {profile} is not a Nix shell environment: {err.message}")
+    text: files.read(profile) !! return Err("cannot read the dev-shell profile {profile}: {err}")
+    shell_vars: exported(text) !! return Err("the dev-shell profile {profile} is not a Nix shell environment: {err.message}")
     Ok(shell_vars)
 }
 
 build_profile: fn(repo: String, cache: String, key: String, shell: String, profile: String) -[Env, Exec, FS, IO, Time.Wait]> Err! {
-    files.create_dir_all(cache) ?? return Err("cannot create {cache}: {err}")
+    files.create_dir_all(cache) !! return Err("cannot create {cache}: {err}")
     snapshot: files.join(cache, "src-{key}")
     // Held until this returns: one builder per key machine-wide.
-    _held: files.lock("{snapshot}.lock") ?? return Err("cannot lock {snapshot}.lock: {err}")
+    _held: files.lock("{snapshot}.lock") !! return Err("cannot lock {snapshot}.lock: {err}")
     if files.exists(profile) -> return Ok()
     if !files.exists(snapshot) {
         staging: "{snapshot}.{sys.pid()}"
-        files.remove_all(staging) ?? ()
-        files.create_dir_all(staging) ?? return Err("cannot create {staging}: {err}")
+        files.remove_all(staging) !! ()
+        files.create_dir_all(staging) !! return Err("cannot create {staging}: {err}")
         loop name in FLAKE_FILES {
-            files.copy(files.join(repo, name), files.join(staging, name)) ?? return Err("cannot copy {name} into {staging}: {err}")
+            files.copy(files.join(repo, name), files.join(staging, name)) !! return Err("cannot copy {name} into {staging}: {err}")
         }
-        files.rename(staging, snapshot) ?? return Err("cannot move {staging} to {snapshot}: {err}")
+        files.rename(staging, snapshot) !! return Err("cannot move {staging} to {snapshot}: {err}")
     }
-    built: process.cmd([String]{"nix", "print-dev-env", "--profile", profile, "path:{snapshot}#{shell}"}).cwd(repo).stdout(.Capture).stderr(.Inherit).run() ?? return Err("nix could not start: {err}")
+    built: process.cmd([String]{"nix", "print-dev-env", "--profile", profile, "path:{snapshot}#{shell}"}).cwd(repo).stdout(.Capture).stderr(.Inherit).run() !! return Err("nix could not start: {err}")
     if !built.success {
         return Err("`nix print-dev-env --profile {profile} path:{snapshot}#{shell}` failed (exit {built.code})")
     }
@@ -213,7 +213,7 @@ build_profile: fn(repo: String, cache: String, key: String, shell: String, profi
 // The `exported` variables of a Nix shell environment
 // (`{"variables": {NAME: {"type": T, "value": V}}}`).
 exported: fn(text: String) -> [String:String] Err! {
-    tree: json.parse(text) ?? return Err("not JSON: {err}")
+    tree: json.parse(text) !! return Err("not JSON: {err}")
     ^out: [String:String]{}
     if field(tree, "variables") == .Object(variables) {
         loop entry in variables {
@@ -274,7 +274,7 @@ on_path: fn(path: String, tool: String) -[FS]> Bool Never! {
 }
 
 #Test("the shell's variables apply as nix develop applies them") {
-    shell: exported("{{\"variables\": {{\"PATH\": {{\"type\": \"exported\", \"value\": \"/nix/a/bin\"}}, \"TMPDIR\": {{\"type\": \"exported\", \"value\": \"/build\"}}, \"CC\": {{\"type\": \"exported\", \"value\": \"gcc\"}}, \"IFS\": {{\"type\": \"var\", \"value\": \" \"}}, \"pkgs\": {{\"type\": \"array\", \"value\": []}}}}}}") ?? panic(err.message)
+    shell: exported("{{\"variables\": {{\"PATH\": {{\"type\": \"exported\", \"value\": \"/nix/a/bin\"}}, \"TMPDIR\": {{\"type\": \"exported\", \"value\": \"/build\"}}, \"CC\": {{\"type\": \"exported\", \"value\": \"gcc\"}}, \"IFS\": {{\"type\": \"var\", \"value\": \" \"}}, \"pkgs\": {{\"type\": \"array\", \"value\": []}}}}}}") !! panic(err.message)
     assert_eq(shell.len(), 3)
     vars: environment(shell, "/repo", "/seed/jet")
     assert_eq(vars.get("TMPDIR"), None)
@@ -286,9 +286,9 @@ on_path: fn(path: String, tool: String) -[FS]> Bool Never! {
 }
 
 #Test("the profile and --norust are options before the command, and a command is required") {
-    plain: parse([String]{"cc", "-v"}) ?? panic(err.message)
+    plain: parse([String]{"cc", "-v"}) !! panic(err.message)
     assert_eq("{plain.shell} {plain.norust} {plain.command.join(" ")}", "default false cc -v")
-    full: parse([String]{"full", "--norust", "jet", "full"}) ?? panic(err.message)
+    full: parse([String]{"full", "--norust", "jet", "full"}) !! panic(err.message)
     assert_eq("{full.shell} {full.norust} {full.command.join(" ")}", "full true jet full")
     assert(parse([String]{"full"}) == .Err(_))
     assert(parse([String]{}) == .Err(_))

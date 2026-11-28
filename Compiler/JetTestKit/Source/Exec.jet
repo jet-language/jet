@@ -22,7 +22,7 @@ kit_exec_select_ids: fn(all_ids: [String], options: KitOptions) -> KitSelection 
     ^requested: [String]{}
     listed: options.cases != ""
     if listed {
-        text: files.read(options.cases) ?? return KitSelection{ids: [], error: "read cases file: {err}"}
+        text: files.read(options.cases) !! return KitSelection{ids: [], error: "read cases file: {err}"}
         loop raw in text.split("\n") {
             id: raw.trim().copy()
             if id == "" || id.starts_with("#") -> skip
@@ -108,12 +108,12 @@ KIT_STACK_BYTES: 8388608
 // kit's own main stack can then grow only that far, and the kit, which
 // recurses shallowly, needs no more.
 kit_exec_stack_limit: fn() -> String? {
-    limit: sys.stack_limit() ?? return Val("{err}")
+    limit: sys.stack_limit() !! return Val("{err}")
     ^soft: KIT_STACK_BYTES
     if limit.hard == .Val(most) {
         if most < soft -> soft = most
     }
-    sys.set_stack_limit(Val(soft), limit.hard) ?? return Val("{err}")
+    sys.set_stack_limit(Val(soft), limit.hard) !! return Val("{err}")
     None
 }
 
@@ -137,7 +137,7 @@ kit_exec_resolved: fn(value: String?, cwd: String) -> String? {
     if path == "" -> return None
     absolute: if path.starts_with("/") -> path.copy() else -> files.join(cwd, path)
     if files.canonicalize(absolute) == .Ok(resolved) -> return Val(resolved)
-    parent: files.canonicalize(files.dirname(absolute)) ?? return Val(absolute)
+    parent: files.canonicalize(files.dirname(absolute)) !! return Val(absolute)
     Val(files.join(parent, files.basename(absolute)))
 }
 
@@ -167,9 +167,9 @@ kit_exec_home_refusal: fn(env: KitEnv, cwd: String, scratch: String, overlay: [K
 kit_exec_toolchain_root: fn(root: String) -> String? {
     if sys.get(ENV_JET_TEST_TOOLCHAIN_ROOT) == .Val(set) && set != "" -> return Val(set)
     if sys.get(ENV_JET_TOOLCHAIN_ROOT) == .Val(set) && set != "" -> return Val(set)
-    loop start in [files.cwd() ?? "", root] {
+    loop start in [files.cwd() !! "", root] {
         if start == "" -> skip
-        ^current: files.canonicalize(start) ?? skip
+        ^current: files.canonicalize(start) !! skip
         loop {
             if files.is_dir(files.join(current, "Core")) && files.is_dir(files.join(current, "Compiler/Prelude")) {
                 return Val(current)
@@ -214,10 +214,10 @@ kit_exec_path_without: fn(path: String, hidden: [String], scratch: String) -> St
         }
         mirror: files.join(scratch, "path/{index}")
         if !files.is_dir(mirror) {
-            files.create_dir_all(mirror) ?? panic("testkit PATH mirror {mirror}: {err}")
+            files.create_dir_all(mirror) !! panic("testkit PATH mirror {mirror}: {err}")
             loop entry in files.list_dir_or(directory, [files.DirEntry]{}) {
                 if hidden.contains(entry.name) -> skip
-                files.symlink(entry.path, files.join(mirror, entry.name)) ?? panic("testkit PATH mirror link {entry.path}: {err}")
+                files.symlink(entry.path, files.join(mirror, entry.name)) !! panic("testkit PATH mirror link {entry.path}: {err}")
             }
         }
         kept.push(mirror)
@@ -228,7 +228,7 @@ kit_exec_path_without: fn(path: String, hidden: [String], scratch: String) -> St
 // The directory of `jet` when it resolves to a file named `jet`.
 kit_exec_jet_directory: fn(jet: String) -> String? {
     if jet == "" -> return None
-    canonical: files.canonicalize(jet) ?? return None
+    canonical: files.canonicalize(jet) !! return None
     if files.basename(canonical) != "jet" -> return None
     Val(files.dirname(canonical))
 }
@@ -337,8 +337,8 @@ kit_exec_prepare: fn(env: KitEnv, cwd: String, scratch: String, overlay: [KitEnv
     if kit_exec_home_refusal(env, cwd, scratch, overlay) == .Val(reason) {
         return Val(kit_exec_refused(reason))
     }
-    files.create_dir_all(files.join(scratch, "tmp")) ?? return Val(kit_exec_failed("create child temp directory: {err}"))
-    files.create_dir_all(kit_exec_home(scratch)) ?? return Val(kit_exec_failed("create child home directory: {err}"))
+    files.create_dir_all(files.join(scratch, "tmp")) !! return Val(kit_exec_failed("create child temp directory: {err}"))
+    files.create_dir_all(kit_exec_home(scratch)) !! return Val(kit_exec_failed("create child home directory: {err}"))
     None
 }
 
@@ -374,7 +374,7 @@ kit_exec_receipt: fn(receipt: ProcessReceipt, elapsed_ns: Int, input_error: Stri
 // or after the write began must not change the verdict.
 kit_exec_feed: fn(child: ProcessChild, bytes: [U8], label: String) -> String {
     if bytes.len() == 0 -> return ""
-    child.stdin.write_bytes(bytes) ?? return kit_exec_input_failure(label, err)
+    child.stdin.write_bytes(bytes) !! return kit_exec_input_failure(label, err)
     ""
 }
 
@@ -394,7 +394,7 @@ kit_exec_input_failure: fn(label: String, error: IOError) -> String {
 kit_exec_spawn: fn(spec: ProcessSpec, timeout: Duration) -> ProcessChild IOError! {
     started: time.instant()
     loop {
-        child: spec.spawn() ?? {
+        child: spec.spawn() !! {
             if !kit_exec_text_busy(err) || started.elapsed().ns >= timeout.ns -> return Err(err)
             time.sleep(time.duration_ms(5))
             skip
@@ -459,7 +459,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
     if terminal == .Val(shape) {
         spec = spec.terminal(TerminalPolicy{size: TerminalSize{cols: shape.cols, rows: shape.rows}, mode: .Cooked})
     }
-    child: kit_exec_spawn(spec, env.timeout) ?? return kit_exec_failed("spawn: {err}")
+    child: kit_exec_spawn(spec, env.timeout) !! return kit_exec_failed("spawn: {err}")
     // A row's files on a memory-backed scratch are memory it holds: the guard
     // counts them beside the child's resident memory.
     files_in_memory: if env.scratch_memory -> scratch.copy() else -> ""
@@ -469,7 +469,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
     ^input_error: kit_exec_feed(child, stdin, "stdin")
     if terminal == {
         .Val(shape) -> {
-            eof: String.from_bytes([U8{4}]) ?? panic("EOF character")
+            eof: String.from_bytes([U8{4}]) !! panic("EOF character")
             loop event_index in kit_exec_terminal_order(shape.events) {
                 event: shape.events[event_index]
                 kit_exec_wait(child, ^watched, ^spent, started, event.at)
@@ -478,7 +478,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
                         if input_error == "" -> input_error = "terminal resize: no terminal session"
                         skip
                     }
-                    session.resize(TerminalSize{cols: event.cols, rows: event.rows}) ?? {
+                    session.resize(TerminalSize{cols: event.cols, rows: event.rows}) !! {
                         if input_error == "" -> input_error = "terminal resize: {err}"
                         ()
                     }
@@ -487,7 +487,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
                     // exited is no error.
                     child.stdin.write(eof).drop("the child may have exited before its input ended")
                 } else {
-                    child.stdin.write(event.text) ?? {
+                    child.stdin.write(event.text) !! {
                         if input_error == "" {
                             input_error = kit_exec_input_failure("terminal input", err)
                         }
@@ -506,7 +506,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
     ^read_error: kit_exec_read_stdout(child.stdout, ^output)
     errors_read: kit_exec_read_stderr(child.stderr, ^errors)
     if read_error == "" -> read_error = errors_read
-    receipt: child.wait() ?? return kit_exec_failed("wait: {err}")
+    receipt: child.wait() !! return kit_exec_failed("wait: {err}")
     if read_error != "" -> return kit_exec_failed(read_error)
     if signal_error != "" -> return kit_exec_failed(signal_error)
     // The entry's claim: the child's resident peak and, on a memory-backed
@@ -540,7 +540,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
 // other cannot stall the child.
 kit_exec_read_stdout: fn(stream: ProcessStdoutStream, bytes: ^[U8]) -> String {
     loop {
-        chunk: stream.read_bytes(1048576) ?? return "read stdout: {err}"
+        chunk: stream.read_bytes(1048576) !! return "read stdout: {err}"
         if chunk.len() == 0 -> return ""
         bytes.extend(chunk)
     }
@@ -549,7 +549,7 @@ kit_exec_read_stdout: fn(stream: ProcessStdoutStream, bytes: ^[U8]) -> String {
 
 kit_exec_read_stderr: fn(stream: ProcessStderrStream, bytes: ^[U8]) -> String {
     loop {
-        chunk: stream.read_bytes(1048576) ?? return "read stderr: {err}"
+        chunk: stream.read_bytes(1048576) !! return "read stderr: {err}"
         if chunk.len() == 0 -> return ""
         bytes.extend(chunk)
     }
@@ -605,7 +605,7 @@ kit_exec_wait: fn(child: ProcessChild, watched: ^KitResident, spent: ^KitCPU, st
         if until >= 0 && at >= until {
             return
         }
-        exited: child.exited() ?? return
+        exited: child.exited() !! return
         if exited {
             return
         }
@@ -627,11 +627,11 @@ kit_exec_signal_child: fn(child: ProcessChild, watched: ^KitResident, spent: ^Ki
     loop {
         if kit_exec_running_child(pid) == .Val(target) {
             #Unsafe("the testkit signals the child of its own step child, as the row's `@signal_child` asks") {
-                sys.kill(target, signal) ?? return "@signal_child: can't signal process {target}: {err}"
+                sys.kill(target, signal) !! return "@signal_child: can't signal process {target}: {err}"
             }
             return ""
         }
-        exited: child.exited() ?? return "@signal_child: can't poll the step's process: {err}"
+        exited: child.exited() !! return "@signal_child: can't poll the step's process: {err}"
         if exited -> return "@signal_child: the step's process ended before a child of it ran"
         at: started.elapsed().ns
         if at >= deadline {
@@ -657,12 +657,12 @@ KIT_EXEC_RUNNING_TICKS: 10
 // A child of `pid` (`/proc/<pid>/task/<tid>/children`) that runs, as its
 // `/proc/<child>/stat` shows (kit_exec_stat_running); None while none does.
 kit_exec_running_child: fn(pid: Int) -> Int? {
-    threads: files.list_dir("/proc/{pid}/task") ?? return None
+    threads: files.list_dir("/proc/{pid}/task") !! return None
     loop thread in threads {
-        children: files.read(files.join(thread.path, "children")) ?? skip
+        children: files.read(files.join(thread.path, "children")) !! skip
         loop word in children.split(" ") {
-            candidate: Int.parse(word.trim()) ?? skip
-            stat: files.read("/proc/{candidate}/stat") ?? skip
+            candidate: Int.parse(word.trim()) !! skip
+            stat: files.read("/proc/{candidate}/stat") !! skip
             if kit_exec_stat_running(stat) -> return Val(candidate)
         }
     }
@@ -678,8 +678,8 @@ kit_exec_stat_running: fn(stat: String) -> Bool {
     if parts.len() < 2 -> return false
     fields: parts[parts.len() - 1].split(" ").to_list()
     if fields.len() < 13 || fields[0] != "R" -> return false
-    user: Int.parse(fields[11]) ?? return false
-    system: Int.parse(fields[12]) ?? return false
+    user: Int.parse(fields[11]) !! return false
+    system: Int.parse(fields[12]) !! return false
     user + system >= KIT_EXEC_RUNNING_TICKS
 }
 
@@ -704,7 +704,7 @@ kit_exec_watch_cpu: fn(spent: ^KitCPU, at: Int) Never! {
         return
     }
     spent.due = at + 100000000
-    used: sys.tree_cpu_time(spent.pid) ?? return
+    used: sys.tree_cpu_time(spent.pid) !! return
     spent.used = used.ns
     if spent.used <= spent.limit {
         return
@@ -721,7 +721,7 @@ kit_exec_watch_cpu: fn(spent: ^KitCPU, at: Int) Never! {
 // `pid` itself could not be signaled.
 kit_exec_stop_tree: fn(pid: Int, pids: [Int]) -> Bool Never! {
     #Unsafe("the testkit stops its own step child at a resource guard") {
-        sys.kill(pid, 9) ?? return false
+        sys.kill(pid, 9) !! return false
         loop descendant in pids {
             if descendant != pid {
                 sys.kill(descendant, 9).drop("a descendant may exit before its signal")
@@ -784,10 +784,10 @@ kit_exec_watch_resident: fn(watched: ^KitResident, at: Int) Never! {
 // The bytes of the files under `path`, never following a link; 0 when it is
 // gone.
 kit_exec_tree_bytes: fn(path: String) -> Int {
-    entries: files.list_dir(path) ?? return 0
+    entries: files.list_dir(path) !! return 0
     ^total: 0
     loop entry in entries {
-        info: files.stat(entry.path) ?? skip
+        info: files.stat(entry.path) !! skip
         if info.is_symlink -> skip
         total += if info.is_dir -> kit_exec_tree_bytes(entry.path) else -> info.size
     }
@@ -798,7 +798,7 @@ kit_exec_tree_bytes: fn(path: String) -> Int {
 // ramfs): the type of the mount with the longest mount point holding it
 // (/proc/self/mounts). False when the table can't be read.
 kit_exec_memory_backed: fn(path: String) -> Bool {
-    mounts: files.read("/proc/self/mounts") ?? return false
+    mounts: files.read("/proc/self/mounts") !! return false
     ^best: -1
     ^memory: false
     loop line in mounts.split("\n") {
@@ -823,15 +823,15 @@ kit_exec_tree_resident: fn(pid: Int, tree: Bool, pids: ^[Int]) -> Int Never! {
     loop at < queue.len() {
         current: queue[at]
         at += 1
-        status: files.read("/proc/{current}/status") ?? skip
+        status: files.read("/proc/{current}/status") !! skip
         used += kit_exec_resident_bytes(status)
         pids.push(current)
         if !tree -> skip
-        threads: files.list_dir("/proc/{current}/task") ?? skip
+        threads: files.list_dir("/proc/{current}/task") !! skip
         loop thread in threads {
-            children: files.read(files.join(thread.path, "children")) ?? skip
+            children: files.read(files.join(thread.path, "children")) !! skip
             loop word in children.split(" ") {
-                child: Int.parse(word.trim()) ?? skip
+                child: Int.parse(word.trim()) !! skip
                 queue.push(child)
             }
         }
@@ -846,7 +846,7 @@ kit_exec_kib_field: fn(text: String, field: String) -> Int {
     loop line in text.split("\n") {
         if !line.starts_with(field) -> skip
         loop value in line.slice(field.len(), line.len()).trim().split(" ") {
-            if value.len() > 0 -> return (Int.parse(value) ?? 0) * 1024
+            if value.len() > 0 -> return (Int.parse(value) !! 0) * 1024
         }
     }
     0
@@ -858,17 +858,17 @@ kit_exec_kib_field: fn(text: String, field: String) -> Int {
 // caps its suites far below the host, and a pool sized from the host alone overruns the cap
 // and drives the machine into swap.
 kit_exec_available_memory: fn() -> Int {
-    meminfo: files.read("/proc/meminfo") ?? return 0
+    meminfo: files.read("/proc/meminfo") !! return 0
     ^available: kit_exec_host_room(kit_exec_kib_field(meminfo, "MemAvailable:"), kit_exec_kib_field(meminfo, "MemTotal:"))
-    membership: files.read("/proc/self/cgroup") ?? return available
+    membership: files.read("/proc/self/cgroup") !! return available
     ^prefix: ""
     loop part in kit_exec_cgroup_path(membership).split("/") {
         if part == "" -> skip
         prefix = "{prefix}/{part}"
         dir: "/sys/fs/cgroup{prefix}"
-        current: kit_exec_cgroup_value(files.read("{dir}/memory.current") ?? "")
-        available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.high") ?? ""), current)
-        available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.max") ?? ""), current)
+        current: kit_exec_cgroup_value(files.read("{dir}/memory.current") !! "")
+        available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.high") !! ""), current)
+        available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.max") !! ""), current)
     }
     available
 }
@@ -882,7 +882,7 @@ kit_exec_cgroup_path: fn(membership: String) -> String {
 }
 
 // A cgroup memory file's byte count; 0 for `max`, an empty read or anything unreadable.
-kit_exec_cgroup_value: fn(text: String) -> Int { Int.parse(text.trim()) ?? 0 }
+kit_exec_cgroup_value: fn(text: String) -> Int { Int.parse(text.trim()) !! 0 }
 
 // `available` lowered to the room under `limit` once `current` is in use. A 0 limit is no
 // limit and a 0 `available` is unknown; a full cgroup leaves one byte, so the pool runs one.
@@ -939,16 +939,16 @@ kit_exec_seconds: fn(ns: Int) -> String {
 }
 
 kit_exec_write: fn(path: String, contents: String) {
-    files.create_dir_all(files.dirname(path)) ?? panic("mkdir {path}: {err}")
-    files.write(path, contents) ?? panic("write {path}: {err}")
+    files.create_dir_all(files.dirname(path)) !! panic("mkdir {path}: {err}")
+    files.write(path, contents) !! panic("write {path}: {err}")
 }
 
 kit_exec_copy_file: fn(source: String, destination: String) {
-    bytes: files.read_bytes(source) ?? panic("read {source}: {err}")
-    files.create_dir_all(files.dirname(destination)) ?? panic("mkdir {destination}: {err}")
-    files.write_bytes(destination, bytes) ?? panic("copy {source}: {err}")
-    info: files.stat(source) ?? panic("stat {source}: {err}")
-    files.chmod(destination, info.mode % 512) ?? panic("copy mode {source}: {err}")
+    bytes: files.read_bytes(source) !! panic("read {source}: {err}")
+    files.create_dir_all(files.dirname(destination)) !! panic("mkdir {destination}: {err}")
+    files.write_bytes(destination, bytes) !! panic("copy {source}: {err}")
+    info: files.stat(source) !! panic("stat {source}: {err}")
+    files.chmod(destination, info.mode % 512) !! panic("copy mode {source}: {err}")
 }
 
 // Case scratch may hold trees a tool made read-only on purpose (Hangar objects
@@ -957,7 +957,7 @@ kit_exec_copy_file: fn(source: String, destination: String) {
 kit_exec_remove_tree: fn(path: String) -> Bool Err! {
     if files.remove_all(path) == .Ok(_) -> return Ok(true)
     kit_exec_make_writable(path)
-    files.remove_all(path) ?? return Err("{err}")
+    files.remove_all(path) !! return Err("{err}")
     Ok(true)
 }
 
@@ -968,15 +968,15 @@ kit_exec_stop_strays: fn(scratch: String) {
     if sys.name() != "linux" {
         return
     }
-    root: files.canonicalize(scratch) ?? return
+    root: files.canonicalize(scratch) !! return
     inside: "{root}/"
     own: process.current_pid()
-    entries: files.list_dir("/proc") ?? return
+    entries: files.list_dir("/proc") !! return
     loop entry in entries {
-        pid: Int.parse(files.basename(entry.path)) ?? skip
+        pid: Int.parse(files.basename(entry.path)) !! skip
         if pid == own -> skip
-        executable: files.read_link("/proc/{pid}/exe") ?? ""
-        directory: files.read_link("/proc/{pid}/cwd") ?? ""
+        executable: files.read_link("/proc/{pid}/exe") !! ""
+        directory: files.read_link("/proc/{pid}/cwd") !! ""
         if !executable.starts_with(inside) && !directory.starts_with(inside) && directory != root {
             skip
         }
@@ -987,18 +987,18 @@ kit_exec_stop_strays: fn(scratch: String) {
 }
 
 kit_exec_make_writable: fn(path: String) {
-    info: files.stat(path) ?? return
+    info: files.stat(path) !! return
     if info.is_symlink || !info.is_dir {
         return
     }
-    files.chmod(path, info.mode % 64 + 448) ?? return
-    entries: files.list_dir(path) ?? return
+    files.chmod(path, info.mode % 64 + 448) !! return
+    entries: files.list_dir(path) !! return
     loop entry in entries -> kit_exec_make_writable(entry.path)
 }
 
 kit_exec_optional: fn(path: String) -> String? {
     if !files.exists(path) -> return None
-    Val(files.read(path) ?? panic("read {path}: {err}"))
+    Val(files.read(path) !! panic("read {path}: {err}"))
 }
 
 // Copy a fixture or source tree. `fixture_state` stages `state/` and
@@ -1007,8 +1007,8 @@ kit_exec_optional: fn(path: String) -> String? {
 // and UI source trees may hold local compiler caches, so they copy only the
 // checked-in state the compiler reads there (KIT_EXEC_CHECKED_IN_STATE).
 kit_exec_copy_tree: fn(source: String, destination: String, fixture_state: Bool, authored_jet: Bool) {
-    files.create_dir_all(destination) ?? panic("mkdir {destination}: {err}")
-    entries: files.list_dir(source) ?? panic("list {source}: {err}")
+    files.create_dir_all(destination) !! panic("mkdir {destination}: {err}")
+    entries: files.list_dir(source) !! panic("list {source}: {err}")
     loop entry in entries -> kit_exec_copy_entry(entry, destination, fixture_state, authored_jet)
 }
 

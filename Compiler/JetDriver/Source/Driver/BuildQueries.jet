@@ -249,7 +249,7 @@ JetDriverBuildSettingNodes: struct {
 jet_driver_build_nodes_under_settings: fn(owned_nodes: ^^[BuildGraphNode], request: JetDriverCompileRequest) -> JetDriverBuildSettingNodes Never! {
     nodes: owned_nodes.move()
     ^settings: [JetDriverBuildPackageSettings]{}
-    load: jet_driver_load_reach(request, false) ?? return {nodes: nodes.move(), settings: settings.move()}
+    load: jet_driver_load_reach(request, false) !! return {nodes: nodes.move(), settings: settings.move()}
     root: jet_driver_entry_root_path(request.authorized_sources)
     if !load.complete || jet_driver_has_errors(load.diagnostics) || root == "" {
         return {nodes: nodes.move(), settings: settings.move()}
@@ -559,7 +559,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
     // staged compile of `build: fn`, its native run, and the final checked
     // compile when it runs (`build.plan.load`, `.stage`, `.run`, `.check`).
     jet_driver_trace_step_begin(request.trace_sink, "build.plan.load")
-    plan_load: jet_driver_preloaded_take(^request.preloaded, true) ?? jet_driver_load(request)?
+    plan_load: jet_driver_preloaded_take(^request.preloaded, true) ?? jet_driver_load(request)!
     // Every authorized source the bundle holds is a check node, also the
     // members the staging compile below leaves unloaded (build_entry_reach).
     load_checks: jet_driver_build_load_checks(request, plan_load)
@@ -607,7 +607,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
         // (jet_driver_build_profiled).
         ^profiled: JetDriverBuildProfiled{generated: [JetDriverGeneratedModule]{}, diagnostics: [Diagnostic]{}, problem: None}
         if profiled_marked {
-            profiled = jet_driver_build_profiled(^request, ^scope, sources, package)?
+            profiled = jet_driver_build_profiled(^request, ^scope, sources, package)!
             if profiled.problem != None || jet_driver_has_errors(profiled.diagnostics) {
                 return jet_driver_build_query_empty(request, profiled.diagnostics.move(), false, profiled.problem.move())
             }
@@ -620,7 +620,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
         }
         demand_core: request.doc_core_on_demand
         request.doc_core_on_demand = true
-        checked: jet_driver_compile_selection(^request, JetDriverCompileMode.Doc, None, None, false, true)?
+        checked: jet_driver_compile_selection(^request, JetDriverCompileMode.Doc, None, None, false, true)!
         request.doc_core_on_demand = demand_core
         ^generated: [JetDriverGeneratedModule]{}
         loop request.generated_modules.len() > original_generated_count {
@@ -660,12 +660,12 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
     // compiles still check every member.
     jet_driver_trace_step_begin(request.trace_sink, "build.plan.stage")
     request.build_entry_reach = true
-    ^selection: jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, Val(path), Val("build"), true, true, None)?
+    ^selection: jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, Val(path), Val("build"), true, true, None)!
     ^errors: [Diagnostic]{}
     staged_failed: selection.compile.internal_problem == None && jet_driver_has_errors(selection.compile.diagnostics)
     if staged_failed {
         errors = selection.compile.diagnostics.move()
-        selection = jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, Val(path), Val("build"), true, false, Val(JetDriverKeepGoing{skip: [String]{}}))?
+        selection = jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, Val(path), Val("build"), true, false, Val(JetDriverKeepGoing{skip: [String]{}}))!
     }
     request.build_entry_reach = false
     jet_driver_trace_step_end(request.trace_sink, "build.plan.stage", if staged_failed -> 2 else -> 1)
@@ -716,7 +716,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
         } else -> {
             None
         }
-        if (problem == None || staged_failed) && jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)? {
+        if (problem == None || staged_failed) && jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)! {
             return jet_driver_build_query_failed(request, errors, ran, true)
         }
         return jet_driver_build_query_stopped(request, errors, ran, staged_failed, build_session_refused(session), problem)
@@ -724,19 +724,19 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
     if jet_driver_build_failed_diagnostic(data, span) == .Val(diagnostic) {
         build_session_abort(session)
         ran.push(diagnostic)
-        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)?
+        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)!
         return jet_driver_build_query_failed(request, errors, ran, staged_failed || checked)
     }
     value: jet_driver_build_session_input(data) ?? {
         build_session_abort(session)
         ran.push(jet_driver_diagnostic_without_span("E3502", "`build: fn` returns nothing", "a build is the graph its Build context describes", "remove the returned value; configure `b` instead"))
-        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)?
+        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)!
         return jet_driver_build_query_failed(request, errors, ran, staged_failed || checked)
     }
     finished: build_session_finish(^session, value)
     loop error in finished.diagnostics -> ran.push(jet_driver_build_rule_report(error))
     plan: finished.plan.move() ?? {
-        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)?
+        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)!
         return jet_driver_build_query_failed(request, errors, ran, staged_failed || checked)
     }
     // The selected generated modules, owned by the build's package: the
@@ -744,7 +744,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
     // (the response's `generated`) load them beside the package's sources.
     ^generated: [JetDriverGeneratedModule]{}
     loop generated_row in build_plan_selected_generated(plan) {
-        row: jet_driver_build_generated_row(generated_row, package, sources.modules) ?? {
+        row: jet_driver_build_generated_row(generated_row, package, sources.modules) !! {
             ran.push(jet_driver_diagnostic_without_span("E3502", "`meta.rewrite_body` names `{err.name}`, which is no function of its package with a braced body", "a body rewrite replaces the body of one top-level function its package declares", "pass a top-level function with a `{{ … }}` body"))
             skip
         }
@@ -753,7 +753,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
     ^tidy: [Diagnostic]{}
     jet_driver_build_findings(request.authorized_sources, build_plan_findings(plan), ^ran, ^tidy)
     if jet_driver_has_errors(ran) {
-        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)?
+        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)!
         return jet_driver_build_query_failed(request, errors, ran, staged_failed || checked)
     }
     if generated_only {
@@ -813,7 +813,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
     demand_core: request.doc_core_on_demand
     request.doc_core_on_demand = true
     jet_driver_trace_step_begin(request.trace_sink, "build.plan.check")
-    checked: jet_driver_compile_selection(^request, JetDriverCompileMode.Doc, None, None, false, true)?
+    checked: jet_driver_compile_selection(^request, JetDriverCompileMode.Doc, None, None, false, true)!
     jet_driver_trace_step_end(request.trace_sink, "build.plan.check", checked.diagnostics.len())
     request.doc_core_on_demand = demand_core
     ^restored_generated: [JetDriverGeneratedModule]{}
@@ -949,7 +949,7 @@ jet_driver_build_promise_reports: fn(request: ^JetDriverCompileRequest, errors: 
     if generated_only || build_session_promised(session).len() == 0 -> return false
     demand_core: request.doc_core_on_demand
     request.doc_core_on_demand = true
-    checked: jet_driver_compile_selection(^request, JetDriverCompileMode.Doc, None, None, false, false)?
+    checked: jet_driver_compile_selection(^request, JetDriverCompileMode.Doc, None, None, false, false)!
     request.doc_core_on_demand = demand_core
     if checked.internal_problem != None || !jet_driver_has_errors(checked.diagnostics) {
         return false
@@ -1063,7 +1063,7 @@ jet_driver_build_generated_row: fn(row: ^^BuildSessionGeneratedModule, package: 
             if item == .Func(declared) && declared.name == function {
                 bytes: module_row.source.bytes()
                 open: jet_driver_function_body_open(bytes, declared.name_span.end, declared.span.end) ?? return Err(JetDriverRewriteMissing{name: function})
-                head: String.from_bytes(bytes[declared.span.start..<open]) ?? return Err(JetDriverRewriteMissing{name: function})
+                head: String.from_bytes(bytes[declared.span.start..<open]) !! return Err(JetDriverRewriteMissing{name: function})
                 ^lines: owned.source.split("\n").to_list()
                 loop lines.len() > 0 && lines[lines.len() - 1].trim() == "" -> _: lines.pop()
                 paste: "#{{{function}.body}}"
@@ -1071,7 +1071,7 @@ jet_driver_build_generated_row: fn(row: ^^BuildSessionGeneratedModule, package: 
                 loop import in module_row.program.imports {
                     if import.is_pub || import.is_package_pub || import.kind == .File(_, _) -> skip
                     start: (import.comptime_span ?? import.span).start
-                    text = "{text}{String.from_bytes(bytes[start..<import.span.end]) ?? return Err(JetDriverRewriteMissing{name: function})}\n"
+                    text = "{text}{String.from_bytes(bytes[start..<import.span.end]) !! return Err(JetDriverRewriteMissing{name: function})}\n"
                 }
                 if owned.source.contains("{JET_DRIVER_PROFILED_ALIAS}.") && !text.contains(JET_DRIVER_PROFILED_IMPORT) {
                     text = "{text}{JET_DRIVER_PROFILED_IMPORT}\n"
@@ -1128,7 +1128,7 @@ jet_driver_function_body_lines: fn(bytes: [U8], open: Int, end: Int) -> [String]
             lines.push("")
             skip
         }
-        lines.push(String.from_bytes(bytes[(starts[index] + indent)..<stops[index]]) ?? "")
+        lines.push(String.from_bytes(bytes[(starts[index] + indent)..<stops[index]]) !! "")
     }
     lines
 }
@@ -1289,7 +1289,7 @@ jet_driver_build_profiled: fn(request: ^JetDriverCompileRequest, scope: ^JetDriv
     request.authorized_sources.roots[root_index].files.insert(file_index, entry_file.move())
     jet_driver_trace_step_begin(request.trace_sink, "build.plan.stage")
     // The staged compile keeps the request's entry path.
-    selection: jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, None, Val(JET_DRIVER_PROFILED_ENTRY), true, false, None)?
+    selection: jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, None, Val(JET_DRIVER_PROFILED_ENTRY), true, false, None)!
     jet_driver_trace_step_end(request.trace_sink, "build.plan.stage", 1)
     request.authorized_sources.roots[root_index].files[file_index].source = original
     compiled: selection.compile.move()
@@ -1345,7 +1345,7 @@ jet_driver_build_profiled: fn(request: ^JetDriverCompileRequest, scope: ^JetDriv
     }
     plan: finished.plan.move() ?? return stopped
     loop generated_row in build_plan_selected_generated(plan) {
-        row: jet_driver_build_generated_row(generated_row, package, sources.modules) ?? {
+        row: jet_driver_build_generated_row(generated_row, package, sources.modules) !! {
             stopped.diagnostics.push(jet_driver_diagnostic_without_span("E3502", "`#Perf.Profiled` marks `{err.name}`, which is no function of its package with a braced body", "the marker's handler replaces the body of one top-level function its package declares", "mark a top-level function with a `{{ … }}` body"))
             skip
         }
@@ -1422,7 +1422,7 @@ jet_driver_entry_build_probe: fn(request: ^JetDriverCompileRequest) -> JetDriver
     if !may_build && !may_profiled -> return JetDriverBuildProbe{has_build: false, profiled: false}
     use_driven: !request.every_core_body && request.core_tests == ""
     if request.trace_sink == .Val(sink) -> sink.begin("load", "", -1, -1)
-    load: jet_driver_load_reach(request, use_driven)?
+    load: jet_driver_load_reach(request, use_driven)!
     if request.trace_sink == .Val(sink) -> sink.end("load", load.modules.len())
     has_build: may_build && jet_driver_load_has_build(load)
     profiled: may_profiled && load.complete && jet_driver_load_marks_profiled(load)
@@ -1438,7 +1438,7 @@ jet_driver_entry_build_probe: fn(request: ^JetDriverCompileRequest) -> JetDriver
 // (jet_driver_entry_package_may_have_build).
 jet_driver_entry_package_has_build: fn(request: JetDriverCompileRequest) -> Bool {
     if !jet_driver_entry_package_may_have_build(request) -> return false
-    load: jet_driver_load(request)?
+    load: jet_driver_load(request)!
     jet_driver_load_has_build(load)
 }
 
@@ -1450,7 +1450,7 @@ jet_driver_entry_package_has_build: fn(request: JetDriverCompileRequest) -> Bool
 // isn't loaded for the answer (jet_driver_sources_may_mark_profiled).
 jet_driver_entry_package_profiled: fn(request: JetDriverCompileRequest) -> Bool {
     if !jet_driver_sources_may_mark_profiled(request) -> return false
-    load: jet_driver_load(request)?
+    load: jet_driver_load(request)!
     load.complete && jet_driver_load_marks_profiled(load)
 }
 
@@ -1516,5 +1516,5 @@ jet_driver_build_entry_site: fn(path: String, source: String, at: Int) -> String
 jet_driver_query_build_nodes: fn(request: ^^JetDriverCompileRequest, scope: ^JetDriverBuildQueryScope) -> JetDriverBuildQueryResponse {
     // Nodes are the checked graph's exact compiler facts, never a projection
     // reconstructed from emitted source, action names or a receipt.
-    jet_driver_query_build_plan(request, ^scope)?
+    jet_driver_query_build_plan(request, ^scope)!
 }

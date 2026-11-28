@@ -32,7 +32,7 @@ store_artifact_test_cleanup: fn(root: String) -[FS]> {
 }
 
 store_artifact_test_entries: fn(directory: String) -[FS]> Int {
-    listed: files.list_dir(directory) ?? panic("list {directory}")
+    listed: files.list_dir(directory) !! panic("list {directory}")
     listed.len()
 }
 
@@ -163,7 +163,7 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? Never! {
     root: store_artifact_test_root("corrupt-blob")
     store: store_artifact_test_store(root, 1024)
     object: store.publish_blob("good".bytes()) ?? panic("publish")
-    files.write_bytes(store.object_path(object), "bad".bytes()) ?? panic("corrupt")
+    files.write_bytes(store.object_path(object), "bad".bytes()) !! panic("corrupt")
     assert_eq(store_artifact_test_blob(store, object), None)
     assert_eq(store_artifact_test_entries(files.join(root, "quarantine")), 1)
     store.publish_object(object, "good".bytes()) ?? panic("repair")
@@ -181,7 +181,7 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? Never! {
         .Ok(_) -> { panic("a different record replaced an immutable action") }
         .Err(error) -> assert_eq(store_artifact_test_kind(error), "conflict")
     }
-    files.write_bytes(store.action_path(action), "bad".bytes()) ?? panic("corrupt")
+    files.write_bytes(store.action_path(action), "bad".bytes()) !! panic("corrupt")
     assert_eq(store_artifact_test_action(store, action), None)
     assert_eq(store_artifact_test_entries(files.join(root, "quarantine")), 1)
     store_artifact_test_cleanup(root)
@@ -237,9 +237,9 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     assert_eq(store_artifact_test_tallied(store), 6)
     _: store.publish_blob("7777777".bytes()) ?? panic("fourth")
     assert_eq(store_artifact_test_tallied(store), 13)
-    files.write(tally, "{STORE_ARTIFACT_VERSION}|footprint|0|999|-\n") ?? panic("stale tally")
+    files.write(tally, "{STORE_ARTIFACT_VERSION}|footprint|0|999|-\n") !! panic("stale tally")
     assert_eq(store_artifact_test_tallied(store), 13)
-    files.write(tally, "not a tally") ?? panic("malformed tally")
+    files.write(tally, "not a tally") !! panic("malformed tally")
     assert_eq(store_artifact_test_tallied(store), 13)
     assert_eq((store.status() ?? panic("status")).footprint_bytes, 13)
     store_artifact_test_cleanup(root)
@@ -269,7 +269,7 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     assert_eq(lease.owner(), store.owner())
     assert_eq(files.dirname(lease.path()), files.join(root, "leases"))
     stale: files.join(files.join(root, "leases"), "lease-stale")
-    files.write(stale, "{STORE_ARTIFACT_VERSION}|lease|4294967295|dead\nblob|{second.key()}\n") ?? panic("stale lease")
+    files.write(stale, "{STORE_ARTIFACT_VERSION}|lease|4294967295|dead\nblob|{second.key()}\n") !! panic("stale lease")
     report: store.prune_to(0) ?? panic("prune")
     assert(report.blocked)
     assert(store_artifact_test_blob(store, first) != None)
@@ -296,7 +296,7 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     root: store_artifact_test_root("malformed-journal")
     store: store_artifact_test_store(root, 1024)
     object: store.publish_blob("payload".bytes()) ?? panic("publish")
-    files.append_all(files.join(root, "journal"), "not a journal record\n") ?? panic("append")
+    files.append_all(files.join(root, "journal"), "not a journal record\n") !! panic("append")
     reopened: store_artifact_test_open(store.config())
     assert_eq(store_artifact_test_blob(reopened, object), Val("payload".bytes()))
     status: reopened.status() ?? panic("status")
@@ -372,7 +372,7 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     store: store_artifact_test_store(root, 1024 * 1024)
     source: files.join(root, "input")
     destination: files.join(root, "output")
-    files.write(source, "artifact") ?? panic("source")
+    files.write(source, "artifact") !! panic("source")
     files.set_mode(source, 0o755) ?? panic("source mode")
     key: ArtifactDigest.hash("artifact-key".bytes()).to_hex()
     artifact: store.publish_file(key, source, durable: true) ?? panic("publish file")
@@ -382,10 +382,10 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
         .Hit(_, executable) -> assert(executable)
         .Missing | .Corrupt -> panic("published artifact must restore")
     }
-    assert_eq(files.read(destination) ?? panic("read restored"), "artifact")
+    assert_eq(files.read(destination) !! panic("read restored"), "artifact")
     info: files.stat(destination) ?? panic("restored mode")
     assert(((info.mode) & 0o111) != 0)
-    files.write(artifact.path, "broken") ?? panic("corrupt object")
+    files.write(artifact.path, "broken") !! panic("corrupt object")
     broken: store.restore_file(key, destination) ?? panic("restore corrupt")
     if broken == {
         .Corrupt -> {}
@@ -417,7 +417,7 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     }
     owner: ArtifactProcessIdentity.new(pid, start)
     lease_path: files.join(files.join(root, "leases"), "lease-{pid}-child")
-    files.write(lease_path, "{owner.owner_line("lease")}blob|{object.key()}\n") ?? panic("child lease")
+    files.write(lease_path, "{owner.owner_line("lease")}blob|{object.key()}\n") !! panic("child lease")
     report: store.prune_to(0) ?? panic("prune")
     assert(report.blocked)
     assert(files.is_file(store.object_path(object)))
@@ -722,8 +722,8 @@ STORE_ARTIFACT_TEST_BUILD_RECORD_V0: #run `{"schema":"jet.build-record/v0","prog
     cache: store_artifact_test_root("latest-cache")
     workspace: store_artifact_test_root("latest-workspace")
     other: store_artifact_test_root("other-workspace")
-    files.create_dir_all(workspace) ?? panic("workspace")
-    files.create_dir_all(other) ?? panic("other workspace")
+    files.create_dir_all(workspace) !! panic("workspace")
+    files.create_dir_all(other) !! panic("other workspace")
     store: store_artifact_test_store(cache, 1048576)
     record: BuildRecord.new(
         "run.jet",
@@ -787,8 +787,8 @@ STORE_ARTIFACT_TEST_BUILD_RECORD_V0: #run `{"schema":"jet.build-record/v0","prog
     parent: store_artifact_test_root("escape-layout")
     root: files.join(parent, "store")
     outside: files.join(parent, "outside")
-    files.create_dir_all(root) ?? panic("store root")
-    files.create_dir_all(outside) ?? panic("outside")
+    files.create_dir_all(root) !! panic("store root")
+    files.create_dir_all(outside) !! panic("outside")
     files.symlink(outside, files.join(root, "cas")) ?? panic("cas link")
     if ArtifactStore.open(ArtifactStoreConfig.new(root).with_cap_bytes(1024).with_reserve_bytes(0)) == {
         .Ok(_) -> { panic("a symlinked cas directory must be refused") }
@@ -812,11 +812,11 @@ STORE_ARTIFACT_TEST_BUILD_RECORD_V0: #run `{"schema":"jet.build-record/v0","prog
     path: store.object_path(object)
     // The link names bytes that would verify, so only refusing the link keeps
     // the read inside the cache.
-    files.write(outside, "cached") ?? panic("outside bytes")
-    files.remove(path) ?? panic("drop object")
+    files.write(outside, "cached") !! panic("outside bytes")
+    files.remove(path) !! panic("drop object")
     files.symlink(outside, path) ?? panic("object link")
     assert(store_artifact_test_blob(store, object) == None, "a symlinked object must read as a miss")
     assert(!files.lexists(path), "the link is quarantined out of cas")
-    assert_eq(files.read(outside) ?? panic("outside survives"), "cached")
+    assert_eq(files.read(outside) !! panic("outside survives"), "cached")
     store_artifact_test_cleanup(parent)
 }

@@ -146,7 +146,7 @@ ssl_tls13_expand_label_bytes: fn(md: hashes.Md, secret: [#Secret U8], label: [U8
 /// (mbedtls_ssl_tls13_hkdf_expand_label). The secret is a PRK, as long as
 /// the digest.
 ssl_tls13_hkdf_expand_label: fn(md: hashes.Md, secret: [#Secret U8], label: [U8], ctx: [U8], buf_len: Int) -> [U8] ssldefs.SSLError! {
-    ssl_tls13_expand_label_check(md, secret.len(), label, ctx, buf_len) ?? return Err(err)
+    ssl_tls13_expand_label_check(md, secret.len(), label, ctx, buf_len) !! return Err(err)
     Ok(ssl_tls13_expand_label_bytes(md, secret, label, ctx, buf_len))
 }
 
@@ -156,8 +156,8 @@ ssl_tls13_hkdf_expand_label: fn(md: hashes.Md, secret: [#Secret U8], label: [U8]
 ssl_tls13_make_traffic_key: fn(md: hashes.Md, secret: [#Secret U8], key_len: Int, iv_len: Int) -> {key: [U8], iv: [U8]} ssldefs.SSLError! {
     key_label: "key".bytes()
     iv_label: "iv".bytes()
-    ssl_tls13_expand_label_check(md, secret.len(), key_label, [U8]{}, key_len) ?? return Err(err)
-    ssl_tls13_expand_label_check(md, secret.len(), iv_label, [U8]{}, iv_len) ?? return Err(err)
+    ssl_tls13_expand_label_check(md, secret.len(), key_label, [U8]{}, key_len) !! return Err(err)
+    ssl_tls13_expand_label_check(md, secret.len(), iv_label, [U8]{}, iv_len) !! return Err(err)
     key: ssl_tls13_expand_label_bytes(md, secret, key_label, [U8]{}, key_len)
     iv: ssl_tls13_expand_label_bytes(md, secret, iv_label, [U8]{}, iv_len)
     Ok({key: key, iv: iv})
@@ -166,7 +166,7 @@ ssl_tls13_make_traffic_key: fn(md: hashes.Md, secret: [#Secret U8], key_len: Int
 /// Both sides' write keys and IVs from their traffic secrets
 /// (mbedtls_ssl_tls13_make_traffic_keys).
 ssl_tls13_make_traffic_keys: fn(md: hashes.Md, client_secret: [U8], server_secret: [U8], key_len: Int, iv_len: Int) -> SSLKeySet ssldefs.SSLError! {
-    ^client: ssl_tls13_make_traffic_key(md, client_secret, key_len, iv_len)?
+    ^client: ssl_tls13_make_traffic_key(md, client_secret, key_len, iv_len)!
     if ssl_tls13_make_traffic_key(md, server_secret, key_len, iv_len) == {
         .Ok(server) -> Ok(
             SSLKeySet{
@@ -197,8 +197,8 @@ ssl_tls13_derive_context: fn(md: hashes.Md, ctx: [U8], ctx_hashed: Int) -> [U8] 
 /// Derive-Secret(secret, label, ctx): ctx is hashed first unless
 /// ctx_hashed says it is a hash already (mbedtls_ssl_tls13_derive_secret).
 ssl_tls13_derive_secret: fn(md: hashes.Md, secret: [#Secret U8], label: [U8], ctx: [U8], ctx_hashed: Int, dst_len: Int) -> [U8] ssldefs.SSLError! {
-    hashed_context: ssl_tls13_derive_context(md, ctx, ctx_hashed) ?? return Err(err)
-    ssl_tls13_expand_label_check(md, secret.len(), label, hashed_context, dst_len) ?? return Err(err)
+    hashed_context: ssl_tls13_derive_context(md, ctx, ctx_hashed) !! return Err(err)
+    ssl_tls13_expand_label_check(md, secret.len(), label, hashed_context, dst_len) !! return Err(err)
     Ok(ssl_tls13_expand_label_bytes(md, secret, label, hashed_context, dst_len))
 }
 
@@ -210,7 +210,7 @@ ssl_tls13_evolve_secret: fn(md: hashes.Md, secret_old: [U8]?, input: [#Secret U8
     ^tmp_secret: ssldefs.ssl_zeros(hlen)
     if secret_old == {
         .Val(old) -> {
-            tmp_secret = ssl_tls13_derive_secret(md, old, "derived".bytes(), [U8]{}, SSL_TLS1_3_CONTEXT_UNHASHED, hlen) ?? return Err(err)
+            tmp_secret = ssl_tls13_derive_secret(md, old, "derived".bytes(), [U8]{}, SSL_TLS1_3_CONTEXT_UNHASHED, hlen) !! return Err(err)
         }
         None -> {}
     }
@@ -228,7 +228,7 @@ ssl_tls13_evolve_secret: fn(md: hashes.Md, secret_old: [U8]?, input: [#Secret U8
 /// (mbedtls_ssl_tls13_derive_early_secrets).
 ssl_tls13_derive_early_secrets: fn(md: hashes.Md, early_secret: [U8], transcript: [U8]) -> SSLTLS13EarlySecrets ssldefs.SSLError! {
     hash_len: hashes.md_size(md)
-    ^c_e: ssl_tls13_derive_secret(md, early_secret, "c e traffic".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len)?
+    ^c_e: ssl_tls13_derive_secret(md, early_secret, "c e traffic".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len)!
     if ssl_tls13_derive_secret(md, early_secret, "e exp master".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) == {
         .Ok(e_exp) -> Ok(SSLTLS13EarlySecrets{client_early_traffic_secret: c_e, early_exporter_master_secret: e_exp})
         .Err(e) -> {
@@ -242,7 +242,7 @@ ssl_tls13_derive_early_secrets: fn(md: hashes.Md, early_secret: [U8], transcript
 /// transcript hash (mbedtls_ssl_tls13_derive_handshake_secrets).
 ssl_tls13_derive_handshake_secrets: fn(md: hashes.Md, handshake_secret: [U8], transcript: [U8]) -> SSLTLS13HandshakeSecrets ssldefs.SSLError! {
     hash_len: hashes.md_size(md)
-    ^c_hs: ssl_tls13_derive_secret(md, handshake_secret, "c hs traffic".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len)?
+    ^c_hs: ssl_tls13_derive_secret(md, handshake_secret, "c hs traffic".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len)!
     if ssl_tls13_derive_secret(md, handshake_secret, "s hs traffic".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) == {
         .Ok(s_hs) -> Ok(SSLTLS13HandshakeSecrets{client_handshake_traffic_secret: c_hs, server_handshake_traffic_secret: s_hs})
         .Err(e) -> {
@@ -257,16 +257,16 @@ ssl_tls13_derive_handshake_secrets: fn(md: hashes.Md, handshake_secret: [U8], tr
 /// (mbedtls_ssl_tls13_derive_application_secrets).
 ssl_tls13_derive_application_secrets: fn(md: hashes.Md, application_secret: [U8], transcript: [U8], derived: ^ssldefs.SSLTLS13AppSecrets) ssldefs.SSLError! {
     hash_len: hashes.md_size(md)
-    derived.client_application_traffic_secret_n = ssl_tls13_derive_secret(md, application_secret, "c ap traffic".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) ?? return Err(err)
-    derived.server_application_traffic_secret_n = ssl_tls13_derive_secret(md, application_secret, "s ap traffic".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) ?? return Err(err)
-    derived.exporter_master_secret = ssl_tls13_derive_secret(md, application_secret, "exp master".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) ?? return Err(err)
+    derived.client_application_traffic_secret_n = ssl_tls13_derive_secret(md, application_secret, "c ap traffic".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) !! return Err(err)
+    derived.server_application_traffic_secret_n = ssl_tls13_derive_secret(md, application_secret, "s ap traffic".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) !! return Err(err)
+    derived.exporter_master_secret = ssl_tls13_derive_secret(md, application_secret, "exp master".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) !! return Err(err)
 }
 
 /// "res master" over the transcript hash up to the client Finished into
 /// `derived` (mbedtls_ssl_tls13_derive_resumption_master_secret).
 ssl_tls13_derive_resumption_master_secret: fn(md: hashes.Md, application_secret: [U8], transcript: [U8], derived: ^ssldefs.SSLTLS13AppSecrets) ssldefs.SSLError! {
     hash_len: hashes.md_size(md)
-    derived.resumption_master_secret = ssl_tls13_derive_secret(md, application_secret, "res master".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) ?? return Err(err)
+    derived.resumption_master_secret = ssl_tls13_derive_secret(md, application_secret, "res master".bytes(), transcript, SSL_TLS1_3_CONTEXT_HASHED, hash_len) !! return Err(err)
 }
 
 /// The Finished MAC: HMAC under HKDF-Expand-Label(base_key, "finished",
@@ -275,7 +275,7 @@ ssl_tls13_derive_resumption_master_secret: fn(md: hashes.Md, application_secret:
 ssl_tls13_calc_finished_core: fn(md: hashes.Md, base_key: [#Secret U8], transcript: [U8]) -> [U8] ssldefs.SSLError! {
     hash_len: hashes.md_size(md)
     finished_label: "finished".bytes()
-    ssl_tls13_expand_label_check(md, base_key.len(), finished_label, [U8]{}, hash_len) ?? return Err(err)
+    ssl_tls13_expand_label_check(md, base_key.len(), finished_label, [U8]{}, hash_len) !! return Err(err)
     ^finished_key: ssl_tls13_expand_label_bytes(md, base_key, finished_label, [U8]{}, hash_len)
     mac: hashes.hmac(md, finished_key, ssldefs.ssl_bytes_of(transcript, 0, hash_len))
     ssldefs.ssl_wipe(^finished_key)
@@ -309,7 +309,7 @@ ssl_tls13_calculate_verify_data: fn(ssl: ^ssldefs.SSLContext, dst_len: Int, from
 // (mbedtls_ssl_tls13_calculate_verify_data's body).
 ssl_tls13_verify_data_of: fn(ssl: ssldefs.SSLContext, md: hashes.Md, base_key: [U8], dst_len: Int, hash_len: Int) -> [U8] ssldefs.SSLError! {
     if dst_len < hash_len -> return Err(.BufferTooSmall)
-    ^transcript: ssltls.ssl_get_handshake_transcript(ssl, md) ?? return Err(err)
+    ^transcript: ssltls.ssl_get_handshake_transcript(ssl, md) !! return Err(err)
     if ssl_tls13_calc_finished_core(md, base_key, transcript) == {
         .Ok(out) -> {
             ssldefs.ssl_wipe(^transcript)
@@ -327,7 +327,7 @@ ssl_tls13_verify_data_of: fn(ssl: ssldefs.SSLContext, md: hashes.Md, base_key: [
 /// RFC 8446 4.2.11.2).
 ssl_tls13_create_psk_binder: fn(md: hashes.Md, psk: [U8], psk_type: Int, transcript: [U8]) -> [U8] ssldefs.SSLError! {
     hash_len: hashes.md_size(md)
-    ^early_secret: ssl_tls13_evolve_secret(md, None, psk) ?? return Err(err)
+    ^early_secret: ssl_tls13_evolve_secret(md, None, psk) !! return Err(err)
     lbl: if psk_type == ssldefs.SSL_TLS1_3_PSK_RESUMPTION -> "res binder".bytes() else -> "ext binder".bytes()
     ^binder_key: if ssl_tls13_derive_secret(md, early_secret, lbl, [U8]{}, SSL_TLS1_3_CONTEXT_UNHASHED, hash_len) == {
         .Ok(k) -> k
@@ -457,9 +457,9 @@ ssl_tls13_key_schedule_stage_early: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLErro
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
     ^psk: [U8]{}
     if ssltls.ssl_tls13_key_exchange_mode_with_psk(ssl) {
-        psk = ssl_tls13_export_handshake_psk(ssl) ?? return Err(err)
+        psk = ssl_tls13_export_handshake_psk(ssl) !! return Err(err)
     }
-    early: ssl_tls13_evolve_secret(cs.mac, None, psk) ?? {
+    early: ssl_tls13_evolve_secret(cs.mac, None, psk) !! {
         ssldefs.ssl_wipe(^psk)
         return Err(err)
     }
@@ -475,7 +475,7 @@ ssl_tls13_xxdh_agree: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) -> [U8] ssld
     peer: ssl.handshake.xxdh_peerkey.copy()
     if ssltls.ssl_tls13_named_group_is_ecdhe(group) {
         shared: if ssl.handshake.ecdh_ctx.in_place() == {
-            .Val(ctx) -> ssl_tls13_ecdh_agree(^ctx, peer, ^rng) ?? return Err(err)
+            .Val(ctx) -> ssl_tls13_ecdh_agree(^ctx, peer, ^rng) !! return Err(err)
             None -> {
                 return Err(.GenericError)
             }
@@ -485,7 +485,7 @@ ssl_tls13_xxdh_agree: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) -> [U8] ssld
     }
     if ssltls.ssl_tls13_named_group_is_ffdh(group) {
         shared: if ssl.handshake.dhm_ctx.in_place() == {
-            .Val(ctx) -> ssl_tls13_ffdh_agree(ctx, peer) ?? return Err(err)
+            .Val(ctx) -> ssl_tls13_ffdh_agree(ctx, peer) !! return Err(err)
             None -> {
                 return Err(.GenericError)
             }
@@ -508,9 +508,9 @@ ssl_tls13_ecdh_agree: fn<R: RNG>(ctx: ^ecdh.ECDHContext, peer: [U8], rng: ^R) ->
         curve_bytes = peer.len() /% 2
     }
     if curve_bytes != plen -> return Err(.BadInputData)
-    ctx.qp = ecp.point_read_binary(ctx.grp, peer) ?? return Err(ssl_tls13_psa_ecp_error(err))
-    ecp.check_pubkey(ctx.grp, ctx.qp) ?? return Err(ssl_tls13_psa_ecp_error(err))
-    shared: ecdh.ecdh_calc_secret(^ctx, plen, ^rng) ?? return Err(ssl_tls13_psa_ecp_error(err))
+    ctx.qp = ecp.point_read_binary(ctx.grp, peer) !! return Err(ssl_tls13_psa_ecp_error(err))
+    ecp.check_pubkey(ctx.grp, ctx.qp) !! return Err(ssl_tls13_psa_ecp_error(err))
+    shared: ecdh.ecdh_calc_secret(^ctx, plen, ^rng) !! return Err(ssl_tls13_psa_ecp_error(err))
     Ok(shared)
 }
 
@@ -520,14 +520,14 @@ ssl_tls13_ecdh_agree: fn<R: RNG>(ctx: ^ecdh.ECDHContext, peer: [U8], rng: ^R) ->
 ssl_tls13_ffdh_agree: fn(ctx: dhm.DHMContext, peer: [U8]) -> [U8] ssldefs.SSLError! {
     plen: bn.size(ctx.p)
     if peer.len() != plen -> return Err(.BadInputData)
-    gy: bn.read_binary(peer) ?? return Err(ssl_tls13_psa_mpi_error(err))
+    gy: bn.read_binary(peer) !! return Err(ssl_tls13_psa_mpi_error(err))
     // RFC 7919 5.1: 1 < gy < p - 1, which over a safe prime excludes the
     // elements of low order.
-    pm1: bn.sub_int(ctx.p, 1) ?? return Err(ssl_tls13_psa_mpi_error(err))
+    pm1: bn.sub_int(ctx.p, 1) !! return Err(ssl_tls13_psa_mpi_error(err))
     if bn.cmp_mpi(gy, pm1) >= 0 || bn.cmp_int(gy, 1) <= 0 -> return Err(.BadInputData)
     ^rr: bn.mpi()
-    k: bn.exp_mod(gy, ctx.x, ctx.p, ^rr) ?? return Err(ssl_tls13_psa_mpi_error(err))
-    out: bn.write_binary(k, plen) ?? return Err(ssl_tls13_psa_mpi_error(err))
+    k: bn.exp_mod(gy, ctx.x, ctx.p, ^rr) !! return Err(ssl_tls13_psa_mpi_error(err))
+    out: bn.write_binary(k, plen) !! return Err(ssl_tls13_psa_mpi_error(err))
     Ok(out)
 }
 
@@ -541,9 +541,9 @@ ssl_tls13_key_schedule_stage_handshake: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng
         if !ssltls.ssl_tls13_named_group_is_ecdhe(g) && !ssltls.ssl_tls13_named_group_is_ffdh(g) {
             return Err(.FeatureUnavailable)
         }
-        shared_secret = ssl_tls13_xxdh_agree(^ssl, ^rng) ?? return Err(err)
+        shared_secret = ssl_tls13_xxdh_agree(^ssl, ^rng) !! return Err(err)
     }
-    hs: ssl_tls13_evolve_secret(cs.mac, Val(ssl.handshake.tls13_early_secret), shared_secret) ?? {
+    hs: ssl_tls13_evolve_secret(cs.mac, Val(ssl.handshake.tls13_early_secret), shared_secret) !! {
         ssldefs.ssl_wipe(^shared_secret)
         return Err(err)
     }
@@ -555,23 +555,23 @@ ssl_tls13_key_schedule_stage_handshake: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng
 /// (ssl_tls13_generate_handshake_keys).
 ssl_tls13_generate_handshake_keys: fn(ssl: ^ssldefs.SSLContext) -> SSLKeySet ssldefs.SSLError! {
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
-    lens: ssl_tls13_get_cipher_key_info(cs)?
+    lens: ssl_tls13_get_cipher_key_info(cs)!
     md: cs.mac
-    ^transcript: ssltls.ssl_get_handshake_transcript(ssl, md) ?? return Err(err)
-    secrets: ssl_tls13_derive_handshake_secrets(md, ssl.handshake.tls13_handshake_secret, transcript)?
+    ^transcript: ssltls.ssl_get_handshake_transcript(ssl, md) !! return Err(err)
+    secrets: ssl_tls13_derive_handshake_secrets(md, ssl.handshake.tls13_handshake_secret, transcript)!
     ssldefs.ssl_wipe(^transcript)
     ssl.handshake.client_handshake_traffic_secret = secrets.client_handshake_traffic_secret
     ssl.handshake.server_handshake_traffic_secret = secrets.server_handshake_traffic_secret
     ssl_tls13_export_secret(ssl, ssldefs.SSL_KEY_EXPORT_TLS1_3_CLIENT_HANDSHAKE_TRAFFIC_SECRET, ssl.handshake.client_handshake_traffic_secret)
     ssl_tls13_export_secret(ssl, ssldefs.SSL_KEY_EXPORT_TLS1_3_SERVER_HANDSHAKE_TRAFFIC_SECRET, ssl.handshake.server_handshake_traffic_secret)
-    ssl_tls13_make_traffic_keys(md, ssl.handshake.client_handshake_traffic_secret, ssl.handshake.server_handshake_traffic_secret, lens.key_len, lens.iv_len)?
+    ssl_tls13_make_traffic_keys(md, ssl.handshake.client_handshake_traffic_secret, ssl.handshake.server_handshake_traffic_secret, lens.key_len, lens.iv_len)!
 }
 
 /// Enter the Application stage: the master secret from the handshake
 /// secret (ssl_tls13_key_schedule_stage_application).
 ssl_tls13_key_schedule_stage_application: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
-    app: ssl_tls13_evolve_secret(cs.mac, Val(ssl.handshake.tls13_handshake_secret), [U8]{})?
+    app: ssl_tls13_evolve_secret(cs.mac, Val(ssl.handshake.tls13_handshake_secret), [U8]{})!
     ssl.handshake.tls13_app_secret = app
 }
 
@@ -594,9 +594,9 @@ ssl_tls13_generate_application_keys: fn(ssl: ^ssldefs.SSLContext) -> SSLKeySet s
 // ssl_tls13_generate_application_keys's body, before its clean-up.
 ssl_tls13_application_keys_of: fn(ssl: ^ssldefs.SSLContext) -> SSLKeySet ssldefs.SSLError! {
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
-    lens: ssl_tls13_get_cipher_key_info(cs)?
+    lens: ssl_tls13_get_cipher_key_info(cs)!
     md: cs.mac
-    ^transcript: ssltls.ssl_get_handshake_transcript(ssl, md) ?? return Err(err)
+    ^transcript: ssltls.ssl_get_handshake_transcript(ssl, md) !! return Err(err)
     sn: ssl.session_negotiate
     if ssl_tls13_derive_application_secrets(md, ssl.handshake.tls13_app_secret, transcript, ^ssl.spool[sn].app_secrets) == {
         .Err(e) -> {
@@ -605,7 +605,7 @@ ssl_tls13_application_keys_of: fn(ssl: ^ssldefs.SSLContext) -> SSLKeySet ssldefs
         }
         .Ok(_) -> ssldefs.ssl_wipe(^transcript)
     }
-    keys: ssl_tls13_make_traffic_keys(md, ssl.spool[sn].app_secrets.client_application_traffic_secret_n, ssl.spool[sn].app_secrets.server_application_traffic_secret_n, lens.key_len, lens.iv_len)?
+    keys: ssl_tls13_make_traffic_keys(md, ssl.spool[sn].app_secrets.client_application_traffic_secret_n, ssl.spool[sn].app_secrets.server_application_traffic_secret_n, lens.key_len, lens.iv_len)!
     ssl_tls13_export_secret(ssl, ssldefs.SSL_KEY_EXPORT_TLS1_3_CLIENT_APPLICATION_TRAFFIC_SECRET, ssl.spool[sn].app_secrets.client_application_traffic_secret_n)
     ssl_tls13_export_secret(ssl, ssldefs.SSL_KEY_EXPORT_TLS1_3_SERVER_APPLICATION_TRAFFIC_SECRET, ssl.spool[sn].app_secrets.server_application_traffic_secret_n)
     Ok(keys)
@@ -614,8 +614,8 @@ ssl_tls13_application_keys_of: fn(ssl: ^ssldefs.SSLContext) -> SSLKeySet ssldefs
 /// The handshake secret, the handshake traffic keys and the handshake
 /// transform they key (mbedtls_ssl_tls13_compute_handshake_transform).
 ssl_tls13_compute_handshake_transform: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    ssl_tls13_key_schedule_stage_handshake(^ssl, ^rng) ?? return Err(err)
-    ^traffic_keys: ssl_tls13_generate_handshake_keys(^ssl) ?? return Err(err)
+    ssl_tls13_key_schedule_stage_handshake(^ssl, ^rng) !! return Err(err)
+    ^traffic_keys: ssl_tls13_generate_handshake_keys(^ssl) !! return Err(err)
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
     tix: ssldefs.ssl_transform_alloc(^ssl)
     if ssl_tls13_populate_transform(^ssl, tix, ssl.conf.endpoint, cs.id, traffic_keys) == {
@@ -634,7 +634,7 @@ ssl_tls13_compute_handshake_transform: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng:
 ssl_tls13_compute_resumption_master_secret: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
     md: cs.mac
-    ^transcript: ssltls.ssl_get_handshake_transcript(ssl, md) ?? return Err(err)
+    ^transcript: ssltls.ssl_get_handshake_transcript(ssl, md) !! return Err(err)
     sn: ssl.session_negotiate
     if ssl_tls13_derive_resumption_master_secret(md, ssl.handshake.tls13_app_secret, transcript, ^ssl.spool[sn].app_secrets) == {
         .Err(e) -> {
@@ -651,8 +651,8 @@ ssl_tls13_compute_resumption_master_secret: fn(ssl: ^ssldefs.SSLContext) ssldefs
 /// The master secret, the application traffic keys and the application
 /// transform they key (mbedtls_ssl_tls13_compute_application_transform).
 ssl_tls13_compute_application_transform: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
-    ssl_tls13_key_schedule_stage_application(^ssl) ?? return Err(err)
-    ^traffic_keys: ssl_tls13_generate_application_keys(^ssl) ?? return Err(err)
+    ssl_tls13_key_schedule_stage_application(^ssl) !! return Err(err)
+    ^traffic_keys: ssl_tls13_generate_application_keys(^ssl) !! return Err(err)
     cs: ssl.handshake.ciphersuite_info ?? return Err(.InternalError)
     tix: ssldefs.ssl_transform_alloc(^ssl)
     if ssl_tls13_populate_transform(^ssl, tix, ssl.conf.endpoint, cs.id, traffic_keys) == {
@@ -673,10 +673,10 @@ ssl_tls13_compute_application_transform: fn(ssl: ^ssldefs.SSLContext) ssldefs.SS
 ssl_tls13_exporter: fn(md: hashes.Md, secret: [#Secret U8], label: [U8], context_value: [U8], out_len: Int) -> [U8] ssldefs.SSLError! {
     hash_len: hashes.md_size(md)
     exporter_label: "exporter".bytes()
-    empty_hash: ssl_tls13_derive_context(md, [U8]{}, SSL_TLS1_3_CONTEXT_UNHASHED) ?? return Err(err)
-    context_hash: ssl_tls13_derive_context(md, context_value, SSL_TLS1_3_CONTEXT_UNHASHED) ?? return Err(err)
-    ssl_tls13_expand_label_check(md, secret.len(), label, empty_hash, hash_len) ?? return Err(err)
-    ssl_tls13_expand_label_check(md, hash_len, exporter_label, context_hash, out_len) ?? return Err(err)
+    empty_hash: ssl_tls13_derive_context(md, [U8]{}, SSL_TLS1_3_CONTEXT_UNHASHED) !! return Err(err)
+    context_hash: ssl_tls13_derive_context(md, context_value, SSL_TLS1_3_CONTEXT_UNHASHED) !! return Err(err)
+    ssl_tls13_expand_label_check(md, secret.len(), label, empty_hash, hash_len) !! return Err(err)
+    ssl_tls13_expand_label_check(md, hash_len, exporter_label, context_hash, out_len) !! return Err(err)
     ^hkdf_secret: ssl_tls13_expand_label_bytes(md, secret, label, empty_hash, hash_len)
     out: ssl_tls13_expand_label_bytes(md, hkdf_secret, exporter_label, context_hash, out_len)
     ssldefs.ssl_wipe(^hkdf_secret)

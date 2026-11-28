@@ -28,30 +28,30 @@ backpressure_cell: fn() {
     { sender: tx, receiver: values }: channel<Int>(capacity: 1)
     { sender: started_tx, receiver: started }: channel<Int>(capacity: 4)
     { sender: sent_tx, receiver: sent }: channel<Int>(capacity: 4)
-    tx.send(10)?
+    tx.send(10)!
     second_tx: tx.copy()
     sender: task {
-        started_tx.send(1)?
-        second_tx.send(20)?
-        sent_tx.send(1)?
+        started_tx.send(1)!
+        second_tx.send(20)!
+        sent_tx.send(1)!
     }
-    started.receive() ?? panic("started closed")
+    started.receive() !! panic("started closed")
     if {
         _v, sent -> { print("backpressure: second send completed before drain") }
         after 100ms -> { print("backpressure: second send blocked while slot full") }
     }
-    print("backpressure: drained {values.receive() ?? -1}")
-    sent.receive() ?? panic("sent closed")
+    print("backpressure: drained {values.receive() !! -1}")
+    sent.receive() !! panic("sent closed")
     print("backpressure: second send completed after drain")
-    print("backpressure: drained {values.receive() ?? -1}")
-    sender.join() ?? panic(failure_label(err))
+    print("backpressure: drained {values.receive() !! -1}")
+    sender.join() !! panic(failure_label(err))
 }
 
 worker: fn(id: Int, token: Int, token_tx: Sender<Int>, events: Sender<Int>) -> Int {
-    events.send(1)?
+    events.send(1)!
     time.sleep(20ms)
-    events.send(-1)?
-    token_tx.send(token)?
+    events.send(-1)!
+    token_tx.send(token)!
     id
 }
 
@@ -60,8 +60,8 @@ worker: fn(id: Int, token: Int, token_tx: Sender<Int>, events: Sender<Int>) -> I
 worker_limit_cell: fn() {
     { sender: token_tx, receiver: tokens }: channel<Int>(capacity: 2)
     { sender: events_tx, receiver: events }: channel<Int>(capacity: 16)
-    token_tx.send(1)?
-    token_tx.send(2)?
+    token_tx.send(1)!
+    token_tx.send(2)!
     t1: token_tx.copy()
     t2: token_tx.copy()
     t3: token_tx.copy()
@@ -70,15 +70,15 @@ worker_limit_cell: fn() {
     e2: events_tx.copy()
     e3: events_tx.copy()
     e4: events_tx.copy()
-    a: task worker(1, tokens.receive() ?? panic("tokens"), t1, e1)?
-    b: task worker(2, tokens.receive() ?? panic("tokens"), t2, e2)?
-    c: task worker(3, tokens.receive() ?? panic("tokens"), t3, e3)?
-    d: task worker(4, tokens.receive() ?? panic("tokens"), t4, e4)?
+    a: task worker(1, tokens.receive() !! panic("tokens"), t1, e1)!
+    b: task worker(2, tokens.receive() !! panic("tokens"), t2, e2)!
+    c: task worker(3, tokens.receive() !! panic("tokens"), t3, e3)!
+    d: task worker(4, tokens.receive() !! panic("tokens"), t4, e4)!
     ids: [
-        a.join() ?? panic(failure_label(err)),
-        b.join() ?? panic(failure_label(err)),
-        c.join() ?? panic(failure_label(err)),
-        d.join() ?? panic(failure_label(err)),
+        a.join() !! panic(failure_label(err)),
+        b.join() !! panic(failure_label(err)),
+        c.join() !! panic(failure_label(err)),
+        d.join() !! panic(failure_label(err)),
     ]
     ^in_flight: 0
     ^max_in_flight: 0
@@ -99,9 +99,9 @@ double: fn(n: Int) -> Int { n * 2 }
 // compiling, and the group would then start no task.
 join_cell: fn(base: Int) {
     t: task double(21)
-    print("join: explicit {t.join() ?? -1}")
+    print("join: explicit {t.join() !! -1}")
     task.group g {
-        both: task.all {double(base), double(base + 1)} ?? panic("all")
+        both: task.all {double(base), double(base + 1)} !! panic("all")
         print("join: scope-owned {both[0]} {both[1]}")
     }
     print("join: group closed")
@@ -120,7 +120,7 @@ fail_late: fn(reason: String) -> Int {
 
 sibling: fn(done: Sender<Int>) -> Int {
     time.sleep(200ms)
-    done.send(1)?
+    done.send(1)!
     1
 }
 
@@ -128,7 +128,7 @@ sibling: fn(done: Sender<Int>) -> Int {
 // its sleep wait point and never reports completion.
 failfast_cell: fn() {
     { sender: done_tx, receiver: done }: channel<Int>(capacity: 2)
-    _: task.all {fail_fast("first"), fail_late("second"), sibling(done_tx)?} ?? {
+    _: task.all {fail_fast("first"), fail_late("second"), sibling(done_tx)!} !! {
         print("failfast: error {failure_label(err)}")
         [0, 0, 0]
     }
@@ -153,7 +153,7 @@ shielded: fn(entered: Sender<Int>) -> Int {
     task.group watch {
         sentinel: task cancel_sentinel()
         #Shield {
-            entered.send(1)?
+            entered.send(1)!
             if sentinel.join() == {
                 .Err(.Canceled) -> { print("shield: committed inside shield") }
                 .Err(_) -> { print("shield: the sentinel failed") }
@@ -166,22 +166,22 @@ shielded: fn(entered: Sender<Int>) -> Int {
 }
 
 quick: fn(entered: Receiver<Int>) -> Int {
-    entered.receive() ?? 0
+    entered.receive() !! 0
     7
 }
 
 shield_cell: fn() {
     { sender: entered_tx, receiver: entered }: channel<Int>(capacity: 1)
     task.group g {
-        winner: task.race {shielded(entered_tx)?, quick(entered)} ?? panic("race")
+        winner: task.race {shielded(entered_tx)!, quick(entered)} !! panic("race")
         print("shield: winner {winner}")
     }
 }
 
 run: fn() {
-    backpressure_cell()?
-    worker_limit_cell()?
-    join_cell(1)?
-    failfast_cell()?
-    shield_cell()?
+    backpressure_cell()!
+    worker_limit_cell()!
+    join_cell(1)!
+    failfast_cell()!
+    shield_cell()!
 }

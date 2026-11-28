@@ -547,7 +547,7 @@ gap: fn(loop_insns: Int, ceiling: Int) -> String Never! {
 }
 
 run_command: fn(command: [String], cwd: String, scratch: String) -[Exec, Env, IO, Time.Wait]> String Err! {
-    receipt: process.cmd(command).cwd(cwd).env("TMPDIR", scratch).output_limit(67108864).run() ?? return Err("{command[0]} could not start: {err}")
+    receipt: process.cmd(command).cwd(cwd).env("TMPDIR", scratch).output_limit(67108864).run() !! return Err("{command[0]} could not start: {err}")
     if receipt.code != 0 || receipt.signal != None {
         return Err("`{command.join(" ")}` exited {receipt.code}:\n{receipt.output}{receipt.errors}")
     }
@@ -617,21 +617,21 @@ add_counts: fn(a: Counts, b: Counts) -> Counts Never! {
 }
 
 gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: String) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
-    text: files.read("{root}/{GOLDEN}") ?? return fail("missing {GOLDEN}: {err}")
-    rows: parse_golden(text) ?? return fail("{err}")
-    listed: files.read("{root}/{LISTING}") ?? return fail("missing {LISTING}: {err}")
-    source: files.read("{root}/{DIR}/Catalog/main.jet") ?? return fail("missing {DIR}/Catalog/main.jet: {err}")
-    expected: files.read("{root}/{DIR}/Catalog/expected.out") ?? return fail("missing {DIR}/Catalog/expected.out: {err}")
-    files.write("{run_dir}/main.jet", source) ?? return fail("cannot copy the catalog: {err}")
+    text: files.read("{root}/{GOLDEN}") !! return fail("missing {GOLDEN}: {err}")
+    rows: parse_golden(text) !! return fail("{err}")
+    listed: files.read("{root}/{LISTING}") !! return fail("missing {LISTING}: {err}")
+    source: files.read("{root}/{DIR}/Catalog/main.jet") !! return fail("missing {DIR}/Catalog/main.jet: {err}")
+    expected: files.read("{root}/{DIR}/Catalog/expected.out") !! return fail("missing {DIR}/Catalog/expected.out: {err}")
+    files.write("{run_dir}/main.jet", source) !! return fail("cannot copy the catalog: {err}")
     ^build: jet.copy()
     build.extend([String]{"build", "--release", "--debug-info=true", "main.jet"})
-    run_command(build, run_dir, scratch) ?? return fail("the catalog does not build: {err}")
+    run_command(build, run_dir, scratch) !! return fail("the catalog does not build: {err}")
     binary: "{run_dir}/.jet/build/main"
-    output: run_command([String]{binary, "--n", CATALOG_N}, run_dir, scratch) ?? return fail("the catalog does not run: {err}")
+    output: run_command([String]{binary, "--n", CATALOG_N}, run_dir, scratch) !! return fail("the catalog does not run: {err}")
     if output != expected {
         return fail("the catalog prints other output than {DIR}/Catalog/expected.out:\n{output}")
     }
-    symbols: image_listing(jet, "symbols", binary, run_dir, scratch) ?? return fail("{err}")
+    symbols: image_listing(jet, "symbols", binary, run_dir, scratch) !! return fail("{err}")
     ^failures: 0
     ^stale: 0
     ^lines: [String]{HEADER}
@@ -649,7 +649,7 @@ gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: St
         ^current: Counts{insns: 0, pushes: 0, pops: 0, frame_slots: 0, loops: 0, loop_insns: 0}
         ^sourced: [String]{}
         loop name in functions {
-            listing: image_listing(jet, "disas {name}", binary, run_dir, scratch) ?? return fail("{err}")
+            listing: image_listing(jet, "disas {name}", binary, run_dir, scratch) !! return fail("{err}")
             current = add_counts(current, count_listing(listing))
             sourced.extend(listing_rows(row.symbol, name, listing, run_dir))
         }
@@ -683,8 +683,8 @@ gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: St
         return fail(problems.join("; "))
     }
     if update {
-        files.write("{root}/{GOLDEN}", "{lines.join("\n")}\n") ?? return fail("cannot write {GOLDEN}: {err}")
-        files.write("{root}/{LISTING}", "{listing_lines.join("\n")}\n") ?? return fail("cannot write {LISTING}: {err}")
+        files.write("{root}/{GOLDEN}", "{lines.join("\n")}\n") !! return fail("cannot write {GOLDEN}: {err}")
+        files.write("{root}/{LISTING}", "{listing_lines.join("\n")}\n") !! return fail("cannot write {LISTING}: {err}")
         print("codegen gate: {GOLDEN} and {LISTING} updated")
     }
     print("codegen gate: pass functions={rows.len()}")
@@ -924,16 +924,16 @@ ZeroCostBuild: struct {
 zero_cost_build: fn(root: String, jet: [String], arm: Int, level: String, expected: String, run_dir: String, scratch: String) -[Exec, Env, FS, IO, Time.Wait]> ZeroCostBuild Err! {
     name: ZERO_COST_ARMS[arm]
     dir: "{run_dir}/{name}{level}"
-    files.create_dir_all(dir) ?? return Err("cannot create {dir}: {err}")
+    files.create_dir_all(dir) !! return Err("cannot create {dir}: {err}")
     loop file in ZERO_COST_FILES[arm] {
-        source: files.read("{root}/{ZERO_COST}/{name}/{file}") ?? return Err("missing {ZERO_COST}/{name}/{file}: {err}")
-        files.write("{dir}/{file}", source) ?? return Err("cannot copy {name}/{file}: {err}")
+        source: files.read("{root}/{ZERO_COST}/{name}/{file}") !! return Err("missing {ZERO_COST}/{name}/{file}: {err}")
+        files.write("{dir}/{file}", source) !! return Err("cannot copy {name}/{file}: {err}")
     }
     ^build: jet.copy()
     build.extend([String]{"build", "--release", level, "--debug-info=true", "main.jet"})
-    run_command(build, dir, scratch) ?? return Err("{name} {level} does not build: {err}")
+    run_command(build, dir, scratch) !! return Err("{name} {level} does not build: {err}")
     binary: "{dir}/.jet/build/main"
-    output: run_command([String]{binary, "--n", CATALOG_N}, dir, scratch) ?? return Err("{name} {level} does not run: {err}")
+    output: run_command([String]{binary, "--n", CATALOG_N}, dir, scratch) !! return Err("{name} {level} does not run: {err}")
     if output != expected {
         return Err("{name} {level} prints other output than {ZERO_COST}/expected.out:\n{output}")
     }
@@ -968,18 +968,18 @@ zero_cost_function: fn(jet: [String], build: ZeroCostBuild, symbol: String, run_
 }
 
 zero_cost: fn(root: String, jet: [String], run_dir: String, scratch: String) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
-    expected: files.read("{root}/{ZERO_COST}/expected.out") ?? return fail("missing {ZERO_COST}/expected.out: {err}")
+    expected: files.read("{root}/{ZERO_COST}/expected.out") !! return fail("missing {ZERO_COST}/expected.out: {err}")
     ^failures: 0
     loop level in ZERO_COST_LEVELS {
-        kernel: zero_cost_build(root, jet, 0, level, expected, run_dir, scratch) ?? return fail("{err}")
-        direct: zero_cost_build(root, jet, 1, level, expected, run_dir, scratch) ?? return fail("{err}")
+        kernel: zero_cost_build(root, jet, 0, level, expected, run_dir, scratch) !! return fail("{err}")
+        direct: zero_cost_build(root, jet, 1, level, expected, run_dir, scratch) !! return fail("{err}")
         loop item in kept_functions(kernel.symbols, direct.symbols) {
             term.eprint("KEPT {level} {item}")
             failures += 1
         }
         loop symbol in ZERO_COST_HOT {
-            ours: zero_cost_function(jet, kernel, symbol, run_dir, scratch) ?? return fail("kernel {level}: {err}")
-            theirs: zero_cost_function(jet, direct, symbol, run_dir, scratch) ?? return fail("direct {level}: {err}")
+            ours: zero_cost_function(jet, kernel, symbol, run_dir, scratch) !! return fail("kernel {level}: {err}")
+            theirs: zero_cost_function(jet, direct, symbol, run_dir, scratch) !! return fail("direct {level}: {err}")
             worse: regressions(theirs.counts, ours.counts)
             verdict: if ours.text == theirs.text -> "identical" else if worse.is_empty() -> "no larger" else -> "LARGER"
             print("{level}\t{symbol}\tkernel {counts_line(ours.counts)}\tdirect {counts_line(theirs.counts)}\t{verdict}")
@@ -1014,12 +1014,12 @@ codegen_gate: fn() -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
     }
     if mode == "" -> return fail(USAGE)
     update: mode == "--update"
-    root: files.cwd() ?? return fail("cannot read the working directory: {err}")
+    root: files.cwd() !! return fail("cannot read the working directory: {err}")
     if jet.len() == 0 -> jet = [String]{"{root}/{JET_ENV}", "jet"}
     scratch_env: process.env_get_or("TMPDIR", "")
     scratch: if scratch_env == "" -> roots.value("JET_SCRATCH_ROOT") else -> scratch_env
-    files.create_dir_all(scratch) ?? return fail("cannot create {scratch}: {err}")
-    made: run_command([String]{"mktemp", "-d", "{scratch}/codegen-ceiling.XXXXXX"}, root, scratch) ?? return fail("{err}")
+    files.create_dir_all(scratch) !! return fail("cannot create {scratch}: {err}")
+    made: run_command([String]{"mktemp", "-d", "{scratch}/codegen-ceiling.XXXXXX"}, root, scratch) !! return fail("{err}")
     run_dir: made.trim()
     code: if mode == "--zero-cost" -> zero_cost(root, jet, run_dir, scratch) else -> gate(root, jet, update, run_dir, scratch)
     files.rmtree(run_dir).drop("codegen gate run directory")
@@ -1139,7 +1139,7 @@ run: fn() {
 #Test("golden rows need the header and eight numeric fields") {
     assert(parse_golden("kernel\tinsns\n") == .Err(_))
     assert(parse_golden("{HEADER}\nmain.k\t1\t2\t3\n") == .Err(_))
-    rows: parse_golden("{HEADER}\n# a note\nmain.k\t9\t1\t1\t0\t1\t4\t3\n") ?? panic("{err}")
+    rows: parse_golden("{HEADER}\n# a note\nmain.k\t9\t1\t1\t0\t1\t4\t3\n") !! panic("{err}")
     assert_eq(rows.len(), 1)
     assert_eq(rows[0].golden.loops, 1)
     assert_eq(rows[0].ceiling, 3)
@@ -1147,8 +1147,8 @@ run: fn() {
 
 #Test("a row's symbol names its function or one specialization of it") {
     symbols: "0x411df0            264       function  jet_rt_alloc_8\n0x40dc50            100       function  main.list_sum__value_dac2\n0x40e720            100       function  main.list_sum_wide__value_ba4a\n`main` keeps no symbol table\n"
-    assert_eq((resolve(symbols, "jet_rt_alloc_8") ?? panic("{err}")).join(" "), "jet_rt_alloc_8")
-    assert_eq((resolve(symbols, "main.list_sum") ?? panic("{err}")).join(" "), "main.list_sum__value_dac2")
+    assert_eq((resolve(symbols, "jet_rt_alloc_8") !! panic("{err}")).join(" "), "jet_rt_alloc_8")
+    assert_eq((resolve(symbols, "main.list_sum") !! panic("{err}")).join(" "), "main.list_sum__value_dac2")
     assert(resolve(symbols, "main.point_sum") == .Err(_))
     twice: "0x1  1  function  main.k__a\n0x2  1  function  main.k__b\n"
     assert(resolve(twice, "main.k") == .Err(_))
@@ -1156,7 +1156,7 @@ run: fn() {
 
 #Test("a row counts the continuations its function leaves to as part of it") {
     symbols: "0x1  1  function  main.list_sum__value_dac2\n0x2  1  function  main.list_sum__value_dac2__general_77aa\n0x3  1  function  main.list_sum__value_dac2__general_77aa.own3\n0x4  1  function  main.list_sum_wide__value_ba4a__general_10ff\n"
-    found: resolve(symbols, "main.list_sum") ?? panic("main.list_sum does not resolve")
+    found: resolve(symbols, "main.list_sum") !! panic("main.list_sum does not resolve")
     assert_eq(found.join(" "), "main.list_sum__value_dac2 main.list_sum__value_dac2__general_77aa main.list_sum__value_dac2__general_77aa.own3")
     // The kernel keeps its fast loop; the continuation holds the general one.
     kernel: count_listing("  0x10 <+0>    push   rbx\n  0x11 <+1>    add    rcx,QWORD PTR [rax]\n  0x14 <+4>    jne    0x11 <+1>\n  0x16 <+6>    pop    rbx\n  0x17 <+7>    ret\n")

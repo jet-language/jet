@@ -90,21 +90,21 @@ CppBindResult: struct {
 }
 
 pkg_cpp_bind: fn(header: String, cache: String, options: CppBindOptions) -[FS, Env, Exec, Time.Wait]> CppBindResult ForeignBindError! {
-    pkg_cpp_bind_with_overlay(header, cache, options, CppOverlay.default())?
+    pkg_cpp_bind_with_overlay(header, cache, options, CppOverlay.default())!
 }
 
 // Bind C++ with an explicit checked overlay identity.
 pkg_cpp_bind_with_overlay: fn(header: String, cache: String, options: CppBindOptions, overlay: CppOverlay) -[FS, Env, Exec, Time.Wait]> CppBindResult ForeignBindError! {
-    pkg_cpp_validate_options(options)?
+    pkg_cpp_validate_options(options)!
     if pkg_cpp_has_line_break(overlay.identity) || pkg_cpp_has_line_break(overlay.source) {
         return Err(ForeignBindError.Source("C++ overlay identities cannot contain line breaks"))
     }
     ^resolved: options
-    resolved.clang = files.canonicalize(options.clang) ?? return Err(ForeignBindError.IO("could not resolve `{options.clang}`: {err}"))
-    resolved.archiver = files.canonicalize(options.archiver) ?? return Err(ForeignBindError.IO("could not resolve `{options.archiver}`: {err}"))
-    canonical: files.canonicalize(header) ?? return Err(ForeignBindError.IO("could not resolve `{header}`: {err}"))
-    header_bytes: files.read_bytes(canonical) ?? return Err(ForeignBindError.IO("could not read `{canonical}`: {err}"))
-    asts: pkg_cpp_clang_asts(canonical, resolved)?
+    resolved.clang = files.canonicalize(options.clang) !! return Err(ForeignBindError.IO("could not resolve `{options.clang}`: {err}"))
+    resolved.archiver = files.canonicalize(options.archiver) !! return Err(ForeignBindError.IO("could not resolve `{options.archiver}`: {err}"))
+    canonical: files.canonicalize(header) !! return Err(ForeignBindError.IO("could not resolve `{header}`: {err}"))
+    header_bytes: files.read_bytes(canonical) !! return Err(ForeignBindError.IO("could not read `{canonical}`: {err}"))
+    asts: pkg_cpp_clang_asts(canonical, resolved)!
     source_dir: files.dirname(canonical)
     ^ast_identity: [U8]{}
     ^has_c_abi_declarations: false
@@ -112,19 +112,19 @@ pkg_cpp_bind_with_overlay: fn(header: String, cache: String, options: CppBindOpt
     loop ast in asts {
         loop byte in ast.stdout -> ast_identity.push(byte)
         ast_identity.push(U8{0})
-        parsed: pkg_cpp_parse_ast(ast.stdout)?
+        parsed: pkg_cpp_parse_ast(ast.stdout)!
         if pkg_cpp_has_local_c_abi_declaration(parsed, source_dir) -> has_c_abi_declarations = true
-        surface = surface.append(pkg_cpp_project_surface(parsed, canonical, resolved.namespaces)?)
+        surface = surface.append(pkg_cpp_project_surface(parsed, canonical, resolved.namespaces)!)
     }
-    surface = pkg_cpp_instantiate_templates(surface, resolved.templates)?
+    surface = pkg_cpp_instantiate_templates(surface, resolved.templates)!
     c_abi_carrier: surface.classes.len() == 0 && surface.functions.len() == 0
     if c_abi_carrier && !has_c_abi_declarations {
         return Err(ForeignBindError.Source("clang found no bindable public scalar declarations in the selected namespaces"))
     }
     shim: pkg_cpp_render_cpp(canonical, resolved.lib, surface)
     jet_without_boundary: pkg_cpp_render_jet(resolved.lib, surface)
-    clang_version: pkg_cpp_tool_version(resolved.clang, "clang++")?
-    archiver_version: pkg_cpp_tool_version(resolved.archiver, "ar")?
+    clang_version: pkg_cpp_tool_version(resolved.clang, "clang++")!
+    archiver_version: pkg_cpp_tool_version(resolved.archiver, "ar")!
     digest: pkg_cpp_binding_identity(canonical, header_bytes, ast_identity, clang_version, archiver_version, shim, jet_without_boundary, resolved, resolved.target, overlay)
     descriptor: pkg_binder_descriptor(CPP_MODULE_ROOT) ?? return Err(ForeignBindError.Source("C++ binder descriptor is not registered"))
     boundary_identity: ForeignBoundaryIdentity.new(
@@ -139,8 +139,8 @@ pkg_cpp_bind_with_overlay: fn(header: String, cache: String, options: CppBindOpt
     pkg_cpp_describe_boundary(^boundary, c_abi_carrier, overlay)
     store: files.join(cache, digest)
     archive: files.join(store, "libjet_cpp_{resolved.lib}.a")
-    pkg_binder_create_dir_all(store, "could not create the C++ binding cache")?
-    if !files.is_file(archive) -> pkg_cpp_build_archive(shim, archive, store, resolved)?
+    pkg_binder_create_dir_all(store, "could not create the C++ binding cache")!
+    if !files.is_file(archive) -> pkg_cpp_build_archive(shim, archive, store, resolved)!
     ^dependencies: [String]{}
     loop input in pkg_bridge_local_archive_inputs(resolved.library_dirs, resolved.libraries) {
         bytes_digest: if input.bytes == {
@@ -155,7 +155,7 @@ pkg_cpp_bind_with_overlay: fn(header: String, cache: String, options: CppBindOpt
     loop directory in resolved.include_dirs -> compiler_flags.push("-I{directory}")
     loop directory in resolved.library_dirs -> compiler_flags.push("-L{directory}")
     loop library in resolved.libraries -> compiler_flags.push("-l{library}")
-    archive_digest: pkg_bridge_sha_file(archive) ?? return Err(ForeignBindError.Source(err.message))
+    archive_digest: pkg_bridge_sha_file(archive) !! return Err(ForeignBindError.Source(err.message))
     coverage: ForeignArtifactCoverage.new("{archive}:sha256-{archive_digest}", resolved.target, boundary.identity.generator)
         .with_transitive_dependencies(dependencies)
         .with_reachable_callbacks([String]{})
@@ -163,11 +163,11 @@ pkg_cpp_bind_with_overlay: fn(header: String, cache: String, options: CppBindOpt
     boundary = boundary.with_artifact_coverage(coverage)
     trusted_assumptions: [String]{"native implementation is TRUSTED outside hardening", "descriptor and loaded artifact identities are exact"}
     loop obligation in FOREIGN_BOUNDARY_OBLIGATIONS {
-        boundary.set_obligation(obligation, FFIEvidenceBasis.Trusted, "cpp-clang-generated-shim", trusted_assumptions) ?? return Err(ForeignBindError.Source(err.message))
+        boundary.set_obligation(obligation, FFIEvidenceBasis.Trusted, "cpp-clang-generated-shim", trusted_assumptions) !! return Err(ForeignBindError.Source(err.message))
     }
     jet: "// jet-ffi-boundary={boundary.stamp()}\n{jet_without_boundary}"
-    pkg_cpp_materialize_projection(cache, archive, resolved, boundary)?
-    provenance: pkg_cpp_render_provenance(canonical, digest, surface, resolved, clang_version, archiver_version, archive, files.join(cache, "{resolved.lib}.link"), overlay, boundary)?
+    pkg_cpp_materialize_projection(cache, archive, resolved, boundary)!
+    provenance: pkg_cpp_render_provenance(canonical, digest, surface, resolved, clang_version, archiver_version, archive, files.join(cache, "{resolved.lib}.link"), overlay, boundary)!
     ^bound: [String]{}
     loop class in surface.classes {
         bound.push("new_{pkg_cpp_snake(class.name)}")
@@ -211,7 +211,7 @@ pkg_cpp_describe_boundary: fn(boundary: ^ForeignBoundaryContract, c_abi_carrier:
 // facades. A plan stale against the generated boundary is rejected instead
 // of silently regenerating against a different artifact.
 pkg_cpp_bind_with_overlay_and_plans: fn(header: String, cache: String, options: CppBindOptions, overlay: CppOverlay, plans: [String:BindingPlan]) -[FS, Env, Exec, Time.Wait]> CppBindResult ForeignBindError! {
-    ^result: pkg_cpp_bind_with_overlay(header, cache, options, overlay)?
+    ^result: pkg_cpp_bind_with_overlay(header, cache, options, overlay)!
     boundary_digest: result.boundary.digest()
     ^names: plans.keys().to_list()
     names.sort()
@@ -237,13 +237,13 @@ pkg_cpp_bind_with_overlay_and_plans: fn(header: String, cache: String, options: 
 // The cache identity a header and options would produce with no AST, shim,
 // or generated source, for cache-key tests.
 pkg_cpp_cache_identity_for_test: fn(header: String, options: CppBindOptions, target: String) -[FS, Env, Exec, Time.Wait]> String Never! {
-    canonical: files.canonicalize(header) ?? header
-    bytes: files.read_bytes(canonical) ?? [U8]{}
+    canonical: files.canonicalize(header) !! header
+    bytes: files.read_bytes(canonical) !! [U8]{}
     ^resolved: options
-    resolved.clang = files.canonicalize(options.clang) ?? options.clang
-    resolved.archiver = files.canonicalize(options.archiver) ?? options.archiver
-    clang_version: pkg_cpp_tool_version(resolved.clang, "clang++") ?? [U8]{}
-    archiver_version: pkg_cpp_tool_version(resolved.archiver, "ar") ?? [U8]{}
+    resolved.clang = files.canonicalize(options.clang) !! options.clang
+    resolved.archiver = files.canonicalize(options.archiver) !! options.archiver
+    clang_version: pkg_cpp_tool_version(resolved.clang, "clang++") !! [U8]{}
+    archiver_version: pkg_cpp_tool_version(resolved.archiver, "ar") !! [U8]{}
     pkg_cpp_binding_identity(canonical, bytes, [U8]{}, clang_version, archiver_version, "", "", resolved, target, CppOverlay.default())
 }
 
@@ -308,7 +308,7 @@ pkg_cpp_clang_asts: fn(header: String, options: CppBindOptions) -[Exec, Time.Wai
             argv.push(directory.copy())
         }
         argv.push(header.copy())
-        output: pkg_cpp_supervised(argv, 60s, "clang++")?
+        output: pkg_cpp_supervised(argv, 60s, "clang++")!
         if !output.success {
             return Err(ForeignBindError.ToolchainRejected(pkg_cpp_launder(output.stderr)))
         }
@@ -375,11 +375,11 @@ pkg_cpp_nul_joined: fn(values: [String]) -> [U8] Never! {
 pkg_cpp_build_archive: fn(shim: String, archive: String, store: String, options: CppBindOptions) -[FS, Exec, Time.Wait]> ForeignBindError! {
     build: files.join(store, ".build")
     pkg_binder_remove_tree_quiet(build)
-    pkg_binder_create_dir_all(build, "could not create the C++ build directory")?
+    pkg_binder_create_dir_all(build, "could not create the C++ build directory")!
     cpp: files.join(build, "shim.cpp")
     object: files.join(build, "shim.o")
     proof: files.join(build, "proof.{pkg_ffi_proof_suffix_for_target(options.target)}")
-    pkg_binder_write(cpp, shim, "could not write the C++ shim")?
+    pkg_binder_write(cpp, shim, "could not write the C++ shim")!
     ^compile: [String]{options.clang, "-std=c++17", "-fPIC", "-c", "-target", options.target}
     loop directory in options.include_dirs {
         compile.push("-I")
@@ -388,7 +388,7 @@ pkg_cpp_build_archive: fn(shim: String, archive: String, store: String, options:
     compile.push(cpp)
     compile.push("-o")
     compile.push(object.copy())
-    pkg_cpp_run(compile, "clang++")?
+    pkg_cpp_run(compile, "clang++")!
     ^link: [String]{options.clang, "-target", options.target, "-shared", pkg_ffi_undefined_symbol_flag_for_target(options.target), object}
     loop directory in options.library_dirs {
         link.push("-L")
@@ -400,27 +400,27 @@ pkg_cpp_build_archive: fn(shim: String, archive: String, store: String, options:
     }
     link.push("-o")
     link.push(proof)
-    pkg_cpp_run(link, "clang++")?
-    pkg_cpp_run([String]{options.archiver, "rcs", archive, object}, "ar")?
+    pkg_cpp_run(link, "clang++")!
+    pkg_cpp_run([String]{options.archiver, "rcs", archive, object}, "ar")!
     pkg_binder_remove_tree_quiet(build)
 }
 
 // Publish the archive under its stable name with a `<lib>.link` record of
 // the target, boundary, and link inputs.
 pkg_cpp_materialize_projection: fn(cache: String, archive: String, options: CppBindOptions, boundary: ForeignBoundaryContract) -[FS]> ForeignBindError! {
-    pkg_binder_create_dir_all(cache, "could not create the C++ binding directory")?
-    pkg_binder_copy(archive, files.join(cache, "libjet_cpp_{options.lib}.a"), "could not materialize the C++ archive")?
+    pkg_binder_create_dir_all(cache, "could not create the C++ binding directory")!
+    pkg_binder_copy(archive, files.join(cache, "libjet_cpp_{options.lib}.a"), "could not materialize the C++ archive")!
     ^links: "target\t{options.target}\nboundary\t{boundary.digest()}\n"
     loop directory in options.library_dirs -> links = "{links}L\t{directory}\n"
     loop library in options.libraries -> links = "{links}l\t{library}\n"
     links = "{links}l\t{pkg_ffi_cxx_runtime_for_target(options.target)}\n"
-    pkg_binder_write(files.join(cache, "{options.lib}.link"), links, "could not write C++ link provenance")?
+    pkg_binder_write(files.join(cache, "{options.lib}.link"), links, "could not write C++ link provenance")!
 }
 
 pkg_cpp_render_provenance: fn(header: String, digest: String, surface: CppSurface, options: CppBindOptions, clang_version: [U8], archiver_version: [U8], archive: String, link: String, overlay: CppOverlay, boundary: ForeignBoundaryContract) -[FS, Env]> String ForeignBindError! {
-    resolved_link: files.canonicalize(link) ?? return Err(ForeignBindError.Source("could not resolve C++ link provenance: {err}"))
-    header_digest: pkg_bridge_sha_file(header) ?? return Err(ForeignBindError.Source(err.message))
-    link_digest: pkg_bridge_sha_file(resolved_link) ?? return Err(ForeignBindError.Source(err.message))
+    resolved_link: files.canonicalize(link) !! return Err(ForeignBindError.Source("could not resolve C++ link provenance: {err}"))
+    header_digest: pkg_bridge_sha_file(header) !! return Err(ForeignBindError.Source(err.message))
+    link_digest: pkg_bridge_sha_file(resolved_link) !! return Err(ForeignBindError.Source(err.message))
     carrier: surface.classes.len() == 0 && surface.functions.len() == 0
     ^fields: [{name: String, value: String}]{
         {name: "language", value: "cpp"},
@@ -461,9 +461,9 @@ pkg_cpp_render_provenance: fn(header: String, digest: String, surface: CppSurfac
         }
         fields.push({name: "linked-archive-sha256", value: bytes_digest})
     }
-    archive_digest: pkg_bridge_sha_file(archive) ?? return Err(ForeignBindError.Source(err.message))
+    archive_digest: pkg_bridge_sha_file(archive) !! return Err(ForeignBindError.Source(err.message))
     artifacts: [{name: String, digest: String}]{{name: files.basename(archive), digest: archive_digest}}
-    rendered: pkg_bridge_render_provenance(digest, fields, artifacts) ?? return Err(ForeignBindError.Source(err.message))
+    rendered: pkg_bridge_render_provenance(digest, fields, artifacts) !! return Err(ForeignBindError.Source(err.message))
     Ok(rendered)
 }
 
@@ -486,7 +486,7 @@ pkg_cpp_supervised: fn(argv: [String], timeout: Duration, tool: String) -[Exec, 
 }
 
 pkg_cpp_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBindError! {
-    output: pkg_cpp_supervised(argv, 60s, tool)?
+    output: pkg_cpp_supervised(argv, 60s, tool)!
     if output.success {
         return
     }
@@ -506,7 +506,7 @@ pkg_cpp_flatten_tool_version: fn(bytes: [U8]) -> String Never! {
 
 // `<tool> --version` stdout then stderr, the version identity of a tool.
 pkg_cpp_tool_version: fn(path: String, tool: String) -[Exec, Time.Wait]> [U8] ForeignBindError! {
-    output: pkg_cpp_supervised([String]{path, "--version"}, 10s, tool)?
+    output: pkg_cpp_supervised([String]{path, "--version"}, 10s, tool)!
     if !output.success {
         return Err(ForeignBindError.ToolchainRejected(pkg_cpp_launder(output.stderr)))
     }

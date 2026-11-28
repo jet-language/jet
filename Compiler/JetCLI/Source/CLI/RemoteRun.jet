@@ -179,12 +179,12 @@ jet_cli_remote_run_host: fn(target: JetCLIRemoteRunTarget, jet_argv: [String], a
         rows.remote = Val(origin)
         remote_plan: JetCLIPlan.Run{file: file.move(), source: source.move(), color: run_color, options: options.move(), verbose: run_verbose, json: json, threads: run_threads, program_args: program_args.move(), invocation: Val(rows), notice: notice.move(), watch: watch, entry: entry.move()}
         ^discovery: WorkspaceDeclarationCache.new()
-        return jet_cli_compile_on_worker(remote_plan, ^discovery)?
+        return jet_cli_compile_on_worker(remote_plan, ^discovery)!
     }
     // Only a program run asks before its first instruction; any other plan
     // a pinned entry made is a refusal or usage output.
     if plan == {
-        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) -> jet_cli_execute(plan)?
+        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) -> jet_cli_execute(plan)!
         .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Cache(_, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _) | .Budget(_, _, _, _) -> jet_cli_report_output("", "E1805", "`{args[1]}` isn't a program `jet run` can run", "A remote target runs as one Jet program whose effects Jet can name before it starts.", "fetch it and run the program inside it by path", color, JET_DRIVER_EXIT_USER_ERROR)
     }
 }
@@ -196,7 +196,7 @@ jet_cli_remote_run_url: fn(url: String, sha256: String?, locked: Bool, color: Bo
     if url.starts_with("http://") {
         return jet_cli_remote_run_refused("`{url}` is plain http", "Bytes sent over plain http can be changed on the way, and the bytes Jet pins and runs must be the ones the server sent.", "use the `https://` address of the same file", color)
     }
-    parsed: remote_run_url.parse(url) ?? return jet_cli_remote_run_refused("`{url}` isn't a URL Jet can fetch", "A remote target is an `https://` address of one Jet file.", "check the address", color)
+    parsed: remote_run_url.parse(url) !! return jet_cli_remote_run_refused("`{url}` isn't a URL Jet can fetch", "A remote target is an `https://` address of one Jet file.", "check the address", color)
     host: parsed.host() ?? return jet_cli_remote_run_refused("`{url}` names no host", "A remote target is an `https://` address of one Jet file.", "check the address", color)
     if parsed.userinfo() != "" || parsed.fragment() != None {
         return jet_cli_remote_run_refused("`{url}` carries credentials or a fragment", "The address is kept in the pin record, so it may not carry a user, a password or a `#` fragment.", "remove the user, password and fragment from the address", color)
@@ -224,12 +224,12 @@ jet_cli_remote_run_url: fn(url: String, sha256: String?, locked: Bool, color: Bo
             return jet_cli_remote_run_refused("`{url}` isn't pinned on this machine, and `--locked` refuses to fetch it", "`--locked` runs only what this machine already pinned.", "run it once without `--locked` to fetch and pin it", color)
         }
     }
-    body: jet_cli_remote_run_fetch(url, host, parsed) ?? return jet_cli_remote_run_refused("couldn't fetch `{url}`: {err.message}", "Jet fetches a remote target over https before anything runs, and nothing ran.", "check the address and the network, then run it again", color)
+    body: jet_cli_remote_run_fetch(url, host, parsed) !! return jet_cli_remote_run_refused("couldn't fetch `{url}`: {err.message}", "Jet fetches a remote target over https before anything runs, and nothing ran.", "check the address and the network, then run it again", color)
     hex: remote_run_crypto.sha256(body).hex()
     if sha256 == .Val(want) && want != hex {
         return jet_cli_remote_run_refused("the bytes at `{url}` don't match `--sha256`", "`--sha256={want}` pins the first fetch, and the server sent bytes whose sha256 is {hex}.", "check the `--sha256` value with the file's author", color)
     }
-    entry: jet_cli_remote_run_store(hex, name, body) ?? return jet_cli_remote_run_refused("couldn't store `{url}` in the Hangar: {err.message}", "Jet runs a remote target only from its pinned copy.", "make the Hangar directory writable, then run it again", color)
+    entry: jet_cli_remote_run_store(hex, name, body) !! return jet_cli_remote_run_refused("couldn't store `{url}` in the Hangar: {err.message}", "Jet runs a remote target only from its pinned copy.", "make the Hangar directory writable, then run it again", color)
     content_hash: "sha256-{hex}"
     ^accepted: [String]{}
     ^changed: false
@@ -258,8 +258,8 @@ jet_cli_remote_run_file_name: fn(path: String) -> String Never! {
 jet_cli_remote_run_fetch: fn(url: String, host: String, parsed: remote_run_url.URL) -> [U8] JetCLIRemoteRunError! {
     port: parsed.port() ?? (parsed.default_port() ?? 443)
     transport: JetCLIBuildHTTPInputs{}
-    addresses: transport.resolve(host, port) ?? return Err(JetCLIRemoteRunError{message: err.message})
-    response: transport.get(url, addresses, port, JET_CLI_REMOTE_RUN_TIMEOUT_MS, JET_CLI_REMOTE_RUN_MAX_BYTES) ?? return Err(JetCLIRemoteRunError{message: err.message})
+    addresses: transport.resolve(host, port) !! return Err(JetCLIRemoteRunError{message: err.message})
+    response: transport.get(url, addresses, port, JET_CLI_REMOTE_RUN_TIMEOUT_MS, JET_CLI_REMOTE_RUN_MAX_BYTES) !! return Err(JetCLIRemoteRunError{message: err.message})
     if response.status != 200 {
         return Err(JetCLIRemoteRunError{message: "the server answered {response.status}"})
     }
@@ -268,7 +268,7 @@ jet_cli_remote_run_fetch: fn(url: String, host: String, parsed: remote_run_url.U
 
 // `sha256-<hex>` of the file at `path`, or None when it can't be read.
 jet_cli_remote_run_file_hash: fn(path: String) -> String? {
-    bytes: remote_run_files.read_bytes(path) ?? return None
+    bytes: remote_run_files.read_bytes(path) !! return None
     Val("sha256-{remote_run_crypto.sha256(bytes).hex()}")
 }
 
@@ -285,10 +285,10 @@ jet_cli_remote_run_store: fn(hex: String, name: String, body: [U8]) -> String Je
     if jet_cli_remote_run_file_hash(path) == .Val(hash) {
         if hash == ("sha256-{hex}") -> return Ok(path)
     }
-    remote_run_files.create_dir_all(directory) ?? return Err(JetCLIRemoteRunError{message: "{err}"})
+    remote_run_files.create_dir_all(directory) !! return Err(JetCLIRemoteRunError{message: "{err}"})
     staged: "{path}.{remote_run_sys.pid()}"
-    remote_run_files.write_bytes(staged, body) ?? return Err(JetCLIRemoteRunError{message: "{err}"})
-    remote_run_files.rename(staged, path) ?? {
+    remote_run_files.write_bytes(staged, body) !! return Err(JetCLIRemoteRunError{message: "{err}"})
+    remote_run_files.rename(staged, path) !! {
         remote_run_files.remove(staged).drop("a staged copy is never run")
         return Err(JetCLIRemoteRunError{message: "{err}"})
     }
@@ -323,7 +323,7 @@ jet_cli_remote_run_registry: fn(name: String, selector: String, locked: Bool, co
         wanted = jet_cli_remote_run_highest(name, launcher) ?? return jet_cli_remote_run_refused("`{name}` isn't a local path, and this machine knows no version of it", "A bare package name runs the highest version this machine already has; fetching from the registry needs a version.", "check the path, or name a version: `jet run {name}#<version>`", color)
     }
     dep: InlineDep{name: name, selector: wanted, span: Span{start: 0, end: 0}}
-    found: pkg_inline_deps_resolve(dep, launcher, None) ?? {
+    found: pkg_inline_deps_resolve(dep, launcher, None) !! {
         fetchable: if err == {
             .UnknownPackage -> true
             .NoMatch -> true
@@ -358,7 +358,7 @@ jet_cli_remote_run_highest: fn(name: String, launcher: String) -> String? {
     ^best: String?{None}
     ^best_parts: [U64]{}
     loop root in roots {
-        candidates: pkg_inline_deps_list_versions(root, name) ?? skip
+        candidates: pkg_inline_deps_list_versions(root, name) !! skip
         loop candidate in candidates {
             parts: pkg_inline_deps_numeric_version(candidate.version) ?? skip
             if parts.len() != 3 -> skip
@@ -384,8 +384,8 @@ jet_cli_remote_run_newer: fn(parts: [U64], than: [U64]) -> Bool Never! {
 // and the verified tree is copied beside it. None when it succeeded.
 jet_cli_remote_run_engine_fetch: fn(launcher: String, dep: InlineDep, color: Bool) -> JetDriverVerbOutput? {
     script: remote_run_files.join(launcher, "{dep.name}.jet")
-    remote_run_files.create_dir_all(launcher) ?? return Val(jet_cli_report_output("", "E1805", "couldn't prepare the registry launcher: {err}", "Jet resolves a registry target into the Hangar before anything runs.", "make the Hangar directory writable, then run it again", color, JET_DRIVER_EXIT_USER_ERROR))
-    remote_run_files.write(script, "use {dep.name}#{dep.selector}\n") ?? return Val(jet_cli_report_output("", "E1805", "couldn't prepare the registry launcher: {err}", "Jet resolves a registry target into the Hangar before anything runs.", "make the Hangar directory writable, then run it again", color, JET_DRIVER_EXIT_USER_ERROR))
+    remote_run_files.create_dir_all(launcher) !! return Val(jet_cli_report_output("", "E1805", "couldn't prepare the registry launcher: {err}", "Jet resolves a registry target into the Hangar before anything runs.", "make the Hangar directory writable, then run it again", color, JET_DRIVER_EXIT_USER_ERROR))
+    remote_run_files.write(script, "use {dep.name}#{dep.selector}\n") !! return Val(jet_cli_report_output("", "E1805", "couldn't prepare the registry launcher: {err}", "Jet resolves a registry target into the Hangar before anything runs.", "make the Hangar directory writable, then run it again", color, JET_DRIVER_EXIT_USER_ERROR))
     argv: [String]{JET_CLI_PACKAGE_ENGINE_VERB, launcher, "", if color -> "1" else -> "0", "0", "fetch", "--lock", script, "--quiet"}
     fetched: jet_cli_engine_dispatch(JET_CLI_JETPACK_BINARY, "run", argv)
     if fetched.exit_code != JET_DRIVER_EXIT_OK -> return Val(fetched)
@@ -395,7 +395,7 @@ jet_cli_remote_run_engine_fetch: fn(launcher: String, dep: InlineDep, color: Boo
 // `dep` resolved against the launcher's managed folder and the fixtures, or
 // None when no local root holds a matching, hashable copy.
 jet_cli_remote_run_resolved: fn(dep: InlineDep, launcher: String) -> InlineDepResolved? {
-    found: pkg_inline_deps_resolve(dep, launcher, None) ?? return None
+    found: pkg_inline_deps_resolve(dep, launcher, None) !! return None
     Val(found)
 }
 
@@ -407,7 +407,7 @@ jet_cli_remote_run_record_path: fn(source: String) -> String? {
 // The pin recorded for `source`, when its record is complete.
 jet_cli_remote_run_record_read: fn(source: String) -> JetCLIRemoteRunPin? {
     path: jet_cli_remote_run_record_path(source) ?? return None
-    text: remote_run_files.read(path) ?? return None
+    text: remote_run_files.read(path) !! return None
     rows: text.split("\n").to_list()
     if rows.len() < 6 || rows[0] != JET_CLI_REMOTE_RUN_RECORD || rows[1] != source || !rows[2].starts_with("sha256-") || rows[3] == "" {
         return None
@@ -420,10 +420,10 @@ jet_cli_remote_run_record_read: fn(source: String) -> JetCLIRemoteRunPin? {
 // that can't be written only means the next run asks again.
 jet_cli_remote_run_record_write: fn(pin: JetCLIRemoteRunPin) {
     path: jet_cli_remote_run_record_path(pin.source) ?? return
-    remote_run_files.create_dir_all(remote_run_files.dirname(path)) ?? return
+    remote_run_files.create_dir_all(remote_run_files.dirname(path)) !! return
     record: "{JET_CLI_REMOTE_RUN_RECORD}\n{pin.source}\n{pin.content_hash}\n{pin.entry}\n{pin.version}\n{pin.accepted.join(",")}\n"
     staged: "{path}.{remote_run_sys.pid()}"
-    remote_run_files.write(staged, record) ?? return
+    remote_run_files.write(staged, record) !! return
     if remote_run_files.rename(staged, path) == .Err(_) {
         remote_run_files.remove(staged).drop("a staged record is never read")
     }
@@ -481,7 +481,7 @@ jet_cli_remote_run_consent: fn(origin: JetCLIRemoteRunOrigin, file: String, sour
     ^console: remote_run_term.stderr()
     console.write("{origin.name} from {origin.from} ({jet_cli_remote_run_short_hash(origin.pin.content_hash)}), {jet_cli_remote_run_status(origin)}\nIt {jet_cli_effect_words(rights)}\nRun it? [y/N] ").drop("remote run question")
     input: remote_run_term.stdin()
-    answer: input.read_line() ?? ""
+    answer: input.read_line() !! ""
     word: answer.trim().to_lower()
     if word != "y" && word != "yes" {
         return Val(JetDriverVerbOutput{stdout: "", stderr: "Not run\n", exit_code: JET_DRIVER_EXIT_USER_ERROR})

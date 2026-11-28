@@ -46,6 +46,7 @@ use jet_foundation.[
     diagnostic_with_alternative_edit,
     diagnostic_with_detail,
     diagnostic_with_edit_grade,
+    diagnostic_with_migration_edit,
     expr_node_id,
     expr_span,
     failure_contract_of_function,
@@ -681,7 +682,7 @@ sema_failure_conversion_name_part: fn(name: String) -> String Never! {
         encoded.push(digits[((code >> 4)) & 15])
         encoded.push(digits[(code) & 15])
     }
-    "__{bytes.len()}_{String.from_bytes(encoded) ?? ""}"
+    "__{bytes.len()}_{String.from_bytes(encoded) !! ""}"
 }
 
 // The canonical routine name of `impl Source -> Target`.
@@ -1118,7 +1119,7 @@ sema_failure_domain_mismatch: fn(expr: Expr?, span: Span, source: Type, target: 
     infallible: sema_expr_unwrap_tag(target) == (Type.Named{name: "Never"})
     convertible: !infallible && !sema_failure_unnamed_domain(source) && !sema_failure_unnamed_domain(target)
     conversion_fix: if convertible -> ", or add `impl {target_name}.From({source_name}) {{ … }}`" else -> ""
-    fix: if infallible -> "The caller is declared `Never!`, so it can't fail: declare `{source_name}!` in its return type, or handle `{callee}` locally with `??`" else -> "Declare the caller with `{source_name}` as its failure domain{conversion_fix}; otherwise handle `{callee}` locally with `??`"
+    fix: if infallible -> "The caller is declared `Never!`, so it can't fail: declare `{source_name}!` in its return type, or handle `{callee}` locally with `!!`" else -> "Declare the caller with `{source_name}` as its failure domain{conversion_fix}; otherwise handle `{callee}` locally with `!!`"
     diagnostic: sema_error(
         "E2404",
         span,
@@ -1145,9 +1146,9 @@ sema_failure_unnamed_domain: fn(domain: Type) -> Bool Never! {
 
 sema_failure_no_carrier: fn(error: Type, span: Span, implicit: Bool) -> Diagnostic {
     if implicit {
-        return sema_error("E0403", span, "this fallible call only works inside a function that returns a fallible result", "ordinary fallible calls propagate their failure automatically to the caller", "declare `{type_name(error)}!` in the return type, or handle the result with `??`")
+        return sema_error("E0403", span, "this fallible call only works inside a function that returns a fallible result", "ordinary fallible calls propagate their failure automatically to the caller", "declare `{type_name(error)}!` in the return type, or handle the result with `!!`")
     }
-    sema_error("E0403", span, "`?` only works inside a function that returns a fallible result", "propagation early-returns the failure to the caller", "declare the failure in the return type — `{type_name(error)}!` — or handle the result with `??`")
+    sema_error("E0403", span, "`!` only works inside a function that returns a fallible result", "propagation early-returns the failure to the caller", "declare the failure in the return type — `{type_name(error)}!` — or handle the result with `!!`")
 }
 
 sema_failure_no_default_conversion: fn(error: Type, span: Span, implicit: Bool) -> Diagnostic {
@@ -1167,10 +1168,10 @@ priv sema_failure_no_default_conversion_with: fn(name: String, written: String, 
     route: if listed -> "a conversion source is one named type, so `{name}` has no `impl Err.From(…)`" else -> "`{name}` can reach `Err` only through `impl Err.From({written})`"
     conversion: if listed -> "" else -> ", add `impl Err.From({written}) {{ … }}`"
     if implicit {
-        return sema_error("E2402", span, "this implicit fallible call can't convert `{name}` into `Err` — no declared conversion exists", "ordinary fallible calls propagate automatically; {route}", "handle this call locally with `??`{conversion}, or change the return type")
+        return sema_error("E2402", span, "this implicit fallible call can't convert `{name}` into `Err` — no declared conversion exists", "ordinary fallible calls propagate automatically; {route}", "handle this call locally with `!!`{conversion}, or change the return type")
     }
-    fix: if listed -> "handle the result locally with `??`, or change the return type" else -> "add `impl Err.From({written}) {{ … }}` before this function, or change the return type"
-    sema_error("E2402", span, "`?` can't convert `{name}` into `Err` — no declared conversion exists", "`?` uses the declared conversion rail; {route}", fix)
+    fix: if listed -> "handle the result locally with `!!`, or change the return type" else -> "add `impl Err.From({written}) {{ … }}` before this function, or change the return type"
+    sema_error("E2402", span, "`!` can't convert `{name}` into `Err` — no declared conversion exists", "`!` uses the declared conversion rail; {route}", fix)
 }
 
 // The error domain receiving an early return. An open callback adopts the
@@ -1356,7 +1357,7 @@ sema_expression_try_declared_conversion: fn(inner: TExpr, conversion: TryConvert
         .NoConversion -> return Val(TTryConvert.NoConversion)
         .Never -> {
             if source_error == None || source != (Type.Named{name: "Never"}) {
-                check.diagnostics.push(sema_error("E2402", span, "`?` is marked unreachable, but the operand can fail", "the Never conversion is valid only for an uninhabited error arm", "use a normal propagation conversion for this error type"))
+                check.diagnostics.push(sema_error("E2402", span, "`!` is marked unreachable, but the operand can fail", "the Never conversion is valid only for an uninhabited error arm", "use a normal propagation conversion for this error type"))
                 return None
             }
             return Val(TTryConvert.Never)
@@ -1370,11 +1371,11 @@ sema_expression_try_declared_conversion: fn(inner: TExpr, conversion: TryConvert
         }
         .Typed(fn_name, declared_source, declared_target) -> {
             if !type_identity_equal(source, declared_source) || !type_identity_equal(target, declared_target) {
-                check.diagnostics.push(sema_error("E2402", span, "the declared error conversion does not match this `?` site", "conversion metadata must name the operand and enclosing failure domains exactly", "use the conversion declared for these two error types"))
+                check.diagnostics.push(sema_error("E2402", span, "the declared error conversion does not match this `!` site", "conversion metadata must name the operand and enclosing failure domains exactly", "use the conversion declared for these two error types"))
                 return None
             }
             symbol_index: sema_scope_resolve_index(check.scopes, fn_name) ?? {
-                check.diagnostics.push(sema_error("E2402", span, "the declared error conversion `{fn_name}` is not in scope", "a checked conversion must resolve to one registered function", "declare or import the conversion before using `?`"))
+                check.diagnostics.push(sema_error("E2402", span, "the declared error conversion `{fn_name}` is not in scope", "a checked conversion must resolve to one registered function", "declare or import the conversion before using `!`"))
                 return None
             }
             symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, symbol_index)
@@ -1485,6 +1486,28 @@ sema_expression_bang_on_optional: fn(operator: String, ty: Type, span: Span) -> 
     sema_error("E0403", span, "`{operator}` only works on a fallible `T E!` value, not the optional {sema_type_show(ty)}", "`!` and `!!` propagate and recover a failure; an optional value is absent, not failed, and takes `?` and `??`", fix)
 }
 
+// E0403 for the Optional rail's `?` or `??` on a fallible `T E!` value (or a
+// call that can fail, as `subject` names it), which propagates or recovers a
+// failure with `!` or `!!`. The report carries the rail split's migration
+// edit swapping the written mark at or past `from` for the bang mark.
+sema_expression_question_on_fallible: fn(operator: String, subject: String, span: Span, from: Int, check: ^SemaBodyCheck) {
+    bang: if operator == "??" -> "!!" else -> "!"
+    fix: if operator == "??" -> "write `!!` to recover the failure (`!! value`, `!! {{ … err … }}` or `!! return`)" else -> "write `!` to pass the failure up, or `!(text)` to add a context frame"
+    reported: sema_error("E0403", span, "`{operator}` only works on an optional value, not {subject}", "`?` and `??` handle an absent optional value; a `T E!` failure is propagated with `!` and recovered with `!!`", fix)
+    edit: sema_failure_marks_rail_edit(from, operator, bang, check.environment.*, check.program.*) ?? {
+        check.diagnostics.push(reported)
+        return
+    }
+    check.diagnostics.push(diagnostic_with_migration_edit(reported, edit))
+}
+
+// Whether `ty` is a `T E!` carrier that can actually fail: a `Never!`
+// failure slot cannot, so its value is handled as the optional it holds.
+sema_expression_can_fail: fn(ty: Type) -> Bool Never! {
+    if sema_expr_unwrap_tag(ty) == .Result(_, err) -> return err != (Type.Named{name: "Never"})
+    false
+}
+
 // Whether a function returning `return_type` passes an absent value up with
 // `?`: it returns `T?` or `T? E!`.
 sema_expression_try_returns_optional: fn(return_type: Type?) -> Bool Never! {
@@ -1513,6 +1536,9 @@ sema_expression_try: fn(value: Expr, span: Span, conversion: TryConvert, context
     if !is_option && try_id != AST_NODE_GENERATED && sema_expr_unwrap_tag(inner.ty) == .Option(_) {
         check.diagnostics.push(sema_expression_bang_on_optional("!", inner.ty, span))
         return None
+    }
+    if is_option && try_id != AST_NODE_GENERATED && sema_expression_can_fail(inner.ty) {
+        sema_expression_question_on_fallible("?", "the fallible {sema_type_show(inner.ty)}", span, expr_span(value).end, ^check)
     }
     try_conversion: if conversion == {
         .NoConversion -> sema_expression_propagation_conversion(inner.ty, Val(value), sema_failure_method_callee(inner, check), span, false, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
@@ -1689,12 +1715,13 @@ sema_control_value_loop_attach_fallback: fn(value: Expr, fallback: OrFallback, c
     }
 }
 
-// A `??` fallback value whose type differs from the success payload.
-sema_or_fallback_mismatch: fn(payload: Type, offered: Type, span: Span) -> Diagnostic {
-    sema_error("E0405", span, "the fallback is {sema_type_show(offered)}, but the success value is {sema_type_show(payload)}", "both sides of `??` must be the same type", sema_type_fix_hint(payload, offered))
+// A `??` or `!!` (`operator`) fallback value whose type differs from the
+// success payload.
+sema_or_fallback_mismatch: fn(payload: Type, offered: Type, span: Span, operator: String) -> Diagnostic {
+    sema_error("E0405", span, "the fallback is {sema_type_show(offered)}, but the success value is {sema_type_show(payload)}", "both sides of `{operator}` must be the same type", sema_type_fix_hint(payload, offered))
 }
 
-sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, expected: Type?, check: ^SemaBodyCheck, fallible_spelled: Bool) -> TExpr? {
+sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, expected: Type?, check: ^SemaBodyCheck, fallible_spelled: Bool, option_spelled: Bool) -> TExpr? {
     if sema_control_value_loop_requires_route(value) {
         routed: sema_control_value_loop_attach_fallback(value, fallback, ^check) ?? return None
         return sema_check_expression(routed, expected, ^check)
@@ -1719,6 +1746,10 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
         check.diagnostics.push(sema_expression_bang_on_optional("!!", subject.ty, span))
         return None
     }
+    // `??` handles an absent optional; a `T E!` failure takes `!!`.
+    if option_spelled && sema_expression_can_fail(subject.ty) {
+        sema_expression_question_on_fallible("??", "the fallible {sema_type_show(subject.ty)}", span, expr_span(value).end, ^check)
+    }
     // The fallback route runs in its own frame on the live scope table and on
     // the live ownership state, both rolled back (sema_ownership_fork),
     // instead of on copies of the whole table and state.
@@ -1735,7 +1766,7 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
     enclosing_err_denial: check.context.fallback_err_denial.copy()
     route_diagnostics: check.diagnostics.len()
     route_reasons: check.context.incomplete_reasons.len()
-    route: sema_expression_or_fallback_route(fallback, span, subject.ty, payload, ^check)
+    route: sema_expression_or_fallback_route(fallback, span, subject.ty, payload, if fallible_spelled -> "!!" else -> "??", ^check)
     check.context.autodiff_safe_panic_context = saved_safe_panic_context
     check.context.fallback_err_denial = enclosing_err_denial
     sema_scope_rollback(^check.scopes, fallback_mark)
@@ -1821,7 +1852,7 @@ sema_fallback_unit_call_name: fn(value: Expr, scopes: SemaScopeTable) -> String?
 
 // The fallback route of `??`, checked in its own frame on the caller's marked
 // scope table; the caller rolls the table back on every path.
-sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_ty: Type, payload: Type, check: ^SemaBodyCheck) -> SemaOrFallbackRoute? {
+sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_ty: Type, payload: Type, operator: String, check: ^SemaBodyCheck) -> SemaOrFallbackRoute? {
     if sema_body_fallback_exit(fallback, ^check) -> return None
     ^fallback_payload: payload
     ^fallback_tree: TOrFallback?{None}
@@ -1866,7 +1897,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                 if fallback_expected != None && sema_value_mismatch_index(check.diagnostics, fallback_start, expr_span(other)) == .Val(mismatch_index) {
                     ^probe_diagnostics: [Diagnostic]{}
                     if sema_probe_expression(other, None, ^check, ^probe_diagnostics) == .Val(offered) {
-                        check.diagnostics[mismatch_index] = sema_or_fallback_mismatch(payload, offered.ty, expr_span(other))
+                        check.diagnostics[mismatch_index] = sema_or_fallback_mismatch(payload, offered.ty, expr_span(other), operator)
                     }
                 }
                 return None
@@ -1878,7 +1909,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
             if {
                 payload == (Type.Named{name: "Never"}) -> fallback_payload = checked.ty
                 checked.ty != (Type.Named{name: "Never"}) && !fallback_fits -> {
-                    check.diagnostics.push(sema_or_fallback_mismatch(payload, checked.ty, expr_span(other)))
+                    check.diagnostics.push(sema_or_fallback_mismatch(payload, checked.ty, expr_span(other), operator))
                     return None
                 }
             }
@@ -1900,7 +1931,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                 }
                 if !last_exits {
                     if body.len() == 0 {
-                        check.diagnostics.push(sema_error("E0003", last_span, "a `??` fallback block needs a final value or exit", "a fallback block runs its statements and then produces one value or leaves control", "add a final value or exit, such as `{{ log(err); default_value }}` or `{{ log(err); return }}`"))
+                        check.diagnostics.push(sema_error("E0003", last_span, "a `??` or `!!` fallback block needs a final value or exit", "a fallback block runs its statements and then produces one value or leaves control", "add a final value or exit, such as `{{ log(err); default_value }}` or `{{ log(err); return }}`"))
                     } else {
                         check.diagnostics.push(sema_error("E0114", last_span, "this fallback ends with a statement instead of a value", "a value-expected fallback block must end with one unadorned expression; statements yield unit", "put one unadorned expression last, or use `return ...` for an early exit"))
                     }
@@ -1925,7 +1956,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                 }
                 checked_tail: tail_value ?? return None
                 if sema_expr_unwrap_tag(checked_tail.ty) == (Type.Named{name: "Unit"}) && sema_fallback_unit_call_name(tail, check.scopes) == .Val(call_name) {
-                    check.diagnostics.push(sema_error("E0116", expr_span(tail), "`{call_name}` doesn't hand back a value", "a `??` fallback block ends with a value or leaves the enclosing function; a call that returns nothing is only a statement", "end the block with `()` after the call, or use `return` to leave the enclosing function"))
+                    check.diagnostics.push(sema_error("E0116", expr_span(tail), "`{call_name}` doesn't hand back a value", "a `??` or `!!` fallback block ends with a value or leaves the enclosing function; a call that returns nothing is only a statement", "end the block with `()` after the call, or use `return` to leave the enclosing function"))
                     sema_scope_leave(^check.scopes, ^check.state)
                     return None
                 }

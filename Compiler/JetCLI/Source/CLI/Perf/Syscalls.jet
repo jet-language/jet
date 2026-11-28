@@ -182,7 +182,7 @@ jet_cli_perf_attach_syscalls: fn(command: ^^[String], counts: Bool, out: String?
     }
     argv.push("--")
     argv.extend(command.move())
-    written: jet_cli_perf_session_write(capture, "attach", argv, out) ?? return jet_cli_perf_failed(err.message, color)
+    written: jet_cli_perf_session_write(capture, "attach", argv, out) !! return jet_cli_perf_failed(err.message, color)
     JetDriverVerbOutput{stdout: "", stderr: if quiet -> "" else -> "{said}\nTrace: {written}\n", exit_code: jet_cli_perf_counts_exit(run.counted.status)}
 }
 
@@ -299,10 +299,10 @@ jet_cli_perf_tracee: fn(tid: Int, pid: Int, started: Bool, leaving: Bool) -> Jet
 // The process thread `thread` belongs to (its `/proc` status's Tgid);
 // itself when that can't be read.
 jet_cli_perf_thread_process: fn(thread: Int) -[FS.Read]> Int Never! {
-    text: perf_files.read("/proc/{thread}/status") ?? return thread
+    text: perf_files.read("/proc/{thread}/status") !! return thread
     loop line in text.lines() {
         if line.starts_with("Tgid:") {
-            return Int.parse(line.slice(5..<line.len()).trim()) ?? thread
+            return Int.parse(line.slice(5..<line.len()).trim()) !! thread
         }
     }
     thread
@@ -310,8 +310,8 @@ jet_cli_perf_thread_process: fn(thread: Int) -[FS.Read]> Int Never! {
 
 // Yama's ptrace_scope, None where the kernel has no Yama.
 jet_cli_perf_ptrace_scope: fn() -[FS]> Int? Never! {
-    text: perf_files.read("/proc/sys/kernel/yama/ptrace_scope") ?? return None
-    level: Int.parse(text.trim()) ?? return None
+    text: perf_files.read("/proc/sys/kernel/yama/ptrace_scope") !! return None
+    level: Int.parse(text.trim()) !! return None
     Val(level)
 }
 
@@ -452,7 +452,7 @@ jet_cli_perf_call_hex: fn(value: Int) -> String Never! {
         if out.len() == 0 && nibble == 0 && k < 15 -> skip
         out.push(digits[nibble])
     }
-    "0x{String.from_bytes(out) ?? ""}"
+    "0x{String.from_bytes(out) !! ""}"
 }
 
 // `value` in octal.
@@ -470,7 +470,7 @@ jet_cli_perf_octal: fn(value: Int) -> String Never! {
         out.push(reversed[index])
         index -= 1
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // A permission mode as strace shows one: `0700`.
@@ -671,7 +671,7 @@ jet_cli_perf_call_quoted: fn(bytes: [U8], more: Bool) -> String Never! {
         loop piece in digits.bytes() -> out.push(piece)
     }
     out.push(U8{34})
-    text: String.from_bytes(out) ?? "\"\""
+    text: String.from_bytes(out) !! "\"\""
     if more -> "{text}..." else -> text
 }
 
@@ -1325,7 +1325,7 @@ jet_cli_perf_syscalls_refusal: fn(errno: Int, scope: Int?) -> String Never! {
 // running. Untraced, it is
 // `syscalls unavailable errno=1 ptrace_scope=3 · <reason>`.
 jet_cli_perf_traced_header: fn(value: CanonicalJSON) -> String Never! {
-    fields: jettrace_object_view(value, "receipt syscalls") ?? return "syscalls"
+    fields: jettrace_object_view(value, "receipt syscalls") !! return "syscalls"
     if (jet_cli_perf_field_text(fields, "status") ?? "") != "traced" {
         errno: jet_cli_perf_field_integer(fields, "errno") ?? "none"
         scope: jet_cli_perf_field_integer(fields, "ptrace_scope") ?? "none"
@@ -1333,7 +1333,7 @@ jet_cli_perf_traced_header: fn(value: CanonicalJSON) -> String Never! {
         return "syscalls unavailable errno={errno} ptrace_scope={scope} · {reason}"
     }
     at: jet_cli_perf_key(fields, "calls") ?? return "syscalls"
-    calls: jettrace_array(fields[at].value, "receipt syscalls.calls") ?? return "syscalls"
+    calls: jettrace_array(fields[at].value, "receipt syscalls.calls") !! return "syscalls"
     processes: jet_cli_perf_field_integer(fields, "processes") ?? "0"
     left: jet_cli_perf_field_integer(fields, "left") ?? "0"
     went: if left == "0" -> "" else -> " left={left}"
@@ -1346,9 +1346,9 @@ jet_cli_perf_traced_header: fn(value: CanonicalJSON) -> String Never! {
 // `  4251 openat(AT_FDCWD, "main.jet", O_RDONLY|O_CLOEXEC) = 3`.
 jet_cli_perf_traced_lines: fn(value: CanonicalJSON) -> [String] Never! {
     ^lines: [String]{jet_cli_perf_traced_header(value)}
-    fields: jettrace_object_view(value, "receipt syscalls") ?? return lines
+    fields: jettrace_object_view(value, "receipt syscalls") !! return lines
     at: jet_cli_perf_key(fields, "calls") ?? return lines
-    calls: jettrace_array(fields[at].value, "receipt syscalls.calls") ?? return lines
+    calls: jettrace_array(fields[at].value, "receipt syscalls.calls") !! return lines
     loop call in calls {
         pid: jet_cli_perf_member_integer(call, "pid") ?? "?"
         name: jet_cli_perf_member_text(call, "name") ?? "?"

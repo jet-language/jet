@@ -124,7 +124,7 @@ graph_test_node: fn(start: CompilerTaskStart, base: Int, inputs: [Int], clock: C
     started: compiler_task_clock_start(clock)
     ^total: base
     loop value in inputs -> total += value
-    done.send(GraphTestRan{start: start, value: total, span: compiler_task_clock_stop(started)}) ?? panic("the test run closed before node {start.node} finished")
+    done.send(GraphTestRan{start: start, value: total, span: compiler_task_clock_stop(started)}) !! panic("the test run closed before node {start.node} finished")
 }
 
 // The values a run over `case`, which it takes, leaves, in node order: the
@@ -146,7 +146,7 @@ graph_test_run: fn(case: ^^GraphTestCase, threads: CompilerThreads, trace_sink: 
                 skip
             }
             if compiler_task_schedule_stuck(schedule) -> panic("the test graph waits in a cycle")
-            ran: finished.receive() ?? panic("the test run lost a finished node")
+            ran: finished.receive() !! panic("the test run lost a finished node")
             compiler_task_schedule_finish(schedule, ran.start)
             values[ran.start.node] = Val(ran.value)
             compiler_task_trace(trace_sink, "test.node", "node {ran.start.node}", ran.start, ran.span)
@@ -180,7 +180,7 @@ GraphTestSink: struct {
     impl CompilerTaskTraceSink {
         span: fn(self, name: String, detail: String, slot: Int, start_us: Int, end_us: Int, cpu_ns: Int) -[FS, Time]> Never! {
             timed: if start_us >= 0 && start_us <= end_us && cpu_ns >= 0 -> "" else -> " untimed"
-            graph_files.append_all(self.path, "{name} {detail} slot {slot}{timed}\n") ?? panic("cannot write the trace: {err}")
+            graph_files.append_all(self.path, "{name} {detail} slot {slot}{timed}\n") !! panic("cannot write the trace: {err}")
         }
     }
 }
@@ -190,9 +190,9 @@ graph_test_sink: fn(sink: ^^GraphTestSink) -> CompilerTaskTraceSink Never! { sin
 #Test("a traced task schedule writes one timed span per node, on its thread slot") {
     count: 40
     path: "{graph_sys.temp_dir()}/jet-task-graph-{graph_process.current_pid()}.txt"
-    graph_files.write(path, "") ?? panic("start the trace: {err}")
+    graph_files.write(path, "") !! panic("start the trace: {err}")
     ^_: graph_test_run(graph_halves(), graph_threads(4), Val(graph_test_sink(GraphTestSink{path: path})))
-    rows: (graph_files.read(path) ?? panic("read the trace: {err}")).lines()
+    rows: (graph_files.read(path) !! panic("read the trace: {err}")).lines()
     graph_files.remove(path).drop("the test's trace file")
     assert_eq(rows.len(), count)
     ^seen: [Bool]{}
@@ -201,8 +201,8 @@ graph_test_sink: fn(sink: ^^GraphTestSink) -> CompilerTaskTraceSink Never! { sin
         parts: row.split(" ").to_list()
         assert_eq(parts.len(), 5)
         assert_eq(parts[0], "test.node")
-        node: parts[2].parse() ?? panic("a span names no node: {row}")
-        slot: parts[4].parse() ?? panic("a span names no slot or is untimed: {row}")
+        node: parts[2].parse() !! panic("a span names no node: {row}")
+        slot: parts[4].parse() !! panic("a span names no slot or is untimed: {row}")
         assert(!seen[node])
         seen[node] = true
         assert(slot >= 0 && slot < 4)

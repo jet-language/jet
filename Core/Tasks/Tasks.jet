@@ -53,20 +53,20 @@ priv interval_milliseconds: fn(period: time.Duration) -> Int Never! {
 
 #Test("a channel preserves its named sender and receiver") {
     pair: channel_pair<Int>()
-    test_send(pair.sender, 41) ?? panic("channel closed")
-    assert_eq(pair.receiver.receive() ?? panic("channel closed"), 41)
+    test_send(pair.sender, 41) !! panic("channel closed")
+    assert_eq(pair.receiver.receive() !! panic("channel closed"), 41)
     pair.sender.close()
 }
 
 #Test("a bounded channel preserves its named sender and receiver") {
     pair: bounded_pair<Int>(1)
-    test_send(pair.sender, 42) ?? panic("bounded channel closed")
-    assert_eq(pair.receiver.receive() ?? panic("bounded channel closed"), 42)
+    test_send(pair.sender, 42) !! panic("bounded channel closed")
+    assert_eq(pair.receiver.receive() !! panic("bounded channel closed"), 42)
     pair.sender.close()
 }
 
 // A test's send; the test holds the receiver, so a refusal is its bug.
-priv test_send: fn(sender: Sender<Int>, value: Int) Err! { sender.send(value)? }
+priv test_send: fn(sender: Sender<Int>, value: Int) Err! { sender.send(value)! }
 
 impl Condition {
     notify_one: fn(self) Never! { tasks_rt.condition_notify_one(self) }
@@ -136,7 +136,7 @@ Once: struct {
     call: fn<E>(self, work: fn() E!) -> Bool E! {
         ^guard: self.done.guard_edit()
         if guard.value -> return false
-        work()?
+        work()!
         guard.value = true
         true
     }
@@ -165,7 +165,7 @@ Semaphore: struct {
     /// without one, as when the task is canceled.
     acquire: fn(self) -[Time.Wait]> Bool Never! {
         ^guard: self.count.guard_edit()
-        guard.wait(self.changed, fn(units) { units > 0 }) ?? return false
+        guard.wait(self.changed, fn(units) { units > 0 }) !! return false
         guard.value -= 1
         true
     }
@@ -207,7 +207,7 @@ Semaphore: struct {
     // Takes a unit, waiting until one is free or `expired` is set.
     priv take_unless: fn(self, expired: Shared<Bool>) -[Time.Wait]> Bool Never! {
         ^guard: self.count.guard_edit()
-        guard.wait(self.changed, fn(units) { units > 0 || Semaphore.is_set(expired) }) ?? return false
+        guard.wait(self.changed, fn(units) { units > 0 || Semaphore.is_set(expired) }) !! return false
         if guard.value <= 0 -> return false
         guard.value -= 1
         true
@@ -246,7 +246,7 @@ cpu_ns: fn() -[Time]> Int Never! {
 /// Receive from a scheduler channel: the next value, or None once the
 /// channel is closed and drained.
 recv: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? Never! {
-    value: rx.receive() ?? return None
+    value: rx.receive() !! return None
     Val(value)
 }
 
@@ -394,7 +394,7 @@ SupervisedGroup: struct {
         defer { supervised_cancel_and_join_all(self.state) }
         loop {
             if supervised_runner_count(self.state) == 0 -> break
-            finished_id: self.done_rx.receive() ?? break
+            finished_id: self.done_rx.receive() !! break
             supervised_join_by_id(self.state, finished_id)
         }
         supervised_join_remaining(self.state)
@@ -719,7 +719,7 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     task.group callers {
         first: task shared.call(fn() {})
         second: task shared.call(fn() {})
-        assert((first.join() ?? false) != (second.join() ?? false))
+        assert((first.join() !! false) != (second.join() !! false))
     }
     assert(shared.is_done())
 }
@@ -731,7 +731,7 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     task.group waiters {
         waiter: task units.acquire()
         units.release()
-        assert(waiter.join() ?? false)
+        assert(waiter.join() !! false)
     }
     assert_eq(units.value(), 0)
     units.release()
@@ -749,7 +749,7 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
             units.release()
         }
         assert(units.acquire_within(10s))
-        helper.join() ?? panic("the releasing task failed")
+        helper.join() !! panic("the releasing task failed")
     }
     assert_eq(units.value(), 0)
     units.release()
@@ -760,7 +760,7 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     mine: current_task()
     assert_eq(mine, current_task())
     other: task current_task()
-    theirs: other.join() ?? panic("identity task failed")
+    theirs: other.join() !! panic("identity task failed")
     assert(mine != theirs)
     seven: TaskID{value: 7}
     assert_eq(seven.display(), "task 7")
@@ -931,7 +931,7 @@ priv test_bump: fn(cell: Shared<Int>, delta: Int) -> Int Never! {
         time.sleep(2s)
         panic("should not reach after cancel")
     })
-    _: entered_rx.receive() ?? panic("worker never started")
+    _: entered_rx.receive() !! panic("worker never started")
     group.cancel()
     if group.wait() == {
         .Err(.Canceled) -> {}

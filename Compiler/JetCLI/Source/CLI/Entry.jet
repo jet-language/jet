@@ -611,11 +611,11 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
 // inline `package: { }` block of its stock entry. None for a loose root.
 jet_cli_root_manifest: fn(root: String) -[FS]> JetCLIManifest? Never! {
     if jet_cli_checked_file(root, JET_CLI_PACKAGE_FILE) == .Val(path) {
-        source: cli_files.read(path) ?? return None
+        source: cli_files.read(path) !! return None
         return Val(jet_cli_manifest_facts(source, path))
     }
     carrier: jet_cli_inline_carrier(root) ?? return None
-    source: cli_files.read(carrier) ?? return None
+    source: cli_files.read(carrier) !! return None
     block: jet_driver_inline_package(source)
     if !block.found -> return None
     Val(jet_cli_manifest_facts(jet_driver_inline_package_body(source, block), carrier))
@@ -639,7 +639,7 @@ jet_cli_file_manifest: fn(file: String, source: String) -[FS]> JetCLIManifest? N
 jet_cli_inline_carrier: fn(root: String) -[FS]> String? Never! {
     loop relative in JET_CLI_STOCK_ENTRIES {
         path: jet_cli_checked_file(root, relative) ?? skip
-        source: cli_files.read(path) ?? skip
+        source: cli_files.read(path) !! skip
         block: jet_driver_inline_package(source)
         if block.error == .Val(failure) -> skip
         if block.found -> return Val(path)
@@ -920,7 +920,7 @@ jet_cli_find_project_entry: fn(root_path: String, command: String, color: Bool, 
 // file of a library package whose entry won't be used (e.g. a depended
 // workspace member checked through its dependents).
 jet_cli_find_project_entry_at: fn(root_path: String, command: String, color: Bool, notices: ^[String], run_member: Bool, first_source: Bool{true}) -[FS, Env]> JetCLIEntryFound Never! {
-    root: cli_files.realpath(root_path) ?? root_path
+    root: cli_files.realpath(root_path) !! root_path
     ^package: JetCLIManifest?{None}
     if jet_cli_checked_file(root, JET_CLI_PACKAGE_FILE) != None {
         package = jet_cli_root_manifest(root)
@@ -988,7 +988,7 @@ jet_cli_command_role_file: fn(command: String) -> String? Never! {
 // override; more than one is ambiguous (E3540), listed home first.
 jet_cli_command_override: fn(root_path: String, command: String, color: Bool) -[FS, Env]> JetCLIEntryFound Never! {
     role: jet_cli_command_role_file(command) ?? return JetCLIEntryFound.Absent
-    root: cli_files.realpath(root_path) ?? root_path
+    root: cli_files.realpath(root_path) !! root_path
     ^files: [JetDriverAuthorizedSourceFile]{}
     if jet_cli_package_sources(root, ^files) == .Val(problem) {
         return JetCLIEntryFound.Refused{plan: jet_cli_fail("E2105", problem, "command resolution uses the checked package source tree", "repair the package source and run the command again", color, JET_DRIVER_EXIT_USER_ERROR)}
@@ -1153,12 +1153,12 @@ jet_cli_walk_up: fn(dir: String) -> String? Never! {
 // workspace` (an index when it is `workspace.jet` or lists members).
 jet_cli_workspace_source: fn(dir: String, color: Bool) -[FS]> JetCLIWorkspaceSource Never! {
     if jet_cli_checked_file(dir, JET_CLI_PACKAGE_FILE) == .Val(manifest_path) {
-        source: cli_files.read(manifest_path) ?? ""
+        source: cli_files.read(manifest_path) !! ""
         if jet_cli_manifest_facts(source, manifest_path).members.len() > 0 {
             return JetCLIWorkspaceSource.Index{path: manifest_path}
         }
     }
-    ^names: cli_files.listdir(dir) ?? return JetCLIWorkspaceSource.Absent
+    ^names: cli_files.listdir(dir) !! return JetCLIWorkspaceSource.Absent
     names.sort()
     ^canonical: String?{None}
     ^authorities: [String]{}
@@ -1166,7 +1166,7 @@ jet_cli_workspace_source: fn(dir: String, color: Bool) -[FS]> JetCLIWorkspaceSou
     loop name in names {
         if !name.ends_with(".jet") -> skip
         path: jet_cli_checked_file(dir, name) ?? skip
-        source: cli_files.read(path) ?? skip
+        source: cli_files.read(path) !! skip
         if {
             jet_cli_declares_workspace_module(source) -> {
                 if {
@@ -1238,7 +1238,7 @@ jet_cli_find_member_dirs: fn(root: String, raw: String) -[FS]> [String]? Never! 
     if raw == "" || raw.starts_with("/") || raw.split("/").to_list().contains("..") -> return None
     scan: jet_cli_entry_join(root, relative)
     if cli_files.is_symlink(scan) || !cli_files.is_dir(scan) -> return None
-    ^names: cli_files.listdir(scan) ?? return None
+    ^names: cli_files.listdir(scan) !! return None
     names.sort()
     ^found: [String]{}
     loop name in names {
@@ -1255,7 +1255,7 @@ jet_cli_find_member_dirs: fn(root: String, raw: String) -[FS]> [String]? Never! 
 // member's path and its `package.jet` name. Member validation failures and
 // computed expressions are not ported yet.
 jet_cli_workspace_members: fn(root: String, index_path: String, command: String, color: Bool) -[FS, Env]> JetCLIWorkspacePlan Never! {
-    source: cli_files.read(index_path) ?? return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "unreadable workspace index", color)}
+    source: cli_files.read(index_path) !! return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "unreadable workspace index", color)}
     ^refs: [JetCLIMemberRef]{}
     if {
         jet_cli_file_name(index_path) == JET_CLI_PACKAGE_FILE -> {
@@ -1284,9 +1284,9 @@ jet_cli_workspace_members: fn(root: String, index_path: String, command: String,
             return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace member outside the workspace root", color)}
         }
         directory: jet_cli_entry_join(root, path)
-        canonical: cli_files.realpath(directory) ?? return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace with a missing member", color)}
+        canonical: cli_files.realpath(directory) !! return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace with a missing member", color)}
         manifest_path: jet_cli_checked_file(canonical, JET_CLI_PACKAGE_FILE) ?? return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace member without package.jet", color)}
-        manifest: jet_cli_manifest_facts(cli_files.read(manifest_path) ?? "", manifest_path)
+        manifest: jet_cli_manifest_facts(cli_files.read(manifest_path) !! "", manifest_path)
         if seen.contains(canonical) || manifest.members.len() > 0 {
             return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace with a duplicate or nested member", color)}
         }
@@ -1399,14 +1399,14 @@ jet_cli_workspace_runnable: fn(root: String, members: [JetCLIWorkspaceMember], c
 // unless `-p <member>` picks one; otherwise the nearest package's stock entry
 // (or its command override).
 jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String?, use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIEntryFound Never! {
-    root: cli_files.realpath(cwd) ?? return JetCLIEntryFound.Absent
+    root: cli_files.realpath(cwd) !! return JetCLIEntryFound.Absent
     source: jet_cli_workspace_source(root, color)
     if source == .Failed(plan) -> return JetCLIEntryFound.Refused{plan: plan}
     if !jet_cli_workspace_present(source) {
         // A workspace lock is a checked member index: a stale one with no
         // workspace source is E1202.
         if jet_cli_checked_file(root, ".jet/lock") == .Val(lock_path) {
-            if jet_cli_looks_like_workspace_lock(cli_files.read(lock_path) ?? "") {
+            if jet_cli_looks_like_workspace_lock(cli_files.read(lock_path) !! "") {
                 return JetCLIEntryFound.Refused{plan: jet_cli_entry_not_ported(command, "project with a workspace lock", color)}
             }
         }
@@ -1459,7 +1459,7 @@ jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String
 // Their compiles load every other member through their dependency closures,
 // and a failing member's errors are reported inline before its E0626.
 jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIWorkspaceCheck Never! {
-    root: cli_files.realpath(dir) ?? return JetCLIWorkspaceCheck.Absent
+    root: cli_files.realpath(dir) !! return JetCLIWorkspaceCheck.Absent
     source: jet_cli_workspace_source(root, color)
     if source == .Failed(plan) -> return JetCLIWorkspaceCheck.Refused{plan: plan}
     ^index_path: ""
@@ -1475,15 +1475,15 @@ jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]
     ^directories: [String]{}
     loop member in members {
         member_root: jet_cli_entry_join(root, member.path)
-        directories.push(cli_files.realpath(member_root) ?? member_root)
+        directories.push(cli_files.realpath(member_root) !! member_root)
     }
     ^depended: [String]{}
     loop directory in directories {
         manifest_path: jet_cli_checked_file(directory, JET_CLI_PACKAGE_FILE) ?? skip
-        manifest: pkg_manifest_parse(manifest_path, cli_files.read(manifest_path) ?? "") ?? skip
+        manifest: pkg_manifest_parse(manifest_path, cli_files.read(manifest_path) !! "") !! skip
         loop name in manifest.dependencies.keys() {
             if manifest.dependencies[name] == .Path(path) {
-                target: cli_files.realpath(jet_cli_entry_join(directory, path)) ?? skip
+                target: cli_files.realpath(jet_cli_entry_join(directory, path)) !! skip
                 if target != directory && !depended.contains(target) -> depended.push(target)
             }
         }
@@ -1530,7 +1530,7 @@ JetCLIWorkspaceTest: enum {
 }
 
 jet_cli_workspace_fan_out_members: fn(dir: String, command: String, argv: [String], use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIWorkspaceTest Never! {
-    root: cli_files.realpath(dir) ?? return JetCLIWorkspaceTest.Absent
+    root: cli_files.realpath(dir) !! return JetCLIWorkspaceTest.Absent
     ^index_path: ""
     if jet_cli_workspace_source(root, color) == {
         .Index(path) -> index_path = path
@@ -1624,7 +1624,7 @@ jet_cli_resolve_directory_target: fn(command: String, raw: String, member_flag: 
 // so far.
 jet_cli_resolve_source_path: fn(command: String, raw: String, color: Bool, notices: [String]) -[FS, Env]> JetCLITarget Never! {
     ^written: notices
-    root: cli_files.realpath(raw) ?? raw
+    root: cli_files.realpath(raw) !! raw
     ^entry: ""
     found_entry: jet_cli_find_project_entry(root, command, color, ^written)
     if found_entry == {
@@ -1745,7 +1745,7 @@ jet_cli_missing_project_context: fn(file: String, source: String) -[FS, Env]> Di
         .Root(_) -> return None
         .Absent | .Refused(_) -> {}
     }
-    ^dir: cli_files.realpath(parent) ?? parent
+    ^dir: cli_files.realpath(parent) !! parent
     loop {
         if jet_cli_workspace_source(dir, false) == {
             .Index(_) | .Authority(_) -> return None

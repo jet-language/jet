@@ -70,7 +70,7 @@ lookup: fn(array: LabeledArray, dim: String, label: String) -> Float? {
     ^indexes: [Int]{}
     loop _i in 0..<array.dims.len() -> indexes.push(0)
     indexes[axis] = label_index
-    cell: compute.get(array.values, indexes) ?? panic("labeled lookup")
+    cell: compute.get(array.values, indexes) !! panic("labeled lookup")
     return Val(cell)
 }
 
@@ -95,7 +95,7 @@ cell: fn(array: LabeledArray, row_label: String, col_label: String) -> Float? {
     loop _i in 0..<array.dims.len() -> indexes.push(0)
     indexes[row_index] = row_label_index ?? 0
     indexes[col_index] = col_label_index ?? 0
-    value: compute.get(array.values, indexes) ?? panic("labeled cell")
+    value: compute.get(array.values, indexes) !! panic("labeled cell")
     return Val(value)
 }
 
@@ -125,11 +125,11 @@ read_chunk: fn(plan: ChunkedArray, index: Int) -> Tensor {
     loop offset < plan.chunk_size {
         position: start + offset
         if position >= plan.length -> break
-        value: compute.get(plan.source, [position]) ?? panic("chunk read")
+        value: compute.get(plan.source, [position]) !! panic("chunk read")
         values.push(value)
         offset += 1
     }
-    return compute.from_list(values) ?? panic("chunk")
+    return compute.from_list(values) !! panic("chunk")
 }
 
 map_chunk: fn(plan: ^ChunkedArray, index: Int, f: fn(Float) -[]> Float) -> Tensor {
@@ -137,18 +137,18 @@ map_chunk: fn(plan: ^ChunkedArray, index: Int, f: fn(Float) -[]> Float) -> Tenso
     chunk: read_chunk(plan, index)
     values: compute.to_list(chunk)
     ^mapped: [Float]{}
-    loop value in values -> mapped.push(f(value)?)
-    return compute.from_list(mapped) ?? panic("mapped chunk")
+    loop value in values -> mapped.push(f(value)!)
+    return compute.from_list(mapped) !! panic("mapped chunk")
 }
 
 map_all: fn(plan: ^ChunkedArray, f: fn(Float) -[]> Float) -> Tensor {
     ^mapped: [Float]{}
     loop index in 0..<chunk_count(plan) {
-        chunk: map_chunk(^plan, index, f)?
+        chunk: map_chunk(^plan, index, f)!
         values: compute.to_list(chunk)
         loop value in values -> mapped.push(value)
     }
-    return compute.from_list(mapped) ?? panic("mapped chunks")
+    return compute.from_list(mapped) !! panic("mapped chunks")
 }
 
 ppm_tokens: fn(source: String) -> [String] {
@@ -173,9 +173,9 @@ decode_ppm: fn(source: String) -> ImageArray Err! {
     if tokens.len() < 4 -> return Err("PPM header is incomplete")
     if tokens[0] != "P3" -> return Err("PPM magic must be P3")
 
-    width: tokens[1].to_int() ?? return Err("PPM width is invalid")
-    height: tokens[2].to_int() ?? return Err("PPM height is invalid")
-    max_value: tokens[3].to_int() ?? return Err("PPM maximum is invalid")
+    width: tokens[1].to_int() !! return Err("PPM width is invalid")
+    height: tokens[2].to_int() !! return Err("PPM height is invalid")
+    max_value: tokens[3].to_int() !! return Err("PPM maximum is invalid")
     if width <= 0 || height <= 0 -> return Err("PPM dimensions must be positive")
     if max_value <= 0 -> return Err("PPM maximum must be positive")
 
@@ -183,15 +183,15 @@ decode_ppm: fn(source: String) -> ImageArray Err! {
     ^values: [Float]{}
     ^index: 4
     loop index < tokens.len() {
-        sample: tokens[index].to_int() ?? return Err("PPM sample is invalid")
+        sample: tokens[index].to_int() !! return Err("PPM sample is invalid")
         if sample < 0 || sample > max_value -> return Err("PPM sample is out of range")
         values.push(Float.from_int(sample) / Float.from_int(max_value))
         index += 1
     }
     if values.len() != expected -> return Err("PPM sample count does not match dimensions")
 
-    flat: compute.from_list(values) ?? panic("PPM Tensor")
-    pixels: compute.reshape(flat, [height, width, 3]) ?? panic("PPM reshape")
+    flat: compute.from_list(values) !! panic("PPM Tensor")
+    pixels: compute.reshape(flat, [height, width, 3]) !! panic("PPM reshape")
     return Ok(
         ImageArray{
             pixels: pixels,
@@ -206,7 +206,7 @@ decode_ppm: fn(source: String) -> ImageArray Err! {
 
 resize_nearest: fn(image: ImageArray, new_width: Int, new_height: Int) -> ImageArray {
     if new_width <= 0 || new_height <= 0 -> panic("resize dimensions must be positive")
-    ^out: compute.zeros([new_height, new_width, image.channels]) ?? panic("resize allocation")
+    ^out: compute.zeros([new_height, new_width, image.channels]) !! panic("resize allocation")
     ^y: 0
     loop y < new_height {
         ^x: 0
@@ -215,8 +215,8 @@ resize_nearest: fn(image: ImageArray, new_width: Int, new_height: Int) -> ImageA
             source_x: x * image.width /% new_width
             ^channel: 0
             loop channel < image.channels {
-                value: compute.get(image.pixels, [source_y, source_x, channel]) ?? panic("resize read")
-                compute.set(^out, [y, x, channel], value) ?? panic("resize write")
+                value: compute.get(image.pixels, [source_y, source_x, channel]) !! panic("resize read")
+                compute.set(^out, [y, x, channel], value) !! panic("resize write")
                 channel += 1
             }
             x += 1
@@ -235,16 +235,16 @@ resize_nearest: fn(image: ImageArray, new_width: Int, new_height: Int) -> ImageA
 
 grayscale: fn(image: ImageArray) -> ImageArray {
     if image.channels < 3 -> panic("RGB image required")
-    ^out: compute.zeros([image.height, image.width, 1]) ?? panic("grayscale allocation")
+    ^out: compute.zeros([image.height, image.width, 1]) !! panic("grayscale allocation")
     ^y: 0
     loop y < image.height {
         ^x: 0
         loop x < image.width {
-            red: compute.get(image.pixels, [y, x, 0]) ?? panic("red read")
-            green: compute.get(image.pixels, [y, x, 1]) ?? panic("green read")
-            blue: compute.get(image.pixels, [y, x, 2]) ?? panic("blue read")
+            red: compute.get(image.pixels, [y, x, 0]) !! panic("red read")
+            green: compute.get(image.pixels, [y, x, 1]) !! panic("green read")
+            blue: compute.get(image.pixels, [y, x, 2]) !! panic("blue read")
             gray: red * 0.3 + green * 0.59 + blue * 0.11
-            compute.set(^out, [y, x, 0], gray) ?? panic("gray write")
+            compute.set(^out, [y, x, 0], gray) !! panic("gray write")
             x += 1
         }
         y += 1
@@ -273,7 +273,7 @@ encode_ppm: fn(image: ImageArray) -> String {
         loop x < image.width {
             ^samples: [String]{}
             if image.channels == 1 {
-                gray: compute.get(image.pixels, [y, x, 0]) ?? panic("gray output read")
+                gray: compute.get(image.pixels, [y, x, 0]) !! panic("gray output read")
                 sample: saturating(Int{gray * 255.0})
                 samples.push("{sample}")
                 samples.push("{sample}")
@@ -281,7 +281,7 @@ encode_ppm: fn(image: ImageArray) -> String {
             } else {
                 ^channel: 0
                 loop channel < 3 {
-                    value: compute.get(image.pixels, [y, x, channel]) ?? panic("output read")
+                    value: compute.get(image.pixels, [y, x, channel]) !! panic("output read")
                     sample: saturating(Int{value * 255.0})
                     samples.push("{sample}")
                     channel += 1

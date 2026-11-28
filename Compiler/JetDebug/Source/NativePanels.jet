@@ -96,7 +96,7 @@ native_memory_type_size: fn(name: String) -[]> Int {
 // The frame `registers` and `memory` read: the selected one; None when the
 // stop has no frame.
 native_panel_frame: fn(session: ^NativeSession) -> NativePanelFrame? NativeDebugError! {
-    frames: session.unwind() ?? return Err(err)
+    frames: session.unwind() !! return Err(err)
     if frames.len() == 0 -> return Ok(None)
     levels: native_levels(session.image, frames)
     level: if session.selected < levels.len() -> levels[session.selected] else -> levels[0]
@@ -106,7 +106,7 @@ native_panel_frame: fn(session: ^NativeSession) -> NativePanelFrame? NativeDebug
 // The machine frame `index` of the stop's task, as the editor adapter's
 // `[raw]` frames list them; None past its outermost.
 native_panel_machine: fn(session: ^NativeSession, index: Int) -> NativePanelFrame? NativeDebugError! {
-    frames: session.unwind() ?? return Err(err)
+    frames: session.unwind() !! return Err(err)
     if index < 0 || index >= frames.len() -> return Ok(None)
     Ok(Val(native_panel_level(^session, frames, index, -1)))
 }
@@ -129,7 +129,7 @@ NativePanelJet: struct {
 // The frame a place in `memory` is found in: the selected one when it runs
 // Jet code, else the nearest outward that does; None when no frame does.
 native_panel_jet_frame: fn(session: ^NativeSession) -> NativePanelJet? NativeDebugError! {
-    frames: session.unwind() ?? return Err(err)
+    frames: session.unwind() !! return Err(err)
     levels: native_levels(session.image, frames)
     from: if session.selected < levels.len() -> session.selected else -> 0
     loop index in from..<levels.len() {
@@ -383,7 +383,7 @@ native_registers_answer: fn(session: ^NativeSession, operand: String) -> NativeA
     if operand != "" && operand != "--all" {
         return Ok(NativeAnswer{text: "`registers` takes `--all` or nothing, as `registers --all`\n", refused: true})
     }
-    rows: native_registers(^session, all: operand == "--all") ?? return Err(err)
+    rows: native_registers(^session, all: operand == "--all") !! return Err(err)
     if rows.len() == 0 -> return Ok(NativeAnswer{text: "No frame to read registers in\n"})
     ^text: ""
     loop row in rows -> text = "{text}{native_register_text(row)}\n"
@@ -471,7 +471,7 @@ native_memory_ask: fn(operand: String) -> NativeMemoryAsk Never! {
     }
     ^count: -1
     if next_word < words.len() {
-        count = Int.parse(words[next_word]) ?? 0
+        count = Int.parse(words[next_word]) !! 0
         if count <= 0 {
             return native_memory_refused("`{words[next_word]}` is no count: COUNT is a positive number of values, as `memory {place} 16`")
         }
@@ -490,7 +490,7 @@ native_memory_offset: fn(place: String) -> {base: String, offset: Int} Never! {
         byte: Int{bytes[at]}
         if byte == 93 -> break
         if (byte == 43 || byte == 45) && at > 0 {
-            amount: Int.parse(place.slice(at + 1, place.len())) ?? break
+            amount: Int.parse(place.slice(at + 1, place.len())) !! break
             return {base: place.slice(0, at), offset: if byte == 45 -> -amount else -> amount}
         }
     }
@@ -563,8 +563,8 @@ native_memory_aim: fn(session: ^NativeSession, place: String, path: NativeWatchP
     if native_memory_address(base) == .Val(address) {
         return Ok(NativeMemoryAim{address: address + split.offset, heading: place, limit: -1, at: selected})
     }
-    if base.starts_with(".") -> return native_memory_section(^session, base, split.offset, selected)?
-    native_memory_place(^session, place, path)?
+    if base.starts_with(".") -> return native_memory_section(^session, base, split.offset, selected)!
+    native_memory_place(^session, place, path)!
 }
 
 // The local, field or List item WHERE of `ask` names, its offset split
@@ -615,7 +615,7 @@ native_panel_register: fn(name: String) -[]> Int? {
 // The section `name` of the program's image, `offset` bytes in: refused
 // when the image has none of that name, or two, or doesn't load it.
 native_memory_section: fn(session: ^NativeSession, name: String, offset: Int, at: NativePanelFrame?) -> NativeMemoryAim NativeDebugError! {
-    elf: native_image_bytes(native_image_of(session)) ?? return Err(err)
+    elf: native_image_bytes(native_image_of(session)) !! return Err(err)
     ^named: [NativeImageSection]{}
     loop section in native_image_sections(elf) {
         if section.name == name -> named.push(section)
@@ -729,7 +729,7 @@ native_memory_read: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: Nati
     if ask.refusal != "" {
         return Ok(NativeMemoryRead{aim: native_memory_answered("{native_memory_refusal(ask.refusal)}\n"), view: None, after: ""})
     }
-    aim: native_memory_aim(^session, ask.place, path) ?? return Err(err)
+    aim: native_memory_aim(^session, ask.place, path) !! return Err(err)
     if aim.answer != "" -> return Ok(NativeMemoryRead{aim: aim, view: None, after: ""})
     asked: if ask.count > 0 -> ask.count else -> NATIVE_MEMORY_DEFAULT.div_euclid(ask.size)
     ^values: asked
@@ -758,7 +758,7 @@ native_memory_read: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: Nati
 // An answer stops at a section's end, and at NATIVE_MEMORY_SHOWN bytes,
 // and says where.
 native_memory_answer: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: NativeWatchPath) -> NativeAnswer NativeDebugError! {
-    read: native_memory_read(^session, ask, path) ?? return Err(err)
+    read: native_memory_read(^session, ask, path) !! return Err(err)
     if read.aim.answer != "" {
         return Ok(NativeAnswer{text: read.aim.answer, refused: read.aim.refused})
     }
@@ -848,7 +848,7 @@ native_memory_byte_rows: fn(session: ^NativeSession, view: NativeMemoryView) -> 
             }
         }
         labels: native_memory_row_labels(session, view, address, view.address + end)
-        body: if mapped -> "{native_listing_pad(hex.join(" "), 49)}{String.from_bytes(shown) ?? ""}" else -> "{hex.join(" ")}  (not mapped)"
+        body: if mapped -> "{native_listing_pad(hex.join(" "), 49)}{String.from_bytes(shown) !! ""}" else -> "{hex.join(" ")}  (not mapped)"
         text = if labels == "" -> "{text}{x64_hex(address)}  {body}\n" else -> "{text}{x64_hex(address)}  {body}  {labels}\n"
         start = end
     }
@@ -977,7 +977,7 @@ native_gdb_word: fn(command: String) -[]> String? {
                 count = count * 10 + code - 48
                 skip
             }
-            text: String.from_bytes([U8]{byte}) ?? ""
+            text: String.from_bytes([U8]{byte}) !! ""
             if text == {
                 "b" | "h" | "w" | "g" -> { unit = text }
                 else -> { letter = text }

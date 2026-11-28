@@ -256,7 +256,7 @@ ssl_encrypt_buf: fn<R: RNG>(t: ^ssldefs.SSLTransform, rec: ^ssldefs.SSLRecord, b
             ^plain: ssldefs.ssl_bytes_of(buf, data, rec.data_len)
             ^sealed: [U8]{}
             if t.cipher_enc.in_place() == {
-                .Val(c) -> sealed = layer.cipher_auth_encrypt_ext(^c, ssldefs.ssl_bytes_of(iv, 0, t.ivlen), add_data, plain, t.taglen) ?? return Err(.Cipher(err))
+                .Val(c) -> sealed = layer.cipher_auth_encrypt_ext(^c, ssldefs.ssl_bytes_of(iv, 0, t.ivlen), add_data, plain, t.taglen) !! return Err(.Cipher(err))
                 None -> return Err(.InternalError)
             }
             ssldefs.ssl_wipe(^plain)
@@ -285,7 +285,7 @@ ssl_encrypt_buf: fn<R: RNG>(t: ^ssldefs.SSLTransform, rec: ^ssldefs.SSLRecord, b
             ^plain: ssldefs.ssl_bytes_of(buf, data, rec.data_len)
             ^enc: [U8]{}
             if t.cipher_enc.in_place() == {
-                .Val(c) -> enc = layer.cipher_crypt(^c, ssldefs.ssl_bytes_of(t.iv_enc, 0, t.ivlen), plain) ?? return Err(.Cipher(err))
+                .Val(c) -> enc = layer.cipher_crypt(^c, ssldefs.ssl_bytes_of(t.iv_enc, 0, t.ivlen), plain) !! return Err(.Cipher(err))
                 None -> return Err(.InternalError)
             }
             ssldefs.ssl_wipe(^plain)
@@ -390,7 +390,7 @@ ssl_decrypt_buf: fn(t: ^ssldefs.SSLTransform, rec: ^ssldefs.SSLRecord, buf: ^[U8
             enc: ssldefs.ssl_bytes_of(buf, data, rec.data_len)
             ^dec: [U8]{}
             if t.cipher_dec.in_place() == {
-                .Val(c) -> dec = layer.cipher_crypt(^c, ssldefs.ssl_bytes_of(t.iv_dec, 0, t.ivlen), enc) ?? return Err(.Cipher(err))
+                .Val(c) -> dec = layer.cipher_crypt(^c, ssldefs.ssl_bytes_of(t.iv_dec, 0, t.ivlen), enc) !! return Err(.Cipher(err))
                 None -> return Err(.InternalError)
             }
             if dec.len() != rec.data_len -> return Err(.InternalError)
@@ -627,8 +627,8 @@ ssl_get_remaining_payload_in_datagram: fn(ssl: ssldefs.SSLContext) -> Int ssldef
     // Never write datagrams larger than MFL + record expansion (RFC 6066 4).
     if max_len <= ssl.out_left -> return 0
     max_len -= ssl.out_left
-    ^remaining: ssl_get_remaining_space_in_datagram(ssl) ?? return Err(err)
-    expansion: ssl_get_record_expansion(ssl) ?? return Err(err)
+    ^remaining: ssl_get_remaining_space_in_datagram(ssl) !! return Err(err)
+    expansion: ssl_get_record_expansion(ssl) !! return Err(err)
     if remaining <= expansion -> return 0
     remaining -= expansion
     if remaining >= max_len -> remaining = max_len
@@ -684,15 +684,15 @@ ssl_fetch_input: fn<R: RNG>(ssl: ^ssldefs.SSLContext, nb_want: Int, rng: ^R) ssl
             ssl_set_timer(^ssl, 0)
             if ssl.state != ssldefs.SSL_HANDSHAKE_OVER {
                 if !ssl_double_retransmit_timeout(^ssl) -> return Err(.Timeout)
-                ssl_resend(^ssl, ^rng) ?? return Err(err)
+                ssl_resend(^ssl, ^rng) !! return Err(err)
                 return Err(.WantRead)
             } else if ssl.conf.endpoint == ssldefs.SSL_IS_SERVER && ssl.renego_status == ssldefs.SSL_RENEGOTIATION_PENDING {
-                ssltls.ssl_resend_hello_request(^ssl, ^rng) ?? return Err(err)
+                ssltls.ssl_resend_hello_request(^ssl, ^rng) !! return Err(err)
                 return Err(.WantRead)
             }
             return Err(.Timeout)
         }
-        got: ssl_bio_recv(^ssl, ssl.in_hdr, ssldefs.SSL_IN_BUFFER_LEN - ssl.in_hdr) ?? return Err(err)
+        got: ssl_bio_recv(^ssl, ssl.in_hdr, ssldefs.SSL_IN_BUFFER_LEN - ssl.in_hdr) !! return Err(err)
         if got == 0 -> return Err(.ConnEOF)
         ssl.in_left = got
         return
@@ -700,7 +700,7 @@ ssl_fetch_input: fn<R: RNG>(ssl: ^ssldefs.SSLContext, nb_want: Int, rng: ^R) ssl
     loop ssl.in_left < nb_want {
         len: nb_want - ssl.in_left
         if ssl_check_timer(ssl) -> return Err(.Timeout)
-        got: ssl_bio_recv(^ssl, ssl.in_hdr + ssl.in_left, len) ?? return Err(err)
+        got: ssl_bio_recv(^ssl, ssl.in_hdr + ssl.in_left, len) !! return Err(err)
         if got == 0 -> return Err(.ConnEOF)
         if got > len -> return Err(.InternalError)
         ssl.in_left += got
@@ -714,7 +714,7 @@ ssl_flush_output: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
         return
     }
     loop ssl.out_left > 0 {
-        sent: ssl_bio_send(^ssl, ssl.out_hdr - ssl.out_left, ssl.out_left) ?? return Err(err)
+        sent: ssl_bio_send(^ssl, ssl.out_hdr - ssl.out_left, ssl.out_left) !! return Err(err)
         if sent <= 0 {
             return
         }
@@ -754,7 +754,7 @@ ssl_swap_epochs: fn(ssl: ^ssldefs.SSLContext) Never! {
 
 /// mbedtls_ssl_resend.
 ssl_resend: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    ssl_flight_transmit(^ssl, ^rng)?
+    ssl_flight_transmit(^ssl, ^rng)!
 }
 
 /// Transmit or retransmit the current flight, fragmenting handshake
@@ -777,11 +777,11 @@ ssl_flight_transmit: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLEr
         // Swap epochs before sending Finished, not after the CCS, in case
         // the write returns WantRead; before copying, as it moves out_msg.
         if is_finished && ssl.handshake.cur_msg_p == 12 -> ssl_swap_epochs(^ssl)
-        max_frag_len: ssl_get_remaining_payload_in_datagram(ssl) ?? return Err(err)
+        max_frag_len: ssl_get_remaining_payload_in_datagram(ssl) !! return Err(err)
         // A CCS is copied as is; handshake messages may be fragmented.
         if cur_type == ssldefs.SSL_MSG_CHANGE_CIPHER_SPEC {
             if max_frag_len == 0 {
-                ssl_flush_output(^ssl) ?? return Err(err)
+                ssl_flush_output(^ssl) !! return Err(err)
                 skip
             }
             ssldefs.ssl_copy_into(^ssl.out_buf, ssl.out_msg, ssl.handshake.flight[ci].p, 0, cur_len)
@@ -795,7 +795,7 @@ ssl_flight_transmit: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLEr
             rem_len: hs_len - frag_off
             if max_frag_len < 12 || (max_frag_len == 12 && hs_len != 0) {
                 if is_finished -> ssl_swap_epochs(^ssl)
-                ssl_flush_output(^ssl) ?? return Err(err)
+                ssl_flush_output(^ssl) !! return Err(err)
                 skip
             }
             max_hs_frag_len: max_frag_len - 12
@@ -820,9 +820,9 @@ ssl_flight_transmit: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLEr
                 ssl.handshake.cur_msg_p = 0
             }
         }
-        ssl_write_record(^ssl, force_flush, ^rng) ?? return Err(err)
+        ssl_write_record(^ssl, force_flush, ^rng) !! return Err(err)
     }
-    ssl_flush_output(^ssl) ?? return Err(err)
+    ssl_flush_output(^ssl) !! return Err(err)
     if ssl_is_handshake_over(ssl) -> ssl.handshake.retransmit_state = ssldefs.SSL_RETRANS_FINISHED else {
         ssl.handshake.retransmit_state = ssldefs.SSL_RETRANS_WAITING
         ssl_set_timer(^ssl, ssl.handshake.retransmit_timeout)
@@ -912,13 +912,13 @@ ssl_write_handshake_msg_ext: fn<R: RNG>(ssl: ^ssldefs.SSLContext, update_checksu
         }
     }
     if ssl_is_dtls(ssl) && !is_hello_request -> ssl_flight_append(^ssl) else {
-        ssl_write_record(^ssl, force_flush, ^rng) ?? return Err(err)
+        ssl_write_record(^ssl, force_flush, ^rng) !! return Err(err)
     }
 }
 
 /// mbedtls_ssl_write_handshake_msg.
 ssl_write_handshake_msg: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    ssl_write_handshake_msg_ext(^ssl, true, true, ^rng) ?? return Err(err)
+    ssl_write_handshake_msg_ext(^ssl, true, true, ^rng) !! return Err(err)
 }
 
 /// Finish a message begun with ssl_start_handshake_msg whose body is
@@ -926,7 +926,7 @@ ssl_write_handshake_msg: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.S
 /// added it to the transcript.
 ssl_finish_handshake_msg: fn<R: RNG>(ssl: ^ssldefs.SSLContext, msg_len: Int, rng: ^R) ssldefs.SSLError! {
     ssl.out_msglen = msg_len + 4
-    ssl_write_handshake_msg_ext(^ssl, false, false, ^rng) ?? return Err(err)
+    ssl_write_handshake_msg_ext(^ssl, false, false, ^rng) !! return Err(err)
 }
 
 // ---------------------------------------------------------------------------
@@ -960,7 +960,7 @@ ssl_write_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, force_flush: Bool, rng: ^
             data_len: ssl.out_msglen,
             cid_len: 0,
         }
-        ssl_encrypt_buf(^ssl.tpool[ssl.transform_out], ^rec, ^ssl.out_buf, ^rng) ?? return Err(err)
+        ssl_encrypt_buf(^ssl.tpool[ssl.transform_out], ^rec, ^ssl.out_buf, ^rng) !! return Err(err)
         if rec.data_offset != 0 -> return Err(.InternalError)
         // The record content type and CID encrypt_buf set.
         ssl.out_msgtype = rec.rtype
@@ -972,7 +972,7 @@ ssl_write_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, force_flush: Bool, rng: ^
     protected_record_size: len + ssl_out_hdr_len(ssl)
     // DTLS: the record must fit the room left in the datagram.
     if ssl_is_dtls(ssl) {
-        room: ssl_get_remaining_space_in_datagram(ssl) ?? return Err(err)
+        room: ssl_get_remaining_space_in_datagram(ssl) !! return Err(err)
         if protected_record_size > room -> return Err(.InternalError)
     }
     ssl.out_buf[ssl.out_hdr] = ssldefs.ssl_byte(ssl.out_msgtype)
@@ -989,10 +989,10 @@ ssl_write_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, force_flush: Bool, rng: ^
     // The loop runs to its end when the counter wraps.
     if i == ep -> return Err(.CounterWrapping)
     if ssl_is_dtls(ssl) && !flush {
-        remaining: ssl_get_remaining_payload_in_datagram(ssl) ?? return Err(err)
+        remaining: ssl_get_remaining_payload_in_datagram(ssl) !! return Err(err)
         if remaining == 0 -> flush = true
     }
-    if flush -> ssl_flush_output(^ssl) ?? return Err(err)
+    if flush -> ssl_flush_output(^ssl) !! return Err(err)
 }
 
 // ---------------------------------------------------------------------------
@@ -1229,7 +1229,7 @@ ssl_prepare_handshake_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssld
             // Resend only on the last message of the peer's previous
             // flight; no server resends HelloVerifyRequest.
             if recv_msg_seq == ssl.handshake.in_flight_start_seq - 1 && hs_type != ssldefs.SSL_HS_HELLO_VERIFY_REQUEST {
-                ssl_resend(^ssl, ^rng) ?? return Err(err)
+                ssl_resend(^ssl, ^rng) !! return Err(err)
             }
             return Err(.ContinueProcessing)
         }
@@ -1251,12 +1251,12 @@ ssl_prepare_handshake_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssld
     if in_hsfraglen < ssl.in_hslen {
         ssl.in_hdr = payload_end
         ssl.in_msglen = 0
-        ssl_set_in_hsfraglen(^ssl, in_hsfraglen) ?? return Err(.CorruptionDetected)
+        ssl_set_in_hsfraglen(^ssl, in_hsfraglen) !! return Err(.CorruptionDetected)
         ssl_update_in_pointers(^ssl)
         return Err(.ContinueProcessing)
     }
     ssl.in_msglen = in_hsfraglen
-    ssl_set_in_hsfraglen(^ssl, 0) ?? return Err(.CorruptionDetected)
+    ssl_set_in_hsfraglen(^ssl, 0) !! return Err(.CorruptionDetected)
     ssl.in_hdr = reassembled_record_start
     ssl_update_in_pointers(^ssl)
     // The reassembled record's length; more handshake messages may follow
@@ -1376,7 +1376,7 @@ ssl_check_dtls_clihlo_cookie: fn(conf: ssldefs.SSLConfig, cli_id: [U8], inb: [U8
     if conf.f_cookie_write == {
         .Val(cb) -> {
             write: cb.call
-            written = write(cli_id) ?? return Err(.InternalError)
+            written = write(cli_id) !! return Err(.InternalError)
         }
         None -> return Err(.InternalError)
     }
@@ -1409,11 +1409,11 @@ ssl_handle_possible_reconnect: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
         .Val(id) -> { cli_id = id.copy() }
         None -> {}
     }
-    olen: ssl_check_dtls_clihlo_cookie(ssl.conf, cli_id, ssl.in_buf, ssl.in_left, ^ssl.out_buf, ssldefs.SSL_OUT_CONTENT_LEN) ?? return Err(err)
+    olen: ssl_check_dtls_clihlo_cookie(ssl.conf, cli_id, ssl.in_buf, ssl.in_left, ^ssl.out_buf, ssldefs.SSL_OUT_CONTENT_LEN) !! return Err(err)
     if olen > 0 {
         // A send error is not checked: a permanent one shows later, and a
         // passing one may not recur.
-        if ssl_bio_send(^ssl, 0, olen)? == {
+        if ssl_bio_send(^ssl, 0, olen)! == {
             else -> {}
         }
         return
@@ -1487,7 +1487,7 @@ ssl_parse_record_header: fn(ssl: ssldefs.SSLContext, buf: [U8], off: Int, len: I
 ssl_check_client_reconnect: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
     rec_epoch: ssldefs.ssl_get_u16(ssl.in_buf, ssl.in_ctr)
     if rec_epoch == 0 && ssl.conf.endpoint == ssldefs.SSL_IS_SERVER && ssl_is_handshake_over(ssl) && ssl.in_msgtype == ssldefs.SSL_MSG_HANDSHAKE && ssl.in_left > 13 && ssldefs.ssl_u8(ssl.in_buf, 13) == ssldefs.SSL_HS_CLIENT_HELLO {
-        return ssl_handle_possible_reconnect(^ssl)?
+        return ssl_handle_possible_reconnect(^ssl)!
     }
 }
 
@@ -1558,7 +1558,7 @@ ssl_read_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, update_hs_digest: Bool, rn
         return
     }
     loop {
-        ssl_consume_current_message(^ssl) ?? return Err(err)
+        ssl_consume_current_message(^ssl) !! return Err(err)
         if !ssl_record_is_in_progress(ssl) {
             // Buffered messages are looked at when the datagram is done.
             ^dtls_have_buffered: false
@@ -1581,7 +1581,7 @@ ssl_read_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, update_hs_digest: Bool, rn
             .Err(e) -> {
                 if e == {
                     // A future message is buffered.
-                    .EarlyMessage -> ssl_buffer_message(^ssl) ?? return Err(err)
+                    .EarlyMessage -> ssl_buffer_message(^ssl) !! return Err(err)
                     .NonFatal | .ContinueProcessing -> {}
                     .CryptoInProgress | .FeatureUnavailable | .BadInputData | .InvalidMac | .InvalidRecord | .ConnEOF | .DecodeError | .NoRNG | .NoClientCertificate | .UnsupportedExtension | .NoApplicationProtocol | .PrivateKeyRequired | .CAChainRequired | .UnexpectedMessage | .FatalAlertMessage | .UnrecognizedName | .PeerCloseNotify | .BadCertificate | .ReceivedNewSessionTicket | .CannotReadEarlyData | .ReceivedEarlyData | .CannotWriteEarlyData | .CacheEntryNotFound | .AllocFailed | .HwAccelFailed | .HwAccelFallthrough | .BadProtocolVersion | .HandshakeFailure | .SessionTicketExpired | .PKTypeMismatch | .UnknownIdentity | .InternalError | .CounterWrapping | .WaitingServerHelloRenego | .HelloVerifyRequired | .BufferTooSmall | .WantRead | .WantWrite | .Timeout | .ClientReconnect | .UnexpectedRecord | .IllegalParameter | .AsyncInProgress | .UnexpectedCID | .VersionMismatch | .BadConfig | .CertificateVerificationWithoutHostname | .CorruptionDetected | .GenericError | .RandomFailed | .Cipher(_) | .PK(_) | .X509(_) | .ECP(_) | .DHM(_) | .Mpi(_) | .Callback(_) -> return Err(e)
                 }
@@ -1808,10 +1808,10 @@ ssl_get_next_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLEr
     dtls: ssl_is_dtls(ssl)
     // A buffered record of a now current epoch is loaded, after which
     // fetch_input has nothing to do.
-    ssl_load_buffered_record(^ssl) ?? return Err(err)
+    ssl_load_buffered_record(^ssl) !! return Err(err)
     // Room for the header with no CID: 5 bytes for TLS, 13 for DTLS.
     hdr_len: ssl_in_hdr_len(ssl)
-    ssl_fetch_input(^ssl, hdr_len, ^rng) ?? return Err(err)
+    ssl_fetch_input(^ssl, hdr_len, ^rng) !! return Err(err)
     ^rec: ssldefs.SSLRecord{}
     if ssl_parse_record_header(ssl, ssl.in_buf, ssl.in_hdr, ssl.in_left, ^rec) == {
         .Err(e) -> {
@@ -1840,7 +1840,7 @@ ssl_get_next_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLEr
                 ssl.in_iv = ssl.in_len + 2
                 ssl.in_msg = ssl.in_iv
                 ssl.in_msglen = rec.data_len
-                ssl_check_client_reconnect(^ssl) ?? return Err(err)
+                ssl_check_client_reconnect(^ssl) !! return Err(err)
                 // Skip the record, not the datagram.
                 ssl.next_record_offset = rec.buf_len
             } else {
@@ -1856,7 +1856,7 @@ ssl_get_next_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLEr
         // Where the next record of the datagram starts.
         ssl.next_record_offset = rec.buf_len
     } else {
-        ssl_fetch_input(^ssl, rec.buf_len, ^rng) ?? return Err(err)
+        ssl_fetch_input(^ssl, rec.buf_len, ^rng) !! return Err(err)
         ssl.in_left = 0
     }
     if ssl_prepare_record_content(^ssl, ^rec) == {
@@ -1870,14 +1870,14 @@ ssl_get_next_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLEr
                 // A bad MAC on Finished probably means the handshake went
                 // wrong (a wrong PSK, a downgrade): it is fatal.
                 if ssl.state == ssldefs.SSL_CLIENT_FINISHED || ssl.state == ssldefs.SSL_SERVER_FINISHED {
-                    if ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, ssldefs.SSL_ALERT_MSG_BAD_RECORD_MAC, ^rng)? == {
+                    if ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, ssldefs.SSL_ALERT_MSG_BAD_RECORD_MAC, ^rng)! == {
                         else -> {}
                     }
                     return Err(e)
                 }
                 if ssl.conf.badmac_limit != 0 {
                     badmac_seen: ssl_get_badmac_seen(ssl) + 1
-                    ssl_set_badmac_seen(^ssl, badmac_seen) ?? return Err(.CorruptionDetected)
+                    ssl_set_badmac_seen(^ssl, badmac_seen) !! return Err(.CorruptionDetected)
                     if badmac_seen >= ssl.conf.badmac_limit -> return Err(.InvalidMac)
                 }
                 // Drop the whole datagram.
@@ -1886,7 +1886,7 @@ ssl_get_next_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLEr
                 return Err(.ContinueProcessing)
             }
             if !dtls && bad_mac {
-                if ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, ssldefs.SSL_ALERT_MSG_BAD_RECORD_MAC, ^rng)? == {
+                if ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, ssldefs.SSL_ALERT_MSG_BAD_RECORD_MAC, ^rng)! == {
                     else -> {}
                 }
             }
@@ -1914,7 +1914,7 @@ ssl_handle_message_type: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.S
         return Err(.UnexpectedMessage)
     }
     if ssl.in_msgtype == ssldefs.SSL_MSG_HANDSHAKE {
-        ssl_prepare_handshake_record(^ssl, ^rng) ?? return Err(err)
+        ssl_prepare_handshake_record(^ssl, ^rng) !! return Err(err)
     }
     if ssl.in_msgtype == ssldefs.SSL_MSG_CHANGE_CIPHER_SPEC {
         if ssl.in_msglen != 1 -> return Err(.InvalidRecord)
@@ -1958,19 +1958,19 @@ ssl_handle_message_type: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.S
 
 /// mbedtls_ssl_send_fatal_handshake_failure.
 ssl_send_fatal_handshake_failure: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, ssldefs.SSL_ALERT_MSG_HANDSHAKE_FAILURE, ^rng)?
+    ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, ssldefs.SSL_ALERT_MSG_HANDSHAKE_FAILURE, ^rng)!
 }
 
 /// Send an alert; pending output is flushed first, and the alert is then
 /// not sent (mbedtls_ssl_send_alert_message).
 ssl_send_alert_message: fn<R: RNG>(ssl: ^ssldefs.SSLContext, level: Int, message: Int, rng: ^R) ssldefs.SSLError! {
     if !ssl.has_conf -> return Err(.BadInputData)
-    if ssl.out_left != 0 -> return ssl_flush_output(^ssl)?
+    if ssl.out_left != 0 -> return ssl_flush_output(^ssl)!
     ssl.out_msgtype = ssldefs.SSL_MSG_ALERT
     ssl.out_msglen = 2
     ssl.out_buf[ssl.out_msg] = ssldefs.ssl_byte(level)
     ssl.out_buf[ssl.out_msg + 1] = ssldefs.ssl_byte(message)
-    ssl_write_record(^ssl, true, ^rng)?
+    ssl_write_record(^ssl, true, ^rng)!
 }
 
 /// Write a ChangeCipherSpec and move to the next state
@@ -1980,16 +1980,16 @@ ssl_write_change_cipher_spec: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssld
     ssl.out_msglen = 1
     ssl.out_buf[ssl.out_msg] = U8{1}
     ssl_handshake_increment_state(^ssl)
-    ssl_write_handshake_msg(^ssl, ^rng)?
+    ssl_write_handshake_msg(^ssl, ^rng)!
 }
 
 /// Read the peer's ChangeCipherSpec and switch inbound records to the
 /// negotiated transform and session (mbedtls_ssl_parse_change_cipher_spec).
 ssl_parse_change_cipher_spec: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
-    ssl_read_record(^ssl, true, ^rng) ?? return Err(err)
+    ssl_read_record(^ssl, true, ^rng) !! return Err(err)
     // handle_message_type checked the length and content.
     if ssl.in_msgtype != ssldefs.SSL_MSG_CHANGE_CIPHER_SPEC {
-        if ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, ssldefs.SSL_ALERT_MSG_UNEXPECTED_MESSAGE, ^rng)? == {
+        if ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_FATAL, ssldefs.SSL_ALERT_MSG_UNEXPECTED_MESSAGE, ^rng)! == {
             else -> {}
         }
         return Err(.UnexpectedMessage)
@@ -2012,7 +2012,7 @@ ssl_check_record_in: fn(ssl: ^ssldefs.SSLContext, buf: [U8], buflen: Int) ssldef
     // There is no use for checking TLS records.
     if !ssl_is_dtls(ssl) -> return Err(.FeatureUnavailable)
     ^rec: ssldefs.SSLRecord{}
-    ssl_parse_record_header(ssl, buf, 0, buflen, ^rec) ?? return Err(err)
+    ssl_parse_record_header(ssl, buf, 0, buflen, ^rec) !! return Err(err)
     if ssl.transform_in >= 0 {
         ^scratch: ssldefs.ssl_bytes_of(buf, 0, buflen)
         if ssl_decrypt_buf(^ssl.tpool[ssl.transform_in], ^rec, ^scratch) == {
@@ -2067,7 +2067,7 @@ ssl_check_ctr_renegotiate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs
     if in_ctr_cmp <= 0 && out_ctr_cmp <= 0 {
         return
     }
-    ssltls.ssl_renegotiate(^ssl, ^rng)?
+    ssltls.ssl_renegotiate(^ssl, ^rng)!
 }
 
 // Whether the handshake message read is a TLS 1.3 NewSessionTicket
@@ -2111,7 +2111,7 @@ ssl_tls12_handle_hs_message_post_handshake: fn<R: RNG>(ssl: ^ssldefs.SSLContext,
     }
     refuse: ssl.conf.disable_renegotiation == ssldefs.SSL_RENEGOTIATION_DISABLED || (ssl.secure_renegotiation == ssldefs.SSL_LEGACY_RENEGOTIATION && ssl.conf.allow_legacy_renegotiation == ssldefs.SSL_LEGACY_NO_RENEGOTIATION)
     if refuse {
-        ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_WARNING, ssldefs.SSL_ALERT_MSG_NO_RENEGOTIATION, ^rng) ?? return Err(err)
+        ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_WARNING, ssldefs.SSL_ALERT_MSG_NO_RENEGOTIATION, ^rng) !! return Err(err)
         return
     }
     // A DTLS client must know the renegotiation is the server's.
@@ -2134,10 +2134,10 @@ ssl_tls12_handle_hs_message_post_handshake: fn<R: RNG>(ssl: ^ssldefs.SSLContext,
 // ssl_handle_hs_message_post_handshake, by protocol version.
 ssl_handle_hs_message_post_handshake: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     if ssl.tls_version == ssldefs.SSL_VERSION_TLS1_3 {
-        return ssl_tls13_handle_hs_message_post_handshake(^ssl)?
+        return ssl_tls13_handle_hs_message_post_handshake(^ssl)!
     }
     if ssl.tls_version <= ssldefs.SSL_VERSION_TLS1_2 {
-        return ssl_tls12_handle_hs_message_post_handshake(^ssl, ^rng)?
+        return ssl_tls12_handle_hs_message_post_handshake(^ssl, ^rng)!
     }
     Err(.InternalError)
 }
@@ -2164,9 +2164,9 @@ ssl_read_application_data: fn(ssl: ^ssldefs.SSLContext, buf: ^[U8], len: Int) ->
 ssl_read: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: ^[U8], len: Int, rng: ^R) -> Int ssldefs.SSLError! {
     if !ssl.has_conf -> return Err(.BadInputData)
     if ssl_is_dtls(ssl) {
-        ssl_flush_output(^ssl) ?? return Err(err)
+        ssl_flush_output(^ssl) !! return Err(err)
         if ssl.has_handshake && ssl.handshake.retransmit_state == ssldefs.SSL_RETRANS_SENDING {
-            ssl_flight_transmit(^ssl, ^rng) ?? return Err(err)
+            ssl_flight_transmit(^ssl, ^rng) !! return Err(err)
         }
     }
     // A renegotiation, or the handshake, runs first; a client that meets
@@ -2221,7 +2221,7 @@ ssl_read: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: ^[U8], len: Int, rng: ^R) ->
             // Whether or not a renegotiation it starts completes, the next
             // pass reads on: a new record, the application data met, or the
             // message held back while waiting for the ServerHello.
-            ssl_handle_hs_message_post_handshake(^ssl, ^rng) ?? return Err(err)
+            ssl_handle_hs_message_post_handshake(^ssl, ^rng) !! return Err(err)
             skip
         }
         if ssl.renego_status == ssldefs.SSL_RENEGOTIATION_PENDING && ssl.conf.renego_max_records >= 0 {
@@ -2239,7 +2239,7 @@ ssl_read: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: ^[U8], len: Int, rng: ^R) ->
         // A DTLS server that asked for a renegotiation and got data asks
         // again, after in_offt is set so WantWrite does not come back here.
         if ssl_is_dtls(ssl) && ssl.conf.endpoint == ssldefs.SSL_IS_SERVER && ssl.renego_status == ssldefs.SSL_RENEGOTIATION_PENDING {
-            ssltls.ssl_resend_hello_request(^ssl, ^rng) ?? return Err(err)
+            ssltls.ssl_resend_hello_request(^ssl, ^rng) !! return Err(err)
         }
     }
     ssl_read_application_data(^ssl, ^buf, len)
@@ -2250,17 +2250,17 @@ ssl_read: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: ^[U8], len: Int, rng: ^R) ->
 // a longer buffer; DTLS fails it. After WantWrite the pending record is
 // flushed, and the caller repeats the call with the same data.
 ssl_write_real: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: [U8], len0: Int, rng: ^R) -> Int ssldefs.SSLError! {
-    max_len: ssltls.ssl_get_max_out_record_payload(ssl) ?? return Err(err)
+    max_len: ssltls.ssl_get_max_out_record_payload(ssl) !! return Err(err)
     ^len: len0
     if len > max_len {
         if ssl_is_dtls(ssl) -> return Err(.BadInputData)
         len = max_len
     }
-    if ssl.out_left != 0 -> ssl_flush_output(^ssl) ?? return Err(err) else {
+    if ssl.out_left != 0 -> ssl_flush_output(^ssl) !! return Err(err) else {
         ssl.out_msglen = len
         ssl.out_msgtype = ssldefs.SSL_MSG_APPLICATION_DATA
         if len > 0 -> ssldefs.ssl_copy_into(^ssl.out_buf, ssl.out_msg, buf, 0, len)
-        ssl_write_record(^ssl, true, ^rng) ?? return Err(err)
+        ssl_write_record(^ssl, true, ^rng) !! return Err(err)
     }
     len
 }
@@ -2270,16 +2270,16 @@ ssl_write_real: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: [U8], len0: Int, rng: 
 /// be sent (RFC 5246 6.2.1).
 ssl_write: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: [U8], len: Int, rng: ^R) -> Int ssldefs.SSLError! {
     if !ssl.has_conf -> return Err(.BadInputData)
-    ssl_check_ctr_renegotiate(^ssl, ^rng) ?? return Err(err)
-    if ssl.state != ssldefs.SSL_HANDSHAKE_OVER -> ssltls.ssl_handshake(^ssl, ^rng) ?? return Err(err)
-    ssl_write_real(^ssl, buf, len, ^rng)?
+    ssl_check_ctr_renegotiate(^ssl, ^rng) !! return Err(err)
+    if ssl.state != ssldefs.SSL_HANDSHAKE_OVER -> ssltls.ssl_handshake(^ssl, ^rng) !! return Err(err)
+    ssl_write_real(^ssl, buf, len, ^rng)!
 }
 
 /// Tell the peer the connection is closing (mbedtls_ssl_close_notify).
 ssl_close_notify: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     if !ssl.has_conf -> return Err(.BadInputData)
     if ssl_is_handshake_over(ssl) {
-        ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_WARNING, ssldefs.SSL_ALERT_MSG_CLOSE_NOTIFY, ^rng) ?? return Err(err)
+        ssl_send_alert_message(^ssl, ssldefs.SSL_ALERT_LEVEL_WARNING, ssldefs.SSL_ALERT_MSG_CLOSE_NOTIFY, ^rng) !! return Err(err)
     }
 }
 

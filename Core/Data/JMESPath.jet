@@ -124,15 +124,15 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
         if is_ident_start(b) {
             i += 1
             loop i < n && is_ident_cont(Int{bytes[i]}) -> i += 1
-            text: String.from_bytes(bytes[start..<i]) ?? return Err(jerr(.Syntax, start, "invalid UTF-8 in identifier"))
+            text: String.from_bytes(bytes[start..<i]) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in identifier"))
             out.push(Token{kind: T_IDENT, text: text, num: 0, offset: start})
             skip
         }
         if is_digit(b) || (b == 45 && i + 1 < n && is_digit(Int{bytes[i + 1]})) {
             i += 1
             loop i < n && is_digit(Int{bytes[i]}) -> i += 1
-            text: String.from_bytes(bytes[start..<i]) ?? return Err(jerr(.Syntax, start, "invalid number"))
-            val: Int.parse(text) ?? return Err(jerr(.Syntax, start, "invalid integer literal `{text}`"))
+            text: String.from_bytes(bytes[start..<i]) !! return Err(jerr(.Syntax, start, "invalid number"))
+            val: Int.parse(text) !! return Err(jerr(.Syntax, start, "invalid integer literal `{text}`"))
             out.push(Token{kind: T_NUMBER, text: text, num: val, offset: start})
             skip
         }
@@ -154,9 +154,9 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
             if i > n || (Int{bytes[i - 1]}) != 34 {
                 return Err(jerr(.Syntax, start, "unterminated quoted identifier"))
             }
-            raw_json: String.from_bytes(bytes[start..<i]) ?? return Err(jerr(.Syntax, start, "invalid UTF-8 in quoted identifier"))
-            parsed: json.parse(raw_json) ?? return Err(jerr(.Syntax, start, "invalid escape in quoted identifier"))
-            decoded: parsed.decode<String>() ?? return Err(jerr(.Syntax, start, "quoted identifier must be a string"))
+            raw_json: String.from_bytes(bytes[start..<i]) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in quoted identifier"))
+            parsed: json.parse(raw_json) !! return Err(jerr(.Syntax, start, "invalid escape in quoted identifier"))
+            decoded: parsed.decode<String>() !! return Err(jerr(.Syntax, start, "quoted identifier must be a string"))
             out.push(Token{kind: T_QUOTED_IDENT, text: decoded, num: 0, offset: start})
             skip
         }
@@ -188,7 +188,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 i += 1
             }
             if !closed -> return Err(jerr(.Syntax, start, "unterminated raw string literal"))
-            text: String.from_bytes(buf) ?? return Err(jerr(.Syntax, start, "invalid UTF-8 in raw string literal"))
+            text: String.from_bytes(buf) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in raw string literal"))
             out.push(Token{kind: T_RAW_STRING, text: text, num: 0, offset: start})
             skip
         }
@@ -213,7 +213,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 i += 1
             }
             if !closed -> return Err(jerr(.Syntax, start, "unterminated JSON literal"))
-            text: String.from_bytes(buf) ?? return Err(jerr(.Syntax, start, "invalid UTF-8 in JSON literal"))
+            text: String.from_bytes(buf) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in JSON literal"))
             out.push(Token{kind: T_LITERAL, text: text, num: 0, offset: start})
             skip
         }
@@ -440,13 +440,13 @@ priv parse_projection_rhs: fn(p: ^Parser, stop_bp: Int) -> Int JMESPathError! {
     if !is_projection_rhs_start(k) -> return Ok(p.push_node(ExprNode.Current))
     ^rhs: if k == T_DOT -> {
         _: p.advance()
-        parse_after_dot(p) ?? return Err(err)
+        parse_after_dot(p) !! return Err(err)
     } else -> {
         cur: p.push_node(ExprNode.Current)
-        parse_bracket_postfix(p, cur) ?? return Err(err)
+        parse_bracket_postfix(p, cur) !! return Err(err)
     }
     loop lbp(p.peek().kind) > stop_bp {
-        rhs = parse_led(p, rhs) ?? return Err(err)
+        rhs = parse_led(p, rhs) !! return Err(err)
     }
     Ok(rhs)
 }
@@ -461,7 +461,7 @@ priv parse_after_dot: fn(p: ^Parser) -> Int JMESPathError! {
         _: p.advance()
         cur: p.push_node(ExprNode.Current)
         wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
-        rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+        rhs: parse_projection_rhs(p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
     }
     if t.kind == T_LBRACKET {
@@ -474,13 +474,13 @@ priv parse_after_dot: fn(p: ^Parser) -> Int JMESPathError! {
 }
 
 priv parse_multiselect_list: fn(p: ^Parser) -> Int JMESPathError! {
-    _: p.expect(T_LBRACKET, "`[`") ?? return Err(err)
+    _: p.expect(T_LBRACKET, "`[`") !! return Err(err)
     if p.peek().kind == T_RBRACKET {
         return Err(jerr(.Syntax, p.peek().offset, "multiselect list cannot be empty"))
     }
     ^items: [Int]{}
     loop {
-        item: parse_expr(p, 0) ?? return Err(err)
+        item: parse_expr(p, 0) !! return Err(err)
         items.push(item)
         if p.peek().kind == T_COMMA {
             _: p.advance()
@@ -488,12 +488,12 @@ priv parse_multiselect_list: fn(p: ^Parser) -> Int JMESPathError! {
         }
         break
     }
-    _: p.expect(T_RBRACKET, "`]`") ?? return Err(err)
+    _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
     Ok(p.push_node(ExprNode.MultiList{items: items}))
 }
 
 priv parse_multiselect_hash: fn(p: ^Parser) -> Int JMESPathError! {
-    _: p.expect(T_LBRACE, "`{{`") ?? return Err(err)
+    _: p.expect(T_LBRACE, "`{{`") !! return Err(err)
     if p.peek().kind == T_RBRACE {
         return Err(jerr(.Syntax, p.peek().offset, "multiselect hash cannot be empty"))
     }
@@ -504,8 +504,8 @@ priv parse_multiselect_hash: fn(p: ^Parser) -> Int JMESPathError! {
             return Err(jerr(.Syntax, kt.offset, "expected key identifier in multiselect hash"))
         }
         _: p.advance()
-        _: p.expect(T_COLON, "`:`") ?? return Err(err)
-        val_expr: parse_expr(p, 0) ?? return Err(err)
+        _: p.expect(T_COLON, "`:`") !! return Err(err)
+        val_expr: parse_expr(p, 0) !! return Err(err)
         pairs.push(HashPair{key: kt.text, expr: val_expr})
         if p.peek().kind == T_COMMA {
             _: p.advance()
@@ -513,7 +513,7 @@ priv parse_multiselect_hash: fn(p: ^Parser) -> Int JMESPathError! {
         }
         break
     }
-    _: p.expect(T_RBRACE, "`}}`") ?? return Err(err)
+    _: p.expect(T_RBRACE, "`}}`") !! return Err(err)
     Ok(p.push_node(ExprNode.MultiHash{pairs: pairs}))
 }
 
@@ -532,7 +532,7 @@ priv parse_slice_body: fn(p: ^Parser, first_num: Int?) -> Int JMESPathError! {
             step = Val(sv)
         }
     }
-    _: p.expect(T_RBRACKET, "`]`") ?? return Err(err)
+    _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
     Ok(p.push_node(ExprNode.Slice{start: first_num, stop: stop, step: step}))
 }
 
@@ -541,43 +541,43 @@ priv parse_bracket_postfix: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
     if t.kind == T_FLATTEN {
         _: p.advance()
         flat: p.push_node(ExprNode.Flatten{left: left})
-        rhs: parse_projection_rhs(p, 9) ?? return Err(err)
+        rhs: parse_projection_rhs(p, 9) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: flat, right: rhs}))
     }
     if t.kind == T_FILTER {
         _: p.advance()
-        cond: parse_expr(p, 0) ?? return Err(err)
-        _: p.expect(T_RBRACKET, "`]`") ?? return Err(err)
+        cond: parse_expr(p, 0) !! return Err(err)
+        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
         filt: p.push_node(ExprNode.Filter{left: left, cond: cond})
-        rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+        rhs: parse_projection_rhs(p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: filt, right: rhs}))
     }
-    _: p.expect(T_LBRACKET, "`[`") ?? return Err(err)
+    _: p.expect(T_LBRACKET, "`[`") !! return Err(err)
     nxt: p.peek()
     if nxt.kind == T_STAR {
         _: p.advance()
-        _: p.expect(T_RBRACKET, "`]`") ?? return Err(err)
+        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
         wild: p.push_node(ExprNode.ListWildcard{left: left})
-        rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+        rhs: parse_projection_rhs(p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
     }
     if nxt.kind == T_COLON {
         _: p.advance()
-        sl: parse_slice_body(p, None) ?? return Err(err)
+        sl: parse_slice_body(p, None) !! return Err(err)
         sub: p.push_node(ExprNode.Sub{left: left, right: sl})
-        rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+        rhs: parse_projection_rhs(p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
     }
     if nxt.kind == T_NUMBER {
         num: p.advance().num
         if p.peek().kind == T_COLON {
             _: p.advance()
-            sl: parse_slice_body(p, Val(num)) ?? return Err(err)
+            sl: parse_slice_body(p, Val(num)) !! return Err(err)
             sub: p.push_node(ExprNode.Sub{left: left, right: sl})
-            rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+            rhs: parse_projection_rhs(p, 10) !! return Err(err)
             return Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
         }
-        _: p.expect(T_RBRACKET, "`]`") ?? return Err(err)
+        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
         return Ok(p.push_node(ExprNode.IndexExpr{left: left, index: num}))
     }
     Err(jerr(.Syntax, nxt.offset, "expected index, slice, or `*` inside `[...]`"))
@@ -592,7 +592,7 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
             ^args: [Int]{}
             if p.peek().kind != T_RPAREN {
                 loop {
-                    arg: parse_expr(p, 0) ?? return Err(err)
+                    arg: parse_expr(p, 0) !! return Err(err)
                     args.push(arg)
                     if p.peek().kind == T_COMMA {
                         _: p.advance()
@@ -601,7 +601,7 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
                     break
                 }
             }
-            _: p.expect(T_RPAREN, "`)`") ?? return Err(err)
+            _: p.expect(T_RPAREN, "`)`") !! return Err(err)
             return Ok(p.push_node(ExprNode.FuncCall{name: t.text, args: args, offset: t.offset}))
         }
         return Ok(p.push_node(ExprNode.Field{name: t.text}))
@@ -616,7 +616,7 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
     }
     if t.kind == T_LITERAL {
         _: p.advance()
-        parsed: json.parse(t.text) ?? return Err(jerr(.Syntax, t.offset, "invalid JSON literal: {err.reason}"))
+        parsed: json.parse(t.text) !! return Err(jerr(.Syntax, t.offset, "invalid JSON literal: {err.reason}"))
         return Ok(p.push_node(ExprNode.Literal{value: parsed}))
     }
     if t.kind == T_CURRENT {
@@ -627,23 +627,23 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
         _: p.advance()
         cur: p.push_node(ExprNode.Current)
         wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
-        rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+        rhs: parse_projection_rhs(p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
     }
     if t.kind == T_NOT {
         _: p.advance()
-        inner: parse_expr(p, 40) ?? return Err(err)
+        inner: parse_expr(p, 40) !! return Err(err)
         return Ok(p.push_node(ExprNode.Not{inner: inner}))
     }
     if t.kind == T_EXPREF {
         _: p.advance()
-        inner: parse_expr(p, 1) ?? return Err(err)
+        inner: parse_expr(p, 1) !! return Err(err)
         return Ok(p.push_node(ExprNode.ExpRef{inner: inner}))
     }
     if t.kind == T_LPAREN {
         _: p.advance()
-        inner: parse_expr(p, 0) ?? return Err(err)
-        _: p.expect(T_RPAREN, "`)`") ?? return Err(err)
+        inner: parse_expr(p, 0) !! return Err(err)
+        _: p.expect(T_RPAREN, "`)`") !! return Err(err)
         return Ok(inner)
     }
     if t.kind == T_LBRACE {
@@ -653,16 +653,16 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
         _: p.advance()
         cur: p.push_node(ExprNode.Current)
         flat: p.push_node(ExprNode.Flatten{left: cur})
-        rhs: parse_projection_rhs(p, 9) ?? return Err(err)
+        rhs: parse_projection_rhs(p, 9) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: flat, right: rhs}))
     }
     if t.kind == T_FILTER {
         _: p.advance()
-        cond: parse_expr(p, 0) ?? return Err(err)
-        _: p.expect(T_RBRACKET, "`]`") ?? return Err(err)
+        cond: parse_expr(p, 0) !! return Err(err)
+        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
         cur: p.push_node(ExprNode.Current)
         filt: p.push_node(ExprNode.Filter{left: cur, cond: cond})
-        rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+        rhs: parse_projection_rhs(p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: filt, right: rhs}))
     }
     if t.kind == T_LBRACKET {
@@ -675,14 +675,14 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
             _: p.advance()
             cur: p.push_node(ExprNode.Current)
             wild: p.push_node(ExprNode.ListWildcard{left: cur})
-            rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+            rhs: parse_projection_rhs(p, 10) !! return Err(err)
             return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
         }
         if n1 == T_COLON {
             _: p.advance()
             _: p.advance()
-            sl: parse_slice_body(p, None) ?? return Err(err)
-            rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+            sl: parse_slice_body(p, None) !! return Err(err)
+            rhs: parse_projection_rhs(p, 10) !! return Err(err)
             return Ok(p.push_node(ExprNode.Project{left: sl, right: rhs}))
         }
         if n1 == T_NUMBER && n2 == T_RBRACKET {
@@ -695,8 +695,8 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
             _: p.advance()
             num: p.advance().num
             _: p.advance()
-            sl: parse_slice_body(p, Val(num)) ?? return Err(err)
-            rhs: parse_projection_rhs(p, 10) ?? return Err(err)
+            sl: parse_slice_body(p, Val(num)) !! return Err(err)
+            rhs: parse_projection_rhs(p, 10) !! return Err(err)
             return Ok(p.push_node(ExprNode.Project{left: sl, right: rhs}))
         }
         return parse_multiselect_list(p)
@@ -708,7 +708,7 @@ priv parse_led: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
     t: p.peek()
     if t.kind == T_DOT {
         _: p.advance()
-        right: parse_after_dot(p) ?? return Err(err)
+        right: parse_after_dot(p) !! return Err(err)
         return Ok(p.push_node(ExprNode.Sub{left: left, right: right}))
     }
     if t.kind == T_LBRACKET || t.kind == T_FLATTEN || t.kind == T_FILTER {
@@ -716,41 +716,41 @@ priv parse_led: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
     }
     if t.kind == T_PIPE {
         _: p.advance()
-        right: parse_expr(p, 1) ?? return Err(err)
+        right: parse_expr(p, 1) !! return Err(err)
         return Ok(p.push_node(ExprNode.Pipe{left: left, right: right}))
     }
     if t.kind == T_OR {
         _: p.advance()
-        right: parse_expr(p, 2) ?? return Err(err)
+        right: parse_expr(p, 2) !! return Err(err)
         return Ok(p.push_node(ExprNode.Or{left: left, right: right}))
     }
     if t.kind == T_AND {
         _: p.advance()
-        right: parse_expr(p, 3) ?? return Err(err)
+        right: parse_expr(p, 3) !! return Err(err)
         return Ok(p.push_node(ExprNode.And{left: left, right: right}))
     }
     if t.kind == T_EQ || t.kind == T_NE || t.kind == T_LT || t.kind == T_LE || t.kind == T_GT || t.kind == T_GE {
         op: p.advance().kind
-        right: parse_expr(p, 5) ?? return Err(err)
+        right: parse_expr(p, 5) !! return Err(err)
         return Ok(p.push_node(ExprNode.Compare{op: op, left: left, right: right}))
     }
     Err(jerr(.Syntax, t.offset, "unexpected operator `{t.text}`"))
 }
 
 priv parse_expr: fn(p: ^Parser, min_bp: Int) -> Int JMESPathError! {
-    ^left: parse_nud(p) ?? return Err(err)
+    ^left: parse_nud(p) !! return Err(err)
     loop lbp(p.peek().kind) > min_bp {
-        left = parse_led(p, left) ?? return Err(err)
+        left = parse_led(p, left) !! return Err(err)
     }
     Ok(left)
 }
 
 /// Compiles a JMESPath expression string into a reusable `JMESPathExpr`.
 compile: fn(expression: String) -> JMESPathExpr JMESPathError! {
-    toks: lex_jmespath(expression) ?? return Err(err)
+    toks: lex_jmespath(expression) !! return Err(err)
     if toks.len() <= 1 -> return Err(jerr(.Syntax, 0, "empty JMESPath expression"))
     ^p: Parser{toks: toks, pos: 0, nodes: [ExprNode]{}}
-    root: parse_expr(p, 0) ?? return Err(err)
+    root: parse_expr(p, 0) !! return Err(err)
     if p.peek().kind != T_EOF {
         return Err(jerr(.Syntax, p.peek().offset, "unexpected trailing token `{p.peek().text}`"))
     }
@@ -759,7 +759,7 @@ compile: fn(expression: String) -> JMESPathExpr JMESPathError! {
 
 /// Compiles and evaluates `expression` against `data`.
 search: fn(expression: String, data: Dyn) -> Dyn JMESPathError! {
-    compiled: compile(expression) ?? return Err(err)
+    compiled: compile(expression) !! return Err(err)
     compiled.search(data)
 }
 
@@ -942,7 +942,7 @@ priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn) -> Dyn JMESPathError! 
         .Literal(value) -> Ok(value.copy())
         .Index(index) -> Ok(eval_index(data, index))
         .IndexExpr(left, index) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             Ok(eval_index(lv, index))
         }
         .Slice(start, stop, step) -> {
@@ -950,17 +950,17 @@ priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn) -> Dyn JMESPathError! 
             Ok(Dyn.Null)
         }
         .Sub(left, right) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             if lv == .Null -> return Ok(Dyn.Null)
             eval_node(nodes, right, lv)
         }
         .ListWildcard(left) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             if lv == .Array(_) -> return Ok(lv)
             Ok(Dyn.Null)
         }
         .ObjectWildcard(left) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             if lv == .Object(entries) {
                 ^vals: [Dyn]{}
                 loop entry in entries -> vals.push(entry.value.copy())
@@ -969,7 +969,7 @@ priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn) -> Dyn JMESPathError! 
             Ok(Dyn.Null)
         }
         .Flatten(left) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             if lv == .Array(items) {
                 ^flat: [Dyn]{}
                 loop item in items {
@@ -984,11 +984,11 @@ priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn) -> Dyn JMESPathError! 
             Ok(Dyn.Null)
         }
         .Filter(left, cond) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             if lv == .Array(items) {
                 ^kept: [Dyn]{}
                 loop item in items {
-                    cv: eval_node(nodes, cond, item) ?? return Err(err)
+                    cv: eval_node(nodes, cond, item) !! return Err(err)
                     if is_truthy(cv) -> kept.push(item.copy())
                 }
                 return Ok(Dyn.Array(kept))
@@ -996,11 +996,11 @@ priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn) -> Dyn JMESPathError! 
             Ok(Dyn.Null)
         }
         .Project(left, right) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             if lv == .Array(items) {
                 ^out: [Dyn]{}
                 loop item in items {
-                    rv: eval_node(nodes, right, item) ?? return Err(err)
+                    rv: eval_node(nodes, right, item) !! return Err(err)
                     if rv != .Null -> out.push(rv)
                 }
                 return Ok(Dyn.Array(out))
@@ -1008,26 +1008,26 @@ priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn) -> Dyn JMESPathError! 
             Ok(Dyn.Null)
         }
         .Pipe(left, right) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             eval_node(nodes, right, lv)
         }
         .Or(left, right) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             if is_truthy(lv) -> return Ok(lv)
             eval_node(nodes, right, data)
         }
         .And(left, right) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
             if !is_truthy(lv) -> return Ok(lv)
             eval_node(nodes, right, data)
         }
         .Not(inner) -> {
-            v: eval_node(nodes, inner, data) ?? return Err(err)
+            v: eval_node(nodes, inner, data) !! return Err(err)
             Ok(Dyn.Bool(!is_truthy(v)))
         }
         .Compare(op, left, right) -> {
-            lv: eval_node(nodes, left, data) ?? return Err(err)
-            rv: eval_node(nodes, right, data) ?? return Err(err)
+            lv: eval_node(nodes, left, data) !! return Err(err)
+            rv: eval_node(nodes, right, data) !! return Err(err)
             if op == T_EQ -> return Ok(Dyn.Bool(dyn_equal(lv, rv)))
             if op == T_NE -> return Ok(Dyn.Bool(!dyn_equal(lv, rv)))
             fa: as_float(lv) ?? return Ok(Dyn.Null)
@@ -1043,7 +1043,7 @@ priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn) -> Dyn JMESPathError! 
         .MultiList(items) -> {
             ^out: [Dyn]{}
             loop item in items {
-                v: eval_node(nodes, item, data) ?? return Err(err)
+                v: eval_node(nodes, item, data) !! return Err(err)
                 out.push(v)
             }
             Ok(Dyn.Array(out))
@@ -1051,7 +1051,7 @@ priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn) -> Dyn JMESPathError! 
         .MultiHash(pairs) -> {
             ^entries: [{key: String, value: Dyn}]{}
             loop pair in pairs {
-                v: eval_node(nodes, pair.expr, data) ?? return Err(err)
+                v: eval_node(nodes, pair.expr, data) !! return Err(err)
                 entries.push({key: pair.key.copy(), value: v})
             }
             Ok(Dyn.Object(entries))
@@ -1109,7 +1109,7 @@ priv scalar_chars: fn(s: String) -> [String] Never! {
         b: (Int{bytes[i]})
         w: if b < 128 -> 1 else if b < 224 -> 2 else if b < 240 -> 3 else -> 4
         end: if i + w <= bytes.len() -> i + w else -> bytes.len()
-        out.push(String.from_bytes(bytes[i..<end]) ?? "")
+        out.push(String.from_bytes(bytes[i..<end]) !! "")
         i = end
     }
     out
@@ -1117,40 +1117,40 @@ priv scalar_chars: fn(s: String) -> [String] Never! {
 
 priv compare_homog: fn(a: Dyn, b: Dyn, expect_num: Bool, name: String, offset: Int) -> Int JMESPathError! {
     if expect_num {
-        fa: expect_number_val(a, name, offset) ?? return Err(err)
-        fb: expect_number_val(b, name, offset) ?? return Err(err)
+        fa: expect_number_val(a, name, offset) !! return Err(err)
+        fb: expect_number_val(b, name, offset) !! return Err(err)
         return Ok(if fa < fb -> -1 else if fa > fb -> 1 else -> 0)
     }
-    sa: expect_string_val(a, name, offset) ?? return Err(err)
-    sb: expect_string_val(b, name, offset) ?? return Err(err)
+    sa: expect_string_val(a, name, offset) !! return Err(err)
+    sb: expect_string_val(b, name, offset) !! return Err(err)
     Ok(if str_less(sa, sb) -> -1 else if sa == sb -> 0 else -> 1)
 }
 
 priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, data: Dyn) -> Dyn JMESPathError! {
     // 1. abs(number)
     if name == "abs" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
-        f: expect_number_val(v, name, offset) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
+        f: expect_number_val(v, name, offset) !! return Err(err)
         return Ok(number_dyn(if f < 0.0 -> -f else -> f))
     }
     // 2. avg(array[number])
     if name == "avg" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
-        items: expect_array_val(v, name, offset) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
+        items: expect_array_val(v, name, offset) !! return Err(err)
         if items.len() == 0 -> return Ok(Dyn.Null)
         ^total: 0.0
         loop item in items {
-            total += expect_number_val(item, name, offset) ?? return Err(err)
+            total += expect_number_val(item, name, offset) !! return Err(err)
         }
         return Ok(number_dyn(total / (Float{items.len()})))
     }
     // 3. contains(subject, search)
     if name == "contains" {
-        check_arity(name, args, 2, offset) ?? return Err(err)
-        subj: eval_node(nodes, args[0], data) ?? return Err(err)
-        needle: eval_node(nodes, args[1], data) ?? return Err(err)
+        check_arity(name, args, 2, offset) !! return Err(err)
+        subj: eval_node(nodes, args[0], data) !! return Err(err)
+        needle: eval_node(nodes, args[1], data) !! return Err(err)
         if subj == .Text(s) {
             if needle == .Text(sub) -> return Ok(Dyn.Bool(s.contains(sub)))
             return Ok(Dyn.Bool(false))
@@ -1165,48 +1165,48 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
     }
     // 4. ceil(number)
     if name == "ceil" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
-        f: expect_number_val(v, name, offset) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
+        f: expect_number_val(v, name, offset) !! return Err(err)
         return Ok(number_dyn(math.ceil(f)))
     }
     // 5. ends_with(subject, suffix)
     if name == "ends_with" {
-        check_arity(name, args, 2, offset) ?? return Err(err)
-        s: expect_string_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
-        suf: expect_string_val(eval_node(nodes, args[1], data) ?? return Err(err), name, offset) ?? return Err(err)
+        check_arity(name, args, 2, offset) !! return Err(err)
+        s: expect_string_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
+        suf: expect_string_val(eval_node(nodes, args[1], data) !! return Err(err), name, offset) !! return Err(err)
         return Ok(Dyn.Bool(s.ends_with(suf)))
     }
     // 6. floor(number)
     if name == "floor" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
-        f: expect_number_val(v, name, offset) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
+        f: expect_number_val(v, name, offset) !! return Err(err)
         return Ok(number_dyn(math.floor(f)))
     }
     // 7. join(glue, list)
     if name == "join" {
-        check_arity(name, args, 2, offset) ?? return Err(err)
-        glue: expect_string_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
-        items: expect_array_val(eval_node(nodes, args[1], data) ?? return Err(err), name, offset) ?? return Err(err)
+        check_arity(name, args, 2, offset) !! return Err(err)
+        glue: expect_string_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[1], data) !! return Err(err), name, offset) !! return Err(err)
         ^parts: [String]{}
         loop item in items {
-            parts.push(expect_string_val(item, name, offset) ?? return Err(err))
+            parts.push(expect_string_val(item, name, offset) !! return Err(err))
         }
         return Ok(Dyn.Text(parts.join(glue)))
     }
     // 8. keys(object)
     if name == "keys" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        entries: expect_object_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        entries: expect_object_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
         ^out: [Dyn]{}
         loop entry in entries -> out.push(Dyn.Text(entry.key.copy()))
         return Ok(Dyn.Array(out))
     }
     // 9. length(subject)
     if name == "length" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
         if v == {
             .Text(s) -> return Ok(Dyn.Int(scalar_chars(s).len()))
             .Array(items) -> return Ok(Dyn.Int(items.len()))
@@ -1218,19 +1218,19 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
     }
     // 10. map(&expr, elements)
     if name == "map" {
-        check_arity(name, args, 2, offset) ?? return Err(err)
-        inner: expect_expref(nodes, args[0], name, offset) ?? return Err(err)
-        items: expect_array_val(eval_node(nodes, args[1], data) ?? return Err(err), name, offset) ?? return Err(err)
+        check_arity(name, args, 2, offset) !! return Err(err)
+        inner: expect_expref(nodes, args[0], name, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[1], data) !! return Err(err), name, offset) !! return Err(err)
         ^out: [Dyn]{}
         loop item in items {
-            out.push(eval_node(nodes, inner, item) ?? return Err(err))
+            out.push(eval_node(nodes, inner, item) !! return Err(err))
         }
         return Ok(Dyn.Array(out))
     }
     // 11. max(collection) & 14. min(collection)
     if name == "max" || name == "min" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        items: expect_array_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
         if items.len() == 0 -> return Ok(Dyn.Null)
         first_is_num: is_number(items[0])
         if !first_is_num && !is_text(items[0]) {
@@ -1238,7 +1238,7 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
         }
         ^best: items[0].copy()
         loop i in 1..<items.len() {
-            cmp: compare_homog(items[i], best, first_is_num, name, offset) ?? return Err(err)
+            cmp: compare_homog(items[i], best, first_is_num, name, offset) !! return Err(err)
             if (name == "max" && cmp > 0) || (name == "min" && cmp < 0) {
                 best = items[i].copy()
             }
@@ -1247,19 +1247,19 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
     }
     // 12. max_by(elements, &expr) & 15. min_by(elements, &expr)
     if name == "max_by" || name == "min_by" {
-        check_arity(name, args, 2, offset) ?? return Err(err)
-        items: expect_array_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
-        inner: expect_expref(nodes, args[1], name, offset) ?? return Err(err)
+        check_arity(name, args, 2, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
+        inner: expect_expref(nodes, args[1], name, offset) !! return Err(err)
         if items.len() == 0 -> return Ok(Dyn.Null)
         ^best_item: items[0].copy()
-        ^best_key: eval_node(nodes, inner, items[0]) ?? return Err(err)
+        ^best_key: eval_node(nodes, inner, items[0]) !! return Err(err)
         first_is_num: is_number(best_key)
         if !first_is_num && !is_text(best_key) {
             return Err(jerr(.InvalidType, offset, "`{name}` key expression must produce a number or string"))
         }
         loop i in 1..<items.len() {
-            key_i: eval_node(nodes, inner, items[i]) ?? return Err(err)
-            cmp: compare_homog(key_i, best_key, first_is_num, name, offset) ?? return Err(err)
+            key_i: eval_node(nodes, inner, items[i]) !! return Err(err)
+            cmp: compare_homog(key_i, best_key, first_is_num, name, offset) !! return Err(err)
             if (name == "max_by" && cmp > 0) || (name == "min_by" && cmp < 0) {
                 best_key = key_i
                 best_item = items[i].copy()
@@ -1269,10 +1269,10 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
     }
     // 13. merge(*objects)
     if name == "merge" {
-        check_min_arity(name, args, 1, offset) ?? return Err(err)
+        check_min_arity(name, args, 1, offset) !! return Err(err)
         ^out: [{key: String, value: Dyn}]{}
         loop arg in args {
-            entries: expect_object_val(eval_node(nodes, arg, data) ?? return Err(err), name, offset) ?? return Err(err)
+            entries: expect_object_val(eval_node(nodes, arg, data) !! return Err(err), name, offset) !! return Err(err)
             loop entry in entries {
                 ^replaced: false
                 loop j in 0..<out.len() {
@@ -1289,17 +1289,17 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
     }
     // 16. not_null(*args)
     if name == "not_null" {
-        check_min_arity(name, args, 1, offset) ?? return Err(err)
+        check_min_arity(name, args, 1, offset) !! return Err(err)
         loop arg in args {
-            v: eval_node(nodes, arg, data) ?? return Err(err)
+            v: eval_node(nodes, arg, data) !! return Err(err)
             if v != .Null -> return Ok(v)
         }
         return Ok(Dyn.Null)
     }
     // 17. reverse(argument)
     if name == "reverse" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
         if v == .Text(s) {
             chars: scalar_chars(s)
             ^rev: [String]{}
@@ -1323,8 +1323,8 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
     }
     // 18. sort(list)
     if name == "sort" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        items: expect_array_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
         if items.len() == 0 -> return Ok(Dyn.Array([Dyn]{}))
         first_is_num: is_number(items[0])
         if !first_is_num && !is_text(items[0]) {
@@ -1333,11 +1333,11 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
         ^sorted: [Dyn]{}
         loop item in items {
             // Validate every element's type and stable-insert.
-            _: compare_homog(item, items[0], first_is_num, name, offset) ?? return Err(err)
+            _: compare_homog(item, items[0], first_is_num, name, offset) !! return Err(err)
             sorted.push(item.copy())
             ^j: sorted.len() - 1
             loop j > 0 {
-                cmp: compare_homog(sorted[j], sorted[j - 1], first_is_num, name, offset) ?? return Err(err)
+                cmp: compare_homog(sorted[j], sorted[j - 1], first_is_num, name, offset) !! return Err(err)
                 if cmp < 0 {
                     tmp: sorted[j - 1].copy()
                     sorted[j - 1] = sorted[j].copy()
@@ -1350,13 +1350,13 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
     }
     // 19. sort_by(elements, &expr)
     if name == "sort_by" {
-        check_arity(name, args, 2, offset) ?? return Err(err)
-        items: expect_array_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
-        inner: expect_expref(nodes, args[1], name, offset) ?? return Err(err)
+        check_arity(name, args, 2, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
+        inner: expect_expref(nodes, args[1], name, offset) !! return Err(err)
         if items.len() == 0 -> return Ok(Dyn.Array([Dyn]{}))
         ^keys: [Dyn]{}
         loop item in items {
-            keys.push(eval_node(nodes, inner, item) ?? return Err(err))
+            keys.push(eval_node(nodes, inner, item) !! return Err(err))
         }
         first_is_num: is_number(keys[0])
         if !first_is_num && !is_text(keys[0]) {
@@ -1365,12 +1365,12 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
         ^sorted_items: [Dyn]{}
         ^sorted_keys: [Dyn]{}
         loop i in 0..<items.len() {
-            _: compare_homog(keys[i], keys[0], first_is_num, name, offset) ?? return Err(err)
+            _: compare_homog(keys[i], keys[0], first_is_num, name, offset) !! return Err(err)
             sorted_items.push(items[i].copy())
             sorted_keys.push(keys[i].copy())
             ^j: sorted_items.len() - 1
             loop j > 0 {
-                cmp: compare_homog(sorted_keys[j], sorted_keys[j - 1], first_is_num, name, offset) ?? return Err(err)
+                cmp: compare_homog(sorted_keys[j], sorted_keys[j - 1], first_is_num, name, offset) !! return Err(err)
                 if cmp < 0 {
                     tk: sorted_keys[j - 1].copy()
                     sorted_keys[j - 1] = sorted_keys[j].copy()
@@ -1386,40 +1386,40 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
     }
     // 20. starts_with(subject, prefix)
     if name == "starts_with" {
-        check_arity(name, args, 2, offset) ?? return Err(err)
-        s: expect_string_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
-        pre: expect_string_val(eval_node(nodes, args[1], data) ?? return Err(err), name, offset) ?? return Err(err)
+        check_arity(name, args, 2, offset) !! return Err(err)
+        s: expect_string_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
+        pre: expect_string_val(eval_node(nodes, args[1], data) !! return Err(err), name, offset) !! return Err(err)
         return Ok(Dyn.Bool(s.starts_with(pre)))
     }
     // 21. sum(list)
     if name == "sum" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        items: expect_array_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
         ^total: 0.0
         loop item in items {
-            total += expect_number_val(item, name, offset) ?? return Err(err)
+            total += expect_number_val(item, name, offset) !! return Err(err)
         }
         return Ok(number_dyn(total))
     }
     // 22. to_array(arg)
     if name == "to_array" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
         if v == .Array(_) -> return Ok(v)
         return Ok(Dyn.Array([Dyn]{v}))
     }
     // 23. to_string(arg)
     if name == "to_string" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
         if v == .Text(_) -> return Ok(v)
-        encoded: json.to_string(v) ?? return Err(jerr(.InvalidValue, offset, "cannot convert value to string"))
+        encoded: json.to_string(v) !! return Err(jerr(.InvalidValue, offset, "cannot convert value to string"))
         return Ok(Dyn.Text(encoded))
     }
     // 24. to_number(arg)
     if name == "to_number" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
         if is_number(v) -> return Ok(v)
         if v == .Text(s) {
             if Int.parse(s) == .Ok(n) -> return Ok(Dyn.Int(n))
@@ -1432,14 +1432,14 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
     }
     // 25. type(subject)
     if name == "type" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        v: eval_node(nodes, args[0], data) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data) !! return Err(err)
         return Ok(Dyn.Text(dyn_type_name(v)))
     }
     // 26. values(object)
     if name == "values" {
-        check_arity(name, args, 1, offset) ?? return Err(err)
-        entries: expect_object_val(eval_node(nodes, args[0], data) ?? return Err(err), name, offset) ?? return Err(err)
+        check_arity(name, args, 1, offset) !! return Err(err)
+        entries: expect_object_val(eval_node(nodes, args[0], data) !! return Err(err), name, offset) !! return Err(err)
         ^out: [Dyn]{}
         loop entry in entries -> out.push(entry.value.copy())
         return Ok(Dyn.Array(out))
@@ -1450,9 +1450,9 @@ priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, da
 // --- Compliance Tests (Expressions + All 26 Standard Built-in Functions) ---
 
 priv qjson: fn(expr: String, doc_json: String) -> String {
-    doc: json.parse(doc_json) ?? panic("bad test JSON")
-    res: search(expr, doc) ?? panic("query `{expr}` failed: {err}")
-    json.to_string(res) ?? panic("encode failed")
+    doc: json.parse(doc_json) !! panic("bad test JSON")
+    res: search(expr, doc) !! panic("query `{expr}` failed: {err}")
+    json.to_string(res) !! panic("encode failed")
 }
 
 #Test("JMESPath basic selectors, indexing, slicing, projections, filters, and pipes") {
@@ -1554,7 +1554,7 @@ priv qjson: fn(expr: String, doc_json: String) -> String {
 }
 
 #Test("JMESPath reports typed syntax, arity, type, value, and unknown-function errors") {
-    doc: json.parse("{{\"a\":1}}") ?? panic("doc")
+    doc: json.parse("{{\"a\":1}}") !! panic("doc")
     if compile("") == .Err(e) -> assert_eq(e.kind, JMESPathErrorKind.Syntax) else -> panic("empty must fail")
     if compile("[::0]") == .Err(e) -> assert_eq(e.kind, JMESPathErrorKind.InvalidValue) else -> panic("step 0 must fail")
     if search("nope(@)", doc) == .Err(e) -> assert_eq(e.kind, JMESPathErrorKind.UnknownFunction) else -> panic("unknown fn must fail")

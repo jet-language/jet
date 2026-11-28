@@ -75,7 +75,7 @@ kit_steps_loop_values: fn(step: KitStep, context: KitStepCtx, state: KitStepStat
         directory: kit_steps_work_path(words[2], context.env, context.work, context.scratch, state.built) ?? return Err("loop directory escapes work")
         sorted: words[words.len() - 3] == "sorted"
         end: if sorted -> words.len() - 3 else -> words.len() - 2
-        ^paths: kit_steps_entries(directory, words.slice(2, end)) ?? return Err("{err}")
+        ^paths: kit_steps_entries(directory, words.slice(2, end)) !! return Err("{err}")
         if sorted -> paths.sort_by(fn(path) { files.basename(path) })
         return Ok(paths)
     }
@@ -86,7 +86,7 @@ kit_steps_loop_values: fn(step: KitStep, context: KitStepCtx, state: KitStepStat
     if subject == "file" {
         path: kit_steps_runtime_expand(selector_words[1], context, state) ?? return Err("loop file token unavailable")
         location: kit_steps_work_path(path, context.env, context.work, context.scratch, state.built) ?? return Err("loop file escapes work")
-        source = files.read(location) ?? return Err("loop file read: {err}")
+        source = files.read(location) !! return Err("loop file read: {err}")
     } else if subject.starts_with("cap:") {
         source = kit_steps_captured_subject(kit_steps_byte_slice(subject, 4, subject.count_bytes()), state.captures) ?? return Err("loop capture unavailable")
     } else if words.len() == 7 {
@@ -131,7 +131,7 @@ kit_steps_repeat_check: fn(step: KitStep, context: KitStepCtx, state: KitStepSta
         location: kit_steps_work_path(path, context.env, context.work, context.scratch, state.built) ?? return kit_expect_verdict("ERROR", "repeat file escapes work")
         return if files.exists(location) == (step.argv[4] == "exists") -> kit_expect_verdict("PASS", "") else -> kit_expect_verdict("FAIL", "")
     }
-    pid: Int.parse(path) ?? return kit_expect_verdict("ERROR", "repeat pid is not an integer")
+    pid: Int.parse(path) !! return kit_expect_verdict("ERROR", "repeat pid is not an integer")
     active: if step.argv[4] == "alive" -> kit_steps_process_alive(pid) else -> kit_steps_process_nonzombie(pid, step.argv[4])
     if active -> kit_expect_verdict("PASS", "") else -> kit_expect_verdict("FAIL", "")
 }
@@ -147,9 +147,9 @@ KIT_REPEAT_WALL_SLACK: 10000000000
 // doesn't say).
 kit_steps_repeat_cpu: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> Int {
     if step.argv[2] != "process" -> return 0
-    pid: Int.parse(kit_steps_runtime_expand(step.argv[3], context, state) ?? "") ?? return 0
+    pid: Int.parse(kit_steps_runtime_expand(step.argv[3], context, state) ?? "") !! return 0
     if pid <= 0 -> return 0
-    used: sys.cpu_time(pid) ?? return 0
+    used: sys.cpu_time(pid) !! return 0
     used.ns
 }
 
@@ -191,7 +191,7 @@ kit_steps_repeat_exceeded: fn(step: KitStep, frame: KitLoopFrame, context: KitSt
 kit_steps_process_alive: fn(pid: Int) -> Bool {
     if pid <= 0 -> return false
     #Unsafe("kill(pid, 0) observes the case-owned child without sending a signal") {
-        sys.kill(pid, 0) ?? return false
+        sys.kill(pid, 0) !! return false
     }
     true
 }
@@ -233,7 +233,7 @@ kit_steps_process_nonzombie_probe: fn(stat: String?, mode: String) -> Bool? {
 
 // Callers guard nonZ modes on Linux before expanding the PID or observing it.
 kit_steps_process_nonzombie: fn(pid: Int, mode: String) -> Bool {
-    stat: files.read("/proc/{pid}/stat") ?? {
+    stat: files.read("/proc/{pid}/stat") !! {
         return kit_steps_process_nonzombie_probe(None, mode) ?? kit_steps_process_alive(pid)
     }
     kit_steps_process_nonzombie_probe(Val(stat), mode) ?? kit_steps_process_alive(pid)

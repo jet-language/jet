@@ -80,12 +80,12 @@ tree_digest: fn(entries: [TreeFile]) -> String {
 // The regular files under `directory`, as the tree hash walks them: dot
 // entries, `build` and `target` are not part of a package's identity.
 tree_files: fn(directory: String, relative_dir: String, out: ^[TreeFile]) -[FS]> LockError! {
-    entries: files.list_dir(directory) ?? return Err(LockError{message: "cannot list {directory}: {err}"})
+    entries: files.list_dir(directory) !! return Err(LockError{message: "cannot list {directory}: {err}"})
     loop entry in entries {
         if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" -> skip
         relative: if relative_dir == "" -> entry.name else -> "{relative_dir}/{entry.name}"
-        if entry.is_dir -> tree_files(entry.path, relative, ^out)? else {
-            bytes: files.read_bytes(entry.path) ?? return Err(LockError{message: "cannot read {entry.path}: {err}"})
+        if entry.is_dir -> tree_files(entry.path, relative, ^out)! else {
+            bytes: files.read_bytes(entry.path) !! return Err(LockError{message: "cannot read {entry.path}: {err}"})
             out.push(TreeFile{relative: relative, bytes: bytes})
         }
     }
@@ -93,7 +93,7 @@ tree_files: fn(directory: String, relative_dir: String, out: ^[TreeFile]) -[FS]>
 
 // The committed lock files, relative to the repository root.
 committed_locks: fn() -[Exec, IO, Time.Wait]> [String] LockError! {
-    receipt: process.cmd([String]{"git", "ls-files", "--", ".jet/lock", "*/.jet/lock"}).stdout(.Capture).stderr(.Capture).run() ?? return Err(LockError{message: "cannot run git ls-files: {err}"})
+    receipt: process.cmd([String]{"git", "ls-files", "--", ".jet/lock", "*/.jet/lock"}).stdout(.Capture).stderr(.Capture).run() !! return Err(LockError{message: "cannot run git ls-files: {err}"})
     if receipt.code != 0 {
         return Err(LockError{message: "git ls-files failed ({receipt.code}): {receipt.errors}"})
     }
@@ -109,7 +109,7 @@ stale_pins: fn(locks: [String]) -[FS]> [String] LockError! {
     ^hashes: [String:String]{}
     ^stale: [String]{}
     loop lock in locks {
-        text: files.read(lock) ?? return Err(LockError{message: "cannot read {lock}: {err}"})
+        text: files.read(lock) !! return Err(LockError{message: "cannot read {lock}: {err}"})
         loop pin in battery_pins(text) {
             if !hashes.has_key(pin.name) {
                 directory: "{BATTERIES_DIR}/{pin.name}"
@@ -118,7 +118,7 @@ stale_pins: fn(locks: [String]) -[FS]> [String] LockError! {
                     skip
                 }
                 ^found: [TreeFile]{}
-                tree_files(directory, "", ^found)?
+                tree_files(directory, "", ^found)!
                 hashes[pin.name] = tree_digest(found)
             }
             shipped: hashes[pin.name]
@@ -135,13 +135,13 @@ battery_locks_main: fn(args: [String]) -[FS, Exec, IO, Time.Wait]> String LockEr
     if args.len() > 1 || (args.len() == 1 && args[0] != "--check") {
         return Err(LockError{message: USAGE})
     }
-    locks: committed_locks()?
-    stale: stale_pins(locks)?
+    locks: committed_locks()!
+    stale: stale_pins(locks)!
     if stale.len() > 0 -> return Err(LockError{message: stale.join("\n")})
     Ok("battery locks: every battery pin of {locks.len()} committed locks matches its battery")
 }
 
-run: fn() { print(battery_locks_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(battery_locks_main(process.args()) !! process.fail(1, err.message)) }
 
 #Test("a lock's battery pins are read from its batteries source lines") {
     lock: "[[package]]\nname = \"backend\"\nsource = {{ registry = \"batteries\", reference = \"backend#0.1.0\", output = \"\", source-hash = \"sha256-ab\", repository = \"embedded:batteries\", authority = \"toolchain\" }}\n[[package]]\nname = \"contract\"\nsource = {{ path = \"../Contract\" }}\n"

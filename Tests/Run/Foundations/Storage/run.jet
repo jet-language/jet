@@ -12,13 +12,13 @@ require: fn(ok: Bool, message: String) {
 
 crash_writer: fn(path: Path) {
     require(append_record(path, "event|1|committed"), "crash writer commit")
-    fs.append_all(path, "event|2|") ?? panic("crash writer partial append")
-    fs.fsync(path) ?? panic("crash writer partial fsync")
+    fs.append_all(path, "event|2|") !! panic("crash writer partial append")
+    fs.fsync(path) !! panic("crash writer partial fsync")
     print("crash_writer_ready")
     // A piped stdout is written only when its buffer fills or the process stops.
     // Flush, so the parent sees the line while this waits.
     ^out: term.stdout()
-    out.flush() ?? panic("crash writer flush")
+    out.flush() !! panic("crash writer flush")
     time.sleep(30s)
     append_record(path, "event|3|late").drop("the writer is killed before this append")
 }
@@ -27,7 +27,7 @@ recover_after_sigkill: fn(path: Path) -> Recovery {
     child: process.cmd([sys.executable(), "--storage-crash-writer", path.to_string()])
         .stdout(.Stream)
         .stderr(.Capture)
-        .spawn() ?? panic("crash writer spawn")
+        .spawn() !! panic("crash writer spawn")
     ^ready: false
     loop line in child.stdout.lines() {
         if line.trim() == "crash_writer_ready" {
@@ -36,8 +36,8 @@ recover_after_sigkill: fn(path: Path) -> Recovery {
         }
     }
     if !ready -> panic("crash writer did not reach partial record")
-    child.kill() ?? panic("crash writer SIGKILL")
-    _: child.wait() ?? panic("crash writer wait")
+    child.kill() !! panic("crash writer SIGKILL")
+    _: child.wait() !! panic("crash writer wait")
     return recover(path)
 }
 
@@ -49,7 +49,7 @@ run: fn() {
         return
     }
 
-    scratch: fs.temp_dir("jet-foundation-storage") ?? panic("storage temp dir")
+    scratch: fs.temp_dir("jet-foundation-storage") !! panic("storage temp dir")
     root: Path.from(scratch.path)
 
     crash_path: root.join("crash.log")
@@ -64,13 +64,13 @@ run: fn() {
     require(append_record(log_path, "event|2|closed"), "append second event")
     records: read_records(log_path)
     require(records.len() == 2, "append log record count")
-    mapped: fs.map(log_path) ?? panic("map append log")
-    window: mapped.window_len(0, mapped.len()) ?? panic("map append window")
+    mapped: fs.map(log_path) !! panic("map append log")
+    window: mapped.window_len(0, mapped.len()) !! panic("map append window")
     require(window.len() > 0, "mapped append window is empty")
     print("append_log_records={records.len()} mapped_bytes={mapped.len()}")
 
     lock_path: root.join("storage.lock")
-    lock: fs.lock(lock_path) ?? panic("storage lock")
+    lock: fs.lock(lock_path) !! panic("storage lock")
     require(fs.exists(lock.path), "storage lock was not created")
     print("lock_held=true")
 
@@ -83,15 +83,15 @@ run: fn() {
     beta: kv_get(kv_path, "beta") ?? "missing"
     require(alpha == "updated", "kv update was not replayed")
     require(beta == "missing", "kv tombstone was not replayed")
-    before: (fs.stat(kv_path) ?? panic("kv stat")).size
+    before: (fs.stat(kv_path) !! panic("kv stat")).size
     require(kv_compact(kv_path), "kv compaction")
-    after: (fs.stat(kv_path) ?? panic("compact stat")).size
+    after: (fs.stat(kv_path) !! panic("compact stat")).size
     replayed: kv_get(kv_path, "alpha") ?? "missing"
     require(replayed == "updated", "kv compaction changed value")
     require(after < before, "kv compaction did not shrink log")
     print("kv_alpha={alpha} kv_beta={beta} kv_compacted={after < before} kv_replayed={replayed}")
 
-    leases: pool_demo()?
+    leases: pool_demo()!
     require(leases == [1, 1, 2, 2], "pool exceeded its two-slot bound")
     print("pool_health=true permits={leases.len()} leases={leases}")
 

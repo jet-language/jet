@@ -132,7 +132,7 @@ URL: struct {
     }
 
     /// Decoded repeated query pairs, in order.
-    query_pairs: fn(self) -> [[String]] Never! { parse_qsl(self.query_text) ?? [[String]]{} }
+    query_pairs: fn(self) -> [[String]] Never! { parse_qsl(self.query_text) !! [[String]]{} }
 
     /// A copy with a lowercase scheme, ASCII host, and dot segments removed.
     normalize: fn(self) -> URL Never! {
@@ -158,7 +158,7 @@ URL: struct {
     }
 
     /// Resolve a relative reference against this URL.
-    join: fn(self, relative: String) -> URL URLError! { join_url(self, relative)? }
+    join: fn(self, relative: String) -> URL URLError! { join_url(self, relative)! }
 
     /// Replace every occurrence of a decoded query key, appending its value.
     set_query: fn(self, key: String, value: String) -> URL Never! {
@@ -369,7 +369,7 @@ priv fill_query_rows: fn(parts: [url_syntax.URLPartToken], holes: [String], curs
                 is_eq: !is_end && !in_val && raw[i] == (U8{61})
                 if is_end || is_amp || is_eq {
                     if i > seg_start {
-                        piece: form_percent_decode(slice(raw, seg_start, i)) ?? slice(raw, seg_start, i)
+                        piece: form_percent_decode(slice(raw, seg_start, i)) !! slice(raw, seg_start, i)
                         if in_val -> val = "{val}{piece}" else -> key = "{key}{piece}"
                         active = true
                     }
@@ -395,7 +395,7 @@ priv fill_query_rows: fn(parts: [url_syntax.URLPartToken], holes: [String], curs
 literal: fn(literals: [String], holes: [String]) -> URL Never! {
     if literals.len() != holes.len() + 1 -> panic("typed URL literal and hole counts do not match")
     trimmed: url_trim_parts(literals)
-    parsed: url_syntax.url_parse_parts(trimmed) ?? panic("validated URL skeleton is invalid")
+    parsed: url_syntax.url_parse_parts(trimmed) !! panic("validated URL skeleton is invalid")
     ^cursor: 0
     user: fill_text_parts(parsed.user_parts, holes, ^cursor)
     password: fill_text_parts(parsed.password_parts, holes, ^cursor)
@@ -588,7 +588,7 @@ priv parts_plain_text: fn(parts: [url_syntax.URLPartToken]) -> String Never! {
 
 parse: fn(text: String) -> URL URLError! {
     input: trim_ascii(text)
-    parsed: url_syntax.url_parse_text(input) ?? return Err(if err.kind == url_syntax.URL_ERR_PERCENT -> URLError.Percent else -> URLError.Syntax)
+    parsed: url_syntax.url_parse_text(input) !! return Err(if err.kind == url_syntax.URL_ERR_PERCENT -> URLError.Percent else -> URLError.Syntax)
     user: parts_plain_text(parsed.user_parts)
     password: parts_plain_text(parsed.password_parts)
     ^host: ""
@@ -638,7 +638,7 @@ from_parts: fn(scheme: String, host: String, path: String, query: [[String]], fr
     raw = "{raw}{p}"
     if q.bytes().len() > 0 -> raw = "{raw}?{q}"
     if fragment.bytes().len() > 0 -> raw = "{raw}#{percent_encode(fragment)}"
-    parse(raw)?
+    parse(raw)!
 }
 
 file: fn(path: String) -> URL Never! {
@@ -704,7 +704,7 @@ percent_decode: fn(text: String) -> String URLError! {
             i += 1
         }
     }
-    String.from_bytes(out) ?? return Err(URLError.Percent)
+    String.from_bytes(out) !! return Err(URLError.Percent)
 }
 
 geturl: fn(url: URL) -> String Never! { unparse(url) }
@@ -741,8 +741,8 @@ unparse: fn(url: URL) -> String Never! {
 }
 
 urljoin: fn(base: String, rel: String) -> String URLError! {
-    parsed: parse(base)?
-    joined: join_url(parsed, rel)?
+    parsed: parse(base)!
+    joined: join_url(parsed, rel)!
     unparse(joined)
 }
 
@@ -750,10 +750,10 @@ priv join_url: fn(parsed: URL, rel: String) -> URL URLError! {
     if rel.bytes().len() == 0 {
         return with_parts(parsed, parsed.path_text, parsed.query_text, parsed.fragment_text)
     }
-    if has_scheme(rel) -> return parse(rel)?
-    if starts(rel, "//") -> return parse("{parsed.scheme_text}:{rel}")?
+    if has_scheme(rel) -> return parse(rel)!
+    if starts(rel, "//") -> return parse("{parsed.scheme_text}:{rel}")!
     if rel.bytes()[0] == (U8{35}) {
-        fragment: percent_decode(slice(rel.bytes(), 1, rel.bytes().len())) ?? return Err(URLError.Percent)
+        fragment: percent_decode(slice(rel.bytes(), 1, rel.bytes().len())) !! return Err(URLError.Percent)
         return with_parts(parsed, parsed.path_text, parsed.query_text, fragment)
     }
     if rel.bytes()[0] == (U8{63}) {
@@ -764,10 +764,10 @@ priv join_url: fn(parsed: URL, rel: String) -> URL URLError! {
     hash: index_of(rel.bytes(), 35)
     rel_no_frag: if hash >= 0 -> slice(rel.bytes(), 0, hash) else -> rel
     frag_raw: if hash >= 0 -> slice(rel.bytes(), hash + 1, rel.bytes().len()) else -> ""
-    frag: percent_decode(frag_raw) ?? return Err(URLError.Percent)
+    frag: percent_decode(frag_raw) !! return Err(URLError.Percent)
     qpos: index_of(rel_no_frag.bytes(), 63)
     rel_path_raw: if qpos >= 0 -> slice(rel_no_frag.bytes(), 0, qpos) else -> rel_no_frag
-    rel_path: percent_decode(rel_path_raw) ?? return Err(URLError.Percent)
+    rel_path: percent_decode(rel_path_raw) !! return Err(URLError.Percent)
     rel_query: if qpos >= 0 -> slice(rel_no_frag.bytes(), qpos + 1, rel_no_frag.bytes().len()) else -> ""
     if !valid_percent(rel_query) -> return Err(URLError.Percent)
     ^path: parsed.path_text
@@ -849,7 +849,7 @@ priv escape_query: fn(text: String) -> String Never! {
             out.push(hex_nibble(n %% 16))
         }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // Lowercase-ASCII host to its ASCII form: labels with non-ASCII bytes become
@@ -951,7 +951,7 @@ priv punycode: fn(points: [Int]) -> String Never! {
         delta += 1
         n += 1
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv punycode_digit: fn(d: Int) -> U8 Never! {
@@ -983,10 +983,10 @@ parse_qsl: fn(query: String) -> [[String]] URLError! {
             if piece.bytes().len() > 0 {
                 eq: index_of(piece.bytes(), 61)
                 if eq >= 0 {
-                    k: form_percent_decode(slice(piece.bytes(), 0, eq))?
-                    v: form_percent_decode(slice(piece.bytes(), eq + 1, piece.bytes().len()))?
+                    k: form_percent_decode(slice(piece.bytes(), 0, eq))!
+                    v: form_percent_decode(slice(piece.bytes(), eq + 1, piece.bytes().len()))!
                     rows.push([String]{k, v})
-                } else { rows.push([String]{form_percent_decode(piece)?, ""}) }
+                } else { rows.push([String]{form_percent_decode(piece)!, ""}) }
             }
             start = i + 1
         }
@@ -1007,23 +1007,23 @@ split_fragment: fn(url: String) -> {fragment: String, url: String} Never! {
 quote: fn(text: String) -> String Never! { encode_component(text, true, false) }
 
 quote_from_bytes: fn(data: [U8]) -> String Never! {
-    encode_component(String.from_bytes(data) ?? "", true, false)
+    encode_component(String.from_bytes(data) !! "", true, false)
 }
 
 quote_plus: fn(text: String) -> String Never! { encode_component(text, false, true) }
 
-unquote: fn(text: String) -> String URLError! { percent_decode(text)? }
+unquote: fn(text: String) -> String URLError! { percent_decode(text)! }
 
 unquote_to_bytes: fn(text: String) -> [U8] URLError! {
-    decoded: percent_decode(text)?
+    decoded: percent_decode(text)!
     decoded.bytes()
 }
 
-unquote_plus: fn(text: String) -> String URLError! { percent_decode(form_to_percent(text))? }
+unquote_plus: fn(text: String) -> String URLError! { percent_decode(form_to_percent(text))! }
 
-urlparse: fn(text: String) -> URL URLError! { parse(text)? }
+urlparse: fn(text: String) -> URL URLError! { parse(text)! }
 
-urlsplit: fn(text: String) -> URL URLError! { parse(text)? }
+urlsplit: fn(text: String) -> URL URLError! { parse(text)! }
 
 urlunparse: fn(url: URL) -> String Never! { unparse(url) }
 
@@ -1036,7 +1036,7 @@ urldefrag: fn(text: String) -> {url: String, fragment: String} Never! {
     {url: slice(raw, 0, i), fragment: slice(raw, i + 1, raw.len())}
 }
 
-parse_qs: fn(query: String) -> [[String]] URLError! { parse_qsl(query)? }
+parse_qs: fn(query: String) -> [[String]] URLError! { parse_qsl(query)! }
 
 priv encode_component: fn(text: String, allow_slash: Bool, plus_space: Bool) -> String Never! {
     ^out: [U8]{}
@@ -1050,7 +1050,7 @@ priv encode_component: fn(text: String, allow_slash: Bool, plus_space: Bool) -> 
             out.push(hex_nibble(n %% 16))
         }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv form_to_percent: fn(text: String) -> String Never! {
@@ -1062,10 +1062,10 @@ priv form_to_percent: fn(text: String) -> String Never! {
             out.push(U8{48})
         } else { out.push(b) }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
-priv form_percent_decode: fn(text: String) -> String URLError! { percent_decode(form_to_percent(text))? }
+priv form_percent_decode: fn(text: String) -> String URLError! { percent_decode(form_to_percent(text))! }
 
 priv unreserved: fn(b: U8) -> Bool Never! {
     n: Int{b}
@@ -1094,7 +1094,7 @@ priv ascii_lower: fn(text: String) -> String Never! {
         n: Int{b}
         if n >= 65 && n <= 90 -> out.push(U8{n + 32}) else -> out.push(b)
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 priv valid_scheme: fn(text: String) -> Bool Never! {
@@ -1275,7 +1275,7 @@ priv last_index: fn(raw: [U8], b: Int) -> Int Never! {
 }
 
 priv slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
-    String.from_bytes(slice_bytes(raw, start, end)) ?? ""
+    String.from_bytes(slice_bytes(raw, start, end)) !! ""
 }
 
 priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
@@ -1287,7 +1287,7 @@ priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
 }
 
 #Test("URL receiver components and query updates") {
-    original: parse("https://example.com:443/a?x=1&keep=2&x=3#part") ?? panic("valid URL")
+    original: parse("https://example.com:443/a?x=1&keep=2&x=3#part") !! panic("valid URL")
     assert(original.scheme() == "https")
     assert(original.path() == "/a")
     assert(original.query() == "x=1&keep=2&x=3")
@@ -1308,7 +1308,7 @@ priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
     assert(local.host() == None)
     assert(local.port() == None)
     assert(local.fragment() == None)
-    web: parse("https://example.com/") ?? panic("valid URL")
+    web: parse("https://example.com/") !! panic("valid URL")
     assert(web.port() == None)
     https_port: Val(443)
     assert(web.default_port() == https_port)
@@ -1340,7 +1340,7 @@ priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
     assert(typed.to_string() == "https://example.test/a/%2E%2E/../b/c")
     assert(typed.normalize().to_string() == typed.to_string())
     assert(typed.add_query("q", "a b").to_string() == "https://example.test/a/%2E%2E/../b/c?q=a%20b")
-    joined: typed.join("next") ?? panic("relative URL")
+    joined: typed.join("next") !! panic("relative URL")
     assert(joined.to_string() == "https://example.test/a/%2E%2E/../b/next")
 }
 
@@ -1364,7 +1364,7 @@ priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
     assert(explicit.raw == "https://:@example.test:443/a#")
     local: URL{file:/tmp/a}
     assert(local.raw == "file:/tmp/a")
-    parsed: parse("https://example.test/a") ?? panic("URL")
+    parsed: parse("https://example.test/a") !! panic("URL")
     typed: URL{https://example.test/a}
     assert(parsed == typed)
     padded: URL{　https://example.test/a　}

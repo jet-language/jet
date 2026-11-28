@@ -107,7 +107,7 @@ regression_seeds: fn() -> [RegressionSeed] Never! {
         RegressionSeed{
             surface: "regression:stdin-transport",
             seed: "regression-stdin-transport-001",
-            source: "use term: core.term\n\nrun: fn() {{\n    line: term.readline() ?? panic(\"read\")\n    print(line)\n}}\n",
+            source: "use term: core.term\n\nrun: fn() {{\n    line: term.readline() !! panic(\"read\")\n    print(line)\n}}\n",
             stdin: "alpha\n",
             expected: "alpha\n",
             // A closed stdin reads as "", so the line printed is empty.
@@ -171,7 +171,7 @@ regression_config_hash: fn() -> String Never! {
     loop seed in regression_seeds() -> seeds.push(seed_dyn(seed))
     ^commands: [Dyn]{}
     loop tier in regression_tiers() -> commands.push(Dyn.Text("{tier}: {tier_command(tier)}"))
-    digest(json.canonical(Dyn.Object([String:Dyn]{"commands": Dyn.Array(commands), "seeds": Dyn.Array(seeds)})) ?? "")
+    digest(json.canonical(Dyn.Object([String:Dyn]{"commands": Dyn.Array(commands), "seeds": Dyn.Array(seeds)})) !! "")
 }
 
 failed_run: fn(run: TierRun, message: String) -> TierRun Never! {
@@ -197,16 +197,16 @@ run_tier: fn(jet: String, tier: String, path: String, stdin: String) -[Exec, Tim
         }
         spec: process.cmd(argv).cwd(files.dirname(path)).env("JET", jet).timeout(time.Duration{ns: TIER_TIMEOUT_NS})
         receipt: if {
-            stdin == "" || at + 1 < steps.len() -> spec.run() ?? return failed_run(out, "{argv[0]} did not start: {err}")
+            stdin == "" || at + 1 < steps.len() -> spec.run() !! return failed_run(out, "{argv[0]} did not start: {err}")
             else -> {
-                child: spec.stdin(.Stream).spawn() ?? return failed_run(out, "{argv[0]} did not start: {err}")
+                child: spec.stdin(.Stream).spawn() !! return failed_run(out, "{argv[0]} did not start: {err}")
                 ^undelivered: ""
                 if child.stdin.write_bytes(stdin.bytes()) == {
                     .Ok(_) -> {}
                     .Err(failure) -> undelivered = "stdin was not delivered: {failure}"
                 }
                 child.stdin.close()
-                finished: child.wait() ?? return failed_run(out, "{argv[0]} did not finish: {err}")
+                finished: child.wait() !! return failed_run(out, "{argv[0]} did not finish: {err}")
                 if undelivered != "" -> return failed_run(out, undelivered)
                 finished
             }
@@ -227,9 +227,9 @@ run_tier: fn(jet: String, tier: String, path: String, stdin: String) -[Exec, Tim
 // `invert`, the seam's broken behavior is put back on its tier.
 run_seed: fn(seed: RegressionSeed, jet: String, scratch: String, invert: Bool{false}) -[FS, Exec, Time.Wait]> [TierRun] Err! {
     dir: files.join(scratch, seed.seed)
-    files.create_dir_all(dir) ?? return Err("cannot create {dir}: {err}")
+    files.create_dir_all(dir) !! return Err("cannot create {dir}: {err}")
     path: files.join(dir, "seed.jet")
-    files.write(path, seed.source) ?? return Err("cannot write {path}: {err}")
+    files.write(path, seed.source) !! return Err("cannot write {path}: {err}")
     ^runs: [TierRun]{}
     loop tier in regression_tiers() {
         inverted: invert && tier == seed.broken_tier
@@ -283,7 +283,7 @@ seed_finding: fn(seed: RegressionSeed, runs: [TierRun], identity: RunIdentity, m
     }
     loop run in runs {
         if clean_run(seed, run) -> skip
-        oracle_input: json.canonical(seed_dyn(seed)) ?? return Err("seed {seed.seed} has no canonical form: {err}")
+        oracle_input: json.canonical(seed_dyn(seed)) !! return Err("seed {seed.seed} has no canonical form: {err}")
         input: ReproInput{
             run_id: "{identity.run_id}/{seed.seed}/{run.tier}",
             started: identity.started.copy(),
@@ -313,7 +313,7 @@ seed_finding: fn(seed: RegressionSeed, runs: [TierRun], identity: RunIdentity, m
             classification: severity(run),
             tower_action: Dyn.Object([String:Dyn]{"action": Dyn.Text("create-or-update"), "by": Dyn.Text("hardening-rig"), "dedup_key": Dyn.Text(seed.surface.copy())}),
         }
-        bundle: make_repro(input) ?? return Err("the {seed.surface} finding did not seal: {err}")
+        bundle: make_repro(input) !! return Err("the {seed.surface} finding did not seal: {err}")
         return Ok([Dyn]{bundle})
     }
     Ok([Dyn]{})
@@ -329,6 +329,6 @@ compiler_path: fn() -[Env, FS]> String Err! {
 }
 
 binary_digest: fn(path: String) -[FS]> String Err! {
-    bytes: files.read_bytes(path) ?? return Err("cannot read the compiler {path}: {err}")
+    bytes: files.read_bytes(path) !! return Err("cannot read the compiler {path}: {err}")
     Ok("sha256:{crypto.sha256(bytes).hex()}")
 }

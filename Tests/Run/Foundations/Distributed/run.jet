@@ -28,21 +28,21 @@ run_bounded_pipeline: fn() {
         worker_tx: output_tx.copy()
 
         producer: task {
-            loop n in 1..8 -> producer_tx.send(n)?
+            loop n in 1..8 -> producer_tx.send(n)!
             producer_tx.close()
         }
         worker: task {
             loop n in input_rx {
                 time.sleep(5ms)
-                worker_tx.send(n * n)?
+                worker_tx.send(n * n)!
             }
             worker_tx.close()
         }
 
         ^results: [Int]{}
         loop value in output_rx -> results.push(value)
-        producer.join() ?? panic("producer failed")
-        worker.join() ?? panic("worker failed")
+        producer.join() !! panic("producer failed")
+        worker.join() !! panic("worker failed")
         print("bounded_pipeline capacity=2 input=8 output={results.len()}")
         print(results)
     }
@@ -50,16 +50,16 @@ run_bounded_pipeline: fn() {
 
 run_worker: fn(args: [String]) {
     address: args.get(1) ?? panic("missing listener address")
-    stream: net.tcp_connect(address) ?? panic("worker connect failed")
-    request: stream.read(8192) ?? panic("worker read failed")
-    value: request.trim().to_int() ?? panic("TCP request was not an Int")
-    stream.write_bytes((value * value).to_string().bytes()) ?? panic("worker write failed")
+    stream: net.tcp_connect(address) !! panic("worker connect failed")
+    request: stream.read(8192) !! panic("worker read failed")
+    value: request.trim().to_int() !! panic("TCP request was not an Int")
+    stream.write_bytes((value * value).to_string().bytes()) !! panic("worker write failed")
     close(stream)
 }
 
 run_tcp_parent: fn() {
-    listener: net.tcp_listen("127.0.0.1:0") ?? panic("listen failed")
-    address: net.socket_to_string(net.listener_local_socket_addr(listener) ?? panic("listener address failed"))
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen failed")
+    address: net.socket_to_string(net.listener_local_socket_addr(listener) !! panic("listener address failed"))
 
     // Each child is a real native process running this same executable. The
     // parent sends one typed integer request per connection and reads its
@@ -67,25 +67,25 @@ run_tcp_parent: fn() {
     first: process.cmd([os.executable(), "--tcp-worker", address])
         .stdout(.Capture)
         .stderr(.Capture)
-        .spawn() ?? panic("first worker spawn failed")
+        .spawn() !! panic("first worker spawn failed")
     second: process.cmd([os.executable(), "--tcp-worker", address])
         .stdout(.Capture)
         .stderr(.Capture)
-        .spawn() ?? panic("second worker spawn failed")
+        .spawn() !! panic("second worker spawn failed")
 
-    first_connection: listener.accept() ?? panic("first accept failed")
-    second_connection: listener.accept() ?? panic("second accept failed")
-    first_connection.write_bytes("7".bytes()) ?? panic("first request failed")
-    second_connection.write_bytes("11".bytes()) ?? panic("second request failed")
-    first_result: first_connection.read(8192) ?? panic("first response failed")
-    second_result: second_connection.read(8192) ?? panic("second response failed")
+    first_connection: listener.accept() !! panic("first accept failed")
+    second_connection: listener.accept() !! panic("second accept failed")
+    first_connection.write_bytes("7".bytes()) !! panic("first request failed")
+    second_connection.write_bytes("11".bytes()) !! panic("second request failed")
+    first_result: first_connection.read(8192) !! panic("first response failed")
+    second_result: second_connection.read(8192) !! panic("second response failed")
     close(first_connection)
     close(second_connection)
 
-    first_receipt: first.wait() ?? panic("first worker wait failed")
-    second_receipt: second.wait() ?? panic("second worker wait failed")
-    ^first_value: first_result.trim().to_int() ?? panic("first response was not an Int")
-    ^second_value: second_result.trim().to_int() ?? panic("second response was not an Int")
+    first_receipt: first.wait() !! panic("first worker wait failed")
+    second_receipt: second.wait() !! panic("second worker wait failed")
+    ^first_value: first_result.trim().to_int() !! panic("first response was not an Int")
+    ^second_value: second_result.trim().to_int() !! panic("second response was not an Int")
     if first_value > second_value {
         swapped: first_value
         first_value = second_value
@@ -135,15 +135,15 @@ count_windows: fn(stream: ^^Stream<Event>) -> Int {
     windows: stream
         .with_event_time(fn(event: Event) { event.timestamp })
         .key_by(fn(event: Event) { event.key })
-        .window(10s, watermark: 5s, late: .Drop)?
+        .window(10s, watermark: 5s, late: .Drop)!
     ^count: 0
     loop _window in windows -> count += 1
     return count
 }
 
 run_event_time_replay: fn() {
-    live_windows: count_windows(source())?
-    replayed_windows: count_windows(replay_source())?
+    live_windows: count_windows(source())!
+    replayed_windows: count_windows(replay_source())!
     checkpoint_events: 3
     replayed_events: 5
     late_events: 2
@@ -160,7 +160,7 @@ run: fn() {
         return
     }
     run_parallel_map()
-    run_bounded_pipeline()?
+    run_bounded_pipeline()!
     run_tcp_parent()
-    run_event_time_replay()?
+    run_event_time_replay()!
 }

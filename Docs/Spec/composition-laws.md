@@ -197,13 +197,15 @@ The header lexer decides in three stages:
 
 **Rule.** Postfix operators bind tighter than every prefix and binary operator and
 chain left to right with no exceptions:
-- `?` propagates an `Option`/`Result` failure to the enclosing contract.
-- `?.` is an optional member or call.
-- `??` is a default. It is binary, at the lowest precedence of this group, with the
-  right side typed by Law 4.
-- `!` propagates an error.
+- `?` returns `None` early from an absent `Option` (the Optional rail).
+- `?.` is an optional member or call on a `T?`.
+- `??` is a default for an absent `T?`. It is binary, at the lowest precedence of
+  this group, with the right side typed by Law 4.
+- `!` propagates a `T E!` failure (the Fallible rail); `call()!.member` reads a
+  member of the success.
 - `!(ctx)` propagates with added context.
-- `!!` asserts success; failure is an explicit trap.
+- `!!` is a fallback for a failed `T E!`, binary like `??`. Each rail rejects the
+  other's marks (E0403).
 - Indexing `[i]`, calls `(…)`, and `.member` all chain the same way.
 
 **Pipes.** `a |> f(<>)` passes `a` into the `<>` hole. Without `<>`, `a |> f`

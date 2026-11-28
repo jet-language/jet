@@ -263,7 +263,7 @@ registry_text: fn(body: String, fields: [String], context: String) -> String Dia
         ^close: index + 1
         loop close < bytes.len() && (Int{bytes[close]}) != 125 -> close += 1
         if close >= bytes.len() -> return Err(rows_fail("{context}: an unclosed `{{` hole"))
-        hole: String.from_bytes(bytes.slice(index + 1, close)) ?? return Err(rows_fail("{context}: a hole is not UTF-8"))
+        hole: String.from_bytes(bytes.slice(index + 1, close)) !! return Err(rows_fail("{context}: a hole is not UTF-8"))
         if !hole.starts_with("self.") {
             return Err(rows_fail("{context}: the hole `{{{hole}}}` reads something other than a `self` field"))
         }
@@ -274,7 +274,7 @@ registry_text: fn(body: String, fields: [String], context: String) -> String Dia
         loop part in "{{{{{field}}}}}".bytes() -> out.push(part)
         index = close + 1
     }
-    Ok(String.from_bytes(out) ?? body.copy())
+    Ok(String.from_bytes(out) !! body.copy())
 }
 
 // A registry text as a reader sees it: `{{` and `}}` are one brace, so a
@@ -300,7 +300,7 @@ display_text: fn(text: String, context: String) -> String DiagnosticRowsError! {
         }
         index += 2
     }
-    Ok(String.from_bytes(out) ?? text.copy())
+    Ok(String.from_bytes(out) !! text.copy())
 }
 
 read_sources: fn(source_text: String) -> [DiagnosticSource] DiagnosticRowsError! {
@@ -374,7 +374,7 @@ constant_case: fn(value: String, context: String) -> String DiagnosticRowsError!
 // The literal body of a string constant, or `fallback` when the impl omits it.
 constant_literal: fn(source: DiagnosticSource, name: String, fallback: String) -> String DiagnosticRowsError! {
     value: entry(source.constants, name) ?? return Ok(fallback.copy())
-    literal_body(value, "{source.name}.{name}")?
+    literal_body(value, "{source.name}.{name}")!
 }
 
 render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
@@ -388,13 +388,13 @@ render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
     if entry(source.constants, "code") == None {
         return Err(rows_fail("{context}: a compiler diagnostic states its `code`"))
     }
-    code_text: constant_literal(source, "code", "") ?? return Err(err)
+    code_text: constant_literal(source, "code", "") !! return Err(err)
     ^texts: [String]{}
     parts: [String]{"what", "why", "fix"}
     loop part in parts {
         literal: entry(source.texts, part) ?? return Err(rows_fail("{context}: `{part}: fn` is missing"))
-        body: literal_body(literal, "{context}.{part}") ?? return Err(err)
-        texts.push(registry_text(body, source.fields, "{context}.{part}") ?? return Err(err))
+        body: literal_body(literal, "{context}.{part}") !! return Err(err)
+        texts.push(registry_text(body, source.fields, "{context}.{part}") !! return Err(err))
     }
     ^rubric: [String]{}
     if PLACEHOLDER_WHY.is_match(texts[1]) -> rubric.push("{code_text} why is a placeholder")
@@ -403,9 +403,9 @@ render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
             rubric.push("{code_text} {part} names decision {id}")
         }
     }
-    severity: constant_case(entry(source.constants, "severity") ?? ".Error", "{context}.severity") ?? return Err(err)
+    severity: constant_case(entry(source.constants, "severity") ?? ".Error", "{context}.severity") !! return Err(err)
     has_lint: entry(source.constants, "lint_name") != None
-    lint: constant_literal(source, "lint_name", "") ?? return Err(err)
+    lint: constant_literal(source, "lint_name", "") !! return Err(err)
     // A retired lint may keep no selector: nothing names it in `#Allow` any more.
     retired: (entry(source.constants, "status") ?? "") == ".Retired"
     if {
@@ -417,15 +417,15 @@ render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
     // A tidy error is a lint about untidy code that still runs, so it keeps
     // its `.Lint` severity and its lint name; a `.Report` row is a lint whose
     // advice only `jet lint <file>` lists.
-    tier: constant_case(entry(source.constants, "tier") ?? ".Error", "{context}.tier") ?? return Err(err)
+    tier: constant_case(entry(source.constants, "tier") ?? ".Error", "{context}.tier") !! return Err(err)
     if {
         tier != "Error" && tier != "Tidy" && tier != "Report" -> return Err(rows_fail("{context}: a compiler diagnostic's tier is `.Error`, `.Tidy` or `.Report`, not `.{tier}`"))
         tier != "Error" && severity != "Lint" -> return Err(rows_fail("{context}: only a `.Lint` diagnostic is on the `.{tier}` tier"))
     }
     severity_int: if severity == "Lint" -> 2 else -> 1
     lint_text: if has_lint -> "Val(\"{lint}\")" else -> "None"
-    moment: constant_case(entry(source.constants, "moment") ?? ".Compile", "{context}.moment") ?? return Err(err)
-    status: constant_case(entry(source.constants, "status") ?? ".Active", "{context}.status") ?? return Err(err)
+    moment: constant_case(entry(source.constants, "moment") ?? ".Compile", "{context}.moment") !! return Err(err)
+    status: constant_case(entry(source.constants, "status") ?? ".Active", "{context}.status") !! return Err(err)
     // A retired or reserved row runs in no stage, so it states none and its
     // row's stage is empty; an active row without one runs in sema.
     ^stages: if status == "Active" -> "sema" else -> ""
@@ -436,7 +436,7 @@ render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
         list: STAGE_LIST.match(stage_list) ?? return Err(rows_fail("{context}: unparsed stage list `{stage_list}`"))
         stages = list.groups[0].replace(", .", "/").remove_prefix(".").lower()
     }
-    meaning: constant_literal(source, "meaning", texts[0]) ?? return Err(err)
+    meaning: constant_literal(source, "meaning", texts[0]) !! return Err(err)
     written_meaning: entry(source.constants, "meaning") != None
     if written_meaning {
         if DECISION_ID.find(meaning) == .Val(id) {
@@ -463,15 +463,15 @@ render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
     ^structured: "None"
     if REPLACE_FIX.match(written_fix) == .Val(replace) {
         edit = "Replace"
-        from: literal_body(replace.groups[0], "{context}.structured_fix") ?? return Err(err)
-        to: literal_body(replace.groups[1], "{context}.structured_fix") ?? return Err(err)
+        from: literal_body(replace.groups[0], "{context}.structured_fix") !! return Err(err)
+        to: literal_body(replace.groups[1], "{context}.structured_fix") !! return Err(err)
         structured = "Val(DiagnosticRegistryFix.Replace{{from: \"{from}\", to: \"{to}\"}})"
     } else if REMOVE_FIX.match(written_fix) == .Val(remove) {
         edit = "Remove"
-        text: literal_body(remove.groups[0], "{context}.structured_fix") ?? return Err(err)
+        text: literal_body(remove.groups[0], "{context}.structured_fix") !! return Err(err)
         structured = "Val(DiagnosticRegistryFix.Remove{{text: \"{text}\"}})"
     } else if written_fix != "" {
-        edit = constant_case(written_fix, "{context}.structured_fix") ?? return Err(err)
+        edit = constant_case(written_fix, "{context}.structured_fix") !! return Err(err)
         if edit == "Replace" {
             return Err(rows_fail("{context}: a `.Replace` fix is written `.Replace{{from: \"…\", to: \"…\"}}`"))
         }
@@ -481,21 +481,21 @@ render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
         structured = "Val(DiagnosticRegistryFix.{edit})"
     }
     has_next: entry(source.constants, "fix_next") != None
-    next_text: constant_literal(source, "fix_next", texts[2]) ?? return Err(err)
+    next_text: constant_literal(source, "fix_next", texts[2]) !! return Err(err)
     written_no_fix: entry(source.constants, "no_fix") ?? ".Design"
     if written_no_fix == "None" && has_next {
         return Err(rows_fail("{context}: `fix_next` needs a `no_fix` reason"))
     }
-    no_fix_kind: if written_no_fix == "None" -> "" else -> constant_case(written_no_fix, "{context}.no_fix") ?? return Err(err)
+    no_fix_kind: if written_no_fix == "None" -> "" else -> constant_case(written_no_fix, "{context}.no_fix") !! return Err(err)
     no_fix: if no_fix_kind == "" -> "None" else -> "Val(DiagnosticNoFixReason{{kind: DiagnosticNoFixReasonKind.{no_fix_kind}, next: \"{next_text}\"}})"
     ^safety: "None"
     if entry(source.constants, "fix_safety") == .Val(written_safety) {
-        grade: constant_case(written_safety, "{context}.fix_safety") ?? return Err(err)
+        grade: constant_case(written_safety, "{context}.fix_safety") !! return Err(err)
         safety = "Val(DiagnosticFixSafety.{grade})"
     }
     ^class: ""
     if entry(source.constants, "safety_class") == .Val(written_class) {
-        class = constant_case(written_class, "{context}.safety_class") ?? return Err(err)
+        class = constant_case(written_class, "{context}.safety_class") !! return Err(err)
         if class != "Soundness" && class != "Opinion" {
             return Err(rows_fail("{context}: a `safety_class` is `.Soundness` or `.Opinion`, not `.{class}`"))
         }
@@ -514,8 +514,8 @@ render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
     if (class == "Soundness") != has_expert {
         return Err(rows_fail("{context}: a `.Soundness` row, and only one, states its `expert_path`"))
     }
-    safety_reason: display_text(constant_literal(source, "safety_reason", "") ?? return Err(err), "{context}.safety_reason") ?? return Err(err)
-    expert_path: display_text(constant_literal(source, "expert_path", "") ?? return Err(err), "{context}.expert_path") ?? return Err(err)
+    safety_reason: display_text(constant_literal(source, "safety_reason", "") !! return Err(err), "{context}.safety_reason") !! return Err(err)
+    expert_path: display_text(constant_literal(source, "expert_path", "") !! return Err(err), "{context}.expert_path") !! return Err(err)
     // A row `jet fmt` repairs is a parse error fmt can meet: only an active
     // row reported while parsing states `fmt_applies_fix`.
     fmt_fix: entry(source.constants, "fmt_applies_fix") ?? "false"
@@ -548,7 +548,7 @@ render_row: fn(source: DiagnosticSource) -> RenderedRow DiagnosticRowsError! {
     }.join("\n")
     ^shown: [String]{}
     loop (index, part) in parts {
-        shown.push(display_text(texts[index], "{context}.{part}") ?? return Err(err))
+        shown.push(display_text(texts[index], "{context}.{part}") !! return Err(err))
     }
     Ok(
         RenderedRow{
@@ -583,13 +583,13 @@ in_safety_ranges: fn(code: String) -> Bool Never! {
 }
 
 render_rows: fn(source: String) -> RenderedRows DiagnosticRowsError! {
-    rows: read_sources(source) ?? return Err(err)
+    rows: read_sources(source) !! return Err(err)
     ^codes: [String]{}
     ^rendered: [String]{}
     ^facts: [RowFacts]{}
     ^rubric: [String]{}
     loop row in rows {
-        one: render_row(row) ?? return Err(err)
+        one: render_row(row) !! return Err(err)
         if codes.contains(one.facts.code) {
             return Err(rows_fail("code `{one.facts.code}` is used twice"))
         }
@@ -656,9 +656,9 @@ uncovered_in: fn(baseline: String) -> [String:Int] DiagnosticRowsError! {
         if line == "" || line.starts_with("#") -> skip
         fields: line.split(" ").to_list()
         if fields.len() != 4 -> return Err(rows_fail("{BASELINE_PATH}: unparsed line `{line}`"))
-        edits: Int.parse(fields[1]) ?? return Err(rows_fail("{BASELINE_PATH}: unparsed line `{line}`"))
-        reasons: Int.parse(fields[2]) ?? return Err(rows_fail("{BASELINE_PATH}: unparsed line `{line}`"))
-        total: Int.parse(fields[3]) ?? return Err(rows_fail("{BASELINE_PATH}: unparsed line `{line}`"))
+        edits: Int.parse(fields[1]) !! return Err(rows_fail("{BASELINE_PATH}: unparsed line `{line}`"))
+        reasons: Int.parse(fields[2]) !! return Err(rows_fail("{BASELINE_PATH}: unparsed line `{line}`"))
+        total: Int.parse(fields[3]) !! return Err(rows_fail("{BASELINE_PATH}: unparsed line `{line}`"))
         uncovered[fields[0]] = total - edits - reasons
     }
     Ok(uncovered)
@@ -667,8 +667,8 @@ uncovered_in: fn(baseline: String) -> [String:Int] DiagnosticRowsError! {
 // The coverage baseline the rows give. `committed` is the baseline on disk:
 // no plane may gain a row with neither a structured edit nor a no-fix reason.
 render_baseline: fn(facts: [RowFacts], committed: String) -> String DiagnosticRowsError! {
-    counts: plane_counts(facts) ?? return Err(err)
-    before: uncovered_in(committed) ?? return Err(err)
+    counts: plane_counts(facts) !! return Err(err)
+    before: uncovered_in(committed) !! return Err(err)
     ^lines: [String]{}
     loop count in counts {
         now: count.total - count.edits - count.reasons
@@ -735,12 +735,12 @@ report_code: fn(code: String) -> Bool Never! {
 source_code: fn(code: String) -> Bool Never! {
     bytes: code.bytes()
     first: if bytes.len() > 0 -> (Int{bytes[0]}) else -> 0
-    if bytes.len() == 5 && (first == 69 || first == 76 || first == 87) && digits(String.from_bytes(bytes.slice(1, 5)) ?? "") {
+    if bytes.len() == 5 && (first == 69 || first == 76 || first == 87) && digits(String.from_bytes(bytes.slice(1, 5)) !! "") {
         return true
     }
     if bytes.len() == 6 && code.starts_with("JT") && digits(text_after(code, "JT")) -> return true
     if !code.starts_with("E-") && !code.starts_with("L-") -> return false
-    words: (String.from_bytes(bytes.slice(2, bytes.len())) ?? "").split("-").to_list()
+    words: (String.from_bytes(bytes.slice(2, bytes.len())) !! "").split("-").to_list()
     words.len() >= 2 && words.all(fn(word) { word != "" && word.bytes().all(fn(byte) { code_byte(Int{byte}) && Int{byte} != 45 }) })
 }
 
@@ -760,7 +760,7 @@ source_codes: fn(facts: [RowFacts], text: String, codes: ^[String]) {
         ^end: index + 1
         loop end < bytes.len() && code_byte(Int{bytes[end]}) -> end += 1
         if end == index + 1 || end >= bytes.len() || (Int{bytes[end]}) != close -> skip
-        code: String.from_bytes(bytes.slice(index + 1, end)) ?? skip
+        code: String.from_bytes(bytes.slice(index + 1, end)) !! skip
         if source_code(code) -> add_code(^codes, code)
     }
     loop named in MESSAGE_NAME.matches(text) {
@@ -774,14 +774,14 @@ source_codes: fn(facts: [RowFacts], text: String, codes: ^[String]) {
 emitted_codes: fn(facts: [RowFacts], directory: String, codes: ^[String]) -[FS]> DiagnosticRowsError! {
     if !files.exists(directory) -> return Ok()
     loop child in
-        (files.list_dir(directory) ?? return Err(rows_fail("cannot list {directory}: {err}"))) {
+        (files.list_dir(directory) !! return Err(rows_fail("cannot list {directory}: {err}"))) {
         path: "{directory}/{child.name}"
         if child.is_dir {
             if !child.name.starts_with(".") && !COVERAGE_SKIPPED.contains(child.name) {
-                emitted_codes(facts, path, ^codes) ?? return Err(err)
+                emitted_codes(facts, path, ^codes) !! return Err(err)
             }
         } else if child.name.ends_with(".jet") && path != SOURCE_PATH && path != ROWS_PATH {
-            text: files.read(path) ?? return Err(rows_fail("cannot read {path}: {err}"))
+            text: files.read(path) !! return Err(rows_fail("cannot read {path}: {err}"))
             source_codes(facts, text, ^codes)
         }
     }
@@ -813,7 +813,7 @@ rendered_codes: fn(facts: [RowFacts]) -[FS]> [String] DiagnosticRowsError! {
     ^codes: [String]{}
     loop directory in SNAPSHOT_DIRS {
         loop snapshot in
-            (ui_snapshots("", directory, directory == LINT_SNAPSHOT_DIR) ?? return Err(err)) {
+            (ui_snapshots("", directory, directory == LINT_SNAPSHOT_DIR) !! return Err(err)) {
             report_codes(facts, snapshot.text, ^codes)
         }
     }
@@ -822,9 +822,9 @@ rendered_codes: fn(facts: [RowFacts]) -[FS]> [String] DiagnosticRowsError! {
         suffix: text_after(pair, "\t")
         if !files.exists(directory) -> skip
         loop child in
-            (files.list_dir(directory) ?? return Err(rows_fail("cannot list {directory}: {err}"))) {
+            (files.list_dir(directory) !! return Err(rows_fail("cannot list {directory}: {err}"))) {
             if child.is_dir || !child.name.ends_with(suffix) -> skip
-            text: files.read(child.path) ?? return Err(rows_fail("cannot read {child.path}: {err}"))
+            text: files.read(child.path) !! return Err(rows_fail("cannot read {child.path}: {err}"))
             report_codes(facts, text, ^codes)
         }
     }
@@ -896,13 +896,13 @@ render_allowlist: fn(facts: [RowFacts], emitted: [String], rendered: [String], e
 
 // The allowlist the rows, the sources and the snapshots give.
 allowlist: fn(facts: [RowFacts]) -[FS]> String DiagnosticRowsError! {
-    kit: files.read(KIT_UI_PATH) ?? return Err(rows_fail("cannot read {KIT_UI_PATH}: {err}"))
-    excluded: excluded_codes(kit) ?? return Err(err)
+    kit: files.read(KIT_UI_PATH) !! return Err(rows_fail("cannot read {KIT_UI_PATH}: {err}"))
+    excluded: excluded_codes(kit) !! return Err(err)
     ^emitted: [String]{}
-    loop root in COVERAGE_ROOTS -> emitted_codes(facts, root, ^emitted) ?? return Err(err)
-    rendered: rendered_codes(facts) ?? return Err(err)
-    committed: if files.exists(ALLOWLIST_PATH) -> files.read(ALLOWLIST_PATH) ?? return Err(rows_fail("cannot read {ALLOWLIST_PATH}: {err}")) else -> ""
-    render_allowlist(facts, emitted, rendered, excluded, committed)?
+    loop root in COVERAGE_ROOTS -> emitted_codes(facts, root, ^emitted) !! return Err(err)
+    rendered: rendered_codes(facts) !! return Err(err)
+    committed: if files.exists(ALLOWLIST_PATH) -> files.read(ALLOWLIST_PATH) !! return Err(rows_fail("cannot read {ALLOWLIST_PATH}: {err}")) else -> ""
+    render_allowlist(facts, emitted, rendered, excluded, committed)!
 }
 
 // Whether a UI source is a fixture module the suite imports rather than runs:
@@ -925,7 +925,7 @@ owned_snapshot: fn(root: String, path: String) -[FS]> [TextFile] DiagnosticRowsE
     ^found: [TextFile]{}
     disk: if root == "" -> path.copy() else -> "{root}/{path}"
     if !files.exists(disk) -> return Ok(found)
-    text: files.read(disk) ?? return Err(rows_fail("cannot read {path}: {err}"))
+    text: files.read(disk) !! return Err(rows_fail("cannot read {path}: {err}"))
     found.push(TextFile{path: path.copy(), text: text})
     Ok(found)
 }
@@ -943,7 +943,7 @@ ui_snapshots: fn(root: String, directory: String, lint: Bool) -[FS]> [TextFile] 
     ^found: [TextFile]{}
     at: if root == "" -> directory.copy() else -> "{root}/{directory}"
     if !files.exists(at) -> return Ok(found)
-    ^children: files.list_dir(at) ?? return Err(rows_fail("cannot list {directory}: {err}"))
+    ^children: files.list_dir(at) !! return Err(rows_fail("cannot list {directory}: {err}"))
     children.sort_by(fn(left: files.DirEntry, right: files.DirEntry) { folded_name_order(left.name, right.name) })
     loop child in children {
         if child.name.starts_with(".") -> skip
@@ -956,7 +956,7 @@ ui_snapshots: fn(root: String, directory: String, lint: Bool) -[FS]> [TextFile] 
                 if entry == "" && files.exists("{child.path}/{name}") -> entry = name.copy()
             }
             if entry == "" {
-                loop snapshot in (ui_snapshots(root, shown, lint) ?? return Err(err)) {
+                loop snapshot in (ui_snapshots(root, shown, lint) !! return Err(err)) {
                     found.push(snapshot)
                 }
                 skip
@@ -966,12 +966,12 @@ ui_snapshots: fn(root: String, directory: String, lint: Bool) -[FS]> [TextFile] 
             if !child.name.ends_with(".jet") || child.name.ends_with(".fixed.jet") || child.name == "package.jet" || child.name == "workspace.jet" {
                 skip
             }
-            source: files.read(child.path) ?? return Err(rows_fail("cannot read {shown}: {err}"))
+            source: files.read(child.path) !! return Err(rows_fail("cannot read {shown}: {err}"))
             if fixture_module(source) -> skip
             stem: shown.remove_suffix(".jet")
             owned = if lint -> "{stem}.warn" else -> "{stem}.stderr"
         }
-        loop snapshot in (owned_snapshot(root, owned) ?? return Err(err)) -> found.push(snapshot)
+        loop snapshot in (owned_snapshot(root, owned) !! return Err(err)) -> found.push(snapshot)
     }
     Ok(found)
 }
@@ -982,11 +982,11 @@ case_snapshots: fn(root: String, directory: String) -[FS]> [TextFile] Diagnostic
     ^found: [TextFile]{}
     at: if root == "" -> directory.copy() else -> "{root}/{directory}"
     if !files.exists(at) -> return Ok(found)
-    ^children: files.list_dir(at) ?? return Err(rows_fail("cannot list {directory}: {err}"))
+    ^children: files.list_dir(at) !! return Err(rows_fail("cannot list {directory}: {err}"))
     children.sort_by(fn(left: files.DirEntry, right: files.DirEntry) { folded_name_order(left.name, right.name) })
     loop child in children {
         if child.is_dir || !child.name.ends_with(".warn") -> skip
-        loop snapshot in (owned_snapshot(root, "{directory}/{child.name}") ?? return Err(err)) {
+        loop snapshot in (owned_snapshot(root, "{directory}/{child.name}") !! return Err(err)) {
             found.push(snapshot)
         }
     }
@@ -1051,7 +1051,7 @@ html_escape: fn(value: String) -> String Never! {
             loop part in entity.bytes() -> out.push(part)
         }
     }
-    String.from_bytes(out) ?? value.copy()
+    String.from_bytes(out) !! value.copy()
 }
 
 // A row's explain page, under its name: its what, why and fix as a reader
@@ -1163,9 +1163,9 @@ render_pages: fn(facts: [RowFacts], snapshots: [TextFile]) -> [TextFile] Never! 
 html_under: fn(directory: String) -[FS]> [String] DiagnosticRowsError! {
     ^found: [String]{}
     loop child in
-        (files.list_dir(directory) ?? return Err(rows_fail("cannot list {directory}: {err}"))) {
+        (files.list_dir(directory) !! return Err(rows_fail("cannot list {directory}: {err}"))) {
         if child.is_dir {
-            loop path in (html_under(child.path) ?? return Err(err)) -> found.push(path)
+            loop path in (html_under(child.path) !! return Err(err)) -> found.push(path)
         } else if child.name.ends_with(".html") { found.push(child.path) }
     }
     Ok(found)
@@ -1177,7 +1177,7 @@ stale_pages: fn(pages: [TextFile]) -[FS]> [String] DiagnosticRowsError! {
     if !files.exists(PAGES_DIR) -> return Ok(stale)
     ^owned: [String:Bool]{}
     loop page in pages -> owned[page.path] = true
-    loop path in (html_under(PAGES_DIR) ?? return Err(err)) {
+    loop path in (html_under(PAGES_DIR) !! return Err(err)) {
         if path != "{PAGES_DIR}/index.html" && owned.get(path) == None -> stale.push(path)
     }
     stale.sort()
@@ -1188,21 +1188,21 @@ stale_pages: fn(pages: [TextFile]) -[FS]> [String] DiagnosticRowsError! {
 // coverage baseline, the snapshot-coverage allowlist, one explain page per
 // row and the pages' marker.
 generated_files: fn(rows: RenderedRows) -[FS]> [TextFile] DiagnosticRowsError! {
-    committed: if files.exists(BASELINE_PATH) -> files.read(BASELINE_PATH) ?? return Err(rows_fail("cannot read {BASELINE_PATH}: {err}")) else -> ""
-    baseline: render_baseline(rows.facts, committed) ?? return Err(err)
+    committed: if files.exists(BASELINE_PATH) -> files.read(BASELINE_PATH) !! return Err(rows_fail("cannot read {BASELINE_PATH}: {err}")) else -> ""
+    baseline: render_baseline(rows.facts, committed) !! return Err(err)
     ^snapshots: [TextFile]{}
     loop directory in SNAPSHOT_DIRS {
         loop snapshot in
-            (ui_snapshots("", directory, directory == LINT_SNAPSHOT_DIR) ?? return Err(err)) {
+            (ui_snapshots("", directory, directory == LINT_SNAPSHOT_DIR) !! return Err(err)) {
             snapshots.push(snapshot)
         }
     }
     loop directory in CASE_SNAPSHOT_DIRS {
-        loop snapshot in (case_snapshots("", directory) ?? return Err(err)) {
+        loop snapshot in (case_snapshots("", directory) !! return Err(err)) {
             snapshots.push(snapshot)
         }
     }
-    covered: allowlist(rows.facts) ?? return Err(err)
+    covered: allowlist(rows.facts) !! return Err(err)
     ^generated: [TextFile]{TextFile{path: ROWS_PATH, text: rows.text}, TextFile{path: BASELINE_PATH, text: baseline}, TextFile{path: ALLOWLIST_PATH, text: covered}}
     loop page in render_pages(rows.facts, snapshots) -> generated.push(page)
     generated.push(TextFile{path: PAGES_MARKER, text: PAGES_MARKER_TEXT})
@@ -1268,7 +1268,7 @@ line_literals: fn(line: String, jet: Bool) -> [String] Never! {
             }
         }
         index += 1
-        found.push(String.from_bytes(out) ?? "")
+        found.push(String.from_bytes(out) !! "")
     }
     found
 }
@@ -1309,14 +1309,14 @@ ReportSites: struct {
 // compiler under test prints; it builds none), each directory's entries sorted
 // by name.
 report_sources: fn(directory: String) -[FS]> [String] DiagnosticRowsError! {
-    ^children: files.list_dir(directory) ?? return Err(rows_fail("cannot list {directory}: {err}"))
+    ^children: files.list_dir(directory) !! return Err(rows_fail("cannot list {directory}: {err}"))
     children.sort_by(fn(child) { child.name })
     ^found: [String]{}
     loop child in children {
         if child.is_dir {
             skipped: child.name.starts_with(".") || child.name == "Tests" || child.name == "tests" || child.name == "Fixtures" || child.name == "fixtures" || child.name.ends_with(".fixture") || child.name == "JetTestKit"
             if skipped -> skip
-            loop path in (report_sources(child.path) ?? return Err(err)) -> found.push(path)
+            loop path in (report_sources(child.path) !! return Err(err)) -> found.push(path)
         } else if child.name.ends_with(".jet") || child.name.ends_with(".S") {
             found.push(child.path.copy())
         }
@@ -1335,14 +1335,14 @@ row_named: fn(rows: [RowFacts], name: String) -> RowFacts? Never! {
 text_after: fn(text: String, marker: String) -> String Never! {
     at: text.find(marker)
     if at < 0 -> return ""
-    String.from_bytes(text.bytes().slice(at + marker.bytes().len(), text.bytes().len())) ?? ""
+    String.from_bytes(text.bytes().slice(at + marker.bytes().len(), text.bytes().len())) !! ""
 }
 
 // `text` before the first `marker`, or all of it when it has none.
 text_before: fn(text: String, marker: String) -> String Never! {
     at: text.find(marker)
     if at < 0 -> return text.copy()
-    String.from_bytes(text.bytes().slice(0, at)) ?? ""
+    String.from_bytes(text.bytes().slice(0, at)) !! ""
 }
 
 // The problems in one literal of a generated or assembly copy of a runtime
@@ -1427,9 +1427,9 @@ file_report_problems: fn(rows: [RowFacts], path: String, text: String) -> Report
 report_sites: fn(rows: [RowFacts]) -[FS]> ReportSites DiagnosticRowsError! {
     ^sites: ReportSites{files: 0, copies: 0, problems: [String]{}, code_sites: [String:String]{}, site_ranks: [String:Int]{}}
     loop root in REPORT_ROOTS {
-        loop path in (report_sources(root) ?? return Err(err)) {
+        loop path in (report_sources(root) !! return Err(err)) {
             if REPORT_HOMES.contains(path) -> skip
-            text: files.read(path) ?? return Err(rows_fail("cannot read {path}: {err}"))
+            text: files.read(path) !! return Err(rows_fail("cannot read {path}: {err}"))
             one: file_report_problems(rows, path, text)
             sites.files += 1
             sites.copies += one.copies
@@ -1605,20 +1605,20 @@ cited_codes: fn(line: String) -> [String] Never! {
             digit: Int{bytes[at]}
             if digit < 48 || digit > 57 -> digits = false
         }
-        if digits -> found.push(String.from_bytes(bytes.slice(index, index + 5)) ?? "")
+        if digits -> found.push(String.from_bytes(bytes.slice(index, index + 5)) !! "")
     }
     found
 }
 
 // The `.md` files under `directory`, each directory's entries sorted by name.
 spec_pages: fn(directory: String) -[FS]> [String] DiagnosticRowsError! {
-    ^children: files.list_dir(directory) ?? return Err(rows_fail("cannot list {directory}: {err}"))
+    ^children: files.list_dir(directory) !! return Err(rows_fail("cannot list {directory}: {err}"))
     children.sort_by(fn(child) { child.name })
     ^found: [String]{}
     loop child in children {
         if child.name.starts_with(".") -> skip
         if child.is_dir {
-            loop path in (spec_pages(child.path) ?? return Err(err)) -> found.push(path)
+            loop path in (spec_pages(child.path) !! return Err(err)) -> found.push(path)
         } else if child.name.ends_with(".md") { found.push(child.path.copy()) }
     }
     Ok(found)
@@ -1643,8 +1643,8 @@ spec_citations: fn(rows: [RowFacts]) -[FS]> SpecCitations DiagnosticRowsError! {
     ^known: [String:Bool]{}
     loop row in rows -> known[row.code] = true
     ^found: SpecCitations{pages: 0, cited: 0, problems: [String]{}}
-    loop path in (spec_pages(SPEC_DIR) ?? return Err(err)) {
-        text: files.read(path) ?? return Err(rows_fail("cannot read {path}: {err}"))
+    loop path in (spec_pages(SPEC_DIR) !! return Err(err)) {
+        text: files.read(path) !! return Err(rows_fail("cannot read {path}: {err}"))
         one: page_citations(known, path, text)
         found.pages += 1
         found.cited += one.cited
@@ -1658,35 +1658,35 @@ diagnostic_rows_main: fn(args: [String]) -[FS]> String DiagnosticRowsError! {
     if args.len() > 1 || (mode != "--check" && mode != "--write" && mode != "--safety") {
         return Err(rows_fail("usage: DiagnosticRows.jet [--check|--write|--safety]"))
     }
-    source: files.read(SOURCE_PATH) ?? return Err(rows_fail("cannot read {SOURCE_PATH}: {err}"))
-    rows: render_rows(source) ?? return Err(err)
+    source: files.read(SOURCE_PATH) !! return Err(rows_fail("cannot read {SOURCE_PATH}: {err}"))
+    rows: render_rows(source) !! return Err(err)
     letter: letter_law_problems(rows.facts, LETTER_LAW_EXCEPTIONS)
     if letter.len() > 0 {
         return Err(rows_fail("{letter.len()} codes break the letter law of Docs/Spec/diagnostics.md:\n{letter.join("\n")}"))
     }
-    generated: generated_files(rows) ?? return Err(err)
-    stale: stale_pages(generated) ?? return Err(err)
-    sites: report_sites(rows.facts) ?? return Err(err)
+    generated: generated_files(rows) !! return Err(err)
+    stale: stale_pages(generated) !! return Err(err)
+    sites: report_sites(rows.facts) !! return Err(err)
     sites_failure: "{sites.problems.len()} report sites do not render through their rows:\n{sites.problems.join("\n")}"
     unreported: unreported_problems(rows.facts, sites, UNREPORTED_CODES, UNREPORTED_CEILING)
     unreported_failure: "{unreported.len()} active rows or listed codes break the report-site rule:\n{unreported.join("\n")}"
-    citations: spec_citations(rows.facts) ?? return Err(err)
+    citations: spec_citations(rows.facts) !! return Err(err)
     citations_failure: "{citations.problems.len()} spec citations name no diagnostic row:\n{citations.problems.join("\n")}"
     if mode == "--safety" -> return Ok(render_audit(rows.facts, sites))
     ^differing: [String]{}
     loop file in generated {
-        current: if files.exists(file.path) -> files.read(file.path) ?? return Err(rows_fail("cannot read {file.path}: {err}")) else -> ""
+        current: if files.exists(file.path) -> files.read(file.path) !! return Err(rows_fail("cannot read {file.path}: {err}")) else -> ""
         if current == file.text -> skip
         differing.push(file.path.copy())
         if mode != "--write" -> skip
         if file.path.starts_with("{PAGES_DIR}/") {
-            files.create_dir_all(files.dirname(file.path)) ?? return Err(rows_fail("cannot create the directory of {file.path}: {err}"))
+            files.create_dir_all(files.dirname(file.path)) !! return Err(rows_fail("cannot create the directory of {file.path}: {err}"))
         }
-        files.write(file.path, file.text) ?? return Err(rows_fail("cannot write {file.path}: {err}"))
+        files.write(file.path, file.text) !! return Err(rows_fail("cannot write {file.path}: {err}"))
     }
     if mode == "--write" {
         loop path in stale {
-            files.remove(path) ?? return Err(rows_fail("cannot remove {path}: {err}"))
+            files.remove(path) !! return Err(rows_fail("cannot remove {path}: {err}"))
         }
         ^written: [String]{}
         if sites.problems.len() > 0 -> written.push(sites_failure)
@@ -1712,7 +1712,7 @@ diagnostic_rows_main: fn(args: [String]) -[FS]> String DiagnosticRowsError! {
     Ok("diagnostic rows check passed: {generated.len()} copies match; {sites.files} source files read, none builds a report by hand, {sites.copies} runtime report copies match their rows, every active row but the {UNREPORTED_CODES.len()} listed unreported has a report site, and {citations.cited} codes cited in {citations.pages} spec pages each name a row")
 }
 
-run: fn() { print(diagnostic_rows_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(diagnostic_rows_main(process.args()) !! process.fail(1, err.message)) }
 
 // The error text render_rows reports for `source`, or "" when it accepts it.
 diagnostic_rows_error: fn(source: String) -> String Never! {
@@ -1725,7 +1725,7 @@ diagnostic_rows_error: fn(source: String) -> String Never! {
 // The error text render_baseline reports for `source`'s rows over the
 // committed baseline `committed`, or "" when it accepts them.
 baseline_error: fn(source: String, committed: String) -> String Never! {
-    rows: render_rows(source) ?? return err.message
+    rows: render_rows(source) !! return err.message
     if render_baseline(rows.facts, committed) == {
         .Ok(_) -> ""
         .Err(error) -> error.message
@@ -1745,7 +1745,7 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 #Test("a diagnostic type that breaks the source rules is refused") {
     row: MINIMAL_ROW
     code: MINIMAL_CODE
-    rendered: (render_rows(row) ?? panic("the minimal row did not render: {err.message}")).text
+    rendered: (render_rows(row) !! panic("the minimal row did not render: {err.message}")).text
     assert(rendered.contains("what: \"route `{{{{path}}}}` must start with /\","))
     assert(rendered.contains("fix: \"write {{{{/path}}}}\","))
     assert(rendered.contains("no_fix_reason: Val(DiagnosticNoFixReason{{kind: DiagnosticNoFixReasonKind.Design, next: \"write {{{{/path}}}}\"}}),"))
@@ -1765,11 +1765,11 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 #Test("a row's tier is `.Error`, or `.Tidy` or `.Report` for a lint") {
     row: MINIMAL_ROW
     code: MINIMAL_CODE
-    assert((render_rows(row) ?? panic("the minimal row did not render: {err.message}")).text.contains("tier: DiagnosticTier.Error,"))
+    assert((render_rows(row) !! panic("the minimal row did not render: {err.message}")).text.contains("tier: DiagnosticTier.Error,"))
     tidy: row.replace(code, "{code}        severity: .Lint,\n        tier: .Tidy,\n        lint_name: \"bad_path\",\n")
-    assert((render_rows(tidy) ?? panic("the tidy row did not render: {err.message}")).text.contains("tier: DiagnosticTier.Tidy,"))
+    assert((render_rows(tidy) !! panic("the tidy row did not render: {err.message}")).text.contains("tier: DiagnosticTier.Tidy,"))
     report: row.replace(code, "{code}        severity: .Lint,\n        tier: .Report,\n        lint_name: \"bad_path\",\n")
-    assert((render_rows(report) ?? panic("the report row did not render: {err.message}")).text.contains("tier: DiagnosticTier.Report,"))
+    assert((render_rows(report) !! panic("the report row did not render: {err.message}")).text.contains("tier: DiagnosticTier.Report,"))
     assert(diagnostic_rows_error(row.replace(code, "{code}        tier: .Tidy,\n")).contains("only a `.Lint` diagnostic is on the `.Tidy` tier"))
     assert(diagnostic_rows_error(row.replace(code, "{code}        tier: .Report,\n")).contains("only a `.Lint` diagnostic is on the `.Report` tier"))
     assert(diagnostic_rows_error(row.replace(code, "{code}        tier: .Advice,\n")).contains("tier is `.Error`, `.Tidy` or `.Report`"))
@@ -1814,40 +1814,40 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 }
 
 #Test("every Prelude row's Why gives a reason, every active row's Fix is a step, and no human text names a decision ID") {
-    source: files.read(SOURCE_PATH) ?? panic("cannot read {SOURCE_PATH}: {err}")
-    rows: render_rows(source) ?? panic(err.message)
+    source: files.read(SOURCE_PATH) !! panic("cannot read {SOURCE_PATH}: {err}")
+    rows: render_rows(source) !! panic(err.message)
     assert(rows.facts.len() > 0)
 }
 
 #Test("a code's letter follows its severity, and the frozen exceptions only shrink") {
     lint_code: "{MINIMAL_CODE}        severity: .Lint,\n        lint_name: \"bad_path\",\n"
-    blocking: (render_rows(MINIMAL_ROW) ?? panic(err.message)).facts
+    blocking: (render_rows(MINIMAL_ROW) !! panic(err.message)).facts
     loose_source: MINIMAL_ROW.replace(MINIMAL_CODE, lint_code.replace("E9999", "L9998")).replace("BadPath:", "LooseBadPath:")
-    both: (render_rows("{MINIMAL_ROW}{loose_source}") ?? panic(err.message)).facts
+    both: (render_rows("{MINIMAL_ROW}{loose_source}") !! panic(err.message)).facts
     assert_eq(letter_law_problems(both, [String]{}), [String]{})
-    e_lint: (render_rows(MINIMAL_ROW.replace(MINIMAL_CODE, lint_code)) ?? panic(err.message)).facts
+    e_lint: (render_rows(MINIMAL_ROW.replace(MINIMAL_CODE, lint_code)) !! panic(err.message)).facts
     assert_eq(letter_law_problems(e_lint, [String]{}), [String]{"E9999 is a lint, so its code takes the letter `L`"})
     assert_eq(letter_law_problems(e_lint, [String]{"E9999"}), [String]{})
-    l_blocking: (render_rows(MINIMAL_ROW.replace("E9999", "L9999")) ?? panic(err.message)).facts
+    l_blocking: (render_rows(MINIMAL_ROW.replace("E9999", "L9999")) !! panic(err.message)).facts
     assert_eq(letter_law_problems(l_blocking, [String]{}), [String]{"L9999 is not a lint, so its code can't take the letter `L`"})
     assert_eq(letter_law_problems(blocking, [String]{"E9999"}), [String]{"E9999 is in LETTER_LAW_EXCEPTIONS but no row breaks the letter law under it; remove it from the list"})
     assert_eq(letter_law_problems(blocking, [String]{"E8888"}), [String]{"E8888 is in LETTER_LAW_EXCEPTIONS but no row breaks the letter law under it; remove it from the list"})
 }
 
 #Test("the Prelude rows keep the letter law with exactly the frozen exceptions") {
-    source: files.read(SOURCE_PATH) ?? panic("cannot read {SOURCE_PATH}: {err}")
-    rows: render_rows(source) ?? panic(err.message)
+    source: files.read(SOURCE_PATH) !! panic("cannot read {SOURCE_PATH}: {err}")
+    rows: render_rows(source) !! panic(err.message)
     assert_eq(letter_law_problems(rows.facts, LETTER_LAW_EXCEPTIONS), [String]{})
 }
 
 #Test("a structured fix renders as its registry fix") {
     row: MINIMAL_ROW
     code: MINIMAL_CODE
-    replace: (render_rows(row.replace(code, "{code}        structured_fix: .Replace{{from: \"=\", to: \":\"}},\n        no_fix: None,\n")) ?? panic(err.message)).text
+    replace: (render_rows(row.replace(code, "{code}        structured_fix: .Replace{{from: \"=\", to: \":\"}},\n        no_fix: None,\n")) !! panic(err.message)).text
     assert(replace.contains("structured_fix: Val(DiagnosticRegistryFix.Replace{{from: \"=\", to: \":\"}}),"))
-    remove: (render_rows(row.replace(code, "{code}        structured_fix: .Remove{{text: \",\"}},\n        no_fix: None,\n")) ?? panic(err.message)).text
+    remove: (render_rows(row.replace(code, "{code}        structured_fix: .Remove{{text: \",\"}},\n        no_fix: None,\n")) !! panic(err.message)).text
     assert(remove.contains("structured_fix: Val(DiagnosticRegistryFix.Remove{{text: \",\"}}),"))
-    plain: (render_rows(row.replace(code, "{code}        structured_fix: .SourceEdit,\n        no_fix: None,\n")) ?? panic(err.message)).text
+    plain: (render_rows(row.replace(code, "{code}        structured_fix: .SourceEdit,\n        no_fix: None,\n")) !! panic(err.message)).text
     assert(plain.contains("structured_fix: Val(DiagnosticRegistryFix.SourceEdit),"))
     assert(diagnostic_rows_error(row.replace(code, "{code}        structured_fix: .Replace,\n")).contains("is written `.Replace{{from:"))
     assert(diagnostic_rows_error(row.replace(code, "{code}        structured_fix: .Remove,\n")).contains("is written `.Remove{{text:"))
@@ -1857,12 +1857,12 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 #Test("only an active row has a stage") {
     row: MINIMAL_ROW
     code: MINIMAL_CODE
-    active: (render_rows(row.replace(code, "{code}        stage: [.Parse, .Sema],\n")) ?? panic(err.message)).text
+    active: (render_rows(row.replace(code, "{code}        stage: [.Parse, .Sema],\n")) !! panic(err.message)).text
     assert(active.contains("        stage: \"parse/sema\","))
-    assert((render_rows(row) ?? panic(err.message)).text.contains("        stage: \"sema\","))
+    assert((render_rows(row) !! panic(err.message)).text.contains("        stage: \"sema\","))
     statuses: [String]{"Retired", "Reserved"}
     loop status in statuses {
-        inactive: (render_rows(row.replace(code, "{code}        status: .{status},\n")) ?? panic(err.message)).text
+        inactive: (render_rows(row.replace(code, "{code}        status: .{status},\n")) !! panic(err.message)).text
         assert(inactive.contains("        stage: \"\","))
         staged: row.replace(code, "{code}        status: .{status},\n        stage: [.Sema],\n")
         assert(diagnostic_rows_error(staged).contains("a `.{status}` row runs in no stage"))
@@ -1872,9 +1872,9 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 #Test("only an active parse row states that fmt applies its fix") {
     row: MINIMAL_ROW
     code: MINIMAL_CODE
-    applied: (render_rows(row.replace(code, "{code}        stage: [.Parse],\n        fmt_applies_fix: true,\n")) ?? panic(err.message)).text
+    applied: (render_rows(row.replace(code, "{code}        stage: [.Parse],\n        fmt_applies_fix: true,\n")) !! panic(err.message)).text
     assert(applied.contains("\n        fmt_applies_fix: true,\n    }},"), applied)
-    assert(!(render_rows(row) ?? panic(err.message)).text.contains("fmt_applies_fix"))
+    assert(!(render_rows(row) !! panic(err.message)).text.contains("fmt_applies_fix"))
     assert(diagnostic_rows_error(row.replace(code, "{code}        fmt_applies_fix: true,\n")).contains("only an active row reported while parsing"))
     assert(diagnostic_rows_error(row.replace(code, "{code}        stage: [.Parse],\n        fmt_applies_fix: yes,\n")).contains("`fmt_applies_fix` is `true` or `false`"))
 }
@@ -1893,7 +1893,7 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
     assert(diagnostic_rows_error(row.replace(code, "{code}        safety_class: .Maybe,\n        safety_reason: \"x\",\n")).contains("`.Soundness` or `.Opinion`"))
     assert(diagnostic_rows_error(row.replace(code, "{opinion}        status: .Retired,\n")).contains("only an active `.Error` row"))
     ^sites: ReportSites{files: 0, copies: 0, problems: [String]{}, code_sites: [String:String]{}, site_ranks: [String:Int]{}}
-    floor: (render_rows(row.replace(code, "{sound}        expert_path: \"none: nothing reaches it\",\n")) ?? panic(err.message)).facts
+    floor: (render_rows(row.replace(code, "{sound}        expert_path: \"none: nothing reaches it\",\n")) !! panic(err.message)).facts
     assert(render_audit(floor, sites).contains("| E0299 | BadPath | nothing reaches it |"))
     sites.code_sites["E0299"] = "Compiler/JetSema/b.jet:7"
     audit: render_audit(floor, sites)
@@ -1911,19 +1911,19 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
     }
     assert_eq(quoted.join(" "), "E-SUBJECT-CALL Jet.EnvDecodeFailed JT0198 L0530 W0410")
     assert(audit.contains("| E0299 | BadPath | soundness | a \\| b |"))
-    lifted: (render_rows(row.replace(code, "{sound}        expert_path: \"an `#Unsafe` block\",\n")) ?? panic(err.message)).facts
+    lifted: (render_rows(row.replace(code, "{sound}        expert_path: \"an `#Unsafe` block\",\n")) !! panic(err.message)).facts
     assert(render_audit(lifted, sites).contains("| E0299 | BadPath | an `#Unsafe` block |"))
-    assert(render_audit((render_rows(row.replace("E0299", "E9999")) ?? panic(err.message)).facts, sites).contains("hold 1 active error rows with no class yet"))
+    assert(render_audit((render_rows(row.replace("E0299", "E9999")) !! panic(err.message)).facts, sites).contains("hold 1 active error rows with no class yet"))
 }
 
 #Test("an active row needs a report site, and the unreported codes only shrink") {
-    facts: (render_rows(MINIMAL_ROW) ?? panic(err.message)).facts
+    facts: (render_rows(MINIMAL_ROW) !! panic(err.message)).facts
     ^sites: ReportSites{files: 0, copies: 0, problems: [String]{}, code_sites: [String:String]{}, site_ranks: [String:Int]{}}
     assert_eq(unreported_problems(facts, sites, [String]{}, 0), [String]{"E9999 (Jet.BadPath) is an active row that no line under Compiler, Core, Jetpack reports; add the check that reports it, or retire the row"})
     assert_eq(unreported_problems(facts, sites, [String]{"E9999"}, 1), [String]{})
     assert_eq(unreported_problems(facts, sites, [String]{"E9999"}, 0), [String]{"UNREPORTED_CODES holds 1 codes, more than its ceiling of 0; the list only shrinks"})
     assert_eq(unreported_problems(facts, sites, [String]{"E9999", "E8888"}, 2), [String]{"E8888 is in UNREPORTED_CODES but names no active row; remove it from the list"})
-    retired: (render_rows(MINIMAL_ROW.replace(MINIMAL_CODE, "{MINIMAL_CODE}        status: .Retired,\n")) ?? panic(err.message)).facts
+    retired: (render_rows(MINIMAL_ROW.replace(MINIMAL_CODE, "{MINIMAL_CODE}        status: .Retired,\n")) !! panic(err.message)).facts
     assert_eq(unreported_problems(retired, sites, [String]{}, 0), [String]{})
     sites.code_sites["E9999"] = "Compiler/JetSema/b.jet:7"
     assert_eq(unreported_problems(facts, sites, [String]{}, 0), [String]{})
@@ -1938,7 +1938,7 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 }
 
 #Test("only the renderer builds report text, and a runtime copy matches its row") {
-    rows: (render_rows(MINIMAL_ROW.replace("E9999", "E3999")) ?? panic(err.message)).facts
+    rows: (render_rows(MINIMAL_ROW.replace("E9999", "E3999")) !! panic(err.message)).facts
     built: file_report_problems(rows, "a.jet", "f: fn() {{\n    x: \"Error: {{code}}: {{what}}\"\n}}\n")
     assert_eq(built.problems.len(), 1)
     assert(built.problems[0].starts_with("a.jet:2: hand-built report text"), built.problems[0])
@@ -1979,7 +1979,7 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 }
 
 #Test("a row's page shows its texts as a reader sees them") {
-    facts: (render_rows(MINIMAL_ROW) ?? panic("the minimal row did not render: {err.message}")).facts[0]
+    facts: (render_rows(MINIMAL_ROW) !! panic("the minimal row did not render: {err.message}")).facts[0]
     assert_eq(facts.name, "Jet.BadPath")
     assert_eq(facts.what, "route `{{path}}` must start with /")
     assert_eq(facts.why, "routes are matched from the \"site\" root")
@@ -2020,10 +2020,10 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 }
 
 #Test("a page's example comes only from the snapshots the ui suite runs") {
-    root: files.mkdtemp("diagnostic-rows-") ?? panic("scratch: {err}")
+    root: files.mkdtemp("diagnostic-rows-") !! panic("scratch: {err}")
     directories: [String]{"Tests/UI/g", "Tests/UI/p", "Tests/UI/w", "Tests/UI/.jet/build", "Tests/UILint"}
     loop directory in directories {
-        files.create_dir_all("{root}/{directory}") ?? panic("{directory}: {err}")
+        files.create_dir_all("{root}/{directory}") !! panic("{directory}: {err}")
     }
     written: [String]{
         "Tests/UI/a.jet",
@@ -2044,46 +2044,46 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
         "Tests/UILint/l.stderr",
     }
     loop path in written {
-        files.write("{root}/{path}", "Error: Jet.Foo: {path}\n") ?? panic("{path}: {err}")
+        files.write("{root}/{path}", "Error: Jet.Foo: {path}\n") !! panic("{path}: {err}")
     }
-    files.write("{root}/Tests/UI/mod.jet", "// @fixture_module\nhelper: fn() {{}}\n") ?? panic("mod.jet: {err}")
-    ui: (ui_snapshots(root, "Tests/UI", false) ?? panic(err.message)).map(fn(file) { file.path })
+    files.write("{root}/Tests/UI/mod.jet", "// @fixture_module\nhelper: fn() {{}}\n") !! panic("mod.jet: {err}")
+    ui: (ui_snapshots(root, "Tests/UI", false) !! panic(err.message)).map(fn(file) { file.path })
     assert_eq(ui, [String]{"Tests/UI/a.stderr", "Tests/UI/g/nested.stderr", "Tests/UI/p/stderr", "Tests/UI/w.stderr"})
-    lint: (ui_snapshots(root, "Tests/UILint", true) ?? panic(err.message)).map(fn(file) { file.path })
+    lint: (ui_snapshots(root, "Tests/UILint", true) !! panic(err.message)).map(fn(file) { file.path })
     assert_eq(lint, [String]{"Tests/UILint/l.warn"})
-    assert_eq((ui_snapshots(root, "Tests/absent", false) ?? panic(err.message)).len(), 0)
-    files.create_dir_all("{root}/Tests/Cases/s/c.fixture") ?? panic("case dir: {err}")
+    assert_eq((ui_snapshots(root, "Tests/absent", false) !! panic(err.message)).len(), 0)
+    files.create_dir_all("{root}/Tests/Cases/s/c.fixture") !! panic("case dir: {err}")
     planted: [String]{"Tests/Cases/s/c.case", "Tests/Cases/s/c.warn", "Tests/Cases/s/c.fixture/c.warn"}
     loop path in planted {
-        files.write("{root}/{path}", "Warning: Jet.Foo: {path}\n") ?? panic("{path}: {err}")
+        files.write("{root}/{path}", "Warning: Jet.Foo: {path}\n") !! panic("{path}: {err}")
     }
-    cases: (case_snapshots(root, "Tests/Cases/s") ?? panic(err.message)).map(fn(file) { file.path })
+    cases: (case_snapshots(root, "Tests/Cases/s") !! panic(err.message)).map(fn(file) { file.path })
     assert_eq(cases, [String]{"Tests/Cases/s/c.warn"})
-    files.remove_all(root) ?? panic("remove scratch: {err}")
+    files.remove_all(root) !! panic("remove scratch: {err}")
 }
 
 #Test("the codes a source names leave out test, fixture and hidden directories") {
-    root: files.mkdtemp("diagnostic-rows-") ?? panic("scratch: {err}")
+    root: files.mkdtemp("diagnostic-rows-") !! panic("scratch: {err}")
     directories: [String]{"src/Tests", "src/fixtures", "src/.jet/build"}
     loop directory in directories {
-        files.create_dir_all("{root}/{directory}") ?? panic("{directory}: {err}")
+        files.create_dir_all("{root}/{directory}") !! panic("{directory}: {err}")
     }
     planted: [String]{"src/a.jet\tE9991", "src/Tests/t.jet\tE9992", "src/fixtures/f.jet\tE9993", "src/.jet/build/copy.jet\tE9994"}
     loop row in planted {
         path: text_before(row, "\t")
-        files.write("{root}/{path}", "report: \"{text_after(row, "\t")}\"\n") ?? panic("{path}: {err}")
+        files.write("{root}/{path}", "report: \"{text_after(row, "\t")}\"\n") !! panic("{path}: {err}")
     }
     ^codes: [String]{}
-    emitted_codes([RowFacts]{}, "{root}/src", ^codes) ?? panic(err.message)
+    emitted_codes([RowFacts]{}, "{root}/src", ^codes) !! panic(err.message)
     assert_eq(codes, [String]{"E9991"})
-    files.remove_all(root) ?? panic("remove scratch: {err}")
+    files.remove_all(root) !! panic("remove scratch: {err}")
 }
 
 #Test("the coverage baseline counts each plane and never gains an uncovered row") {
     header: BASELINE_HEADER
     assert_eq(baseline_error(MINIMAL_ROW, ""), "")
-    rows: render_rows(MINIMAL_ROW) ?? panic("the minimal row did not render: {err.message}")
-    assert_eq(render_baseline(rows.facts, "") ?? panic(err.message), "{header}sema 0 1 1\n")
+    rows: render_rows(MINIMAL_ROW) !! panic("the minimal row did not render: {err.message}")
+    assert_eq(render_baseline(rows.facts, "") !! panic(err.message), "{header}sema 0 1 1\n")
     uncovered: MINIMAL_ROW.replace(MINIMAL_CODE, "{MINIMAL_CODE}        no_fix: None,\n")
     assert(baseline_error(uncovered, "").contains("up from 0"))
     assert(baseline_error(uncovered, "{header}sema 0 0 1\n") == "")
@@ -2095,7 +2095,7 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
 }
 
 #Test("the coverage allowlist lists each uncovered code and never gains one") {
-    rows: render_rows(MINIMAL_ROW) ?? panic(err.message)
+    rows: render_rows(MINIMAL_ROW) !! panic(err.message)
     ^codes: [String]{}
     source_codes(rows.facts, "x: \"E0109\" [L0302] \"FS\" \"E-WEB-ABI-TYPE\" \"JT0001\" \"E-X\" \"E01090\" [W0001 \"Stop: Jet.BadPath: x\" \"Error: Jet.Unknown: y\"", ^codes)
     assert_eq(codes, [String]{"E0109", "L0302", "E-WEB-ABI-TYPE", "JT0001", "E9999"})
@@ -2104,7 +2104,7 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
     assert_eq(rendered, [String]{"E9999", "E0002"})
     assert_eq(line_name(" Trail (2 calls passed it up, origin first):") ?? "", TRAIL_ROW)
     assert(line_name("  Trail (in prose)") == None && line_name("Trail (no indent)") == None)
-    assert_eq(excluded_codes("{KIT_UI_EXCLUDED}\"E0061\", \"E0277\"], code)\n") ?? panic(err.message), [String]{"E0061", "E0277"})
+    assert_eq(excluded_codes("{KIT_UI_EXCLUDED}\"E0061\", \"E0277\"], code)\n") !! panic(err.message), [String]{"E0061", "E0277"})
     if excluded_codes("{KIT_UI_EXCLUDED}E0061], code)\n") == .Ok(found) {
         panic("an unquoted exclusion was read: {found.join(", ")}")
     }
@@ -2113,9 +2113,9 @@ MINIMAL_MEANING: "        meaning: \"A route that doesn't start at the root\",\n
     }
     head: ALLOWLIST_HEADER
     committed: "{head}E9999\tleft-only\t{ALLOWLIST_CARD}\nFFI01\tright-only\t{ALLOWLIST_CARD}\nE0002\tleft-only\t{ALLOWLIST_CARD}\n"
-    uncovered: render_allowlist(rows.facts, [String]{"E9999"}, [String]{"FFI01", "E0061"}, [String]{"E0061"}, committed) ?? panic(err.message)
+    uncovered: render_allowlist(rows.facts, [String]{"E9999"}, [String]{"FFI01", "E0061"}, [String]{"E0061"}, committed) !! panic(err.message)
     assert_eq(uncovered, "{head}E9999\tleft-only\t{ALLOWLIST_CARD}\nFFI01\tright-only\t{ALLOWLIST_CARD}\n")
-    covered: render_allowlist(rows.facts, [String]{"E9999"}, [String]{"E9999"}, [String]{}, committed) ?? panic(err.message)
+    covered: render_allowlist(rows.facts, [String]{"E9999"}, [String]{"E9999"}, [String]{}, committed) !! panic(err.message)
     assert_eq(covered, head)
     if render_allowlist(rows.facts, [String]{"E9999"}, [String]{}, [String]{}, head) == {
         .Ok(text) -> { panic("a new uncovered code was admitted: {text}") }

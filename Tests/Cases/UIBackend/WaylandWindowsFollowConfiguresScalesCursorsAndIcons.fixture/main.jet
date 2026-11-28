@@ -179,7 +179,7 @@ fake_u32: fn(bytes: [U8], at: Int) -> Int {
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
@@ -192,7 +192,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     if f.out.len() == 0 {
         return
     }
-    net.unix_send(f.stream, f.out, [sys.Fd]{}) ?? {
+    net.unix_send(f.stream, f.out, [sys.Fd]{}) !! {
         f.failures.push("send failed: {err}")
         return
     }
@@ -540,11 +540,11 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
                 fake_fail(f, "icon pool {buffer.pool} came without its descriptor")
                 return
             }
-            at: Int(0..9223372036854775807).from_int(buffer.offset) ?? {
+            at: Int(0..9223372036854775807).from_int(buffer.offset) !! {
                 fake_fail(f, "icon buffer {buffer.id} starts before its pool")
                 return
             }
-            first: f.fds[buffer.pool].read_at(at, 4) ?? {
+            first: f.fds[buffer.pool].read_at(at, 4) !! {
                 fake_fail(f, "reading the icon pool failed: {err}")
                 return
             }
@@ -640,7 +640,7 @@ fake_dispatch: fn(f: ^Fake) -[Env]> {
 
 // Accepts one window and serves it until it disconnects.
 fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[Env, Net, Time, IO]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept: {err}")
+    stream: net.unix_accept(listener) !! panic("accept: {err}")
     ^f: Fake{
         stream: stream,
         mode: mode,
@@ -702,7 +702,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -711,7 +711,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
+        message: net.unix_receive(f.stream, 65536) !! {
             f.failures.push("receive failed: {err}")
             return f
         }
@@ -727,7 +727,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[
 
 // A window that presents a frame of its current size until `.Close`.
 client: fn(label: String) -[Env, IO, Net, Time]> {
-    window: ui.open(width: 300, height: 200, title: "configure test") ?? {
+    window: ui.open(width: 300, height: 200, title: "configure test") !! {
         print("{label}: open failed: {err}")
         return
     }
@@ -761,7 +761,7 @@ client: fn(label: String) -[Env, IO, Net, Time]> {
             pixels.push(U8{255})
             count -= 1
         }
-        frame.present(pixels) ?? {
+        frame.present(pixels) !! {
             print("{label}: present failed: {err}")
             return
         }
@@ -780,13 +780,13 @@ client: fn(label: String) -[Env, IO, Net, Time]> {
 // display.
 identity: fn(window: ui.Window) -[Env, IO]> {
     if window.set_app_id("") == .Err(error) -> print("empty app_id: {error}")
-    window.set_app_id("dev.jet.fakewl") ?? print("set_app_id failed: {err}")
+    window.set_app_id("dev.jet.fakewl") !! print("set_app_id failed: {err}")
     short: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 16, pixels: icon_pixels(15)}}}
     if window.set_icon(short) == .Err(error) -> print("short icon: {error}")
     huge: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 1025, pixels: [U8]{}}}}
     if window.set_icon(huge) == .Err(error) -> print("huge icon: {error}")
     icon: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 16, pixels: icon_pixels(16)}, ui.UIIconImage{side: 32, pixels: icon_pixels(32)}}}
-    window.set_icon(icon) ?? print("set_icon failed: {err}")
+    window.set_icon(icon) !! print("set_icon failed: {err}")
 }
 
 // A `side` x `side` half-transparent icon in straight-alpha RGBA: R, G, B,
@@ -871,7 +871,7 @@ run: fn() {
         print("WAYLAND_DISPLAY must be an absolute socket path")
         return
     }
-    listener: net.unix_listen(path) ?? {
+    listener: net.unix_listen(path) !! {
         print("listen failed: {err}")
         return
     }
@@ -879,7 +879,7 @@ run: fn() {
     loop mode in modes {
         server: task { fake_serve(listener, mode, steps_for(mode)) }
         client(mode_name(mode))
-        f: server.join() ?? panic("compositor task failed")
+        f: server.join() !! panic("compositor task failed")
         loop line in f.report -> print("  {line}")
         loop failure in f.failures -> print("  FAIL {failure}")
     }

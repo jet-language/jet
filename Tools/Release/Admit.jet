@@ -225,7 +225,7 @@ parse_admit_args: fn(args: [String]) -> AdmitOptions Never! {
                 flag == "--work" -> options.work = value.copy()
                 !is_count(value) -> options.errors.push("{flag} needs a whole number, not {value}")
                 else -> {
-                    number: Int.parse(value) ?? 0
+                    number: Int.parse(value) !! 0
                     if {
                         flag == "--min-gains" -> options.min_gains = number
                         flag == "--shards" -> options.shards = number
@@ -259,8 +259,8 @@ cpu_count: fn(list: String) -> Int Never! {
     ^total: 0
     loop part in list.split(",") {
         span: part.trim().partition("-")
-        low: Int.parse(span.head) ?? return 0
-        high: if span.tail == "" -> low else -> Int.parse(span.tail) ?? return 0
+        low: Int.parse(span.head) !! return 0
+        high: if span.tail == "" -> low else -> Int.parse(span.tail) !! return 0
         if high < low -> return 0
         total += high - low + 1
     }
@@ -279,7 +279,7 @@ shard_pool: fn(options: AdmitOptions, processes: Int, slot_memory: String, slot_
         if code < 48 || code > 57 -> break
         digits = "{digits}{code - 48}"
     }
-    parsed: Int.parse(digits) ?? 0
+    parsed: Int.parse(digits) !! 0
     gib: if parsed > 0 -> parsed else -> 16
     share: gib /% processes
     ^pool: [String]{"--memory={if share < 1 -> 1 else -> share}G"}
@@ -318,7 +318,7 @@ parse_dispositions: fn(text: String, suites: [String]) -> Dispositions Never! {
         cells: line.split("\t").to_list()
         why: if cells.len() > 4 -> cells[4..<cells.len()].join("\t").trim().copy() else -> ""
         if cells.len() < 5 || (!suites.contains(cells[0]) && cells[0] != SPEED_ROW) || cells[1] == "" || cells[2] == "" || !is_card(cells[3]) || why == "" {
-            shown: json.dumps(Dyn.Text(line.copy())) ?? line.copy()
+            shown: json.dumps(Dyn.Text(line.copy())) !! line.copy()
             out.errors.push("dispositions line {index + 1}: want suite<TAB>case<TAB>tier|*<TAB>#card<TAB>reason, got {shown}")
             skip
         }
@@ -677,7 +677,7 @@ pinned_assets: fn(text: String, table: String) -> [PinnedAsset] Never! {
     loop piece in body_text.split("{{").to_list() {
         if !piece.contains("}}") -> skip
         body: piece.partition("}}").head
-        row: PinnedAsset{platform: pack_field(body, "platform"), arch: pack_field(body, "arch"), file: pack_field(body, "file"), sha256: pack_field(body, "sha256"), size: Int.parse(pack_field(body, "size")) ?? 0}
+        row: PinnedAsset{platform: pack_field(body, "platform"), arch: pack_field(body, "arch"), file: pack_field(body, "file"), sha256: pack_field(body, "sha256"), size: Int.parse(pack_field(body, "size")) !! 0}
         if row.file != "" -> rows.push(row)
     }
     rows
@@ -751,7 +751,7 @@ seed_info: fn(dir: String) -[FS]> SeedRelease Never! {
     first: info.source.partition(" ").head.partition("\n").head
     if is_hex(first, 40) -> info.commit = first.copy()
     if info.commit == "" -> info.error = "release {dir} names no commit in SOURCE"
-    recorded: json.parse(read_text(files.join(dir, "RELEASE.json")) ?? "") ?? Dyn.Null
+    recorded: json.parse(read_text(files.join(dir, "RELEASE.json")) ?? "") !! Dyn.Null
     info.release_name = text_field(recorded, "name")
     identity: text_field(recorded, "identity")
     commit: text_field(recorded, "commit")
@@ -776,7 +776,7 @@ seed_info: fn(dir: String) -[FS]> SeedRelease Never! {
 release_info: fn(seeds: String) -[Env, FS]> SeedRelease Never! {
     link: files.join(seeds, "current")
     if !files.exists(link) -> return no_seed("{link} does not exist")
-    dir: files.realpath(link) ?? return no_seed("{link} does not resolve: {err}")
+    dir: files.realpath(link) !! return no_seed("{link} does not resolve: {err}")
     seed_info(dir)
 }
 
@@ -793,7 +793,7 @@ baseline_info: fn(seeds: String, current: SeedRelease) -[Env, FS]> SeedRelease N
     }
     named: files.join(seeds, current.release_name)
     if !files.exists(named) -> return no_seed("{why}, and {named} does not exist")
-    dir: files.realpath(named) ?? return no_seed("{why}, and {named} does not resolve: {err}")
+    dir: files.realpath(named) !! return no_seed("{why}, and {named} does not resolve: {err}")
     ^found: seed_info(dir)
     if found.error == "" && found.genuine != "" {
         found.error = "{why}, nor is {named}'s: {found.genuine}"
@@ -817,7 +817,7 @@ Pre: struct {
     admission: Admission,
 }
 
-absolute_or: fn(path: String) -[Env, FS]> String Never! { files.absolute(path) ?? path.copy() }
+absolute_or: fn(path: String) -[Env, FS]> String Never! { files.absolute(path) !! path.copy() }
 
 preconditions: fn(options: AdmitOptions, root: String) -[Env, Exec, FS, Time.Wait]> Pre Never! {
     ^errors: options.errors.copy()
@@ -996,10 +996,10 @@ column_preflight: fn(side: String, jet: String, identity: String, tree: String, 
     probe: files.join(source, "probe.jet")
     home: files.join(dir, "home")
     log: files.join(work, "logs/preflight-{side}.log")
-    files.create_dir_all(source) ?? ()
-    files.create_dir_all(home) ?? ()
-    files.create_dir_all(files.dirname(log)) ?? ()
-    files.write(probe, PREFLIGHT_PROBE) ?? ()
+    files.create_dir_all(source) !! ()
+    files.create_dir_all(home) !! ()
+    files.create_dir_all(files.dirname(log)) !! ()
+    files.write(probe, PREFLIGHT_PROBE) !! ()
     probe_vars: with_vars(vars, [Var]{set_var("JET_COMPILER_IDENTITY", identity), set_var("JET_TOOLCHAIN_ROOT", tree), set_var("JET_HOME", home), set_var("XDG_CACHE_HOME", files.join(home, "cache"))})
     result: run_logged([String]{jet.copy(), "run", probe}, source, probe_vars, log, 600)
     said: has_line(read_text(log) ?? "", "preflight probe")
@@ -1052,7 +1052,7 @@ refused_report: fn(ctx: Ctx, refused: String) -> String Never! {
 // release column's compiler can't read its tree's Core.
 gate_preflight: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> String? Never! {
     refused: release_preflight(^ctx) ?? return None
-    files.write(files.join(ctx.work, "REPORT.md"), refused_report(ctx, refused)) ?? ()
+    files.write(files.join(ctx.work, "REPORT.md"), refused_report(ctx, refused)) !! ()
     Val(refused.copy())
 }
 
@@ -1150,9 +1150,9 @@ pack_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
         // when admit ends.
         kept: files.join(ctx.work, "pack-rebuilt")
         remove_tree(kept)
-        files.create_dir_all(kept) ?? ()
+        files.create_dir_all(kept) !! ()
         _: copy_tree(pack, files.join(kept, "jet-runtime"))
-        copy_file(files.join(built, "jet-bare"), files.join(kept, "jet-bare"), true) ?? ()
+        copy_file(files.join(built, "jet-bare"), files.join(kept, "jet-bare"), true) !! ()
         shown: compared.differ[0..<if compared.differ.len() > 8 -> 8 else -> compared.differ.len()].join(", ")
         row(^ctx, "pack", "FAIL", "the rebuilt pack differs from pack2 in {compared.differ.len()} file(s): {shown} (kept in {kept})")
         return
@@ -1198,14 +1198,14 @@ pinned_asset_stage: fn(ctx: ^Ctx, check: String, nix: String, source: String, ta
         row(^ctx, check, "FAIL", "nix-build {nix} failed rc={result.rc}: {tail_of(log, 8)}")
         return
     }
-    problem_text: pinned_asset_problem(asset, sha256_file(path), files.getsize(path) ?? -1, table, source)
+    problem_text: pinned_asset_problem(asset, sha256_file(path), files.getsize(path) !! -1, table, source)
     if problem_text != "" {
         row(^ctx, check, "FAIL", problem_text)
         return
     }
     if ctx.built {
         beside: files.join(files.dirname(ctx.candidate.jet), asset.file)
-        copy_file(path, beside, !path.ends_with(".tar.zst")) ?? {
+        copy_file(path, beside, !path.ends_with(".tar.zst")) !! {
             row(^ctx, check, "FAIL", "cannot copy {asset.file} beside s2: {err}")
             return
         }
@@ -1217,7 +1217,7 @@ pinned_asset_stage: fn(ctx: ^Ctx, check: String, nix: String, source: String, ta
 bootstrap_scratch: fn(state: String, worker: String) -[FS]> [String] Never! {
     root: files.join(state, "jetpack-bootstrap")
     ^out: [String]{}
-    entries: files.list_dir(root) ?? return out
+    entries: files.list_dir(root) !! return out
     loop entry in entries {
         if entry.name.starts_with("{worker}-") -> out.push(files.join(root, entry.name))
     }
@@ -1303,17 +1303,17 @@ jetpack_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
         else -> {
             before = jetpack_census(ctx, "release", ctx.baseline.jet.copy(), ctx.baseline.identity.copy(), ctx.release_tree.copy())
             if before.finished {
-                files.create_dir_all(files.dirname(cache)) ?? ()
-                files.write(cache, keys_text(before.keys)) ?? ()
+                files.create_dir_all(files.dirname(cache)) !! ()
+                files.write(cache, keys_text(before.keys)) !! ()
             }
         }
     }
     after: jetpack_census(ctx, "candidate", ctx.candidate.jet.copy(), ctx.candidate.identity.copy(), ctx.tree.copy())
     if before.finished {
-        files.write(files.join(ctx.work, "evidence/jetpack-release.keys"), keys_text(before.keys)) ?? ()
+        files.write(files.join(ctx.work, "evidence/jetpack-release.keys"), keys_text(before.keys)) !! ()
     }
     if after.finished {
-        files.write(files.join(ctx.work, "evidence/jetpack-candidate.keys"), keys_text(after.keys)) ?? ()
+        files.write(files.join(ctx.work, "evidence/jetpack-candidate.keys"), keys_text(after.keys)) !! ()
     }
     if !before.finished && !after.finished {
         ctx.jetpack_summary = "Jetpack census finishes on neither {ctx.baseline.name} nor s2"
@@ -1362,7 +1362,7 @@ hosted_stage: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     ^ok: has_line(text, "exit: 0") && binary != "" && files.exists(binary)
     if ok {
         engine: files.join(ctx.work, "jetpack/jetpack")
-        files.create_dir_all(files.dirname(engine)) ?? ()
+        files.create_dir_all(files.dirname(engine)) !! ()
         // The seed ships jetpack beside jet, and jet looks for its engine
         // beside itself first; give s2 the same layout so the suites test
         // what ships rather than whatever `jetpack` PATH resolves first.
@@ -1401,7 +1401,7 @@ rows_of: fn(items: [Dyn]) -> [SuiteRow] Never! {
 rows_json: fn(rows: [SuiteRow]) -> String Never! {
     ^items: [Dyn]{}
     loop found in rows -> items.push(found.raw.copy())
-    json.dumps(Dyn.Array(items)) ?? "[]"
+    json.dumps(Dyn.Array(items)) !! "[]"
 }
 
 // The environment of a side's suite run. Its runner (Tools/Agent/JetEnv.jet,
@@ -1474,7 +1474,7 @@ suite_rows: fn(ctx: Ctx, batch: SuiteBatch, results: [Finished]) -[FS]> SuiteRun
             errors.push("{label} rc={result.rc}{if result.timed_out -> " (timed out)" else -> ""} wrote no results: {tail_of(log, 3)}")
             skip
         }
-        tree: json.parse(text) ?? {
+        tree: json.parse(text) !! {
             errors.push("{label}: {file} is not JSON: {err}")
             skip
         }
@@ -1528,11 +1528,11 @@ row_file_text: fn(file: RowFile) -> String Never! {
     ^items: [Dyn]{}
     loop found in file.rows -> items.push(found.raw.copy())
     record: Dyn.Object([String:Dyn]{"schema": text_dyn(ROWS_SCHEMA), "commit": text_dyn(file.commit), "sourceIdentity": text_dyn(file.source), "compiler": text_dyn(file.compiler), "rows": Dyn.Array(items)})
-    "{json.dumps(record) ?? "{{}}"}\n"
+    "{json.dumps(record) !! "{{}}"}\n"
 }
 
 parse_row_file: fn(text: String) -> RowFile Problem! {
-    tree: json.parse(text) ?? return Err(problem(INPUT, "not JSON: {err}"))
+    tree: json.parse(text) !! return Err(problem(INPUT, "not JSON: {err}"))
     if text_field(tree, "schema") != ROWS_SCHEMA {
         return Err(problem(INPUT, "not a {ROWS_SCHEMA} row file"))
     }
@@ -1544,7 +1544,7 @@ parse_row_file: fn(text: String) -> RowFile Problem! {
 // The row file --reuse ROWS names: ROWS, or the evidence/rows-candidate.json
 // of a directory (a copy of an earlier run's work directory).
 reuse_file: fn(given: String) -[Env, FS]> String Never! {
-    path: files.absolute(given) ?? given.copy()
+    path: files.absolute(given) !! given.copy()
     if files.is_dir(path) -> return files.join(path, "evidence/rows-candidate.json")
     path
 }
@@ -1626,11 +1626,11 @@ reuse_plan: fn(ctx: Ctx) -[Env, Exec, FS, Time.Wait]> ReusePlan Never! {
         plan.error = "{path} lies in this run's own work directory, which the gate clears first; copy the row file elsewhere"
         return plan
     }
-    text: files.read(path) ?? {
+    text: files.read(path) !! {
         plan.error = "{path} cannot be read: {err}"
         return plan
     }
-    file: parse_row_file(text) ?? {
+    file: parse_row_file(text) !! {
         plan.error = "{path}: {err.text}"
         return plan
     }
@@ -1752,7 +1752,7 @@ no_carry: fn() -> Carried Never! { Carried{rows: [SuiteRow]{}, from: "", dropped
 
 carried_rows: fn(ctx: Ctx, sources: [String:String]) -[Exec, FS, Time.Wait]> Carried Never! {
     text: read_text(release_cache(ctx)) ?? return no_carry()
-    file: parse_row_file(text) ?? return no_carry()
+    file: parse_row_file(text) !! return no_carry()
     if file.compiler != ctx.baseline.identity -> return no_carry()
     if file.commit == ctx.sha {
         return Carried{rows: file.rows.copy(), from: file.commit.copy(), dropped: 0}
@@ -1975,7 +1975,7 @@ release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time
     ^fresh: SuiteRun{rows: [SuiteRow]{}, error: ""}
     if wanted.len() > 0 {
         list: files.join(ctx.work, "kit/release-picks.txt")
-        files.write(list, keys_text(wanted)) ?? ()
+        files.write(list, keys_text(wanted)) !! ()
         batch: suite_batch(ctx, "release", CORPORA_PROFILE, "picked", [String]{"--cases={list}"}, if wanted.len() < ctx.options.shards -> wanted.len() else -> ctx.options.shards)
         fresh = suite_rows(ctx, batch, run_batch(batch.jobs.copy()))
         out.rows.extend(fresh.rows.copy())
@@ -1983,8 +1983,8 @@ release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time
     }
     if fresh.error == "" {
         cache: release_cache(ctx)
-        files.create_dir_all(files.dirname(cache)) ?? ()
-        files.write(cache, row_file_text(RowFile{commit: ctx.sha.copy(), source: "", compiler: ctx.baseline.identity.copy(), rows: merged_rows(carried.rows, fresh.rows, wanted)})) ?? ()
+        files.create_dir_all(files.dirname(cache)) !! ()
+        files.write(cache, row_file_text(RowFile{commit: ctx.sha.copy(), source: "", compiler: ctx.baseline.identity.copy(), rows: merged_rows(carried.rows, fresh.rows, wanted)})) !! ()
     }
     ^reasons: [String]{}
     order: [String]{"every row", "failing on s2", "known-failing", "changed", "reading the checkout", "naming a changed file"}
@@ -2004,7 +2004,7 @@ release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time
 // them, then judge_suites.
 judge_columns: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
     if candidate.error == "" && ctx.options.filter == "" {
-        files.write(files.join(ctx.work, "evidence/rows-candidate.json"), row_file_text(RowFile{commit: ctx.sha.copy(), source: ctx.source.copy(), compiler: ctx.candidate.identity.copy(), rows: candidate.rows.copy()})) ?? ()
+        files.write(files.join(ctx.work, "evidence/rows-candidate.json"), row_file_text(RowFile{commit: ctx.sha.copy(), source: ctx.source.copy(), compiler: ctx.candidate.identity.copy(), rows: candidate.rows.copy()})) !! ()
     }
     release: if candidate.error == "" -> release_rows(^ctx, candidate) else -> SuiteRun{rows: [SuiteRow]{}, error: "not run: the candidate's rows are incomplete"}
     kit: kit_suites(ctx.native)
@@ -2049,7 +2049,7 @@ reused_suites: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
         ^rows: after.copy()
         if ids.len() > 0 {
             list: files.join(ctx.work, "kit/rerun-{suite}.txt")
-            files.write(list, keys_text(ids)) ?? ()
+            files.write(list, keys_text(ids)) !! ()
             fresh: suite_run(ctx, "candidate", suite, "rerun", [String]{"--cases={list}"})
             rows = merged_rows(after, fresh.rows, ids)
             if fresh.error != "" -> errors.push("{suite}: {fresh.error}")
@@ -2077,8 +2077,8 @@ judge_suites: fn(ctx: ^Ctx, kit: [String], release: [SuiteRun], candidate: [Suit
     ^seen: [String:Bool]{}
     ^lines: [String]{}
     loop (index, suite) in kit {
-        files.write(files.join(ctx.work, "evidence/kit-release-{suite}.json"), rows_json(release[index].rows)) ?? ()
-        files.write(files.join(ctx.work, "evidence/kit-candidate-{suite}.json"), rows_json(candidate[index].rows)) ?? ()
+        files.write(files.join(ctx.work, "evidence/kit-release-{suite}.json"), rows_json(release[index].rows)) !! ()
+        files.write(files.join(ctx.work, "evidence/kit-candidate-{suite}.json"), rows_json(candidate[index].rows)) !! ()
         column: judged_release(release[index].rows, candidate[index].rows)
         compared: compare_suites(column, candidate[index].rows, [SuiteRow]{}, ctx.dispositions)
         judged.push(column.copy())
@@ -2098,7 +2098,7 @@ judge_suites: fn(ctx: ^Ctx, kit: [String], release: [SuiteRun], candidate: [Suit
     ^again: SuiteRun{rows: [SuiteRow]{}, error: ""}
     if lines.len() > 0 {
         ids: files.join(ctx.work, "kit/retry.txt")
-        files.write(ids, keys_text(lines)) ?? ()
+        files.write(ids, keys_text(lines)) !! ()
         again = suite_run(ctx, "candidate", CORPORA_PROFILE, "retry", [String]{"--cases={ids}"})
     }
     loop (index, suite) in kit {
@@ -2189,7 +2189,7 @@ registries_verdict: fn(texts: [String], sha: String, dispositions: [Disposition]
     ^full: -1
     ^whole: true
     loop text in texts {
-        receipt: json.parse(text) ?? return {status: "FAIL", detail: "no registry receipt: {err}"}
+        receipt: json.parse(text) !! return {status: "FAIL", detail: "no registry receipt: {err}"}
         head: text_field(receipt, "head")
         if head != sha {
             return {status: "FAIL", detail: "the registry receipt pins {if head == "" -> "no commit" else -> head}, not {sha}"}
@@ -2562,7 +2562,7 @@ Assembled: struct {
 
 write_all: fn(writes: [{path: String, text: String}]) -[FS]> String? Never! {
     loop entry in writes {
-        files.write(entry.path, entry.text) ?? return Val("cannot write {entry.path}: {err}")
+        files.write(entry.path, entry.text) !! return Val("cannot write {entry.path}: {err}")
     }
     None
 }
@@ -2579,21 +2579,21 @@ assemble: fn(ctx: Ctx, plan: MergePlan) -[Env, Exec, FS, Time, Time.Wait]> Assem
     dest: files.join(ctx.seeds, ctx.next)
     temp: files.join(ctx.seeds, ".{ctx.next}.assembling-{sys.pid()}")
     remove_tree(temp)
-    files.create_dir_all(temp) ?? return Err(assembly("cannot create {temp}: {err}"))
-    copy_file(ctx.candidate.jet, files.join(temp, "jet"), true) ?? return Err(assembly("cannot copy jet into {temp}: {err}"))
+    files.create_dir_all(temp) !! return Err(assembly("cannot create {temp}: {err}"))
+    copy_file(ctx.candidate.jet, files.join(temp, "jet"), true) !! return Err(assembly("cannot copy jet into {temp}: {err}"))
     // jet's DWARF, which its `.gnu_debuglink` names, ships beside it.
     if files.exists("{ctx.candidate.jet}.debug") {
-        copy_file("{ctx.candidate.jet}.debug", files.join(temp, "jet.debug"), false) ?? return Err(assembly("cannot copy jet.debug into {temp}: {err}"))
+        copy_file("{ctx.candidate.jet}.debug", files.join(temp, "jet.debug"), false) !! return Err(assembly("cannot copy jet.debug into {temp}: {err}"))
     }
     assembled_jet: files.join(temp, "jet")
-    debug_problem: debug_file_problem(files.read_bytes(assembled_jet) ?? [U8]{}, assembled_jet)
+    debug_problem: debug_file_problem(files.read_bytes(assembled_jet) !! [U8]{}, assembled_jet)
     if debug_problem != "" -> return Err(assembly(debug_problem))
-    link_compiler_aliases(temp) ?? return Err(assembly("cannot link the compiler aliases in {temp}: {err}"))
+    link_compiler_aliases(temp) !! return Err(assembly("cannot link the compiler aliases in {temp}: {err}"))
     if !copy_tree(ctx.candidate.runtime, files.join(temp, "jet-runtime")) {
         return Err(assembly("cannot copy {ctx.candidate.runtime} into {temp}"))
     }
     if ctx.candidate.jetpack != "" {
-        copy_file(ctx.candidate.jetpack, files.join(temp, "jetpack"), true) ?? return Err(assembly("cannot copy jetpack into {temp}: {err}"))
+        copy_file(ctx.candidate.jetpack, files.join(temp, "jetpack"), true) !! return Err(assembly("cannot copy jetpack into {temp}: {err}"))
     }
     ^cards: [String]{}
     loop found in lost {
@@ -2607,7 +2607,7 @@ assemble: fn(ctx: Ctx, plan: MergePlan) -[Env, Exec, FS, Time, Time.Wait]> Assem
     // each against the hash it embeds.
     loop path in ctx.pinned {
         // The pack is data; the bubblewrap is a program jet runs.
-        copy_file(path, files.join(temp, files.basename(path)), !path.ends_with(".tar.zst")) ?? return Err(assembly("cannot copy {path} into {temp}: {err}"))
+        copy_file(path, files.join(temp, files.basename(path)), !path.ends_with(".tar.zst")) !! return Err(assembly("cannot copy {path} into {temp}: {err}"))
     }
     body: "Verified {short(ctx.sha, 10)}: {verified}.\n\nIdentity {ctx.candidate.identity}.\n\nEvidence: RELEASE.md and RELEASE.json in the {ctx.next} seed directory."
     // jet-use installs a release from its current.env, so it waits in the
@@ -2632,10 +2632,10 @@ assemble: fn(ctx: Ctx, plan: MergePlan) -[Env, Exec, FS, Time, Time.Wait]> Assem
     loop name in chain_files {
         path: files.join(files.join(ctx.work, "chain"), name)
         if files.exists(path) {
-            copy_file(path, files.join(temp, "evidence/chain-{name}"), false) ?? return Err(assembly("cannot copy {path}: {err}"))
+            copy_file(path, files.join(temp, "evidence/chain-{name}"), false) !! return Err(assembly("cannot copy {path}: {err}"))
         }
     }
-    record: json.to_string_pretty(release_record(ctx, plan, summary, scope, created)) ?? return Err(assembly("RELEASE.json cannot be encoded: {err}"))
+    record: json.to_string_pretty(release_record(ctx, plan, summary, scope, created)) !! return Err(assembly("RELEASE.json cannot be encoded: {err}"))
     again: write_all(
         [{path: String, text: String}]{
             {path: files.join(temp, "RELEASE.json"), text: "{record}\n"},
@@ -2647,7 +2647,7 @@ assemble: fn(ctx: Ctx, plan: MergePlan) -[Env, Exec, FS, Time, Time.Wait]> Assem
     if files.exists(dest) {
         return Err(assembly("{dest} appeared while assembling; {temp} is left for inspection"))
     }
-    files.rename(temp, dest) ?? return Err(assembly("cannot move {temp} to {dest}: {err}"))
+    files.rename(temp, dest) !! return Err(assembly("cannot move {temp} to {dest}: {err}"))
     Ok(Assembled{dest: dest, summary: summary, scope: scope})
 }
 
@@ -2681,7 +2681,7 @@ publish_release: fn(ctx: Ctx, dest: String) -[Env, Exec, FS, IO, Time, Time.Wait
     loop (index, step) in steps {
         shown: step.argv.join(" ")
         say("release", ctx.log, "publish: {shown}")
-        files.append_all(log, "$ {shown}\n") ?? ()
+        files.append_all(log, "$ {shown}\n") !! ()
         code: run_logged(step.argv, ctx.root, vars, log, 0, append: true).rc
         if code != 0 {
             state.step = step.name.copy()
@@ -2719,7 +2719,7 @@ print_commands: fn(ctx: Ctx, dest: String, plan: MergePlan) -[IO]> Never! {
 
 release_names: fn(seeds: String) -[FS]> [String] Never! {
     ^names: [String]{}
-    entries: files.list_dir(seeds) ?? return names
+    entries: files.list_dir(seeds) !! return names
     loop entry in entries -> names.push(entry.name.copy())
     names
 }
@@ -2758,7 +2758,7 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
     work: files.join(pre.work_root, short(pre.sha, 12))
     remove_tree(work)
     work_dirs: [String]{"logs", "evidence", "kit", "tmp"}
-    loop dir in work_dirs -> files.create_dir_all(files.join(work, dir)) ?? ()
+    loop dir in work_dirs -> files.create_dir_all(files.join(work, dir)) !! ()
     ^ctx: new_ctx(options, pre, work)
     say("release", ctx.log, "release gate of {short(ctx.sha, 10)}: chain seed {ctx.release.name}; release column {column_text(ctx.baseline.name, ctx.baseline.identity, ctx.baseline.jet, ctx.baseline.jet_sha, ctx.baseline.commit)}; next name {ctx.next}; work {work}")
     if export_commit(ctx.root, ctx.sha, ctx.tree) == .Val(why) {
@@ -2774,7 +2774,7 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
     // The compiler source identity a train's census receipt records for the same sources, which --reuse matches.
     ctx.source = source_identity(ctx.root, ctx.release.dir, ctx.tree)
     say("release", ctx.log, "compiler source of {short(ctx.sha, 10)}: {if ctx.source == "" -> "unknown (Tools/Agent/CompilerPackages.jet identity failed)" else -> ctx.source}")
-    files.write(files.join(ctx.tree, ".chain-base"), "{ctx.sha}\n") ?? ()
+    files.write(files.join(ctx.tree, ".chain-base"), "{ctx.sha}\n") !! ()
     if export_commit(ctx.root, ctx.baseline.commit, ctx.release_tree) == .Val(why) {
         term.eprint("admit: {why}")
         return 2
@@ -2810,13 +2810,13 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
             pack_stage(^ctx)
             jetpack_stage(^ctx)
         }
-        finished = started.join() ?? [Finished]{}
+        finished = started.join() !! [Finished]{}
     }
     ^preflight: [Dyn]{}
     loop found in ctx.rows {
         preflight.push(Dyn.Object([String:Dyn]{"check": text_dyn(found.check), "status": text_dyn(found.status), "detail": text_dyn(found.detail)}))
     }
-    files.write(files.join(work, "preflight.json"), "{json.to_string_pretty(Dyn.Object([String:Dyn]{"commit": text_dyn(ctx.sha), "rows": Dyn.Array(preflight)})) ?? "{{}}"}\n") ?? ()
+    files.write(files.join(work, "preflight.json"), "{json.to_string_pretty(Dyn.Object([String:Dyn]{"commit": text_dyn(ctx.sha), "rows": Dyn.Array(preflight)})) !! "{{}}"}\n") !! ()
     if failed_rows(ctx).len() > 0 {
         loop suite in ctx.native {
             row(^ctx, "suite:{suite}", "BLOCKED", "{if launch -> "not judged" else -> "not launched"}: the cheap checks above are not clean (preflight.json)")
@@ -2840,7 +2840,7 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
     plan: merge_plan(ctx)
     failed: failed_rows(ctx)
     verdict: if failed.len() == 0 -> "PASS" else -> "FAIL"
-    files.write(files.join(work, "REPORT.md"), report(ctx, verdict, plan)) ?? ()
+    files.write(files.join(work, "REPORT.md"), report(ctx, verdict, plan)) !! ()
     scratch: [String]{ctx.tree, ctx.release_tree, files.join(work, "pack")}
     loop dir in scratch -> remove_tree(dir)
     if verdict != "PASS" {
@@ -2849,7 +2849,7 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
         print("FAIL: {ctx.next} not released; {ctx.seeds} is unchanged. {names.join(", ")}. Report: {files.join(work, "REPORT.md")}")
         return 1
     }
-    released: assemble(ctx, plan) ?? {
+    released: assemble(ctx, plan) !! {
         print("FAIL: {ctx.next} not released: {err.text}")
         return 1
     }
@@ -2861,7 +2861,7 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
             if !published.pushed {
                 if published.tagged -> _: git_in(ctx.root, [String]{"tag", "-d", ctx.next})
                 aside: files.join(ctx.seeds, ".{ctx.next}.unpublished-{sys.pid()}")
-                files.rename(released.dest, aside) ?? ()
+                files.rename(released.dest, aside) !! ()
                 print("FAIL: {why}. {ctx.seeds} has no {ctx.next}: the assembled release moved to {aside}.")
             } else {
                 ^lines: [String]{"FAIL: {why}. Tag {ctx.next} is on origin, but {released.dest} is not admitted (no current.env): do not jet-use it.", "Once the cause is fixed, finish the publication from {ctx.root}, then admit it:"}
@@ -2872,7 +2872,7 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
             return 1
         }
     }
-    copy_file(files.join(work, "current.env"), files.join(released.dest, "current.env"), false) ?? {
+    copy_file(files.join(work, "current.env"), files.join(released.dest, "current.env"), false) !! {
         print("FAIL: {ctx.next} is published but {released.dest}/current.env was not written: {err}")
         return 1
     }
@@ -2897,12 +2897,12 @@ admit_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
         print("{columns}\n{pre.admission.text}")
         return 0
     }
-    files.create_dir_all(pre.work_root) ?? ()
+    files.create_dir_all(pre.work_root) !! ()
     // One release run at a time: the slot run below inherits the lock.
     ^held: false
     if sys.get("JET_RELEASE_LOCK_HELD") == None {
         lock_path: files.join(pre.work_root, "release.lock")
-        _lock: files.lock(lock_path, Val(time.duration_ms(1))) ?? {
+        _lock: files.lock(lock_path, Val(time.duration_ms(1))) !! {
             term.eprint("admit: another release run holds {lock_path}")
             return 2
         }
@@ -2920,7 +2920,7 @@ admit_in_slot: fn(args: [String], root: String, options: AdmitOptions, pre: Pre)
     if sys.get("JET_RELEASE_SLOT") != .Val("") && sys.get("SLOT_CPUS") == None {
         ^argv: [String]{pre.release.jet.copy(), files.join(root, "Tools/Agent/Chain.jet"), "slot", "--release", "--", pre.release.jet.copy(), "run", files.join(root, "Tools/Release/Main.jet"), "--", "admit"}
         argv.extend(args.copy())
-        inner: process.cmd(argv).cwd(root).env("JET_RELEASE_LOCK_HELD", "1").env("JET_COMPILER_IDENTITY", pre.release.identity).env("JET_TOOLCHAIN_ROOT", root).env_remove("JET").stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() ?? {
+        inner: process.cmd(argv).cwd(root).env("JET_RELEASE_LOCK_HELD", "1").env("JET_COMPILER_IDENTITY", pre.release.identity).env("JET_TOOLCHAIN_ROOT", root).env_remove("JET").stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! {
             term.eprint("admit: {pre.release.jet} Tools/Agent/Chain.jet slot could not start: {err}")
             return 2
         }
@@ -2982,7 +2982,7 @@ rows_main: fn(args: [String], root: String) -[Exec, FS, IO, Time.Wait]> Int Neve
     ^rows: [SuiteRow]{}
     loop path in results {
         text: read_text(path) ?? ""
-        found: rows_of(array_field(json.parse(text) ?? Dyn.Null, "results"))
+        found: rows_of(array_field(json.parse(text) !! Dyn.Null, "results"))
         if found.len() == 0 {
             problems.push("{path} holds no testkit result rows")
             skip
@@ -3003,7 +3003,7 @@ rows_main: fn(args: [String], root: String) -[Exec, FS, IO, Time.Wait]> Int Neve
         loop found in problems -> term.eprint("rows: {found}")
         return 2
     }
-    files.write(out, row_file_text(RowFile{commit: full.copy(), source: source.copy(), compiler: compiler.copy(), rows: rows.copy()})) ?? {
+    files.write(out, row_file_text(RowFile{commit: full.copy(), source: source.copy(), compiler: compiler.copy(), rows: rows.copy()})) !! {
         term.eprint("rows: cannot write {out}: {err}")
         return 1
     }

@@ -24,7 +24,7 @@ use {
 managed_cb_core_rows: fn() -> [JetDriverCoreSource] {
     ^rows: [JetDriverCoreSource]{}
     loop row in CORE_SOURCE_OWNED_ROWS {
-        text: cb_files.read(row.path) ?? panic("cannot read {row.path}: {err}")
+        text: cb_files.read(row.path) !! panic("cannot read {row.path}: {err}")
         rows.push(
             JetDriverCoreSource{
                 module_name: row.module_name,
@@ -42,10 +42,10 @@ managed_cb_core_rows: fn() -> [JetDriverCoreSource] {
 }
 
 managed_cb_compile_fixture: fn(dir: String) -> {has_errors: Bool, rendered: String, expected: String} {
-    manifest: cb_files.read("{dir}/package.jet") ?? panic("read {dir}/package.jet: {err}")
-    binding: cb_files.read("{dir}/.jet/bindings/c/source.jet") ?? panic("read {dir}/.jet/bindings/c/source.jet: {err}")
-    source: cb_files.read("{dir}/run.jet") ?? panic("read {dir}/run.jet: {err}")
-    expected: cb_files.read("{dir}/stderr") ?? panic("read {dir}/stderr: {err}")
+    manifest: cb_files.read("{dir}/package.jet") !! panic("read {dir}/package.jet: {err}")
+    binding: cb_files.read("{dir}/.jet/bindings/c/source.jet") !! panic("read {dir}/.jet/bindings/c/source.jet: {err}")
+    source: cb_files.read("{dir}/run.jet") !! panic("read {dir}/run.jet: {err}")
+    expected: cb_files.read("{dir}/stderr") !! panic("read {dir}/stderr: {err}")
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
@@ -81,7 +81,7 @@ managed_cb_compile_fixture: fn(dir: String) -> {has_errors: Bool, rendered: Stri
     }
     ^request: jet_cli_driver_request(snapshot, managed_cb_core_rows(), Val(1), JetDriverCompileMode.Check)
     request.schema_snapshots = Val([String:SchemaSnapshot]{})
-    result: jet_driver_compile(request)?
+    result: jet_driver_compile(request)!
     rendered_full: jet_driver_report_problems("run.jet", source, result.diagnostics, false, false)
     {has_errors: jet_driver_has_errors(result.diagnostics), rendered: rendered_full, expected: expected}
 }
@@ -101,22 +101,22 @@ managed_cb_strip_footer: fn(rendered: String) -> String {
 }
 
 #Test("managed_callback_safety_matches_ui_snapshots") {
-    accepted: managed_cb_compile_fixture("Tests/UI/Cffi/ManagedCallbackAcceptsOwnedSendableCaptures")?
+    accepted: managed_cb_compile_fixture("Tests/UI/Cffi/ManagedCallbackAcceptsOwnedSendableCaptures")!
     assert(!accepted.has_errors, "accept fixture must check clean:\n{accepted.rendered}")
     assert_eq(accepted.expected, "(no errors)\n")
 
-    rejected_captures: managed_cb_compile_fixture("Tests/UI/Cffi/ManagedCallbackRejectsUnsafeForeignCaptures")?
+    rejected_captures: managed_cb_compile_fixture("Tests/UI/Cffi/ManagedCallbackRejectsUnsafeForeignCaptures")!
     assert(rejected_captures.has_errors, "unsafe captures fixture must fail")
     assert_eq(managed_cb_strip_footer(rejected_captures.rendered), rejected_captures.expected)
 
-    rejected_transitive: managed_cb_compile_fixture("Tests/UI/Cffi/ManagedCallbackRejectsTransitiveAndGlobalState")?
+    rejected_transitive: managed_cb_compile_fixture("Tests/UI/Cffi/ManagedCallbackRejectsTransitiveAndGlobalState")!
     assert(rejected_transitive.has_errors, "transitive/global fixture must fail")
     assert_eq(managed_cb_strip_footer(rejected_transitive.rendered), rejected_transitive.expected)
 
     // Mutually recursive helpers called from a managed callback must terminate
     // cleanly without infinite recursion or false positives.
-    manifest: cb_files.read("Tests/UI/Cffi/ManagedCallbackAcceptsOwnedSendableCaptures/package.jet") ?? panic("manifest")
-    binding: cb_files.read("Tests/UI/Cffi/ManagedCallbackAcceptsOwnedSendableCaptures/.jet/bindings/c/source.jet") ?? panic("binding")
+    manifest: cb_files.read("Tests/UI/Cffi/ManagedCallbackAcceptsOwnedSendableCaptures/package.jet") !! panic("manifest")
+    binding: cb_files.read("Tests/UI/Cffi/ManagedCallbackAcceptsOwnedSendableCaptures/.jet/bindings/c/source.jet") !! panic("binding")
     cycle_source: [String]{
         "use source: c.source",
         "ping: fn(n: Int) -> Int {{ if n <= 0 -> 0 else -> pong(n - 1) }}",
@@ -148,6 +148,6 @@ managed_cb_strip_footer: fn(rendered: String) -> String {
     }
     ^cycle_req: jet_cli_driver_request(cycle_snap, managed_cb_core_rows(), Val(1), JetDriverCompileMode.Check)
     cycle_req.schema_snapshots = Val([String:SchemaSnapshot]{})
-    cycle_res: jet_driver_compile(cycle_req)?
+    cycle_res: jet_driver_compile(cycle_req)!
     assert(!jet_driver_has_errors(cycle_res.diagnostics), "clean recursive helper must check clean: {jet_driver_report_problems("run.jet", cycle_source, cycle_res.diagnostics, false, false)}")
 }

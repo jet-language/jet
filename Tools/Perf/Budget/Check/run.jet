@@ -719,19 +719,19 @@ read_text: fn(path: String) -> String CheckError! {
     if files.is_dir(path) {
         return Err(CheckError{lines: [String]{"EISDIR: illegal operation on a directory, read"}, code: 1})
     }
-    files.read(path) ?? return Err(read_failure(path, err))
+    files.read(path) !! return Err(read_failure(path, err))
 }
 
 check: fn(args: [String]) -> Outcome CheckError! {
-    options: parse_args(args) ?? return Err(err)
-    budget_path: if options.budget == DEFAULT_BUDGET -> files.absolute(DEFAULT_BUDGET) ?? DEFAULT_BUDGET else -> options.budget
-    budget_text: read_text(budget_path) ?? return Err(err)
-    budget: json.parse(budget_text) ?? return Err(CheckError{lines: [String]{"{budget_path}: invalid JSON: {err}"}, code: 1})
+    options: parse_args(args) !! return Err(err)
+    budget_path: if options.budget == DEFAULT_BUDGET -> files.absolute(DEFAULT_BUDGET) !! DEFAULT_BUDGET else -> options.budget
+    budget_text: read_text(budget_path) !! return Err(err)
+    budget: json.parse(budget_text) !! return Err(CheckError{lines: [String]{"{budget_path}: invalid JSON: {err}"}, code: 1})
     columns: texts(field(budget, "columns"))
     if !columns.contains(options.column) {
         return Err(usage("unknown column {options.column} (budget.json has {columns.join(", ")})"))
     }
-    trace_text: read_text(options.trace) ?? return Err(err)
+    trace_text: read_text(options.trace) !! return Err(err)
     Ok(report(options, budget, trace_text))
 }
 
@@ -809,7 +809,7 @@ parse_hello_args: fn(args: [String]) -> HelloOptions CheckError! {
             arg == "--jet" -> options.jet = value
             arg == "--doc" -> options.doc = value
             else -> {
-                runs: Int.parse(value) ?? 0
+                runs: Int.parse(value) !! 0
                 if runs < 1 -> return Err(hello_usage("--runs must be a positive whole number"))
                 options.runs = runs
             }
@@ -872,23 +872,23 @@ gate_limits: fn(doc: String, path: String) -> GateLimits CheckError! {
 }
 
 measure_hello: fn(options: HelloOptions) -> HelloMeasure CheckError! {
-    folder: files.mkdtemp("budget-hello") ?? return Err(gate_error("cannot make a build folder: {err}"))
+    folder: files.mkdtemp("budget-hello") !! return Err(gate_error("cannot make a build folder: {err}"))
     measured: measure_hello_in(options, folder)
     files.remove_all(folder).drop("a leftover temporary build folder is harmless")
     measured
 }
 
 measure_hello_in: fn(options: HelloOptions, folder: String) -> HelloMeasure CheckError! {
-    build: process.cmd([String]{options.jet, "build", "--small", "--output-dir={folder}", HELLO_SOURCE}).output_limit(OUTPUT_LIMIT).run() ?? return Err(gate_error("cannot run {options.jet}: {err}"))
+    build: process.cmd([String]{options.jet, "build", "--small", "--output-dir={folder}", HELLO_SOURCE}).output_limit(OUTPUT_LIMIT).run() !! return Err(gate_error("cannot run {options.jet}: {err}"))
     if !build.success {
         return Err(gate_error("`{options.jet} build --small {HELLO_SOURCE}` exited {build.code}: {build.errors.trim().last_lines(6).join(" | ")}"))
     }
     executable: files.join(folder, HELLO_EXECUTABLE)
-    stat: files.stat(executable) ?? return Err(gate_error("the build wrote no {executable}: {err}"))
+    stat: files.stat(executable) !! return Err(gate_error("the build wrote no {executable}: {err}"))
     ^starts: [Int]{}
     loop starts.len() < options.runs {
         started: time.instant()
-        receipt: process.cmd([String]{executable.copy()}).output_limit(OUTPUT_LIMIT).run() ?? return Err(gate_error("cannot run {executable}: {err}"))
+        receipt: process.cmd([String]{executable.copy()}).output_limit(OUTPUT_LIMIT).run() !! return Err(gate_error("cannot run {executable}: {err}"))
         ns: started.elapsed().ns
         if !receipt.success {
             return Err(gate_error("{executable} exited {receipt.code}: {receipt.errors.trim().last_lines(6).join(" | ")}"))
@@ -931,17 +931,17 @@ hello_verdict: fn(limits: GateLimits, measured: HelloMeasure, doc: String) -> Ou
 }
 
 hello: fn(args: [String]) -> Outcome CheckError! {
-    options: parse_hello_args(args) ?? return Err(err)
-    doc: read_text(options.doc) ?? return Err(err)
-    limits: gate_limits(doc, options.doc) ?? return Err(err)
-    measured: measure_hello(options) ?? return Err(err)
+    options: parse_hello_args(args) !! return Err(err)
+    doc: read_text(options.doc) !! return Err(err)
+    limits: gate_limits(doc, options.doc) !! return Err(err)
+    measured: measure_hello(options) !! return Err(err)
     Ok(hello_verdict(limits, measured, options.doc))
 }
 
 run: fn() {
     args: process.args()
     hello_gate: args.len() > 0 && args[0] == "--hello"
-    outcome: if hello_gate -> hello(args) ?? process.fail(err.code, err.lines.join("\n")) else -> check(args) ?? process.fail(err.code, err.lines.join("\n"))
+    outcome: if hello_gate -> hello(args) !! process.fail(err.code, err.lines.join("\n")) else -> check(args) !! process.fail(err.code, err.lines.join("\n"))
     loop line in outcome.out -> print(line)
     loop line in outcome.err -> term.eprint(line)
     if outcome.code != 0 -> process.exit(outcome.code)
@@ -949,11 +949,11 @@ run: fn() {
 
 // ---- Tests (the node checker's suite) ----------------------------------------
 
-test_options: fn(args: [String]) -> Options Never! { parse_args(args) ?? panic("bad test options") }
+test_options: fn(args: [String]) -> Options Never! { parse_args(args) !! panic("bad test options") }
 
 test_budget: fn() -> Dyn Never! {
-    text: files.read(DEFAULT_BUDGET) ?? panic("cannot read {DEFAULT_BUDGET}")
-    json.parse(text) ?? panic("budget.json is not JSON")
+    text: files.read(DEFAULT_BUDGET) !! panic("cannot read {DEFAULT_BUDGET}")
+    json.parse(text) !! panic("budget.json is not JSON")
 }
 
 // A trace in the native host's shape: `[`, one event per line.
@@ -1041,7 +1041,7 @@ tail: fn(cells: [String], from: Int, to: Int) -> String Never! {
 }
 
 #Test("a phase over budget with no owner card fails and says so") {
-    budget: json.parse("{{\"columns\":[\"1M\"],\"rows\":[{{\"id\":\"P3\",\"phase\":\"register\",\"spans\":[\"register\"],\"budget\":{{\"1M\":1}}}},{{\"id\":\"P8\",\"phase\":\"IR build\",\"owners\":[\"#5479 c8\"],\"spans\":[\"ir.build\"],\"budget\":{{\"1M\":1}}}}]}}") ?? panic("test budget")
+    budget: json.parse("{{\"columns\":[\"1M\"],\"rows\":[{{\"id\":\"P3\",\"phase\":\"register\",\"spans\":[\"register\"],\"budget\":{{\"1M\":1}}}},{{\"id\":\"P8\",\"phase\":\"IR build\",\"owners\":[\"#5479 c8\"],\"spans\":[\"ir.build\"],\"budget\":{{\"1M\":1}}}}]}}") !! panic("test budget")
     ^events: [String]{}
     loop event in test_span("register", 0, 1000, 2000000, "register") -> events.push(event)
     loop event in test_span("ir.build", 1000, 2000, 2000000, "ir.build") -> events.push(event)
@@ -1108,16 +1108,16 @@ test_always_on_trace: fn(kinds: [String]) -> String Never! {
 }
 
 #Test("numbers print as JavaScript prints them") {
-    assert_eq(fixed(Float.parse("0.125") ?? math.NAN, 2), "0.13")
-    assert_eq(fixed(Float.parse("2.5") ?? math.NAN, 0), "3")
-    assert_eq(fixed(Float.parse("-0.004") ?? math.NAN, 2), "-0.00")
-    assert_eq(fixed(Float.parse("1.005") ?? math.NAN, 2), "1.00")
-    assert_eq(grouped(Float.parse("1234567.5") ?? math.NAN), "1,234,568")
-    assert_eq(grouped(Float.parse("-0.3") ?? math.NAN), "-0")
-    assert_eq(grouped(Float.parse("-2.5") ?? math.NAN), "-2")
-    assert_eq(js_number(Float.parse("1e21") ?? math.NAN), "1e+21")
-    assert_eq(js_number(Float.parse("0.0000001") ?? math.NAN), "1e-7")
-    assert_eq(js_number(Float.parse("123.5") ?? math.NAN), "123.5")
+    assert_eq(fixed(Float.parse("0.125") !! math.NAN, 2), "0.13")
+    assert_eq(fixed(Float.parse("2.5") !! math.NAN, 0), "3")
+    assert_eq(fixed(Float.parse("-0.004") !! math.NAN, 2), "-0.00")
+    assert_eq(fixed(Float.parse("1.005") !! math.NAN, 2), "1.00")
+    assert_eq(grouped(Float.parse("1234567.5") !! math.NAN), "1,234,568")
+    assert_eq(grouped(Float.parse("-0.3") !! math.NAN), "-0")
+    assert_eq(grouped(Float.parse("-2.5") !! math.NAN), "-2")
+    assert_eq(js_number(Float.parse("1e21") !! math.NAN), "1e+21")
+    assert_eq(js_number(Float.parse("0.0000001") !! math.NAN), "1e-7")
+    assert_eq(js_number(Float.parse("123.5") !! math.NAN), "123.5")
     assert_eq(js_number(number_from_text(" 0x10 ")), "16")
     assert(math.is_nan(number_from_text("12abc")))
     assert_eq(js_number(number_from_text("")), "0")
@@ -1127,11 +1127,11 @@ test_always_on_trace: fn(kinds: [String]) -> String Never! {
 TEST_LIMITS: "| Measure | Limit |\n|---|---:|\n| Hello binary size | 150 KB |\n| Hello start time | 4 ms |\n"
 
 #Test("the hello gate reads its limits from the binary-size doc's table") {
-    doc: files.read(DEFAULT_SIZE_DOC) ?? panic("cannot read {DEFAULT_SIZE_DOC}")
-    limits: gate_limits(doc, DEFAULT_SIZE_DOC) ?? panic(err.lines.join(" "))
+    doc: files.read(DEFAULT_SIZE_DOC) !! panic("cannot read {DEFAULT_SIZE_DOC}")
+    limits: gate_limits(doc, DEFAULT_SIZE_DOC) !! panic(err.lines.join(" "))
     assert(!limits.size.time && limits.size.value > ZERO)
     assert(limits.start.time && limits.start.value > ZERO)
-    parsed: gate_limits("intro\n\n{TEST_LIMITS}\nafter\n", "t.md") ?? panic(err.lines.join(" "))
+    parsed: gate_limits("intro\n\n{TEST_LIMITS}\nafter\n", "t.md") !! panic(err.lines.join(" "))
     assert_eq(js_number(parsed.size.value), "153600")
     assert_eq(js_number(parsed.start.value), "4000000")
     assert_eq(parsed.start.measure, "Hello start time")
@@ -1145,7 +1145,7 @@ TEST_LIMITS: "| Measure | Limit |\n|---|---:|\n| Hello binary size | 150 KB |\n|
 }
 
 #Test("the hello gate passes within both limits, fails over either, and prints the card row") {
-    limits: gate_limits(TEST_LIMITS, "t.md") ?? panic(err.lines.join(" "))
+    limits: gate_limits(TEST_LIMITS, "t.md") !! panic(err.lines.join(" "))
     within: hello_verdict(limits, HelloMeasure{bytes: 100000, starts: [Int]{1000000, 2000000, 3000000}}, "t.md")
     assert_eq(within.code, 0)
     text: within.out.join("\n")
@@ -1163,7 +1163,7 @@ TEST_LIMITS: "| Measure | Limit |\n|---|---:|\n| Hello binary size | 150 KB |\n|
 }
 
 #Test("hello gate arguments") {
-    options: parse_hello_args([String]{"--hello", "--runs", "7", "--jet", "/x/jet"}) ?? panic(err.lines.join(" "))
+    options: parse_hello_args([String]{"--hello", "--runs", "7", "--jet", "/x/jet"}) !! panic(err.lines.join(" "))
     assert_eq(options.runs, 7)
     assert_eq(options.jet, "/x/jet")
     assert_eq(options.doc, DEFAULT_SIZE_DOC)

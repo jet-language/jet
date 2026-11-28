@@ -31,7 +31,7 @@ list: fn(v: Dyn, key: String) -> [Dyn] { if v.get(key) == .Val(.Array(l)) -> l.c
 // A criterion number as the spec or card writes it.
 label: fn(v: Dyn?) -> String {
     if v == .Val(.Text(t)) -> return t.copy()
-    json.dumps(v ?? Dyn.Null) ?? ""
+    json.dumps(v ?? Dyn.Null) !! ""
 }
 
 // The first `limit` characters of `t`, marked with … when it was longer.
@@ -41,19 +41,19 @@ cut: fn(t: String, limit: Int) -> String {
 
 // `command` in the Tower checkout with the caller's git index unset: its stdout.
 node: fn(repo: String, command: Sh) -> String Err! {
-    r: command.spec().cwd(repo).env_remove("GIT_INDEX_FILE").stderr(.Inherit).run() ?? return Err("Command failed: {command}")
+    r: command.spec().cwd(repo).env_remove("GIT_INDEX_FILE").stderr(.Inherit).run() !! return Err("Command failed: {command}")
     if r.code != 0 -> return Err("Command failed: {command}")
     Ok(r.output)
 }
 
 card: fn(repo: String, num: String) -> Dyn Err! {
-    j: json.parse(node(repo, Sh{node Tools/Tower/tower.mjs card show {num} --json}) ?? return Err(err)) ?? return Err("{err}")
+    j: json.parse(node(repo, Sh{node Tools/Tower/tower.mjs card show {num} --json}) !! return Err(err)) !! return Err("{err}")
     Ok(if j.get("card") == .Val(.Object(_)) -> j.get("card") ?? j else -> j)
 }
 
 // The Tower writer's trimmed answer to `command`.
 tower: fn(repo: String, command: Sh) -> String Err! {
-    Ok((node(repo, command.extend(["--by", "Main"])) ?? return Err(err)).trim())
+    Ok((node(repo, command.extend(["--by", "Main"])) !! return Err(err)).trim())
 }
 
 // `t` with every `from` replaced by `to`; `place` names it when `from` is absent.
@@ -70,12 +70,12 @@ by_n: fn(crit: [Dyn], n: Dyn?, num: String) -> Int Err! {
 
 apply: fn(s: Dyn, repo: String, writer: String, patches: String, go: Bool{false}) Err! {
     num: label(s.get("num"))
-    c: card(repo, num) ?? return Err(err)
+    c: card(repo, num) !! return Err(err)
     ^crit: list(c, "criteria")
     ^changes: [String]{}
     rewrite: s.get("rewrite") ?? Dyn.object()
     loop key in rewrite.keys() {
-        at: by_n(crit, Dyn.Text(key.copy()), num) ?? return Err(err)
+        at: by_n(crit, Dyn.Text(key.copy()), num) !! return Err(err)
         if text(crit[at], "status") != "open" {
             return Err("#{num} c{key} is {text(crit[at], "status")}")
         }
@@ -89,23 +89,23 @@ apply: fn(s: Dyn, repo: String, writer: String, patches: String, go: Bool{false}
         to: str(p[2])
         // The criteria a step names: one by number, or with `*` every open one holding `from`.
         held: from.copy()
-        targets: if p[0] == Dyn.Text("*") -> crit.indexed().filter(fn(k) { text(k.item, "status") == "open" && text(k.item, "text").contains(held) }).map(fn(k) { k.idx }).to_list() else -> [by_n(crit, p[0], num) ?? return Err(err)]
+        targets: if p[0] == Dyn.Text("*") -> crit.indexed().filter(fn(k) { text(k.item, "status") == "open" && text(k.item, "text").contains(held) }).map(fn(k) { k.idx }).to_list() else -> [by_n(crit, p[0], num) !! return Err(err)]
         if targets.len() == 0 -> return Err("#{num} *: no open criterion has {from}")
         loop at in targets {
             n: label(crit[at].get("n"))
-            crit[at]["text"] = Dyn.Text(sub(text(crit[at], "text"), from, to, "#{num} c{n}") ?? return Err(err))
+            crit[at]["text"] = Dyn.Text(sub(text(crit[at], "text"), from, to, "#{num} c{n}") !! return Err(err))
             changes.push("c{n} REPLACE '{from}' -> '{to}'")
         }
     }
     ^removed: [Int]{}
     loop n in list(s, "remove") {
-        at: by_n(crit, n, num) ?? return Err(err)
+        at: by_n(crit, n, num) !! return Err(err)
         if text(crit[at], "status") != "open" {
             return Err("#{num} c{label(n)} is {text(crit[at], "status")}, not removable")
         }
         removed.push(at)
     }
-    ^next: crit.map(fn(k) { label(k.get("n")).to_int() ?? 0 }).max() ?? 0
+    ^next: crit.map(fn(k) { label(k.get("n")).to_int() !! 0 }).max() ?? 0
     gone: removed.copy()
     ^kept: crit.indexed().filter(fn(k) { !gone.contains(k.idx) }).map(fn(k) { k.item.copy() }).to_list()
     loop added in list(s, "add") {
@@ -128,7 +128,7 @@ apply: fn(s: Dyn, repo: String, writer: String, patches: String, go: Bool{false}
         ^new: old.copy()
         loop pair in list(s, "{field}Replace") {
             p: if pair == .Array(l) -> l.concat([Dyn.Null, Dyn.Null]) else -> [Dyn.Null, Dyn.Null]
-            new = sub(new, str(p[0]), str(p[1]), "#{num} {field}") ?? return Err(err)
+            new = sub(new, str(p[0]), str(p[1]), "#{num} {field}") !! return Err(err)
         }
         if s.has(field) -> new = text(s, field)
         if new != old {
@@ -144,20 +144,20 @@ apply: fn(s: Dyn, repo: String, writer: String, patches: String, go: Bool{false}
     if !go -> return Ok()
     if patch.len() > 0 {
         file: "{patches}/obe-patch-{num}.json"
-        files.write(file, json.dumps(patch) ?? "") ?? return Err("{err}")
-        print("  {tower(repo, Sh{node {writer} card update {num} --file {file}}) ?? return Err(err)}")
+        files.write(file, json.dumps(patch) !! "") !! return Err("{err}")
+        print("  {tower(repo, Sh{node {writer} card update {num} --file {file}}) !! return Err(err)}")
     }
     if log.trim() != "" {
-        print("  {tower(repo, Sh{node {writer} card log {num} --text {log.trim()}}) ?? return Err(err)}")
+        print("  {tower(repo, Sh{node {writer} card log {num} --text {log.trim()}}) !! return Err(err)}")
     }
     if close == "" -> return Ok()
     kind: if text(s, "closeKind") != "" -> ["--kind", text(s, "closeKind")] else -> [String]{}
-    loop k in list(card(repo, num) ?? return Err(err), "criteria") {
+    loop k in list(card(repo, num) !! return Err(err), "criteria") {
         if text(k, "status") == "open" {
-            print("  {tower(repo, Sh{node {writer} card criteria {num} --meet {label(k.get("n"))} --evidence {close}}.extend(kind)) ?? return Err(err)}")
+            print("  {tower(repo, Sh{node {writer} card criteria {num} --meet {label(k.get("n"))} --evidence {close}}.extend(kind)) !! return Err(err)}")
         }
     }
-    print("  {tower(repo, Sh{node {writer} card update {num} --phase done}) ?? return Err(err)}")
+    print("  {tower(repo, Sh{node {writer} card update {num} --phase done}) !! return Err(err)}")
     Ok()
 }
 
@@ -166,13 +166,13 @@ run: fn() {
     if args.len() == 0 {
         process.fail(1, "usage: jet Tools/Agent/Orchestrator/TowerSpecApply.jet SPEC.json [--go]")
     }
-    spec: json.parse(files.read(args[0])?)?
+    spec: json.parse(files.read(args[0])!)!
     tool: "/Tools/Agent/Orchestrator/TowerSpecApply.jet"
     checkout: if sys.executable().ends_with(tool) -> sys.executable().removesuffix(tool) else -> "."
-    r: roots.all()?
-    repo: files.absolute(process.env_nonempty("TOWER_SPEC_REPO") ?? checkout)?
-    writer: files.absolute(process.env_nonempty("TOWER_SPEC_WRITER") ?? "{r["JET_STATE_ROOT"]}/scratch/Main/tower-dev.mjs")?
-    patches: files.absolute(process.env_nonempty("TOWER_SPEC_PATCHES") ?? "{r["JET_SCRATCH_ROOT"]}/lanes/Main")?
+    r: roots.all()!
+    repo: files.absolute(process.env_nonempty("TOWER_SPEC_REPO") ?? checkout)!
+    writer: files.absolute(process.env_nonempty("TOWER_SPEC_WRITER") ?? "{r["JET_STATE_ROOT"]}/scratch/Main/tower-dev.mjs")!
+    patches: files.absolute(process.env_nonempty("TOWER_SPEC_PATCHES") ?? "{r["JET_SCRATCH_ROOT"]}/lanes/Main")!
     ^failed: 0
     loop s in (if spec == .Array(l) -> l.copy() else -> [Dyn]{}) {
         if apply(s, repo, writer, patches, go: args.contains("--go")) == .Err(e) {

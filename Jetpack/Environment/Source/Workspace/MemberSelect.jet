@@ -168,10 +168,10 @@ env_record_member_input_hashes: fn(root: String, members: [WorkspacePlanMember])
     path: env_member_input_hash_path(root)
     files.create_dir_all(files.dirname(path)).drop("the hash cache directory is best effort")
     ^existing: env_load_member_input_hashes(root)
-    resolver: AuthorityResolver.open(root) ?? return
+    resolver: AuthorityResolver.open(root) !! return
     loop member in members {
-        checked: resolver.checked_member(member.path) ?? skip
-        hash: resolver.source_tree_hash(checked.directory) ?? skip
+        checked: resolver.checked_member(member.path) !! skip
+        hash: resolver.source_tree_hash(checked.directory) !! skip
         if resolver.revalidate_member(checked) == .Ok(_) -> existing[member.name] = hash
     }
     ^lines: [String]{}
@@ -186,7 +186,7 @@ env_member_input_hash_path: fn(root: String) -> String Never! {
 
 env_load_member_input_hashes: fn(root: String) -[FS]> [String:String] Never! {
     ^out: [String:String]{}
-    text: files.read(env_member_input_hash_path(root)) ?? return out
+    text: files.read(env_member_input_hash_path(root)) !! return out
     loop raw_line in text.split("\n") {
         line: raw_line.trim()
         if line == "" || line.starts_with("#") -> skip
@@ -221,9 +221,9 @@ env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]>
 env_member_current_hash: fn(resolver: AuthorityResolver?, member: WorkspacePlanMember) -[FS, Env]> String? Never! {
     // The resolver stays the caller's: read it in place.
     if resolver == .Val(held) {
-        checked: held.checked_member(member.path) ?? return None
-        hash: held.source_tree_hash(checked.directory) ?? return None
-        held.revalidate_member(checked) ?? return None
+        checked: held.checked_member(member.path) !! return None
+        hash: held.source_tree_hash(checked.directory) !! return None
+        held.revalidate_member(checked) !! return None
         return Val(hash)
     }
     None
@@ -231,7 +231,7 @@ env_member_current_hash: fn(resolver: AuthorityResolver?, member: WorkspacePlanM
 
 env_members_changed_since: fn(root: String, plan: WorkspacePlan, git_ref: String) -[FS, Exec, Time.Wait]> [String] MemberSelectError! {
     env_resolve_git_ref(root, git_ref)
-    receipt: process.cmd([String]{"git", "diff", "--name-only", git_ref, "--"}).cwd(root).stdout(.Capture).stderr(.Capture).run() ?? return Err(env_e1292_bad_ref(git_ref, [String]{}, "git could not be run"))
+    receipt: process.cmd([String]{"git", "diff", "--name-only", git_ref, "--"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return Err(env_e1292_bad_ref(git_ref, [String]{}, "git could not be run"))
     if !receipt.success {
         return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "git diff against that ref failed"))
     }
@@ -253,7 +253,7 @@ env_members_changed_since: fn(root: String, plan: WorkspacePlan, git_ref: String
 }
 
 env_resolve_git_ref: fn(root: String, git_ref: String) -[FS, Exec, Time.Wait]> String MemberSelectError! {
-    receipt: process.cmd([String]{"git", "rev-parse", "--verify", "{git_ref}^{{commit}}"}).cwd(root).stdout(.Capture).stderr(.Capture).run() ?? return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "no commit matches that ref"))
+    receipt: process.cmd([String]{"git", "rev-parse", "--verify", "{git_ref}^{{commit}}"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "no commit matches that ref"))
     if !receipt.success {
         return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "no commit matches that ref"))
     }
@@ -261,7 +261,7 @@ env_resolve_git_ref: fn(root: String, git_ref: String) -[FS, Exec, Time.Wait]> S
 }
 
 env_suggest_git_refs: fn(root: String, query: String) -[FS, Exec, Time.Wait]> [String] Never! {
-    receipt: process.cmd([String]{"git", "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"}).cwd(root).stdout(.Capture).stderr(.Capture).run() ?? return [String]{}
+    receipt: process.cmd([String]{"git", "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return [String]{}
     if !receipt.success -> return [String]{}
     ^labels: [String]{}
     loop line in receipt.output.split("\n") {

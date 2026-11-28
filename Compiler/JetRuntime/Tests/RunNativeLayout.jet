@@ -61,12 +61,12 @@ byte: fn(value: Int) -> U8 { checked(U8{value}) ?? U8{0} }
 // `layout_put(wrapping(root + I64{at}), I64{value})` stores value as a
 // little-endian word at byte `at` (pointer rows add root and are skipped).
 literal_block: fn(source: String) -> [U8] {
-    pattern: re.compile("layout_put\\(wrapping\\(root \\+ I64\\{{([0-9]+)\\}}\\), I64\\{{([0-9]+)\\}}\\)") ?? fail("literal pattern: {err}")
+    pattern: re.compile("layout_put\\(wrapping\\(root \\+ I64\\{{([0-9]+)\\}}\\), I64\\{{([0-9]+)\\}}\\)") !! fail("literal pattern: {err}")
     ^block: [U8]{}
     loop _ in 0..<LITERAL_BYTES -> block.push(U8{0})
     loop found in pattern.matches(source) {
-        at: Int.parse(found.group(1) ?? "") ?? 0
-        ^rest: Int.parse(found.group(2) ?? "") ?? 0
+        at: Int.parse(found.group(1) ?? "") !! 0
+        ^rest: Int.parse(found.group(2) ?? "") !! 0
         loop k in 0..<8 {
             if at + k < LITERAL_BYTES -> block[at + k] = byte(rest % 256)
             rest = rest /% 256
@@ -102,7 +102,7 @@ literal_departures: fn(block: [U8]) -> [Int] {
 }
 
 load_policy: fn(root: String) -> Policy {
-    text: files.read("{root}/{POLICY}") ?? fail("cannot read {POLICY}: {err}")
+    text: files.read("{root}/{POLICY}") !! fail("cannot read {POLICY}: {err}")
     ^flags: [String]{}
     ^removed: [String]{}
     lines: text.split("\n").to_list()
@@ -135,9 +135,9 @@ native_cc: fn(policy: Policy, args: [String]) -> ProcessSpec {
 
 // One logged run: `exit=<code>` then its stdout and stderr in OUT/<label>.log.
 logged: fn(spec: ProcessSpec, log: String) -> ProcessReceipt {
-    receipt: spec.run() ?? fail("{log}: {err}")
+    receipt: spec.run() !! fail("{log}: {err}")
     code: if receipt.signal == .Val(number) -> "null (signal {number})" else -> "{receipt.code}"
-    files.write(log, "exit={code}\n{receipt.output}{receipt.errors}") ?? fail("cannot write {log}: {err}")
+    files.write(log, "exit={code}\n{receipt.output}{receipt.errors}") !! fail("cannot write {log}: {err}")
     receipt
 }
 
@@ -149,27 +149,27 @@ observation_differs: fn(actual: String, expected: String) -> Bool {
     want: expected.split(" ").to_list()
     if got.len() < 4 || want.len() < 4 -> return true
     if got[0..<3].join(" ") != want[0..<3].join(" ") -> return true
-    a: Float.parse(got[3]) ?? return true
-    e: Float.parse(want[3]) ?? return true
+    a: Float.parse(got[3]) !! return true
+    e: Float.parse(want[3]) !! return true
     gap: if a > e -> a - e else -> e - a
     !(gap <= 0.0000001)
 }
 
 run: fn() {
-    root: files.cwd() ?? fail("cannot read the working directory: {err}")
+    root: files.cwd() !! fail("cannot read the working directory: {err}")
     args: process.args()
     if args.len() < 2 || args[0] == "" {
         fail("usage: RunNativeLayout.jet OUT JET_ONLY_RUNTIME_OBJECT_OR_ARCHIVE... [LINK_ARG...]")
     }
     out: resolve(root, args[0])
-    files.create_dir_all(out) ?? fail("cannot create {out}: {err}")
-    source: files.read("{root}/{TEXT}") ?? fail("cannot read {TEXT}: {err}")
+    files.create_dir_all(out) !! fail("cannot create {out}: {err}")
+    source: files.read("{root}/{TEXT}") !! fail("cannot read {TEXT}: {err}")
     bad: literal_departures(literal_block(source))
     if bad.len() > 0 -> fail("Layout literal {bad[0]} bytes/length mismatch")
     ^vectors_path: "{root}/{HERE}/LayoutVectors.txt"
-    vectors: files.read_bytes(vectors_path) ?? fail("cannot read LayoutVectors.txt: {err}")
-    seed_text: files.read("{root}/{HERE}/LayoutSeed.json") ?? fail("cannot read LayoutSeed.json: {err}")
-    seed: json.parse(seed_text) ?? fail("LayoutSeed.json is not JSON: {err}")
+    vectors: files.read_bytes(vectors_path) !! fail("cannot read LayoutVectors.txt: {err}")
+    seed_text: files.read("{root}/{HERE}/LayoutSeed.json") !! fail("cannot read LayoutSeed.json: {err}")
+    seed: json.parse(seed_text) !! fail("LayoutSeed.json is not JSON: {err}")
     frozen: field(seed, "stdout")
     if crypto.sha256(vectors).hex() != field(seed, "vectors_sha256") || crypto.sha256(frozen.bytes()).hex() != field(seed, "stdout_sha256") {
         fail("frozen oracle/vector checksum mismatch")

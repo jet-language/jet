@@ -938,9 +938,9 @@ jet_cli_manifest_root: fn(directory: String) -[FS]> String? Never! {
 // `project_root`: the working directory's selected project root
 // (ProjectRoot.jet), else the working directory itself.
 jet_cli_selected_root_or_cwd: fn() -[FS, Env]> String Never! {
-    cwd: cli_files.cwd() ?? "."
+    cwd: cli_files.cwd() !! "."
     ^cache: WorkspaceDeclarationCache.new()
-    jet_cli_selected_project_root(^cache, cwd) ?? cwd
+    jet_cli_selected_project_root(^cache, cwd) !! cwd
 }
 
 // `run_status`: the one target (by default the stock project entry, relative to
@@ -948,7 +948,7 @@ jet_cli_selected_root_or_cwd: fn() -[FS, Env]> String Never! {
 // selects (`receipt_root_for` / `target_path`). With no target at a workspace
 // root, the members and their entries (jet_cli_project_status_workspace).
 jet_cli_status: fn(status_args: [String], color: Bool, json: Bool) -[FS, Env, Time.Wait]> JetCLIPlan Never! {
-    cwd: cli_files.cwd() ?? "."
+    cwd: cli_files.cwd() !! "."
     ^explicit: String?{None}
     if jet_cli_project_status_target(status_args) == {
         .Ok(found) -> explicit = found
@@ -957,7 +957,7 @@ jet_cli_status: fn(status_args: [String], color: Bool, json: Bool) -[FS, Env, Ti
     ^notices: [String]{}
     ^target: explicit ?? ""
     if explicit == None {
-        here: cli_files.realpath(cwd) ?? cwd
+        here: cli_files.realpath(cwd) !! cwd
         if jet_cli_workspace_source(here, color) == {
             .Index(index_path) -> return jet_cli_with_notices(notices, jet_cli_project_status_workspace(here, index_path, color, json, ^notices))
             .Failed(plan) -> return plan
@@ -969,7 +969,7 @@ jet_cli_status: fn(status_args: [String], color: Bool, json: Bool) -[FS, Env, Ti
         if found_entry == {
             .Entry(found) -> entry = found.path
             .Refused(plan) -> return jet_cli_with_notices(notices, plan)
-            .Absent -> entry = jet_cli_entry_join(cli_files.realpath(root) ?? root, JET_CLI_DEFAULT_ENTRY_FILE)
+            .Absent -> entry = jet_cli_entry_join(cli_files.realpath(root) !! root, JET_CLI_DEFAULT_ENTRY_FILE)
         }
         prefix: if cwd.ends_with("/") -> cwd else -> "{cwd}/"
         target = if {
@@ -1023,7 +1023,7 @@ jet_cli_native_language: fn(path: String) -> String? Never! {
 // `#!` line that names jet, as in `#!/usr/bin/env jet`. The kernel runs such
 // a file as `jet <path>`, so its extension, if any, says nothing.
 jet_cli_jet_script: fn(path: String) -[FS]> Bool Never! {
-    text: cli_files.read(path) ?? return false
+    text: cli_files.read(path) !! return false
     if !text.starts_with("#!") -> return false
     text.partition("\n").head.contains("jet")
 }
@@ -1180,7 +1180,7 @@ jet_cli_threads: fn(jet_argv: [String], command: String, color: Bool) -> JetCLIT
         if !compiling {
             return JetCLIThreads.Refused{plan: jet_cli_fail("E2104", "`--threads` is only valid with a command that compiles", jet_cli_why("E2104"), "use it with `jet build`, `run`, `check`, `test`, `dev`, or `inspect`", color, JET_DRIVER_EXIT_USAGE)}
         }
-        count: Int.parse(text) ?? 0
+        count: Int.parse(text) !! 0
         if count < 1 {
             return JetCLIThreads.Refused{plan: jet_cli_fail("E2104", "`--threads` needs a whole number of compiler threads, at least 1, not `{text}`", jet_cli_why("E2104"), "write `--threads 1` for one compiler thread, or leave the flag out to let jet choose", color, JET_DRIVER_EXIT_USAGE)}
         }
@@ -1228,7 +1228,7 @@ jet_cli_check: fn(jet_argv: [String], args: [String], command: String, color: Bo
     member_flag: jet_cli_option_value(jet_argv, "-p")
     status: if show_default && !quiet -> "jet {command}: using stock default\n" else -> ""
     if args.len() < 2 {
-        directory: cli_files.cwd() ?? "."
+        directory: cli_files.cwd() !! "."
         if command == "build" {
             return jet_cli_fail("E2104", "no file given and no `package.jet` found in this directory or above", jet_cli_why("E2104"), "run `jet {command} <file.jet>` or cd into a project", color, JET_DRIVER_EXIT_USAGE)
         }
@@ -1289,7 +1289,7 @@ jet_cli_jobs: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, t
         name: args[1]
         return jet_cli_fail("E2101", "`jet jobs {name}` isn't a jet command.", "`jet jobs` lists jobs; a job runs as its own command, `jet <name> [job args...]`.", "Run `jet {name}`.", color, JET_DRIVER_EXIT_USAGE)
     }
-    directory: cli_files.cwd() ?? "."
+    directory: cli_files.cwd() !! "."
     ^notices: [String]{}
     if jet_cli_resolve_bare_entry("jobs", directory, jet_cli_option_value(jet_argv, "-p"), false, color, ^notices) == {
         .Entry(entry) -> {
@@ -1320,10 +1320,10 @@ jet_cli_project_job: fn(argv: [String], command: String, color: Bool, quiet: Boo
     }
     if at < 0 -> return None
     flags: jet_cli_prefix(argv, at)
-    directory: cli_files.cwd() ?? return None
+    directory: cli_files.cwd() !! return None
     ^notices: [String]{}
     if jet_cli_resolve_bare_entry("run", directory, jet_cli_option_value(flags, "-p"), false, color, ^notices) == .Entry(entry) {
-        registry: pkg_discover_jobs_in(jet_cli_parent(entry.path) ?? directory) ?? return None
+        registry: pkg_discover_jobs_in(jet_cli_parent(entry.path) ?? directory) !! return None
         if registry.find_visible(command) == None -> return None
         ^job_args: [String]{command}
         first: if at + 1 < argv.len() && argv[at + 1] == "--" -> at + 2 else -> at + 1
@@ -1374,7 +1374,7 @@ jet_cli_check_workspace_plan: fn(directory: String, color: Bool, quiet: Bool, th
 // `json` carries `--json` to the check outcome and `verbose` its explicit-file
 // scope and proof rows.
 jet_cli_read_entry: fn(file: String, command: String, color: Bool, quiet: Bool, threads: Int?, project: Bool, notice: String, json: Bool, verbose: Bool) -[FS, Env]> JetCLIPlan Never! {
-    source: cli_files.read(file) ?? {
+    source: cli_files.read(file) !! {
         parent: jet_cli_parent(file) ?? "."
         default_entry: file == "run.jet" || file.ends_with("/run.jet")
         fix: if default_entry && jet_cli_has_manifest_above(parent) -> "create `run.jet` in the project, or run `jet {command} <file.jet>`" else -> "check the spelling, or run jet from the folder that contains it"
@@ -1390,7 +1390,7 @@ jet_cli_check_prelude: fn(args: [String], color: Bool, quiet: Bool, threads: Int
         return jet_cli_fail("E2104", "`jet check --prelude` checks one Compiler/Prelude `.jet` file", jet_cli_why("E2104"), "run `jet check --prelude Compiler/Prelude/<name>.jet`", color, JET_DRIVER_EXIT_USAGE)
     }
     file: args[1]
-    source: cli_files.read(file) ?? return jet_cli_fail("E2105", jet_cli_unread_file_what(file), jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
+    source: cli_files.read(file) !! return jet_cli_fail("E2105", jet_cli_unread_file_what(file), jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
     JetCLIPlan.CheckPrelude{file: file, source: source, color: color, quiet: quiet, threads: threads, json: json}
 }
 
@@ -1499,7 +1499,7 @@ jet_cli_doc: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, js
         out = Val(jet_cli_report_path(jet_cli_report_cwd(), written))
     }
     if args.len() < 2 || cli_files.is_dir(args[1]) {
-        directory: if args.len() < 2 -> cli_files.cwd() ?? "." else -> args[1]
+        directory: if args.len() < 2 -> cli_files.cwd() !! "." else -> args[1]
         ^notices: [String]{}
         if jet_cli_workspace_fan_out_members(directory, "doc", jet_argv, !jet_argv.contains("--show-default"), color, ^notices) == {
             .Members(names, directories) -> return jet_cli_workspace_runs_plan("doc", jet_argv, jet_cli_target_at(jet_argv, "doc"), names, directories, out, color, quiet)
@@ -1850,7 +1850,7 @@ jet_cli_with_build_options: fn(plan: ^^JetCLIPlan, jet_argv: [String], quiet: Bo
             if jet_argv.contains("--sbom") {
                 return jet_cli_not_ported("build <package build with --sbom>", color)
             }
-            source: cli_files.read(file) ?? ""
+            source: cli_files.read(file) !! ""
             if jet_cli_build_options(jet_argv, "build", file, source, color, quiet) == {
                 .Refused(refusal) -> return refusal
                 .Selected(options, notes) -> {
@@ -2052,7 +2052,7 @@ jet_cli_build_entry: fn(jet_argv: [String], args: [String], passthrough: [String
     // A package (no file given, or a directory): its `build: fn(b: Build)` when it declares one,
     // otherwise the stock build of its run entry.
     if args.len() < 2 || cli_files.is_dir(args[1]) {
-        directory: if args.len() < 2 -> cli_files.cwd() ?? "." else -> args[1]
+        directory: if args.len() < 2 -> cli_files.cwd() !! "." else -> args[1]
         // The directory's own `build: fn` is its build entry, also for a workspace root whose
         // members are runnable (`jet build Compiler/`).
         if !jet_argv.contains("--show-default") && jet_cli_option_value(jet_argv, "-p") == None {
@@ -2416,7 +2416,7 @@ jet_cli_dev_web_port_word: fn(jet_argv: [String]) -> String? Never! {
 // None for a word that isn't a TCP port number.
 jet_cli_dev_web_port: fn(jet_argv: [String]) -> Int? Never! {
     word: jet_cli_dev_web_port_word(jet_argv) ?? return Val(0)
-    port: Int.parse(word) ?? return None
+    port: Int.parse(word) !! return None
     if port < 0 || port > 65535 || "{port}" != word -> return None
     Val(port)
 }
@@ -2466,7 +2466,7 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
     // Test programs stop on purpose (aborts, fault reports, CPU limits), and a
     // core file of each one is only noise on the developer's machine. Every
     // program the run starts inherits this limit.
-    cli_sys.set_core_file_limit(Val(0), Val(0)) ?? ()
+    cli_sys.set_core_file_limit(Val(0), Val(0)) !! ()
     if jet_argv.contains("--help-case") {
         return jet_cli_done(jet_cli_test_case_guide(), "", JET_DRIVER_EXIT_OK)
     }
@@ -2614,7 +2614,7 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
         positionals[0] = jet_cli_parent(positionals[0]) ?? "."
     }
     if positionals.len() == 0 || cli_files.is_dir(positionals[0]) {
-        directory: if positionals.len() == 0 -> cli_files.cwd() ?? "." else -> positionals[0]
+        directory: if positionals.len() == 0 -> cli_files.cwd() !! "." else -> positionals[0]
         if positionals.len() == 0 && !jet_cli_has_manifest_above(directory) && !jet_cli_workspace_present(jet_cli_workspace_source(directory, color)) {
             return jet_cli_fail("E2104", "no file given and no `package.jet` found in this directory or above", jet_cli_why("E2104"), "run `jet test <file.jet>` or cd into a project", color, JET_DRIVER_EXIT_USAGE)
         }
@@ -2736,10 +2736,10 @@ jet_cli_test_file: fn(jet_argv: [String], file: String, color: Bool, verbose: Bo
     inherited: cli_sys.get(TEST_SETTINGS_ENV) != None
     ^settings: flags
     if inherited {
-        decided: jet_cli_test_inherited_settings() ?? return jet_cli_test_option_error(err.message, color)
+        decided: jet_cli_test_inherited_settings() !! return jet_cli_test_option_error(err.message, color)
         settings = test_settings_layered(decided, flags)
     } else if code_root != "" && cli_sys.get(TEST_SETTINGS_PLAN_ENV) == None {
-        code: jet_cli_test_code_layer(code_root) ?? return jet_cli_test_code_refusal(err.message, color)
+        code: jet_cli_test_code_layer(code_root) !! return jet_cli_test_code_refusal(err.message, color)
         settings = test_settings_layered(code, flags)
     }
     // A file's run has no corpus suite; a profile run's children keep none
@@ -2750,7 +2750,7 @@ jet_cli_test_file: fn(jet_argv: [String], file: String, color: Bool, verbose: Bo
     if !inherited && !quiet {
         options.status = "{options.status}{jet_cli_test_settings_notice(settings)}"
     }
-    source: cli_files.read(file) ?? {
+    source: cli_files.read(file) !! {
         return jet_cli_report_done(options.status, "E2105", "couldn't read `{file}`: {err}", jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     }
     // `--measure` builds under the release profile unless a profile is named;
@@ -2827,7 +2827,7 @@ jet_cli_explain: fn(jet_argv: [String], args: [String], color: Bool, json: Bool,
         if args.len() < 4 {
             return jet_cli_done("", "Usage: jet explain marker <file>:<line> <policy-key>\n", JET_DRIVER_EXIT_USAGE)
         }
-        marker: jet_cli_explain_marker_site(args[2]) ?? return jet_cli_fail("E2104", err.message, jet_cli_why("E2104"), "correct the named argument or input, then run the command again", color, JET_DRIVER_EXIT_USAGE)
+        marker: jet_cli_explain_marker_site(args[2]) !! return jet_cli_fail("E2104", err.message, jet_cli_why("E2104"), "correct the named argument or input, then run the command again", color, JET_DRIVER_EXIT_USAGE)
         key: policy_key_parse(args[3]) ?? return jet_cli_fail("E2104", "`{args[3]}` is not a registered scoped policy", jet_cli_why("E2104"), "correct the named argument or input, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
         return JetCLIPlan.PolicyExplain{key: key, file: marker.file, site: Val(args[2]), line: Val(marker.line), color: color, json: json}
     }
@@ -2837,7 +2837,7 @@ jet_cli_explain: fn(jet_argv: [String], args: [String], color: Bool, json: Bool,
             .Given(settings) -> return JetCLIPlan.BuildFactExplain{key: key, file: if args.len() > 2 -> args[2] else -> "", profile: jet_cli_build_fact_profile(jet_argv), settings: settings, module_value: None, color: color, json: json}
         }
     }
-    if args.len() > 2 && jet_cli_module_value(query, cli_files.read(args[2]) ?? "") == .Val(value) {
+    if args.len() > 2 && jet_cli_module_value(query, cli_files.read(args[2]) !! "") == .Val(value) {
         if jet_cli_setting_flags(jet_argv, color) == {
             .Refused(plan) -> return plan
             .Given(settings) -> return JetCLIPlan.BuildFactExplain{key: "Build.Settings.{value.setting}", file: args[2], profile: jet_cli_build_fact_profile(jet_argv), settings: settings, module_value: Val(value), color: color, json: json}
@@ -2905,7 +2905,7 @@ jet_cli_lint: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, j
             }
         }
     }
-    source: cli_files.read(file) ?? return jet_cli_report_done(notice, "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
+    source: cli_files.read(file) !! return jet_cli_report_done(notice, "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
     category: if {
         a11y -> "a11y"
         complexity -> "complexity"
@@ -2996,7 +2996,7 @@ jet_cli_emit: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, j
         }
     }
     file: args[1]
-    source: cli_files.read(file) ?? return jet_cli_fail("E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
+    source: cli_files.read(file) !! return jet_cli_fail("E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
     ^options: build_options_stock("build")
     if tier == "asm" {
         if jet_cli_build_options(jet_argv, "build", file, source, color, quiet) == {
@@ -3297,7 +3297,7 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
     // `jet run - [args...]` runs the program read from standard input, kept
     // as the `stdin` entry file of its source (ScriptCache.jet jet_cli_entry_file).
     if jet_cli_stdin_source_at(argv) == .Val(at) {
-        source: cli_term.read_all_input() ?? return jet_cli_fail("E2105", "couldn't read the program `jet run -` runs from standard input", jet_cli_why("E2105"), "pipe the source in: `jet run - < hello.jet`", color, JET_DRIVER_EXIT_USER_ERROR)
+        source: cli_term.read_all_input() !! return jet_cli_fail("E2105", "couldn't read the program `jet run -` runs from standard input", jet_cli_why("E2105"), "pipe the source in: `jet run - < hello.jet`", color, JET_DRIVER_EXIT_USER_ERROR)
         file: jet_cli_entry_file("stdin", source) ?? return jet_cli_fail("E2105", "couldn't write the file `jet run -` runs", jet_cli_why("E2105"), "set `XDG_CACHE_HOME` or `HOME` to a writable directory", color, JET_DRIVER_EXIT_USER_ERROR)
         argv[at] = file
     }
@@ -3608,7 +3608,7 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
             if jet_cli_has(jet_argv, "--app") -> return jet_cli_not_ported("dev --app", color)
             if jet_cli_has(jet_argv, "--share") -> return jet_cli_not_ported("dev --share", color)
             if !jet_argv.contains("--serve") {
-                if jet_cli_dev_environment_plan(cli_files.cwd() ?? ".", raw) == .Val(plan) {
+                if jet_cli_dev_environment_plan(cli_files.cwd() !! ".", raw) == .Val(plan) {
                     return plan
                 }
             }
@@ -3750,14 +3750,14 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
         // the engine's package fetch.
         "update" -> {
             if args.len() > 1 && args[1] == "jet" {
-                if jet_cli_require_inspect_root(cli_files.cwd() ?? ".", "error: `jet update jet` needs a project — no `package.jet` found here or above", color) == {
+                if jet_cli_require_inspect_root(cli_files.cwd() !! ".", "error: `jet update jet` needs a project — no `package.jet` found here or above", color) == {
                     .Root(root) -> return JetCLIPlan.UpdateJet{root: root, channel: args.get(2), color: color, json: json, quiet: quiet}
                     .Refused(plan) -> return plan
                 }
             }
-            return jet_cli_package_engine(cli_files.cwd() ?? ".", jet_cli_command_words(jet_argv, command), color, json)
+            return jet_cli_package_engine(cli_files.cwd() !! ".", jet_cli_command_words(jet_argv, command), color, json)
         }
-        "add" | "remove" | "fetch" | "vendor" -> return jet_cli_package_engine(cli_files.cwd() ?? ".", jet_cli_command_words(jet_argv, command), color, json)
+        "add" | "remove" | "fetch" | "vendor" -> return jet_cli_package_engine(cli_files.cwd() !! ".", jet_cli_command_words(jet_argv, command), color, json)
         "doctor" -> return jet_cli_doctor_plan(raw, jet_argv, color)
         // `run_test_compare(target, jet_argv, mode)`.
         "test-compare" -> return JetCLIPlan.Comparison{target: if args.len() > 1 -> args[1] else -> "", argv: jet_argv, json: json}

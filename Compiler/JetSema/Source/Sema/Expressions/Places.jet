@@ -35,6 +35,7 @@ use {
         core_record_field_is_core_only,
         diagnostic_with_edit,
         diagnostic_with_edit_grade,
+        diagnostic_with_migration_edit,
         expr_node_id,
         expr_source_span,
         expr_span,
@@ -1882,6 +1883,20 @@ sema_expression_optional_base: fn(base: Expr, member_span: Span, check: ^SemaBod
         check.context.failure_mark_written_span = previous_written_span
         check.context.failure_mark_consumed = previous_consumed
         prop: propagated ?? return None
+        // `call()?.member` on a fallible call is the Optional rail's chain
+        // over a failure; the Fallible rail writes `call()!.member`. Without
+        // the module's source bytes the report spans the `?.` written right
+        // before the member and has no edit.
+        if consumed {
+            base_end: expr_source_span(base).end
+            shown: mark_span ?? Span{start: if member_span.start - 2 > base_end -> member_span.start - 2 else -> base_end, end: member_span.start}
+            reported: sema_error("E0403", shown, "`?.` only chains an optional value, not the fallible {sema_type_show(raw_base.ty)}", "`?.` reads a member of a present optional value; a `T E!` failure passes up with `!`", "write `!.` to pass the failure up and read the member (`call()!.member`)")
+            if mark_span == .Val(written) {
+                check.diagnostics.push(diagnostic_with_migration_edit(reported, TextEdit{span: Span{start: written.start, end: written.start + 1}, new_text: "!"}))
+            } else {
+                check.diagnostics.push(reported)
+            }
+        }
         if !consumed {
             if mark_span == .Val(ms) {
                 sema_failure_marks_warn_unused(ms, check.scopes, check.context, ^check.diagnostics)

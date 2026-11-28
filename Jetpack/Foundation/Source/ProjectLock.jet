@@ -46,8 +46,8 @@ RuntimeLock: struct {
     marker_name: String,
 
     revalidate: fn(self) -[FS]> IOError! {
-        self.authority.revalidate()?
-        env_lock_validate_marker(self.marker_parent, self.marker, self.marker_name, self.path)?
+        self.authority.revalidate()!
+        env_lock_validate_marker(self.marker_parent, self.marker, self.marker_name, self.path)!
     }
 
     // Release the kernel lock now instead of at scope exit. Both files stay on
@@ -96,31 +96,31 @@ env_lock_invalid_input: fn(path: String, cause: String) -> IOError Never! {
 
 // Wait up to 30 seconds for the root's lock domain.
 env_acquire_lock: fn(root: String, scope: String) -[FS, Env, Time]> RuntimeLock IOError! {
-    env_acquire_lock_waiting(root, scope, time.duration_seconds(RUNTIME_LOCK_WAIT_SECONDS))?
+    env_acquire_lock_waiting(root, scope, time.duration_seconds(RUNTIME_LOCK_WAIT_SECONDS))!
 }
 
 // Claim for recovery without waiting behind a live owner. Recovery must hold
 // the claim while inspecting and removing state; a probe followed by deletion
 // lets a contender take the same inode in the gap.
 env_try_acquire_lock: fn(root: String, scope: String) -[FS, Env]> RuntimeLock? IOError! {
-    authority: foundation_open_directory_authority(root, true)?
-    opened: env_lock_open_scope(authority, scope)?
+    authority: foundation_open_directory_authority(root, true)!
+    opened: env_lock_open_scope(authority, scope)!
     // Bound first: `??` on `FileLock? IOError!` would fold a refusal into None.
-    attempt: env_lock_try_owner(opened)?
+    attempt: env_lock_try_owner(opened)!
     owner: attempt ?? return Ok(None)
     Ok(Val(env_lock_hold(opened, owner)))
 }
 
 // A bounded wait reports IOError.TimedOut.
 env_acquire_lock_waiting: fn(root: String, scope: String, wait: Duration) -[FS, Env, Time]> RuntimeLock IOError! {
-    authority: foundation_open_directory_authority(root, true)?
-    env_lock_acquire_opened(env_lock_open_scope(authority, scope)?, wait)?
+    authority: foundation_open_directory_authority(root, true)!
+    env_lock_acquire_opened(env_lock_open_scope(authority, scope)!, wait)!
 }
 
 env_lock_acquire_opened: fn(opened: ^^RuntimeLockScope, wait: Duration) -[FS, Env, Time]> RuntimeLock IOError! {
     deadline: time.instant() + wait
     loop {
-        attempt: env_lock_try_owner(opened)?
+        attempt: env_lock_try_owner(opened)!
         if attempt == .Val(owner) -> return Ok(env_lock_hold(opened, owner))
         remaining: deadline - time.instant()
         if remaining.ns <= 0 {
@@ -135,17 +135,17 @@ env_lock_acquire_opened: fn(opened: ^^RuntimeLockScope, wait: Duration) -[FS, En
 // lease that holds it keeps it until the launched process tree exits
 // (`RuntimeLock.release` with `keep_for_descendant`).
 env_acquire_lease_lock: fn(root: String, scope: String) -[FS, Env, Time]> RuntimeLock IOError! {
-    env_acquire_lock(root, scope)?
+    env_acquire_lock(root, scope)!
 }
 
 // Acquire a lease lock and keep only its kernel FileLock descriptor, dropping
 // the directory authority chains once acquisition and validation succeed.
 env_acquire_lease_lock_owner: fn(root: String, scope: String) -[FS, Env, Time]> FileLock IOError! {
-    authority: foundation_open_directory_authority(root, true)?
-    opened: env_lock_open_scope(authority, scope)?
+    authority: foundation_open_directory_authority(root, true)!
+    opened: env_lock_open_scope(authority, scope)!
     deadline: time.instant() + time.duration_seconds(RUNTIME_LOCK_WAIT_SECONDS)
     loop {
-        attempt: env_lock_try_owner(opened)?
+        attempt: env_lock_try_owner(opened)!
         if attempt == .Val(owner) -> return Ok(owner.move())
         remaining: deadline - time.instant()
         if remaining.ns <= 0 {
@@ -158,13 +158,13 @@ env_acquire_lease_lock_owner: fn(root: String, scope: String) -[FS, Env, Time]> 
 
 // A scope marker is created/opened only below the original retained root.
 env_lock_open_scope: fn(authority: ^^FoundationDirectoryAuthority, scope: String) -[FS]> RuntimeLockScope IOError! {
-    marker_parent: authority.child(RUNTIME_LOCK_DIR, true)?
+    marker_parent: authority.child(RUNTIME_LOCK_DIR, true)!
     name: "{env_lock_sanitize_scope(scope)}.lock"
     if marker_parent.create_exclusive(name, RUNTIME_LOCK_MARKER_MODE) == {
         .Ok(created) -> {
             ^writer: created
-            writer.fsync()?
-            marker_parent.fsync()?
+            writer.fsync()!
+            marker_parent.fsync()!
         }
         .Err(error) -> {
             if error == {
@@ -174,9 +174,9 @@ env_lock_open_scope: fn(authority: ^^FoundationDirectoryAuthority, scope: String
         }
     }
     path: files.join(marker_parent.path(), name)
-    env_lock_check_marker_kind(marker_parent, name, path)?
-    marker: marker_parent.open_file(name)?
-    env_lock_validate_marker(marker_parent, marker, name, path)?
+    env_lock_check_marker_kind(marker_parent, name, path)!
+    marker: marker_parent.open_file(name)!
+    env_lock_validate_marker(marker_parent, marker, name, path)!
     Ok(RuntimeLockScope{authority: authority.move(), marker_parent: marker_parent, marker: marker, name: name, path: path})
 }
 
@@ -185,11 +185,11 @@ env_lock_open_scope: fn(authority: ^^FoundationDirectoryAuthority, scope: String
 // The retained root chain and the scope marker are revalidated after every
 // attempt, so a moved root or replaced marker never yields a claim.
 env_lock_try_owner: fn(opened: RuntimeLockScope) -[FS, Env]> FileLock? IOError! {
-    env_lock_check_owner_kind(opened.authority)?
-    attempted: files.try_lock(env_lock_owner_path(opened.authority))?
-    env_lock_check_owner_kind(opened.authority)?
-    opened.authority.revalidate()?
-    env_lock_validate_marker(opened.marker_parent, opened.marker, opened.name, opened.path)?
+    env_lock_check_owner_kind(opened.authority)!
+    attempted: files.try_lock(env_lock_owner_path(opened.authority))!
+    env_lock_check_owner_kind(opened.authority)!
+    opened.authority.revalidate()!
+    env_lock_validate_marker(opened.marker_parent, opened.marker, opened.name, opened.path)!
     Ok(attempted)
 }
 
@@ -200,7 +200,7 @@ env_lock_owner_path: fn(authority: FoundationDirectoryAuthority) -> String Never
 // The owner file is a regular file: a directory, symlink or other node at its
 // name is refused before and after the lock attempt, never followed.
 env_lock_check_owner_kind: fn(authority: FoundationDirectoryAuthority) -[FS]> IOError! {
-    info: authority.entry_stat(RUNTIME_LOCK_OWNER_FILE) ?? {
+    info: authority.entry_stat(RUNTIME_LOCK_OWNER_FILE) !! {
         if err == .NotFound(_) {
             return
         }
@@ -219,16 +219,16 @@ env_lock_hold: fn(opened: ^^RuntimeLockScope, owner: ^^FileLock) -> RuntimeLock 
 }
 
 env_lock_check_marker_kind: fn(parent: FoundationDirectoryAuthority, name: String, path: String) -[FS]> IOError! {
-    info: parent.entry_stat(name)?
+    info: parent.entry_stat(name)!
     if !info.is_file || info.is_symlink {
         return Err(env_lock_io_error(path, "jetpack lock ownership path `{path}` changed"))
     }
 }
 
 env_lock_validate_marker: fn(parent: FoundationDirectoryAuthority, marker: FileReader, name: String, path: String) -[FS]> IOError! {
-    parent.revalidate()?
-    at_path: parent.entry_stat(name)?
-    held: marker.stat()?
+    parent.revalidate()!
+    at_path: parent.entry_stat(name)!
+    held: marker.stat()!
     if !at_path.is_file || at_path.is_symlink || !held.is_file || at_path.id != held.id {
         return Err(env_lock_io_error(path, "jetpack lock ownership path `{path}` changed"))
     }
@@ -245,28 +245,28 @@ env_lock_state: fn(path: String) -[FS, Env]> RuntimeLockState IOError! {
     if root == "" {
         return Err(env_lock_invalid_input(path, "jetpack lock path has no managed root"))
     }
-    authority: foundation_open_directory_authority(root) ?? {
+    authority: foundation_open_directory_authority(root) !! {
         if err == .NotFound(_) -> return Ok(RuntimeLockState.Absent)
         return Err(err)
     }
-    marker_parent: authority.child(files.basename(lock_dir)) ?? {
+    marker_parent: authority.child(files.basename(lock_dir)) !! {
         if err == .NotFound(_) -> return Ok(RuntimeLockState.Absent)
         return Err(err)
     }
     name: files.basename(path)
-    env_lock_check_marker_kind(marker_parent, name, path) ?? {
+    env_lock_check_marker_kind(marker_parent, name, path) !! {
         if err == .NotFound(_) -> return Ok(RuntimeLockState.Absent)
         return Err(err)
     }
-    marker: marker_parent.open_file(name) ?? {
+    marker: marker_parent.open_file(name) !! {
         if err == .NotFound(_) -> return Ok(RuntimeLockState.Absent)
         return Err(err)
     }
-    env_lock_validate_marker(marker_parent, marker, name, path)?
+    env_lock_validate_marker(marker_parent, marker, name, path)!
     opened: RuntimeLockScope{authority: authority, marker_parent: marker_parent, marker: marker, name: name, path: path}
     // The probe's claim is released before the state is reported, so a
     // recovery claim that follows in this process is not refused by it.
-    probe: env_lock_try_owner(opened)?
+    probe: env_lock_try_owner(opened)!
     owner: probe ?? return Ok(RuntimeLockState.Held)
     close(owner)
     Ok(RuntimeLockState.Idle)
@@ -275,12 +275,12 @@ env_lock_state: fn(path: String) -[FS, Env]> RuntimeLockState IOError! {
 // A lock for a single, non-nested scope: the returned lock is held until the
 // caller's scope exits.
 env_runtime_lock: fn(root: String, scope: String) -[FS, Env, Time]> RuntimeLock IOError! {
-    env_acquire_lock(root, scope)?
+    env_acquire_lock(root, scope)!
 }
 
 // The project's managed `.jet` directory.
 env_runtime_project_lock: fn(project: String, scope: String) -[FS, Env, Time]> RuntimeLock IOError! {
-    env_runtime_lock(files.join(project, SOURCE_ROOT_DIR), scope)?
+    env_runtime_lock(files.join(project, SOURCE_ROOT_DIR), scope)!
 }
 
 // One nested lock claim. `lock` is None when an outer claim of the same
@@ -301,13 +301,13 @@ RuntimeLockSession: struct {
     new: fn() -> RuntimeLockSession Never! { RuntimeLockSession{held_roots: [FileID]{}} }
 
     enter: fn(^self, root: String, scope: String) -[FS, Env, Time]> RuntimeLockGuard IOError! {
-        authority: foundation_open_directory_authority(root, true)?
-        identity: authority.identity()?
+        authority: foundation_open_directory_authority(root, true)!
+        identity: authority.identity()!
         key: authority.path()
         if self.held_roots.contains(identity) {
             return Ok(RuntimeLockGuard{root: key, identity: identity, lock: None})
         }
-        lock: env_lock_acquire_opened(env_lock_open_scope(authority, scope)?, time.duration_seconds(RUNTIME_LOCK_WAIT_SECONDS))?
+        lock: env_lock_acquire_opened(env_lock_open_scope(authority, scope)!, time.duration_seconds(RUNTIME_LOCK_WAIT_SECONDS))!
         self.held_roots.push(identity.copy())
         Ok(RuntimeLockGuard{root: key, identity: identity, lock: Val(lock)})
     }

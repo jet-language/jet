@@ -17,7 +17,7 @@ use {
 
 // Whether process `pid` still runs: a zombie waiting to be reaped has stopped.
 running: fn(pid: String) -> Bool {
-    stat: files.read("/proc/{pid}/stat") ?? return false
+    stat: files.read("/proc/{pid}/stat") !! return false
     fields: stat.split(") ").to_list()
     fields.len() < 2 || !fields[1].starts_with("Z")
 }
@@ -28,23 +28,23 @@ run: fn() {
         // The job writes its pid, then becomes a sleep that outlives the owner
         // by far unless the pool's parent-death mark stops it.
         job: process.cmd([String]{"sh", "-c", "echo $$ > {args[1]}.tmp && mv {args[1]}.tmp {args[1]} && exec sleep 3600"})
-        _: process.run_all([ProcessSpec]{job}, 1) ?? return
+        _: process.run_all([ProcessSpec]{job}, 1) !! return
         return
     }
     directory: "/tmp/jet_run_all_parent_death_{sys.pid()}"
-    files.create_dir_all(directory) ?? panic("mkdir failed: {err}")
+    files.create_dir_all(directory) !! panic("mkdir failed: {err}")
     pid_file: "{directory}/job.pid"
-    owner: process.cmd([String]{sys.executable(), "--pool-owner", pid_file}).spawn() ?? panic("owner spawn failed: {err}")
+    owner: process.cmd([String]{sys.executable(), "--pool-owner", pid_file}).spawn() !! panic("owner spawn failed: {err}")
     ^waits: 0
     loop !files.exists(pid_file) {
         if waits >= 6000 -> panic("the pool's job never started")
         waits += 1
         time.sleep(10ms)
     }
-    pid: (files.read(pid_file) ?? panic("read {pid_file} failed: {err}")).trim().copy()
+    pid: (files.read(pid_file) !! panic("read {pid_file} failed: {err}")).trim().copy()
     print("job running while its owner runs: {running(pid)}")
-    owner.kill() ?? panic("owner kill failed: {err}")
-    receipt: owner.wait() ?? panic("owner wait failed: {err}")
+    owner.kill() !! panic("owner kill failed: {err}")
+    receipt: owner.wait() !! panic("owner wait failed: {err}")
     print("owner killed by signal 9: {(receipt.signal ?? 0) == 9}")
     // A killed job can take a while to leave a busy host's run queue or a
     // stalled disk read, so this waits up to 10 minutes; a job the mark
@@ -56,6 +56,6 @@ run: fn() {
     }
     print("job running after its owner died: {running(pid)}")
     // A job the mark missed must not outlive this check by an hour.
-    if running(pid) -> _: process.cmd([String]{"kill", "-9", pid}).run()?
-    files.remove_all(directory) ?? panic("cleanup failed: {err}")
+    if running(pid) -> _: process.cmd([String]{"kill", "-9", pid}).run()!
+    files.remove_all(directory) !! panic("cleanup failed: {err}")
 }

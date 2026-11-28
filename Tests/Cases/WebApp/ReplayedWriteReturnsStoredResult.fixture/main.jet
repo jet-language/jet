@@ -47,7 +47,7 @@ Board: struct {
             .None -> {}
             .Err(failure) -> return Err(BoardError.Failed(failure.message()))
         }
-        _: counts.put(Count{id: 1, runs: runs + 1}) ?? return Err(BoardError.Failed(err.message()))
+        _: counts.put(Count{id: 1, runs: runs + 1}) !! return Err(BoardError.Failed(err.message()))
         Ok("{title} {runs + 1}")
     }
 }
@@ -63,7 +63,7 @@ runs: fn(store: db.Store) -> Int {
 
 // What a call of `add` gave, as text.
 shown: fn(added: String BoardError!) -> String {
-    text: added ?? {
+    text: added !! {
         if err == .Unreachable(why) -> return "unreachable: {why}"
         return "failed"
     }
@@ -80,7 +80,7 @@ message_whole: fn(text: String) -> Bool {
     loop line in head.split("\r\n").to_list() {
         pair: line.split(":").to_list()
         if pair.len() == 2 && pair[0].trim().to_lower() == "content-length" {
-            length = pair[1].trim().to_int() ?? 0
+            length = pair[1].trim().to_int() !! 0
         }
     }
     text.len() - head.len() - 4 >= length
@@ -90,9 +90,9 @@ message_whole: fn(text: String) -> Bool {
 read_message: fn(stream: net.TCPStream) -> String {
     ^text: ""
     loop !message_whole(text) {
-        chunk: stream.read_bytes(65536, deadline: 5s) ?? panic("read")
+        chunk: stream.read_bytes(65536, deadline: 5s) !! panic("read")
         if chunk.len() == 0 -> panic("the connection closed before its message ended")
-        text = "{text}{String.from_bytes(chunk) ?? panic("UTF-8")}"
+        text = "{text}{String.from_bytes(chunk) !! panic("UTF-8")}"
     }
     text
 }
@@ -101,14 +101,14 @@ read_message: fn(stream: net.TCPStream) -> String {
 // request to the server, and the server's reply back to the client, unless
 // `drop` holds. Then the client's connection closes with no reply.
 relay: fn(listener: net.TCPListener, server: String, drop: Bool) {
-    client: net.tcp_accept(listener) ?? panic("accept")
+    client: net.tcp_accept(listener) !! panic("accept")
     request: read_message(client)
-    upstream: net.tcp_connect(server) ?? panic("connect")
-    net.tcp_write_text(upstream, request) ?? panic("forward the request")
+    upstream: net.tcp_connect(server) !! panic("connect")
+    net.tcp_write_text(upstream, request) !! panic("forward the request")
     reply: read_message(upstream)
-    net.tcp_close(upstream) ?? panic("close the server's connection")
-    if !drop -> net.tcp_write_text(client, reply) ?? panic("relay the reply")
-    net.tcp_close(client) ?? panic("close the client's connection")
+    net.tcp_close(upstream) !! panic("close the server's connection")
+    if !drop -> net.tcp_write_text(client, reply) !! panic("relay the reply")
+    net.tcp_close(client) !! panic("close the client's connection")
 }
 
 // Calls `add` through `board`.
@@ -117,14 +117,14 @@ adds: fn(board: app.Remote<Board>) { print("add: {shown(board.add("first"))}") }
 run: fn() {
     store: db.open_memory()
     served: web.app().mount("/api", Board{store: store.copy()})
-    ^server: net.tcp_listen("127.0.0.1:0") ?? panic("listen")
+    ^server: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     server_addr: server.local_addr()
-    ^relayed: net.tcp_listen("127.0.0.1:0") ?? panic("listen")
+    ^relayed: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     relay_addr: relayed.local_addr()
     // The first send's connection and the second's. A client that sent no
     // second time leaves them waiting.
     serving: task {
-        loop _ in 0..<2 { served.serve_once(server) ?? panic("serve") }
+        loop _ in 0..<2 { served.serve_once(server) !! panic("serve") }
     }
     serving.detach()
     relaying: task {

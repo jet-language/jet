@@ -371,7 +371,7 @@ native_test_line_functions: fn() -> [X64JetlineFunction] {
 // The checkout these tests run in: the program is built outside it, so the
 // build names the toolchain sources explicitly.
 native_test_toolchain_root: fn() -> String Never! {
-    ^dir: native_test_files.cwd() ?? panic("cwd: {err}")
+    ^dir: native_test_files.cwd() !! panic("cwd: {err}")
     loop {
         if native_test_files.exists(native_test_files.join(dir, "Compiler/Prelude")) && native_test_files.exists(native_test_files.join(dir, "Core")) {
             return dir
@@ -387,27 +387,27 @@ native_test_toolchain_root: fn() -> String Never! {
 native_test_session: fn(root: String, program: String, flags: ^^[String]) -> NativeSession {
     jet: native_test_process.which("jet") ?? panic("the Jet dev shell puts `jet` on PATH")
     source: native_test_files.join(root, "prog.jet")
-    native_test_files.write(source, program) ?? panic("source: {err}")
+    native_test_files.write(source, program) !! panic("source: {err}")
     out: native_test_files.join(root, "out")
     ^argv: [String]{jet, "build"}
     argv.extend(flags.move())
     argv.push("--output-dir={out}")
     argv.push(source)
-    built: native_test_process.cmd(argv).env("JET_TOOLCHAIN_ROOT", native_test_toolchain_root()).stdout(.Capture).stderr(.Capture).run() ?? panic("jet build: {err}")
+    built: native_test_process.cmd(argv).env("JET_TOOLCHAIN_ROOT", native_test_toolchain_root()).stdout(.Capture).stderr(.Capture).run() !! panic("jet build: {err}")
     if !built.success -> panic("jet build failed: {built.output}{built.errors}")
-    NativeSession.start(native_test_files.join(out, "prog"), native_test_files.join(root, "output.txt")) ?? panic("start: {err.detail}")
+    NativeSession.start(native_test_files.join(out, "prog"), native_test_files.join(root, "output.txt")) !! panic("start: {err.detail}")
 }
 
 NATIVE_TEST_PROGRAM: "double: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nrun: fn() {{\n    ^count: 0\n    loop i in 0..<2 {{\n        count += double(i)\n    }}\n    print(\"count {{count}}\")\n}}\n"
 
 // At O2 `sum_squares` is inlined into `run`; the count comes from the
 // program's arguments, so the loop is not folded away.
-NATIVE_TEST_INLINED: "use process: core.process\n\nsum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n {{\n        total += i * i\n        if total < 0 -> break\n    }}\n    total\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"1000\") ?? 1000\n    print(\"{{sum_squares(n)}}\")\n}}\n"
+NATIVE_TEST_INLINED: "use process: core.process\n\nsum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n {{\n        total += i * i\n        if total < 0 -> break\n    }}\n    total\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"1000\") !! 1000\n    print(\"{{sum_squares(n)}}\")\n}}\n"
 
 // At O2 `early` (line 4) is inlined into `host` (lines 13-17), whose own
 // code lies after line 9; `middle` is recursive, so line 9 keeps its own
 // code there. A break on line 9 belongs to `middle` only.
-NATIVE_TEST_LATER_LINE: "use process: core.process\n\nearly: fn(n: Int) -> Int {{\n    n * 3 + 1\n}}\n\nmiddle: fn(n: Int) -> Int {{\n    if n <= 0 -> return 1\n    ^total: middle(n - 1) + n\n    total * 2\n}}\n\nhost: fn(n: Int) -> Int {{\n    ^a: early(n)\n    loop k in 0..<n -> a += early(k)\n    a\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"5\") ?? 5\n    first: host(n)\n    print(\"{{first}} {{middle(first % 7)}}\")\n}}\n"
+NATIVE_TEST_LATER_LINE: "use process: core.process\n\nearly: fn(n: Int) -> Int {{\n    n * 3 + 1\n}}\n\nmiddle: fn(n: Int) -> Int {{\n    if n <= 0 -> return 1\n    ^total: middle(n - 1) + n\n    total * 2\n}}\n\nhost: fn(n: Int) -> Int {{\n    ^a: early(n)\n    loop k in 0..<n -> a += early(k)\n    a\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"5\") !! 5\n    first: host(n)\n    print(\"{{first}} {{middle(first % 7)}}\")\n}}\n"
 
 NATIVE_TEST_SPLIT: "sum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n -> total += i * i\n    return total\n}}\n\nrun: fn() {{ print(\"{{sum_squares(1000)}}\") }}\n"
 
@@ -425,42 +425,42 @@ NATIVE_TEST_LOOP: "fib: fn(n: Int) -> Int {{\n    if n < 2 -> return n\n    left
 NATIVE_TEST_RING: "Ring: struct {{\n    items: [Int],\n    start: Int,\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            loop k in 0..<self.count -> DebugItem{{label: \"{{k}}\", value: \"{{self.items[(self.start + k) % self.items.len()]}}\"}}\n        }}\n    }}\n}}\n\nrun: fn() {{\n    ring: Ring{{items: [Int]{{5, 0, 3, 4}}, start: 2, count: 3}}\n    print(\"items {{ring.debug_view().len()}}\")\n}}\n"
 
 #Test("a_struct_with_a_debug_view_shows_its_items") {
-    scratch: native_test_files.temp_dir("jet-debug-view") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-view") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_RING, [String]{"-O0"})
-    paused: session.run_to([NativeBreak]{{file: "prog.jet", line: 15}}, "prog.jet", NATIVE_TEST_RING.split("\n").to_list(), [String]{}) ?? panic("run_to: {err.detail}")
+    paused: session.run_to([NativeBreak]{{file: "prog.jet", line: 15}}, "prog.jet", NATIVE_TEST_RING.split("\n").to_list(), [String]{}) !! panic("run_to: {err.detail}")
     assert(native_debug_hit_breakpoint(paused.stop) != None, paused.text)
-    locals: session.locals() ?? panic("locals: {err.detail}")
+    locals: session.locals() !! panic("locals: {err.detail}")
     ^shown: ""
     loop local in locals {
         if local.name == "ring" -> shown = local.value
     }
     assert_eq(shown, "Ring{{0: 3, 1: 4, 2: 5}}")
     // The view ran in the program; it goes on where it stopped.
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
-    finished: session.continue_run() ?? panic("continue: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
+    finished: session.continue_run() !! panic("continue: {err.detail}")
     assert(finished.kind == NativeStopKind.Exited)
     assert_eq(finished.code, 0)
     assert_eq(session.take_output(), "items 3\n")
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A view that prints, then opens a file. The program never calls it, so its
 // print in the output would be the debugger's doing; run in the program,
 // the view's write is kept from the kernel and the open is a refused system
 // call.
-NATIVE_TEST_LOUD: "use {{\n    process: core.process\n    files: core.files\n}}\n\nLoud: struct {{\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            print(\"viewed\")\n            name: files.read(\"/proc/self/comm\") ?? \"\"\n            [DebugItem]{{DebugItem{{label: \"seen\", value: \"{{self.count}} {{name.len()}}\"}}}}\n        }}\n    }}\n}}\n\nrun: fn() {{\n    loud: Loud{{count: 7}}\n    if process.args().len() > 5 -> print(\"{{loud.debug_view().len()}}\")\n    print(\"count {{loud.count}}\")\n}}\n"
+NATIVE_TEST_LOUD: "use {{\n    process: core.process\n    files: core.files\n}}\n\nLoud: struct {{\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            print(\"viewed\")\n            name: files.read(\"/proc/self/comm\") !! \"\"\n            [DebugItem]{{DebugItem{{label: \"seen\", value: \"{{self.count}} {{name.len()}}\"}}}}\n        }}\n    }}\n}}\n\nrun: fn() {{\n    loud: Loud{{count: 7}}\n    if process.args().len() > 5 -> print(\"{{loud.debug_view().len()}}\")\n    print(\"count {{loud.count}}\")\n}}\n"
 
 #Test("a_debug_view_that_makes_a_system_call_is_refused_and_the_program_never_runs_it") {
-    scratch: native_test_files.temp_dir("jet-debug-loud") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-loud") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_LOUD, [String]{"-O0"})
-    paused: session.run_to([NativeBreak]{{file: "prog.jet", line: 21}}, "prog.jet", NATIVE_TEST_LOUD.split("\n").to_list(), [String]{}) ?? panic("run_to: {err.detail}")
+    paused: session.run_to([NativeBreak]{{file: "prog.jet", line: 21}}, "prog.jet", NATIVE_TEST_LOUD.split("\n").to_list(), [String]{}) !! panic("run_to: {err.detail}")
     assert(native_debug_hit_breakpoint(paused.stop) != None, paused.text)
     // Twice: each view runs, and is refused, afresh.
     loop _ in 0..<2 {
-        locals: session.locals() ?? panic("locals: {err.detail}")
+        locals: session.locals() !! panic("locals: {err.detail}")
         ^shown: ""
         loop local in locals {
             if local.name == "loud" -> shown = local.value
@@ -469,25 +469,25 @@ NATIVE_TEST_LOUD: "use {{\n    process: core.process\n    files: core.files\n}}\
         assert(shown.contains("7"), shown)
         assert(!shown.contains("seen"), shown)
     }
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
-    finished: session.continue_run() ?? panic("continue: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
+    finished: session.continue_run() !! panic("continue: {err.detail}")
     assert(finished.kind == NativeStopKind.Exited)
     assert_eq(finished.code, 0)
     assert_eq(session.take_output(), "count 7\n")
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A view that runs far past the evaluation budget.
 NATIVE_TEST_SPIN: "use process: core.process\n\nSpin: struct {{\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            ^total: 0\n            loop i in 0..<self.count -> total += i % 7\n            [DebugItem]{{DebugItem{{label: \"total\", value: \"{{total}}\"}}}}\n        }}\n    }}\n}}\n\nrun: fn() {{\n    spin: Spin{{count: 1000000000000000}}\n    if process.args().len() > 5 -> print(\"{{spin.debug_view().len()}}\")\n    print(\"spun {{spin.count > 0}}\")\n}}\n"
 
 #Test("a_debug_view_past_its_budget_is_stopped_and_the_program_runs_on") {
-    scratch: native_test_files.temp_dir("jet-debug-spin") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-spin") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_SPIN, [String]{"-O0"})
-    paused: session.run_to([NativeBreak]{{file: "prog.jet", line: 18}}, "prog.jet", NATIVE_TEST_SPIN.split("\n").to_list(), [String]{}) ?? panic("run_to: {err.detail}")
+    paused: session.run_to([NativeBreak]{{file: "prog.jet", line: 18}}, "prog.jet", NATIVE_TEST_SPIN.split("\n").to_list(), [String]{}) !! panic("run_to: {err.detail}")
     assert(native_debug_hit_breakpoint(paused.stop) != None, paused.text)
-    locals: session.locals() ?? panic("locals: {err.detail}")
+    locals: session.locals() !! panic("locals: {err.detail}")
     ^shown: ""
     loop local in locals {
         if local.name == "spin" -> shown = local.value
@@ -496,16 +496,16 @@ NATIVE_TEST_SPIN: "use process: core.process\n\nSpin: struct {{\n    count: Int,
     // shows by its fields.
     assert(shown.contains("1000000000000000"), shown)
     assert(!shown.contains("total"), shown)
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
-    finished: session.continue_run() ?? panic("continue: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
+    finished: session.continue_run() !! panic("continue: {err.detail}")
     assert(finished.kind == NativeStopKind.Exited)
     assert_eq(session.take_output(), "spun true\n")
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 #Test("a_session_pauses_steps_and_reads_the_native_image") {
-    scratch: native_test_files.temp_dir("jet-debug-native") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-native") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_PROGRAM, [String]{"-O0"})
     ^resolved: -1
@@ -514,31 +514,31 @@ NATIVE_TEST_SPIN: "use process: core.process\n\nSpin: struct {{\n    count: Int,
         .Err(failure) -> panic("break: {failure.detail}")
     }
     assert_eq(resolved, 1)
-    paused: session.launch([String]{}) ?? panic("launch: {err.detail}")
+    paused: session.launch([String]{}) !! panic("launch: {err.detail}")
     assert(paused.kind == NativeStopKind.Paused)
     frame: paused.frame ?? panic("pause frame")
     assert_eq(frame.function, "double")
     assert_eq(frame.line, 2)
-    locals: session.locals() ?? panic("locals: {err.detail}")
+    locals: session.locals() !! panic("locals: {err.detail}")
     assert_eq(locals[0].name, "x")
     assert_eq(locals[0].type_name, "Int")
     assert_eq(locals[0].value, "0")
-    frames: session.backtrace() ?? panic("backtrace: {err.detail}")
+    frames: session.backtrace() !! panic("backtrace: {err.detail}")
     assert_eq(frames[1].function, "run")
     assert_eq(frames[1].line, 9)
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
-    finished: session.continue_run() ?? panic("continue: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
+    finished: session.continue_run() !! panic("continue: {err.detail}")
     assert(finished.kind == NativeStopKind.Exited)
     assert_eq(finished.code, 0)
     assert_eq(session.take_output(), "count 2\n")
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // Tail calls under a plain recursion: `down` and `hop` end in tail jumps,
 // `walk` in a call and a `ret`. The count comes from the program's
 // arguments, so nothing folds away.
-NATIVE_TEST_TAIL: "use process: core.process\n\ndown: fn(n: Int) -> Int {{\n    if n <= 0 -> return 7\n    hop(n - 1)\n}}\n\nhop: fn(n: Int) -> Int {{\n    if n == 5 -> return 9\n    down(n)\n}}\n\nwalk: fn(n: Int) -> Int {{\n    if n <= 0 -> return down(3)\n    walk(n - 1) + 1\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"2\") ?? 2\n    print(\"{{walk(n)}}\")\n}}\n"
+NATIVE_TEST_TAIL: "use process: core.process\n\ndown: fn(n: Int) -> Int {{\n    if n <= 0 -> return 7\n    hop(n - 1)\n}}\n\nhop: fn(n: Int) -> Int {{\n    if n == 5 -> return 9\n    down(n)\n}}\n\nwalk: fn(n: Int) -> Int {{\n    if n <= 0 -> return down(3)\n    walk(n - 1) + 1\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"2\") !! 2\n    print(\"{{walk(n)}}\")\n}}\n"
 
 // The most instructions the tail test single-steps.
 NATIVE_TEST_MOST_STEPS: 1000000
@@ -573,28 +573,28 @@ native_test_frame_end: fn(session: NativeSession, pc: Int) -> String {
 #Test("a_pause_at_a_ret_or_a_tail_jump_unwinds_the_whole_stack") {
     lines: NATIVE_TEST_TAIL.split("\n").to_list()
     loop level in ([String]{"-O0", "-O1", "-O2"}) {
-        scratch: native_test_files.temp_dir("jet-debug-tail") ?? panic("scratch: {err}")
+        scratch: native_test_files.temp_dir("jet-debug-tail") !! panic("scratch: {err}")
         root: scratch.path
         ^session: native_test_session(root, NATIVE_TEST_TAIL, [String]{level})
-        first: session.run_to([NativeBreak]{{file: "prog.jet", line: 14}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+        first: session.run_to([NativeBreak]{{file: "prog.jet", line: 14}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
         assert(native_debug_hit_breakpoint(first.stop) != None, "{level}: {first.text}")
-        session.clear_breakpoints() ?? panic("clear: {err.detail}")
+        session.clear_breakpoints() !! panic("clear: {err.detail}")
         // The frame the steps run until it returns.
-        out: (session.unwind() ?? panic("unwind: {err.detail}"))[0].cfa
-        ^before: session.registers() ?? panic("registers: {err.detail}")
+        out: (session.unwind() !! panic("unwind: {err.detail}"))[0].cfa
+        ^before: session.registers() !! panic("registers: {err.detail}")
         ^rets: 0
         ^tails: 0
         loop _ in 0..<NATIVE_TEST_MOST_STEPS {
-            event: session.go(X64TraceResume.Step) ?? panic("step: {err.detail}")
+            event: session.go(X64TraceResume.Step) !! panic("step: {err.detail}")
             if event.ends_run() -> break
-            registers: session.registers() ?? panic("registers: {err.detail}")
+            registers: session.registers() !! panic("registers: {err.detail}")
             if registers[X64_TRACE_RSP] >= out -> break
             pc: registers[X64_TRACE_RIP]
             function: x64_jetline_find(session.image.lines, pc)
             end: native_test_frame_end(session, pc)
             if function >= 0 && end != "" && function == x64_jetline_find(session.image.lines, before[X64_TRACE_RIP]) {
-                at: session.backtrace() ?? panic("backtrace: {err.detail}")
-                was: session.backtrace_from(before) ?? panic("backtrace: {err.detail}")
+                at: session.backtrace() !! panic("backtrace: {err.detail}")
+                was: session.backtrace_from(before) !! panic("backtrace: {err.detail}")
                 shown: native_debug_backtrace(at)
                 assert(at.len() > 1 && at[0].function == was[0].function, "{level}: {end}:\n{shown}")
                 assert_eq(native_debug_backtrace(at[1..<at.len()]), native_debug_backtrace(was[1..<was.len()]))
@@ -606,37 +606,37 @@ native_test_frame_end: fn(session: NativeSession, pc: Int) -> String {
         assert(rets > 0, "{level}: a pause at a ret")
         assert(tails > 0, "{level}: a pause at a tail jump")
         session.close()
-        native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+        native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
     }
 }
 
 #Test("an_o2_session_shows_inlined_frames_and_their_locals") {
-    scratch: native_test_files.temp_dir("jet-debug-inlined") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-inlined") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_INLINED, [String]{"-O2"})
     lines: NATIVE_TEST_INLINED.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 6}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 6}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
     assert(first.text.contains("Breakpoint hit  prog.jet:6  in sum_squares()"), first.text)
-    shown: session.command("bt", first.stop, "prog.jet", lines) ?? panic("bt: {err.detail}")
+    shown: session.command("bt", first.stop, "prog.jet", lines) !! panic("bt: {err.detail}")
     assert(shown.text.starts_with("#0  sum_squares()  at prog.jet:6  [inlined]\n#1  run()  at prog.jet:14\n"), shown.text)
-    inner: session.command("locals", first.stop, "prog.jet", lines) ?? panic("locals: {err.detail}")
+    inner: session.command("locals", first.stop, "prog.jet", lines) !! panic("locals: {err.detail}")
     assert(inner.text.contains("i: Int = 0\n"), inner.text)
     assert(inner.text.contains("total: Int = 0\n"), inner.text)
     // `disas` in the inlined frame lists the function it is inlined into,
     // its run marked, and where the frame's locals live at the pc.
-    listed: session.command("disas", first.stop, "prog.jet", lines) ?? panic("disas: {err.detail}")
+    listed: session.command("disas", first.stop, "prog.jet", lines) !! panic("disas: {err.detail}")
     assert(listed.text.starts_with("run  prog.jet:"), listed.text)
     assert(listed.text.contains("  -O2  0x"), listed.text)
     assert(listed.text.contains("  inlined sum_squares, called on line 14\n"), listed.text)
     assert(listed.text.contains("\n   b1  0x"), listed.text)
     assert(listed.text.contains("        <- here\n"), listed.text)
     // run's own frame holds run's locals, not the inlined function's.
-    assert(session.select_frame(1) ?? panic("select: {err.detail}"), "run's frame")
-    outer: session.command("locals", first.stop, "prog.jet", lines) ?? panic("locals: {err.detail}")
+    assert(session.select_frame(1) !! panic("select: {err.detail}"), "run's frame")
+    outer: session.command("locals", first.stop, "prog.jet", lines) !! panic("locals: {err.detail}")
     assert(!outer.text.contains("total:"), outer.text)
     assert(!outer.text.contains("i:"), outer.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A list scalar replacement splits into field slots: early(5)'s list,
@@ -650,35 +650,35 @@ NATIVE_TEST_SCATTERED: "early: fn(n: Int) -> [Int] {{\n    ^items: [Int]{{}}\n  
     lines: NATIVE_TEST_SCATTERED.split("\n").to_list()
     levels: [String]{"-O1", "-O2"}
     loop level in levels {
-        scratch: native_test_files.temp_dir("jet-debug-scattered") ?? panic("scratch: {err}")
+        scratch: native_test_files.temp_dir("jet-debug-scattered") !! panic("scratch: {err}")
         root: scratch.path
         ^session: native_test_session(root, NATIVE_TEST_SCATTERED, [String]{level})
-        stop: session.run_to([NativeBreak]{{file: "prog.jet", line: 8}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+        stop: session.run_to([NativeBreak]{{file: "prog.jet", line: 8}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
         assert(stop.text.contains("Breakpoint hit  prog.jet:8  in later()"), "{level}: {stop.text}")
-        shown: session.command("print items", stop.stop, "prog.jet", lines) ?? panic("print: {err.detail}")
+        shown: session.command("print items", stop.stop, "prog.jet", lines) !! panic("print: {err.detail}")
         assert(!shown.text.contains("items = []"), "{level}: {shown.text}")
         assert(shown.text.contains("items = [0, 3, 6, 9, 12]") || shown.text.contains("<Unavailable>") || shown.text.contains("no readable value"), "{level}: {shown.text}")
         session.close()
-        native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+        native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
     }
 }
 
 // `break` and `disas` by name reach a function the optimizer inlined: -O2
 // inlines sum_squares into run, which calls it on line 14.
 #Test("an_o2_session_breaks_in_and_lists_an_inlined_function_by_name") {
-    scratch: native_test_files.temp_dir("jet-debug-inlined-name") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-inlined-name") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_INLINED, [String]{"-O2"})
     lines: NATIVE_TEST_INLINED.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) ?? panic("the session opens at run")
-    listed: session.command("disas sum_squares", first.stop, "prog.jet", lines) ?? panic("disas: {err.detail}")
+    first: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
+    listed: session.command("disas sum_squares", first.stop, "prog.jet", lines) !! panic("disas: {err.detail}")
     assert(listed.text.contains("sum_squares, inlined into run on line 14"), listed.text)
-    placed: session.command("break sum_squares", first.stop, "prog.jet", lines) ?? panic("break: {err.detail}")
-    hit: session.command("c", placed.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    placed: session.command("break sum_squares", first.stop, "prog.jet", lines) !! panic("break: {err.detail}")
+    hit: session.command("c", placed.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(hit.text.contains("Breakpoint hit  prog.jet:"), hit.text)
     assert(hit.text.contains("in sum_squares()"), hit.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A file:line break stops in the function whose code is on that line, not
@@ -687,22 +687,22 @@ NATIVE_TEST_SCATTERED: "early: fn(n: Int) -> [Int] {{\n    ^items: [Int]{{}}\n  
 // compiler once stopped in sema_name_facts_empty's copy inside code from
 // line 6897).
 #Test("a_line_break_skips_a_later_function_holding_an_earlier_inlined_copy") {
-    scratch: native_test_files.temp_dir("jet-debug-later-line") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-later-line") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_LATER_LINE, [String]{"-O2"})
     lines: NATIVE_TEST_LATER_LINE.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
     assert(first.text.contains("Breakpoint set  prog.jet:9\n"), first.text)
     assert(first.text.contains("Breakpoint hit  prog.jet:9  in middle()"), first.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // An -O2 `run` that starts a task inlines into the entry wrapper.
-NATIVE_TEST_INLINED_RUN: "work: fn(n: Int) -> Int {{\n    n * 2\n}}\n\nrun: fn() {{\n    t: task work(21)\n    print(\"got {{t.join() ?? 0}}\")\n}}\n"
+NATIVE_TEST_INLINED_RUN: "work: fn(n: Int) -> Int {{\n    n * 2\n}}\n\nrun: fn() {{\n    t: task work(21)\n    print(\"got {{t.join() !! 0}}\")\n}}\n"
 
 #Test("an_o2_image_whose_run_is_inlined_opens_at_its_entry") {
-    scratch: native_test_files.temp_dir("jet-debug-run-source") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-run-source") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_INLINED_RUN, [String]{"-O2"})
     named: loop found in session.image.lines.functions {
@@ -717,11 +717,11 @@ NATIVE_TEST_INLINED_RUN: "work: fn(n: Int) -> Int {{\n    n * 2\n}}\n\nrun: fn()
     assert(session.program_entry >= 0, "the image's main names its entry")
     assert_eq(session.image.lines.functions[session.program_entry].name, "entry")
     lines: NATIVE_TEST_INLINED_RUN.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) ?? panic("the entry wrapper opens the session")
-    rest: session.command("c", first.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    first: session.open("prog.jet", lines, [String]{}) !! panic("the entry wrapper opens the session")
+    rest: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("got 42\nProgram finished\n"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A `run` that can fail is run by a generated entry function (JetIR
@@ -732,7 +732,7 @@ NATIVE_TEST_FALLIBLE_RUN: "run: fn() Err! {{\n    n: 21\n    print(\"got {{n * 2
 // it is named: through a generated entry function to the `run` it runs, so
 // the session opens at run's first line, not in the wrapper.
 #Test("a_session_opens_at_the_entry_its_image_runs") {
-    scratch: native_test_files.temp_dir("jet-debug-entry") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-entry") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_FALLIBLE_RUN, [String]{"-O0"})
     wrapped: loop found in session.image.lines.functions {
@@ -745,13 +745,13 @@ NATIVE_TEST_FALLIBLE_RUN: "run: fn() Err! {{\n    n: 21\n    print(\"got {{n * 2
     assert_eq(session.image.lines.functions[session.program_entry].name, "run")
     assert_eq(native_test_files.basename(session.entry_source()), "prog.jet")
     lines: NATIVE_TEST_FALLIBLE_RUN.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) ?? panic("the session opens at the entry")
+    first: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at the entry")
     assert(first.text.contains("in run()"), first.text)
     assert(first.text.contains("2 |     n: 21"), first.text)
-    rest: session.command("c", first.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    rest: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("got 42\nProgram finished\n"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 NATIVE_TEST_REVERSE: "double: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nrun: fn() {{\n    ^total: 0\n    loop k in 0..<3 {{\n        d: double(k)\n        total += d\n    }}\n    print(\"total {{total}}\")\n}}\n"
@@ -763,25 +763,25 @@ NATIVE_TEST_REVERSE: "double: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nr
 // environment reverses as a replay does; the program's main task runs the
 // same each time.
 #Test("a_reverse_step_after_a_seek_and_a_step_goes_into_the_call") {
-    scratch: native_test_files.temp_dir("jet-debug-reverse") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-reverse") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_REVERSE, [String]{"-O0"})
     session.env = Val([String]{"NO_COLOR=1"})
     lines: NATIVE_TEST_REVERSE.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) ?? panic("the session opens at run")
+    first: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
     ^stop: first.stop
     ^shown: ""
     words: [String]{"break 10", "c", "rn", "n", "rs"}
     loop word in words {
-        step: session.command(word, stop, "prog.jet", lines) ?? panic("{word}: {err.detail}")
+        step: session.command(word, stop, "prog.jet", lines) !! panic("{word}: {err.detail}")
         shown = step.text
         stop = step.stop
     }
     assert(shown.starts_with("3 |     y        <- here\n"), shown)
-    rest: session.command("c", stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    rest: session.command("c", stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("Breakpoint hit  prog.jet:10"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // An -O0 frame holds its locals in registers: `why` follows `total`'s
@@ -789,62 +789,62 @@ NATIVE_TEST_REVERSE: "double: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nr
 // pass of line 10 names the write on the loop's second pass (the first
 // added 0, which changed nothing), and the session comes back to its stop.
 #Test("why_follows_a_local_held_in_a_register") {
-    scratch: native_test_files.temp_dir("jet-debug-why-register") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-why-register") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_REVERSE, [String]{"-O0"})
     session.env = Val([String]{"NO_COLOR=1"})
     lines: NATIVE_TEST_REVERSE.split("\n").to_list()
-    first: session.open("prog.jet", lines, [String]{}) ?? panic("the session opens at run")
+    first: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
     ^stop: first.stop
     words: [String]{"break 10", "c", "c", "c"}
     loop word in words {
-        step: session.command(word, stop, "prog.jet", lines) ?? panic("{word}: {err.detail}")
+        step: session.command(word, stop, "prog.jet", lines) !! panic("{word}: {err.detail}")
         stop = step.stop
     }
-    asked: session.command("why total", stop, "prog.jet", lines) ?? panic("why: {err.detail}")
+    asked: session.command("why total", stop, "prog.jet", lines) !! panic("why: {err.detail}")
     assert(asked.text.starts_with("total = 2, set at prog.jet:10 in run() (task 1)\n  before: 0\n  #0  run()  at prog.jet:10\n"), asked.text)
-    bound: session.command("why k", stop, "prog.jet", lines) ?? panic("why: {err.detail}")
+    bound: session.command("why k", stop, "prog.jet", lines) !! panic("why: {err.detail}")
     assert(bound.text.starts_with("k = 2, set at prog.jet:8 in run() (task 1)\n"), bound.text)
     // Each pass binds `d` again, from outside its register's range.
-    again: session.command("why d", stop, "prog.jet", lines) ?? panic("why: {err.detail}")
+    again: session.command("why d", stop, "prog.jet", lines) !! panic("why: {err.detail}")
     assert(again.text.starts_with("d = 4, set at prog.jet:9 in run() (task 1)\n  before: none: this line binds it\n"), again.text)
-    rest: session.command("c", stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    rest: session.command("c", stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("total 6\nProgram finished\n"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A task keeps the -O2 loop from folding away. `double` is inlined into
 // `run`, and `d` lives in the register that holds the inlined `y` from line
 // 15 to its last read on line 16; on line 17 it has no value.
-NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndouble: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nrun: fn() {{\n    helper: task bump(3)\n    ^total: 0\n    ^passes: 0\n    loop k in 0..<3 {{\n        d: double(k)\n        total += d\n        passes += k\n    }}\n    print(\"total {{total}} {{passes}} {{helper.join() ?? 0}}\")\n}}\n"
+NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndouble: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nrun: fn() {{\n    helper: task bump(3)\n    ^total: 0\n    ^passes: 0\n    loop k in 0..<3 {{\n        d: double(k)\n        total += d\n        passes += k\n    }}\n    print(\"total {{total}} {{passes}} {{helper.join() !! 0}}\")\n}}\n"
 
 // An -O2 image keeps no place for `d` on line 17, past its last read: `why`
 // asks for a recovery, and the -O0 image of the same source, run to the
 // same pass of the line, answers there, labeled; the -O2 session stays at
 // its stop.
 #Test("why_recovers_an_optimized_away_local_from_the_o0_image") {
-    scratch: native_test_files.temp_dir("jet-debug-why-recover") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-why-recover") !! panic("scratch: {err}")
     root: scratch.path
-    other: native_test_files.temp_dir("jet-debug-why-recover-o0") ?? panic("scratch: {err}")
+    other: native_test_files.temp_dir("jet-debug-why-recover-o0") !! panic("scratch: {err}")
     unoptimized: other.path
     ^built: native_test_session(unoptimized, NATIVE_TEST_RECOVER, [String]{"-O0", "--dead-code=keep"})
     built.close()
     ^session: native_test_session(root, NATIVE_TEST_RECOVER, [String]{"-O2"})
     session.env = Val([String]{"NO_COLOR=1"})
     lines: NATIVE_TEST_RECOVER.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 17}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
-    second: session.command("c", first.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
-    asked: session.why("d") ?? panic("why: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 17}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
+    second: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
+    asked: session.why("d") !! panic("why: {err.detail}")
     assert(asked.recover, asked.text)
     image: native_test_files.join(native_test_files.join(unoptimized, "out"), "prog")
-    recovered: session.recovered("d", image, native_test_files.join(root, "recovered.txt")) ?? panic("recovered: {err.detail}")
+    recovered: session.recovered("d", image, native_test_files.join(root, "recovered.txt")) !! panic("recovered: {err.detail}")
     assert(recovered.starts_with("d = 2 (recovered from the -O0 replay), set at prog.jet:15 in run() (task 1)\n"), recovered)
-    rest: session.command("c", second.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    rest: session.command("c", second.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("Breakpoint hit  prog.jet:17"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
-    native_test_files.remove_all(unoptimized) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
+    native_test_files.remove_all(unoptimized) !! panic("scratch cleanup: {err}")
 }
 
 // On line 16 the -O2 image holds `d` in the register the inlined `double`
@@ -852,25 +852,25 @@ NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndou
 // the frame it was asked in, which binds `d`; the inlined callee's frame is
 // not the local's.
 #Test("why_names_the_line_that_binds_a_local_an_inlined_call_wrote") {
-    scratch: native_test_files.temp_dir("jet-debug-why-inlined") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-why-inlined") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_RECOVER, [String]{"-O2"})
     session.env = Val([String]{"NO_COLOR=1"})
     lines: NATIVE_TEST_RECOVER.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 16}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
-    second: session.command("c", first.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
-    asked: session.why("d") ?? panic("why: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 16}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
+    second: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
+    asked: session.why("d") !! panic("why: {err.detail}")
     assert(!asked.recover, asked.text)
     assert(asked.text.starts_with("d = 2, set at prog.jet:15 in run() (task 1)\n  before: none: this line binds it\n  #0  run()  at prog.jet:15"), asked.text)
     assert(!asked.text.contains("double()"), asked.text)
-    rest: session.command("c", second.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    rest: session.command("c", second.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("Breakpoint hit  prog.jet:16"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 #Test("a_split_debug_image_is_read_through_its_debug_link") {
-    scratch: native_test_files.temp_dir("jet-debug-split") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-split") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_SPLIT, [String]{"-O2", "--debug-info=split"})
     ^resolved: -1
@@ -887,9 +887,9 @@ NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndou
     // without that name; with neither, the report names the file the link
     // asks for.
     linked: native_test_files.join(root, "out/prog.debug")
-    beside: native_test_files.stat(linked) ?? panic("the side file beside the image: {err}")
+    beside: native_test_files.stat(linked) !! panic("the side file beside the image: {err}")
     assert(beside.is_file && !beside.is_symlink, "{linked} is a file, no symbolic link")
-    image: native_test_files.read_bytes(native_test_files.join(root, "out/prog")) ?? panic("read the image: {err}")
+    image: native_test_files.read_bytes(native_test_files.join(root, "out/prog")) !! panic("read the image: {err}")
     id: native_build_id(image)
     assert(id.len() > 1, "the image has a build id")
     named: ".jet/symbols/.build-id/{native_test_hex.encode(id[0..<1])}/{native_test_hex.encode(id[1..<id.len()])}.debug"
@@ -906,21 +906,21 @@ NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndou
         directory = above
     }
     assert(stored != "", "the store holds the side file under the image's build id")
-    kept: native_test_files.stat(stored) ?? panic("the stored side file: {err}")
+    kept: native_test_files.stat(stored) !! panic("the stored side file: {err}")
     if kept.id != beside.id {
-        assert_eq(native_test_files.read_bytes(linked) ?? panic("read: {err}"), native_test_files.read_bytes(stored) ?? panic("read: {err}"))
+        assert_eq(native_test_files.read_bytes(linked) !! panic("read: {err}"), native_test_files.read_bytes(stored) !! panic("read: {err}"))
     }
-    native_test_files.remove(linked) ?? panic("unlink: {err}")
-    ^by_id: NativeSession.start(native_test_files.join(root, "out/prog"), native_test_files.join(root, "output.txt")) ?? panic("start from the store: {err.detail}")
+    native_test_files.remove(linked) !! panic("unlink: {err}")
+    ^by_id: NativeSession.start(native_test_files.join(root, "out/prog"), native_test_files.join(root, "output.txt")) !! panic("start from the store: {err.detail}")
     by_id.close()
-    native_test_files.remove(stored) ?? panic("unlink the stored file: {err}")
+    native_test_files.remove(stored) !! panic("unlink the stored file: {err}")
     if NativeSession.start(native_test_files.join(root, "out/prog"), native_test_files.join(root, "output.txt")) == {
         .Ok(_) -> { panic("an image with no debug information started") }
         .Err(failure) -> {
             assert(failure.detail.contains("keeps its DWARF in `prog.debug`, which is not beside it"), failure.detail)
         }
     }
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // An image whose DWARF moved to a side file after its link, as the
@@ -929,40 +929,40 @@ NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndou
 // build-id store above it; a side file that is another build's, or none,
 // is refused by name.
 #Test("an_image_with_its_dwarf_apart_shows_locals_from_the_side_file") {
-    scratch: native_test_files.temp_dir("jet-debug-apart") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-apart") !! panic("scratch: {err}")
     root: scratch.path
     ^built: native_test_session(root, NATIVE_TEST_PROGRAM, [String]{"-O0"})
     built.close()
-    whole: native_test_files.read_bytes(native_test_files.join(root, "out/prog")) ?? panic("read: {err}")
-    apart: x64_executable_debug_apart(whole, "apart.debug", compiler_threads_single()) ?? panic("apart: {err:Debug}")
+    whole: native_test_files.read_bytes(native_test_files.join(root, "out/prog")) !! panic("read: {err}")
+    apart: x64_executable_debug_apart(whole, "apart.debug", compiler_threads_single()) !! panic("apart: {err:Debug}")
     binary: native_test_files.join(root, "out/apart")
     side: native_test_files.join(root, "out/apart.debug")
-    native_test_files.write_bytes(binary, apart.bytes) ?? panic("write: {err}")
-    native_test_files.set_mode(binary, 493) ?? panic("mode: {err}")
-    native_test_files.write_bytes(side, apart.debug_file) ?? panic("write side: {err}")
+    native_test_files.write_bytes(binary, apart.bytes) !! panic("write: {err}")
+    native_test_files.set_mode(binary, 493) !! panic("mode: {err}")
+    native_test_files.write_bytes(side, apart.debug_file) !! panic("write side: {err}")
     output: native_test_files.join(root, "output.txt")
-    ^session: NativeSession.start(binary, output) ?? panic("start: {err.detail}")
+    ^session: NativeSession.start(binary, output) !! panic("start: {err.detail}")
     ^resolved: -1
     if session.break_at("prog.jet", 2) == {
         .Ok(number) -> { resolved = number ?? -1 }
         .Err(failure) -> panic("break: {failure.detail}")
     }
     assert_eq(resolved, 1)
-    paused: session.launch([String]{}) ?? panic("launch: {err.detail}")
+    paused: session.launch([String]{}) !! panic("launch: {err.detail}")
     frame: paused.frame ?? panic("pause frame")
     assert_eq(frame.function, "double")
-    locals: session.locals() ?? panic("locals: {err.detail}")
+    locals: session.locals() !! panic("locals: {err.detail}")
     assert_eq(locals[0].name, "x")
     assert_eq(locals[0].type_name, "Int")
     assert_eq(locals[0].value, "0")
-    frames: session.backtrace() ?? panic("backtrace: {err.detail}")
+    frames: session.backtrace() !! panic("backtrace: {err.detail}")
     assert_eq(frames[1].function, "run")
     assert_eq(frames[1].line, 9)
     session.close()
     // Another build's side file under the name is refused by its CRC-32.
-    ^other: native_test_files.read_bytes(side) ?? panic("read side: {err}")
+    ^other: native_test_files.read_bytes(side) !! panic("read side: {err}")
     other[other.len() - 1] = U8{Int{other[other.len() - 1]} ~ 1}
-    native_test_files.write_bytes(side, other) ?? panic("write other: {err}")
+    native_test_files.write_bytes(side, other) !! panic("write other: {err}")
     if NativeSession.start(binary, output) == {
         .Ok(_) -> { panic("an image started with another build's side file") }
         .Err(failure) -> {
@@ -970,7 +970,7 @@ NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndou
             assert(failure.detail.contains("its CRC-32 is"), failure.detail)
         }
     }
-    native_test_files.remove(side) ?? panic("unlink: {err}")
+    native_test_files.remove(side) !! panic("unlink: {err}")
     if NativeSession.start(binary, output) == {
         .Ok(_) -> { panic("an image started without its side file") }
         .Err(failure) -> {
@@ -980,27 +980,27 @@ NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndou
     // The build-id store above the image holds it too.
     id: apart.build_id
     store: native_test_files.join(root, ".jet/symbols/.build-id/{native_test_hex.encode(id[0..<1])}")
-    native_test_files.create_dir_all(store) ?? panic("store: {err}")
-    native_test_files.write_bytes(native_test_files.join(store, "{native_test_hex.encode(id[1..<id.len()])}.debug"), apart.debug_file) ?? panic("write stored: {err}")
-    ^stored: NativeSession.start(binary, output) ?? panic("start from the store: {err.detail}")
+    native_test_files.create_dir_all(store) !! panic("store: {err}")
+    native_test_files.write_bytes(native_test_files.join(store, "{native_test_hex.encode(id[1..<id.len()])}.debug"), apart.debug_file) !! panic("write stored: {err}")
+    ^stored: NativeSession.start(binary, output) !! panic("start from the store: {err.detail}")
     stored.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 #Test("run_to_stops_first_at_the_first_breakpoint_reached") {
-    scratch: native_test_files.temp_dir("jet-debug-run-to") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-run-to") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_PROGRAM, [String]{"-O0"})
     lines: NATIVE_TEST_PROGRAM.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 40}, {file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 40}, {file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
     assert(first.text.contains("No code on prog.jet:40\n"))
     assert(first.text.contains("Breakpoint set  prog.jet:9\n"))
     assert(first.text.contains("Breakpoint hit  prog.jet:9  in run()"))
     assert(native_debug_hit_breakpoint(first.stop) != None)
-    shown: session.command("locals", first.stop, "prog.jet", lines) ?? panic("locals: {err.detail}")
+    shown: session.command("locals", first.stop, "prog.jet", lines) !! panic("locals: {err.detail}")
     assert(shown.text.contains("count: Int = 0\n"))
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // `disas` at a breakpoint lists the stopped function under its source
@@ -1008,115 +1008,115 @@ NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndou
 // trap byte), its call named; a name, a line and --bytes pick and widen the
 // listing, and what names no code is answered as `break` answers it.
 #Test("disassemble_lists_the_stopped_function_with_its_stop_and_breakpoint") {
-    scratch: native_test_files.temp_dir("jet-debug-disas") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-disas") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_PROGRAM, [String]{"-O0"})
     lines: NATIVE_TEST_PROGRAM.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
-    listed: session.command("disas", first.stop, "prog.jet", lines) ?? panic("disas: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
+    listed: session.command("disas", first.stop, "prog.jet", lines) !! panic("disas: {err.detail}")
     assert(listed.text.starts_with("run  prog.jet:"), listed.text)
     assert(listed.text.contains("  -O0  0x"), listed.text)
     assert(listed.text.contains("prog.jet:9   count += double(i)\n   b1  0x"), listed.text)
     assert(listed.text.contains("        <- here\n"), listed.text)
     assert(listed.text.contains(" <double>\n"), listed.text)
     assert(!listed.text.contains("int3"), listed.text)
-    named: session.command("disassemble double", first.stop, "prog.jet", lines) ?? panic("disassemble: {err.detail}")
+    named: session.command("disassemble double", first.stop, "prog.jet", lines) !! panic("disassemble: {err.detail}")
     assert(named.text.starts_with("double  prog.jet:"), named.text)
     assert(named.text.contains("prog.jet:2   y: x * 2\n"), named.text)
     assert(!named.text.contains("<- here"), named.text)
-    line: session.command("disas --bytes prog.jet:9", first.stop, "prog.jet", lines) ?? panic("disas line: {err.detail}")
+    line: session.command("disas --bytes prog.jet:9", first.stop, "prog.jet", lines) !! panic("disas line: {err.detail}")
     assert(line.text.contains("prog.jet:9   count += double(i)\n"), line.text)
     assert(!line.text.contains("prog.jet:7 "), line.text)
     assert(line.text.contains(" e8 "), line.text)
-    routine: session.command("disas jet_int_add", first.stop, "prog.jet", lines) ?? panic("disas routine: {err.detail}")
+    routine: session.command("disas jet_int_add", first.stop, "prog.jet", lines) !! panic("disas routine: {err.detail}")
     assert(routine.text.starts_with("jet_int_add  0x"), routine.text)
     assert(routine.text.contains("\n       0x"), routine.text)
-    nothing: session.command("disas nope", first.stop, "prog.jet", lines) ?? panic("disas nope: {err.detail}")
+    nothing: session.command("disas nope", first.stop, "prog.jet", lines) !! panic("disas nope: {err.detail}")
     assert_eq(nothing.text, "No function `nope`\n")
-    far: session.command("disas prog.jet:40", first.stop, "prog.jet", lines) ?? panic("disas far: {err.detail}")
+    far: session.command("disas prog.jet:40", first.stop, "prog.jet", lines) !! panic("disas far: {err.detail}")
     assert_eq(far.text, "No code on prog.jet:40\n")
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
-    rest: session.command("c", first.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
+    rest: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("count 2\nProgram finished\n"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 #Test("step_enters_a_call_finish_leaves_it_and_next_runs_over_it") {
-    scratch: native_test_files.temp_dir("jet-debug-steps") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-steps") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_PROGRAM, [String]{"-O0"})
     lines: NATIVE_TEST_PROGRAM.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
-    entered: session.command("s", first.stop, "prog.jet", lines) ?? panic("step: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
+    entered: session.command("s", first.stop, "prog.jet", lines) !! panic("step: {err.detail}")
     assert(entered.text.contains("2 |     y: x * 2        <- here\n"), entered.text)
     assert(entered.text.contains("Locals:  x = 0"), entered.text)
-    inner: session.command("bt", entered.stop, "prog.jet", lines) ?? panic("bt: {err.detail}")
+    inner: session.command("bt", entered.stop, "prog.jet", lines) !! panic("bt: {err.detail}")
     assert_eq(inner.text, "#0  double()  at prog.jet:2\n#1  run()  at prog.jet:9\n")
-    left: session.command("f", entered.stop, "prog.jet", lines) ?? panic("finish: {err.detail}")
+    left: session.command("f", entered.stop, "prog.jet", lines) !! panic("finish: {err.detail}")
     assert(left.text.contains("9 |         count += double(i)        <- here\n"), left.text)
-    over: session.command("n", left.stop, "prog.jet", lines) ?? panic("next: {err.detail}")
+    over: session.command("n", left.stop, "prog.jet", lines) !! panic("next: {err.detail}")
     assert(over.stop.kind == NativeStopKind.Paused)
     line: (over.stop.frame ?? panic("next frame")).line
     assert(line == 8 || line == 9, "next stops at the loop or the call, not in double: {line}")
-    rest: session.command("c", over.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    rest: session.command("c", over.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("count 2\nProgram finished\n"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A next over a call stops at a breakpoint in it; a next off a function's
 // last line returns to its caller's line.
 #Test("next_stops_at_a_breakpoint_in_its_call_and_returns_off_the_last_line") {
-    scratch: native_test_files.temp_dir("jet-debug-next-return") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-next-return") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_PROGRAM, [String]{"-O0"})
     lines: NATIVE_TEST_PROGRAM.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 9}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
     if session.break_at("prog.jet", 3) == {
         .Ok(number) -> { assert_eq(number ?? -1, 2) }
         .Err(failure) -> panic("break: {failure.detail}")
     }
-    hit: session.command("n", first.stop, "prog.jet", lines) ?? panic("next: {err.detail}")
+    hit: session.command("n", first.stop, "prog.jet", lines) !! panic("next: {err.detail}")
     assert(hit.text.contains("3 |     y        <- here\n"), hit.text)
     assert(hit.text.contains("Breakpoint"), hit.text)
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
-    back: session.command("n", hit.stop, "prog.jet", lines) ?? panic("next: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
+    back: session.command("n", hit.stop, "prog.jet", lines) !! panic("next: {err.detail}")
     assert(back.text.contains("9 |         count += double(i)        <- here\n"), back.text)
-    rest: session.command("c", back.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    rest: session.command("c", back.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("count 2\nProgram finished\n"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 #Test("next_runs_a_one_line_loop_whole_and_steps_over_recursion_in_its_frame") {
-    scratch: native_test_files.temp_dir("jet-debug-next-loop") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-next-loop") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_LOOP, [String]{"-O0"})
     lines: NATIVE_TEST_LOOP.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 10}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 10}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
     assert(first.text.contains("Breakpoint hit  prog.jet:10  in run()"), first.text)
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
-    looped: session.command("n", first.stop, "prog.jet", lines) ?? panic("next: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
+    looped: session.command("n", first.stop, "prog.jet", lines) !! panic("next: {err.detail}")
     assert(looped.text.contains("11 |     answer: fib(15 + total % 2)        <- here\n"), looped.text)
     assert(looped.text.contains("total = 4499998500000"), looped.text)
     if session.break_at("prog.jet", 3) == {
         .Ok(number) -> { assert_eq(number ?? -1, 2) }
         .Err(failure) -> panic("break: {failure.detail}")
     }
-    called: session.command("c", looped.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    called: session.command("c", looped.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(called.text.contains("3 |     left: fib(n - 1)        <- here\n"), called.text)
-    session.clear_breakpoints() ?? panic("clear: {err.detail}")
-    over: session.command("n", called.stop, "prog.jet", lines) ?? panic("next: {err.detail}")
+    session.clear_breakpoints() !! panic("clear: {err.detail}")
+    over: session.command("n", called.stop, "prog.jet", lines) !! panic("next: {err.detail}")
     assert(over.text.contains("4 |     right: fib(n - 2)        <- here\n"), over.text)
     assert(over.text.contains("left = 377"), over.text)
     assert(over.text.contains("n = 15"), over.text)
-    rest: session.command("c", over.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    rest: session.command("c", over.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(rest.text.contains("4499998500000 610\nProgram finished\n"), rest.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // Two instances of one generic module: at O1 and O2 each instance's `bump`
@@ -1126,20 +1126,20 @@ NATIVE_TEST_GENERIC_MODULE: "use core.process\n\ncounter: module<T>(start: Int) 
 #Test("a_generic_module_member_line_stops_in_each_inlined_instance") {
     levels: [String]{"-O1", "-O2"}
     loop level in levels {
-        scratch: native_test_files.temp_dir("jet-debug-generic-module") ?? panic("scratch: {err}")
+        scratch: native_test_files.temp_dir("jet-debug-generic-module") !! panic("scratch: {err}")
         root: scratch.path
         ^session: native_test_session(root, NATIVE_TEST_GENERIC_MODULE, [String]{level})
         lines: NATIVE_TEST_GENERIC_MODULE.split("\n").to_list()
-        first: session.run_to([NativeBreak]{{file: "prog.jet", line: 7}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+        first: session.run_to([NativeBreak]{{file: "prog.jet", line: 7}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
         assert(first.text.contains("Breakpoint hit  prog.jet:7"), "{level}: {first.text}")
-        shown: session.command("bt", first.stop, "prog.jet", lines) ?? panic("bt: {err.detail}")
+        shown: session.command("bt", first.stop, "prog.jet", lines) !! panic("bt: {err.detail}")
         assert(shown.text.contains("run()  at prog.jet:18"), "{level}: {shown.text}")
-        second: session.command("c", first.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+        second: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
         assert(second.text.contains("Breakpoint hit  prog.jet:7"), "{level}: {second.text}")
-        again: session.command("bt", second.stop, "prog.jet", lines) ?? panic("bt: {err.detail}")
+        again: session.command("bt", second.stop, "prog.jet", lines) !! panic("bt: {err.detail}")
         assert(again.text.contains("run()  at prog.jet:19"), "{level}: {again.text}")
         session.close()
-        native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+        native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
     }
 }
 
@@ -1147,24 +1147,24 @@ NATIVE_TEST_GENERIC_MODULE: "use core.process\n\ncounter: module<T>(start: Int) 
 // other threads, ends the program with a stop's status, 70, while the main
 // thread waits for it, so the exit kills the main thread before the
 // worker's own exit stop.
-NATIVE_TEST_WORKER_EXIT: "use process: core.process\n\nhalf: fn(n: Int) -> Int {{\n    n /% 2\n}}\n\nspin: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n -> total += i\n    total\n}}\n\nwork: fn(n: Int) -> Int {{\n    loop k in 0..<3 {{\n        spinning: task spin(1000000000 + k)\n        spinning.detach()\n    }}\n    ^total: 0\n    loop i in 0..<n -> total += half(i)\n    print(\"total {{total}}\")\n    process.exit(70)\n    total\n}}\n\nrun: fn() {{\n    ^results: [Int]{{}}\n    task.group big(stack: 201326592) {{\n        worker: task work(7)\n        results.push(worker.join() ?? panic(\"the worker failed\"))\n    }}\n    print(\"{{results[0]}}\")\n}}\n"
+NATIVE_TEST_WORKER_EXIT: "use process: core.process\n\nhalf: fn(n: Int) -> Int {{\n    n /% 2\n}}\n\nspin: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n -> total += i\n    total\n}}\n\nwork: fn(n: Int) -> Int {{\n    loop k in 0..<3 {{\n        spinning: task spin(1000000000 + k)\n        spinning.detach()\n    }}\n    ^total: 0\n    loop i in 0..<n -> total += half(i)\n    print(\"total {{total}}\")\n    process.exit(70)\n    total\n}}\n\nrun: fn() {{\n    ^results: [Int]{{}}\n    task.group big(stack: 201326592) {{\n        worker: task work(7)\n        results.push(worker.join() !! panic(\"the worker failed\"))\n    }}\n    print(\"{{results[0]}}\")\n}}\n"
 
 #Test("a_worker_s_stopping_exit_pauses_and_ends_after_its_breakpoint_is_deleted") {
-    scratch: native_test_files.temp_dir("jet-debug-worker-exit") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-worker-exit") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_WORKER_EXIT, [String]{"-O0"})
     lines: NATIVE_TEST_WORKER_EXIT.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 4}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 4}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
     assert(first.text.contains("Breakpoint hit  prog.jet:4  in half()"), first.text)
-    deleted: session.command("delete 1", first.stop, "prog.jet", lines) ?? panic("delete: {err.detail}")
-    exiting: session.command("c", deleted.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    deleted: session.command("delete 1", first.stop, "prog.jet", lines) !! panic("delete: {err.detail}")
+    exiting: session.command("c", deleted.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(exiting.text.contains("Program exiting with status 70"), exiting.text)
-    shown: session.command("bt", exiting.stop, "prog.jet", lines) ?? panic("bt: {err.detail}")
+    shown: session.command("bt", exiting.stop, "prog.jet", lines) !! panic("bt: {err.detail}")
     assert(shown.text.contains("work()  at prog.jet:21"), shown.text)
-    ended: session.command("c", exiting.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    ended: session.command("c", exiting.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(ended.text.contains("Program finished with exit status 70"), ended.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // Recursion without end: the call that runs past the stack's guard page
@@ -1173,59 +1173,59 @@ NATIVE_TEST_WORKER_EXIT: "use process: core.process\n\nhalf: fn(n: Int) -> Int {
 NATIVE_TEST_OVERFLOW: "depth: fn(n: Int) -> Int {{\n    if n == 0 -> return 0\n    1 + depth(n - 1)\n}}\n\nrun: fn() {{\n    print(\"{{depth(1000000000)}}\")\n}}\n"
 
 #Test("a_fault_stops_like_a_breakpoint_and_continuing_delivers_it") {
-    scratch: native_test_files.temp_dir("jet-debug-fault") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-fault") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_OVERFLOW, [String]{"-O0"})
     lines: NATIVE_TEST_OVERFLOW.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 7}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 7}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
     assert(first.text.contains("Breakpoint hit  prog.jet:7  in run()"), first.text)
     // The fault stops the program before its signal reaches it, in the
     // function that faulted, with the stack whole.
-    faulted: session.command("c", first.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    faulted: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(faulted.text.contains("Program received SIGSEGV  prog.jet:1  in depth()\n  fault address 0x"), faulted.text)
     assert(faulted.text.contains(" <depth+"), faulted.text)
     assert(!faulted.text.contains("Program stopped by"), faulted.text)
-    shown: session.command("bt", faulted.stop, "prog.jet", lines) ?? panic("bt: {err.detail}")
+    shown: session.command("bt", faulted.stop, "prog.jet", lines) !! panic("bt: {err.detail}")
     assert(shown.text.starts_with("#0  depth()  at prog.jet:1\n#1  depth()  at prog.jet:3\n"), shown.text)
-    tasks: session.command("tasks", faulted.stop, "prog.jet", lines) ?? panic("tasks: {err.detail}")
+    tasks: session.command("tasks", faulted.stop, "prog.jet", lines) !! panic("tasks: {err.detail}")
     assert(tasks.text.contains("#0  depth()  at prog.jet:1"), tasks.text)
-    locals: session.command("locals", faulted.stop, "prog.jet", lines) ?? panic("locals: {err.detail}")
+    locals: session.command("locals", faulted.stop, "prog.jet", lines) !! panic("locals: {err.detail}")
     assert(locals.text.starts_with("n: Int = "), locals.text)
-    listed: session.command("disas", faulted.stop, "prog.jet", lines) ?? panic("disas: {err.detail}")
+    listed: session.command("disas", faulted.stop, "prog.jet", lines) !! panic("disas: {err.detail}")
     assert(listed.text.starts_with("depth  prog.jet:1-"), listed.text)
     // Continuing delivers the signal: the runtime's report of the stack
     // overflow ends the program with the stop's status, 70.
-    ended: session.command("c", faulted.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    ended: session.command("c", faulted.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(ended.text.contains("Stop: Jet.StackOverflow: Stack overflow in `depth`"), ended.text)
     assert(ended.text.contains("Program finished with exit status 70"), ended.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A SIGSEGV the program sends itself stops as a fault does; continuing
 // runs the runtime's fault report, whose re-raise of the signal ends the
 // program unstopped.
-NATIVE_TEST_SIGNALED: "use sys: core.sys\n\ncrash: fn(n: Int) -> Int {{\n    #Unsafe(\"the program sends itself SIGSEGV, as a fault would\") {{\n        sys.kill(sys.pid(), 11) ?? panic(\"the kill failed\")\n    }}\n    n\n}}\n\nrun: fn() {{\n    print(\"{{crash(4)}}\")\n}}\n"
+NATIVE_TEST_SIGNALED: "use sys: core.sys\n\ncrash: fn(n: Int) -> Int {{\n    #Unsafe(\"the program sends itself SIGSEGV, as a fault would\") {{\n        sys.kill(sys.pid(), 11) !! panic(\"the kill failed\")\n    }}\n    n\n}}\n\nrun: fn() {{\n    print(\"{{crash(4)}}\")\n}}\n"
 
 #Test("a_fault_s_report_after_its_stop_ends_the_program_by_its_signal") {
-    scratch: native_test_files.temp_dir("jet-debug-fault-report") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-fault-report") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_SIGNALED, [String]{"-O0"})
     lines: NATIVE_TEST_SIGNALED.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 11}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 11}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
     assert(first.text.contains("Breakpoint hit  prog.jet:11  in run()"), first.text)
-    faulted: session.command("c", first.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    faulted: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(faulted.text.contains("Program received SIGSEGV  "), faulted.text)
     // A signal a process sent names no address: the stop names the pc.
     assert(faulted.text.contains("\n  pc 0x") && !faulted.text.contains("fault address"), faulted.text)
-    shown: session.command("bt", faulted.stop, "prog.jet", lines) ?? panic("bt: {err.detail}")
+    shown: session.command("bt", faulted.stop, "prog.jet", lines) !! panic("bt: {err.detail}")
     assert(shown.text.contains("crash()  at prog.jet:5\n"), shown.text)
     assert(shown.text.contains("run()  at prog.jet:11\n"), shown.text)
-    ended: session.command("c", faulted.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    ended: session.command("c", faulted.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(ended.text.contains("Fault [SIGSEGV]"), ended.text)
     assert(ended.text.contains("Program stopped by SIGSEGV"), ended.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A copy the runtime makes from an address the program never mapped
@@ -1234,33 +1234,33 @@ NATIVE_TEST_SIGNALED: "use sys: core.sys\n\ncrash: fn(n: Int) -> Int {{\n    #Un
 NATIVE_TEST_RUNTIME_FAULT: "use mem: core.mem\n\nspill: fn(address: Int, count: Int) -> Int {{\n    ^held: [U8]{{}}\n    #Unsafe(\"the program copies from an address it never mapped, to fault\") {{\n        ^_: mem.list_append(held, mem.from_addr<U8>(address), count)\n    }}\n    held.len()\n}}\n\nrun: fn() {{\n    print(\"before the fault\")\n    print(spill(64, 100000))\n}}\n"
 
 #Test("a_fault_inside_a_runtime_routine_shows_the_routines_the_instruction_and_the_address") {
-    scratch: native_test_files.temp_dir("jet-debug-runtime-fault") ?? panic("scratch: {err}")
+    scratch: native_test_files.temp_dir("jet-debug-runtime-fault") !! panic("scratch: {err}")
     root: scratch.path
     ^session: native_test_session(root, NATIVE_TEST_RUNTIME_FAULT, [String]{"--release", "--debug-info=true"})
     lines: NATIVE_TEST_RUNTIME_FAULT.split("\n").to_list()
-    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 12}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+    first: session.run_to([NativeBreak]{{file: "prog.jet", line: 12}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
     assert(first.text.contains("Breakpoint hit  prog.jet:12  in run()"), first.text)
     // The stop stays on the user's line, names the routine it is in and
     // the faulting pc, instruction and address.
-    faulted: session.command("c", first.stop, "prog.jet", lines) ?? panic("continue: {err.detail}")
+    faulted: session.command("c", first.stop, "prog.jet", lines) !! panic("continue: {err.detail}")
     assert(faulted.text.contains("Program received SIGSEGV  prog.jet:6  in spill()\n  through jet_rt_mem_move\n  fault address 0x40  pc 0x"), faulted.text)
     assert(faulted.text.contains(" <jet_rt_mem_move+"), faulted.text)
     assert(faulted.text.contains("6 |         ^_: mem.list_append(held, mem.from_addr<U8>(address), count)        <- here\n"), faulted.text)
     // `bt` lists the routine's frame above the user's frames, numbered
     // with them.
-    shown: session.command("bt", faulted.stop, "prog.jet", lines) ?? panic("bt: {err.detail}")
+    shown: session.command("bt", faulted.stop, "prog.jet", lines) !! panic("bt: {err.detail}")
     assert(shown.text.starts_with("#0  jet_rt_mem_move  at 0x"), shown.text)
     assert(shown.text.contains("\n#1  spill()  at prog.jet:6"), shown.text)
     assert(shown.text.contains("  run()  at prog.jet:13"), shown.text)
     // It is a frame `frame`, `up` and `down` select: below the stop's
     // frame is the routine, at the instruction that faulted.
-    routine: session.command("down", faulted.stop, "prog.jet", lines) ?? panic("down: {err.detail}")
+    routine: session.command("down", faulted.stop, "prog.jet", lines) !! panic("down: {err.detail}")
     assert(routine.text.starts_with("#0  jet_rt_mem_move  at 0x"), routine.text)
     assert(routine.text.contains(" <jet_rt_mem_move+"), routine.text)
-    back: session.command("frame 1", faulted.stop, "prog.jet", lines) ?? panic("frame 1: {err.detail}")
+    back: session.command("frame 1", faulted.stop, "prog.jet", lines) !! panic("frame 1: {err.detail}")
     assert(back.text.starts_with("#1  spill()  at prog.jet:6\n"), back.text)
     session.close()
-    native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A run nested in another names that run's function as its caller, and the
@@ -1290,25 +1290,25 @@ NATIVE_TEST_RUNTIME_FAULT: "use mem: core.mem\n\nspill: fn(address: Int, count: 
 // `square` (line 3) inlined into `sum_squares`, called on line 8, which is
 // inlined into `run`, called on line 16; at -O2 Core's `args_from_argv`
 // is inlined into `args`, which calls it in Process.jet.
-NATIVE_TEST_NESTED: "use process: core.process\n\nsquare: fn(i: Int) -> Int {{ i * i }}\n\nsum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n {{\n        sq: square(i)\n        total += sq\n    }}\n    total\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"1000\") ?? 1000\n    print(\"{{sum_squares(n)}}\")\n}}\n"
+NATIVE_TEST_NESTED: "use process: core.process\n\nsquare: fn(i: Int) -> Int {{ i * i }}\n\nsum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n {{\n        sq: square(i)\n        total += sq\n    }}\n    total\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"1000\") !! 1000\n    print(\"{{sum_squares(n)}}\")\n}}\n"
 
 #Test("disas_names_a_nested_inlined_run_s_caller_and_a_call_s_file") {
     lines: NATIVE_TEST_NESTED.split("\n").to_list()
     loop level in ([String]{"-O1", "-O2"}) {
-        scratch: native_test_files.temp_dir("jet-debug-nested") ?? panic("scratch: {err}")
+        scratch: native_test_files.temp_dir("jet-debug-nested") !! panic("scratch: {err}")
         root: scratch.path
         ^session: native_test_session(root, NATIVE_TEST_NESTED, [String]{level})
-        stop: session.run_to([NativeBreak]{{file: "prog.jet", line: 3}}, "prog.jet", lines, [String]{}) ?? panic("run_to: {err.detail}")
+        stop: session.run_to([NativeBreak]{{file: "prog.jet", line: 3}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
         assert(stop.text.contains("Breakpoint hit  prog.jet:3  in square()"), "{level}: {stop.text}")
-        listed: session.command("disas", stop.stop, "prog.jet", lines) ?? panic("disas: {err.detail}")
+        listed: session.command("disas", stop.stop, "prog.jet", lines) !! panic("disas: {err.detail}")
         assert(listed.text.contains("  inlined sum_squares, called on line 16\n"), "{level}: {listed.text}")
         assert(listed.text.contains("  inlined square, called on line 8\n"), "{level}: {listed.text}")
         if level == "-O2" {
             assert(listed.text.contains("  inlined args_from_argv, called on line ") && listed.text.contains(" of Process.jet\n"), listed.text)
         }
-        named: session.command("disas square", stop.stop, "prog.jet", lines) ?? panic("disas square: {err.detail}")
+        named: session.command("disas square", stop.stop, "prog.jet", lines) !! panic("disas square: {err.detail}")
         assert(named.text.starts_with("square, inlined into sum_squares on line 8 in run  prog.jet:3  {level}  0x"), "{level}: {named.text}")
         session.close()
-        native_test_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+        native_test_files.remove_all(root) !! panic("scratch cleanup: {err}")
     }
 }

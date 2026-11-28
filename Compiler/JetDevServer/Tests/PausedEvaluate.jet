@@ -33,11 +33,11 @@ use jet_devserver.[
 use jet_debug.[DebugValue]
 
 test_identity: fn() -> SessionIdentity Never! {
-    SessionIdentity.new("session-1", "src/main.jet", "rev-1", "pause-1", "frame-1") ?? panic("identity")
+    SessionIdentity.new("session-1", "src/main.jet", "rev-1", "pause-1", "frame-1") !! panic("identity")
 }
 
 test_source: fn() -> SourceLocation Never! {
-    SourceLocation.new("src/main.jet", "rev-1", 0, 10) ?? panic("source")
+    SourceLocation.new("src/main.jet", "rev-1", 0, 10) !! panic("source")
 }
 
 test_scope: fn() -> LexicalScope Never! {
@@ -47,11 +47,11 @@ test_scope: fn() -> LexicalScope Never! {
         value_projection_redacted("value-secret", "token", "String", location),
         value_projection_absent("value-hidden", "password", "String", location),
     ]
-    LexicalScope.new("scope-1", "run", None, location, bindings) ?? panic("scope")
+    LexicalScope.new("scope-1", "run", None, location, bindings) !! panic("scope")
 }
 
 test_grant: fn(capability: String) -> AuthorityGrant Never! {
-    AuthorityGrant.new(capability, "scope-1") ?? panic("grant")
+    AuthorityGrant.new(capability, "scope-1") !! panic("grant")
 }
 
 test_authority: fn() -> AuthoritySet Never! {
@@ -59,7 +59,7 @@ test_authority: fn() -> AuthoritySet Never! {
 }
 
 test_session: fn() -> PausedSession Never! {
-    paused_session(test_identity(), .Paused, [test_scope()], test_authority(), DEFAULT_EVALUATION_BUDGET) ?? panic("session")
+    paused_session(test_identity(), .Paused, [test_scope()], test_authority(), DEFAULT_EVALUATION_BUDGET) !! panic("session")
 }
 
 test_inspect_request: fn(id: String, identity: SessionIdentity) -> InspectRequest Never! {
@@ -82,7 +82,7 @@ test_rejection: fn(request: InspectRequest, session: PausedSession) -> RejectRea
 }
 
 #Test("inspect_is_typed_and_omits_unpublished_values") {
-    response: inspect(test_session(), test_inspect_request("request-1", test_identity())) ?? panic("inspect")
+    response: inspect(test_session(), test_inspect_request("request-1", test_identity())) !! panic("inspect")
     json: response.json()
     assert(json.contains("\"kind\":\"int\""), json)
     assert(json.contains("\"publication\":\"redacted\""), json)
@@ -99,7 +99,7 @@ test_rejection: fn(request: InspectRequest, session: PausedSession) -> RejectRea
     ^running: test_session()
     running.state = .Running
     assert(test_rejection(request, running) == RejectReason.SessionNotPaused)
-    wrong: SessionIdentity.new("session-1", "src/other.jet", "rev-1", "pause-1", "frame-1") ?? panic("identity")
+    wrong: SessionIdentity.new("session-1", "src/other.jet", "rev-1", "pause-1", "frame-1") !! panic("identity")
     assert(test_rejection(test_inspect_request("request-3", wrong), test_session()) == RejectReason.SourceIdentityMismatch)
 }
 
@@ -107,7 +107,7 @@ test_rejection: fn(request: InspectRequest, session: PausedSession) -> RejectRea
     paused: test_session()
     request: test_evaluate_request("request-4", "count + 1", DEFAULT_EVALUATION_BUDGET)
     value: value_projection_published("eval-value", "result", "Int", test_source(), DebugValue.Int{value: 8})
-    response: evaluate(paused, request, evaluator_completed(test_identity(), "scope-1", Val(value), test_usage(1, 1, 64, 2))) ?? panic("evaluate")
+    response: evaluate(paused, request, evaluator_completed(test_identity(), "scope-1", Val(value), test_usage(1, 1, 64, 2))) !! panic("evaluate")
     projected: response.value ?? panic("value")
     assert(projected.value == Val(DebugValue.Int{value: 8}))
     ^mutation: test_evaluate_request("request-5", "count = 8", DEFAULT_EVALUATION_BUDGET)
@@ -117,9 +117,9 @@ test_rejection: fn(request: InspectRequest, session: PausedSession) -> RejectRea
     ^mutated: evaluator_completed(test_identity(), "scope-1", None, test_usage(1, 1, 32, 2))
     mutated.changed = true
     mutated.observation = Val(observation)
-    accepted: evaluate(paused, mutation, mutated) ?? panic("observed mutation")
+    accepted: evaluate(paused, mutation, mutated) !! panic("observed mutation")
     assert(accepted.changed)
-    mutation.authority.push(AuthorityRequirement.new("fs.read", "scope-1") ?? panic("requirement"))
+    mutation.authority.push(AuthorityRequirement.new("fs.read", "scope-1") !! panic("requirement"))
     if evaluate(paused, mutation, evaluator_completed(test_identity(), "scope-1", None, test_usage(1, 0, 0, 1))) == {
         .Err(failure) -> { assert(failure.reason == RejectReason.InsufficientAuthority) }
         .Ok(_) -> panic("denied mutation was accepted")
@@ -128,8 +128,8 @@ test_rejection: fn(request: InspectRequest, session: PausedSession) -> RejectRea
 
 #Test("audit_receipts_are_deterministic") {
     request: test_inspect_request("request-6", test_identity())
-    first: inspect(test_session(), request) ?? panic("first")
-    second: inspect(test_session(), request) ?? panic("second")
+    first: inspect(test_session(), request) !! panic("first")
+    second: inspect(test_session(), request) !! panic("second")
     assert(first.audit == second.audit)
     assert(first.audit.receipt_id.starts_with("paused-audit-"), first.audit.receipt_id)
 }
@@ -137,22 +137,22 @@ test_rejection: fn(request: InspectRequest, session: PausedSession) -> RejectRea
 #Test("cancellation_budget_and_absent_result_are_fail_closed") {
     paused: test_session()
     ^canceled: test_inspect_request("request-canceled", test_identity())
-    canceled.cancellation = cancellation_requested("user stopped") ?? panic("cancellation")
+    canceled.cancellation = cancellation_requested("user stopped") !! panic("cancellation")
     assert(test_rejection(canceled, paused) == RejectReason.Canceled)
-    budget: EvaluationBudget.new(4, 16, 4096, 1) ?? panic("budget")
+    budget: EvaluationBudget.new(4, 16, 4096, 1) !! panic("budget")
     request: test_evaluate_request("request-budget", "count", budget)
     if evaluate(paused, request, evaluator_completed(test_identity(), "scope-1", None, test_usage(1, 1, 1, 2))) == {
         .Err(failure) -> { assert(failure.reason == RejectReason.BudgetExceeded) }
         .Ok(_) -> panic("over-budget evaluation was accepted")
     }
     absent: value_projection_absent("eval-hidden", "secret", "String", test_source())
-    response: evaluate(paused, request, evaluator_completed(test_identity(), "scope-1", Val(absent), test_usage(1, 1, 1, 1))) ?? panic("absent")
+    response: evaluate(paused, request, evaluator_completed(test_identity(), "scope-1", Val(absent), test_usage(1, 1, 1, 1))) !! panic("absent")
     assert(response.value == None)
     assert(!response.json().contains("secret"), response.json())
 }
 
 #Test("request_json_round_trips") {
     request: test_evaluate_request("request-7", "count", DEFAULT_EVALUATION_BUDGET)
-    parsed: parse_evaluate_request(request.json()) ?? panic("parse")
+    parsed: parse_evaluate_request(request.json()) !! panic("parse")
     assert(parsed == request)
 }

@@ -139,7 +139,7 @@ Cursor: struct {
         ^value: 0
         ^shift: 0
         loop shift < 64 {
-            b: self.byte(input) ?? return Err(err)
+            b: self.byte(input) !! return Err(err)
             if shift == 63 && b & 127 > 1 {
                 return Err(decode_failure("varint at byte {self.pos - 1} exceeds 64 bits"))
             }
@@ -151,7 +151,7 @@ Cursor: struct {
     }
 
     zigzag: fn(^self, input: [U8]) -> Int ParquetFailure! {
-        raw: self.varint(input) ?? return Err(err)
+        raw: self.varint(input) !! return Err(err)
         half: (raw >> 1) & 9223372036854775807
         if raw & 1 == 0 -> return Ok(half)
         Ok(-half - 1)
@@ -169,7 +169,7 @@ Cursor: struct {
 
     // Eight little-endian bytes as a two's-complement 64-bit value.
     signed64: fn(^self, input: [U8]) -> Int ParquetFailure! {
-        raw: self.little(input, 8) ?? return Err(err)
+        raw: self.little(input, 8) !! return Err(err)
         if raw <= 9223372036854775807 -> return Ok(raw)
         Ok((raw - 9223372036854775807 - 1) + (-9223372036854775807 - 1))
     }
@@ -186,37 +186,37 @@ Cursor: struct {
 
     // The next Thrift field header as (id, kind); kind 0 ends the struct.
     field: fn(^self, input: [U8], last: Int) -> {id: Int, kind: Int} ParquetFailure! {
-        head: self.byte(input) ?? return Err(err)
+        head: self.byte(input) !! return Err(err)
         kind: head & 15
         if kind == 0 -> return Ok({id: 0, kind: 0})
         delta: head >> 4
         if delta != 0 -> return Ok({id: last + delta, kind: kind})
-        id: self.zigzag(input) ?? return Err(err)
+        id: self.zigzag(input) !! return Err(err)
         Ok({id: id, kind: kind})
     }
 
     int: fn(^self, input: [U8], kind: Int) -> Int ParquetFailure! {
         if kind == THRIFT_BYTE {
-            value: self.byte(input) ?? return Err(err)
+            value: self.byte(input) !! return Err(err)
             return Ok(if value >= 128 -> value - 256 else -> value)
         }
         if kind < 4 || kind > THRIFT_I64 {
             return Err(decode_failure("Thrift field of type {kind} where an integer belongs"))
         }
-        self.zigzag(input)?
+        self.zigzag(input)!
     }
 
     binary: fn(^self, input: [U8], kind: Int) -> [U8] ParquetFailure! {
         if kind != THRIFT_BINARY {
             return Err(decode_failure("Thrift field of type {kind} where a binary belongs"))
         }
-        length: self.varint(input) ?? return Err(err)
-        self.bytes(input, length)?
+        length: self.varint(input) !! return Err(err)
+        self.bytes(input, length)!
     }
 
     text: fn(^self, input: [U8], kind: Int) -> String ParquetFailure! {
-        bytes: self.binary(input, kind) ?? return Err(err)
-        text: String.from_bytes(bytes) ?? return Err(decode_failure("Thrift string is not UTF-8"))
+        bytes: self.binary(input, kind) !! return Err(err)
+        text: String.from_bytes(bytes) !! return Err(decode_failure("Thrift string is not UTF-8"))
         Ok(text)
     }
 
@@ -226,9 +226,9 @@ Cursor: struct {
         if kind != THRIFT_LIST && kind != 10 {
             return Err(decode_failure("Thrift field of type {kind} where a list belongs"))
         }
-        head: self.byte(input) ?? return Err(err)
+        head: self.byte(input) !! return Err(err)
         ^size: head >> 4
-        if size == 15 -> size = self.varint(input) ?? return Err(err)
+        if size == 15 -> size = self.varint(input) !! return Err(err)
         if size < 0 || size > self.end - self.pos {
             return Err(decode_failure("Thrift list of {size} elements runs past its region"))
         }
@@ -241,55 +241,55 @@ Cursor: struct {
             return Err(decode_failure("Thrift metadata nests deeper than {THRIFT_MAX_DEPTH}"))
         }
         if kind == 1 || kind == 2 {
-            if element -> _flag: self.byte(input) ?? return Err(err)
+            if element -> _flag: self.byte(input) !! return Err(err)
             return
         }
         if kind == THRIFT_BYTE {
-            _value: self.byte(input) ?? return Err(err)
+            _value: self.byte(input) !! return Err(err)
             return
         }
         if kind == 4 || kind == THRIFT_I32 || kind == THRIFT_I64 {
-            _value: self.varint(input) ?? return Err(err)
+            _value: self.varint(input) !! return Err(err)
             return
         }
         if kind == 7 {
-            _value: self.little(input, 8) ?? return Err(err)
+            _value: self.little(input, 8) !! return Err(err)
             return
         }
         if kind == THRIFT_BINARY {
-            _value: self.binary(input, kind) ?? return Err(err)
+            _value: self.binary(input, kind) !! return Err(err)
             return
         }
         if kind == THRIFT_LIST || kind == 10 {
-            header: self.list(input, kind) ?? return Err(err)
+            header: self.list(input, kind) !! return Err(err)
             loop _ in 0..<header.size {
-                self.skip(input, header.kind, depth + 1, true) ?? return Err(err)
+                self.skip(input, header.kind, depth + 1, true) !! return Err(err)
             }
             return
         }
         if kind == 11 {
-            size: self.varint(input) ?? return Err(err)
+            size: self.varint(input) !! return Err(err)
             if size == 0 {
                 return
             }
             if size < 0 || size > self.end - self.pos {
                 return Err(decode_failure("Thrift map of {size} entries runs past its region"))
             }
-            kinds: self.byte(input) ?? return Err(err)
+            kinds: self.byte(input) !! return Err(err)
             loop _ in 0..<size {
-                self.skip(input, kinds >> 4, depth + 1, true) ?? return Err(err)
-                self.skip(input, kinds & 15, depth + 1, true) ?? return Err(err)
+                self.skip(input, kinds >> 4, depth + 1, true) !! return Err(err)
+                self.skip(input, kinds & 15, depth + 1, true) !! return Err(err)
             }
             return
         }
         if kind == THRIFT_STRUCT {
             ^last: 0
             loop {
-                field: self.field(input, last) ?? return Err(err)
+                field: self.field(input, last) !! return Err(err)
                 if field.kind == 0 {
                     return
                 }
-                self.skip(input, field.kind, depth + 1, false) ?? return Err(err)
+                self.skip(input, field.kind, depth + 1, false) !! return Err(err)
                 last = field.id
             }
         }
@@ -361,7 +361,7 @@ Leaf: struct {
 parse_logical: fn(cursor: ^Cursor, input: [U8], element: ^SchemaElement) ParquetFailure! {
     ^last: 0
     loop {
-        field: cursor.field(input, last) ?? return Err(err)
+        field: cursor.field(input, last) !! return Err(err)
         if field.kind == 0 {
             return
         }
@@ -370,16 +370,16 @@ parse_logical: fn(cursor: ^Cursor, input: [U8], element: ^SchemaElement) Parquet
         if field.id == 10 && field.kind == THRIFT_STRUCT {
             ^inner_last: 0
             loop {
-                inner: cursor.field(input, inner_last) ?? return Err(err)
+                inner: cursor.field(input, inner_last) !! return Err(err)
                 if inner.kind == 0 -> break
                 inner_last = inner.id
                 if inner.id == 1 {
-                    element.logical_width = cursor.int(input, inner.kind) ?? return Err(err)
+                    element.logical_width = cursor.int(input, inner.kind) !! return Err(err)
                 } else if inner.id == 2 && (inner.kind == 1 || inner.kind == 2) {
                     element.logical_signed = inner.kind == 1
-                } else { cursor.skip(input, inner.kind, 3, false) ?? return Err(err) }
+                } else { cursor.skip(input, inner.kind, 3, false) !! return Err(err) }
             }
-        } else { cursor.skip(input, field.kind, 2, false) ?? return Err(err) }
+        } else { cursor.skip(input, field.kind, 2, false) !! return Err(err) }
     }
 }
 
@@ -388,24 +388,24 @@ parse_schema_element: fn(cursor: ^Cursor, input: [U8]) -> SchemaElement ParquetF
     ^has_name: false
     ^last: 0
     loop {
-        field: cursor.field(input, last) ?? return Err(err)
+        field: cursor.field(input, last) !! return Err(err)
         if field.kind == 0 -> break
         last = field.id
-        if field.id == 1 -> element.physical = cursor.int(input, field.kind) ?? return Err(err) else if field.id == 2 {
-            element.type_length = cursor.int(input, field.kind) ?? return Err(err)
+        if field.id == 1 -> element.physical = cursor.int(input, field.kind) !! return Err(err) else if field.id == 2 {
+            element.type_length = cursor.int(input, field.kind) !! return Err(err)
         } else if field.id == 3 {
-            element.repetition = cursor.int(input, field.kind) ?? return Err(err)
+            element.repetition = cursor.int(input, field.kind) !! return Err(err)
         } else if field.id == 4 {
-            element.name = cursor.text(input, field.kind) ?? return Err(err)
+            element.name = cursor.text(input, field.kind) !! return Err(err)
             has_name = true
         } else if field.id == 5 {
-            element.children = cursor.int(input, field.kind) ?? return Err(err)
+            element.children = cursor.int(input, field.kind) !! return Err(err)
         } else if field.id == 6 {
-            element.converted = cursor.int(input, field.kind) ?? return Err(err)
+            element.converted = cursor.int(input, field.kind) !! return Err(err)
         } else if field.id == 10 {
-            expect_struct(field.kind, "SchemaElement.logicalType") ?? return Err(err)
-            parse_logical(^cursor, input, ^element) ?? return Err(err)
-        } else { cursor.skip(input, field.kind, 1, false) ?? return Err(err) }
+            expect_struct(field.kind, "SchemaElement.logicalType") !! return Err(err)
+            parse_logical(^cursor, input, ^element) !! return Err(err)
+        } else { cursor.skip(input, field.kind, 1, false) !! return Err(err) }
     }
     if !has_name -> return Err(decode_failure("schema element has no name"))
     Ok(element)
@@ -415,34 +415,34 @@ parse_column_meta: fn(cursor: ^Cursor, input: [U8], column: ^ColumnMeta) Parquet
     ^seen: [Bool]{false, false, false, false, false, false}
     ^last: 0
     loop {
-        field: cursor.field(input, last) ?? return Err(err)
+        field: cursor.field(input, last) !! return Err(err)
         if field.kind == 0 -> break
         last = field.id
         if field.id == 1 {
-            column.physical = cursor.int(input, field.kind) ?? return Err(err)
+            column.physical = cursor.int(input, field.kind) !! return Err(err)
             seen[0] = true
         } else if field.id == 3 {
-            header: cursor.list(input, field.kind) ?? return Err(err)
+            header: cursor.list(input, field.kind) !! return Err(err)
             loop _ in 0..<header.size {
-                part: cursor.text(input, header.kind) ?? return Err(err)
+                part: cursor.text(input, header.kind) !! return Err(err)
                 column.path.push(part)
             }
             seen[1] = true
         } else if field.id == 4 {
-            column.codec = cursor.int(input, field.kind) ?? return Err(err)
+            column.codec = cursor.int(input, field.kind) !! return Err(err)
             seen[2] = true
         } else if field.id == 5 {
-            column.values = cursor.int(input, field.kind) ?? return Err(err)
+            column.values = cursor.int(input, field.kind) !! return Err(err)
             seen[3] = true
         } else if field.id == 7 {
-            column.compressed_size = cursor.int(input, field.kind) ?? return Err(err)
+            column.compressed_size = cursor.int(input, field.kind) !! return Err(err)
             seen[4] = true
         } else if field.id == 9 {
-            column.data_offset = cursor.int(input, field.kind) ?? return Err(err)
+            column.data_offset = cursor.int(input, field.kind) !! return Err(err)
             seen[5] = true
         } else if field.id == 11 {
-            column.dictionary_offset = cursor.int(input, field.kind) ?? return Err(err)
-        } else { cursor.skip(input, field.kind, 2, false) ?? return Err(err) }
+            column.dictionary_offset = cursor.int(input, field.kind) !! return Err(err)
+        } else { cursor.skip(input, field.kind, 2, false) !! return Err(err) }
     }
     loop flag in seen {
         if !flag -> return Err(decode_failure("column metadata lacks a required field"))
@@ -454,17 +454,17 @@ parse_column_chunk: fn(cursor: ^Cursor, input: [U8]) -> ColumnMeta ParquetFailur
     ^has_meta: false
     ^last: 0
     loop {
-        field: cursor.field(input, last) ?? return Err(err)
+        field: cursor.field(input, last) !! return Err(err)
         if field.kind == 0 -> break
         last = field.id
         if field.id == 1 {
             column.external = true
-            cursor.skip(input, field.kind, 1, false) ?? return Err(err)
+            cursor.skip(input, field.kind, 1, false) !! return Err(err)
         } else if field.id == 3 {
-            expect_struct(field.kind, "ColumnChunk.meta_data") ?? return Err(err)
-            parse_column_meta(^cursor, input, ^column) ?? return Err(err)
+            expect_struct(field.kind, "ColumnChunk.meta_data") !! return Err(err)
+            parse_column_meta(^cursor, input, ^column) !! return Err(err)
             has_meta = true
-        } else { cursor.skip(input, field.kind, 1, false) ?? return Err(err) }
+        } else { cursor.skip(input, field.kind, 1, false) !! return Err(err) }
     }
     if column.external -> return Err(unsupported("column chunks stored in another file"))
     if !has_meta -> return Err(decode_failure("column chunk has no metadata"))
@@ -475,20 +475,20 @@ parse_row_group: fn(cursor: ^Cursor, input: [U8]) -> RowGroup ParquetFailure! {
     ^group: RowGroup{columns: [ColumnMeta]{}, rows: -1}
     ^last: 0
     loop {
-        field: cursor.field(input, last) ?? return Err(err)
+        field: cursor.field(input, last) !! return Err(err)
         if field.kind == 0 -> break
         last = field.id
         if field.id == 1 {
-            header: cursor.list(input, field.kind) ?? return Err(err)
+            header: cursor.list(input, field.kind) !! return Err(err)
             if header.kind != THRIFT_STRUCT {
                 return Err(decode_failure("row group columns are not structs"))
             }
             loop _ in 0..<header.size {
-                column: parse_column_chunk(^cursor, input) ?? return Err(err)
+                column: parse_column_chunk(^cursor, input) !! return Err(err)
                 group.columns.push(column)
             }
-        } else if field.id == 3 { group.rows = cursor.int(input, field.kind) ?? return Err(err) } else {
-            cursor.skip(input, field.kind, 1, false) ?? return Err(err)
+        } else if field.id == 3 { group.rows = cursor.int(input, field.kind) !! return Err(err) } else {
+            cursor.skip(input, field.kind, 1, false) !! return Err(err)
         }
     }
     if group.rows < 0 -> return Err(decode_failure("row group has no row count"))
@@ -500,29 +500,29 @@ parse_file_meta: fn(cursor: ^Cursor, input: [U8]) -> FileMeta ParquetFailure! {
     ^has_groups: false
     ^last: 0
     loop {
-        field: cursor.field(input, last) ?? return Err(err)
+        field: cursor.field(input, last) !! return Err(err)
         if field.kind == 0 -> break
         last = field.id
         if field.id == 2 {
-            header: cursor.list(input, field.kind) ?? return Err(err)
+            header: cursor.list(input, field.kind) !! return Err(err)
             if header.kind != THRIFT_STRUCT {
                 return Err(decode_failure("schema elements are not structs"))
             }
             loop _ in 0..<header.size {
-                element: parse_schema_element(^cursor, input) ?? return Err(err)
+                element: parse_schema_element(^cursor, input) !! return Err(err)
                 meta.schema.push(element)
             }
-        } else if field.id == 3 { meta.rows = cursor.int(input, field.kind) ?? return Err(err) } else if field.id == 4 {
-            header: cursor.list(input, field.kind) ?? return Err(err)
+        } else if field.id == 3 { meta.rows = cursor.int(input, field.kind) !! return Err(err) } else if field.id == 4 {
+            header: cursor.list(input, field.kind) !! return Err(err)
             if header.kind != THRIFT_STRUCT {
                 return Err(decode_failure("row groups are not structs"))
             }
             loop _ in 0..<header.size {
-                group: parse_row_group(^cursor, input) ?? return Err(err)
+                group: parse_row_group(^cursor, input) !! return Err(err)
                 meta.groups.push(group)
             }
             has_groups = true
-        } else { cursor.skip(input, field.kind, 1, false) ?? return Err(err) }
+        } else { cursor.skip(input, field.kind, 1, false) !! return Err(err) }
     }
     if meta.schema.len() == 0 -> return Err(decode_failure("file metadata has no schema"))
     if meta.rows < 0 -> return Err(decode_failure("file metadata has no row count"))
@@ -534,28 +534,28 @@ parse_page_header: fn(cursor: ^Cursor, input: [U8]) -> PageHeader ParquetFailure
     ^header: PageHeader{kind: -1, uncompressed: -1, compressed: -1, values: 0, encoding: 0, level_encoding: 3, has_data: false, has_dictionary: false}
     ^last: 0
     loop {
-        field: cursor.field(input, last) ?? return Err(err)
+        field: cursor.field(input, last) !! return Err(err)
         if field.kind == 0 -> break
         last = field.id
-        if field.id == 1 -> header.kind = cursor.int(input, field.kind) ?? return Err(err) else if field.id == 2 {
-            header.uncompressed = cursor.int(input, field.kind) ?? return Err(err)
+        if field.id == 1 -> header.kind = cursor.int(input, field.kind) !! return Err(err) else if field.id == 2 {
+            header.uncompressed = cursor.int(input, field.kind) !! return Err(err)
         } else if field.id == 3 {
-            header.compressed = cursor.int(input, field.kind) ?? return Err(err)
+            header.compressed = cursor.int(input, field.kind) !! return Err(err)
         } else if field.id == 5 || field.id == 7 {
-            expect_struct(field.kind, "page header body") ?? return Err(err)
+            expect_struct(field.kind, "page header body") !! return Err(err)
             ^inner_last: 0
             loop {
-                inner: cursor.field(input, inner_last) ?? return Err(err)
+                inner: cursor.field(input, inner_last) !! return Err(err)
                 if inner.kind == 0 -> break
                 inner_last = inner.id
-                if inner.id == 1 -> header.values = cursor.int(input, inner.kind) ?? return Err(err) else if inner.id == 2 {
-                    header.encoding = cursor.int(input, inner.kind) ?? return Err(err)
+                if inner.id == 1 -> header.values = cursor.int(input, inner.kind) !! return Err(err) else if inner.id == 2 {
+                    header.encoding = cursor.int(input, inner.kind) !! return Err(err)
                 } else if inner.id == 3 && field.id == 5 {
-                    header.level_encoding = cursor.int(input, inner.kind) ?? return Err(err)
-                } else { cursor.skip(input, inner.kind, 2, false) ?? return Err(err) }
+                    header.level_encoding = cursor.int(input, inner.kind) !! return Err(err)
+                } else { cursor.skip(input, inner.kind, 2, false) !! return Err(err) }
             }
             if field.id == 5 -> header.has_data = true else -> header.has_dictionary = true
-        } else { cursor.skip(input, field.kind, 1, false) ?? return Err(err) }
+        } else { cursor.skip(input, field.kind, 1, false) !! return Err(err) }
     }
     if header.kind < 0 || header.uncompressed < 0 || header.compressed < 0 {
         return Err(decode_failure("page header lacks its type or sizes"))
@@ -651,31 +651,31 @@ plain_values: fn(page: [U8], cursor: ^Cursor, leaf: Leaf, count: Int) -> [Dyn] P
     }
     loop _ in 0..<count {
         if leaf.physical == PARQUET_INT32 {
-            raw: cursor.little(page, 4) ?? return Err(err)
+            raw: cursor.little(page, 4) !! return Err(err)
             value: if leaf.unsigned || raw < 2147483648 -> raw else -> raw - 4294967296
             values.push(Dyn.Int(value))
         } else if leaf.physical == PARQUET_INT64 {
-            value: cursor.signed64(page) ?? return Err(err)
+            value: cursor.signed64(page) !! return Err(err)
             values.push(Dyn.Int(value))
         } else if leaf.physical == PARQUET_INT96 {
-            nanos: cursor.signed64(page) ?? return Err(err)
-            raw_day: cursor.little(page, 4) ?? return Err(err)
+            nanos: cursor.signed64(page) !! return Err(err)
+            raw_day: cursor.little(page, 4) !! return Err(err)
             julian: if raw_day < 2147483648 -> raw_day else -> raw_day - 4294967296
             values.push(int96_instant(julian, nanos))
         } else if leaf.physical == PARQUET_FLOAT {
-            bits: cursor.little(page, 4) ?? return Err(err)
+            bits: cursor.little(page, 4) !! return Err(err)
             values.push(Dyn.Float(cbor_parse.widen_float(bits, 8, 23)))
         } else if leaf.physical == PARQUET_DOUBLE {
-            bits: cursor.signed64(page) ?? return Err(err)
+            bits: cursor.signed64(page) !! return Err(err)
             values.push(Dyn.Float(math.from_bits(bits)))
         } else {
             ^length: leaf.width
             if leaf.physical == PARQUET_BYTE_ARRAY {
-                length = cursor.little(page, 4) ?? return Err(err)
+                length = cursor.little(page, 4) !! return Err(err)
             }
-            bytes: cursor.bytes(page, length) ?? return Err(err)
+            bytes: cursor.bytes(page, length) !! return Err(err)
             if leaf.text {
-                text: String.from_bytes(bytes) ?? return Err(decode_failure("column `{leaf.name}` holds a value that is not UTF-8"))
+                text: String.from_bytes(bytes) !! return Err(decode_failure("column `{leaf.name}` holds a value that is not UTF-8"))
                 values.push(Dyn.Text(text))
             } else { values.push(Dyn.Bytes(bytes)) }
         }
@@ -689,10 +689,10 @@ hybrid: fn(data: [U8], cursor: ^Cursor, width: Int, count: Int) -> [Int] Parquet
     ^out: [Int]{}
     value_bytes: (width + 7) >> 3
     loop out.len() < count {
-        header: cursor.varint(data) ?? return Err(err)
+        header: cursor.varint(data) !! return Err(err)
         run: (header >> 1) & 9223372036854775807
         if header & 1 == 0 {
-            value: cursor.little(data, value_bytes) ?? return Err(err)
+            value: cursor.little(data, value_bytes) !! return Err(err)
             repeat: if run < count - out.len() -> run else -> count - out.len()
             loop _ in 0..<repeat -> out.push(value)
         } else {
@@ -727,24 +727,24 @@ hybrid: fn(data: [U8], cursor: ^Cursor, width: Int, count: Int) -> [Int] Parquet
 // Raw Snappy (no framing) decompression to exactly `expected` bytes.
 snappy: fn(input: [U8], start: Int, end: Int, expected: Int) -> [U8] ParquetFailure! {
     ^cursor: Cursor{pos: start, end: end}
-    length: cursor.varint(input) ?? return Err(err)
+    length: cursor.varint(input) !! return Err(err)
     if length != expected {
         return Err(decode_failure("Snappy block holds {length} bytes; its page header declares {expected}"))
     }
     ^out: [U8]{}
     loop cursor.pos < cursor.end {
-        lead: cursor.byte(input) ?? return Err(err)
+        lead: cursor.byte(input) !! return Err(err)
         kind: lead & 3
         if kind == 0 {
             ^size: (lead >> 2) + 1
             if size > 60 {
-                extended: cursor.little(input, size - 60) ?? return Err(err)
+                extended: cursor.little(input, size - 60) !! return Err(err)
                 size = extended + 1
             }
             if size > expected - out.len() {
                 return Err(decode_failure("Snappy literal overruns the declared {expected} bytes"))
             }
-            literal: cursor.bytes(input, size) ?? return Err(err)
+            literal: cursor.bytes(input, size) !! return Err(err)
             loop byte in literal -> out.push(byte)
             skip
         }
@@ -752,14 +752,14 @@ snappy: fn(input: [U8], start: Int, end: Int, expected: Int) -> [U8] ParquetFail
         ^offset: 0
         if kind == 1 {
             size = ((lead >> 2) & 7) + 4
-            low: cursor.byte(input) ?? return Err(err)
+            low: cursor.byte(input) !! return Err(err)
             offset = ((lead >> 5) << 8) | low
         } else if kind == 2 {
             size = (lead >> 2) + 1
-            offset = cursor.little(input, 2) ?? return Err(err)
+            offset = cursor.little(input, 2) !! return Err(err)
         } else {
             size = (lead >> 2) + 1
-            offset = cursor.little(input, 4) ?? return Err(err)
+            offset = cursor.little(input, 4) !! return Err(err)
         }
         if offset == 0 || offset > out.len() {
             return Err(decode_failure("Snappy copy offset {offset} reaches before its output"))
@@ -789,12 +789,12 @@ data_page: fn(page: [U8], header: PageHeader, leaf: Leaf, dictionary: [Dyn], has
         if header.level_encoding != 3 {
             return Err(unsupported("{encoding_name(header.level_encoding)} definition levels"))
         }
-        length: cursor.little(page, 4) ?? return Err(err)
+        length: cursor.little(page, 4) !! return Err(err)
         if length < 0 || length > cursor.end - cursor.pos {
             return Err(decode_failure("definition levels of column `{leaf.name}` run past their page"))
         }
         ^levels: Cursor{pos: cursor.pos, end: cursor.pos + length}
-        decoded: hybrid(page, ^levels, 1, count) ?? return Err(err)
+        decoded: hybrid(page, ^levels, 1, count) !! return Err(err)
         cursor.pos += length
         stored = 0
         loop level in decoded {
@@ -807,17 +807,17 @@ data_page: fn(page: [U8], header: PageHeader, leaf: Leaf, dictionary: [Dyn], has
     }
     ^stored_values: [Dyn]{}
     if header.encoding == 0 {
-        stored_values = plain_values(page, ^cursor, leaf, stored) ?? return Err(err)
+        stored_values = plain_values(page, ^cursor, leaf, stored) !! return Err(err)
     } else if header.encoding == 2 || header.encoding == 8 {
         if !has_dictionary {
             return Err(decode_failure("dictionary-encoded page of column `{leaf.name}` has no dictionary page"))
         }
         if stored > 0 {
-            width: cursor.byte(page) ?? return Err(err)
+            width: cursor.byte(page) !! return Err(err)
             if width > 32 {
                 return Err(decode_failure("dictionary index width {width} exceeds 32 bits"))
             }
-            indices: hybrid(page, ^cursor, width, stored) ?? return Err(err)
+            indices: hybrid(page, ^cursor, width, stored) !! return Err(err)
             loop index in indices {
                 if index >= dictionary.len() {
                     return Err(decode_failure("dictionary index {index} of column `{leaf.name}` exceeds its {dictionary.len()} entries"))
@@ -837,12 +837,12 @@ data_page: fn(page: [U8], header: PageHeader, leaf: Leaf, dictionary: [Dyn], has
 
 // The page payload, decompressed by `codec`.
 page_payload: fn(input: [U8], start: Int, header: PageHeader, codec: Int) -> [U8] ParquetFailure! {
-    if codec == 1 -> return snappy(input, start, start + header.compressed, header.uncompressed)?
+    if codec == 1 -> return snappy(input, start, start + header.compressed, header.uncompressed)!
     if header.compressed != header.uncompressed {
         return Err(decode_failure("uncompressed page declares {header.compressed} stored and {header.uncompressed} page bytes"))
     }
     ^cursor: Cursor{pos: start, end: start + header.compressed}
-    cursor.bytes(input, header.compressed)?
+    cursor.bytes(input, header.compressed)!
 }
 
 // Every value of one column chunk, `rows` of them.
@@ -870,7 +870,7 @@ column_values: fn(input: [U8], data_end: Int, column: ColumnMeta, leaf: Leaf, ro
             return Err(decode_failure("column `{leaf.name}` ends after {values.len()} of {rows} values"))
         }
         ^cursor: Cursor{pos: pos, end: end}
-        header: parse_page_header(^cursor, input) ?? return Err(err)
+        header: parse_page_header(^cursor, input) !! return Err(err)
         if header.compressed > end - cursor.pos {
             return Err(decode_failure("page of column `{leaf.name}` runs past its chunk"))
         }
@@ -884,7 +884,7 @@ column_values: fn(input: [U8], data_end: Int, column: ColumnMeta, leaf: Leaf, ro
         if header.kind != 0 && header.kind != 2 {
             return Err(decode_failure("page type {header.kind}"))
         }
-        page: page_payload(input, body, header, column.codec) ?? return Err(err)
+        page: page_payload(input, body, header, column.codec) !! return Err(err)
         if header.kind == 2 {
             if !header.has_dictionary {
                 return Err(decode_failure("dictionary page of column `{leaf.name}` has no dictionary header"))
@@ -899,7 +899,7 @@ column_values: fn(input: [U8], data_end: Int, column: ColumnMeta, leaf: Leaf, ro
                 return Err(unsupported("{encoding_name(header.encoding)} dictionary pages"))
             }
             ^entries: Cursor{pos: 0, end: page.len()}
-            dictionary = plain_values(page, ^entries, leaf, header.values) ?? return Err(err)
+            dictionary = plain_values(page, ^entries, leaf, header.values) !! return Err(err)
             has_dictionary = true
             skip
         }
@@ -909,7 +909,7 @@ column_values: fn(input: [U8], data_end: Int, column: ColumnMeta, leaf: Leaf, ro
         if header.values < 0 || header.values > rows - values.len() {
             return Err(decode_failure("data page of column `{leaf.name}` declares {header.values} values; {rows - values.len()} remain"))
         }
-        data_page(page, header, leaf, dictionary, has_dictionary, ^values) ?? return Err(err)
+        data_page(page, header, leaf, dictionary, has_dictionary, ^values) !! return Err(err)
     }
     Ok(values)
 }
@@ -928,12 +928,12 @@ read_rows: fn(input: [U8], max_rows: Int, max_page_bytes: Int) -> Dyn ParquetFai
         }
     }
     ^footer: Cursor{pos: size - 8, end: size - 4}
-    length: footer.little(input, 4) ?? return Err(err)
+    length: footer.little(input, 4) !! return Err(err)
     if length > size - 12 -> return Err(decode_failure("footer of {length} bytes exceeds the file"))
     data_end: size - 8 - length
     ^cursor: Cursor{pos: data_end, end: size - 8}
-    meta: parse_file_meta(^cursor, input) ?? return Err(err)
-    leaves: flat_leaves(meta.schema) ?? return Err(err)
+    meta: parse_file_meta(^cursor, input) !! return Err(err)
+    leaves: flat_leaves(meta.schema) !! return Err(err)
     if meta.rows > max_rows {
         return Err(ParquetFailure{kind: .Limit, reason: "max_output_rows {max_rows} exceeded"})
     }
@@ -951,7 +951,7 @@ read_rows: fn(input: [U8], max_rows: Int, max_page_bytes: Int) -> Dyn ParquetFai
             if column.path.len() != 1 || column.path[0] != leaf.name || column.physical != leaf.physical {
                 return Err(decode_failure("column chunk {index} does not match schema column `{leaf.name}`"))
             }
-            values: column_values(input, data_end, column, leaf, group.rows, max_page_bytes) ?? return Err(err)
+            values: column_values(input, data_end, column, leaf, group.rows, max_page_bytes) !! return Err(err)
             columns.push(values)
         }
         loop row in 0..<group.rows {
@@ -1121,25 +1121,25 @@ test_int32_page: fn() -> [U8] Never! {
 }
 
 #Test("Parquet PLAIN columns read as typed Dyn rows") {
-    test_same(read_rows(test_file(test_column(PARQUET_INT32, test_int32_page(), 2)), 10, 1048576) ?? panic("int32"), test_rows([Dyn]{Dyn.Int(7), Dyn.Int(-1)}))
+    test_same(read_rows(test_file(test_column(PARQUET_INT32, test_int32_page(), 2)), 10, 1048576) !! panic("int32"), test_rows([Dyn]{Dyn.Int(7), Dyn.Int(-1)}))
     booleans: test_page(0, 3, 0, 3, [U8]{5}, 1)
-    test_same(read_rows(test_file(test_column(PARQUET_BOOLEAN, booleans, 3)), 10, 1048576) ?? panic("boolean"), test_rows([Dyn]{Dyn.Bool(true), Dyn.Bool(false), Dyn.Bool(true)}))
+    test_same(read_rows(test_file(test_column(PARQUET_BOOLEAN, booleans, 3)), 10, 1048576) !! panic("boolean"), test_rows([Dyn]{Dyn.Bool(true), Dyn.Bool(false), Dyn.Bool(true)}))
     longs: test_page(0, 1, 0, 3, [U8]{254, 255, 255, 255, 255, 255, 255, 255}, 8)
-    test_same(read_rows(test_file(test_column(PARQUET_INT64, longs, 1)), 10, 1048576) ?? panic("int64"), test_rows([Dyn]{Dyn.Int(-2)}))
+    test_same(read_rows(test_file(test_column(PARQUET_INT64, longs, 1)), 10, 1048576) !! panic("int64"), test_rows([Dyn]{Dyn.Int(-2)}))
     floats: test_page(0, 1, 0, 3, [U8]{0, 0, 192, 63}, 4)
-    test_same(read_rows(test_file(test_column(PARQUET_FLOAT, floats, 1)), 10, 1048576) ?? panic("float"), test_rows([Dyn]{Dyn.Float(1.5)}))
+    test_same(read_rows(test_file(test_column(PARQUET_FLOAT, floats, 1)), 10, 1048576) !! panic("float"), test_rows([Dyn]{Dyn.Float(1.5)}))
     doubles: test_page(0, 1, 0, 3, [U8]{0, 0, 0, 0, 0, 0, 248, 63}, 8)
-    test_same(read_rows(test_file(test_column(PARQUET_DOUBLE, doubles, 1)), 10, 1048576) ?? panic("double"), test_rows([Dyn]{Dyn.Float(1.5)}))
+    test_same(read_rows(test_file(test_column(PARQUET_DOUBLE, doubles, 1)), 10, 1048576) !! panic("double"), test_rows([Dyn]{Dyn.Float(1.5)}))
     // Julian day 2440589 is 1970-01-02; the times of day are 0 and -1 ns. The
     // third value is Spark's wrapped year 290000-12-30T23:00:00Z.
     stamps: test_page(0, 3, 0, 3, [U8]{0, 0, 0, 0, 0, 0, 0, 0, 141, 61, 37, 0, 255, 255, 255, 255, 255, 255, 255, 255, 141, 61, 37, 0, 0, 96, 185, 199, 110, 226, 255, 255, 168, 171, 176, 249}, 36)
     day: time.from_unix_seconds(86400)
-    test_same(read_rows(test_file(test_column(PARQUET_INT96, stamps, 3)), 10, 1048576) ?? panic("int96"), test_rows([Dyn]{Dyn.DateTime(time.zoned(day, time.utc())), Dyn.DateTime(time.zoned(time.add_duration(day, time.duration_ns(-1)), time.utc())), Dyn.DateTime(time.zoned(time.from_unix_seconds(9089380393200), time.utc()))}))
+    test_same(read_rows(test_file(test_column(PARQUET_INT96, stamps, 3)), 10, 1048576) !! panic("int96"), test_rows([Dyn]{Dyn.DateTime(time.zoned(day, time.utc())), Dyn.DateTime(time.zoned(time.add_duration(day, time.duration_ns(-1)), time.utc())), Dyn.DateTime(time.zoned(time.from_unix_seconds(9089380393200), time.utc()))}))
     ^text: test_column(PARQUET_BYTE_ARRAY, test_page(0, 1, 0, 3, [U8]{2, 0, 0, 0, 104, 105}, 6), 1)
     text.converted = 0
-    test_same(read_rows(test_file(text), 10, 1048576) ?? panic("utf8"), test_rows([Dyn]{Dyn.Text("hi")}))
+    test_same(read_rows(test_file(text), 10, 1048576) !! panic("utf8"), test_rows([Dyn]{Dyn.Text("hi")}))
     raw: test_page(0, 1, 0, 3, [U8]{2, 0, 0, 0, 104, 105}, 6)
-    test_same(read_rows(test_file(test_column(PARQUET_BYTE_ARRAY, raw, 1)), 10, 1048576) ?? panic("bytes"), test_rows([Dyn]{Dyn.Bytes([U8]{104, 105})}))
+    test_same(read_rows(test_file(test_column(PARQUET_BYTE_ARRAY, raw, 1)), 10, 1048576) !! panic("bytes"), test_rows([Dyn]{Dyn.Bytes([U8]{104, 105})}))
 }
 
 #Test("Parquet optional dictionary columns read nulls from RLE definition levels") {
@@ -1150,14 +1150,14 @@ test_int32_page: fn() -> [U8] Never! {
     loop byte in data -> pages.push(byte)
     ^column: test_column(PARQUET_INT32, pages, 3)
     column.repetition = 1
-    test_same(read_rows(test_file(column), 10, 1048576) ?? panic("dictionary"), test_rows([Dyn]{Dyn.Int(5), Dyn.Null, Dyn.Int(5)}))
+    test_same(read_rows(test_file(column), 10, 1048576) !! panic("dictionary"), test_rows([Dyn]{Dyn.Int(5), Dyn.Null, Dyn.Int(5)}))
 }
 
 #Test("Parquet SNAPPY pages decompress literals and copies") {
     // 8 bytes: a 4-byte literal (7) and a 4-byte copy at offset 4.
     ^column: test_column(PARQUET_INT32, test_page(0, 2, 0, 3, [U8]{8, 12, 7, 0, 0, 0, 1, 4}, 8), 2)
     column.codec = 1
-    test_same(read_rows(test_file(column), 10, 1048576) ?? panic("snappy"), test_rows([Dyn]{Dyn.Int(7), Dyn.Int(7)}))
+    test_same(read_rows(test_file(column), 10, 1048576) !! panic("snappy"), test_rows([Dyn]{Dyn.Int(7), Dyn.Int(7)}))
     ^broken: test_column(PARQUET_INT32, test_page(0, 2, 0, 3, [U8]{8, 12, 7, 0, 0, 0, 1, 9}, 8), 2)
     broken.codec = 1
     assert_eq(test_outcome(test_file(broken)), "Decode: Snappy copy offset 9 reaches before its output")

@@ -25,7 +25,7 @@ Results: struct {
 
 // `try_send` never parks and requires no `Time.Wait` effect.
 enqueue: fn(tx: Sender<Job>, job: ^^Job) -[]> SendRefused<Job>! {
-    tx.try_send(job)?
+    tx.try_send(job)!
 }
 
 join_ints: fn(values: [Int]) -> String {
@@ -43,7 +43,7 @@ check_full_and_fifo: fn(drops: Shared<Drops>) -> Int {
     ^created: 0
     loop id in 1..8 {
         created += 1
-        enqueue(tx, Job{id: id, crash: false, drops: drops.copy()}) ?? panic("capacity-8 slot {id} refused")
+        enqueue(tx, Job{id: id, crash: false, drops: drops.copy()}) !! panic("capacity-8 slot {id} refused")
     }
 
     // 9th non-blocking send refuses immediately with `.Full` and hands back
@@ -57,12 +57,12 @@ check_full_and_fifo: fn(drops: Shared<Drops>) -> Int {
     }
 
     // Draining two slots frees space for two more FIFO entries.
-    first: (rx.receive() ?? panic("missing job 1")).id
-    second: (rx.receive() ?? panic("missing job 2")).id
+    first: (rx.receive() !! panic("missing job 1")).id
+    second: (rx.receive() !! panic("missing job 2")).id
     created += 1
-    enqueue(tx, Job{id: 10, crash: false, drops: drops.copy()}) ?? panic("freed slot 1 refused")
+    enqueue(tx, Job{id: 10, crash: false, drops: drops.copy()}) !! panic("freed slot 1 refused")
     created += 1
-    enqueue(tx, Job{id: 11, crash: false, drops: drops.copy()}) ?? panic("freed slot 2 refused")
+    enqueue(tx, Job{id: 11, crash: false, drops: drops.copy()}) !! panic("freed slot 2 refused")
     tx.close()
 
     ^drained: [Int]{first, second}
@@ -78,9 +78,9 @@ check_closed_wins_over_full: fn(drops: Shared<Drops>) -> Int {
     {sender: tx, receiver: rx}: channel<Job>(capacity: 2)
     ^created: 0
     created += 1
-    enqueue(tx, Job{id: 20, crash: false, drops: drops.copy()}) ?? panic("slot 20 refused")
+    enqueue(tx, Job{id: 20, crash: false, drops: drops.copy()}) !! panic("slot 20 refused")
     created += 1
-    enqueue(tx, Job{id: 21, crash: false, drops: drops.copy()}) ?? panic("slot 21 refused")
+    enqueue(tx, Job{id: 21, crash: false, drops: drops.copy()}) !! panic("slot 21 refused")
     tx.close()
 
     // Channel is both full and closed: `.Closed` must win over `.Full`.
@@ -121,10 +121,10 @@ check_background_worker: fn(drops: Shared<Drops>) -> Int {
     ^created: 0
     loop id in 101..105 {
         created += 1
-        enqueue(jobs, Job{id: id, crash: id == 103, drops: drops.copy()}) ?? panic("worker queue refused {id}")
+        enqueue(jobs, Job{id: id, crash: id == 103, drops: drops.copy()}) !! panic("worker queue refused {id}")
     }
     jobs.close()
-    worker.join() ?? panic("background worker failed")
+    worker.join() !! panic("background worker failed")
 
     print("worker_ok: {join_ints(results.ids)}")
     print("worker_panicked: {join_ints(results.panicked)}")
@@ -136,6 +136,6 @@ run: fn() {
     ^total: 0
     total += check_full_and_fifo(drops.copy())
     total += check_closed_wins_over_full(drops.copy())
-    total += check_background_worker(drops.copy())?
+    total += check_background_worker(drops.copy())!
     print("drops_match: {drops.count == total} ({drops.count}/{total})")
 }

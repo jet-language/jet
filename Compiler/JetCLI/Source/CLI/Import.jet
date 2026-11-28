@@ -142,9 +142,9 @@ jet_cli_import_attach_evidence: fn(plan: ^JetCLIImportPlan) JetCLIImportPlanErro
     derivation: plan.evidence.derivations.records[0].copy()
     record: plan.evidence.records[0].copy()
     ^boundary: plan.boundary.copy()
-    boundary = boundary.attach_derivation(derivation) ?? return Err(jet_cli_import_plan_error(err.message))
-    boundary = boundary.attach_evidence(record) ?? return Err(jet_cli_import_plan_error(err.message))
-    boundary.validate() ?? return Err(jet_cli_import_plan_error(err.message))
+    boundary = boundary.attach_derivation(derivation) !! return Err(jet_cli_import_plan_error(err.message))
+    boundary = boundary.attach_evidence(record) !! return Err(jet_cli_import_plan_error(err.message))
+    boundary.validate() !! return Err(jet_cli_import_plan_error(err.message))
     plan.boundary = boundary.move()
 }
 
@@ -155,15 +155,15 @@ jet_cli_import_persist_evidence: fn(report: EvidenceReport, target_inputs_sha256
     if report_id == "" || report_id.contains("/") || report_id.contains("\\") || report_id == "." || report_id == ".." {
         return Err(jet_cli_read_error("evidence report has an unsafe id `{report_id}`"))
     }
-    bytes: evidence_report_encode(report) ?? return Err(jet_cli_read_error(err.message))
+    bytes: evidence_report_encode(report) !! return Err(jet_cli_read_error(err.message))
     artifact_id: import_crypto.sha256(bytes).hex()
     ^cache: WorkspaceDeclarationCache.new()
-    jet_cli_evidence_persist(^cache, report, bytes, artifact_id, target_inputs_sha256, true) ?? return Err(err)
+    jet_cli_evidence_persist(^cache, report, bytes, artifact_id, target_inputs_sha256, true) !! return Err(err)
 }
 
 // `fs.read_to_string(path).ok()`.
 jet_cli_import_existing: fn(path: String) -[FS.Read]> String? Never! {
-    text: import_out_files.read(path) ?? return None
+    text: import_out_files.read(path) !! return None
     Val(text)
 }
 
@@ -206,12 +206,12 @@ jet_cli_import_stage: fn(mode: JetCLIImportMode, target: String, baseline: Strin
 jet_cli_import_apply: fn(plan: JetCLIImportPlan, mode: JetCLIImportMode, json: Bool) -[FS, Env, Time, IO]> JetDriverVerbOutput Never! {
     ^current: plan
     if mode != JetCLIImportMode.DryRun {
-        jet_cli_import_attach_evidence(^current) ?? return jet_cli_import_operation_error("attach import evidence", err.message, json)
+        jet_cli_import_attach_evidence(^current) !! return jet_cli_import_operation_error("attach import evidence", err.message, json)
     }
     ^accepted: ForeignSourceReceipt?{None}
     if mode == JetCLIImportMode.Update {
-        cwd: import_out_sys.current_dir() ?? return jet_cli_import_operation_error("read current directory", jet_cli_io_error_text(err), json)
-        receipt: jet_cli_import_accept_update_replacement(^current, cwd) ?? return jet_cli_import_operation_error("accept source replacement", err.message, json)
+        cwd: import_out_sys.current_dir() !! return jet_cli_import_operation_error("read current directory", jet_cli_io_error_text(err), json)
+        receipt: jet_cli_import_accept_update_replacement(^current, cwd) !! return jet_cli_import_operation_error("accept source replacement", err.message, json)
         accepted = Val(receipt)
     }
     report: jet_cli_import_report(current)
@@ -235,16 +235,16 @@ jet_cli_import_apply: fn(plan: JetCLIImportPlan, mode: JetCLIImportMode, json: B
     loop write in writes {
         parent: import_out_files.dirname(write.path)
         if parent != "" {
-            import_out_files.create_dir_all(parent) ?? return jet_cli_import_operation_error("create import output", jet_cli_io_error_text(err), json)
+            import_out_files.create_dir_all(parent) !! return jet_cli_import_operation_error("create import output", jet_cli_io_error_text(err), json)
         }
-        import_out_files.write(write.path, write.contents) ?? return jet_cli_import_operation_error("write import output", jet_cli_io_error_text(err), json)
+        import_out_files.write(write.path, write.contents) !! return jet_cli_import_operation_error("write import output", jet_cli_io_error_text(err), json)
     }
     if mode != JetCLIImportMode.DryRun {
-        jet_cli_import_persist_evidence(current.evidence, current.source_digest) ?? return jet_cli_import_operation_error("persist import evidence", err.message, json)
+        jet_cli_import_persist_evidence(current.evidence, current.source_digest) !! return jet_cli_import_operation_error("persist import evidence", err.message, json)
     }
     if accepted == .Val(receipt) {
-        cwd: import_out_sys.current_dir() ?? return jet_cli_import_operation_error("read current directory", jet_cli_io_error_text(err), json)
-        jet_cli_import_persist_accepted_receipt(current, receipt, cwd) ?? return jet_cli_import_operation_error("persist accepted source receipt", err.message, json)
+        cwd: import_out_sys.current_dir() !! return jet_cli_import_operation_error("read current directory", jet_cli_io_error_text(err), json)
+        jet_cli_import_persist_accepted_receipt(current, receipt, cwd) !! return jet_cli_import_operation_error("persist accepted source receipt", err.message, json)
     }
     if json {
         return jet_cli_import_output("{jet_cli_status_render("import", true, [JetCLIStatusField]{jet_cli_status_field("import", jet_cli_import_report_value(current))})}\n", "", JET_DRIVER_EXIT_OK)
@@ -262,7 +262,7 @@ jet_cli_import_apply: fn(plan: JetCLIImportPlan, mode: JetCLIImportMode, json: B
 
 // `raw` starts at the `import` word.
 jet_cli_import_run: fn(raw: [String], json: Bool) -[FS, Env, Time, IO]> JetDriverVerbOutput Never! {
-    args: jet_cli_import_parse_args(raw) ?? return jet_cli_import_usage_error(err, json)
+    args: jet_cli_import_parse_args(raw) !! return jet_cli_import_usage_error(err, json)
     language: jet_cli_import_canonical_language(args.language)
     if language == "c" || language == "cpp" {
         foreign: jet_cli_import_foreign_language(language) ?? panic("C/C++ importer language is mapped")
@@ -273,15 +273,15 @@ jet_cli_import_run: fn(raw: [String], json: Bool) -[FS, Env, Time, IO]> JetDrive
     if !installed.contains(language) {
         return jet_cli_import_usage_error(JetCLIImportUsageError{code: "E2104", what: "source importer '{language}' is not installed", fix: "use jet import py|java|csharp|ts|js|go <dir> for narrow conversion; Ada/Pascal are binder-only/manual; C/C++ use their binder plus checked overlays"}, json)
     }
-    cwd: import_out_sys.current_dir() ?? return jet_cli_import_operation_error("read current directory", jet_cli_io_error_text(err), json)
+    cwd: import_out_sys.current_dir() !! return jet_cli_import_operation_error("read current directory", jet_cli_io_error_text(err), json)
     absolute: if import_out_files.is_absolute(args.source) -> args.source else -> import_out_files.join(cwd, args.source)
-    source: import_out_files.canonicalize(absolute) ?? return jet_cli_import_operation_error("import {language} source", jet_cli_io_error_text(err), json)
+    source: import_out_files.canonicalize(absolute) !! return jet_cli_import_operation_error("import {language} source", jet_cli_io_error_text(err), json)
     if !import_out_files.is_dir(source) {
         return jet_cli_import_operation_error("import {language} source", "source is not a directory", json)
     }
     leaf: import_out_files.basename(source)
     name: if leaf == "" || leaf == "/" -> "imported" else -> leaf
     target: import_out_files.join(import_out_files.join(cwd, "jet"), name)
-    plan: jet_cli_import_build_plan(source, target, language) ?? return jet_cli_import_operation_error("import {language} source", err.message, json)
+    plan: jet_cli_import_build_plan(source, target, language) !! return jet_cli_import_operation_error("import {language} source", err.message, json)
     jet_cli_import_apply(plan, args.mode, json)
 }

@@ -127,7 +127,7 @@ seal: fn(key: [U8], nonce: [U8], plain: [U8], aad: [U8]) -> [U8] crypto.FileCryp
 
 open_record: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -> [U8] crypto.FileCryptoError! {
     #Unsafe("Core JETC2 authenticates a bounded record before releasing its plaintext") {
-        expert.xchacha20poly1305_open(key, nonce, cipher, aad) ?? return Err(.OpenFailed)
+        expert.xchacha20poly1305_open(key, nonce, cipher, aad) !! return Err(.OpenFailed)
     }
 }
 
@@ -284,8 +284,8 @@ secret_length: fn(secret: crypto.Secret) -> Int Never! {
     wrap_nonce: crypto.Secret.from_text("012345678901234567890123")
     plain: crypto.Secret.from_text("file key material")
     aad: "JETC2 wrap test".bytes()
-    cipher: seal_wrap(key, wrap_nonce, plain, aad) ?? panic("wrap seal")
-    opened: crypto.Secret.from_bytes(open_wrap(key, wrap_nonce, cipher, aad) ?? panic("wrap open"))
+    cipher: seal_wrap(key, wrap_nonce, plain, aad) !! panic("wrap seal")
+    opened: crypto.Secret.from_bytes(open_wrap(key, wrap_nonce, cipher, aad) !! panic("wrap open"))
     assert(crypto.constant_time_equal(opened, plain))
     assert(open_wrap(key, wrap_nonce, cipher, "wrong domain".bytes()) == .Err(_))
     assert(seal_wrap(key, crypto.Secret.from_text("short"), plain, aad) == .Err(_))
@@ -310,7 +310,7 @@ writer: fn(
     }
     ^ephemeral_key: crypto.X25519SecretKey{bytes: [U8]{}}
     #Unsafe("Core JETC2 copies a validated ephemeral Secret into a zeroizing X25519SecretKey; both owners retain their Close duty") {
-        ephemeral_key = crypto.X25519SecretKey.from_bytes(expert.secret_bytes(ephemeral_secret)) ?? return Err(.SealFailed)
+        ephemeral_key = crypto.X25519SecretKey.from_bytes(expert.secret_bytes(ephemeral_secret)) !! return Err(.SealFailed)
     }
     ephemeral: if crypto.x25519_public(ephemeral_key) == {
         .Ok(value) -> value.move()
@@ -347,12 +347,12 @@ writer: fn(
                 return Err(.SealFailed)
             }
         }
-        wrapped: seal_wrap(kek, wrap_nonce, file_key, wrap_aad(fixed, base, recipient.id, recipient.public.bytes))?
+        wrapped: seal_wrap(kek, wrap_nonce, file_key, wrap_aad(fixed, base, recipient.id, recipient.public.bytes))!
         append(^header, recipient.id)
         append(^header, recipient.public.bytes)
         append(^header, wrapped)
     }
-    auth_tag: seal_key(file_key, nonce(nonce_prefix, 0), [U8]{}, header_aad(fixed, header))?
+    auth_tag: seal_key(file_key, nonce(nonce_prefix, 0), [U8]{}, header_aad(fixed, header))!
     append(^header, auth_tag)
     ^prefix: fixed.copy()
     append(^prefix, header)
@@ -385,7 +385,7 @@ seal_chunk: fn(state: ^Writer, plain: [U8]) -> Record crypto.FileCryptoError! {
         nonce(state.nonce_prefix, state.index),
         plain,
         chunk_aad(state.header_hash, state.index, expected, flags),
-    )?
+    )!
     ^record: little(expected, 4)
     record.push(flags)
     state.remaining -= expected
@@ -408,7 +408,7 @@ header_length: fn(fixed: [U8], total: Int) -> Int crypto.FileCryptoError! {
 }
 
 reader: fn(identity: crypto.X25519SecretKey, fixed: [U8], header: [U8], total: Int) -> ChunkReader crypto.FileCryptoError! {
-    length: header_length(fixed, total)?
+    length: header_length(fixed, total)!
     if header.len() != length -> return Err(.OpenFailed)
     count: integer(header, 68, 2)
     if count < 1 || count > 256 || integer(header, 64, 4) != CHUNK || integer(header, 70, 4) != 0 || length != BASE + count * STANZA + TAG {
@@ -417,7 +417,7 @@ reader: fn(identity: crypto.X25519SecretKey, fixed: [U8], header: [U8], total: I
     file_id: bytes(header, 0, 16)
     ephemeral: bytes(header, 16, 48)
     prefix: bytes(header, 48, 64)
-    own: crypto.x25519_public(identity) ?? return Err(.OpenFailed)
+    own: crypto.x25519_public(identity) !! return Err(.OpenFailed)
     ^selected: 0
     ^matched: false
     ^previous_id: [U8]{}
@@ -445,19 +445,19 @@ reader: fn(identity: crypto.X25519SecretKey, fixed: [U8], header: [U8], total: I
     // As in the oracle, unmatched identities still perform one unwrap.
     start: BASE + selected * STANZA
     public: bytes(header, start + 16, start + 48)
-    shared: crypto.x25519(identity, crypto.X25519PublicKey{bytes: ephemeral}) ?? return Err(.OpenFailed)
-    kek: derive_key(shared, file_id, info("JETC2 wrap key", ephemeral, public), 32) ?? return Err(.OpenFailed)
-    wrap_nonce: derive_key(shared, file_id, info("JETC2 wrap nonce", ephemeral, public), 24) ?? return Err(.OpenFailed)
+    shared: crypto.x25519(identity, crypto.X25519PublicKey{bytes: ephemeral}) !! return Err(.OpenFailed)
+    kek: derive_key(shared, file_id, info("JETC2 wrap key", ephemeral, public), 32) !! return Err(.OpenFailed)
+    wrap_nonce: derive_key(shared, file_id, info("JETC2 wrap nonce", ephemeral, public), 24) !! return Err(.OpenFailed)
     key: crypto.Secret.from_bytes(
         open_wrap(
             kek,
             wrap_nonce,
             bytes(header, start + 48, start + STANZA),
             wrap_aad(fixed, bytes(header, 0, BASE), bytes(header, start, start + 16), public),
-        )?,
+        )!,
     )
     if !matched || secret_length(key) != 32 -> return Err(.OpenFailed)
-    opened: open_key(key, nonce(prefix, 0), bytes(header, length - TAG, length), header_aad(fixed, bytes(header, 0, length - TAG)))?
+    opened: open_key(key, nonce(prefix, 0), bytes(header, length - TAG, length), header_aad(fixed, bytes(header, 0, length - TAG)))!
     if opened.len() != 0 -> return Err(.OpenFailed)
     ^all: fixed.copy()
     append(^all, header)
@@ -487,7 +487,7 @@ open_chunk: fn(state: ^ChunkReader, framing: [U8], encrypted: [U8]) -> [U8] cryp
         nonce(state.nonce_prefix, state.index),
         encrypted,
         chunk_aad(state.header_hash, state.index, length, flags),
-    )?
+    )!
     state.remaining -= length + 21
     state.index += 1
     state.final = flags == (U8{1})
@@ -530,9 +530,9 @@ finish: fn(state: ChunkReader, trailing: [U8]) crypto.FileCryptoError! {
         }
         identity: crypto.X25519SecretKey{bytes: identity_bytes}
         other: crypto.X25519SecretKey{bytes: other_bytes}
-        public: crypto.x25519_public(identity) ?? panic("identity")
-        other_public: crypto.x25519_public(other) ?? panic("other identity")
-        recipients: canonical([other_public, public]) ?? panic("recipients")
+        public: crypto.x25519_public(identity) !! panic("identity")
+        other_public: crypto.x25519_public(other) !! panic("other identity")
+        recipients: canonical([other_public, public]) !! panic("recipients")
         ^file_id: [U8]{}
         ^key: [U8]{}
         ^ephemeral: [U8]{}
@@ -550,27 +550,27 @@ finish: fn(state: ChunkReader, trailing: [U8]) crypto.FileCryptoError! {
             file_key,
             ephemeral_secret,
             prefix,
-        ) ?? panic("writer")
+        ) !! panic("writer")
         ^decoded: reader(
             identity,
             bytes(state.prefix, 0, 20),
             bytes(state.prefix, 20, state.prefix.len()),
             state.prefix.len() + (body_length(lengths[case]) ?? -1),
-        ) ?? panic("reader")
+        ) !! panic("reader")
         ^container: state.prefix.copy()
         ^offset: 0
         loop !state.final {
             count: if state.remaining >= CHUNK -> CHUNK else -> state.remaining
             ^plain: [U8]{}
             loop i in 0..<count -> plain.push(U8{(offset + i) %% 251})
-            record: seal_chunk(state, plain) ?? panic("seal record")
+            record: seal_chunk(state, plain) !! panic("seal record")
             append(container, record.framing)
             append(container, record.cipher)
-            clear: open_chunk(decoded, record.framing, record.cipher) ?? panic("open record")
+            clear: open_chunk(decoded, record.framing, record.cipher) !! panic("open record")
             assert(clear == plain)
             offset += count
         }
-        finish(decoded, [U8]{}) ?? panic("final record")
+        finish(decoded, [U8]{}) !! panic("final record")
         assert(offset == lengths[case])
         assert(crypto.sha256(container).hex() == digests[case])
         assert(container.len() == 302 + lengths[case] + 21 * (lengths[case] /% CHUNK + 1))

@@ -31,7 +31,7 @@ CANVAS_PAYLOAD_LIMIT: 16777216
 canvas_machine_output: fn(action: String, ok: Bool, payload: String) -> String Never! {
     trimmed: payload.trim()
     value: foundation_parse_protocol_json_with_limit(trimmed, CANVAS_PAYLOAD_LIMIT) ?? Dyn.Text(trimmed)
-    StatusEnvelope.new(action, ok).with_field("canvas", value).json() ?? query_error("render", err.message)
+    StatusEnvelope.new(action, ok).with_field("canvas", value).json() !! query_error("render", err.message)
 }
 
 canvas_machine_success: fn(action: String, payload: String) -> String Never! {
@@ -43,7 +43,7 @@ canvas_machine_error: fn(action: String, payload: String) -> String Never! {
 }
 
 graph_json_for_file: fn(checker: LSPChecker, path: String) -> String Err! {
-    projection: project_file(checker, path) ?? return Err(graph_json_error_for_file(path, err.source, err.diagnostics))
+    projection: project_file(checker, path) !! return Err(graph_json_error_for_file(path, err.source, err.diagnostics))
     Ok(canvas_machine_success("canvas.graph", projection.json))
 }
 
@@ -52,15 +52,15 @@ graph_json_error_for_file: fn(path: String, src: String, diags: [Diagnostic]) ->
 }
 
 graph_json_for_entry_source: fn(checker: LSPChecker, entry: String, source_id: String?) -> String Err! {
-    path: resolve_entry_source_path(entry, source_id) ?? return Err(canvas_machine_error("canvas.graph", err.message))
-    graph_json_for_file(checker, path)?
+    path: resolve_entry_source_path(entry, source_id) !! return Err(canvas_machine_error("canvas.graph", err.message))
+    graph_json_for_file(checker, path)!
 }
 
 graph_json_for_entry_source_with_live_pid: fn(checker: LSPChecker, entry: String, source_id: String?, pid: Int) -> String Err! {
-    snapshot: live_inspect_read(pid) ?? return Err(canvas_machine_error("canvas.graph", query_error("live", err.message)))
-    runtime_events: runtime_events_json(snapshot) ?? return Err(canvas_machine_error("canvas.graph", err.message))
-    path: resolve_entry_source_path(entry, source_id) ?? return Err(canvas_machine_error("canvas.graph", err.message))
-    context: project_file_context(checker, path, Val(runtime_events)) ?? return Err(graph_json_error_for_file(path, err.source, err.diagnostics))
+    snapshot: live_inspect_read(pid) !! return Err(canvas_machine_error("canvas.graph", query_error("live", err.message)))
+    runtime_events: runtime_events_json(snapshot) !! return Err(canvas_machine_error("canvas.graph", err.message))
+    path: resolve_entry_source_path(entry, source_id) !! return Err(canvas_machine_error("canvas.graph", err.message))
+    context: project_file_context(checker, path, Val(runtime_events)) !! return Err(graph_json_error_for_file(path, err.source, err.diagnostics))
     Ok(canvas_machine_success("canvas.graph", context.projection.json))
 }
 
@@ -110,7 +110,7 @@ runtime_event_json: fn(line: String) -> String? Never! {
 }
 
 runtime_events_json: fn(snapshot: String) -> String Err! {
-    rendered: render_event_observations(snapshot) ?? return Err(query_error("live", err.message))
+    rendered: render_event_observations(snapshot) !! return Err(query_error("live", err.message))
     ^events: [String]{}
     loop line in canvas_debug_lines(rendered) {
         event: runtime_event_json(line) ?? return Err(query_error("live", "runtime event observation is incomplete"))
@@ -121,7 +121,7 @@ runtime_events_json: fn(snapshot: String) -> String Err! {
 
 // The project source file `source_id` names, relative to the entry's project.
 project_path_for_source_id: fn(entry: String, source_id: String) -> String? {
-    wanted: clean_project_rel_path(source_id) ?? return None
+    wanted: clean_project_rel_path(source_id) !! return None
     if !wanted.ends_with(".{FILE_EXT}") -> return None
     ctx: project_context_for_entry(entry)
     loop file in ctx.files {
@@ -130,7 +130,7 @@ project_path_for_source_id: fn(entry: String, source_id: String) -> String? {
         }
     }
     candidate: schema_files.join(ctx.project_root, wanted)
-    info: schema_files.stat(candidate) ?? return None
+    info: schema_files.stat(candidate) !! return None
     if !info.is_file -> return None
     if validate_project_path(ctx.project_root, candidate, wanted) == .Err(_) -> return None
     loop root in project_source_roots(ctx) {
@@ -205,7 +205,7 @@ project_json_for_entry_inner: fn(path: String) -> String {
 }
 
 apply_project_transaction_json: fn(checker: LSPChecker, path: String, request: String) -> String Err! {
-    payload: apply_project_transaction_payload(checker, path, request) ?? return Err(canvas_machine_error("canvas.project.edit", err.message))
+    payload: apply_project_transaction_payload(checker, path, request) !! return Err(canvas_machine_error("canvas.project.edit", err.message))
     Ok(canvas_machine_success("canvas.project.edit", payload))
 }
 
@@ -217,23 +217,23 @@ apply_project_transaction_payload: fn(checker: LSPChecker, path: String, request
     if (json_int_field(request, "schema_version") ?? 0) != PROJECT_SCHEMA_VERSION {
         return Err(project_edit_error("schema", "Canvas project transaction schema_version must be 1"))
     }
-    project_revision: required_project_string(request, "project_revision")?
+    project_revision: required_project_string(request, "project_revision")!
     if project_revision != ctx.project_revision {
         return Err(project_edit_conflict("project changed since this Canvas transaction was drawn", ctx.project_revision))
     }
-    op: required_project_string(request, "op")?
-    touched: required_project_touched_files(request)?
-    validate_touched_project_files(ctx, touched)?
+    op: required_project_string(request, "op")!
+    touched: required_project_touched_files(request)!
+    validate_touched_project_files(ctx, touched)!
     if op == {
-        "add_dependency" -> return apply_project_add_dependency(checker, ctx, request, touched)?
-        "remove_dependency" -> return apply_project_remove_dependency(checker, ctx, request, touched)?
-        "edit_pkg_field" -> return apply_project_edit_pkg_field(checker, ctx, request, touched)?
-        "edit_game_selection" -> return apply_project_edit_game_selection(checker, ctx, request, touched)?
-        "add_target" -> return apply_project_add_target(checker, ctx, request, touched)?
-        "create_package" -> return apply_project_create_package(checker, ctx, request, touched)?
-        "add_workspace_member" -> return apply_project_add_workspace_member(checker, ctx, request, touched)?
-        "add_env_service" -> return apply_project_add_env_service(checker, ctx, request, touched)?
-        "rename_binding" | "rename_function" -> return apply_project_rename(checker, ctx, request, touched)?
+        "add_dependency" -> return apply_project_add_dependency(checker, ctx, request, touched)!
+        "remove_dependency" -> return apply_project_remove_dependency(checker, ctx, request, touched)!
+        "edit_pkg_field" -> return apply_project_edit_pkg_field(checker, ctx, request, touched)!
+        "edit_game_selection" -> return apply_project_edit_game_selection(checker, ctx, request, touched)!
+        "add_target" -> return apply_project_add_target(checker, ctx, request, touched)!
+        "create_package" -> return apply_project_create_package(checker, ctx, request, touched)!
+        "add_workspace_member" -> return apply_project_add_workspace_member(checker, ctx, request, touched)!
+        "add_env_service" -> return apply_project_add_env_service(checker, ctx, request, touched)!
+        "rename_binding" | "rename_function" -> return apply_project_rename(checker, ctx, request, touched)!
         else -> {}
     }
     Err(project_edit_error("unsupported", "unknown Canvas project transaction operation"))
@@ -242,8 +242,8 @@ apply_project_transaction_payload: fn(checker: LSPChecker, path: String, request
 // The source at `path`, refused unless it is still the revision the request
 // was drawn against.
 current_query_source: fn(path: String, request: String) -> String Err! {
-    src: read_source_without_symlinks(path) ?? return Err(query_error("io", err.message))
-    revision: required_query_string(request, "revision")?
+    src: read_source_without_symlinks(path) !! return Err(query_error("io", err.message))
+    revision: required_query_string(request, "revision")!
     if revision != source_revision(src) {
         return Err(query_error("conflict", "source changed since this Canvas graph was drawn"))
     }
@@ -251,73 +251,73 @@ current_query_source: fn(path: String, request: String) -> String Err! {
 }
 
 query_json_for_file_inner: fn(checker: LSPChecker, path: String, request: String) -> String Err! {
-    src: current_query_source(path, request)?
+    src: current_query_source(path, request)!
     if (json_int_field(request, "schema_version") ?? 0) != QUERY_SCHEMA_VERSION {
         return Err(query_error("schema", "Canvas query schema_version must be 1"))
     }
-    op: required_query_string(request, "op")?
+    op: required_query_string(request, "op")!
     if op == {
         "find" | "project_search" -> {
-            query: required_query_string(request, "query")?
-            return canvas_find(checker, path, src, query)?
+            query: required_query_string(request, "query")!
+            return canvas_find(checker, path, src, query)!
         }
         "references" -> {
-            symbol: required_query_string(request, "symbol")?
-            return canvas_references(checker, path, src, symbol)?
+            symbol: required_query_string(request, "symbol")!
+            return canvas_references(checker, path, src, symbol)!
         }
         "source_to_graph" -> {
             start: json_int_field(request, "start") ?? 0
             end: json_int_field(request, "end") ?? start
-            return canvas_source_to_graph(checker, path, src, Span{start: start, end: end})?
+            return canvas_source_to_graph(checker, path, src, Span{start: start, end: end})!
         }
         "preview_rename" -> {
-            symbol: required_query_string(request, "symbol")?
-            to: required_query_string(request, "to")?
-            validate_query_ident(to)?
-            return canvas_preview_rename(checker, path, src, symbol, to)?
+            symbol: required_query_string(request, "symbol")!
+            to: required_query_string(request, "to")!
+            validate_query_ident(to)!
+            return canvas_preview_rename(checker, path, src, symbol, to)!
         }
-        "actions" | "palette_entries" -> return canvas_actions(checker, path, src)?
-        "core_catalog" | "corelib_catalog" -> return canvas_core_catalog_query(src, request)?
+        "actions" | "palette_entries" -> return canvas_actions(checker, path, src)!
+        "core_catalog" | "corelib_catalog" -> return canvas_core_catalog_query(src, request)!
         else -> {}
     }
     Err(query_error("unsupported", "unknown Canvas query operation"))
 }
 
 query_json_for_entry: fn(checker: LSPChecker, entry: String, request: String) -> String Err! {
-    payload: query_json_for_entry_inner(checker, entry, request) ?? return Err(canvas_machine_error("canvas.query", err.message))
+    payload: query_json_for_entry_inner(checker, entry, request) !! return Err(canvas_machine_error("canvas.query", err.message))
     Ok(canvas_machine_success("canvas.query", payload))
 }
 
 query_json_for_entry_inner: fn(checker: LSPChecker, entry: String, request: String) -> String Err! {
-    path: resolve_entry_source_path(entry, json_string_field(request, "source_id"))?
+    path: resolve_entry_source_path(entry, json_string_field(request, "source_id"))!
     if (json_int_field(request, "schema_version") ?? 0) != QUERY_SCHEMA_VERSION {
         return Err(query_error("schema", "Canvas query schema_version must be 1"))
     }
     op: json_string_field(request, "op") ?? ""
     expected_project_revision: json_string_field(request, "project_revision")
     if op == "project_search" {
-        src: current_query_source(path, request)?
-        query: required_query_string(request, "query")?
-        return canvas_project_find(checker, entry, path, src, query, expected_project_revision)?
+        src: current_query_source(path, request)!
+        query: required_query_string(request, "query")!
+        return canvas_project_find(checker, entry, path, src, query, expected_project_revision)!
     }
     if op == "references" {
-        src: current_query_source(path, request)?
-        symbol: required_query_string(request, "symbol")?
-        return canvas_project_references(checker, entry, path, src, symbol, expected_project_revision)?
+        src: current_query_source(path, request)!
+        symbol: required_query_string(request, "symbol")!
+        return canvas_project_references(checker, entry, path, src, symbol, expected_project_revision)!
     }
     if op == "preview_rename" && expected_project_revision != None {
-        src: current_query_source(path, request)?
-        symbol: required_query_string(request, "symbol")?
-        to: required_query_string(request, "to")?
-        validate_query_ident(to)?
-        return canvas_project_preview_rename(checker, entry, path, src, symbol, to, expected_project_revision)?
+        src: current_query_source(path, request)!
+        symbol: required_query_string(request, "symbol")!
+        to: required_query_string(request, "to")!
+        validate_query_ident(to)!
+        return canvas_project_preview_rename(checker, entry, path, src, symbol, to, expected_project_revision)!
     }
-    query_json_for_file_inner(checker, path, request)?
+    query_json_for_file_inner(checker, path, request)!
 }
 
 core_catalog_json_for_entry: fn(entry: String, query: String) -> String Err! {
-    src: read_source_without_symlinks(entry) ?? return Err(canvas_machine_error("canvas.core_catalog", query_error("io", err.message)))
-    payload: canvas_core_catalog(src, query) ?? return Err(canvas_machine_error("canvas.core_catalog", err.message))
+    src: read_source_without_symlinks(entry) !! return Err(canvas_machine_error("canvas.core_catalog", query_error("io", err.message)))
+    payload: canvas_core_catalog(src, query) !! return Err(canvas_machine_error("canvas.core_catalog", err.message))
     Ok(canvas_machine_success("canvas.core_catalog", payload))
 }
 
@@ -352,7 +352,7 @@ source_control_json_for_entry_inner: fn(path: String) -> String {
     ^files: [String]{}
     loop file in ctx.files {
         abs: schema_files.join(ctx.project_root, file.path)
-        src: read_source_without_symlinks(abs) ?? ""
+        src: read_source_without_symlinks(abs) !! ""
         ^state: GitFileState{status: "", diff: "", dirty: false}
         if root == .Val(git) -> state = git_file_state(git, abs, src)
         if state.dirty -> dirty_files += 1
@@ -364,18 +364,18 @@ source_control_json_for_entry_inner: fn(path: String) -> String {
         log: git_output(git, [String]{"log", "--oneline", "-5", "--", git_relative_path(git, path)}) ?? ""
         loop line in canvas_debug_lines(log) -> history.push(json_str(line))
     }
-    entry_src: read_source_without_symlinks(path) ?? ""
+    entry_src: read_source_without_symlinks(path) !! ""
     "{{\"protocol\":\"jet.canvas.source_control\",\"schema_version\":1,\"ok\":true,\"revision\":{json_str(source_revision(entry_src))},\"project_revision\":{json_str(ctx.project_revision)},\"project_root\":{json_str(ctx.project_root)},\"available\":{json_bool(root != None)},\"dirty\":{json_bool(dirty_files > 0)},\"dirty_files\":{dirty_files},\"status\":{json_str(statuses.join("\n"))},\"diff\":\"\",\"history\":[{history.join(",")}],\"files\":[{files.join(",")}]}}"
 }
 
 proof_json_for_entry_with_receipt: fn(checker: LSPChecker, entry: String, source_id: String?, command_receipt: String?) -> String Err! {
-    payload: proof_payload(checker, entry, source_id, command_receipt) ?? return Err(canvas_machine_error("canvas.proof", err.message))
+    payload: proof_payload(checker, entry, source_id, command_receipt) !! return Err(canvas_machine_error("canvas.proof", err.message))
     Ok(canvas_machine_success("canvas.proof", payload))
 }
 
 proof_payload: fn(checker: LSPChecker, entry: String, source_id: String?, command_receipt: String?) -> String Err! {
-    path: resolve_entry_source_path(entry, source_id)?
-    src: read_source_without_symlinks(path) ?? return Err(query_error("io", err.message))
+    path: resolve_entry_source_path(entry, source_id)!
+    src: read_source_without_symlinks(path) !! return Err(query_error("io", err.message))
     revision: source_revision(src)
     check: if project_file(checker, path) == {
         .Ok(_) -> "{{\"state\":\"ok\",\"diagnostics_count\":0,\"message\":\"front end check passed\"}}"
@@ -432,19 +432,19 @@ CommandOutcome: struct {
 }
 
 command_receipt_json_for_entry: fn(checker: LSPChecker, entry: String, request: String) -> String Err! {
-    payload: command_receipt_payload(checker, entry, request) ?? return Err(canvas_machine_error("canvas.command_receipt", err.message))
+    payload: command_receipt_payload(checker, entry, request) !! return Err(canvas_machine_error("canvas.command_receipt", err.message))
     Ok(canvas_machine_success("canvas.command_receipt", payload))
 }
 
 command_receipt_payload: fn(checker: LSPChecker, entry: String, request: String) -> String Err! {
     source_id: json_string_field(request, "source_id")
-    source_path: resolve_entry_source_path(entry, source_id)?
-    src: read_source_without_symlinks(source_path) ?? return Err(query_error("io", err.message))
-    revision: required_string(request, "revision")?
+    source_path: resolve_entry_source_path(entry, source_id)!
+    src: read_source_without_symlinks(source_path) !! return Err(query_error("io", err.message))
+    revision: required_string(request, "revision")!
     if revision != source_revision(src) {
         return Err(query_error("conflict", "source changed since this Canvas command was approved"))
     }
-    action_id: required_string(request, "action_id")?
+    action_id: required_string(request, "action_id")!
     authority: canvas_authority_context(source_path)
     source_label: source_id ?? rel_path(project_context_for_entry(entry).project_root, source_path)
     plan: command_plan(action_id, authority.touched_file, request) ?? return Err(query_error("unsupported", "Canvas command execution only supports run, check, test, build, and service.start receipts"))
@@ -456,7 +456,7 @@ command_receipt_payload: fn(checker: LSPChecker, entry: String, request: String)
     ^outcome: CommandOutcome{success: false, exit_code: None, stdout: "", stderr: "", diagnostics: ""}
     if action_id == "canvas.command:check" {
         outcome = check_command_outcome(checker, source_path, check_src)
-    } else { outcome = run_jet_command(authority.project_root, plan.args)? }
+    } else { outcome = run_jet_command(authority.project_root, plan.args)! }
     elapsed_ms: started.elapsed().ns /% 1000000
     exit_code: if outcome.exit_code == .Val(code) -> "{code}" else -> "null"
     ^command: [String]{json_str("jet")}
@@ -480,13 +480,13 @@ check_command_outcome: fn(checker: LSPChecker, path: String, src: String) -> Com
 // Runs the running `jet` with `args` in `cwd`, its output bounded.
 run_jet_command: fn(cwd: String, args: [String]) -> CommandOutcome Err! {
     argv: [String]{schema_sys.executable(), ...args}
-    receipt: schema_process.cmd(argv).cwd(cwd).stdout(.Capture).stderr(.Capture).output_limit(MAX_DEBUG_CHILD_OUTPUT_BYTES).run() ?? return Err(query_error("resource_limit", "{err}"))
+    receipt: schema_process.cmd(argv).cwd(cwd).stdout(.Capture).stderr(.Capture).output_limit(MAX_DEBUG_CHILD_OUTPUT_BYTES).run() !! return Err(query_error("resource_limit", "{err}"))
     exit_code: if receipt.signal == None -> Val(receipt.code) else -> None
     Ok(CommandOutcome{success: receipt.success, exit_code: exit_code, stdout: receipt.output, stderr: receipt.errors, diagnostics: ""})
 }
 
 apply_transaction_json: fn(checker: LSPChecker, path: String, request: String) -> String Err! {
-    payload: apply_transaction_payload(checker, path, request) ?? return Err(canvas_machine_error("canvas.edit", err.message))
+    payload: apply_transaction_payload(checker, path, request) !! return Err(canvas_machine_error("canvas.edit", err.message))
     Ok(canvas_machine_success("canvas.edit", payload))
 }
 
@@ -495,15 +495,15 @@ apply_transaction_payload: fn(checker: LSPChecker, path: String, request: String
     if json_string_field(request, "source_id") == .Val(source_id) {
         target = project_path_for_source_id(path, source_id) ?? return Err(edit_error("not_found", "Canvas source_id must name a projected Jet source file"))
     }
-    apply_edit_transaction(checker, target, request)?
+    apply_edit_transaction(checker, target, request)!
 }
 
 // The answer to the Canvas debug request `request` about `entry`: its
 // sessions are `sessions`, a session it opens evaluates with `debug_host`,
 // and `host` is the devtools' paused evaluation.
 debug_session_json_for_entry_with_sessions_and_host: fn(checker: LSPChecker, entry: String, request: String, sessions: ^DebugSessions, host: ^PausedEvaluateHost, debug_host: CanvasDebugHost) -> String Err! {
-    path: resolve_entry_source_path(entry, json_string_field(request, "source_id")) ?? return Err(canvas_machine_error("canvas.debug", err.message))
-    payload: debug_session_payload(checker, path, request, ^sessions, ^host, debug_host) ?? return Err(canvas_machine_error("canvas.debug", canvas_debug_error_json(err.kind, err.message)))
+    path: resolve_entry_source_path(entry, json_string_field(request, "source_id")) !! return Err(canvas_machine_error("canvas.debug", err.message))
+    payload: debug_session_payload(checker, path, request, ^sessions, ^host, debug_host) !! return Err(canvas_machine_error("canvas.debug", canvas_debug_error_json(err.kind, err.message)))
     Ok(canvas_machine_success("canvas.debug", payload))
 }
 
@@ -511,12 +511,12 @@ debug_session_json_for_entry_with_sessions_and_host: fn(checker: LSPChecker, ent
 // projects now; a source that doesn't project places it on no graph.
 debug_session_payload: fn(checker: LSPChecker, path: String, request: String, sessions: ^DebugSessions, host: ^PausedEvaluateHost, debug_host: CanvasDebugHost) -> String CanvasDebugError! {
     source_id: json_string_field(request, "source_id") ?? ""
-    state: canvas_host_new(path, source_id, "127.0.0.1") ?? return Err(canvas_debug_error("io", err.message))
+    state: canvas_host_new(path, source_id, "127.0.0.1") !! return Err(canvas_debug_error("io", err.message))
     if source_id != "" && read_source_without_symlinks(path) == .Ok(src) && project_file(checker, path) == .Ok(projection) {
         if json_string_field(projection.json, "source_id") != Val(source_id) {
             return Err(canvas_debug_error("conflict", "Canvas projection source_id does not match the debug request"))
         }
         canvas_host_publish_graph(state, source_revision(src), projection.json, 0)
     }
-    sessions.answer(^host, debug_host, state, path, source_id, request)?
+    sessions.answer(^host, debug_host, state, path, source_id, request)!
 }

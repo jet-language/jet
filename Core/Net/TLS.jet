@@ -70,7 +70,7 @@ ClientIdentity: struct {
 
     // Validates a PEM certificate chain and the leaf's PEM private key.
     from_pem: fn(cert_chain: [U8], private_key: [U8]) -> ClientIdentity IOError! {
-        identity: identity_validate(cert_chain, private_key) ?? return Err(config_error("ClientIdentity.from_pem", err.message))
+        identity: identity_validate(cert_chain, private_key) !! return Err(config_error("ClientIdentity.from_pem", err.message))
         Ok(identity)
     }
 }
@@ -82,7 +82,7 @@ RootCertificates: struct {
 
     // Validates one or more PEM CERTIFICATE blocks and nothing else.
     from_pem: fn(pem: [U8]) -> RootCertificates IOError! {
-        text: roots_validate(pem) ?? return Err(config_error("RootCertificates.from_pem", err.message))
+        text: roots_validate(pem) !! return Err(config_error("RootCertificates.from_pem", err.message))
         Ok(RootCertificates{pem: text})
     }
 }
@@ -127,10 +127,10 @@ TLSStream: struct {
         if max_bytes <= 0 {
             return Err(IOError.InvalidInput(io_context(.Read, "tls read limit must be positive")))
         }
-        end_ns: deadline_end(deadline, "tls read") ?? return Err(net_to_io(err))
+        end_ns: deadline_end(deadline, "tls read") !! return Err(net_to_io(err))
         state: __state(self) ?? return Err(io_error(.Read, "TLS stream is closed"))
         ^guard: state.guard_edit()
-        read_locked(^guard.value, max_bytes, end_ns)?
+        read_locked(^guard.value, max_bytes, end_ns)!
     }
 
     // Appends up to `limit` plaintext bytes to `buffer` and returns the
@@ -141,22 +141,22 @@ TLSStream: struct {
         if limit <= 0 {
             return Err(IOError.InvalidInput(io_context(.Read, "tls read_into limit must be positive")))
         }
-        end_ns: deadline_end(deadline, "tls read") ?? return Err(net_to_io(err))
+        end_ns: deadline_end(deadline, "tls read") !! return Err(net_to_io(err))
         state: __state(self) ?? return Err(io_error(.Read, "TLS stream is closed"))
         ^guard: state.guard_edit()
-        read_into_locked(^guard.value, ^buffer, limit, end_ns)?
+        read_into_locked(^guard.value, ^buffer, limit, end_ns)!
     }
 
     write_bytes: fn(self, bytes: [U8], /, *, deadline: Duration) -[Net, Time.Wait]> IOError! {
-        end_ns: deadline_end(deadline, "tls write all") ?? return Err(net_to_io(err))
+        end_ns: deadline_end(deadline, "tls write all") !! return Err(net_to_io(err))
         state: __state(self) ?? return Err(io_error(.Write, "TLS stream is closed"))
         ^guard: state.guard_edit()
-        write_all(^guard.value, bytes, end_ns)?
+        write_all(^guard.value, bytes, end_ns)!
     }
 
     ready: fn(self, interest: NetReadyInterest, /, *, deadline: Duration) -[Net, Time.Wait]> NetReady IOError! {
         operation: if wants_write_only(interest) -> IOOperation.Write else -> IOOperation.Read
-        end_ns: deadline_end(deadline, "tls ready") ?? return Err(net_to_io(err))
+        end_ns: deadline_end(deadline, "tls ready") !! return Err(net_to_io(err))
         if end_ns <= rt.clock_mono_ns() -> return Err(net_to_io(deadline_error("tls ready")))
         state: __state(self) ?? return Err(io_error(operation, "TLS stream is closed"))
         ^guard: state.guard_edit()
@@ -165,13 +165,13 @@ TLSStream: struct {
         want_write: wants_write(interest)
         loop {
             if want_read {
-                buffered: fill_pending(^guard.value, operation, end_ns, false) ?? return Err(err)
+                buffered: fill_pending(^guard.value, operation, end_ns, false) !! return Err(err)
                 if buffered -> return Ok(NetReady{readable: true, writable: false})
             }
-            raw: ready_wait(guard.value.tcp, interest, end_ns, "tls ready") ?? return Err(net_to_io(err))
+            raw: ready_wait(guard.value.tcp, interest, end_ns, "tls ready") !! return Err(net_to_io(err))
             ^readable: false
             if want_read && raw.readable {
-                readable = fill_pending(^guard.value, operation, end_ns, true) ?? return Err(err)
+                readable = fill_pending(^guard.value, operation, end_ns, true) !! return Err(err)
             }
             writable: want_write && raw.writable
             if readable || writable -> return Ok(NetReady{readable: readable, writable: writable})
@@ -185,7 +185,7 @@ TLSStream: struct {
         state: __state(self) ?? return Err(io_error(.Close, "TLS stream is closed"))
         ^guard: state.guard_edit()
         if guard.value.closed -> return Ok()
-        _: send_close_notify(^guard.value, C_NO_DEADLINE, "tls close") ?? return Err(err)
+        _: send_close_notify(^guard.value, C_NO_DEADLINE, "tls close") !! return Err(err)
         guard.value.closed = true
         release(^guard.value)
         Ok()
@@ -193,11 +193,11 @@ TLSStream: struct {
 
     // Sends close_notify and shuts down the write side; reads stay open.
     close_write: fn(self, /, *, deadline: Duration) -[Net, Time.Wait]> IOError! {
-        end_ns: deadline_end(deadline, "tls close write") ?? return Err(net_to_io(err))
+        end_ns: deadline_end(deadline, "tls close write") !! return Err(net_to_io(err))
         state: __state(self) ?? return Err(io_error(.Close, "TLS stream is closed"))
         ^guard: state.guard_edit()
         if guard.value.closed -> return Err(io_error(.Close, "TLS stream is closed"))
-        send_close_notify(^guard.value, end_ns, "tls close write")?
+        send_close_notify(^guard.value, end_ns, "tls close write")!
     }
 
     // The verified server identity. Server-side and closed streams have none
@@ -346,23 +346,23 @@ connect: fn(host: String, port: Int) -[Net, Time.Wait]> TLSStream IOError! {
             return Err(tls_error("connect", host, "transport connect failed"))
         }
     }
-    tls: client_connect(tcp, host, ClientConfig{}, forever()) ?? return Err(net_to_io(err))
+    tls: client_connect(tcp, host, ClientConfig{}, forever()) !! return Err(net_to_io(err))
     Ok(tls)
 }
 
 // Consumes a connected TCP stream and runs a TLS client handshake verifying
 // `server_name` against `config` within `deadline`.
 client: fn(stream: ^^TCPStream, /, *, server_name: String, config: ClientConfig{ClientConfig{}}, deadline: Duration{Duration{ns: C_NO_DEADLINE}}) -[Net, Time.Wait]> TLSStream NetError! {
-    client_connect(stream, server_name, config, deadline)?
+    client_connect(stream, server_name, config, deadline)!
 }
 
 priv client_connect: fn(stream: ^^TCPStream, server_name: String, config: ClientConfig, deadline: Duration) -[Net, Time.Wait]> TLSStream NetError! {
     tcp: stream.move()
-    end_ns: deadline_end(deadline, "tls handshake") ?? return Err(err)
-    context: client_tls_context(server_name, config) ?? return Err(net_error("tls handshake", err.message))
-    ^state: open(context, tcp, server_name) ?? return Err(net_error("tls handshake", "TLS handshake with `{server_name}` failed: {ssl_text(err)}"))
-    _: run_handshake(^state, server_name, end_ns) ?? return Err(err)
-    peer: verified_peer_identity(state.ssl, server_name) ?? return Err(NetError.TLS(tls_error_detail("tls peer identity", err.message)))
+    end_ns: deadline_end(deadline, "tls handshake") !! return Err(err)
+    context: client_tls_context(server_name, config) !! return Err(net_error("tls handshake", err.message))
+    ^state: open(context, tcp, server_name) !! return Err(net_error("tls handshake", "TLS handshake with `{server_name}` failed: {ssl_text(err)}"))
+    _: run_handshake(^state, server_name, end_ns) !! return Err(err)
+    peer: verified_peer_identity(state.ssl, server_name) !! return Err(NetError.TLS(tls_error_detail("tls peer identity", err.message)))
     state.peer = Val(peer)
     Ok(TLSStream{state: Val(Shared{state})})
 }
@@ -371,12 +371,12 @@ priv client_connect: fn(stream: ^^TCPStream, server_name: String, config: Client
 // The client certificate is not requested, so the stream has no peer identity.
 priv __server: fn(stream: ^^TCPStream, cert_pem: String, key_pem: String, alpn: [String], deadline: Duration) -[Net, Time.Wait]> TLSStream NetError! {
     tcp: stream.move()
-    end_ns: deadline_end(deadline, "tls accept") ?? return Err(err)
-    ^context: server_tls_context(cert_pem, key_pem) ?? return Err(net_error("tls accept", err.message))
-    _: add_alpn(^context, alpn) ?? return Err(net_error("tls accept", err.message))
+    end_ns: deadline_end(deadline, "tls accept") !! return Err(err)
+    ^context: server_tls_context(cert_pem, key_pem) !! return Err(net_error("tls accept", err.message))
+    _: add_alpn(^context, alpn) !! return Err(net_error("tls accept", err.message))
     context.conf.authmode = ssldefs.SSL_VERIFY_NONE
-    ^state: open(context, tcp, "") ?? return Err(net_error("tls accept", "TLS handshake failed: {ssl_text(err)}"))
-    _: run_handshake(^state, "", end_ns) ?? return Err(err)
+    ^state: open(context, tcp, "") !! return Err(net_error("tls accept", "TLS handshake failed: {ssl_text(err)}"))
+    _: run_handshake(^state, "", end_ns) !! return Err(err)
     Ok(TLSStream{state: Val(Shared{state})})
 }
 
@@ -393,7 +393,7 @@ priv server_tls_context: fn(cert_pem: String, key_pem: String) -> TLSContext TLS
     if !key_pem.contains("-----BEGIN PRIVATE KEY-----") && !key_pem.contains("-----BEGIN RSA PRIVATE KEY-----") && !key_pem.contains("-----BEGIN EC PRIVATE KEY-----") {
         return Err(fail("TLS private key PEM did not contain a private key"))
     }
-    ^context: context_new(ssldefs.SSL_IS_SERVER) ?? return Err(err)
+    ^context: context_new(ssldefs.SSL_IS_SERVER) !! return Err(err)
     if __has_nul(cert_pem) || __has_nul(key_pem) {
         return Err(fail("TLS server identity is invalid: PEM text contains a NUL byte"))
     }
@@ -406,7 +406,7 @@ priv server_tls_context: fn(cert_pem: String, key_pem: String) -> TLSContext TLS
 
 read_bytes: fn(stream: TLSStream, n: Int) -[Net, Time.Wait]> [U8] IOError! {
     if n <= 0 -> return Err(tls_error("read_bytes", "", "read limit must be positive"))
-    stream.read_bytes(n, deadline: forever())?
+    stream.read_bytes(n, deadline: forever())!
 }
 
 // Up to `n` bytes as text; no byte is lost (#4664). A character the limit or
@@ -416,26 +416,26 @@ read_bytes: fn(stream: TLSStream, n: Int) -[Net, Time.Wait]> [U8] IOError! {
 // `read_bytes`.
 read: fn(stream: TLSStream, n: Int) -[Net, Time.Wait]> String IOError! {
     if n <= 0 -> return Err(tls_error("read", "", "read limit must be positive"))
-    end_ns: deadline_end(forever(), "tls read") ?? return Err(net_to_io(err))
+    end_ns: deadline_end(forever(), "tls read") !! return Err(net_to_io(err))
     state: __state(stream) ?? return Err(io_error(.Read, "TLS stream is closed"))
     ^guard: state.guard_edit()
-    read_text_locked(^guard.value, n, end_ns)?
+    read_text_locked(^guard.value, n, end_ns)!
 }
 
 write_some: fn(stream: TLSStream, bytes: [U8]) -[Net, Time.Wait]> Int IOError! {
-    _: stream.write_bytes(bytes, deadline: forever()) ?? return Err(err)
+    _: stream.write_bytes(bytes, deadline: forever()) !! return Err(err)
     Ok(bytes.len())
 }
 
 write_bytes: fn(stream: TLSStream, bytes: [U8]) -[Net, Time.Wait]> IOError! {
-    stream.write_bytes(bytes, deadline: forever())?
+    stream.write_bytes(bytes, deadline: forever())!
 }
 
 write: fn(stream: TLSStream, text: String) -[Net, Time.Wait]> IOError! {
-    write_bytes(stream, text.bytes())?
+    write_bytes(stream, text.bytes())!
 }
 
-close: fn(stream: TLSStream) -[Net, Time.Wait]> IOError! { stream.finish()? }
+close: fn(stream: TLSStream) -[Net, Time.Wait]> IOError! { stream.finish()! }
 
 sni: fn(stream: TLSStream) -[Net]> String Never! {
     peer: stream.peer_identity()
@@ -540,7 +540,7 @@ connect_host: fn(cfg: ClientConfig, port: Int) -[Net, Time.Wait]> TLSStream IOEr
             return Err(tls_error("connect_host", cfg.host, "transport connect failed"))
         }
     }
-    tls: client_connect(tcp, cfg.host, cfg, forever()) ?? return Err(net_to_io(err))
+    tls: client_connect(tcp, cfg.host, cfg, forever()) !! return Err(net_to_io(err))
     Ok(tls)
 }
 
@@ -666,7 +666,7 @@ priv trim_ascii: fn(text: String) -> String Never! {
         if n == 32 || n == 9 || n == 13 || n == 10 -> end -= 1 else -> break
     }
     if end <= start -> return ""
-    result: String.from_bytes(raw[start..(end - 1)]) ?? ""
+    result: String.from_bytes(raw[start..(end - 1)]) !! ""
     return result
 }
 
@@ -676,7 +676,7 @@ ascii_lower: fn(text: String) -> String Never! {
         n: Int{b}
         if n >= 65 && n <= 90 -> out.push(U8{n + 32}) else -> out.push(b)
     }
-    decoded: String.from_bytes(out) ?? return text.copy()
+    decoded: String.from_bytes(out) !! return text.copy()
     return decoded
 }
 
@@ -690,7 +690,7 @@ priv context_new: fn(endpoint: Int) -> TLSContext TLSFailure! {
         crypto.wipe(^seed)
         return Err(fail("TLS could not create a context: the system entropy source failed"))
     }
-    context_seeded(endpoint, ^seed)?
+    context_seeded(endpoint, ^seed)!
 }
 
 // A fresh configuration whose HMAC_DRBG-SHA-256 generator is seeded from
@@ -768,8 +768,8 @@ priv open: fn(context: ^^TLSContext, tcp: ^^TCPStream, hostname: String) -> TLSS
     ^conf: ctx.conf.move()
     if ctx.ca.len() > 0 -> conf.ca_chain = Val(ctx.ca.move())
     ^ssl: ssldefs.SSLContext{}
-    _: ssltls.ssl_setup(^ssl, conf) ?? return Err(err)
-    if hostname != "" -> _: ssltls.ssl_set_hostname(^ssl, Val(hostname.copy())) ?? return Err(err)
+    _: ssltls.ssl_setup(^ssl, conf) !! return Err(err)
+    if hostname != "" -> _: ssltls.ssl_set_hostname(^ssl, Val(hostname.copy())) !! return Err(err)
     Ok(TLSState{ssl: ssl, rng: ctx.rng.move(), tcp: tcp.move(), buffer: ssldefs.ssl_zeros(C_RECORD_BYTES), peer: None, pending: [U8]{}, read_eof: false, write_closed: false, closed: false})
 }
 
@@ -777,8 +777,8 @@ priv client_tls_context: fn(server_name: String, config: ClientConfig) -> TLSCon
     if !valid_server_name(server_name) {
         return Err(fail("invalid TLS server name `{server_name}`"))
     }
-    ^context: context_new(ssldefs.SSL_IS_CLIENT) ?? return Err(err)
-    _: load_trust(^context, config.trust) ?? return Err(err)
+    ^context: context_new(ssldefs.SSL_IS_CLIENT) !! return Err(err)
+    _: load_trust(^context, config.trust) !! return Err(err)
     if config.identity == .Val(identity) {
         if __has_nul(identity.cert) || __has_nul(identity.key) {
             return Err(fail("TLS client identity is invalid: PEM text contains a NUL byte"))
@@ -791,7 +791,7 @@ priv client_tls_context: fn(server_name: String, config: ClientConfig) -> TLSCon
     }
     context.conf.min_tls_version = config.min_version.to_int()
     context.conf.max_tls_version = config.max_version.to_int()
-    _: add_alpn(^context, config.alpn) ?? return Err(err)
+    _: add_alpn(^context, config.alpn) !! return Err(err)
     // The chain and the server name must verify.
     context.conf.authmode = ssldefs.SSL_VERIFY_REQUIRED
     Ok(context)
@@ -835,12 +835,12 @@ priv add_alpn: fn(context: ^TLSContext, protocols: [String]) TLSFailure! {
 
 priv load_trust: fn(context: ^TLSContext, trust: TLSClientTrust) TLSFailure! {
     if trust == {
-        .System -> { _: load_system_roots(^context, true) ?? return Err(err) }
+        .System -> { _: load_system_roots(^context, true) !! return Err(err) }
         .SystemPlus(roots) -> {
-            _: load_system_roots(^context, false) ?? return Err(err)
-            _: load_custom_roots(^context, roots) ?? return Err(err)
+            _: load_system_roots(^context, false) !! return Err(err)
+            _: load_custom_roots(^context, roots) !! return Err(err)
         }
-        .CustomOnly(roots) -> { _: load_custom_roots(^context, roots) ?? return Err(err) }
+        .CustomOnly(roots) -> { _: load_custom_roots(^context, roots) !! return Err(err) }
     }
     Ok()
 }
@@ -889,7 +889,7 @@ priv ca_parse: fn(ca: ^[x509crt.X509Crt], bytes: [U8]) -> Int Never! {
 
 // Appends the roots of one bundle file (mbedtls_x509_crt_parse_file).
 priv ca_file: fn(ca: ^[x509crt.X509Crt], path: String) -> Int Never! {
-    bytes: net_rt.tls_read_bytes(path) ?? return C_PK_FILE_IO_ERROR
+    bytes: net_rt.tls_read_bytes(path) !! return C_PK_FILE_IO_ERROR
     ca_parse(^ca, bytes)
 }
 
@@ -897,8 +897,8 @@ priv ca_file: fn(ca: ^[x509crt.X509Crt], path: String) -> Int Never! {
 // (mbedtls_x509_crt_parse_path): each file that fails counts one, and each
 // other file adds its skipped certificates.
 priv ca_dir: fn(ca: ^[x509crt.X509Crt], path: String) -> Int Never! {
-    handle: net_rt.tls_open_directory(-1, path) ?? return C_X509_FILE_IO_ERROR
-    rows: net_rt.tls_list_directory(handle) ?? {
+    handle: net_rt.tls_open_directory(-1, path) !! return C_X509_FILE_IO_ERROR
+    rows: net_rt.tls_list_directory(handle) !! {
         net_rt.tls_close_directory(handle)
         return C_X509_FILE_IO_ERROR
     }
@@ -907,7 +907,7 @@ priv ca_dir: fn(ca: ^[x509crt.X509Crt], path: String) -> Int Never! {
     loop row in rows {
         // The first byte is 1 for a directory; the name follows.
         if row.len() < 2 || row[0] == (U8{1}) -> skip
-        name: String.from_bytes(byte_range(row, 1, row.len())) ?? {
+        name: String.from_bytes(byte_range(row, 1, row.len())) !! {
             count += 1
             skip
         }
@@ -949,7 +949,7 @@ priv load_system_roots: fn(context: ^TLSContext, required: Bool) TLSFailure! {
 // The environment variable's value, "" when it is unset or not UTF-8.
 priv env_text: fn(name: String) -> String Never! {
     bytes: net_rt.tls_env_value(name) ?? return ""
-    String.from_bytes(bytes) ?? ""
+    String.from_bytes(bytes) !! ""
 }
 
 priv system_root_files: fn() -> [String] Never! {
@@ -969,17 +969,17 @@ priv split_colon: fn(text: String) -> [String] Never! {
     ^start: 0
     loop at in 0..<raw.len() {
         if raw[at] == (U8{58}) {
-            parts.push(String.from_bytes(byte_range(raw, start, at)) ?? "")
+            parts.push(String.from_bytes(byte_range(raw, start, at)) !! "")
             start = at + 1
         }
     }
-    parts.push(String.from_bytes(byte_range(raw, start, raw.len())) ?? "")
+    parts.push(String.from_bytes(byte_range(raw, start, raw.len())) !! "")
     parts
 }
 
 priv roots_validate: fn(pem: [U8]) -> String TLSFailure! {
-    text: String.from_bytes(pem) ?? return Err(fail("TLS custom CA PEM must be UTF-8 text"))
-    _: pem_certificates(text.bytes()) ?? return Err(err)
+    text: String.from_bytes(pem) !! return Err(fail("TLS custom CA PEM must be UTF-8 text"))
+    _: pem_certificates(text.bytes()) !! return Err(err)
     if __has_nul(text) -> return Err(fail("TLS custom CA PEM must contain only certificate blocks"))
     ^ca: [x509crt.X509Crt]{}
     status: ca_parse(^ca, text.bytes())
@@ -994,10 +994,10 @@ priv roots_validate: fn(pem: [U8]) -> String TLSFailure! {
 // anyone without the key, and validating needs no entropy source. The
 // handshake checks the pair again under a generator from system entropy.
 priv identity_validate: fn(cert_chain: [U8], private_key: [U8]) -> ClientIdentity TLSFailure! {
-    cert: String.from_bytes(cert_chain) ?? return Err(fail("TLS custom CA PEM must be UTF-8 text"))
-    _: pem_certificates(cert.bytes()) ?? return Err(err)
-    key: String.from_bytes(private_key) ?? return Err(fail("TLS private key PEM must be UTF-8 text"))
-    _: private_key_check(key.bytes()) ?? return Err(err)
+    cert: String.from_bytes(cert_chain) !! return Err(fail("TLS custom CA PEM must be UTF-8 text"))
+    _: pem_certificates(cert.bytes()) !! return Err(err)
+    key: String.from_bytes(private_key) !! return Err(fail("TLS private key PEM must be UTF-8 text"))
+    _: private_key_check(key.bytes()) !! return Err(err)
     if __has_nul(cert) || __has_nul(key) {
         return Err(fail("TLS client identity is invalid: PEM text contains a NUL byte"))
     }
@@ -1005,7 +1005,7 @@ priv identity_validate: fn(cert_chain: [U8], private_key: [U8]) -> ClientIdentit
     cipher.reserve(^seed, private_key.len() + cert_chain.len())
     loop b in private_key -> seed.push(b)
     loop b in cert_chain -> seed.push(b)
-    ^context: context_seeded(ssldefs.SSL_IS_CLIENT, ^seed) ?? return Err(err)
+    ^context: context_seeded(ssldefs.SSL_IS_CLIENT, ^seed) !! return Err(err)
     status: own_identity(^context, cert, key)
     if status != 0 -> return Err(fail(identity_message(status)))
     Ok(ClientIdentity{cert: cert, key: key})
@@ -1038,7 +1038,7 @@ priv pem_certificates: fn(raw: [U8]) -> Int TLSFailure! {
         body: start + begin.len()
         stop: find(raw, end, body)
         if stop < 0 -> return Err(fail("TLS custom CA PEM has an unterminated certificate"))
-        _: pem_base64(raw, body, stop) ?? return Err(err)
+        _: pem_base64(raw, body, stop) !! return Err(err)
         count += 1
         at = stop + end.len()
     }
@@ -1058,7 +1058,7 @@ priv private_key_check: fn(raw: [U8]) TLSFailure! {
         begin: "-----BEGIN {label}-----".bytes()
         end: "-----END {label}-----".bytes()
         if last - first >= begin.len() + end.len() && find(raw, begin, first) == first && find(raw, end, last - end.len()) == last - end.len() {
-            _: pem_base64(raw, first + begin.len(), last - end.len()) ?? return Err(err)
+            _: pem_base64(raw, first + begin.len(), last - end.len()) !! return Err(err)
             return Ok()
         }
     }
@@ -1177,7 +1177,7 @@ priv settle: fn(status: Int, sent: Int) -> Int Never! {
 // status that failed the send. Writes are sliced like ready_wait.
 priv flush: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net, Time.Wait]> Int NetError! {
     if tls.ssl.bio.tx.len() == 0 -> return Ok(0)
-    status: send_queued(^tls, end_ns, operation) ?? {
+    status: send_queued(^tls, end_ns, operation) !! {
         tls.ssl.bio.tx.clear()
         return Err(err)
     }
@@ -1194,12 +1194,12 @@ priv send_queued: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net, Time
         slice: Duration{ns: if remaining > C_WAIT_SLICE_NS -> C_WAIT_SLICE_NS else -> remaining}
         ^sent: 0
         if at == 0 {
-            sent = tls.tcp.write_some(tls.ssl.bio.tx, deadline: slice) ?? {
+            sent = tls.tcp.write_some(tls.ssl.bio.tx, deadline: slice) !! {
                 if !timed_out(err) -> return Ok(socket_status(err, C_NET_SEND_FAILED))
                 skip
             }
         } else {
-            sent = tls.tcp.write_some(byte_range(tls.ssl.bio.tx, at, total), deadline: slice) ?? {
+            sent = tls.tcp.write_some(byte_range(tls.ssl.bio.tx, at, total), deadline: slice) !! {
                 if !timed_out(err) -> return Ok(socket_status(err, C_NET_SEND_FAILED))
                 skip
             }
@@ -1239,14 +1239,14 @@ priv socket_status: fn(err: NetError, fallback: Int) -> Int Never! {
 // Waits out a WANT_READ or WANT_WRITE status: 0 when the engine can be
 // called again, or the socket status that ended the wait.
 priv await: fn(tls: ^TLSState, status: Int, end_ns: Int, operation: String) -[Net, Time.Wait]> Int NetError! {
-    ready: ready_wait(tls.tcp, status_interest(status), end_ns, operation) ?? return Err(err)
+    ready: ready_wait(tls.tcp, status_interest(status), end_ns, operation) !! return Err(err)
     if status == C_WANT_READ && ready.readable -> return Ok(socket_take(^tls, end_ns))
     Ok(0)
 }
 
 // One engine read of at most `limit` bytes (mbedtls_ssl_read).
 priv engine_read: fn(tls: ^TLSState, limit: Int, end_ns: Int, operation: String) -[Net, Time.Wait]> Got NetError! {
-    status: engine_read_status(^tls, limit, end_ns, operation) ?? return Err(err)
+    status: engine_read_status(^tls, limit, end_ns, operation) !! return Err(err)
     if status > 0 -> return Ok(Got{status: status, bytes: byte_range(tls.buffer, 0, status)})
     Ok(Got{status: status, bytes: [U8]{}})
 }
@@ -1260,7 +1260,7 @@ priv engine_read_status: fn(tls: ^TLSState, limit: Int, end_ns: Int, operation: 
         .Ok(count) -> { status = count }
         .Err(e) -> status = engine_status(e)
     }
-    sent: flush(^tls, end_ns, operation) ?? return Err(err)
+    sent: flush(^tls, end_ns, operation) !! return Err(err)
     if status > 0 -> return Ok(status)
     Ok(settle(status, sent))
 }
@@ -1281,12 +1281,12 @@ priv handshake_steps: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net
     loop {
         ^status: 0
         if ssltls.ssl_handshake(^tls.ssl, ^tls.rng) == .Err(e) -> status = engine_status(e)
-        sent: flush(^tls, end_ns, "tls handshake") ?? return Err(err)
+        sent: flush(^tls, end_ns, "tls handshake") !! return Err(err)
         status = settle(status, sent)
         if status == 0 -> return Ok()
         if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
-            status = await(^tls, status, end_ns, "tls handshake") ?? return Err(err)
+            status = await(^tls, status, end_ns, "tls handshake") !! return Err(err)
             if status == 0 -> skip
         }
         return Err(net_error("tls handshake", handshake_message(tls.ssl, server_name, status)))
@@ -1351,7 +1351,7 @@ priv read_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Time.Wa
     }
     if tls.read_eof -> return Ok([U8]{})
     loop {
-        got: engine_read(^tls, max_bytes, end_ns, "tls read") ?? return Err(net_to_io(err))
+        got: engine_read(^tls, max_bytes, end_ns, "tls read") !! return Err(net_to_io(err))
         ^status: got.status
         if status > 0 -> return Ok(got.bytes)
         if status == C_PEER_CLOSE_NOTIFY {
@@ -1362,7 +1362,7 @@ priv read_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Time.Wa
         if status == 0 -> return Err(io_error(.Read, C_TRUNCATION))
         if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
-            status = await(^tls, status, end_ns, "tls read") ?? return Err(net_to_io(err))
+            status = await(^tls, status, end_ns, "tls read") !! return Err(net_to_io(err))
             if status == 0 -> skip
         }
         return Err(io_error(.Read, "TLS read failed: {mbedtls_text(status)}"))
@@ -1381,7 +1381,7 @@ priv read_into_locked: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, end_ns: Int
     }
     if tls.read_eof -> return Ok(0)
     loop {
-        ^status: engine_read_status(^tls, limit, end_ns, "tls read") ?? return Err(net_to_io(err))
+        ^status: engine_read_status(^tls, limit, end_ns, "tls read") !! return Err(net_to_io(err))
         if status > 0 {
             loop index in 0..<status -> buffer.push(tls.buffer[index])
             return Ok(status)
@@ -1394,7 +1394,7 @@ priv read_into_locked: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, end_ns: Int
         if status == 0 -> return Err(io_error(.Read, C_TRUNCATION))
         if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
-            status = await(^tls, status, end_ns, "tls read") ?? return Err(net_to_io(err))
+            status = await(^tls, status, end_ns, "tls read") !! return Err(net_to_io(err))
             if status == 0 -> skip
         }
         return Err(io_error(.Read, "TLS read failed: {mbedtls_text(status)}"))
@@ -1414,7 +1414,7 @@ priv read_into_each: fn(stream: TLSStream, buffer: ^[U8], limit: Int, wait: Dura
     }
     state: __state(stream) ?? return Err(io_error(.Read, "TLS stream is closed"))
     ^guard: state.guard_edit()
-    read_into_waiting(^guard.value, ^buffer, limit, wait)?
+    read_into_waiting(^guard.value, ^buffer, limit, wait)!
 }
 
 // read_into_each under the stream's lock.
@@ -1434,7 +1434,7 @@ priv read_into_waiting: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, wait: Dura
             .Ok(count) -> { status = count }
             .Err(e) -> status = engine_status(e)
         }
-        sent: flush_each(^tls, wait) ?? return Err(net_to_io(err))
+        sent: flush_each(^tls, wait) !! return Err(net_to_io(err))
         if status > 0 {
             loop index in 0..<status -> buffer.push(tls.buffer[index])
             return Ok(status)
@@ -1448,7 +1448,7 @@ priv read_into_waiting: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, wait: Dura
         if status == 0 -> return Err(io_error(.Read, C_TRUNCATION))
         if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
-            status = await_each(^tls, status, wait) ?? return Err(net_to_io(err))
+            status = await_each(^tls, status, wait) !! return Err(net_to_io(err))
             if status == 0 -> skip
         }
         return Err(io_error(.Read, "TLS read failed: {mbedtls_text(status)}"))
@@ -1461,7 +1461,7 @@ priv flush_each: fn(tls: ^TLSState, wait: Duration) -[Net]> Int NetError! {
     total: tls.ssl.bio.tx.len()
     ^at: 0
     loop at < total {
-        sent: tls.tcp.write_some(byte_range(tls.ssl.bio.tx, at, total), deadline: wait) ?? {
+        sent: tls.tcp.write_some(byte_range(tls.ssl.bio.tx, at, total), deadline: wait) !! {
             tls.ssl.bio.tx.clear()
             if timed_out(err) -> return Err(deadline_error("tls read"))
             if stopped(err) -> return Err(err)
@@ -1514,7 +1514,7 @@ priv read_text_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Ti
     ^bytes: [U8]{}
     loop {
         want: if bytes.len() < max_bytes -> max_bytes - bytes.len() else -> 1
-        more: read_locked(^tls, want, end_ns) ?? {
+        more: read_locked(^tls, want, end_ns) !! {
             unread(^tls, bytes)
             return Err(err)
         }
@@ -1527,7 +1527,7 @@ priv read_text_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Ti
         valid: utf8_valid(bytes)
         if valid > 0 || valid == bytes.len() {
             unread(^tls, byte_range(bytes, valid, bytes.len()))
-            return Ok(String.from_bytes(byte_range(bytes, 0, valid)) ?? "")
+            return Ok(String.from_bytes(byte_range(bytes, 0, valid)) !! "")
         }
         if !utf8_cut(bytes) {
             unread(^tls, bytes)
@@ -1603,18 +1603,18 @@ priv utf8_width: fn(bytes: [U8], at: Int) -> Int Never! {
 #Test("Seeding a TLS context wipes the seed it was given, after the generator took it") {
     ^seed: [U8]{}
     loop i in 0..<C_SEED_BYTES -> seed.push(U8{i + 1})
-    ^first: context_seeded(ssldefs.SSL_IS_CLIENT, seed) ?? panic("context: {err}")
+    ^first: context_seeded(ssldefs.SSL_IS_CLIENT, seed) !! panic("context: {err}")
     assert_eq(seed.len(), C_SEED_BYTES)
     assert(test_zero(seed))
     // The same seed again gives the same stream; the zeroed one another.
     ^again: [U8]{}
     loop i in 0..<C_SEED_BYTES -> again.push(U8{i + 1})
-    ^second: context_seeded(ssldefs.SSL_IS_CLIENT, again) ?? panic("context: {err}")
-    ^zeroed: context_seeded(ssldefs.SSL_IS_CLIENT, seed) ?? panic("context: {err}")
+    ^second: context_seeded(ssldefs.SSL_IS_CLIENT, again) !! panic("context: {err}")
+    ^zeroed: context_seeded(ssldefs.SSL_IS_CLIENT, seed) !! panic("context: {err}")
     ^none: drbg.NoEntropy{}
-    drawn: drbg.hmac_drbg_random(first.rng, none, 16) ?? panic("{err:Debug}")
-    assert_eq(drawn, drbg.hmac_drbg_random(second.rng, none, 16) ?? panic("{err:Debug}"))
-    assert(drawn != (drbg.hmac_drbg_random(zeroed.rng, none, 16) ?? panic("{err:Debug}")))
+    drawn: drbg.hmac_drbg_random(first.rng, none, 16) !! panic("{err:Debug}")
+    assert_eq(drawn, drbg.hmac_drbg_random(second.rng, none, 16) !! panic("{err:Debug}"))
+    assert(drawn != (drbg.hmac_drbg_random(zeroed.rng, none, 16) !! panic("{err:Debug}")))
 }
 
 // Moves what one engine queued for the network to the other's input, so a
@@ -1659,21 +1659,21 @@ priv test_released: fn(tls: TLSState) -> Bool Never! {
 }
 
 #Test("A finished TLS 1.2 or 1.3 handshake keeps none of its secrets, and close and release free the engine and wipe the plaintext") {
-    cert: String.from_bytes(core.files.read_bytes("Tests/Fixtures/TLS/localhost.cert.pem") ?? panic("{err}")) ?? ""
-    key: String.from_bytes(core.files.read_bytes("Tests/Fixtures/TLS/localhost.key.pem") ?? panic("{err}")) ?? ""
+    cert: String.from_bytes(core.files.read_bytes("Tests/Fixtures/TLS/localhost.cert.pem") !! panic("{err}")) !! ""
+    key: String.from_bytes(core.files.read_bytes("Tests/Fixtures/TLS/localhost.key.pem") !! panic("{err}")) !! ""
     versions: [Int]{ssldefs.SSL_VERSION_TLS1_2, ssldefs.SSL_VERSION_TLS1_3}
     loop version in versions {
-        ^listener: net.tcp_listen("127.0.0.1:0") ?? panic("listen: {err}")
-        addr: net.listener_local_socket_addr(listener) ?? panic("listen address: {err}")
-        ^client_tcp: net.tcp_connect_addr(addr) ?? panic("connect: {err}")
-        ^server_tcp: net.tcp_accept(listener) ?? panic("accept: {err}")
-        ^client_context: context_new(ssldefs.SSL_IS_CLIENT) ?? panic("client context: {err}")
+        ^listener: net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
+        addr: net.listener_local_socket_addr(listener) !! panic("listen address: {err}")
+        ^client_tcp: net.tcp_connect_addr(addr) !! panic("connect: {err}")
+        ^server_tcp: net.tcp_accept(listener) !! panic("accept: {err}")
+        ^client_context: context_new(ssldefs.SSL_IS_CLIENT) !! panic("client context: {err}")
         client_context.conf.authmode = ssldefs.SSL_VERIFY_NONE
         client_context.conf.max_tls_version = version
-        ^server_context: server_tls_context(cert, key) ?? panic("server context: {err}")
+        ^server_context: server_tls_context(cert, key) !! panic("server context: {err}")
         server_context.conf.authmode = ssldefs.SSL_VERIFY_NONE
-        ^client: open(client_context, client_tcp, "") ?? panic("client: {ssl_text(err)}")
-        ^server: open(server_context, server_tcp, "") ?? panic("server: {ssl_text(err)}")
+        ^client: open(client_context, client_tcp, "") !! panic("client: {ssl_text(err)}")
+        ^server: open(server_context, server_tcp, "") !! panic("server: {ssl_text(err)}")
         ^rounds: 0
         loop client.ssl.state != ssldefs.SSL_HANDSHAKE_OVER || server.ssl.state != ssldefs.SSL_HANDSHAKE_OVER {
             rounds += 1
@@ -1703,7 +1703,7 @@ priv test_released: fn(tls: TLSState) -> Bool Never! {
         // finish: close_notify goes out, then the engine is freed and the
         // plaintext wiped.
         ^stream: TLSStream{state: Val(Shared{server})}
-        _: stream.finish() ?? panic("finish: {err}")
+        _: stream.finish() !! panic("finish: {err}")
         state: __state(stream) ?? panic("the closed stream lost its state")
         ^guard: state.guard_edit()
         assert(test_released(guard.value))
@@ -1713,20 +1713,20 @@ priv test_released: fn(tls: TLSState) -> Bool Never! {
 }
 
 #Test("A refused TLS handshake frees the engine and wipes the buffers on both ends") {
-    cert: String.from_bytes(core.files.read_bytes("Tests/Fixtures/TLS/localhost.cert.pem") ?? panic("{err}")) ?? ""
-    key: String.from_bytes(core.files.read_bytes("Tests/Fixtures/TLS/localhost.key.pem") ?? panic("{err}")) ?? ""
-    ^listener: net.tcp_listen("127.0.0.1:0") ?? panic("listen: {err}")
-    addr: net.listener_local_socket_addr(listener) ?? panic("listen address: {err}")
-    ^client_tcp: net.tcp_connect_addr(addr) ?? panic("connect: {err}")
-    ^server_tcp: net.tcp_accept(listener) ?? panic("accept: {err}")
-    ^client_context: context_new(ssldefs.SSL_IS_CLIENT) ?? panic("client context: {err}")
+    cert: String.from_bytes(core.files.read_bytes("Tests/Fixtures/TLS/localhost.cert.pem") !! panic("{err}")) !! ""
+    key: String.from_bytes(core.files.read_bytes("Tests/Fixtures/TLS/localhost.key.pem") !! panic("{err}")) !! ""
+    ^listener: net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
+    addr: net.listener_local_socket_addr(listener) !! panic("listen address: {err}")
+    ^client_tcp: net.tcp_connect_addr(addr) !! panic("connect: {err}")
+    ^server_tcp: net.tcp_accept(listener) !! panic("accept: {err}")
+    ^client_context: context_new(ssldefs.SSL_IS_CLIENT) !! panic("client context: {err}")
     client_context.conf.authmode = ssldefs.SSL_VERIFY_NONE
     client_context.conf.max_tls_version = ssldefs.SSL_VERSION_TLS1_2
-    ^server_context: server_tls_context(cert, key) ?? panic("server context: {err}")
+    ^server_context: server_tls_context(cert, key) !! panic("server context: {err}")
     server_context.conf.authmode = ssldefs.SSL_VERIFY_NONE
     server_context.conf.min_tls_version = ssldefs.SSL_VERSION_TLS1_3
-    ^client: open(client_context, client_tcp, "") ?? panic("client: {ssl_text(err)}")
-    ^server: open(server_context, server_tcp, "") ?? panic("server: {ssl_text(err)}")
+    ^client: open(client_context, client_tcp, "") !! panic("client: {ssl_text(err)}")
+    ^server: open(server_context, server_tcp, "") !! panic("server: {ssl_text(err)}")
     // The TLS 1.2-only ClientHello reaches the TLS 1.3-only server in memory;
     // the server refuses it, and its alert reaches the client over the socket.
     assert_eq(test_step(client), C_WANT_READ)
@@ -1750,7 +1750,7 @@ priv fill_pending: fn(tls: ^TLSState, operation: IOOperation, end_ns: Int, reada
     if tls.pending.len() > 0 || tls.read_eof -> return Ok(true)
     ^socket: readable
     loop {
-        got: engine_read(^tls, C_RECORD_BYTES, end_ns, "tls ready") ?? return Err(net_to_io(err))
+        got: engine_read(^tls, C_RECORD_BYTES, end_ns, "tls ready") !! return Err(net_to_io(err))
         ^status: got.status
         if status > 0 {
             tls.pending = got.bytes
@@ -1777,7 +1777,7 @@ priv write_all: fn(tls: ^TLSState, bytes: [U8], end_ns: Int) -[Net, Time.Wait]> 
     ^offset: 0
     loop offset < bytes.len() {
         size: if bytes.len() - offset > C_RECORD_BYTES -> C_RECORD_BYTES else -> bytes.len() - offset
-        count: if offset == 0 && size == bytes.len() -> write_chunk(^tls, bytes, end_ns) ?? return Err(err) else -> write_chunk(^tls, byte_range(bytes, offset, offset + size), end_ns) ?? return Err(err)
+        count: if offset == 0 && size == bytes.len() -> write_chunk(^tls, bytes, end_ns) !! return Err(err) else -> write_chunk(^tls, byte_range(bytes, offset, offset + size), end_ns) !! return Err(err)
         if count == 0 {
             return Err(IOError.Other(io_context(.Write, "tls write all failed: zero bytes written")))
         }
@@ -1795,12 +1795,12 @@ priv write_chunk: fn(tls: ^TLSState, chunk: [U8], end_ns: Int) -[Net, Time.Wait]
             .Ok(count) -> { status = count }
             .Err(e) -> status = engine_status(e)
         }
-        sent: flush(^tls, end_ns, "tls write") ?? return Err(net_to_io(err))
+        sent: flush(^tls, end_ns, "tls write") !! return Err(net_to_io(err))
         status = settle(status, sent)
         if status >= 0 -> return Ok(status)
         if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
-            status = await(^tls, status, end_ns, "tls write") ?? return Err(net_to_io(err))
+            status = await(^tls, status, end_ns, "tls write") !! return Err(net_to_io(err))
             if status == 0 -> skip
         }
         return Err(io_error(.Write, "TLS write failed: {mbedtls_text(status)}"))
@@ -1812,11 +1812,11 @@ priv send_close_notify: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net
     loop {
         ^status: 0
         if sslmsg.ssl_close_notify(^tls.ssl, ^tls.rng) == .Err(e) -> status = engine_status(e)
-        sent: flush(^tls, end_ns, operation) ?? return Err(net_to_io(err))
+        sent: flush(^tls, end_ns, operation) !! return Err(net_to_io(err))
         status = settle(status, sent)
         if status == 0 -> break
         if status == C_WANT_READ || status == C_WANT_WRITE {
-            status = await(^tls, status, end_ns, operation) ?? return Err(net_to_io(err))
+            status = await(^tls, status, end_ns, operation) !! return Err(net_to_io(err))
             if status == 0 -> skip
         }
         return Err(io_error(.Close, "TLS close-notify flush failed: {mbedtls_text(status)}"))
@@ -2016,7 +2016,7 @@ priv __hex: fn(value: Int, width: Int) -> String Never! {
         at -= 1
         out.push(digits[at])
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // ---- verified peer identity ---------------------------------------------------
@@ -2042,7 +2042,7 @@ priv verified_peer_identity: fn(ssl: ssldefs.SSLContext, server_name: String) ->
     suite: ssltls.ssl_get_ciphersuite(ssl) ?? ""
     if suite == "" -> return Err(fail("TLS verified peer did not expose a negotiated cipher suite"))
     version: ssl.tls_version
-    tls_version: TLSVersion.from_int(version) ?? return Err(fail("TLS verified peer negotiated unsupported protocol version: {version}"))
+    tls_version: TLSVersion.from_int(version) !! return Err(fail("TLS verified peer negotiated unsupported protocol version: {version}"))
     leaf: chain[0].copy()
     Ok(TLSPeerIdentity{verified_server_name: server_name.copy(), leaf: leaf, certificate_chain: chain, cipher_suite: suite_name(suite), tls_version: tls_version})
 }
@@ -2053,7 +2053,7 @@ priv certificate: fn(crt: x509crt.X509Crt) -> TLSCertificate Never! {
     loop san in crt.subject_alt_names {
         if x509crt.x509_crt_san_type(san) != x509.X509_SAN_DNS_NAME -> skip
         bytes: x509crt.x509_crt_san_bytes(crt, san)
-        dns_names.push(String.from_bytes(bytes) ?? escaped(bytes))
+        dns_names.push(String.from_bytes(bytes) !! escaped(bytes))
     }
     TLSCertificate{
         der: crt.raw.copy(),
@@ -2082,7 +2082,7 @@ priv name_text: fn(names: [asn1.NamedData]) -> String Never! {
         // stay as escaped source bytes: audit text is lossless and cannot
         // fail an already-verified handshake.
         ^text: escaped(name.val)
-        if name.val_tag == 12 -> text = String.from_bytes(name.val) ?? text
+        if name.val_tag == 12 -> text = String.from_bytes(name.val) !! text
         parts.push("{name_label(name.oid)}={text}")
     }
     parts.join(",")
@@ -2116,7 +2116,7 @@ priv escaped: fn(bytes: [U8]) -> String Never! {
             }
         }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }
 
 // An x509 time to Unix milliseconds (days_from_civil).
@@ -2132,9 +2132,9 @@ priv unix_ms: fn(time: x509.X509Time) -> Int Never! {
 }
 
 #Test("Peer identity fields come from the parsed X509Crt, so a dNSName x509 keeps but that is not UTF-8 still reports") {
-    pem: core.files.read_bytes("Tests/Fixtures/TLS/custom-root.server.cert.pem") ?? panic("{err}")
+    pem: core.files.read_bytes("Tests/Fixtures/TLS/custom-root.server.cert.pem") !! panic("{err}")
     ^chain: [x509crt.X509Crt]{}
-    _: x509crt.x509_crt_parse(chain, pem) ?? panic("{err:Debug}")
+    _: x509crt.x509_crt_parse(chain, pem) !! panic("{err:Debug}")
     leaf: certificate(chain[0])
     assert_eq(leaf.subject, "CN=localhost")
     assert_eq(leaf.issuer, "CN=Jet-Test-CA")
@@ -2149,7 +2149,7 @@ priv unix_ms: fn(time: x509.X509Time) -> Int Never! {
         if x509crt.x509_crt_san_type(san) == x509.X509_SAN_DNS_NAME -> der[san.p] = U8{255}
     }
     ^odd: [x509crt.X509Crt]{}
-    x509crt.x509_crt_parse_der(odd, der) ?? panic("{err:Debug}")
+    x509crt.x509_crt_parse_der(odd, der) !! panic("{err:Debug}")
     assert_eq(certificate(odd[0]).dns_names, [String]{"\\xffocalhost"})
     assert_eq(certificate(odd[0]).spki_sha256, leaf.spki_sha256)
 }
@@ -2175,8 +2175,8 @@ priv prove_net_record: fn(tape: [U8]) Never! {
 priv prove_net_take: fn(request: [U8]) -> [U8] Never! { net_rt.tls_prove_take(request) ?? [U8]{} }
 
 #Test("A TLS operation's deadline counts from when the operation reads the clock, not from a reading the build kept") {
-    first: deadline_end(Duration{ns: 0}, "tls read") ?? panic("{err}")
+    first: deadline_end(Duration{ns: 0}, "tls read") !! panic("{err}")
     rt.sleep_ns(5000000)
-    second: deadline_end(Duration{ns: 0}, "tls read") ?? panic("{err}")
+    second: deadline_end(Duration{ns: 0}, "tls read") !! panic("{err}")
     assert(second - first >= 5000000)
 }

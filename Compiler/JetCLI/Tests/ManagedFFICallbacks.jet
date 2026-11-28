@@ -31,33 +31,33 @@ use {
 }
 
 managed_cb_root: fn() -> String {
-    if jet_cli_toolchain_root(cb_files.cwd() ?? ".") == {
+    if jet_cli_toolchain_root(cb_files.cwd() !! ".") == {
         .Found(found) -> found
         .Missing(what, fix) -> panic("{what}; {fix}")
     }
 }
 
 managed_cb_copy_dir: fn(src: String, dst: String) {
-    cb_files.create_dir_all(dst) ?? panic("mkdir {dst}: {err}")
-    entries: cb_files.list_dir(src) ?? panic("list {src}: {err}")
+    cb_files.create_dir_all(dst) !! panic("mkdir {dst}: {err}")
+    entries: cb_files.list_dir(src) !! panic("list {src}: {err}")
     loop entry in entries {
         if entry.name == ".jet" -> skip
         from: "{src}/{entry.name}"
         to: "{dst}/{entry.name}"
         if entry.is_dir -> managed_cb_copy_dir(from, to) else {
-            cb_files.copy(from, to) ?? panic("copy {entry.name}: {err}")
+            cb_files.copy(from, to) !! panic("copy {entry.name}: {err}")
         }
     }
 }
 
 managed_cb_check_file: fn(path: String) -> {exit_code: Int, stdout: String, stderr: String} {
-    source: cb_files.read(path) ?? panic("read {path}: {err}")
-    out: jet_cli_compile_check(path, source, false, false, None, true, false, false, [BuildSettingOverride]{}, "", false, None, false)?
+    source: cb_files.read(path) !! panic("read {path}: {err}")
+    out: jet_cli_compile_check(path, source, false, false, None, true, false, false, [BuildSettingOverride]{}, "", false, None, false)!
     {exit_code: out.exit_code, stdout: out.stdout, stderr: out.stderr}
 }
 
 managed_cb_verify_tiers: fn(entry: String, require_hooks: Bool) {
-    compiled: jet_cli_compile_executable_file(entry, None, false, None, build_options_stock("build"), None)?
+    compiled: jet_cli_compile_executable_file(entry, None, false, None, build_options_stock("build"), None)!
     if compiled.move() == {
         .Refused(refusal) -> { panic("compile refused: {refusal.stderr}") }
         .Checked(result, inputs, _) -> {
@@ -114,27 +114,27 @@ managed_cb_verify_tiers: fn(entry: String, require_hooks: Bool) {
 
 #Test("managed_ffi_callbacks_e2e: Examples/Interop/FFI/Callbacks binds, checks, lowers, and emits x64 cleanly") {
     root: managed_cb_root()
-    tmp: cb_files.temp_dir("jet_managed_ffi_cb") ?? panic("temp_dir: {err}")
+    tmp: cb_files.temp_dir("jet_managed_ffi_cb") !! panic("temp_dir: {err}")
     work: "{tmp.path}/Callbacks"
     managed_cb_copy_dir("{root}/Examples/Interop/FFI/Callbacks", work)
     ^discovery: WorkspaceDeclarationCache.new()
 
-    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/Native/Callbacks.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, ^discovery))?
+    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/Native/Callbacks.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, ^discovery))!
     assert(bind_out.exit_code == 0, "bind failed: {bind_out.stderr}")
 
-    check_out: managed_cb_check_file("{work}/run.jet")?
+    check_out: managed_cb_check_file("{work}/run.jet")!
     assert(check_out.exit_code == 0, "check failed: stdout={check_out.stdout} stderr={check_out.stderr}")
 
-    managed_cb_verify_tiers("{work}/run.jet", true)?
+    managed_cb_verify_tiers("{work}/run.jet", true)!
 }
 
 #Test("managed_ffi_callbacks_reuse_refused: consuming unsubscribe refuses reuse of FfiCallbackRegistration") {
     root: managed_cb_root()
-    tmp: cb_files.temp_dir("jet_managed_ffi_cb_reuse") ?? panic("temp_dir: {err}")
+    tmp: cb_files.temp_dir("jet_managed_ffi_cb_reuse") !! panic("temp_dir: {err}")
     work: "{tmp.path}/Callbacks"
     managed_cb_copy_dir("{root}/Examples/Interop/FFI/Callbacks", work)
     ^discovery: WorkspaceDeclarationCache.new()
-    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/Native/Callbacks.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, ^discovery))?
+    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/Native/Callbacks.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, ^discovery))!
     assert(bind_out.exit_code == 0, "bind failed: {bind_out.stderr}")
 
     bad_src: [String]{
@@ -142,29 +142,29 @@ managed_cb_verify_tiers: fn(entry: String, require_hooks: Bool) {
         "run: fn() {{",
         "    sub: source.on_data(fn(event) {{ event.stop() }})",
         "    first: source.unsubscribe(sub)",
-        "    _: (first.join() ?? panic(\"a\")) ?? panic(\"b\")",
+        "    _: (first.join() !! panic(\"a\")) !! panic(\"b\")",
         "    second: source.unsubscribe(sub)",
-        "    _: (second.join() ?? panic(\"c\")) ?? panic(\"d\")",
+        "    _: (second.join() !! panic(\"c\")) !! panic(\"d\")",
         "}}",
     }.join("\n")
-    cb_files.write("{work}/bad.jet", bad_src) ?? panic("write bad.jet: {err}")
-    check_out: managed_cb_check_file("{work}/bad.jet")?
+    cb_files.write("{work}/bad.jet", bad_src) !! panic("write bad.jet: {err}")
+    check_out: managed_cb_check_file("{work}/bad.jet")!
     assert(check_out.exit_code != 0, "second unsubscribe(sub) must fail typecheck")
     assert(check_out.stderr.contains("Jet.UseAfterMove"), "expected Jet.UseAfterMove, got: {check_out.stderr}")
 }
 
 #Test("managed_ffi_callbacks_lifecycle_fixture: ManagedAsyncCallbackLifecycle binds, checks, lowers, and emits x64 across O0/O1/O2") {
     root: managed_cb_root()
-    tmp: cb_files.temp_dir("jet_managed_ffi_cb_life") ?? panic("temp_dir: {err}")
+    tmp: cb_files.temp_dir("jet_managed_ffi_cb_life") !! panic("temp_dir: {err}")
     work: "{tmp.path}/Lifecycle"
     managed_cb_copy_dir("{root}/Tests/Cases/FFICallbacksTasks/ManagedAsyncCallbackLifecycle.fixture", work)
     ^discovery: WorkspaceDeclarationCache.new()
 
-    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/c/source.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, ^discovery))?
+    bind_out: jet_cli_execute(jet_cli_front([String]{"inspect", "bind", "{work}/c/source.h", "--pkg", "source", "-o", "{work}/.jet/bindings/c/source.jet"}, ^discovery))!
     assert(bind_out.exit_code == 0, "bind failed: {bind_out.stderr}")
 
-    check_out: managed_cb_check_file("{work}/main.jet")?
+    check_out: managed_cb_check_file("{work}/main.jet")!
     assert(check_out.exit_code == 0, "check failed: stdout={check_out.stdout} stderr={check_out.stderr}")
 
-    managed_cb_verify_tiers("{work}/main.jet", false)?
+    managed_cb_verify_tiers("{work}/main.jet", false)!
 }

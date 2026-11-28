@@ -87,7 +87,7 @@ ReceiptRecord: struct {
         loop recorded in self.modules {
             if !revisions.contains(recorded.digest) -> revisions.push(recorded.digest)
         }
-        diagnostics: store_encode_diagnostics(self.diagnostics, revisions)?
+        diagnostics: store_encode_diagnostics(self.diagnostics, revisions)!
         ^facts: [RecordValue]{}
         loop fact in self.facts {
             facts.push(
@@ -126,14 +126,14 @@ ReceiptRecord: struct {
         reader: opened.reader ?? return Err(store_diagnostic_error(opened.problem ?? "receipt is not a record"))
         decoded_header: record_element(reader, STORE_RECEIPT_SECTION_HEADER, 0)
         header: decoded_header.value ?? return Err(store_diagnostic_error(decoded_header.problem ?? "receipt header is missing"))
-        verb: store_receipt_text(header, "verb")?
-        closure: store_receipt_text(header, "closure")?
-        modules: store_receipt_decode_inputs(store_receipt_elements(reader, STORE_RECEIPT_SECTION_MODULES)?)?
-        inputs: store_receipt_decode_inputs(store_receipt_elements(reader, STORE_RECEIPT_SECTION_INPUTS)?)?
-        diagnostics: store_decode_diagnostics(store_receipt_elements(reader, STORE_RECEIPT_SECTION_ORIGINS)?, store_receipt_elements(reader, STORE_RECEIPT_SECTION_DIAGNOSTICS)?, source_for_revision)?
+        verb: store_receipt_text(header, "verb")!
+        closure: store_receipt_text(header, "closure")!
+        modules: store_receipt_decode_inputs(store_receipt_elements(reader, STORE_RECEIPT_SECTION_MODULES)!)!
+        inputs: store_receipt_decode_inputs(store_receipt_elements(reader, STORE_RECEIPT_SECTION_INPUTS)!)!
+        diagnostics: store_decode_diagnostics(store_receipt_elements(reader, STORE_RECEIPT_SECTION_ORIGINS)!, store_receipt_elements(reader, STORE_RECEIPT_SECTION_DIAGNOSTICS)!, source_for_revision)!
         ^facts: [ReceiptFact]{}
-        loop fact in store_receipt_elements(reader, STORE_RECEIPT_SECTION_FACTS)? {
-            facts.push(ReceiptFact{name: store_receipt_text(fact, "name")?, value: store_receipt_text(fact, "value")?})
+        loop fact in store_receipt_elements(reader, STORE_RECEIPT_SECTION_FACTS)! {
+            facts.push(ReceiptFact{name: store_receipt_text(fact, "name")!, value: store_receipt_text(fact, "value")!})
         }
         Ok(ReceiptRecord{schema: STORE_RECEIPT_SCHEMA, verb: verb, closure: closure, modules: modules, inputs: inputs, diagnostics: diagnostics, facts: store_receipt_sorted_facts(facts)})
     }
@@ -186,7 +186,7 @@ store_receipt_text: fn(value: RecordValue, name: String) -> String StoreDiagnost
 store_receipt_decode_inputs: fn(values: [RecordValue]) -> [ReceiptInput] StoreDiagnosticRecordError! {
     ^inputs: [ReceiptInput]{}
     loop value in values {
-        inputs.push(ReceiptInput{path: store_receipt_text(value, "path")?, digest: store_receipt_text(value, "digest")?})
+        inputs.push(ReceiptInput{path: store_receipt_text(value, "path")!, digest: store_receipt_text(value, "digest")!})
     }
     Ok(inputs)
 }
@@ -205,9 +205,9 @@ impl ArtifactStore {
     // Publish the typed record for `closure` and point the closure at it. The
     // record blob is immutable; only the per-closure pointer moves.
     publish_receipt: fn(self, workspace_root: String, record: ReceiptRecord) -[FS, Env, Exec, Time, Rand]> ArtifactStoreError! {
-        payload: record.to_bytes() ?? return Err(ArtifactStoreError.Config("receipt is not recordable: {err.message}"))
-        object: self.publish_blob(payload)?
-        store_project_write_atomic(store_receipt_pointer_path(workspace_root, record.closure), object.text().bytes())?
+        payload: record.to_bytes() !! return Err(ArtifactStoreError.Config("receipt is not recordable: {err.message}"))
+        object: self.publish_blob(payload)!
+        store_project_write_atomic(store_receipt_pointer_path(workspace_root, record.closure), object.text().bytes())!
     }
 
     // Load the newest record for `closure`. A missing pointer or blob is a
@@ -222,7 +222,7 @@ impl ArtifactStore {
                 return Ok(None)
             }
         }
-        bytes: self.get_blob(object) ?? return Ok(None)
+        bytes: self.get_blob(object) !! return Ok(None)
         if ReceiptRecord.from_bytes(bytes, source_for_revision) == .Ok(record) {
             if record.closure == closure -> return Ok(Val(record))
         }

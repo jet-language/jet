@@ -60,7 +60,7 @@ ProvenRow: struct {
 phase_sources: fn() -[Exec, IO, Time.Wait]> [String] RatchetError! {
     ^argv: [String]{"git", "ls-files", "--"}
     loop phase in PHASES -> argv.push("Compiler/{phase}/Source")
-    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() ?? return Err(RatchetError{message: "cannot run git ls-files: {err}"})
+    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return Err(RatchetError{message: "cannot run git ls-files: {err}"})
     if receipt.code != 0 {
         return Err(RatchetError{message: "git ls-files failed ({receipt.code}): {receipt.errors}"})
     }
@@ -177,7 +177,7 @@ stop_message: fn(line: [U8], open: Int) -> String Never! {
         escaped = !escaped && byte == (U8{92})
         message.push(byte)
     }
-    String.from_bytes(message) ?? ""
+    String.from_bytes(message) !! ""
 }
 
 // The message of each process-stopping call on one line, in order: `code` is
@@ -203,7 +203,7 @@ line_stops: fn(code: [U8], line: [U8]) -> [String] Never! {
 // line `}`).
 stop_messages: fn(source: String) -> [String] Never! {
     lines: source.split("\n").to_list()
-    codes: (String.from_bytes(code_bytes(source)) ?? "").split("\n").to_list()
+    codes: (String.from_bytes(code_bytes(source)) !! "").split("\n").to_list()
     ^messages: [String]{}
     ^in_test: false
     loop index in 0..<lines.len() {
@@ -224,8 +224,8 @@ stop_messages: fn(source: String) -> [String] Never! {
 // Each phase file's stop messages, for the files that have any.
 live_stops: fn() -[Exec, FS, IO, Time.Wait]> [String:[String]] RatchetError! {
     ^stops: [String:[String]]{}
-    loop path in phase_sources() ?? return Err(err) {
-        source: files.read(path) ?? return Err(RatchetError{message: "cannot read {path}: {err}"})
+    loop path in phase_sources() !! return Err(err) {
+        source: files.read(path) !! return Err(RatchetError{message: "cannot read {path}: {err}"})
         messages: stop_messages(source)
         if messages.len() > 0 -> stops[path] = messages
     }
@@ -238,7 +238,7 @@ parse_baseline: fn(text: String) -> [String:Int] RatchetError! {
     loop line in text.split("\n") {
         if line.trim() == "" -> skip
         cells: line.partition("\t")
-        count: Int.parse(cells.tail) ?? return Err(RatchetError{message: "{BASELINE}: unparsed line `{line}`"})
+        count: Int.parse(cells.tail) !! return Err(RatchetError{message: "{BASELINE}: unparsed line `{line}`"})
         rows[cells.head] = count
     }
     Ok(rows)
@@ -371,31 +371,31 @@ under_rows: fn(counts: [String:Int], baseline: [String:Int]) -> [String] Never! 
 }
 
 panic_ratchet_main: fn(write: Bool) -[Exec, FS, IO, Time.Wait]> Int RatchetError! {
-    stops: live_stops() ?? return Err(err)
+    stops: live_stops() !! return Err(err)
     ^problems: [String]{}
     ^proven: [ProvenRow]{}
     if files.is_file(PROVEN) {
-        text: files.read(PROVEN) ?? return Err(RatchetError{message: "cannot read {PROVEN}: {err}"})
+        text: files.read(PROVEN) !! return Err(RatchetError{message: "cannot read {PROVEN}: {err}"})
         proven = parse_proven(text, ^problems)
     }
     ^cited: [String:String]{}
     loop row in proven {
         file: row.citation.partition(":").head
         if file == "" || cited.get(file) != None || !files.is_file(file) -> skip
-        cited[file] = files.read(file) ?? return Err(RatchetError{message: "cannot read {file}: {err}"})
+        cited[file] = files.read(file) !! return Err(RatchetError{message: "cannot read {file}: {err}"})
     }
     problems.extend(proven_problems(proven, stops, cited))
     counts: unproven_counts(stops, proven)
     seeded: files.is_file(BASELINE)
     ^baseline: [String:Int]{}
     if seeded {
-        text: files.read(BASELINE) ?? return Err(RatchetError{message: "cannot read {BASELINE}: {err}"})
-        baseline = parse_baseline(text) ?? return Err(err)
+        text: files.read(BASELINE) !! return Err(RatchetError{message: "cannot read {BASELINE}: {err}"})
+        baseline = parse_baseline(text) !! return Err(err)
     }
     over: if seeded || !write -> over_rows(counts, baseline) else -> [String]{}
     ^under: [String]{}
     if write && over.len() == 0 && problems.len() == 0 {
-        files.write(BASELINE, render_baseline(counts)) ?? return Err(RatchetError{message: "cannot write {BASELINE}: {err}"})
+        files.write(BASELINE, render_baseline(counts)) !! return Err(RatchetError{message: "cannot write {BASELINE}: {err}"})
     } else { under = under_rows(counts, baseline) }
     if over.len() == 0 && under.len() == 0 && problems.len() == 0 {
         ^total: 0
@@ -416,7 +416,7 @@ run: fn() {
     if args.len() > 0 && !write {
         process.fail(64, "usage: jet Tools/Agent/PanicRatchet.jet [--write]")
     }
-    code: panic_ratchet_main(write) ?? process.fail(1, err.message)
+    code: panic_ratchet_main(write) !! process.fail(1, err.message)
     if code != 0 -> process.exit(code)
 }
 
@@ -444,7 +444,7 @@ run: fn() {
 }
 
 #Test("the baseline only falls") {
-    baseline: parse_baseline("Compiler/JetSema/Source/A.jet\t2\n") ?? panic("parse: {err.message}")
+    baseline: parse_baseline("Compiler/JetSema/Source/A.jet\t2\n") !! panic("parse: {err.message}")
     assert_eq(render_baseline(baseline), "Compiler/JetSema/Source/A.jet\t2\n")
     ^live: [String:Int]{}
     live["Compiler/JetSema/Source/A.jet"] = 3
@@ -452,7 +452,7 @@ run: fn() {
     assert_eq(over_rows(live, baseline).len(), 2)
     live["Compiler/JetSema/Source/A.jet"] = 1
     assert_eq(under_rows(live, baseline).len(), 1)
-    unparsed: parse_baseline("A.jet\tmany\n") ?? [String:Int]{}
+    unparsed: parse_baseline("A.jet\tmany\n") !! [String:Int]{}
     assert_eq(unparsed.len(), 0)
 }
 

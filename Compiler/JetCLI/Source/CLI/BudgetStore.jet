@@ -46,21 +46,21 @@ JetCLIBudgetUpdatePlan: struct {
 
 // The update plan over the verified report `report`; nothing is written.
 jet_cli_budget_plan_update: fn(root: String, baseline: String, report: CanonicalJSON, report_id: String, kind: JetCLIBudgetUpdateKind, accepted_at: String) -> JetCLIBudgetUpdatePlan JetCLIBudgetFailure! {
-    jet_cli_budget_store_kind(kind) ?? return Err(err)
-    _: jet_cli_budget_store_seconds(accepted_at) ?? return Err(err)
-    measurements: jet_cli_budget_store_measurements(report) ?? return Err(err)
-    jet_cli_budget_store_evidence_check(measurements, kind) ?? return Err(err)
-    current: jet_cli_budget_store_read_manifest(root, baseline) ?? return Err(err)
+    jet_cli_budget_store_kind(kind) !! return Err(err)
+    _: jet_cli_budget_store_seconds(accepted_at) !! return Err(err)
+    measurements: jet_cli_budget_store_measurements(report) !! return Err(err)
+    jet_cli_budget_store_evidence_check(measurements, kind) !! return Err(err)
+    current: jet_cli_budget_store_read_manifest(root, baseline) !! return Err(err)
     absent: current == .Null
     if absent && !jet_cli_budget_store_is_bootstrap(kind) {
         return Err(jet_cli_budget_failure("baseline is absent; bootstrap with an explicit reason"))
     }
-    jet_cli_budget_store_eligible(root, baseline, report, measurements, kind, current, accepted_at) ?? return Err(err)
+    jet_cli_budget_store_eligible(root, baseline, report, measurements, kind, current, accepted_at) !! return Err(err)
     ^prior_manifest: String?{None}
     ^prior_head: String?{None}
     if !absent {
-        prior_manifest = Val(jet_cli_budget_store_text(current, "manifest_id", "manifest_id") ?? return Err(err))
-        prior_head = Val(jet_cli_budget_store_head(current) ?? return Err(err))
+        prior_manifest = Val(jet_cli_budget_store_text(current, "manifest_id", "manifest_id") !! return Err(err))
+        prior_head = Val(jet_cli_budget_store_head(current) !! return Err(err))
     }
     // copy: the caller keeps its kind.
     Ok(JetCLIBudgetUpdatePlan{baseline: baseline, report_id: report_id, prior_manifest_id: prior_manifest, prior_head_report_id: prior_head, accepted_at: accepted_at, kind: kind.copy()})
@@ -70,30 +70,30 @@ jet_cli_budget_plan_update: fn(root: String, baseline: String, report: Canonical
 // the planned one; the report object is published immutably, then the next
 // manifest replaces the current one atomically.
 jet_cli_budget_apply_update: fn(root: String, plan: JetCLIBudgetUpdatePlan, report: CanonicalJSON, bytes: [U8]) JetCLIBudgetFailure! {
-    jet_cli_budget_store_kind(plan.kind) ?? return Err(err)
-    _: jet_cli_budget_store_seconds(plan.accepted_at) ?? return Err(err)
-    _: JetCLIRootedDirectory.open(root, [String]{".jet", "perf", "baselines"}, true) ?? return Err(jet_cli_budget_failure(err.message))
-    locks: JetCLIRootedDirectory.open(root, [String]{".jet", "perf", "baselines", "locks"}, true) ?? return Err(jet_cli_budget_failure(err.message))
+    jet_cli_budget_store_kind(plan.kind) !! return Err(err)
+    _: jet_cli_budget_store_seconds(plan.accepted_at) !! return Err(err)
+    _: JetCLIRootedDirectory.open(root, [String]{".jet", "perf", "baselines"}, true) !! return Err(jet_cli_budget_failure(err.message))
+    locks: JetCLIRootedDirectory.open(root, [String]{".jet", "perf", "baselines", "locks"}, true) !! return Err(jet_cli_budget_failure(err.message))
     // One lock over the whole store serializes every baseline's update.
-    _owner: locks.lock("budget baseline") ?? return Err(jet_cli_budget_failure(err.message))
-    current: jet_cli_budget_store_read_manifest(root, plan.baseline) ?? return Err(err)
+    _owner: locks.lock("budget baseline") !! return Err(jet_cli_budget_failure(err.message))
+    current: jet_cli_budget_store_read_manifest(root, plan.baseline) !! return Err(err)
     ^manifest_id: String?{None}
     ^head: String?{None}
     if current != .Null {
-        manifest_id = Val(jet_cli_budget_store_text(current, "manifest_id", "manifest_id") ?? return Err(err))
-        head = Val(jet_cli_budget_store_head(current) ?? return Err(err))
+        manifest_id = Val(jet_cli_budget_store_text(current, "manifest_id", "manifest_id") !! return Err(err))
+        head = Val(jet_cli_budget_store_head(current) !! return Err(err))
     }
     if manifest_id != plan.prior_manifest_id || head != plan.prior_head_report_id {
         return Err(jet_cli_budget_failure("baseline changed after plan; re-plan against current head"))
     }
-    measurements: jet_cli_budget_store_measurements(report) ?? return Err(err)
-    jet_cli_budget_store_evidence_check(measurements, plan.kind) ?? return Err(err)
-    jet_cli_budget_store_eligible(root, plan.baseline, report, measurements, plan.kind, current, plan.accepted_at) ?? return Err(err)
-    objects: JetCLIRootedDirectory.open(root, [String]{".jet", "perf", "baselines", "objects"}, true) ?? return Err(jet_cli_budget_failure(err.message))
-    _: objects.publish_immutable("{plan.report_id}.json", bytes, None, JET_CLI_BUDGET_REPORT_LIMIT) ?? return Err(jet_cli_budget_failure(err.message))
-    next_manifest: jet_cli_budget_store_next_manifest(current, plan) ?? return Err(err)
-    parent: JetCLIRootedDirectory.open(root, jet_cli_budget_store_manifest_dir(plan.baseline), true) ?? return Err(jet_cli_budget_failure(err.message))
-    parent.replace(jet_cli_budget_store_manifest_name(plan.baseline), canonical_json_bytes(next_manifest), None) ?? return Err(jet_cli_budget_failure(err.message))
+    measurements: jet_cli_budget_store_measurements(report) !! return Err(err)
+    jet_cli_budget_store_evidence_check(measurements, plan.kind) !! return Err(err)
+    jet_cli_budget_store_eligible(root, plan.baseline, report, measurements, plan.kind, current, plan.accepted_at) !! return Err(err)
+    objects: JetCLIRootedDirectory.open(root, [String]{".jet", "perf", "baselines", "objects"}, true) !! return Err(jet_cli_budget_failure(err.message))
+    _: objects.publish_immutable("{plan.report_id}.json", bytes, None, JET_CLI_BUDGET_REPORT_LIMIT) !! return Err(jet_cli_budget_failure(err.message))
+    next_manifest: jet_cli_budget_store_next_manifest(current, plan) !! return Err(err)
+    parent: JetCLIRootedDirectory.open(root, jet_cli_budget_store_manifest_dir(plan.baseline), true) !! return Err(jet_cli_budget_failure(err.message))
+    parent.replace(jet_cli_budget_store_manifest_name(plan.baseline), canonical_json_bytes(next_manifest), None) !! return Err(jet_cli_budget_failure(err.message))
 }
 
 jet_cli_budget_store_is_bootstrap: fn(kind: JetCLIBudgetUpdateKind) -> Bool Never! {
@@ -105,8 +105,8 @@ jet_cli_budget_store_is_bootstrap: fn(kind: JetCLIBudgetUpdateKind) -> Bool Neve
 jet_cli_budget_store_kind: fn(kind: JetCLIBudgetUpdateKind) JetCLIBudgetFailure! {
     if kind == {
         .Pass -> {}
-        .Bootstrap(reason) -> { jet_cli_budget_store_reason(reason) ?? return Err(err) }
-        .AcceptRegression(reason) -> jet_cli_budget_store_reason(reason) ?? return Err(err)
+        .Bootstrap(reason) -> { jet_cli_budget_store_reason(reason) !! return Err(err) }
+        .AcceptRegression(reason) -> jet_cli_budget_store_reason(reason) !! return Err(err)
     }
 }
 
@@ -128,7 +128,7 @@ jet_cli_budget_store_evidence_check: fn(measurements: [CanonicalJSON], kind: Jet
     }
     ^regressed: false
     loop measurement in measurements {
-        evidence: jet_cli_budget_store_evidence(measurement) ?? return Err(err)
+        evidence: jet_cli_budget_store_evidence(measurement) !! return Err(err)
         if kind == {
             .Pass -> {
                 if evidence != "pass" {
@@ -164,27 +164,27 @@ jet_cli_budget_store_eligible: fn(root: String, baseline: String, report: Canoni
     bootstrap: jet_cli_budget_store_is_bootstrap(kind)
     ^seen: [String]{}
     loop candidate in measurements {
-        budget_id: jet_cli_budget_store_text(candidate, "budget_id", "budget_id") ?? return Err(err)
+        budget_id: jet_cli_budget_store_text(candidate, "budget_id", "budget_id") !! return Err(err)
         if seen.contains(budget_id) {
             return Err(jet_cli_budget_failure("duplicate budget_id `{budget_id}` in update"))
         }
         seen.push(budget_id)
         comparison: jet_cli_budget_store_get(candidate, "comparison") ?? return Err(jet_cli_budget_failure("comparison is absent"))
-        comparison_kind: jet_cli_budget_store_text(comparison, "kind", "comparison.kind") ?? return Err(err)
+        comparison_kind: jet_cli_budget_store_text(comparison, "kind", "comparison.kind") !! return Err(err)
         if comparison_kind == "absolute_from" || comparison_kind == "relative_to" {
-            named: jet_cli_budget_store_text(comparison, "baseline", "comparison.baseline") ?? return Err(err)
+            named: jet_cli_budget_store_text(comparison, "baseline", "comparison.baseline") !! return Err(err)
             if named != baseline {
                 return Err(jet_cli_budget_failure("measurement baseline does not match `{baseline}`"))
             }
         }
         if comparison_kind == "absolute" && !bootstrap && current != .Null {
-            history: jet_cli_budget_store_generation(root, current, content, candidate, at, false) ?? return Err(err)
+            history: jet_cli_budget_store_generation(root, current, content, candidate, at, false) !! return Err(err)
             if history == .Absent {
                 return Err(jet_cli_budget_failure("deterministic measurement has no compatible prior generation"))
             }
         }
         if bootstrap {
-            evidence: jet_cli_budget_store_evidence(candidate) ?? return Err(err)
+            evidence: jet_cli_budget_store_evidence(candidate) !! return Err(err)
             if (comparison_kind == "absolute" || comparison_kind == "absolute_from") && evidence != "pass" {
                 return Err(jet_cli_budget_failure("bootstrap requires deterministic/absolute-from evidence to pass"))
             }
@@ -197,7 +197,7 @@ jet_cli_budget_store_eligible: fn(root: String, baseline: String, report: Canoni
         return
     }
     loop candidate in measurements {
-        history: jet_cli_budget_store_generation(root, current, content, candidate, at, true) ?? return Err(err)
+        history: jet_cli_budget_store_generation(root, current, content, candidate, at, true) !! return Err(err)
         if history == {
             .Fresh -> return Err(jet_cli_budget_failure("bootstrap is allowed only when newest compatible history is stale"))
             .Absent -> return Err(jet_cli_budget_failure("bootstrap cannot replace incompatible or corrupt history"))
@@ -217,14 +217,14 @@ JetCLIBudgetHistory: enum {
 // the candidate's budget is compatible, and whether it is stale; Absent when
 // none is, or when the newest is stale and `include_stale` is false.
 jet_cli_budget_store_generation: fn(root: String, manifest: CanonicalJSON, content: CanonicalJSON, candidate: CanonicalJSON, at: String, include_stale: Bool) -> JetCLIBudgetHistory JetCLIBudgetFailure! {
-    objects: JetCLIRootedDirectory.open(root, [String]{".jet", "perf", "baselines", "objects"}, false) ?? return Err(jet_cli_budget_failure(err.message))
-    generations: jet_cli_budget_store_generations(manifest) ?? return Err(err)
-    budget_id: jet_cli_budget_store_text(candidate, "budget_id", "budget_id") ?? return Err(err)
+    objects: JetCLIRootedDirectory.open(root, [String]{".jet", "perf", "baselines", "objects"}, false) !! return Err(jet_cli_budget_failure(err.message))
+    generations: jet_cli_budget_store_generations(manifest) !! return Err(err)
+    budget_id: jet_cli_budget_store_text(candidate, "budget_id", "budget_id") !! return Err(err)
     ^index: generations.len()
     loop index > 0 {
         index -= 1
         generation: generations[index]
-        id: jet_cli_budget_store_text(generation, "report_id", "generation.report_id") ?? return Err(err)
+        id: jet_cli_budget_store_text(generation, "report_id", "generation.report_id") !! return Err(err)
         bytes: if objects.read("{id}.json", JET_CLI_BUDGET_REPORT_LIMIT) == {
             .Val(found) -> found
             .None -> {
@@ -234,8 +234,8 @@ jet_cli_budget_store_generation: fn(root: String, manifest: CanonicalJSON, conte
                 return Err(jet_cli_budget_failure(error.message))
             }
         }
-        old: perf_verify_budget_report(bytes) ?? return Err(jet_cli_budget_failure("corrupt baseline object {id}: {err.message}"))
-        old_id: jet_cli_budget_store_text(old, "report_id", "report_id") ?? return Err(err)
+        old: perf_verify_budget_report(bytes) !! return Err(jet_cli_budget_failure("corrupt baseline object {id}: {err.message}"))
+        old_id: jet_cli_budget_store_text(old, "report_id", "report_id") !! return Err(err)
         if old_id != id {
             return Err(jet_cli_budget_failure("baseline object {id} contains a different report_id"))
         }
@@ -243,13 +243,13 @@ jet_cli_budget_store_generation: fn(root: String, manifest: CanonicalJSON, conte
         old_measurement: jet_cli_budget_store_measurement(old_content, budget_id) ?? skip
         if jet_cli_budget_store_compatible(content, candidate, old_content, old_measurement) {
             audit: jet_cli_budget_store_get(generation, "audit") ?? return Err(jet_cli_budget_failure("generation audit is absent"))
-            accepted_at: jet_cli_budget_store_text(audit, "accepted_at", "accepted_at") ?? return Err(err)
-            now: jet_cli_budget_store_seconds(at) ?? return Err(err)
-            then: jet_cli_budget_store_seconds(accepted_at) ?? return Err(err)
+            accepted_at: jet_cli_budget_store_text(audit, "accepted_at", "accepted_at") !! return Err(err)
+            now: jet_cli_budget_store_seconds(at) !! return Err(err)
+            then: jet_cli_budget_store_seconds(accepted_at) !! return Err(err)
             if now < then {
                 return Err(jet_cli_budget_failure("baseline generation is future-dated"))
             }
-            limit: jet_cli_budget_store_stale_after(candidate) ?? return Err(err)
+            limit: jet_cli_budget_store_stale_after(candidate) !! return Err(err)
             if now - then <= limit -> return Ok(JetCLIBudgetHistory.Fresh)
             if include_stale -> return Ok(JetCLIBudgetHistory.Stale)
             return Ok(JetCLIBudgetHistory.Absent)
@@ -311,13 +311,13 @@ jet_cli_budget_store_next_manifest: fn(current: CanonicalJSON, plan: JetCLIBudge
     if plan.kind == {
         .Pass -> {}
         .Bootstrap(text) -> {
-            jet_cli_budget_store_reason(text) ?? return Err(err)
+            jet_cli_budget_store_reason(text) !! return Err(err)
             kind_name = "bootstrap"
             reason = CanonicalJSON.String(text)
             bootstrap = true
         }
         .AcceptRegression(text) -> {
-            jet_cli_budget_store_reason(text) ?? return Err(err)
+            jet_cli_budget_store_reason(text) !! return Err(err)
             kind_name = "exception"
             reason = CanonicalJSON.String(text)
             accept_regression = true
@@ -349,7 +349,7 @@ jet_cli_budget_store_next_manifest: fn(current: CanonicalJSON, plan: JetCLIBudge
     audit_fields.push(CanonicalJSONField{key: "audit_id", value: CanonicalJSON.String(perf_stable_id(body))})
     ^generations: [CanonicalJSON]{}
     if current != .Null {
-        generations = jet_cli_budget_store_generations(current) ?? return Err(err)
+        generations = jet_cli_budget_store_generations(current) !! return Err(err)
     }
     generations.push(
         perf_report_object_new(
@@ -382,9 +382,9 @@ jet_cli_budget_store_next_manifest: fn(current: CanonicalJSON, plan: JetCLIBudge
 // The current manifest of `baseline`; Null when the baseline has none.
 jet_cli_budget_store_read_manifest: fn(root: String, baseline: String) -> CanonicalJSON JetCLIBudgetFailure! {
     parts: jet_cli_budget_store_manifest_dir(baseline)
-    present: JetCLIRootedDirectory.present(root, parts) ?? return Err(jet_cli_budget_failure(err.message))
+    present: JetCLIRootedDirectory.present(root, parts) !! return Err(jet_cli_budget_failure(err.message))
     if !present -> return Ok(CanonicalJSON.Null)
-    parent: JetCLIRootedDirectory.open(root, parts, false) ?? return Err(jet_cli_budget_failure(err.message))
+    parent: JetCLIRootedDirectory.open(root, parts, false) !! return Err(jet_cli_budget_failure(err.message))
     bytes: if parent.read(jet_cli_budget_store_manifest_name(baseline), JET_CLI_BUDGET_REPORT_LIMIT) == {
         .Val(found) -> found
         .None -> {
@@ -394,7 +394,7 @@ jet_cli_budget_store_read_manifest: fn(root: String, baseline: String) -> Canoni
             return Err(jet_cli_budget_failure(error.message))
         }
     }
-    jet_cli_budget_store_verify_manifest(bytes, baseline)?
+    jet_cli_budget_store_verify_manifest(bytes, baseline)!
 }
 
 // The directory of a baseline's manifest: `ci/linux` lives at
@@ -414,53 +414,53 @@ jet_cli_budget_store_manifest_name: fn(baseline: String) -> String Never! {
 // A verified manifest: the exact wrapper, its content hash, and the audited
 // CAS chain of every generation.
 jet_cli_budget_store_verify_manifest: fn(bytes: [U8], expected_name: String) -> CanonicalJSON JetCLIBudgetFailure! {
-    value: canonical_json_parse(bytes) ?? return Err(jet_cli_budget_failure("invalid manifest: {err.message}"))
-    jet_cli_budget_store_exact(value, "manifest", [String]{"content", "manifest_id", "schema", "version"}) ?? return Err(err)
-    jet_cli_budget_store_require(value, "schema", JET_CLI_BUDGET_MANIFEST_SCHEMA) ?? return Err(err)
-    version: jet_cli_budget_store_integer(value, "version", "version") ?? return Err(err)
+    value: canonical_json_parse(bytes) !! return Err(jet_cli_budget_failure("invalid manifest: {err.message}"))
+    jet_cli_budget_store_exact(value, "manifest", [String]{"content", "manifest_id", "schema", "version"}) !! return Err(err)
+    jet_cli_budget_store_require(value, "schema", JET_CLI_BUDGET_MANIFEST_SCHEMA) !! return Err(err)
+    version: jet_cli_budget_store_integer(value, "version", "version") !! return Err(err)
     if version != 1 -> return Err(jet_cli_budget_failure("manifest version is not 1"))
     content: jet_cli_budget_store_get(value, "content") ?? return Err(jet_cli_budget_failure("manifest content is absent"))
-    jet_cli_budget_store_exact(content, "manifest content", [String]{"generations", "head_report_id", "name"}) ?? return Err(err)
-    jet_cli_budget_store_require(content, "name", expected_name) ?? return Err(err)
-    id: jet_cli_budget_store_text(value, "manifest_id", "manifest_id") ?? return Err(err)
+    jet_cli_budget_store_exact(content, "manifest content", [String]{"generations", "head_report_id", "name"}) !! return Err(err)
+    jet_cli_budget_store_require(content, "name", expected_name) !! return Err(err)
+    id: jet_cli_budget_store_text(value, "manifest_id", "manifest_id") !! return Err(err)
     if !jet_cli_budget_store_hex64(id) || perf_stable_id(content) != id {
         return Err(jet_cli_budget_failure("manifest_id mismatch"))
     }
-    generations: jet_cli_budget_store_array(content, "generations", "generations") ?? return Err(err)
+    generations: jet_cli_budget_store_array(content, "generations", "generations") !! return Err(err)
     if generations.len() == 0 -> return Err(jet_cli_budget_failure("manifest has no generations"))
     ^prior_accepted: ""
     ^prefix: [CanonicalJSON]{}
     loop (index, generation) in generations {
-        jet_cli_budget_store_exact(generation, "generation", [String]{"audit", "report_id"}) ?? return Err(err)
-        report: jet_cli_budget_store_text(generation, "report_id", "generation.report_id") ?? return Err(err)
+        jet_cli_budget_store_exact(generation, "generation", [String]{"audit", "report_id"}) !! return Err(err)
+        report: jet_cli_budget_store_text(generation, "report_id", "generation.report_id") !! return Err(err)
         if !jet_cli_budget_store_hex64(report) {
             return Err(jet_cli_budget_failure("generation report_id is not lowercase Hex64"))
         }
         audit: jet_cli_budget_store_get(generation, "audit") ?? return Err(jet_cli_budget_failure("generation audit is absent"))
-        jet_cli_budget_store_exact(audit, "audit", JET_CLI_BUDGET_AUDIT_KEYS) ?? return Err(err)
-        jet_cli_budget_store_require(audit, "actor_label", "local") ?? return Err(err)
-        jet_cli_budget_store_require(audit, "report_id", report) ?? return Err(err)
-        accepted_at: jet_cli_budget_store_text(audit, "accepted_at", "accepted_at") ?? return Err(err)
-        _: jet_cli_budget_store_seconds(accepted_at) ?? return Err(err)
+        jet_cli_budget_store_exact(audit, "audit", JET_CLI_BUDGET_AUDIT_KEYS) !! return Err(err)
+        jet_cli_budget_store_require(audit, "actor_label", "local") !! return Err(err)
+        jet_cli_budget_store_require(audit, "report_id", report) !! return Err(err)
+        accepted_at: jet_cli_budget_store_text(audit, "accepted_at", "accepted_at") !! return Err(err)
+        _: jet_cli_budget_store_seconds(accepted_at) !! return Err(err)
         if index > 0 && prior_accepted > accepted_at {
             return Err(jet_cli_budget_failure("manifest generations are not ordered by accepted_at"))
         }
         flags: jet_cli_budget_store_get(audit, "flags") ?? return Err(jet_cli_budget_failure("audit flags are absent"))
-        jet_cli_budget_store_exact(flags, "audit flags", [String]{"accept_regression", "bootstrap"}) ?? return Err(err)
-        bootstrap: jet_cli_budget_store_bool(flags, "bootstrap", "flags.bootstrap") ?? return Err(err)
-        accept: jet_cli_budget_store_bool(flags, "accept_regression", "flags.accept_regression") ?? return Err(err)
-        kind: jet_cli_budget_store_text(audit, "kind", "audit.kind") ?? return Err(err)
-        reason: jet_cli_budget_store_nullable(audit, "reason", "audit.reason") ?? return Err(err)
+        jet_cli_budget_store_exact(flags, "audit flags", [String]{"accept_regression", "bootstrap"}) !! return Err(err)
+        bootstrap: jet_cli_budget_store_bool(flags, "bootstrap", "flags.bootstrap") !! return Err(err)
+        accept: jet_cli_budget_store_bool(flags, "accept_regression", "flags.accept_regression") !! return Err(err)
+        kind: jet_cli_budget_store_text(audit, "kind", "audit.kind") !! return Err(err)
+        reason: jet_cli_budget_store_nullable(audit, "reason", "audit.reason") !! return Err(err)
         ^agrees: kind == "pass" && !bootstrap && !accept && reason == .Null
         if reason == .String(text) {
             if (kind == "bootstrap" && bootstrap && !accept) || (kind == "exception" && !bootstrap && accept) {
-                jet_cli_budget_store_reason(text) ?? return Err(err)
+                jet_cli_budget_store_reason(text) !! return Err(err)
                 agrees = true
             }
         }
         if !agrees -> return Err(jet_cli_budget_failure("audit kind, flags, and reason disagree"))
-        prior_state: jet_cli_budget_store_nullable(audit, "prior_state_id", "prior_state_id") ?? return Err(err)
-        prior_head: jet_cli_budget_store_nullable(audit, "prior_head_report_id", "prior_head_report_id") ?? return Err(err)
+        prior_state: jet_cli_budget_store_nullable(audit, "prior_state_id", "prior_state_id") !! return Err(err)
+        prior_head: jet_cli_budget_store_nullable(audit, "prior_head_report_id", "prior_head_report_id") !! return Err(err)
         if {
             index == 0 -> {
                 if prior_state != .Null || prior_head != .Null {
@@ -471,7 +471,7 @@ jet_cli_budget_store_verify_manifest: fn(bytes: [U8], expected_name: String) -> 
                 }
             }
             else -> {
-                expected_head: jet_cli_budget_store_text(generations[index - 1], "report_id", "report_id") ?? return Err(err)
+                expected_head: jet_cli_budget_store_text(generations[index - 1], "report_id", "report_id") !! return Err(err)
                 prefix_content: perf_report_object_new(
                     [CanonicalJSONField]{
                         CanonicalJSONField{key: "generations", value: CanonicalJSON.Array(prefix.copy())},  // copy: the next generation's prefix extends this one.
@@ -490,7 +490,7 @@ jet_cli_budget_store_verify_manifest: fn(bytes: [U8], expected_name: String) -> 
                 }
             }
         }
-        audit_id: jet_cli_budget_store_text(audit, "audit_id", "audit_id") ?? return Err(err)
+        audit_id: jet_cli_budget_store_text(audit, "audit_id", "audit_id") !! return Err(err)
         ^body: [CanonicalJSONField]{}
         audit_fields: jet_cli_budget_fields(audit)
         loop field in audit_fields.move() {
@@ -502,8 +502,8 @@ jet_cli_budget_store_verify_manifest: fn(bytes: [U8], expected_name: String) -> 
         prior_accepted = accepted_at
         prefix.push(generation.copy())  // copy: the manifest keeps its generations.
     }
-    head: jet_cli_budget_store_text(content, "head_report_id", "head_report_id") ?? return Err(err)
-    newest: jet_cli_budget_store_text(generations[generations.len() - 1], "report_id", "report_id") ?? return Err(err)
+    head: jet_cli_budget_store_text(content, "head_report_id", "head_report_id") !! return Err(err)
+    newest: jet_cli_budget_store_text(generations[generations.len() - 1], "report_id", "report_id") !! return Err(err)
     if head != newest {
         return Err(jet_cli_budget_failure("manifest head is not newest generation"))
     }
@@ -512,26 +512,26 @@ jet_cli_budget_store_verify_manifest: fn(bytes: [U8], expected_name: String) -> 
 
 jet_cli_budget_store_generations: fn(manifest: CanonicalJSON) -> [CanonicalJSON] JetCLIBudgetFailure! {
     content: jet_cli_budget_store_get(manifest, "content") ?? return Err(jet_cli_budget_failure("manifest content is absent"))
-    jet_cli_budget_store_array(content, "generations", "generations")?
+    jet_cli_budget_store_array(content, "generations", "generations")!
 }
 
 jet_cli_budget_store_head: fn(manifest: CanonicalJSON) -> String JetCLIBudgetFailure! {
     content: jet_cli_budget_store_get(manifest, "content") ?? return Err(jet_cli_budget_failure("manifest content is absent"))
-    jet_cli_budget_store_text(content, "head_report_id", "head_report_id")?
+    jet_cli_budget_store_text(content, "head_report_id", "head_report_id")!
 }
 
 jet_cli_budget_store_measurements: fn(report: CanonicalJSON) -> [CanonicalJSON] JetCLIBudgetFailure! {
     content: jet_cli_budget_store_get(report, "content") ?? return Err(jet_cli_budget_failure("report content is absent"))
-    jet_cli_budget_store_array(content, "measurements", "measurements")?
+    jet_cli_budget_store_array(content, "measurements", "measurements")!
 }
 
 // The measurement of a budget, where a missing or repeated budget is skipped: the one
 // measurement of `budget_id` in `content`.
 jet_cli_budget_store_measurement: fn(content: CanonicalJSON, budget_id: String) -> CanonicalJSON? Never! {
-    rows: jet_cli_budget_store_array(content, "measurements", "measurements") ?? return None
+    rows: jet_cli_budget_store_array(content, "measurements", "measurements") !! return None
     ^found: CanonicalJSON?{None}
     loop row in rows.move() {
-        id: jet_cli_budget_store_text(row, "budget_id", "budget_id") ?? return None
+        id: jet_cli_budget_store_text(row, "budget_id", "budget_id") !! return None
         if id == budget_id {
             if found != None -> return None
             found = Val(row)
@@ -544,7 +544,7 @@ jet_cli_budget_store_measurement: fn(content: CanonicalJSON, budget_id: String) 
 jet_cli_budget_store_evidence: fn(measurement: CanonicalJSON) -> String JetCLIBudgetFailure! {
     decision: jet_cli_budget_store_get(measurement, "decision") ?? return Err(jet_cli_budget_failure("measurement decision is absent"))
     if decision == .Object(_) {
-        return jet_cli_budget_store_text(decision, "evidence", "decision.evidence")?
+        return jet_cli_budget_store_text(decision, "evidence", "decision.evidence")!
     }
     Err(jet_cli_budget_failure("decision is not an object"))
 }
@@ -646,7 +646,7 @@ jet_cli_budget_store_exact: fn(value: CanonicalJSON, name: String, keys: [String
 
 // The text field `key` of `value` must be `expected`.
 jet_cli_budget_store_require: fn(value: CanonicalJSON, key: String, expected: String) JetCLIBudgetFailure! {
-    found: jet_cli_budget_store_text(value, key, key) ?? return Err(err)
+    found: jet_cli_budget_store_text(value, key, key) !! return Err(err)
     if found != expected -> return Err(jet_cli_budget_failure("{key} must be `{expected}`"))
 }
 
@@ -695,7 +695,7 @@ jet_cli_budget_store_integer: fn(value: CanonicalJSON, key: String, name: String
         loop field in fields {
             if field.key == key {
                 if field.value == .Integer(digits) {
-                    return Ok(Int.parse(digits) ?? return Err(jet_cli_budget_failure("{name} is not a canonical integer")))
+                    return Ok(Int.parse(digits) !! return Err(jet_cli_budget_failure("{name} is not a canonical integer")))
                 }
                 return Err(jet_cli_budget_failure("{name} is not an integer"))
             }

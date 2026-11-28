@@ -275,7 +275,7 @@ run: fn() {
 repo_root: fn() -[Env, FS]> String Never! {
     script: sys.executable()
     if script.ends_with(TOOL) -> return script.removesuffix(TOOL)
-    ^dir: files.cwd() ?? return ""
+    ^dir: files.cwd() !! return ""
     loop {
         if files.exists("{dir}{TOOL}") -> return dir
         if dir == "/" || dir == "" -> return ""
@@ -898,7 +898,7 @@ with_family_sizes: fn(table: Table, prelude: String) -> Table Never! {
         }
         ^numbers: true
         loop part in written.partition("<").tail.partition(">").head.split(", ") {
-            if (Int.parse(part) ?? -1) < 0 -> numbers = false
+            if (Int.parse(part) !! -1) < 0 -> numbers = false
         }
         if !numbers -> skip
         ^sizes: families.get(family) ?? [String]{}
@@ -1431,7 +1431,7 @@ embedded_programs: fn(source: String) -> [String] Never! {
             end: quoted_end(raw, at, QUOTE)
             if end >= 0 {
                 literal: span(raw, at, end)
-                parsed: json.parse(literal) ?? Dyn.Null
+                parsed: json.parse(literal) !! Dyn.Null
                 if parsed == .Text(decoded) -> candidate(decoded, ^programs)
                 at = end
                 skip
@@ -1457,7 +1457,7 @@ candidate: fn(program: String, programs: ^[String]) {
 // Files under `path`, each directory's names in collation order; dot names,
 // `expected`, `node_modules`, `target` and symbolic links are skipped.
 files_under: fn(root: String, path: String, found: ^[String]) -[FS]> CoverageError! {
-    listed: files.list_dir("{root}/{path}") ?? return Err(fail("`{path}` cannot be listed: {err}"))
+    listed: files.list_dir("{root}/{path}") !! return Err(fail("`{path}` cannot be listed: {err}"))
     ^names: [String]{}
     ^directories: [String:Bool]{}
     loop entry in listed {
@@ -1468,11 +1468,11 @@ files_under: fn(root: String, path: String, found: ^[String]) -[FS]> CoverageErr
     names.sort_by(fn(left: String, right: String) { text.collate(left, right) })
     loop name in names {
         child: "{path}/{name}"
-        meta: files.stat("{root}/{child}") ?? skip
+        meta: files.stat("{root}/{child}") !! skip
         if meta.is_symlink -> skip
         if {
             meta.is_dir || (directories.get(name) ?? false) -> {
-                files_under(root, child, ^found) ?? return Err(err)
+                files_under(root, child, ^found) !! return Err(err)
             }
             meta.is_file -> found.push(child.copy())
         }
@@ -1488,14 +1488,14 @@ extension: fn(path: String) -> String Never! {
 }
 
 read_source: fn(root: String, path: String) -[FS]> String CoverageError! {
-    raw: files.read_bytes("{root}/{path}") ?? return Err(fail("`{path}` cannot be read: {err}"))
+    raw: files.read_bytes("{root}/{path}") !! return Err(fail("`{path}` cannot be read: {err}"))
     Ok(String.from_bytes_lossy(raw))
 }
 
 // The paths of the compiler-private Core source parts: the third column of
 // each PARTS row.
 part_paths: fn(root: String) -[FS]> [String:Bool] CoverageError! {
-    source: read_source(root, PARTS) ?? return Err(err)
+    source: read_source(root, PARTS) !! return Err(err)
     ^paths: [String:Bool]{}
     loop line in source.split("\n") {
         if line == "" || line.starts_with("#") -> skip
@@ -1528,7 +1528,7 @@ record: fn(functions: ^[Function], seen: ^[String:Bool], table: Table, program: 
 // table (a fixture) routes nothing.
 routed: fn(root: String, functions: ^[Function], table: Table) -[FS]> CoverageError! {
     if !files.exists("{root}/{ROUTES}") -> return Ok()
-    source: read_source(root, ROUTES) ?? return Err(err)
+    source: read_source(root, ROUTES) !! return Err(err)
     loop line in source.split("\n") {
         if line == "" || line.starts_with("#") -> skip
         ^columns: [String]{}
@@ -1552,7 +1552,7 @@ routed: fn(root: String, functions: ^[Function], table: Table) -[FS]> CoverageEr
 // core.time.LocalDate). A tree without that table (a fixture) has none.
 bare_spellings: fn(root: String) -[FS]> [Alias] Never! {
     ^found: [Alias]{}
-    source: files.read("{root}/{BARE_SPELLINGS}") ?? return found
+    source: files.read("{root}/{BARE_SPELLINGS}") !! return found
     ^inside: false
     loop line in source.split("\n") {
         if line.starts_with("CORE_BARE_SOURCE_MODULES:") {
@@ -1574,7 +1574,7 @@ bare_spellings: fn(root: String) -[FS]> [Alias] Never! {
 // fixture) names none, and module_name spells each module from its path.
 source_modules: fn(root: String) -[FS]> [String:String] Never! {
     ^found: [String:String]{}
-    source: files.read("{root}/{CORE_ROWS}") ?? return found
+    source: files.read("{root}/{CORE_ROWS}") !! return found
     loop line in source.split("\n") {
         if !line.starts_with("source_module ") -> skip
         ^words: [String]{}
@@ -1594,9 +1594,9 @@ with_bare: fn(aliases: [String:String], bare: [Alias]) -> [String:String] Never!
 }
 
 census: fn(root: String) -[FS]> Report CoverageError! {
-    parts: part_paths(root) ?? return Err(err)
+    parts: part_paths(root) !! return Err(err)
     ^listed: [String]{}
-    files_under(root, "Core", ^listed) ?? return Err(err)
+    files_under(root, "Core", ^listed) !! return Err(err)
     named: source_modules(root)
     ^paths: [String]{}
     ^path_units: [String]{}
@@ -1605,7 +1605,7 @@ census: fn(root: String) -[FS]> Report CoverageError! {
     ^excluded: [Function]{}
     loop path in listed {
         if !path.ends_with(".jet") -> skip
-        source: read_source(root, path) ?? return Err(err)
+        source: read_source(root, path) !! return Err(err)
         part: parts.has_key(path)
         unit: named.get(path) ?? module_name(path)
         loop found in public_functions_in(unit, path, source) {
@@ -1644,21 +1644,21 @@ census: fn(root: String) -[FS]> Report CoverageError! {
     ^written: [String:Bool]{}
     loop kind in kinds {
         ^found: [String]{}
-        files_under(root, if kind == EXAMPLES -> "Examples" else -> "Tests", ^found) ?? return Err(err)
+        files_under(root, if kind == EXAMPLES -> "Examples" else -> "Tests", ^found) !! return Err(err)
         loop path in found {
             suffix: extension(path)
             if suffix == ".case" {
-                case_source: read_source(root, path) ?? return Err(err)
+                case_source: read_source(root, path) !! return Err(err)
                 loop template in case_templates(path, case_source) {
                     if written.has_key(template) || !files.exists("{root}/{template}") -> skip
                     written[template.copy()] = true
-                    program: read_source(root, template) ?? return Err(err)
+                    program: read_source(root, template) !! return Err(err)
                     record(^functions, ^seen, table, program, template, kind, plain)
                 }
                 skip
             }
             if suffix != ".jet" && !HOST_EXTENSIONS.contains(suffix) -> skip
-            source: read_source(root, path) ?? return Err(err)
+            source: read_source(root, path) !! return Err(err)
             if suffix == ".jet" {
                 record(^functions, ^seen, table, source, path, kind, plain)
                 skip
@@ -1669,7 +1669,7 @@ census: fn(root: String) -[FS]> Report CoverageError! {
             }
         }
     }
-    routed(root, ^functions, table) ?? return Err(err)
+    routed(root, ^functions, table) !! return Err(err)
     ^units: [String]{}
     ^known: [String:Bool]{}
     loop row in functions {
@@ -1754,7 +1754,7 @@ ratchet_entries: fn(tree: Dyn) -> [Entry] CoverageError! {
     invalid: fail("invalid Core coverage ratchet")
     version: if field(tree, "version") == {
         .Int(number) -> number
-        .Number(lexeme) -> Int.parse(lexeme) ?? -1
+        .Number(lexeme) -> Int.parse(lexeme) !! -1
         .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> -1
     }
     if version != 2 -> return Err(invalid)
@@ -2015,7 +2015,7 @@ excluded_line: fn(report: Report) -> String Never! {
 
 // The exit status of one run; failures are reported on stderr.
 coverage_exit: fn(args: [String], root: String) -[FS, IO]> Int Never! {
-    coverage_main(args, root) ?? {
+    coverage_main(args, root) !! {
         term.eprint("Core coverage census: {err.message}")
         return 1
     }
@@ -2034,10 +2034,10 @@ coverage_main: fn(args: [String], root: String) -[FS, IO]> Int CoverageError! {
         }
     }
     if check && write -> return Err(fail("choose --check or --write, optionally --json"))
-    report: census(root) ?? return Err(err)
+    report: census(root) !! return Err(err)
     if {
         args.contains("--json") -> {
-            print(json.to_string_pretty(report_json(report)) ?? return Err(fail("the report cannot be encoded: {err}")))
+            print(json.to_string_pretty(report_json(report)) !! return Err(fail("the report cannot be encoded: {err}")))
         }
         else -> {
             print("module\tpublic\tdoctests\texamples\ttests\tuncovered")
@@ -2052,13 +2052,13 @@ coverage_main: fn(args: [String], root: String) -[FS, IO]> Int CoverageError! {
     path: "{root}/{RATCHET}"
     ^previous: Previous{present: false, entries: [Entry]{}}
     if files.exists(path) {
-        source: files.read(path) ?? return Err(fail("`{RATCHET}` cannot be read: {err}"))
-        tree: json.parse(source) ?? return Err(fail("`{RATCHET}` is not JSON: {err}"))
-        previous = Previous{present: true, entries: ratchet_entries(tree) ?? return Err(err)}
+        source: files.read(path) !! return Err(fail("`{RATCHET}` cannot be read: {err}"))
+        tree: json.parse(source) !! return Err(fail("`{RATCHET}` is not JSON: {err}"))
+        previous = Previous{present: true, entries: ratchet_entries(tree) !! return Err(err)}
     }
     decision: ratchet_decision(untested(report), previous)
     if write && (!previous.present || decision.passes) {
-        files.write(path, ratchet_text(decision.next)) ?? return Err(fail("`{RATCHET}` cannot be written: {err}"))
+        files.write(path, ratchet_text(decision.next)) !! return Err(fail("`{RATCHET}` cannot be written: {err}"))
         term.eprint("Core coverage ratchet: {report.total_uncovered} untested functions listed")
         return Ok(0)
     }
@@ -2139,10 +2139,10 @@ function_ids: fn(rows: [Function]) -> [String] Never! { rows.map(fn(row) { row.i
     put(root, "Core/Web/DevServer.jet", "url: fn() -> String Never! {{ \"\" }}\n")
     put(root, CORE_ROWS, "source_module core.web.devserver path Core/Web/DevServer.jet alias core_core_web_devserver owns {{ url }}\n")
     put(root, "Examples/Basics/dev.jet", "use devserver: core.web.devserver\nrun: fn() {{ print(devserver.url()) }}\n")
-    report: census(root) ?? panic(err.message)
+    report: census(root) !! panic(err.message)
     found: find_function(report, "url")
     assert_eq("{found.id} {found.examples.len()}", "core.web.devserver.url 1")
-    files.remove_all(root) ?? ()
+    files.remove_all(root) !! ()
 }
 
 #Test("every public function, including same-named methods, is inventoried") {
@@ -2256,12 +2256,12 @@ function_ids: fn(rows: [Function]) -> [String] Never! { rows.map(fn(row) { row.i
 }
 
 put: fn(root: String, path: String, source: String) -[FS]> () {
-    files.create_dir_all(files.dirname("{root}/{path}")) ?? panic("{path}: {err}")
-    files.write("{root}/{path}", source) ?? panic("{path}: {err}")
+    files.create_dir_all(files.dirname("{root}/{path}")) !! panic("{path}: {err}")
+    files.write("{root}/{path}", source) !! panic("{path}: {err}")
 }
 
 fixture_tree: fn() -[FS]> String Never! {
-    root: files.mkdtemp("core-coverage-census") ?? panic("a temporary directory cannot be made: {err}")
+    root: files.mkdtemp("core-coverage-census") !! panic("a temporary directory cannot be made: {err}")
     put(root, "Core/demo/demo.jet", "/// Text mentioning unused() is not a doctest.\n    /// ```jet\n    /// run: fn() {{ used() }}\n    /// ```\n    used: fn() {{}}\n    unused: fn() {{}}\n    example_only: fn() {{}}\n    test_only: fn() {{}}\n  ")
     put(root, "Examples/Basics/demo.jet", "use d: core.demo\nrun: fn() {{ d.example_only(); d.example_only() }}")
     put(root, "Examples/expected/fake.jet", "run: fn() {{ core.demo.unused() }}")
@@ -2284,17 +2284,17 @@ find_function: fn(report: Report, name: String) -> Function Never! {
     put(root, "Tests/Cases/Demo/Demo.fixture/main.template", "use d: core.demo\nrun: fn() {{\n    d.written()\n}}\n")
     put(root, "Tests/Cases/Demo/Demo.fixture/peer.template", "run: fn() {{ core.demo.in_fixture() }}\n")
     put(root, "Tests/Cases/Demo/Demo.fixture/notes.template", "core.demo.unused()\n")
-    report: census(root) ?? panic(err.message)
+    report: census(root) !! panic(err.message)
     assert_eq(find_function(report, "written").tests, [String]{"Tests/Cases/Demo/Demo.fixture/main.template:3"})
     assert_eq(find_function(report, "in_fixture").tests, [String]{"Tests/Cases/Demo/Demo.fixture/peer.template:1"})
     assert_eq(find_function(report, "unused").tests, [String]{})
-    files.remove_all(root) ?? ()
+    files.remove_all(root) !! ()
 }
 
 #Test("a routed function is tested by the witness that runs its construct; a row naming no function or no witness is refused") {
     root: fixture_tree()
     put(root, ROUTES, "# id\tconstruct\twitness\ncore.demo.unused\t`demo.lowered()` lowers to it\tExamples/Basics/demo.jet\n")
-    report: census(root) ?? panic(err.message)
+    report: census(root) !! panic(err.message)
     assert_eq(report.total_uncovered, 0)
     assert_eq(find_function(report, "unused").tests, [String]{"Examples/Basics/demo.jet"})
     assert_eq(coverage_exit([String]{}, root), 0)
@@ -2307,22 +2307,22 @@ find_function: fn(report: Report, name: String) -> Function Never! {
     assert_eq(coverage_exit([String]{}, root), 1)
     put(root, ROUTES, "core.demo.unused\tExamples/Basics/demo.jet\n")
     assert_eq(coverage_exit([String]{}, root), 1)
-    files.remove_all(root) ?? ()
+    files.remove_all(root) !! ()
 }
 
 #Test("a chain credits each method in turn and keeps its type through a builder a reserved method lowers") {
     root: fixture_tree()
     put(root, "Core/Shop/Shop.jet", "Shop: struct {{\n    __screen: fn(self, path: String) -> Shop Never! {{ self }}\n    window: fn(self, width: Int) -> Shop Never! {{ self }}\n    title: fn(self) -> String Never! {{ \"\" }}\n}}\nnew: fn() -> Shop Never! {{ Shop{{}} }}\n")
     put(root, "Examples/Basics/shop.jet", "use shop: core.shop\nrun: fn() {{\n    print(shop.new().screen(\"/\").window(2).title())\n}}\n")
-    report: census(root) ?? panic(err.message)
+    report: census(root) !! panic(err.message)
     assert_eq(find_function(report, "Shop.window").examples, [String]{"Examples/Basics/shop.jet:3"})
     assert_eq(find_function(report, "Shop.title").examples, [String]{"Examples/Basics/shop.jet:3"})
-    files.remove_all(root) ?? ()
+    files.remove_all(root) !! ()
 }
 
 #Test("census joins doctests, examples and embedded tests once per declaration") {
     root: fixture_tree()
-    report: census(root) ?? panic(err.message)
+    report: census(root) !! panic(err.message)
     assert_eq(report.modules.len(), 1)
     row: report.modules[0]
     assert_eq("{row.unit} {row.public} {row.doctests} {row.examples} {row.tests} {row.uncovered}", "core.demo 4 1 1 1 1")
@@ -2331,18 +2331,18 @@ find_function: fn(report: Report, name: String) -> Function Never! {
     assert_eq(find_function(report, "used").doctests.len(), 1)
     assert_eq(find_function(report, "example_only").examples.len(), 1)
     assert(find_function(report, "test_only").tests[0].starts_with("Tests/demo.rs#program-1:"))
-    files.remove_all(root) ?? ()
+    files.remove_all(root) !! ()
 }
 
 #Test("reserved __ names, extern declarations and part members are excluded from the surface; a plain public function still counts") {
-    root: files.mkdtemp("core-coverage-surface") ?? panic("a temporary directory cannot be made: {err}")
+    root: files.mkdtemp("core-coverage-surface") !! panic("a temporary directory cannot be made: {err}")
     put(root, "Core/demo/demo.jet", "plain: fn() {{}}\n__hook: fn() {{}}\nShape: struct {{\n    __area: fn(self) -> Int Never! {{ 0 }}\n}}\n__Tape: struct {{\n    depth: fn(self) -> Int Never! {{ 0 }}\n}}\n#Import c.lib: module {{\n    symbol: fn() -> I64 = \"lib_symbol\"\n}}\n")
     // A part's members are no user items, the ones it exports to its owner included.
     put(root, "Core/demo/Part.jet", "owned: fn() {{}}\nhelper: fn() {{}}\n")
     put(root, PARTS, "# module\towner\tpath\talias\towns\timpls\n__demo_part\tcore.demo\tCore/demo/Part.jet\t__demo_part\towned\t\n")
     put(root, "Examples/Basics/none.jet", "run: fn() {{}}")
     put(root, "Tests/none.jet", "run: fn() {{}}")
-    report: census(root) ?? panic(err.message)
+    report: census(root) !! panic(err.message)
     assert_eq(report.functions.map(fn(row) { row.name.copy() }), [String]{"plain"})
     assert_eq(report.total_public, 1)
     assert_eq(report.total_uncovered, 1)
@@ -2350,23 +2350,23 @@ find_function: fn(report: Report, name: String) -> Function Never! {
     excluded.sort()
     assert_eq(excluded, [String]{"Shape.__area false false", "__Tape.depth false false", "__hook false false", "helper false true", "owned false true", "symbol true false"})
     assert_eq(excluded_line(report), "excluded: 6 declarations outside the user-callable surface (1 extern, 2 in compiler-private parts, 3 reserved `__` names)")
-    files.remove_all(root) ?? ()
+    files.remove_all(root) !! ()
 }
 
 #Test("a prelude type is in scope unqualified, so a call through its value is credited") {
-    root: files.mkdtemp("core-coverage-prelude") ?? panic("a temporary directory cannot be made: {err}")
+    root: files.mkdtemp("core-coverage-prelude") !! panic("a temporary directory cannot be made: {err}")
     put(root, "Core/Prelude/Prelude.jet", "Place: struct {{\n    file: String,\n}}\nimpl Place.Display {{ display: fn(self) -> String {{ self.file }} }}\n")
     put(root, PARTS, "# module\towner\tpath\talias\towns\timpls\n")
     put(root, "Examples/Basics/none.jet", "run: fn() {{}}")
     put(root, "Tests/place.jet", "run: fn() {{\n    at: Place{{file: \"a.jet\"}}\n    print(at.display())\n}}\n")
-    report: census(root) ?? panic(err.message)
+    report: census(root) !! panic(err.message)
     assert_eq(find_function(report, "Place.display").tests, [String]{"Tests/place.jet:3"})
     assert_eq(report.total_uncovered, 0)
-    files.remove_all(root) ?? ()
+    files.remove_all(root) !! ()
 }
 
 #Test("a compiler bare spelling of a Core type is in scope unqualified, renamed or not") {
-    root: files.mkdtemp("core-coverage-bare") ?? panic("a temporary directory cannot be made: {err}")
+    root: files.mkdtemp("core-coverage-bare") !! panic("a temporary directory cannot be made: {err}")
     put(root, "Core/Draw/Draw.jet", "impl Shape.Checked {{ check: fn(text: String) -> Bool Never! {{ text != \"\" }} }}\nLocalDay: struct {{\n    today: fn() -> Int Never! {{ 1 }}\n}}\n")
     // A same-named type in another module is not what the bare name binds.
     put(root, "Core/Other/Other.jet", "Shape: struct {{\n    check: fn(text: String) -> Bool Never! {{ true }}\n}}\n")
@@ -2374,14 +2374,14 @@ find_function: fn(report: Report, name: String) -> Function Never! {
     put(root, PARTS, "# module\towner\tpath\talias\towns\timpls\n")
     put(root, "Examples/Basics/none.jet", "run: fn() {{}}")
     put(root, "Tests/shape.jet", "run: fn() {{\n    print(Shape.check(\"a\"))\n    print(Day.today())\n}}\n")
-    report: census(root) ?? panic(err.message)
+    report: census(root) !! panic(err.message)
     assert_eq(find_function(report, "Shape.check").tests, [String]{"Tests/shape.jet:2"})
     assert_eq(find_function(report, "LocalDay.today").tests, [String]{"Tests/shape.jet:3"})
     other: report.functions.filter(fn(row) { row.unit == "core.other" })
     assert_eq(other.map(fn(row) { row.id.copy() }), [String]{"core.other.Shape.check"})
     assert_eq(other[0].tests, [String]{})
     assert_eq(report.total_uncovered, 1)
-    files.remove_all(root) ?? ()
+    files.remove_all(root) !! ()
 }
 
 #Test("signatures keep generics, parameters and the result type, without comments or layout") {
@@ -2430,18 +2430,18 @@ entry: fn(unit: String, name: String, signature: String) -> Entry Never! {
 }
 
 invalid_ratchet: fn(tree: Dyn) -> Bool Never! {
-    ratchet_entries(tree) ?? return true
+    ratchet_entries(tree) !! return true
     false
 }
 
 #Test("a ratchet document must be version 2 with name and signature entries") {
     sources: [String]{"{{\"version\": 1, \"uncovered\": 1}}", "{{\"version\": 2}}", "{{\"version\": 2, \"modules\": {{\"core.a\": [{{\"name\": \"f\"}}]}}}}", "{{\"version\": 2, \"modules\": {{\"core.a\": {{}}}}}}"}
     loop source in sources {
-        tree: json.parse(source) ?? panic(source)
+        tree: json.parse(source) !! panic(source)
         assert(invalid_ratchet(tree))
     }
-    tree: json.parse("{{\"version\": 2, \"modules\": {{\"core.a\": [{{\"name\": \"f\", \"signature\": \"()\"}}]}}}}") ?? panic("ratchet")
-    entries: ratchet_entries(tree) ?? panic(err.message)
+    tree: json.parse("{{\"version\": 2, \"modules\": {{\"core.a\": [{{\"name\": \"f\", \"signature\": \"()\"}}]}}}}") !! panic("ratchet")
+    entries: ratchet_entries(tree) !! panic(err.message)
     assert_eq(ratchet_text(entries), "{{\n  \"version\": 2,\n  \"modules\": {{\n    \"core.a\": [\n      {{\"name\":\"f\",\"signature\":\"()\"}}\n    ]\n  }}\n}}\n")
     assert_eq(ratchet_text([Entry]{}), "{{\n  \"version\": 2,\n  \"modules\": {{\n  }}\n}}\n")
 }
@@ -2449,24 +2449,24 @@ invalid_ratchet: fn(tree: Dyn) -> Bool Never! {
 #Test("CLI initializes, checks without rewriting, only removes, and refuses unlisted functions") {
     root: fixture_tree()
     path: "{root}/{RATCHET}"
-    files.create_dir_all(files.dirname(path)) ?? panic("{path}: {err}")
+    files.create_dir_all(files.dirname(path)) !! panic("{path}: {err}")
     assert_eq(coverage_exit([String]{"--check"}, root), 1)
     assert_eq(coverage_exit([String]{"--write"}, root), 0)
-    baseline: files.read(path) ?? panic("{path}: {err}")
+    baseline: files.read(path) !! panic("{path}: {err}")
     assert_eq(baseline, "{{\n  \"version\": 2,\n  \"modules\": {{\n    \"core.demo\": [\n      {{\"name\":\"unused\",\"signature\":\"()\"}}\n    ]\n  }}\n}}\n")
     assert_eq(coverage_exit([String]{"--check"}, root), 0)
-    assert_eq(files.read(path) ?? "", baseline)
+    assert_eq(files.read(path) !! "", baseline)
     put(root, "Tests/extra.jet", "run: fn() {{ core.demo.unused() }}")
     assert_eq(coverage_exit([String]{"--check"}, root), 0)
-    assert_eq(files.read(path) ?? "", baseline)
+    assert_eq(files.read(path) !! "", baseline)
     assert_eq(coverage_exit([String]{"--write"}, root), 0)
     empty: ratchet_text([Entry]{})
-    assert_eq(files.read(path) ?? "", empty)
+    assert_eq(files.read(path) !! "", empty)
     put(root, "Tests/extra.jet", "run: fn() {{}}")
     assert_eq(coverage_exit([String]{"--check"}, root), 1)
     assert_eq(coverage_exit([String]{"--write"}, root), 1)
-    assert_eq(files.read(path) ?? "", empty)
+    assert_eq(files.read(path) !! "", empty)
     assert_eq(coverage_exit([String]{"--check", "--write"}, root), 1)
     assert_eq(coverage_exit([String]{"--typo"}, root), 1)
-    files.remove_all(root) ?? ()
+    files.remove_all(root) !! ()
 }

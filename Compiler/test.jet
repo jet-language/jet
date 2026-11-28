@@ -132,7 +132,7 @@ suite_setup: fn(rows: TestRows) -> SuiteSetup? {
         rows.fail("setup", "JET_COMPILER_IDENTITY `{identity}` names no `name@version`: set the jet under test's identity")
         return None
     }
-    absolute: files.absolute(root) ?? {
+    absolute: files.absolute(root) !! {
         rows.fail("setup", "couldn't resolve `{root}`: {err}")
         return None
     }
@@ -159,7 +159,7 @@ jet_child: fn(setup: SuiteSetup, jet: String, args: [String]) -> ProcessSpec {
     ^argv: [String]{jet}
     loop arg in args -> argv.push(arg.copy())
     ^spec: process.cmd(argv).cwd(setup.checkout).env(ENV_JETPACK_TEST_REPO_ROOT, setup.checkout)
-    names: sys.vars() ?? [String]{}
+    names: sys.vars() !! [String]{}
     loop name in names {
         if name.starts_with("JET_TEST_") || name.starts_with("JET_NATIVE_TEST_") || name.starts_with("JET_EVIDENCE_") {
             spec = spec.env_remove(name)
@@ -197,13 +197,13 @@ failure_line: fn(text: String) -> String {
 // filtered run reports no coverage row: it ran part of the #Tests.
 package_suite_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
-    members: workspace_members(setup) ?? {
+    members: workspace_members(setup) !! {
         rows.fail("Compiler", err.message)
         return
     }
     ^packages: [String]{}
     loop tree in PACKAGE_TREES {
-        package_dirs(setup.checkout, tree, members, ^packages) ?? {
+        package_dirs(setup.checkout, tree, members, ^packages) !! {
             rows.fail(tree, err.message)
             return
         }
@@ -251,7 +251,7 @@ package_suite_rows: fn(rows: TestRows) {
         specs.push(jet_command(setup, setup.jet, args).env(ENV_JET_BIN, setup.jet))
         paths.push(run)
     }
-    results: pool_runs(setup, "compiler-packages", paths, specs)?
+    results: pool_runs(setup, "compiler-packages", paths, specs)!
     ^ran: [String:[String]]{}
     ^broke: [String]{}
     loop (index, run) in runs {
@@ -362,16 +362,16 @@ ENGINE_BUILD_RUN: "Jetpack hosted engine build"
 // never measured claims PACKAGE_MEMORY. Without a state directory every run is
 // unmeasured.
 pool_runs: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [ProcessSpec]) -> [KitPoolRun] {
-    state: kit_state_dir(setup.checkout) ?? ""
+    state: kit_state_dir(setup.checkout) !! ""
     dir: if state == "" -> "" else -> files.join(state, "history")
     history: if dir == "" -> [String:KitHistory]{} else -> kit_history_load(dir, [suite])
     ^keys: [String]{}
     loop path in paths -> keys.push(kit_history_key(suite, path))
     available: kit_exec_available_memory()
-    requested: Int.parse(sys.get(ENV_JET_TEST_SUITE_MEMORY) ?? "") ?? 0
+    requested: Int.parse(sys.get(ENV_JET_TEST_SUITE_MEMORY) ?? "") !! 0
     jobs: kit_claim_jobs(0, PACKAGE_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, specs.len())
     schedule: kit_schedule_claims(keys, history, PACKAGE_MEMORY, jobs, kit_execute_budget(requested, available), available)
-    runs: kit_pool_run(specs, schedule)?
+    runs: kit_pool_run(specs, schedule)!
     if dir != "" -> kit_pool_save(dir, suite, paths, history, runs)
     runs
 }
@@ -397,19 +397,19 @@ JetpackPrep: struct {
 jetpack_prepare: fn(rows: TestRows, setup: SuiteSetup) -> JetpackPrep {
     scratch: files.join(setup.checkout, JETPACK_ENGINE_SCRATCH)
     ^prep: JetpackPrep{assembled: "", map: JetpackMap{claims: [JetpackClaim]{}, files: [String]{}}, engine: sys.get(ENV_JETPACK_BIN) ?? "", build: None, error: ""}
-    assembled: jetpack_assemble(setup, scratch, "aot") ?? {
+    assembled: jetpack_assemble(setup, scratch, "aot") !! {
         prep.error = err.message.copy()
         return prep
     }
     prep.assembled = assembled.move()
-    prep.map = jetpack_map(files.join(scratch, "aot/jetpack.map.json")) ?? {
+    prep.map = jetpack_map(files.join(scratch, "aot/jetpack.map.json")) !! {
         prep.error = err.message.copy()
         return prep
     }
     if prep.engine != "" || !prep.map.claims.any(fn(claim) { rows.selects(jetpack_claim_id(claim)) }) {
         return prep
     }
-    hosted: jetpack_assemble(setup, scratch, "hosted") ?? {
+    hosted: jetpack_assemble(setup, scratch, "hosted") !! {
         prep.error = err.message.copy()
         return prep
     }
@@ -446,7 +446,7 @@ jetpack_engine_rows: fn(rows: TestRows, setup: SuiteSetup, prep: JetpackPrep, bu
         args.push("--filter")
         args.push(rows.filter.copy())
     }
-    receipt: jetpack_unit_command(setup, args, files.join(prep.assembled, "project")).env(ENV_JET_BIN, setup.jet).env(ENV_JETPACK_BIN, prep.engine).run() ?? {
+    receipt: jetpack_unit_command(setup, args, files.join(prep.assembled, "project")).env(ENV_JET_BIN, setup.jet).env(ENV_JETPACK_BIN, prep.engine).run() !! {
         rows.fail(unit, "couldn't run `jet test` on the engine unit: {err}")
         return none
     }
@@ -502,7 +502,7 @@ jetpack_claim_id: fn(claim: JetpackClaim) -> String { "Jetpack/{claim.section}: 
 jetpack_assemble: fn(setup: SuiteSetup, scratch: String, mode: String) -> String Err! {
     script: files.join(setup.checkout, "Jetpack/Bootstrap/Assemble.jet")
     bootstrap: ENV_PREFIX_JETPACK_BOOTSTRAP
-    ran: jet_command(setup, setup.jet, [String]{script, mode}).env(ENV_JET_BIN, setup.jet).env("{bootstrap}SCRATCH", scratch).env("{bootstrap}TEST_AREAS", JETPACK_ENGINE_SECTIONS).env_remove("{bootstrap}SOURCE_ROOT").env_remove("{bootstrap}AREAS").env_remove("{bootstrap}OWN_AREA").run() ?? return Err("couldn't run `{setup.jet} {script} {mode}`: {err}")
+    ran: jet_command(setup, setup.jet, [String]{script, mode}).env(ENV_JET_BIN, setup.jet).env("{bootstrap}SCRATCH", scratch).env("{bootstrap}TEST_AREAS", JETPACK_ENGINE_SECTIONS).env_remove("{bootstrap}SOURCE_ROOT").env_remove("{bootstrap}AREAS").env_remove("{bootstrap}OWN_AREA").run() !! return Err("couldn't run `{setup.jet} {script} {mode}`: {err}")
     if !ran.success {
         return Err("`Assemble.jet {mode}` exited {ran.code}: {failure_line(ran.errors)}")
     }
@@ -517,8 +517,8 @@ JetpackMap: struct {
 }
 
 jetpack_map: fn(path: String) -> JetpackMap Err! {
-    text: files.read(path) ?? return Err("couldn't read `{path}`: {err}")
-    tree: json.parse(text) ?? return Err("`{path}` is not JSON: {err}")
+    text: files.read(path) !! return Err("couldn't read `{path}`: {err}")
+    tree: json.parse(text) !! return Err("`{path}` is not JSON: {err}")
     names: json_texts(json_field(tree, "tests"))
     sections: json_texts(json_field(tree, "test_areas"))
     if names.len() == 0 || names.len() != sections.len() {
@@ -559,7 +559,7 @@ json_texts: fn(value: Dyn) -> [String] {
 // suite runs.
 workspace_members: fn(setup: SuiteSetup) -> [String] Err! {
     path: files.join(setup.checkout, "Compiler/package.jet")
-    text: files.read(path) ?? return Err("couldn't read `{path}`: {err}")
+    text: files.read(path) !! return Err("couldn't read `{path}`: {err}")
     start: text.index_of("members: [") ?? return Err("`{path}` has no `members: [` list")
     rest: text.slice(start, text.len())
     end: rest.index_of("]") ?? return Err("`{path}` doesn't close its `members` list")
@@ -579,10 +579,10 @@ package_dirs: fn(checkout: String, relative: String, members: [String], found: ^
     if relative != "Compiler" && !members.contains(relative) && !ASSEMBLED_PACKAGES.contains(relative) && files.is_file(files.join(directory, "package.jet")) {
         found.push(relative.copy())
     }
-    listed: files.list_dir(directory) ?? return Err("couldn't list `{relative}`: {err}")
+    listed: files.list_dir(directory) !! return Err("couldn't list `{relative}`: {err}")
     loop entry in listed {
         if !entry.is_dir || test_data_dir(entry.name) -> skip
-        package_dirs(checkout, "{relative}/{entry.name}", members, ^found) ?? return Err(err.message)
+        package_dirs(checkout, "{relative}/{entry.name}", members, ^found) !! return Err(err.message)
     }
 }
 
@@ -648,12 +648,12 @@ TestSource: struct {
 test_sources: fn(setup: SuiteSetup) -> [TestSource] Err! {
     ^paths: [String]{}
     loop tree in COVERAGE_TREES {
-        jet_sources(setup.checkout, tree, ^paths) ?? return Err(err.message)
+        jet_sources(setup.checkout, tree, ^paths) !! return Err(err.message)
     }
     paths.sort()
     ^sources: [TestSource]{}
     loop path in paths {
-        text: files.read(files.join(setup.checkout, path)) ?? return Err("couldn't read `{path}`: {err}")
+        text: files.read(files.join(setup.checkout, path)) !! return Err("couldn't read `{path}`: {err}")
         names: test_names(text)
         if names.len() > 0 {
             sources.push(TestSource{path: path.copy(), names: names, script: text.starts_with("#!")})
@@ -665,11 +665,11 @@ test_sources: fn(setup: SuiteSetup) -> [TestSource] Err! {
 // Adds every .jet file at or below `relative` (from `checkout`) to `found`,
 // outside the directories test_data_dir skips and TEST_INPUT_TREES.
 jet_sources: fn(checkout: String, relative: String, found: ^[String]) Err! {
-    listed: files.list_dir(files.join(checkout, relative)) ?? return Err("couldn't list `{relative}`: {err}")
+    listed: files.list_dir(files.join(checkout, relative)) !! return Err("couldn't list `{relative}`: {err}")
     loop entry in listed {
         path: "{relative}/{entry.name}"
         if entry.is_dir && !test_data_dir(entry.name) && !TEST_INPUT_TREES.contains(path) {
-            jet_sources(checkout, path, ^found) ?? return Err(err.message)
+            jet_sources(checkout, path, ^found) !! return Err(err.message)
         }
         if !entry.is_dir && entry.name.ends_with(".jet") -> found.push(path)
     }
@@ -770,7 +770,7 @@ CORE_LEVELS: [String]{"O0", "O1", "O2"}
 core_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
     ^paths: [String]{}
-    jet_sources(setup.checkout, "Core", ^paths) ?? {
+    jet_sources(setup.checkout, "Core", ^paths) !! {
         rows.fail("Core", err.message)
         return
     }
@@ -778,7 +778,7 @@ core_rows: fn(rows: TestRows) {
     ^tested: [String]{}
     ^names: [[String]]{}
     loop path in paths {
-        text: files.read(files.join(setup.checkout, path)) ?? {
+        text: files.read(files.join(setup.checkout, path)) !! {
             rows.fail(path, "couldn't read `{path}`: {err}")
             skip
         }
@@ -814,7 +814,7 @@ core_rows: fn(rows: TestRows) {
     if specs.len() == 0 {
         return
     }
-    results: pool_runs(setup, "compiler-core", run_ids, specs)?
+    results: pool_runs(setup, "compiler-core", run_ids, specs)!
     loop (index, run) in runs {
         if results[index].receipt == {
             .Val(receipt) -> { ^_: package_rows(rows, ids[run], receipt) }
@@ -855,7 +855,7 @@ CensusRun: struct {
 
 inline_census_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
-    scratch: files.temp_dir("jet-inline-census") ?? {
+    scratch: files.temp_dir("jet-inline-census") !! {
         rows.fail("inline census", "couldn't create a scratch directory: {err}")
         return
     }
@@ -865,25 +865,25 @@ inline_census_rows: fn(rows: TestRows) {
         if entry.path.ends_with(".jet") -> examples.push(index)
     }
     ^sources: [String]{}
-    jet_sources(setup.checkout, "Core", ^sources) ?? {
+    jet_sources(setup.checkout, "Core", ^sources) !! {
         rows.fail("Core", err.message)
         return
     }
     sources.sort()
     ^core: [Int]{}
     loop (index, path) in sources {
-        text: files.read(files.join(setup.checkout, path)) ?? {
+        text: files.read(files.join(setup.checkout, path)) !! {
             rows.fail(path, "couldn't read `{path}`: {err}")
             skip
         }
         if test_names(text).len() > 0 -> core.push(index)
     }
     // The compiler's build needs the stack the bootstrap chain gives it.
-    current: sys.stack_limit() ?? {
+    current: sys.stack_limit() !! {
         rows.fail("inline census", "couldn't read the stack limit: {err}")
         return
     }
-    sys.set_stack_limit(Val(BUILD_STACK), current.hard) ?? {
+    sys.set_stack_limit(Val(BUILD_STACK), current.hard) !! {
         rows.fail("inline census", "couldn't raise the stack limit: {err}")
         return
     }
@@ -922,7 +922,7 @@ inline_census_rows: fn(rows: TestRows) {
         keys.push("{ids[run.row]} {run.args[run.file]}")
         specs.push(jet_command(setup, setup.jet, run.args).env("JET_TRACE_FILE", trace).env("JET_PHASE_COUNTERS", "1"))
     }
-    results: pool_runs(setup, "compiler-inline-census", keys, specs)?
+    results: pool_runs(setup, "compiler-inline-census", keys, specs)!
     loop (row, id) in ids {
         ^counted: 0
         ^left: [String]{}
@@ -955,7 +955,7 @@ inline_census_rows: fn(rows: TestRows) {
 // The value of a census counter line (CENSUS_COUNTER), else None.
 census_marked_calls: fn(line: String) -> Int? {
     if !line.starts_with(CENSUS_COUNTER) || !line.ends_with("}}") -> return None
-    Val(Int.parse(line.slice(CENSUS_COUNTER.len(), line.len() - 1)) ?? return None)
+    Val(Int.parse(line.slice(CENSUS_COUNTER.len(), line.len() - 1)) !! return None)
 }
 
 // ---------------------------------------------------------------------------
@@ -1021,11 +1021,11 @@ FuzzOutcome: struct {
 
 fuzz_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
-    scratch: files.temp_dir("jet-fuzz") ?? {
+    scratch: files.temp_dir("jet-fuzz") !! {
         rows.fail("fuzz", "couldn't create a scratch directory: {err}")
         return
     }
-    listed: files.list_dir(files.join(setup.checkout, FUZZ_CORPUS)) ?? {
+    listed: files.list_dir(files.join(setup.checkout, FUZZ_CORPUS)) !! {
         rows.fail(FUZZ_CORPUS, "couldn't list `{FUZZ_CORPUS}`: {err}")
         return
     }
@@ -1040,7 +1040,7 @@ fuzz_rows: fn(rows: TestRows) {
         return
     }
     checks: loop program in programs -> fuzz_command(setup, program.cwd, [String]{"check", "--json", program.name})
-    checked: process.run_all(checks, fuzz_jobs(checks.len())) ?? {
+    checked: process.run_all(checks, fuzz_jobs(checks.len())) !! {
         rows.fail("fuzz", "couldn't start the fuzz checks: {err}")
         return
     }
@@ -1064,7 +1064,7 @@ fuzz_rows: fn(rows: TestRows) {
     if runs.len() == 0 {
         return
     }
-    ran: process.run_all(runs, fuzz_jobs(runs.len())) ?? {
+    ran: process.run_all(runs, fuzz_jobs(runs.len())) !! {
         rows.fail("fuzz", "couldn't start the fuzz runs: {err}")
         return
     }
@@ -1097,7 +1097,7 @@ fuzz_rows: fn(rows: TestRows) {
 fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String, programs: ^[FuzzProgram]) {
     relative: "{FUZZ_CORPUS}/{dir}"
     directory: files.join(checkout, relative)
-    listed: files.list_dir(directory) ?? {
+    listed: files.list_dir(directory) !! {
         rows.fail(relative, "couldn't list `{relative}`: {err}")
         return
     }
@@ -1122,13 +1122,13 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
         }
         checked: rows.selects(id)
         if !checked && !run_selected -> skip
-        text: files.read(files.join(directory, name)) ?? {
+        text: files.read(files.join(directory, name)) !! {
             rows.fail(id, "couldn't read `{id}`: {err}")
             skip
         }
         ^cwd: directory.copy()  // copy: every check and run of this file starts in this directory
         if text.contains("__NUL__") {
-            files.write(files.join(scratch, name), text.replace("__NUL__", String.from_bytes([U8]{0}) ?? "")) ?? {
+            files.write(files.join(scratch, name), text.replace("__NUL__", String.from_bytes([U8]{0}) !! "")) !! {
                 rows.fail(id, "couldn't write its scratch copy: {err}")
                 skip
             }
@@ -1137,7 +1137,7 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
         pin: pins.get(name) ?? ""
         ^pinned: ""
         if run_selected && pin != "" {
-            pinned = files.read(files.join(directory, pin)) ?? {
+            pinned = files.read(files.join(directory, pin)) !! {
                 rows.fail("{id} [{CORE_LEVELS[0]}]", "couldn't read `{relative}/{pin}`, the output {FUZZ_MANIFEST} pairs it with: {err}")
                 skip
             }
@@ -1151,7 +1151,7 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
 // (`source<TAB>output<TAB>relation<TAB>exception` rows): source -> output.
 fuzz_pins: fn(directory: String) -> [String:String] {
     ^pins: [String:String]{}
-    text: files.read(files.join(directory, FUZZ_MANIFEST)) ?? return pins
+    text: files.read(files.join(directory, FUZZ_MANIFEST)) !! return pins
     loop line in text.split("\n") {
         if line.starts_with("#") -> skip
         fields: line.split("\t").to_list()
@@ -1165,7 +1165,7 @@ fuzz_pins: fn(directory: String) -> [String:String] {
 // How many fuzz checks or runs go at once: the packages suite's sizing, with
 // a FUZZ_MEMORY claim each.
 fuzz_jobs: fn(count: Int) -> Int {
-    requested: Int.parse(sys.get(ENV_JET_TEST_SUITE_MEMORY) ?? "") ?? 0
+    requested: Int.parse(sys.get(ENV_JET_TEST_SUITE_MEMORY) ?? "") !! 0
     kit_claim_jobs(kit_execute_budget(requested, kit_exec_available_memory()), FUZZ_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, count)
 }
 
@@ -1216,7 +1216,7 @@ fuzz_run_failure: fn(program: FuzzProgram, first: FuzzOutcome, this: FuzzOutcome
         if this.code != 0 -> return "`jet run` exited {this.code}: {this.errors}"
         // copy: Dyn.Text owns its text
         if program.pin != "" && this.output != program.pinned {
-            return "stdout differs from `{program.pin}`: got {json.dumps(Dyn.Text(this.output.copy())) ?? ""}"
+            return "stdout differs from `{program.pin}`: got {json.dumps(Dyn.Text(this.output.copy())) !! ""}"
         }
         return ""
     }
@@ -1228,14 +1228,14 @@ fuzz_run_failure: fn(program: FuzzProgram, first: FuzzOutcome, this: FuzzOutcome
     }
     // copy: Dyn.Text owns its text
     if this.output != first.output {
-        return "stdout differs from the {CORE_LEVELS[0]} run: got {json.dumps(Dyn.Text(this.output.copy())) ?? ""}, {CORE_LEVELS[0]} printed {json.dumps(Dyn.Text(first.output.copy())) ?? ""}"
+        return "stdout differs from the {CORE_LEVELS[0]} run: got {json.dumps(Dyn.Text(this.output.copy())) !! ""}, {CORE_LEVELS[0]} printed {json.dumps(Dyn.Text(first.output.copy())) !! ""}"
     }
     ""
 }
 
 // The error reports of a `jet check --json` answer, each `<name>: <message>`.
 fuzz_reports: fn(output: String) -> [String] {
-    tree: json.parse(output) ?? return [String]{}
+    tree: json.parse(output) !! return [String]{}
     ^reports: [String]{}
     if json_field(tree, "reports") == .Array(items) {
         loop item in items {
@@ -1257,13 +1257,13 @@ fuzz_reports: fn(output: String) -> [String] {
 // the compiler that made them.
 selfhost_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
-    _held: build_lock(setup) ?? {
+    _held: build_lock(setup) !! {
         rows.fail("s2 builds", err.message)
         return
     }
     stages: files.join(setup.checkout, SELFHOST_STAGES)
     if files.exists(stages) {
-        files.remove_all(stages) ?? {
+        files.remove_all(stages) !! {
             rows.fail("s2 builds", "couldn't clear `{stages}`: {err}")
             return
         }
@@ -1282,8 +1282,8 @@ selfhost_rows: fn(rows: TestRows) {
 // The BUILD_LOCK, waited for.
 build_lock: fn(setup: SuiteSetup) -> FileLock Err! {
     path: files.join(setup.checkout, BUILD_LOCK)
-    files.create_dir_all(files.dirname(path)) ?? return Err("couldn't create `{files.dirname(path)}`: {err}")
-    lock: files.lock(path) ?? return Err("couldn't lock `{path}`: {err}")
+    files.create_dir_all(files.dirname(path)) !! return Err("couldn't create `{files.dirname(path)}`: {err}")
+    lock: files.lock(path) !! return Err("couldn't lock `{path}`: {err}")
     Ok(lock)
 }
 
@@ -1293,7 +1293,7 @@ build_lock: fn(setup: SuiteSetup) -> FileLock Err! {
 compiler_stage: fn(rows: TestRows, setup: SuiteSetup, builder: String, stage: String, directory: String, pack: String) -> String? {
     id: "{stage} builds"
     output: files.join(setup.checkout, BUILD_OUTPUT)
-    receipt: compiler_build(setup, builder, output, None) ?? {
+    receipt: compiler_build(setup, builder, output, None) !! {
         rows.fail(id, err.message)
         return None
     }
@@ -1301,7 +1301,7 @@ compiler_stage: fn(rows: TestRows, setup: SuiteSetup, builder: String, stage: St
         rows.fail(id, "`jet build Compiler` exited {receipt.code}: {failure_line(receipt.errors)}")
         return None
     }
-    stage_move(output, directory, pack) ?? {
+    stage_move(output, directory, pack) !! {
         rows.fail(id, err.message)
         return None
     }
@@ -1312,15 +1312,15 @@ compiler_stage: fn(rows: TestRows, setup: SuiteSetup, builder: String, stage: St
 // (`name@version#<sha256 of the builder>`), with
 // the trace written to `trace` when given.
 compiler_build: fn(setup: SuiteSetup, builder: String, output: String, trace: String?) -> ProcessReceipt Err! {
-    bytes: files.read_bytes(builder) ?? return Err("couldn't read `{builder}`: {err}")
+    bytes: files.read_bytes(builder) !! return Err("couldn't read `{builder}`: {err}")
     if files.exists(output) {
-        files.remove_all(output) ?? return Err("couldn't clear `{output}`: {err}")
+        files.remove_all(output) !! return Err("couldn't clear `{output}`: {err}")
     }
-    current: sys.stack_limit() ?? return Err("couldn't read the stack limit: {err}")
-    sys.set_stack_limit(Val(BUILD_STACK), current.hard) ?? return Err("couldn't raise the stack limit: {err}")
+    current: sys.stack_limit() !! return Err("couldn't read the stack limit: {err}")
+    sys.set_stack_limit(Val(BUILD_STACK), current.hard) !! return Err("couldn't raise the stack limit: {err}")
     ^spec: jet_command(setup, builder, [String]{"build", "--profile", "ship", "Compiler"}).env(ENV_JET_COMPILER_IDENTITY, "{setup.version}#{crypto.sha256(bytes).hex()}")
     if trace == .Val(path) -> spec = spec.env("JET_TRACE_FILE", path)
-    receipt: spec.run() ?? return Err("couldn't run `{builder} build --profile ship Compiler`: {err}")
+    receipt: spec.run() !! return Err("couldn't run `{builder} build --profile ship Compiler`: {err}")
     Ok(receipt)
 }
 
@@ -1329,14 +1329,14 @@ compiler_build: fn(setup: SuiteSetup, builder: String, output: String, trace: St
 // the stage's jet mounts its folder read-only in the sandbox, where a link
 // to a pack outside that folder resolves to nothing.
 stage_move: fn(output: String, directory: String, pack: String) Err! {
-    files.create_dir_all(directory) ?? return Err("couldn't create `{directory}`: {err}")
+    files.create_dir_all(directory) !! return Err("couldn't create `{directory}`: {err}")
     loop name in ([String]{"jet", "jet.o"}) {
         from: files.join(output, name)
         if name == "jet.o" && !files.is_file(from) -> skip
-        files.rename(from, files.join(directory, name)) ?? return Err("couldn't move `{from}`: {err}")
+        files.rename(from, files.join(directory, name)) !! return Err("couldn't move `{from}`: {err}")
     }
-    files.copy_dir(pack, files.join(directory, "jet-runtime")) ?? return Err("couldn't copy the runtime pack `{pack}`: {err}")
-    files.remove_all(output) ?? return Err("couldn't clear `{output}`: {err}")
+    files.copy_dir(pack, files.join(directory, "jet-runtime")) !! return Err("couldn't copy the runtime pack `{pack}`: {err}")
+    files.remove_all(output) !! return Err("couldn't clear `{output}`: {err}")
 }
 
 // Two stages built the same compiler: the same `jet`, and the same `jet.o`
@@ -1347,7 +1347,7 @@ same_build: fn(a: String, b: String) -> Bool {
 }
 
 digest: fn(path: String) -> String {
-    bytes: files.read_bytes(path) ?? return "absent"
+    bytes: files.read_bytes(path) !! return "absent"
     "{crypto.sha256(bytes)}"
 }
 
@@ -1357,17 +1357,17 @@ digest: fn(path: String) -> String {
 // (`phase <id> <phase>`) and per counter row (`unit <id> <counter>`).
 perf_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
-    _held: build_lock(setup) ?? {
+    _held: build_lock(setup) !! {
         rows.fail("self-compile", err.message)
         return
     }
-    scratch: files.temp_dir("jet-perf") ?? {
+    scratch: files.temp_dir("jet-perf") !! {
         rows.fail("self-compile", "couldn't create a scratch directory: {err}")
         return
     }
     trace: files.join(scratch.path, "trace.jsonl")
     output: files.join(setup.checkout, BUILD_OUTPUT)
-    receipt: compiler_build(setup, setup.jet, output, Val(trace)) ?? {
+    receipt: compiler_build(setup, setup.jet, output, Val(trace)) !! {
         rows.fail("self-compile", err.message)
         return
     }
@@ -1376,7 +1376,7 @@ perf_rows: fn(rows: TestRows) {
         return
     }
     rows.pass("self-compile")
-    checked: jet_command(setup, setup.jet, [String]{"run", "Tools/Perf/Budget/Check/run.jet", "--", trace, "--column", PERF_COLUMN}).run() ?? {
+    checked: jet_command(setup, setup.jet, [String]{"run", "Tools/Perf/Budget/Check/run.jet", "--", trace, "--column", PERF_COLUMN}).run() !! {
         rows.fail("budget", "couldn't run Tools/Perf/Budget/Check: {err}")
         return
     }

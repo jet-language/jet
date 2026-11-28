@@ -71,13 +71,13 @@ pkg_entry_read_error: fn(entry: String, error: AuthorityError) -> ManifestError 
 // Only a missing canonical manifest is absence; retired, malformed, linked and
 // unreadable metadata stay errors.
 pkg_manifest_path_checked: fn(root: String) -[FS, Env]> String? ManifestError! {
-    resolver: AuthorityResolver.open(root) ?? {
+    resolver: AuthorityResolver.open(root) !! {
         if err.is_missing() -> return Ok(None)
         return Err(pkg_entry_authority_error(err))
     }
     if resolver.checked_manifest(".") == {
         .Ok(manifest) -> {
-            resolver.revalidate_file(manifest.file) ?? return Err(pkg_entry_authority_error(err))
+            resolver.revalidate_file(manifest.file) !! return Err(pkg_entry_authority_error(err))
             Ok(Val(manifest.file.path))
         }
         .Err(error) -> {
@@ -106,10 +106,10 @@ PkgPackageRoots: struct {
 // A command's walks from one directory find the same roots, so the cache
 // keeps each walk's found roots (a failure is never remembered).
 pkg_find_package_roots_checked: fn(cache: ^WorkspaceDeclarationCache, start: String, inline: Bool) -[FS, Env]> PkgPackageRoots ManifestError! {
-    dir: AuthorityResolver.authority_walk_root(start) ?? return Err(pkg_entry_authority_error(err))
+    dir: AuthorityResolver.authority_walk_root(start) !! return Err(pkg_entry_authority_error(err))
     key: "{dir}\n{inline}"
     if cache.found_package_roots(key) == .Val(found) -> return Ok(found)
-    roots: pkg_walk_package_roots(^cache, dir, inline) ?? return Err(err)
+    roots: pkg_walk_package_roots(^cache, dir, inline) !! return Err(err)
     cache.keep_package_roots(key, PkgPackageRoots{manifest: roots.manifest.copy(), inline: roots.inline.copy()})
     Ok(roots)
 }
@@ -139,14 +139,14 @@ pkg_walk_package_roots: fn(cache: ^WorkspaceDeclarationCache, root: String, inli
         // resolve wherever it carries a package.
         resolver: if authority.move() == {
             .Val(opened) -> opened
-            .None -> AuthorityResolver.open(dir) ?? return Err(pkg_entry_authority_error(err))
+            .None -> AuthorityResolver.open(dir) !! return Err(pkg_entry_authority_error(err))
         }
         ^workspace: false
-        if walked -> workspace = pkg_entry_has_workspace(resolver, ^cache)?
+        if walked -> workspace = pkg_entry_has_workspace(resolver, ^cache)!
         has_manifest: if resolver.checked_manifest(".") == {
             .Ok(manifest) -> {
-                if !walked -> _: pkg_entry_has_workspace(resolver, ^cache)?
-                resolver.revalidate_file(manifest.file) ?? return Err(pkg_entry_authority_error(err))
+                if !walked -> _: pkg_entry_has_workspace(resolver, ^cache)!
+                resolver.revalidate_file(manifest.file) !! return Err(pkg_entry_authority_error(err))
                 true
             }
             .Err(error) -> {
@@ -170,9 +170,9 @@ pkg_walk_package_roots: fn(cache: ^WorkspaceDeclarationCache, root: String, inli
                 }
             }
         }
-        if has_manifest -> return pkg_package_roots_found(Val(dir), inline_root, inline_error)?
-        if workspace -> return pkg_package_roots_found(None, inline_root, inline_error)?
-        parent: AuthorityResolver.authority_walk_parent(dir) ?? return pkg_package_roots_found(None, inline_root, inline_error)?
+        if has_manifest -> return pkg_package_roots_found(Val(dir), inline_root, inline_error)!
+        if workspace -> return pkg_package_roots_found(None, inline_root, inline_error)!
+        parent: AuthorityResolver.authority_walk_parent(dir) ?? return pkg_package_roots_found(None, inline_root, inline_error)!
         dir = parent
     }
 }
@@ -194,19 +194,19 @@ pkg_find_manifest_root_checked: fn(cache: ^WorkspaceDeclarationCache, start: Str
 pkg_checked_inline_package_entry: fn(resolver: AuthorityResolver) -[FS, Env]> CheckedFile? ManifestError! {
     candidates: [String]{DEFAULT_ENTRY_FILE, "src/{DEFAULT_ENTRY_FILE}"}
     loop relative in candidates {
-        file: resolver.checked_file(relative) ?? {
+        file: resolver.checked_file(relative) !! {
             if err.is_missing() -> skip
             return Err(pkg_entry_authority_error(err))
         }
-        source: file.text() ?? return Err(pkg_entry_authority_error(err))
+        source: file.text() !! return Err(pkg_entry_authority_error(err))
         block: if pkg_extract_inline_package(source) == {
             .Ok(found) -> found
             .Err(error) -> {
-                resolver.revalidate_file(file) ?? return Err(pkg_entry_authority_error(err))
+                resolver.revalidate_file(file) !! return Err(pkg_entry_authority_error(err))
                 return Err(ManifestError{diagnostic: error.diagnostic()})
             }
         }
-        resolver.revalidate_file(file) ?? return Err(pkg_entry_authority_error(err))
+        resolver.revalidate_file(file) !! return Err(pkg_entry_authority_error(err))
         if block != None -> return Ok(Val(file.move()))
     }
     Ok(None)
@@ -215,19 +215,19 @@ pkg_checked_inline_package_entry: fn(resolver: AuthorityResolver) -[FS, Env]> Ch
 // Both carrier forms complete through PackageLoad's transactional Config
 // composition followed by guarantees, defaults and flat member validation.
 pkg_entry_load_conventional: fn(root: String) -[FS, Env]> PackageFacts? ManifestError! {
-    resolver: AuthorityResolver.open(root) ?? {
+    resolver: AuthorityResolver.open(root) !! {
         if err.is_missing() -> return Ok(None)
         return Err(pkg_entry_authority_error(err))
     }
-    manifest: resolver.checked_manifest(".") ?? {
+    manifest: resolver.checked_manifest(".") !! {
         if err.is_missing() -> return Ok(None)
         return Err(pkg_entry_authority_error(err))
     }
-    resolver.revalidate_file(manifest.file) ?? return Err(pkg_entry_authority_error(err))
+    resolver.revalidate_file(manifest.file) !! return Err(pkg_entry_authority_error(err))
     ^facts: manifest.facts
     ^compose_error: PackageParseError?{None}
     if pkg_load_compose_and_validate(^facts, resolver) == .Err(error) -> compose_error = Val(error)
-    resolver.revalidate_file(manifest.file) ?? return Err(pkg_entry_authority_error(err))
+    resolver.revalidate_file(manifest.file) !! return Err(pkg_entry_authority_error(err))
     if compose_error == .Val(error) {
         authority_error: if error == {
             .NestedMembers(member_root, member) -> AuthorityError.NestedMembers{root: member_root, member: member}
@@ -240,22 +240,22 @@ pkg_entry_load_conventional: fn(root: String) -[FS, Env]> PackageFacts? Manifest
 
 // Never reopen the held entry by pathname.
 pkg_package_facts_from_checked_entry: fn(resolver: AuthorityResolver, entry: CheckedFile, origin: String, manifest_root: String?) -[FS, Env]> PackageFacts? ManifestError! {
-    resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
-    source: entry.text() ?? return Err(pkg_entry_authority_error(err))
+    resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
+    source: entry.text() !! return Err(pkg_entry_authority_error(err))
     block: if pkg_extract_inline_package(source) == {
         .Ok(found) -> found
         .Err(error) -> {
-            resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+            resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
             return Err(ManifestError{diagnostic: error.diagnostic()})
         }
     }
-    resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+    resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
     if block == .Val(inline) {
         if manifest_root != None -> return Err(pkg_inline_manifest_conflict(Val(inline.span)))
         ^facts: if PackageFacts.parse_uncomposed(inline.body(source), origin) == {
             .Ok(parsed) -> parsed
             .Err(error) -> {
-                resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+                resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
                 return Err(pkg_inline_body_error(error, inline.body_span))
             }
         }
@@ -263,7 +263,7 @@ pkg_package_facts_from_checked_entry: fn(resolver: AuthorityResolver, entry: Che
         if pkg_load_compose_and_validate(^facts, resolver) == .Err(error) {
             compose_error = Val(error)
         }
-        resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+        resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
         if compose_error == .Val(error) {
             return Err(pkg_inline_body_error(error, inline.body_span))
         }
@@ -273,29 +273,29 @@ pkg_package_facts_from_checked_entry: fn(resolver: AuthorityResolver, entry: Che
     loaded: if pkg_entry_load_conventional(root) == {
         .Ok(found) -> found
         .Err(error) -> {
-            resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+            resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
             return Err(error)
         }
     }
-    resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+    resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
     Ok(loaded)
 }
 
 // Retain the stock carrier's whole-block span when a different entry exposed
 // the conflict.
 pkg_inline_root_conflict: fn(root: String) -[FS, Env]> ManifestError ManifestError! {
-    resolver: AuthorityResolver.open(root) ?? return Err(pkg_entry_authority_error(err))
-    found: pkg_checked_inline_package_entry(resolver)?
+    resolver: AuthorityResolver.open(root) !! return Err(pkg_entry_authority_error(err))
+    found: pkg_checked_inline_package_entry(resolver)!
     entry: found ?? return Ok(pkg_inline_manifest_conflict(None))
-    source: entry.text() ?? return Err(pkg_entry_authority_error(err))
+    source: entry.text() !! return Err(pkg_entry_authority_error(err))
     block: if pkg_extract_inline_package(source) == {
         .Ok(inline) -> inline
         .Err(error) -> {
-            resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+            resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
             return Err(ManifestError{diagnostic: error.diagnostic()})
         }
     }
-    resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+    resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
     inline: block ?? return Ok(pkg_inline_manifest_conflict(None))
     Ok(pkg_inline_manifest_conflict(Val(inline.span)))
 }
@@ -303,21 +303,21 @@ pkg_inline_root_conflict: fn(root: String) -[FS, Env]> ManifestError ManifestErr
 // The supplied root is the explicit authority boundary; stock inline entry
 // takes precedence only in the absence of a discovered conventional carrier.
 pkg_package_facts_for_root: fn(cache: ^WorkspaceDeclarationCache, root: String) -[FS, Env]> PackageFacts? ManifestError! {
-    resolver: AuthorityResolver.open(root) ?? return Err(pkg_entry_authority_error(err))
-    manifest_root: pkg_find_manifest_root_checked(^cache, resolver.root)?
-    stock: pkg_checked_inline_package_entry(resolver)?
+    resolver: AuthorityResolver.open(root) !! return Err(pkg_entry_authority_error(err))
+    manifest_root: pkg_find_manifest_root_checked(^cache, resolver.root)!
+    stock: pkg_checked_inline_package_entry(resolver)!
     entry: stock ?? {
         found: manifest_root ?? return Ok(None)
-        return pkg_entry_load_conventional(found)?
+        return pkg_entry_load_conventional(found)!
     }
     facts: if pkg_package_facts_from_checked_entry(resolver, entry, entry.path, manifest_root) == {
         .Ok(found) -> found
         .Err(error) -> {
-            resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+            resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
             return Err(error)
         }
     }
-    resolver.revalidate_file(entry) ?? return Err(pkg_entry_authority_error(err))
+    resolver.revalidate_file(entry) !! return Err(pkg_entry_authority_error(err))
     Ok(facts)
 }
 
@@ -325,32 +325,32 @@ pkg_package_facts_for_root: fn(cache: ^WorkspaceDeclarationCache, root: String) 
 // has no carrier of its own.
 pkg_package_facts_for_entry: fn(cache: ^WorkspaceDeclarationCache, entry: String) -[FS, Env]> PackageFacts? ManifestError! {
     parent: pkg_authority_effective_root(pkg_path_parent(entry))
-    resolver: AuthorityResolver.open(parent) ?? return Err(pkg_entry_read_error(entry, err))
-    checked: resolver.checked_file(pkg_path_file_name(entry)) ?? return Err(pkg_entry_read_error(entry, err))
-    checked.text() ?? return Err(pkg_unreadable_entry(entry, err))
-    roots: pkg_find_package_roots_checked(^cache, resolver.root, true)?
+    resolver: AuthorityResolver.open(parent) !! return Err(pkg_entry_read_error(entry, err))
+    checked: resolver.checked_file(pkg_path_file_name(entry)) !! return Err(pkg_entry_read_error(entry, err))
+    checked.text() !! return Err(pkg_unreadable_entry(entry, err))
+    roots: pkg_find_package_roots_checked(^cache, resolver.root, true)!
     manifest_root: roots.manifest
     inline_root: roots.inline
     loaded: if pkg_package_facts_from_checked_entry(resolver, checked, entry, manifest_root) == {
         .Ok(found) -> found
         .Err(error) -> {
-            resolver.revalidate_file(checked) ?? return Err(pkg_entry_authority_error(err))
+            resolver.revalidate_file(checked) !! return Err(pkg_entry_authority_error(err))
             return Err(error)
         }
     }
-    resolver.revalidate_file(checked) ?? return Err(pkg_entry_authority_error(err))
+    resolver.revalidate_file(checked) !! return Err(pkg_entry_authority_error(err))
     if manifest_root != None && inline_root == .Val(root) {
-        return Err(pkg_inline_root_conflict(root)?)
+        return Err(pkg_inline_root_conflict(root)!)
     }
     if loaded != None || inline_root == None -> return Ok(loaded)
     root: inline_root ?? return Ok(None)
     inherited: if pkg_package_facts_for_root(^cache, root) == {
         .Ok(found) -> found
         .Err(error) -> {
-            resolver.revalidate_file(checked) ?? return Err(pkg_entry_authority_error(err))
+            resolver.revalidate_file(checked) !! return Err(pkg_entry_authority_error(err))
             return Err(error)
         }
     }
-    resolver.revalidate_file(checked) ?? return Err(pkg_entry_authority_error(err))
+    resolver.revalidate_file(checked) !! return Err(pkg_entry_authority_error(err))
     Ok(inherited)
 }

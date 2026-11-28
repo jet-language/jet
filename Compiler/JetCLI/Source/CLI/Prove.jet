@@ -14,7 +14,7 @@ use {
 jet_cli_proof_lenses: fn() -> [String] Never! {
     ^names: [String]{}
     loop {
-        facet: EvidenceFacet.from_int(names.len()) ?? break
+        facet: EvidenceFacet.from_int(names.len()) !! break
         names.push(evidence_facet_name(facet))
     }
     names
@@ -66,8 +66,8 @@ JetCLIProveTarget: struct {
 
 // `jet prove` after the front: `words` are the argv words after `prove`.
 jet_cli_prove: fn(words: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
-    request: jet_cli_prove_parse(words) ?? return jet_cli_prove_fail(err, color, json)
-    target: jet_cli_prove_resolve(request.target) ?? return jet_cli_prove_fail(err, color, json)
+    request: jet_cli_prove_parse(words) !! return jet_cli_prove_fail(err, color, json)
+    target: jet_cli_prove_resolve(request.target) !! return jet_cli_prove_fail(err, color, json)
     if (request.save != None || request.unsave != None) && (request.capture != None || request.replay != None) {
         return jet_cli_prove_fail(jet_cli_prove_refusal("E2104", "`jet prove` can't combine `--save` or `--unsave` with capture or replay", "run the save or unsave alone, then capture or replay in a second command", JET_DRIVER_EXIT_USAGE), color, json)
     }
@@ -253,7 +253,7 @@ jet_cli_prove_capture_flag: fn(word: String) -> JetCLIProveCapture? Never! {
 // `package.jet`) or else a workspace. Neither the target nor any ancestor may
 // be a symlink. Every failure is E2105, exit 1.
 jet_cli_prove_resolve: fn(raw: String) -[FS, Env]> JetCLIProveTarget JetCLIProveRefusal! {
-    info: cli_files.stat(raw) ?? {
+    info: cli_files.stat(raw) !! {
         if jet_cli_rooted_missing(err) {
             return Err(jet_cli_prove_target_refusal("can't find proof target `{raw}`"))
         }
@@ -262,8 +262,8 @@ jet_cli_prove_resolve: fn(raw: String) -[FS, Env]> JetCLIProveTarget JetCLIProve
     if info.is_symlink {
         return Err(jet_cli_prove_target_refusal("proof target `{raw}` must not be a symlink"))
     }
-    cwd: cli_sys.current_dir() ?? return Err(jet_cli_prove_target_refusal("couldn't resolve the current directory: {jet_cli_io_error_text(err)}"))
-    jet_cli_prove_reject_symlink_ancestors(raw, cwd)?
+    cwd: cli_sys.current_dir() !! return Err(jet_cli_prove_target_refusal("couldn't resolve the current directory: {jet_cli_io_error_text(err)}"))
+    jet_cli_prove_reject_symlink_ancestors(raw, cwd)!
     root: jet_cli_prove_normalized(raw, cwd)
     if info.is_file {
         name: jet_cli_file_name(root)
@@ -317,7 +317,7 @@ jet_cli_prove_reject_symlink_ancestors: fn(raw: String, cwd: String) -[FS]> JetC
             skip
         }
         current = jet_cli_rooted_join(current, part)
-        info: cli_files.stat(current) ?? return Err(jet_cli_prove_target_refusal("couldn't inspect proof target ancestor `{current}`: {jet_cli_io_error_text(err)}"))
+        info: cli_files.stat(current) !! return Err(jet_cli_prove_target_refusal("couldn't inspect proof target ancestor `{current}`: {jet_cli_io_error_text(err)}"))
         if info.is_symlink {
             return Err(jet_cli_prove_target_refusal("proof target `{raw}` must not pass through symlink `{current}`"))
         }
@@ -329,17 +329,17 @@ jet_cli_prove_reject_symlink_ancestors: fn(raw: String, cwd: String) -[FS]> JetC
 // refused; dot names and build output stay out; nested packages stay in, so
 // a workspace reaches its members.
 jet_cli_prove_collect: fn(directory: String, found: ^[String]) -[FS]> JetCLIReadError! {
-    listed: cli_files.list_dir(directory) ?? return Err(jet_cli_read_error("couldn't read `{directory}`: {jet_cli_io_error_text(err)}"))
+    listed: cli_files.list_dir(directory) !! return Err(jet_cli_read_error("couldn't read `{directory}`: {jet_cli_io_error_text(err)}"))
     loop entry in listed {
         path: jet_cli_rooted_join(directory, entry.name)
-        info: cli_files.stat(path) ?? return Err(jet_cli_read_error("couldn't inspect `{path}`: {jet_cli_io_error_text(err)}"))
+        info: cli_files.stat(path) !! return Err(jet_cli_read_error("couldn't inspect `{path}`: {jet_cli_io_error_text(err)}"))
         if info.is_symlink {
             if cli_files.is_dir(path) -> skip
             return Err(jet_cli_read_error("proof target contains symlink `{path}`"))
         }
         if pkg_authority_source_walk_skips(entry.name) -> skip
         if info.is_dir {
-            jet_cli_prove_collect(path, ^found)?
+            jet_cli_prove_collect(path, ^found)!
             skip
         }
         if info.is_file && entry.name.ends_with(".jet") && !JET_CLI_PROVE_AUTHORITY_FILES.contains(entry.name) {

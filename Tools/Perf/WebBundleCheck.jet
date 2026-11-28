@@ -181,7 +181,7 @@ field: fn(tree: Dyn, name: String) -> Dyn Never! {
 // The files a web.manifest.json names: its entry, its host and every
 // partition's module.
 manifest_files: fn(text: String) -> [String] Err! {
-    tree: json.parse(text) ?? return Err("not JSON: {err}")
+    tree: json.parse(text) !! return Err("not JSON: {err}")
     ^named: [String]{}
     loop key in MANIFEST_SCRIPTS {
         if field(tree, key) == {
@@ -209,7 +209,7 @@ passthrough: fn(receipt: ProcessReceipt) -[IO]> Never! {
 }
 
 executable: fn(path: String) -[Exec, Time.Wait]> Bool Never! {
-    receipt: process.cmd([String]{"test", "-x", path.copy()}).run() ?? return false
+    receipt: process.cmd([String]{"test", "-x", path.copy()}).run() !! return false
     receipt.code == 0
 }
 
@@ -255,7 +255,7 @@ check_rows: fn(root: String, text: String, scratch: String, run_dir: String) -[E
         source_path: "{root}/{row.source}"
         if !regular_file(source_path) -> return fail("missing workload source: {row.source}")
         if !valid_hash(row.source_hash) -> return fail("invalid source hash: {row.source}")
-        source_bytes: files.read_bytes(source_path) ?? [U8]{}
+        source_bytes: files.read_bytes(source_path) !! [U8]{}
         if row.source_hash != crypto.sha256(source_bytes).hex() {
             return fail("source changed: {row.source}")
         }
@@ -305,8 +305,8 @@ check_rows: fn(root: String, text: String, scratch: String, run_dir: String) -[E
             return fail("build failed: {row.workload}")
         }
         out: "{case_dir}/{BUILD_DIR}"
-        manifest: files.read("{out}/{MANIFEST}") ?? return fail("missing {MANIFEST}: {row.workload}: {err}")
-        named: manifest_files(manifest) ?? return fail("unreadable {MANIFEST}: {row.workload}: {err.message}")
+        manifest: files.read("{out}/{MANIFEST}") !! return fail("missing {MANIFEST}: {row.workload}: {err}")
+        named: manifest_files(manifest) !! return fail("unreadable {MANIFEST}: {row.workload}: {err.message}")
         loop name in named {
             if !ARTIFACTS.contains(name) {
                 return fail("{row.workload}: {MANIFEST} names {name}, which the gate does not count")
@@ -346,7 +346,7 @@ check_rows: fn(root: String, text: String, scratch: String, run_dir: String) -[E
 }
 
 web_bundle_check: fn() -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
-    root: files.cwd() ?? return fail("cannot read the working directory: {err}")
+    root: files.cwd() !! return fail("cannot read the working directory: {err}")
     baseline_path: "{root}/{BASELINE}"
     text: if files.read(baseline_path) == {
         .Ok(value) -> value
@@ -357,12 +357,12 @@ web_bundle_check: fn() -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
     if line_at(text, 2) != EXPECTED_HEADER -> return fail("baseline schema drifted")
     scratch: process.env_get_or("TMPDIR", "")
     scratch_root: if scratch == "" -> roots.value("JET_SCRATCH_ROOT") else -> scratch
-    created: process.cmd([String]{"mkdir", "-p", scratch_root.copy()}).run() ?? return fail("cannot create {scratch_root}")
+    created: process.cmd([String]{"mkdir", "-p", scratch_root.copy()}).run() !! return fail("cannot create {scratch_root}")
     if created.code != 0 {
         passthrough(created)
         return 1
     }
-    made: process.cmd([String]{"mktemp", "-d", "{scratch_root}/web-bundle.XXXXXX"}).run() ?? return fail("cannot create a run directory under {scratch_root}")
+    made: process.cmd([String]{"mktemp", "-d", "{scratch_root}/web-bundle.XXXXXX"}).run() !! return fail("cannot create a run directory under {scratch_root}")
     if made.code != 0 {
         passthrough(made)
         return 1
@@ -388,7 +388,7 @@ run: fn() {
 }
 
 #Test("the manifest names its entry, its host and every partition's module") {
-    named: manifest_files("{{\"target\": \"web\", \"entry\": \"app.js\", \"host\": \"jet_dom_runtime.js\", \"partitions\": [{{\"name\": \"runtime\", \"module\": \"rt.wasm\"}}, {{\"name\": \"app\", \"module\": \"app.wasm\"}}]}}") ?? panic(err.message)
+    named: manifest_files("{{\"target\": \"web\", \"entry\": \"app.js\", \"host\": \"jet_dom_runtime.js\", \"partitions\": [{{\"name\": \"runtime\", \"module\": \"rt.wasm\"}}, {{\"name\": \"app\", \"module\": \"app.wasm\"}}]}}") !! panic(err.message)
     assert_eq(named.join(","), "app.js,jet_dom_runtime.js,rt.wasm,app.wasm")
     assert(manifest_files("{{\"entry\": \"app.js\", \"host\": \"h.js\"}}") == .Err(_))
     assert(manifest_files("{{\"entry\": \"app.js\", \"host\": \"h.js\", \"partitions\": [{{\"name\": \"app\"}}]}}") == .Err(_))

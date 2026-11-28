@@ -58,7 +58,7 @@ bind: fn<T>(loader: ^DataLoader<T>, payload: [U8]) DataError! {
     return
 }
 
-bind_text: fn<T>(loader: ^DataLoader<T>, text: String) DataError! { bind<T>(^loader, text.bytes())? }
+bind_text: fn<T>(loader: ^DataLoader<T>, text: String) DataError! { bind<T>(^loader, text.bytes())! }
 
 authority: fn<T>(loader: DataLoader<T>) -> DataAuthority Never! { loader.authority.copy() }
 
@@ -133,14 +133,14 @@ stream: fn<T: Decode>(loader: DataLoader<T>) -> DataStream<T> DataError! {
     ^bytes_opt: loader.payload
     if bytes_opt == None && loader.offline -> bytes_opt = loader.last_good
     bytes: bytes_opt ?? return Err(loader_error(DataErrorKind.State, "loader has no bound payload", source_path<T>(loader)))
-    text: String.from_bytes(bytes) ?? return Err(loader_error(DataErrorKind.Decode, "loader payload is not UTF-8", source_path<T>(loader)))
+    text: String.from_bytes(bytes) !! return Err(loader_error(DataErrorKind.Decode, "loader payload is not UTF-8", source_path<T>(loader)))
     ^rows: [T]{}
     if loader.format == Val(DataFormat.CSV) {
-        rows = core.data.csv<T>(text) ?? return Err(loader_error(DataErrorKind.Decode, "CSV stream decode failed", source_path<T>(loader)))
+        rows = core.data.csv<T>(text) !! return Err(loader_error(DataErrorKind.Decode, "CSV stream decode failed", source_path<T>(loader)))
     } else if loader.format == Val(DataFormat.JSON) {
-        rows = core.data.json<T>(text) ?? return Err(loader_error(DataErrorKind.Decode, "JSON stream decode failed", source_path<T>(loader)))
+        rows = core.data.json<T>(text) !! return Err(loader_error(DataErrorKind.Decode, "JSON stream decode failed", source_path<T>(loader)))
     } else if loader.format == Val(DataFormat.JSONL) {
-        rows = decode_jsonl<T>(text) ?? return Err(loader_error(DataErrorKind.Decode, "JSONL stream decode failed", source_path<T>(loader)))
+        rows = decode_jsonl<T>(text) !! return Err(loader_error(DataErrorKind.Decode, "JSONL stream decode failed", source_path<T>(loader)))
     } else {
         return Err(loader_error(DataErrorKind.Bridge, "provider-backed stream is required for this format", source_path<T>(loader)))
     }
@@ -156,11 +156,11 @@ stream: fn<T: Decode>(loader: DataLoader<T>) -> DataStream<T> DataError! {
 /// by `core.files.data.read`.
 ///
 /// ```jet
-/// ^remote: core.data.url_as<Int, json.Codec>("https://example.test/rows", "network", DataLimits.safe()) ?? panic("{err}")
-/// bind<Int>(remote, "[1, 2]".bytes()) ?? panic("{err}")
-/// ^rows: stream_as<Int, json.Codec>(remote) ?? panic("{err}")
-/// (core.data.stream.collect<Int>(rows) ?? panic("{err}")) == [Int]{1, 2} // => true
-/// local: core.data.file_as<Int, json.Codec>("rows.json", DataLimits.safe()) ?? panic("{err}")
+/// ^remote: core.data.url_as<Int, json.Codec>("https://example.test/rows", "network", DataLimits.safe()) !! panic("{err}")
+/// bind<Int>(remote, "[1, 2]".bytes()) !! panic("{err}")
+/// ^rows: stream_as<Int, json.Codec>(remote) !! panic("{err}")
+/// (core.data.stream.collect<Int>(rows) !! panic("{err}")) == [Int]{1, 2} // => true
+/// local: core.data.file_as<Int, json.Codec>("rows.json", DataLimits.safe()) !! panic("{err}")
 /// local.codec == Val("json") // => true
 /// ```
 stream_as: fn<T: Decode, F: Format>(loader: DataLoader<T>) -> DataStream<T> DataError! {
@@ -173,8 +173,8 @@ stream_as: fn<T: Decode, F: Format>(loader: DataLoader<T>) -> DataStream<T> Data
     ^bytes_opt: loader.payload
     if bytes_opt == None && loader.offline -> bytes_opt = loader.last_good
     bytes: bytes_opt ?? return Err(loader_error(DataErrorKind.State, "loader has no bound payload", source_path<T>(loader)))
-    tree: F.read(bytes) ?? return Err(loader_error(DataErrorKind.Decode, "{err}", source_path<T>(loader)))
-    rows: tree.decode<[T]>() ?? return Err(loader_error(DataErrorKind.Decode, "`{F.name}` stream decode failed", source_path<T>(loader)))
+    tree: F.read(bytes) !! return Err(loader_error(DataErrorKind.Decode, "{err}", source_path<T>(loader)))
+    rows: tree.decode<[T]>() !! return Err(loader_error(DataErrorKind.Decode, "`{F.name}` stream decode failed", source_path<T>(loader)))
     if rows.len() > loader.limits.max_output_rows {
         return Err(loader_error(DataErrorKind.Limit, "max_output_rows exceeded", "data.loader.stream"))
     }
@@ -182,11 +182,11 @@ stream_as: fn<T: Decode, F: Format>(loader: DataLoader<T>) -> DataStream<T> Data
 }
 
 #Test("a loader over a Format streams the rows that format reads") {
-    ^loader: core.data.url_as<Int, json.Codec>("https://example.test/rows", "network", DataLimits.safe()) ?? panic("loader")
+    ^loader: core.data.url_as<Int, json.Codec>("https://example.test/rows", "network", DataLimits.safe()) !! panic("loader")
     assert(loader.format == None)
-    bind<Int>(loader, "[1, 2]".bytes()) ?? panic("bind")
-    ^rows: stream_as<Int, json.Codec>(loader.copy()) ?? panic("stream")
-    assert_eq(core.data.stream.collect<Int>(rows) ?? panic("collect"), [Int]{1, 2})
+    bind<Int>(loader, "[1, 2]".bytes()) !! panic("bind")
+    ^rows: stream_as<Int, json.Codec>(loader.copy()) !! panic("stream")
+    assert_eq(core.data.stream.collect<Int>(rows) !! panic("collect"), [Int]{1, 2})
     if stream_as<Int, cbor.Codec>(loader.copy()) == {
         .Ok(_) -> { panic("a JSON loader streamed through CBOR") }
         .Err(failure) -> {
@@ -216,10 +216,10 @@ priv decode_jsonl: fn<T: Decode>(text: String) -> [T] DataError! {
         if end > start && raw[end - 1] == (U8{13}) -> end -= 1
         if end > start {
             line_bytes: raw[start..(end - 1)]
-            line: String.from_bytes(line_bytes) ?? return Err(loader_error(DataErrorKind.Decode, "JSONL row is not UTF-8", "data.loader.stream"))
+            line: String.from_bytes(line_bytes) !! return Err(loader_error(DataErrorKind.Decode, "JSONL row is not UTF-8", "data.loader.stream"))
             if !blank(line) {
                 wrapped: "[{line}]"
-                row: core.data.json<T>(wrapped) ?? return Err(loader_error(DataErrorKind.Decode, "JSONL row decode failed", "data.loader.stream"))
+                row: core.data.json<T>(wrapped) !! return Err(loader_error(DataErrorKind.Decode, "JSONL row decode failed", "data.loader.stream"))
                 if row.len() != 1 {
                     return Err(loader_error(DataErrorKind.Decode, "JSONL row did not decode to one value", "data.loader.stream"))
                 }

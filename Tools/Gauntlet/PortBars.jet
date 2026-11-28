@@ -398,7 +398,7 @@ is_null: fn(tree: Dyn) -> Bool Never! {
 int_of: fn(tree: Dyn) -> Int? Never! {
     if tree == .Int(number) -> return Val(number)
     if tree == .Number(lexeme) {
-        number: Int.parse(lexeme) ?? return None
+        number: Int.parse(lexeme) !! return None
         return Val(number)
     }
     None
@@ -423,11 +423,11 @@ one_word: fn(text: String) -> Bool Never! {
 read_entry: fn(repo: String, name: String) -[FS]> Entry Never! {
     dir: "{ENTRIES_ROOT}/{name}"
     ^entry: Entry{dir: dir.copy(), original: "", twin: "", fixtures: "", cases: [Case]{}, token_gaps: [String]{}, programs: [[String]]{[String]{}, [String]{}}, problems: [String]{}}
-    text: files.read(files.join(repo, "{dir}/entry.json")) ?? {
+    text: files.read(files.join(repo, "{dir}/entry.json")) !! {
         entry.problems.push("`{dir}/entry.json` cannot be read: {err}")
         return entry
     }
-    tree: json.parse(text) ?? {
+    tree: json.parse(text) !! {
         entry.problems.push("`{dir}/entry.json` is not JSON: {err}")
         return entry
     }
@@ -453,7 +453,7 @@ read_entry: fn(repo: String, name: String) -[FS]> Entry Never! {
             if named.starts_with("D-") || (named.starts_with("#") && named.contains(" c")) {
                 entry.token_gaps.push(named)
             } else {
-                entry.problems.push("its `tool.token_gaps` holds {json.dumps(gap) ?? "a value"}, not a criterion (\"#5072 c36\") or a ballot (\"D-SH-RUN1\")")
+                entry.problems.push("its `tool.token_gaps` holds {json.dumps(gap) !! "a value"}, not a criterion (\"#5072 c36\") or a ballot (\"D-SH-RUN1\")")
             }
         }
     }
@@ -473,7 +473,7 @@ read_entry: fn(repo: String, name: String) -[FS]> Entry Never! {
             language: language_at(repo, path)
             if {
                 path == "" || !files.is_file(files.join(repo, path)) -> {
-                    entry.problems.push("its `tool.programs.{SIDES[side]}` names {json.dumps(item) ?? "a value"}, not a repository file")
+                    entry.problems.push("its `tool.programs.{SIDES[side]}` names {json.dumps(item) !! "a value"}, not a repository file")
                 }
                 root.sep != "" && !one_word(root.tail) -> {
                     entry.problems.push("its `tool.programs.{SIDES[side]}` names `{written}`, whose definition after `#` is not a name")
@@ -531,12 +531,12 @@ read_entry: fn(repo: String, name: String) -[FS]> Entry Never! {
 // The names of the tool entries under `repo`, in name order.
 tool_entries: fn(repo: String) -[FS]> [String] JudgeError! {
     root: files.join(repo, ENTRIES_ROOT)
-    listed: files.list_dir(root) ?? return Err(judge_fail("`{root}` cannot be listed: {err}"))
+    listed: files.list_dir(root) !! return Err(judge_fail("`{root}` cannot be listed: {err}"))
     ^names: [String]{}
     loop item in listed {
         if !item.is_dir -> skip
-        text: files.read(files.join(root, "{item.name}/entry.json")) ?? skip
-        tree: json.parse(text) ?? skip
+        text: files.read(files.join(root, "{item.name}/entry.json")) !! skip
+        tree: json.parse(text) !! skip
         if text_field(tree, "mode") == "tool" -> names.push(item.name.copy())
     }
     names.sort()
@@ -576,10 +576,10 @@ not_run: fn(problem: String) -> Run Never! {
 // tool (the judged tree need not hold one), into `work`: its path, or the
 // problem when it cannot be built.
 build_launcher: fn(work: String) -[Env, Exec, FS]> {path: String, problem: String} Never! {
-    files.create_dir_all(work) ?? return {path: "", problem: "`{work}` cannot be made: {err}"}
+    files.create_dir_all(work) !! return {path: "", problem: "`{work}` cannot be made: {err}"}
     source: files.join(repo_root(), LAUNCHER)
     built: files.join(work, "launch")
-    receipt: process.cmd([String]{"cc", "-O2", "-o", built.copy(), source.copy()}).run() ?? return {path: "", problem: "`cc` cannot start: {err}"}
+    receipt: process.cmd([String]{"cc", "-O2", "-o", built.copy(), source.copy()}).run() !! return {path: "", problem: "`cc` cannot start: {err}"}
     if receipt.code != 0 {
         return {path: "", problem: "the launcher {source} does not build: {receipt.errors.trim()}"}
     }
@@ -592,12 +592,12 @@ build_launcher: fn(work: String) -[Env, Exec, FS]> {path: String, problem: Strin
 // judge's (a program the judge starts itself inherits the judge's own
 // high-water mark in ru_maxrss).
 run_case: fn(argv: [String], case: Case, inherited: [EnvVar], fixtures: String, cwd: String, launcher: String) -[Env, Exec, FS, Time, Time.Wait]> Run Never! {
-    files.remove_all(cwd) ?? ()
-    files.create_dir_all(cwd) ?? return not_run("`{cwd}` cannot be made: {err}")
+    files.remove_all(cwd) !! ()
+    files.create_dir_all(cwd) !! return not_run("`{cwd}` cannot be made: {err}")
     if fixtures != "" {
         // `cp -a` keeps a symbolic link as it is, so a relative one still
         // points inside the copy.
-        copied: process.cmd([String]{"cp", "-a", "{fixtures}/.", cwd.copy()}).run() ?? return not_run("cp cannot start: {err}")
+        copied: process.cmd([String]{"cp", "-a", "{fixtures}/.", cwd.copy()}).run() !! return not_run("cp cannot start: {err}")
         if copied.code != 0 {
             return not_run("the fixtures cannot be copied: {copied.errors.trim()}")
         }
@@ -614,7 +614,7 @@ run_case: fn(argv: [String], case: Case, inherited: [EnvVar], fixtures: String, 
     ^spec: process.cmd(command).cwd(cwd).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
     loop setting in inherited -> spec = spec.env(setting.name, setting.value)
     loop setting in case.env -> spec = spec.env(setting.name, setting.value)
-    receipt: spec.run() ?? return not_run(if launcher != "" -> "the launcher cannot start: {err}" else -> "the program cannot start: {err}")
+    receipt: spec.run() !! return not_run(if launcher != "" -> "the launcher cannot start: {err}" else -> "the program cannot start: {err}")
     if launcher == "" {
         if receipt.timed_out {
             return Run{code: 124, output: receipt.output.copy(), errors: receipt.errors.copy(), wall_ns: 0, peak_bytes: 0, problem: ""}
@@ -625,19 +625,19 @@ run_case: fn(argv: [String], case: Case, inherited: [EnvVar], fixtures: String, 
     // The launcher's end line: exit code, wall ns, first stdout ns, peak
     // KiB, user us, system us, exec errno.
     ^end: [String]{}
-    loop line in (files.read(report) ?? "").lines() {
+    loop line in (files.read(report) !! "").lines() {
         fields: line.split(" ").to_list()
         if fields[0] == "end" -> end = fields
     }
-    files.remove_all(report) ?? ()
+    files.remove_all(report) !! ()
     if receipt.timed_out {
         return Run{code: 124, output: receipt.output.copy(), errors: receipt.errors.copy(), wall_ns: 0, peak_bytes: 0, problem: ""}
     }
     if end.len() != 8 {
         return not_run("the launcher exited {receipt.code} without its report: {receipt.errors.trim()}")
     }
-    wall: Int.parse(end[2]) ?? 0
-    peak_kib: Int.parse(end[4]) ?? 0
+    wall: Int.parse(end[2]) !! 0
+    peak_kib: Int.parse(end[4]) !! 0
     Run{code: receipt.code, output: receipt.output.copy(), errors: receipt.errors.copy(), wall_ns: wall, peak_bytes: peak_kib * 1024, problem: ""}
 }
 
@@ -651,11 +651,11 @@ checked: fn(run: Run, check: String, jet: String, case: Case, inherited: [EnvVar
 checked_cmd: fn(run: Run, cmd: [String], case: Case, inherited: [EnvVar], cwd: String) -> Run {
     if run.problem != "" -> return run.copy()
     printed: "{cwd}.stdout"
-    files.write(printed, run.output) ?? return not_run("the program's output cannot be kept: {err}")
+    files.write(printed, run.output) !! return not_run("the program's output cannot be kept: {err}")
     ^spec: process.cmd(cmd.concat([printed])).cwd(cwd).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
     loop setting in inherited.concat(case.env) -> spec = spec.env(setting.name, setting.value)
-    receipt: spec.run() ?? return not_run("its check cannot start: {err}")
-    files.remove(printed) ?? ()
+    receipt: spec.run() !! return not_run("its check cannot start: {err}")
+    files.remove(printed) !! ()
     if receipt.code != 0 || receipt.signal != None || receipt.timed_out {
         return not_run("its check `{case.check}` fails (exit {receipt.code}): {shown(near(receipt.errors.trim().bytes(), 0))}")
     }
@@ -1285,12 +1285,12 @@ declared: fn(text: String) -> [String] Never! {
 // `wanted`, in name order.
 package_sources: fn(repo: String, dir: String, wanted: [String]) -[FS]> [String] Never! {
     source: if files.is_dir(files.join(repo, "{dir}/Source")) -> "{dir}/Source" else -> dir
-    listed: files.list_dir(files.join(repo, source)) ?? return [String]{}
+    listed: files.list_dir(files.join(repo, source)) !! return [String]{}
     ^out: [String]{}
     loop item in listed {
         if item.is_dir || !item.name.ends_with(".jet") -> skip
         path: "{source}/{item.name}"
-        text: files.read(files.join(repo, path)) ?? skip
+        text: files.read(files.join(repo, path)) !! skip
         ^hit: false
         loop name in declared(text) {
             if wanted.contains(name) -> hit = true
@@ -1449,7 +1449,7 @@ program: fn(repo: String, roots: [String], language: Language) -[FS]> Program Ne
     ^index: 0
     loop index < found.paths.len() {
         file: found.paths[index].copy()
-        text: files.read(files.join(repo, file)) ?? ""
+        text: files.read(files.join(repo, file)) !! ""
         listed: tokens(text, language)
         counted: if language == .Jet -> without_tests(listed) else -> listed
         words: if language == .Jet -> references(counted, 0, counted.len(), interpolations(counted, 0, counted.len(), .Jet)) else -> [String]{}
@@ -1472,7 +1472,7 @@ program: fn(repo: String, roots: [String], language: Language) -[FS]> Program Ne
                 loop target in package_sources(repo, owner, words) {
                     reached.push("{owner}\t{target}")
                 }
-                manifest: files.read(files.join(repo, "{owner}/package.jet")) ?? ""
+                manifest: files.read(files.join(repo, "{owner}/package.jet")) !! ""
                 loop dep in package_deps(manifest) {
                     pair: dep.partition("\t")
                     dir: normalized("{owner}/{pair.tail}")
@@ -2152,7 +2152,7 @@ is_date: fn(text: String) -> Bool Never! {
 // The review record `text`, read, with every problem that makes it fail.
 review_of: fn(text: String) -> Review Never! {
     ^review: Review{reviewer: "", date: "", original: 0, jet: 0, helpers_original: 0, helpers_jet: 0, problems: [String]{}}
-    tree: json.parse(text) ?? {
+    tree: json.parse(text) !! {
         review.problems.push("it is not JSON: {err}")
         return review
     }
@@ -2237,7 +2237,7 @@ review_of: fn(text: String) -> Review Never! {
 // The review record at `repo`/`path`, or None when there is none.
 review_at: fn(repo: String, path: String) -[FS]> Review? Never! {
     if !files.is_file(files.join(repo, path)) -> return None
-    text: files.read(files.join(repo, path)) ?? return Val(Review{reviewer: "", date: "", original: 0, jet: 0, helpers_original: 0, helpers_jet: 0, problems: [String]{"it cannot be read: {err}"}})
+    text: files.read(files.join(repo, path)) !! return Val(Review{reviewer: "", date: "", original: 0, jet: 0, helpers_original: 0, helpers_jet: 0, problems: [String]{"it cannot be read: {err}"}})
     Val(review_of(text))
 }
 
@@ -2367,7 +2367,7 @@ first_line: fn(text: String) -> String Never! { text.partition("\n").head.copy()
 // The language of the program at `path` in `repo`, by its extension or `#!`
 // line (`language_of`).
 language_at: fn(repo: String, path: String) -[FS]> Language? Never! {
-    language_of(path, first_line(files.read(files.join(repo, path)) ?? ""))
+    language_of(path, first_line(files.read(files.join(repo, path)) !! ""))
 }
 
 // The roots of side `side` of `entry`: its program, then its `tool.programs`.
@@ -2385,14 +2385,14 @@ case_dir: fn(work: String, name: String, index: Int, side: Int) -> String Never!
 // unless the source inspects `executable` (so its path stays unchanged) or
 // fails to compile (leaving the case run to report the compile diagnostic).
 build_parity_bin: fn(jet: String, source: String, out_dir: String, inherited: [EnvVar]) -[Exec, FS, Time.Wait]> String? Never! {
-    text: files.read(source) ?? return None
+    text: files.read(source) !! return None
     if text.contains("executable") -> return None
-    files.create_dir_all(out_dir) ?? return None
+    files.create_dir_all(out_dir) !! return None
     ^spec: process.cmd([jet, "build", "-O0", "--allow-all", "--output-dir={out_dir}", source]).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
     loop setting in inherited -> spec = spec.env(setting.name, setting.value)
-    receipt: spec.run() ?? return None
+    receipt: spec.run() !! return None
     if receipt.code != 0 || receipt.signal != None || receipt.timed_out -> return None
-    entries: files.list_dir(out_dir) ?? return None
+    entries: files.list_dir(out_dir) !! return None
     loop item in entries {
         if !item.is_dir && !item.name.ends_with(".debug") {
             return Val(files.join(out_dir, item.name))
@@ -2421,7 +2421,7 @@ judge_parity: fn(repo: String, name: String, jet: String, work: String) -[Env, E
     ^check_cmds: [String:[String]]{}
     ^check_seq: 0
     loop case in entry.cases {
-        expected.push(files.read(files.join(repo, "{entry.dir}/{case.expected}")) ?? "")
+        expected.push(files.read(files.join(repo, "{entry.dir}/{case.expected}")) !! "")
         if case.check != "" {
             check_path: files.join(repo, "{entry.dir}/{case.check}")
             if !check_cmds.has_key(check_path) {
@@ -2478,7 +2478,7 @@ judge: fn(repo: String, name: String, jet: String, runs: Int, work: String) -[En
     fixtures: if entry.fixtures == "" -> "" else -> files.join(repo, "{entry.dir}/{entry.fixtures}")
     ^expected: [String]{}
     loop case in entry.cases {
-        expected.push(files.read(files.join(repo, "{entry.dir}/{case.expected}")) ?? "")
+        expected.push(files.read(files.join(repo, "{entry.dir}/{case.expected}")) !! "")
     }
 
     ^failures: [String]{}
@@ -2600,7 +2600,7 @@ report_lines: fn(report: Report) -> [String] Never! {
 // `path` from the working directory when it is relative.
 absolute: fn(path: String) -[Env, FS]> String Never! {
     if path.starts_with("/") -> return path.copy()
-    files.join(files.cwd() ?? ".", path)
+    files.join(files.cwd() !! ".", path)
 }
 
 // The checkout holding this tool, else the working directory.
@@ -2608,7 +2608,7 @@ repo_root: fn() -[Env, FS]> String Never! {
     tool: "/Tools/Gauntlet/PortBars.jet"
     script: absolute(sys.executable())
     if script.ends_with(tool) -> return script.removesuffix(tool)
-    files.cwd() ?? "."
+    files.cwd() !! "."
 }
 
 // The scratch root of the dev tool roots (Tools/Agent/roots.env). Work
@@ -2623,17 +2623,17 @@ scratch_root: fn() -[Env, FS]> String Never! { roots.value("JET_SCRATCH_ROOT") }
 work_dir: fn(label: String) -[Env, FS, Time]> String IOError! {
     root: scratch_root()
     loop dir in [root, files.gettempdir()] {
-        entries: files.list_dir(dir, matching: "port_bars_*") ?? skip
+        entries: files.list_dir(dir, matching: "port_bars_*") !! skip
         loop entry in entries {
             fields: entry.name.split("_").to_list()
-            pid: fields[fields.len() - 2].to_int() ?? skip
+            pid: fields[fields.len() - 2].to_int() !! skip
             if entry.is_dir && !files.exists("/proc/{pid}") {
-                files.remove_all(files.join(dir, entry.name)) ?? ()
+                files.remove_all(files.join(dir, entry.name)) !! ()
             }
         }
     }
     work: files.join(root, "port_bars_{label}_{sys.pid()}_{time.unix_ns()}")
-    files.create_dir_all(work) ?? return Err(err)
+    files.create_dir_all(work) !! return Err(err)
     Ok(work)
 }
 
@@ -2671,13 +2671,13 @@ run: fn() {
         value: args[index + 1]
         if {
             args[index] == "--entry" -> only = value.copy()
-            args[index] == "--runs" -> runs = value.to_int() ?? usage()
-            args[index] == "--jobs" -> jobs = value.to_int() ?? usage()
+            args[index] == "--runs" -> runs = value.to_int() !! usage()
+            args[index] == "--jobs" -> jobs = value.to_int() !! usage()
             args[index] == "--shard" -> {
                 parts: value.partition("/")
                 if parts.sep == "" -> usage()
-                shard_index = parts.head.to_int() ?? usage()
-                shard_count = parts.tail.to_int() ?? usage()
+                shard_index = parts.head.to_int() !! usage()
+                shard_count = parts.tail.to_int() !! usage()
             }
             args[index] == "--jet" -> jet = value.copy()
             args[index] == "--repo" -> repo = absolute(value)
@@ -2696,7 +2696,7 @@ run: fn() {
         }
         names.push(only.copy())
     } else {
-        discovered: tool_entries(repo) ?? return cannot_run(err.message)
+        discovered: tool_entries(repo) !! return cannot_run(err.message)
         if shard_count == 1 -> names = discovered else {
             loop at in 0..<discovered.len() {
                 if at %% shard_count == shard_index - 1 -> names.push(discovered[at].copy())
@@ -2715,7 +2715,7 @@ run: fn() {
         return
     }
     if parity {
-        work: work_dir("parity") ?? return cannot_run("port-bars: a scratch directory cannot be made: {err}")
+        work: work_dir("parity") !! return cannot_run("port-bars: a scratch directory cannot be made: {err}")
         results: if jobs > 1 && names.len() > 1 -> names.para_map(fn(name: String) { judge_parity(repo, name, jet, work) }, limit: jobs) else -> names.map(fn(name: String) { judge_parity(repo, name, jet, work) })
         ^failed: 0
         print("entry\tbar\tresult\tdetail")
@@ -2725,12 +2725,12 @@ run: fn() {
             if !bar.pass -> failed += 1
             print("{names[at]}\t{bar.name}\t{result}\t{bar.detail}")
         }
-        files.remove_all(work) ?? ()
+        files.remove_all(work) !! ()
         print("port parity: {names.len()} entries, {names.len() - failed} pass, {failed} fail")
         if failed > 0 -> process.exit(1)
         return
     }
-    work: work_dir("judge") ?? return cannot_run("port-bars: a scratch directory cannot be made: {err}")
+    work: work_dir("judge") !! return cannot_run("port-bars: a scratch directory cannot be made: {err}")
     ^failed: 0
     print("entry\tbar\tresult\tdetail")
     loop name in names {
@@ -2738,7 +2738,7 @@ run: fn() {
         loop line in report_lines(report) -> print(line)
         if lost_bars(report).len() > 0 -> failed += 1
     }
-    files.remove_all(work) ?? ()
+    files.remove_all(work) !! ()
     print("port bars: {names.len()} entries, {names.len() - failed} pass, {failed} fail")
     if failed > 0 -> process.exit(1)
 }
@@ -2746,7 +2746,7 @@ run: fn() {
 // ---- tests ----
 
 #Test("a program's tokens and proxies span the repository modules it imports, transitively and once each, on both sides") {
-    dir: work_dir("sources") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("sources") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/fx/a.mjs", "import fs from 'node:fs';\nimport {{ b }} from './b.mjs';\nimport {{\n  c,\n}} from \"../fy/c.mjs\";\nimport '../../../outside.mjs';\nif (b) c();\n")
     plant(dir, "Tools/fx/b.mjs", "import {{ c }} from '../fy/c.mjs';\nexport const b = 1;\n")
     plant(dir, "Tools/fy/c.mjs", "import {{ b }} from '../fx/b.mjs';\nexport function c() {{ if (b) return 2; }}\n")
@@ -2761,7 +2761,7 @@ run: fn() {
     assert_eq(javascript.paths, ["Tools/fx/a.mjs", "Tools/fx/b.mjs", "Tools/fy/c.mjs"])
     ^each: 0
     loop path in javascript.paths {
-        each += tokens(files.read(files.join(dir, path)) ?? "", .JavaScript).len()
+        each += tokens(files.read(files.join(dir, path)) !! "", .JavaScript).len()
     }
     assert_eq(javascript.tokens.len(), each)
     assert_eq(javascript.counts.len(), 3)
@@ -2771,16 +2771,16 @@ run: fn() {
     assert_eq(proxies(shell.tokens, .Shell), Proxies{branches: 1, depth: 1})
     twin: program(dir, ["Tools/fx/Twin.jet"], .Jet)
     assert_eq(twin.paths, ["Tools/fx/Twin.jet", "Tools/fx/Helper.jet"])
-    assert_eq(twin.counts[1], without_tests(tokens(files.read(files.join(dir, "Tools/fx/Helper.jet")) ?? "", .Jet)).len())
+    assert_eq(twin.counts[1], without_tests(tokens(files.read(files.join(dir, "Tools/fx/Helper.jet")) !! "", .Jet)).len())
     assert_eq(proxies(twin.tokens, .Jet), Proxies{branches: 1, depth: 0})
     python: program(dir, ["Tools/fx/pkg/tool.py"], .Python)
     assert_eq(python.paths, ["Tools/fx/pkg/tool.py", "Tools/fx/pkg/util.py", "Tools/fx/pkg/extra.py"])
     assert_eq(normalized("Tools/fx/../../../x.mjs"), "")
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("a Jet twin counts the package sources it takes names from, those they use, and their package's own dependencies") {
-    dir: work_dir("package") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("package") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/base/package.jet", "name: \"base\"\nversion: \"0.0.1\"\n")
     plant(dir, "Tools/base/Source/D.jet", "delta: fn() -> Int {{ 4 }}\n")
     plant(dir, "Tools/base/Source/E.jet", "epsilon: fn() -> Int {{ 5 }}\n")
@@ -2792,11 +2792,11 @@ run: fn() {
     twin: program(dir, ["Tools/fx/twin/run.jet"], .Jet)
     assert_eq(twin.paths, ["Tools/fx/twin/run.jet", "Tools/kit/Source/A.jet", "Tools/kit/Source/B.jet", "Tools/base/Source/D.jet"])
     assert_eq(package_names("use {{\n    kit.[alpha, beta]\n    one: kit.gamma\n}}\nuse kit.delta\n", "kit"), ["alpha", "beta", "gamma", "delta"])
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("a package file's names follow its references: never a local, parameter, label, loop variable, lambda parameter, pattern binding or member") {
-    dir: work_dir("references") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("references") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/kit/package.jet", "name: \"kit\"\nversion: \"0.0.1\"\n")
     plant(dir, "Tools/kit/Source/A.jet", "alpha: fn(x: Int?, iota: Int) -> Int {{\n    gamma: 3\n    loop delta in [1, 2] -> print(delta)\n    if x == .Val(.Some(epsilon)) -> print(epsilon)\n    list: [1].map(fn(eta) {{ eta + gamma + iota }})\n    zeta() + list.beta() + Theta{{kappa: 1}}.kappa\n}}\n")
     loop name in ["beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa"] {
@@ -2805,11 +2805,11 @@ run: fn() {
     plant(dir, "Tools/kit/Source/theta.jet", "Theta: struct {{ kappa: Int }}\n")
     plant(dir, "Tools/fx/twin/run.jet", "package: {{\n    name: \"twin\"\n    version: \"0.0.1\"\n    deps: {{\n        kit: ../../kit,\n    }}\n}}\n\nuse kit.[alpha]\n\nrun: fn() {{ print(alpha(None, 1)) }}\n")
     assert_eq(program(dir, ["Tools/fx/twin/run.jet"], .Jet).paths, ["Tools/fx/twin/run.jet", "Tools/kit/Source/A.jet", "Tools/kit/Source/theta.jet", "Tools/kit/Source/zeta.jet"])
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("the proxies charge a twin the definitions it reaches: one kit leaf charges that leaf's closure, a kit call that reaches the gate charges the gate, and dead code charges nothing") {
-    dir: work_dir("reach") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("reach") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/kit/package.jet", "name: \"kit\"\nversion: \"0.0.1\"\n")
     plant(dir, "Tools/kit/Source/Big.jet", "leaf: fn(a: Int) -> Int {{\n    if a > 0 -> twig(a) else -> 0\n}}\n\ntwig: fn(a: Int) -> Int {{\n    if a > 1 -> 1 else -> 2\n}}\n\nheavy: fn(a: Int) -> Int {{\n    loop i in 0..<a {{\n        if i > 2 && a > 3 || a > 4 -> return i\n    }}\n    gate(a)\n}}\n")
     plant(dir, "Tools/kit/Source/Gate.jet", "gate: fn(a: Int) -> Int {{\n    if a > 0 && a < 9 -> 1 else -> 0\n}}\n")
@@ -2823,11 +2823,11 @@ run: fn() {
     assert_eq(proxies(reached_tokens(leaf, .Jet), .Jet), Proxies{branches: 3, depth: 0})
     gate: program(dir, ["Tools/fx/gate/run.jet"], .Jet)
     assert_eq(proxies(reached_tokens(gate, .Jet), .Jet), Proxies{branches: 6, depth: 1})
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("the proxies charge an original the same way: its code that runs, what that names and what a namespace import's member names, never its dead definitions") {
-    dir: work_dir("reached") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("reached") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/fo/main.mjs", "import * as util from './util.mjs';\nimport {{ used }} from './lib.mjs';\n\nfunction dead(x) {{\n  if (x) {{\n    return 1;\n  }}\n  return x ?? 2;\n}}\n\nfunction live(x) {{\n  return x ? 1 : 2;\n}}\n\nif (process.argv.length > 2) live(used(util.pick(1)));\n")
     plant(dir, "Tools/fo/util.mjs", "export function pick(x) {{\n  return x || 0;\n}}\n\nexport function other(x) {{\n  return x && 1;\n}}\n")
     plant(dir, "Tools/fo/lib.mjs", "export function used(x) {{\n  return x ?? 0;\n}}\n\nexport const spare = (y) => y ?? 1;\n")
@@ -2846,14 +2846,14 @@ run: fn() {
     plant(dir, "Tools/fj/run.jet", "use {{\n    util: \"Util\"\n}}\n\nrun: fn() {{\n    print(util.pick(1))\n}}\n")
     plant(dir, "Tools/fj/Util.jet", "pick: fn(a: Int) -> Int {{\n    if a > 0 -> a else -> 0\n}}\n\nother: fn(a: Int) -> Int {{\n    if a > 1 -> a else -> 1\n}}\n")
     assert_eq(proxies(reached_tokens(program(dir, ["Tools/fj/run.jet"], .Jet), .Jet), .Jet), Proxies{branches: 1, depth: 0})
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("a name written in a string literal's interpolation reaches its definition on both sides") {
     assert_eq(tokens("\"a{{b(c)}}d{{{{e{{f}}\"", .Jet)[0].inner, "b(c)\nf")
     assert_eq(tokens("`a${{b}}` 'c${{d}}'", .JavaScript).map(fn(item) { item.inner }), ["b", ""])
     assert_eq(tokens("f'{{a}}{{{{b}}}}' '{{c}}' \"\"\"{{d}}\"\"\"", .Python).map(fn(item) { item.inner }), ["a", "", ""])
-    dir: work_dir("interpolated") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("interpolated") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/kit/package.jet", "name: \"kit\"\nversion: \"0.0.1\"\n")
     plant(dir, "Tools/kit/Source/Gate.jet", "gate: fn(a: Int) -> Int {{\n    if a > 0 && a < 9 -> 1 else -> 0\n}}\n")
     plant(dir, "Tools/fx/said/run.jet", "package: {{\n    name: \"fx\"\n    version: \"0.0.1\"\n    deps: {{\n        kit: ../../kit,\n    }}\n}}\n\nuse kit.[gate]\n\nrun: fn() {{\n    print(\"{{gate(1)}}\")\n}}\n")
@@ -2864,7 +2864,7 @@ run: fn() {
     plant(dir, "Tools/fp/tool.py", "from .shared import used\n\nprint(f\"{{used(1)}}\")\n")
     plant(dir, "Tools/fp/shared.py", "def used(x):\n    if x:\n        return x\n    return 0\n")
     assert_eq(proxies(reached_tokens(program(dir, ["Tools/fp/tool.py"], .Python), .Python), .Python), Proxies{branches: 1, depth: 1})
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 // "owner.name/inert" of each top-level definition of `source` read as
@@ -2884,12 +2884,12 @@ defined: fn(source: String, language: Language) -> [String] Never! {
     root: scratch_root()
     // No process has pid 999999999: Linux's pid_max is at most 4194304.
     stale: files.join(root, "port_bars_judge_999999999_1")
-    files.create_dir_all(stale) ?? panic("`{stale}` cannot be made: {err}")
-    work: work_dir("sweep") ?? panic("a scratch directory cannot be made: {err}")
+    files.create_dir_all(stale) !! panic("`{stale}` cannot be made: {err}")
+    work: work_dir("sweep") !! panic("a scratch directory cannot be made: {err}")
     assert(work.starts_with(files.join(root, "port_bars_sweep_{sys.pid()}_")))
     assert(files.is_dir(work))
     assert(!files.exists(stale))
-    files.remove_all(work) ?? ()
+    files.remove_all(work) !! ()
 }
 
 #Test("each language's token rule counts words, symbols and whole strings, never comments or the #! line") {
@@ -3027,8 +3027,8 @@ planted_jet: fn() -[Env, FS]> String Never! {
 }
 
 plant: fn(dir: String, path: String, text: String) -[FS]> () {
-    files.create_dir_all(files.dirname(files.join(dir, path))) ?? panic("{path}: {err}")
-    files.write(files.join(dir, path), text) ?? panic("{path}: {err}")
+    files.create_dir_all(files.dirname(files.join(dir, path))) !! panic("{path}: {err}")
+    files.write(files.join(dir, path), text) !! panic("{path}: {err}")
 }
 
 // Plants tool entry `name` pairing `original` with `twin` on one case that
@@ -3042,18 +3042,18 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
 }
 
 #Test("--measure gives a gauntlet program entry's rows: its Jet/run.jet against its Python/main.py") {
-    dir: work_dir("measured") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("measured") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "{ENTRIES_ROOT}/sum/entry.json", "{{\"name\": \"sum\", \"languages\": [\"jet\", \"python\"]}}\n")
     plant(dir, "{ENTRIES_ROOT}/sum/Python/main.py", "print(1 + 2)\n")
     plant(dir, "{ENTRIES_ROOT}/sum/Jet/run.jet", "run: fn() {{ print(1 + 2) }}\n")
     plant(dir, "{ENTRIES_ROOT}/lone/entry.json", "{{\"name\": \"lone\"}}\n")
     assert_eq(measure_lines(dir, "sum").map(fn(line) { line.split("\t").take(3).to_list().join(" ") }), ["sum original 6", "sum jet 13"])
     assert(measure_lines(dir, "lone")[0].contains("not a tool entry"))
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("an entry's `tool.programs` are roots of their side, a Jet root's package mates count when it refers to them, and a bad program is a problem") {
-    dir: work_dir("programs") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("programs") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/fx/drive.mjs", "await import('./real.mjs');\n")
     plant(dir, "Tools/fx/real.mjs", "if (process.argv.length > 2) console.log(3);\n")
     plant(dir, "Tools/fx/driver.jet", "run: fn() {{ print(3) }}\n")
@@ -3070,11 +3070,11 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
     plant(dir, "{ENTRIES_ROOT}/bad/entry.json", "{{\"name\": \"bad\", \"mode\": \"tool\", \"tool\": {{\"original\": \"Tools/fx/drive.mjs\", \"jet\": \"Tools/fx/driver.jet\", \"programs\": {{\"original\": [\"Tools/fz/Run.jet\", \"Tools/none.mjs\"], \"jet\": [\"Tools/fx/real.mjs\"], \"both\": []}}, \"cases\": [{{\"args\": [], \"expected\": \"expected/three.out\"}}]}}}}\n")
     plant(dir, "{ENTRIES_ROOT}/bad/expected/three.out", "3\n")
     assert_eq(read_entry(dir, "bad").problems, ["`tool.programs.both` is not `original` or `jet`", "its `tool.programs.original` names `Tools/fz/Run.jet`, not in the original's language", "its `tool.programs.original` names \"Tools/none.mjs\", not a repository file", "its `tool.programs.jet` names `Tools/fx/real.mjs`, not a Jet program"])
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("a program named `path#definition` is reached from that definition alone, and a name it doesn't declare or that is no name is a problem") {
-    dir: work_dir("chosen") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("chosen") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/fx/drive.mjs", "await import('./real.mjs');\n")
     plant(dir, "Tools/fx/real.mjs", "if (process.argv.length > 2) console.log(3);\n")
     plant(dir, "Tools/fx/driver.jet", "run: fn() {{ print(3) }}\n")
@@ -3095,11 +3095,11 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
     assert_eq(mode[1].split("\t").to_list()[2], whole[1].split("\t").to_list()[2])
     assert_eq(measure_lines(dir, "missing"), ["missing\t-\t-\t-\t-\tcannot be measured: its `tool.programs.jet` names `Tools/fz/Run.jet#nowhere`, but `Tools/fz/Run.jet` declares no `nowhere`"])
     assert_eq(read_entry(dir, "word").problems, ["its `tool.programs.jet` names `Tools/fz/Run.jet#two words`, whose definition after `#` is not a name"])
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
 }
 
 #Test("a driver that names a repository program its `tool.programs` leaves out cannot be judged or measured, unlike one that names it, a file of its own entry or a program that is no driver") {
-    dir: work_dir("unnamed") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("unnamed") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/fx/real.mjs", "console.log(3);\n")
     plant(dir, "Tools/fx/drive.mjs", "const tool = 'Tools/fx/real.mjs';\nconsole.log(3);\n")
     plant(dir, "Tools/fz/Run.jet", "run: fn() {{ print(3) }}\n")
@@ -3113,7 +3113,7 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
     unnamed: measure_lines(dir, "fx")
     assert_eq(unnamed.len(), 1)
     assert_eq(unnamed[0], "fx\t-\t-\t-\t-\tcannot be measured: its original driver `{DRIVERS}fx.mjs` names the repository program `Tools/fx/real.mjs`, which `tool.programs.original` does not name; its jet driver `{ENTRIES_ROOT}/fx/driver/run.jet` names the repository program `Tools/fz/Run.jet`, which `tool.programs.jet` does not name")
-    work: work_dir("unnamed_work") ?? panic("a scratch directory cannot be made: {err}")
+    work: work_dir("unnamed_work") !! panic("a scratch directory cannot be made: {err}")
     report: judge(dir, "fx", planted_jet(), 1, work)
     assert_eq(lost_bars(report), BARS)
     assert(!report.bars.any(fn(bar) { !bar.detail.starts_with("the entry cannot be judged: its original driver") }))
@@ -3123,12 +3123,12 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
     assert(named[0].contains("Tools/fx/real.mjs ") && named[1].contains("Tools/fz/Run.jet "))
     plant_entry(dir, "plain", "Tools/fx/drive.mjs", "Tools/fz/Run.jet", review)
     assert_eq(measure_lines(dir, "plain").len(), 2)
-    files.remove_all(dir) ?? ()
-    files.remove_all(work) ?? ()
+    files.remove_all(dir) !! ()
+    files.remove_all(work) !! ()
 }
 
 #Test("a planted entry that wins every bar but speed passes them, as do an over-count twin with or without a named token gap and a job its check proves, and each planted loss fails its bar alone") {
-    dir: work_dir("planted") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("planted") !! panic("a scratch directory cannot be made: {err}")
     // Each judged on the job, the record and the tokens; the speed bar, a
     // live timing, is judged from planted rounds in its own test.
     plant(dir, "Tools/fx/three.py", "print(3)\n")
@@ -3149,7 +3149,7 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
     plant_entry(dir, "job", "Tools/fx/job.py", "Tools/fx/Job.jet", review, check: check, gaps: "[\"D-SH-RUN1\"]")
     plant_entry(dir, "wrongjob", "Tools/fx/job.py", "Tools/fx/WrongJob.jet", review, check: check, gaps: "[\"D-SH-RUN1\"]")
     jet: planted_jet()
-    work: work_dir("work") ?? panic("a scratch directory cannot be made: {err}")
+    work: work_dir("work") !! panic("a scratch directory cannot be made: {err}")
     expected: [[], ["parity"], [], ["reasoning"], [], [], ["parity"]]
     names: ["pass", "parity", "tokens", "reasoning", "gapped", "job", "wrongjob"]
     loop index in 0..<names.len() {
@@ -3164,11 +3164,11 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
         assert_eq(lost, expected[index])
         assert(report.bars.any(fn(bar) { bar.name == "speed" }))
     }
-    assert_eq(tool_entries(dir) ?? panic(err.message), ["gapped", "job", "parity", "pass", "reasoning", "tokens", "wrongjob"])
+    assert_eq(tool_entries(dir) !! panic(err.message), ["gapped", "job", "parity", "pass", "reasoning", "tokens", "wrongjob"])
     plant_entry(dir, "badgap", "Tools/fx/three.py", "Tools/fx/Big.jet", review, gaps: "[\"soon\"]")
     assert(read_entry(dir, "badgap").problems.any(fn(problem) { problem.contains("not a criterion") }))
-    files.remove_all(dir) ?? ()
-    files.remove_all(work) ?? ()
+    files.remove_all(dir) !! ()
+    files.remove_all(work) !! ()
 }
 
 #Test("the speed bar, judged from planted rounds, passes only when every Jet round is below every original round in both wall time and peak memory") {
@@ -3206,8 +3206,8 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
 }
 
 #Test("untimed parity passes when both sides match expected and fails on a planted stale expected file") {
-    dir: work_dir("parity_test") ?? panic("a scratch directory cannot be made: {err}")
-    work: work_dir("parity_work") ?? panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("parity_test") !! panic("a scratch directory cannot be made: {err}")
+    work: work_dir("parity_work") !! panic("a scratch directory cannot be made: {err}")
     plant(dir, "Tools/fx/three.py", "print(3)\n")
     plant(dir, "Tools/fx/Three.jet", "run: fn() {{ print(3) }}\n")
     plant_entry(dir, "clean", "Tools/fx/three.py", "Tools/fx/Three.jet", "")
@@ -3220,6 +3220,6 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
     failed: judge_parity(dir, "stale", jet, work)
     assert(!failed.pass)
     assert(failed.detail.contains("case 1 original") && failed.detail.contains("case 1 jet") && failed.detail.contains("expected \"stale\\n\""), failed.detail)
-    files.remove_all(dir) ?? ()
-    files.remove_all(work) ?? ()
+    files.remove_all(dir) !! ()
+    files.remove_all(work) !! ()
 }

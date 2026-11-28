@@ -168,7 +168,7 @@ NativeDumpOpened: struct {
 
 // Open the dump at `path`, with its image beside it.
 native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError! {
-    bytes: native_dump_files.read_bytes(path) ?? return Err(NativeDebugError{detail: "couldn't read the dump `{path}`: {err}"})
+    bytes: native_dump_files.read_bytes(path) !! return Err(NativeDebugError{detail: "couldn't read the dump `{path}`: {err}"})
     header: 8 * NATIVE_DUMP_HEADER
     if bytes.len() < header || native_dump_word(bytes, 0) != NATIVE_DUMP_MAGIC {
         return Err(NativeDebugError{detail: "`{path}` is not a Jet dump"})
@@ -181,8 +181,8 @@ native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError
     length: native_dump_word(bytes, 72)
     if length <= 0 -> return Err(NativeDebugError{detail: "`{path}` names no program image"})
     build: native_dump_build(native_dump_word(bytes, 88))
-    image_file: native_dump_image_file(path, build) ?? return Err(err)
-    elf: native_dump_files.read_bytes(image_file) ?? return Err(NativeDebugError{detail: "couldn't read `{image_file}`, the image of `{path}`: {err}"})
+    image_file: native_dump_image_file(path, build) !! return Err(err)
+    elf: native_dump_files.read_bytes(image_file) !! return Err(NativeDebugError{detail: "couldn't read `{image_file}`, the image of `{path}`: {err}"})
     held: native_dump_build(native_dump_digest(elf))
     if held != build {
         return Err(NativeDebugError{detail: "`{image_file}` holds build {held}, but `{path}` names build {build}: it is another build's image, or a changed one"})
@@ -291,7 +291,7 @@ native_dump_image_file: fn(path: String, build: String) -[FS.Read]> String Nativ
     parent: native_dump_files.dirname(path)
     folder: if parent == "" -> "." else -> parent
     named: "*-{build}.image"
-    found: native_dump_files.list_dir(folder, matching: Val(named)) ?? return Err(NativeDebugError{detail: "couldn't list `{folder}` for the image of `{path}`: {err}"})
+    found: native_dump_files.list_dir(folder, matching: Val(named)) !! return Err(NativeDebugError{detail: "couldn't list `{folder}` for the image of `{path}`: {err}"})
     if found.len() == 0 {
         return Err(NativeDebugError{detail: "the image of `{path}`, build {build}, is not beside it: `jet run --observe` writes it to the dump's directory as `<program>-{build}.image`, and `jet debug` reads the dump with it"})
     }
@@ -638,13 +638,13 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             if count == .Val(most) && most < 1 {
                 return Ok(NativeAnswer{text: NATIVE_DEBUG_BACKTRACE_COUNT})
             }
-            frames: session.backtrace() ?? return Err(err)
+            frames: session.backtrace() !! return Err(err)
             active: session.context_frames()
             frames_line: if active != "" -> "frames=[{active}]\n" else -> ""
             "{native_debug_backtrace(frames, routines: false, count: count)}{frames_line}"
         }
         "locals" -> {
-            ^locals: native_dump_locals(^session) ?? return Err(err)
+            ^locals: native_dump_locals(^session) !! return Err(err)
             locals.sort_by(fn(left: NativeLocal, right: NativeLocal) { left.name <=> right.name })
             native_debug_locals_typed(locals)
         }
@@ -654,7 +654,7 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             if operand == "" {
                 return Ok(NativeAnswer{text: "Print needs a local's name, as `print total`\n"})
             }
-            locals: native_dump_locals(^session) ?? return Err(err)
+            locals: native_dump_locals(^session) !! return Err(err)
             loop local in locals {
                 if local.name == operand {
                     return Ok(NativeAnswer{text: "{local.name} = {local.value}\n"})
@@ -663,39 +663,39 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             "Can't evaluate `{operand}`: a dump runs no code, so `print` shows a local by its name; `locals` lists them\n"
         }
         "frame" -> {
-            frames: session.backtrace() ?? return Err(err)
-            wanted: Int.parse(operand) ?? -1
+            frames: session.backtrace() !! return Err(err)
+            wanted: Int.parse(operand) !! -1
             index: native_dump_jet_frame(frames, wanted) ?? return Ok(NativeAnswer{text: "No frame {operand}; `bt` lists them\n"})
-            selected: session.select_frame(index) ?? return Err(err)
+            selected: session.select_frame(index) !! return Err(err)
             if !selected -> return Ok(NativeAnswer{text: "No frame {operand}; `bt` lists them\n"})
-            native_dump_frame(^session, frames, index, file, lines) ?? return Err(err)
+            native_dump_frame(^session, frames, index, file, lines) !! return Err(err)
         }
         "tasks" -> native_dump_task_list(^session, file)
-        "disassemble" | "disas" -> native_disassemble(^session, operand, file, lines) ?? return Err(err)
-        "symbols" | "segments" -> native_image_listing(native_image_of(session), word) ?? return Err(err)
+        "disassemble" | "disas" -> native_disassemble(^session, operand, file, lines) !! return Err(err)
+        "symbols" | "segments" -> native_image_listing(native_image_of(session), word) !! return Err(err)
         "sections" -> {
-            answer: native_image_sections_answer(native_image_of(session), operand, whole: session.scripted) ?? return Err(err)
+            answer: native_image_sections_answer(native_image_of(session), operand, whole: session.scripted) !! return Err(err)
             return Ok(answer)
         }
         "registers" -> {
-            return native_registers_answer(^session, operand)?
+            return native_registers_answer(^session, operand)!
         }
         "memory" -> {
             ask: native_memory_ask(operand)
             path: native_memory_dump_path(ask)
-            return native_memory_answer(^session, ask, path)?
+            return native_memory_answer(^session, ask, path)!
         }
         "task" -> {
-            wanted: Int.parse(operand) ?? -1
+            wanted: Int.parse(operand) !! -1
             index: native_dump_task_index(session, wanted) ?? return Ok(NativeAnswer{text: "No task {operand}; `tasks` lists them\n"})
             session.task = index
-            frames: session.backtrace() ?? return Err(err)
+            frames: session.backtrace() !! return Err(err)
             stop: native_dump_jet_frame(frames, 0) ?? 0
-            ^_: session.select_frame(stop) ?? return Err(err)
-            native_dump_frame(^session, frames, stop, file, lines) ?? return Err(err)
+            ^_: session.select_frame(stop) !! return Err(err)
+            native_dump_frame(^session, frames, stop, file, lines) !! return Err(err)
         }
         "events" -> {
-            last: if operand.starts_with("--last") -> Int.parse(operand.after("--last").trim()) ?? NATIVE_DUMP_EVENTS else -> NATIVE_DUMP_EVENTS
+            last: if operand.starts_with("--last") -> Int.parse(operand.after("--last").trim()) !! NATIVE_DUMP_EVENTS else -> NATIVE_DUMP_EVENTS
             from: if last >= 0 && events.len() > last -> events.len() - last else -> 0
             ^listed: if events.len() == 0 -> "No events in the flight ring\n" else -> ""
             loop index in from..<events.len() -> listed = "{listed}{events[index]}\n"
@@ -718,7 +718,7 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
 
 // The selected frame's locals, each #Secret one redacted.
 native_dump_locals: fn(session: ^NativeSession) -> [NativeLocal] NativeDebugError! {
-    ^locals: session.locals() ?? return Err(err)
+    ^locals: session.locals() !! return Err(err)
     native_dump_redact(^locals)
     Ok(locals)
 }
@@ -727,7 +727,7 @@ native_dump_locals: fn(session: ^NativeSession) -> [NativeLocal] NativeDebugErro
 // live program's; a dump runs no code, so an index is a number.
 native_dump_watch_path: fn(name: String) -> NativeWatchPath Never! {
     if name == "" -> return native_watch_path_refusal("")
-    place: debug_place(name) ?? return native_watch_path_refusal(err.message)
+    place: debug_place(name) !! return native_watch_path_refusal(err.message)
     if place.index != "" && place.literal < 0 {
         return native_watch_path_refusal("a dump runs no code, so an index is a number, as `memory xs[2]`")
     }
@@ -746,7 +746,7 @@ native_dump_task_list: fn(session: ^NativeSession, file: String) -> String Never
     ^text: ""
     loop (index, task) in tasks {
         session.task = index
-        frames: session.backtrace() ?? [NativeFrame]{}
+        frames: session.backtrace() !! [NativeFrame]{}
         mark: if index == chosen -> "*" else -> " "
         name: if task.id == 0 -> "thread {task.tid}" else -> "task {task.id}"
         text = "{text}{mark} {name}  {native_dump_task_state(task, waits)}{native_dump_located(frames, file)}\n"
@@ -788,7 +788,7 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
     if index >= frames.len() -> return Ok("No Jet frame in the dump\n")
     frame: frames[index]
     source: session.frame_source(frame, file, lines)
-    locals: native_dump_locals(^session) ?? return Err(err)
+    locals: native_dump_locals(^session) !! return Err(err)
     active: session.context_frames()
     frames_line: if active != "" -> "frames=[{active}]\n" else -> ""
     Ok("Stopped  {frame.file}:{frame.line}  in {frame.function}()\n{frame.line} | {source}        <- here\n{native_debug_locals_line(locals)}\n{frames_line}")
@@ -802,11 +802,11 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
 }
 
 #Test("a dump names each source of its build by sha256, and one changed or gone since that build") {
-    scratch: native_dump_files.temp_dir("jet-dump-sources") ?? panic("scratch: {err}")
+    scratch: native_dump_files.temp_dir("jet-dump-sources") !! panic("scratch: {err}")
     root: scratch.path
     dump: native_dump_files.join(root, ".jet/dumps/crash-1.jetdump")
-    native_dump_files.write_bytes(native_dump_files.join(root, "crash.jet"), "crash\n".bytes()) ?? panic("source: {err}")
-    native_dump_files.write_bytes(native_dump_files.join(root, "other.jet"), "changed\n".bytes()) ?? panic("source: {err}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "crash.jet"), "crash\n".bytes()) !! panic("source: {err}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "other.jet"), "changed\n".bytes()) !! panic("source: {err}")
     ^image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
     image.sources["crash.jet"] = native_dump_crypto.sha256("crash\n".bytes()).as_bytes()
     image.sources["other.jet"] = native_dump_crypto.sha256("built\n".bytes()).as_bytes()
@@ -817,11 +817,11 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
 }
 
 #Test("a dump lists a changed source by the path its line table names it, as the stop's entry is named") {
-    scratch: native_dump_files.temp_dir("jet-dump-changed") ?? panic("scratch: {err}")
+    scratch: native_dump_files.temp_dir("jet-dump-changed") !! panic("scratch: {err}")
     root: scratch.path
     dump: native_dump_files.join(root, ".jet/dumps/crash-1.jetdump")
-    native_dump_files.write_bytes(native_dump_files.join(root, "crash.jet"), "edited\n".bytes()) ?? panic("source: {err}")
-    native_dump_files.write_bytes(native_dump_files.join(root, "lib.jet"), "edited\n".bytes()) ?? panic("source: {err}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "crash.jet"), "edited\n".bytes()) !! panic("source: {err}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "lib.jet"), "edited\n".bytes()) !! panic("source: {err}")
     ^image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
     image.lines.functions.push(X64JetlineFunction{low: 0x2000, high: 0x2040, name: "check", file: "crash.jet", dir: ".", decl: 1, rows: 0, rows_end: 0})
     image.lines.functions.push(X64JetlineFunction{low: 0x2040, high: 0x2080, name: "helper", file: "lib.jet", dir: "/w/run", decl: 1, rows: 0, rows_end: 0})
@@ -831,7 +831,7 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
     sources: native_dump_sources(dump, image)
     assert_eq(sources.changed, [String]{"./crash.jet", "gone.jet", "/w/run/lib.jet"})
     assert(sources.text.contains("Source: crash.jet, sha256 "), sources.text)
-    native_dump_files.remove_all(root) ?? panic("scratch cleanup: {err}")
+    native_dump_files.remove_all(root) !! panic("scratch cleanup: {err}")
 }
 
 // A CPU-time sample shows its task and where it was: the first Jet frame of
@@ -883,11 +883,11 @@ native_dump_test_bytes: fn(version: Int, length: Int, build: Int) -> [U8] Never!
 }
 
 #Test("a dump opens with the image of its build beside it, and says which build is missing or wrong") {
-    scratch: native_dump_files.temp_dir("jet-dump-image") ?? panic("scratch: {err}")
+    scratch: native_dump_files.temp_dir("jet-dump-image") !! panic("scratch: {err}")
     root: scratch.path
     dump: native_dump_files.join(root, "crash-20261119T120000Z.jetdump")
     // The build of the one-byte image "a".
-    native_dump_files.write_bytes(dump, native_dump_test_bytes(NATIVE_DUMP_VERSION, 1, -5808556873153909620)) ?? panic("dump: {err}")
+    native_dump_files.write_bytes(dump, native_dump_test_bytes(NATIVE_DUMP_VERSION, 1, -5808556873153909620)) !! panic("dump: {err}")
     if native_dump_open(dump) == {
         .Ok(_) -> { panic("a dump opened with no image beside it") }
         .Err(missing) -> {
@@ -895,24 +895,24 @@ native_dump_test_bytes: fn(version: Int, length: Int, build: Int) -> [U8] Never!
         }
     }
     // Another build's image is not this dump's.
-    native_dump_files.write_bytes(native_dump_files.join(root, "crash-fedcba9876543210.image"), [U8]{1, 2, 3}) ?? panic("image: {err}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "crash-fedcba9876543210.image"), [U8]{1, 2, 3}) !! panic("image: {err}")
     image: native_dump_files.join(root, "crash-af63dc4c8601ec8c.image")
-    native_dump_files.write_bytes(image, "a".bytes()) ?? panic("image: {err}")
-    assert_eq(native_dump_image_file(dump, "af63dc4c8601ec8c") ?? panic("image file: {err.detail}"), image)
+    native_dump_files.write_bytes(image, "a".bytes()) !! panic("image: {err}")
+    assert_eq(native_dump_image_file(dump, "af63dc4c8601ec8c") !! panic("image file: {err.detail}"), image)
     // The image of its build passes the build check; it is no ELF image.
     if native_dump_open(dump) == {
         .Ok(_) -> { panic("a dump opened with an image that is no program") }
         .Err(read) -> assert_eq(read.detail, "the program of `{dump}` has no Jet debug information")
     }
     // A same-size image of another build in its place is refused.
-    native_dump_files.write_bytes(image, "b".bytes()) ?? panic("image: {err}")
+    native_dump_files.write_bytes(image, "b".bytes()) !! panic("image: {err}")
     if native_dump_open(dump) == {
         .Ok(_) -> { panic("a dump opened with another build's image") }
         .Err(wrong) -> {
             assert_eq(wrong.detail, "`{image}` holds build af63df4c8601f1a5, but `{dump}` names build af63dc4c8601ec8c: it is another build's image, or a changed one")
         }
     }
-    native_dump_files.write_bytes(dump, native_dump_test_bytes(4, 1, 0)) ?? panic("dump: {err}")
+    native_dump_files.write_bytes(dump, native_dump_test_bytes(4, 1, 0)) !! panic("dump: {err}")
     if native_dump_open(dump) == {
         .Ok(_) -> { panic("a version 4 dump opened") }
         .Err(old) -> assert_eq(old.detail, "`{dump}` is a version 4 dump; this jet reads version 5")

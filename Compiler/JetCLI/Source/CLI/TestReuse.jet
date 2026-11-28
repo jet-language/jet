@@ -49,12 +49,12 @@ JetCLITestRead: struct {
 // The store of a run of the harness `binary` with the selection `settings`
 // under `root`'s `.jet/test-results`, or None when the harness can't be read.
 jet_cli_test_reuse_at: fn(root: String, binary: String, settings: String, records_path: String) -> JetCLITestReuse? Never! {
-    bytes: test_reuse_files.read_bytes(binary) ?? return None
+    bytes: test_reuse_files.read_bytes(binary) !! return None
     ^framed: [U8]{}
     jet_driver_run_receipt_frame(^framed, "jet-test-results-v1".bytes())
     jet_driver_run_receipt_frame(^framed, test_reuse_crypto.sha256(bytes).hex().bytes())
     jet_driver_run_receipt_frame(^framed, settings.bytes())
-    ^names: test_reuse_sys.vars() ?? return None
+    ^names: test_reuse_sys.vars() !! return None
     names.sort()
     loop name in names {
         if !name.starts_with("JET_") || name == JET_CLI_TEST_READS_ENV -> skip
@@ -82,7 +82,7 @@ jet_cli_test_reuse_run: fn(reuse: JetCLITestReuse?, how: ^JetCLITestReuseHow, sp
             return Ok(kept)
         }
         if test_reuse_files.write(store.reads, "") == .Ok(_) {
-            run: jet_cli_native_test_run(spec.env(JET_CLI_TEST_READS_ENV, store.reads), tests, check_names, unrun_check_report, serial, records_path, time_limit, ^fault) ?? {
+            run: jet_cli_native_test_run(spec.env(JET_CLI_TEST_READS_ENV, store.reads), tests, check_names, unrun_check_report, serial, records_path, time_limit, ^fault) !! {
                 test_reuse_files.remove(store.reads).drop("the run already failed")
                 return Err(err)
             }
@@ -90,12 +90,12 @@ jet_cli_test_reuse_run: fn(reuse: JetCLITestReuse?, how: ^JetCLITestReuseHow, sp
             return Ok(run)
         }
     }
-    jet_cli_native_test_run(spec, tests, check_names, unrun_check_report, serial, records_path, time_limit, ^fault)?
+    jet_cli_native_test_run(spec, tests, check_names, unrun_check_report, serial, records_path, time_limit, ^fault)!
 }
 
 // The stored outcomes of `reuse` when every read they keep is unchanged.
 jet_cli_test_reuse_lookup: fn(reuse: JetCLITestReuse) -> JetNativeTestOutcomes? Never! {
-    bytes: test_reuse_files.read_bytes(reuse.store) ?? return None
+    bytes: test_reuse_files.read_bytes(reuse.store) !! return None
     ^cursor: JetNativeTestCursor{bytes: bytes, at: 0}
     if jet_native_test_line(^cursor) != .Val(JET_CLI_TEST_REUSE_HEADER) -> return None
     reads: jet_cli_test_reuse_count(^cursor) ?? return None
@@ -118,7 +118,7 @@ jet_cli_test_reuse_lookup: fn(reuse: JetCLITestReuse) -> JetNativeTestOutcomes? 
         last: jet_cli_test_reuse_field(^cursor) ?? return None
         ^test_id: U64?{None}
         if id != "-" {
-            number: Int.parse(id) ?? return None
+            number: Int.parse(id) !! return None
             test_id = Val(checked(U64{number}) ?? return None)
         }
         contracts.push(JetNativeTestContract{held: held == "1", site: site, test_id: test_id, test: test, last: last == "1"})
@@ -131,7 +131,7 @@ jet_cli_test_reuse_lookup: fn(reuse: JetCLITestReuse) -> JetNativeTestOutcomes? 
 // reads the run logged. A read that can't be keyed, or a store that can't be
 // written, keeps nothing. Removes the read log either way.
 jet_cli_test_reuse_keep: fn(reuse: JetCLITestReuse, outcomes: JetNativeTestOutcomes, passed: Bool) Never! {
-    log: test_reuse_files.read_bytes(reuse.reads) ?? return
+    log: test_reuse_files.read_bytes(reuse.reads) !! return
     test_reuse_files.remove(reuse.reads).drop("the read log is one-shot")
     if !passed {
         return
@@ -148,7 +148,7 @@ jet_cli_test_reuse_keep: fn(reuse: JetCLITestReuse, outcomes: JetNativeTestOutco
         last: if contract.last -> "1" else -> "0"
         out = "{out}{jet_cli_test_reuse_put(held)}{jet_cli_test_reuse_put(contract.site)}{jet_cli_test_reuse_put(id)}{jet_cli_test_reuse_put(contract.test)}{jet_cli_test_reuse_put(last)}"
     }
-    test_reuse_files.create_dir_all(test_reuse_files.dirname(reuse.store)) ?? return
+    test_reuse_files.create_dir_all(test_reuse_files.dirname(reuse.store)) !! return
     test_reuse_files.write(reuse.store, "{out}end\n").drop("an unwritten store only costs the next run its reuse")
 }
 
@@ -161,7 +161,7 @@ jet_cli_test_reuse_reads: fn(log: [U8]) -> [JetCLITestRead]? Never! {
     loop at in 0..<log.len() {
         if log[at] != (U8{0}) -> skip
         if at == start -> return None
-        record: String.from_bytes(log.slice(start, at)) ?? return None
+        record: String.from_bytes(log.slice(start, at)) !! return None
         start = at + 1
         if seen.get(record) != None -> skip
         seen.add(record.copy(), reads.len()).drop("unseen records are new")
@@ -181,7 +181,7 @@ jet_cli_test_reuse_print: fn(kind: String, name: String) -> String? Never! {
         return Val(if test_reuse_sys.get(name) == .Val(value) -> "={value}" else -> "unset")
     }
     if kind == "A" {
-        ^names: test_reuse_sys.vars() ?? return None
+        ^names: test_reuse_sys.vars() !! return None
         names.sort()
         ^pairs: [String]{}
         loop each in names {
@@ -196,7 +196,7 @@ jet_cli_test_reuse_print: fn(kind: String, name: String) -> String? Never! {
     }
     if test_reuse_files.is_dir(name) {
         if kind == "S" -> return Val("dir")
-        entries: test_reuse_files.list_dir(name) ?? return Val("unreadable dir")
+        entries: test_reuse_files.list_dir(name) !! return Val("unreadable dir")
         ^listed: [String]{}
         loop entry in entries {
             listed.push(if entry.is_dir -> "{entry.name}/" else -> entry.name.copy())
@@ -206,11 +206,11 @@ jet_cli_test_reuse_print: fn(kind: String, name: String) -> String? Never! {
     }
     if !test_reuse_files.exists(name) -> return Val("absent")
     if kind == "S" {
-        info: test_reuse_files.stat(name) ?? return Val("unreadable")
+        info: test_reuse_files.stat(name) !! return Val("unreadable")
         return Val("{info.kind} {info.size} {info.mode} {info.modified}")
     }
     if !test_reuse_files.is_file(name) -> return Val("special")
-    bytes: test_reuse_files.read_bytes(name) ?? return Val("unreadable")
+    bytes: test_reuse_files.read_bytes(name) !! return Val("unreadable")
     Val(test_reuse_crypto.sha256(bytes).hex())
 }
 
@@ -224,7 +224,7 @@ jet_cli_test_reuse_group: fn(texts: [String]) -> String Never! {
 
 jet_cli_test_reuse_count: fn(cursor: ^JetNativeTestCursor) -> Int? Never! {
     line: jet_native_test_line(^cursor) ?? return None
-    count: Int.parse(line) ?? return None
+    count: Int.parse(line) !! return None
     if count < 0 -> return None
     Val(count)
 }
@@ -234,7 +234,7 @@ jet_cli_test_reuse_field: fn(cursor: ^JetNativeTestCursor) -> String? Never! {
     if length >= cursor.bytes.len() - cursor.at -> return None
     end: cursor.at + length
     if cursor.bytes[end] != (U8{10}) -> return None
-    text: String.from_bytes(cursor.bytes.slice(cursor.at, end)) ?? return None
+    text: String.from_bytes(cursor.bytes.slice(cursor.at, end)) !! return None
     cursor.at = end + 1
     Val(text)
 }

@@ -34,7 +34,7 @@ jet_cli_remote_name: fn(value: String) JetCLIReadError! {
 
 jet_cli_remote_absolute: fn(path: String) -[FS, Env]> String JetCLIReadError! {
     if path.starts_with("/") -> return Ok(path)
-    cwd: cli_sys.current_dir() ?? return Err(jet_cli_read_error("cannot resolve host path: {jet_cli_io_error_text(err)}"))
+    cwd: cli_sys.current_dir() !! return Err(jet_cli_read_error("cannot resolve host path: {jet_cli_io_error_text(err)}"))
     Ok(jet_cli_rooted_join(cwd, path))
 }
 
@@ -51,13 +51,13 @@ jet_cli_remote_config: fn() -[FS, Env]> String JetCLIReadError! {
         home: cli_sys.get("HOME") ?? return Err(jet_cli_read_error("cannot locate the host config directory"))
         jet_cli_rooted_join(home, ".config")
     }
-    Ok(jet_cli_rooted_join(jet_cli_remote_absolute(base)?, "jet/remote-bindings"))
+    Ok(jet_cli_rooted_join(jet_cli_remote_absolute(base)!, "jet/remote-bindings"))
 }
 
 jet_cli_remote_credential: fn(path: String) -[FS, Time.Wait]> JetCLIReadError! {
     ^parts: jet_cli_remote_parts(path)
     name: parts.pop() ?? return Err(jet_cli_read_error("credential provider path has no file name"))
-    held: JetCLIRootedDirectory.open("/", parts, false) ?? return Err(jet_cli_read_error("cannot inspect credential provider directory: {err.message}"))
+    held: JetCLIRootedDirectory.open("/", parts, false) !! return Err(jet_cli_read_error("cannot inspect credential provider directory: {err.message}"))
     bytes: if held.read(name, 4096) == {
         .Ok(value) -> value
         .Err(error) -> {
@@ -111,7 +111,7 @@ jet_cli_remote_field_bool: fn(fields: [String:String], field: String) -> Bool Je
 }
 
 jet_cli_remote_parse: fn(bytes: [U8], builder: String) -> JetCLIRemoteBinding JetCLIReadError! {
-    text: String.from_bytes(bytes) ?? return Err(jet_cli_read_error("remote binding record is not UTF-8"))
+    text: String.from_bytes(bytes) !! return Err(jet_cli_read_error("remote binding record is not UTF-8"))
     ^fields: [String:String]{}
     lines: text.split("\n").to_list()
     carriage_return: "\r"
@@ -147,12 +147,12 @@ jet_cli_remote_parse: fn(bytes: [U8], builder: String) -> JetCLIRemoteBinding Je
         return Err(jet_cli_read_error("remote builder root must be an absolute host path"))
     }
     timeout: jet_cli_remote_unsigned(fields.get("timeout_ms") ?? "") ?? return Err(jet_cli_read_error("remote binding timeout is not a number"))
-    Ok(JetCLIRemoteBinding{builder: builder, root: root, credential_provider: fields.get("credential_provider") ?? "", trust_domain: fields.get("trust_domain") ?? "", worker_id: fields.get("worker_id") ?? "", platform: fields.get("platform") ?? "", abi: fields.get("abi") ?? "", cache_read: jet_cli_remote_field_bool(fields, "cache_read")?, cache_write: jet_cli_remote_field_bool(fields, "cache_write")?, execute: jet_cli_remote_field_bool(fields, "execute")?, fallback_local: jet_cli_remote_field_bool(fields, "fallback_local")?, timeout_ms: if (timeout > U64{1}) -> timeout else -> U64{1}})
+    Ok(JetCLIRemoteBinding{builder: builder, root: root, credential_provider: fields.get("credential_provider") ?? "", trust_domain: fields.get("trust_domain") ?? "", worker_id: fields.get("worker_id") ?? "", platform: fields.get("platform") ?? "", abi: fields.get("abi") ?? "", cache_read: jet_cli_remote_field_bool(fields, "cache_read")!, cache_write: jet_cli_remote_field_bool(fields, "cache_write")!, execute: jet_cli_remote_field_bool(fields, "execute")!, fallback_local: jet_cli_remote_field_bool(fields, "fallback_local")!, timeout_ms: if (timeout > U64{1}) -> timeout else -> U64{1}})
 }
 
 jet_cli_remote_load: fn(directory: String, name: String) -[FS, Env, Time.Wait]> JetCLIRemoteBinding JetCLIReadError! {
-    jet_cli_remote_name(name)?
-    held: JetCLIRootedDirectory.open("/", jet_cli_remote_parts(directory), false) ?? return Err(jet_cli_read_error("cannot read remote builder `{name}`: {err.message}"))
+    jet_cli_remote_name(name)!
+    held: JetCLIRootedDirectory.open("/", jet_cli_remote_parts(directory), false) !! return Err(jet_cli_read_error("cannot read remote builder `{name}`: {err.message}"))
     bytes: if held.read("{name}.conf", 65536) == {
         .Ok(value) -> value
         .Err(error) -> {
@@ -160,8 +160,8 @@ jet_cli_remote_load: fn(directory: String, name: String) -[FS, Env, Time.Wait]> 
         }
     }
     raw: bytes ?? return Err(jet_cli_read_error("cannot read remote builder `{name}`: No such file or directory (os error 2)"))
-    binding: jet_cli_remote_parse(raw, name)?
-    jet_cli_remote_credential(jet_cli_remote_absolute(binding.credential_provider)?)?
+    binding: jet_cli_remote_parse(raw, name)!
+    jet_cli_remote_credential(jet_cli_remote_absolute(binding.credential_provider)!)!
     Ok(binding)
 }
 
@@ -199,17 +199,17 @@ jet_cli_remote_bind: fn(args: [String]) -[FS, Env, Time]> JetCLIRemoteBinding Je
             return Err(jet_cli_read_error("unknown remote bind flag `{arg}`"))
         }
     }
-    provider: jet_cli_remote_absolute(credential)?
-    jet_cli_remote_credential(provider)?
-    jet_cli_remote_name(builder)?
+    provider: jet_cli_remote_absolute(credential)!
+    jet_cli_remote_credential(provider)!
+    jet_cli_remote_name(builder)!
     if !root.starts_with("/") {
         return Err(jet_cli_read_error("remote builder root must be an absolute host path"))
     }
     binding: JetCLIRemoteBinding{builder: builder, root: root, credential_provider: provider, trust_domain: trust, worker_id: jet_cli_remote_value(args, "--worker-id") ?? "worker", platform: jet_cli_remote_value(args, "--platform") ?? "{cli_sys.name()}-{cli_sys.arch()}", abi: jet_cli_remote_value(args, "--abi") ?? "native", cache_read: jet_cli_remote_has(args, "--cache-read"), cache_write: jet_cli_remote_has(args, "--cache-write"), execute: jet_cli_remote_has(args, "--execute"), fallback_local: jet_cli_remote_has(args, "--fallback-local"), timeout_ms: timeout}
-    bytes: jet_cli_remote_record(binding)?
-    directory: jet_cli_remote_config()?
-    held: JetCLIRootedDirectory.open("/", jet_cli_remote_parts(directory), true) ?? return Err(jet_cli_read_error("cannot create remote binding directory: {err.message}"))
-    held.replace("{builder}.conf", bytes, Val(0o600)) ?? return Err(jet_cli_read_error("cannot save remote builder `{builder}`: {err.message}"))
+    bytes: jet_cli_remote_record(binding)!
+    directory: jet_cli_remote_config()!
+    held: JetCLIRootedDirectory.open("/", jet_cli_remote_parts(directory), true) !! return Err(jet_cli_read_error("cannot create remote binding directory: {err.message}"))
+    held.replace("{builder}.conf", bytes, Val(0o600)) !! return Err(jet_cli_read_error("cannot save remote builder `{builder}`: {err.message}"))
     Ok(binding)
 }
 
@@ -225,12 +225,12 @@ jet_cli_remote_binding_fields: fn(binding: JetCLIRemoteBinding, list: Bool) -> [
 }
 
 jet_cli_remote_list: fn(json: Bool) -[FS, Env, Time.Wait]> JetDriverVerbOutput JetCLIReadError! {
-    directory: jet_cli_remote_config()?
-    present: JetCLIRootedDirectory.present("/", jet_cli_remote_parts(directory)) ?? return Err(jet_cli_read_error("cannot inspect remote builders: {err.message}"))
+    directory: jet_cli_remote_config()!
+    present: JetCLIRootedDirectory.present("/", jet_cli_remote_parts(directory)) !! return Err(jet_cli_read_error("cannot inspect remote builders: {err.message}"))
     ^names: [String]{}
     if present {
-        held: JetCLIRootedDirectory.open("/", jet_cli_remote_parts(directory), false) ?? return Err(jet_cli_read_error("cannot list remote builders: {err.message}"))
-        entries: held.list() ?? return Err(jet_cli_read_error("cannot list remote builders: {err.message}"))
+        held: JetCLIRootedDirectory.open("/", jet_cli_remote_parts(directory), false) !! return Err(jet_cli_read_error("cannot list remote builders: {err.message}"))
+        entries: held.list() !! return Err(jet_cli_read_error("cannot list remote builders: {err.message}"))
         loop entry in entries {
             if !entry.is_file || !entry.name.ends_with(".conf") -> skip
             name: entry.name.removesuffix(".conf")
@@ -268,10 +268,10 @@ jet_cli_remote_remove: fn(args: [String]) -[FS, Env]> JetCLIReadError! {
         return Err(jet_cli_read_error("jet remote remove needs a builder name"))
     }
     builder: args[2]
-    jet_cli_remote_name(builder)?
-    directory: jet_cli_remote_config()?
-    held: JetCLIRootedDirectory.open("/", jet_cli_remote_parts(directory), false) ?? return Err(jet_cli_read_error("cannot inspect remote builder records: {err.message}"))
-    removed: held.remove("{builder}.conf") ?? return Err(jet_cli_read_error("cannot remove remote builder `{builder}`: {err.message}"))
+    jet_cli_remote_name(builder)!
+    directory: jet_cli_remote_config()!
+    held: JetCLIRootedDirectory.open("/", jet_cli_remote_parts(directory), false) !! return Err(jet_cli_read_error("cannot inspect remote builder records: {err.message}"))
+    removed: held.remove("{builder}.conf") !! return Err(jet_cli_read_error("cannot remove remote builder `{builder}`: {err.message}"))
     if !removed -> return Err(jet_cli_read_error("remote builder `{builder}` is not bound"))
 }
 
@@ -281,15 +281,15 @@ jet_cli_remote: fn(args: [String], json: Bool, color: Bool) -[FS, Env, Time]> Je
         return JetDriverVerbOutput{stdout: "jet remote — manage host-owned remote builders\n\n  jet remote bind <name> --root <path> --credential-file <path> --trust-domain <name> [--execute] [--cache-read] [--cache-write] [--fallback-local]\n  jet remote list\n  jet remote remove <name>\n", stderr: "", exit_code: 0}
     }
     if action == "bind" {
-        binding: jet_cli_remote_bind(args) ?? return jet_cli_report_output("", "E2104", err.message, "", "run `jet remote help`", color, 2)
+        binding: jet_cli_remote_bind(args) !! return jet_cli_report_output("", "E2104", err.message, "", "run `jet remote help`", color, 2)
         return JetDriverVerbOutput{stdout: if json -> "{jet_cli_status_render("remote.bind", true, jet_cli_remote_binding_fields(binding, false))}\n" else -> "Bound remote builder `{binding.builder}`\n", stderr: "", exit_code: 0}
     }
     if action == "list" {
-        output: jet_cli_remote_list(json) ?? return jet_cli_report_output("", "E2104", err.message, "", "run `jet remote help`", color, 2)
+        output: jet_cli_remote_list(json) !! return jet_cli_report_output("", "E2104", err.message, "", "run `jet remote help`", color, 2)
         return output
     }
     if action == "remove" {
-        jet_cli_remote_remove(args) ?? return jet_cli_report_output("", "E2104", err.message, "", "run `jet remote help`", color, 2)
+        jet_cli_remote_remove(args) !! return jet_cli_report_output("", "E2104", err.message, "", "run `jet remote help`", color, 2)
         return JetDriverVerbOutput{stdout: "Removed remote builder `{args[2]}`\n", stderr: "", exit_code: 0}
     }
     jet_cli_report_output("", "E2104", "unknown remote subcommand `{action}`", "", "run `jet remote help`", color, 2)

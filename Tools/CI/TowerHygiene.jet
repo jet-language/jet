@@ -34,7 +34,7 @@ repo_root: fn() -[Env, FS]> String Never! {
     tool: "/Tools/CI/TowerHygiene.jet"
     script: sys.executable()
     if script.ends_with(tool) -> return script.removesuffix(tool)
-    files.cwd() ?? "."
+    files.cwd() !! "."
 }
 
 absolute: fn(root: String, path: String) -> String Never! {
@@ -64,13 +64,13 @@ canonical: fn(path: String) -[FS]> String Never! {
             skip
         }
         candidate: "{current}/{part}"
-        current = if files.is_symlink(candidate) -> files.realpath(candidate) ?? candidate else -> candidate
+        current = if files.is_symlink(candidate) -> files.realpath(candidate) !! candidate else -> candidate
         if current == "/" -> current = ""
     }
     if current == "" -> "/" else -> current
 }
 
-physical: fn(dir: String) -[FS]> String Never! { files.realpath(dir) ?? dir.copy() }
+physical: fn(dir: String) -[FS]> String Never! { files.realpath(dir) !! dir.copy() }
 
 inside: fn(path: String, dir: String) -> Bool Never! { path == dir || path.starts_with("{dir}/") }
 
@@ -80,13 +80,13 @@ append_text: fn(buffer: ^[U8], text: String) Never! {
 }
 
 walk: fn(root: String, dir: String, buffer: ^[U8]) -[FS]> Bool Never! {
-    entries: files.list_dir(dir) ?? return false
+    entries: files.list_dir(dir) !! return false
     ^names: loop entry in entries -> entry.name
     names.sort()
     loop name in names {
         path: "{dir}/{name}"
         relative: path.removeprefix("{root}/")
-        info: files.stat(path) ?? return false
+        info: files.stat(path) !! return false
         kind: if {
             info.is_dir -> "d"
             info.is_file -> "f"
@@ -98,8 +98,8 @@ walk: fn(root: String, dir: String, buffer: ^[U8]) -[FS]> Bool Never! {
         append_text(^buffer, relative)
         if info.is_dir {
             if !walk(root, path, ^buffer) -> return false
-        } else if info.is_file { buffer.extend(files.read_bytes(path) ?? return false) } else if info.is_symlink {
-            buffer.extend((files.read_link(path) ?? return false).bytes())
+        } else if info.is_file { buffer.extend(files.read_bytes(path) !! return false) } else if info.is_symlink {
+            buffer.extend((files.read_link(path) !! return false).bytes())
         }
     }
     true
@@ -127,7 +127,7 @@ text_field: fn(fields: [{key: String, value: Dyn}], key: String) -> Bool Never! 
 
 // The trimmed stdout of a command that exits 0, else None.
 output_of: fn(argv: [String]) -[Exec, Time.Wait]> String? Never! {
-    receipt: process.cmd(argv).stderr(.Capture).run() ?? return None
+    receipt: process.cmd(argv).stderr(.Capture).run() !! return None
     if receipt.code != 0 -> return None
     Val(receipt.output.trim())
 }
@@ -136,7 +136,7 @@ abort: fn(text: String) -[Exec, IO]> Never! { process.fail(1, text) }
 
 // The board lint's `--json` shape: an array of {rule, ref, msg} text findings.
 finding_array: fn(text: String) -> Bool Never! {
-    parsed: json.parse(text) ?? return false
+    parsed: json.parse(text) !! return false
     if parsed == {
         .Array(items) -> {
             loop item in items {
@@ -157,8 +157,8 @@ finding_array: fn(text: String) -> Bool Never! {
 
 lint: fn(jet: String, board: String, root: String, data: String, docs_root: String) -[Exec, Time.Wait]> Lint Never! {
     spec: process.cmd([String]{jet, board, "lint", "--docs", "--docs-root", docs_root, "--data", data, "--json"}).cwd(root).stdin(.Inherit).stdout(.Capture).stderr(.Capture).output_limit(1073741824)
-    results: process.run_all([ProcessSpec]{spec}, 1) ?? return Lint{status: "127", output: "", errors: "{err}\n"}
-    receipt: results[0] ?? return Lint{status: "127", output: "", errors: "{err}\n"}
+    results: process.run_all([ProcessSpec]{spec}, 1) !! return Lint{status: "127", output: "", errors: "{err}\n"}
+    receipt: results[0] !! return Lint{status: "127", output: "", errors: "{err}\n"}
     code: if receipt.signal == .Val(number) -> 128 + number else -> receipt.code
     Lint{status: "{code}", output: receipt.output, errors: receipt.errors}
 }
@@ -227,7 +227,7 @@ run: fn() -[Env, Exec, FS, IO, Time.Wait]> {
         spec_root = "{docs_root}/Spec"
     }
     report_parent: files.dirname(report_path)
-    files.create_dir_all(report_parent) ?? return abort("cannot create the report directory {report_parent}: {err}")
+    files.create_dir_all(report_parent) !! return abort("cannot create the report directory {report_parent}: {err}")
 
     tower_before: hash_tree(tower_dir) ?? "unavailable"
     if tower_before == "unavailable" {
@@ -305,9 +305,9 @@ run: fn() -[Env, Exec, FS, IO, Time.Wait]> {
     loop error in errors -> lines.push("error={error}")
     report: "{lines.join("\n")}\nlint_stdout_begin\n{first.output}lint_stdout_end\nlint_stderr_begin\n{first.errors}lint_stderr_end\nlint_repeat_stdout_begin\n{repeat.output}lint_repeat_stdout_end\nlint_repeat_stderr_begin\n{repeat.errors}lint_repeat_stderr_end\n"
     temporary: "{report_path}.tmp.{sys.pid()}"
-    files.write(temporary, report) ?? return abort("cannot write the report {temporary}: {err}")
-    files.rename(temporary, report_path) ?? {
-        files.remove(temporary) ?? ()
+    files.write(temporary, report) !! return abort("cannot write the report {temporary}: {err}")
+    files.rename(temporary, report_path) !! {
+        files.remove(temporary) !! ()
         return abort("cannot write the report {report_path}: {err}")
     }
     ^out: term.stdout()

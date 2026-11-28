@@ -486,7 +486,7 @@ h2_feed: fn(x: ^H2Exchange, bytes: [U8]) H2Error! {
         stream: (Int{x.input[at + 5]} * 16777216 + Int{x.input[at + 6]} * 65536 + Int{x.input[at + 7]} * 256 + Int{x.input[at + 8]}) & H2_MAX_WINDOW
         payload: x.input.slice(at + 9, at + 9 + size)
         x.input_at = at + 9 + size
-        _: h2_frame_take(^x, kind, flags, stream, payload) ?? return Err(err)
+        _: h2_frame_take(^x, kind, flags, stream, payload) !! return Err(err)
     }
     if x.input_at > 0 {
         x.input = x.input.slice(x.input_at, x.input.len())
@@ -500,14 +500,14 @@ priv h2_frame_take: fn(x: ^H2Exchange, kind: Int, flags: Int, stream: Int, paylo
     if x.block_stream != 0 && (kind != H2_CONTINUATION || stream != x.block_stream) {
         return Err(h2_fail("the server interrupted a header block with a frame of type {kind}"))
     }
-    if kind == H2_DATA -> return h2_data(^x, flags, stream, payload)?
-    if kind == H2_HEADERS -> return h2_headers_take(^x, flags, stream, payload)?
+    if kind == H2_DATA -> return h2_data(^x, flags, stream, payload)!
+    if kind == H2_HEADERS -> return h2_headers_take(^x, flags, stream, payload)!
     if kind == H2_CONTINUATION {
         if x.block_stream == 0 {
             return Err(h2_fail("the server sent a CONTINUATION frame that continues no header block"))
         }
         x.block.extend(payload.copy())
-        if flags & H2_END_HEADERS != 0 -> return h2_block_end(^x)?
+        if flags & H2_END_HEADERS != 0 -> return h2_block_end(^x)!
         return Ok()
     }
     if kind == H2_RST_STREAM {
@@ -519,7 +519,7 @@ priv h2_frame_take: fn(x: ^H2Exchange, kind: Int, flags: Int, stream: Int, paylo
         }
         return Ok()
     }
-    if kind == H2_SETTINGS -> return h2_settings(^x, flags, stream, payload)?
+    if kind == H2_SETTINGS -> return h2_settings(^x, flags, stream, payload)!
     if kind == H2_PUSH_PROMISE {
         return Err(h2_fail("the server sent PUSH_PROMISE, which the client turned off"))
     }
@@ -540,7 +540,7 @@ priv h2_frame_take: fn(x: ^H2Exchange, kind: Int, flags: Int, stream: Int, paylo
         }
         return Ok()
     }
-    if kind == H2_WINDOW_UPDATE -> return h2_window_update(^x, stream, payload)?
+    if kind == H2_WINDOW_UPDATE -> return h2_window_update(^x, stream, payload)!
     // PRIORITY, and the frame types of extensions, change nothing here.
     Ok()
 }
@@ -554,7 +554,7 @@ priv h2_data: fn(x: ^H2Exchange, flags: Int, stream: Int, payload: [U8]) H2Error
     if x.status == 0 {
         return Err(h2_fail("the server sent DATA before the response's header fields"))
     }
-    data: h2_unpad(flags, payload, 0) ?? return Err(err)
+    data: h2_unpad(flags, payload, 0) !! return Err(err)
     if x.body.len() + data.len() > H2_BODY_MAX {
         return Err(h2_fail("the response body is longer than {H2_BODY_MAX} bytes"))
     }
@@ -579,11 +579,11 @@ priv h2_headers_take: fn(x: ^H2Exchange, flags: Int, stream: Int, payload: [U8])
         return Err(h2_fail("the server sent HEADERS on stream {stream}, which the client never opened"))
     }
     skip: if flags & H2_PRIORITY != 0 -> 5 else -> 0
-    fragment: h2_unpad(flags, payload, skip) ?? return Err(err)
+    fragment: h2_unpad(flags, payload, skip) !! return Err(err)
     x.block_stream = stream
     x.block = fragment
     x.block_ends = flags & H2_END_STREAM != 0
-    if flags & H2_END_HEADERS != 0 -> return h2_block_end(^x)?
+    if flags & H2_END_HEADERS != 0 -> return h2_block_end(^x)!
     Ok()
 }
 
@@ -594,13 +594,13 @@ priv h2_block_end: fn(x: ^H2Exchange) H2Error! {
     if x.block_bytes > H2_HEADER_BLOCK_MAX {
         return Err(h2_fail("the response's header fields are longer than {H2_HEADER_BLOCK_MAX} bytes"))
     }
-    fields: hpack_decode(^x.decoder, x.block) ?? return Err(err)
+    fields: hpack_decode(^x.decoder, x.block) !! return Err(err)
     x.block_stream = 0
     x.block = [U8]{}
     if x.status == 0 {
         ^status: 0
         loop field in fields {
-            if field.name == ":status" -> status = h2_status(field.value) ?? return Err(err)
+            if field.name == ":status" -> status = h2_status(field.value) !! return Err(err)
         }
         if status == 0 -> return Err(h2_fail("the server's response has no :status"))
         // An informational head (1xx) comes before the final one.
@@ -779,7 +779,7 @@ priv h2_lower: fn(text: String) -> String Never! {
         n: Int{byte}
         out.push(if n >= 65 && n <= 90 -> U8{n + 32} else -> byte)
     }
-    String.from_bytes(out) ?? text.copy()
+    String.from_bytes(out) !! text.copy()
 }
 
 /// Whether HTTP/2 has no place for the request field `name` (RFC 9113
@@ -840,11 +840,11 @@ hpack_decode: fn(d: ^HpackDecoder, block: [U8]) -> [H2Header] H2Error! {
     loop at < block.len() {
         first: Int{block[at]}
         if first >= 128 {
-            index: hpack_read_integer(block, at, 7) ?? return Err(err)
+            index: hpack_read_integer(block, at, 7) !! return Err(err)
             at = index.next
-            fields.push(hpack_entry(d, index.value) ?? return Err(err))
+            fields.push(hpack_entry(d, index.value) !! return Err(err))
         } else if first >= 64 {
-            field: hpack_literal(d, block, at, 6) ?? return Err(err)
+            field: hpack_literal(d, block, at, 6) !! return Err(err)
             at = field.next
             hpack_add(^d, field.field)
             fields.push(field.field.copy())
@@ -852,7 +852,7 @@ hpack_decode: fn(d: ^HpackDecoder, block: [U8]) -> [H2Header] H2Error! {
             if fields.len() > 0 {
                 return Err(h2_fail("a header block changed its table size after a field"))
             }
-            size: hpack_read_integer(block, at, 5) ?? return Err(err)
+            size: hpack_read_integer(block, at, 5) !! return Err(err)
             at = size.next
             if size.value > d.limit {
                 return Err(h2_fail("a header block set its table size to {size.value}, more than {d.limit}"))
@@ -860,7 +860,7 @@ hpack_decode: fn(d: ^HpackDecoder, block: [U8]) -> [H2Header] H2Error! {
             d.max = size.value
             hpack_evict(^d, 0)
         } else {
-            field: hpack_literal(d, block, at, 4) ?? return Err(err)
+            field: hpack_literal(d, block, at, 4) !! return Err(err)
             at = field.next
             fields.push(field.field.copy())
         }
@@ -907,15 +907,15 @@ priv hpack_read_integer: fn(block: [U8], at: Int, prefix: Int) -> HpackInteger H
 /// Reads the literal field at `at` whose index has a `prefix`-bit prefix:
 /// a name from the tables (index above 0) or a literal one, then a value.
 priv hpack_literal: fn(d: HpackDecoder, block: [U8], at: Int, prefix: Int) -> HpackLiteral H2Error! {
-    index: hpack_read_integer(block, at, prefix) ?? return Err(err)
+    index: hpack_read_integer(block, at, prefix) !! return Err(err)
     ^next: index.next
     ^name: ""
     if index.value == 0 {
-        literal: hpack_read_string(d, block, next) ?? return Err(err)
+        literal: hpack_read_string(d, block, next) !! return Err(err)
         name = literal.text
         next = literal.next
-    } else { name = (hpack_entry(d, index.value) ?? return Err(err)).name }
-    value: hpack_read_string(d, block, next) ?? return Err(err)
+    } else { name = (hpack_entry(d, index.value) !! return Err(err)).name }
+    value: hpack_read_string(d, block, next) !! return Err(err)
     Ok(HpackLiteral{field: H2Header{name: name, value: value.text}, next: value.next})
 }
 
@@ -923,13 +923,13 @@ priv hpack_literal: fn(d: HpackDecoder, block: [U8], at: Int, prefix: Int) -> Hp
 priv hpack_read_string: fn(d: HpackDecoder, block: [U8], at: Int) -> HpackString H2Error! {
     if at >= block.len() -> return Err(h2_fail("a header block ends before a string"))
     huffman: Int{block[at]} >= 128
-    length: hpack_read_integer(block, at, 7) ?? return Err(err)
+    length: hpack_read_integer(block, at, 7) !! return Err(err)
     end: length.next + length.value
     if end > block.len() -> return Err(h2_fail("a header block ends inside a string"))
     raw: block.slice(length.next, end)
     ^bytes: raw
-    if huffman -> bytes = hpack_huffman_decode(d.huffman, raw) ?? return Err(err)
-    text: String.from_bytes(bytes) ?? return Err(h2_fail("a header block has a string that is not UTF-8"))
+    if huffman -> bytes = hpack_huffman_decode(d.huffman, raw) !! return Err(err)
+    text: String.from_bytes(bytes) !! return Err(h2_fail("a header block has a string that is not UTF-8"))
     Ok(HpackString{text: text, next: end})
 }
 
@@ -1155,14 +1155,14 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] Never! {
     ^plain: hpack_decoder(H2_TABLE_SIZE)
     ^coded: hpack_decoder(H2_TABLE_SIZE)
     first: ":method: GET\n:scheme: http\n:path: /\n:authority: www.example.com\n"
-    assert_eq(h2_test_fields(hpack_decode(plain, h2_test_hex("828684410f7777772e6578616d706c652e636f6d")) ?? panic("C.3.1")), first)
-    assert_eq(h2_test_fields(hpack_decode(coded, h2_test_hex("828684418cf1e3c2e5f23a6ba0ab90f4ff")) ?? panic("C.4.1")), first)
+    assert_eq(h2_test_fields(hpack_decode(plain, h2_test_hex("828684410f7777772e6578616d706c652e636f6d")) !! panic("C.3.1")), first)
+    assert_eq(h2_test_fields(hpack_decode(coded, h2_test_hex("828684418cf1e3c2e5f23a6ba0ab90f4ff")) !! panic("C.4.1")), first)
     second: "{first}cache-control: no-cache\n"
-    assert_eq(h2_test_fields(hpack_decode(plain, h2_test_hex("828684be58086e6f2d6361636865")) ?? panic("C.3.2")), second)
-    assert_eq(h2_test_fields(hpack_decode(coded, h2_test_hex("828684be5886a8eb10649cbf")) ?? panic("C.4.2")), second)
+    assert_eq(h2_test_fields(hpack_decode(plain, h2_test_hex("828684be58086e6f2d6361636865")) !! panic("C.3.2")), second)
+    assert_eq(h2_test_fields(hpack_decode(coded, h2_test_hex("828684be5886a8eb10649cbf")) !! panic("C.4.2")), second)
     third: ":method: GET\n:scheme: https\n:path: /index.html\n:authority: www.example.com\ncustom-key: custom-value\n"
-    assert_eq(h2_test_fields(hpack_decode(plain, h2_test_hex("828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565")) ?? panic("C.3.3")), third)
-    assert_eq(h2_test_fields(hpack_decode(coded, h2_test_hex("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf")) ?? panic("C.4.3")), third)
+    assert_eq(h2_test_fields(hpack_decode(plain, h2_test_hex("828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565")) !! panic("C.3.3")), third)
+    assert_eq(h2_test_fields(hpack_decode(coded, h2_test_hex("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf")) !! panic("C.4.3")), third)
     assert_eq(plain.size, 164)
     assert_eq(coded.size, 164)
     assert_eq(h2_test_fields(coded.dynamic), ":authority: www.example.com\ncache-control: no-cache\ncustom-key: custom-value\n")
@@ -1170,13 +1170,13 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] Never! {
 
 #Test("HPACK decodes the responses of RFC 7541 C.6, evicting the oldest entries of a 256-byte table") {
     ^d: hpack_decoder(256)
-    first: hpack_decode(d, h2_test_hex("488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3")) ?? panic("C.6.1")
+    first: hpack_decode(d, h2_test_hex("488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3")) !! panic("C.6.1")
     assert_eq(h2_test_fields(first), ":status: 302\ncache-control: private\ndate: Mon, 21 Oct 2013 20:13:21 GMT\nlocation: https://www.example.com\n")
     assert_eq(d.size, 222)
-    second: hpack_decode(d, h2_test_hex("4883640effc1c0bf")) ?? panic("C.6.2")
+    second: hpack_decode(d, h2_test_hex("4883640effc1c0bf")) !! panic("C.6.2")
     assert_eq(h2_test_fields(second), ":status: 307\ncache-control: private\ndate: Mon, 21 Oct 2013 20:13:21 GMT\nlocation: https://www.example.com\n")
     assert_eq(d.size, 222)
-    third: hpack_decode(d, h2_test_hex("88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007")) ?? panic("C.6.3")
+    third: hpack_decode(d, h2_test_hex("88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007")) !! panic("C.6.3")
     assert_eq(h2_test_fields(third), ":status: 200\ncache-control: private\ndate: Mon, 21 Oct 2013 20:13:22 GMT\nlocation: https://www.example.com\ncontent-encoding: gzip\nset-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1\n")
     assert_eq(d.size, 215)
     assert_eq(d.dynamic.len(), 3)
@@ -1189,10 +1189,10 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] Never! {
     ^large: [U8]{}
     hpack_integer(large, 0, 5, 1337)
     assert_eq(large, [U8]{U8{31}, U8{154}, U8{10}})
-    assert_eq((hpack_read_integer(large, 0, 5) ?? panic("1337")).value, 1337)
+    assert_eq((hpack_read_integer(large, 0, 5) !! panic("1337")).value, 1337)
     fields: [H2Header]{H2Header{name: "apns-topic", value: "com.example.app"}, H2Header{name: "x-empty", value: ""}}
     ^d: hpack_decoder(H2_TABLE_SIZE)
-    assert_eq(h2_test_fields(hpack_decode(d, hpack_encode(fields)) ?? panic("round trip")), "apns-topic: com.example.app\nx-empty: \n")
+    assert_eq(h2_test_fields(hpack_decode(d, hpack_encode(fields)) !! panic("round trip")), "apns-topic: com.example.app\nx-empty: \n")
     assert_eq(d.size, 0)
     if hpack_decode(d, [U8]{U8{128}}) == .Ok(_) -> panic("index 0 names no entry")
     if hpack_decode(d, [U8]{U8{190}}) == .Ok(_) -> panic("an empty dynamic table has no entry 62")
@@ -1205,7 +1205,7 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] Never! {
         panic("EOS")
     }
     if hpack_huffman_decode(d.huffman, [U8]{U8{0}}) == .Ok(_) -> panic("zero padding")
-    assert_eq(hpack_huffman_decode(d.huffman, h2_test_hex("f1e3c2e5f23a6ba0ab90f4ff")) ?? panic("www.example.com"), "www.example.com".bytes())
+    assert_eq(hpack_huffman_decode(d.huffman, h2_test_hex("f1e3c2e5f23a6ba0ab90f4ff")) !! panic("www.example.com"), "www.example.com".bytes())
 }
 
 #Test("an exchange sends its preface, settings and request, acks the server's settings and gathers the response") {
@@ -1215,13 +1215,13 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] Never! {
     assert_eq(h2_test_frames(x.out, preface.len()), "4 0 0 6\n1 5 1 {x.out.len() - preface.len() - 15 - 9}\n")
     block: x.out.slice(preface.len() + 15 + 9, x.out.len())
     ^server: hpack_decoder(H2_TABLE_SIZE)
-    assert_eq(h2_test_fields(hpack_decode(server, block) ?? panic("the request block")), ":method: GET\n:scheme: https\n:authority: api.example.com\n:path: /3/device/abc\napns-topic: com.example\n")
+    assert_eq(h2_test_fields(hpack_decode(server, block) !! panic("the request block")), ":method: GET\n:scheme: https\n:authority: api.example.com\n:path: /3/device/abc\napns-topic: com.example\n")
     x.out = [U8]{}
     response: h2_test_response("200", "ok")
     // The bytes come in two pieces that split a frame.
-    _: h2_feed(x, response.slice(0, 20)) ?? panic("the first piece")
+    _: h2_feed(x, response.slice(0, 20)) !! panic("the first piece")
     assert(!x.done)
-    _: h2_feed(x, response.slice(20, response.len())) ?? panic("the rest")
+    _: h2_feed(x, response.slice(20, response.len())) !! panic("the rest")
     assert(x.done)
     assert_eq(x.status, 200)
     assert_eq(h2_test_fields(x.headers), "apns-id: a-1\n")
@@ -1239,11 +1239,11 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] Never! {
     x.out = [U8]{}
     ^open: [U8]{}
     h2_frame(open, H2_WINDOW_UPDATE, 0, 0, [U8]{U8{0}, U8{0}, U8{39}, U8{16}})
-    _: h2_feed(x, open) ?? panic("the connection's window")
+    _: h2_feed(x, open) !! panic("the connection's window")
     assert_eq(x.out.len(), 0)
     ^stream: [U8]{}
     h2_frame(stream, H2_WINDOW_UPDATE, 0, H2_STREAM, [U8]{U8{0}, U8{0}, U8{39}, U8{16}})
-    _: h2_feed(x, stream) ?? panic("the stream's window")
+    _: h2_feed(x, stream) !! panic("the stream's window")
     assert_eq(h2_test_frames(x.out, 0), "0 1 1 4465\n")
     assert_eq(x.sent, 70000)
 }
@@ -1253,7 +1253,7 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] Never! {
     x.out = [U8]{}
     ^ping: [U8]{}
     h2_frame(ping, H2_PING, 0, 0, "12345678".bytes())
-    _: h2_feed(x, ping) ?? panic("ping")
+    _: h2_feed(x, ping) !! panic("ping")
     assert_eq(h2_test_frames(x.out, 0), "6 1 0 8\n")
     ^reset: [U8]{}
     h2_frame(reset, H2_RST_STREAM, 0, H2_STREAM, [U8]{U8{0}, U8{0}, U8{0}, U8{7}})

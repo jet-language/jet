@@ -215,11 +215,11 @@ capabilities: fn() -> UICapabilityFacts Never! {
 provider_capability: fn(code: Int) -> Bool Never! { rt.capability(code) }
 
 #Builtin.Needs("UI.FileDialog") open_file: fn(request: UIFileDialogRequest) -[FS]> UIFileDialogSelection UIHostError! {
-    file_dialog(request, .Open)?
+    file_dialog(request, .Open)!
 }
 
 #Builtin.Needs("UI.FileDialog") save_file: fn(request: UIFileDialogRequest) -[FS]> UIFileDialogSelection UIHostError! {
-    file_dialog(request, .Save)?
+    file_dialog(request, .Save)!
 }
 
 open_request: fn(grant: UIFSGrant) -> UIFileDialogRequest Never! {
@@ -248,7 +248,7 @@ provider_record_fields: fn(record: String) -> [String]? Never! {
             digits += 1
         }
         if digits == 0 || length > raw.len() - at -> return None
-        fields.push(String.from_bytes(raw.slice(at, at + length)) ?? return None)
+        fields.push(String.from_bytes(raw.slice(at, at + length)) !! return None)
         at += length
     }
     Val(fields)
@@ -315,14 +315,14 @@ priv internal: module {
         }
         ^files: [UIGrantedPath]{}
         loop index in 1..<items.len() {
-            files.push(granted_path(request.grant, items[index], access)?)
+            files.push(granted_path(request.grant, items[index], access)!)
         }
         Ok(UIFileDialogSelection{files: files})
     }
 
     // A selected path, normalized, inside its grant's root.
     granted_path: fn(grant: UIFSGrant, path: String, access: UIFSAccess) -> UIGrantedPath UIHostError! {
-        scoped: fs_grant(path, grant.rights)?
+        scoped: fs_grant(path, grant.rights)!
         root: grant.root
         prefix: if root.ends_with("/") -> root.copy() else -> "{root}/"
         inside: scoped.root == root || scoped.root.starts_with(prefix) || (root == "." && !scoped.root.starts_with("/"))
@@ -390,7 +390,7 @@ fs_grant: fn(path: String, rights: UIFSRights) -> UIFSGrant UIHostError! {
     if normalized.encoded.len() == 0 && rooted {
         normalized.encoded.push(host_path.main_separator(platform))
     }
-    root: if normalized.encoded.len() == 0 -> "." else -> String.from_bytes(normalized.encoded) ?? panic("UTF-8 grant path")
+    root: if normalized.encoded.len() == 0 -> "." else -> String.from_bytes(normalized.encoded) !! panic("UTF-8 grant path")
     Ok(UIFSGrant{root: root, rights: rights})
 }
 
@@ -421,7 +421,7 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
 #Test("UI file-filter policy preserves labels and typed error payloads") {
     text: file_filter_text()
     assert(text.label == "Text" && text.extensions == [String]{"txt"} && text.mime_types == [String]{"text/plain"})
-    filter: file_filter(" ", [String]{"jet"}, [String]{"text/x-jet"}) ?? panic("valid filter rejected")
+    filter: file_filter(" ", [String]{"jet"}, [String]{"text/x-jet"}) !! panic("valid filter rejected")
     assert(filter.label == " " && filter.extensions == [String]{"jet"})
     if file_filter("", [String]{}, [String]{}) == .Err(error) {
         if error == .InvalidRequest(message) {
@@ -441,7 +441,7 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
 }
 
 #Test("UI dialog request defaults occupy explicit carrier slots") {
-    grant: fs_grant(".", fs_rights_read_write()) ?? panic("valid grant rejected")
+    grant: fs_grant(".", fs_rights_read_write()) !! panic("valid grant rejected")
     open: open_request(grant)
     save: save_request(grant)
     assert(open.kind == .Open && open.title == "Open File")
@@ -460,25 +460,25 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
     assert(read != write && both != read && both != write)
     empty: UIFSRights{}
     assert(empty.bits == U8{0})
-    grant: fs_grant(".", both) ?? panic("valid grant rejected")
+    grant: fs_grant(".", both) !! panic("valid grant rejected")
     assert(grant.rights == both)
 }
 
 #Test("UI shortcut policy normalizes Unicode and preserves modifiers") {
     modifiers: UIShortcutModifiers{bits: 0}
-    normalized: shortcut(" \tÄBC İ \n", modifiers) ?? panic("valid shortcut rejected")
+    normalized: shortcut(" \tÄBC İ \n", modifiers) !! panic("valid shortcut rejected")
     assert(normalized.key == "äbc i̇")
     assert(normalized.modifiers == modifiers)
-    spaced: shortcut(" A B ", modifiers) ?? panic("valid spaced shortcut rejected")
+    spaced: shortcut(" A B ", modifiers) !! panic("valid spaced shortcut rejected")
     assert(spaced.key == "a b")
     command: UIShortcut.cmd("a").modifiers
-    commanded: shortcut(" A ", command) ?? panic("valid command shortcut rejected")
+    commanded: shortcut(" A ", command) !! panic("valid command shortcut rejected")
     assert(commanded.modifiers == command)
-    sigma: shortcut("ΑΣ", modifiers) ?? panic("valid Greek shortcut rejected")
+    sigma: shortcut("ΑΣ", modifiers) !! panic("valid Greek shortcut rejected")
     assert(sigma.key == "ας")
     // U+3000, U+0085, U+2028 are Unicode White_Space, not just ASCII trim bytes.
-    padding: String.from_bytes([U8]{227, 128, 128, 194, 133, 226, 128, 168}) ?? panic("valid whitespace bytes rejected")
-    whitespace: shortcut("{padding}A{padding}", modifiers) ?? panic("Unicode whitespace rejected")
+    padding: String.from_bytes([U8]{227, 128, 128, 194, 133, 226, 128, 168}) !! panic("valid whitespace bytes rejected")
+    whitespace: shortcut("{padding}A{padding}", modifiers) !! panic("Unicode whitespace rejected")
     assert(whitespace.key == "a")
     if shortcut(" \t\n", modifiers) == .Err(error) {
         if error == .InvalidRequest(message) -> assert(message == "shortcut key must not be empty") else {
@@ -489,9 +489,9 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
 
 #Test("filesystem grants normalize lexical components without changing rights") {
     rights: UIFSRights{bits: U8{0}}
-    grant: fs_grant("a/../b/./", rights) ?? panic("relative lexical grant")
+    grant: fs_grant("a/../b/./", rights) !! panic("relative lexical grant")
     assert(grant.root == "b" && grant.rights.bits == (U8{0}))
-    empty: fs_grant(".", rights) ?? panic("current-directory grant")
+    empty: fs_grant(".", rights) !! panic("current-directory grant")
     assert(empty.root == ".")
     if fs_grant("../outside", rights) == .Err(error) {
         if error == .ResourceDenied(message) {
@@ -506,10 +506,10 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
 }
 
 #Test("accessibility keeps optional description and whitespace names") {
-    named: accessibility(" ", "") ?? panic("whitespace name")
+    named: accessibility(" ", "") !! panic("whitespace name")
     assert_eq(named.name, Val(" "))
     assert(named.description == None && named.states.len() == 0)
-    described: accessibility("button", " ") ?? panic("whitespace description")
+    described: accessibility("button", " ") !! panic("whitespace description")
     assert_eq(described.description, Val(" "))
     if accessibility("", "description") == .Err(error) {
         if error == .InvalidRequest(message) {

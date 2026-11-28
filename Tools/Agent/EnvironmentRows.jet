@@ -117,8 +117,8 @@ take_literal: fn(text: String) -> Taken? Never! {
         literal.push(byte)
     }
     if !closed -> return None
-    raw: String.from_bytes(literal) ?? return None
-    Val(Taken{text: raw.replace("{{{{", "{{").replace("}}}}", "}}"), rest: String.from_bytes(rest) ?? ""})
+    raw: String.from_bytes(literal) !! return None
+    Val(Taken{text: raw.replace("{{{{", "{{").replace("}}}}", "}}"), rest: String.from_bytes(rest) !! ""})
 }
 
 // The text after `field` at the front of `line`, or None.
@@ -219,8 +219,8 @@ render_table: fn(rows: [EnvironmentRow], section: String) -> String Never! {
 
 // `page` with each section's table rendered from `registry`.
 render_page: fn(registry: String, page: String) -> String EnvironmentRowsError! {
-    sections: read_sections(registry) ?? return Err(err)
-    rows: read_rows(registry, sections) ?? return Err(err)
+    sections: read_sections(registry) !! return Err(err)
+    rows: read_rows(registry, sections) !! return Err(err)
     ^out: page.copy()
     loop section in sections {
         open: block_open(section)
@@ -257,8 +257,8 @@ runtime_accessor: fn(row: EnvironmentRow) -> String Never! {
 // A constant file for `registry` under `header`: one constant per row, in
 // order, a blank line apart.
 render_constants: fn(registry: String, header: String) -> String EnvironmentRowsError! {
-    sections: read_sections(registry) ?? return Err(err)
-    rows: read_rows(registry, sections) ?? return Err(err)
+    sections: read_sections(registry) !! return Err(err)
+    rows: read_rows(registry, sections) !! return Err(err)
     ^constants: [String]{}
     loop row in rows -> constants.push(foundation_constant(row))
     Ok("{header}\n{constants.join("\n")}")
@@ -266,9 +266,9 @@ render_constants: fn(registry: String, header: String) -> String EnvironmentRows
 
 // The kit's constant file: the constants, then KIT_CONTROL_VARIABLES from `controls`.
 render_kit: fn(registry: String, controls: String) -> String EnvironmentRowsError! {
-    ^out: render_constants(registry, KIT_HEADER) ?? return Err(err)
+    ^out: render_constants(registry, KIT_HEADER) !! return Err(err)
     out = "{out}\n{KIT_CONTROLS_HEADER}KIT_CONTROL_VARIABLES: [String]{{\n"
-    loop variable in read_control_variables(controls) ?? return Err(err) {
+    loop variable in read_control_variables(controls) !! return Err(err) {
         out = "{out}    \"{variable}\",\n"
     }
     Ok("{out}}}\n")
@@ -276,15 +276,15 @@ render_kit: fn(registry: String, controls: String) -> String EnvironmentRowsErro
 
 // The runtime's accessor file for `registry`: one accessor per row, in order.
 render_runtime: fn(registry: String) -> String EnvironmentRowsError! {
-    sections: read_sections(registry) ?? return Err(err)
-    rows: read_rows(registry, sections) ?? return Err(err)
+    sections: read_sections(registry) !! return Err(err)
+    rows: read_rows(registry, sections) !! return Err(err)
     ^out: RUNTIME_HEADER.copy()
     loop row in rows -> out = "{out}\n{runtime_accessor(row)}"
     Ok(out)
 }
 
 read_text: fn(path: String) -[FS]> String EnvironmentRowsError! {
-    files.read(path) ?? return Err(rows_fail("cannot read {path}: {err}"))
+    files.read(path) !! return Err(rows_fail("cannot read {path}: {err}"))
 }
 
 environment_rows_main: fn(args: [String]) -[FS]> String EnvironmentRowsError! {
@@ -292,28 +292,28 @@ environment_rows_main: fn(args: [String]) -[FS]> String EnvironmentRowsError! {
     if args.len() > 1 || (mode != "--check" && mode != "--write") {
         return Err(rows_fail("usage: EnvironmentRows.jet [--check|--write]"))
     }
-    registry: read_text(REGISTRY_PATH) ?? return Err(err)
-    controls: read_text(CONTROLS_PATH) ?? return Err(err)
-    page: read_text(PAGE_PATH) ?? return Err(err)
+    registry: read_text(REGISTRY_PATH) !! return Err(err)
+    controls: read_text(CONTROLS_PATH) !! return Err(err)
+    page: read_text(PAGE_PATH) !! return Err(err)
     // A missing generated file is written fresh, as a stale one is.
     ^foundation: ""
-    if files.is_file(FOUNDATION_PATH) -> foundation = read_text(FOUNDATION_PATH) ?? return Err(err)
+    if files.is_file(FOUNDATION_PATH) -> foundation = read_text(FOUNDATION_PATH) !! return Err(err)
     ^kit: ""
-    if files.is_file(KIT_PATH) -> kit = read_text(KIT_PATH) ?? return Err(err)
+    if files.is_file(KIT_PATH) -> kit = read_text(KIT_PATH) !! return Err(err)
     ^runtime: ""
-    if files.is_file(RUNTIME_PATH) -> runtime = read_text(RUNTIME_PATH) ?? return Err(err)
+    if files.is_file(RUNTIME_PATH) -> runtime = read_text(RUNTIME_PATH) !! return Err(err)
     outputs: [{path: String, current: String, generated: String}]{
-        {path: PAGE_PATH, current: page, generated: render_page(registry, page) ?? return Err(err)},
-        {path: FOUNDATION_PATH, current: foundation, generated: render_constants(registry, FOUNDATION_HEADER) ?? return Err(err)},
-        {path: KIT_PATH, current: kit, generated: render_kit(registry, controls) ?? return Err(err)},
-        {path: RUNTIME_PATH, current: runtime, generated: render_runtime(registry) ?? return Err(err)},
+        {path: PAGE_PATH, current: page, generated: render_page(registry, page) !! return Err(err)},
+        {path: FOUNDATION_PATH, current: foundation, generated: render_constants(registry, FOUNDATION_HEADER) !! return Err(err)},
+        {path: KIT_PATH, current: kit, generated: render_kit(registry, controls) !! return Err(err)},
+        {path: RUNTIME_PATH, current: runtime, generated: render_runtime(registry) !! return Err(err)},
     }
     ^stale: [String]{}
     loop output in outputs {
         if output.current == output.generated -> skip
         stale.push(output.path.copy())
         if mode == "--write" {
-            files.write(output.path, output.generated) ?? return Err(rows_fail("cannot write {output.path}: {err}"))
+            files.write(output.path, output.generated) !! return Err(rows_fail("cannot write {output.path}: {err}"))
         }
     }
     if stale.len() == 0 {
@@ -323,13 +323,13 @@ environment_rows_main: fn(args: [String]) -[FS]> String EnvironmentRowsError! {
     Err(rows_fail("{stale.join(" and ")} differ from {REGISTRY_PATH}; run jet Tools/Agent/EnvironmentRows.jet --write"))
 }
 
-run: fn() { print(environment_rows_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(environment_rows_main(process.args()) !! process.fail(1, err.message)) }
 
 MINIMAL_REGISTRY: "// rows\nJetEnvironmentSection: enum {{\n    User, Maintainer, Internal,\n}}\n\nJET_ENVIRONMENT_VARIABLES: [JetEnvironmentVariable]{{\n    {{name: \"JET_A\", section: JetEnvironmentSection.User, reader: \"a.jet\", value: \"`1`\", meaning: \"Says \\\"a\\\" in `{{{{a}}}}`.\"}},\n    {{name: \"JET_B_*\", section: JetEnvironmentSection.Internal, reader: \"b.jet\", value: \"\", meaning: \"Hands b on.\"}},\n}}\n"
 
 minimal_page: fn() -> String Never! {
     ^blocks: "# Page\n"
-    loop section in read_sections(MINIMAL_REGISTRY) ?? panic(err.message) {
+    loop section in read_sections(MINIMAL_REGISTRY) !! panic(err.message) {
         blocks = "{blocks}\n{block_open(section)}\nstale\n{block_close(section)}\n"
     }
     blocks
@@ -348,29 +348,29 @@ render_error: fn(registry: String, page: String) -> String Never! {
 }
 
 #Test("each section renders its own table, and rendering twice changes nothing") {
-    rendered: render_page(MINIMAL_REGISTRY, minimal_page()) ?? panic(err.message)
+    rendered: render_page(MINIMAL_REGISTRY, minimal_page()) !! panic(err.message)
     user: "{block_open("User")}\n| Variable | Accepted value | Effect |\n| --- | --- | --- |\n| `JET_A` | `1` | Says \"a\" in `{{a}}`. |\n{block_close("User")}\n"
     assert(rendered.contains(user), rendered)
     assert(rendered.contains("{block_open("Maintainer")}\n| Variable | Accepted value | Effect |\n| --- | --- | --- |\n{block_close("Maintainer")}\n"), rendered)
     assert(rendered.contains("| `JET_B_*` | `b.jet` | Hands b on. |\n{block_close("Internal")}"), rendered)
     assert(!rendered.contains("stale"), rendered)
-    assert_eq(render_page(MINIMAL_REGISTRY, rendered) ?? panic(err.message), rendered)
+    assert_eq(render_page(MINIMAL_REGISTRY, rendered) !! panic(err.message), rendered)
 }
 
 #Test("the constant files spell each exact row's name and each family's prefix through one constant") {
-    rendered: render_constants(MINIMAL_REGISTRY, FOUNDATION_HEADER) ?? panic(err.message)
+    rendered: render_constants(MINIMAL_REGISTRY, FOUNDATION_HEADER) !! panic(err.message)
     assert(rendered.starts_with("{FOUNDATION_HEADER}\n"), rendered)
     assert(rendered.contains("\nENV_JET_A: \"JET_A\"\n"), rendered)
     assert(rendered.ends_with("\nENV_PREFIX_JET_B: \"JET_B_\"\n"), rendered)
-    kit: render_constants(MINIMAL_REGISTRY, KIT_HEADER) ?? panic(err.message)
+    kit: render_constants(MINIMAL_REGISTRY, KIT_HEADER) !! panic(err.message)
     assert_eq(kit.removeprefix(KIT_HEADER), rendered.removeprefix(FOUNDATION_HEADER))
 }
 
 MINIMAL_CONTROLS: "// controls\nJET_CLI_CONTROLS: #run {{ [JetCLIControlSpec]{{\n    {{name: \"a\", variable: \"JET_A\", value: JetCLIFlagValue.Bool, scope: \"check\", help: \"A\"}},\n    {{name: \"b\", variable: \"JET_B\", value: JetCLIFlagValue.Value, scope: \"build\", help: \"B\"}},\n}} }}\n"
 
 #Test("the kit file ends with each control's variable, in registry order") {
-    kit: render_kit(MINIMAL_REGISTRY, MINIMAL_CONTROLS) ?? panic(err.message)
-    assert(kit.starts_with(render_constants(MINIMAL_REGISTRY, KIT_HEADER) ?? panic(err.message)), kit)
+    kit: render_kit(MINIMAL_REGISTRY, MINIMAL_CONTROLS) !! panic(err.message)
+    assert(kit.starts_with(render_constants(MINIMAL_REGISTRY, KIT_HEADER) !! panic(err.message)), kit)
     assert(kit.ends_with("\n{KIT_CONTROLS_HEADER}KIT_CONTROL_VARIABLES: [String]{{\n    \"JET_A\",\n    \"JET_B\",\n}}\n"), kit)
     if render_kit(MINIMAL_REGISTRY, MINIMAL_CONTROLS.replace(", variable:", ", var:")) == .Ok(_) {
         panic("a control with no variable rendered")
@@ -381,7 +381,7 @@ MINIMAL_CONTROLS: "// controls\nJET_CLI_CONTROLS: #run {{ [JetCLIControlSpec]{{\
 }
 
 #Test("the runtime file spells each exact row's name and each family's prefix through one accessor") {
-    rendered: render_runtime(MINIMAL_REGISTRY) ?? panic(err.message)
+    rendered: render_runtime(MINIMAL_REGISTRY) !! panic(err.message)
     assert(rendered.starts_with(RUNTIME_HEADER), rendered)
     assert(rendered.contains("\nenv_name_jet_a: fn() -> I64 {{ rt_static_text(\"JET_A\") }}\n"), rendered)
     assert(rendered.ends_with("\nenv_prefix_jet_b: fn() -> I64 {{ rt_static_text(\"JET_B_\") }}\n"), rendered)

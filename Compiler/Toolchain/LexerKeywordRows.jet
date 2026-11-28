@@ -75,7 +75,7 @@ rows_fail: fn(message: String) -> KeywordRowsError Never! {
 
 // The value of a Jet string literal, read as the JSON string it also is.
 literal_value: fn(literal: String) -> String? Never! {
-    parsed: json.parse(literal) ?? return None
+    parsed: json.parse(literal) !! return None
     if parsed == {
         .Text(text) -> Val(text)
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> None
@@ -185,18 +185,18 @@ keyword_rows: fn(mapping: String, syntax: String, tokens: String) -> [KeywordRow
 // name order) and the keyword table and canonical token kinds.
 read_keyword_rows: fn(syntax_dir: String) -[FS]> [KeywordRow] KeywordRowsError! {
     ^names: [String]{}
-    listed: files.list_dir(syntax_dir) ?? return Err(rows_fail("cannot list {syntax_dir}: {err}"))
+    listed: files.list_dir(syntax_dir) !! return Err(rows_fail("cannot list {syntax_dir}: {err}"))
     loop entry in listed {
         if entry.name.ends_with(".jet") -> names.push(entry.name)
     }
     names.sort()
     ^parts: [String]{}
     loop name in names {
-        parts.push(files.read("{syntax_dir}/{name}") ?? return Err(rows_fail("cannot read {syntax_dir}/{name}: {err}")))
+        parts.push(files.read("{syntax_dir}/{name}") !! return Err(rows_fail("cannot read {syntax_dir}/{name}: {err}")))
     }
-    mapping: files.read(KEYWORDS_PATH) ?? return Err(rows_fail("cannot read the keyword table {KEYWORDS_PATH}: {err}"))
-    tokens: files.read(TOKENS_PATH) ?? return Err(rows_fail("cannot read the token kinds {TOKENS_PATH}: {err}"))
-    keyword_rows(mapping, parts.join("\n"), tokens)?
+    mapping: files.read(KEYWORDS_PATH) !! return Err(rows_fail("cannot read the keyword table {KEYWORDS_PATH}: {err}"))
+    tokens: files.read(TOKENS_PATH) !! return Err(rows_fail("cannot read the token kinds {TOKENS_PATH}: {err}"))
+    keyword_rows(mapping, parts.join("\n"), tokens)!
 }
 
 // The value that tells `rows` apart from byte `offset` on, its lines at
@@ -277,11 +277,11 @@ keyword_rows_main: fn(args: [String]) -[FS]> String KeywordRowsError! {
             else -> return Err(rows_fail(usage))
         }
     }
-    generated: render_keyword_spans(read_keyword_rows(syntax_dir) ?? return Err(err))
-    current: if files.exists(SPANS_PATH) -> files.read(SPANS_PATH) ?? return Err(rows_fail("cannot read {SPANS_PATH}: {err}")) else -> ""
+    generated: render_keyword_spans(read_keyword_rows(syntax_dir) !! return Err(err))
+    current: if files.exists(SPANS_PATH) -> files.read(SPANS_PATH) !! return Err(rows_fail("cannot read {SPANS_PATH}: {err}")) else -> ""
     if mode == "--write" {
         if current == generated -> return Ok("lexer keyword rows: {SPANS_PATH} is current")
-        files.write(SPANS_PATH, generated) ?? return Err(rows_fail("cannot write {SPANS_PATH}: {err}"))
+        files.write(SPANS_PATH, generated) !! return Err(rows_fail("cannot write {SPANS_PATH}: {err}"))
         return Ok("lexer keyword rows written")
     }
     if current != generated {
@@ -290,7 +290,7 @@ keyword_rows_main: fn(args: [String]) -[FS]> String KeywordRowsError! {
     Ok("lexer keyword rows check passed")
 }
 
-run: fn() { print(keyword_rows_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(keyword_rows_main(process.args()) !! process.fail(1, err.message)) }
 
 // The error text keyword_rows reports for these inputs, or "" when it accepts them.
 keyword_rows_error: fn(mapping: String, syntax: String, tokens: String) -> String Never! {
@@ -304,7 +304,7 @@ keyword_rows_error: fn(mapping: String, syntax: String, tokens: String) -> Strin
     mapping: "LEXER_KEYWORDS: [LexerKeyword]{{\n    LexerKeyword{{constant: \"KW_FN\", kind: \"KwFn\", tag: \"TOKEN_KW_FN\", retired: false}},\n    LexerKeyword{{constant: \"KW_FOR\", kind: \"KwFor\", tag: \"TOKEN_KW_FOR\", retired: false}},\n}}"
     syntax: "KW_FN: \"fn\"\nKW_FOR: \"for\"\nJET_KEYWORD_LIST: [String]{{\n    KW_FN,\n    KW_FOR, // loops\n}}"
     tokens: "TOKEN_KW_FN: 57\nTOKEN_KW_FOR: 58\n"
-    rows: keyword_rows(mapping, syntax, tokens) ?? panic("the minimal table did not parse: {err.message}")
+    rows: keyword_rows(mapping, syntax, tokens) !! panic("the minimal table did not parse: {err.message}")
     assert_eq(rows[0].spelling, "fn")
     generated: render_keyword_spans(rows)
     assert(generated.starts_with(SPANS_HEADER))
@@ -315,7 +315,7 @@ keyword_rows_error: fn(mapping: String, syntax: String, tokens: String) -> Strin
     }
     assert(generated.contains("        // Syntax.KW_FN\n        2 -> if byte_at(source, start + 0) == 102 && byte_at(source, start + 1) == 110 -> TOKEN_KW_FN else -> TOKEN_IDENT\n"))
     assert(generated.ends_with("\nLEXER_KEYWORD_SPELLINGS: [String]{{\n    \"fn\",\n    \"for\",\n}}\n\nLEXER_RETIRED_SPELLINGS: [String]{{\n}}\n"))
-    retired_spans: render_keyword_spans(keyword_rows(mapping.replace("\"TOKEN_KW_FOR\", retired: false", "\"TOKEN_KW_FOR\", retired: true"), syntax.replace("    KW_FOR, // loops\n", ""), tokens) ?? panic("the retired table did not parse: {err.message}"))
+    retired_spans: render_keyword_spans(keyword_rows(mapping.replace("\"TOKEN_KW_FOR\", retired: false", "\"TOKEN_KW_FOR\", retired: true"), syntax.replace("    KW_FOR, // loops\n", ""), tokens) !! panic("the retired table did not parse: {err.message}"))
     assert(retired_spans.ends_with("\nLEXER_KEYWORD_SPELLINGS: [String]{{\n    \"fn\",\n}}\n\nLEXER_RETIRED_SPELLINGS: [String]{{\n    \"for\",\n}}\n"))
     assert(keyword_rows_error(mapping.replace("\n}}", "\n    invalid row,\n}}"), syntax, tokens).contains("unparsed keyword row"))
     assert(keyword_rows_error("LEXER_KEYWORDS: [LexerKeyword]{{\n}}", syntax, tokens).contains("incomplete"))

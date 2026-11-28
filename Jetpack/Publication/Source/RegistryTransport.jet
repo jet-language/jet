@@ -31,7 +31,7 @@ publication_parse_registry_port: fn(port: String?) -> Int? PublicationRegistryAu
             return Err(PublicationRegistryAuthorityError{detail: "port is malformed"})
         }
     }
-    number: Int.parse(digits) ?? return Err(PublicationRegistryAuthorityError{detail: "port is malformed"})
+    number: Int.parse(digits) !! return Err(PublicationRegistryAuthorityError{detail: "port is malformed"})
     if number > 65535 -> return Err(PublicationRegistryAuthorityError{detail: "port is malformed"})
     if number == 0 -> return Err(PublicationRegistryAuthorityError{detail: "port must not be zero"})
     Ok(Val(number))
@@ -45,7 +45,7 @@ publication_registry_host_and_port: fn(authority: String) -> PublicationRegistry
             return Err(PublicationRegistryAuthorityError{detail: "IPv6 host is malformed"})
         }
         raw_port: if pair.after.starts_with(":") -> Val(pair.after.removeprefix(":")) else -> None
-        port: publication_parse_registry_port(raw_port)?
+        port: publication_parse_registry_port(raw_port)!
         return Ok(PublicationRegistryAuthority{host: pair.before, port: port})
     }
     pair: authority.cut_last(":")
@@ -60,7 +60,7 @@ publication_registry_host_and_port: fn(authority: String) -> PublicationRegistry
             return Err(PublicationRegistryAuthorityError{detail: "host is malformed"})
         }
     }
-    port: publication_parse_registry_port(raw_port)?
+    port: publication_parse_registry_port(raw_port)!
     Ok(PublicationRegistryAuthority{host: host, port: port})
 }
 
@@ -95,7 +95,7 @@ publication_parse_registry_endpoint: fn(registry: PublicationRegistryConfig) -> 
     if authority == "" || authority.contains("@") {
         return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "registry URL must not contain embedded credentials")})
     }
-    parsed: publication_registry_host_and_port(authority) ?? return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "invalid registry transport: {err.detail}")})
+    parsed: publication_registry_host_and_port(authority) !! return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "invalid registry transport: {err.detail}")})
     default_port: if scheme == {
         "https" -> 443
         "http" -> 80
@@ -179,7 +179,7 @@ publication_registry_http_config: fn(host: String, port: Int, address: String) -
 publication_registry_git_command: fn(transport: PublicationRegistryTransport) -[Env, Exec]> ProcessSpec EnvError! {
     // Enumeration failure cannot leave credential-shaped ambient variables in
     // the helper environment. Core's typed EnvError propagates before spawn.
-    names: sys.vars()?
+    names: sys.vars()!
     ^spec: transport.command().args_extend([String]{"-c", "credential.useHttpPath=true"}).env("GIT_TERMINAL_PROMPT", "0")
     loop name in names {
         if name.starts_with(ENV_PREFIX_JET_REGISTRY) -> spec = spec.env_remove(name)
@@ -213,7 +213,7 @@ PublicationRegistryNet: trait {
 PublicationRegistryNetwork: struct {
     impl PublicationRegistryNet {
         resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [[U8]] PublicationRegistryAuthorityError! {
-            answers: publication_dns.jet_http_build_resolve(host, port) ?? return Err(PublicationRegistryAuthorityError{detail: "{err}"})
+            answers: publication_dns.jet_http_build_resolve(host, port) !! return Err(PublicationRegistryAuthorityError{detail: "{err}"})
             Ok(answers)
         }
 
@@ -225,15 +225,15 @@ PublicationRegistryNetwork: struct {
 
 publication_validate_registry_transport: fn(registry: PublicationRegistryConfig) -[Net, Time.Wait]> PublicationRegistryTransport PublicationDiagnosticError! {
     network: PublicationRegistryNetwork{}
-    publication_validate_registry_transport_with_network(registry, network)?
+    publication_validate_registry_transport_with_network(registry, network)!
 }
 
 publication_validate_registry_transport_with_network: fn<N: PublicationRegistryNet>(registry: PublicationRegistryConfig, network: N) -[Net, Time.Wait]> PublicationRegistryTransport PublicationDiagnosticError! {
-    endpoint: publication_parse_registry_endpoint(registry)?
+    endpoint: publication_parse_registry_endpoint(registry)!
     if endpoint == {
         .Local -> Ok(PublicationRegistryTransport.Local)
         .Network(scheme, host, port, explicit_port) -> {
-            answers: network.resolve(host, port) ?? return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "could not resolve registry host: {err.detail}")})
+            answers: network.resolve(host, port) !! return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "could not resolve registry host: {err.detail}")})
             if !publication_addresses_public(answers) {
                 return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "registry host resolves to a non-public address")})
             }

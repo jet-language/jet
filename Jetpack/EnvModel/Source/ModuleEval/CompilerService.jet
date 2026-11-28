@@ -54,10 +54,10 @@ envmodel_find_jet_binary: fn() -[FS, Env]> String Never! {
 // One request to `jet __jetpack <op>` and its parsed response.
 envmodel_compiler_service: fn(op: String, request: String) -[FS, Env, Exec, Time.Wait]> Dyn CompilerServiceError! {
     jet: envmodel_find_jet_binary()
-    child: process.cmd([String]{jet, JET_COMPILER_SERVICE_VERB, op}).stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() ?? return Err(CompilerServiceError{detail: "`{jet}` could not be started: {err}"})
-    child.stdin.write_bytes(request.bytes()) ?? return Err(CompilerServiceError{detail: "the request could not be sent to `{jet}`: {err}"})
+    child: process.cmd([String]{jet, JET_COMPILER_SERVICE_VERB, op}).stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() !! return Err(CompilerServiceError{detail: "`{jet}` could not be started: {err}"})
+    child.stdin.write_bytes(request.bytes()) !! return Err(CompilerServiceError{detail: "the request could not be sent to `{jet}`: {err}"})
     child.stdin.close()
-    receipt: child.wait() ?? return Err(CompilerServiceError{detail: "`{jet}` could not be awaited: {err}"})
+    receipt: child.wait() !! return Err(CompilerServiceError{detail: "`{jet}` could not be awaited: {err}"})
     if receipt.signal != None || receipt.code != 0 {
         status: if receipt.signal != None -> "ended by a signal" else -> "exited with status {receipt.code}"
         reported: receipt.errors.trim()
@@ -85,7 +85,7 @@ ModuleValuesProgram: struct {
 module_values_program: fn(items: [Item], source: String, environment: [String:CtValue], generated: String) -> ModuleValuesProgram ComptimeEvalError! {
     ^reads: [NamedCtValue]{}
     loop (name, value) in environment -> reads.push(NamedCtValue{name: name, value: value})
-    values: jet_config_module_values_program(items, source, reads) ?? return Err(err)
+    values: jet_config_module_values_program(items, source, reads) !! return Err(err)
     Ok(ModuleValuesProgram{text: "{values}\n{generated}\n{ENVMODEL_ENVIRONMENT_SCHEMA}", generated_at: values.count_bytes() + 1})
 }
 
@@ -94,7 +94,7 @@ module_values_program: fn(items: [Item], source: String, environment: [String:Ct
 // its check, at its span in the program.
 module_values_evaluate: fn(program: ^^String, base_dir: String) -[FS, Env, Exec, Time.Wait]> JetModuleValuesOutcome CompilerServiceError! {
     // copy: the request owns its base directory; `base_dir` is a read parameter the caller keeps.
-    response: envmodel_compiler_service(JET_COMPILER_SERVICE_MODULE_VALUES, compiler_service_comptime_request(program, base_dir.copy())) ?? return Err(err)
+    response: envmodel_compiler_service(JET_COMPILER_SERVICE_MODULE_VALUES, compiler_service_comptime_request(program, base_dir.copy())) !! return Err(err)
     outcome: compiler_service_module_values_outcome(response) ?? return Err(CompilerServiceError{detail: "the compiler's answer is not a module-values response"})
     Ok(outcome)
 }

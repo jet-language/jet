@@ -66,19 +66,19 @@ publish: fn(args: [String]) -[Env, Exec, FS, Time.Wait]> PublishError! {
         return Err(failed("manifest signing request is missing; caller must provide the domain-prefixed bytes"))
     }
 
-    loop target in targets(target_root) ?? return Err(err) {
+    loop target in targets(target_root) !! return Err(err) {
         request: "{target}.sig.request"
         signature: "{target}.sig.json"
         if !files.is_file(request) -> return Err(failed("missing signing request: {request}"))
-        sign_immutable(values["--sign-index"], request, signature) ?? return Err(err)
+        sign_immutable(values["--sign-index"], request, signature) !! return Err(err)
         relative: target.removeprefix("{target_root}/")
-        call([upload.copy(), target.copy(), "{destination}/{relative}"]) ?? return Err(err)
-        call([upload.copy(), signature.copy(), "{destination}/{relative}.sig.json"]) ?? return Err(err)
+        call([upload.copy(), target.copy(), "{destination}/{relative}"]) !! return Err(err)
+        call([upload.copy(), signature.copy(), "{destination}/{relative}.sig.json"]) !! return Err(err)
     }
     manifest_signature: "{manifest}.sig.json"
-    sign_immutable(values["--sign-manifest"], manifest_request, manifest_signature) ?? return Err(err)
-    call([upload.copy(), manifest.copy(), "{destination}/manifest.json"]) ?? return Err(err)
-    call([upload.copy(), manifest_signature.copy(), "{destination}/manifest.json.sig.json"]) ?? return Err(err)
+    sign_immutable(values["--sign-manifest"], manifest_request, manifest_signature) !! return Err(err)
+    call([upload.copy(), manifest.copy(), "{destination}/manifest.json"]) !! return Err(err)
+    call([upload.copy(), manifest_signature.copy(), "{destination}/manifest.json.sig.json"]) !! return Err(err)
     Ok()
 }
 
@@ -88,10 +88,10 @@ targets: fn(root: String) -[FS]> [String] PublishError! {
     ^pending: [root.copy()]
     loop pending.len() > 0 {
         dir: pending.pop() ?? break
-        entries: files.list_dir(dir) ?? return Err(failed("cannot list {dir}: {err}"))
+        entries: files.list_dir(dir) !! return Err(failed("cannot list {dir}: {err}"))
         loop entry in entries {
             path: "{dir}/{entry.name}"
-            info: files.stat(path) ?? return Err(failed("cannot inspect {path}: {err}"))
+            info: files.stat(path) !! return Err(failed("cannot inspect {path}: {err}"))
             if info.is_symlink -> skip
             if {
                 info.is_dir -> pending.push(path)
@@ -107,7 +107,7 @@ targets: fn(root: String) -[FS]> [String] PublishError! {
 // Run `argv` on the terminal's stdio; a nonzero exit (or a signal) ends the
 // run with that status, as `set -e` ends the shell.
 call: fn(argv: [String]) -[Exec, Time.Wait]> PublishError! {
-    receipt: process.cmd(argv.copy()).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() ?? return Err(failed("cannot run {argv[0]}: {err}"))
+    receipt: process.cmd(argv.copy()).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! return Err(failed("cannot run {argv[0]}: {err}"))
     if receipt.signal == .Val(number) -> return Err(PublishError{message: "", code: 128 + number})
     if receipt.code != 0 -> return Err(PublishError{message: "", code: receipt.code})
     Ok()
@@ -122,7 +122,7 @@ sign_immutable: fn(signer: String, request: String, output: String) -[Env, Exec,
         files.remove(temporary).drop("the partial signature is removed best-effort")
         return Err(error)
     }
-    made: files.stat(temporary) ?? return Err(failed("signer did not create a regular file: {temporary}"))
+    made: files.stat(temporary) !! return Err(failed("signer did not create a regular file: {temporary}"))
     if made.is_symlink || !made.is_file {
         files.remove(temporary).drop("the partial signature is removed best-effort")
         return Err(failed("signer did not create a regular file: {temporary}"))
@@ -132,12 +132,12 @@ sign_immutable: fn(signer: String, request: String, output: String) -[Env, Exec,
             files.remove(temporary).drop("the partial signature is removed best-effort")
             return Err(failed("signature output is not a regular file: {output}"))
         }
-        fresh: files.read_bytes(temporary) ?? return Err(failed("cannot read {temporary}: {err}"))
-        held: files.read_bytes(output) ?? return Err(failed("cannot read {output}: {err}"))
+        fresh: files.read_bytes(temporary) !! return Err(failed("cannot read {temporary}: {err}"))
+        held: files.read_bytes(output) !! return Err(failed("cannot read {output}: {err}"))
         files.remove(temporary).drop("the partial signature is removed best-effort")
         if fresh != held -> return Err(failed("immutable signature changed: {output}"))
         return Ok()
     }
-    files.rename(temporary, output) ?? return Err(failed("cannot move {temporary} to {output}: {err}"))
+    files.rename(temporary, output) !! return Err(failed("cannot move {temporary} to {output}: {err}"))
     Ok()
 }

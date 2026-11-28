@@ -185,7 +185,7 @@ ssl_tls12_session_load: fn(session: ^ssldefs.SSLSession, buf: [U8], start: Int, 
     if cert_len != 0 {
         if cert_len > end - p -> return Err(.BadInputData)
         ^peer: [x509crt.X509Crt]{}
-        x509crt.x509_crt_parse_der(^peer, ssldefs.ssl_bytes_of(buf, p, cert_len)) ?? return Err(.X509(err))
+        x509crt.x509_crt_parse_der(^peer, ssldefs.ssl_bytes_of(buf, p, cert_len)) !! return Err(.X509(err))
         session.peer_cert = Val(peer)
         p += cert_len
     }
@@ -291,8 +291,8 @@ ssl_tls13_session_load: fn(session: ^ssldefs.SSLSession, buf: [U8], start: Int, 
             // C's strlen: the name ends at its first NUL.
             ^n: 0
             loop buf[p + n] != (U8{0}) -> n += 1
-            hostname: String.from_bytes(ssldefs.ssl_bytes_of(buf, p, n)) ?? return Err(.BadInputData)
-            ssltls.ssl_session_set_hostname(^session, Val(hostname)) ?? return Err(err)
+            hostname: String.from_bytes(ssldefs.ssl_bytes_of(buf, p, n)) !! return Err(.BadInputData)
+            ssltls.ssl_session_set_hostname(^session, Val(hostname)) !! return Err(err)
             p += hostname_len
         }
         if end - p < 8 -> return Err(.BadInputData)
@@ -333,7 +333,7 @@ ssl_session_save_int: fn(session: ssldefs.SSLSession, omit_header: Bool) -> [U8]
         return Ok(out)
     }
     if session.tls_version == ssldefs.SSL_VERSION_TLS1_3 {
-        ssl_tls13_session_save(session, ^out) ?? return Err(err)
+        ssl_tls13_session_save(session, ^out) !! return Err(err)
         return Ok(out)
     }
     Err(.FeatureUnavailable)
@@ -341,7 +341,7 @@ ssl_session_save_int: fn(session: ssldefs.SSLSession, omit_header: Bool) -> [U8]
 
 /// Serialize a session with its header (mbedtls_ssl_session_save).
 ssl_session_save: fn(session: ssldefs.SSLSession) -> [U8] ssldefs.SSLError! {
-    ssl_session_save_int(session, false)?
+    ssl_session_save_int(session, false)!
 }
 
 /// Read a session from buf[start..<start+len] (ssl_session_load): a
@@ -362,10 +362,10 @@ ssl_session_load_int: fn(session: ^ssldefs.SSLSession, omit_header: Bool, buf: [
     session.ciphersuite = ssldefs.ssl_get_u16(buf, p + 2)
     p += 4
     if session.tls_version == ssldefs.SSL_VERSION_TLS1_2 {
-        return ssl_tls12_session_load(^session, buf, p, end - p)?
+        return ssl_tls12_session_load(^session, buf, p, end - p)!
     }
     if session.tls_version == ssldefs.SSL_VERSION_TLS1_3 {
-        return ssl_tls13_session_load(^session, buf, p, end - p)?
+        return ssl_tls13_session_load(^session, buf, p, end - p)!
     }
     Err(.BadInputData)
 }
@@ -414,7 +414,7 @@ ssl_context_save: fn(ssl: ^ssldefs.SSLContext) -> [U8] ssldefs.SSLError! {
         return Err(.BadInputData)
     }
     ^out: ssl_serialized_context_header()
-    ^session: ssl_session_save_int(ssl.spool[ssl.session], true) ?? return Err(err)
+    ^session: ssl_session_save_int(ssl.spool[ssl.session], true) !! return Err(err)
     ssldefs.ssl_push_u32(^out, session.len())
     ssldefs.ssl_push_all(^out, session)
     ssldefs.ssl_wipe(^session)

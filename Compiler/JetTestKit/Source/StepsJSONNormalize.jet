@@ -77,8 +77,8 @@ kit_steps_json_collect_spans: fn(bytes: [U8], tree: Dyn, parts: [String], depth:
             ^position: kit_steps_json_space(bytes, start + 1)
             loop position < bytes.len() && bytes[position] != (U8{125}) {
                 key_end: kit_steps_json_span_end(bytes, position)
-                key_text: String.from_bytes(bytes.slice(position, key_end)) ?? return Val("JSON normalization key decode failed")
-                key_tree: json.parse(key_text) ?? return Val("JSON normalization key parse failed")
+                key_text: String.from_bytes(bytes.slice(position, key_end)) !! return Val("JSON normalization key decode failed")
+                key_tree: json.parse(key_text) !! return Val("JSON normalization key parse failed")
                 key: if key_tree == {
                     .Text(name) -> name
                     .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
@@ -98,7 +98,7 @@ kit_steps_json_collect_spans: fn(bytes: [U8], tree: Dyn, parts: [String], depth:
             return Val("JSON normalization member missing: {part}")
         }
         .Array(items) -> {
-            wanted: if part == "*" -> -1 else -> Int.parse(part) ?? return Val("JSON normalization selected a non-object")
+            wanted: if part == "*" -> -1 else -> Int.parse(part) !! return Val("JSON normalization selected a non-object")
             if items.len() == 0 || wanted >= items.len() {
                 return Val("JSON normalization array selection is empty or missing")
             }
@@ -124,7 +124,7 @@ kit_steps_json_normalize: fn(text: String, stream: String, rules: [KitJSONNormal
         if rule.stream == stream -> applies = true
     }
     if !applies -> return KitJSONResult{text: text, error: ""}
-    tree: json.parse(text) ?? return kit_steps_json_normalize_lines(text, stream, rules, "{err}")
+    tree: json.parse(text) !! return kit_steps_json_normalize_lines(text, stream, rules, "{err}")
     kit_steps_json_normalize_document(text, tree, stream, rules)
 }
 
@@ -140,7 +140,7 @@ kit_steps_json_normalize_lines: fn(text: String, stream: String, rules: [KitJSON
             pieces.push(line.copy())
             skip
         }
-        tree: json.parse(line) ?? return KitJSONResult{text: "", error: "JSON normalization parse: {error}"}
+        tree: json.parse(line) !! return KitJSONResult{text: "", error: "JSON normalization parse: {error}"}
         normalized: kit_steps_json_normalize_document(line, tree, stream, rules)
         if normalized.error != "" -> return normalized
         pieces.push(normalized.text)
@@ -167,11 +167,11 @@ kit_steps_json_normalize_document: fn(text: String, tree: Dyn, stream: String, r
     loop span in spans {
         // An outer selected container already replaces any selected child.
         if span.start < position -> skip
-        pieces.push(String.from_bytes(bytes.slice(position, span.start)) ?? panic("JSON span is not UTF-8"))
+        pieces.push(String.from_bytes(bytes.slice(position, span.start)) !! panic("JSON span is not UTF-8"))
         kind: rules[span.normalizer].kind
         pieces.push("\"<<{kind}>>\"")
         position = span.end
     }
-    pieces.push(String.from_bytes(bytes.slice(position, bytes.len())) ?? panic("JSON span is not UTF-8"))
+    pieces.push(String.from_bytes(bytes.slice(position, bytes.len())) !! panic("JSON span is not UTF-8"))
     KitJSONResult{text: pieces.join(""), error: ""}
 }

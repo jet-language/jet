@@ -375,7 +375,7 @@ Judged: struct {
 js: fn(value: Float) -> String Never! {
     if math.is_nan(value) -> return "NaN"
     if !math.is_finite(value) -> return if value > ZERO -> "Infinity" else -> "-Infinity"
-    json.canonical(Dyn.Float(value)) ?? "{value}"
+    json.canonical(Dyn.Float(value)) !! "{value}"
 }
 
 // A rounded number as JavaScript prints `Math.round(value)`.
@@ -400,7 +400,7 @@ iso_now: fn() -> String Never! {
     "{whole}.{"{ms % 1000}".pad_start(3, "0")}Z"
 }
 
-absolute: fn(path: String) -> String Never! { files.collapse(files.absolute(path) ?? path) }
+absolute: fn(path: String) -> String Never! { files.collapse(files.absolute(path) !! path) }
 
 // $name, or None when it is unset or empty.
 env: fn(name: String) -> String? Never! {
@@ -429,7 +429,7 @@ parse_counters: fn(output: String) -> [String:Float] Err! {
         line: raw.removesuffix("\r")
         if !line.starts_with("JET_PHASE_COUNTERS") -> skip
         found: COUNTER_LINE.match(line) ?? return Err("Malformed counter line: {line}")
-        parsed: json.parse(found.group(1) ?? "") ?? return Err(err.display_text())
+        parsed: json.parse(found.group(1) ?? "") !! return Err(err.display_text())
         if parsed == .Object(entries) {
             phase: if (parsed.get("phase") ?? Dyn.Text("total")) == .Text(name) -> name.copy() else -> {
                 return Err("Counter phase must be a string")
@@ -452,7 +452,7 @@ walk_counters: fn(value: Dyn, key: String, counters: ^[String:Float]) Err! {
         return Ok()
     }
     number: if value == {
-        .Int(_) | .Float(_) | .Number(_) -> value.float() ?? math.NAN
+        .Int(_) | .Float(_) | .Number(_) -> value.float() !! math.NAN
         .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
             return Err("Non-numeric counter: {key}")
         }
@@ -615,7 +615,7 @@ judge: fn(series: Series) -> Judged Never! {
 // Phase floors from budget.json's rows with spans, each the target column's
 // ns per line as lines/s, plus the target end to end.
 floors: fn(repo: String) -> Limits Err! {
-    budgets: json.decode<Budgets>(files.read(files.join(repo, BUDGETS))) ?? return Err("{BUDGETS} has no target and rows")
+    budgets: json.decode<Budgets>(files.read(files.join(repo, BUDGETS))) !! return Err("{BUDGETS} has no target and rows")
     ^rows: [FloorRule]{}
     loop row in budgets.rows {
         if row.spans == .Val(spans) {
@@ -717,7 +717,7 @@ memory_bytes: fn(text: String) -> Int? Never! {
             digits = text.removesuffix(unit.suffix)
         }
     }
-    count: Int.parse(digits) ?? return None
+    count: Int.parse(digits) !! return None
     if count < 1 -> None else -> Val(count * scale)
 }
 
@@ -727,10 +727,10 @@ memory_bytes: fn(text: String) -> Int? Never! {
 // under the build root (projects, stores, emitted Rust, outputs and profile
 // traces stay off the evidence tree), output to dir/stdout.log and dir/stderr.log.
 prepare: fn(config: Config, compiler: Compiler, built: Corpus, n: Int, dir: String, profiled: Bool) -> Rung Err! {
-    files.remove_all(dir) ?? ()
+    files.remove_all(dir) !! ()
     files.create_dir_all(dir)
     build_dir: files.join(config.build_root, crypto.sha256(absolute(dir)).hex())
-    files.remove_all(build_dir) ?? ()
+    files.remove_all(build_dir) !! ()
     project_dir: files.join(build_dir, "project")
     store: files.join(build_dir, "store")
     trace: files.join(dir, "trace.json")
@@ -791,11 +791,11 @@ start: fn(rung: Rung) -> Started Err! {
 // `args.unix_ms`, measured from the spawn.
 phase_table: fn(path: String, spawn_unix_ms: Int) -> PhaseTable Never! {
     ^events: [Dyn]{}
-    text: files.read(path) ?? ""
+    text: files.read(path) !! ""
     loop raw in text.split("\n") {
         line: raw.trim().removesuffix(",")
         if !line.starts_with("{{") -> skip
-        event: json.parse(line) ?? skip
+        event: json.parse(line) !! skip
         events.push(event)
     }
     offset_ns: if events.find(fn(event) { shown(event, "name") == "trace.start" }) == .Val(origin) -> (number(origin.get("args") ?? Dyn.Null, "unix_ms") - Float{spawn_unix_ms}) * Float{1000000.0} else -> Float{0.0}
@@ -830,7 +830,7 @@ phase_table: fn(path: String, spawn_unix_ms: Int) -> PhaseTable Never! {
         }
         ^items: Float?{None}
         if (event.get("args") ?? Dyn.Null).get("items") == .Val(value) {
-            if value != Dyn.Null -> items = Val(value.float() ?? math.NAN)
+            if value != Dyn.Null -> items = Val(value.float() !! math.NAN)
         }
         spans[kinds[kind]].push(Span{start: begun, end: t, items: items})
     }
@@ -859,7 +859,7 @@ phase_table: fn(path: String, spawn_unix_ms: Int) -> PhaseTable Never! {
 
 // The `code` of a bootstrap report row as `String(report.code ?? '')` reads it.
 report_code: fn(text: String) -> String Never! {
-    report: json.parse(text) ?? return ""
+    report: json.parse(text) !! return ""
     code: report.get("code") ?? return ""
     if code == .Null -> "" else -> code.to_text() ?? ""
 }
@@ -869,7 +869,7 @@ report_code: fn(text: String) -> String Never! {
 outcome: fn(compiler: Compiler, rung: Rung, code: Int, text: String) -> {complete: Bool, errors: Int} Never! {
     ^errors: 0
     if compiler.kind == "bootstrap" {
-        written: if files.exists(rung.receipt) -> files.read(rung.receipt) ?? "" else -> ""
+        written: if files.exists(rung.receipt) -> files.read(rung.receipt) !! "" else -> ""
         ^complete: false
         loop line in written.split("\n") {
             if line == "complete=true" -> complete = true
@@ -892,7 +892,7 @@ finish: fn(config: Config, compiler: Compiler, started: Started) -> Point Err! {
     rung: started.rung
     text: "{files.read(files.join(rung.dir, "stdout.log"))}\n{files.read(files.join(rung.dir, "stderr.log"))}"
     ^problems: [String]{}
-    counters: parse_counters(text) ?? {
+    counters: parse_counters(text) !! {
         problems.push(err.message)
         [String:Float]{}
     }
@@ -1003,7 +1003,7 @@ config_tree: fn(config: Config) -> Dyn Never! { config.encode() }
 
 log: fn(config: Config, line: String) {
     print(line)
-    files.append_all(files.join(config.work_dir, "gate.log"), "{iso_now()} {line}\n") ?? ()
+    files.append_all(files.join(config.work_dir, "gate.log"), "{iso_now()} {line}\n") !! ()
 }
 
 summary: fn(point: Point) -> String Never! {
@@ -1051,7 +1051,7 @@ measure_counters: fn(config: Config, compiler: Compiler, shape: Shape, layout: S
         }
         ^done: -1
         loop i in 0..<running.len() {
-            if !finished[i] && (running[i].child.exited() ?? true) {
+            if !finished[i] && (running[i].child.exited() !! true) {
                 done = i
                 break
             }
@@ -1138,7 +1138,7 @@ run_gate: fn(config: Config) -> Receipt Err! {
     limits: floors(config.repo)
     ^previous: Receipt?{None}
     if files.exists(config.receipt) {
-        previous = Val(json.decode<Receipt>(files.read(config.receipt)) ?? return Err("{config.receipt} is not a scaling gate receipt"))
+        previous = Val(json.decode<Receipt>(files.read(config.receipt)) !! return Err("{config.receipt} is not a scaling gate receipt"))
     }
     ^receipt: resume_receipt(config, limits, previous)
     save(config, receipt)
@@ -1209,7 +1209,7 @@ usage: fn() -> String Never! { USAGE.join("\n") }
 sizes: fn(text: String) -> [Int] Never! {
     ^found: [Int]{}
     loop item in text.split(",") {
-        n: Int.parse(item.trim()) ?? skip
+        n: Int.parse(item.trim()) !! skip
         if n > 1 -> found.push(n)
     }
     found
@@ -1249,7 +1249,7 @@ options: fn(args: [String], repo: String) -> Config Err! {
             }
             "--base" -> {
                 pair: value.partition("=")
-                n: Int.parse(pair.tail) ?? 0
+                n: Int.parse(pair.tail) !! 0
                 if shape_named(pair.head) == None || n <= 1 -> return Err("--base expects SHAPE=N")
                 config.bases[pair.head.copy()] = n
             }
@@ -1265,15 +1265,15 @@ options: fn(args: [String], repo: String) -> Config Err! {
                 if config.domain_ladder.len() < 2 -> return Err("--domain-ladder needs two sizes")
             }
             "--steps" -> {
-                config.steps = Int.parse(value) ?? 0
+                config.steps = Int.parse(value) !! 0
                 if config.steps < 2 -> return Err("--steps must be >= 2")
             }
             "--memory-max" -> {
                 if memory_bytes(value) == None -> return Err("--memory-max is a size such as 20G")
                 config.memory_max = value.copy()
             }
-            "--timeout" -> config.timeout_s = Int.parse(value) ?? return Err("--timeout is whole seconds")
-            "--stop-after" -> config.stop_after_s = Val(Float.parse(value) ?? return Err("--stop-after is seconds"))
+            "--timeout" -> config.timeout_s = Int.parse(value) !! return Err("--timeout is whole seconds")
+            "--stop-after" -> config.stop_after_s = Val(Float.parse(value) !! return Err("--stop-after is seconds"))
             "--jet-command" -> {
                 if !JET_COMMANDS.contains(value) -> return Err("--jet-command is build or check")
                 config.jet_command = value.copy()
@@ -1285,13 +1285,13 @@ options: fn(args: [String], repo: String) -> Config Err! {
                 if !layouts().contains(value) -> return Err("--layout is {layouts().join(" or ")}")
                 config.layouts.push(value.copy())
             }
-            "--seed" -> config.seed = Int.parse(value) ?? return Err("--seed is an integer")
+            "--seed" -> config.seed = Int.parse(value) !! return Err("--seed is an integer")
             "--mode" -> {
                 if !MODES.contains(value) -> return Err("--mode is timing or counters")
                 config.mode = value.copy()
             }
             "--jobs" -> {
-                config.jobs = Int.parse(value) ?? 0
+                config.jobs = Int.parse(value) !! 0
                 if config.jobs < 1 -> return Err("--jobs must be a positive integer")
             }
             else -> return Err("Unknown option: {flag}")

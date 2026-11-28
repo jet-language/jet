@@ -715,7 +715,7 @@ jet_driver_parse_dependency_entries: fn(source: String, source_path: String, tok
                     cursor == value_index + 1 && jet_driver_is_manifest_string(tokens[value_index].kind) -> token_decoded(tables, tokens[value_index])
                     else -> {
                         value_start: tokens[value_index].span.start
-                        if value_start >= 0 && value_end >= value_start && value_end <= source_bytes.len() -> (String.from_bytes(source_bytes[value_start..<value_end]) ?? "").trim() else -> ""
+                        if value_start >= 0 && value_end >= value_start && value_end <= source_bytes.len() -> (String.from_bytes(source_bytes[value_start..<value_end]) !! "").trim() else -> ""
                     }
                 }
                 duplicate: loop existing in dependencies {
@@ -840,11 +840,11 @@ jet_driver_manifest_field_value: fn(source: String, tokens: [Token], start_index
         end: token.span.end
         if start < 0 || end < start || end > source_bytes.len() -> skip
         if previous_end >= 0 && start > previous_end {
-            text = "{text}{String.from_bytes(source_bytes[previous_end..<start]) ?? ""}"
+            text = "{text}{String.from_bytes(source_bytes[previous_end..<start]) !! ""}"
         }
         previous_end = end
         if token.kind != TOKEN_LINE_COMMENT && token.kind != TOKEN_BLOCK_COMMENT {
-            text = "{text}{String.from_bytes(source_bytes[start..<end]) ?? ""}"
+            text = "{text}{String.from_bytes(source_bytes[start..<end]) !! ""}"
         }
     }
     JetDriverManifestFieldValue{text: text.trim(), next_index: cursor}
@@ -861,8 +861,8 @@ jet_driver_parse_allocator_bytes: fn(value: String, span: Span, diagnostics: ^[D
     ^digits_text: value
     ^multiplier: 1
     if dot >= 0 {
-        digits_text = String.from_bytes(value_bytes[0..<dot]) ?? ""
-        suffix: String.from_bytes(value_bytes[dot + 1..<value_bytes.len()]) ?? ""
+        digits_text = String.from_bytes(value_bytes[0..<dot]) !! ""
+        suffix: String.from_bytes(value_bytes[dot + 1..<value_bytes.len()]) !! ""
         // `.bytes` is the base's manifest spelling. The DataSize family holds
         // no `bytes` member: one would mint the unit type `Bytes`, which is
         // Core's byte buffer.
@@ -934,13 +934,13 @@ jet_driver_top_level_commas: fn(body: String) -> [String] Never! {
                 current.push(byte)
             }
             code == 44 && depth == 0 -> {
-                parts.push(String.from_bytes(current) ?? "")
+                parts.push(String.from_bytes(current) !! "")
                 current = [U8]{}
             }
             else -> current.push(byte)
         }
     }
-    last: String.from_bytes(current) ?? ""
+    last: String.from_bytes(current) !! ""
     if last.trim() != "" -> parts.push(last)
     parts
 }
@@ -952,7 +952,7 @@ jet_driver_parse_program_allocator: fn(value: String, span: Span, diagnostics: ^
     if compact.starts_with(prefix) && compact.ends_with(")") {
         bytes: compact.bytes()
         prefix_len: prefix.bytes().len()
-        inner: String.from_bytes(bytes[prefix_len..<bytes.len() - 1]) ?? ""
+        inner: String.from_bytes(bytes[prefix_len..<bytes.len() - 1]) !! ""
         args: jet_driver_top_level_commas(inner)
         if args.len() == 0 || args[0] != "mem.Heap" || args.len() > 2 {
             diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "`mem.Counting.over` wraps `mem.Heap` and accepts only the optional `cap:` argument", "use `allocator: mem.Heap` or wrap it with `allocator: mem.Counting.over(mem.Heap, cap: 2.gb)`"))
@@ -1029,8 +1029,8 @@ jet_driver_version_selector_matches: fn(selector: String, version: String) -> Bo
     if bytes.len() > 0 {
         first: Int{bytes[0]}
         if first == 94 || first == 126 || first == 61 {
-            mode = String.from_bytes([bytes[0]]) ?? ""
-            core = String.from_bytes(bytes.slice(1, bytes.len())) ?? ""
+            mode = String.from_bytes([bytes[0]]) !! ""
+            core = String.from_bytes(bytes.slice(1, bytes.len())) !! ""
         }
     }
     if mode == "" -> return false
@@ -1963,7 +1963,7 @@ jet_driver_manifest_tokens_text: fn(source: String, tokens: [Token], tables: Tok
         token: tokens[token_index]
         if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT -> skip
         if token.span.start >= 0 && token.span.end >= token.span.start && token.span.end <= source_bytes.len() {
-            text = "{text}{String.from_bytes(source_bytes[token.span.start..<token.span.end]) ?? ""}"
+            text = "{text}{String.from_bytes(source_bytes[token.span.start..<token.span.end]) !! ""}"
         }
     }
     text
@@ -2114,7 +2114,7 @@ jet_driver_default_module_alias: fn(relative_path: String) -> String Never! {
         byte: Int{raw_bytes[index]}
         if {
             (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 -> {
-                alias = "{alias}{String.from_bytes([raw_bytes[index]]) ?? "_"}"
+                alias = "{alias}{String.from_bytes([raw_bytes[index]]) !! "_"}"
                 index += 1
             }
             byte >= 128 -> {
@@ -3364,7 +3364,7 @@ jet_driver_build_entry_members: fn(request: JetDriverCompileRequest, source_unit
     ^waiting_words: [[String]]{}
     // The wave's results come back last-first: each pop is the next member.
     ^interface: jet_driver_core_interface_index(false)
-    wave: jet_driver_parse_wave(request, source_units, members, 0, -1, -1, ^interface, name_table()) ?? return None
+    wave: jet_driver_parse_wave(request, source_units, members, 0, -1, -1, ^interface, name_table()) !! return None
     ^parsed: wave.units.move()
     loop index in members {
         member: parsed.pop() ?? return None
@@ -3641,7 +3641,7 @@ jet_driver_namespace_reach: fn(modules: ^[JetDriverLoadedModule], source_units: 
             loop index in bounds[part]..<bounds[part + 1] -> part_jobs.push(jobs[index])
             parts.push(Shared{JetDriverReachPart{jobs: part_jobs.move(), refs: [[String]]{}}})
         }
-        ^_: jet_driver_reach_parts(Shared{inputs}, parts, 0)?
+        ^_: jet_driver_reach_parts(Shared{inputs}, parts, 0)!
         loop part in parts {
             permit: part.guard_edit()
             loop row in permit.value.refs -> refs.push(row)
@@ -3683,7 +3683,7 @@ jet_driver_reach_parts: fn(inputs: Shared<JetDriverReachShared>, parts: [Shared<
     ^reached: 0
     task.group reach_threads {
         head: task jet_driver_reach_part(inputs, parts[from])
-        reached = jet_driver_reach_parts(inputs, parts, from + 1)?
+        reached = jet_driver_reach_parts(inputs, parts, from + 1)!
         reached += compiler_threads_joined(head)
     }
     reached
@@ -3852,7 +3852,7 @@ jet_driver_bind_package_namespaces: fn(
         }
     }
     if shared_members.len() > 0 {
-        jet_driver_namespace_reach(^modules, source_units, request, shared_members, shared_owners)?
+        jet_driver_namespace_reach(^modules, source_units, request, shared_members, shared_owners)!
     }
     true
 }
@@ -4256,14 +4256,14 @@ jet_driver_inline_package_threads: fn(source: String, bytes: [U8], threads: Comp
     if open >= 0 {
         end: jet_driver_inline_block_end(bytes, open)
         if end < 0 -> return jet_driver_inline_package_failure("E1362", first, bytes.len())
-        duplicate: jet_driver_inline_top_level_package_threads(bytes, end, threads)?
+        duplicate: jet_driver_inline_top_level_package_threads(bytes, end, threads)!
         if duplicate >= 0 {
             duplicate_end: jet_driver_inline_block_end(bytes, jet_driver_inline_package_open(bytes, duplicate))
             return jet_driver_inline_package_failure("E1361", duplicate, if duplicate_end < 0 -> bytes.len() else -> duplicate_end)
         }
         return jet_driver_inline_package_found(first, open, end)
     }
-    stray: jet_driver_inline_top_level_package_threads(bytes, first, threads)?
+    stray: jet_driver_inline_top_level_package_threads(bytes, first, threads)!
     if stray < 0 -> return none
     stray_end: jet_driver_inline_block_end(bytes, jet_driver_inline_package_open(bytes, stray))
     jet_driver_inline_package_failure("E1360", stray, if stray_end < 0 -> bytes.len() else -> stray_end)
@@ -4311,7 +4311,7 @@ jet_driver_inline_top_level_package_threads: fn(bytes: [U8], from: Int, threads:
     if bounds.len() <= 2 -> return jet_driver_inline_top_level_package(bytes, from)
     inputs: Shared{JetDriverInlineShared{bytes: bytes}}
     parts: loop part in 0..<(bounds.len() - 1) -> Shared{JetDriverInlinePart{start: bounds[part], end: bounds[part + 1], outputs: [JetDriverInlineScan]{}}}
-    ^_: jet_driver_inline_scan_parts(inputs, parts, 0)?
+    ^_: jet_driver_inline_scan_parts(inputs, parts, 0)!
     loop part in 0..<parts.len() {
         output: jet_driver_inline_part_take(parts[part])
         if output.found >= 0 -> return output.found
@@ -4336,7 +4336,7 @@ jet_driver_inline_scan_parts: fn(inputs: Shared<JetDriverInlineShared>, parts: [
     ^scanned: 0
     task.group inline_scan_threads {
         head: task jet_driver_inline_scan_part(inputs, parts[from])
-        scanned = jet_driver_inline_scan_parts(inputs, parts, from + 1)?
+        scanned = jet_driver_inline_scan_parts(inputs, parts, from + 1)!
         scanned += compiler_threads_joined(head)
     }
     scanned
@@ -4358,7 +4358,7 @@ jet_driver_blank_source_range: fn(source: String, start: Int, end: Int) -> Strin
     jet_driver_blank_bytes(^bytes, start, end)
     // copy: the blanked source is a new owned String. On a UTF-8 failure it falls back to `source`,
     // the caller's file text (a read parameter), which stays with the caller.
-    String.from_bytes(bytes) ?? source.copy()
+    String.from_bytes(bytes) !! source.copy()
 }
 
 // jet_driver_blank_source_range in place on the source bytes. A carrier
@@ -4388,7 +4388,7 @@ jet_driver_inline_package_body: fn(source: String, carrier: JetDriverInlinePacka
     }
     // copy: the blanked source is a new owned String. On a UTF-8 failure it falls back to `source`,
     // the caller's file text (a read parameter), which stays with the caller.
-    String.from_bytes(bytes) ?? source.copy()
+    String.from_bytes(bytes) !! source.copy()
 }
 
 // Small parse-owned facts; neither the public AST nor image schema retains tokens.
@@ -5022,7 +5022,7 @@ jet_driver_collect_core_identifier_demand_threads: fn(input: ^^Lexed, runs: [Int
     names: jet_driver_core_demand_names(lexed.tables)
     inputs: Shared{JetDriverDemandShared{lexed: [Lexed]{lexed.move()}, names: names, collect_bare: collect_bare}}
     parts: loop part in 0..<workers -> Shared{JetDriverDemandPart{start: part * run_count /% workers, end: (part + 1) * run_count /% workers, outputs: [JetDriverCoreIdentifierDemand]{}}}
-    ^_: jet_driver_demand_scan_parts(inputs, parts, runs, 0)?
+    ^_: jet_driver_demand_scan_parts(inputs, parts, runs, 0)!
     loop part in parts {
         output: jet_driver_demand_part_take(part)
         if output.option_or_err -> demand.option_or_err = true
@@ -5086,7 +5086,7 @@ jet_driver_demand_scan_parts: fn(inputs: Shared<JetDriverDemandShared>, parts: [
     ^scanned: 0
     task.group demand_scan_threads {
         head: task jet_driver_demand_scan_part(inputs, parts[from], runs)
-        scanned = jet_driver_demand_scan_parts(inputs, parts, runs, from + 1)?
+        scanned = jet_driver_demand_scan_parts(inputs, parts, runs, from + 1)!
         scanned += compiler_threads_joined(head)
     }
     scanned
@@ -5136,12 +5136,12 @@ jet_driver_parse_user_unit_threads: fn(text: String, retain_demand: Bool, thread
     // The one copy of the file's bytes: the carrier scan reads it, the mask
     // blanks it in place, the lexer and parser read it.
     ^source: text.bytes()
-    carrier: jet_driver_inline_package_threads(text, source, threads)?
+    carrier: jet_driver_inline_package_threads(text, source, threads)!
     if carrier.error == .Val(diagnostic) {
         return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{diagnostic}}, demand: jet_driver_empty_core_identifier_demand()}
     }
     if carrier.found -> jet_driver_blank_bytes(^source, carrier.start, carrier.end)
-    ^lexed: lex_threads(source, threads)?
+    ^lexed: lex_threads(source, threads)!
     tokens: lexed.lexed.tokens.len()
     lines: lexed.line_starts.len() - 1
     // A lexer error ends the frontend before the parse.
@@ -5150,9 +5150,9 @@ jet_driver_parse_user_unit_threads: fn(text: String, retain_demand: Bool, thread
     }
     name_pool_adopt(^lexed.lexed.tables.names, shared, ^own)
     spellings: jet_driver_unit_spellings(source, lexed.lexed.tokens, lexed.lexed.tables)
-    scanned: jet_driver_collect_core_identifier_demand_threads(lexed.lexed.move(), lexed.runs, retain_demand, true, threads)?
+    scanned: jet_driver_collect_core_identifier_demand_threads(lexed.lexed.move(), lexed.runs, retain_demand, true, threads)!
     demand: scanned.demand.move()
-    ^parsed: parse_lexed_with_source_threads(scanned.lexed.move(), source, lexed.line_starts, lexed.runs, threads)?
+    ^parsed: parse_lexed_with_source_threads(scanned.lexed.move(), source, lexed.line_starts, lexed.runs, threads)!
     // A typed `run: fn(args: T)` or typed Output entry gets its generated argv entry.
     if !jet_driver_has_errors(parsed.diagnostics) -> sema_cli_entry_expand(^parsed.program)
     words: jet_driver_unit_words(spellings.move(), [Item]{}, [JetDriverReachDeclaration]{}, [Span]{}, false, [String]{}, jet_driver_core_routes(""))
@@ -5239,7 +5239,7 @@ jet_driver_withdraw_replaced: fn(request: JetDriverCompileRequest, path: String,
     }
     // A replaced function starts and ends at ASCII bytes, and every byte
     // between becomes a space or keeps its line ending, so the text stays UTF-8.
-    String.from_bytes(bytes) ?? source.copy()
+    String.from_bytes(bytes) !! source.copy()
 }
 
 // Whether `relative_path` is a package's `package.jet` whose `source` declares
@@ -5291,7 +5291,7 @@ jet_driver_parse_job_bytes: fn(job: JetDriverParseJob) -> Int Never! {
 // units on several threads parses each unit on one.
 jet_driver_parse_one: fn(job: JetDriverParseJob, threads: CompilerThreads) -> JetDriverParsedUnit {
     ^own: name_table()
-    jet_driver_parse_unit(job, threads, name_table(), ^own)?
+    jet_driver_parse_unit(job, threads, name_table(), ^own)!
 }
 
 // jet_driver_parse_one for one unit of a wave: its spellings' Strings come
@@ -5299,11 +5299,11 @@ jet_driver_parse_one: fn(job: JetDriverParseJob, threads: CompilerThreads) -> Je
 // which gains the ones it met first.
 jet_driver_parse_unit: fn(job: JetDriverParseJob, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit {
     if job == {
-        .Source(text) -> jet_driver_parse_user_unit_threads(text, true, threads, shared, ^own)?
-        .RuntimeEntry(text) -> jet_driver_parse_core_source(text, "", [String]{}, true, true, None, threads, shared, ^own)?
-        .Prelude(text) -> jet_driver_parse_prelude_source(text, threads, shared, ^own)?
-        .Core(text, module_name, owned_members, runtime, tested) -> jet_driver_parse_core_source(text, module_name, owned_members, runtime, tested, None, threads, shared, ^own)?
-        .CoreInterfaced(text, module_name, owned_members, runtime, path, interface, fragments_at) -> jet_driver_parse_core_source(text, module_name, owned_members, runtime, false, jet_driver_core_interface_block_unit(interface, path, fragments_at), threads, shared, ^own)?
+        .Source(text) -> jet_driver_parse_user_unit_threads(text, true, threads, shared, ^own)!
+        .RuntimeEntry(text) -> jet_driver_parse_core_source(text, "", [String]{}, true, true, None, threads, shared, ^own)!
+        .Prelude(text) -> jet_driver_parse_prelude_source(text, threads, shared, ^own)!
+        .Core(text, module_name, owned_members, runtime, tested) -> jet_driver_parse_core_source(text, module_name, owned_members, runtime, tested, None, threads, shared, ^own)!
+        .CoreInterfaced(text, module_name, owned_members, runtime, path, interface, fragments_at) -> jet_driver_parse_core_source(text, module_name, owned_members, runtime, false, jet_driver_core_interface_block_unit(interface, path, fragments_at), threads, shared, ^own)!
         .Missing -> JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
     }
 }
@@ -5332,7 +5332,7 @@ jet_driver_parse_core_source: fn(text: String, module_name: String, owned_member
     decoded: if lazy && rows.heads.len() > 0 -> jet_driver_core_heads_program(rows.heads) else -> None
     if decoded == {
         .Val(program) -> jet_driver_core_heads_unit(program, rows.move(), source)
-        None -> jet_driver_parse_core_text(text, source.move(), module_name, owned_members, rows.move(), threads, shared, ^own, runtime: runtime, entry: entry, lazy: lazy, keep_dropped: keep_dropped)?
+        None -> jet_driver_parse_core_text(text, source.move(), module_name, owned_members, rows.move(), threads, shared, ^own, runtime: runtime, entry: entry, lazy: lazy, keep_dropped: keep_dropped)!
     }
 }
 
@@ -5356,12 +5356,12 @@ jet_driver_core_heads_unit: fn(program: Program, rows: ^^JetDriverCoreInterfaceU
 // parse from them (jet_driver_core_interface_rows).
 jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_members: [String], rows: ^^JetDriverCoreInterfaceUnit, threads: CompilerThreads, shared: NameTable, own: ^NameTable, runtime: Bool{false}, entry: Bool{false}, lazy: Bool{false}, keep_dropped: Bool{false}, no_hold: Bool{false}) -> JetDriverParsedUnit {
     ^source: text_bytes.move()
-    carrier: jet_driver_inline_package_threads(text, source, threads)?
+    carrier: jet_driver_inline_package_threads(text, source, threads)!
     if carrier.found -> jet_driver_blank_bytes(^source, carrier.start, carrier.end)
     if lazy {
         loop body in rows.bodies -> jet_driver_blank_bytes(^source, body.start + 1, body.end - 1)
     }
-    ^lexed: lex_generated_threads(source, threads)?
+    ^lexed: lex_generated_threads(source, threads)!
     name_pool_adopt(^lexed.lexed.tables.names, shared, ^own)
     tokens: lexed.lexed.tokens.len()
     lines: if lazy -> rows.lines else -> lexed.line_starts.len() - 1
@@ -5369,7 +5369,7 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
     if !lazy {
         spellings = jet_driver_unit_spellings(source, lexed.lexed.tokens, lexed.lexed.tables)
     }
-    ^scanned: jet_driver_collect_core_identifier_demand_threads(lexed.lexed.move(), lexed.runs, !lazy, entry, threads)?
+    ^scanned: jet_driver_collect_core_identifier_demand_threads(lexed.lexed.move(), lexed.runs, !lazy, entry, threads)!
     ^demand: scanned.demand.move()
     if lazy -> demand = rows.demand.move()
     part_members: if module_name.starts_with("__") -> owned_members else -> [String]{}
@@ -5383,7 +5383,7 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
     if held.declarations.len() > 0 || held.dropped.len() > 0 {
         runs = [Int]{0, scanned.lexed.tokens.len()}
     }
-    ^parsed: parse_lexed_with_source_threads(scanned.lexed.move(), source, lexed.line_starts, runs, threads)?
+    ^parsed: parse_lexed_with_source_threads(scanned.lexed.move(), source, lexed.line_starts, runs, threads)!
     ^kept: [Item]{}
     // What the imports and the dropped declarations spell names nothing the
     // program keeps: reach takes what an import selects from the import.
@@ -5428,7 +5428,7 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
         }
     }
     if !no_hold && next_held < held.declarations.len() && !jet_driver_has_errors(parsed.diagnostics) {
-        return jet_driver_parse_core_text(text, text.bytes(), module_name, owned_members, jet_driver_core_interface_none(), threads, shared, ^own, runtime: runtime, entry: entry, lazy: false, keep_dropped: keep_dropped, no_hold: true)?
+        return jet_driver_parse_core_text(text, text.bytes(), module_name, owned_members, jet_driver_core_interface_none(), threads, shared, ^own, runtime: runtime, entry: entry, lazy: false, keep_dropped: keep_dropped, no_hold: true)!
     }
     // A lazy declaration of a Core module (public module, private part or
     // runtime unit) counts once the program reaches it; an entry is reached
@@ -5437,7 +5437,7 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
     if !lazy {
         words = jet_driver_unit_words(spellings.move(), kept, held.declarations, quiet, !entry, part_members, routes)
     } else if !jet_driver_core_interface_same_held(words.held, held.declarations) {
-        return jet_driver_parse_core_source(text, module_name, owned_members, runtime, entry, None, threads, shared, ^own)?
+        return jet_driver_parse_core_source(text, module_name, owned_members, runtime, entry, None, threads, shared, ^own)!
     }
     item_ends: if lazy -> jet_driver_core_item_ends(kept) else -> [Int]{}
     parsed.program.items = kept
@@ -5478,7 +5478,7 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
 //   injects the routine for a family member (FailureLaw.jet
 //   sema_prelude_error_conversion), so X must be one and the target `Err`.
 jet_driver_parse_prelude_source: fn(text: String, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit {
-    ^unit: jet_driver_parse_core_source(text, "", [String]{}, true, true, None, threads, shared, ^own)?
+    ^unit: jet_driver_parse_core_source(text, "", [String]{}, true, true, None, threads, shared, ^own)!
     unit.parsed.program.items = jet_driver_prelude_checked_items(compiler_take_rows<Item>(^unit.parsed.program.items), "", text, ^unit.parsed.diagnostics)
     unit
 }
@@ -5803,7 +5803,7 @@ jet_driver_parse_part: fn(jobs: [JetDriverParseJob], threads: CompilerThreads, s
     ^index: jobs.len()
     loop index > 0 {
         index -= 1
-        results.push(jet_driver_parse_unit(jobs[index], threads, shared, ^own)?)
+        results.push(jet_driver_parse_unit(jobs[index], threads, shared, ^own)!)
     }
     results
 }
@@ -5846,8 +5846,8 @@ jet_driver_parse_claimers: fn(inputs: Shared<JetDriverParseInputs>, queue: JetDr
         return
     }
     task.group parse_threads {
-        head: task jet_driver_parse_claimed(inputs, queue)?
-        jet_driver_parse_claimers(inputs, queue, from + 1, workers, ^placed, ^spellings)?
+        head: task jet_driver_parse_claimed(inputs, queue)!
+        jet_driver_parse_claimers(inputs, queue, from + 1, workers, ^placed, ^spellings)!
         ^thread: compiler_threads_joined(head)
         loop thread.claimed.len() > 0 {
             done: thread.claimed.pop() ?? break
@@ -5868,7 +5868,7 @@ jet_driver_parse_claimed: fn(inputs: Shared<JetDriverParseInputs>, queue: JetDri
         if rank >= rows.value.order.len() -> break
         position: rows.value.order[rank]
         // Passed straight through: a local binding of a guarded row would copy it.
-        claimed.push(JetDriverParseClaimed{position: position, unit: jet_driver_parse_unit(rows.value.jobs[position], compiler_threads_single(), rows.value.spellings[0], ^own)?})
+        claimed.push(JetDriverParseClaimed{position: position, unit: jet_driver_parse_unit(rows.value.jobs[position], compiler_threads_single(), rows.value.spellings[0], ^own)!})
     }
     JetDriverParseThread{claimed: claimed.move(), spellings: own.move()}
 }
@@ -5923,7 +5923,7 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
         // parse across the compiler threads.
         jobs.reverse()
         ^own: name_table()
-        results = jet_driver_parse_part(jobs, request.compiler_threads, pooled, ^own)?
+        results = jet_driver_parse_part(jobs, request.compiler_threads, pooled, ^own)!
         results.reverse()
         name_pool_fold(^pooled, own)
     } else {
@@ -5935,7 +5935,7 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
         ^placed: [JetDriverParsedUnit?]{}
         loop _ in 0..<count -> placed.push(None)
         ^met: [NameTable]{}
-        jet_driver_parse_claimers(inputs, queue, 0, workers, ^placed, ^met)?
+        jet_driver_parse_claimers(inputs, queue, 0, workers, ^placed, ^met)!
         loop placed.len() > 0 {
             slot: placed.pop() ?? break
             unit: compiler_threads_slot_taken(slot)
@@ -6141,21 +6141,21 @@ jet_driver_parse_stream_send: fn(
     }
     beside: compiler_threads_admit(compiler_threads_beside(request.compiler_threads, 1), count, total, JET_DRIVER_PARSE_MIN_BYTES_PER_THREAD, largest * JET_DRIVER_PARSE_SCRATCH_PER_BYTE, 0)
     if beside > stream.threads {
-        jet_driver_parse_stream_spawn(group, beside - stream.threads, claims, done)?
+        jet_driver_parse_stream_spawn(group, beside - stream.threads, claims, done)!
         stream.threads = beside
     }
     // The load holds a receiver of `jobs` itself, so a send is refused only
     // when the load is canceled.
     loop index in 0..<count {
         job: batch.remove(index) ?? skip
-        jobs.send(JetDriverParseStreamJob{position: first + index, job: job.move()}) ?? compiler_threads_failed(TaskFailure.Canceled)
+        jobs.send(JetDriverParseStreamJob{position: first + index, job: job.move()}) !! compiler_threads_failed(TaskFailure.Canceled)
         stream.outstanding += 1
     }
 }
 
 // Starts `count` more parse threads of the load in its `group`.
 jet_driver_parse_stream_spawn: fn(group: Group, count: Int, claims: Receiver<JetDriverParseStreamJob>, done: Sender<JetDriverParseStreamed>) {
-    loop _ in 0..<count { task jet_driver_parse_stream_thread(claims.copy(), done.copy())? }
+    loop _ in 0..<count { task jet_driver_parse_stream_thread(claims.copy(), done.copy())! }
 }
 
 // One parse thread of the load. Its parses run on a task of its own
@@ -6163,9 +6163,9 @@ jet_driver_parse_stream_spawn: fn(group: Group, count: Int, claims: Receiver<Jet
 // the load as an answer, and the load does not wait for that unit forever.
 jet_driver_parse_stream_thread: fn(claims: ^^Receiver<JetDriverParseStreamJob>, done: ^^Sender<JetDriverParseStreamed>) {
     task.group jet_driver_parse_stream_guard {
-        parses: task jet_driver_parse_stream_parse(claims.move(), done.copy())?
+        parses: task jet_driver_parse_stream_parse(claims.move(), done.copy())!
         // A refused answer means the load is gone, with no one left to tell.
-        parses.join() ?? jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: -1, failure: Val(err)}) ?? ()
+        parses.join() !! jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: -1, failure: Val(err)}) !! ()
     }
 }
 
@@ -6176,14 +6176,14 @@ jet_driver_parse_stream_parse: fn(claims: ^^Receiver<JetDriverParseStreamJob>, d
     shared: name_table()
     ^own: name_table()
     loop {
-        claimed: claims.receive() ?? break
-        jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: claimed.position, unit: Val(jet_driver_parse_unit(claimed.job, compiler_threads_single(), shared, ^own)?)}) ?? break
+        claimed: claims.receive() !! break
+        jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: claimed.position, unit: Val(jet_driver_parse_unit(claimed.job, compiler_threads_single(), shared, ^own)!)}) !! break
     }
 }
 
 // One answer to the load; a refused send means the load is gone.
 jet_driver_parse_stream_answer: fn(done: Sender<JetDriverParseStreamed>, streamed: ^^JetDriverParseStreamed) Err! {
-    done.send(streamed)?
+    done.send(streamed)!
 }
 
 // The parse of `unit`, at `position` of the `queued` units of `pending`, at
@@ -6203,7 +6203,7 @@ jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, finished: Receiv
         local: stream.local.remove(position)
         if local == .Val(job) {
             ^own: name_table()
-            parsed = Val(jet_driver_parse_unit(job, if stream.outstanding > 0 -> compiler_threads_single() else -> request.compiler_threads, spellings, ^own)?)
+            parsed = Val(jet_driver_parse_unit(job, if stream.outstanding > 0 -> compiler_threads_single() else -> request.compiler_threads, spellings, ^own)!)
             name_pool_fold(^spellings, own)
         }
     }
@@ -6222,7 +6222,7 @@ jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, finished: Receiv
 // only when the load is canceled.
 jet_driver_parse_stream_receive: fn(stream: ^JetDriverParseStream, finished: Receiver<JetDriverParseStreamed>, position: Int) -> JetDriverParsedUnit {
     loop {
-        streamed: finished.receive() ?? compiler_threads_failed(TaskFailure.Canceled)
+        streamed: finished.receive() !! compiler_threads_failed(TaskFailure.Canceled)
         if streamed.failure == .Val(failure) -> compiler_threads_failed(failure)
         stream.outstanding -= 1
         unit: streamed.unit.move() ?? skip
@@ -6309,7 +6309,7 @@ jet_driver_fill_line_starts: fn(request: JetDriverCompileRequest, source_units: 
 
 jet_driver_line_starts_range: fn(texts: [String], start: Int, end: Int) -> [[Int]] Never! {
     ^out: [[Int]]{}
-    out.try_reserve(end - start) ?? ()
+    out.try_reserve(end - start) !! ()
     loop i in start..<end -> out.push(parser_line_starts(texts[i].bytes()))
     out
 }
@@ -6652,7 +6652,7 @@ jet_driver_module_meta_needed: fn(request: JetDriverCompileRequest, source_units
 }
 
 jet_driver_load: fn(request: JetDriverCompileRequest) -> JetDriverLoadResult {
-    jet_driver_load_reach(request, true)?
+    jet_driver_load_reach(request, true)!
 }
 
 // The load. `use_driven` loads Core declarations and private Core imports as
@@ -6775,7 +6775,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     { sender: jobs, receiver: claims }: channel<JetDriverParseStreamJob>()
     { sender: done, receiver: finished }: channel<JetDriverParseStreamed>()
     task.group load_parse_threads {
-        spells_program = jet_driver_load_walk(load_parse_threads, jobs, claims, done, finished, request, catalog.packages, source_index_result, entry_index, entry_module, package_policy, ^table, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^namespace_expanded, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)?
+        spells_program = jet_driver_load_walk(load_parse_threads, jobs, claims, done, finished, request, catalog.packages, source_index_result, entry_index, entry_module, package_policy, ^table, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^namespace_expanded, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
         // Every unit is in: the parse threads stop.
         jobs.close()
     }
@@ -6789,7 +6789,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     // problem: the interface is part of the compiler.
     reached: jet_driver_reach_reached_items(reach, modules.len())
     ^core_window: jet_driver_core_interface_window()
-    held_parsed: jet_driver_reach_parse_held(request, reach, reached, held_modules, ^modules, source_units, ^diagnostics, ^core_window)?
+    held_parsed: jet_driver_reach_parse_held(request, reach, reached, held_modules, ^modules, source_units, ^diagnostics, ^core_window)!
     if held_parsed.count < 0 || held_parsed.problem != None {
         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
     }
@@ -6807,7 +6807,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     }
     if reach.enabled && internal_problem == None {
         jet_driver_reach_strip(reach, ^modules)
-        restore: jet_driver_core_restore_bodies(request, lazy_modules, ^modules, ^core_window)?
+        restore: jet_driver_core_restore_bodies(request, lazy_modules, ^modules, ^core_window)!
         restored: restore.bodies
         if restore.problem == .Val(_) {
             failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
@@ -6850,7 +6850,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     ^boundary_facts: [StructureFact]{}
     jet_driver_check_import_boundaries(catalog.packages, source_units, modules, resolved_imports, ^diagnostics, ^boundary_facts)
     jet_driver_check_package_layers(catalog.packages, source_units, modules, resolved_imports, ^diagnostics, ^boundary_facts)
-    if modules.len() > 0 && !jet_driver_bind_package_namespaces(^modules, source_units, catalog.packages, request, ^diagnostics)? {
+    if modules.len() > 0 && !jet_driver_bind_package_namespaces(^modules, source_units, catalog.packages, request, ^diagnostics)! {
         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
     }
     jet_driver_expand_imported_cli_entry(^modules, source_units, entry_module_identity)
@@ -7006,9 +7006,9 @@ jet_driver_load_walk: fn(
         }
         // The units queued since the last turn start parsing, and this unit's
         // parse comes in.
-        jet_driver_parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, pending, if entry_module != "" -> entry_index ?? 0 else -> -1, if request.prelude_entry -> entry_index ?? 0 else -> -1, ^interface)?
+        jet_driver_parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, pending, if entry_module != "" -> entry_index ?? 0 else -> -1, if request.prelude_entry -> entry_index ?? 0 else -> -1, ^interface)!
         source_unit_index: pending[pending_index]
-        parsed_unit: jet_driver_parse_stream_take(^stream, finished, request, source_units[source_unit_index], pending_index, pending.len(), ^spellings)?
+        parsed_unit: jet_driver_parse_stream_take(^stream, finished, request, source_units[source_unit_index], pending_index, pending.len(), ^spellings)!
         pending_index += 1
         // copy: `unit` must stay readable while loading a Core import appends to `source_units`. A
         // view into the list would dangle when the list grows, so the unit row and this snapshot

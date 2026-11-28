@@ -101,12 +101,12 @@ BrowserSourceLocation: struct {
     function: String?,
 
     validate: fn(self) BrowserHostError! {
-        validate_source_id(self.source_id)?
+        validate_source_id(self.source_id)!
         if self.line < 1 {
             return Err(BrowserHostError.InvalidSource{message: "source line must be one-based"})
         }
         if self.function == .Val(function) {
-            validate_browser_text(function, "source function", MAX_BROWSER_TEXT)?
+            validate_browser_text(function, "source function", MAX_BROWSER_TEXT)!
         }
     }
 }
@@ -183,14 +183,14 @@ BrowserHostEvent: struct {
         if self.protocol != BROWSER_DEVTOOLS_PROTOCOL {
             return Err(BrowserHostError.InvalidEvent{message: "browser event protocol does not match jet.devtools.v1"})
         }
-        validate_browser_text(self.session_id, "event session", MAX_BROWSER_TEXT)?
+        validate_browser_text(self.session_id, "event session", MAX_BROWSER_TEXT)!
         if self.panels.len() > MAX_BROWSER_PANELS {
             return Err(BrowserHostError.InvalidEvent{message: "browser event exceeds the panel bound"})
         }
         ^panel_ids: [String:Bool]{}
         ^node_count_value: 0
         loop panel in self.panels {
-            validate_browser_panel(panel, ^node_count_value)?
+            validate_browser_panel(panel, ^node_count_value)!
             if panel_ids.get(panel.panel_id) != None {
                 return Err(BrowserHostError.InvalidEvent{message: "browser event repeats panel `{panel.panel_id}`"})
             }
@@ -319,7 +319,7 @@ BrowserHost: struct {
     }
 
     apply_event: fn(^self, event: ^^BrowserHostEvent) BrowserHostError! {
-        event.validate()?
+        event.validate()!
         if event.session_id != self.session_id {
             return Err(BrowserHostError.WrongSession{expected: self.session_id, received: event.session_id})
         }
@@ -400,7 +400,7 @@ BrowserHost: struct {
         if self.panels.get(panel_id) == None {
             return Err(BrowserHostError.UnknownPanel{panel_id: panel_id})
         }
-        if node_id == .Val(id) -> _: self.require_node(panel_id, id)?
+        if node_id == .Val(id) -> _: self.require_node(panel_id, id)!
         self.selection = Val(BrowserSelection{panel_id: panel_id, node_id: node_id})
     }
 
@@ -408,11 +408,11 @@ BrowserHost: struct {
 
     dispatch: fn(^self, action: BrowserHostAction) -> BrowserHostEffect BrowserHostError! {
         if action == {
-            .OpenPanel(placement, panel_id) -> self.set_panel_open(placement, panel_id, true)?
-            .ClosePanel(placement, panel_id) -> self.set_panel_open(placement, panel_id, false)?
-            .DockPanel(placement, panel_id, dock) -> self.dock_panel(placement, panel_id, dock)?
-            .NavigateSource(placement, panel_id, node_id, grant) -> self.navigate_source(placement, panel_id, node_id, grant)?
-            .InvokeAction(placement, panel_id, node_id, action_id, grant) -> self.invoke_action(placement, panel_id, node_id, action_id, grant)?
+            .OpenPanel(placement, panel_id) -> self.set_panel_open(placement, panel_id, true)!
+            .ClosePanel(placement, panel_id) -> self.set_panel_open(placement, panel_id, false)!
+            .DockPanel(placement, panel_id, dock) -> self.dock_panel(placement, panel_id, dock)!
+            .NavigateSource(placement, panel_id, node_id, grant) -> self.navigate_source(placement, panel_id, node_id, grant)!
+            .InvokeAction(placement, panel_id, node_id, action_id, grant) -> self.invoke_action(placement, panel_id, node_id, action_id, grant)!
         }
     }
 
@@ -435,21 +435,21 @@ BrowserHost: struct {
     }
 
     navigate_source: fn(self, placement: BrowserPlacement, panel_id: String, node_id: String, grant: BrowserSourceGrant) -> BrowserHostEffect BrowserHostError! {
-        self.validate_grant_context(panel_id, node_id, grant.session_id, grant.revision)?
+        self.validate_grant_context(panel_id, node_id, grant.session_id, grant.revision)!
         if grant.panel_id != panel_id || grant.node_id != node_id {
             return Err(BrowserHostError.ActionNotGranted{message: "source grant does not name the requested panel/node"})
         }
-        grant.source.validate()?
+        grant.source.validate()!
         BrowserHostEffect.SourceNavigated{placement: placement, panel_id: panel_id, node_id: node_id, source: grant.source}
     }
 
     invoke_action: fn(self, placement: BrowserPlacement, panel_id: String, node_id: String, action_id: String, grant: BrowserActionGrant) -> BrowserHostEffect BrowserHostError! {
-        self.validate_grant_context(panel_id, node_id, grant.session_id, grant.revision)?
+        self.validate_grant_context(panel_id, node_id, grant.session_id, grant.revision)!
         if grant.panel_id != panel_id || grant.node_id != node_id || grant.action_id != action_id {
             return Err(BrowserHostError.ActionNotGranted{message: "action grant does not name the requested panel/node/action"})
         }
-        _: validate_browser_text(action_id, "action identity", MAX_BROWSER_TEXT) ?? return Err(BrowserHostError.ActionNotGranted{message: err.message()})
-        node: self.require_node(panel_id, node_id)?
+        _: validate_browser_text(action_id, "action identity", MAX_BROWSER_TEXT) !! return Err(BrowserHostError.ActionNotGranted{message: err.message()})
+        node: self.require_node(panel_id, node_id)!
         if node.kind != .Action || node.id != action_id {
             return Err(BrowserHostError.ActionNotGranted{message: "the requested node is not an explicitly granted Action node"})
         }
@@ -510,7 +510,7 @@ BrowserHost: struct {
         if grant_revision != current_revision {
             return Err(BrowserHostError.StaleRevision{current: current_revision, received: grant_revision})
         }
-        _: self.require_node(panel_id, node_id)?
+        _: self.require_node(panel_id, node_id)!
     }
 }
 
@@ -531,11 +531,11 @@ browser_panel_rank: fn(ranks: [String:Int], panel_id: String) -> Int {
 }
 
 validate_browser_panel: fn(panel: BrowserPanelFact, node_count_value: ^Int) BrowserHostError! {
-    validate_browser_text(panel.panel_id, "panel identity", MAX_BROWSER_TEXT)?
-    validate_browser_text(panel.title, "panel title", MAX_BROWSER_TEXT)?
-    validate_browser_text(panel.status, "panel status", MAX_BROWSER_TEXT)?
+    validate_browser_text(panel.panel_id, "panel identity", MAX_BROWSER_TEXT)!
+    validate_browser_text(panel.title, "panel title", MAX_BROWSER_TEXT)!
+    validate_browser_text(panel.status, "panel status", MAX_BROWSER_TEXT)!
     ^node_ids: [String:Bool]{}
-    loop node in panel.nodes -> validate_browser_node(node, 0, ^node_count_value, ^node_ids)?
+    loop node in panel.nodes -> validate_browser_node(node, 0, ^node_count_value, ^node_ids)!
 }
 
 validate_browser_node: fn(node: BrowserNode, depth: Int, node_count_value: ^Int, node_ids: ^[String:Bool]) BrowserHostError! {
@@ -546,15 +546,15 @@ validate_browser_node: fn(node: BrowserNode, depth: Int, node_count_value: ^Int,
     if node_count_value > MAX_BROWSER_NODES {
         return Err(BrowserHostError.InvalidEvent{message: "browser event exceeds the node bound"})
     }
-    validate_browser_text(node.id, "node identity", MAX_BROWSER_TEXT)?
-    validate_browser_text(node.label, "node label", MAX_BROWSER_TEXT)?
-    if node.value == .Val(value) -> validate_browser_text(value, "node value", MAX_BROWSER_VALUE)?
-    if node.status == .Val(status) -> validate_browser_text(status, "node status", MAX_BROWSER_TEXT)?
+    validate_browser_text(node.id, "node identity", MAX_BROWSER_TEXT)!
+    validate_browser_text(node.label, "node label", MAX_BROWSER_TEXT)!
+    if node.value == .Val(value) -> validate_browser_text(value, "node value", MAX_BROWSER_VALUE)!
+    if node.status == .Val(status) -> validate_browser_text(status, "node status", MAX_BROWSER_TEXT)!
     if node_ids.get(node.id) != None {
         return Err(BrowserHostError.InvalidEvent{message: "browser panel repeats node `{node.id}`"})
     }
     node_ids[node.id] = true
-    loop child in node.children -> validate_browser_node(child, depth + 1, ^node_count_value, ^node_ids)?
+    loop child in node.children -> validate_browser_node(child, depth + 1, ^node_count_value, ^node_ids)!
 }
 
 validate_browser_text: fn(value: String, label: String, limit: Int) BrowserHostError! {
@@ -618,7 +618,7 @@ browser_stable_fragment: fn(value: String) -> String {
         out.push(if keep_value -> byte else -> 45)
     }
     if out.len() == 0 -> return "item"
-    String.from_bytes(out) ?? "item"
+    String.from_bytes(out) !! "item"
 }
 
 flatten_browser_nodes: fn(placement: BrowserPlacement, panel_id: String, nodes: [BrowserNode], elements: ^[BrowserHTMLElement]) {

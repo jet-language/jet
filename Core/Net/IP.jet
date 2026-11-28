@@ -43,7 +43,7 @@ ipv4: fn(a: Int, b: Int, c: Int, d: Int) -> IPv4 IOError! {
 
 parse_ipv4: fn(text: String) -> IPv4 IOError! {
     parsed: ip_syntax.ip_parse_v4(text) ?? return Err(net_err("bad IPv4 address"))
-    ipv4(parsed.a, parsed.b, parsed.c, parsed.d)?
+    ipv4(parsed.a, parsed.b, parsed.c, parsed.d)!
 }
 
 ipv4_to_string: fn(addr: IPv4) -> String Never! { "{addr.a}.{addr.b}.{addr.c}.{addr.d}" }
@@ -56,7 +56,7 @@ ipv4_from_int: fn(n: Int) -> IPv4 IOError! {
     c: (n /% 256) %% 256
     b: (n /% 65536) %% 256
     a: (n /% 16777216) %% 256
-    ipv4(a, b, c, d)?
+    ipv4(a, b, c, d)!
 }
 
 is_private: fn(addr: IPv4) -> Bool Never! {
@@ -118,8 +118,8 @@ is_public_destination: fn(addr: IPv4) -> Bool Never! {
 
 network: fn(cidr: String) -> Network IOError! {
     parsed: ip_syntax.ip_parse_v4_network(cidr) ?? return Err(net_err("bad CIDR network"))
-    addr: ipv4(parsed.a, parsed.b, parsed.c, parsed.d) ?? return Err(net_err("bad IPv4 address"))
-    masked: ipv4_from_int((ipv4_int(addr)) & prefix_mask(parsed.prefix)) ?? return Err(net_err("bad network address"))
+    addr: ipv4(parsed.a, parsed.b, parsed.c, parsed.d) !! return Err(net_err("bad IPv4 address"))
+    masked: ipv4_from_int((ipv4_int(addr)) & prefix_mask(parsed.prefix)) !! return Err(net_err("bad network address"))
     Ok(Network{addr: masked, prefix: parsed.prefix})
 }
 
@@ -133,7 +133,7 @@ network_broadcast: fn(net: Network) -> IPv4 Never! {
     if net.prefix < 0 || net.prefix > 32 -> return net.addr
     mask: prefix_mask(net.prefix)
     bcast: (((ipv4_int(net.addr)) & mask)) | (4294967295 - mask)
-    ipv4_from_int(bcast) ?? net.addr
+    ipv4_from_int(bcast) !! net.addr
 }
 
 network_hosts: fn(net: Network) -> Int Never! {
@@ -200,7 +200,7 @@ priv split_dot: fn(text: String) -> [String] Never! { split_byte(text, 46) }
 priv split_colon: fn(text: String) -> [String] Never! {
     raw: text.bytes()
     if raw.len() == 0 -> return [String]{}
-    split_byte(String.from_bytes(raw) ?? "", 58)
+    split_byte(String.from_bytes(raw) !! "", 58)
 }
 
 priv split_byte: fn(text: String, code: Int) -> [String] Never! {
@@ -212,7 +212,7 @@ priv split_byte: fn(text: String, code: Int) -> [String] Never! {
         ^n: 0
         if i < raw.len() -> n = (Int{raw[i]})
         if i == raw.len() || n == code {
-            out.push(String.from_bytes(slice_u(raw, start, i)) ?? "")
+            out.push(String.from_bytes(slice_u(raw, start, i)) !! "")
             start = i + 1
         }
         i += 1
@@ -278,7 +278,7 @@ priv hex4: fn(n: Int) -> String {
         if d < 10 -> out.push(U8{48 + d}) else -> out.push(U8{97 + (d - 10)})
         shift -= 4
     }
-    String.from_bytes(out) ?? "0000"
+    String.from_bytes(out) !! "0000"
 }
 
 priv find_dcolon: fn(text: String) -> Int Never! {
@@ -301,7 +301,7 @@ priv slice_u: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
 }
 
 priv slice_str: fn(text: String, start: Int, end: Int) -> String Never! {
-    String.from_bytes(slice_u(text.bytes(), start, end)) ?? ""
+    String.from_bytes(slice_u(text.bytes(), start, end)) !! ""
 }
 
 priv net_err: fn(message: String) -> IOError Never! {
@@ -326,7 +326,7 @@ packed_ipv4: fn(addr: IPv4) -> [U8] Never! {
 
 from_packed_ipv4: fn(bytes: [U8]) -> IPv4 IOError! {
     if bytes.len() != 4 -> return Err(net_err("IPv4 packed needs 4 bytes"))
-    ipv4(Int{bytes[0]}, Int{bytes[1]}, Int{bytes[2]}, Int{bytes[3]})?
+    ipv4(Int{bytes[0]}, Int{bytes[1]}, Int{bytes[2]}, Int{bytes[3]})!
 }
 
 reverse_pointer: fn(addr: IPv4) -> String Never! {
@@ -338,12 +338,12 @@ with_prefixlen: fn(net: Network) -> String Never! {
 }
 
 with_netmask: fn(net: Network) -> String Never! {
-    mask: ipv4_from_int(prefix_mask(net.prefix)) ?? net.addr
+    mask: ipv4_from_int(prefix_mask(net.prefix)) !! net.addr
     return "{ipv4_to_string(net.addr)}/{ipv4_to_string(mask)}"
 }
 
 with_hostmask: fn(net: Network) -> String Never! {
-    host: ipv4_from_int(4294967295 - prefix_mask(net.prefix)) ?? net.addr
+    host: ipv4_from_int(4294967295 - prefix_mask(net.prefix)) !! net.addr
     return "{ipv4_to_string(net.addr)}/{ipv4_to_string(host)}"
 }
 
@@ -370,7 +370,7 @@ supernet_of: fn(outer: Network, inner: Network) -> Bool Never! { subnet_of(inner
 supernet: fn(net: Network) -> Network Never! {
     ^p: net.prefix - 1
     if p < 0 -> p = 0
-    masked: ipv4_from_int((ipv4_int(net.addr)) & prefix_mask(p)) ?? net.addr
+    masked: ipv4_from_int((ipv4_int(net.addr)) & prefix_mask(p)) !! net.addr
     {addr: masked, prefix: p}
 }
 
@@ -384,7 +384,7 @@ subnets: fn(net: Network, new_prefix: Int) -> [Network] Never! {
     end: start + int_pow2(32 - net.prefix)
     ^n: start
     loop n < end {
-        addr: ipv4_from_int(n) ?? net.addr
+        addr: ipv4_from_int(n) !! net.addr
         out.push(Network{addr: addr, prefix: new_prefix})
         n += step
     }
@@ -403,14 +403,14 @@ hosts: fn(net: Network) -> [IPv4] Never! {
     stop: ipv4_int(network_broadcast(net))
     ^n: start
     loop n < stop {
-        out.push(ipv4_from_int(n) ?? net.addr)
+        out.push(ipv4_from_int(n) !! net.addr)
         n += 1
     }
     out
 }
 
 interface: fn(text: String) -> IPv4Interface IOError! {
-    network_value: network(text) ?? return Err(net_err("invalid interface network"))
+    network_value: network(text) !! return Err(net_err("invalid interface network"))
     ^slash: -1
     raw: text.bytes()
     loop i in 0..<raw.len() {
@@ -421,7 +421,7 @@ interface: fn(text: String) -> IPv4Interface IOError! {
     }
     ^host: text
     if slash >= 0 -> host = slice_str(text, 0, slash)
-    addr: parse_ipv4(host) ?? return Err(net_err("invalid interface address"))
+    addr: parse_ipv4(host) !! return Err(net_err("invalid interface address"))
     Ok(IPv4Interface{addr: addr, network: network_value})
 }
 
@@ -565,7 +565,7 @@ priv hex_trim: fn(n: Int) -> String {
         }
         shift -= 4
     }
-    result: String.from_bytes(out) ?? "0"
+    result: String.from_bytes(out) !! "0"
     return result
 }
 
@@ -576,19 +576,19 @@ priv ends_colon_str: fn(text: String) -> Bool {
 }
 
 #Test("IPv4 and CIDR grammars parse valid addresses and reject malformed ones") {
-    a: parse_ipv4("192.168.1.42") ?? panic("valid ipv4")
+    a: parse_ipv4("192.168.1.42") !! panic("valid ipv4")
     assert_eq(ipv4_to_string(a), "192.168.1.42")
-    z: parse_ipv4("0.0.0.0") ?? panic("zero ipv4")
+    z: parse_ipv4("0.0.0.0") !! panic("zero ipv4")
     assert(is_unspecified(z))
     for_bad_v4: [String]{"", "1.2.3", "1.2.3.4.5", "256.0.0.1", "01.2.3.4", "1.2.3.a", "1.2.3.4 "}
     loop bad in for_bad_v4 {
         if parse_ipv4(bad) == .Ok(_) -> panic("expected parse_ipv4 to reject `{bad}`")
     }
-    net: network("10.20.30.40/24") ?? panic("valid cidr")
+    net: network("10.20.30.40/24") !! panic("valid cidr")
     assert_eq(ipv4_to_string(net.addr), "10.20.30.0")
     assert_eq(net.prefix, 24)
-    assert(network_contains(net, parse_ipv4("10.20.30.99") ?? panic("host")))
-    assert(!network_contains(net, parse_ipv4("10.20.31.1") ?? panic("other")))
+    assert(network_contains(net, parse_ipv4("10.20.30.99") !! panic("host")))
+    assert(!network_contains(net, parse_ipv4("10.20.31.1") !! panic("other")))
     for_bad_cidr: [String]{"10.0.0.1", "10.0.0.1/33", "10.0.0.1/", "10.0.0.1/8/16", "01.0.0.0/8"}
     loop bad in for_bad_cidr {
         if network(bad) == .Ok(_) -> panic("expected network to reject `{bad}`")
@@ -596,15 +596,15 @@ priv ends_colon_str: fn(text: String) -> Bool {
 }
 
 #Test("IPv6 grammar parses full and compressed forms and rejects malformed ones") {
-    loopback: parse_ipv6("::1") ?? panic("valid ::1")
+    loopback: parse_ipv6("::1") !! panic("valid ::1")
     assert(ipv6_is_loopback(loopback))
-    unspec: parse_ipv6("::") ?? panic("valid ::")
+    unspec: parse_ipv6("::") !! panic("valid ::")
     assert(ipv6_is_unspecified(unspec))
-    ll: parse_ipv6("fe80::") ?? panic("valid fe80::")
+    ll: parse_ipv6("fe80::") !! panic("valid fe80::")
     assert(ipv6_is_link_local(ll))
-    doc: parse_ipv6("2001:db8::1") ?? panic("valid 2001:db8::1")
+    doc: parse_ipv6("2001:db8::1") !! panic("valid 2001:db8::1")
     assert_eq(ipv6_to_string(doc), "2001:0db8:0000:0000:0000:0000:0000:0001")
-    full: parse_ipv6("2001:0db8:0000:0000:0000:ff00:0042:8329") ?? panic("valid full ipv6")
+    full: parse_ipv6("2001:0db8:0000:0000:0000:ff00:0042:8329") !! panic("valid full ipv6")
     assert_eq(ipv6_to_string(full), "2001:0db8:0000:0000:0000:ff00:0042:8329")
     for_bad_v6: [String]{"", ":", ":::", "2001::db8::1", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::", "12345::1", "zzzz::1", ":1", "1:"}
     loop bad in for_bad_v6 {

@@ -38,7 +38,7 @@ stop_process: fn(code: Int) {
 }
 
 // Readiness to the winner, which holds the receiver until it cancels.
-signal_ready: fn(ready: Sender<Int>) Err! { ready.send(1)? }
+signal_ready: fn(ready: Sender<Int>) Err! { ready.send(1)! }
 
 body: fn(path: String, ready: Sender<Int>?, blocked: Receiver<Int>?) -> Int CaseFail! {
     first: Resource{name: "first"}
@@ -54,13 +54,13 @@ body: fn(path: String, ready: Sender<Int>?, blocked: Receiver<Int>?) -> Int Case
         "cancel" -> {
             started: ready ?? panic("missing cancellation readiness channel")
             waiting: blocked ?? panic("missing cancellation blocking channel")
-            signal_ready(started) ?? panic("the winner stopped listening")
+            signal_ready(started) !! panic("the winner stopped listening")
             // No sender releases this wait. The winner cancels it only after
             // receiving readiness, so the resources above are provably live.
-            _: waiting.receive() ?? panic("cancellation wait was released")
+            _: waiting.receive() !! panic("cancellation wait was released")
         }
         "exit" -> process.exit(0)
-        "stop" -> stop_process(3) ?? panic("os.stop was refused")
+        "stop" -> stop_process(3) !! panic("os.stop was refused")
         else -> return Ok(0)
     }
     print("after {path}")
@@ -71,11 +71,11 @@ body: fn(path: String, ready: Sender<Int>?, blocked: Receiver<Int>?) -> Int Case
 }
 
 canceled_body: fn(ready: Sender<Int>, blocked: Receiver<Int>) -> Int {
-    body("cancel", Val(ready), Val(blocked)) ?? -1
+    body("cancel", Val(ready), Val(blocked)) !! -1
 }
 
 quick: fn(ready: Receiver<Int>) -> Int {
-    _: ready.receive() ?? panic("cancellation body did not become ready")
+    _: ready.receive() !! panic("cancellation body did not become ready")
     7
 }
 
@@ -87,23 +87,23 @@ child: fn(path: String) CaseFail! {
     if path == "cancel" {
         { sender: ready_tx, receiver: ready_rx }: channel<Int>()
         { sender: block_tx, receiver: block_rx }: channel<Int>()
-        winner: task.race {canceled_body(ready_tx, block_rx), quick(ready_rx)} ?? panic("race failed")
+        winner: task.race {canceled_body(ready_tx, block_rx), quick(ready_rx)} !! panic("race failed")
         // Keep the unreleased wait's sender alive until the loser has drained.
         block_tx.close()
         print("race winner {winner}")
         return Ok()
     }
-    result: body(path, None, None)?
+    result: body(path, None, None)!
     print("result {result}")
     Ok()
 }
 
 run: fn() CaseFail! {
     args: process.args()
-    if args.len() > 0 -> return child(args.get(0) ?? "")?
+    if args.len() > 0 -> return child(args.get(0) ?? "")!
     loop path in ["return", "error", "panic", "cancel", "exit", "stop"] {
         spec: process.cmd([os.executable(), path.copy()]).stdout(.Capture).stderr(.Capture)
-        receipt: process.run_spec(spec) ?? panic("child {path} did not start")
+        receipt: process.run_spec(spec) !! panic("child {path} did not start")
         print("== {path}: exit {receipt.code}")
         loop line in process.stdout_lines(receipt) -> print("   {line}")
     }

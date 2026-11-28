@@ -51,7 +51,7 @@ Ran: struct {
 }
 
 run_argv: fn(argv: [String], cwd: String) -[Exec, Time.Wait]> Ran Never! {
-    receipt: process.cmd(argv).cwd(cwd).output_limit(268435456).run() ?? return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
+    receipt: process.cmd(argv).cwd(cwd).output_limit(268435456).run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
     code: if receipt.signal == .Val(_) -> 128 else -> receipt.code
     Ran{code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
@@ -64,7 +64,7 @@ with_args: fn(prefix: [String], args: [String]) -> [String] Never! {
 
 audit_number: fn(dir: String) -[FS]> Int Never! {
     ^highest: 0
-    entries: files.list_dir(files.join(dir, AUDIT_DIR)) ?? return 1
+    entries: files.list_dir(files.join(dir, AUDIT_DIR)) !! return 1
     loop entry in entries {
         name: entry.name
         if name.len() < 4 || name.slice(3..<4) != "-" -> skip
@@ -94,7 +94,7 @@ retire: fn(dir: String, name: String, number: Int) -[FS]> Problem! {
     path: files.join(dir, name)
     if !files.exists(path) -> return Ok()
     kept: files.join(files.join(dir, AUDIT_DIR), "{padded(number)}-{name}")
-    files.rename(path, kept) ?? return Err(problem(INPUT, "cannot keep {path} as {kept}: {err}"))
+    files.rename(path, kept) !! return Err(problem(INPUT, "cannot keep {path} as {kept}: {err}"))
     Ok()
 }
 
@@ -112,7 +112,7 @@ problems_dyn: fn(problems: [Problem]) -> Dyn Never! {
 write_audit: fn(dir: String, number: Int, step: String, verdict: String, problems: [Problem], details: [String:Dyn]) -[FS, Time]> String Problem! {
     audit: files.join(dir, AUDIT_DIR)
     path: files.join(audit, "{padded(number)}-{step}.json")
-    files.create_dir_all(audit) ?? return Err(problem(INPUT, "the audit entry {path} was not written: {err}"))
+    files.create_dir_all(audit) !! return Err(problem(INPUT, "the audit entry {path} was not written: {err}"))
     if files.exists(path) {
         return Err(problem(INPUT, "the audit entry {path} already exists, so this run's entry was not written"))
     }
@@ -121,17 +121,17 @@ write_audit: fn(dir: String, number: Int, step: String, verdict: String, problem
     entry["verdict"] = Dyn.Text(verdict.copy())
     entry["at"] = Dyn.Text(time.isoformat(time.now()))
     entry["problems"] = problems_dyn(problems)
-    text: json.canonical(Dyn.Object(entry)) ?? return Err(problem(INPUT, "the audit entry {path} was not written: {err}"))
-    files.write(path, "{text}\n") ?? return Err(problem(INPUT, "the audit entry {path} was not written: {err}"))
+    text: json.canonical(Dyn.Object(entry)) !! return Err(problem(INPUT, "the audit entry {path} was not written: {err}"))
+    files.write(path, "{text}\n") !! return Err(problem(INPUT, "the audit entry {path} was not written: {err}"))
     Ok(path)
 }
 
 // Whether DIR/audit holds the `candidate` entry that sealed `digest`.
 candidate_audited: fn(dir: String, digest: String) -[FS]> Bool Never! {
-    entries: files.list_dir(files.join(dir, AUDIT_DIR)) ?? return false
+    entries: files.list_dir(files.join(dir, AUDIT_DIR)) !! return false
     loop entry in entries {
         if !entry.name.ends_with("-candidate.json") -> skip
-        tree: read_json(files.join(files.join(dir, AUDIT_DIR), entry.name)) ?? skip
+        tree: read_json(files.join(files.join(dir, AUDIT_DIR), entry.name)) !! skip
         if text_field(tree, "verdict") == "CANDIDATE" && text_field(tree, "content_digest") == digest {
             return true
         }
@@ -162,11 +162,11 @@ pack_archive: fn(dir: String, out: String, with_packs: Bool{false}) -[FS, Exec, 
 // Packs the archive again and compares the bytes with `staged`.
 repack_problems: fn(dir: String, staged: String, number: Int) -[FS, Exec, Time.Wait]> [Problem] Never! {
     again: files.join(files.join(dir, AUDIT_DIR), "{padded(number)}-repack")
-    files.create_dir_all(again) ?? return [Problem]{problem(INPUT, "cannot create {again}: {err}")}
+    files.create_dir_all(again) !! return [Problem]{problem(INPUT, "cannot create {again}: {err}")}
     second: files.join(again, files.basename(staged))
     if pack_archive(dir, second) == .Val(failed) -> return [Problem]{failed}
-    first: files.read_bytes(staged) ?? return [Problem]{problem(STALE, "the staged archive {files.basename(staged)} is missing: {err}")}
-    bytes: files.read_bytes(second) ?? return [Problem]{problem(NONDETERMINISM, "the second pack is unreadable: {err}")}
+    first: files.read_bytes(staged) !! return [Problem]{problem(STALE, "the staged archive {files.basename(staged)} is missing: {err}")}
+    bytes: files.read_bytes(second) !! return [Problem]{problem(NONDETERMINISM, "the second pack is unreadable: {err}")}
     archive_problems(first, bytes, files.basename(staged))
 }
 
@@ -232,9 +232,9 @@ personal_problems: fn(root: String, dir: String, paths: [String], literals: [Str
 archive_personal_problems: fn(root: String, dir: String, name: String, literals: [String], programs: Programs) -[FS, Exec, Time.Wait]> [Problem] Never! {
     scan: files.join(dir, ".scan-{name}")
     if files.exists(scan) {
-        files.remove_all(scan) ?? return [Problem]{problem(PERSONAL, "cannot clear {scan}: {err}")}
+        files.remove_all(scan) !! return [Problem]{problem(PERSONAL, "cannot clear {scan}: {err}")}
     }
-    files.create_dir_all(scan) ?? return [Problem]{problem(PERSONAL, "cannot create {scan} to search {name}: {err}")}
+    files.create_dir_all(scan) !! return [Problem]{problem(PERSONAL, "cannot create {scan} to search {name}: {err}")}
     ^problems: [Problem]{}
     unpacked: run_argv([String]{"tar", "-xf", name.copy(), "-C", scan.copy()}, dir)
     if unpacked.code != 0 {
@@ -244,7 +244,7 @@ archive_personal_problems: fn(root: String, dir: String, name: String, literals:
             problems.push(problem(found.class, "in {name}: {found.text}"))
         }
     }
-    files.remove_all(scan) ?? problems.push(problem(PERSONAL, "cannot remove {scan}: {err}"))
+    files.remove_all(scan) !! problems.push(problem(PERSONAL, "cannot remove {scan}: {err}"))
     problems
 }
 
@@ -254,7 +254,7 @@ ARCHIVE_SUFFIXES: [String]{".tar.gz", ".tar.zst"}
 // every entry).
 archive_names: fn(dir: String, paths: [String]) -[FS]> [String] Never! {
     ^names: [String]{}
-    entries: files.list_dir(dir) ?? return names
+    entries: files.list_dir(dir) !! return names
     loop entry in entries {
         ^archive: false
         loop suffix in ARCHIVE_SUFFIXES {
@@ -291,7 +291,7 @@ bwrap_names: fn(dir: String) -[FS]> [String] Never! { prefixed_names(dir, BWRAP_
 
 prefixed_names: fn(dir: String, prefix: String, suffix: String) -[FS]> [String] Never! {
     ^names: [String]{}
-    entries: files.list_dir(dir) ?? return names
+    entries: files.list_dir(dir) !! return names
     loop entry in entries {
         if entry.name.starts_with(prefix) && entry.name.ends_with(suffix) {
             names.push(entry.name.copy())
@@ -384,7 +384,7 @@ staged_artifacts: fn(stage: String, asset: String) -[FS]> [Artifact] Problem! {
         names.extend(packs)
     }
     loop name in names {
-        found: file_artifact(files.join(stage, name), name) ?? return Err(problem(STALE, "the staged asset {name} is missing: {err.text}"))
+        found: file_artifact(files.join(stage, name), name) !! return Err(problem(STALE, "the staged asset {name} is missing: {err.text}"))
         out.push(found)
     }
     Ok(out)
@@ -396,18 +396,18 @@ staged_artifacts: fn(stage: String, asset: String) -[FS]> [Artifact] Problem! {
 // and the pack; SHA256SUMS of those, and NOTES.md.
 stage_assets: fn(dir: String, asset: String) -[FS, Exec, Time.Wait]> Problem? Never! {
     stage: files.join(dir, STAGE_DIR)
-    files.create_dir_all(stage) ?? return Val(problem(INPUT, "cannot create {stage}: {err}"))
+    files.create_dir_all(stage) !! return Val(problem(INPUT, "cannot create {stage}: {err}"))
     archive: files.join(stage, asset)
     if pack_archive(dir, archive) == .Val(failed) -> return Val(failed)
-    bytes: files.read_bytes(archive) ?? return Val(problem(INPUT, "cannot read {archive}: {err}"))
-    files.write(files.join(stage, "{asset}.sha256"), "{sha256_hex(bytes)}  {asset}\n") ?? return Val(problem(INPUT, "cannot write {asset}.sha256: {err}"))
-    files.copy(files.join(dir, "jet"), files.join(stage, "jet")) ?? return Val(problem(INPUT, "cannot copy jet: {err}"))
-    files.set_mode(files.join(stage, "jet"), 493) ?? return Val(problem(INPUT, "cannot make the staged jet executable: {err}"))
-    files.copy(files.join(dir, "IDENTITY"), files.join(stage, "IDENTITY")) ?? return Val(problem(INPUT, "cannot copy IDENTITY: {err}"))
+    bytes: files.read_bytes(archive) !! return Val(problem(INPUT, "cannot read {archive}: {err}"))
+    files.write(files.join(stage, "{asset}.sha256"), "{sha256_hex(bytes)}  {asset}\n") !! return Val(problem(INPUT, "cannot write {asset}.sha256: {err}"))
+    files.copy(files.join(dir, "jet"), files.join(stage, "jet")) !! return Val(problem(INPUT, "cannot copy jet: {err}"))
+    files.set_mode(files.join(stage, "jet"), 493) !! return Val(problem(INPUT, "cannot make the staged jet executable: {err}"))
+    files.copy(files.join(dir, "IDENTITY"), files.join(stage, "IDENTITY")) !! return Val(problem(INPUT, "cannot copy IDENTITY: {err}"))
     ^summed: [String]{asset, "jet", "IDENTITY"}
     loop name in bwrap_names(dir) {
-        files.copy(files.join(dir, name), files.join(stage, name)) ?? return Val(problem(INPUT, "cannot copy {name}: {err}"))
-        files.set_mode(files.join(stage, name), 365) ?? return Val(problem(INPUT, "cannot make the staged {name} executable: {err}"))
+        files.copy(files.join(dir, name), files.join(stage, name)) !! return Val(problem(INPUT, "cannot copy {name}: {err}"))
+        files.set_mode(files.join(stage, name), 365) !! return Val(problem(INPUT, "cannot make the staged {name} executable: {err}"))
         summed.push(name.copy())
     }
     packs: cc_pack_names(dir)
@@ -417,17 +417,17 @@ stage_assets: fn(dir: String, asset: String) -[FS, Exec, Time.Wait]> Problem? Ne
             return Val(failed)
         }
         loop name in packs {
-            files.copy(files.join(dir, name), files.join(stage, name)) ?? return Val(problem(INPUT, "cannot copy {name}: {err}"))
+            files.copy(files.join(dir, name), files.join(stage, name)) !! return Val(problem(INPUT, "cannot copy {name}: {err}"))
         }
         summed.push(combined)
         summed.extend(packs)
     }
     ^sums: [Artifact]{}
     loop name in summed {
-        found: file_artifact(files.join(stage, name), name) ?? return Val(err)
+        found: file_artifact(files.join(stage, name), name) !! return Val(err)
         sums.push(found)
     }
-    files.write(files.join(stage, "SHA256SUMS"), sums_text(sums)) ?? return Val(problem(INPUT, "cannot write the staged SHA256SUMS: {err}"))
+    files.write(files.join(stage, "SHA256SUMS"), sums_text(sums)) !! return Val(problem(INPUT, "cannot write the staged SHA256SUMS: {err}"))
     None
 }
 
@@ -443,14 +443,14 @@ copy_receipts: fn(dir: String, evidence: [String]) -[FS]> [Receipt] Never! {
     }
     loop (index, source) in evidence {
         file: "{RECEIPTS_DIR}/{padded(index + 1)}-verify-full.json"
-        bytes: files.read_bytes(files.join(source, "verify-full.json")) ?? {
+        bytes: files.read_bytes(files.join(source, "verify-full.json")) !! {
             ^receipt: empty_receipt("verify-full", file, [U8]{})
             receipt.problems.push(problem(MISSING_RUNNER, "{source}/verify-full.json does not exist: that runner never reported"))
             receipts.push(receipt)
             skip
         }
         ^receipt: parse_verify_full(file, bytes)
-        files.write_bytes(files.join(dir, file), bytes) ?? receipt.problems.push(problem(INPUT, "cannot keep {source}/verify-full.json as {file}: {err}"))
+        files.write_bytes(files.join(dir, file), bytes) !! receipt.problems.push(problem(INPUT, "cannot keep {source}/verify-full.json as {file}: {err}"))
         receipts.push(receipt)
     }
     receipts
@@ -462,7 +462,7 @@ stored_receipts: fn(dir: String, release: Release) -[FS]> [Receipt] Never! {
         return [Receipt]{read_receipt(dir, "RELEASE.json", "release-compiler")}
     }
     ^names: [String]{}
-    entries: files.list_dir(files.join(dir, RECEIPTS_DIR)) ?? return [Receipt]{}
+    entries: files.list_dir(files.join(dir, RECEIPTS_DIR)) !! return [Receipt]{}
     loop entry in entries -> names.push(entry.name.copy())
     names.sort_by(fn(left: String, right: String) { left <=> right })
     ^receipts: [Receipt]{}
@@ -471,8 +471,8 @@ stored_receipts: fn(dir: String, release: Release) -[FS]> [Receipt] Never! {
 }
 
 read_matrix: fn(root: String) -[FS]> [MatrixRow] Problem! {
-    text: files.read(files.join(root, SUPPORT_MATRIX_PATH)) ?? return Err(problem(MATRIX, "cannot read {SUPPORT_MATRIX_PATH}: {err}"))
-    rows: parse_matrix(text) ?? return Err(err)
+    text: files.read(files.join(root, SUPPORT_MATRIX_PATH)) !! return Err(problem(MATRIX, "cannot read {SUPPORT_MATRIX_PATH}: {err}"))
+    rows: parse_matrix(text) !! return Err(err)
     Ok(rows)
 }
 
@@ -543,7 +543,7 @@ candidate_step: fn(dir: String, root: String, evidence: [String], signer: Signer
     notes: release_notes(candidate, gate_text(release, receipts))
     candidate.notes_sha256 = sha256_hex(notes.bytes())
     if files.exists(stage) {
-        files.write(files.join(stage, NOTES_FILE), notes) ?? problems.push(problem(INPUT, "cannot write {NOTES_FILE}: {err}"))
+        files.write(files.join(stage, NOTES_FILE), notes) !! problems.push(problem(INPUT, "cannot write {NOTES_FILE}: {err}"))
     }
     problems.extend(release_problems(release))
     problems.extend(receipt_problems(release, receipts, matrix))
@@ -558,11 +558,11 @@ candidate_step: fn(dir: String, root: String, evidence: [String], signer: Signer
     if signer.public_key == "" {
         problems.push(problem(SIGNING, "no public key for the signer: create one with `jet registry keygen --registry jet-release`"))
     }
-    digest: content_digest(record) ?? ""
+    digest: content_digest(record) !! ""
     if problems.len() == 0 {
         if sign_digest(signer.seed_path, signer.public_key, digest) == {
             .Ok(signature) -> {
-                sealed: sealed_record(record) ?? ""
+                sealed: sealed_record(record) !! ""
                 writes: [{path: String, text: String}]{
                     {path: files.join(dir, CANDIDATE_FILE), text: sealed},
                     {path: files.join(stage, CANDIDATE_FILE), text: sealed},
@@ -570,7 +570,7 @@ candidate_step: fn(dir: String, root: String, evidence: [String], signer: Signer
                     {path: files.join(stage, SIGNATURE_FILE), text: "{signature}\n"},
                 }
                 loop write in writes {
-                    files.write(write.path, write.text) ?? problems.push(problem(INPUT, "cannot write {write.path}: {err}"))
+                    files.write(write.path, write.text) !! problems.push(problem(INPUT, "cannot write {write.path}: {err}"))
                 }
             }
             .Err(failed) -> problems.push(failed)
@@ -606,7 +606,7 @@ candidate_step: fn(dir: String, root: String, evidence: [String], signer: Signer
 uploaded_assets: fn(name: String, slug: String, programs: Programs, cwd: String) -[Exec, Time.Wait]> [Artifact]? Never! {
     ran: run_argv(with_args(programs.gh, [String]{"release", "view", name, "-R", slug, "--json", "assets"}), cwd)
     if ran.code != 0 -> return None
-    tree: json.parse(ran.output) ?? return None
+    tree: json.parse(ran.output) !! return None
     ^out: [Artifact]{}
     loop item in array_field(tree, "assets") {
         out.push(Artifact{path: text_field(item, "name"), sha256: "", size: int_field(item, "size") ?? -1})
@@ -667,7 +667,7 @@ publish_step: fn(dir: String, root: String, trusted: String, remote: Remote, pro
     ^stored: Dyn.Null
     if files.read(files.join(dir, CANDIDATE_FILE)) == {
         .Ok(found) -> {
-            stored = json.parse(found) ?? Dyn.Null
+            stored = json.parse(found) !! Dyn.Null
             if !is_object(stored) {
                 problems.push(problem(MISMATCH, "{CANDIDATE_FILE} is not a JSON object"))
             }
@@ -679,7 +679,7 @@ publish_step: fn(dir: String, root: String, trusted: String, remote: Remote, pro
     signature: (read_text(files.join(dir, SIGNATURE_FILE)) ?? "").trim().copy()
     name: text_field(stored, "name")
     recorded: text_field(stored, "content_digest")
-    digest: content_digest(stored) ?? ""
+    digest: content_digest(stored) !! ""
     if is_object(stored) {
         if text_field(stored, "schema") != CANDIDATE_SCHEMA {
             problems.push(problem(MISMATCH, "{CANDIDATE_FILE} schema is {text_field(stored, "schema")}, not {CANDIDATE_SCHEMA}"))
@@ -720,7 +720,7 @@ publish_step: fn(dir: String, root: String, trusted: String, remote: Remote, pro
         .Ok(found) -> { staged = found }
         .Err(failed) -> problems.push(failed)
     }
-    notes: files.read(files.join(stage, NOTES_FILE)) ?? ""
+    notes: files.read(files.join(stage, NOTES_FILE)) !! ""
     candidate: Candidate{name: name.copy(), release: release.copy(), receipts: receipts, matrix: matrix, remote: remote.copy(), staged: staged, notes_sha256: sha256_hex(notes.bytes()), signer: trusted.copy()}
     if notes != release_notes(candidate, gate_text(release, receipts)) {
         problems.push(problem(STALE, "the staged {NOTES_FILE} is not the notes of this release"))
@@ -747,7 +747,7 @@ publish_step: fn(dir: String, root: String, trusted: String, remote: Remote, pro
         held: uploaded_assets(name, remote.slug, programs, stage) ?? [Artifact]{}
         gaps: partial_problems(name, expected, held)
         verdict: if gaps.len() == 0 -> "PUBLISHED" else -> "PARTIAL"
-        audit: write_audit(dir, number, "publish", verdict, gaps, [String:Dyn]{"name": Dyn.Text(name.copy()), "content_digest": Dyn.Text(recorded.copy()), "uploaded": artifacts_dyn(held)}) ?? err.text.copy()
+        audit: write_audit(dir, number, "publish", verdict, gaps, [String:Dyn]{"name": Dyn.Text(name.copy()), "content_digest": Dyn.Text(recorded.copy()), "uploaded": artifacts_dyn(held)}) !! err.text.copy()
         if gaps.len() == 0 {
             return Outcome{verdict: verdict, problems: gaps, audit: audit, report: [String]{"PUBLISHED {name} was already on {remote.slug} with every recorded asset.", "Audit: {audit}"}}
         }
@@ -767,13 +767,13 @@ publish_step: fn(dir: String, root: String, trusted: String, remote: Remote, pro
     loop word in args -> shown.push(quoted(word))
     details: [String:Dyn]{"name": Dyn.Text(name.copy()), "content_digest": Dyn.Text(recorded.copy()), "command": Dyn.Text(shown.join(" "))}
     if problems.len() > 0 {
-        audit: write_audit(dir, number, "publish", "BLOCKED", problems, details) ?? err.text.copy()
+        audit: write_audit(dir, number, "publish", "BLOCKED", problems, details) !! err.text.copy()
         ^report: blocked_report("publish", problems)
         report.push("Audit: {audit}")
         return Outcome{verdict: "BLOCKED", problems: problems, audit: audit, report: report}
     }
     if dry_run {
-        audit: write_audit(dir, number, "publish", "DRY-RUN", problems, details) ?? err.text.copy()
+        audit: write_audit(dir, number, "publish", "DRY-RUN", problems, details) !! err.text.copy()
         return Outcome{verdict: "DRY-RUN", problems: problems, audit: audit, report: [String]{"DRY RUN: {name} matches its signed record ({recorded}). To publish, run from {stage}:", "  {shown.join(" ")}", "or rerun without --dry-run.", "Audit: {audit}"}}
     }
     // The attempt is on disk before the one step that cannot be undone.
@@ -798,7 +798,7 @@ publish_step: fn(dir: String, root: String, trusted: String, remote: Remote, pro
         held == None -> "FAILED"
         else -> "PARTIAL"
     }
-    audit: write_audit(dir, number, "publish", verdict, outcome, details) ?? err.text.copy()
+    audit: write_audit(dir, number, "publish", verdict, outcome, details) !! err.text.copy()
     if outcome.len() == 0 {
         return Outcome{verdict: verdict, problems: outcome, audit: audit, report: [String]{"PUBLISHED {name} on {remote.slug} at {release.commit}. Fetch the tag with: git fetch origin tag {name}", "Audit: {audit}"}}
     }

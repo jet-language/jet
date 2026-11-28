@@ -94,7 +94,7 @@ jet_native_test_line: fn(cursor: ^JetNativeTestCursor) -> String? Never! {
     start: cursor.at
     loop cursor.at < cursor.bytes.len() {
         if cursor.bytes[cursor.at] == (U8{10}) {
-            line: String.from_bytes(cursor.bytes.slice(start, cursor.at)) ?? return None
+            line: String.from_bytes(cursor.bytes.slice(start, cursor.at)) !! return None
             cursor.at += 1
             return Val(line)
         }
@@ -104,7 +104,7 @@ jet_native_test_line: fn(cursor: ^JetNativeTestCursor) -> String? Never! {
 }
 
 jet_native_test_byte_count: fn(text: String) -> Int Err! {
-    count: Int.parse(text) ?? return Err("native test outcome byte count is invalid")
+    count: Int.parse(text) !! return Err("native test outcome byte count is invalid")
     if count < 0 -> return Err("native test outcome byte count is negative")
     Ok(count)
 }
@@ -122,7 +122,7 @@ jet_native_test_cases: fn(field: String) -> JetNativeTestProperty? Err! {
                 return Err("native test outcome header has an unknown fifth field")
             }
         }
-        values.push(Int.parse(number) ?? return Err("native test outcome case count is invalid"))
+        values.push(Int.parse(number) !! return Err("native test outcome case count is invalid"))
     }
     Ok(Val(JetNativeTestProperty{cases: values[0], rejected: values[1], seed: values[2]}))
 }
@@ -146,7 +146,7 @@ jet_cli_native_test_records: fn(output: String, incomplete: Bool, contracts: ^[J
             if fields.len() != 3 || (fields[1] != "0" && fields[1] != "1") {
                 return Err("native contract record header is invalid")
             }
-            length: jet_native_test_byte_count(fields[2])?
+            length: jet_native_test_byte_count(fields[2])!
             if length >= cursor.bytes.len() - cursor.at {
                 if incomplete -> break
                 return Err("native contract record is truncated")
@@ -155,7 +155,7 @@ jet_cli_native_test_records: fn(output: String, incomplete: Bool, contracts: ^[J
             if cursor.bytes[end] != (U8{10}) {
                 return Err("native contract record terminator is absent")
             }
-            site: String.from_bytes(cursor.bytes.slice(cursor.at, end)) ?? return Err("native contract site is not UTF-8")
+            site: String.from_bytes(cursor.bytes.slice(cursor.at, end)) !! return Err("native contract site is not UTF-8")
             if fields[1] == "0" -> pending.push(contracts.len())
             contracts.push(JetNativeTestContract{held: fields[1] == "1", site: site, test_id: None, test: "", last: false})
             cursor.at = end + 1
@@ -165,7 +165,7 @@ jet_cli_native_test_records: fn(output: String, incomplete: Bool, contracts: ^[J
             return Err("native test output contains an unframed identity line")
         }
         id_text: identity.slice("JET_NATIVE_TEST ".len()..<identity.len())
-        id_number: Int.parse(id_text) ?? return Err("native test identity is not an unsigned integer")
+        id_number: Int.parse(id_text) !! return Err("native test identity is not an unsigned integer")
         id: checked(U64{id_number}) ?? return Err("native test identity is outside U64")
         start: cursor.at
         header: jet_native_test_line(^cursor) ?? {
@@ -174,13 +174,13 @@ jet_cli_native_test_records: fn(output: String, incomplete: Bool, contracts: ^[J
         }
         fields: header.split(" ").to_list()
         if fields.len() != 5 -> return Err("native test outcome header has wrong arity")
-        flags: Int.parse(fields[0]) ?? return Err("native test outcome flags are invalid")
+        flags: Int.parse(fields[0]) !! return Err("native test outcome flags are invalid")
         if flags < 0 || flags >= 16 -> return Err("native test outcome flags are invalid")
-        name_length: jet_native_test_byte_count(fields[1])?
-        stdout_length: jet_native_test_byte_count(fields[2])?
-        stderr_length: jet_native_test_byte_count(fields[3])?
+        name_length: jet_native_test_byte_count(fields[1])!
+        stdout_length: jet_native_test_byte_count(fields[2])!
+        stderr_length: jet_native_test_byte_count(fields[3])!
         length: name_length + stdout_length + stderr_length
-        _: jet_native_test_cases(fields[4])?
+        _: jet_native_test_cases(fields[4])!
         if length >= cursor.bytes.len() - cursor.at {
             if incomplete -> break
             return Err("native test outcome payload is truncated")
@@ -195,7 +195,7 @@ jet_cli_native_test_records: fn(output: String, incomplete: Bool, contracts: ^[J
         if stdout_end < end && (Int{cursor.bytes[stdout_end]} & 192) == 128 {
             return Err("native test stdout boundary is not UTF-8")
         }
-        wire: String.from_bytes(cursor.bytes.slice(start, end)) ?? return Err("native test outcome payload is not UTF-8")
+        wire: String.from_bytes(cursor.bytes.slice(start, end)) !! return Err("native test outcome payload is not UTF-8")
         records.push(JetNativeTestRecord{function: id, wire: wire})
         jet_native_test_contracts_attribute(^contracts, pending, id)
         pending = [Int]{}
@@ -293,7 +293,7 @@ jet_cli_native_test_selection: fn(tests: [TTestFact], functions: [FnBody], filte
     })
     ^selected: loop row in rows -> row.test
     if shuffle_seed == .Val(text) {
-        number: Int.parse(text) ?? return Ok(selected)
+        number: Int.parse(text) !! return Ok(selected)
         ^state: checked(U64{number}) ?? return Ok(selected)
         ^index: selected.len()
         loop index > 1 {
@@ -352,7 +352,7 @@ JetNativeTestRecordsFault: struct {
 }
 
 jet_native_test_read_records: fn(path: String, receipt: ProcessReceipt, contracts: ^[JetNativeTestContract], fault: ^JetNativeTestRecordsFault?) -> [JetNativeTestRecord] Err! {
-    text: native_test_files.read(path) ?? {
+    text: native_test_files.read(path) !! {
         native_test_files.remove(path).drop("the record read already failed")
         fault = Val(JetNativeTestRecordsFault{path: path, cause: jet_cli_io_error_text(err)})
         return Err("couldn't read native test records: {err}")
@@ -366,7 +366,7 @@ jet_native_test_read_records: fn(path: String, receipt: ProcessReceipt, contract
         fault = Val(JetNativeTestRecordsFault{path: path, cause: if shown == "" -> "the test harness was given no records file" else -> shown})
         return Err("native test record I/O failed: {receipt.errors}")
     }
-    jet_cli_native_test_records(text, !receipt.success, ^contracts)?
+    jet_cli_native_test_records(text, !receipt.success, ^contracts)!
 }
 
 // Ties the failures at `pending` (indexes in `contracts`, in record order) to
@@ -430,7 +430,7 @@ jet_cli_native_test_file_pid: fn(name: String) -> Int? Never! {
     loop byte in digits.bytes() {
         if byte < (U8{48}) || byte > (U8{57}) -> return None
     }
-    pid: Int.parse(digits) ?? return None
+    pid: Int.parse(digits) !! return None
     if pid <= 0 -> return None
     Val(pid)
 }
@@ -444,7 +444,7 @@ jet_cli_native_test_sweep: fn(dir: String) Never! {
     if !native_test_files.is_dir("/proc/self") {
         return
     }
-    entries: native_test_files.list_dir(dir) ?? return
+    entries: native_test_files.list_dir(dir) !! return
     loop entry in entries {
         pid: jet_cli_native_test_file_pid(entry.name) ?? skip
         if native_test_files.is_dir("/proc/{pid}") -> skip
@@ -476,7 +476,7 @@ jet_cli_native_test_width: fn(cores: Int, available: Int?, claim: Int) -> Int Ne
 // the test's whole outcome.
 jet_native_test_one: fn(test: JetNativeTestCase, receipt: ProcessReceipt, path: String, contracts: ^[JetNativeTestContract], fault: ^JetNativeTestRecordsFault?) -> String Err! {
     start: contracts.len()
-    records: jet_native_test_read_records(path, receipt, ^contracts, ^fault)?
+    records: jet_native_test_read_records(path, receipt, ^contracts, ^fault)!
     // A child that died before its record still ran only `test`.
     ^left: [Int]{}
     loop at in start..<contracts.len() {
@@ -523,11 +523,11 @@ jet_native_test_batch_failure: fn(missing: [JetNativeTestCase], serial: Bool, er
 // the stdin the batch already read, then end of input, so the user is never
 // asked to type twice; the runtime journals the rerun's reads like any other.
 jet_native_test_alone_run: fn(spec: ^^ProcessSpec) -> ProcessReceipt IOError! {
-    journal: native_test_sys.get(JET_CLI_REPLAY_CAPTURE_ENV) ?? return spec.run()?
-    child: spec.stdin(.Stream).spawn() ?? return Err(err)
+    journal: native_test_sys.get(JET_CLI_REPLAY_CAPTURE_ENV) ?? return spec.run()!
+    child: spec.stdin(.Stream).spawn() !! return Err(err)
     child.stdin.write_bytes(jet_cli_replay_journal_stdin(journal)).drop("a rerun that stops reading early reports why on stderr")
     child.stdin.close()
-    child.wait()?
+    child.wait()!
 }
 
 // `spec` is the caller's already-configured test ProcessSpec, preserving every
@@ -564,7 +564,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
         }
         else -> {
             batch_path: "{records_path}.batch"
-            native_test_files.write(batch_path, "") ?? {
+            native_test_files.write(batch_path, "") !! {
                 fault = Val(JetNativeTestRecordsFault{path: batch_path, cause: jet_cli_io_error_text(err)})
                 return Err("couldn't create native test records: {err}")
             }
@@ -572,7 +572,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
             if time_limit == .Val(limit) {
                 batch_spec = batch_spec.timeout(limit * (tests.len() + check_names.len()))
             }
-            batch: batch_spec.run() ?? {
+            batch: batch_spec.run() !! {
                 native_test_files.remove(batch_path).drop("native test spawn already failed")
                 return Err("couldn't run native tests: {err}")
             }
@@ -580,7 +580,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
             errors.push(batch.errors)
             batch_success = batch.success
             batch_errors = batch.errors
-            completed: jet_native_test_read_records(batch_path, batch, ^observed, ^fault)?
+            completed: jet_native_test_read_records(batch_path, batch, ^observed, ^fault)!
             // An unserial batch joins its tests after spawning them all, so its
             // failures can't name a test.
             if !serial {
@@ -589,7 +589,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                     observed[at].last = false
                 }
             }
-            jet_native_test_merge(completed, selected, ^outcomes)?
+            jet_native_test_merge(completed, selected, ^outcomes)!
             loop test in tests {
                 if outcomes.get(test.id) == None -> missing.push(test.copy())
             }
@@ -621,15 +621,15 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
         serial -> {
             loop test in missing {
                 path: "{records_path}.{test.id}"
-                native_test_files.write(path, "") ?? {
+                native_test_files.write(path, "") !! {
                     fault = Val(JetNativeTestRecordsFault{path: path, cause: jet_cli_io_error_text(err)})
                     return Err("couldn't create selected native test records: {err}")
                 }
-                receipt: jet_native_test_alone_run(alone.copy().env(ENV_JET_NATIVE_TEST_ID, "{test.id}").env(ENV_JET_NATIVE_TEST_RECORDS_PATH, path)) ?? {
+                receipt: jet_native_test_alone_run(alone.copy().env(ENV_JET_NATIVE_TEST_ID, "{test.id}").env(ENV_JET_NATIVE_TEST_RECORDS_PATH, path)) !! {
                     native_test_files.remove(path).drop("selected native test spawn already failed")
                     return Err("couldn't run native test {test.name}: {err}")
                 }
-                wire: jet_native_test_one(test, receipt, path, ^observed, ^fault)?
+                wire: jet_native_test_one(test, receipt, path, ^observed, ^fault)!
                 if !receipt.success -> fatal_attributed = true
                 // A fatal receipt's raw streams already live inside its failure
                 // outcome. Successful tests' uncaptured streams remain separate.
@@ -653,12 +653,12 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                 loop index in start..<end {
                     test: missing[index]
                     path: "{records_path}.{test.id}"
-                    native_test_files.write(path, "") ?? {
+                    native_test_files.write(path, "") !! {
                         fault = Val(JetNativeTestRecordsFault{path: path, cause: jet_cli_io_error_text(err)})
                         spawn_error = Val("couldn't create selected native test records: {err}")
                         break
                     }
-                    child: alone.copy().env(ENV_JET_NATIVE_TEST_ID, "{test.id}").env(ENV_JET_NATIVE_TEST_RECORDS_PATH, path).spawn() ?? {
+                    child: alone.copy().env(ENV_JET_NATIVE_TEST_ID, "{test.id}").env(ENV_JET_NATIVE_TEST_RECORDS_PATH, path).spawn() !! {
                         native_test_files.remove(path).drop("selected native test spawn already failed")
                         spawn_error = Val("couldn't run native test {test.name}: {err}")
                         break
@@ -667,12 +667,12 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                 }
                 // Reap every child already launched even when a later spawn fails.
                 loop running in children {
-                    receipt: running.child.wait() ?? {
+                    receipt: running.child.wait() !! {
                         native_test_files.remove(running.path).drop("selected native test wait already failed")
                         wait_error = Val("couldn't wait for native test {running.test.name}: {err}")
                         skip
                     }
-                    wire: jet_native_test_one(running.test, receipt, running.path, ^observed, ^fault) ?? {
+                    wire: jet_native_test_one(running.test, receipt, running.path, ^observed, ^fault) !! {
                         wait_error = Val(err.message)
                         skip
                     }
@@ -718,11 +718,11 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
 // file it can't write sets `fault`.
 jet_cli_native_test_report: fn(spec: ^^ProcessSpec, outcomes: JetNativeTestOutcomes, records_path: String, fault: ^JetNativeTestRecordsFault?) -> JetNativeTestRun Err! {
     clean: spec.env_remove(ENV_JET_NATIVE_TEST_ID).env_remove(ENV_JET_NATIVE_TEST_REPORT_PATH).env_remove(ENV_JET_NATIVE_TEST_RECORDS_PATH)
-    native_test_files.write(records_path, outcomes.wires.join("")) ?? {
+    native_test_files.write(records_path, outcomes.wires.join("")) !! {
         fault = Val(JetNativeTestRecordsFault{path: records_path, cause: jet_cli_io_error_text(err)})
         return Err("couldn't write native test outcomes: {err}")
     }
-    reported: clean.env(ENV_JET_NATIVE_TEST_REPORT_PATH, records_path).run() ?? {
+    reported: clean.env(ENV_JET_NATIVE_TEST_REPORT_PATH, records_path).run() !! {
         native_test_files.remove(records_path).drop("report already failed")
         return Err("couldn't run native test report: {err}")
     }
@@ -741,20 +741,20 @@ jet_cli_native_test_wire_parts: fn(wire: String) -> JetNativeTestWire Err! {
     ^header_end: 0
     loop header_end < bytes.len() && bytes[header_end] != (U8{10}) -> header_end += 1
     if header_end == bytes.len() -> return Err("native test outcome header is truncated")
-    fields: (String.from_bytes(bytes.slice(0, header_end)) ?? return Err("native test outcome header is not UTF-8")).split(" ").to_list()
+    fields: (String.from_bytes(bytes.slice(0, header_end)) !! return Err("native test outcome header is not UTF-8")).split(" ").to_list()
     if fields.len() != 5 -> return Err("native test outcome header has wrong arity")
-    flags: Int.parse(fields[0]) ?? return Err("native test outcome flags are invalid")
-    name_end: header_end + 1 + jet_native_test_byte_count(fields[1])?
-    stdout_end: name_end + jet_native_test_byte_count(fields[2])?
-    stderr_end: stdout_end + jet_native_test_byte_count(fields[3])?
+    flags: Int.parse(fields[0]) !! return Err("native test outcome flags are invalid")
+    name_end: header_end + 1 + jet_native_test_byte_count(fields[1])!
+    stdout_end: name_end + jet_native_test_byte_count(fields[2])!
+    stderr_end: stdout_end + jet_native_test_byte_count(fields[3])!
     if stderr_end != bytes.len() -> return Err("native test outcome payload length is wrong")
     Ok(
         JetNativeTestWire{
             flags: flags,
-            name: String.from_bytes(bytes.slice(header_end + 1, name_end)) ?? return Err("native test name is not UTF-8"),
-            stdout: String.from_bytes(bytes.slice(name_end, stdout_end)) ?? return Err("native test stdout is not UTF-8"),
-            stderr: String.from_bytes(bytes.slice(stdout_end, stderr_end)) ?? return Err("native test stderr is not UTF-8"),
-            property: jet_native_test_cases(fields[4])?,
+            name: String.from_bytes(bytes.slice(header_end + 1, name_end)) !! return Err("native test name is not UTF-8"),
+            stdout: String.from_bytes(bytes.slice(name_end, stdout_end)) !! return Err("native test stdout is not UTF-8"),
+            stderr: String.from_bytes(bytes.slice(stdout_end, stderr_end)) !! return Err("native test stderr is not UTF-8"),
+            property: jet_native_test_cases(fields[4])!,
         },
     )
 }
@@ -784,16 +784,16 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String Never! {
     if !native_test_files.is_dir("/proc/self") {
         return
     }
-    scratch: native_test_files.temp_dir("jet-native-test-sweep") ?? panic("a scratch directory: {err}")
+    scratch: native_test_files.temp_dir("jet-native-test-sweep") !! panic("a scratch directory: {err}")
     dir: scratch.path
     live: native_test_sys.pid()
     kept: [String]{".test_a.{live}", ".test_a.{live}.records.batch", ".test_a.{live}.coverage", ".test_a", "notes.4194305"}
     gone: [String]{".test_a.4194305", ".test_a.4194305.records.batch", ".test_a.4194305.records.7", ".test_a.4194305.4194305.new"}
     loop name in kept {
-        native_test_files.write("{dir}/{name}", "") ?? panic("write {name}: {err}")
+        native_test_files.write("{dir}/{name}", "") !! panic("write {name}: {err}")
     }
     loop name in gone {
-        native_test_files.write("{dir}/{name}", "") ?? panic("write {name}: {err}")
+        native_test_files.write("{dir}/{name}", "") !! panic("write {name}: {err}")
     }
     jet_cli_native_test_sweep(dir)
     loop name in kept -> assert(native_test_files.exists("{dir}/{name}"))
@@ -802,14 +802,14 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String Never! {
 
 #Test("native test records preserve UTF-8 and embedded newlines") {
     ^contracts: [JetNativeTestContract]{}
-    records: jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 2 2 0 -\néx\n\n", false, ^contracts)?
+    records: jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 2 2 0 -\néx\n\n", false, ^contracts)!
     assert_eq(records.len(), 1)
     assert_eq(records[0].function, U64{7})
     assert_eq(records[0].wire, "1 2 2 0 -\néx\n")
 }
 
 #Test("native test wire fields round-trip byte-counted UTF-8") {
-    parts: jet_cli_native_test_wire_parts("1 2 2 1 -\néx\ny") ?? panic("a well-formed wire parses")
+    parts: jet_cli_native_test_wire_parts("1 2 2 1 -\néx\ny") !! panic("a well-formed wire parses")
     assert_eq(parts.flags, 1)
     assert_eq(parts.name, "é")
     assert_eq(parts.stdout, "x\n")
@@ -818,14 +818,14 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String Never! {
 }
 
 #Test("native test wires carry a property's cases, rejected cases and seed") {
-    parts: jet_cli_native_test_wire_parts("1 1 0 0 200/3/7\na") ?? panic("a property wire parses")
+    parts: jet_cli_native_test_wire_parts("1 1 0 0 200/3/7\na") !! panic("a property wire parses")
     run: parts.property ?? panic("a property wire carries its run")
     assert_eq(run.cases, 200)
     assert_eq(run.rejected, 3)
     assert_eq(run.seed, 7)
     assert_eq(jet_cli_native_test_wire(parts), "1 1 0 0 200/3/7\na")
     ^contracts: [JetNativeTestContract]{}
-    records: jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 1 0 0 200/3/7\na\n", false, ^contracts) ?? panic("a property record parses")
+    records: jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 1 0 0 200/3/7\na\n", false, ^contracts) !! panic("a property record parses")
     assert_eq(records.len(), 1)
     ^signed: ""
     if jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 1 0 0 +2/0/0\na\n", false, ^contracts) == .Err(problem) {
@@ -855,7 +855,7 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String Never! {
 
 #Test("fatal native child retains only completed records") {
     ^contracts: [JetNativeTestContract]{}
-    records: jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 1 0 0 -\na\nJET_NATIVE_TEST 8\n1 3 0 0 -\nb", true, ^contracts)?
+    records: jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 1 0 0 -\na\nJET_NATIVE_TEST 8\n1 3 0 0 -\nb", true, ^contracts)!
     assert_eq(records.len(), 1)
     assert_eq(records[0].function, U64{7})
 }
@@ -863,7 +863,7 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String Never! {
 #Test("native contract records interleave with outcomes and survive a fatal child") {
     ^contracts: [JetNativeTestContract]{}
     output: "JET_NATIVE_CONTRACT 1 15\nPre\t3\t7\ta b.jet\nJET_NATIVE_TEST 7\n9 1 0 0 -\na\nJET_NATIVE_CONTRACT 0 14\nPost\t4\t8\ta.jet\nJET_NATIVE_CONTRACT 0 9\nPre\t3"
-    records: jet_cli_native_test_records(output, true, ^contracts) ?? panic("complete records parse")
+    records: jet_cli_native_test_records(output, true, ^contracts) !! panic("complete records parse")
     assert_eq(records.len(), 1)
     assert_eq(records[0].wire, "9 1 0 0 -\na")
     assert_eq(contracts.len(), 2)
@@ -885,7 +885,7 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String Never! {
     // Test 7 has a region catch one failure of `Pre 3`, then stops on
     // another clause with the same text at `Pre 5`; test 8 fails `Pre 3`.
     output: "JET_NATIVE_CONTRACT 0 9\nPre\t3\t7\ta\nJET_NATIVE_CONTRACT 0 9\nPre\t5\t7\ta\nJET_NATIVE_TEST 7\n0 1 0 0 -\na\nJET_NATIVE_CONTRACT 0 9\nPre\t3\t7\ta\nJET_NATIVE_TEST 8\n0 1 0 0 -\nb\n"
-    records: jet_cli_native_test_records(output, false, ^contracts) ?? panic("complete records parse")
+    records: jet_cli_native_test_records(output, false, ^contracts) !! panic("complete records parse")
     assert_eq(records.len(), 2)
     assert_eq(contracts.len(), 3)
     assert_eq(contracts[0].test_id, Val(U64{7}))

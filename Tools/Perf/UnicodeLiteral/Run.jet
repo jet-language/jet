@@ -96,7 +96,7 @@ parse_options: fn(args: [String]) -> Options {
         if {
             flag == "--work" -> options.work = value
             flag == "--memory" -> options.memory = value
-            flag == "--bytes" -> options.bytes = Int.parse(value) ?? usage("--bytes takes a count")
+            flag == "--bytes" -> options.bytes = Int.parse(value) !! usage("--bytes takes a count")
             flag == "--receipt" -> options.receipt = value
             flag == "--time" -> options.time = value
             else -> usage("unknown flag {flag}")
@@ -129,7 +129,7 @@ trace_phases: fn(text: String) -> [PhaseMemory] {
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
         if line == "" || line == "[" || line == "]" -> skip
-        event: json.decode<TraceEvent>(line) ?? skip
+        event: json.decode<TraceEvent>(line) !! skip
         if event.ph != "B" && event.ph != "E" -> skip
         if lane < 0 -> lane = event.tid
         if event.tid != lane -> skip
@@ -167,7 +167,7 @@ phase_table: fn(phases: [PhaseMemory]) -> [String] {
 // The IDENTITY file beside a jet, else "".
 identity_of: fn(jet: String) -> String {
     identity_file: files.join(files.dirname(jet), "IDENTITY")
-    if files.is_file(identity_file) -> (files.read(identity_file) ?? "").trim().partition("\n").head.copy() else -> ""  // copy: the identity outlives the file text
+    if files.is_file(identity_file) -> (files.read(identity_file) !! "").trim().partition("\n").head.copy() else -> ""  // copy: the identity outlives the file text
 }
 
 run: fn() -> Never {
@@ -177,17 +177,17 @@ run: fn() -> Never {
     if options.work == "" {
         options.work = files.join(sys.temp_dir(), "jet-unicode-literal-{time.now().to_unix_ms()}")
     }
-    work: files.absolute(options.work) ?? usage("cannot resolve --work {options.work}")
-    files.remove_all(work) ?? ()
+    work: files.absolute(options.work) !! usage("cannot resolve --work {options.work}")
+    files.remove_all(work) !! ()
     program: files.join(work, "program")
     store: files.join(work, "store")
     cache: files.join(work, "cache")
     loop dir in ([String]{program, store, cache}) {
-        files.create_dir_all(dir) ?? usage("cannot create {dir}: {err}")
+        files.create_dir_all(dir) !! usage("cannot create {dir}: {err}")
     }
     source: program_source(options.bytes)
     main: files.join(program, "main.jet")
-    files.write(main, source) ?? usage("cannot write {main}: {err}")
+    files.write(main, source) !! usage("cannot write {main}: {err}")
     trace_file: files.join(work, "trace.jsonl")
     time_file: files.join(work, "time.txt")
     identity: identity_of(jet)
@@ -195,16 +195,16 @@ run: fn() -> Never {
     ^argv: [String]{"systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax={options.memory}", "-p", "MemorySwapMax=0", gnu_time, "-v", "-o", time_file, "env", "JET_STORE_DIR={store}", "XDG_CACHE_HOME={cache}"}
     if identity != "" -> argv.push("JET_COMPILER_IDENTITY={identity}")
     argv.extend([String]{jet, "check", "--trace={trace_file}", "main.jet"})
-    receipt: process.cmd(argv).cwd(program).output_limit(GIB).run() ?? usage("cannot run systemd-run: {err}")
-    files.write(files.join(work, "out"), receipt.output) ?? ()
-    files.write(files.join(work, "err"), receipt.errors) ?? ()
-    report: files.read(time_file) ?? ""
-    phases: trace_phases(files.read(trace_file) ?? "")
+    receipt: process.cmd(argv).cwd(program).output_limit(GIB).run() !! usage("cannot run systemd-run: {err}")
+    files.write(files.join(work, "out"), receipt.output) !! ()
+    files.write(files.join(work, "err"), receipt.errors) !! ()
+    report: files.read(time_file) !! ""
+    phases: trace_phases(files.read(trace_file) !! "")
     ^peak: 0
     loop phase in phases {
         if phase.peak_rss_kb > peak -> peak = phase.peak_rss_kb
     }
-    time_peak: Int.parse(time_value(report, "Maximum resident set size (kbytes)")) ?? 0
+    time_peak: Int.parse(time_value(report, "Maximum resident set size (kbytes)")) !! 0
     status: time_value(report, "Exit status")
     passed: receipt.code == 0 && status == "0" && phases.len() > 0
     shown_identity: if identity == "" -> "none" else -> identity
@@ -229,9 +229,9 @@ run: fn() -> Never {
     // The receipt is committed, so it names the jet and the work directory
     // as $JET and <work>, not by their paths on the measuring machine.
     text: "{lines.join("\n")}\n".replace(jet, "$JET").replace(work, "<work>")
-    files.write(files.join(work, "receipt.txt"), text) ?? usage("cannot write {work}/receipt.txt: {err}")
+    files.write(files.join(work, "receipt.txt"), text) !! usage("cannot write {work}/receipt.txt: {err}")
     if options.receipt != "" {
-        files.write(options.receipt, text) ?? usage("cannot write {options.receipt}: {err}")
+        files.write(options.receipt, text) !! usage("cannot write {options.receipt}: {err}")
     }
     print(text)
     process.exit(if passed -> 0 else -> 1)

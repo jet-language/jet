@@ -77,7 +77,7 @@ fake_text: fn(text: String) -> [U8] {
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
     if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
@@ -92,7 +92,7 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) ?? {
+    net.unix_send(f.stream, out, [sys.Fd]{}) !! {
         if !f.closed -> f.failures.push("send failed: {err}")
         return
     }
@@ -289,7 +289,7 @@ fake_serve: fn(stream: ^^net.UnixStream) -[Net, Time]> Fake {
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
@@ -298,7 +298,7 @@ fake_serve: fn(stream: ^^net.UnixStream) -[Net, Time]> Fake {
             skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
+        message: net.unix_receive(f.stream, 65536) !! {
             if !f.closed -> f.failures.push("receive failed: {err}")
             return f
         }
@@ -316,9 +316,9 @@ fake_serve: fn(stream: ^^net.UnixStream) -[Net, Time]> Fake {
 // once: each side accepts its own connection, so the child owns its stream
 // from the start.
 fake_serve_two: fn(listener: net.UnixListener) -[Net, Time]> [Fake] {
-    first: task { fake_serve(net.unix_accept(listener) ?? panic("accept: {err}")) }
-    second: fake_serve(net.unix_accept(listener) ?? panic("accept: {err}"))
-    [Fake]{first.join() ?? panic("compositor task failed"), second}
+    first: task { fake_serve(net.unix_accept(listener) !! panic("accept: {err}")) }
+    second: fake_serve(net.unix_accept(listener) !! panic("accept: {err}"))
+    [Fake]{first.join() !! panic("compositor task failed"), second}
 }
 
 white: fn(frame: ui.Frame) -> [U8] {
@@ -339,7 +339,7 @@ state_line: fn(window: ui.Window) -> String {
 // of fullscreen once fullscreen, and minimized once neither.
 states_window: fn() -[Env, Net, Time]> [String] {
     ^log: [String]{}
-    window: ui.open(width: 200, height: 100, title: "states") ?? {
+    window: ui.open(width: 200, height: 100, title: "states") !! {
         log.push("states: open failed: {err}")
         return log
     }
@@ -357,7 +357,7 @@ states_window: fn() -[Env, Net, Time]> [String] {
         }
         if closed -> break
         if frame.index == 0 -> window.set_maximized(true)
-        frame.present(white(frame)) ?? {
+        frame.present(white(frame)) !! {
             log.push("states: present failed: {err}")
             return log
         }
@@ -369,14 +369,14 @@ states_window: fn() -[Env, Net, Time]> [String] {
 
 plain_window: fn() -[Env, Net, Time]> [String] {
     ^log: [String]{}
-    window: ui.open(width: 120, height: 80, title: "plain") ?? {
+    window: ui.open(width: 120, height: 80, title: "plain") !! {
         log.push("plain: open failed: {err}")
         return log
     }
     ^presents: 0
     loop frame in window.frames() {
         if frame.events().contains(.Close) -> break
-        frame.present(white(frame)) ?? {
+        frame.present(white(frame)) !! {
             log.push("plain: present failed: {err}")
             return log
         }
@@ -393,16 +393,16 @@ run: fn() {
         print("WAYLAND_DISPLAY must be an absolute socket path")
         return
     }
-    listener: net.unix_listen(path) ?? {
+    listener: net.unix_listen(path) !! {
         print("listen failed: {err}")
         return
     }
     server: task { fake_serve_two(listener) }
     states: task { states_window() }
     plain: task { plain_window() }
-    states_log: states.join() ?? panic("the states window's task failed")
-    plain_log: plain.join() ?? panic("the plain window's task failed")
-    fakes: server.join() ?? panic("compositor task failed")
+    states_log: states.join() !! panic("the states window's task failed")
+    plain_log: plain.join() !! panic("the plain window's task failed")
+    fakes: server.join() !! panic("compositor task failed")
     loop line in states_log -> print(line)
     loop line in plain_log -> print(line)
     titles: [String]{"states", "plain"}
