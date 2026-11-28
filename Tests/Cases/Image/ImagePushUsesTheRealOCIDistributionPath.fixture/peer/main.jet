@@ -49,9 +49,9 @@ registry_words: fn(value: String) -> [String] {
 }
 
 run: fn() {
-    ^listener: net.tcp_listen("127.0.0.1:0") ?? panic("registry listen")
-    address: net.listener_local_socket_addr(listener) ?? panic("registry address")
-    files.write("registry.port", "{net.socket_port(address)}") ?? panic("write registry port")
+    ^listener: net.tcp_listen("127.0.0.1:0") !! panic("registry listen")
+    address: net.listener_local_socket_addr(listener) !! panic("registry address")
+    files.write("registry.port", "{net.socket_port(address)}") !! panic("write registry port")
     deadline: time.instant() + 20s
     ^requests: [String]{}
     loop requests.len() < 7 && time.instant() < deadline {
@@ -66,7 +66,7 @@ run: fn() {
         ^request: [U8]{}
         ^header_end: -1
         loop {
-            chunk: stream.read_bytes(4096, deadline: 2s) ?? panic("read registry headers")
+            chunk: stream.read_bytes(4096, deadline: 2s) !! panic("read registry headers")
             if chunk.len() == 0 -> break
             loop byte in chunk -> request.push(byte)
             boundary: registry_find(request, [U8]{13, 10, 13, 10})
@@ -77,7 +77,7 @@ run: fn() {
             assert(request.len() < 128 * 1024, "registry test request headers are unbounded")
         }
         if header_end < 0 {
-            net.tcp_close(stream) ?? panic("close headerless connection")
+            net.tcp_close(stream) !! panic("close headerless connection")
             skip
         }
         headers: String.from_bytes_lossy(registry_slice(request, 0, header_end))
@@ -89,12 +89,12 @@ run: fn() {
         loop line in lines {
             field: parse.split_once(line, ":")
             if field.found && parse.lower(field.head) == "content-length" {
-                content_length = Int.parse(field.tail.trim()) ?? panic("registry content-length")
+                content_length = Int.parse(field.tail.trim()) !! panic("registry content-length")
                 break
             }
         }
         loop request.len() < header_end + content_length {
-            chunk: stream.read_bytes(4096, deadline: 2s) ?? panic("read registry body")
+            chunk: stream.read_bytes(4096, deadline: 2s) !! panic("read registry body")
             if chunk.len() == 0 -> break
             loop byte in chunk -> request.push(byte)
         }
@@ -102,8 +102,8 @@ run: fn() {
         body: registry_slice(request, header_end, body_end)
         // The sole body predicate in the original is this exact byte window.
         has_schema: registry_find(body, "schemaVersion".bytes()) >= 0
-        method_json: json.to_string(Dyn.Text(method))
-        path_json: json.to_string(Dyn.Text(path))
+        method_json: json.to_string(Dyn.Text(method))!
+        path_json: json.to_string(Dyn.Text(path))!
         requests.push("{{\"method\":{method_json},\"path\":{path_json},\"body_has_schema_version\":{has_schema}}}")
         ^status: 404
         ^extra: ""
@@ -115,8 +115,8 @@ run: fn() {
         } else if method == "PUT" && path.contains("/manifests/") { status = 201 }
         crlf: "\r\n"
         response: "HTTP/1.1 {status} Test{crlf}{extra}Content-Length: 0{crlf}Connection: close{crlf}{crlf}"
-        net.tcp_write_text(stream, response) ?? panic("write registry response")
-        net.tcp_close(stream) ?? panic("close registry connection")
+        net.tcp_write_text(stream, response) !! panic("write registry response")
+        net.tcp_close(stream) !! panic("close registry connection")
     }
     print("[{parse.join(requests, ",")}]")
 }

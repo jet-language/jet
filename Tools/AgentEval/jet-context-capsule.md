@@ -74,7 +74,7 @@ use {
 
 run: fn() {
     path: process.args().get(0) ?? panic("missing path")
-    text: files.read(path) ?? panic("read failed")
+    text: files.read(path) !! panic("read failed")
     print(text.trim())
 }
 ```
@@ -272,7 +272,7 @@ use {
 
 run: fn() {
     path: process.args().get(0) ?? panic("missing path")
-    text: files.read(path) ?? panic("read failed")
+    text: files.read(path) !! panic("read failed")
     print(text.trim())
 }
 ```
@@ -307,7 +307,7 @@ run: fn() (HTTPError | NetError | IOError)! {
     })
     loop {
         if state.done -> break
-        mux.serve_once(listener) ?? panic("serve failed")
+        mux.serve_once(listener) !! panic("serve failed")
     }
 }
 ```

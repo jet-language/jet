@@ -27,7 +27,7 @@ request_head: fn(stream: ^TCPStream) -> [U8] {
     // Original request_head10-23: 5s per read,512-byte reads, positive read, <=64KiB bound, exact CRLFCRLF terminator.
     ^request: [U8]{}
     loop !contains_bytes(request, [U8]{13,10,13,10}, false) {
-        block: stream.read_bytes(512, deadline: 5s) ?? panic("request read")
+        block: stream.read_bytes(512, deadline: 5s) !! panic("request read")
         assert(block.len() > 0)
         loop byte in block { request.push(byte) }
         assert(request.len() <= 65536)
@@ -35,12 +35,12 @@ request_head: fn(stream: ^TCPStream) -> [U8] {
     return request
 }
 publish: fn(listener: TCPListener, path: String) {
-    address: listener.local_addr() ?? panic("address")
-    files.write_atomic(path, address.bytes()) ?? panic("publish address")
+    address: listener.local_addr() !! panic("address")
+    files.write_atomic(path, address.bytes()) !! panic("publish address")
 }
 
 run: fn() {
-    listener: net.tcp_listen("127.0.0.1:0") ?? panic("listen")
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     publish(listener, "{work}/addr.txt")
     starts_casefold: fn(raw: [U8], want: [U8]) {
         if raw.len() < want.len() -> return false
@@ -51,9 +51,9 @@ run: fn() {
         }
         return true
     }
-    second_listener: net.tcp_listen("127.0.0.1:0") ?? panic("second listen")
-    forbidden_listener: net.tcp_listen("127.0.0.1:0") ?? panic("forbidden listen")
-    second_addr: second_listener.local_addr() ?? panic("second addr")
+    second_listener: net.tcp_listen("127.0.0.1:0") !! panic("second listen")
+    forbidden_listener: net.tcp_listen("127.0.0.1:0") !! panic("forbidden listen")
+    second_addr: second_listener.local_addr() !! panic("second addr")
     publish(second_listener, "{work}/second.txt")
     publish(forbidden_listener, "{work}/forbidden.txt")
     forbidden: task {
@@ -74,20 +74,20 @@ run: fn() {
             }
         }
     }
-    ^first: listener.accept() ?? panic("first accept")
+    ^first: listener.accept() !! panic("first accept")
     initial: request_head(first)
     assert(contains_bytes(initial, "authorization: bearer secret{PEER_CRLF}".bytes(), true))
     assert(contains_bytes(initial, "cookie: session=secret{PEER_CRLF}".bytes(), true))
     assert(!contains_bytes(initial, "proxy-authorization:".bytes(), true))
     assert(starts_casefold(initial, "get /start ".bytes()))
-    first.write_bytes("HTTP/1.1 302 Found{PEER_CRLF}Location: http://{second_addr}/next{PEER_CRLF}Content-Length: 0{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes()) ?? panic("response write")
+    first.write_bytes("HTTP/1.1 302 Found{PEER_CRLF}Location: http://{second_addr}/next{PEER_CRLF}Content-Length: 0{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes()) !! panic("response write")
     close(first)
-    ^second: second_listener.accept() ?? panic("second accept")
+    ^second: second_listener.accept() !! panic("second accept")
     redirected: request_head(second)
     assert(starts_casefold(redirected, "get /next ".bytes()))
     assert(!contains_bytes(redirected, "authorization:".bytes(), true))
     assert(!contains_bytes(redirected, "proxy-authorization:".bytes(), true))
     assert(!contains_bytes(redirected, "cookie:".bytes(), true))
-    second.write_bytes("HTTP/1.1 200 OK{PEER_CRLF}Content-Length: 2{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}ok".bytes()) ?? panic("response write")
-    assert(!(forbidden.join() ?? panic("forbidden join")))
+    second.write_bytes("HTTP/1.1 200 OK{PEER_CRLF}Content-Length: 2{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}ok".bytes()) !! panic("response write")
+    assert(!(forbidden.join() !! panic("forbidden join")))
 }

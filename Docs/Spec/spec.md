@@ -1751,7 +1751,7 @@ Opcode: enum {
     Store,
 }
 
-op: Opcode.from_int(17) ?? return
+op: Opcode.from_int(17) !! return
 print(op.to_int())
 ```
 
