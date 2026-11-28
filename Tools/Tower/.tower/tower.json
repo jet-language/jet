@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115558,
+    "rev": 115559,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -64083,7 +64083,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T18:45:49.293Z",
-      "updated": "2026-11-28T02:14:46.306Z",
+      "updated": "2026-11-28T16:45:09.990Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 3
     },
@@ -121985,56 +121985,77 @@
       "id": "D-STRING-ONE1",
       "cardId": "c0gtkt1o",
       "group": "library",
-      "title": "Build text with String",
+      "title": "Text is built in one String, grown in place with += and a proposed push; kept versions, failures and streaming follow one set of rules",
       "situation": "Programs often build text by appending pieces in a loop. Jet can already grow a String, but callers need clear append methods and a warning when retained copies make growth expensive. The owner chose one String type rather than a separate builder or a rename. We recommend that choice while preserving recoverable allocation failures; byte validation below is a separate proposal.",
-      "gist": "Should text construction use String itself or a separate builder?",
-      "lesson": "A builder is a separate object for assembling text. A unique String can already reuse spare capacity when it grows. Retaining earlier versions can still force copies. The owner chose String with append methods. Memory allocation errors remain recoverable; these methods must not become stopping twins of try methods.",
-      "explainer": "",
-      "story": "Mina prints three opening brackets and a closing bracket. She wants to reserve space and append without learning a second text type.",
-      "inWild": "let mut out = String::with_capacity(5);\nfor _ in 0..3 { out.push('['); }\nout.push_str(\"]\");\nprintln!(\"{out}\");",
-      "detail": "Owner scope: keep the name String, use it for construction, and provide push/push_byte alongside append assignment. The owner did not choose an ASCII-only byte API, an infallible allocation API, or a second try API. The byte rule below remains a proposal the owner may reject.\n\nSource baseline: `Compiler/JetRuntime/Source/Text.jet`, `rt_text_reserve_extra:331`, grows geometrically. `jet_rt_string_append:569` uses the owned append path; shared or static storage requires copying. `rt_text_concat:546` allocates a combined buffer. `jet_rt_string_reserve:775` reserves ADDITIONAL bytes, not an absolute target capacity. The no-retained-alias loop has reusable growth; retained snapshots can require repeated copies. These are code-path facts, not benchmark results.\n\n`Compiler/JetFoundation/Source/Registry/BuiltinMethods.jet:96-110` registers String.try_push and String.reserve, not the proposed push and push_byte pair. The compiled a0.0.46-dev seed executed the current example and printed `[[[]`. Both method-absence probes reported Jet.UnknownMethod. The seed predates today's propagation spelling, so successful unchecked allocation calls do not establish compliance with the ratified law.\n\n`Docs/Audits/2026-11-27-zero-magic-memory-trio-review.md`, section 2.2(3), recommends one String, identifies retained-growth cost, and requires a useful warning. Its old representation discussion must not be copied as current runtime truth. This ballot makes no representation-size or lifetime claim.\n\nThe ratified allocation-failure ruling (2026-11-11, outcome C) requires one recoverable operation by default, not infallible/try twins. The original draft's stopping push twin contradicted that ruling. Every reserving or growing String path must report AllocError unless failure is proved impossible. A caller may explicitly choose a stopping boundary. Proposed checked examples show the intended contract, not implemented method availability.\n\nResearch: https://doc.rust-lang.org/std/string/struct.String.html documents capacity reuse, UTF-8 invariants, push(char), and push_str(&str). The Rust example compiled and printed `[[[]`. Rust's default allocation policy is not evidence for Jet's policy.",
+      "gist": "Should programs build text by growing one String in place, with a separate builder type, or by joining pieces?",
+      "lesson": "Building text means appending pieces, often in a loop. Jet grows a String in place with `+=` today. Java and Go use a separate builder type; Python joins a list. The owner settled on one String. This ballot proposes its methods, failure rules, and fixes for slow kept versions.",
+      "explainer": "A String is UTF-8 text. `+=` appends to a changeable String in place, growing its buffer when needed. A builder is a separate type that only appends, then turns into a String at the end. A Writer is anything bytes can be written to: the screen, a file or a socket.",
+      "story": "Mina writes a report line by line: `^out: \"\"`, then `out += \"{name}: {score}\\n\"` in a loop. She also keeps each partial report in a history list for an undo view, and wants that loop to stay fast.\n\nIf the report is only printed, the same render code should write straight to the screen instead of building text at all.",
+      "inWild": "Rust grows `String` in place with `push_str`, and `String` implements `fmt::Write`.\nGo's `strings.Builder` and Java's `StringBuilder` are separate builder types.\nPython strings are immutable; `''.join(parts)` builds text from a list.",
+      "detail": "Receipts. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), probe st1 builds `[[[]` with `out.reserve(5)` and `out += \"[\"`, and `try_push(\"x\")!` appends. Probe st2: `push` and `push_byte` are UnknownMethod. Probe st4: `a + b` on text is Jet.OperatorTypeMismatch. Probe st3 keeps each version with `history.push(log.copy())` and prints 3 and 012; without `.copy()` it is Jet.MoveWithoutMarker.\n\nSettled by the owner. On 2026-11-27 the owner chose one String type, still named String, built in place, with no builder. Owed with it were a warning for quadratic growth and a streaming Writer. Everything else below is this ballot's proposal: the method names, the ASCII rule, appending at a shared end, and the Writer details.\n\nToday's runtime. A String value carries its own data pointer and length, plus the counted block it holds (Compiler/JetRuntime/Source/Text.jet:17-32). An append writes in place only when the value is the block's sole owner with spare room (Text.jet:702-722); otherwise it copies into a new buffer. So a loop that keeps `log.copy()` copies the whole text on every append.\n\nA, appending, proposed. `+=` stays the operator form; text is joined by interpolation, and `+` stays refused. `push(text)` is the method form, as on lists, and takes any text, so `out.push(\"é\")` appends two bytes. `push_byte(b)` appends one ASCII byte; a byte of 128 or more fails with the String unchanged, and a constant one is a compile error.\n\nFailures, ratified by D-ALLOC-FAIL1=C. Every allocating text form, including `+=`, `reserve`, `push` and interpolation, returns a recoverable AllocError through ordinary propagation, leaving the String unchanged. The mark an operator like `+=` carries follows that ruling's cutover for lists too; text adds no rule of its own. `try_push` merges into `push`.\n\nA, appending at a shared end, proposed. A heap block's length word becomes its committed end; bytes before it never change. A holder whose own length equals that end, with spare room, claims the new bytes by compare-and-swap on the word, then writes them. No other holder can see them: each reads only up to its own length, and a longer copy exists only after the append returns.\n\nLosers and growth. A holder that loses the swap, or is not at the end, copies its own bytes into a new buffer, as today. With no room, the appender moves to a new block twice as large, as sole owner; older holders keep the old block, so no live text moves. Along one chain of appends, total copying stays linear; a second chain grown from a kept copy copies whenever it loses. Self-append reads only below the end; slices and views always copy.\n\nThe cache. The block's cache word holds facts about its whole committed text, used only by a holder whose length equals the end (Text.jet:406-427). After a shared append, the appender swaps in a reserved value meaning no cache, and cache writers store only by compare-and-swap from empty. So a stale fact never lands later.\n\nThe cost. A block grown while shared stops caching, so `len()` on any of its holders, the growing text included, recounts the scalars each time. Code that needs a length in such a loop keeps a count instead, adding each piece's `len()` as it appends. The warning also flags `len()` inside a loop that keeps copies of a growing String.\n\nObligations. A claim happens only when room exists, so no allocation follows a claim. Goldens on O0, O1, O2 and web, plus a threaded stress test, cover kept-version content, two holders appending at one end and appends racing reads. They also cover growth with kept versions, the no-cache value, self-append and allocation failure. Until these pass, kept versions cost what they cost today.\n\nThe warning, owed. It flags a loop that grows both a kept copy and its original, and a loop that rebuilds text around itself, such as `s = \"{piece}{s}\"`. Until the obligations pass, it also flags any loop that keeps copies of a growing String. Its fixes are for review: a list join, a Writer, or the history below.\n\nHistory without copies, today. Keep one log plus each version's end, adding each piece's byte count, and cut a version with `byte_slice` when needed. Probe st5 grows `log` by `\"{i}é\"` three times, and `log.byte_slice(0..<ends[1])` prints `0é1é`. A slice over 23 bytes shares the log's bytes; a shorter one is copied inline (Text.jet:516-527). It works under every option.\n\nString as a Writer, proposed. String implements the ratified Writer trait as a text sink. `write_bytes` appends only whole, valid UTF-8; a character split across two calls fails at the first, with the String unchanged. Invalid bytes give `IOError.InvalidInput` and a refused allocation `IOError.ResourceLimit`, both with static context text, so reporting allocates nothing. `flush` does nothing. Byte encoders write into `[U8]` and convert once.\n\nB adds `StringBuilder.new()`, appends, and `finish()`, which moves the buffer into a String. A kept version is `b.to_string()`, which shares the built prefix as Go's `String()` does, using A's shared-end rule. B shares A's failures and Writer, so it differs only by type: a function taking String needs `to_string()` at each boundary, and the owner rejected the second type.\n\nC keeps String immutable. Text known at once is one interpolation or a stream, with no list. Incremental text collects pieces and joins once. Each of Mina's kept versions is a new string, quadratic as in Python, and the end-and-slice history applies here too. C drops the in-place `+=` that works today.\n\nSources. Rust String: https://doc.rust-lang.org/std/string/struct.String.html. Go strings.Builder: https://pkg.go.dev/strings#Builder. Java StringBuilder: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/StringBuilder.html. Python str.join: https://docs.python.org/3/library/stdtypes.html#str.join.",
       "options": [
         {
           "key": "A",
-          "name": "One String",
-          "detail": "Keep String as the sole general text value and construction value. Add push(String) and push_byte with the same owned append machinery as +=. These are string and byte entry points to one append meaning, not alternate allocation policies. Growing and reserving preserve recoverable AllocError. Remove obsolete try/stopping twins in a clean cutover rather than exposing both forever.",
-          "technical": "The draft proposes an ASCII-only push_byte: accept byte values below 128, return a typed invalid-byte error otherwise, and leave the string unchanged on failure. This is NOT the owner's settled choice. A single arbitrary byte cannot always preserve valid UTF-8. Encoding a byte's numeric value as Unicode, accepting validated sequences, or omitting this method are alternatives the owner can choose separately.\n\nCover 0, 127, 128, 255, multibyte text, self-append, aliases, empty input, overflow, and allocation failure without partial mutation. `reserve(n)` keeps its existing additional-byte meaning. Preserve one checked append implementation for += and methods; decide its expression-level propagation consistently with the allocation cutover, not by silently stopping.\n\nImplement the audit's retained-growing-alias warning, including a useful Writer suggestion for streaming output. Diagnose the retained snapshot pattern, not every append loop. Document that reservation cannot remove sharing copies. Migrate registry, lowering, Core callers, docs, and tests together.",
-          "code": "// Proposed checked methods; ASCII restriction is not settled.\n^out: \"\"\nout.reserve(5)!\nloop _ in 0..<3 -> out.push_byte(91)!\nout.push(\"]\")!\nprint(out)"
+          "name": "One String, grown in place",
+          "detail": "Build text in a changeable String with `+=`, and the proposed `push` and ASCII-only `push_byte`. Proposed: a holder at the end of a shared block appends in place, String is a text Writer, and a warning flags quadratic loops.",
+          "technical": "Merge `try_push` into `push`; add `push_byte`; committed-end compare-and-swap; a no-cache value after shared growth; Writer impl; the warning. Goldens on every tier plus a threaded stress test.",
+          "code": "^out: \"\"\nloop p in players -> out += \"{p.name}: {p.score}\\n\"\nout.push(\"é\")       // proposed\nout.push_byte(10)   // proposed: ASCII only\nprint(out)"
         },
         {
           "key": "B",
-          "name": "Separate builder",
-          "detail": "Use a dedicated mutable construction type, then move its buffer into String at finish. Finishing need not copy. A restricted builder can prevent snapshots of unfinished text and make retained-growth costs harder to trigger. This is a stronger alternative than mere naming familiarity, but adds another type and conversion boundary.",
-          "technical": "A builder still needs recoverable allocation and UTF-8 rules. Share low-level storage code rather than maintaining competing growth algorithms. Restrict intermediate snapshots if avoiding shared-growth copies is its promised advantage. The separate type needs an explicit exception to the one-mechanism design rule; it should not win just by having nicer method names.",
-          "code": "// Proposed alternative API, not existing Jet.\n^out: StringBuilder.new()!\nout.reserve(5)!\nloop _ in 0..<3 -> out.push_byte(91)!\nout.push(\"]\")!\nprint(out.finish())"
+          "name": "A separate builder",
+          "detail": "A `StringBuilder` appends, then `finish()` moves its buffer into a String. A kept version is `b.to_string()`, sharing the built prefix as Go does. Same failure, Writer and shared-end rules as A.",
+          "technical": "New builder type sharing String's growth code; finish moves the buffer; to_string shares the prefix by A's shared-end rule.",
+          "code": "^b: StringBuilder.new()   // proposed\nloop p in players -> b.push(\"{p.name}\\n\")\nout: b.finish()"
+        },
+        {
+          "key": "C",
+          "name": "Immutable text, joined",
+          "detail": "String stays immutable. Text known at once is one interpolation or a stream; incremental text collects pieces and joins once.",
+          "technical": "Retire `+=` on text and `try_push`; `join` stays.",
+          "code": "^parts: [String]{}\nloop p in players -> parts.push(\"{p.name}\\n\")\nout: parts.join(\"\")"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "String handles construction directly; push accepts a Unicode character, not a byte.",
-          "code": "let mut out = String::with_capacity(5);\nfor _ in 0..3 { out.push('['); }\nout.push_str(\"]\");\nprintln!(\"{out}\");"
+          "note": "String grows in place and implements fmt::Write, so formatting code can target it. https://doc.rust-lang.org/std/string/struct.String.html",
+          "code": "let mut out = String::new();\nfor p in &players { out.push_str(&p.name); }\nwrite!(out, \"end\")?;"
+        },
+        {
+          "lang": "Go",
+          "note": "strings.Builder is a separate type with a final String call. https://pkg.go.dev/strings#Builder",
+          "code": "var b strings.Builder\nfor _, p := range players { b.WriteString(p.Name) }\nout := b.String()"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "String already has reusable growth machinery; expose it without another construction type.",
+        "why": "The owner settled on one String. A keeps today's `+=`, gives one failure rule with lists, can make kept versions linear, and lets render code stream through Writer.",
         "gains": [
-          "One text type for building and passing strings."
+          "One text type for building and passing text.",
+          "Kept versions can append without copying."
         ],
         "losses": [
           {
-            "loss": "Retaining earlier strings can cause repeated copying.",
-            "mitigation": "Warn about retained growth and offer a Writer when output need not stay in memory."
+            "loss": "Growth not at the end, like prepending, stays quadratic.",
+            "mitigation": "The warning flags those loops and offers a list join or a Writer."
+          },
+          {
+            "loss": "After shared growth, `len()` recounts the text each time.",
+            "mitigation": "Keep a count by adding each piece's `len()`; the warning flags `len()` in such loops."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "Its stronger construction boundary helps some code, but adds a second type for ordinary text loops."
+            "reason": "B splits text into a second type the owner rejected, adding `to_string()` at every boundary."
+          },
+          {
+            "key": "C",
+            "reason": "C drops today's in-place `+=`, so incremental text needs a list and kept versions copy."
           }
         ],
-        "tradeoff": "Keep one type, without promising cheap growth when earlier versions remain live."
+        "tradeoff": "One text type, with proposed fast kept versions and warnings where growth cannot be linear."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -122043,76 +122064,98 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should text construction use String itself or a separate builder?",
-        "lesson": "A builder is a separate object for assembling text. A unique String can already reuse spare capacity when it grows. Retaining earlier versions can still force copies. The owner chose String with append methods. Memory allocation errors remain recoverable; these methods must not become stopping twins of try methods.",
+        "gist": "Should programs build text by growing one String in place, with a separate builder type, or by joining pieces?",
+        "lesson": "Building text means appending pieces, often in a loop. Jet grows a String in place with `+=` today. The owner settled on one String; its new methods, kept-version speedup and Writer support are proposals here.",
         "trio": {
           "current": {
-            "note": "This executable-baseline loop prints [[[]; it does not prove compliance with the allocation ruling.",
-            "code": "^out: \"\"\nout.reserve(5)\nloop _ in 0..<3 -> out += \"[\"\nout += \"]\"\nprint(out)"
+            "note": "Today `+=` grows a String in place.",
+            "code": "^out: \"\"\nloop _ in 0..<3 -> out += \"[\"\nprint(out)"
           },
           "wild": {
-            "lang": "Rust",
-            "note": "Rust grows its String directly; push takes a character, not an arbitrary byte.",
-            "code": "let mut out = String::with_capacity(5);\nfor _ in 0..3 { out.push('['); }\nout.push_str(\"]\");\nprintln!(\"{out}\");"
+            "lang": "Go",
+            "note": "Go builds text with a separate builder type.",
+            "code": "var b strings.Builder\nb.WriteString(\"[\")\nout := b.String()"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "One String",
-            "gist": "Add append methods to the existing String type.",
+            "name": "One String, grown in place",
+            "gist": "`+=` plus proposed `push`; String is a Writer.",
             "gains": [
-              "No separate builder or finish step.",
-              "Unique growth can reuse the existing buffer."
+              "One text type.",
+              "Kept versions can stay linear."
             ],
             "losses": [
-              "Retained versions can still make repeated growth expensive."
+              "Prepend loops stay quadratic, with a warning."
             ],
             "proposed": {
-              "code": "// Proposed checked methods; byte rule is separately rejectable.\n^out: \"\"\nout.reserve(5)!\nloop _ in 0..<3 -> out.push_byte(91)!\nout.push(\"]\")!\nprint(out)"
+              "code": "^out: \"\"\nloop p in players -> out += \"{p.name}\\n\"\nout.push(\"é\")   // proposed"
             }
           },
           {
             "key": "B",
-            "name": "Separate builder",
-            "gist": "Use a dedicated construction type and finish into String.",
+            "name": "A separate builder",
+            "gist": "Append to a builder, then `finish()` into a String.",
             "gains": [
-              "A construction-only type can prevent retaining intermediate strings."
+              "Builder and finished text are distinct."
             ],
             "losses": [
-              "Users learn a second text type and a finish step."
+              "A second type; `to_string()` at boundaries."
             ],
             "proposed": {
-              "code": "// Proposed alternative API, not existing Jet.\n^out: StringBuilder.new()!\nout.reserve(5)!\nloop _ in 0..<3 -> out.push_byte(91)!\nout.push(\"]\")!\nprint(out.finish())"
+              "code": "^b: StringBuilder.new()   // proposed\nb.push(\"[\")\nout: b.finish()"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Immutable text, joined",
+            "gist": "Interpolate, stream, or collect pieces and `join`.",
+            "gains": [
+              "No in-place text writes."
+            ],
+            "losses": [
+              "No `+=`; kept versions copy."
+            ],
+            "proposed": {
+              "code": "out: parts.join(\"\")"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "String already has reusable growth machinery; expose it without another construction type.",
+          "why": "The owner settled on one String. A keeps today's `+=`, can make kept versions linear, and streams through Writer.",
           "gains": [
-            "One text type for building and passing strings."
+            "One text type, one failure rule."
           ],
           "losses": [
             {
-              "loss": "Retaining earlier strings can cause repeated copying.",
-              "mitigation": "Warn about retained growth and offer a Writer when output need not stay in memory."
+              "loss": "Prepend loops stay quadratic.",
+              "mitigation": "A warning offers a list join or a Writer."
+            },
+            {
+              "loss": "After shared growth, `len()` recounts.",
+              "mitigation": "Add up each piece's `len()`; a warning flags it."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Its stronger construction boundary helps some code, but adds a second type for ordinary text loops."
+              "reason": "B adds a second text type."
+            },
+            {
+              "key": "C",
+              "reason": "C drops `+=`; kept versions copy."
             }
           ],
-          "tradeoff": "Keep one type, without promising cheap growth when earlier versions remain live."
+          "tradeoff": "One text type; warnings where growth can't be linear.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Zero-magic memory trio review",
           "path": "Docs/Audits/2026-11-27-zero-magic-memory-trio-review.md",
-          "note": "Section 2.2(3): unique growth, retained snapshots, and owed warning."
+          "note": "Section 2.2(3): unique growth, kept snapshots, and the owed warning."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -134060,6 +134103,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T16:45:09.990Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-STRING-ONE1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T16:39:49.103Z",
       "by": "Orchestrator",
