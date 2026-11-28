@@ -313,9 +313,170 @@ text_test_byte_slice: fn() {
     jet_rt_handle_drop_jet_range(whole)
 }
 
+// `count` copies of the ASCII byte `byte`, a fresh heap text.
+text_test_run: fn(count: I64, byte: I64) -> I64 {
+    value: jet_rt_string_builder_new()
+    ^at: I64{0}
+    loop at < count {
+        rt_text_push_scalar(value, byte)
+        at += I64{1}
+    }
+    value
+}
+
+text_test_snapshot: fn(snapshot: I64) {
+    ^width: I64{32}
+    ^at: I64{0}
+    loop at < (I64{8}) {
+        rt_text_store(snapshot + at * I64{8}, text_test_live(width))
+        width *= I64{2}
+        at += I64{1}
+    }
+}
+
+text_test_unchanged: fn(snapshot: I64) -> Bool {
+    ^width: I64{32}
+    ^at: I64{0}
+    loop at < (I64{8}) {
+        if (text_test_live(width) != rt_text_word(snapshot + at * I64{8})) { return false }
+        width *= I64{2}
+        at += I64{1}
+    }
+    true
+}
+
+// Layout A values (audit §10.6) beside the handles: each settle form, holds
+// and lends, clones, the `_into` twins and value columns, both readers on
+// every form, and no block left behind.
+text_test_values: fn() {
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{96}, I64{8})
+    first: cells
+    second: cells + I64{24}
+    third: cells + I64{48}
+    fourth: cells + I64{72}
+    // Inline: a short heap text's bytes move into the value; its block goes.
+    abc: text_test_word(I64{6513249}, I64{3})
+    jet_rt_string_into(first, abc)
+    text_test_require(rt_text_is_value(first) && rt_text_tag_inline(rt_text_tag(first)))
+    text_test_require(rt_text_data(first) == first && rt_text_len(first) == I64{3} && rt_text_byte(first + I64{2}) == I64{99})
+    // Byte 23 is the tag: 0xC0 | length.
+    text_test_require(rt_text_byte(first + I64{23}) == I64{195} && rt_text_cache_home(first, I64{3}) == I64{0})
+    jet_rt_string_clone_into(second, first)
+    text_test_require(rt_text_word(second) == rt_text_word(first) && rt_text_tag(second) == rt_text_tag(first) && jet_rt_string_eq(second, first))
+    held: jet_rt_string_hold(first)
+    text_test_require(!rt_text_is_value(held) && rt_text_tag(held) > I64{0} && jet_rt_string_eq(held, first))
+    jet_rt_string_drop(held)
+    jet_rt_string_drop(second)
+    // The twins: concat and append join short texts inline, in place.
+    jet_rt_string_concat_into(second, first, first)
+    text_test_require(rt_text_tag_inline(rt_text_tag(second)) && rt_text_len(second) == I64{6} && rt_text_byte(second + I64{3}) == I64{97})
+    text_test_require(jet_rt_string_append_into(second, second, first))
+    text_test_require(rt_text_tag_inline(rt_text_tag(second)) && rt_text_len(second) == I64{9} && rt_text_byte(second + I64{8}) == I64{99})
+    jet_rt_i64_to_string_into(third, I64{-1234567890123})
+    text_test_require(rt_text_tag_inline(rt_text_tag(third)) && rt_text_len(third) == I64{14} && rt_text_byte(third) == I64{45} && rt_text_byte(third + I64{13}) == I64{51})
+    // Owned: a long text's value holds its handle, which it lends whole.
+    long: text_test_run(I64{40}, I64{97})
+    data: rt_text_data(long)
+    jet_rt_string_into(first, long)
+    text_test_require(rt_text_is_value(first) && rt_text_tag(first) == (RT_TEXT_VALUE_OWNED | long))
+    text_test_require(rt_text_data(first) == data && rt_text_len(first) == I64{40} && rt_text_cache_home(first, I64{40}) == long + I64{24})
+    lent: rt_text_lend(first)
+    text_test_require(lent.handle == long && !lent.boxed)
+    held_long: jet_rt_string_hold(first)
+    text_test_require(held_long == long)
+    jet_rt_string_drop(held_long)
+    // A window holds the root and makes no block (once the program has used
+    // a user allocator it copies its bytes instead); a short one is inline.
+    shared: !alloc_user_used()
+    rt_text_slice_into(second, first, I64{2}, I64{30})
+    text_test_require(rt_text_tag_owned(rt_text_tag(second)) && rt_text_len(second) == I64{28} && rt_text_byte(rt_text_data(second)) == I64{97})
+    if shared {
+        text_test_require(rt_text_tag(second) == (RT_TEXT_VALUE_OWNED | long) && rt_text_data(second) == data + I64{2})
+        text_test_require(rt_text_cache_home(second, I64{28}) == I64{0})
+        boxed: rt_text_lend(second)
+        text_test_require(boxed.boxed && boxed.handle != long && rt_text_len(boxed.handle) == I64{28})
+        jet_rt_string_drop(boxed.handle)
+    }
+    jet_rt_string_clone_into(fourth, second)
+    text_test_require(rt_text_tag(fourth) == rt_text_tag(second))
+    jet_rt_string_drop(fourth)
+    jet_rt_string_drop(second)
+    rt_text_slice_into(second, first, I64{1}, I64{4})
+    text_test_require(rt_text_tag_inline(rt_text_tag(second)) && rt_text_len(second) == I64{3} && rt_text_byte(second) == I64{97})
+    // An owned place appends in its owner's buffer.
+    text_test_require(jet_rt_string_append_into(first, first, third))
+    text_test_require(rt_text_len(first) == I64{54} && rt_text_byte(rt_text_data(first) + I64{40}) == I64{45} && rt_text_tag_owned(rt_text_tag(first)))
+    // A frame view settles as a view of its root; its clone holds the root.
+    frame: jet_rt_alloc(I64{40}, I64{8})
+    view: jet_rt_text_trim_frame(rt_text_owner(rt_text_tag(first)), frame)
+    jet_rt_string_into(second, view)
+    text_test_require(rt_text_tag(second) == (RT_TEXT_VALUE_VIEW | rt_text_owner(rt_text_tag(first))) && rt_text_len(second) == I64{54})
+    jet_rt_string_clone_into(fourth, second)
+    text_test_require(rt_text_tag(fourth) == (RT_TEXT_VALUE_OWNED | rt_text_owner(rt_text_tag(first))))
+    jet_rt_string_drop(fourth)
+    jet_rt_string_drop(second)
+    jet_rt_text_trim_frame_into(second, first)
+    text_test_require(rt_text_tag(second) == (RT_TEXT_VALUE_VIEW | rt_text_owner(rt_text_tag(first))) && jet_rt_string_eq(second, first))
+    jet_rt_free(frame, I64{40}, I64{8})
+    // A static handle settles as a view of owner 0, its own clone.
+    raw: jet_rt_alloc(I64{30}, I64{1})
+    ^at: I64{0}
+    loop at < (I64{30}) {
+        rt_text_put(raw + at, I64{98})
+        at += I64{1}
+    }
+    fixed: jet_rt_alloc(I64{24}, I64{8})
+    rt_text_store(fixed, raw)
+    rt_text_store(fixed + I64{8}, I64{30})
+    rt_text_store(fixed + I64{16}, I64{0})
+    jet_rt_string_into(second, fixed)
+    text_test_require(rt_text_tag(second) == RT_TEXT_VALUE_VIEW && rt_text_data(second) == raw && rt_text_len(second) == I64{30})
+    jet_rt_string_clone_into(fourth, second)
+    text_test_require(rt_text_tag(fourth) == RT_TEXT_VALUE_VIEW && rt_text_data(fourth) == raw)
+    jet_rt_string_drop(fourth)
+    jet_rt_string_drop(second)
+    // A column of 24-byte values: lines, and a split iterator's items.
+    lines: jet_rt_string_builder_new()
+    jet_rt_string_into(fourth, text_test_word(I64{6513249}, I64{3}))
+    jet_rt_string_builder_push(lines, fourth)
+    rt_text_push_scalar(lines, I64{10})
+    jet_rt_string_builder_push(lines, first)
+    slot: jet_rt_alloc(I64{8}, I64{8})
+    text_test_require(jet_string_lines_strided(lines, slot, I64{24}) == I64{2})
+    column: rt_text_word(slot)
+    text_test_require(rt_text_tag_inline(rt_text_tag(column)) && jet_rt_string_eq(column, fourth))
+    text_test_require(rt_text_tag_owned(rt_text_tag(column + I64{24})) && jet_rt_string_eq(column + I64{24}, first))
+    jet_rt_string_drop(column)
+    jet_rt_string_drop(column + I64{24})
+    jet_rt_free(column, I64{48}, I64{8})
+    jet_rt_free(slot, I64{8}, I64{8})
+    newline: text_test_word(I64{10}, I64{1})
+    state: text_iter_state(lines, newline, I64{24})
+    text_test_require(text_iter_pull(state, second) && jet_rt_string_eq(second, fourth))
+    jet_rt_string_drop(second)
+    text_test_require(text_iter_pull(state, second) && jet_rt_string_eq(second, first) && rt_text_tag_owned(rt_text_tag(second)))
+    jet_rt_string_drop(second)
+    text_test_require(!text_iter_pull(state, second))
+    text_iter_drop(state)
+    jet_rt_string_drop(newline)
+    jet_rt_string_drop(lines)
+    jet_rt_string_drop(fourth)
+    jet_rt_string_drop(fixed)
+    jet_rt_free(fixed, I64{24}, I64{8})
+    jet_rt_free(raw, I64{30}, I64{1})
+    jet_rt_string_drop(third)
+    jet_rt_string_drop(first)
+    jet_rt_free(cells, I64{96}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
 text_tests: fn() {
     jet_rt_alloc_init()
     text_test_concat()
+    text_test_values()
     text_test_search()
     text_test_routes()
     text_test_byte_slice()
@@ -395,7 +556,7 @@ text_tests: fn() {
     text_test_require(rt_text_decode(rt_text_data(lossy) + I64{4}) == I64{65533})
     jet_rt_free(raw, I64{5}, I64{1})
     // Empty delimiter: leading empty, each scalar, trailing empty, then None.
-    state: text_iter_state(sliced, empty)
+    state: text_iter_state(sliced, empty, I64{8})
     text_test_piece(state, empty)
     scalar: jet_rt_string_builder_new()
     rt_text_push_scalar(scalar, I64{233})
@@ -408,7 +569,7 @@ text_tests: fn() {
     text_test_require(text_test_done(state) && text_test_done(state))
     text_iter_drop(state)
     // Nonempty delimiter: trailing empty is preserved and source is cloned.
-    state2: text_iter_state(word, suffix)
+    state2: text_iter_state(word, suffix, I64{8})
     jet_rt_string_drop(word)
     text_test_piece(state2, before)
     text_test_piece(state2, empty)

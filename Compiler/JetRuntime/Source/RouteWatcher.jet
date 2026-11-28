@@ -428,7 +428,10 @@ watch_poll_port: fn(state: I64, events: I64) {
 }
 
 // WatchHandle.poll: an inactive watch answers no events.
-#Export(c) jet_watcher_poll: fn(state: I64, out_data: I64) -> I64 {
+#Export(c) jet_watcher_poll: fn(state: I64, out_data: I64) -> I64 { jet_watcher_poll_strided(state, out_data, I64{8}) }
+
+// The events' column has `stride`-byte elements (Text.jet rt_text_slot_put).
+#Export(c) jet_watcher_poll_strided: fn(state: I64, out_data: I64, stride: I64) -> I64 {
     events: jet_rt_alloc(I64{24}, I64{8})
     thread_zero(events, I64{24})
     if (jet_scheduler_native_propagate() == I64{0} && sync_load(wrapping(state + I64{48})) != I64{0}) {
@@ -438,9 +441,11 @@ watch_poll_port: fn(state: I64, events: I64) {
         } else { watch_poll_port(state, events) }
     }
     length: trap_word(events)
-    data_value: coll_i64_output(length, out_data)
-    if (length != I64{0}) {
-        coll_copy(trap_word(wrapping(events + I64{16})), data_value, length * I64{8})
+    data_value: coll_text_output(length, out_data, stride)
+    ^at: I64{0}
+    loop at < length {
+        rt_text_slot_put(wrapping(data_value + at * stride), trap_word(wrapping(trap_word(wrapping(events + I64{16})) + at * I64{8})), stride)
+        at += I64{1}
     }
     capacity: trap_word(wrapping(events + I64{8}))
     if (capacity != I64{0}) {

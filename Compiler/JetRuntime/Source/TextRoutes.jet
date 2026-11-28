@@ -30,9 +30,20 @@
 
 // `s.capacity()`: the bytes `s` holds before it must grow; a static text,
 // a slice or a frame view (no buffer of its own to grow) answers its length.
+// An owned value covering its owner's whole text answers the owner's room,
+// and inline bytes RT_TEXT_VALUE_INLINE_MAX.
 #Export(c) jet_string_capacity: fn(value: I64) -> I64 {
-    cap: rt_text_word(wrapping(value + I64{16}))
-    jet_int_owned_from_i64(if (cap > I64{0}) -> cap else -> rt_text_len(value))
+    tag: rt_text_tag(value)
+    len: rt_text_len(value)
+    owner: if rt_text_tag_owned(tag) -> rt_text_owner(tag) else -> I64{0}
+    whole: owner != I64{0} && rt_text_data(owner) == rt_text_data(value) && rt_text_len(owner) == len
+    cap: if {
+        (tag > I64{0}) -> tag
+        whole && rt_text_tag(owner) > I64{0} -> rt_text_tag(owner)
+        rt_text_tag_inline(tag) -> RT_TEXT_VALUE_INLINE_MAX
+        else -> len
+    }
+    jet_int_owned_from_i64(cap)
 }
 
 // `s.compare(other)`: -1, 0 or 1 by lexicographic UTF-8 byte order, read in
@@ -108,7 +119,11 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
     count
 }
 
-#Export(c) jet_string_lines: fn(value: I64, output: I64) -> I64 {
+#Export(c) jet_string_lines: fn(value: I64, output: I64) -> I64 { jet_string_lines_strided(value, output, I64{8}) }
+
+// The column's elements are `stride` bytes apart: 8, a handle word each, or
+// 24, a value each (rt_text_slot_slice).
+#Export(c) jet_string_lines_strided: fn(value: I64, output: I64, stride: I64) -> I64 {
     // LF terminates, one preceding CR is removed; a trailing LF has no extra
     // empty line. A bare final CR is ordinary text.
     bytes: rt_text_data(value)
@@ -122,11 +137,11 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
     if (length != I64{0} && rt_text_byte(wrapping(wrapping(bytes + length) - I64{1})) != I64{10}) {
         count += I64{1}
     }
-    if (count > I64{1152921504606846975}) {
+    if (count > I64{9223372036854775807} /% stride) {
         rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    words: if (count == I64{0}) -> I64{0} else -> jet_rt_alloc(count * I64{8}, I64{8})
+    words: if (count == I64{0}) -> I64{0} else -> jet_rt_alloc(count * stride, I64{8})
     rt_text_store(output, words)
     ^start: I64{0}
     ^index: I64{0}
@@ -134,14 +149,14 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
     loop at < length {
         if (rt_text_byte(wrapping(bytes + at)) == I64{10}) {
             end: if (at > start && rt_text_byte(wrapping(wrapping(bytes + at) - I64{1})) == I64{13}) -> at - I64{1} else -> at
-            rt_text_store(wrapping(words + index * I64{8}), rt_text_slice(value, start, end))
+            rt_text_slot_slice(wrapping(words + index * stride), value, start, end, stride)
             index += I64{1}
             start = at + I64{1}
         }
         at += I64{1}
     }
     if (start < length) {
-        rt_text_store(wrapping(words + index * I64{8}), rt_text_slice(value, start, length))
+        rt_text_slot_slice(wrapping(words + index * stride), value, start, length, stride)
     }
     count
 }
@@ -150,7 +165,10 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
 // is empty, so blank text has none. An ASCII byte is tested in place (space
 // and bytes 9 through 13 are its White_Space); only a multi-byte scalar is
 // decoded and looked up.
-#Export(c) jet_string_words: fn(value: I64, output: I64) -> I64 {
+#Export(c) jet_string_words: fn(value: I64, output: I64) -> I64 { jet_string_words_strided(value, output, I64{8}) }
+
+// jet_string_words with a column of `stride`-byte elements (jet_string_lines_strided).
+#Export(c) jet_string_words_strided: fn(value: I64, output: I64, stride: I64) -> I64 {
     bytes: rt_text_data(value)
     length: rt_text_len(value)
     ^count: I64{0}
@@ -165,11 +183,11 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
         width: if ascii -> I64{1} else -> rt_text_width(wrapping(bytes + at))
         at += width
     }
-    if (count > I64{1152921504606846975}) {
+    if (count > I64{9223372036854775807} /% stride) {
         rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    words: if (count == I64{0}) -> I64{0} else -> jet_rt_alloc(count * I64{8}, I64{8})
+    words: if (count == I64{0}) -> I64{0} else -> jet_rt_alloc(count * stride, I64{8})
     rt_text_store(output, words)
     ^start: I64{-1}
     ^index: I64{0}
@@ -179,7 +197,7 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
         ascii: lead < I64{128}
         space: if ascii -> lead == I64{32} || (lead >= I64{9} && lead <= I64{13}) else -> unicode_is_white_space(rt_text_decode(wrapping(bytes + at)))
         if (space && start >= I64{0}) {
-            rt_text_store(wrapping(words + index * I64{8}), rt_text_slice(value, start, at))
+            rt_text_slot_slice(wrapping(words + index * stride), value, start, at, stride)
             index += I64{1}
             start = I64{-1}
         }
@@ -188,7 +206,7 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
         at += width
     }
     if (start >= I64{0}) {
-        rt_text_store(wrapping(words + index * I64{8}), rt_text_slice(value, start, length))
+        rt_text_slot_slice(wrapping(words + index * stride), value, start, length, stride)
     }
     count
 }
@@ -304,5 +322,67 @@ rt_text_ascii: fn(value: I64, upper: Bool) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     last: jet_int_owned_to_i64(end)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    rt_text_slice_range(value, first, last, U8{1}, I64{0}, I64{0}, I64{0}, true)
+    rt_text_slice_range(value, first, last, U8{1}, I64{0}, I64{0}, I64{0}, true, I64{0})
+}
+
+// Layout A twins (Text.jet "Layout A entries"): the result is the value at `out`.
+#Export(c) jet_string_copy_into: fn(out: I64, value: I64) { jet_rt_string_clone_into(out, value) }
+
+#Export(c) jet_string_byte_slice_into: fn(out: I64, value: I64, range: I64) {
+    len: rt_text_len(value)
+    ^start: scalar_reflect_word(wrapping(range + SCALAR_RANGE_START))
+    ^end: scalar_reflect_word(wrapping(range + SCALAR_RANGE_END))
+    if (start < I64{0}) { start = I64{0} }
+    if (end >= len) { end = len } else if !scalar_range_exclusive(range) { end += I64{1} }
+    if (start >= end) {
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    data_value: rt_text_data(value)
+    starts_scalar: (rt_text_byte(wrapping(data_value + start)) & I64{192}) != I64{128}
+    ends_scalar: end == len || (rt_text_byte(wrapping(data_value + end)) & I64{192}) != I64{128}
+    if (starts_scalar && ends_scalar) {
+        rt_text_slice_into(out, value, start, end)
+        return
+    }
+    rt_text_settle(out, rt_text_lossy(wrapping(data_value + start), end - start))
+}
+
+#Export(c) jet_string_repeat_into: fn(out: I64, value: I64, count: I64) { rt_text_settle(out, jet_string_repeat(value, count)) }
+
+#Export(c) jet_string_replace_into: fn(out: I64, value: I64, from: I64, to: I64) { rt_text_settle(out, jet_string_replace(value, from, to)) }
+
+#Export(c) jet_text_ascii_lower_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_text_ascii(value, false)) }
+
+#Export(c) jet_text_ascii_upper_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_text_ascii(value, true)) }
+
+// A stop leaves the empty text at `out` (rt_text_slice_range).
+#Export(c) jet_string_slice_into: fn(out: I64, value: I64, start: I64, end: I64, file: I64, line: I64) {
+    native_line: jet_int_owned_to_i64(line)
+    ^ok: jet_scheduler_native_propagate() == I64{0}
+    if (ok && (native_line < I64{0} || native_line > I64{4294967295})) {
+        trap_native_index_range_stop()
+        ok = false
+    }
+    first: if ok -> jet_int_owned_to_i64(start) else -> I64{0}
+    if ok { ok = jet_scheduler_native_propagate() == I64{0} }
+    last: if ok -> jet_int_owned_to_i64(end) else -> I64{0}
+    if ok { ok = jet_scheduler_native_propagate() == I64{0} }
+    if !ok {
+        rt_text_settle(out, I64{0})
+        return
+    }
+    _: rt_text_slice_range(value, first, last, U8{1}, rt_text_data(file), rt_text_len(file), native_line, false, out)
+}
+
+#Export(c) jet_string_slice_builtin_into: fn(out: I64, value: I64, start: I64, end: I64) {
+    first: jet_int_owned_to_i64(start)
+    ^ok: jet_scheduler_native_propagate() == I64{0}
+    last: if ok -> jet_int_owned_to_i64(end) else -> I64{0}
+    if ok { ok = jet_scheduler_native_propagate() == I64{0} }
+    if !ok {
+        rt_text_settle(out, I64{0})
+        return
+    }
+    _: rt_text_slice_range(value, first, last, U8{1}, I64{0}, I64{0}, I64{0}, true, out)
 }

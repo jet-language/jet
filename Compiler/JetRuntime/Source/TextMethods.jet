@@ -43,6 +43,17 @@ text_scalar_start: fn(data_value: I64, floor: I64, end: I64) -> I64 {
 // jet_unicode_trim_start/_end (and str.trim_start/_end, whose
 // char.is_whitespace is the same White_Space property).
 text_trim_side: fn(value: I64, leading: Bool, trailing: Bool) -> I64 {
+    bounds: text_trim_bounds(value, leading, trailing)
+    rt_text_slice(value, bounds.start, bounds.end)
+}
+
+// text_trim_side's result as the value at `out` (rt_text_slice_into).
+text_trim_side_into: fn(out: I64, value: I64, leading: Bool, trailing: Bool) {
+    bounds: text_trim_bounds(value, leading, trailing)
+    rt_text_slice_into(out, value, bounds.start, bounds.end)
+}
+
+text_trim_bounds: fn(value: I64, leading: Bool, trailing: Bool) -> RtTextBounds {
     data_value: rt_text_data(value)
     ^start: I64{0}
     ^end: rt_text_len(value)
@@ -59,7 +70,7 @@ text_trim_side: fn(value: I64, leading: Bool, trailing: Bool) -> I64 {
             end = at
         }
     }
-    rt_text_slice(value, start, end)
+    RtTextBounds{start: start, end: end}
 }
 
 #Export(c) jet_text_trim_start: fn(value: I64) -> I64 { text_trim_side(value, true, false) }
@@ -396,3 +407,89 @@ text_cased_all: fn(value: I64, lower: Bool) -> Bool {
     }
     result
 }
+
+// Layout A twins (Text.jet "Layout A entries"): the result is the value at
+// `out`; a cut is a slice of `value` (rt_text_slice_into), so a short one
+// is inline and a long one shares `value`'s root.
+#Export(c) jet_text_trim_start_into: fn(out: I64, value: I64) { text_trim_side_into(out, value, true, false) }
+
+#Export(c) jet_text_trim_end_into: fn(out: I64, value: I64) { text_trim_side_into(out, value, false, true) }
+
+#Export(c) jet_text_parse_lstrip_into: fn(out: I64, value: I64) { text_trim_side_into(out, value, true, false) }
+
+#Export(c) jet_text_parse_rstrip_into: fn(out: I64, value: I64) { text_trim_side_into(out, value, false, true) }
+
+#Export(c) jet_text_parse_strip_into: fn(out: I64, value: I64) {
+    start: rt_text_trim_start(value)
+    rt_text_slice_into(out, value, start, rt_text_trim_end(value, start))
+}
+
+#Export(c) jet_text_remove_prefix_into: fn(out: I64, value: I64, prefix: I64) {
+    if jet_string_starts_with(value, prefix) {
+        rt_text_slice_into(out, value, rt_text_len(prefix), rt_text_len(value))
+        return
+    }
+    jet_rt_string_clone_into(out, value)
+}
+
+#Export(c) jet_text_remove_suffix_into: fn(out: I64, value: I64, suffix: I64) {
+    if jet_string_ends_with(value, suffix) {
+        rt_text_slice_into(out, value, I64{0}, rt_text_len(value) - rt_text_len(suffix))
+        return
+    }
+    jet_rt_string_clone_into(out, value)
+}
+
+#Export(c) jet_text_reverse_into: fn(out: I64, value: I64) { rt_text_settle(out, jet_text_reverse(value)) }
+
+// The partition twins write values to their 24-byte item cells.
+#Export(c) jet_text_parse_partition_into: fn(value: I64, separator: I64, item0: I64, item1: I64, item2: I64) {
+    found: rt_text_find(value, separator, I64{0}, false)
+    if (found < I64{0}) {
+        jet_rt_string_clone_into(item0, value)
+        rt_text_put_inline(item1, I64{0}, I64{0})
+        rt_text_put_inline(item2, I64{0}, I64{0})
+        return
+    }
+    rt_text_slice_into(item0, value, I64{0}, found)
+    jet_rt_string_clone_into(item1, separator)
+    rt_text_slice_into(item2, value, found + rt_text_len(separator), rt_text_len(value))
+}
+
+#Export(c) jet_text_parse_rpartition_into: fn(value: I64, separator: I64, item0: I64, item1: I64, item2: I64) {
+    found: rt_text_find(value, separator, I64{0}, true)
+    if (found < I64{0}) {
+        rt_text_put_inline(item0, I64{0}, I64{0})
+        rt_text_put_inline(item1, I64{0}, I64{0})
+        jet_rt_string_clone_into(item2, value)
+        return
+    }
+    rt_text_slice_into(item0, value, I64{0}, found)
+    jet_rt_string_clone_into(item1, separator)
+    rt_text_slice_into(item2, value, found + rt_text_len(separator), rt_text_len(value))
+}
+
+#Export(c) jet_text_parse_split_once_into: fn(value: I64, separator: I64, item0: I64, item1: I64, item2: I64) {
+    found: rt_text_find(value, separator, I64{0}, false)
+    if (found < I64{0}) {
+        rt_text_put(item0, I64{0})
+        jet_rt_string_clone_into(item1, value)
+        rt_text_put_inline(item2, I64{0}, I64{0})
+        return
+    }
+    rt_text_put(item0, I64{1})
+    rt_text_slice_into(item1, value, I64{0}, found)
+    rt_text_slice_into(item2, value, found + rt_text_len(separator), rt_text_len(value))
+}
+
+#Export(c) jet_text_zfill_ref_into: fn(out: I64, value: I64, width: I64) { rt_text_settle(out, jet_text_zfill_ref(value, width)) }
+
+#Export(c) jet_text_expandtabs_into: fn(out: I64, value: I64, tabsize: I64) { rt_text_settle(out, jet_text_expandtabs(value, tabsize)) }
+
+#Export(c) jet_text_capitalize_into: fn(out: I64, value: I64) { rt_text_settle(out, jet_text_capitalize(value)) }
+
+#Export(c) jet_text_casefold_into: fn(out: I64, value: I64) { rt_text_settle(out, jet_text_casefold(value)) }
+
+#Export(c) jet_text_swapcase_into: fn(out: I64, value: I64) { rt_text_settle(out, jet_text_swapcase(value)) }
+
+#Export(c) jet_text_title_into: fn(out: I64, value: I64) { rt_text_settle(out, jet_text_title(value)) }

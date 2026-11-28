@@ -565,3 +565,107 @@ stage-A compiler runs every stage-B program's runtime calls.
   threads, and borrowed captures of `parallel` workers, which clone without
   crossing a send).
 
+### 10.6 Revisions (2026-11-28)
+
+Building stage A changed §10.2–§10.4 wherever the source disagreed with the
+plan. This section is binding over them.
+
+**Word2 tags.** A value is `[w0, w1, w2]`; the 1-word handles keep the old
+blocks (§10.3 item 1), so the runtime reads both encodings.
+
+| w2 | Form | Bytes | Owner |
+|---|---|---|---|
+| top byte `0xC0 \| len`, len ≤ 23 | inline value | the value's own bytes 0..len; byte 23 is the tag | none |
+| `0x80 << 56 \| owner` | owned value | `w0` data, `w1` length | holds one count of `owner` |
+| `0x90 << 56 \| owner` | view value | `w0` data, `w1` length | borrows `owner` (a frame view's root) |
+| `0x90 << 56` (owner 0) | static value | `w0` data, `w1` length | immortal bytes |
+| 0 | static handle (rodata, `rt_static_text`) | `[data, len, 0]` | its own clone |
+| > 0 (the cap) | heap handle | `[data, len, cap]`, count at −8 | itself |
+| −2 / −3 | frame view / slice handle | as before | root as before |
+
+- The inline test is exactly `0xC0 ≤ top byte ≤ 0xD7`
+  (`RT_TEXT_VALUE_INLINE ≤ w2 < RT_TEXT_VALUE_INLINE_END`).
+- The owner test is `w2 < -2^62` (`RT_TEXT_VALUE_INLINE`). It also catches the
+  0x90 views, which name an owner in the same low 48 bits.
+- An owner is a heap or slice block's header address. Its count stays at
+  owner − 8, so `Refcount.jet` is unchanged (§10.3 item 2 is not needed).
+- `rt_text_owner_tag` stops when an owner address does not fit 48 bits.
+- The cache word is the owner's, and only when the value covers the owner's
+  whole text (`rt_text_cache_home`).
+- `rt_text_immortal` is gone.
+
+**Evidence for the change from §10.3 item 1.**
+
+- A low-bit owner tag collides with heap caps. `rt_text_builder_from` stores
+  the exact requested capacity (Text.jet:99 at the base,
+  `rt_text_store(header + 16, cap)`), so odd caps are ordinary.
+- "Top byte ≥ 0xC0 is inline" collides with the frame (−2) and slice (−3)
+  markers, whose top byte is 0xFF. Hence the exact range above.
+- An inline value's bytes 16..22 share w2 with the tag. So the tag owns only
+  byte 23, and its low five bits carry the length (0xC0 | 23 = 0xD7).
+- A static value is a view of owner 0, never w2 0. A copied 24-byte value is
+  not durable, and 0 stays the rodata handle that is its own clone.
+
+**Missed site classes.** §10.3 counted 104 text exports and four column
+producers. Building it found these:
+
+| Class | Count | Stage A answer |
+|---|---|---|
+| Place-consuming exports (append, reopen, clear, insert, remove, truncate, reserve, move, serve and the `_value` forms) | 11 | Twins that return `Bool`: on a stop the place keeps its text |
+| Frame-view exports (after, before, trim, trim_start, trim_end, split, cut_last) | 7 | `_into` twins that write 0x90 views |
+| Walk steps with a String in a frame cell (`split_step`, `line_step`) | 2 | The piece goes at cell + 24 (a 48-byte cell); the line at cell + 8 (a 32-byte cell) |
+| Iterator states holding pieces (split, rsplit) | 2 | The descriptor's stride word (meta word 0) |
+| Route rows with a `[Text]` parameter or result | 22 | 20 `_strided` twins (`jet_std_env_vars` and `jet_typed_sh_raw` have no runtime export) |
+| Route rows with Text in an Option, Result or Tuple slot | 104 (14, 85, 5) | The IR settles the slot in place after the call unless a twin exists |
+| Plain-Text-result route rows outside the text family | 29 of 94 | The IR settles the handle through `jet_rt_string_into` |
+| Short owners with room (with_capacity, reserve, cleared builders) | — | An owner with a separate buffer (cap > 64) stays owned and is not inlined |
+
+Stage A has 79 `_into` exports in total:
+
+| File | `_into` exports |
+|---|---|
+| `Text.jet` | 31 |
+| `TextMethods.jet` | 17 |
+| `Display.jet` | 10 |
+| `TextRoutes.jet` | 8 |
+| `TextBytes.jet` | 3 |
+| `TextWidth.jet` | 3 |
+| `Unicode.jet` | 3 |
+| `NativeTextNormalize.jet` | 2 |
+| `TextFmt.jet` | 2 |
+
+**Names.**
+
+- `_into(out, …)` writes a 24-byte value at `out`. A consuming twin returns
+  whether it ran. A producer's stop writes the empty inline text.
+- `_strided(…, stride)` is a column whose elements are `stride` bytes apart:
+  8 for handle words, 24 for values. The old export calls it with 8.
+- Stage C deletes only the handle exports that have a twin. Route rows
+  without one keep their handle exports and the settle boundary below.
+
+**The hold / into boundary.**
+
+- Compiler-owned storage whose stride comes from the row stores the 24-byte
+  value directly, with no `hold`:
+  - `[String]` elements;
+  - struct, enum and tuple fields;
+  - closure captures;
+  - Map and Set keys and values.
+- `hold` (`jet_rt_string_hold`) is used only where a value crosses into
+  runtime-owned storage that keeps 8-byte handle slots. Examples are runtime
+  pair lists (OrderedMap, Counter, Chain layers), Authority, ProcessSpec
+  argument lists and Dyn trees.
+  - A whole owner is retained.
+  - Inline bytes, a view or a window are boxed into a fresh owner.
+  - Stage B reports these boundaries per route family.
+- `into` (`jet_rt_string_into`) is used where a handle crosses back. A handle
+  result settles into the caller's cell:
+  - short bytes go inline and release the handle;
+  - a long heap or slice handle becomes owned;
+  - a static handle becomes a view of owner 0;
+  - a frame view becomes a view of its root.
+- A cut of at most 23 bytes is inline. A longer cut is an owned window of
+  the root, with no slice block. Inside a `#Context(allocator:)` block a cut
+  copies, as `rt_text_slice` does.
+- `capacity()` of an inline value is 23.
+
