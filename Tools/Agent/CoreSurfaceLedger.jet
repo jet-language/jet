@@ -1110,7 +1110,7 @@ is_identifier: fn(name: String) -> Bool Never! {
     if bytes.len() == 0 -> return false
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if is_letter_byte(code) || code == 95 -> next
+        if is_letter_byte(code) || code == 95 -> skip
         if index == 0 || !is_digit_byte(code) -> return false
     }
     true
@@ -1160,7 +1160,7 @@ sorted_unique: fn(values: [String]) -> [String] Never! {
     out.sort()
     ^unique: [String]{}
     loop value in out {
-        if unique.len() > 0 && unique[unique.len() - 1] == value -> next
+        if unique.len() > 0 && unique[unique.len() - 1] == value -> skip
         unique.push(value.copy())
     }
     unique
@@ -1171,7 +1171,7 @@ first_seen: fn(values: [String]) -> [String] Never! {
     ^seen: [String:Bool]{}
     ^out: [String]{}
     loop value in values {
-        if seen.get(value) != None -> next
+        if seen.get(value) != None -> skip
         seen[value] = true
         out.push(value.copy())
     }
@@ -1320,7 +1320,7 @@ normalize: fn(name: String) -> String Never! {
     ^out: [U8]{}
     loop byte in lowered.bytes() {
         code: Int{byte}
-        if code == 95 || code == 33 || code == 63 || code == 46 || code == 45 -> next
+        if code == 95 || code == 33 || code == 63 || code == 46 || code == 45 -> skip
         out.push(byte)
     }
     String.from_bytes_lossy(out)
@@ -1345,7 +1345,7 @@ synonyms: fn() -> Synonyms Never! {
         loop key in keys {
             add_keys(^index, key, keys)
             if canonical.get(key) == None -> canonical[key] = keys[0].copy()
-            if type_only -> next
+            if type_only -> skip
             add_keys(^index_module, key, keys)
             if canonical_module.get(key) == None -> canonical_module[key] = keys[0].copy()
         }
@@ -1427,7 +1427,7 @@ Binding: struct {
 fixture_bindings: fn(source: String) -> [Binding] LedgerError! {
     ^bindings: [Binding]{}
     loop (index, raw) in source.split("\n").to_list() {
-        if raw.trim() == "" || raw.starts_with("#") -> next
+        if raw.trim() == "" || raw.starts_with("#") -> skip
         where: "{CORE_CONFORMANCE_PATH}:{index + 1}: "
         fields: raw.split("\t").to_list()
         if fields.len() != 2 || fields[0] == "" || fields[1] == "" {
@@ -1461,13 +1461,13 @@ fixture_bindings: fn(source: String) -> [Binding] LedgerError! {
 has_header_line: fn(source: String, name: String, rest: Bool) -> Bool Never! {
     loop raw in source.split("\n") {
         line: if raw.ends_with("\r") -> raw.removesuffix("\r") else -> raw.copy()
-        if !line.starts_with("//") -> next
+        if !line.starts_with("//") -> skip
         after: byte_tail(line, 2).trim_start()
-        if !after.starts_with("{name}:") -> next
+        if !after.starts_with("{name}:") -> skip
         value: byte_tail(after, byte_len(name) + 1).trim_start()
         if rest {
             if value.chars().len() >= 2 -> return true
-            next
+            skip
         }
         word: value.trim_end()
         if word != "" && !word.contains(" ") && !word.contains("\t") -> return true
@@ -1480,7 +1480,7 @@ has_header_line: fn(source: String, name: String, rest: Bool) -> Bool Never! {
 conformance_fixture_sources: fn(root: String, bindings: [Binding], row_id: String) -[FS]> [String] LedgerError! {
     ^paths: [String]{}
     loop binding in bindings {
-        if binding.row != row_id -> next
+        if binding.row != row_id -> skip
         loop path in binding.paths -> paths.push("{CORE_CONFORMANCE_FIXTURE_ROOT}/{path}")
     }
     loop path in paths {
@@ -1566,9 +1566,9 @@ walk_sema: fn(root: String, directory: String, spelled: ^[String:Bool]) -[FS]> I
         path: "{directory}/{name}"
         if files.is_dir("{root}/{path}") {
             walk_sema(root, path, ^spelled) ?? return Err(err)
-            next
+            skip
         }
-        if !name.ends_with(".jet") -> next
+        if !name.ends_with(".jet") -> skip
         source: read_source(root, path) ?? return Err(err)
         loop found in SEMA_LITERAL.matches(source) -> spelled[found.group(1) ?? ""] = true
     }
@@ -1592,8 +1592,8 @@ jet_receiver_tables: fn(root: String, module_paths: [String:[String]]) -[FS]> Re
     // `collection_receivers_accept`: a Sequence row serves List and Iter; a
     // Proposed row is not checked by sema.
     loop line in split_lines(read_source(root, COLLECTIONS_PATH) ?? return Err(err)) {
-        row: COLLECTION_ROW.match(line) ?? next
-        if (row.group(3) ?? "") == "Proposed" -> next
+        row: COLLECTION_ROW.match(line) ?? skip
+        if (row.group(3) ?? "") == "Proposed" -> skip
         name: row.group(2) ?? ""
         if (row.group(1) ?? "") == "Sequence" {
             record_name(^collection, "List", name)
@@ -1615,8 +1615,8 @@ jet_receiver_tables: fn(root: String, module_paths: [String:[String]]) -[FS]> Re
     // own type's name converts by `from_<size>`. `F64: IEEE<11, 52>` is
     // Float, whose `from_float` row the scan above reads.
     loop line in split_lines(read_source(root, PRELUDE_PATH) ?? return Err(err)) {
-        alias: SIZE_ALIAS_ROW.match(line) ?? next
-        if (alias.group(2) ?? "") == "IEEE" && (alias.group(3) ?? "") == "11, 52" -> next
+        alias: SIZE_ALIAS_ROW.match(line) ?? skip
+        if (alias.group(2) ?? "") == "IEEE" && (alias.group(3) ?? "") == "11, 52" -> skip
         method: "from_{(alias.group(1) ?? "").lower()}"
         if !numeric.contains(method) -> numeric.push(method)
     }
@@ -1671,7 +1671,7 @@ brace_delta: fn(line: String) -> Int Never! {
                 if inner == 92 {
                     if scan + 1 < bytes.len() && (Int{bytes[scan + 1]}) != 10 {
                         scan += 2
-                        next
+                        skip
                     }
                     break
                 }
@@ -1683,7 +1683,7 @@ brace_delta: fn(line: String) -> Int Never! {
             }
             if close >= 0 {
                 index = close + 1
-                next
+                skip
             }
         }
         if code == 47 && index + 1 < bytes.len() && (Int{bytes[index + 1]}) == 47 -> break
@@ -1852,7 +1852,7 @@ core_surface_inventory: fn(root: String, module_paths: [String:[String]], fixed_
                     collections[at].methods.push(method.copy())
                 }
             }
-            next
+            skip
         }
         collections.push(Collection{function: row.source.copy(), type_name: row.name.copy(), methods: row.methods.copy(), source_line: index + 1})
     }
@@ -2016,7 +2016,7 @@ index_surfaces: fn(surfaces: [SurfaceEntry]) -> [LanguageSurface] Never! {
         ^records: [SurfaceRecord]{}
         ^position: [String:Int]{}
         loop container in entries(field(entry.surface, "containers")) {
-            if !is_object(container.value) -> next
+            if !is_object(container.value) -> skip
             operations: text_items(field(container.value, "operations"))
             ^first: [String:Int]{}
             loop (at, operation) in operations {
@@ -2053,7 +2053,7 @@ container_prefixes: fn(members: [String]) -> [String] Never! {
     ^counts: [String:Int]{}
     loop member in members {
         cut: member.find("_")
-        if cut <= 0 -> next
+        if cut <= 0 -> skip
         head: byte_slice(member, 0, cut)
         if counts.get(head) == None -> heads.push(head.copy())
         counts[head] = (counts.get(head) ?? 0) + 1
@@ -2085,9 +2085,9 @@ keys_for_member: fn(names: Synonyms, member: String, prefixes: [String], contain
 qualifier_base: fn(member: String, siblings: [String]) -> String Never! {
     ^best: ""
     loop other in siblings {
-        if other == member || !member.starts_with("{other}_") -> next
+        if other == member || !member.starts_with("{other}_") -> skip
         suffix: byte_tail(member, byte_len(other) + 1)
-        if !RESTATING_SUFFIXES.contains(suffix) -> next
+        if !RESTATING_SUFFIXES.contains(suffix) -> skip
         if best == "" || byte_len(other) > byte_len(best) -> best = other.copy()
     }
     best
@@ -2128,7 +2128,7 @@ cover_keys: fn(names: Synonyms, side: ^JetSide) {
         }
         loop member in side.members[at] {
             // A type name must not cover a competitor's operation.
-            if is_type_item(member) -> next
+            if is_type_item(member) -> skip
             loop key in keys_for_member(names, member, side.prefixes[at], container) {
                 side.domain_keys[slot][key] = true
             }
@@ -2187,11 +2187,11 @@ competitor_cells: fn(surfaces: [LanguageSurface], container: String, member: Str
         at: surface.position.get(container) ?? -1
         if at < 0 {
             cells.push(plain_cell(surface.language, "no_container_recorded"))
-            next
+            skip
         }
         if !surface.records[at].present {
             cells.push(CompetitorCell{language: surface.language.copy(), status: "container_absent", operation: "", found_in: "", reason: surface.records[at].reason.copy(), has_reason: surface.records[at].has_reason})
-            next
+            skip
         }
         // Look across the domain: Jet's core.files.remove is answered by Python's
         // os.unlink, which the snapshot records under core.sys.
@@ -2199,7 +2199,7 @@ competitor_cells: fn(surfaces: [LanguageSurface], container: String, member: Str
         ^hit_container: ""
         loop name in look_in {
             sibling: surface.position.get(name) ?? -1
-            if sibling < 0 || !surface.records[sibling].present -> next
+            if sibling < 0 || !surface.records[sibling].present -> skip
             found: record_hit(surface.records[sibling], exact, keys)
             if found >= 0 {
                 hit_operation = surface.records[sibling].operations[found].copy()
@@ -2344,7 +2344,7 @@ build_rows: fn(root: String, names: Synonyms, modules: [ModuleFact], inventory: 
         }
     }
     loop pair in inventory.fixed_pairs {
-        if module_keys.get(pair) != None -> next
+        if module_keys.get(pair) != None -> skip
         split: pair.rfind(".")
         add_member(^side, container_for(byte_slice(pair, 0, split)), byte_tail(pair, split + 1))
     }
@@ -2361,7 +2361,7 @@ build_rows: fn(root: String, names: Synonyms, modules: [ModuleFact], inventory: 
         }
     }
     loop pair in inventory.fixed_pairs {
-        if module_keys.get(pair) != None -> next
+        if module_keys.get(pair) != None -> skip
         split: pair.rfind(".")
         owner_name: byte_slice(pair, 0, split)
         member: byte_tail(pair, split + 1)
@@ -2413,27 +2413,27 @@ competitor_rows: fn(names: Synonyms, surfaces: [LanguageSurface], jet: JetRows) 
     ^gap_at: [String:Int]{}
     loop surface in surfaces {
         loop (at, container) in surface.names {
-            if !surface.records[at].present -> next
+            if !surface.records[at].present -> skip
             // Jet must ship the container before an operation in it can be a loss. A
             // container Jet has no table for is reported as an uncompared domain
             // instead, so the shortfall is named without being invented.
-            if jet_containers.get(container) == None -> next
+            if jet_containers.get(container) == None -> skip
             // A package-level index can confirm that the language documents a name,
             // but cannot place that name in this container. Minting a gap row from
             // it would score Jet against operations the index never attributed here.
             // The skip is listed in packageAttributedContainers, never silent.
-            if surface.records[at].attribution == "package" -> next
+            if surface.records[at].attribution == "package" -> skip
             domain: domain_for(container)
             slot: jet.side.domains.get(domain) ?? -1
             loop operation in surface.records[at].operations {
                 // An operator is syntax, not a named operation. Ruby alone exposes %,
                 // *, +, +@, <<, =~, [] and []= as String members.
-                if !is_named_operation(operation) -> next
-                if slot >= 0 && jet.side.domain_keys[slot].get(normalize(operation)) != None -> next
+                if !is_named_operation(operation) -> skip
+                if slot >= 0 && jet.side.domain_keys[slot].get(normalize(operation)) != None -> skip
                 // One capability, one gap: is_subset, is_subset_of and issubset are
                 // three spellings of the operation Jet would ship once.
                 key: canonical_key(names, operation, container)
-                if slot >= 0 && jet.side.domain_keys[slot].get(key) != None -> next
+                if slot >= 0 && jet.side.domain_keys[slot].get(key) != None -> skip
                 // Merge on the matching domain, not the container. Python records
                 // unlink under core.sys and Ruby under core.path; they are one missing
                 // capability with two witnesses, not two single-witness rows.
@@ -2474,12 +2474,12 @@ competitor_rows: fn(names: Synonyms, surfaces: [LanguageSurface], jet: JetRows) 
     loop name in CROSS_DOMAIN_POOLED -> pooled_names[name] = true
     ^pooled: [String:[String]]{}
     loop gap in gaps {
-        if pooled_names.get(gap.key) == None || gap.containers.len() == 0 -> next
+        if pooled_names.get(gap.key) == None || gap.containers.len() == 0 -> skip
         ^all_types: true
         loop container in gap.containers {
             if !is_type_container(container) -> all_types = false
         }
-        if !all_types -> next
+        if !all_types -> skip
         ^known: pooled.get(gap.key) ?? [String]{}
         loop language in gap.languages {
             if !known.contains(language) -> known.push(language.copy())
@@ -2537,7 +2537,7 @@ apply_ratified_declines: fn(rows: ^[Row]) -> Int LedgerError! {
     ^seen: [String:Bool]{}
     loop at in 0..<rows.len() {
         loop entry in RATIFIED_DECLINES {
-            if entry.id != rows[at].id -> next
+            if entry.id != rows[at].id -> skip
             if rows[at].verdict != "jet_loses" && rows[at].verdict != "single_witness" {
                 return Err(fail("RATIFIED_DECLINES names {rows[at].id}, but its verdict is already {rows[at].verdict} — remove the stale entry"))
             }
@@ -2672,13 +2672,13 @@ tower_board: fn(root: String) -[Env, Exec, FS, Time.Wait]> Board LedgerError! {
     ^cards: [BoardCard]{}
     loop (at, num) in nums {
         card: tower_record(ran[at], "card #{num}") ?? return Err(err)
-        if card == .Null -> next
+        if card == .Null -> skip
         cards.push(BoardCard{num: num, phase: text_field(card, "phase")})
     }
     ^decisions: [BoardDecision]{}
     loop (at, id) in ids {
         decision: tower_record(ran[nums.len() + at], "decision {id}") ?? return Err(err)
-        if decision == .Null -> next
+        if decision == .Null -> skip
         decisions.push(BoardDecision{id: id.copy(), status: text_field(decision, "status")})
     }
     Ok(Board{readable: true, cards: cards, decisions: decisions})
@@ -2707,7 +2707,7 @@ loss_clusters: fn(rows: [Row], board: Board) -> Dyn Never! {
     ^pooled: [Int]{}
     ^languages: [[String]]{}
     loop row in rows {
-        if row.verdict != "jet_loses" -> next
+        if row.verdict != "jet_loses" -> skip
         ^at: containers.index_of(row.container) ?? -1
         if at < 0 {
             containers.push(row.container.copy())
@@ -2756,7 +2756,7 @@ package_attributed_containers: fn(surfaces: [LanguageSurface]) -> Dyn Never! {
     ^found: [{language: [U8], container: [U8], value: Dyn}]{}
     loop surface in surfaces {
         loop (at, container) in surface.names {
-            if !surface.records[at].present || surface.records[at].attribution != "package" -> next
+            if !surface.records[at].present || surface.records[at].attribution != "package" -> skip
             ^entry: Dyn.object()
             entry["language"] = jtext(surface.language)
             entry["container"] = jtext(container)
@@ -2783,7 +2783,7 @@ repeated_operations: fn(rows: [Row]) -> [Repeat] Never! {
     ^repeats: [Repeat]{}
     ^at_key: [String:Int]{}
     loop row in rows {
-        if row.verdict != "jet_loses" -> next
+        if row.verdict != "jet_loses" -> skip
         ^at: at_key.get(row.member) ?? -1
         if at < 0 {
             at = repeats.len()
@@ -3001,7 +3001,7 @@ walk_fixture_input: fn(root: String, current: String, found: ^[String]) -[FS]> I
         child: "{current}/{entry.name}"
         if entry.is_dir {
             walk_fixture_input(root, child, ^found) ?? return Err(err)
-            next
+            skip
         }
         if !files.is_file(child) {
             return Err(fail("unsupported Core API fixture input entry: {child}"))
@@ -3043,7 +3043,7 @@ fixture_source_token_count: fn(root: String, path: String) -[FS]> Int LedgerErro
         if space > 0 {
             in_word = false
             at += space
-            next
+            skip
         }
         if !in_word -> count += 1
         in_word = true
@@ -3447,29 +3447,29 @@ source_tokens: fn(bytes: [U8]) -> Int Never! {
         space: space_len(bytes, at)
         if space > 0 {
             at += space
-            next
+            skip
         }
         count += 1
         if code == 34 || code == 39 || code == 96 {
             end: quoted_end(bytes, at, code)
             at = if end > 0 -> end else -> at + 1
-            next
+            skip
         }
         if is_letter_byte(code) || code == 95 {
             at = word_end(bytes, at + 1)
-            next
+            skip
         }
         if is_digit_byte(code) {
             at = digits_end(bytes, at)
             if at + 1 < bytes.len() && (Int{bytes[at]}) == 46 && is_digit_byte(Int{bytes[at + 1]}) {
                 at = digits_end(bytes, at + 1)
             }
-            next
+            skip
         }
         operator: operator_len(bytes, at)
         if operator > 0 {
             at += operator
-            next
+            skip
         }
         // A character outside the Basic Multilingual Plane is two UTF-16 units.
         width: char_len(code)
@@ -3524,7 +3524,7 @@ source_metrics: fn(source: String) -> Metrics Never! {
         if space > 0 {
             if is_line_break(bytes, at) -> line_open = true
             at += space
-            next
+            skip
         }
         if line_open {
             if opens_with_any(bytes, at, statement_words) -> statement_lines += 1
@@ -3547,7 +3547,7 @@ source_metrics: fn(source: String) -> Metrics Never! {
             if after < bytes.len() && (Int{bytes[after]}) == 40 {
                 calls += 1
                 at = after + 1
-                next
+                skip
             }
         }
         at += 1
@@ -3560,12 +3560,12 @@ source_metrics: fn(source: String) -> Metrics Never! {
         ^matched: false
         if !before && is_letter_byte(code) {
             loop word in temporary_words {
-                if matched || !keyword_prefix_at(bytes, at, word) -> next
+                if matched || !keyword_prefix_at(bytes, at, word) -> skip
                 gap: at + word.bytes().len()
                 name: spaces_end(bytes, gap)
-                if name == gap || name >= bytes.len() -> next
+                if name == gap || name >= bytes.len() -> skip
                 first: Int{bytes[name]}
-                if !is_letter_byte(first) && first != 95 && first != 36 -> next
+                if !is_letter_byte(first) && first != 95 && first != 36 -> skip
                 temporaries += 1
                 at = dollar_word_end(bytes, name + 1)
                 matched = true
@@ -3642,7 +3642,7 @@ core_api_inventory_evidence: fn(root: String, cache: ^MetricsCache, row: Row, su
     }
     ^lookups: row.evidence.copy()
     loop cell in row.competitors {
-        if cell.status != "has" -> next
+        if cell.status != "has" -> skip
         path: surface_path(surfaces, cell.language)
         if path == "" {
             return Err(fail("Core API workflow has no surface for {cell.language}: {row.id}"))
@@ -3881,7 +3881,7 @@ module_facts: fn(facts: Dyn) -> [ModuleFact] Never! {
 core_module_paths: fn(core: Dyn) -> [String:[String]] Never! {
     ^out: [String:[String]]{}
     loop source in items(field(core, "sources")) {
-        if field(source, "runtime") == .Bool(true) -> next
+        if field(source, "runtime") == .Bool(true) -> skip
         owner: text_field(source, "owner")
         record_name(^out, if owner != "" -> owner else -> text_field(source, "module"), text_field(source, "path"))
     }
@@ -4434,7 +4434,7 @@ diagnostic_entries: fn(source: String) -> [[String]] Never! {
         if line.trim() == "" {
             if current.len() > 0 -> out.push(current.copy())
             current = [String]{}
-            next
+            skip
         }
         current.push(line.copy())
     }
@@ -4481,7 +4481,7 @@ validate_core_api_syntax_coverage: fn(root: String) -[FS]> Int LedgerError! {
         ^complete: false
         ^found: false
         loop entry in diagnostic_entries(diagnostics) {
-            if found || !entry[0].starts_with("Error: {pair.name}: ") -> next
+            if found || !entry[0].starts_with("Error: {pair.name}: ") -> skip
             found = true
             ^has_error: false
             ^has_why: false
@@ -4518,39 +4518,39 @@ validate_fresh_review: fn(root: String, ledger: Dyn, workflows: [Dyn]) -[FS]> In
             if workflow_ids.len() != row_ids.len() {
                 return Err(fail("fresh Core API review found workflow-closure drift"))
             }
-            next
+            skip
         }
         if name == "construct-classifications" {
             loop workflow in workflows {
                 evidence: field(workflow, "evidence")
-                if !text_is(evidence, "status", "measured") -> next
+                if !text_is(evidence, "status", "measured") -> skip
                 loop construct in items(field(evidence, "extraConstructs")) {
                     if !is_object(construct) || !EVIDENCE_CLASSIFICATIONS.contains(text_field(construct, "classification")) || text_is(construct, "classification", "incidental-ceremony") || no_benefit(construct) {
                         return Err(fail("fresh Core API review found construct-classification drift: {text_field(workflow, "id")}"))
                     }
                 }
             }
-            next
+            skip
         }
         if name == "reasoning-evidence" {
             loop workflow in workflows {
                 evidence: field(workflow, "evidence")
-                if !text_is(evidence, "status", "measured") -> next
+                if !text_is(evidence, "status", "measured") -> skip
                 burden: field(evidence, "reasoningBurden")
                 status: text_field(burden, "status")
                 if !truthy(burden) || (status != "better" && status != "equal" && status != "worse") || !non_empty(field(burden, "evidence")) || (status == "worse" && !bool_is(field(evidence, "jetWin"), "compensates", true)) {
                     return Err(fail("fresh Core API review found reasoning-evidence drift: {text_field(workflow, "id")}"))
                 }
             }
-            next
+            skip
         }
         if name == "syntax-coverage" {
             validate_core_api_syntax_coverage(root) ?? return Err(err)
-            next
+            skip
         }
         if name == "fixture-selection" {
             validate_core_api_fixture_execution(root, field(gate, "fixtureContract")) ?? return Err(err)
-            next
+            skip
         }
         return Err(fail("fresh Core API review names an unknown check: {name}"))
     }
@@ -4561,7 +4561,7 @@ validate_fresh_review: fn(root: String, ledger: Dyn, workflows: [Dyn]) -[FS]> In
 heading_count: fn(policy: String, heading: String) -> Int Never! {
     ^count: 0
     loop line in policy.split("\n") {
-        if !line.starts_with(heading) -> next
+        if !line.starts_with(heading) -> skip
         rest: byte_tail(line, byte_len(heading))
         if rest == "" || !is_word_code(Int{rest.bytes()[0]}) -> count += 1
     }
@@ -4788,7 +4788,7 @@ validate_surfaces: fn(ledger: Dyn, surfaces: [SurfaceEntry]) -> Int LedgerError!
         // core.math.random, so one function minted two gaps.
         ^owner: [String:String]{}
         loop record in records {
-            if !truthy(field(record.value, "present")) -> next
+            if !truthy(field(record.value, "present")) -> skip
             loop key in
                 ([String]{"packages", "files", "types", "manualPages", "modules", "pythonSources"}) {
                 loop source in items(field(record.value, key)) {
@@ -4820,7 +4820,7 @@ validate_repeated_names: fn(rows: [Dyn], pooled: [String], distinct: [String]) -
     ^domains: [[String]]{}
     loop row in rows {
         source: field(row, "source")
-        if !text_is(source, "kind", "competitor_operation") -> next
+        if !text_is(source, "kind", "competitor_operation") -> skip
         key: spelled(field(source, "member"))
         ^at: at_key.get(key) ?? -1
         if at < 0 {
@@ -4843,8 +4843,8 @@ validate_repeated_names: fn(rows: [Dyn], pooled: [String], distinct: [String]) -
     loop (at, key) in keys {
         // Recurring means it appears in more than one domain. A name confined to
         // one domain is already scored on all the evidence there is.
-        if domains[at].len() < 2 || witnesses[at].len() < 2 -> next
-        if pooled.contains(key) || distinct.contains(key) -> next
+        if domains[at].len() < 2 || witnesses[at].len() < 2 -> skip
+        if pooled.contains(key) || distinct.contains(key) -> skip
         unclassified.push(key.copy())
     }
     unclassified.sort()
@@ -4860,7 +4860,7 @@ surface_operations: fn(surfaces: [SurfaceEntry]) -> [String:Bool] Never! {
     ^known: [String:Bool]{}
     loop entry in surfaces {
         loop record in entries(field(entry.surface, "containers")) {
-            if !truthy(field(record.value, "present")) -> next
+            if !truthy(field(record.value, "present")) -> skip
             loop operation in text_items(field(record.value, "operations")) {
                 known["{entry.language}\t{record.key}\t{operation}"] = true
             }
@@ -4908,7 +4908,7 @@ validate_rows: fn(ledger: Dyn, surfaces: [SurfaceEntry]) -> Int LedgerError! {
         ^any_has: false
         // A row may not assert an operation the recorded surface does not have.
         loop entry in entries(field(row, "competitors")) {
-            if !text_is(entry.value, "status", "has") -> next
+            if !text_is(entry.value, "status", "has") -> skip
             any_has = true
             // A cell may cite a sibling container in the same matching domain,
             // but it must name which one, and the operation must really be there.
@@ -4973,7 +4973,7 @@ validate_owners: fn(ledger: Dyn, board: Board) -> Int LedgerError! {
         }
     }
     loop row in items(field(ledger, "rows")) {
-        if !text_is(row, "verdict", "declined") -> next
+        if !text_is(row, "verdict", "declined") -> skip
         id: text_field(row, "id")
         if !truthy(field(row, "declinedBy")) {
             return Err(fail("declined row without a decision id: {id}"))
@@ -5104,7 +5104,7 @@ release_mode: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String Led
         }
         if !text_is(evidence, "status", "measured") {
             failures.push(ReleaseFailure{task: task, reason: "missing measured source-cost, concept, hidden-fact, lookup, ceremony, review, and Jet-win evidence"})
-            next
+            skip
         }
         if !truthy(field(evidence, "rawSourceCounts")) || !is_array(field(evidence, "mandatoryConceptIds")) || !is_array(field(evidence, "hiddenFacts")) || !is_array(field(evidence, "nonlocalLookups")) || !is_array(field(evidence, "extraConstructs")) || !truthy(field(evidence, "reasoningBurden")) || !truthy(field(evidence, "independentFixtureReview")) || !truthy(field(evidence, "jetWin")) {
             failures.push(ReleaseFailure{task: task, reason: "measured evidence record is incomplete"})
@@ -5188,10 +5188,10 @@ edited: fn(value: Dyn, path: [String], kind: String, new_value: Dyn) -> Dyn Neve
     loop entry in entries(value) {
         if entry.key != step {
             kept.push({key: entry.key.copy(), value: entry.value.copy()})
-            next
+            skip
         }
         found = true
-        if rest.len() == 0 && kind == "remove" -> next
+        if rest.len() == 0 && kind == "remove" -> skip
         kept.push({key: entry.key.copy(), value: edited(entry.value, rest, kind, new_value)})
     }
     if !found && rest.len() == 0 && kind == "set" {

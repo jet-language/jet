@@ -141,12 +141,12 @@ pkg_data_lex_proto: fn(input: String) -> [ProtoToken] DataBindError! {
         ch: chars[index]
         if pkg_data_is_ascii_whitespace(ch) {
             index += 1
-            next
+            skip
         }
         if ch == "/" && pkg_data_at(chars, index + 1) == "/" {
             index += 2
             loop index < chars.len() && chars[index] != "\n" -> index += 1
-            next
+            skip
         }
         if ch == "/" && pkg_data_at(chars, index + 1) == "*" {
             index += 2
@@ -157,7 +157,7 @@ pkg_data_lex_proto: fn(input: String) -> [ProtoToken] DataBindError! {
                 return Err(DataBindError{message: "proto block comment is not closed"})
             }
             index += 2
-            next
+            skip
         }
         if pkg_data_is_ascii_alphabetic(ch) || ch == "_" {
             start: index
@@ -166,7 +166,7 @@ pkg_data_lex_proto: fn(input: String) -> [ProtoToken] DataBindError! {
                 index += 1
             }
             tokens.push(ProtoToken.Word(pkg_data_slice(chars, start, index)))
-            next
+            skip
         }
         if pkg_data_is_ascii_digit(ch) {
             start: index
@@ -197,18 +197,18 @@ pkg_data_lex_proto: fn(input: String) -> [ProtoToken] DataBindError! {
                 }
             }
             tokens.push(ProtoToken.Number(pkg_data_slice(chars, start, index)))
-            next
+            skip
         }
         if ch == "\"" || ch == "'" {
             literal: pkg_data_lex_proto_string(chars, index)?
             index = literal.next_index
             tokens.push(ProtoToken.StringLiteral(literal.value))
-            next
+            skip
         }
         if PROTO_SYMBOLS.contains(ch) {
             tokens.push(ProtoToken.Symbol(ch))
             index += 1
-            next
+            skip
         }
         return Err(DataBindError{message: "proto has unsupported character {ch}"})
     }
@@ -268,7 +268,7 @@ pkg_data_lex_proto_string: fn(chars: [String], open: Int) -> {value: String, nex
             }
             value.push(decoded)
             index += 1
-            next
+            skip
         }
         if current == "\n" || pkg_data_code(current) == 13 {
             return Err(DataBindError{message: "proto string contains a newline"})
@@ -643,7 +643,7 @@ ProtoParser: struct {
                 if self.symbol_at(0, "]") {
                     return Err(DataBindError{message: "proto field options cannot end with a comma"})
                 }
-                next
+                skip
             }
             self.expect_symbol("]", "the end of field options")?
             return
@@ -725,7 +725,7 @@ ProtoParser: struct {
                 if self.symbol_at(0, ";") {
                     return Err(DataBindError{message: "proto reserved list cannot end with a comma"})
                 }
-                next
+                skip
             }
             self.expect_symbol(";", "a reserved semicolon")?
             return Ok(reserved)
@@ -752,7 +752,7 @@ ProtoParser: struct {
             }
             if self.symbol_at(0, ",") {
                 self.pos += 1
-                next
+                skip
             }
             self.expect_symbol(";", "an extensions semicolon")?
             return
@@ -865,12 +865,12 @@ ProtoParser: struct {
             if self.is_word(0, "message") {
                 nested: self.parse_message(Val(source_name))?
                 nested_names.push(pkg_data_proto_leaf(nested))
-                next
+                skip
             }
             if self.is_word(0, "enum") {
                 nested: self.parse_enum(Val(source_name))?
                 nested_names.push(pkg_data_proto_leaf(nested))
-                next
+                skip
             }
             if self.is_word(0, "reserved") {
                 parsed: self.parse_reserved(false, PROTO_MAX_FIELD_NUMBER)?
@@ -888,19 +888,19 @@ ProtoParser: struct {
                     }
                     reserved.ranges.push(range)
                 }
-                next
+                skip
             }
             if self.is_word(0, "extensions") {
                 self.parse_extensions()?
-                next
+                skip
             }
             if self.is_word(0, "option") {
                 _: self.parse_option_statement()?
-                next
+                skip
             }
             if self.symbol_at(0, ";") {
                 self.pos += 1
-                next
+                skip
             }
             if self.is_word(0, "oneof") || self.is_word(0, "group") || self.is_word(0, "extend") {
                 return Err(DataBindError{message: "proto oneof, group, and extend declarations are unsupported"})
@@ -955,7 +955,7 @@ ProtoParser: struct {
                         .Text | .Number | .Identifier | .Aggregate -> return Err(DataBindError{message: "proto enum allow_alias must be true or false"})
                     }
                 }
-                next
+                skip
             }
             if self.is_word(0, "reserved") {
                 parsed: self.parse_reserved(true, PROTO_INT32_MAX)?
@@ -973,11 +973,11 @@ ProtoParser: struct {
                     }
                     reserved.ranges.push(range)
                 }
-                next
+                skip
             }
             if self.symbol_at(0, ";") {
                 self.pos += 1
-                next
+                skip
             }
             value_name: self.take_word("an enum value name")?
             if !pkg_data_is_proto_identifier(value_name) || pkg_data_is_proto_keyword(value_name) {

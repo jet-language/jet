@@ -6,7 +6,7 @@
 // un-run. A block touching Shared values also owns a runtime Stm, committed
 // at the clean end and rolled back by its drop. The values the block mutates
 // are snapshotted on entry. Every exit that is not the clean end rolls back
-// the same way (#5477): a `return`, a propagated error or a `break`/`next`
+// the same way (#5477): a `return`, a propagated error or a `break`/`skip`
 // leaving the block (ir_tx_unwind) and a stop (a panic, a cancellation,
 // process.exit, os.stop: Build.jet ir_stop_return) restore the snapshots,
 // latest first, then drop the Stm and the handle before the exit's own drops.
@@ -338,7 +338,7 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
     loop guard in guards {
         if guard.field == "allocator" && handler < 0 && arena < 0 && ir_context_scratch(p, b, guard.value) {
             arena = ir_word_const(^m, ^b, 0)
-            next
+            skip
         }
         if guard.effect_trait != "" {
             span: ir_body_node(p, b, guard.value).span
@@ -351,7 +351,7 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
                 effect_borrowed_keys.push(guard.key)
                 effect_borrowed_payload_keys.push(payload_key)
                 effect_borrowed_ptrs.push(local_ptr)
-                next
+                skip
             }
             value: ir_expr(^m, p, ^b, guard.value)
             if ir_failed(b) -> return
@@ -359,7 +359,7 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             if ir_failed(b) -> return
             effect_owned_keys.push(guard.key)
             effect_owned_values.push(held)
-            next
+            skip
         }
         value: ir_expr(^m, p, ^b, guard.value)
         if ir_failed(b) {
@@ -373,7 +373,7 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             }
             keys.push(guard.key)
             values.push(held)
-            next
+            skip
         }
         if value < 0 {
             return
@@ -387,12 +387,12 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             word_row: ir_word_row(^m)
             frame_id = ir_runtime(^m, ^b, "jet_ctx_push_frame", [Int]{value, file_text, line_word}, word_row)
             ir_release(m, ^b, value)
-            next
+            skip
         }
         if guard.field == "allocator" && handler < 0 && arena < 0 && ir_context_arena(ir_untag(ir_ty(m, p, b, guard.value))) {
             arena = value
             arena_owned = b.fresh[value]
-            next
+            skip
         }
         if guard.field == "allocator" && handler < 0 && arena < 0 && !ir_context_builtin(ir_untag(ir_ty(m, p, b, guard.value))) {
             span: ir_body_node(p, b, guard.value).span
@@ -400,11 +400,11 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             if ir_failed(b) {
                 return
             }
-            next
+            skip
         }
         if (guard.field != "deadline_after_ns" && guard.field != "deadline_at_ns") || save >= 0 {
             ir_release(m, ^b, value)
-            next
+            skip
         }
         word_row: ir_word_row(^m)
         nanos: if m.types[b.f.slot_type[value]].kind == .Int -> ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{value}, word_row) else -> value
@@ -915,7 +915,7 @@ ir_return_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: S
     ir_emit_return(^m, ^b, kept)
 }
 
-// A `break`/`next` to the loop whose exit Block is `exit`: the transactions
+// A `break`/`skip` to the loop whose exit Block is `exit`: the transactions
 // opened inside that loop unwind.
 ir_tx_unwind_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, exit: Int, span: Span) Never! {
     if b.transactions.len() == 0 {

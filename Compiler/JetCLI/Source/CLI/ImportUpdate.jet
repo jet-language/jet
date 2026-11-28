@@ -195,18 +195,18 @@ jet_cli_import_indexed_comparison: fn(index: JetCLIRecordIndex, root: String, cw
         path: jet_cli_import_indexed_artifact_path(root, entry, cwd)
         raw_bytes: import_update_files.read_bytes(path) ?? {
             stale_reason = Val("indexed comparison receipt `{entry.artifact_id}` could not be authenticated: {jet_cli_io_error_text(err)}")
-            next
+            skip
         }
         raw_receipt: jet_driver_run_receipt_decode(raw_bytes) ?? {
             stale_reason = Val("indexed comparison receipt `{entry.artifact_id}` could not be authenticated: {err.message}")
-            next
+            skip
         }
         store_root: jet_cli_import_receipt_project_for_artifact(path) ?? return Err(err)
         receipt: if jet_cli_receipt_lookup(store_root, raw_receipt.claim) == {
             .Val(current) -> current
             .None -> {
                 stale_reason = Val("indexed comparison `{entry.artifact_id}` is stale against its current corpus inputs")
-                next
+                skip
             }
             .Err(error) -> {
                 return Err(jet_cli_import_update_error(error.message))
@@ -219,7 +219,7 @@ jet_cli_import_indexed_comparison: fn(index: JetCLIRecordIndex, root: String, cw
                 break
             }
         }
-        section: found ?? next
+        section: found ?? skip
         payload: canonical_json_parse(section.bytes) ?? return Err(jet_cli_import_update_error(err.message))
         comparison: comparison_record_from_json(payload) ?? return Err(jet_cli_import_update_error(err.message))
         artifact_id: comparison_record_artifact_id(comparison) ?? return Err(jet_cli_import_update_error(err.message))
@@ -229,22 +229,22 @@ jet_cli_import_indexed_comparison: fn(index: JetCLIRecordIndex, root: String, cw
         ^bound: false
         ^bound_error: String?{None}
         loop link in receipt.consumed {
-            if link.kind != "evidence" -> next
+            if link.kind != "evidence" -> skip
             evidence_entry: jet_cli_record_index_find(index, "evidence", link.artifact_id, true) ?? {
                 bound_error = Val("comparison `{entry.artifact_id}` links to missing evidence `{link.artifact_id}`")
-                next
+                skip
             }
             evidence_report: jet_cli_import_read_evidence(jet_cli_import_indexed_artifact_path(root, evidence_entry, cwd)) ?? return Err(jet_cli_import_update_error("cannot read comparison evidence `{link.artifact_id}`: {err.message}"))
             if !evidence_report_is_complete(evidence_report) {
                 bound_error = Val("comparison evidence `{link.artifact_id}` is incomplete")
-                next
+                skip
             }
             loop evidence in evidence_report.records {
                 if evidence.identity.report_id != link.artifact_id || evidence.identity.claim_id != "comparison" {
-                    next
+                    skip
                 }
                 if jet_cli_import_validate_comparison_binding(evidence, comparison, artifact_id, boundary, boundary_digest) == .Err(_) {
-                    next
+                    skip
                 }
                 bound = true
                 evidence_record_validate(evidence) ?? return Err(jet_cli_import_update_error("indexed comparison evidence is invalid: {evidence_expectation_error_text(err)}"))
@@ -263,7 +263,7 @@ jet_cli_import_indexed_comparison: fn(index: JetCLIRecordIndex, root: String, cw
         }
         if !bound {
             if bound_error == .Val(error) -> stale_reason = Val(error)
-            next
+            skip
         }
         comparison_record_assert_equal(comparison) ?? return Err(jet_cli_import_update_error("indexed comparison `{entry.artifact_id}` was not matched: {comparison_assertion_error_text(err)}"))
         return Ok(comparison)

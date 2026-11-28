@@ -118,7 +118,7 @@ assign_tokens: fn(work: ^GrammarWork) Never! {
     ^literals: [String:Int]{}
     loop n in 0..<work.tree.nodes.len() {
         owner: work.owner[n]
-        if owner < 0 || work.tree.rules[owner].kind != .Parser -> next
+        if owner < 0 || work.tree.rules[owner].kind != .Parser -> skip
         node: work.tree.nodes[n]
         ^kind: -1
         if node.kind == .End -> kind = 0 else if node.kind == .Ref {
@@ -183,7 +183,7 @@ plan_sets: fn(work: ^GrammarWork) Never! {
         changed = false
         loop back in 0..<count {
             n: count - 1 - back
-            if !parsed(work, n) || is_terminal(work, n) -> next
+            if !parsed(work, n) || is_terminal(work, n) -> skip
             work.steps += 1
             node: work.tree.nodes[n]
             if node.kind == .Ref {
@@ -210,9 +210,9 @@ plan_sets: fn(work: ^GrammarWork) Never! {
     loop changed {
         changed = false
         loop n in 0..<count {
-            if !dirty[n] -> next
+            if !dirty[n] -> skip
             dirty[n] = false
-            if !parsed(work, n) -> next
+            if !parsed(work, n) -> skip
             work.steps += 1
             p: work.parent[n]
             ^grew: false
@@ -240,7 +240,7 @@ plan_sets: fn(work: ^GrammarWork) Never! {
                     if set_union(^work.follow[n], from) -> grew = true
                 }
             }
-            if !grew -> next
+            if !grew -> skip
             changed = true
             loop child in work.tree.nodes[n].children -> dirty[child] = true
             node: work.tree.nodes[n]
@@ -380,7 +380,7 @@ Deepening: struct {
             }
             if having.len() == 1 {
                 targets.push(having[0])
-                next
+                skip
             }
             ^seq: prefix.copy()
             seq.push(kind)
@@ -390,7 +390,7 @@ Deepening: struct {
                     self.shared = having.copy()
                 }
                 targets.push(having[0])
-                next
+                skip
             }
             ^next_branches: [[Config]]{}
             loop (b, configs) in branches {
@@ -408,7 +408,7 @@ Deepening: struct {
             if self.explorer.cost > LOOKAHEAD_CAP {
                 self.too_complex = true
                 targets.push(having[0])
-                next
+                skip
             }
             child: self.build(work, next_branches, seq)
             targets.push(-(child + 1))
@@ -451,24 +451,24 @@ plan_decisions: fn(work: ^GrammarWork) Never! {
     words: set_words(work.tokens.len())
     ^deepening: Deepening{explorer: Explorer{refs: refs, seen: [String]{}, cost: 0}, steps: [GrammarStep]{}, depth: 1, sample: [Int]{}, shared: [Int]{}, too_complex: false}
     loop (n, node) in work.tree.nodes {
-        if !parsed(work, n) -> next
+        if !parsed(work, n) -> skip
         kind: node.kind
-        if kind != .Choice && kind != .Optional && kind != .Star && kind != .Plus -> next
-        if kind == .Choice && node.children.len() < 2 -> next
+        if kind != .Choice && kind != .Optional && kind != .Star && kind != .Plus -> skip
+        if kind == .Choice && node.children.len() < 2 -> skip
         work.steps += 1
         if repeats.contains(n) {
             kinds: set_items(work.first[node.children[0]])
             ^targets: [Int]{}
             loop _ in kinds -> targets.push(0)
             work.decisions.push(GrammarDecision{node: n, depth: 1, fallback: 1, steps: [GrammarStep]{GrammarStep{kinds: kinds, targets: targets}}})
-            next
+            skip
         }
         starts: branch_starts(work, n)
         ^sets: [[Int]]{}
         loop start in starts {
             if start < 0 {
                 sets.push(work.follow[n].copy())
-                next
+                skip
             }
             ^set: work.first[start].copy()
             if work.nullable[start] -> _: set_union(^set, work.follow[n])
@@ -495,7 +495,7 @@ plan_decisions: fn(work: ^GrammarWork) Never! {
                 targets.push(key % sets.len())
             }
             work.decisions.push(GrammarDecision{node: n, depth: 1, fallback: -1, steps: [GrammarStep]{GrammarStep{kinds: kinds, targets: targets}}})
-            next
+            skip
         }
         deepening.explorer.cost = 0
         deepening.steps = [GrammarStep]{}
@@ -517,7 +517,7 @@ plan_decisions: fn(work: ^GrammarWork) Never! {
         rule: work.tree.rules[work.owner[n]].name
         if deepening.too_complex {
             work.faults.push(grammar_fault(.TooComplex, node.at, "in `{rule}`, the lookahead at this decision passed {LOOKAHEAD_CAP} token sequences", "Factor the alternatives so that their first tokens tell them apart"))
-            next
+            skip
         }
         if deepening.sample.len() > 0 {
             ^names: [String]{}
@@ -526,7 +526,7 @@ plan_decisions: fn(work: ^GrammarWork) Never! {
             at: if kind == .Choice -> work.tree.nodes[node.children[deepening.shared[0]]].at else -> node.at
             what: decision_text(work, n, deepening.shared)
             work.faults.push(grammar_fault(.Ambiguous, at, "{what} can both begin with {sample}: the parser cannot choose between these within {LOOKAHEAD_DEPTH} tokens", "Factor the shared start out of the alternatives, or write operators in the operator form"))
-            next
+            skip
         }
         work.decisions.push(GrammarDecision{node: n, depth: deepening.depth, fallback: -1, steps: deepening.steps})
     }

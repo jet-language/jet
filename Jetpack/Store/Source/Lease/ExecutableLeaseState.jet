@@ -272,10 +272,10 @@ ExecutableLeaseProtocol: struct {
         entries: files.list_dir(records)
         loop entry in entries {
             name: entry.name
-            if !store_lease_is_hex_id(name) -> next
+            if !store_lease_is_hex_id(name) -> skip
             record_dir: entry.path
             info: files.stat(record_dir)
-            if info.is_symlink || !info.is_dir -> next
+            if info.is_symlink || !info.is_dir -> skip
             owner_state: env_lock_state(env_lock_path_for_scope(record_dir, LEASE_OWNER_LOCK_SCOPE))
             // A held owner lock means the record may be mid-publication.
             // Without a complete receipt no snapshot can be named, so every
@@ -286,14 +286,14 @@ ExecutableLeaseProtocol: struct {
                 .Ok(listed) -> listed
                 .Err(error) -> {
                     if !store_io_is_not_found(error) -> preserve_containers = true
-                    next
+                    skip
                 }
             }
             ^unknown_state: false
             loop generation in generations {
                 number: store_lease_parse_decimal(generation.name, LEASE_U64_MAX) ?? {
                     if !store_lease_is_partial_name(generation.name) -> unknown_state = true
-                    next
+                    skip
                 }
                 receipt: if self.read_generation(name, number) == {
                     .Ok(read) -> read
@@ -302,7 +302,7 @@ ExecutableLeaseProtocol: struct {
                         if !plainly_partial || self.unverified_snapshot_path(generation.path) != None {
                             unknown_state = true
                         }
-                        next
+                        skip
                     }
                 }
                 snapshot: self.snapshot_path(receipt.snapshot_rel)
@@ -318,22 +318,22 @@ ExecutableLeaseProtocol: struct {
         entries: files.list_dir(records)
         loop entry in entries {
             name: entry.name
-            if !store_lease_is_hex_id(name) -> next
+            if !store_lease_is_hex_id(name) -> skip
             record_dir: entry.path
             info: files.stat(record_dir)
-            if info.is_symlink || !info.is_dir -> next
+            if info.is_symlink || !info.is_dir -> skip
             // The recovery claim lost a race with the owner. A probe is not
             // enough: never delete state after it merely reports idle.
             owner_lock: env_try_acquire_lock(record_dir, LEASE_OWNER_LOCK_SCOPE) ?? {
                 preserve_containers = true
-                next
+                skip
             }
             generations_dir: files.join(record_dir, "generations")
             generations: if files.list_dir(generations_dir) == {
                 .Ok(listed) -> listed
                 .Err(error) -> {
                     if !store_io_is_not_found(error) -> preserve_containers = true
-                    next
+                    skip
                 }
             }
             ^reclaimable: true
@@ -349,7 +349,7 @@ ExecutableLeaseProtocol: struct {
                         reclaimable = false
                         preserve_containers = true
                     }
-                    next
+                    skip
                 }
                 receipt: if self.read_generation(name, number) == {
                     .Ok(read) -> read
@@ -374,19 +374,19 @@ ExecutableLeaseProtocol: struct {
                                 if !protected.contains(snapshot) -> protected.push(snapshot)
                             }
                         }
-                        next
+                        skip
                     }
                 }
                 snapshot: self.snapshot_path(receipt.snapshot_rel)
                 if protected.contains(snapshot) {
                     reclaimable = false
-                    next
+                    skip
                 }
                 container: self.lease_container(snapshot)
                 live_lock: env_try_acquire_lock(container, "live") ?? {
                     protected.push(snapshot)
                     reclaimable = false
-                    next
+                    skip
                 }
                 // Remove the receipt first. If antivirus or permissions
                 // interrupt the removal, the snapshot the last good receipt
@@ -425,7 +425,7 @@ ExecutableLeaseProtocol: struct {
                 // Quarantines are already outside the live namespace; retry a
                 // deletion an antivirus or crash interrupted.
                 store_lease_remove_owned_tree(path).drop("a quarantine is retried on a later pass")
-                next
+                skip
             }
             if name.bytes().len() > LEASE_MAX_CONTAINER_NAME || !store_lease_valid_container_name(name) {
                 return Err(store_lease_invalid("executable lease container identity is invalid"))
@@ -435,7 +435,7 @@ ExecutableLeaseProtocol: struct {
                 return Err(store_lease_invalid("executable lease container is not a real directory"))
             }
             snapshot: files.collapse(files.join(path, "snapshot"))
-            if preserve_containers || protected.contains(snapshot) -> next
+            if preserve_containers || protected.contains(snapshot) -> skip
             if files.stat(files.join(path, RUNTIME_LOCK_DIR)) == {
                 .Ok(locks) -> {
                     if locks.is_symlink || !locks.is_dir {
@@ -450,7 +450,7 @@ ExecutableLeaseProtocol: struct {
             // can remove the marker while a process still holds the canonical
             // container inode. The claim recreates only the marker and still
             // tests that inode.
-            live_lock: env_try_acquire_lock(path, "live") ?? next
+            live_lock: env_try_acquire_lock(path, "live") ?? skip
             if store_lease_reclaim_container(path, leases, live_lock) -> swept += 1
         }
         Ok(swept)
@@ -589,9 +589,9 @@ ExecutableLeaseProtocol: struct {
         ^latest_generation: -1
         entries: files.list_dir(generations)
         loop entry in entries {
-            generation: store_lease_parse_decimal(entry.name, LEASE_U64_MAX) ?? next
+            generation: store_lease_parse_decimal(entry.name, LEASE_U64_MAX) ?? skip
             if !store_lease_complete_generation_artifacts(files.join(generations, "{generation}")) {
-                next
+                skip
             }
             receipt: self.read_generation(lease_id, generation)
             if generation > latest_generation {
@@ -616,9 +616,9 @@ ExecutableLeaseProtocol: struct {
         }
         entries: files.list_dir(generations)
         loop entry in entries {
-            generation: store_lease_parse_decimal(entry.name, LEASE_U64_MAX) ?? next
-            if generation >= current_generation -> next
-            target: self.read_generation(request.lease_id, generation) ?? next
+            generation: store_lease_parse_decimal(entry.name, LEASE_U64_MAX) ?? skip
+            if generation >= current_generation -> skip
+            target: self.read_generation(request.lease_id, generation) ?? skip
             if target.owner_scope == request.owner_scope && target.package == request.package && target.version == request.version && target.reference == request.reference && target.output_digest == request.output_digest && target.snapshot_rel == request.snapshot_rel && target.members == request.members {
                 return Ok(true)
             }

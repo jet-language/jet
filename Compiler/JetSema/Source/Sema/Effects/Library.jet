@@ -182,8 +182,8 @@ sema_effect_trait_meta: fn(definition: TraitDef) -> SemaEffectTraitMeta? Never! 
         }
     }
     loop index in 0..<marker.args.len() {
-        if index >= marker.arg_labels.len() -> next
-        arg_name: if marker.arg_labels[index] == .Val(written) -> written.name else -> next
+        if index >= marker.arg_labels.len() -> skip
+        arg_name: if marker.arg_labels[index] == .Val(written) -> written.name else -> skip
         if marker.args[index] == .Expr(arg_expr) {
             if arg_name == {
                 "parent" -> {
@@ -263,8 +263,8 @@ sema_library_effect_kernel_list: fn(cap: ModuleCap?) -> [String] Never! {
     ^kernel: [String]{}
     written: cap ?? return kernel
     loop entry in written.entries {
-        if entry.name.starts_with("!") -> next
-        effect_name: sema_effect_parse_name(entry.name) ?? next
+        if entry.name.starts_with("!") -> skip
+        effect_name: sema_effect_parse_name(entry.name) ?? skip
         sema_effect_set_add(^kernel, effect_name)
     }
     kernel
@@ -366,7 +366,7 @@ sema_library_effect_access: fn(effects: [SemaLibraryEffect], name: String) -> Ef
 sema_library_effects: fn(graph: SemaRegistrationGraph) -> [SemaLibraryEffect] Never! {
     ^effects: [SemaLibraryEffect]{}
     loop (module_index, module_row) in graph.modules {
-        if module_row.module_identity == graph.canonical_effect_module_identity -> next
+        if module_row.module_identity == graph.canonical_effect_module_identity -> skip
         sema_library_effect_collect(^effects, graph, module_row.package_identity, module_index, module_row.program.items)
     }
     ^states: (loop _ in effects -> 0)
@@ -477,7 +477,7 @@ sema_library_effect_parent_family: fn(name: String, written: NamedSpan) -> Diagn
 // The package effects `source` declares whose parent is wrong (E0758).
 sema_library_effect_check_parents: fn(effects: [SemaLibraryEffect], module_index: Int, diagnostics: ^[Diagnostic]) {
     loop declared in effects {
-        if declared.module_index != module_index -> next
+        if declared.module_index != module_index -> skip
         if declared.problem == .Val(problem) -> diagnostics.push(problem.copy())  // copy: the effect list is read again by later modules.
     }
 }
@@ -510,8 +510,8 @@ sema_library_effect_view: fn(effects: [SemaLibraryEffect], source: SemaRegistrat
         }
     }
     loop declared in effects {
-        if declared.package_identity != "core.prelude" -> next
-        if declared.package_identity == source.package_identity -> next
+        if declared.package_identity != "core.prelude" -> skip
+        if declared.package_identity == source.package_identity -> skip
         ^seen: false
         loop existing in names {
             if existing.written == declared.name {
@@ -522,9 +522,9 @@ sema_library_effect_view: fn(effects: [SemaLibraryEffect], source: SemaRegistrat
         if !seen -> sema_library_effect_add_names(^names, "", declared)
     }
     loop import_row in source.imports {
-        if import_row.target_package_identity == source.package_identity -> next
+        if import_row.target_package_identity == source.package_identity -> skip
         alias: import_row.declaration.alias
-        if alias == "" -> next
+        if alias == "" -> skip
         loop declared in effects {
             if declared.package_identity == import_row.target_package_identity {
                 sema_library_effect_add_names(^names, "{alias}.", declared)
@@ -541,7 +541,7 @@ sema_library_effect_view: fn(effects: [SemaLibraryEffect], source: SemaRegistrat
 sema_library_effect_find: fn(view: [SemaLibraryEffectName], written: String) -> SemaLibraryEffectName? Never! {
     base: effect_value_base(written)
     loop name in view {
-        if name.written != base -> next
+        if name.written != base -> skip
         if base == written -> return Val(name.copy())
         value: sema_library_effect_value(name.fields, written) ?? return None
         ^found: name.copy()
@@ -719,7 +719,7 @@ sema_effect_edge_discharges: fn(caller: SemaEffectNode, callee_key: String, call
     if rare.undischarged_callees.get(callee_key) == Val(true) -> return false
     ^matched_any: false
     loop call in rare.discharged_calls {
-        if call.callee != callee_key -> next
+        if call.callee != callee_key -> skip
         matched_any = true
         ^covered: false
         loop discharged in call.effects {
@@ -760,7 +760,7 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> Sema
     ^ancestry: [String:[String]]{}
     ^trait_tokens: [String:Bool]{}
     loop node in nodes {
-        rare: node.rare ?? next
+        rare: node.rare ?? skip
         loop row in rare.library_rows {
             if row.ancestors.len() > 0 && ancestry.get(row.token) == None {
                 ancestry[row.token] = row.ancestors.copy()  // copy: the map keeps its own list.
@@ -789,7 +789,7 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> Sema
     }
     ^pending: [SemaEffectPending]{}
     loop (index, node) in nodes {
-        rare: node.rare ?? next
+        rare: node.rare ?? skip
         loop row in rare.library_rows {
             sema_library_effect_seed_one(^reached[index], ^pending, index, row.token, row.ancestors)
         }
@@ -805,7 +805,7 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> Sema
         callee_key: nodes[incoming.node].key
         callee_type_params: nodes[incoming.node].type_params
         loop caller in callers[incoming.node] {
-            if sema_effect_edge_discharges(nodes[caller], callee_key, callee_type_params, incoming.name, ancestry) -> next
+            if sema_effect_edge_discharges(nodes[caller], callee_key, callee_type_params, incoming.name, ancestry) -> skip
             if sema_effect_set_add(^reached[caller], incoming.name) {
                 pending.push(SemaEffectPending{node: caller, name: incoming.name})
             }
@@ -822,7 +822,7 @@ sema_library_effect_check_traits: fn(node: SemaEffectNode, reach: SemaLibraryEff
     if reached.len() == 0 -> return
     rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
     loop token in reached {
-        if reach.trait_tokens.get(token) != Val(true) -> next
+        if reach.trait_tokens.get(token) != Val(true) -> skip
         ^covered: sema_library_effect_row_names(rare.library_rows, token)
         if !covered && reach.ancestry.get(token) == .Val(ancestors) {
             loop ancestor in ancestors {
@@ -841,7 +841,7 @@ sema_library_effect_check_traits: fn(node: SemaEffectNode, reach: SemaLibraryEff
                 if covered -> break
             }
         }
-        if covered -> next
+        if covered -> skip
         parts: token.split("/").to_list()
         leaf: parts[parts.len() - 1]
         span: node.row_span ?? node.name_span
@@ -875,7 +875,7 @@ sema_library_effect_check_denials: fn(node: SemaEffectNode, reached: [String], s
                 token.starts_with("{denied.token}.") || token.starts_with("{denied.token}{{") -> "{denied.written}{token.slice(denied.token.len(), token.len())}"
                 denied.token.starts_with("{token}.") -> denied.written.slice(0, denied.written.len() - (denied.token.len() - token.len()))
                 denied.token.starts_with("{token}{{") -> effect_value_base(denied.written)
-                else -> next
+                else -> skip
             }
             diagnostics.push(sema_library_effect_denial_diagnostic(node.name, denial.span, hit, denied.written))
             break
@@ -885,9 +885,9 @@ sema_library_effect_check_denials: fn(node: SemaEffectNode, reached: [String], s
         already_reached: loop effect_name in solved {
             if sema_effect_covers(denied, effect_name) -> break true
         } ?? false
-        if already_reached -> next
+        if already_reached -> skip
         loop entry in reached {
-            if entry.contains("/") || !sema_effect_covers(denied, entry) -> next
+            if entry.contains("/") || !sema_effect_covers(denied, entry) -> skip
             span: node.prohibition_span ?? node.name_span
             diagnostic: sema_error("E0749", span, "`{node.name}` reaches a function whose row names a kind of `{entry}`, which it prohibits with `-[!{denied}]>`", "a package effect with `parent: {entry}` is a kind of `{entry}`, so denying `{entry}` denies every kind of it, through every callee the function can reach", "remove the call that introduces the kind of `{entry}`, or drop the `-[!{denied}]>` prohibition")
             diagnostics.push(diagnostic_with_rights(diagnostic, "invocation", [String]{node.name}, [String]{}, None))
@@ -923,19 +923,19 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
         return
     }
     loop token in reached {
-        if !token.contains("/") || own.contains(effect_value_base(token)) -> next
-        ancestors: reach.ancestry.get(token) ?? next
-        if ancestors.len() == 0 -> next
+        if !token.contains("/") || own.contains(effect_value_base(token)) -> skip
+        ancestors: reach.ancestry.get(token) ?? skip
+        if ancestors.len() == 0 -> skip
         root: ancestors[ancestors.len() - 1]
         if root.contains("/") || !roots.contains(root) || ancestors.any(fn(ancestor) { named.contains(ancestor) }) {
-            next
+            skip
         }
         written_root: loop bound in rare.written_declared {
             if sema_effect_covers(bound, root) {
                 break true
             }
         } ?? false
-        if written_root -> next
+        if written_root -> skip
         kinds: loop row in rare.library_rows -> row.written
         shown: sema_effect_show(kinds)
         parts: effect_value_base(token).split("/").to_list()
@@ -964,11 +964,11 @@ sema_library_effect_check_values: fn(node: SemaEffectNode, reached: [String], di
         return
     }
     loop token in reached {
-        if !token.contains("/") -> next
+        if !token.contains("/") -> skip
         base: effect_value_base(token)
-        written_base: sema_library_effect_value_written(rare.library_rows, base) ?? next
+        written_base: sema_library_effect_value_written(rare.library_rows, base) ?? skip
         if sema_library_effect_row_names(rare.library_rows, base) || sema_library_effect_row_names(rare.library_rows, token) {
-            next
+            skip
         }
         hit: "{written_base}{token.slice(base.len(), token.len())}"
         shown: sema_effect_show(loop row in rare.library_rows if effect_value_is_valued(row.token) -> row.written)

@@ -216,10 +216,10 @@ native_eval_names: fn(text: String) -> [String] Never! {
         loop at < bytes.len() && native_eval_name_byte(bytes[at]) -> at += 1
         if at == start {
             at += 1
-            next
+            skip
         }
-        if bytes[start] >= 48 && bytes[start] <= 57 -> next
-        name: String.from_bytes(bytes[start..<at]) ?? next
+        if bytes[start] >= 48 && bytes[start] <= 57 -> skip
+        name: String.from_bytes(bytes[start..<at]) ?? skip
         if !names.contains(name) -> names.push(name)
     }
     names
@@ -1267,7 +1267,7 @@ native_eval_drive: fn(image: NativeImage, trace: X64Trace, entered: ^NativeEvalR
         if {
             trapped && run.exiting -> {
                 run.exiting = false
-                next
+                skip
             }
             trapped && registers[X64_TRACE_ORIG_RAX] >= 0 -> {
                 number: registers[X64_TRACE_ORIG_RAX]
@@ -1285,7 +1285,7 @@ native_eval_drive: fn(image: NativeImage, trace: X64Trace, entered: ^NativeEvalR
                         return
                     }
                     run.exiting = true
-                    next
+                    skip
                 }
                 why = if run.text.len() > 0 -> "the evaluation failed: {native_eval_text(run.text)}" else -> "the evaluation made system call {number}, which an evaluation may not make, at {native_eval_place(image, pc)}"
             }
@@ -1308,19 +1308,19 @@ native_eval_drive: fn(image: NativeImage, trace: X64Trace, entered: ^NativeEvalR
                 if run.ended {
                     return
                 }
-                if why == "" -> next
+                if why == "" -> skip
             }
             trapped && entered.watched -> {
                 // A watch's trap: the call wrote a watched place.
                 ^_: x64_trace_set_debug_register(trace, 6, 0)
-                next
+                skip
             }
             trapped -> {
                 why = "the evaluation stopped at a trap at {native_eval_place(image, pc - 1)}"
             }
             signal == NATIVE_DEBUG_SIGSTOP && run.stopping -> {
                 run.stopping = false
-                if run.failing -> next
+                if run.failing -> skip
                 why = "the evaluation ran past its {NATIVE_EVAL_BUDGET_MS /% 1000} s budget, at {native_eval_place(image, pc)}"
             }
             NATIVE_EVAL_FAULTS.contains(signal) -> {
@@ -1332,7 +1332,7 @@ native_eval_drive: fn(image: NativeImage, trace: X64Trace, entered: ^NativeEvalR
                 // A signal for the program: it gets it once the calls are
                 // done.
                 entered.held.push(signal)
-                next
+                skip
             }
         }
         if run.failing {
@@ -1446,7 +1446,7 @@ native_eval_syscall_at: fn(trace: X64Trace, code: NativeCode) -> Int? Never! {
     loop k in 0..<code.bytes.len() - 1 {
         first: Int{code.bytes[k]}
         second: Int{code.bytes[k + 1]}
-        if first != 0x0f || second != 0x05 -> next
+        if first != 0x0f || second != 0x05 -> skip
         if native_eval_is_syscall(trace, code.address + k) -> return Val(code.address + k)
     }
     None
@@ -1472,11 +1472,11 @@ native_eval_reach: fn(codes: [NativeCode]) -> NativeEvalReach Never! {
     loop code in codes {
         end: code.address + code.bytes.len()
         if end > text.end -> text.end = end
-        if text.syscall != 0 || code.bytes.len() < 2 -> next
+        if text.syscall != 0 || code.bytes.len() < 2 -> skip
         loop k in 0..<code.bytes.len() - 1 {
             first: Int{code.bytes[k]}
             second: Int{code.bytes[k + 1]}
-            if first != 0x0f || second != 0x05 -> next
+            if first != 0x0f || second != 0x05 -> skip
             text.syscall = code.address + k
             break
         }
@@ -1595,8 +1595,8 @@ native_type_named: fn(image: NativeImage, name: String) -> Int? Never! {
     spelled: native_jet_spelling(name)
     ^best: Int?{None}
     loop (id, found) in image.types {
-        if found.tag == NATIVE_TAG_POINTER || found.name == "" -> next
-        if native_jet_spelling(found.name) != spelled -> next
+        if found.tag == NATIVE_TAG_POINTER || found.name == "" -> skip
+        if native_jet_spelling(found.name) != spelled -> skip
         if found.tag == NATIVE_TAG_TYPEDEF -> return Val(id)
         if best == None -> best = Val(id)
     }
@@ -1676,12 +1676,12 @@ native_log_split: fn(message: String) -> {texts: [String], holes: [String]}? Nev
         if (byte == 123 || byte == 125) && doubled {
             text.push(byte)
             k += 2
-            next
+            skip
         }
         if byte != 123 {
             text.push(byte)
             k += 1
-            next
+            skip
         }
         ^depth: 1
         ^end: k + 1
@@ -1888,7 +1888,7 @@ native_log_shown: fn(image: NativeImage, memory: NativeMemory, result: NativeEva
     stub: native_eval_take_code(0)
     ^jumps: 0
     loop at in 0..<stub.len() - 1 {
-        if stub[at] != 0x77 -> next
+        if stub[at] != 0x77 -> skip
         jumps += 1
         assert_eq(at + 2 + Int{stub[at + 1]}, stub.len() - 3)
     }

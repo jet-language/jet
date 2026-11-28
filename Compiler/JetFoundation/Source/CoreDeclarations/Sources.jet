@@ -74,7 +74,7 @@ core_decl_arguments_end: fn(bytes: [U8], open: Int) -[]> Int {
             close: core_decl_quote_end(bytes, at)
             if close < 0 -> return -1
             at = close + 1
-            next
+            skip
         }
         if code == 40 -> depth += 1
         if code == 41 {
@@ -249,16 +249,16 @@ core_decl_source_locals: fn(lines: [String], units: [String]) -> [CoreDeclRuntim
         if in_block {
             if line.trim() == "}}" {
                 in_block = false
-                next
+                skip
             }
             if core_decl_use_entry(core_decl_line(line)) == .Val(entry) {
                 loop local in core_decl_runtime_locals(entry, units) -> locals.push(local)
             }
-            next
+            skip
         }
         if line.trim() == "use {{" {
             in_block = true
-            next
+            skip
         }
         if core_decl_use_line(core_decl_line(line)) == .Val(entry) {
             loop local in core_decl_runtime_locals(entry, units) -> locals.push(local)
@@ -342,10 +342,10 @@ core_decl_enum_body_start: fn(text: String, name: String) -> Int Never! {
                 line_start = pub_start == 0 || Int{bytes[pub_start - 1]} == 10
             }
         }
-        if !line_start -> next
+        if !line_start -> skip
         keyword: core_decl_skip_space(bytes, at + core_decl_len(needle))
         if foundation_byte_text(bytes, keyword, if keyword + 4 <= bytes.len() -> keyword + 4 else -> bytes.len()) != "enum" {
-            next
+            skip
         }
         brace: core_decl_skip_space(bytes, keyword + 4)
         if brace < bytes.len() && (Int{bytes[brace]}) == 123 -> return brace + 1
@@ -377,16 +377,16 @@ core_decl_enum_variants: fn(text: String, open: Int) -> [String] Never! {
         if code == 40 || code == 91 || code == 123 {
             nesting += 1
             index += 1
-            next
+            skip
         }
         if code == 41 || code == 93 || code == 125 {
             nesting -= 1
             index += 1
-            next
+            skip
         }
         if nesting != 0 || !(core_decl_lower(code) || core_decl_upper(code) || code == 95) {
             index += 1
-            next
+            skip
         }
         ^word_end: index + 1
         loop word_end < code_bytes.len() && core_decl_word(Int{code_bytes[word_end]}) {
@@ -423,7 +423,7 @@ core_decl_registry_types: fn() -> NameTable CoreDeclarationError! {
     }
     constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) ?? return Err(err)
     loop id in 1..<name_count(constants.names) {
-        if !name_text(constants.names, Name{id: U32{id}}).starts_with("TYPE_") -> next
+        if !name_text(constants.names, Name{id: U32{id}}).starts_with("TYPE_") -> skip
         ^_: name_intern(^names, constants.values[id])
     }
     Ok(names)
@@ -452,7 +452,7 @@ core_decl_undeclared_leaves: fn(sources: [CoreDeclarationFile], listing: CoreDec
     ^problems: [String]{}
     ^declares: name_table_sized(2)
     loop path in paths {
-        text: core_decl_source_text(sources, path) ?? next
+        text: core_decl_source_text(sources, path) ?? skip
         loop line in core_decl_source_lines(text) {
             name: core_decl_type_name(line)
             if name != "" -> ^_: name_intern(^declares, name)
@@ -460,7 +460,7 @@ core_decl_undeclared_leaves: fn(sources: [CoreDeclarationFile], listing: CoreDec
     }
     loop leaf in listing.types {
         if leaf.from_module != "" || name_find(declares, leaf.name) != None || name_find(owned, leaf.name) != None || name_find(owned, "{listing.name}.{leaf.name}") != None {
-            next
+            skip
         }
         problems.push("{CORE_DECLARATIONS_CORE_PATH}:{listing.line}: Core type leaf {leaf.name} of {listing.name} is declared by none of its sources ({paths.join(", ")}) and is no from() re-export, runtime handle, record, enum payload, {listing.name} static or Syntax TYPE_ constant; declare it in a source, re-export it with from(), or drop it")
     }
@@ -489,7 +489,7 @@ core_decl_marks_error: fn(line: String) -> Bool Never! {
 core_decl_error_leaves: fn(sources: [CoreDeclarationFile], listing: CoreDeclarationModule, paths: [String]) -> [String] Never! {
     ^marked: [String]{}
     loop path in paths {
-        text: core_decl_source_text(sources, path) ?? next
+        text: core_decl_source_text(sources, path) ?? skip
         ^pending: false
         loop line in core_decl_source_lines(text) {
             attributed: line.starts_with("#")
@@ -521,7 +521,7 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
     ^marked: [String]{}
     loop listing in declared.modules {
         paths: core_decl_module_paths(declared, listing)
-        if paths.len() == 0 -> next
+        if paths.len() == 0 -> skip
         loop problem in core_decl_undeclared_leaves(sources, listing, paths, owned) {
             problems.push(problem)
         }
@@ -541,7 +541,7 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
         found: core_decl_source_text(sources, row.path)
         if found == None {
             problems.push("{CORE_DECLARATIONS_CORE_PATH}:{row.line}: Core source module path {row.path} is not a Core source row")
-            next
+            skip
         }
         text: found
         lines: core_decl_source_lines(text)
@@ -559,11 +559,11 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
         }
         // A Core.rows enum leaf of this module that the source defines lists
         // the variants the source declares.
-        owner: core_declarations_module(declared.modules, row.module_name) ?? next
+        owner: core_declarations_module(declared.modules, row.module_name) ?? skip
         loop leaf in owner.types {
-            if leaf.generic_arity > 0 || leaf.variants.len() == 0 -> next
+            if leaf.generic_arity > 0 || leaf.variants.len() == 0 -> skip
             open: core_decl_enum_body_start(text, leaf.name)
-            if open < 0 -> next
+            if open < 0 -> skip
             listed: core_decl_enum_variants(text, open).join("|")
             variants: leaf.variants.join("|")
             if listed != variants {
@@ -598,7 +598,7 @@ core_decl_first_owner: fn(rows: [CoreDeclarationSource], module_name: String, me
 core_decl_embedded_names: fn(text: String) -> [String] Never! {
     ^names: [String]{}
     loop line in text.split("\n") {
-        if line.trim_start().starts_with(COMMENT_PREFIX) -> next
+        if line.trim_start().starts_with(COMMENT_PREFIX) -> skip
         loop call in ([String]{"embed_bytes(\"", "embed_file(\""}) {
             ^rest: line.copy()
             loop rest.contains(call) {
@@ -630,7 +630,7 @@ core_declarations_assets: fn(sources: [CoreDeclarationFile]) -> [String] Never! 
         directory: core_decl_directory(file.path)
         loop name in core_decl_embedded_names(file.text) {
             asset: "{directory}/{name}"
-            if row_paths.contains(asset) || assets.contains(asset) -> next
+            if row_paths.contains(asset) || assets.contains(asset) -> skip
             assets.push(asset)
         }
     }

@@ -163,8 +163,8 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
     ^corpus: false
     ^ui: false
     loop suite in profile.suites {
-        if suite == TEST_SUITE_TESTS || code_suites.contains(suite) -> next
-        stock: facts.test_suite(suite) ?? next
+        if suite == TEST_SUITE_TESTS || code_suites.contains(suite) -> skip
+        stock: facts.test_suite(suite) ?? skip
         corpus = true
         if stock.kind.as_str() == "ui" -> ui = true
         directory: jet_cli_rooted_join(root, stock.corpus)
@@ -207,7 +207,7 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
     // shard of a sharded run, and never in a `list` run, which runs nothing.
     if test_settings_shard_index(settings) == 1 && !test_settings_on(settings, "list") {
         loop suite in profile.suites {
-            if !code_suites.contains(suite) -> next
+            if !code_suites.contains(suite) -> skip
             ^args: [String]{"test", jet_cli_rooted_join(root, TEST_CODE_SUITES_FILE)}
             if color -> args.push("--color=always")
             runs.push(JetCLITestProfileRun{label: suite.copy(), rows_file: "{suite}.rows", args: args.move(), suite: suite})
@@ -288,8 +288,8 @@ jet_cli_test_profile_corpus: fn(profile: String, root: String, settings: [TestSe
     ^dirs: [String]{}
     ^kinds: [String]{}
     loop suite in chosen.suites {
-        if suite == TEST_SUITE_TESTS -> next
-        stock: facts.test_suite(suite) ?? next
+        if suite == TEST_SUITE_TESTS -> skip
+        stock: facts.test_suite(suite) ?? skip
         dir: cli_files.realpath(jet_cli_rooted_join(package, stock.corpus)) ?? return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve the corpus `{stock.corpus}`: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
         dirs.push(dir)
         kinds.push(stock.kind.as_str())
@@ -522,7 +522,7 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
                 env.push("{memory}")
             }
             envs.push(env.move())
-            next
+            skip
         }
         envs.push([String]{JET_CLI_TEST_PROFILE_ENV, profile, TEST_SETTINGS_ENV, inherited.copy(), EVIDENCE_REPORT_ENV, jet_cli_rooted_join(scratch.path, "{index}.bin"), JET_CLI_TEST_SUITE_JET_ENV, executable.copy()})
     }
@@ -535,7 +535,7 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
         // A `list` run names its tests in its own output and records nothing.
         if listing {
             if child.code > exit_code -> exit_code = child.code
-            next
+            skip
         }
         site: "jet test: profile `{profile}`, `{run.label}`"
         ^rows: [String]{}
@@ -578,14 +578,14 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
                         exit_code = JET_DRIVER_EXIT_USER_ERROR
                     }
                     summary = "{summary}{site}: no test ran\n"
-                    next
+                    skip
                 }
                 report: evidence_report_read(report_path) ?? {
                     if JET_DRIVER_EXIT_USER_ERROR > exit_code {
                         exit_code = JET_DRIVER_EXIT_USER_ERROR
                     }
                     summary = "{summary}{site}: couldn't read its test evidence: {err.message}\n"
-                    next
+                    skip
                 }
                 rows = jet_cli_test_profile_rows(report.records)
                 loop result in jet_cli_test_record_results(report.records, TEST_SUITE_TESTS, run.label) {
@@ -602,27 +602,27 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
                 if !quiet {
                     summary = "{summary}{site}: {rows.len()} rows, not recorded: {partial} never writes the baseline `{shown}`\n"
                 }
-                next
+                skip
             }
             cli_files.create_dir_all(baselines) ?? {
                 if JET_DRIVER_EXIT_USER_ERROR > exit_code -> exit_code = JET_DRIVER_EXIT_USER_ERROR
                 summary = "{summary}{site}: couldn't create `.jet/test/{profile}`: {err}\n"
-                next
+                skip
             }
             cli_files.write(stored, jet_cli_test_rows_text(rows)) ?? {
                 if JET_DRIVER_EXIT_USER_ERROR > exit_code -> exit_code = JET_DRIVER_EXIT_USER_ERROR
                 summary = "{summary}{site}: couldn't write `{shown}`: {err}\n"
-                next
+                skip
             }
             if !quiet {
                 summary = "{summary}{site}: {rows.len()} rows recorded as the baseline `{shown}`\n"
             }
-            next
+            skip
         }
         text: cli_files.read(stored) ?? {
             if JET_DRIVER_EXIT_USER_ERROR > exit_code -> exit_code = JET_DRIVER_EXIT_USER_ERROR
             summary = "{summary}{site}: couldn't read `{shown}`: {err}\n"
-            next
+            skip
         }
         ^baseline: jet_cli_test_rows_parse(text)
         // A shard or a filter compares the rows it holds: the others weren't run.
@@ -646,7 +646,7 @@ jet_cli_test_profile_rows: fn(records: [EvidenceRecord]) -> [String] Never! {
     ^rows: [String]{}
     ^names: [String]{}
     loop record in records {
-        if record.kind != EvidenceKind.Unit -> next
+        if record.kind != EvidenceKind.Unit -> skip
         base: record.identity.claim_id.replace("\t", " ").replace("\n", " ")
         ^name: base.copy()
         ^repeat: 1
@@ -690,7 +690,7 @@ jet_cli_test_code_rows: fn(text: String, stopped: String?, accepted: [String:Str
     ^states: [String]{}
     ^details: [String]{}
     loop line in text.split("\n").to_list() {
-        if line == "" -> next
+        if line == "" -> skip
         parts: line.split("\t").to_list()
         id: parts[0]
         ^at: -1
@@ -703,7 +703,7 @@ jet_cli_test_code_rows: fn(text: String, stopped: String?, accepted: [String:Str
         if at >= 0 {
             states[at] = JET_CLI_TEST_ROW_FAILED
             details[at] = "duplicate row id"
-            next
+            skip
         }
         ids.push(id.copy())
         states.push(if parts.len() > 1 -> parts[1] else -> "")
@@ -803,7 +803,7 @@ jet_cli_test_rows_compare: fn(baseline: [String], rows: [String]) -> JetCLITestR
                 break
             }
         }
-        if now == was -> next
+        if now == was -> skip
         line: "{name}: was {was}, now {now}"
         if was == JET_CLI_TEST_ROW_PASSED -> diff.lost.push(line) else -> diff.changed.push(line)
     }

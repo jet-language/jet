@@ -501,7 +501,7 @@ sema_taint_record_effects: fn(_module_name: String, _method: String) -> [String]
 // SEMA_PRELUDE_TAGS): every module sees it, and it has no span in the program.
 sema_taint_builtin_tag: fn(name: String) -> SemaTaintTagFact? {
     loop tag_def in SEMA_PRELUDE_TAGS {
-        if tag_def.name != name -> next
+        if tag_def.name != name -> skip
         ^fact: sema_taint_tag_fact(module_none(), tag_def)
         fact.span = Span{start: 0, end: 0}
         fact.visibility = 2
@@ -599,12 +599,12 @@ sema_taint_closest: fn(name: String, candidates: [String]) -> String? {
     name_len: name.count_bytes()
     name_upper: sema_checked_module_uppercase(name)
     loop candidate in candidates {
-        if candidate == name || sema_checked_module_uppercase(candidate) != name_upper -> next
+        if candidate == name || sema_checked_module_uppercase(candidate) != name_upper -> skip
         max_d: if best_distance < 3 -> best_distance else -> 3
         diff: candidate.count_bytes() - name_len
-        if diff > max_d || diff < -max_d -> next
+        if diff > max_d || diff < -max_d -> skip
         distance: sema_taint_edit_distance(name, candidate)
-        if distance == 0 || distance > 3 || distance >= name_len -> next
+        if distance == 0 || distance > 3 || distance >= name_len -> skip
         if {
             distance < best_distance -> {
                 best = candidate
@@ -952,7 +952,7 @@ sema_taint_method_callable: fn(state: SemaTaintFlowState, receiver: Expr, method
     if receiver == .Ident(alias, _, _) {
         if !sema_taint_bound(state, alias) && state.frames[state.top].scope_at >= 0 {
             loop item in state.scopes[state.frames[state.top].scope_at].imports {
-                if item.alias != alias || module_is_none(item.module_identity) -> next
+                if item.alias != alias || module_is_none(item.module_identity) -> skip
                 return sema_taint_find_callable(state.catalog, item.module_identity, "", method)
             }
         }
@@ -973,13 +973,13 @@ sema_taint_callable_scope: fn(graph: SemaRegistrationGraph, catalog: SemaTaintCa
     ^scope: SemaTaintSlots{keys: name_table_sized(2 * names + 2), rows: [Int]{-1}}
     loop import in graph.modules[module_index].imports {
         loop binding in import.bindings {
-            slot: sema_taint_index_row(catalog.callable_index, import.target_module_identity, "", binding.original) ?? next
+            slot: sema_taint_index_row(catalog.callable_index, import.target_module_identity, "", binding.original) ?? skip
             _: sema_taint_slot_add(^scope, binding.local, slot)
         }
     }
     loop owner in graph.modules[module_index].namespace_bindings {
         name: graph.modules[owner.module_index].symbols[owner.row].name
-        slot: sema_taint_index_row(catalog.callable_index, graph.modules[owner.module_index].module_identity, "", name) ?? next
+        slot: sema_taint_index_row(catalog.callable_index, graph.modules[owner.module_index].module_identity, "", name) ?? skip
         _: sema_taint_slot_add(^scope, name, slot)
     }
     scope
@@ -1131,7 +1131,7 @@ sema_taint_source_tags: fn(state: SemaTaintFlowState, destinations: [String]) ->
     ^tags: [String]{}
     closed: module_is_core(state.frames[state.top].module_identity)
     loop fact in state.catalog.tags {
-        if closed && !sema_taint_core_fact(fact.module_identity) -> next
+        if closed && !sema_taint_core_fact(fact.module_identity) -> skip
         loop source in fact.from {
             ^covered: false
             loop destination in destinations {
@@ -1161,7 +1161,7 @@ sema_taint_callable_source_tags: fn(state: SemaTaintFlowState, callable: SemaTai
         return tags
     }
     loop fact in state.catalog.tags {
-        if fact.module_identity != found.module_identity -> next
+        if fact.module_identity != found.module_identity -> skip
         named: if found.owner == "" -> fact.from.contains(found.name) else -> fact.from.contains("{found.owner}.{found.name}")
         if named -> sema_taint_add(^tags, fact.name)
     }
@@ -1522,7 +1522,7 @@ sema_taint_tags_of: fn(state: ^SemaTaintFlowState, expression: Expr) -> [String]
 
 sema_taint_denied_tag: fn(graph: SemaRegistrationGraph, state: SemaTaintFlowState, tags: [String], destinations: [String]) -> String? {
     loop tag_value in tags {
-        fact: sema_taint_carried_tag(state.catalog, graph, state.frames[state.top].module_identity, tag_value) ?? next
+        fact: sema_taint_carried_tag(state.catalog, graph, state.frames[state.top].module_identity, tag_value) ?? skip
         loop deny in fact.deny {
             loop destination in destinations {
                 if sema_effect_covers(deny, destination) -> return Val(tag_value)
@@ -1552,8 +1552,8 @@ sema_taint_e0721: fn(tag_value: String, api: String, destinations: [String], spa
 sema_taint_fixed_tags: fn(graph: SemaRegistrationGraph, catalog: SemaTaintCatalog, module_identity: ModuleID) -> [String] {
     ^names: [String]{"Secret"}
     loop fact in catalog.tags {
-        if !fact.fixed || sema_taint_has(names, fact.name) -> next
-        found: sema_taint_find_tag(catalog, graph, module_identity, fact.name) ?? next
+        if !fact.fixed || sema_taint_has(names, fact.name) -> skip
+        found: sema_taint_find_tag(catalog, graph, module_identity, fact.name) ?? skip
         if found.fixed -> names.push(fact.name.copy())
     }
     names
@@ -1743,7 +1743,7 @@ sema_taint_mask_arms: fn(state: ^SemaTaintFlowState, subject: Expr, arms: [Switc
         state.tail_any = false
     }
     loop index in first..<arms.len() {
-        if tests[index] == "" -> next
+        if tests[index] == "" -> skip
         branch: if index == 0 -> span else -> arms[index].span
         test_span: expr_span(arms[index].cond)
         if exits -> sema_taint_pend_exit(^state, tests[index], branch, test_span) else {
@@ -1953,7 +1953,7 @@ sema_taint_exit_tail: fn(state: ^SemaTaintFlowState, body: [Stmt]) -> Bool {
         inside: sema_taint_exits_in(state, reach)
         if !started && inside == 0 {
             sema_taint_note_guard(^state, statement)
-            next
+            skip
         }
         started = true
         held += inside
@@ -2249,7 +2249,7 @@ sema_taint_check_wide_from: fn(state: ^SemaTaintFlowState, receiver: Expr, metho
         return
     }
     loop argument in args {
-        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? next
+        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? skip
         sema_taint_e0738(^state, tag_value, holder, span)
         return
     }
@@ -2300,7 +2300,7 @@ sema_taint_body_of: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, 
                 if owner == "" && function.name == name -> return Val(function)
             }
             .Struct(definition) -> {
-                if definition.name != owner -> next
+                if definition.name != owner -> skip
                 loop method in definition.methods {
                     if method.name == name -> return Val(method)
                 }
@@ -2311,13 +2311,13 @@ sema_taint_body_of: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, 
                 }
             }
             .Enum(definition) -> {
-                if definition.name != owner -> next
+                if definition.name != owner -> skip
                 loop method in definition.methods {
                     if method.name == name -> return Val(method)
                 }
             }
             .Impl(definition) -> {
-                if definition.type_name != owner -> next
+                if definition.type_name != owner -> skip
                 loop method in definition.methods {
                     if method.name == name -> return Val(method)
                 }
@@ -2429,7 +2429,7 @@ sema_taint_cycle_paths: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowSt
             }
             if path == "" {
                 left.push(at)
-                next
+                skip
             }
             found.push(at)
             paths.push(path.move())
@@ -2489,7 +2489,7 @@ sema_taint_crossing_walk: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlow
     marker: "`{tag_value}`"
     ^path: ""
     loop (at, finding) in state.frames[state.top].findings {
-        if !sema_taint_finding_names(finding, marker) -> next
+        if !sema_taint_finding_names(finding, marker) -> skip
         path = if at == state.frames[state.top].cross_at -> "`{callee.name}`, then {state.frames[state.top].cross_path}" else -> "`{callee.name}`, where {sema_taint_clause(sema_taint_finding_what(finding))}"
         break
     }
@@ -2557,7 +2557,7 @@ sema_taint_check_crossings: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFl
         if argument.spread {
             return
         }
-        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? next
+        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? skip
         ^index: position + offset
         if argument.label == .Val(label) {
             index = -1
@@ -2567,7 +2567,7 @@ sema_taint_check_crossings: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFl
                     if written.name == label.name -> index = parameter_index
                 }
             }
-            if index < 0 -> next
+            if index < 0 -> skip
         }
         sema_taint_check_crossing(graph, ^state, module_identity, owner, callee, index, tag_value, argument.span)
     }
@@ -2576,7 +2576,7 @@ sema_taint_check_crossings: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFl
 // E0737 at each fixed argument of a call through a value with no known body.
 sema_taint_refuse_indirect: fn(state: ^SemaTaintFlowState, args: [CallArg]) {
     loop argument in args {
-        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? next
+        tag_value: sema_taint_fixed_in(^state, argument.expr) ?? skip
         sema_taint_e0737(^state, tag_value, "what an indirect call runs (the value it calls has no known body to check)", argument.span)
     }
 }
@@ -2657,7 +2657,7 @@ sema_taint_check_method_crossing: fn(graph: SemaRegistrationGraph, state: ^SemaT
             sema_taint_e0737(^state, tag_value, "a derived `{method}` (its generated body is not checked for fixed timing)", expr_span(receiver))
         }
         loop argument in args {
-            tag_value: sema_taint_fixed_in(^state, argument.expr) ?? next
+            tag_value: sema_taint_fixed_in(^state, argument.expr) ?? skip
             sema_taint_e0737(^state, tag_value, "a derived `{method}` (its generated body is not checked for fixed timing)", argument.span)
         }
         return
@@ -3240,7 +3240,7 @@ sema_taint_register_scrubbers: fn(catalog: SemaTaintCatalog, graph: SemaRegistra
     loop index < catalog.callables.len() {
         fact: catalog.callables[index]
         index += 1
-        tag_value: fact.scrub_tag ?? next
+        tag_value: fact.scrub_tag ?? skip
         ^found: [Diagnostic]{}
         declared: sema_taint_find_tag(catalog, graph, fact.module_identity, tag_value) != None
         if {
@@ -3258,7 +3258,7 @@ sema_taint_register_scrubbers: fn(catalog: SemaTaintCatalog, graph: SemaRegistra
                 }
             }
         }
-        if found.len() == 0 -> next
+        if found.len() == 0 -> skip
         if sema_registration_module_index(graph, fact.module_identity) == .Val(module_index) {
             sema_attach_diagnostic_source_locations(^found, 0, graph.modules[module_index].source_segments)
         }
@@ -3363,7 +3363,7 @@ sema_taint_check_module: fn(graph: SemaRegistrationGraph, state: ^SemaTaintFlowS
                 // called (sema_taint_check_method_crossing) or a struct is
                 // compared (sema_taint_check_binary_chain).
                 loop trait_impl in definition.trait_impls {
-                    if trait_impl.compiler_generated -> next
+                    if trait_impl.compiler_generated -> skip
                     loop method in trait_impl.methods {
                         sema_taint_check_function(graph, ^state, module_index, method, definition.name, ^found)
                     }
@@ -3424,7 +3424,7 @@ sema_taint_catalog_summarize: fn(catalog: ^SemaTaintCatalog) Never! {
         }
     }
     loop field in catalog.fields {
-        if field.tags.len() == 0 -> next
+        if field.tags.len() == 0 -> skip
         catalog.has_tagged_field = true
         if !catalog.has_fixed_field {
             loop tag_value in field.tags {

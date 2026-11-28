@@ -63,14 +63,14 @@ CTypeCatalog: struct {
                         .None -> {}
                     }
                     raw_records.push({jet_name: jet_name, record: record})
-                    next
+                    skip
                 }
                 .None -> {}
             }
             if pkg_cbind_parse_callback_alias(declaration) == {
                 .Val(callback) -> {
                     catalog.aliases[callback.alias] = callback.target
-                    next
+                    skip
                 }
                 .None -> {}
             }
@@ -83,8 +83,8 @@ CTypeCatalog: struct {
         // The alias table is complete before fields are lowered, so scalar
         // typedefs that appear after a record still resolve.
         loop entry in raw_records {
-            key: entry.record.alias ?? (entry.record.struct_tag ?? next)
-            fields: pkg_cbind_parse_record_fields(entry.record.body, catalog) ?? next
+            key: entry.record.alias ?? (entry.record.struct_tag ?? skip)
+            fields: pkg_cbind_parse_record_fields(entry.record.body, catalog) ?? skip
             def: CStructDef{jet_name: entry.jet_name, fields: fields}
             catalog.records[key] = def.copy()
             if entry.record.struct_tag == {
@@ -140,7 +140,7 @@ CTypeCatalog: struct {
         managed: raw_params.len() > 0 && pkg_cbind_is_void_pointer_type(raw_params[0])
         ^params: [String]{}
         loop index in 0..<raw_params.len() {
-            if managed && index == 0 -> next
+            if managed && index == 0 -> skip
             scalar: pkg_cbind_callback_scalar_type(raw_params[index]) ?? return None
             params.push(if managed -> "FfiCallbackEvent<{scalar}>" else -> scalar)
         }
@@ -197,7 +197,7 @@ CTypeCatalog: struct {
         keys.sort()
         loop key in keys {
             record: self.records[key]
-            if seen.contains(record.jet_name) -> next
+            if seen.contains(record.jet_name) -> skip
             seen.push(record.jet_name)
             out.push("#Layout(c)\n{record.jet_name}: struct {{\n")
             loop field in record.fields -> out.push("    {field.name}: {field.ty},\n")
@@ -333,19 +333,19 @@ pkg_cbind_strip_extern_c_wrappers: fn(src: String) -> String Never! {
         if start < 0 -> break
         if (start > 0 && pkg_bytes_is_word(Int{result[start - 1]})) || (start + 6 < result.len() && pkg_bytes_is_word(Int{result[start + 6]})) {
             search = start + 6
-            next
+            skip
         }
         ^cursor: start + 6
         loop cursor < result.len() && pkg_cbind_is_ascii_space(Int{result[cursor]}) -> cursor += 1
         if !pkg_bytes_starts_with(result, cursor, "\"C\"".bytes()) {
             search = cursor
-            next
+            skip
         }
         cursor += 3
         loop cursor < result.len() && pkg_cbind_is_ascii_space(Int{result[cursor]}) -> cursor += 1
         if cursor >= result.len() || (Int{result[cursor]}) != 123 {
             search = cursor
-            next
+            skip
         }
         open: cursor
         close: pkg_cbind_matching_brace(result, open) ?? break
@@ -370,7 +370,7 @@ pkg_cbind_matching_brace: fn(bytes: [U8], open: Int) -> Int? Never! {
                 code == quote -> quote = -1
                 else -> {}
             }
-            next
+            skip
         }
         if code == {
             34 | 39 -> quote = code
@@ -602,7 +602,7 @@ pkg_cbind_words: fn(text: String) -> [String] Never! {
                 start = -1
             }
             index += width
-            next
+            skip
         }
         if start < 0 -> start = index
         index += 1

@@ -439,15 +439,15 @@ SemaOwnershipContextBorrow: struct {
 sema_ownership_block_allocator_refuses: fn(state: SemaOwnershipState, places: [SemaOwnershipPlace], action: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     loop open in state.block_allocators {
         loop place in places {
-            if place.root_id != open.id -> next
+            if place.root_id != open.id -> skip
             diagnostics.push(sema_error("E0204", span, "`{open.name}` can't {action} here — the `#Context(allocator: {open.name})` block is still allocating from it", "the values this block allocated live in `{open.name}` until they leave the block; changing or moving it before the block ends would leave them pointing into gone memory", "change `{open.name}` after the block ends"))
             return true
         }
     }
     loop open in state.context_borrows {
-        if !open.borrowed || symbol_is_none(open.place_id) -> next
+        if !open.borrowed || symbol_is_none(open.place_id) -> skip
         loop place in places {
-            if place.root_id != open.place_id -> next
+            if place.root_id != open.place_id -> skip
             diagnostics.push(sema_error("E0204", span, "`{open.place_name}` can't {action} here — the `#Context({open.effect_name}: ^{open.place_name})` block is borrowing it", "the `#Context` block holds a live borrow of `{open.place_name}` until it ends; changing or moving it inside the block would break the handler", "use `{open.place_name}` after the `#Context` block ends"))
             return true
         }
@@ -1112,7 +1112,7 @@ sema_ownership_truncate_declarations: fn(state: ^SemaOwnershipState, count: Int)
         row: state.declarations.len() - 1
         fact: state.declarations.pop() ?? return
         previous: state.declaration_previous.pop() ?? -1
-        slot: state.id_slots.get(fact.id.id) ?? next
+        slot: state.id_slots.get(fact.id.id) ?? skip
         state.key_facts[slot].last = previous
         if state.key_facts[slot].first == row -> state.key_facts[slot].first = -1
     }
@@ -1134,7 +1134,7 @@ sema_ownership_truncate_references: fn(state: ^SemaOwnershipState, count: Int) N
         if state.anchors.slots.get(reference.anchor) == .Val(anchor_slot) {
             ^_: state.anchors.rows[anchor_slot].pop()
         }
-        slot: state.id_slots.get(reference.def_id.id) ?? next
+        slot: state.id_slots.get(reference.def_id.id) ?? skip
         state.key_facts[slot].references -= 1
         if reference.kind == AccessConvention.Write -> state.key_facts[slot].writes -= 1
     }
@@ -1143,7 +1143,7 @@ sema_ownership_truncate_references: fn(state: ^SemaOwnershipState, count: Int) N
 // A reference a join or a deferred body admits: no row counted it yet. As
 // with a direct read (sema_ownership_note_reference), only an open fork can
 // roll it back, so it is a use for L0101/L0102 even then: a task spawned in
-// an arm that ends in `next` still reads what it captures.
+// an arm that ends in `skip` still reads what it captures.
 sema_ownership_admit_reference: fn(state: ^SemaOwnershipState, reference: SemaOwnershipReference) Never! {
     if state.forks > 0 -> state.used_ids[reference.def_id.id] = true
     sema_ownership_push_reference(^state, reference.copy())
@@ -1173,7 +1173,7 @@ sema_ownership_single_use_rows: fn(state: SemaOwnershipState) -> [Int] Never! {
     ^rows: [Int]{}
     loop row in state.single_use_rows {
         if row >= state.declarations.len() || !state.declarations[row].single_use || rows.contains(row) {
-            next
+            skip
         }
         rows.push(row)
     }
@@ -1216,7 +1216,7 @@ sema_ownership_leave_scope: fn(state: ^SemaOwnershipState) Never! {
         index -= 1
         if sema_ownership_key_declared_from(state, state.moved[index].place.root_id, depth) {
             ^_: state.moved.remove(index, .Slot)
-            next
+            skip
         }
         // A deferred `close` of this scope has now taken its value.
         if state.moved[index].origin.deferred_depth == .Val(deferred) && deferred >= depth {
@@ -1260,9 +1260,9 @@ sema_ownership_release_loans_from: fn(state: ^SemaOwnershipState, depth: Int) Ne
 sema_ownership_release_dead_views: fn(check: ^SemaBodyCheck, statement: Stmt) {
     loop index in 0..<check.state.views.len() {
         fact: check.state.views[index]
-        if !fact.active || fact.lexical -> next
+        if !fact.active || fact.lexical -> skip
         if sema_ownership_last_use_statement(statement, fact.carrier) || sema_ownership_name_live_after(fact.carrier, ^check) {
-            next
+            skip
         }
         ^descendant_live: false
         loop child in check.state.views {
@@ -1271,7 +1271,7 @@ sema_ownership_release_dead_views: fn(check: ^SemaBodyCheck, statement: Stmt) {
                 break
             }
         }
-        if descendant_live -> next
+        if descendant_live -> skip
         check.state.views[index].active = false
         sema_ownership_release_view_loans(^check.state, fact.seq, fact.carrier_id)
     }
@@ -1304,9 +1304,9 @@ sema_ownership_release_value_only_views: fn(check: ^SemaBodyCheck, target: LValu
     target_expr: sema_ownership_lvalue_expr(target)
     loop index in 0..<check.state.views.len() {
         fact: check.state.views[index]
-        if !fact.active || fact.lexical -> next
+        if !fact.active || fact.lexical -> skip
         if sema_ownership_last_use_expr(target_expr, fact.carrier) || sema_ownership_name_live_after(fact.carrier, ^check) {
-            next
+            skip
         }
         ^descendant_live: false
         loop child in check.state.views {
@@ -1315,7 +1315,7 @@ sema_ownership_release_value_only_views: fn(check: ^SemaBodyCheck, target: LValu
                 break
             }
         }
-        if descendant_live -> next
+        if descendant_live -> skip
         check.state.views[index].active = false
         sema_ownership_release_view_loans(^check.state, fact.seq, fact.carrier_id)
     }
@@ -1457,10 +1457,10 @@ sema_ownership_recompute_reference_counts: fn(state: ^SemaOwnershipState) Never!
     loop state.dirty_clean < state.dirty_rows.len() {
         row: state.dirty_rows[state.dirty_clean]
         state.dirty_clean += 1
-        if row >= state.declarations.len() -> next
+        if row >= state.declarations.len() -> skip
         canonical: sema_ownership_canonical_counts(state, row)
         if state.declarations[row].references == canonical.references && state.declarations[row].writes == canonical.writes {
-            next
+            skip
         }
         sema_ownership_note_undo(^state, row)
         state.declarations[row].references = canonical.references
@@ -1519,7 +1519,7 @@ sema_ownership_anchor_held: fn(merged: [SemaOwnershipReference], anchors: SemaOw
 sema_ownership_merge_references: fn(state: ^SemaOwnershipState, references: [SemaOwnershipReference]) Never! {
     loop reference in references {
         if sema_ownership_anchor_held(state.references, state.anchors, state.references.len(), reference) {
-            next
+            skip
         }
         sema_ownership_admit_reference(^state, reference)
     }
@@ -1985,11 +1985,11 @@ sema_ownership_record_pattern_views: fn(check: ^SemaBodyCheck, carrier: String, 
                         recorded = true
                     }
                 }
-                next
+                skip
             }
         }
         if access == AccessConvention.Read && !sema_ownership_pattern_source_borrowed(^check, source) {
-            next
+            skip
         }
         loop place in sema_ownership_places_from_expr_in_state(source, check.scopes, check.state) {
             if sema_ownership_record_pattern_view(^check, carrier, span, source, place, access) {
@@ -2090,11 +2090,11 @@ sema_ownership_move_pattern_payload: fn(check: ^SemaBodyCheck, expr: Expr, mark_
         if source == {
             .Field(_, _, _, _) | .Ident(_, _, _) -> {}
             .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-                next
+                skip
             }
         }
         place: sema_ownership_rebase_root(expr, source)
-        owner: sema_ownership_binding_for_expr(^check.state, place, check.scopes) ?? next
+        owner: sema_ownership_binding_for_expr(^check.state, place, check.scopes) ?? skip
         // A payload of a payload binding: take it from the outer subject. A
         // binding that refines its own subject (`x == .Val(x)`) is its root.
         own_root: owner.symbol.name == root.symbol.name && owner.symbol.span.start == root.symbol.span.start
@@ -2102,18 +2102,18 @@ sema_ownership_move_pattern_payload: fn(check: ^SemaBodyCheck, expr: Expr, mark_
         if nested < 0 -> return -1
         if nested > 0 {
             taken = 1
-            next
+            skip
         }
         element: if place == {
             .Index(_, _, _, _, _) -> true
             .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> sema_expression_place_below_element(place)
         }
-        if element -> next
+        if element -> skip
         if owner.symbol.kind == SymbolKind.Parameter && owner.access == AccessConvention.Read {
             check.diagnostics.push(sema_ownership_diag_move_from_borrowed(root.symbol.name, None, mark_span))
             return -1
         }
-        if sema_ownership_binding_lends(owner) -> next
+        if sema_ownership_binding_lends(owner) -> skip
         if !sema_ownership_mark_move(^check.state, place, check.scopes, "`{root.symbol.name}.move()`", ^check.diagnostics) {
             return -1
         }
@@ -2142,7 +2142,7 @@ sema_ownership_record_binding_view: fn(state: ^SemaOwnershipState, binding: Bind
         loan_seq: sema_ownership_matching_loan_seq(state, place, producer.span)
         if !sema_ownership_record_view_fact_inner(^state, binding.name, binding.name_span, place, [String]{}, producer.access, scopes, loan_seq) {
             valid = false
-            next
+            skip
         }
         recorded: state.views.len() - 1
         state.views[recorded].reborrow_parent = parent
@@ -2352,7 +2352,7 @@ sema_ownership_diag_view_return_boundary: fn(span: Span) -> Diagnostic {
 // its windows still borrow the caller's owner.
 sema_ownership_consumed_view_owner: fn(place: SemaOwnershipPlace, scopes: SemaScopeTable) -> Bool Never! {
     loop binding_index in 0..<scopes.bindings.len() {
-        if scopes.bindings[binding_index].symbol.id != place.root_id -> next
+        if scopes.bindings[binding_index].symbol.id != place.root_id -> skip
         if scopes.bindings[binding_index].access != AccessConvention.Move -> return false
         ty: scopes.bindings[binding_index].symbol.ty ?? return true
         if ty == {
@@ -2520,7 +2520,7 @@ sema_ownership_open_reference_for_expr: fn(state: ^SemaOwnershipState, expr: Exp
             sema_ownership_report_static_write(state, place, expr_span(expr), ^diagnostics)
             return false
         }
-        if sema_ownership_view_open_deferred(state, span) -> next
+        if sema_ownership_view_open_deferred(state, span) -> skip
         if sema_ownership_active_view_conflict_for_expr(^state, place, access, expr, scopes) {
             diagnostics.push(sema_ownership_diag_live_reference(sema_ownership_place_name(place), span))
             return false
@@ -2565,8 +2565,8 @@ sema_ownership_check_binding_view_conflicts: fn(state: SemaOwnershipState, carri
     loop place in places {
         parent: sema_ownership_reborrow_parent(state, source, place, access, scopes)
         loop fact in state.views {
-            if !fact.active || fact.invalidated || fact.contested || fact.carrier_id == id -> next
-            if sema_ownership_is_reborrow_lineage(state, fact, parent) -> next
+            if !fact.active || fact.invalidated || fact.contested || fact.carrier_id == id -> skip
+            if sema_ownership_is_reborrow_lineage(state, fact, parent) -> skip
             if (fact.access == AccessConvention.Write || access == AccessConvention.Write) && sema_ownership_places_overlap(fact.source, place) {
                 diagnostics.push(sema_error("E0212", carrier_span, "`{sema_ownership_place_name(place)}` already has a live view that conflicts with `{carrier}`", "many read views may overlap, but an exclusive mutable view cannot overlap any other live view", "finish using the earlier view before creating this one, or make an owned copy"))
                 return false
@@ -2649,7 +2649,7 @@ sema_ownership_open_write_reference: fn(state: ^SemaOwnershipState, expr: Expr, 
             sema_ownership_report_static_write(state, place, expr_span(expr), ^diagnostics)
             return false
         }
-        if sema_ownership_view_open_deferred(state, span) -> next
+        if sema_ownership_view_open_deferred(state, span) -> skip
         if sema_ownership_active_view_conflict_for_expr(^state, place, AccessConvention.Write, expr, scopes) {
             diagnostics.push(sema_ownership_diag_live_reference(sema_ownership_place_name(place), span))
             return false
@@ -2882,7 +2882,7 @@ sema_ownership_note_possible_write: fn(state: ^SemaOwnershipState, expr: Expr, s
 // becomes of that state.
 sema_ownership_keep_mutations: fn(state: ^SemaOwnershipState, branch: SemaOwnershipState) Never! {
     loop binding in branch.mutable_bindings {
-        if state.mutable_sigils.get(binding.starts[0]) != None -> next
+        if state.mutable_sigils.get(binding.starts[0]) != None -> skip
         state.mutable_sigils[binding.starts[0]] = true
         // copy: `branch` is the caller's sub-state, read here; the function's state keeps its own row.
         state.mutable_bindings.push(binding.copy())
@@ -2899,7 +2899,7 @@ sema_ownership_report_never_written: fn(check: ^SemaBodyCheck) {
         loop start in binding.starts {
             if check.state.mutated_starts.get(start) != None -> written = true
         }
-        if written -> next
+        if written -> skip
         reported: sema_error("E0514", binding.name_span, row.what.replace("{{name}}", binding.name), row.why, row.fix.replace("{{name}}", binding.name))
         ^diagnostic: diagnostic_with_edit_grade(reported, TextEdit{span: Span{start: binding.starts[0] - 1, end: binding.starts[0]}, new_text: ""}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
         loop index in 1..<binding.starts.len() {
@@ -2920,9 +2920,9 @@ sema_ownership_report_unwritten_marks: fn(check: ^SemaBodyCheck, params: [Param]
     row: sema_diagnostic_row("E0518")
     loop param in params {
         if param.convention != AccessConvention.Write || param.script_variable || param.name.starts_with("_") {
-            next
+            skip
         }
-        if check.state.mutated_starts.get(param.name_span.start) != None -> next
+        if check.state.mutated_starts.get(param.name_span.start) != None -> skip
         shown: if param.name == "self" -> "^self" else -> "{param.name}: ^{type_name(param.ty)}"
         ^diagnostic: sema_error("E0518", param.name_span, row.what.replace("{{name}}", shown), row.why, row.fix.replace("{{name}}", param.name))
         diagnostic.severity = DIAGNOSTIC_LINT
@@ -2950,15 +2950,15 @@ sema_ownership_drop_unwritten_marks_of_values: fn(graph: SemaRegistrationGraph, 
     loop module_index in 0..<graph.modules.len() {
         ^starts: [Int:Bool]{}
         loop function in graph.modules[module_index].functions {
-            if valued.get(function.symbol.id.id) == None -> next
+            if valued.get(function.symbol.id.id) == None -> skip
             loop param in function.declaration.params -> starts[param.name_span.start] = true
         }
-        if starts.len() == 0 -> next
+        if starts.len() == 0 -> skip
         // Each report leaves in place, from the back, so the rest are never copied.
         ^index: modules[module_index].diagnostics.len()
         loop index > 0 {
             index -= 1
-            if modules[module_index].diagnostics[index].code != "E0518" -> next
+            if modules[module_index].diagnostics[index].code != "E0518" -> skip
             if modules[module_index].diagnostics[index].span == .Val(span) && starts.get(span.start) != None {
                 ^_: modules[module_index].diagnostics.remove(index, .Slot)
             }
@@ -3064,7 +3064,7 @@ sema_ownership_writes_through_view_type: fn(expr: Expr, root_type: Type?) -> Boo
         if current == .List(element) {
             if step.starts_with("[") && step != "[..]" {
                 current = element
-                next
+                skip
             }
         }
         return false
@@ -3110,7 +3110,7 @@ sema_ownership_report_arena_view_escape: fn(check: ^SemaBodyCheck, expr: Expr, w
             id: check.scopes.bindings[index].symbol.id
             loop fact in check.state.views {
                 if !fact.active || fact.carrier_id != id || !fact.source.projections.contains("[fresh]") {
-                    next
+                    skip
                 }
                 arena: sema_ownership_view_owner_name(fact.source)
                 check.diagnostics.push(sema_error("E0631", span, "`{name}` cannot be shared — it does not live long enough to {what}", "`{name}` is a view into `{arena}`; sharing it outside the region would let it outlive `{arena}` and point into freed memory", "keep `{name}` inside the `{arena}` region, or copy what you need out with `{name}.copy()` before it leaves"))
@@ -3310,7 +3310,7 @@ sema_ownership_check_use: fn(state: ^SemaOwnershipState, expr: Expr, scopes: Sem
         // E0212).
         if sema_ownership_conflicting_view_for_expr(^state, place, AccessConvention.Read, expr, scopes) == .Val(fact) {
             diagnostics.push(sema_ownership_diag_owner_read(fact, place, expr_span(expr), scopes))
-            next
+            skip
         }
         conflict: sema_ownership_active_loan_conflict_for_expr(^state, place, AccessConvention.Read, expr, scopes)
         if conflict == .Val(loan) {
@@ -3424,8 +3424,8 @@ sema_ownership_view_descends_from: fn(state: SemaOwnershipState, child: SemaOwne
 sema_ownership_reborrow_parent: fn(state: SemaOwnershipState, source: Expr, place: SemaOwnershipPlace, access: AccessConvention, scopes: SemaScopeTable) -> Int Never! {
     ^parent: -1
     loop fact in state.views {
-        if !fact.active || fact.invalidated -> next
-        if access == AccessConvention.Write && fact.access != AccessConvention.Write -> next
+        if !fact.active || fact.invalidated -> skip
+        if access == AccessConvention.Write && fact.access != AccessConvention.Write -> skip
         if sema_ownership_view_fact_matches_expr(fact, source, scopes) && sema_ownership_place_extends(fact.source, place) {
             parent = fact.seq
         }
@@ -3449,12 +3449,12 @@ sema_ownership_carrier_loan_exempt: fn(state: SemaOwnershipState, expr: Expr, pl
     if loan.access != AccessConvention.Write -> return false
     loop carrier in state.views {
         if !carrier.active || carrier.invalidated || !sema_ownership_view_fact_matches_expr(carrier, expr, scopes) || !sema_ownership_place_extends(carrier.source, place) {
-            next
+            skip
         }
         loop fact in state.views {
-            if !fact.active || fact.invalidated || fact.access != AccessConvention.Write -> next
+            if !fact.active || fact.invalidated || fact.access != AccessConvention.Write -> skip
             if fact.seq != carrier.seq && !sema_ownership_view_descends_from(state, carrier, fact.seq) {
-                next
+                skip
             }
             if fact.loan_seq >= 0 && loan.seq == fact.loan_seq && sema_ownership_span_same(loan.span, fact.loan_span) && loan.carrier_fact_seq == fact.seq && loan.carrier_id == fact.carrier_id && sema_ownership_place_exact(loan.place, fact.source) && sema_ownership_place_extends(fact.source, place) {
                 return true
@@ -3493,7 +3493,7 @@ sema_ownership_conflicting_view_for_expr: fn(state: ^SemaOwnershipState, place: 
     }
     loop fact in state.views {
         if !fact.active || fact.invalidated || fact.contested || !sema_ownership_places_overlap(fact.source, place) || !sema_ownership_view_access_conflicts(fact.access, effective) {
-            next
+            skip
         }
         ^through_ancestor: false
         loop carrier in state.views {
@@ -3522,7 +3522,7 @@ sema_ownership_active_loan_conflict_for_expr: fn(state: ^SemaOwnershipState, pla
             conflicts: access == AccessConvention.Move || loan.access == AccessConvention.Write || access == AccessConvention.Write
             if conflicts {
                 if sema_ownership_carrier_loan_exempt(state, expr, place, loan, scopes) || sema_ownership_loan_contested(state, loan) {
-                    next
+                    skip
                 }
                 return Val(loan)
             }
@@ -3712,9 +3712,9 @@ sema_ownership_diag_read_view_write: fn(state: SemaOwnershipState, expr: Expr, r
     if pipe_value_is_name(root) -> return sema_ownership_diag_pipe_head_write(span, "")
     loop fact in state.views {
         if !fact.active || !fact.pattern || fact.access != AccessConvention.Read || fact.carrier == root {
-            next
+            skip
         }
-        if !sema_ownership_view_fact_matches_expr(fact, expr, scopes) -> next
+        if !sema_ownership_view_fact_matches_expr(fact, expr, scopes) -> skip
         return sema_error("E0205", span, "cannot edit through `{fact.carrier}` — it is a read-only arm binding", "an arm binds a read window into `{root}` when the subject it tests is written without `^`, so `{fact.carrier}` can't change it, whatever access `{root}` has", "write the subject with `^` so the arm binds a write window: `if subject.in_place() == {{ … }}`")
     }
     sema_error("E0205", span, "cannot edit through `{root}` — it has read access only", "a read window may inspect its place, but it cannot change the owner", "take a write window from a mutable owner instead")
@@ -3856,10 +3856,10 @@ sema_ownership_note_close_owner: fn(check: ^SemaBodyCheck, expr: Expr, ty: Type)
 sema_ownership_reject_partial_close_move: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     loop owner in state.close_owners {
         if owner.place.projections.len() >= place.projections.len() || !sema_ownership_place_extends(owner.place, place) {
-            next
+            skip
         }
         if owner.place.projections.len() == 0 && owner.place.root_id == state.close_receiver_id {
-            next
+            skip
         }
         name: sema_ownership_place_name(place)
         diagnostics.push(sema_error("E0222", span, "A part of `{name}` cannot be moved independently", "`{type_name(owner.ty)}` has its own Close implementation, which needs the complete owner; this move would leave it with an empty field", "Move the Close owner as a whole, copy the field if its type supports copying, or call a method `{type_name(owner.ty)}` provides"))
@@ -4054,7 +4054,7 @@ sema_ownership_retire_view_mut_source: fn(state: ^SemaOwnershipState, source: Ex
     // `ViewMut` carrier holds the sole exclusive write window, and clear any
     // fallback view linking the extracted carrier back to the retired binding.
     loop index in 0..<state.views.len() {
-        if !state.views[index].active -> next
+        if !state.views[index].active -> skip
         if state.views[index].carrier_id == root.symbol.id {
             state.views[index].active = false
         } else if extracted_carrier == .Val(carrier_id) && state.views[index].carrier_id == carrier_id && state.views[index].source.root_id == root.symbol.id {
@@ -4187,10 +4187,10 @@ sema_ownership_call_access_conflict: fn(accesses: [SemaOwnershipCallAccess], pla
         index -= 1
         // Only a generated borrow stays in the call frame; a finished scalar
         // or moved argument does not.
-        if !active.retained && !active.reserved -> next
-        if !sema_ownership_places_overlap(active.place, place) -> next
+        if !active.retained && !active.reserved -> skip
+        if !sema_ownership_places_overlap(active.place, place) -> skip
         if active.reserved && access != AccessConvention.Write && !reserved && !(active.retained && holds) {
-            next
+            skip
         }
         if active.access == AccessConvention.Write || access == AccessConvention.Write {
             return Val(active.access)
@@ -4205,10 +4205,10 @@ sema_ownership_call_access_conflict: fn(accesses: [SemaOwnershipCallAccess], pla
 sema_ownership_activate_call_reservations: fn(accesses: [SemaOwnershipCallAccess], diagnostics: ^[Diagnostic]) -> Bool {
     ^accepted: true
     loop reservation in accesses {
-        if !reservation.reserved || reservation.retained -> next
+        if !reservation.reserved || reservation.retained -> skip
         loop active in accesses {
             if !active.retained || !sema_ownership_places_overlap(active.place, reservation.place) {
-                next
+                skip
             }
             accepted = false
             diagnostics.push(sema_ownership_diag_alias(sema_ownership_place_name(reservation.place), active.access == AccessConvention.Write, reservation.span))
@@ -4312,7 +4312,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
         ^arg: args[index]
         param: sema_ownership_param_for_arg(params, arg, index) ?? {
             complete = false
-            next
+            skip
         }
         // A default's reads of earlier parameters name the call's own slot
         // temporaries, never a caller place, so those places take no part in
@@ -4326,7 +4326,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
             loop place in sema_ownership_places_from_expr_in_state(arg.expr, scopes, state) {
                 if binder_names.contains(place.root) {
                     binder_rooted = true
-                    next
+                    skip
                 }
                 places.push(place)
             }
@@ -4336,7 +4336,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
         }
         if !binder_rooted && single_use && !callee.starts_with("core.") && !sema_single_use_check_argument(state, callee, param.convention, arg.expr, scopes, ^diagnostics) {
             accepted = false
-            next
+            skip
         }
         // An unmarked place a write parameter receives is
         // its write access, checked as `^place` was.
@@ -4416,20 +4416,20 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
         }
         ^mark_implicit_take: false
         if decision == SemaCallConventionDecision.NeedsImplicitClone {
-            if param_is_copy -> next
+            if param_is_copy -> skip
             // A top-level function item names static code: passing it
             // copies nothing and leaves nothing to move.
-            if sema_ownership_argument_is_function_item(arg, scopes) -> next
+            if sema_ownership_argument_is_function_item(arg, scopes) -> skip
             if take_lent {
                 accepted = false
                 diagnostics.push(sema_ownership_diag_take_while_lent(sema_ownership_taken_name(arg, places), callee, expr_source_span(arg.expr)))
-                next
+                skip
             }
             // A name in two argument slots of one call has no last use there.
             if !binder_rooted && sema_ownership_expr_site_listed(state.implicit_take_twice, arg.expr) {
                 accepted = false
                 diagnostics.push(sema_ownership_diag_take_twice(sema_ownership_argument_name(arg), callee, expr_span(arg.expr)))
-                next
+                skip
             }
             // An unmarked name a take parameter receives
             // moves like `name.move()` did; a later use reports the move into this
@@ -4447,13 +4447,13 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
         if take_lent && sema_ownership_takes_projected_place(arg) {
             accepted = false
             diagnostics.push(sema_ownership_diag_take_while_lent(sema_ownership_taken_name(arg, places), callee, expr_source_span(arg.expr)))
-            next
+            skip
         }
         if !mark_implicit_take && param.convention == AccessConvention.Move && arg.convention == AccessConvention.Move && !binder_rooted && sema_ownership_unmarked_moves_name(arg.expr) {
             if take_lent {
                 accepted = false
                 diagnostics.push(sema_ownership_diag_take_while_lent(sema_ownership_taken_name(arg, places), callee, expr_source_span(arg.expr)))
-                next
+                skip
             }
             if !sema_ownership_mark_move(^state, arg.expr, scopes, sema_ownership_callee_text(callee), ^diagnostics) {
                 accepted = false
@@ -4722,14 +4722,14 @@ sema_ownership_bind_closure_captures: fn(state: ^SemaOwnershipState, key: String
     ^copied_writes: [Int]{}
     loop capture in captures {
         name: capture.source
-        if facts.moved.contains(name) || facts.materialized.contains(name) -> next
+        if facts.moved.contains(name) || facts.materialized.contains(name) -> skip
         index: sema_scope_resolve_index(scopes, name) ?? -1
-        if index < 0 -> next
+        if index < 0 -> skip
         symbol: scopes.bindings[index].symbol
         place: SemaOwnershipPlace{root: symbol.name, root_id: scopes.bindings[index].symbol.id, root_span: symbol.span, projections: [String]{}, typed_projections: [SemaOwnershipProjection]{}}
         // A capture already moved here was moved by the lambda's own body
         // (`name.move()`): that lambda runs once, which its own check enforces.
-        if sema_ownership_place_moved(state, place) != None -> next
+        if sema_ownership_place_moved(state, place) != None -> skip
         shared: capture.ty == .Shared(_)
         copied_writes.push(if facts.mutable.contains(name) || shared -> -1 else -> sema_ownership_root_writes(state, place.root_id))
         places.push(place)
@@ -4752,7 +4752,7 @@ sema_ownership_check_closure_captures: fn(check: ^SemaBodyCheck, callee: Expr) {
     if callee == .Ident(callee_name, span, _) {
         binding: sema_ownership_binding_for_expr(^check.state, callee, check.scopes) ?? return
         loop captured in check.state.closure_captures {
-            if captured.key != binding.key -> next
+            if captured.key != binding.key -> skip
             ^position: 0
             loop position < captured.places.len() {
                 place: captured.places[position]
@@ -4760,7 +4760,7 @@ sema_ownership_check_closure_captures: fn(check: ^SemaBodyCheck, callee: Expr) {
                 position += 1
                 if sema_ownership_place_moved(check.state, place) == .Val(origin) {
                     sema_ownership_report_moved(^check.state, origin, place, span, ^check.diagnostics)
-                    next
+                    skip
                 }
                 if copied >= 0 && sema_ownership_root_writes(check.state, place.root_id) > copied {
                     check.diagnostics.push(sema_ownership_diag_stale_capture(callee_name, place.root, span))
@@ -5303,7 +5303,7 @@ sema_ownership_check_call_receiver_with_footprint: fn(check: ^SemaBodyCheck, rec
             }
             if sema_ownership_conflicting_view_for_expr(^check.state, place, AccessConvention.Read, receiver, check.scopes) == .Val(fact) {
                 check.diagnostics.push(sema_ownership_diag_owner_read(fact, place, expr_span(receiver), check.scopes))
-                next
+                skip
             }
             conflict: sema_ownership_active_loan_conflict_for_expr(^check.state, place, AccessConvention.Read, receiver, check.scopes)
             if conflict == .Val(loan) && !sema_ownership_window_operand_read(loan, expr_span(receiver)) {
@@ -5433,7 +5433,7 @@ sema_ownership_check_escaping_write_captures: fn(state: ^SemaOwnershipState, lam
             // A write through a captured write window names the window's
             // owner too; the window's own capture carries that access.
             if sema_ownership_owner_of_captured_window(state, name, lambda.meta.mut_captures) {
-                next
+                skip
             }
             capture_expr: Expr.Ident{name: name, span: lambda.span, id: AST_NODE_GENERATED}
             places: sema_ownership_places_from_expr_in_state(capture_expr, scopes, state)
@@ -5450,7 +5450,7 @@ sema_ownership_check_escaping_write_captures: fn(state: ^SemaOwnershipState, lam
 sema_ownership_owner_of_captured_window: fn(state: SemaOwnershipState, owner: String, captures: [String]) -> Bool Never! {
     loop view in state.views {
         if !view.active || view.invalidated || view.access != AccessConvention.Write || view.source.root != owner || view.carrier == owner {
-            next
+            skip
         }
         if captures.contains(view.carrier) -> return true
     }
@@ -5663,7 +5663,7 @@ sema_ownership_call_view_projected: fn(sources: ^^[SemaCallReturnViewFact], memb
     ^projected: [SemaCallReturnViewFact]{}
     loop owned_sources.len() > 0 {
         fact: owned_sources.pop() ?? break
-        if fact.slot.len() == 0 || (fact.slot[0] != member && fact.slot[0] != dotted) -> next
+        if fact.slot.len() == 0 || (fact.slot[0] != member && fact.slot[0] != dotted) -> skip
         slot: loop index in 1..<fact.slot.len() -> fact.slot[index]
         projected.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move()})
     }
@@ -5825,7 +5825,7 @@ sema_ownership_push_evaluated_access: fn(state: SemaOwnershipState, expr: Expr, 
             capture_place = sema_ownership_place_snapshot(info.place)
             capture_ty = info.ty
         }
-        if sema_ownership_bound_contains(bound, capture_place.root) -> next
+        if sema_ownership_bound_contains(bound, capture_place.root) -> skip
         ^merged: false
         loop index in 0..<events.len() {
             if sema_ownership_place_exact(events[index].place, place) && sema_ownership_place_exact(events[index].capture_place, capture_place) {
@@ -6659,8 +6659,8 @@ sema_ownership_check_nested_accesses: fn(accesses: [SemaOwnershipCallAccess], ch
         if found == None && check.sequenced_write {
             found = sema_ownership_call_access_invalidated(accesses, check.place)
         }
-        active: found ?? next
-        if sema_ownership_alias_reported(diagnostics, known, check.span) -> next
+        active: found ?? skip
+        if sema_ownership_alias_reported(diagnostics, known, check.span) -> skip
         accepted = false
         diagnostics.push(sema_ownership_diag_alias(sema_ownership_place_name(check.place), active == AccessConvention.Write, check.span))
     }
@@ -6678,8 +6678,8 @@ sema_ownership_call_access_invalidated: fn(accesses: [SemaOwnershipCallAccess], 
     loop index >= 0 {
         active: accesses[index]
         index -= 1
-        if !active.retained && !active.reserved -> next
-        if !sema_ownership_places_overlap(active.place, written) -> next
+        if !active.retained && !active.reserved -> skip
+        if !sema_ownership_places_overlap(active.place, written) -> skip
         if sema_ownership_place_addresses_element(active.place, written.projections.len()) -> return Val(active.access)
     }
     None
@@ -6693,7 +6693,7 @@ sema_ownership_place_addresses_element: fn(place: SemaOwnershipPlace, from: Int)
     loop at < place.typed_projections.len() {
         if place.typed_projections[at] == .Field(_, _) {
             at += 1
-            next
+            skip
         }
         return true
     }
@@ -6714,7 +6714,7 @@ sema_ownership_check_argument_evaluation: fn(state: ^SemaOwnershipState, accesse
     }
     ^accepted: true
     loop event in events {
-        active: sema_ownership_call_access_conflict(accesses, event.place, event.access, false, event.access == AccessConvention.Move || event.moves_owner) ?? next
+        active: sema_ownership_call_access_conflict(accesses, event.place, event.access, false, event.access == AccessConvention.Move || event.moves_owner) ?? skip
         accepted = false
         diagnostics.push(sema_ownership_diag_alias(sema_ownership_place_name(event.place), active == AccessConvention.Write, expr_span(event.site)))
     }
@@ -7056,7 +7056,7 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             ^valid: sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
             fork: sema_ownership_fork(^state)
             // A fallback route that leaves (`return`, `panic`, `break`,
-            // `next`, or a block that always does) never reaches the join, so
+            // `skip`, or a block that always does) never reaches the join, so
             // its moves must not poison later uses.
             ^fallback_reaches_merge: false
             if fallback == {
@@ -7284,7 +7284,7 @@ sema_ownership_fork_path: fn(state: SemaOwnershipState, fork: SemaOwnershipFork)
         loop row in fork.trail..<state.trail.len() {
             id: state.declarations[state.trail[row].row].id
             // An id the trail repeats has the same last-row site.
-            if frozen.rows.get(id.id) != None -> next
+            if frozen.rows.get(id.id) != None -> skip
             sema_ownership_frozen_set(^frozen, id, sema_ownership_frozen_for_key(state, id))
         }
         loop fact in declarations { sema_ownership_frozen_set(^frozen, fact.id, fact.frozen_site) }
@@ -7324,7 +7324,7 @@ sema_ownership_fork_base: fn(fork: SemaOwnershipFork) -> SemaOwnershipPath Never
 sema_ownership_fork_rollback: fn(state: ^SemaOwnershipState, fork: SemaOwnershipFork) Never! {
     loop state.trail.len() > fork.trail {
         undo: state.trail.pop() ?? break
-        if undo.row >= fork.declarations -> next
+        if undo.row >= fork.declarations -> skip
         if undo.active && !state.declarations[undo.row].active {
             depth: state.declarations[undo.row].scope_depth
             sema_ownership_active_add(^state, depth, undo.row)
@@ -7397,9 +7397,9 @@ sema_ownership_fork_apply: fn(state: ^SemaOwnershipState, path: ^^SemaOwnershipP
     state.loans = path.loans.move()
     state.views = path.views.move()
     loop (key_row, id) in path.frozen.ids {
-        slot: state.id_slots.get(id.id) ?? next
+        slot: state.id_slots.get(id.id) ?? skip
         row: state.key_facts[slot].last
-        if row < 0 -> next
+        if row < 0 -> skip
         sema_ownership_note_undo(^state, row)
         state.declarations[row].frozen_site = path.frozen.sites[key_row]
     }
@@ -7461,7 +7461,7 @@ sema_ownership_path_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork,
         sema_ownership_join_frozen(index, then_path, else_path, has_else, ^frozen, id)
     }
     loop id in else_path.frozen.ids {
-        if frozen.rows.get(id.id) != None -> next
+        if frozen.rows.get(id.id) != None -> skip
         sema_ownership_join_frozen(index, then_path, else_path, has_else, ^frozen, id)
     }
     ^freeze_sites: fork.freeze_sites.copy()
@@ -7566,7 +7566,7 @@ sema_ownership_path_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork,
 
 // The join of a two-way branch of `fork`: the paths that meet come from the
 // one path rule (sema_flow_reaching), so a branch that leaves (`return`,
-// `break`, `next`) does not reach the code after it and its moves are not
+// `break`, `skip`) does not reach the code after it and its moves are not
 // moves there. Both reaching join each other; one reaching joins the fork's
 // state; none leaves the fork's state.
 sema_ownership_branch_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork, then_path: SemaOwnershipPath, else_path: SemaOwnershipPath, then_reaches: Bool, else_reaches: Bool, found: [SemaOwnershipShareSite]) -> SemaOwnershipPath Never! {
@@ -7670,7 +7670,7 @@ sema_ownership_uninit_join: fn(left: [SemaOwnershipUninitFact], right: [SemaOwne
         merged.push(joined)
     }
     loop fact in right {
-        if name_column_get(keys, merged_keys, fact.key) != None -> next
+        if name_column_get(keys, merged_keys, fact.key) != None -> skip
         name_column_set(^keys, ^merged_keys, fact.key, 0)
         merged.push(fact.copy())
     }
@@ -7691,7 +7691,7 @@ sema_ownership_uninit_take: fn(state: ^SemaOwnershipState, key: String) -> SemaO
     ^index: state.uninit.len()
     loop index > 0 {
         index -= 1
-        if state.uninit[index].key != key -> next
+        if state.uninit[index].key != key -> skip
         removed: state.uninit.remove(index, .Slot)
         if taken == None -> taken = removed
     }
@@ -7710,7 +7710,7 @@ sema_ownership_loop_path_to_depth: fn(path: SemaOwnershipState, target_depth: In
 }
 
 // Only a path that reaches the loop's back edge (the end of a body that falls
-// through, or a `next`) can repeat a move. A move this pass of the body made of
+// through, or a `skip`) can repeat a move. A move this pass of the body made of
 // a binding declared outside the loop (at or below `frame.scope_depth`), still
 // standing here and not already standing at loop entry, gives the value away
 // again on the next iteration: E0121 at the move, labeled as the earlier
@@ -7724,7 +7724,7 @@ sema_ownership_check_loop_move_backedge: fn(state: ^SemaOwnershipState, frame: S
     // forward order and leaves unless it stays standing too.
     ^remove_indices: [Int]{}
     loop index in 0..<state.moved.len() {
-        if !sema_ownership_loop_move_repeats(state, frame, state.moved[index]) -> next
+        if !sema_ownership_loop_move_repeats(state, frame, state.moved[index]) -> skip
         if !sema_ownership_moved_reported(diagnostics, state.moved[index].origin.span) {
             sema_ownership_report_moved_into(^state.share_found, state.moved[index], state.moved[index].place, state.moved[index].origin.span, ^diagnostics)
         }
@@ -7755,7 +7755,7 @@ sema_ownership_loop_move_repeats: fn(state: SemaOwnershipState, frame: SemaLoopV
 // An E0121 or E0209 already reported at this move site.
 sema_ownership_moved_reported: fn(diagnostics: [Diagnostic], site: Span) -> Bool Never! {
     loop existing in diagnostics {
-        if existing.code != "E0121" && existing.code != "E0209" -> next
+        if existing.code != "E0121" && existing.code != "E0209" -> skip
         if existing.span == .Val(known) {
             if sema_ownership_span_same(known, site) -> return true
         }
@@ -8193,7 +8193,7 @@ sema_ownership_carries_lending_view: fn(expr: Expr, name: String) -> Bool {
 sema_ownership_report_lending_view_escape: fn(expr: Expr, action: String, check: ^SemaBodyCheck) -> Bool {
     loop key in check.context.lending_view_parameter_keys {
         loop binding_index in 0..<check.scopes.bindings.len() {
-            if check.scopes.bindings[binding_index].key != key -> next
+            if check.scopes.bindings[binding_index].key != key -> skip
             name: check.scopes.bindings[binding_index].symbol.name
             if !sema_ownership_carries_lending_view(expr, name) -> break
             check.diagnostics.push(sema_error("E0212", expr_span(expr), "the lent mutable view `{name}` cannot {action}", "the view is valid only while the current iteration or callback invocation is active", "use the view inside that scope, and keep only owned values outside it"))

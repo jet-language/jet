@@ -232,13 +232,13 @@ walk_tree: fn(repo: String, directory: String, found: ^[String]) -[FS]> Packages
     loop entry in listed -> names.push(entry.name)
     names.sort()
     loop name in names {
-        if name.starts_with(".") || SKIPPED_NAMES.contains(name) -> next
+        if name.starts_with(".") || SKIPPED_NAMES.contains(name) -> skip
         child: "{directory}/{name}"
         path: files.join(repo, child)
-        if files.is_symlink(path) -> next
+        if files.is_symlink(path) -> skip
         if files.is_dir(path) {
             if !is_project(path) -> walk_tree(repo, child, ^found)?
-            next
+            skip
         }
         if files.is_file(path) -> found.push(child)
     }
@@ -248,9 +248,9 @@ walk_tree: fn(repo: String, directory: String, found: ^[String]) -[FS]> Packages
 // The value of the first `KEY: "VALUE"` line of `text`, "" when there is none.
 quoted_line: fn(text: String, key: String) -> String Never! {
     loop line in text.lines() {
-        if !line.starts_with("{key}:") -> next
+        if !line.starts_with("{key}:") -> skip
         rest: line.removeprefix("{key}:").trim()
-        if !rest.starts_with("\"") -> next
+        if !rest.starts_with("\"") -> skip
         value: rest.removeprefix("\"").partition("\"")
         if value.sep != "" && value.head != "" -> return value.head
     }
@@ -266,9 +266,9 @@ manifest_deps: fn(text: String) -> [String] Never! {
     loop line in text.lines() {
         ^current: line.copy()
         if !inside {
-            if !line.starts_with("deps:") -> next
+            if !line.starts_with("deps:") -> skip
             rest: line.removeprefix("deps:").trim()
-            if !rest.starts_with("{{") -> next
+            if !rest.starts_with("{{") -> skip
             inside = true
             current = rest.removeprefix("{{")
         }
@@ -325,11 +325,11 @@ normalize_join: fn(directory: String, path: String) -> String Never! {
     whole: if path.starts_with("/") -> path else -> "{directory}/{path}"
     ^parts: [String]{}
     loop part in whole.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             if parts.len() == 0 -> return ""
             ^_: parts.pop()
-            next
+            skip
         }
         parts.push(part)
     }
@@ -377,10 +377,10 @@ compiler_sources: fn(repo: String, packages: [Package]) -[FS]> [Sources] Package
         ^members: [String]{}
         loop path in package_tree(repo, package.directory)? {
             base: path.rpartition("/").tail
-            if !base.ends_with(".jet") || RESERVED_SOURCE_NAMES.contains(base) -> next
+            if !base.ends_with(".jet") || RESERVED_SOURCE_NAMES.contains(base) -> skip
             bytes: files.read_bytes(files.join(repo, path)) ?? return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
             if bytes.len() >= 3 && bytes[0] == (U8{35}) && bytes[1] == (U8{33}) && bytes[2] == (U8{47}) {
-                next
+                skip
             }
             members.push(path)
         }
@@ -401,17 +401,17 @@ compiler_inputs: fn(repo: String, roots: [String]) -[FS]> [String] PackagesError
     ^found: [String]{}
     loop path in roots {
         whole: files.join(repo, path)
-        if !files.exists(whole) -> next
+        if !files.exists(whole) -> skip
         if files.is_file(whole) {
             found.push(path.copy())  // copy: `roots` keeps its rows
-            next
+            skip
         }
         found.extend(package_tree(repo, path)?)
     }
     found.sort()
     ^unique: [String]{}
     loop path in found {
-        if unique.len() > 0 && unique[unique.len() - 1] == path -> next
+        if unique.len() > 0 && unique[unique.len() - 1] == path -> skip
         unique.push(path)
     }
     unique
@@ -422,13 +422,13 @@ compiler_inputs: fn(repo: String, roots: [String]) -[FS]> [String] PackagesError
 is_compiler_input: fn(repo: String, path: String, roots: [String]) -[FS]> Bool Never! {
     loop input in roots {
         if path == input -> return true
-        if !path.starts_with("{input}/") -> next
+        if !path.starts_with("{input}/") -> skip
         parts: path.removeprefix("{input}/").split("/").to_list()
         ^skipped: false
         loop part in parts {
             if part.starts_with(".") || SKIPPED_NAMES.contains(part) -> skipped = true
         }
-        if skipped -> next
+        if skipped -> skip
         ^directory: files.join(repo, input)
         ^project: false
         loop at in 0..<(parts.len() - 1) {
@@ -538,7 +538,7 @@ fixture_unit: fn(units: [UnitFile], names: [String]) -> String PackagesError! {
         text: blank_repeated_imports(members_kept, ^seen_imports)
         loop line in text.split("\n") {
             name: declared_name(line)
-            if name == "" -> next
+            if name == "" -> skip
             slot: owner_at.get(name) ?? -1
             if {
                 slot >= 0 -> owner_paths[slot].push(unit.path.copy())  // copy: every name of the file records it
@@ -647,7 +647,7 @@ copy_into: fn(out: ^[U8], raw: [U8], start: Int, end: Int) Never! {
 package_import_end: fn(raw: [U8], at: Int, names: [String]) -> Int Never! {
     if !starts_at(raw, at, "use ") -> return -1
     loop name in names {
-        if !starts_at(raw, at + 4, "{name}.") -> next
+        if !starts_at(raw, at + 4, "{name}.") -> skip
         after: at + 4 + name.bytes().len() + 1
         if after < raw.len() && raw[after] == (U8{91}) {
             close: find_byte(raw, after + 1, U8{93})
@@ -727,7 +727,7 @@ member_imports: fn(whole: String, path: String, members: String, seen: ^[String:
         name: part.trim().copy()
         if name == "" {
             bindings.push("")
-            next
+            skip
         }
         if ident_end(name.bytes(), 0) != name.bytes().len() -> return whole.copy()  // copy: an unrecognized form stays as written
         bindings.push(name)
@@ -737,13 +737,13 @@ member_imports: fn(whole: String, path: String, members: String, seen: ^[String:
     loop binding in bindings {
         if binding == "" {
             kept.push(false)
-            next
+            skip
         }
         key: "{path}.{binding}"
         if seen.get(key) ?? false {
             removed = true
             kept.push(false)
-            next
+            skip
         }
         seen[key] = true
         kept.push(true)
@@ -790,7 +790,7 @@ blank_repeated_imports: fn(text: String, seen: ^[String:Bool]) -> String Never! 
             key: line.trim_end()
             if seen.get(key) ?? false {
                 lines.push(blank(line))
-                next
+                skip
             }
             seen[key] = true
         }
@@ -810,12 +810,12 @@ compiler_fixture_inputs: fn(repo: String, entries: [String]) -[Env, FS]> [UnitFi
         text: files.read(files.join(repo, path)) ?? return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
         loop literal in embed_literals(text) {
             target: normalize_join("{root}/{path.rpartition("/").head}", literal)
-            if target == "" || !files.exists(target) -> next
+            if target == "" || !files.exists(target) -> skip
             slot: at.get(literal) ?? -1
             if slot < 0 {
                 at[literal] = inputs.len()
                 inputs.push(UnitFile{path: literal, text: target})
-                next
+                skip
             }
             known: inputs[slot].text
             if known != target {
@@ -842,7 +842,7 @@ embed_literals: fn(text: String) -> [String] Never! {
         if starts_at(raw, at, "embed_bytes(\"") -> open = at + 13
         if open < 0 || (at > 0 && is_ident_byte(raw[at - 1])) {
             at += 1
-            next
+            skip
         }
         ^end: open
         loop end < raw.len() && raw[end] != (U8{34}) && raw[end] != (U8{92}) && raw[end] != (U8{123}) && raw[end] != (U8{125}) {
@@ -851,7 +851,7 @@ embed_literals: fn(text: String) -> [String] Never! {
         if end > open && starts_at(raw, end, "\")") {
             out.push(text_of(raw, open, end))
             at = end + 2
-            next
+            skip
         }
         at += 1
     }
@@ -883,13 +883,13 @@ unblock_uses: fn(text: String) -> String Never! {
                 open = true
                 lines[at] = blank(line)
             }
-            next
+            skip
         }
         closer: "{indent}}}"
         if depth == 0 && line.trim_end() == closer {
             open = false
             lines[at] = blank(line)
-            next
+            skip
         }
         row: "{indent}    "
         if depth == 0 && line.starts_with(row) {

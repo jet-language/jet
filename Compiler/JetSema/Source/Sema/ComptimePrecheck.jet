@@ -38,8 +38,8 @@ sema_comptime_value_slot: fn(module_identity: ModuleID, symbol: SymbolID) -> Int
 sema_comptime_constant_values: fn(values: [SemaComptimeItemValue], symbols: SymbolTable) -> [Int:SemaComptimeItemValue] Never! {
     ^constants: [Int:SemaComptimeItemValue]{}
     loop value in values {
-        if value.kind != SemaComptimeItemKind.Constant -> next
-        symbol: symbol_find(symbols, value.key) ?? next
+        if value.kind != SemaComptimeItemKind.Constant -> skip
+        symbol: symbol_find(symbols, value.key) ?? skip
         slot: sema_comptime_value_slot(value.module_identity, symbol)
         if constants.get(slot) == None -> constants[slot] = value
     }
@@ -267,14 +267,14 @@ sema_comptime_graph_apply_values: fn(graph: ^SemaRegistrationGraph, values: [Sem
     loop module_index_value in 0..<graph.modules.len() {
         module_name: module_text(graph.module_table, graph.modules[module_index_value].module_identity)
         if !sema_comptime_module_takes_values(graph.modules[module_index_value], module_name, constants, graph.symbols) {
-            next
+            skip
         }
         sema_comptime_module_apply_values(^graph.modules[module_index_value], module_index_value, module_name, constants, graph.symbols, ^trail)
     }
     loop import_index in 0..<graph.imports.len() {
         loop binding_index in 0..<graph.imports[import_index].bindings.len() {
             if !sema_comptime_binding_takes_value(graph.imports[import_index].bindings[binding_index], constants) {
-                next
+                skip
             }
             sema_comptime_symbol_apply_values(^graph.imports[import_index].bindings[binding_index].symbol, graph.imports[import_index].bindings[binding_index].target_module_identity, constants)
             trail.entries.push(SemaGraphUndo.GraphImportType{import_index: import_index, binding: binding_index})
@@ -321,7 +321,7 @@ sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValue
         loop position in 0..<graph.modules[module_index_value].constants.len() {
             constant: graph.modules[module_index_value].constants[position]
             if constant.ty != None && constant.symbol.ty != None && constant.declaration.ty != None {
-                next
+                skip
             }
             sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, constant.symbol.id), SemaComptimeValueSite.Constant{module_index: module_index_value, position: position})
         }
@@ -334,7 +334,7 @@ sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValue
             }
         }
         loop position in 0..<graph.modules[module_index_value].program.items.len() {
-            symbol: sema_comptime_constant_item_symbol(module_name, graph.modules[module_index_value].program.items[position], graph.symbols) ?? next
+            symbol: sema_comptime_constant_item_symbol(module_name, graph.modules[module_index_value].program.items[position], graph.symbols) ?? skip
             sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, symbol), SemaComptimeValueSite.Item{module_index: module_index_value, position: position})
         }
     }
@@ -364,7 +364,7 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
     }
     constants: sema_comptime_constant_values(values, graph.symbols)
     loop (slot, value) in constants {
-        rows: sites.sites.get(slot) ?? next
+        rows: sites.sites.get(slot) ?? skip
         loop site in rows {
             if site == {
                 .Symbol(module_index, position) -> {
@@ -446,7 +446,7 @@ sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module
     }
     loop constant in module_row.constants {
         if constant.ty != None && constant.symbol.ty != None && constant.declaration.ty != None {
-            next
+            skip
         }
         if sema_comptime_value_for_symbol(constants, module_identity, constant.symbol.id) != None {
             return true
@@ -458,7 +458,7 @@ sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module
         }
     }
     loop item_index in 0..<module_row.program.items.len() {
-        symbol: sema_comptime_constant_item_symbol(module_name, module_row.program.items[item_index], symbols) ?? next
+        symbol: sema_comptime_constant_item_symbol(module_name, module_row.program.items[item_index], symbols) ?? skip
         if sema_comptime_value_for_symbol(constants, module_identity, symbol) != None -> return true
     }
     false
@@ -473,13 +473,13 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
     module_identity: module_row.module_identity
     loop symbol_index in 0..<module_row.symbols.len() {
         if !sema_comptime_symbol_takes_value(module_row.symbols[symbol_index], module_identity, constants) {
-            next
+            skip
         }
         sema_comptime_symbol_apply_values(^module_row.symbols[symbol_index], module_identity, constants)
         trail.entries.push(SemaGraphUndo.SymbolType{module_index: module_index_value, position: symbol_index})
     }
     loop constant_index in 0..<module_row.constants.len() {
-        value: sema_comptime_value_for_symbol(constants, module_identity, module_row.constants[constant_index].symbol.id) ?? next
+        value: sema_comptime_value_for_symbol(constants, module_identity, module_row.constants[constant_index].symbol.id) ?? skip
         if module_row.constants[constant_index].ty == None {
             module_row.constants[constant_index].ty = Val(value.ty)
             trail.entries.push(SemaGraphUndo.ConstantType{module_index: module_index_value, position: constant_index})
@@ -496,15 +496,15 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
     loop import_index in 0..<module_row.imports.len() {
         loop binding_index in 0..<module_row.imports[import_index].bindings.len() {
             if !sema_comptime_binding_takes_value(module_row.imports[import_index].bindings[binding_index], constants) {
-                next
+                skip
             }
             sema_comptime_symbol_apply_values(^module_row.imports[import_index].bindings[binding_index].symbol, module_row.imports[import_index].bindings[binding_index].target_module_identity, constants)
             trail.entries.push(SemaGraphUndo.ModuleImportType{module_index: module_index_value, import_index: import_index, binding: binding_index})
         }
     }
     loop item_index in 0..<module_row.program.items.len() {
-        symbol: sema_comptime_constant_item_symbol(module_name, module_row.program.items[item_index], symbols) ?? next
-        value: sema_comptime_value_for_symbol(constants, module_identity, symbol) ?? next
+        symbol: sema_comptime_constant_item_symbol(module_name, module_row.program.items[item_index], symbols) ?? skip
+        value: sema_comptime_value_for_symbol(constants, module_identity, symbol) ?? skip
         if module_row.program.items[item_index] == .Const(definition) {
             ^updated_definition: definition
             updated_definition.ty = Val(value.ty)
@@ -700,7 +700,7 @@ sema_comptime_precheck_items: fn(environments: ^[SemaScopeEnvironment], programs
     ^module_identities: [ModuleID]{}
     ^module_positions: [[Int]]{}
     loop (position, source) in sources {
-        if source.dsl != None -> next
+        if source.dsl != None -> skip
         row: sema_comptime_claim_module_slot(^module_rows, source.module_identity, module_positions.len())
         if row == module_positions.len() {
             module_identities.push(source.module_identity)
@@ -850,7 +850,7 @@ sema_comptime_precheck_wave: fn(shared_state: Shared<SemaPrecheckShared>, module
         permit: shared_state.guard_edit()
         loop offset in 0..<wave_modules {
             entered: sema_comptime_precheck_enter_take(run, offset)
-            if !entered.kept -> next
+            if !entered.kept -> skip
             if entered.scope_items > scope_items -> scope_items = entered.scope_items
             permit.value.module_environments.push(compiler_threads_slot_taken(entered.environment.move()))
             permit.value.comptime_scopes.push(compiler_threads_slot_taken(entered.scopes.move()))
@@ -872,7 +872,7 @@ sema_comptime_precheck_wave: fn(shared_state: Shared<SemaPrecheckShared>, module
         loop row in start..<end {
             ^module_items: 0
             if !sema_comptime_precheck_enter(shared_state, module_identities[row], version, ^module_items) {
-                next
+                skip
             }
             if module_items > scope_items -> scope_items = module_items
             wave_module: firsts.len()
@@ -1563,7 +1563,7 @@ sema_comptime_walk_claim: fn(walk: SemaComptimeWalk, prep_env: ^SemaScopeEnviron
             prepared: sema_comptime_function_precheck_slot(^prep_env, program, step.module_identity, step.version)
             sema_comptime_walk_install_slot(walk, step.slot, prepared)
             target = step.slot
-            next
+            skip
         }
         return step.claim
     }
@@ -1609,7 +1609,7 @@ sema_comptime_walk_push: fn(walk: ^SemaComptimeWalk, environment: SemaScopeEnvir
     ^keep_value: [Int]{}
     loop job_row in 0..<jobs.len() {
         job: jobs[job_row]
-        if sema_comptime_function_loads(walk, program, job.module_identity) -> next
+        if sema_comptime_function_loads(walk, program, job.module_identity) -> skip
         at: module_index(job.module_identity)
         loop walk.module_slots.len() <= at -> walk.module_slots.push(-1)
         existing: walk.module_slots[at]
@@ -1640,10 +1640,10 @@ sema_comptime_walk_push: fn(walk: ^SemaComptimeWalk, environment: SemaScopeEnvir
     ^heaviest: [Int]{}
     loop job_row in 0..<jobs.len() {
         job: jobs[job_row]
-        if sema_comptime_function_loads(walk, program, job.module_identity) -> next
+        if sema_comptime_function_loads(walk, program, job.module_identity) -> skip
         at: module_index(job.module_identity)
         slot: walk.module_slots[at]
-        if slot < 0 -> next
+        if slot < 0 -> skip
         weight: sema_comptime_function_weight(program, job.function_key)
         ^group: 0
         loop group < slots.len() && slots[group] != slot -> group += 1
@@ -1675,7 +1675,7 @@ sema_comptime_walk_push: fn(walk: ^SemaComptimeWalk, environment: SemaScopeEnvir
     loop group in compiler_threads_heaviest_first(heaviest) {
         slot: slots[group]
         state: permit.value.slot_state[slot]
-        if state == 3 -> next
+        if state == 3 -> skip
         loop member in compiler_threads_heaviest_first(member_weights[group]) {
             pos: permit.value.jobs.len()
             permit.value.jobs.push(jobs[members[group][member]])

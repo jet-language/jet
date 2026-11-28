@@ -16,10 +16,10 @@ store_optimize_hangar_plan: fn(hangar: String) -[FS]> CleanReport StoreError! {
     loop record in records {
         members: store_files_under(record.path)
         loop file in members {
-            if files.basename(file) == "meta.json" -> next
-            metadata: files.stat(file) ?? next
-            if !metadata.is_file || metadata.size == 0 -> next
-            bytes: files.read_bytes(file) ?? next
+            if files.basename(file) == "meta.json" -> skip
+            metadata: files.stat(file) ?? skip
+            if !metadata.is_file || metadata.size == 0 -> skip
+            bytes: files.read_bytes(file) ?? skip
             key: "{metadata.size}\t{pkg_sha256_hex(bytes)}"
             if seen.has_key(key) {
                 report.optimized_files += 1
@@ -56,7 +56,7 @@ store_optimize_objects_cas_pool_plan: fn(roots: HangarRoots) -[FS, Env]> CleanRe
         members: store_files_under(object_dir)
         loop file in members {
             metadata: files.stat(file)
-            if metadata.is_symlink || !metadata.is_file || metadata.size == 0 -> next
+            if metadata.is_symlink || !metadata.is_file || metadata.size == 0 -> skip
             bytes: files.read_bytes(file)
             mode: (store_optimize_permission_identity(metadata)) & 0o7555
             cas_file: files.join(cas, store_shared_cas_key(pkg_sha256_hex(bytes), mode))
@@ -93,7 +93,7 @@ store_optimize_object_dirs: fn(objects: String) -[FS]> [String] StoreError! {
     items: files.list_dir(objects)
     loop item in items {
         metadata: files.stat(item.path)
-        if metadata.is_symlink -> next
+        if metadata.is_symlink -> skip
         if metadata.is_dir && !item.name.ends_with(STORE_PARTIAL_SUFFIX) {
             object_dirs.push(item.path)
         }
@@ -118,10 +118,10 @@ store_optimize_package_tree_hardlinks: fn(hangar: String) -[FS, Env]> CleanRepor
     loop record in records {
         members: store_files_under(record.path)
         loop file in members {
-            if files.basename(file) == "meta.json" -> next
-            metadata: files.stat(file) ?? next
-            if !metadata.is_file || metadata.size == 0 -> next
-            bytes: files.read_bytes(file) ?? next
+            if files.basename(file) == "meta.json" -> skip
+            metadata: files.stat(file) ?? skip
+            if !metadata.is_file || metadata.size == 0 -> skip
+            bytes: files.read_bytes(file) ?? skip
             key: "{metadata.size}\t{pkg_sha256_hex(bytes)}"
             if seen.get(key) == {
                 .Val(first) -> {
@@ -303,25 +303,25 @@ store_migrate_copy_tree: fn(source: String, destination: String, legacy_root: St
     loop entry in entries {
         source_path: entry.path
         dest_path: files.join(destination, entry.name)
-        info: store_node_stat(source_path) ?? next
+        info: store_node_stat(source_path) ?? skip
         if info.is_symlink {
             link_target: files.read_link(source_path)
             if !store_migrate_link_stays_inside(source_path, link_target, legacy_root) {
                 return Err(StoreError.InvalidData("Hangar migration path `{source_path}` escapes its migration root"))
             }
             files.symlink(link_target, dest_path)
-            next
+            skip
         }
         if info.is_dir {
             files.create_dir_all(dest_path)
             store_migrate_copy_tree(source_path, dest_path, legacy_root)
             files.set_mode(dest_path, info.mode & 0o777)
-            next
+            skip
         }
         if info.is_file {
             files.copy2(source_path, dest_path)
             files.set_mode(dest_path, info.mode & 0o777)
-            next
+            skip
         }
         return Err(StoreError.InvalidData("Hangar migration path `{source_path}` is not a regular file, directory, or symlink"))
     }
@@ -342,10 +342,10 @@ store_migrate_link_stays_inside: fn(link_path: String, link_target: String, lega
 store_migrate_normalize_lexical: fn(path: String) -> String Never! {
     ^parts: [String]{}
     loop segment in path.split("/") {
-        if segment == "" || segment == "." -> next
+        if segment == "" || segment == "." -> skip
         if segment == ".." {
             if parts.len() > 0 -> parts.pop().drop("pop parent path segment")
-            next
+            skip
         }
         parts.push(segment)
     }

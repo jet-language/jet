@@ -139,7 +139,7 @@ parse_golden: fn(text: String) -> [Row] Err! {
     ^rows: [Row]{}
     loop index in 1..<lines.len() {
         line: lines[index]
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         fields: line.split("\t").to_list()
         if fields.len() != FIELDS -> return Err("{GOLDEN}:{index + 1}: {FIELDS} fields expected")
         values: loop at in 1..<FIELDS -> number(fields[at])
@@ -261,7 +261,7 @@ dominators: fn(flow: Flow, preceding: [[Int]]) -> [Int] Never! {
                 visited[child] = true
                 stack.push(child)
             }
-            next
+            skip
         }
         ^_: stack.pop()
         number[top] = postorder.len()
@@ -275,13 +275,13 @@ dominators: fn(flow: Flow, preceding: [[Int]]) -> [Int] Never! {
         loop index >= 0 {
             node: postorder[index]
             index -= 1
-            if node == 0 -> next
+            if node == 0 -> skip
             ^chosen: -1
             loop other in preceding[node] {
-                if idom[other] < 0 -> next
+                if idom[other] < 0 -> skip
                 if chosen < 0 {
                     chosen = other
-                    next
+                    skip
                 }
                 // The closest common dominator of the two.
                 ^left: other
@@ -328,7 +328,7 @@ natural_body: fn(preceding: [[Int]], idom: [Int], head: Int, tail: Int) -> [Int]
     loop work.len() > 0 {
         node: work.pop() ?? head
         loop other in preceding[node] {
-            if seen[other] || idom[other] < 0 -> next
+            if seen[other] || idom[other] < 0 -> skip
             seen[other] = true
             body.push(other)
             work.push(other)
@@ -367,7 +367,7 @@ irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] Never! {
     ^held_stack: [Int]{}
     ^order: 0
     loop root in 0..<count {
-        if idom[root] < 0 || number[root] >= 0 -> next
+        if idom[root] < 0 || number[root] >= 0 -> skip
         number[root] = order
         low[root] = order
         order += 1
@@ -387,14 +387,14 @@ irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] Never! {
                     held[child] = true
                     calls.push(child)
                 } else if held[child] && number[child] < low[node] { low[node] = number[child] }
-                next
+                skip
             }
             ^_: calls.pop()
             if calls.len() > 0 {
                 parent: calls[calls.len() - 1]
                 if low[node] < low[parent] -> low[parent] = low[node]
             }
-            if low[node] != number[node] -> next
+            if low[node] != number[node] -> skip
             ^members: [Int]{}
             loop {
                 member: held_stack.pop() ?? node
@@ -437,14 +437,14 @@ listing_instructions: fn(listing: String) -> ListingRows Never! {
                 inlined = line.contains(", inlined into ")
                 source = "-"
             }
-            next
+            skip
         }
-        if inlined -> next
-        if !row.starts_with("0x") -> next
+        if inlined -> skip
+        if !row.starts_with("0x") -> skip
         rest: row.after(" ").trim()
-        if !rest.starts_with("<+") -> next
+        if !rest.starts_with("<+") -> skip
         address: hex(row.before(" ").removeprefix("0x"))
-        if address < 0 -> next
+        if address < 0 -> skip
         addresses.push(address)
         texts.push(rest.after(">").split("#").to_list()[0].trim())
         sources.push(source.copy())
@@ -498,12 +498,12 @@ count_listing: fn(listing: String) -> Counts Never! {
     loop loop_index in 0..<starts.len() {
         ^inner: true
         loop other in 0..<starts.len() {
-            if other == loop_index -> next
+            if other == loop_index -> skip
             nested: starts[other] >= starts[loop_index] && ends[other] <= ends[loop_index]
             same: starts[other] == starts[loop_index] && ends[other] == ends[loop_index]
             if nested && !same -> inner = false
         }
-        if !inner -> next
+        if !inner -> skip
         loops += 1
         // The loop's range, and the blocks of its body laid out outside it.
         loop index in 0..<addresses.len() {
@@ -644,7 +644,7 @@ gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: St
         }
         if functions.is_empty() {
             failures += 1
-            next
+            skip
         }
         ^current: Counts{insns: 0, pushes: 0, pops: 0, frame_slots: 0, loops: 0, loop_insns: 0}
         ^sourced: [String]{}
@@ -697,7 +697,7 @@ gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: St
 stem: fn(name: String) -> String Never! {
     ^kept: [String]{}
     loop segment in name.split("_") {
-        if segment.len() == 16 && hex(segment) >= 0 -> next
+        if segment.len() == 16 && hex(segment) >= 0 -> skip
         kept.push(segment.copy())
     }
     kept.join("_")
@@ -711,13 +711,13 @@ normal_instruction: fn(text: String) -> String Never! {
     ^kept: [String]{}
     loop index in 0..<words.len() {
         word: words[index]
-        if index + 1 < words.len() && words[index + 1].starts_with("<") -> next
+        if index + 1 < words.len() && words[index + 1].starts_with("<") -> skip
         if word.starts_with("<") {
             // `<name+8>`: the hashes go, the offset stays.
             pieces: word.removeprefix("<").removesuffix(">").split("+").to_list()
             offset: if pieces.len() > 1 -> "+{pieces[1]}" else -> ""
             kept.push("<{stem(pieces[0])}{offset}>")
-            next
+            skip
         }
         kept.push(if word.contains("[rip") -> "{word.before("[rip")}[rip]{word.after("[rip").after("]")}" else -> word.copy())
     }
@@ -870,7 +870,7 @@ stale_listing: fn(symbol: String, unchanged: Bool, recorded: [String], current: 
 function_stems: fn(symbols: String) -> [String:Int] Never! {
     ^counts: [String:Int]{}
     loop row in symbol_rows(symbols) {
-        if row.kind != "function" -> next
+        if row.kind != "function" -> skip
         name: stem(row.name)
         counts[name] = (counts.get(name) ?? 0) + 1
     }
@@ -957,7 +957,7 @@ zero_cost_function: fn(jet: [String], build: ZeroCostBuild, symbol: String, run_
     ^text: [String]{}
     ^found: 0
     loop row in symbol_rows(build.symbols) {
-        if row.name != symbol && !row.name.starts_with("{symbol}__") -> next
+        if row.name != symbol && !row.name.starts_with("{symbol}__") -> skip
         listing: image_listing(jet, "disas {row.name}", build.binary, run_dir, scratch)
         counts = add_counts(counts, count_listing(listing))
         text.extend(normal_listing(listing))
@@ -1003,12 +1003,12 @@ codegen_gate: fn() -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
         if (args[index] == "--check" || args[index] == "--update" || args[index] == "--zero-cost") && mode == "" {
             mode = args[index].copy()
             index += 1
-            next
+            skip
         }
         if args[index] == "--jet" && index + 1 < args.len() {
             jet = [String]{args[index + 1].copy()}
             index += 2
-            next
+            skip
         }
         return fail(USAGE)
     }

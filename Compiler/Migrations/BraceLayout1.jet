@@ -59,15 +59,15 @@ brace_layout1_source: fn(path: String, text: String) -[]> MigrationOutcome {
     ^skipped: [String]{}
     ^missing: 0
     loop diagnostic in parse_generated_source(bytes).diagnostics {
-        if !diagnostic.what.starts_with(BRACE_LAYOUT1_MISSING) -> next
-        span: diagnostic.span ?? next
-        if span.start < carrier || edits.any(fn(edit) { edit.start == span.start }) -> next
+        if !diagnostic.what.starts_with(BRACE_LAYOUT1_MISSING) -> skip
+        span: diagnostic.span ?? skip
+        if span.start < carrier || edits.any(fn(edit) { edit.start == span.start }) -> skip
         edits.push(LambdaShapeEdit{start: span.start, end: span.start, text: ","})
         missing += 1
     }
     ^rewritten: missing
     loop token in lex_generated(bytes).tokens {
-        if token.kind != TOKEN_RAW_STRING && token.kind != TOKEN_STRING -> next
+        if token.kind != TOKEN_RAW_STRING && token.kind != TOKEN_STRING -> skip
         if brace_layout1_quoted(path, bytes, token, ^skipped) == .Val(quoted_edit) {
             rewritten += quoted_edit.rewritten
             edits.push(LambdaShapeEdit{start: quoted_edit.start, end: quoted_edit.end, text: quoted_edit.text})
@@ -159,13 +159,13 @@ brace_layout1_trailing: fn(old_bytes: [U8], new_bytes: [U8]) -[]> [Int] {
         if brace_layout1_same(old_bytes, old[at.old], new_bytes, new[at.new]) {
             at.old += 1
             at.new += 1
-            next
+            skip
         }
         added: new[at.new].kind == TOKEN_COMMA && at.new + 1 < new.len() && new[at.new + 1].kind == TOKEN_RBRACE
         if added && old[at.old].kind == TOKEN_RBRACE && at.old > 0 && old[at.old - 1].kind != TOKEN_COMMA {
             ends.push(old[at.old - 1].span.end)
             at.new += 1
-            next
+            skip
         }
         at = brace_layout1_resync(old_bytes, old, new_bytes, new, at) ?? break
     }
@@ -178,7 +178,7 @@ brace_layout1_tokens: fn(bytes: [U8]) -[]> [Token] {
     ^out: [Token]{}
     loop token in lex_generated(bytes).tokens {
         if token.kind == TOKEN_SEMI || token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT {
-            next
+            skip
         }
         out.push(token)
     }
@@ -202,10 +202,10 @@ brace_layout1_resync: fn(old_bytes: [U8], old: [Token], new_bytes: [U8], new: [T
     loop skipped in 1..(2 * BRACE_LAYOUT1_RESYNC) {
         loop old_skip in 0..skipped {
             new_skip: skipped - old_skip
-            if old_skip > BRACE_LAYOUT1_RESYNC || new_skip > BRACE_LAYOUT1_RESYNC -> next
+            if old_skip > BRACE_LAYOUT1_RESYNC || new_skip > BRACE_LAYOUT1_RESYNC -> skip
             from_old: at.old + old_skip
             from_new: at.new + new_skip
-            if from_old + 3 > old.len() || from_new + 3 > new.len() -> next
+            if from_old + 3 > old.len() || from_new + 3 > new.len() -> skip
             ^agree: true
             loop offset in 0..<3 {
                 if !brace_layout1_same(old_bytes, old[from_old + offset], new_bytes, new[from_new + offset]) {

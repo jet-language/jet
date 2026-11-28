@@ -890,10 +890,10 @@ priv dtls_ca_dir: fn(ca: ^[x509crt.X509Crt], path: String) -> Int Never! {
     net_rt.tls_close_directory(handle)
     ^count: 0
     loop row in rows {
-        if row.len() < 2 || row[0] == (U8{1}) -> next
+        if row.len() < 2 || row[0] == (U8{1}) -> skip
         name: String.from_bytes(dtls_byte_range(row, 1, row.len())) ?? {
             count += 1
-            next
+            skip
         }
         status: dtls_ca_file(^ca, "{path}/{name}")
         if status < 0 -> count += 1 else -> count += status
@@ -1045,7 +1045,7 @@ priv dtls_wait_client_hello: fn(socket: UDPSocket, end_ns: Int) -[Net, Time.Wait
                     if rt.clock_mono_ns() >= end_ns {
                         return Err(dtls_deadline_error("dtls accept"))
                     }
-                    next
+                    skip
                 }
                 return Err(err)
             }
@@ -1070,7 +1070,7 @@ priv dtls_client_handshake_steps: fn(dtls: ^DTLSState, server_name: String, end_
         if status == 0 -> return Ok()
         if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
             status = dtls_await(^dtls, status, end_ns, "dtls handshake") ?? return Err(err)
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(dtls_net_error("dtls handshake", dtls_handshake_message(dtls.ssl, server_name, status)))
     }
@@ -1096,11 +1096,11 @@ priv dtls_server_handshake_steps: fn(dtls: ^DTLSState, peer_id: [U8], end_ns: In
             if sslsrv12.ssl_set_client_transport_id(^dtls.ssl, peer_id.copy()) == .Err(e) {
                 return Err(dtls_net_error("dtls accept", "DTLS handshake failed: {dtls_ssl_text(e)}"))
             }
-            next
+            skip
         }
         if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
             status = dtls_await(^dtls, status, end_ns, "dtls accept") ?? return Err(err)
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(dtls_net_error("dtls accept", dtls_handshake_message(dtls.ssl, "", status)))
     }
@@ -1179,7 +1179,7 @@ priv dtls_await: fn(dtls: ^DTLSState, status: Int, end_ns: Int, operation: Strin
         if dtls.socket.receive(C_DTLS_DATAGRAM_BYTES, deadline: slice) == {
             .Ok(packet) -> {
                 sender: net.udp_packet_addr(packet)
-                if !dtls_same_peer(sender, dtls.peer_addr) -> next
+                if !dtls_same_peer(sender, dtls.peer_addr) -> skip
                 dtls.ssl.bio.rx_dgrams.push(packet.data)
                 return Ok(0)
             }
@@ -1227,7 +1227,7 @@ priv dtls_read_locked: fn(dtls: ^DTLSState, max_bytes: Int, end_ns: Int) -[Net, 
         }
         if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
             status = dtls_await(^dtls, status, end_ns, "dtls read") ?? return Err(dtls_net_to_io(err))
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(dtls_io_error(.Read, "DTLS read failed: {dtls_mbedtls_text(status)}"))
     }
@@ -1252,7 +1252,7 @@ priv dtls_read_into_locked: fn(dtls: ^DTLSState, buffer: ^[U8], limit: Int, end_
         }
         if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
             status = dtls_await(^dtls, status, end_ns, "dtls read") ?? return Err(dtls_net_to_io(err))
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(dtls_io_error(.Read, "DTLS read failed: {dtls_mbedtls_text(status)}"))
     }
@@ -1277,7 +1277,7 @@ priv dtls_write_locked: fn(dtls: ^DTLSState, bytes: [U8], end_ns: Int) -[Net, Ti
         if status >= 0 -> return Ok()
         if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
             status = dtls_await(^dtls, status, end_ns, "dtls write") ?? return Err(dtls_net_to_io(err))
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(dtls_io_error(.Write, "DTLS write failed: {dtls_mbedtls_text(status)}"))
     }
@@ -1293,7 +1293,7 @@ priv dtls_send_close_notify: fn(dtls: ^DTLSState, end_ns: Int, operation: String
         if status == 0 -> break
         if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
             status = dtls_await(^dtls, status, end_ns, operation) ?? return Err(dtls_net_to_io(err))
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(dtls_io_error(.Close, "DTLS close-notify flush failed: {dtls_mbedtls_text(status)}"))
     }
@@ -1573,7 +1573,7 @@ priv dtls_verified_peer_identity: fn(ssl: ssldefs.SSLContext, server_name: Strin
 priv dtls_certificate: fn(crt: x509crt.X509Crt) -> TLSCertificate Never! {
     ^dns_names: [String]{}
     loop san in crt.subject_alt_names {
-        if x509crt.x509_crt_san_type(san) != x509.X509_SAN_DNS_NAME -> next
+        if x509crt.x509_crt_san_type(san) != x509.X509_SAN_DNS_NAME -> skip
         bytes: x509crt.x509_crt_san_bytes(crt, san)
         dns_names.push(String.from_bytes(bytes) ?? dtls_escaped(bytes))
     }

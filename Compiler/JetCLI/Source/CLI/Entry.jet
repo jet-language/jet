@@ -206,7 +206,7 @@ jet_cli_entry_not_ported: fn(command: String, shape: String, color: Bool) -> Jet
 jet_cli_significant_tokens: fn(tokens: [Token]) -> [Token] Never! {
     ^kept: [Token]{}
     loop token in tokens {
-        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT -> next
+        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT -> skip
         kept.push(token.copy())
     }
     kept
@@ -278,7 +278,7 @@ jet_cli_find_member_ref: fn(tokens: [Token], tables: TokenTables, index: Int) ->
 jet_cli_output_field: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int, field: String) -> String? Never! {
     loop index in open + 1..<close {
         if tokens[index].kind != TOKEN_IDENT || token_decoded(tables, tokens[index]) != field || index + 2 >= close || tokens[index + 1].kind != TOKEN_COLON {
-            next
+            skip
         }
         value: tokens[index + 2]
         if jet_cli_is_manifest_string(value.kind) -> return Val(token_decoded(tables, value))
@@ -298,13 +298,13 @@ jet_cli_outputs: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int)
     loop index < close {
         if tokens[index].kind != TOKEN_IDENT || index + 2 >= close || tokens[index + 1].kind != TOKEN_COLON {
             index += 1
-            next
+            skip
         }
         // `name: .Kind{ … }`, or `name: Kind{ … }` as the driver's manifest reader also accepts.
         kind_index: if tokens[index + 2].kind == TOKEN_DOT -> index + 3 else -> index + 2
         if kind_index >= close || tokens[kind_index].kind != TOKEN_IDENT {
             index += 1
-            next
+            skip
         }
         name: token_decoded(tables, tokens[index])
         kind: token_decoded(tables, tokens[kind_index])
@@ -340,7 +340,7 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
                 index = skipped
             }
             index += 1
-            next
+            skip
         }
         name: token_decoded(tables, tokens[index])
         body: index + 3
@@ -368,7 +368,7 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
                             items.push(path.text)
                             strings = false
                             at = path.end
-                            next
+                            skip
                         }
                         // Only commas stand between the items.
                         else -> {
@@ -385,13 +385,13 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
                     fields.push(JetCLIProfileField{name: field_name, value: build_option_list_value(items), list: true})
                 }
                 field = list_close + 1
-                next
+                skip
             }
             if tokens[field].kind == TOKEN_LBRACE || tokens[field].kind == TOKEN_LBRACKET || tokens[field].kind == TOKEN_LPAREN {
                 skipped: jet_cli_matching_close(tokens, field)
                 if skipped < 0 -> break
                 field = skipped + 1
-                next
+                skip
             }
             if tokens[field].kind == TOKEN_IDENT && field + 2 < body_close && tokens[field + 1].kind == TOKEN_COLON && (tokens[field + 2].kind == TOKEN_IDENT || tokens[field + 2].kind == TOKEN_TRUE || tokens[field + 2].kind == TOKEN_FALSE || tokens[field + 2].kind == TOKEN_INT || tokens[field + 2].kind == TOKEN_UNIT_NUMBER || jet_cli_is_manifest_string(tokens[field + 2].kind)) {
                 kind: tokens[field + 2].kind
@@ -411,7 +411,7 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
                 }
                 fields.push(JetCLIProfileField{name: token_decoded(tables, tokens[field]), value: value, list: false})
                 field = end
-                next
+                skip
             }
             field += 1
         }
@@ -438,17 +438,17 @@ jet_cli_policy_build_options: fn(tokens: [Token], tables: TokenTables, open: Int
                         skipped: jet_cli_matching_close(tokens, at)
                         if skipped < 0 -> break
                         at = skipped + 1
-                        next
+                        skip
                     }
                     at += 1
-                    next
+                    skip
                 }
                 opt_name: token_decoded(tables, tokens[at])
                 val_at: at + 2
                 if tokens[val_at].kind == TOKEN_DOT && val_at + 1 < body_close && tokens[val_at + 1].kind == TOKEN_IDENT && token_decoded(tables, tokens[val_at + 1]) == "Forbid" {
                     rules.push(BuildOptionPolicyRule{name: opt_name, value: "", forbid: true, site: "in policy.build_options of {origin}"})
                     at = val_at + 2
-                    next
+                    skip
                 }
                 if tokens[val_at].kind == TOKEN_LBRACKET {
                     list_close: jet_cli_matching_close(tokens, val_at)
@@ -463,7 +463,7 @@ jet_cli_policy_build_options: fn(tokens: [Token], tables: TokenTables, open: Int
                     }
                     rules.push(BuildOptionPolicyRule{name: opt_name, value: build_option_list_value(items), forbid: false, site: "in policy.build_options of {origin}"})
                     at = list_close + 1
-                    next
+                    skip
                 }
                 if tokens[val_at].kind == TOKEN_IDENT || tokens[val_at].kind == TOKEN_TRUE || tokens[val_at].kind == TOKEN_FALSE || tokens[val_at].kind == TOKEN_INT || tokens[val_at].kind == TOKEN_UNIT_NUMBER || jet_cli_is_manifest_string(tokens[val_at].kind) {
                     kind: tokens[val_at].kind
@@ -481,18 +481,18 @@ jet_cli_policy_build_options: fn(tokens: [Token], tables: TokenTables, open: Int
                     }
                     rules.push(BuildOptionPolicyRule{name: opt_name, value: value, forbid: false, site: "in policy.build_options of {origin}"})
                     at = end
-                    next
+                    skip
                 }
                 at += 1
             }
             index = body_close + 1
-            next
+            skip
         }
         if tokens[index].kind == TOKEN_LBRACE || tokens[index].kind == TOKEN_LBRACKET || tokens[index].kind == TOKEN_LPAREN {
             skipped: jet_cli_matching_close(tokens, index)
             if skipped < 0 -> break
             index = skipped + 1
-            next
+            skip
         }
         index += 1
     }
@@ -533,16 +533,16 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
         if token.kind == TOKEN_LBRACE || token.kind == TOKEN_LBRACKET || token.kind == TOKEN_LPAREN {
             depth += 1
             index += 1
-            next
+            skip
         }
         if token.kind == TOKEN_RBRACE || token.kind == TOKEN_RBRACKET || token.kind == TOKEN_RPAREN {
             depth -= 1
             index += 1
-            next
+            skip
         }
         if depth != 0 || token.kind != TOKEN_IDENT || index + 2 >= tokens.len() || tokens[index + 1].kind != TOKEN_COLON {
             index += 1
-            next
+            skip
         }
         field: token_decoded(lexed.tables, token)
         ^value: index + 2
@@ -562,7 +562,7 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
                     if close > value {
                         facts.outputs = jet_cli_outputs(tokens, lexed.tables, value, close)
                         index = close + 1
-                        next
+                        skip
                     }
                 }
             }
@@ -571,7 +571,7 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
                     close: jet_cli_matching_close(tokens, value)
                     loop field_index in value + 1..<close {
                         if tokens[field_index].kind != TOKEN_IDENT || token_decoded(lexed.tables, tokens[field_index]) != "run" || field_index + 2 >= close || tokens[field_index + 1].kind != TOKEN_COLON {
-                            next
+                            skip
                         }
                         selected: tokens[field_index + 2]
                         if selected.kind == TOKEN_IDENT || jet_cli_is_manifest_string(selected.kind) {
@@ -586,7 +586,7 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
                     if close > value {
                         facts.profiles = jet_cli_build_profiles(tokens, lexed.tables, value, close)
                         index = close + 1
-                        next
+                        skip
                     }
                 }
             }
@@ -596,7 +596,7 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
                     if close > value {
                         facts.option_policies = jet_cli_policy_build_options(tokens, lexed.tables, value, close, facts.origin)
                         index = close + 1
-                        next
+                        skip
                     }
                 }
             }
@@ -638,10 +638,10 @@ jet_cli_file_manifest: fn(file: String, source: String) -[FS]> JetCLIManifest? N
 // malformed block is reported by the compile that reads it.
 jet_cli_inline_carrier: fn(root: String) -[FS]> String? Never! {
     loop relative in JET_CLI_STOCK_ENTRIES {
-        path: jet_cli_checked_file(root, relative) ?? next
-        source: cli_files.read(path) ?? next
+        path: jet_cli_checked_file(root, relative) ?? skip
+        source: cli_files.read(path) ?? skip
         block: jet_driver_inline_package(source)
-        if block.error == .Val(failure) -> next
+        if block.error == .Val(failure) -> skip
         if block.found -> return Val(path)
     }
     None
@@ -670,7 +670,7 @@ jet_cli_build_entry_lines: fn(source: String) -> [Int] Never! {
     loop index in jet_cli_top_level_function_heads(tokens, lexed.tables, "build") {
         open: index + 3
         if open + 4 >= tokens.len() || tokens[open].kind != TOKEN_LPAREN || tokens[open + 1].kind != TOKEN_IDENT || tokens[open + 2].kind != TOKEN_COLON {
-            next
+            skip
         }
         if tokens[open + 3].kind == TOKEN_IDENT && token_decoded(lexed.tables, tokens[open + 3]) == "Build" && tokens[open + 4].kind == TOKEN_RPAREN {
             starts.push(tokens[index].span.start)
@@ -688,8 +688,8 @@ jet_cli_top_level_function_heads: fn(tokens: [Token], tables: TokenTables, wante
         kind: tokens[index].kind
         if kind == TOKEN_LBRACE -> depth += 1
         if kind == TOKEN_RBRACE -> depth -= 1
-        if depth != 0 || kind != TOKEN_IDENT || index + 2 >= tokens.len() -> next
-        if index > 0 && tokens[index - 1].kind == TOKEN_DOT -> next
+        if depth != 0 || kind != TOKEN_IDENT || index + 2 >= tokens.len() -> skip
+        if index > 0 && tokens[index - 1].kind == TOKEN_DOT -> skip
         if tokens[index + 1].kind == TOKEN_COLON && tokens[index + 2].kind == TOKEN_KW_FN && token_decoded(tables, tokens[index]) == wanted {
             heads.push(index)
         }
@@ -748,7 +748,7 @@ jet_cli_package_sources: fn(root: String, files: ^[JetDriverAuthorizedSourceFile
     if jet_cli_discover_sources(root, ^discovered) == .Val(problem) -> return Val(problem)
     loop file in discovered {
         name: jet_cli_file_name(file.relative_path)
-        if JET_CLI_RESERVED_SOURCE_NAMES.contains(name) -> next
+        if JET_CLI_RESERVED_SOURCE_NAMES.contains(name) -> skip
         files.push(file)
     }
     None
@@ -793,7 +793,7 @@ jet_cli_output_entry_file: fn(root: String, output: JetCLIOutputFact) -[FS]> Jet
     }
     if parts.len() == 1 && parts[0] == "run" {
         loop relative in JET_CLI_STOCK_ENTRIES {
-            path: jet_cli_checked_file(root, relative) ?? next
+            path: jet_cli_checked_file(root, relative) ?? skip
             return Val(JetCLIEntry{path: path, callable: Val("run")})
         }
         return None
@@ -819,8 +819,8 @@ jet_cli_output_entry_file: fn(root: String, output: JetCLIOutputFact) -[FS]> Jet
     }
     ^selected: -1
     loop (index, file) in files {
-        if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE -> next
-        if jet_cli_stem(file.relative_path) != parts[0] -> next
+        if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE -> skip
+        if jet_cli_stem(file.relative_path) != parts[0] -> skip
         if selected >= 0 -> return None
         selected = index
     }
@@ -835,7 +835,7 @@ jet_cli_output_entry_file: fn(root: String, output: JetCLIOutputFact) -[FS]> Jet
 jet_cli_resolve_run_entry: fn(root: String, manifest: JetCLIManifest?, _notices: ^[String]) -[FS]> JetCLIStockEntry Never! {
     origin: if manifest == .Val(facts) -> facts.origin else -> ""
     loop relative in JET_CLI_STOCK_ENTRIES {
-        path: jet_cli_checked_file(root, relative) ?? next
+        path: jet_cli_checked_file(root, relative) ?? skip
         return JetCLIStockEntry.Found{entry: JetCLIEntry{path: path, callable: Val("run")}}
     }
     facts: manifest ?? return JetCLIStockEntry.Absent
@@ -855,7 +855,7 @@ jet_cli_resolve_run_entry: fn(root: String, manifest: JetCLIManifest?, _notices:
         }
     }
     loop output in facts.outputs {
-        if output.name != selected -> next
+        if output.name != selected -> skip
         if !jet_cli_runnable_kind(output.kind) {
             return JetCLIStockEntry.Failed{message: "{origin}: conflicting `outputs.run` from `{origin}` ({output.name}) and `{origin}` (selected output is incompatible with the Executable or Service intent)"}
         }
@@ -900,9 +900,9 @@ jet_cli_package_run_member: fn(root: String) -[FS]> String? Never! {
     ^files: [JetDriverAuthorizedSourceFile]{}
     if jet_cli_discover_sources(root, ^files) != None -> return None
     loop file in files {
-        if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE -> next
-        if !jet_cli_source_may_declare_run(file.source) -> next
-        program: jet_cli_parsed_program(file.source) ?? next
+        if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE -> skip
+        if !jet_cli_source_may_declare_run(file.source) -> skip
+        program: jet_cli_parsed_program(file.source) ?? skip
         if jet_cli_function_count(program, "run") > 0 -> return Val(file.path)
     }
     None
@@ -1083,9 +1083,9 @@ jet_cli_declares_web_target: fn(source: String) -> Bool Never! {
         kind: tokens[index].kind
         if kind == TOKEN_LBRACE -> depth += 1
         if kind == TOKEN_RBRACE -> depth -= 1
-        if kind != TOKEN_HASH || depth != 0 || index + 4 >= tokens.len() -> next
+        if kind != TOKEN_HASH || depth != 0 || index + 4 >= tokens.len() -> skip
         if tokens[index + 1].kind != TOKEN_IDENT || token_decoded(lexed.tables, tokens[index + 1]) != "Target" || tokens[index + 2].kind != TOKEN_LPAREN {
-            next
+            skip
         }
         if tokens[index + 3].kind == TOKEN_IDENT && token_decoded(lexed.tables, tokens[index + 3]) == "Web" && tokens[index + 4].kind == TOKEN_RPAREN {
             return true
@@ -1102,7 +1102,7 @@ jet_cli_declares_web_app: fn(source: String) -> Bool Never! {
     loop index in 0..<tokens.len() {
         if index + 3 >= tokens.len() -> break
         if tokens[index].kind != TOKEN_IDENT || token_decoded(lexed.tables, tokens[index]) != "web" || tokens[index + 1].kind != TOKEN_DOT {
-            next
+            skip
         }
         if tokens[index + 2].kind == TOKEN_IDENT && token_decoded(lexed.tables, tokens[index + 2]) == "app" && tokens[index + 3].kind == TOKEN_LPAREN {
             return true
@@ -1164,9 +1164,9 @@ jet_cli_workspace_source: fn(dir: String, color: Bool) -[FS]> JetCLIWorkspaceSou
     ^authorities: [String]{}
     ^malformed_canonical: false
     loop name in names {
-        if !name.ends_with(".jet") -> next
-        path: jet_cli_checked_file(dir, name) ?? next
-        source: cli_files.read(path) ?? next
+        if !name.ends_with(".jet") -> skip
+        path: jet_cli_checked_file(dir, name) ?? skip
+        source: cli_files.read(path) ?? skip
         if {
             jet_cli_declares_workspace_module(source) -> {
                 if {
@@ -1208,7 +1208,7 @@ jet_cli_workspace_module_members: fn(source: String) -> [JetCLIMemberRef]? Never
         if kind == TOKEN_LBRACE -> depth += 1
         if kind == TOKEN_RBRACE -> depth -= 1
         if depth != 0 || !jet_cli_workspace_module_head(tokens, lexed.tables, index) || index + 3 >= tokens.len() || tokens[index + 3].kind != TOKEN_LBRACE {
-            next
+            skip
         }
         close: jet_cli_matching_close(tokens, index + 3)
         if close < 0 -> return None
@@ -1243,7 +1243,7 @@ jet_cli_find_member_dirs: fn(root: String, raw: String) -[FS]> [String]? Never! 
     ^found: [String]{}
     loop name in names {
         child: jet_cli_entry_join(scan, name)
-        if cli_files.is_symlink(child) || !cli_files.is_dir(child) -> next
+        if cli_files.is_symlink(child) || !cli_files.is_dir(child) -> skip
         if jet_cli_checked_file(child, JET_CLI_PACKAGE_FILE) != None {
             found.push(if relative == "" || relative == "." -> name else -> "{relative}/{name}")
         }
@@ -1272,7 +1272,7 @@ jet_cli_workspace_members: fn(root: String, index_path: String, command: String,
     loop member in refs {
         if !member.find {
             paths.push(member.path)
-            next
+            skip
         }
         found: jet_cli_find_member_dirs(root, member.path) ?? return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace whose `find` directory is missing", color)}
         loop path in found -> paths.push(path)
@@ -1479,11 +1479,11 @@ jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]
     }
     ^depended: [String]{}
     loop directory in directories {
-        manifest_path: jet_cli_checked_file(directory, JET_CLI_PACKAGE_FILE) ?? next
-        manifest: pkg_manifest_parse(manifest_path, cli_files.read(manifest_path) ?? "") ?? next
+        manifest_path: jet_cli_checked_file(directory, JET_CLI_PACKAGE_FILE) ?? skip
+        manifest: pkg_manifest_parse(manifest_path, cli_files.read(manifest_path) ?? "") ?? skip
         loop name in manifest.dependencies.keys() {
             if manifest.dependencies[name] == .Path(path) {
-                target: cli_files.realpath(jet_cli_entry_join(directory, path)) ?? next
+                target: cli_files.realpath(jet_cli_entry_join(directory, path)) ?? skip
                 if target != directory && !depended.contains(target) -> depended.push(target)
             }
         }
@@ -1491,10 +1491,10 @@ jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]
     ^entries: [String]{}
     ^found: false
     loop directory in directories {
-        if depended.contains(directory) -> next
+        if depended.contains(directory) -> skip
         if jet_cli_find_project_entry_at(directory, "check", color, ^notices, true, first_source: true) == {
             .Entry(entry) -> {
-                if !cli_files.is_file(entry.path) -> next
+                if !cli_files.is_file(entry.path) -> skip
                 found = true
                 entries.push(entry.path.copy())
             }
@@ -1503,10 +1503,10 @@ jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]
         }
     }
     loop directory in directories {
-        if !depended.contains(directory) -> next
+        if !depended.contains(directory) -> skip
         if jet_cli_find_project_entry_at(directory, "check", color, ^notices, false, first_source: !found) == {
             .Entry(entry) -> {
-                if !cli_files.is_file(entry.path) -> next
+                if !cli_files.is_file(entry.path) -> skip
                 found = true
             }
             .Refused(plan) -> return JetCLIWorkspaceCheck.Refused{plan: plan}
@@ -1558,7 +1558,7 @@ jet_cli_workspace_fan_out_members: fn(dir: String, command: String, argv: [Strin
             item == "-p" && index + 1 < argv.len() -> {
                 refusal = jet_cli_workspace_pick(runnable, argv[index + 1], command, color, ^picks)
             }
-            else -> next
+            else -> skip
         }
         if refusal == .Val(plan) -> return JetCLIWorkspaceTest.Refused{plan: plan}
         picked = true

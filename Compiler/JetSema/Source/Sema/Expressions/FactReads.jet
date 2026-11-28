@@ -167,7 +167,7 @@ sema_suggest_field: fn(name: String, candidates: [String]) -> String? {
     ^ambiguous: false
     loop candidate in candidates {
         distance: sema_taint_edit_distance(name, candidate)
-        if distance == 0 || distance > 2 -> next
+        if distance == 0 || distance > 2 -> skip
         if {
             distance < best_distance -> {
                 best = candidate
@@ -996,7 +996,7 @@ sema_fact_build_setting_value: fn(setting: SemaBuildSetting, span: Span, environ
         return None
     }
     loop row_variant in nominal.variants {
-        if row_variant.symbol.name != variant -> next
+        if row_variant.symbol.name != variant -> skip
         if row_variant.payload == {
             .Unit -> {}
             .Single(_, _) | .Named(_) -> break
@@ -1278,27 +1278,27 @@ sema_fact_instance_constants: fn(graph: ^SemaRegistrationGraph, modules: [SemaGr
     loop reflection in reflections {
         counts: !sema_fact_key_taken(reflection.key, reflections, taken) && sema_fact_guards_hold(reflection.guards, reflections, known)
         taken.push(counts)
-        if !counts -> next
+        if !counts -> skip
         caller: sema_registration_module_index(graph, reflection.module_identity) ?? -1
         if reflection.type_id {
             rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_ID_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: Type.Named{name: "TypeId"}, is_comptime: true, is_storage: false, value: sema_comptime_reflection_type_id(graph, ^types, caller, reflection.ty)})
-            next
+            skip
         }
         if reflection.site == "" {
             info: sema_fact_type_info_of(graph, ^types, reflection.ty, reflection.module_identity) ?? {
                 sema_fact_report_located(graph, reflection.read_module_identity, sema_fact_no_type_info_error(reflection.span, reflection.params[0], type_name(reflection.ty)), ^diagnostics)
-                next
+                skip
             }
             rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_REFLECTION_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named("TypeInfo"), is_comptime: true, is_storage: false, value: sema_fact_declared_value(info)})
-            next
+            skip
         }
-        site: sema_fact_generic_site(modules, reflection.site) ?? next
+        site: sema_fact_generic_site(modules, reflection.site) ?? skip
         if sema_fact_site_landed(values, site, reflection.ty) == .Val(row) {
             rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: COMPTIME_SITE_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: values[row].ty, is_comptime: true, is_storage: false, value: values[row].value})
-            next
+            skip
         }
         args: if reflection.ty == .Apply(_, filled) -> filled else -> [Type]{}
-        if args.len() != reflection.params.len() -> next
+        if args.len() != reflection.params.len() -> skip
         // Each type has a TypeId; a type with no TypeInfo record binds none,
         // and a `T.reflect()` the copy's code reads over it is E0302 there.
         ^ids: [TComptimeValue]{}
@@ -1414,7 +1414,7 @@ sema_fact_function_info: fn(symbol: Symbol, graph: SemaRegistrationGraph, types:
     catalog: TAppliedRuleCatalog{rows: [TAppliedRule]{}, argument_menus: [TAppliedRuleArgumentMenu]{}}
     ^registry: SemaScopeMembersMarkerRegistry?{None}
     loop registered in registered_module.functions {
-        if registered.symbol.id != symbol.id -> next
+        if registered.symbol.id != symbol.id -> skip
         ^bindings: [SemaInferenceBinding]{}
         if args == .Val(written) {
             declared: registered.declaration.type_params.len()
@@ -1450,7 +1450,7 @@ sema_fact_declared_value: fn(value: TComptimeValue) -> TComptimeValue Never! {
             } ?? false
             kept: loop field in fields -> {
                 if declared && core_record_field(type_name, field.name) == None && !sema_fact_answered_member(type_name, field.name) {
-                    next
+                    skip
                 }
                 TComptimeField{name: field.name, value: sema_fact_declared_value(field.value)}
             }
@@ -1800,11 +1800,11 @@ sema_fact_uses_path: fn(prefix: String, name: String) -> String Never! {
 sema_fact_uses_at: fn(graph: SemaRegistrationGraph, module_index: Int, markers: [Marker], name: String, path: String, kind: String, target: SemaFactUsesTarget, uses: ^[TComptimeValue], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     module_identity: graph.modules[module_index].module_identity
     loop marker in markers {
-        if marker.negated -> next
+        if marker.negated -> skip
         resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
-        declaration: resolved.declaration ?? next
+        declaration: resolved.declaration ?? skip
         if resolved.declaring_module_identity != target.module_identity || declaration.name_span.start != target.marker.name_span.start || declaration.name_span.end != target.marker.name_span.end {
-            next
+            skip
         }
         receiver: sema_user_rule_receiver(declaration, marker)
         bound: if receiver == .Struct(_, bound_fields) -> bound_fields.len() else -> 0

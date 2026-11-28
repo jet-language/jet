@@ -583,7 +583,7 @@ jet_cli_test_members_run: fn(heading: String, names: [String], argvs: [[String]]
                 task jet_cli_test_member_report(started, argvs[started], envs[started], done.copy())?
                 started += 1
                 running += 1
-                next
+                skip
             }
             run: finished.receive() ?? break
             running -= 1
@@ -987,10 +987,10 @@ jet_cli_core_facts: fn(facts: [U8]) -> JetCLICoreFacts Never! {
     text: String.from_bytes(facts) ?? return read
     loop line in text.split("\n") {
         columns: line.split("\t").to_list()
-        if columns.len() != 2 -> next
+        if columns.len() != 2 -> skip
         if columns[1] == IR_CORE_SEALED {
             read.sealed.push(columns[0])
-            next
+            skip
         }
         read.excluded.push(columns[0])
         read.reasons.push(columns[1])
@@ -1663,7 +1663,7 @@ jet_cli_runtime_quiet_routes: fn(runtime: JetCLIRuntimeExports) -> NameTable Nev
         loop e_pos < exp_bytes.len() && exp_bytes[e_pos] != (U8{10}) -> e_pos += 1
         e1: e_pos
         if e_pos < exp_bytes.len() -> e_pos += 1
-        if e1 == e0 -> next
+        if e1 == e0 -> skip
         if prev_e0 >= 0 && jet_cli_bytes_range_compare(exp_bytes, e0, e1, exp_bytes, prev_e0, prev_e1) < 0 {
             sorted = false
             break
@@ -1692,7 +1692,7 @@ jet_cli_runtime_quiet_routes: fn(runtime: JetCLIRuntimeExports) -> NameTable Nev
             if !sorted -> break
         }
         if !sorted -> break
-        if s_has && jet_cli_bytes_range_compare(receipt, s0, s1, exp_bytes, e0, e1) == 0 -> next
+        if s_has && jet_cli_bytes_range_compare(receipt, s0, s1, exp_bytes, e0, e1) == 0 -> skip
         ^_: name_intern(^quiet, exports.slice(e0, e1))
     }
     if sorted -> return quiet
@@ -1763,7 +1763,7 @@ jet_cli_single_thread_check: fn(m: IRModule, called: [Bool], runtime: JetCLIRunt
     loop route in JET_CLI_MAIN_ROUTES -> starts[route.copy()] = false
     ^core_calls: false
     loop (row, calls) in called {
-        if !calls -> next
+        if !calls -> skip
         name: m.names[row]
         if {
             foreign.get(name) == None -> {
@@ -1968,7 +1968,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     ^exported: [String:Bool]{}
     ^core_calls: 0
     loop (row, calls) in called {
-        if !calls -> next
+        if !calls -> skip
         name: built.program.names[row]
         if {
             runtime.core != None && name.starts_with(IR_CORE_FUNCTION_PREFIX) -> core_calls += 1
@@ -1994,7 +1994,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
                     break
                 }
             }
-            symbol: missing ?? next
+            symbol: missing ?? skip
             key: built.program.functions[index].key.copy()
             jet_cli_ice_trap(^census, ^built.program, key, "ir.build", "runtime-route", "runtime route {symbol}: the Jet runtime {runtime.key} exports no `{symbol}`")
         }
@@ -2253,7 +2253,7 @@ jet_cli_hot_text: fn(root: String) -[FS]> [String] Never! {
     text: cli_files.read("{root}/{JET_CLI_HOT_TEXT_FILE}") ?? return [String]{}
     ^names: [String]{}
     loop line in text.split("\n").to_list() {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         names.push(line)
     }
     names
@@ -3603,8 +3603,8 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     loop doctest_file in doctests {
         ^rewrites: [JetCLIDocExpectation]{}
         loop (index, test) in native_tests {
-            doctest: jet_cli_doctest_named(doctest_file, test.name) ?? next
-            if index >= wires.len() -> next
+            doctest: jet_cli_doctest_named(doctest_file, test.name) ?? skip
+            if index >= wires.len() -> skip
             ^mismatches: [JetCLITestStop]{}
             wires[index] = jet_cli_doctest_settle(wires[index], doctest_file, doctest, color, options.update_snapshots, ^rewrites, ^mismatches) ?? {
                 cli_files.remove(binary).drop("the native run already failed")
@@ -3625,7 +3625,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     ^records: [JetCLIMeasureRecord]{}
     if measure == .Val(measured) {
         loop (index, test) in native_tests {
-            if index >= wires.len() -> next
+            if index >= wires.len() -> skip
             wires[index] = jet_cli_measure_settle(wires[index], test.name, measured, color, ^records) ?? {
                 cli_files.remove(binary).drop("the native run already failed")
                 return jet_cli_ice(err.message)
@@ -3833,7 +3833,7 @@ jet_cli_test_suite_file: fn(root: String, relative: String) -> Bool Never! {
 // Any other entry keeps its whole package.
 jet_cli_test_focus_snapshot: fn(snapshot: ^JetDriverAuthorizedSourceSnapshot) Never! {
     loop root_index in 0..<snapshot.roots.len() {
-        if snapshot.roots[root_index].identity != snapshot.entry_root_identity -> next
+        if snapshot.roots[root_index].identity != snapshot.entry_root_identity -> skip
         root: snapshot.roots[root_index].canonical_path.copy()
         files: snapshot.roots[root_index].files.copy()
         ^entry_at: -1
@@ -3852,10 +3852,10 @@ jet_cli_test_focus_snapshot: fn(snapshot: ^JetDriverAuthorizedSourceSnapshot) Ne
         loop changed {
             changed = false
             loop index in 0..<files.len() {
-                if kept[index] -> next
+                if kept[index] -> skip
                 ^reached: false
                 loop other in 0..<files.len() {
-                    if !kept[other] || !jet_cli_test_suite_file(root, files[other].relative_path) -> next
+                    if !kept[other] || !jet_cli_test_suite_file(root, files[other].relative_path) -> skip
                     loop name in names[index] {
                         if jet_cli_mentions_word(files[other].source, name) {
                             reached = true
@@ -3886,7 +3886,7 @@ jet_cli_top_level_names: fn(source: String) -> [String] Never! {
     loop line in source.split("\n") {
         declared: line.removeprefix("priv ").removeprefix("pub ")
         bytes: declared.bytes()
-        if bytes.len() == 0 || !jet_cli_word_byte(bytes[0]) || !declared.contains(":") -> next
+        if bytes.len() == 0 || !jet_cli_word_byte(bytes[0]) || !declared.contains(":") -> skip
         name: declared.split(":").to_list()[0]
         ^word: name.count_bytes() > 0
         loop byte in name.bytes() {
@@ -3908,8 +3908,8 @@ jet_cli_mentions_word: fn(source: String, word: String) -> Bool Never! {
     loop index in 1..<pieces.len() {
         before: pieces[index - 1].bytes()
         after: pieces[index].bytes()
-        if before.len() > 0 && jet_cli_word_byte(before[before.len() - 1]) -> next
-        if after.len() > 0 && jet_cli_word_byte(after[0]) -> next
+        if before.len() > 0 && jet_cli_word_byte(before[before.len() - 1]) -> skip
+        if after.len() > 0 && jet_cli_word_byte(after[0]) -> skip
         return true
     }
     false
@@ -4096,7 +4096,7 @@ jet_cli_new_project: fn(name: String, template: String, annotated: Bool, quiet: 
         if !extra[0].ends_with(".jet") {
             cli_files.write("{name}/{extra[0]}", extra[1]) ?? return jet_cli_new_failed("E2105", "couldn't write {extra[0]}: {err}", write_failed, color)
             extras.push(extra[0])
-            next
+            skip
         }
         extra_source: jet_cli_fmt_format_source(extra[1], "{name}/{extra[0]}", false, false, color, ^hooks)?
         if extra_source.report != None || extra_source.diagnostics.len() > 0 {
@@ -4144,10 +4144,10 @@ jet_cli_doc_undocumented_report: fn(graph: JetCLIDocGraph, modules: [JetDriverDo
     jet_cli_doc_sort_strings(^paths)
     ^rendered: ""
     loop path in paths {
-        position: jet_cli_doc_module_position(modules, path) ?? next
+        position: jet_cli_doc_module_position(modules, path) ?? skip
         ^diagnostics: [Diagnostic]{}
         loop item in jet_cli_doc_undocumented_public(graph) {
-            if item.source.path != path -> next
+            if item.source.path != path -> skip
             name: item.qualified_name
             diagnostics.push(
                 diagnostic_from_registry(
@@ -4217,7 +4217,7 @@ jet_cli_doc_result: fn(file: String, source: String, color: Bool, json: Bool, re
     pages: [String]{"index.html", "index.md"}
     loop page in pages {
         path: "{output_dir}/{page}"
-        if !cli_files.exists(path) -> next
+        if !cli_files.exists(path) -> skip
         written: cli_files.read(path) ?? ""
         if !written.starts_with(JET_CLI_DOC_HEADER) {
             return jet_cli_build_failed("`{path}` was not written by `jet doc`, and `jet doc` never overwrites a file it did not generate", jet_cli_why("E2105"), "move the file away, or pass `--out` a directory for the generated pages", color)
@@ -4414,7 +4414,7 @@ jet_cli_fmt_walk: fn(directory: String, files: ^[String]) {
     loop name in names {
         path: if directory.ends_with("/") -> "{directory}{name}" else -> "{directory}/{name}"
         // A symlink is not followed: a link back to `.` or `..` would walk forever.
-        if cli_files.is_symlink(path) -> next
+        if cli_files.is_symlink(path) -> skip
         if {
             cli_files.is_dir(path) -> {
                 if !JET_CLI_FMT_IGNORED_DIRS.contains(name) && !jet_cli_fmt_skip_walk_path(path) {
@@ -4619,7 +4619,7 @@ jet_cli_fmt_git_changed: fn(argv: [String], cwd: String, found: ^[String]) {
         return
     }
     loop line in receipt.output.lines() {
-        if !line.ends_with(".jet") -> next
+        if !line.ends_with(".jet") -> skip
         path: if cwd.ends_with("/") -> "{cwd}{line}" else -> "{cwd}/{line}"
         if cli_files.is_file(path) && !found.contains(path) -> found.push(path)
     }
@@ -4726,8 +4726,8 @@ jet_cli_external_fmt_walk: fn(directory: String, language: String, files: ^[Stri
     names.sort()
     loop name in names {
         path: jet_cli_authority_path(directory, name)
-        stat: cli_files.stat(path) ?? next
-        if stat.is_symlink -> next
+        stat: cli_files.stat(path) ?? skip
+        if stat.is_symlink -> skip
         if {
             stat.is_dir -> {
                 if !JET_CLI_FMT_IGNORED_DIRS.contains(name) {
@@ -4748,7 +4748,7 @@ jet_cli_external_fmt_collect: fn(cwd: String, project_dir: String, explicit_path
         loop raw in explicit_paths {
             path: if raw.starts_with("/") -> raw else -> jet_cli_authority_path(cwd, raw)
             stat: cli_files.stat(path) ?? return Val("{path}: {jet_cli_io_error_text(err)}")
-            if stat.is_symlink -> next
+            if stat.is_symlink -> skip
             if {
                 stat.is_dir -> jet_cli_external_fmt_walk(path, language, ^found)
                 stat.is_file && jet_cli_external_fmt_matches(path, language) -> { found.push(path) }
@@ -4823,7 +4823,7 @@ jet_cli_external_fmt_temp_dir: fn() -> JetCLIExternalFmtTemp {
     pid: cli_process.current_pid()
     loop attempt in 0..<32 {
         path: jet_cli_authority_path(base, "jet-fmt-{stamp}-{pid}-{attempt}")
-        if cli_files.exists(path) -> next
+        if cli_files.exists(path) -> skip
         cli_files.create_dir_all(path) ?? return JetCLIExternalFmtTemp{path: "", problem: Val(jet_cli_io_error_text(err))}
         return JetCLIExternalFmtTemp{path: path, problem: None}
     }
@@ -5856,8 +5856,8 @@ jet_cli_dev_stamp: fn(root: String, watch: [String]) -[FS]> String Never! {
     ^count: 0
     loop watched in files {
         count += 1
-        info: cli_files.stat(watched) ?? next
-        modified: info.modified.to_unix_ns() ?? next
+        info: cli_files.stat(watched) ?? skip
+        modified: info.modified.to_unix_ns() ?? skip
         if modified > latest -> latest = modified
     }
     "{count}:{latest}"
@@ -5876,11 +5876,11 @@ jet_cli_dev_inputs_stamp: fn(read: [JetDriverComptimeInputRecord]) -[FS]> String
     loop record in read {
         if record.glob != "" {
             globs = "{globs}:{jet_driver_comptime_glob_membership(inputs, record) ?? "unwalkable"}"
-            next
+            skip
         }
-        info: cli_files.stat(record.file) ?? next
+        info: cli_files.stat(record.file) ?? skip
         count += 1
-        modified: info.modified.to_unix_ns() ?? next
+        modified: info.modified.to_unix_ns() ?? skip
         if modified > latest -> latest = modified
     }
     "{count}:{latest}{globs}"
@@ -5897,7 +5897,7 @@ jet_cli_dev_inputs_current: fn(read: [JetDriverComptimeInputRecord]) -[FS]> Bool
             if jet_driver_comptime_glob_membership(inputs, record) != Val((record.sha256)) {
                 return false
             }
-            next
+            skip
         }
         bytes: cli_files.read_bytes(record.file) ?? return false
         if !jet_driver_comptime_input_unchanged(record, bytes) -> return false

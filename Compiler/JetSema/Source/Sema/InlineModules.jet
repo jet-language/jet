@@ -374,7 +374,7 @@ sema_inline_decode_generated_suffix: fn(suffix: String) -> String? Never! {
         if sema_inline_is_alphanumeric(code) {
             out.push(bytes[index])
             index += 1
-            next
+            skip
         }
         if code != 95 || index + 1 >= bytes.len() -> return None
         escape: Int{bytes[index + 1]}
@@ -477,9 +477,9 @@ sema_inline_module_lowered: fn(definition: CodeModule) -> Bool Never! {
     loop item in body {
         if item == .CodeModule(child) {
             if !sema_inline_module_lowered(child) -> return false
-            next
+            skip
         }
-        if item == .MarkerDecl(_) -> next
+        if item == .MarkerDecl(_) -> skip
         return false
     }
     true
@@ -548,7 +548,7 @@ sema_inline_module_aliases: fn(definition: CodeModule, path: String, file_import
             loop item in items {
                 if sema_inline_core_module_item(declaration, item) == .Val(module_path) {
                     sema_inline_alias_put(^aliases, sema_registration_import_local(item), sema_inline_core_alias(module_path))
-                    next
+                    skip
                 }
                 if is_foreign {
                     local: sema_registration_import_local(item)
@@ -566,21 +566,21 @@ sema_inline_module_aliases: fn(definition: CodeModule, path: String, file_import
 sema_inline_pub_module_reexports: fn(definition: CodeModule, path: String, file_imports: [ImportDecl]) -> SemaInlineAliases Never! {
     ^reexports: SemaInlineAliases{}
     loop declaration in definition.imports {
-        if !declaration.is_pub && !declaration.is_package_pub -> next
+        if !declaration.is_pub && !declaration.is_package_pub -> skip
         if sema_inline_module_aliased(declaration, file_imports) {
             sema_inline_alias_put(^reexports, declaration.alias, sema_inline_module_alias(path, declaration.alias))
-            next
+            skip
         }
         if declaration.kind == .Module(name, _) && sema_inline_core_member(name) == None && (name == "core" || name.starts_with("core.")) && sema_inline_file_binds_module(file_imports, declaration.alias, name) {
             sema_inline_alias_put(^reexports, declaration.alias, declaration.alias.copy())
-            next
+            skip
         }
         if declaration.kind == .Unqualified(module_alias, _, items, _, _) {
             is_foreign: CORE_LANGUAGE_ROOTS.contains(module_alias)
             loop item in items {
                 if sema_inline_core_module_item(declaration, item) == .Val(module_path) {
                     sema_inline_alias_put(^reexports, sema_registration_import_local(item), sema_inline_core_alias(module_path))
-                    next
+                    skip
                 }
                 if is_foreign {
                     local: sema_registration_import_local(item)
@@ -631,7 +631,7 @@ sema_inline_core_alias_import: fn(declaration: ImportDecl) -> Bool Never! {
 sema_inline_core_imports: fn(items: [Item], file_imports: [ImportDecl], imports: ^[ImportDecl]) Never! {
     loop item in items {
         if item == .CodeModule(definition) {
-            body: definition.body ?? next
+            body: definition.body ?? skip
             loop declaration in definition.imports {
                 ^module_paths: [String]{}
                 if declaration.kind == {
@@ -640,18 +640,18 @@ sema_inline_core_imports: fn(items: [Item], file_imports: [ImportDecl], imports:
                             loop member in members {
                                 if sema_inline_core_module_item(declaration, member) == .Val(module_path) {
                                     module_paths.push(module_path)
-                                    next
+                                    skip
                                 }
                                 path: "{module_alias}.{member.original}"
-                                target: sema_inline_core_member(path) ?? next
-                                module_paths.push(String.from_bytes(path.bytes()[0..<path.bytes().len() - target.member.bytes().len() - 1]) ?? next)
+                                target: sema_inline_core_member(path) ?? skip
+                                module_paths.push(String.from_bytes(path.bytes()[0..<path.bytes().len() - target.member.bytes().len() - 1]) ?? skip)
                             }
                         }
                     }
                     .Module(name, _) -> {
                         if !sema_inline_file_binds_module(file_imports, declaration.alias, name) {
                             if sema_inline_core_member(name) == .Val(target) {
-                                module_paths.push(String.from_bytes(name.bytes()[0..<name.bytes().len() - target.member.bytes().len() - 1]) ?? next)
+                                module_paths.push(String.from_bytes(name.bytes()[0..<name.bytes().len() - target.member.bytes().len() - 1]) ?? skip)
                             }
                         }
                     }
@@ -663,7 +663,7 @@ sema_inline_core_imports: fn(items: [Item], file_imports: [ImportDecl], imports:
                     loop existing in imports {
                         if existing.alias == alias -> bound = true
                     }
-                    if bound -> next
+                    if bound -> skip
                     imports.push(ImportDecl{kind: ImportKind.Module{name: module_path, span: declaration.span}, alias: alias, alias_span: declaration.alias_span, span: declaration.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None})
                 }
             }
@@ -674,7 +674,7 @@ sema_inline_core_imports: fn(items: [Item], file_imports: [ImportDecl], imports:
 
 sema_inline_file_binds_module: fn(file_imports: [ImportDecl], alias: String, name: String) -> Bool Never! {
     loop declaration in file_imports {
-        if declaration.alias != alias -> next
+        if declaration.alias != alias -> skip
         if declaration.kind == .Module(bound, _) -> return bound == name
         return false
     }
@@ -696,7 +696,7 @@ sema_inline_imports_have_alias: fn(imports: [ImportDecl], alias: String) -> Bool
 sema_inline_alias_imports: fn(items: [Item], parent: String, file_imports: [ImportDecl], imports: ^[ImportDecl]) Never! {
     loop item in items {
         if item == .CodeModule(definition) {
-            body: definition.body ?? next
+            body: definition.body ?? skip
             path: if parent == "" -> definition.name.copy() else -> "{parent}.{definition.name}"
             loop declaration in definition.imports {
                 if sema_inline_module_aliased(declaration, file_imports) {
@@ -708,13 +708,13 @@ sema_inline_alias_imports: fn(items: [Item], parent: String, file_imports: [Impo
                         lifted.is_package_pub = false
                         imports.push(lifted)
                     }
-                    next
+                    skip
                 }
                 if declaration.kind == .Unqualified(module_alias, _, members, _, _) && CORE_LANGUAGE_ROOTS.contains(module_alias) {
                     loop member in members {
                         local: sema_registration_import_local(member)
                         generated: sema_inline_module_alias(path, local)
-                        if sema_inline_imports_have_alias(imports, generated) -> next
+                        if sema_inline_imports_have_alias(imports, generated) -> skip
                         imports.push(ImportDecl{kind: ImportKind.Module{name: "{module_alias}.{local}", span: declaration.span}, alias: generated, alias_span: declaration.alias_span, span: declaration.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None})
                     }
                 }
@@ -1179,8 +1179,8 @@ sema_inline_private_step: fn(rewrite: SemaInlineRewrite, segments: [NamedSpan]) 
     loop index in 1..<segments.len() {
         prefix = "{prefix}.{segments[index].name}"
         surface: sema_inline_surface(rewrite, prefix) ?? return None
-        owner: surface.private_to ?? next
-        if sema_inline_inside(rewrite, owner) -> next
+        owner: surface.private_to ?? skip
+        if sema_inline_inside(rewrite, owner) -> skip
         return Val(sema_error("E0609", segments[index].span, "`{segments[index].name}` is private in module `{owner}`", "a `priv module` is usable only by its enclosing module", "call it from inside `{owner}`, or remove `priv` from `{segments[index].name}: module`"))
     }
     None
@@ -1838,7 +1838,7 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
             .Distinct(definition) -> { name = definition.name }
             .TypeAlias(definition) -> name = definition.name
             .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
-                next
+                skip
             }
         }
         resolved: Type.Named{name: sema_inline_type_name(module_alias, name)}
@@ -1869,7 +1869,7 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
                 child_path: "{source_path}.{child.name}"
                 hoisted: sema_inline_hoist_module(child, child_path, ^hoist)
                 loop full_path in hoisted.paths {
-                    sema_inline_type_put(^descendant_types, full_path, sema_inline_type_of(hoisted.types, full_path) ?? next)
+                    sema_inline_type_put(^descendant_types, full_path, sema_inline_type_of(hoisted.types, full_path) ?? skip)
                     descendant_paths.push(full_path)
                 }
                 kept.push(Item.CodeModule{value: hoisted.code_module})
@@ -1886,7 +1886,7 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
     visible.types = direct_types
     prefix: "{source_path}."
     loop full_path in descendant_paths {
-        ty: sema_inline_type_of(descendant_types, full_path) ?? next
+        ty: sema_inline_type_of(descendant_types, full_path) ?? skip
         sema_inline_type_put(^visible.types, full_path, ty.copy())
         if full_path.starts_with(prefix) {
             relative: String.from_bytes(full_path.bytes()[prefix.bytes().len()..<full_path.bytes().len()]) ?? full_path
@@ -1952,7 +1952,7 @@ sema_inline_hoist_module: fn(code_module: CodeModule, source_path: String, hoist
     ^all_paths: [String]{}
     ^all_types: SemaInlineTypes{}
     loop name in direct_names {
-        ty: sema_inline_type_of(direct_types, name) ?? next
+        ty: sema_inline_type_of(direct_types, name) ?? skip
         all_paths.push("{source_path}.{name}")
         sema_inline_type_put(^all_types, "{source_path}.{name}", ty)
     }
@@ -2101,7 +2101,7 @@ sema_inline_bind_type_imports: fn(imports: [ImportDecl], rewrite: ^SemaInlineRew
         if declaration.kind == .Unqualified(module_alias, module_alias_span, items, _, _) {
             loop item in items {
                 path: "{module_alias}.{item.original}"
-                ty: sema_inline_type_of(rewrite.types, path) ?? next
+                ty: sema_inline_type_of(rewrite.types, path) ?? skip
                 sema_inline_private_type(^rewrite, path, module_alias_span)
                 local: sema_registration_import_local(item)
                 sema_inline_type_put(^rewrite.types, local, ty)
@@ -2120,7 +2120,7 @@ sema_inline_bind_imports: fn(program: Program, surfaces: [SemaInlineModuleSurfac
                 loop item in items -> ^_: name_intern(^seen, sema_registration_import_local(item))
             }
             kept.push(declaration.copy())
-            next
+            skip
         }
         if declaration.kind == .Unqualified(module_alias, module_alias_span, items, _, _) {
             ^surface: SemaInlineModuleSurface?{None}
@@ -2128,7 +2128,7 @@ sema_inline_bind_imports: fn(program: Program, surfaces: [SemaInlineModuleSurfac
                 if candidate.name == target -> surface = Val(candidate)
             }
             // A module whose functions stay in its body binds nothing here.
-            members: surface ?? next
+            members: surface ?? skip
             loop (item_index, item) in items {
                 local: sema_registration_import_local(item)
                 if {
@@ -2170,25 +2170,25 @@ sema_inline_bind_module_imports: fn(definition: CodeModule, surfaces: [SemaInlin
             parts: name.split(".").to_list()
             if parts.len() == 2 {
                 loop candidate in surfaces {
-                    if candidate.name != parts[0] -> next
+                    if candidate.name != parts[0] -> skip
                     target = sema_inline_sibling_target(candidate, parts[1])
                     if target == None && name_find(candidate.broken, parts[1]) == None {
                         rewrite.diagnostics.push(sema_error("E0611", name_span, "`{parts[1]}` is not defined in module `{parts[0]}`", "check the module body for the item you are re-exporting", "make sure the name is spelled correctly"))
                     }
                 }
             }
-            bound: target ?? next
+            bound: target ?? skip
             local: declaration.alias
             if name_find(names, local) != None {
                 rewrite.diagnostics.push(sema_error("E0105", declaration.alias_span, "the import name `{local}` is used twice", "each import needs a unique namespace name in this file", "rename one with an `alias: path` row"))
-                next
+                skip
             }
             ^_: name_intern(^names, local)
             if bound.qualified -> sema_inline_target_put(^rewrite.qualified, local, bound.copy()) else {
                 sema_inline_binding_put(^rewrite.imported, local, SemaInlineFunctionBinding{semantic_name: sema_inline_member_name(bound.module_alias, bound.member), module_alias: bound.module_alias, source_name: bound.member, span: declaration.alias_span, visibility: if declaration.is_pub -> 2 else if declaration.is_package_pub -> 1 else -> 0})
             }
             if declaration.is_pub -> sema_inline_target_put(^reexports, local, bound)
-            next
+            skip
         }
         if declaration.kind == .Unqualified(module_alias, module_alias_span, items, _, _) {
             core: module_alias == "core" || module_alias.starts_with("core.")
@@ -2203,20 +2203,20 @@ sema_inline_bind_module_imports: fn(definition: CodeModule, surfaces: [SemaInlin
                 local: sema_registration_import_local(item)
                 if name_find(names, local) != None {
                     rewrite.diagnostics.push(sema_error("E0105", declaration.alias_span, "the import name `{local}` is used twice", "each import needs a unique namespace name in this file", "rename one with an `alias: path` row"))
-                    next
+                    skip
                 }
                 ^_: name_intern(^names, local)
                 if core {
                     // A Core module (`use core.[math]`) binds through its Core
                     // alias (sema_inline_module_aliases).
-                    if sema_inline_core_module_item(declaration, item) != None -> next
+                    if sema_inline_core_module_item(declaration, item) != None -> skip
                     target: sema_inline_core_member("{module_alias}.{item.original}") ?? {
                         rewrite.diagnostics.push(sema_error("E0611", module_alias_span, "`{item.original}` is not defined in module `{module_alias}`", "an import member must name one registered declaration", "declare or import the member before selecting it"))
-                        next
+                        skip
                     }
                     bound_locals.push(local)
                     bound_targets.push(target)
-                    next
+                    skip
                 }
                 if members == .Val(surface) {
                     if sema_inline_sibling_target(surface, item.original) == .Val(target) {
@@ -2225,22 +2225,22 @@ sema_inline_bind_module_imports: fn(definition: CodeModule, surfaces: [SemaInlin
                     } else if name_find(surface.broken, item.original) == None {
                         rewrite.diagnostics.push(sema_error("E0611", module_alias_span, "`{item.original}` is not defined in module `{module_alias}`", "check the module body for the item you are importing", "make sure the name is spelled correctly"))
                     }
-                    next
+                    skip
                 }
                 if sema_inline_alias_of(rewrite.aliases, module_alias) == .Val(generated) {
                     bound_locals.push(local)
                     bound_targets.push(SemaInlineTarget{module_alias: generated, member: item.original, qualified: true})
-                    next
+                    skip
                 }
                 if name_find(file_aliases, module_alias) != None {
                     bound_locals.push(local)
                     bound_targets.push(SemaInlineTarget{module_alias: module_alias, member: item.original, qualified: true})
-                    next
+                    skip
                 }
-                if CORE_LANGUAGE_ROOTS.contains(module_alias) -> next
+                if CORE_LANGUAGE_ROOTS.contains(module_alias) -> skip
                 rewrite.diagnostics.push(sema_unknown_module_alias(module_alias, module_alias_span))
             }
-            if rewrite.diagnostics.len() != group_start -> next
+            if rewrite.diagnostics.len() != group_start -> skip
             loop (index, local) in bound_locals {
                 if bound_targets[index].qualified {
                     sema_inline_target_put(^rewrite.qualified, local, bound_targets[index])
@@ -2277,22 +2277,22 @@ sema_inline_reexport_rows: fn(program_items: [Item], surfaces: [SemaInlineModule
     loop item in program_items {
         if item == .CodeModule(definition) {
             owner: sema_inline_surface_index(surfaces, definition.name)
-            if definition.body == None || owner < 0 -> next
+            if definition.body == None || owner < 0 -> skip
             loop declaration in definition.imports {
-                if !declaration.is_pub -> next
+                if !declaration.is_pub -> skip
                 if declaration.kind == {
                     .Unqualified(module_alias, _, items, _, _) -> {
                         alias: sema_inline_surface_index(surfaces, module_alias)
-                        if alias < 0 -> next
+                        if alias < 0 -> skip
                         loop imported in items {
                             rows.push(SemaInlineReexportRow{owner: owner, local: sema_registration_import_local(imported), alias: alias, member: imported.original, span: declaration.span})
                         }
                     }
                     .Module(name, _) -> {
                         parts: name.split(".").to_list()
-                        if parts.len() != 2 -> next
+                        if parts.len() != 2 -> skip
                         alias: sema_inline_surface_index(surfaces, parts[0])
-                        if alias < 0 -> next
+                        if alias < 0 -> skip
                         rows.push(SemaInlineReexportRow{owner: owner, local: declaration.alias, alias: alias, member: parts[1], span: declaration.span})
                     }
                     .File(_, _) -> {}
@@ -2352,12 +2352,12 @@ sema_inline_resolve_reexports: fn(program_items: [Item], surfaces: ^[SemaInlineM
             ^_: name_intern(^updated.broken, row.local)
         }
         surfaces[row.owner] = updated
-        if !looped -> next
+        if !looped -> skip
         ^first: start
         loop index in trail {
             if index < first -> first = index
         }
-        if first != start -> next
+        if first != start -> skip
         written: "{surfaces[row.owner].name}.{row.local}"
         ^chain: ""
         loop index in trail {
@@ -2386,11 +2386,11 @@ sema_inline_check_private_module_aliases: fn(program_items: [Item], surfaces: ^[
     loop item in program_items {
         if item == .CodeModule(definition) {
             owner: sema_inline_surface_index(surfaces, definition.name)
-            if owner < 0 -> next
-            loop inner in definition.body ?? next {
+            if owner < 0 -> skip
+            loop inner in definition.body ?? skip {
                 if inner == .ModuleAlias(alias) && alias.args.is_empty() && name_find(private, alias.target) != None {
                     index: sema_inline_surface_index(surfaces, alias.target)
-                    if index < 0 -> next
+                    if index < 0 -> skip
                     diagnostics.push(sema_inline_private_module_alias(alias.name, surfaces[index], alias.target_span))
                     ^updated: surfaces[owner]
                     ^_: name_intern(^updated.broken, alias.name)
@@ -2437,11 +2437,11 @@ sema_inline_modules_collect_import_diagnostics: fn(graph: SemaRegistrationGraph,
                             target_index = sema_registration_module_index(graph, import.target_module_identity) ?? -1
                         }
                     }
-                    if target_index < 0 -> next
+                    if target_index < 0 -> skip
                     loop imported in items {
                         original: imported.original
                         if sema_registration_resolve_export(graph, target_index, original, module_row.module_identity, module_row.package_identity) != None {
-                            next
+                            skip
                         }
                         declared: sema_registration_direct_symbol(graph.modules[target_index], original)
                         if declared == {
@@ -2475,7 +2475,7 @@ sema_inline_modules_check_imports: fn(graph: ^SemaRegistrationGraph, module_inde
 sema_inline_collect_nested: fn(body: [Item], parent: String, file_imports: [ImportDecl], surfaces: [SemaInlineModuleSurface], file_aliases: NameTable, inherited: SemaInlineAliases, nested: ^[SemaInlineModuleSurface], bindings: ^[SemaInlineRewrite]) Never! {
     loop item in body {
         if item == .CodeModule(child) {
-            child_body: child.body ?? next
+            child_body: child.body ?? skip
             path: "{parent}.{child.name}"
             ^private_to: String?{None}
             if !child.is_pub && !child.is_package_pub -> private_to = Val(parent.copy())
@@ -2503,9 +2503,9 @@ sema_inline_scope_surfaces: fn(nested: [SemaInlineModuleSurface], context: Strin
     prefix: "{context}."
     loop surface in nested {
         scope.push(surface.copy())
-        if !surface.path.starts_with(prefix) -> next
+        if !surface.path.starts_with(prefix) -> skip
         ^relative: surface.copy()
-        relative.name = String.from_bytes(surface.path.bytes()[prefix.bytes().len()..<surface.path.bytes().len()]) ?? next
+        relative.name = String.from_bytes(surface.path.bytes()[prefix.bytes().len()..<surface.path.bytes().len()]) ?? skip
         scope.push(relative)
     }
     scope
@@ -2536,14 +2536,14 @@ sema_inline_lift_constant: fn(rewrite: ^SemaInlineRewrite, constant: ConstDef, p
 sema_inline_lift_nested: fn(body: [Item], parent: String, nested: [SemaInlineModuleSurface], bindings: [SemaInlineRewrite], lifted: ^[Item], owners: ^SemaInlineAliases, diagnostics: ^[Diagnostic]) Never! {
     loop item in body {
         if item == .CodeModule(child) {
-            child_body: child.body ?? next
+            child_body: child.body ?? skip
             path: "{parent}.{child.name}"
             row: loop (index, surface) in nested {
                 if surface.path == path {
                     break index
                 }
             } ?? -1
-            if row < 0 -> next
+            if row < 0 -> skip
             ^rewrite: bindings[row]
             rewrite.modules = sema_inline_scope_surfaces(nested, path)
             sema_inline_bind_constants(child_body, path, ^rewrite)
@@ -2575,7 +2575,7 @@ sema_inline_strip_members: fn(body: [Item]) -> [Item] Never! {
     ^kept: [Item]{}
     loop item in body {
         if item == {
-            .Func(_) | .Const(_) | .Test(_) -> { next }
+            .Func(_) | .Const(_) | .Test(_) -> { skip }
             .CodeModule(child) -> {
                 ^updated: child.copy()
                 if child.body == .Val(child_body) {
@@ -2621,7 +2621,7 @@ sema_inline_refuse_repeated_names: fn(body: ^[Item], diagnostics: ^[Diagnostic])
             diagnostics.push(sema_defined_twice(name, why, sema_registration_root_span(body[index])))
             loop later in index..<body.len() - 1 -> body[later] = body[later + 1]
             _: body.pop()
-            next
+            skip
         }
         if name != "" -> ^_: name_intern(^seen, name)
         if body[index] == .CodeModule(child) && child.body == .Val(child_body) && sema_inline_repeats_name(child_body) {
@@ -2679,7 +2679,7 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
             updated.body = Val(members)
             refused = Val(Item.CodeModule{value: updated})
         }
-        program.items[index] = refused.move() ?? next
+        program.items[index] = refused.move() ?? skip
     }
 
     // 1. Member types, in item order, then the enclosing file's qualified
@@ -2693,7 +2693,7 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
             hoisted = Val(Item.CodeModule{value: lowered.code_module})
         }
         // The module item's view ends above, so its slot takes the hoisted item.
-        program.items[index] = hoisted.move() ?? next
+        program.items[index] = hoisted.move() ?? skip
     }
     ^type_imports: name_table_sized(2)
     if hoist.has_exported {
@@ -2784,14 +2784,14 @@ sema_inline_modules_lower: fn(program: ^Program, diagnostics: ^[Diagnostic]) -> 
                 stripped: loop kept in sema_inline_strip_members(body) -> {
                     // A refused `tools: helpers` leaves the body with its E0609.
                     if kept == .ModuleAlias(alias) && surface_index >= 0 && name_find(surfaces[surface_index].broken, alias.name) != None {
-                        next
+                        skip
                     }
                     kept
                 }
                 module_item.body = Val(stripped)
                 lowered_items.push(Item.CodeModule{value: module_item})
                 loop member in lifted -> lowered_items.push(member)
-                next
+                skip
             }
         }
         lowered_items.push(item.copy())
@@ -2888,7 +2888,7 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool Never! {
     loop item in program.items {
         if item == .Func(function) {
             if function.name != "execute" && function.name != sema_inline_member_name("pricing", "wrap") {
-                next
+                skip
             }
             loop statement in function.body {
                 if statement == .Expr(value) {

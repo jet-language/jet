@@ -73,11 +73,11 @@ gh_strip_comma: fn(text: String) -> String {
 gh_constants: fn() -> [{name: String, value: String}] {
     ^constants: [{name: String, value: String}]{}
     loop child in (gh_files.list_dir(GH_SYNTAX_DIR) ?? panic("list {GH_SYNTAX_DIR}: {err}")) {
-        if child.is_dir || !child.name.ends_with(".jet") -> next
+        if child.is_dir || !child.name.ends_with(".jet") -> skip
         loop line in gh_read(child.path).split("\n") {
-            at: gh_index(line, ": \"") ?? next
+            at: gh_index(line, ": \"") ?? skip
             name: gh_slice(line, 0, at)
-            if !gh_is_ident(name) -> next
+            if !gh_is_ident(name) -> skip
             rest: gh_slice(line, at + 3, line.count_bytes())
             ^close: -1
             ^escaped: false
@@ -87,9 +87,9 @@ gh_constants: fn() -> [{name: String, value: String}] {
                     break
                 }
             }
-            if close < 0 -> next
+            if close < 0 -> skip
             tail: gh_slice(rest, close + 1, rest.count_bytes()).trim().copy()
-            if tail != "" && !tail.starts_with("//") -> next
+            if tail != "" && !tail.starts_with("//") -> skip
             constants.push({name: name, value: gh_unescape(gh_slice(rest, 0, close))})
         }
     }
@@ -188,10 +188,10 @@ gh_anonymous_node_types: fn() -> [String] {
             current = None
             named = 0
         } else if trimmed.starts_with("\"type\":") && current == None {
-            colon: gh_index(trimmed, ":") ?? next
+            colon: gh_index(trimmed, ":") ?? skip
             value: gh_slice(trimmed, colon + 1, trimmed.count_bytes()).trim().copy()
             if value.starts_with("\"") {
-                close: gh_index(gh_slice(value, 1, value.count_bytes()), "\"") ?? next
+                close: gh_index(gh_slice(value, 1, value.count_bytes()), "\"") ?? skip
                 current = Val(gh_slice(value, 1, close + 1))
             }
         } else if trimmed.starts_with("\"named\":") && named == 0 {
@@ -212,7 +212,7 @@ gh_query_string_literals: fn(query: String) -> [String] {
     ^out: [String]{}
     loop line in query.split("\n") {
         trimmed: line.trim()
-        if trimmed.starts_with(";") -> next
+        if trimmed.starts_with(";") -> skip
         parts: trimmed.split("\"").to_list()
         ^index: 1
         loop index + 1 < parts.len() {
@@ -235,9 +235,9 @@ gh_registry_list: fn(list: String) -> [String] {
     constants: gh_constants()
     ^words: [String]{}
     loop raw in gh_slice(body, 0, end).split("\n") {
-        if raw.contains(": ") -> next
+        if raw.contains(": ") -> skip
         line: gh_strip_comma(raw.copy())
-        if line == "" || line.starts_with("//") -> next
+        if line == "" || line.starts_with("//") -> skip
         words.push(gh_resolve(constants, line.copy()))
     }
     assert(words.len() > 0, "{list} must be readable")
@@ -253,15 +253,15 @@ gh_grammar_keyword_words: fn() -> [String] {
     loop raw in gh_read(GH_VSCODE).split("\n") {
         line: raw.trim()
         if line.contains("\"keywords\"") -> inside = true
-        if !inside -> next
+        if !inside -> skip
         depth += line.bytes().count(U8{123})
         depth -= line.bytes().count(U8{125})
         if depth <= 0 && !line.contains("\"keywords\"") -> inside = false
-        at: gh_index(line, "\"match\"") ?? next
+        at: gh_index(line, "\"match\"") ?? skip
         after: gh_slice(line, at + 7, line.count_bytes())
-        colon: gh_index(after, ":") ?? next
+        colon: gh_index(after, ":") ?? skip
         value: gh_slice(after, colon + 1, after.count_bytes()).trim().copy()
-        if !value.starts_with("\"") -> next
+        if !value.starts_with("\"") -> skip
         ^rest: gh_slice(value, 1, value.count_bytes())
         loop {
             open: gh_index(rest, "(") ?? break
@@ -287,7 +287,7 @@ gh_grammar_keyword_words: fn() -> [String] {
     sections: [GH_VSCODE, GH_TREE_SITTER].map(fn(path) { {path: path, section: gh_generated_section(path)} })
     ^missing: [String]{}
     loop token in gh_tokens() {
-        if gh_bracket(token.text) -> next
+        if gh_bracket(token.text) -> skip
         loop entry in sections {
             if !gh_section_has_token(entry.section, token.text) {
                 missing.push("{entry.path} generated section missing `{token.text}` ({token.class})")
@@ -390,7 +390,7 @@ gh_grammar_keyword_words: fn() -> [String] {
     keywords: gh_keyword_list()
     ^intruders: [String]{}
     loop constant in gh_constants() {
-        if !constant.name.starts_with("FOREIGN_") || !gh_is_ident(constant.value) -> next
+        if !constant.name.starts_with("FOREIGN_") || !gh_is_ident(constant.value) -> skip
         if gh_has(words, constant.value) && !gh_has(keywords, constant.value) && !gh_has(intruders, constant.value) {
             intruders.push(constant.value)
         }

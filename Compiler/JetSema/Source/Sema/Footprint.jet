@@ -243,7 +243,7 @@ sema_footprint_solve_module: fn(tables: ASTTables, items: [Item]) -> SemaFootpri
     }
     owners.sort_by(fn(left: SemaFootprintOwner, right: SemaFootprintOwner) { left.name <=> right.name })
     loop owner in owners {
-        known: fields.get(owner.name) ?? next
+        known: fields.get(owner.name) ?? skip
         sema_footprint_solve_owner(tables, items, owner, known, ^diagnostics, ^footprints)
     }
     SemaFootprintModuleResult{diagnostics: diagnostics, footprints: footprints}
@@ -374,12 +374,12 @@ sema_footprint_solve_owner: fn(tables: ASTTables, items: [Item], owner: SemaFoot
     loop changed {
         changed = false
         loop position in 0..<uses.len() {
-            body: uses[position] ?? next
+            body: uses[position] ?? skip
             loop call in body.calls {
                 already_whole: if solved[position] == .Val(own) -> own.whole != None else -> true
-                if already_whole -> next
+                if already_whole -> skip
                 target: index.get(call.name) ?? -1
-                if target == position -> next
+                if target == position -> skip
                 ^becomes_whole: false
                 ^missing: [Int]{}
                 if target >= 0 && solved[target] == .Val(callee) && callee.whole == None {
@@ -409,7 +409,7 @@ sema_footprint_solve_owner: fn(tables: ASTTables, items: [Item], owner: SemaFoot
         }
     }
     loop (position, method_ref) in owner.methods {
-        footprint: solved[position] ?? next
+        footprint: solved[position] ?? skip
         sema_footprint_visit_method(items, method_ref, fn(method: Func) {
             ^effective: [String]?{None}
             if footprint.whole == None {
@@ -590,7 +590,7 @@ sema_footprint_display_type: fn(ty: Type) -> String Never! {
             if last_dot >= i {
                 out = "{out}{raw.slice(last_dot + 1..<j)}"
                 i = j
-                next
+                skip
             }
         }
         out = "{out}{raw.slice(i..<i + 1)}"
@@ -971,12 +971,12 @@ sema_footprint_select_stmts: fn(tree: BodyTree, stmts: [Int], range: Span, selec
     loop idx in stmts {
         stmt: body_stmt(tree, idx)
         sp: sema_footprint_stmt_span(tree, stmt)
-        if !sema_footprint_span_overlaps(sp, range) -> next
+        if !sema_footprint_span_overlaps(sp, range) -> skip
         if sp.start < range.start && sp.end >= range.end {
             ^nested: [Int]{}
             if sema_footprint_select_in_children(tree, stmt, range, ^nested) && nested.len() > 0 {
                 loop n in nested -> selected.push(n)
-                next
+                skip
             }
         }
         selected.push(idx)
@@ -1570,8 +1570,8 @@ sema_footprint_index_methods: fn(modules: [SemaBlockFootprintModule], extra_meth
                 }
                 .TopLevel -> {}
             }
-            conv: recv_conv ?? next
-            owner_type: owner_ty ?? next
+            conv: recv_conv ?? skip
+            owner_type: owner_ty ?? skip
             owner: sema_footprint_type_owner(owner_type)
             ^method_leaf: fn_body.name
             if method_leaf.contains(".") {
@@ -1598,7 +1598,7 @@ sema_footprint_index_methods: fn(modules: [SemaBlockFootprintModule], extra_meth
 sema_footprint_is_subsumed: fn(entry: SemaFootprintEntry, all: [SemaFootprintEntry]) -> Bool Never! {
     rank: sema_footprint_access_rank(entry.access)
     loop other in all {
-        if other.root_key != entry.root_key || other.path == entry.path -> next
+        if other.root_key != entry.root_key || other.path == entry.path -> skip
         if entry.path.starts_with("{other.path}.") && sema_footprint_access_rank(other.access) >= rank {
             return true
         }
@@ -1633,15 +1633,15 @@ sema_footprint_find_function: fn(functions: [FnBody], range: Span) -> Int? Never
     ^best: Int?{None}
     ^best_size: -1
     loop (idx, fn_body) in functions {
-        if fn_body.synthetic -> next
+        if fn_body.synthetic -> skip
         sp: sema_footprint_function_span(fn_body)
-        if !sema_footprint_span_overlaps(sp, range) -> next
+        if !sema_footprint_span_overlaps(sp, range) -> skip
         encloses: sp.start <= range.start && range.end <= sp.end
         size: sp.end - sp.start
         if best == None {
             best = Val(idx)
             best_size = if encloses -> size else -> size + 1000000000
-            next
+            skip
         }
         score: if encloses -> size else -> size + 1000000000
         if score < best_size {
@@ -1681,8 +1681,8 @@ sema_footprint_collect_effects: fn(
     // 2. Call-site facts within the selected range (covers user helpers, Core
     //    functions, foreign boundaries, and effect-bounded function values).
     loop fact in target_mod.call_facts {
-        if fact.caller_key != fn_body.key -> next
-        if !whole_fn && !sema_footprint_span_within(fact.span, actual_span) -> next
+        if fact.caller_key != fn_body.key -> skip
+        if !whole_fn && !sema_footprint_span_within(fact.span, actual_span) -> skip
         if fact.callee == .Val(sid) && !symbol_is_none(sid) && target_mod.symbols == .Val(table) {
             target_key: symbol_table_key(table, sid)
             if callee_effects.get(target_key) == .Val(effs) {
@@ -1748,7 +1748,7 @@ sema_block_footprint: fn(
     }
     // Any unconsumed generated binder_ref pin init still contributes its access.
     loop (pin_key, init_id) in walk.pin_inits {
-        if walk.pin_consumed.get(pin_key) == Val(true) -> next
+        if walk.pin_consumed.get(pin_key) == Val(true) -> skip
         sema_footprint_walk_expr(fn_body.tree, init_id, SemaFootprintAccess.Read, target_mod.symbols, ^walk)
     }
     actual_span: sema_footprint_block_span(fn_body.tree, selected)
@@ -1803,7 +1803,7 @@ sema_block_footprint_params: fn(footprint: SemaBlockFootprint) -> [SemaFootprint
             }
             first: if entry.first_at < existing.first_at -> entry.first_at else -> existing.first_at
             by_root[entry.root_key] = SemaFootprintParam{name: existing.name, access: best, ty: existing.ty, first_at: first}
-            next
+            skip
         }
         order.push(entry.root_key)
         by_root[entry.root_key] = SemaFootprintParam{name: entry.root, access: entry.access, ty: entry.root_ty, first_at: entry.first_at}

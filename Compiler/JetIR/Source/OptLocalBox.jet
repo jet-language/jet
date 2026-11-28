@@ -72,10 +72,10 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     loop _ in 0..<count -> size.push(-1)
     loop at in 0..<f.op.len() {
         if f.op[at] != .CallRuntime || (f.a[at] != alloc && f.a[at] != value) || f.c[at] != 2 || f.dst[at] < f.param_count {
-            next
+            skip
         }
         boxed: f.dst[at]
-        if facts.defs[boxed] != 1 -> next
+        if facts.defs[boxed] != 1 -> skip
         bytes: ir_opt_const_at(f, facts, f.args[f.b[at]], at) ?? -1
         align: ir_opt_const_at(f, facts, f.args[f.b[at] + 1], at) ?? -1
         if bytes >= 8 && bytes <= IR_FRAME_BOX_BYTES && align == 8 -> size[boxed] = bytes
@@ -95,11 +95,11 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     }
     loop at in 0..<f.op.len() {
         written: ir_x64_write(f, at)
-        if written < 0 || written >= count -> next
+        if written < 0 || written >= count -> skip
         source: if f.op[at] == .Move -> f.a[at] else -> -1
         if written < f.param_count || source < 0 || source >= count || size[source] < 0 || into[source] >= 0 || !ir_opt_local_box_straight(f, facts.def_at[source], at) {
             join[written] = -1
-            next
+            skip
         }
         if join[written] == 0 -> join[written] = 1
         into[source] = written
@@ -120,10 +120,10 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         ^dead: [Bool]{}
         loop _ in 0..<f.op.len() -> dead.push(false)
         loop at in 0..<f.op.len() {
-            if f.op[at] != .If || f.b[at] < 0 || f.a[at] < 0 || facts.defs[f.a[at]] != 1 -> next
+            if f.op[at] != .If || f.b[at] < 0 || f.a[at] < 0 || facts.defs[f.a[at]] != 1 -> skip
             test: facts.def_at[f.a[at]]
             if test < 0 || f.op[test] != .CallRuntime || f.a[test] != unique || f.c[test] != 1 || size[f.args[f.b[test]]] < 0 {
-                next
+                skip
             }
             loop k in (f.b[at] + 1)..<f.c[at] -> dead[k] = true
         }
@@ -141,10 +141,10 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             offset_changed = false
             loop at in 0..<f.op.len() {
                 if dead[at] || f.op[at] != .Offset || f.dst[at] < f.param_count || f.a[at] < 0 || base[f.dst[at]] >= 0 || facts.defs[f.dst[at]] != 1 {
-                    next
+                    skip
                 }
                 parent: ir_opt_local_box_of(base, f.a[at])
-                if size[parent] < 0 -> next
+                if size[parent] < 0 -> skip
                 total: shift[f.a[at]] + f.b[at]
                 if f.b[at] >= 0 && total >= 0 && total < size[parent] {
                     base[f.dst[at]] = parent
@@ -163,7 +163,7 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         }
         loop at in 0..<f.op.len() {
             op: f.op[at]
-            if dead[at] -> next
+            if dead[at] -> skip
             if op == .Store && f.a[at] >= 0 && f.c[at] >= 0 && m.types[f.slot_type[f.c[at]]].drop != "" {
                 stored_drop[ir_opt_local_box_of(base, f.a[at])] = true
             }
@@ -172,9 +172,9 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             }
             ir_x64_reads_into(f, at, ^reads)
             loop slot in reads {
-                if slot < 0 || slot >= count -> next
+                if slot < 0 || slot >= count -> skip
                 boxed: ir_opt_local_box_of(base, slot)
-                if size[boxed] < 0 -> next
+                if size[boxed] < 0 -> skip
                 // A box moving into its join: the join's reads are its own.
                 joining: op == .Move && boxed == slot && into[slot] == f.dst[at] && join[f.dst[at]] == 1 && size[f.dst[at]] >= 0
                 if op == .Drop && boxed == slot -> dropped[slot] = true else if !joining && !ir_opt_local_box_read(m, f, facts, at, slot, boxed, shift[slot], size[boxed], base, unique, release, free) {
@@ -194,7 +194,7 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         loop slot in 0..<count {
             target: if into[slot] >= 0 && join[into[slot]] == 1 -> into[slot] else -> -1
             if target < 0 || (size[slot] >= 0 && size[target] >= 0 && !(dropped[target] && stored_drop[slot])) {
-                next
+                skip
             }
             if size[slot] >= 0 || size[target] >= 0 -> changed = true
             size[slot] = -1
@@ -333,7 +333,7 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     ^takes: [IRLocalTake]{}
     loop at in 0..<f.op.len() {
         if f.op[at] != .CallRuntime || f.a[at] != reader_take || f.c[at] != 6 || f.dst[at] < f.param_count {
-            next
+            skip
         }
         if ir_opt_local_take_analyze(m, f, facts, at, from_i64, release, free, handle_drop, poll_fn, safe_calls) == .Val(found) {
             takes.push(found)
@@ -360,17 +360,17 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     loop at in 0..<n {
         line: f.code_line[at]
-        if kill_drop[at] -> next
+        if kill_drop[at] -> skip
         if zero_guard[at] {
             ir_opt_code_put(^code, IROp.Const, f.dst[at], 0, -1, -1, line)
-            next
+            skip
         }
         if cap_index[at] >= 0 {
             item_row: takes[cap_index[at]].cap_row
             zero_cap: ir_slot(^f, item_row, IRSlotKind.Temp, -1, line)
             ir_opt_code_put(^code, IROp.Const, zero_cap, 0, -1, -1, line)
             ir_opt_code_put(^code, IROp.Store, -1, f.a[at], f.b[at], zero_cap, line)
-            next
+            skip
         }
         if take_index[at] >= 0 {
             idx: take_index[at]
@@ -429,7 +429,7 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             ir_opt_code_put(^code, IROp.Else, -1, -1, -1, -1, line)
             ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], line)
             ir_opt_code_put(^code, IROp.End, -1, -1, -1, -1, line)
-            next
+            skip
         }
         ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], line)
     }
@@ -521,31 +521,31 @@ ir_opt_local_take_drop_guard: fn(f: IRFunction, if_at: Int, base_off: Int, is_hd
         op: f.op[j]
         if op == .Call && f.a[j] == poll_fn && f.c[j] == 0 && f.dst[j] >= 0 && j + 1 < limit && f.op[j + 1] == .If && f.a[j + 1] == f.dst[j] && f.b[j + 1] < 0 && f.c[j + 1] < limit {
             j = f.c[j + 1] + 1
-            next
+            skip
         }
         if op == .Const || op == .End {
             j += 1
-            next
+            skip
         }
         if op == .Load && f.a[j] >= 0 && is_hdr[f.a[j]] && f.b[j] == base_off + 16 && f.dst[j] >= 0 && is_data[f.dst[j]] {
             j += 1
-            next
+            skip
         }
         if (op == .Move || op == .Copy) && f.dst[j] >= 0 && f.a[j] >= 0 && ((is_data[f.dst[j]] && is_data[f.a[j]]) || (is_cap[f.dst[j]] && is_cap[f.a[j]])) {
             j += 1
-            next
+            skip
         }
         if op == .CallRuntime && f.a[j] == release && f.c[j] == 1 && f.args[f.b[j]] >= 0 && is_data[f.args[f.b[j]]] {
             j += 1
-            next
+            skip
         }
         if op == .If && f.b[j] < 0 && f.c[j] < limit {
             j += 1
-            next
+            skip
         }
         if op == .CallRuntime && f.a[j] == free && f.c[j] == 3 && f.args[f.b[j]] >= 0 && is_data[f.args[f.b[j]]] && f.args[f.b[j] + 1] >= 0 && is_cap[f.args[f.b[j] + 1]] {
             j += 1
-            next
+            skip
         }
         return false
     }
@@ -586,14 +586,14 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
                 if k != take_at -> return None
             } else if s == out {
                 op: f.op[k]
-                if k == ol_def || k == take_at -> next
-                if k < take_at && op == .Store && f.a[k] == out && (f.b[k] == 0 || f.b[k] == 8) && f.c[k] != out -> next
+                if k == ol_def || k == take_at -> skip
+                if k < take_at && op == .Store && f.a[k] == out && (f.b[k] == 0 || f.b[k] == 8) && f.c[k] != out -> skip
                 if k > take_at && op == .Load && f.a[k] == out && (f.b[k] == 0 || f.b[k] == 8) {
                     if f.b[k] == 8 {
                         if ok_len_at >= 0 -> return None
                         ok_len_at = k
                     }
-                    next
+                    skip
                 }
                 return None
             }
@@ -609,7 +609,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     loop k in 0..<f.op.len() {
         ir_x64_reads_into(f, k, ^reads)
         loop s in reads {
-            if s != len_val -> next
+            if s != len_val -> skip
             if f.op[k] != .Store || f.c[k] != len_val || f.a[k] < f.param_count || f.a[k] == len_val -> return None
             if hdr < 0 {
                 hdr = f.a[k]
@@ -642,7 +642,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     ok_data_at: facts.def_at[data_val]
     if ok_data_at <= take_at || f.op[ok_data_at] != .Load || f.a[ok_data_at] != out || f.b[ok_data_at] != 0 -> return None
     loop k in 0..<f.op.len() {
-        if k == data_store_at -> next
+        if k == data_store_at -> skip
         ir_x64_reads_into(f, k, ^reads)
         loop s in reads {
             if s == data_val -> return None
@@ -667,7 +667,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
         propagated = false
         loop k in 0..<f.op.len() {
             dst: f.dst[k]
-            if dst < f.param_count || dst >= slot_count || facts.defs[dst] != 1 -> next
+            if dst < f.param_count || dst >= slot_count || facts.defs[dst] != 1 -> skip
             op: f.op[k]
             a: f.a[k]
             b: f.b[k]
@@ -715,61 +715,61 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
         op: f.op[k]
         ir_x64_reads_into(f, k, ^reads)
         loop s in reads {
-            if s < 0 || s >= slot_count -> next
+            if s < 0 || s >= slot_count -> skip
             if is_hdr[s] {
-                if k == len_store_at || k == cap_store_at || k == data_store_at -> next
+                if k == len_store_at || k == cap_store_at || k == data_store_at -> skip
                 if op == .Store && f.a[k] == hdr && f.c[k] != s && (f.b[k] + m.types[f.slot_type[f.c[k]]].size <= base_off || f.b[k] >= base_off + 24) {
-                    next
+                    skip
                 }
                 if op == .Load && f.a[k] == s {
                     if k > last_data_read -> last_data_read = k
-                    next
+                    skip
                 }
                 if op == .Move && f.a[k] == s && f.dst[k] >= 0 && is_hdr[f.dst[k]] {
                     if k > last_data_read -> last_data_read = k
-                    next
+                    skip
                 }
                 if op == .Drop && f.a[k] == s && base_off == 0 {
                     drops.push(k)
-                    next
+                    skip
                 }
                 return None
             }
             if is_data[s] {
                 if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_data[f.dst[k]] {
                     if k > last_data_read -> last_data_read = k
-                    next
+                    skip
                 }
                 if (op == .Add || op == .Offset) && f.dst[k] >= 0 && is_ptr[f.dst[k]] {
                     if k > last_data_read -> last_data_read = k
-                    next
+                    skip
                 }
                 if op == .Load && f.a[k] == s {
                     if k > last_data_read -> last_data_read = k
-                    next
+                    skip
                 }
-                if op == .CallRuntime && f.a[k] == release && f.c[k] == 1 && f.args[f.b[k]] == s -> next
-                if op == .CallRuntime && f.a[k] == free && f.c[k] == 3 && f.args[f.b[k]] == s && f.args[f.b[k] + 1] != s && f.args[f.b[k] + 2] != s -> next
+                if op == .CallRuntime && f.a[k] == release && f.c[k] == 1 && f.args[f.b[k]] == s -> skip
+                if op == .CallRuntime && f.a[k] == free && f.c[k] == 3 && f.args[f.b[k]] == s && f.args[f.b[k] + 1] != s && f.args[f.b[k] + 2] != s -> skip
                 return None
             }
             if is_ptr[s] {
                 if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_ptr[f.dst[k]] {
                     if k > last_data_read -> last_data_read = k
-                    next
+                    skip
                 }
                 if (op == .Add || op == .Offset) && f.dst[k] >= 0 && is_ptr[f.dst[k]] {
                     if k > last_data_read -> last_data_read = k
-                    next
+                    skip
                 }
                 if op == .Load && f.a[k] == s {
                     if k > last_data_read -> last_data_read = k
-                    next
+                    skip
                 }
                 return None
             }
             if is_cap[s] {
-                if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_cap[f.dst[k]] -> next
-                if op == .CallRuntime && f.a[k] == free && f.c[k] == 3 && f.args[f.b[k] + 1] == s -> next
+                if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_cap[f.dst[k]] -> skip
+                if op == .CallRuntime && f.a[k] == free && f.c[k] == 3 && f.args[f.b[k] + 1] == s -> skip
                 if op == .Gt && f.a[k] == s && (ir_opt_const_at(f, facts, f.b[k], k) ?? -1) == 0 && f.dst[k] >= f.param_count && facts.defs[f.dst[k]] == 1 {
                     cond: f.dst[k]
                     ^cond_if: -1
@@ -778,7 +778,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
                         ^creads: [Int]{}
                         ir_x64_reads_into(f, j, ^creads)
                         loop cs in creads {
-                            if cs != cond -> next
+                            if cs != cond -> skip
                             if f.op[j] == .If && f.a[j] == cond && cond_if < 0 {
                                 cond_if = j
                             } else { cond_ok = false }
@@ -786,7 +786,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
                     }
                     if cond_ok && ir_opt_local_take_drop_guard(f, cond_if, base_off, is_hdr, is_data, is_cap, release, free, poll_fn) {
                         cap_guards.push(k)
-                        next
+                        skip
                     }
                 }
                 return None
@@ -825,7 +825,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
         hprop = false
         loop k in 0..<f.op.len() {
             dst: f.dst[k]
-            if dst < f.param_count || dst >= slot_count || facts.defs[dst] != 1 || is_handle[dst] -> next
+            if dst < f.param_count || dst >= slot_count || facts.defs[dst] != 1 || is_handle[dst] -> skip
             if (f.op[k] == .Move || f.op[k] == .Copy) && f.a[k] >= 0 && f.a[k] < slot_count && is_handle[f.a[k]] {
                 is_handle[dst] = true
                 hprop = true
@@ -836,21 +836,21 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
         op: f.op[k]
         ir_x64_reads_into(f, k, ^reads)
         loop s in reads {
-            if s < 0 || s >= slot_count || !is_handle[s] -> next
-            if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_handle[f.dst[k]] -> next
-            if op == .Load && f.a[k] == s -> next
-            if op == .Store && f.a[k] == s && f.b[k] == 24 && f.c[k] != s -> next
+            if s < 0 || s >= slot_count || !is_handle[s] -> skip
+            if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_handle[f.dst[k]] -> skip
+            if op == .Load && f.a[k] == s -> skip
+            if op == .Store && f.a[k] == s && f.b[k] == 24 && f.c[k] != s -> skip
             if op == .CallRuntime && ir_opt_local_take_is_safe_call(safe_calls, f.a[k]) && f.c[k] >= 1 && f.args[f.b[k]] == s {
                 ^only_first: true
                 loop arg_i in 1..<f.c[k] {
                     if f.args[f.b[k] + arg_i] == s -> only_first = false
                 }
-                if only_first -> next
+                if only_first -> skip
             }
             is_drop: (op == .Drop && f.a[k] == s) || (op == .CallRuntime && f.a[k] == handle_drop && f.c[k] == 1 && f.args[f.b[k]] == s)
             if is_drop {
                 after_reads: k > last_data_read && (outer_loop_end < 0 || k > outer_loop_end)
-                if after_reads || ir_opt_local_take_exits_clean(f, k, last_data_read, outer_loop_end, is_hdr, is_data, is_ptr) -> next
+                if after_reads || ir_opt_local_take_exits_clean(f, k, last_data_read, outer_loop_end, is_hdr, is_data, is_ptr) -> skip
             }
             return None
         }

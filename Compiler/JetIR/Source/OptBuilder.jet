@@ -64,7 +64,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 drop_count[s] = drop_count[s] + 1
                 drop_at[s] = at
             }
-            next
+            skip
         }
         ir_x64_reads_into(f, at, ^reads)
         if f.op[at] == .If || f.op[at] == .BrIf -> reads.push(f.a[at])
@@ -85,10 +85,10 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 
     loop create_at in 0..<count {
         if f.op[create_at] != .CallRuntime || (f.a[create_at] != rt_new && f.a[create_at] != rt_val) || f.c[create_at] != 0 {
-            next
+            skip
         }
         builder: f.dst[create_at]
-        if builder < f.param_count || writes[builder] != 1 || drop_count[builder] != 0 -> next
+        if builder < f.param_count || writes[builder] != 1 || drop_count[builder] != 0 -> skip
 
         // Scan straight-line forward in the same region for all uses of `builder`
         // until `finish(builder)`.
@@ -136,13 +136,13 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     static_pushes.push(k)
                     builder_uses += 1
                     k += 1
-                    next
+                    skip
                 }
                 if sym == rt_push && f.c[k] == 2 && f.args[f.b[k]] == builder {
                     pushes.push(k)
                     builder_uses += 1
                     k += 1
-                    next
+                    skip
                 }
                 if sym == rt_finish && f.c[k] == 1 && f.args[f.b[k]] == builder && f.dst[k] >= f.param_count {
                     finish_at = k
@@ -158,14 +158,14 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             }
             k += 1
         }
-        if !valid || finish_at < 0 || builder_uses != read_count[builder] -> next
-        if !ir_int_inline(static_scalars) -> next
+        if !valid || finish_at < 0 || builder_uses != read_count[builder] -> skip
+        if !ir_int_inline(static_scalars) -> skip
 
         // Check finished String `s`: must be written once, read ONCE by
         // `jet_char_len(s)` in the same straight-line region, and dropped at
         // most once (not moved/copied/escaped anywhere).
         str_slot: f.dst[finish_at]
-        if writes[str_slot] != 1 || read_count[str_slot] != 1 || drop_count[str_slot] > 1 -> next
+        if writes[str_slot] != 1 || read_count[str_slot] != 1 || drop_count[str_slot] > 1 -> skip
 
         ^len_at: -1
         ^j: finish_at + 1
@@ -178,10 +178,10 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             }
             j += 1
         }
-        if len_at < 0 -> next
+        if len_at < 0 -> skip
         len_dst: f.dst[len_at]
         len_ty: m.types[f.slot_type[len_dst]]
-        if len_ty.kind != .Int && len_ty.kind != .Word -> next
+        if len_ty.kind != .Int && len_ty.kind != .Word -> skip
         // If `str_slot` has a Drop, require it to be after `len_at` in the same region
         // (or anywhere — wait: if dropped in an outer/stop cleanup, we only kill
         // the Drop if `drop_count == 1` and there's no structural jump between
@@ -190,7 +190,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         ^s_drop: -1
         if drop_count[str_slot] == 1 {
             d_at: drop_at[str_slot]
-            if d_at <= len_at -> next
+            if d_at <= len_at -> skip
             ^straight: true
             loop m_at in (len_at + 1)..<d_at {
                 if ir_opt_structural(f.op[m_at]) {
@@ -198,7 +198,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     break
                 }
             }
-            if !straight -> next
+            if !straight -> skip
             s_drop = d_at
         }
 
@@ -224,14 +224,14 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     // Rebuild `f` with the rewritten instructions.
     ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     loop at in 0..<count {
-        if kill[at] -> next
+        if kill[at] -> skip
         if push_dest[at] >= 0 {
             // Replace `push(builder, str)` with `tmp = jet_char_len(str)`.
             str_arg: f.args[f.b[at] + 1]
             arg_start: f.args.len()
             f.args.push(str_arg)
             ir_opt_code_put(^code, IROp.CallRuntime, push_dest[at], rt_char_len, arg_start, 1, f.code_line[at])
-            next
+            skip
         }
         if len_const[at] >= 0 {
             // Replace `len_dst = jet_char_len(s)` with sum of static_scalars + part_slots.
@@ -249,7 +249,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     ir_opt_code_put(^code, IROp.Const, c_slot, base_c, -1, -1, line)
                     if parts.len() == 1 {
                         ir_opt_code_put(^code, IROp.Add, len_dst, acc, c_slot, IR_OVERFLOW_WRAP, line)
-                        next
+                        skip
                     }
                     sum0: ir_slot(^f, ty_row, IRSlotKind.Temp, -1, 0)
                     ir_opt_code_put(^code, IROp.Add, sum0, acc, c_slot, IR_OVERFLOW_WRAP, line)
@@ -261,7 +261,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     acc = target
                 }
             }
-            next
+            skip
         }
         ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
     }

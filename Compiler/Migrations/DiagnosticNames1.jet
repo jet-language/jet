@@ -62,7 +62,7 @@ diagnostic_names1_file: fn(path: String, text: String, source: Bool) -[]> Migrat
         loop reason in outcome.skipped {
             if !skipped.contains(reason) -> skipped.push(reason)
         }
-        if outcome.rewritten == 0 -> next
+        if outcome.rewritten == 0 -> skip
         rewritten += outcome.rewritten
         result = outcome.text
     }
@@ -94,18 +94,18 @@ diagnostic_names1_headings: fn(path: String, bytes: [U8]) -[]> MigrationOutcome 
     loop at < bytes.len() {
         start: at
         at += 1
-        if !diagnostic_names1_word_start(bytes, start) -> next
-        label: diagnostic_names1_label(bytes, start) ?? next
+        if !diagnostic_names1_word_start(bytes, start) -> skip
+        label: diagnostic_names1_label(bytes, start) ?? skip
         open: start + label.count_bytes() + 2
         end: diagnostic_names1_path_end(bytes, open)
         if end == open || end >= bytes.len() || bytes[end] != 93 || !diagnostic_names1_letter(bytes[open]) {
-            next
+            skip
         }
-        token: String.from_bytes(bytes[open..<end]) ?? next
+        token: String.from_bytes(bytes[open..<end]) ?? skip
         name: diagnostic_names1_name(token) ?? {
             if token.starts_with("jet.") {
                 diagnostic_names1_skip(^edits, path, bytes, open, token)
-                next
+                skip
             }
             token
         }
@@ -124,15 +124,15 @@ diagnostic_names1_links: fn(path: String, bytes: [U8]) -[]> MigrationOutcome {
         start: at + link.len()
         if !diagnostic_names1_at(bytes, at, link) {
             at += 1
-            next
+            skip
         }
         at = start
         end: diagnostic_names1_path_end(bytes, start)
-        token: String.from_bytes(bytes[start..<end]) ?? next
-        if token == "" || token.starts_with("Jet.") -> next
+        token: String.from_bytes(bytes[start..<end]) ?? skip
+        if token == "" || token.starts_with("Jet.") -> skip
         name: diagnostic_names1_name(token) ?? {
             diagnostic_names1_skip(^edits, path, bytes, start, token)
-            next
+            skip
         }
         diagnostic_names1_splice(^edits, bytes, start, end, name)
         at = end
@@ -150,16 +150,16 @@ diagnostic_names1_hints: fn(path: String, bytes: [U8]) -[]> MigrationOutcome {
         start: at + hint.len()
         if !diagnostic_names1_at(bytes, at, hint) {
             at += 1
-            next
+            skip
         }
         at = start
         end: diagnostic_names1_path_end(bytes, start)
-        if end == start || !diagnostic_names1_at(bytes, end, after) -> next
-        token: String.from_bytes(bytes[start..<end]) ?? next
-        if token.starts_with("Jet.") -> next
+        if end == start || !diagnostic_names1_at(bytes, end, after) -> skip
+        token: String.from_bytes(bytes[start..<end]) ?? skip
+        if token.starts_with("Jet.") -> skip
         name: diagnostic_names1_name(token) ?? {
             diagnostic_names1_skip(^edits, path, bytes, start, token)
-            next
+            skip
         }
         diagnostic_names1_splice(^edits, bytes, start, end, name)
         at = end
@@ -179,26 +179,26 @@ diagnostic_names1_reports: fn(bytes: [U8]) -[]> MigrationOutcome {
         ^quote: "\""
         if {
             diagnostic_names1_at(bytes, start, "\\\"code\\\"".bytes()) -> quote = "\\\""
-            !diagnostic_names1_at(bytes, start, "\"code\"".bytes()) -> next
+            !diagnostic_names1_at(bytes, start, "\"code\"".bytes()) -> skip
         }
         colon: start + quote.count_bytes() * 2 + 4
-        if !diagnostic_names1_at(bytes, colon, ":".bytes()) -> next
+        if !diagnostic_names1_at(bytes, colon, ":".bytes()) -> skip
         ^gap: ""
         if diagnostic_names1_at(bytes, colon + 1, " ".bytes()) -> gap = " "
         open: colon + 1 + gap.count_bytes()
-        if !diagnostic_names1_at(bytes, open, quote.bytes()) -> next
+        if !diagnostic_names1_at(bytes, open, quote.bytes()) -> skip
         token_start: open + quote.count_bytes()
         token_end: diagnostic_names1_path_end(bytes, token_start)
         if token_end == token_start || !diagnostic_names1_at(bytes, token_end, quote.bytes()) {
-            next
+            skip
         }
         comma: token_end + quote.count_bytes()
         what: comma + 1 + gap.count_bytes()
         if !diagnostic_names1_at(bytes, comma, ",{gap}".bytes()) || !diagnostic_names1_at(bytes, what, "{quote}what{quote}".bytes()) {
-            next
+            skip
         }
-        token: String.from_bytes(bytes[token_start..<token_end]) ?? next
-        if token.starts_with("jet.") -> next
+        token: String.from_bytes(bytes[token_start..<token_end]) ?? skip
+        if token.starts_with("jet.") -> skip
         name: diagnostic_names1_name(token) ?? token
         diagnostic_names1_splice(^edits, bytes, what, what, "{quote}name{quote}:{gap}{quote}{name}{quote},{gap}")
         at = what
@@ -215,14 +215,14 @@ diagnostic_names1_bracketed: fn(path: String, bytes: [U8]) -[]> MigrationOutcome
     loop at < bytes.len() {
         start: at
         at += 1
-        if !diagnostic_names1_at(bytes, start, open) -> next
+        if !diagnostic_names1_at(bytes, start, open) -> skip
         end: diagnostic_names1_word_end(bytes, start + open.len())
-        if end == start + open.len() || end >= bytes.len() || bytes[end] != 93 -> next
-        if end + 1 < bytes.len() && bytes[end + 1] == 40 -> next
-        token: String.from_bytes(bytes[start + 1..<end]) ?? next
+        if end == start + open.len() || end >= bytes.len() || bytes[end] != 93 -> skip
+        if end + 1 < bytes.len() && bytes[end + 1] == 40 -> skip
+        token: String.from_bytes(bytes[start + 1..<end]) ?? skip
         name: diagnostic_names1_name(token) ?? {
             diagnostic_names1_skip(^edits, path, bytes, start + 1, token)
-            next
+            skip
         }
         diagnostic_names1_splice(^edits, bytes, start, end + 1, name)
         at = end + 1
@@ -252,7 +252,7 @@ diagnostic_names1_messages: fn(path: String, bytes: [U8]) -[]> MigrationOutcome 
             quoted = false
             comment = false
             line_start = true
-            next
+            skip
         }
         if line_start && byte != 32 && byte != 9 {
             comment = byte == 35
@@ -260,24 +260,24 @@ diagnostic_names1_messages: fn(path: String, bytes: [U8]) -[]> MigrationOutcome 
         }
         if byte == 92 {
             at += 1
-            next
+            skip
         }
         if byte == 34 {
             quoted = !quoted
-            next
+            skip
         }
-        if !diagnostic_names1_letter(byte) || !diagnostic_names1_word_start(bytes, start) -> next
+        if !diagnostic_names1_letter(byte) || !diagnostic_names1_word_start(bytes, start) -> skip
         end: diagnostic_names1_word_end(bytes, start)
-        if !diagnostic_names1_at(bytes, end, ": ".bytes()) -> next
-        token: String.from_bytes(bytes[start..<end]) ?? next
-        if !diagnostic_names1_code(token) -> next
+        if !diagnostic_names1_at(bytes, end, ": ".bytes()) -> skip
+        token: String.from_bytes(bytes[start..<end]) ?? skip
+        if !diagnostic_names1_code(token) -> skip
         if !output && !(predicates && quoted && !comment) && !diagnostic_names1_message_open(bytes, start) {
-            next
+            skip
         }
         row: diagnostic_registry_row(token) ?? {
             diagnostic_names1_skip(^edits, path, bytes, start, token)
             at = end
-            next
+            skip
         }
         diagnostic_names1_splice(^edits, bytes, start, end, row.name)
         at = end
@@ -342,12 +342,12 @@ diagnostic_names1_predicates: fn(path: String, text: String) -[]> MigrationOutco
             if diagnostic_names1_opener(moved) == .Val(opened) {
                 out.push(opened)
                 rewritten += 1
-                next
+                skip
             }
             if named == .Val(renamed) {
                 out.push(renamed)
                 rewritten += 1
-                next
+                skip
             }
         }
         out.push(line)
@@ -386,7 +386,7 @@ diagnostic_names1_predicate: fn(line: String) -[]> String? {
     loop operator in DIAGNOSTIC_NAMES1_MATCHES {
         ^at: 0
         loop at < bytes.len() && !diagnostic_names1_at(bytes, at, operator.bytes()) -> at += 1
-        if at >= bytes.len() -> next
+        if at >= bytes.len() -> skip
         open: at + operator.count_bytes()
         ^close: open
         loop close < bytes.len() && bytes[close] != 34 -> close += 1
@@ -416,17 +416,17 @@ diagnostic_names1_bare: fn(path: String, bytes: [U8]) -[]> MigrationOutcome {
     loop at < bytes.len() {
         start: at
         at += 1
-        if !diagnostic_names1_at(bytes, start, prefix) -> next
+        if !diagnostic_names1_at(bytes, start, prefix) -> skip
         if !diagnostic_names1_word_start(bytes, start) || (start > 0 && (bytes[start - 1] == 46 || bytes[start - 1] == 45)) {
-            next
+            skip
         }
         first: start + prefix.len()
-        if first >= bytes.len() || bytes[first] < 65 || bytes[first] > 90 -> next
+        if first >= bytes.len() || bytes[first] < 65 || bytes[first] > 90 -> skip
         end: diagnostic_names1_word_end(bytes, first)
-        token: String.from_bytes(bytes[start..<end]) ?? next
+        token: String.from_bytes(bytes[start..<end]) ?? skip
         name: diagnostic_names1_name(token) ?? {
             diagnostic_names1_skip(^edits, path, bytes, start, token)
-            next
+            skip
         }
         diagnostic_names1_splice(^edits, bytes, start, end, name)
         at = end

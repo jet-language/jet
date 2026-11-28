@@ -201,7 +201,7 @@ jetc_stat: fn(file: JetcFd, error: FileCryptoError) -> JetcStat FileCryptoError!
 jetc_walk_directory: fn(path: String) -> JetcFd FileCryptoError! {
     ^current: jetc_fd(rt.jetc_open_directory(if path.starts_with("/") -> "/" else -> "."), .DestinationIO)?
     loop name in path.split("/") {
-        if name == "" || name == "." -> next
+        if name == "" || name == "." -> skip
         if name == ".." -> return Err(.DestinationIO)
         next: jetc_fd(rt.jetc_open_child_directory(current.fd, name), .DestinationIO)?
         close(current)
@@ -285,13 +285,13 @@ jetc_io_fault: fn(name: String, error: FileCryptoError) FileCryptoError! {
 
 jetc_read: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) -> JetcBytes FileCryptoError! {
     loop {
-        if rt.fault_should_fail("{name}.interrupted") -> next
+        if rt.fault_should_fail("{name}.interrupted") -> skip
         jetc_io_fault(name, error)?
         if rt.fault_should_fail("{name}.eof") -> return Ok(JetcBytes{bytes: [U8]{}})
         requested: if rt.fault_should_fail("{name}.short") -> jetc_min(count, 17) else -> count
         result: rt.jetc_read(file.fd, requested)
         if result.value < 0 {
-            if result.errno == 4 && rt.os_family() == "unix" -> next
+            if result.errno == 4 && rt.os_family() == "unix" -> skip
             return Err(error)
         }
         return Ok(JetcBytes{bytes: result.bytes.move()})
@@ -317,13 +317,13 @@ jetc_write: fn(file: JetcFd, bytes: [U8], name: String) FileCryptoError! {
 jetc_write_span: fn(file: JetcFd, bytes: [U8], start: Int, end: Int, name: String) FileCryptoError! {
     ^offset: start
     loop offset < end {
-        if rt.fault_should_fail("{name}.interrupted") -> next
+        if rt.fault_should_fail("{name}.interrupted") -> skip
         jetc_io_fault(name, .DestinationIO)?
         if rt.fault_should_fail("{name}.zero") -> return Err(.DestinationIO)
         count: if rt.fault_should_fail("{name}.short") -> jetc_min(end - offset, 17) else -> end - offset
         result: rt.jetc_write(file.fd, bytes, offset, count)
         if result.value < 0 {
-            if result.errno == 4 && rt.os_family() == "unix" -> next
+            if result.errno == 4 && rt.os_family() == "unix" -> skip
             return Err(.DestinationIO)
         }
         if result.value == 0 -> return Err(.DestinationIO)

@@ -167,7 +167,7 @@ sema_shared_cycle_enum_arg: fn(argument: EnumLitArg) -> Expr Never! {
 // initializers of the new cells that took the binding.
 sema_shared_cycle_unread: fn(state: SemaOwnershipState, id: SymbolID, allowed: [Span]) -> Bool Never! {
     loop reference in state.references {
-        if reference.def_id != id -> next
+        if reference.def_id != id -> skip
         ^inside: false
         loop span in allowed {
             if reference.use_span.start >= span.start && reference.use_span.end <= span.end {
@@ -318,9 +318,9 @@ sema_shared_cycle_lambda_fresh: fn(value: Expr, lambda: Lambda, owner: SymbolID,
     ast_visit_expr(environment.tables, value, fn(expression: ExprNode) { sema_shared_cycle_note_ident(^named, ast_expr(environment.tables, expression)) })
     loop expression in named {
         if expression == .Ident(name, _, _) {
-            if parameters.contains(name) -> next
-            symbol: sema_scope_resolve(scopes, name) ?? next
-            if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter -> next
+            if parameters.contains(name) -> skip
+            symbol: sema_scope_resolve(scopes, name) ?? skip
+            if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter -> skip
             if !sema_shared_cycle_fresh(expression, None, owner, ^allowed, environment, program, ^scopes, state) {
                 return false
             }
@@ -373,7 +373,7 @@ priv sema_shared_cycle_check_call_filtered: fn(place: Expr, args: [CallArg], onl
     ^first_index: -1
     ^last_index: -1
     loop (index, argument) in args {
-        if only_touching && !sema_shared_access_expr_touches_shared(argument.expr, check.scopes) -> next
+        if only_touching && !sema_shared_access_expr_touches_shared(argument.expr, check.scopes) -> skip
         if first_index < 0 -> first_index = index
         last_index = index
     }
@@ -388,11 +388,11 @@ priv sema_shared_cycle_check_call_filtered: fn(place: Expr, args: [CallArg], onl
     // the allowed extent starts at its receiver.
     ^allowed: [Span]{Span{start: expr_source_span(args[first_index].expr).start, end: expr_span(args[last_index].expr).end}}
     loop argument in args {
-        if only_touching && !sema_shared_access_expr_touches_shared(argument.expr, check.scopes) -> next
-        if argument.expr == .Ident(name, _, _) && name.starts_with(SEMA_SHARED_HOISTED_RHS) -> next
+        if only_touching && !sema_shared_access_expr_touches_shared(argument.expr, check.scopes) -> skip
+        if argument.expr == .Ident(name, _, _) && name.starts_with(SEMA_SHARED_HOISTED_RHS) -> skip
         // A place that holds no function value cannot store one: a function
         // argument (`kids.sort_by(fn(kid) { … })`) is a callback the call runs.
-        if !stores_functions && sema_shared_cycle_function_argument(argument.expr, ^check) -> next
+        if !stores_functions && sema_shared_cycle_function_argument(argument.expr, ^check) -> skip
         if !sema_shared_cycle_fresh(argument.expr, None, owner, ^allowed, check.environment.*, check.program.*, ^check.scopes, check.state) {
             check.diagnostics.push(sema_shared_cycle_diagnostic(Span{start: sema_shared_access_place_start(place), end: expr_span(place).end}, found.owner, found.place))
             return

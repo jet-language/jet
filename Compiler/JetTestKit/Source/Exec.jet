@@ -25,12 +25,12 @@ kit_exec_select_ids: fn(all_ids: [String], options: KitOptions) -> KitSelection 
         text: files.read(options.cases) ?? return KitSelection{ids: [], error: "read cases file: {err}"}
         loop raw in text.split("\n") {
             id: raw.trim().copy()
-            if id == "" || id.starts_with("#") -> next
+            if id == "" || id.starts_with("#") -> skip
             if kit_expect_named(requested, id) {
                 return KitSelection{ids: [], error: "duplicate case ID: {id}"}
             }
             if !kit_expect_named(all_ids, id) {
-                if options.others_selected -> next
+                if options.others_selected -> skip
                 return KitSelection{ids: [], error: "unknown case ID: {id}"}
             }
             requested.push(id)
@@ -48,10 +48,10 @@ kit_exec_select_ids: fn(all_ids: [String], options: KitOptions) -> KitSelection 
     }
     ^selected: [String]{}
     loop (index, id) in all_ids {
-        if listed && !kit_expect_named(requested, id) -> next
-        if options.bless.ids.len() > 0 && !kit_expect_named(options.bless.ids, id) -> next
-        if options.filter != "" && !id.contains(options.filter) -> next
-        if index % options.shard_count != options.shard_index - 1 -> next
+        if listed && !kit_expect_named(requested, id) -> skip
+        if options.bless.ids.len() > 0 && !kit_expect_named(options.bless.ids, id) -> skip
+        if options.filter != "" && !id.contains(options.filter) -> skip
+        if index % options.shard_count != options.shard_index - 1 -> skip
         selected.push(id.copy())
     }
     KitSelection{ids: selected, error: ""}
@@ -168,8 +168,8 @@ kit_exec_toolchain_root: fn(root: String) -> String? {
     if sys.get(ENV_JET_TEST_TOOLCHAIN_ROOT) == .Val(set) && set != "" -> return Val(set)
     if sys.get(ENV_JET_TOOLCHAIN_ROOT) == .Val(set) && set != "" -> return Val(set)
     loop start in [files.cwd() ?? "", root] {
-        if start == "" -> next
-        ^current: files.canonicalize(start) ?? next
+        if start == "" -> skip
+        ^current: files.canonicalize(start) ?? skip
         loop {
             if files.is_dir(files.join(current, "Core")) && files.is_dir(files.join(current, "Compiler/Prelude")) {
                 return Val(current)
@@ -210,13 +210,13 @@ kit_exec_path_without: fn(path: String, hidden: [String], scratch: String) -> St
         }
         if !holds {
             kept.push(directory)
-            next
+            skip
         }
         mirror: files.join(scratch, "path/{index}")
         if !files.is_dir(mirror) {
             files.create_dir_all(mirror) ?? panic("testkit PATH mirror {mirror}: {err}")
             loop entry in files.list_dir_or(directory, [files.DirEntry]{}) {
-                if hidden.contains(entry.name) -> next
+                if hidden.contains(entry.name) -> skip
                 files.symlink(entry.path, files.join(mirror, entry.name)) ?? panic("testkit PATH mirror link {entry.path}: {err}")
             }
         }
@@ -397,7 +397,7 @@ kit_exec_spawn: fn(spec: ProcessSpec, timeout: Duration) -> ProcessChild IOError
         child: spec.spawn() ?? {
             if !kit_exec_text_busy(err) || started.elapsed().ns >= timeout.ns -> return Err(err)
             time.sleep(time.duration_ms(5))
-            next
+            skip
         }
         return Ok(child)
     }
@@ -413,7 +413,7 @@ kit_exec_text_busy: fn(error: IOError) -> Bool {
 // wrote none.
 kit_exec_first_line: fn(errors: String) -> String {
     loop line in errors.lines() {
-        if line.trim() == "" -> next
+        if line.trim() == "" -> skip
         // copy: the trimmed line is returned past the loop's borrow of `errors`.
         first: line.trim().copy()
         if first.count_bytes() > 160 -> return kit_steps_byte_slice(first, 0, 160)
@@ -476,7 +476,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
                 if event.kind == "resize" {
                     session: child.terminal ?? {
                         if input_error == "" -> input_error = "terminal resize: no terminal session"
-                        next
+                        skip
                     }
                     session.resize(TerminalSize{cols: event.cols, rows: event.rows}) ?? {
                         if input_error == "" -> input_error = "terminal resize: {err}"
@@ -566,13 +566,13 @@ kit_exec_redact: fn(text: String, overlay: [KitEnvVar]) -> String {
     ^secrets: [Int]{}
     ^lengths: [Int]{}
     loop (index, variable) in overlay {
-        value: variable.value ?? next
+        value: variable.value ?? skip
         name: variable.name.to_ascii_lower()
         ^secret: false
         loop marker in ([String]{"secret", "token", "password", "passwd", "credential", "key"}) {
             if name.contains(marker) -> secret = true
         }
-        if !secret || value == "" -> next
+        if !secret || value == "" -> skip
         secrets.push(index)
         lengths.push(value.count_bytes())
         ^position: secrets.len() - 1
@@ -659,10 +659,10 @@ KIT_EXEC_RUNNING_TICKS: 10
 kit_exec_running_child: fn(pid: Int) -> Int? {
     threads: files.list_dir("/proc/{pid}/task") ?? return None
     loop thread in threads {
-        children: files.read(files.join(thread.path, "children")) ?? next
+        children: files.read(files.join(thread.path, "children")) ?? skip
         loop word in children.split(" ") {
-            candidate: Int.parse(word.trim()) ?? next
-            stat: files.read("/proc/{candidate}/stat") ?? next
+            candidate: Int.parse(word.trim()) ?? skip
+            stat: files.read("/proc/{candidate}/stat") ?? skip
             if kit_exec_stat_running(stat) -> return Val(candidate)
         }
     }
@@ -787,8 +787,8 @@ kit_exec_tree_bytes: fn(path: String) -> Int {
     entries: files.list_dir(path) ?? return 0
     ^total: 0
     loop entry in entries {
-        info: files.stat(entry.path) ?? next
-        if info.is_symlink -> next
+        info: files.stat(entry.path) ?? skip
+        if info.is_symlink -> skip
         total += if info.is_dir -> kit_exec_tree_bytes(entry.path) else -> info.size
     }
     total
@@ -803,10 +803,10 @@ kit_exec_memory_backed: fn(path: String) -> Bool {
     ^memory: false
     loop line in mounts.split("\n") {
         fields: line.split(" ").to_list()
-        if fields.len() < 3 -> next
+        if fields.len() < 3 -> skip
         point: fields[1]
         holds: point == "/" || path == point || path.starts_with("{point}/")
-        if !holds || point.count_bytes() <= best -> next
+        if !holds || point.count_bytes() <= best -> skip
         best = point.count_bytes()
         memory = fields[2] == "tmpfs" || fields[2] == "ramfs"
     }
@@ -823,15 +823,15 @@ kit_exec_tree_resident: fn(pid: Int, tree: Bool, pids: ^[Int]) -> Int Never! {
     loop at < queue.len() {
         current: queue[at]
         at += 1
-        status: files.read("/proc/{current}/status") ?? next
+        status: files.read("/proc/{current}/status") ?? skip
         used += kit_exec_resident_bytes(status)
         pids.push(current)
-        if !tree -> next
-        threads: files.list_dir("/proc/{current}/task") ?? next
+        if !tree -> skip
+        threads: files.list_dir("/proc/{current}/task") ?? skip
         loop thread in threads {
-            children: files.read(files.join(thread.path, "children")) ?? next
+            children: files.read(files.join(thread.path, "children")) ?? skip
             loop word in children.split(" ") {
-                child: Int.parse(word.trim()) ?? next
+                child: Int.parse(word.trim()) ?? skip
                 queue.push(child)
             }
         }
@@ -844,7 +844,7 @@ kit_exec_resident_bytes: fn(status: String) -> Int { kit_exec_kib_field(status, 
 // The byte value of a `/proc` "<field> <n> kB" row, or 0 when the row is absent.
 kit_exec_kib_field: fn(text: String, field: String) -> Int {
     loop line in text.split("\n") {
-        if !line.starts_with(field) -> next
+        if !line.starts_with(field) -> skip
         loop value in line.slice(field.len(), line.len()).trim().split(" ") {
             if value.len() > 0 -> return (Int.parse(value) ?? 0) * 1024
         }
@@ -863,7 +863,7 @@ kit_exec_available_memory: fn() -> Int {
     membership: files.read("/proc/self/cgroup") ?? return available
     ^prefix: ""
     loop part in kit_exec_cgroup_path(membership).split("/") {
-        if part == "" -> next
+        if part == "" -> skip
         prefix = "{prefix}/{part}"
         dir: "/sys/fs/cgroup{prefix}"
         current: kit_exec_cgroup_value(files.read("{dir}/memory.current") ?? "")
@@ -973,12 +973,12 @@ kit_exec_stop_strays: fn(scratch: String) {
     own: process.current_pid()
     entries: files.list_dir("/proc") ?? return
     loop entry in entries {
-        pid: Int.parse(files.basename(entry.path)) ?? next
-        if pid == own -> next
+        pid: Int.parse(files.basename(entry.path)) ?? skip
+        if pid == own -> skip
         executable: files.read_link("/proc/{pid}/exe") ?? ""
         directory: files.read_link("/proc/{pid}/cwd") ?? ""
         if !executable.starts_with(inside) && !directory.starts_with(inside) && directory != root {
-            next
+            skip
         }
         #Unsafe("the testkit stops a process its own case left running in the case scratch") {
             sys.kill(pid, 9).drop("a stray may exit before its signal")

@@ -227,38 +227,38 @@ ir_range_wanted: fn(m: IRModule, f: IRFunction) -> Bool Never! {
         if op == .Drop || op == .Copy {
             a: f.a[at]
             if a >= 0 && m.types[f.slot_type[a]].kind == .Int -> return true
-            next
+            skip
         }
         if op == .Add || op == .Sub || op == .Mul {
             if f.c[at] != IR_OVERFLOW_WRAP && f.c[at] >= IR_OVERFLOW_TRAP && f.a[at] >= 0 {
                 kind: m.types[f.slot_type[f.a[at]]].kind
                 if kind == .Int || kind == .Word -> return true
             }
-            next
+            skip
         }
         if op == .Div || op == .Rem || op == .FloorDiv || op == .Mod {
             if f.c[at] == IR_OVERFLOW_TRAP && f.a[at] >= 0 {
                 kind: m.types[f.slot_type[f.a[at]]].kind
                 if kind == .Int || kind == .Word -> return true
             }
-            next
+            skip
         }
         if op == .BitAnd || op == .BitOr || op == .BitXor {
             if f.c[at] != IR_OVERFLOW_WRAP && f.a[at] >= 0 && m.types[f.slot_type[f.a[at]]].kind == .Int {
                 return true
             }
-            next
+            skip
         }
         if op == .Shl || op == .Shr {
             if f.c[at] == IR_OVERFLOW_TRAP && f.a[at] >= 0 && m.types[f.slot_type[f.a[at]]].kind == .Word {
                 return true
             }
-            next
+            skip
         }
         if ir_range_is_compare(op) && f.dst[at] >= 0 && f.a[at] >= 0 {
             kind: m.types[f.slot_type[f.a[at]]].kind
             if kind == .Int || kind == .Word -> return true
-            next
+            skip
         }
         if op == .CallRuntime && f.dst[at] >= 0 {
             id: f.a[at]
@@ -385,11 +385,11 @@ ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int Never! {
     loop changed && round < IR_RANGE_ROUNDS {
         changed = false
         loop value in 0..<count {
-            if !stale[value] || !r.ranged[value] || s.repl[value] != value -> next
+            if !stale[value] || !r.ranged[value] || s.repl[value] != value -> skip
             stale[value] = false
             got: ir_range_eval(f, s, r, value)
             ir_range_found_set(^found, value, got)
-            if !got.known -> next
+            if !got.known -> skip
             if !r.known[value] {
                 r.known[value] = true
                 r.lo[value] = got.lo
@@ -397,13 +397,13 @@ ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int Never! {
                 r.inline[value] = got.inline
                 changed = true
                 ir_range_changed(r, readers, ^stale, value, got)
-                next
+                skip
             }
             // The union: inline when both sides are.
             mark: ir_range_inline(ir_range_so_far(r, value)) && ir_range_inline(got)
             ^lo: if got.lo < r.lo[value] -> got.lo else -> r.lo[value]
             ^hi: if got.hi > r.hi[value] -> got.hi else -> r.hi[value]
-            if lo == r.lo[value] && hi == r.hi[value] && mark == r.inline[value] -> next
+            if lo == r.lo[value] && hi == r.hi[value] && mark == r.inline[value] -> skip
             if s.val_kind[value] == .Phi && round >= IR_RANGE_WIDEN {
                 if lo < r.lo[value] -> lo = IR_RANGE_LOW
                 if hi > r.hi[value] -> hi = IR_RANGE_HIGH
@@ -445,12 +445,12 @@ ir_range_readers: fn(f: IRFunction, s: IRSsa, r: IRRanges, count: Int) -> IRRang
     ^from: [Int]{}
     ^to: [Int]{}
     loop value in 0..<count {
-        if s.val_kind[value] != .Def -> next
+        if s.val_kind[value] != .Def -> skip
         at: s.val_at[value]
-        if !ir_range_is_compare(f.op[at]) || s.use_a[at] < 0 || s.use_b[at] < 0 -> next
+        if !ir_range_is_compare(f.op[at]) || s.use_a[at] < 0 || s.use_b[at] < 0 -> skip
         left: ir_ssa_find(s, s.use_a[at])
         right: ir_ssa_find(s, s.use_b[at])
-        if left == right -> next
+        if left == right -> skip
         from.push(left)
         to.push(right)
         from.push(right)
@@ -460,7 +460,7 @@ ir_range_readers: fn(f: IRFunction, s: IRSsa, r: IRRanges, count: Int) -> IRRang
     from.clear()
     to.clear()
     loop value in 0..<count {
-        if !r.ranged[value] || ir_ssa_find(s, value) != value -> next
+        if !r.ranged[value] || ir_ssa_find(s, value) != value -> skip
         if s.val_kind[value] == {
             .Phi -> {
                 phi: s.val_at[value]
@@ -545,18 +545,18 @@ ir_range_found_set: fn(found: ^IRRangeFound, value: Int, got: IRRange) Never! {
 ir_range_descend: fn(f: IRFunction, s: IRSsa, r: ^IRRanges, count: Int, readers: IRRangeReaders, found: ^IRRangeFound, stale: ^[Bool]) Never! {
     loop _ in 0..<IR_RANGE_NARROW {
         loop value in 0..<count {
-            if !r.ranged[value] || !r.known[value] || ir_ssa_find(s, value) != value -> next
+            if !r.ranged[value] || !r.known[value] || ir_ssa_find(s, value) != value -> skip
             if stale[value] {
                 stale[value] = false
                 ir_range_found_set(^found, value, ir_range_eval(f, s, r, value))
             }
-            if !found.known[value] || found.lo[value] > found.hi[value] -> next
+            if !found.known[value] || found.lo[value] > found.hi[value] -> skip
             got: IRRange{known: true, lo: found.lo[value], hi: found.hi[value], inline: found.inline[value]}
             // The intersection: inline when either side is.
             mark: ir_range_inline(ir_range_so_far(r, value)) || ir_range_inline(got)
             lo: if got.lo > r.lo[value] -> got.lo else -> r.lo[value]
             hi: if got.hi < r.hi[value] -> got.hi else -> r.hi[value]
-            if lo == r.lo[value] && hi == r.hi[value] && mark == r.inline[value] -> next
+            if lo == r.lo[value] && hi == r.hi[value] && mark == r.inline[value] -> skip
             r.lo[value] = lo
             r.hi[value] = hi
             r.inline[value] = mark
@@ -579,21 +579,21 @@ ir_range_descend: fn(f: IRFunction, s: IRSsa, r: ^IRRanges, count: Int, readers:
 ir_range_counted: fn(f: IRFunction, s: IRSsa, r: ^IRRanges) -> Bool Never! {
     ^found: false
     loop value in 0..<r.ranged.len() {
-        if !ir_range_counted_phi(s, r, value) || ir_range_bounded(ir_range_so_far(r, value)) -> next
+        if !ir_range_counted_phi(s, r, value) || ir_range_bounded(ir_range_so_far(r, value)) -> skip
         phi: s.val_at[value]
         join: s.phi_join[phi]
-        if s.join_edges[join].len() != 2 -> next
+        if s.join_edges[join].len() != 2 -> skip
         loop back in 0..<2 {
             d: ir_range_accum_delta(f, s, r, join, value, ir_ssa_phi_arg(s, phi, back), 0)
-            if !d.known || !ir_range_bounded(d) || (d.lo == 0 && d.hi == 0) -> next
+            if !d.known || !ir_range_bounded(d) || (d.lo == 0 && d.hi == 0) -> skip
             entry: 1 - back
             start: ir_range_at(f, s, r, ir_ssa_phi_arg(s, phi, entry), s.edge_block[s.join_edges[join][entry]])
-            if !start.known || !ir_range_bounded(start) -> next
+            if !start.known || !ir_range_bounded(start) -> skip
             passes: ir_range_passes(f, s, r, join, back)
-            if passes < 0 || passes >= IR_RANGE_HIGH -> next
+            if passes < 0 || passes >= IR_RANGE_HIGH -> skip
             step_lo: if d.lo < 0 -> ir_range_mul(passes, d.lo) else -> 0
             step_hi: if d.hi > 0 -> ir_range_mul(passes, d.hi) else -> 0
-            if step_lo <= IR_RANGE_LOW || step_hi >= IR_RANGE_HIGH -> next
+            if step_lo <= IR_RANGE_LOW || step_hi >= IR_RANGE_HIGH -> skip
             lo: ir_range_add(start.lo, step_lo)
             hi: ir_range_add(start.hi, step_hi)
             if lo > r.lo[value] -> r.lo[value] = lo
@@ -619,13 +619,13 @@ ir_range_passes: fn(f: IRFunction, s: IRSsa, r: IRRanges, join: Int, back: Int) 
     entry: 1 - back
     loop value in 0..<r.ranged.len() {
         if !ir_range_counted_phi(s, r, value) || s.phi_join[s.val_at[value]] != join || !ir_range_bounded(ir_range_so_far(r, value)) {
-            next
+            skip
         }
         phi: s.val_at[value]
         c: ir_range_counter_step(f, s, r, value, ir_ssa_phi_arg(s, phi, back))
-        if !c.known || !ir_range_has_lo(c) || !ir_range_has_hi(c) -> next
+        if !c.known || !ir_range_has_lo(c) || !ir_range_has_hi(c) -> skip
         start: ir_range_at(f, s, r, ir_ssa_phi_arg(s, phi, entry), s.edge_block[s.join_edges[join][entry]])
-        if !start.known || !ir_range_bounded(start) -> next
+        if !start.known || !ir_range_bounded(start) -> skip
         ^passes: -1
         if c.lo >= 1 {
             passes = if {
@@ -646,7 +646,7 @@ ir_range_passes: fn(f: IRFunction, s: IRSsa, r: IRRanges, join: Int, back: Int) 
                 }
             }
         }
-        if passes < 0 -> next
+        if passes < 0 -> skip
         if best < 0 || passes < best -> best = passes
     }
     best
@@ -761,7 +761,7 @@ ir_range_held: fn(f: IRFunction, s: IRSsa, r: IRRanges, value_in: Int) -> Int Ne
 // numbered after their immediate dominators).
 ir_range_conditions: fn(f: IRFunction, s: IRSsa, r: ^IRRanges) Never! {
     loop at in 0..<f.op.len() {
-        if s.block[at] < 0 || at + 1 >= f.op.len() -> next
+        if s.block[at] < 0 || at + 1 >= f.op.len() -> skip
         op: f.op[at]
         if op == .If && s.use_a[at] >= 0 {
             ir_range_decide(f, s, ^r, at + 1, s.use_a[at], true)
@@ -799,7 +799,7 @@ ir_range_decide: fn(f: IRFunction, s: IRSsa, r: ^IRRanges, at: Int, cond: Int, h
         op: f.op[def]
         if op == .Not && s.use_a[def] >= 0 {
             test = ir_ssa_find(s, s.use_a[def])
-            next
+            skip
         }
         if op == .IntBig && s.use_a[def] >= 0 -> r.tested[ir_ssa_find(s, s.use_a[def])] = true
         if ir_range_is_compare(op) && s.use_a[def] >= 0 && s.use_b[def] >= 0 {
@@ -1168,10 +1168,10 @@ ir_range_phi: fn(f: IRFunction, s: IRSsa, r: IRRanges, phi: Int) -> IRRange Neve
         arg: ir_ssa_phi_arg(s, phi, k)
         if !ir_range_has(s, r, arg) -> return ir_range_top()
         got: ir_range_at(f, s, r, arg, s.edge_block[edge])
-        if !got.known -> next
+        if !got.known -> skip
         if !out.known {
             out = got
-            next
+            skip
         }
         mark: ir_range_inline(out) && ir_range_inline(got)
         if got.lo < out.lo -> out.lo = got.lo
@@ -1247,14 +1247,14 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
     ^loads: [Int]{}
     loop at in 0..<f.op.len() {
         block: s.block[at]
-        if block < 0 -> next
+        if block < 0 -> skip
         op: f.op[at]
         if op == .Drop && ir_range_has(s, r, s.use_a[at]) && r.exact[ir_ssa_find(s, s.use_a[at])] && ir_range_inline(ir_range_at(f, s, r, s.use_a[at], block)) {
             f.op[at] = .Nop
             f.a[at] = -1
             s.use_a[at] = -1
             rewritten += 1
-            next
+            skip
         }
         if op == .IntBig && f.dst[at] >= 0 && ir_range_has(s, r, s.use_a[at]) && r.exact[ir_ssa_find(s, s.use_a[at])] && ir_range_within(ir_range_at(f, s, r, s.use_a[at], block), f.b[at]) {
             f.op[at] = .Const
@@ -1262,24 +1262,24 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
             f.b[at] = -1
             s.use_a[at] = -1
             rewritten += 1
-            next
+            skip
         }
         if op == .Copy && ir_range_has(s, r, s.use_a[at]) && r.exact[ir_ssa_find(s, s.use_a[at])] && f.dst[at] >= 0 && f.slot_type[f.dst[at]] == f.slot_type[f.a[at]] && ir_range_inline(ir_range_at(f, s, r, s.use_a[at], block)) {
             f.op[at] = .Move
             rewritten += 1
-            next
+            skip
         }
         if (op == .Add || op == .Sub || op == .Mul) && f.c[at] != IR_OVERFLOW_WRAP && f.c[at] >= IR_OVERFLOW_TRAP && ir_range_has(s, r, s.use_a[at]) && ir_range_has(s, r, s.use_b[at]) {
             left: ir_ssa_find(s, s.use_a[at])
             right: ir_ssa_find(s, s.use_b[at])
-            if r.exact[left] != r.exact[right] -> next
+            if r.exact[left] != r.exact[right] -> skip
             a: ir_range_at(f, s, r, left, block)
             b: ir_range_at(f, s, r, right, block)
             if !r.exact[left] && ir_range_steps_inside(f, s, r, op, left, right, a, b, block) {
                 f.c[at] = IR_OVERFLOW_WRAP
                 rewritten += 1
                 ir_range_drop_point(^f, trap, at + 1)
-                next
+                skip
             }
             result: ir_range_binary(op, a, b)
             if !ir_range_inline(a) || !ir_range_inline(b) {
@@ -1288,25 +1288,25 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
                     f.c[at] = if ir_range_inline(a) -> IR_OVERFLOW_LEFT else -> IR_OVERFLOW_RIGHT
                     rewritten += 1
                 }
-                next
+                skip
             }
             if !ir_range_inline(result) && !ir_range_sum_inline(op, a, b) {
                 if r.exact[left] && f.c[at] != IR_OVERFLOW_OPERANDS {
                     f.c[at] = IR_OVERFLOW_OPERANDS
                     rewritten += 1
                 }
-                next
+                skip
             }
-            if !r.exact[left] && !ir_range_word_fits(r, left, a, b, result) -> next
+            if !r.exact[left] && !ir_range_word_fits(r, left, a, b, result) -> skip
             f.c[at] = IR_OVERFLOW_WRAP
             rewritten += 1
             ir_range_drop_point(^f, trap, at + 1)
-            next
+            skip
         }
         if (op == .Div || op == .Rem || op == .FloorDiv || op == .Mod) && f.c[at] == IR_OVERFLOW_TRAP && ir_range_has(s, r, s.use_a[at]) && ir_range_has(s, r, s.use_b[at]) {
             left: ir_ssa_find(s, s.use_a[at])
             right: ir_ssa_find(s, s.use_b[at])
-            if r.exact[left] != r.exact[right] -> next
+            if r.exact[left] != r.exact[right] -> skip
             a: ir_range_at(f, s, r, left, block)
             b: ir_range_at(f, s, r, right, block)
             // A nonnegative dividend's floored quotient and remainder by a
@@ -1321,35 +1321,35 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
             // An Int by a positive divisor: nothing stops, and the result is
             // no larger than the dividend. (A word division keeps its
             // divisor checks: X64Select skips them for an Int only.)
-            if !r.exact[left] || !ir_range_inline(a) || !ir_range_inline(b) || b.lo <= 0 -> next
+            if !r.exact[left] || !ir_range_inline(a) || !ir_range_inline(b) || b.lo <= 0 -> skip
             nonneg: a.known && a.lo >= 0 && (f.op[at] == .Div || f.op[at] == .Rem)
             f.c[at] = if nonneg -> IR_OVERFLOW_NONNEG else -> IR_OVERFLOW_WRAP
             rewritten += 1
             ir_range_drop_point(^f, trap, at + 1)
-            next
+            skip
         }
         if (op == .BitAnd || op == .BitOr || op == .BitXor) && f.c[at] != IR_OVERFLOW_WRAP && ir_range_has(s, r, s.use_a[at]) && ir_range_has(s, r, s.use_b[at]) {
             left: ir_ssa_find(s, s.use_a[at])
             right: ir_ssa_find(s, s.use_b[at])
-            if !r.exact[left] || !r.exact[right] -> next
+            if !r.exact[left] || !r.exact[right] -> skip
             if !ir_range_inline(ir_range_at(f, s, r, left, block)) || !ir_range_inline(ir_range_at(f, s, r, right, block)) {
-                next
+                skip
             }
             f.c[at] = IR_OVERFLOW_WRAP
             rewritten += 1
-            next
+            skip
         }
         if (op == .Shl || op == .Shr) && f.c[at] == IR_OVERFLOW_TRAP && ir_range_has(s, r, s.use_b[at]) {
             shifted_row: f.slot_type[f.a[at]]
-            if m.types[shifted_row].kind != .Word -> next
+            if m.types[shifted_row].kind != .Word -> skip
             shifted_bits: m.types[shifted_row].bits
             width: if shifted_bits > 0 && shifted_bits < 64 -> shifted_bits else -> 64
             count: ir_range_at(f, s, r, ir_ssa_find(s, s.use_b[at]), block)
-            if !ir_range_inline(count) || count.lo < 0 || count.hi >= width -> next
+            if !ir_range_inline(count) || count.lo < 0 || count.hi >= width -> skip
             f.c[at] = IR_OVERFLOW_WRAP
             rewritten += 1
             ir_range_drop_point(^f, trap, at + 1)
-            next
+            skip
         }
         if ir_range_is_compare(op) && f.dst[at] >= 0 && ir_range_has(s, r, s.use_a[at]) && ir_range_has(s, r, s.use_b[at]) {
             left: ir_ssa_find(s, s.use_a[at])
@@ -1371,19 +1371,19 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
                 s.use_a[at] = -1
                 s.use_b[at] = -1
                 rewritten += 1
-                next
+                skip
             }
             if ranged && r.exact[left] && r.exact[right] && f.c[at] != IR_OVERFLOW_WRAP {
                 f.c[at] = IR_OVERFLOW_WRAP
                 rewritten += 1
             }
-            next
+            skip
         }
         if op == .CallRuntime && f.dst[at] >= 0 && ((f.c[at] == 1 && (f.a[at] == to_i64 || f.a[at] == clone)) || (f.c[at] == 4 && f.a[at] == native)) {
             used: s.use_args[f.b[at]]
             native_call: f.c[at] == 4
             if !ir_range_has(s, r, used) || !r.exact[ir_ssa_find(s, used)] || !ir_range_inline(ir_range_at(f, s, r, used, block)) {
-                next
+                skip
             }
             f.op[at] = .Move
             f.a[at] = f.args[f.b[at]]
@@ -1393,14 +1393,14 @@ ir_range_rewrite: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, r: IRRanges) -> Int
             rewritten += 1
             // A native index call that is gone delivers no stop either.
             if native_call -> ir_range_drop_point(^f, poll, at + 1)
-            next
+            skip
         }
         if op == .CallRuntime && f.a[at] == fixed && f.c[at] == 5 && f.dst[at] >= 0 {
             used: s.use_args[f.b[at]]
-            if !ir_range_has(s, r, used) || !r.exact[ir_ssa_find(s, used)] -> next
+            if !ir_range_has(s, r, used) || !r.exact[ir_ssa_find(s, used)] -> skip
             a: ir_range_at(f, s, r, used, block)
             bounds: ir_range_fixed_kind(f, s, s.use_args[f.b[at] + 1])
-            if !ir_range_inline(a) || !bounds.known || a.lo < bounds.lo || a.hi > bounds.hi -> next
+            if !ir_range_inline(a) || !bounds.known || a.lo < bounds.lo || a.hi > bounds.hi -> skip
             f.op[at] = .Move
             f.a[at] = f.args[f.b[at]]
             f.b[at] = -1
@@ -1509,13 +1509,13 @@ ir_range_loads: fn(m: IRModule, f: IRFunction, s: IRSsa) -> [Int] Never! {
     ^firsts: [Int]{}
     loop at in 0..<f.op.len() {
         if f.op[at] != .Load || s.block[at] < 0 || s.def[at] < 0 || s.use_a[at] < 0 || f.dst[at] < 0 {
-            next
+            skip
         }
         base: ir_ssa_find(s, s.use_a[at])
-        if m.types[f.slot_type[f.dst[at]]].size != 8 -> next
+        if m.types[f.slot_type[f.dst[at]]].size != 8 -> skip
         if !open[base] {
             loads[s.def[at]] = ir_range_stored(m, f, s, at)
-            next
+            skip
         }
         ^written: false
         loop k in 0..<stored_bases.len() {
@@ -1523,7 +1523,7 @@ ir_range_loads: fn(m: IRModule, f: IRFunction, s: IRSsa) -> [Int] Never! {
                 written = true
             }
         }
-        if written -> next
+        if written -> skip
         value: s.def[at]
         ^first: value
         loop k in 0..<bases.len() {
@@ -1603,7 +1603,7 @@ ir_range_root: fn(f: IRFunction, s: IRSsa, r: IRRanges, loads: [Int], to_i64: In
             if first < 0 || first == value || !r.ranged[first] || r.unsigned[first] -> return value
             value = first
             steps += 1
-            next
+            skip
         }
         if (op == .Copy || op == .Move) && s.use_a[at] >= 0 {
             from = ir_ssa_find(s, s.use_a[at])
@@ -1699,11 +1699,11 @@ ir_range_covers: fn(f: IRFunction, s: IRSsa, r: IRRanges, loads: [Int], to_i64: 
     loop k in 0..<s.join_edges[join].len() {
         arg: ir_ssa_phi_arg(s, phi, k)
         if !ir_range_has(s, r, arg) -> return false
-        if ir_range_root(f, s, r, loads, to_i64, arg) == y -> next
+        if ir_range_root(f, s, r, loads, to_i64, arg) == y -> skip
         edge: s.join_edges[join][k]
         got: ir_range_at(f, s, r, arg, s.edge_block[edge])
         // An edge nothing reaches (ir_range_phi leaves it out too).
-        if !got.known -> next
+        if !got.known -> skip
         top: ir_range_edge_top(f, s, r, loads, to_i64, y, edge)
         if !ir_range_has_lo(got) || top > IR_RANGE_HIGH || got.lo < top -> return false
     }

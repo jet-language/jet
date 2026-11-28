@@ -37,19 +37,19 @@ jet_cli_session_strip_listen_flags: fn(raw: [String]) -> [String] Never! {
     loop word in raw {
         if skip_next {
             skip_next = false
-            next
+            skip
         }
         if !after_sep && word == "--" {
             after_sep = true
             out.push("{word}")
-            next
+            skip
         }
         if !after_sep {
             if word == "--listen" || word == "--session" {
                 skip_next = true
-                next
+                skip
             }
-            if word.starts_with("--listen=") || word.starts_with("--session=") -> next
+            if word.starts_with("--listen=") || word.starts_with("--session=") -> skip
         }
         out.push("{word}")
     }
@@ -63,7 +63,7 @@ jet_cli_session_split_passthrough: fn(base_argv: [String], cmd_words: ^[String],
     loop word in base_argv {
         if !after && word == "--" {
             after = true
-            next
+            skip
         }
         if after -> prog_args.push("{word}") else -> cmd_words.push("{word}")
     }
@@ -96,13 +96,13 @@ jet_cli_session_exec_argv: fn(state: ^JetSessionListenState, req_id: Int, seq: ^
 jet_cli_session_emit_status_reports: fn(json_output: String) -> Bool {
     ^emitted: false
     loop raw_line in json_output.split("\n") {
-        if raw_line.trim() == "" -> next
-        obj: jet_cli_session_parse_object(raw_line) ?? next
+        if raw_line.trim() == "" -> skip
+        obj: jet_cli_session_parse_object(raw_line) ?? skip
         schema: compiler_service_text(obj, "schema") ?? ""
         if schema == JET_CLI_REPORT_SCHEMA {
             ^_: jet_cli_session_send_line(1, compiler_service_render(obj))
             emitted = true
-            next
+            skip
         }
         if compiler_service_array(obj, "reports") == .Val(reports) {
             loop item in reports {
@@ -148,7 +148,7 @@ jet_cli_session_build_words: fn(cmd_words: [String], with_json: Bool) -> [String
     loop i in 1..<cmd_words.len() {
         word: cmd_words[i]
         // Drop run/dev-only flags when compiling a binary for `run`/`dev`.
-        if word == "--watch" || word.starts_with("--watch=") -> next
+        if word == "--watch" || word.starts_with("--watch=") -> skip
         out.push("{word}")
     }
     out
@@ -200,7 +200,7 @@ jet_cli_session_strip_status_lines: fn(text: String) -> String Never! {
         if raw_line.trim().starts_with("{{") {
             if jet_cli_session_parse_object(raw_line) == .Val(obj) {
                 schema: compiler_service_text(obj, "schema") ?? ""
-                if schema == JET_CLI_REPORT_SCHEMA || schema == "jet.status/v1" -> next
+                if schema == JET_CLI_REPORT_SCHEMA || schema == "jet.status/v1" -> skip
             }
         }
         kept.push("{raw_line}")
@@ -371,14 +371,14 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
             .TooLong(bytes) -> {
                 report: jet_cli_session_report_line("E2104", "session message exceeds the {JET_SESSION_MAX_LINE_BYTES}-byte line limit ({bytes} bytes)", jet_cli_why("E2104"), "keep each jet.session.v1 message at or under 1 MiB")
                 if !jet_cli_session_send_line(1, report) -> break
-                next
+                skip
             }
             .Line(text) -> {
-                if text.trim() == "" -> next
+                if text.trim() == "" -> skip
                 obj: jet_cli_session_parse_object(text) ?? {
                     report: jet_cli_session_report_line("E2104", "malformed jet.session.v1 JSON message", jet_cli_why("E2104"), "send one valid JSON object per line")
                     if !jet_cli_session_send_line(1, report) -> break
-                    next
+                    skip
                 }
                 kind: compiler_service_text(obj, "kind") ?? ""
                 op: compiler_service_text(obj, "op") ?? kind
@@ -393,11 +393,11 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
                         ^_: jet_cli_session_send_line(1, report)
                         reply: jet_cli_session_hello_line(state.toolchain, state.verb, false, false, "toolchain_mismatch", state.session_id, cli_sys.getpid(), state.owner_pid, req_id_opt)
                         if !jet_cli_session_send_line(1, reply) -> break
-                        next
+                        skip
                     }
                     reply: jet_cli_session_hello_line(state.toolchain, state.verb, state.attached, true, "", state.session_id, cli_sys.getpid(), state.owner_pid, req_id_opt)
                     if !jet_cli_session_send_line(1, reply) -> break
-                    next
+                    skip
                 }
 
                 if op == "exit" {
@@ -407,7 +407,7 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
 
                 if op == "cancel" {
                     if !jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "cancelled", 0)) -> break
-                    next
+                    skip
                 }
 
                 if op == "update" || op == "check" || op == "build" || op == "test" || op == "run" || op == "dev.update" {
@@ -424,7 +424,7 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
                             ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "error", JET_DRIVER_EXIT_USAGE, "E2104", "unsupported session op"))
                         }
                     }
-                    next
+                    skip
                 }
 
                 report: jet_cli_session_report_line("E2104", "unknown jet.session.v1 operation `{op}`", jet_cli_why("E2104"), "send `hello`, `update`, `cancel`, `exit`, or a typed verb request")

@@ -1204,17 +1204,17 @@ priv datetime_dsl_tokens: fn(raw: String) -[]> [DSLToken] Never! {
             start: i
             loop i < n && (Int{bytes[i]}) >= 48 && (Int{bytes[i]}) <= 57 -> i += 1
             tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 8})
-            next
+            skip
         }
         if b == 84 || b == 116 || b == 90 || b == 122 {
             tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 0})
             i += 1
-            next
+            skip
         }
         if b == 45 || b == 58 || b == 46 || b == 43 {
             tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
             i += 1
-            next
+            skip
         }
         i += 1
     }
@@ -1357,8 +1357,8 @@ Zone: struct {
         ^soonest: Int?{None}
         loop y in year..<(year + 2) {
             loop shift in civil_rule_shifts(rule, y) {
-                if shift.at <= utc_seconds -> next
-                if soonest == .Val(earliest) && earliest <= shift.at -> next
+                if shift.at <= utc_seconds -> skip
+                if soonest == .Val(earliest) && earliest <= shift.at -> skip
                 soonest = Val(shift.at)
             }
         }
@@ -1371,8 +1371,8 @@ Zone: struct {
             ^latest: Int?{None}
             loop y in (year - 1)..<(year + 1) {
                 loop shift in civil_rule_shifts(rule, y) {
-                    if shift.at >= utc_seconds || !civil_rule_holds(self, shift.at - 1) -> next
-                    if latest == .Val(found) && found >= shift.at -> next
+                    if shift.at >= utc_seconds || !civil_rule_holds(self, shift.at - 1) -> skip
+                    if latest == .Val(found) && found >= shift.at -> skip
                     latest = Val(shift.at)
                 }
             }
@@ -2514,10 +2514,10 @@ civil_local_utc: fn(value: Zone, date: LocalDate, t: LocalTime, disambiguation: 
         if rule.saving == .Val(saving) -> candidates.push(saving.info)
     }
     loop info in candidates {
-        if offsets.contains(info.offset) -> next
+        if offsets.contains(info.offset) -> skip
         offsets.push(info.offset)
         candidate: saturating_sub_ns(local, info.offset)
-        if !civil_local_matches(value, date, t, info.offset, candidate) -> next
+        if !civil_local_matches(value, date, t, info.offset, candidate) -> skip
         if first == .Val(minimum) {
             if candidate < minimum -> first = Val(candidate)
         } else { first = Val(candidate) }
@@ -2723,7 +2723,7 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
                 return Err(TextError{message: "Jet.InvalidTimeFormat: unterminated format literal"})
             }
             tokens.push(TimeFormatToken.RawBytes(lit))
-            next
+            skip
         }
         if byte == (U8{37}) {
             if i + 1 >= raw.len() {
@@ -2741,7 +2741,7 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
                     if civil_format_spec_lookup(ch) == .Val(spec) && spec.allows_no_pad {
                         tokens.push(TimeFormatToken.Directive{code: ch, no_pad: true, raw: "%-{ch}"})
                         i += 3
-                        next
+                        skip
                     }
                     if strict {
                         return Err(TextError{message: "Jet.InvalidTimeFormat: unsupported format token `%-{ch}`"})
@@ -2751,14 +2751,14 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
                 }
                 tokens.push(TimeFormatToken.RawBytes([U8]{raw[i], next_b}))
                 i += 2
-                next
+                skip
             }
             // Colon offset directive: `%:z`.
             if next_b == (U8{58}) {
                 if i + 2 < raw.len() && raw[i + 2] == (U8{122}) {
                     tokens.push(TimeFormatToken.Directive{code: ":z", no_pad: false, raw: "%:z"})
                     i += 3
-                    next
+                    skip
                 }
                 if strict {
                     bad: if i + 2 < raw.len() -> civil_byte_character(raw[i + 2]) else -> ""
@@ -2766,14 +2766,14 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
                 }
                 tokens.push(TimeFormatToken.RawBytes([U8]{raw[i], next_b}))
                 i += 2
-                next
+                skip
             }
             if next_b < (U8{128}) {
                 ch: civil_byte_character(next_b)
                 if civil_format_spec_lookup(ch) != None {
                     tokens.push(TimeFormatToken.Directive{code: ch, no_pad: false, raw: "%{ch}"})
                     i += 2
-                    next
+                    skip
                 }
                 if strict {
                     return Err(TextError{message: "Jet.InvalidTimeFormat: unsupported format token `%{ch}`"})
@@ -2784,7 +2784,7 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
             // Preserve the exact UTF-8 byte sequence of an unknown directive in lenient mode.
             tokens.push(TimeFormatToken.RawBytes([U8]{raw[i], next_b}))
             i += 2
-            next
+            skip
         }
         start: i
         loop i < raw.len() && raw[i] != (U8{37}) && (!allow_quotes || raw[i] != (U8{39})) -> i += 1
@@ -3035,7 +3035,7 @@ priv civil_parse_fields: fn(text: String, pattern: String, allow_date: Bool, all
                 spec: civil_format_spec_lookup(code) ?? return Err(TimeError{reason: "unsupported format token `{raw_token}`"})
                 if spec.part == .Literal {
                     ^_: civil_parse_match_bytes(raw, ^pos, [U8]{U8{37}})?
-                    next
+                    skip
                 }
                 if (spec.part == .Date || spec.part == .DateTime) && !allow_date {
                     return Err(TimeError{reason: "format token `{raw_token}` requires a date"})

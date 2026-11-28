@@ -252,7 +252,7 @@ jet_driver_reach_marker_line: fn(lexed: Lexed, code: Int, to: Int) -> Bool Never
         kind: lexed.tokens[at].kind
         if kind == TOKEN_SEMI || jet_driver_reach_trivia(kind) {
             at += 1
-            next
+            skip
         }
         if (kind != TOKEN_HASH && kind != TOKEN_AT) || at + 1 >= to || lexed.tokens[at + 1].kind != TOKEN_IDENT {
             return false
@@ -305,7 +305,7 @@ jet_driver_reach_hold: fn(lexed: ^Lexed, cutover_module: String, owned_members: 
     loop index in 0..<lexed.tokens.len() {
         kind: lexed.tokens[index].kind
         if kind == TOKEN_FENCE_OPEN || kind == TOKEN_FENCE_CLOSE -> return held
-        if jet_driver_reach_trivia(kind) -> next
+        if jet_driver_reach_trivia(kind) -> skip
         if kind == TOKEN_IDENT && (hash_ahead || (marker_list && depth == 1 && (previous == TOKEN_LBRACKET || previous == TOKEN_COMMA || previous == TOKEN_BANG))) && file_rules.contains(name_index(lexed.tokens[index].decoded)) {
             return held
         }
@@ -363,7 +363,7 @@ jet_driver_reach_hold: fn(lexed: ^Lexed, cutover_module: String, owned_members: 
         private: code + 1 < to && lexed.tokens[code].kind == TOKEN_KW_PRIV && lexed.tokens[code + 1].kind == TOKEN_IDENT
         if private -> code += 1
         if follows_marker || code + 3 >= to || lexed.tokens[code].kind != TOKEN_IDENT || lexed.tokens[code + 1].kind != TOKEN_COLON {
-            next
+            skip
         }
         ^last: to - 1
         loop last > code && (lexed.tokens[last].kind == TOKEN_SEMI || jet_driver_reach_trivia(lexed.tokens[last].kind)) {
@@ -380,13 +380,13 @@ jet_driver_reach_hold: fn(lexed: ^Lexed, cutover_module: String, owned_members: 
             constant -> !jet_driver_core_route(routes, name)
             else -> false
         }
-        if !dropped && !holds -> next
+        if !dropped && !holds -> skip
         span: Span{start: lexed.tokens[from].span.start, end: lexed.tokens[last].span.end}
         loop index in cursor..<from -> out.push(lexed.tokens[index])
         cursor = to
         if dropped {
             held.dropped.push(span)
-            next
+            skip
         }
         colon: lexed.tokens[code + 1].span.end
         head: Span{start: colon, end: colon}
@@ -631,8 +631,8 @@ jet_driver_reach_lazy_block: fn(block: TraitImplBlock) -> Bool Never! {
 // The rows of the lazy trait blocks of the type `type_name`, at `position`.
 jet_driver_reach_block_rows: fn(rows: ^JetDriverReachRows, position: Int, owner: Int, type_name: String, blocks: [TraitImplBlock]) Never! {
     loop block in blocks {
-        if !jet_driver_reach_lazy_block(block) -> next
-        span: block.span ?? next
+        if !jet_driver_reach_lazy_block(block) -> skip
+        span: block.span ?? skip
         jet_driver_reach_impl_row(^rows, position, owner, type_name, block.trait_name, span)
     }
 }
@@ -640,7 +640,7 @@ jet_driver_reach_block_rows: fn(rows: ^JetDriverReachRows, position: Int, owner:
 jet_driver_reach_method_rows: fn(rows: ^JetDriverReachRows, position: Int, owner: Int, methods: [Func]) Never! {
     loop method in methods {
         if !jet_driver_reach_lazy_func(method) || method.name.starts_with("__") || JET_DRIVER_MEMBER_ROUTES.contains(method.name) {
-            next
+            skip
         }
         jet_driver_reach_row(^rows, position, method.name, owner, method.name, false, method.span)
     }
@@ -680,27 +680,27 @@ jet_driver_reach_rows: fn(items: [Item], held: [JetDriverReachDeclaration], part
         if next_held < held.len() && held[next_held].position == position {
             jet_driver_reach_name_rows(^rows, held[next_held])
             next_held += 1
-            next
+            skip
         }
-        span: jet_driver_reach_lazy_span(item, part_members, routes) ?? next
+        span: jet_driver_reach_lazy_span(item, part_members, routes) ?? skip
         if item == .Func(value) {
             // An F32-width source is reached by its member's name.
             if jet_driver_core_f32_member(routes, value) == .Val(member) {
                 jet_driver_reach_row(^rows, position, "", -1, member, false, span)
-                next
+                skip
             }
             // A precise family member is reached by its type's name and its own.
             if jet_driver_core_family_owner(routes, value) == .Val(owner) {
                 jet_driver_reach_row(^rows, position, "", -1, owner, false, span)
                 jet_driver_reach_row(^rows, position, "", -1, value.name, false, span)
-                next
+                skip
             }
         }
         jet_driver_reach_name_rows(^rows, JetDriverReachDeclaration{position: position, name: jet_driver_reach_item_name(item), name_start: span.start, span: span, constant: item == .Const(_)})
     }
     ^types: [String:Bool]{}
     loop (position, item) in items {
-        span: jet_driver_reach_lazy_type(item) ?? next
+        span: jet_driver_reach_lazy_type(item) ?? skip
         if item == {
             .Struct(value) -> {
                 if routes.routed {
@@ -738,7 +738,7 @@ jet_driver_reach_rows: fn(items: [Item], held: [JetDriverReachDeclaration], part
             }
         } else if item == .Impl(value) {
             if value.markers.len() > 0 || value.is_generated_serde || value.os_target != None {
-                next
+                skip
             }
             if types.get(value.type_name) != None {
                 jet_driver_reach_row(^rows, position, "", -1, value.type_name, false, value.span)
@@ -785,7 +785,7 @@ jet_driver_core_routes: fn(module_name: String) -> JetDriverCoreRoutes Never! {
     if module_name == "" -> return routes
     prefix: "{module_name}."
     loop route in JET_DRIVER_SOURCE_ROUTES {
-        if !route.starts_with(prefix) -> next
+        if !route.starts_with(prefix) -> skip
         member: route.slice(prefix.len(), route.len())
         if !member.contains(".") -> routes.names[member] = true
     }
@@ -874,7 +874,7 @@ jet_driver_unit_spellings_tokens: fn(source: [U8], tokens: [Token], tables: Toke
     loop token in tokens {
         kind: token.kind
         if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT || kind == TOKEN_INT || kind == TOKEN_FLOAT {
-            next
+            skip
         }
         if (kind == TOKEN_STRING || kind == TOKEN_RAW_STRING) && token.literal >= 0 {
             loop part in tables.literals[token.literal].string_parts {
@@ -882,17 +882,17 @@ jet_driver_unit_spellings_tokens: fn(source: [U8], tokens: [Token], tables: Toke
                     jet_driver_unit_spellings_tokens(source, part.tokens, tables, ^spellings, ^local)
                 }
             }
-            next
+            skip
         }
         start: token.span.start
         end: if token.span.end < source.len() -> token.span.end else -> source.len()
-        if start >= end -> next
+        if start >= end -> skip
         first: source[start]
         if !sema_source_word_byte(first) {
             if kind == TOKEN_STRING || kind == TOKEN_RAW_STRING || kind == TOKEN_CHAR || end - start > 3 {
                 jet_driver_spell_span(source, start, end, ^spellings)
             }
-            next
+            skip
         }
         text: Int{token.text.id}
         ^whole: text > 0 && !(first >= (U8{48}) && first <= (U8{57}))
@@ -903,7 +903,7 @@ jet_driver_unit_spellings_tokens: fn(source: [U8], tokens: [Token], tables: Toke
         }
         if !whole {
             jet_driver_spell_span(source, start, end, ^spellings)
-            next
+            skip
         }
         loop local.len() <= text -> local.push(-1)
         if local[text] < 0 {
@@ -920,11 +920,11 @@ jet_driver_spell_span: fn(source: [U8], start: Int, end: Int, spellings: ^JetDri
     loop cursor < end {
         if !sema_source_word_byte(source[cursor]) {
             cursor += 1
-            next
+            skip
         }
         word_start: cursor
         loop cursor < end && sema_source_word_byte(source[cursor]) -> cursor += 1
-        if source[word_start] >= (U8{48}) && source[word_start] <= (U8{57}) -> next
+        if source[word_start] >= (U8{48}) && source[word_start] <= (U8{57}) -> skip
         word: Int{name_intern_bytes(^spellings.table, source, word_start, cursor).id}
         jet_driver_spell_push(source, word_start, cursor, word, ^spellings)
     }
@@ -1008,7 +1008,7 @@ jet_driver_unit_words: fn(input: ^^JetDriverSpellings, items: [Item], held: [Jet
     ^next_quiet: 0
     loop (index, start) in spellings.starts {
         loop next_quiet < hush.len() && quiet[hush[next_quiet]].end <= start -> next_quiet += 1
-        if next_quiet < hush.len() && quiet[hush[next_quiet]].start <= start -> next
+        if next_quiet < hush.len() && quiet[hush[next_quiet]].start <= start -> skip
         loop next_row < order.len() && rows.spans[order[next_row]].start <= start {
             row: order[next_row]
             loop depth > 0 && rows.spans[open[depth - 1]].end <= rows.spans[row].start -> depth -= 1
@@ -1021,12 +1021,12 @@ jet_driver_unit_words: fn(input: ^^JetDriverSpellings, items: [Item], held: [Jet
         if depth > 0 {
             row: open[depth - 1]
             loop seen.len() <= key -> seen.push(0)
-            if seen[key] == row + 1 -> next
+            if seen[key] == row + 1 -> skip
             seen[key] = row + 1
             spells[row].push(key)
         } else {
             loop rest_seen.len() <= key -> rest_seen.push(false)
-            if rest_seen[key] -> next
+            if rest_seen[key] -> skip
             rest_seen[key] = true
             rest.push(key)
         }
@@ -1233,7 +1233,7 @@ jet_driver_reach_admit: fn(reach: ^JetDriverReach, loaded: Int, module_name: Str
                 reach.by_name[trigger].push(index)
             }
             reach.stack.push(index)
-            next
+            skip
         }
         loop reach.by_name.len() <= name -> reach.by_name.push([Int]{})
         reach.by_name[name].push(index)
@@ -1305,7 +1305,7 @@ jet_driver_reach_open: fn(reach: ^JetDriverReach, module_name: String) {
     }
     reach.open_names.push(module_name.copy())
     loop unit in 0..<reach.units.len() {
-        if reach.units[unit].module_name != module_name || reach.units[unit].open -> next
+        if reach.units[unit].module_name != module_name || reach.units[unit].open -> skip
         reach.units[unit].open = true
         loop index in 0..<reach.items.len() {
             if reach.items[index].unit == unit -> reach.stack.push(index)
@@ -1324,7 +1324,7 @@ jet_driver_reach_open_typed_head: fn(reach: ^JetDriverReach, module_name: String
     _: name_intern(^reach.typed_head_opened, module_name)
     jet_driver_reach_open(^reach, module_name)
     loop unit in 0..<reach.units.len() {
-        if reach.units[unit].module_name != module_name -> next
+        if reach.units[unit].module_name != module_name -> skip
         loop index in 0..<reach.items.len() {
             if reach.items[index].unit == unit && reach.items[index].lazy_impl >= 0 && !reach.items[index].live {
                 reach.stack.push(index)
@@ -1467,7 +1467,7 @@ jet_driver_reach_items_reached: fn(reach: JetDriverReach) -> Int Never! {
 jet_driver_reach_core_bodies: fn(modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit]) -> Int Never! {
     ^count: 0
     loop module_row in modules {
-        if !jet_driver_unit_is_core(source_units[module_row.source_unit_index]) -> next
+        if !jet_driver_unit_is_core(source_units[module_row.source_unit_index]) -> skip
         loop item in module_row.program.items {
             if item == .Func(value) {
                 if value.body.len() > 0 -> count += 1
@@ -1586,18 +1586,18 @@ jet_driver_reach_impl_live: fn(reach: ^JetDriverReach, at: Int) -> Bool Never! {
 jet_driver_reach_drain: fn(reach: ^JetDriverReach) {
     loop reach.stack.len() > 0 {
         index: reach.stack.pop() ?? break
-        if reach.items[index].live -> next
+        if reach.items[index].live -> skip
         owner: reach.items[index].owner
         if owner >= 0 && !reach.items[owner].live {
             reach.items[index].wanted = true
-            next
+            skip
         }
         unit: reach.items[index].unit
         impl_at: reach.items[index].lazy_impl
         if impl_at >= 0 {
             checked_text_lazy: reach.impls[impl_at].row.trait_name == "DSL"
             opened: if checked_text_lazy -> name_find(reach.typed_head_opened, reach.units[unit].module_name) != None else -> reach.units[unit].open
-            if !opened && !jet_driver_reach_impl_live(^reach, impl_at) -> next
+            if !opened && !jet_driver_reach_impl_live(^reach, impl_at) -> skip
         }
         reach.items[index].live = true
         loop at in 0..<reach.items[index].spells.len() {
@@ -1640,7 +1640,7 @@ jet_driver_reach_reached_items: fn(reach: JetDriverReach, count: Int) -> [[Bool]
     ^reached: [[Bool]]{}
     loop _ in 0..<count -> reached.push([Bool]{})
     loop item in reach.items {
-        if !item.live -> next
+        if !item.live -> skip
         loaded: reach.units[item.unit].loaded
         loop reached[loaded].len() <= item.item -> reached[loaded].push(false)
         reached[loaded][item.item] = true
@@ -1675,26 +1675,26 @@ jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriv
         if row.ready != None {
             loop (index, declaration) in row.declarations {
                 if reach.enabled && !jet_driver_reach_has(reached[row.loaded], declaration.position) {
-                    next
+                    skip
                 }
                 ready_places.push(jet_driver_core_ready_place(row.ready, index, owner))
             }
-            next
+            skip
         }
         unit: source_units[modules[row.loaded].source_unit_index]
-        text: jet_driver_source_unit_text(request, unit) ?? next
+        text: jet_driver_source_unit_text(request, unit) ?? skip
         ^source: text.bytes()
         ^positions: [Int]{}
         ^cursor: 0
         loop declaration in row.declarations {
             if reach.enabled && !jet_driver_reach_has(reached[row.loaded], declaration.position) {
-                next
+                skip
             }
             jet_driver_blank_bytes(^source, cursor, declaration.span.start)
             cursor = declaration.span.end
             positions.push(declaration.position)
         }
-        if positions.len() == 0 -> next
+        if positions.len() == 0 -> skip
         jet_driver_blank_bytes(^source, cursor, source.len())
         sources.push(JetDriverReachSource{bytes: source, hold: None, loaded: row.loaded, positions: positions})
     }
@@ -1731,7 +1731,7 @@ jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriv
         }
         if jet_driver_has_errors(parsed.diagnostics) {
             failed = true
-            next
+            skip
         }
         positions: parse.positions
         if parsed.program.items.len() != positions.len() {
@@ -1914,7 +1914,7 @@ jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModu
     }
     ^any: false
     loop edge in reach.edges {
-        if edge.followed -> next
+        if edge.followed -> skip
         any = true
         loop dead[edge.unit].len() <= edge.alias -> dead[edge.unit].push(false)
         dead[edge.unit][edge.alias] = true
@@ -1923,7 +1923,7 @@ jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModu
         dead_imports[edge.unit].push(edge.scoped.declaration.span)
     }
     loop demand in reach.demands {
-        if demand.followed -> next
+        if demand.followed -> skip
         any = true
         if demand.dotted {
             loop waiting_dotted[demand.unit].len() <= demand.word {
@@ -1944,7 +1944,7 @@ jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModu
     ^local_gone: [[Bool]]{}
     loop _ in reach.units -> local_gone.push([Bool]{})
     loop index in 0..<reach.items.len() {
-        if reach.items[index].live -> next
+        if reach.items[index].live -> skip
         any = true
         jet_driver_reach_gone(reach, index, ^gone, ^global_gone, ^local_gone)
     }
@@ -1956,7 +1956,7 @@ jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModu
         grew = false
         loop index in 0..<reach.items.len() {
             unit: reach.items[index].unit
-            if reach.items[index].live || gone[index] -> next
+            if reach.items[index].live || gone[index] -> skip
             ^hit: false
             loop spell in reach.items[index].spells {
                 id: spell >> 2
@@ -1969,7 +1969,7 @@ jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModu
                 if jet_driver_reach_has(waiting_spelled[unit], id) -> hit = true
                 if hit -> break
             }
-            if !hit -> next
+            if !hit -> skip
             grew = true
             jet_driver_reach_gone(reach, index, ^gone, ^global_gone, ^local_gone)
         }
@@ -1986,7 +1986,7 @@ jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModu
         blocks.push([[String]]{})
     }
     loop index in 0..<reach.items.len() {
-        if !gone[index] -> next
+        if !gone[index] -> skip
         unit: reach.items[index].unit
         position: reach.items[index].item
         at: reach.items[index].lazy_impl
@@ -2023,7 +2023,7 @@ jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModu
                 modules[loaded].program.imports.push(declaration)
             }
         }
-        if drop[unit].len() == 0 && cut[unit].len() == 0 && blocks[unit].len() == 0 -> next
+        if drop[unit].len() == 0 && cut[unit].len() == 0 && blocks[unit].len() == 0 -> skip
         loop position in 0..<cut[unit].len() {
             if cut[unit][position].len() > 0 {
                 jet_driver_reach_cut(^modules[loaded].program.items, position, cut[unit][position])

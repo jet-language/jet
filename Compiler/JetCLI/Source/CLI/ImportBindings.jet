@@ -105,7 +105,7 @@ jet_cli_import_javascript_doc_types: fn(lines: [String], at: Int) -> JetCLIImpor
     loop index in cursor..<at {
         line: lines[index].trim()
         loop doc_tag in param_tags {
-            position: jet_cli_import_find_bytes(line.bytes(), doc_tag, false) ?? next
+            position: jet_cli_import_find_bytes(line.bytes(), doc_tag, false) ?? skip
             rest: jet_cli_import_byte_slice(line.bytes(), position + doc_tag.bytes().len(), line.bytes().len())
             if {
                 jet_cli_import_parse_javascript_param_doc(rest) == .Val(param) -> {
@@ -119,7 +119,7 @@ jet_cli_import_javascript_doc_types: fn(lines: [String], at: Int) -> JetCLIImpor
             break
         }
         loop doc_tag in return_tags {
-            position: jet_cli_import_find_bytes(line.bytes(), doc_tag, false) ?? next
+            position: jet_cli_import_find_bytes(line.bytes(), doc_tag, false) ?? skip
             rest: jet_cli_import_trimmed_slice(line.bytes(), position + doc_tag.bytes().len(), line.bytes().len())
             close: if rest.starts_with("{{") -> jet_cli_import_find_bytes(rest.bytes(), "}}", false) else -> None
             end: close ?? {
@@ -360,12 +360,12 @@ jet_cli_import_enterprise_unit_name: fn(language: String, raw: String, source: S
     loop raw_line in raw.lines() {
         line: raw_line.trim_start()
         if line.starts_with("//") || line.starts_with("/*") || line.starts_with("*") || !line.starts_with(keyword) {
-            next
+            skip
         }
         rest: jet_cli_import_byte_slice(line.bytes(), keyword.bytes().len(), line.bytes().len())
         bytes: rest.bytes()
         if bytes.is_empty() || !jet_cli_import_space_at(bytes, 0, jet_cli_import_utf8_width(bytes[0])) {
-            next
+            skip
         }
         raw_tail: jet_cli_import_trim_suffix(jet_cli_import_trim_suffix(rest.trim(), ";"), "{{")
         tail: raw_tail.trim()
@@ -410,9 +410,9 @@ jet_cli_import_first_ascii_identifier_part: fn(raw: String) -> String Never! {
 jet_cli_import_pascal_library_name: fn(raw: String) -> String? Never! {
     loop raw_line in raw.lines() {
         line: jet_cli_import_trimmed_start(raw_line)
-        if line.starts_with("//") || line.starts_with("{{") || line.starts_with("(*") -> next
+        if line.starts_with("//") || line.starts_with("{{") || line.starts_with("(*") -> skip
         lower: jet_cli_import_ascii_lower(line)
-        if !lower.starts_with("library ") -> next
+        if !lower.starts_with("library ") -> skip
         name: jet_cli_import_first_ascii_identifier_part(jet_cli_import_byte_slice(lower.bytes(), 8, lower.bytes().len()))
         if !jet_cli_import_identifier(name) -> return None
         return Val(name)
@@ -423,11 +423,11 @@ jet_cli_import_pascal_library_name: fn(raw: String) -> String? Never! {
 jet_cli_import_ada_package_name: fn(raw: String) -> String? Never! {
     loop raw_line in raw.lines() {
         line: jet_cli_import_trimmed_start(raw_line)
-        if line.starts_with("--") -> next
+        if line.starts_with("--") -> skip
         lower: jet_cli_import_ascii_lower(line)
-        if !lower.starts_with("package ") -> next
+        if !lower.starts_with("package ") -> skip
         tail: jet_cli_import_byte_slice(lower.bytes(), 8, lower.bytes().len())
-        if tail.starts_with("body ") || tail.starts_with("renames ") -> next
+        if tail.starts_with("body ") || tail.starts_with("renames ") -> skip
         name: jet_cli_import_first_ascii_identifier_part(tail)
         if !jet_cli_import_identifier(name) -> return None
         return Val(name)
@@ -502,17 +502,17 @@ jet_cli_import_translate_body: fn(function: JetCLIImportFunction) -> [String] Je
     ^output: [String]{}
     loop row in function.body {
         line: row.text.trim()
-        if line == "pass" && function.result == "()" -> next
+        if line == "pass" && function.result == "()" -> skip
         if line.starts_with("return ") {
             source_value: jet_cli_import_byte_slice(line.bytes(), 7, line.bytes().len())
             value: jet_cli_import_parse_expression(source_value) ?? return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
             materialized: jet_cli_import_materialize_borrowed_string(function, source_value, value)
             output.push("return {materialized}")
-            next
+            skip
         }
         if line == "return" && function.result == "()" {
             output.push("return")
-            next
+            skip
         }
         if line.starts_with("assert ") {
             value: jet_cli_import_byte_slice(line.bytes(), 7, line.bytes().len())
@@ -520,7 +520,7 @@ jet_cli_import_translate_body: fn(function: JetCLIImportFunction) -> [String] Je
             left: jet_cli_import_parse_expression(pair.left) ?? return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
             right: jet_cli_import_parse_expression(pair.right) ?? return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()})
             output.push("assert_eq({left}, {right})")
-            next
+            skip
         }
         if jet_cli_import_assignment(line) == .Val(pair) {
             name: jet_cli_import_canonical_identifier(pair.left)
@@ -532,7 +532,7 @@ jet_cli_import_translate_body: fn(function: JetCLIImportFunction) -> [String] Je
             target: if bindings.has_key(name) -> "{name} =" else -> "^{name}:"
             bindings[name.move()] = true
             output.push("{target} {materialized}")
-            next
+            skip
         }
         output.push(jet_cli_import_parse_expression(line) ?? return Err(JetCLIImportBodyError{line: row.line, message: err.message.move()}))
     }

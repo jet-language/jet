@@ -1043,22 +1043,22 @@ priv app_service_routes: fn(app: App) -> [Shared<AppUploadEndpoint>] Never! {
         path: service.path.copy()
         at: service.at
         if service.upload == .Val(_) {
-            upload: service.upload.move() ?? next
-            endpoint: service.remote.move() ?? next
+            upload: service.upload.move() ?? skip
+            endpoint: service.remote.move() ?? skip
             held: Shared{AppUploadEndpoint{remote: endpoint, upload: upload}}
             app_upload_routes(table, path, held.copy(), at)
             uploads.push(held)
         } else if service.remote == .Val(_) {
-            endpoint: service.remote.move() ?? next
+            endpoint: service.remote.move() ?? skip
             if service.signed_in {
                 http_server.route_add(table, "POST", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_signed_in_response(endpoint, request)) }), "", at)
-                next
+                skip
             }
             answers: http_server.__handler(fn(request: HTTPRequest) { Ok(if request.method == "GET" -> app_remote_get_response(endpoint, request) else -> app_remote_response(endpoint, request)) })
             http_server.route_add(table, "POST", path, answers.copy(), "", at)
             http_server.route_add(table, "GET", path, answers, "", at)
         } else if service.hook == .Val(_) {
-            hook: service.hook.move() ?? next
+            hook: service.hook.move() ?? skip
             http_server.route_add(table, "POST", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_webhook_response(hook, request)) }), "", at)
         } else if service.mounted == .Val(mounted) {
             reads: mounted.copy()
@@ -1289,7 +1289,7 @@ priv app_asset_links: fn(app: App, body: String) -[FS.Read]> String Never! {
     loop (at, piece) in pieces {
         if at == 0 {
             out.push("{piece}")
-            next
+            skip
         }
         ends: piece.split("\"").to_list()
         path: ends[0].copy()
@@ -1472,7 +1472,7 @@ priv app_screen_routes: fn(app: App) Never! {
         if route.method == "GET" -> taken.push(route.pattern.copy())
     }
     loop screen in calls.App.__graph().__screens() {
-        if taken.contains(screen.path) -> next
+        if taken.contains(screen.path) -> skip
         taken.push(screen.path.copy())
         served: app.copy()
         opened: screen.copy()
@@ -1493,7 +1493,7 @@ priv app_screen_routes: fn(app: App) Never! {
 priv app_screen_response: fn(app: App, screen: calls.AppScreen, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
     ^fields: [String:String]{}
     loop segment in screen.path.split("/") {
-        if !segment.starts_with(":") -> next
+        if !segment.starts_with(":") -> skip
         name: segment.removeprefix(":")
         fields[name] = request.param(name) ?? ""
     }
@@ -1718,12 +1718,12 @@ priv install_icon_bytes: fn(data: [U8], icon: InstallIcon) -> [U8] ImageError! {
         loop x in 0..<icon.size {
             if x < left || x >= left + width || y < top || y >= top + height {
                 loop channel in 0..<4 -> pixels.push(U8{back[channel]})
-                next
+                skip
             }
             at: ((y - top) * width + (x - left)) * 4
             if icon.fill == None {
                 loop channel in 0..<4 -> pixels.push(scaled.pixels[at + channel])
-                next
+                skip
             }
             alpha: Int{scaled.pixels[at + 3]}
             loop channel in 0..<3 {
@@ -1908,7 +1908,7 @@ priv app_icon_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTP
     install: calls.App.__graph().__install() ?? return app_not_found_response(app, request)
     data: core.files.read_bytes(install.icon) ?? return app_not_found_response(app, request)
     loop icon in install_icons(install, data) {
-        if icon.path != path -> next
+        if icon.path != path -> skip
         bytes: install_icon_bytes(data, icon) ?? return app_not_found_response(app, request)
         answer: image_response(bytes, .PNG)
         ^guard: app.__state.guard_edit()
@@ -2268,7 +2268,7 @@ priv image_url_stem: fn(source: String) -> String? Never! {
         }
         if index + 1 < parts.len() {
             kept.push("{part}")
-            next
+            skip
         }
         pieces: part.split(".").to_list()
         if pieces.len() < 2 -> return None
@@ -2300,7 +2300,7 @@ priv image_node: fn(source: String, data: [U8], settings: ImageSettings) -> Imag
         loop format in formats {
             quality: if format == .JPEG -> settings.quality else -> 0
             loop width in settings.widths {
-                if width < 1 || width >= info.width -> next
+                if width < 1 || width >= info.width -> skip
                 scaled: (info.height * width + info.width /% 2) /% info.width
                 height: if scaled < 1 -> 1 else -> scaled
                 key: image_key(digest, width, format, quality, C_IMAGE_ENCODER)
@@ -2369,7 +2369,7 @@ priv app_images: fn(app: App, body: String) -[FS.Read]> ImagePage Never! {
     loop (index, piece) in pieces {
         if index == 0 {
             out.push("{piece}")
-            next
+            skip
         }
         // `src" alt="alt">rest`: attribute values hold no raw quote.
         parts: piece.split("\"").to_list()
@@ -2433,7 +2433,7 @@ priv app_image_answer: fn(app: App, path: String) -[FS.Read]> HTTPResponse? Neve
     pieces: name.split(".").to_list()
     // `stem.digest.ext` names an original, `stem.key.width.ext` a variant.
     loop dropped in ([Int]{2, 3}) {
-        if pieces.len() <= dropped -> next
+        if pieces.len() <= dropped -> skip
         ^stem: [String]{}
         loop (at, piece) in pieces {
             if at + dropped < pieces.len() -> stem.push("{piece}")
@@ -2454,7 +2454,7 @@ priv app_image_from: fn(app: App, source: String, path: String) -[FS.Read]> HTTP
     node: image_node(source, data, guard.value.image_settings) ?? return None
     if node.path == path -> return Val(image_response(data, node.format))
     loop variant in node.variants {
-        if variant.path != path -> next
+        if variant.path != path -> skip
         bytes: image_variant_bytes(data, node, variant) ?? return None
         answer: image_response(bytes, variant.format)
         guard.value.image_bytes["{path}"] = bytes
@@ -2657,7 +2657,7 @@ priv app_keep_reply: fn(kept: Shared<[String:AppKeptReply]>, args: String, reply
     if guard.value.len() >= APP_KEPT_REPLIES {
         ^fresh: [String:AppKeptReply]{}
         loop key in guard.value.keys() {
-            held: guard.value.get(key) ?? next
+            held: guard.value.get(key) ?? skip
             if now_ns <= held.fresh_ns -> fresh[key] = held
         }
         guard.value = if fresh.len() >= APP_KEPT_REPLIES -> [String:AppKeptReply]{} else -> fresh
@@ -2748,7 +2748,7 @@ priv app_remote_limited: fn(limit: AppRemoteLimit, who: String) -> Int? Never! {
     if guard.value.len() >= APP_REMOTE_LIMIT_ADDRESSES {
         ^kept: [String:AppRemoteWindow]{}
         loop address in guard.value.keys() {
-            held: guard.value.get(address) ?? next
+            held: guard.value.get(address) ?? skip
             if now - held.start_ns < limit.window_ns -> kept[address] = held
         }
         guard.value = kept
@@ -3417,7 +3417,7 @@ priv app_webhook_delivery: fn(signature: Signature, github: String?, event: Dyn)
     if event == {
         .Object(fields) -> {
             loop field in fields {
-                if field.key != "id" -> next
+                if field.key != "id" -> skip
                 if field.value == {
                     .Text(id) -> return id
                     .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return ""
@@ -3631,7 +3631,7 @@ priv app_trace_install: fn(app: App, settings: AppTraceSettings, epoch_ns: Int) 
     guard: app.__state.guard_read()
     ^rows: [AppTraceRow]{}
     loop route in http_server.mux_routes(table) {
-        if route.method != "POST" -> next
+        if route.method != "POST" -> skip
         loop item in guard.value.traced {
             if item.pattern == route.pattern {
                 rows.push(AppTraceRow{segments: route.segments.copy(), pattern: route.pattern.copy(), method: item.method.copy()})
@@ -3950,7 +3950,7 @@ priv app_route_facts_json: fn(route: AppRoute) -> String Never! {
     ^search_params: [String]{}
     ^search_codec: "query"
     loop item in route.binding.split(";") {
-        if item == "" || item == "d" -> next
+        if item == "" || item == "d" -> skip
         if item.starts_with("p:") {
             field: String.from_bytes(item.bytes().slice(2, item.bytes().len())) ?? ""
             parts: field.split("=").to_list()
@@ -4024,7 +4024,7 @@ openapi: fn(source: App | HTTPRouter) -> String OpenAPIError! {
 priv openapi_mux: fn(mux: HTTPMux) -> String OpenAPIError! {
     ^routes: [OpenAPIRoute]{}
     loop route in http_server.mux_routes(mux) {
-        if route.contract == "" -> next
+        if route.contract == "" -> skip
         routes.push(openapi_route_input(route.contract, route.method, route.pattern) ?? return Err(err))
     }
     openapi_document(routes, "Jet HTTP Router", "1")?

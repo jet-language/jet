@@ -65,7 +65,7 @@ FileSystemSourceLoader: struct {
             entries: envmodel_source_files.list_dir(directory) ?? return Err(envmodel_source_loader_error(directory, "{err}"))
             ^found: [String]{}
             loop entry in entries {
-                if !entry.name.ends_with(".{FILE_EXT}") || entry.name == (".{FILE_EXT}") -> next
+                if !entry.name.ends_with(".{FILE_EXT}") || entry.name == (".{FILE_EXT}") -> skip
                 canonical: envmodel_source_files.canonicalize(entry.path) ?? return Err(envmodel_source_loader_error(entry.path, "{err}"))
                 if !envmodel_path_within(canonical, self.root) || !envmodel_source_files.is_file(canonical) {
                     return Err(envmodel_source_loader_error(entry.path, "source import resolves outside the environment root"))
@@ -90,7 +90,7 @@ FileSystemSourceLoader: struct {
                     .Ok(text) -> { source = text }
                     .Err(error) -> {
                         if error == {
-                            .NotFound(_) -> next
+                            .NotFound(_) -> skip
                             .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> {
                                 return Err(envmodel_source_loader_error(path, "{error}"))
                             }
@@ -102,7 +102,7 @@ FileSystemSourceLoader: struct {
                     .Ok(found) -> { extracted = found }
                     .Err(error) -> { return Err(EnvModelEvalError{diagnostic: error.diagnostic()}) }
                 }
-                block: extracted ?? next
+                block: extracted ?? skip
                 if envmodel_load_package_root(self.root)? == {
                     .Absent -> {}
                     .Loaded(_) | .Malformed -> {
@@ -175,14 +175,14 @@ envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String,
     environment_root: envmodel_source_files.canonicalize(base_dir) ?? return Err(envmodel_error("E1331", "environment root `{base_dir}` cannot be resolved: {err}", "imports follow physical paths and cannot be evaluated from an unresolved root", "run the command from an existing project directory", None))
     ^seen_files: [String]{}
     loop item in root.items {
-        decl: envmodel_module_decl(item) ?? next
-        if !decl.auto_discovered -> next
+        decl: envmodel_module_decl(item) ?? skip
+        if !decl.auto_discovered -> skip
         ^directives: [Expr]{}
         loop import in decl.imports -> envmodel_collect_import_leaves(import, ^directives)
         loop directive in directives {
             if envmodel_qualified_call_name(directive) == {
                 .Val(name) -> {
-                    if IntegrationKind.from_call(name) != None -> next
+                    if IntegrationKind.from_call(name) != None -> skip
                 }
                 .None -> {}
             }
@@ -205,7 +205,7 @@ envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String,
                     return Err(envmodel_error("E1331", "discovered module `{file_relative}` escapes the environment root", "imports follow physical paths and cannot cross the project boundary", "remove the escaping import or move the module below the environment root", find_span))
                 }
                 canonical_file: envmodel_source_files.join(environment_root, file_relative)
-                if seen_files.contains(canonical_file) -> next
+                if seen_files.contains(canonical_file) -> skip
                 seen_files.push(canonical_file.copy())
                 file_src: loader.read_file(file_relative)?
                 program: envmodel_parse_program(file_src)?
@@ -279,8 +279,8 @@ envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> SourceTable EnvModelEv
         is_root: index == 0
         source_bytes: unit.src.bytes()
         loop item in unit.items {
-            decl: envmodel_module_decl(item) ?? next
-            if !decl.auto_discovered -> next
+            decl: envmodel_module_decl(item) ?? skip
+            if !decl.auto_discovered -> skip
             ^map: [String:String]{}
             loop declaration in decl.sources {
                 ref_text: pkg_bytes_text(source_bytes, declaration.ref_span.start, declaration.ref_span.end).trim()
@@ -293,7 +293,7 @@ envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> SourceTable EnvModelEv
                         if existing != upstream || !policies.has_key(declaration.name) || declared_policy != reference.policy {
                             return Err(envmodel_merge_error_to_diagnostic(MergeError.SourceConflict{name: declaration.name, a: existing, b: upstream}))
                         }
-                        next
+                        skip
                     }
                     .None -> {}
                 }

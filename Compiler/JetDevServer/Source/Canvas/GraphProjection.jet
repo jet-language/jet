@@ -139,10 +139,10 @@ canvas_callable_exports: fn(modules: [JetDriverDocModule], entry: Int) -> [Canva
     permit: storage.guard_read()
     entry_index: entry_module.name_module_index
     loop declaration in permit.value.facts.declarations {
-        if declaration.kind != "function" -> next
-        owner: canvas_module_at_name_index(modules, declaration.module_index) ?? next
+        if declaration.kind != "function" -> skip
+        owner: canvas_module_at_name_index(modules, declaration.module_index) ?? skip
         if !name_ledger_visible(permit.value, entry_index, declaration.module_index, declaration.name) {
-            next
+            skip
         }
         exports.push(CanvasCallableExport{module_path: owner.path, span: declaration.span, callee: canvas_callable_callee(permit.value, entry_index, declaration, owner.alias)})
     }
@@ -304,7 +304,7 @@ call_close_after: fn(src: String, from: Int) -> Int? {
             if escaped -> escaped = false else if byte == 92 -> escaped = true else if byte == 34 {
                 in_string = false
             }
-            next
+            skip
         }
         if byte == 34 -> in_string = true else if byte == 40 -> depth += 1 else if byte == 41 {
             depth -= 1
@@ -357,14 +357,14 @@ collect_interface_facts: fn(items: [Item], out: ^[String], scope: String, src: S
             }
         } else if item == .Struct(structure) {
             loop block in structure.trait_impls {
-                if block.compiler_generated -> next
+                if block.compiler_generated -> skip
                 type_path: source_item_path(ledger, module_index, module_alias, structure.name, structure.name_span, scope)
                 trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
                 out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
             }
         } else if item == .Enum(definition) {
             loop block in definition.trait_impls {
-                if block.compiler_generated -> next
+                if block.compiler_generated -> skip
                 type_path: source_item_path(ledger, module_index, module_alias, definition.name, definition.name_span, scope)
                 trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
                 out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
@@ -443,7 +443,7 @@ event_dispatcher_facts: fn(path: String, source: String, modules: [JetDriverDocM
     src: doc_module.source
     aliases: event_module_aliases(doc_module.imports)
     loop call in index.calls {
-        if call.module_path != doc_module.path -> next
+        if call.module_path != doc_module.path -> skip
         call_source_span: event_call_span(src, call.span) ?? call.span
         call_source: if call_source_span.end <= src.count_bytes() -> foundation_byte_text(src.bytes(), call_source_span.start, call_source_span.end) else -> call.callee
         receiver: event_receiver(src, index, call.span, doc_module.path)
@@ -451,7 +451,7 @@ event_dispatcher_facts: fn(path: String, source: String, modules: [JetDriverDocM
         if kind == None && receiver == .Val(found) {
             kind = event_method_kind(found.ty, call.callee)
         }
-        found_kind: kind ?? next
+        found_kind: kind ?? skip
         scope: event_scope_argument(index, call_source_span, doc_module.path)
         ^receiver_type: constructor_type(call.callee, call_source)
         if receiver_type == None && receiver == .Val(found) -> receiver_type = Val(found.ty)
@@ -545,12 +545,12 @@ event_receiver: fn(src: String, index: SemIndex, call_span: Span, module_path: S
     ^best: SemRef?{None}
     loop reference in index.references {
         if reference.module_path != module_path || reference.span.end > call_span.start || call_span.start > src.count_bytes() {
-            next
+            skip
         }
         if foundation_byte_text(src.bytes(), reference.span.end, call_span.start).trim() != "." {
-            next
+            skip
         }
-        if best == .Val(current) && current.span.end > reference.span.end -> next
+        if best == .Val(current) && current.span.end > reference.span.end -> skip
         best = Val(reference)
     }
     found: best ?? return None
@@ -571,12 +571,12 @@ event_scope_argument: fn(index: SemIndex, call_span: Span, module_path: String) 
     ^best: CanvasEventOperand?{None}
     loop reference in index.references {
         if reference.module_path != module_path || reference.span.start < call_span.start || reference.span.end > call_span.end {
-            next
+            skip
         }
-        target: reference.target ?? next
-        definition: definition_for_anchor(index, target) ?? next
+        target: reference.target ?? skip
+        definition: definition_for_anchor(index, target) ?? skip
         if definition.kind == .Local(_, .Val(ty)) && type_name(ty) == "EventScope" {
-            if best == .Val(current) && current.span.start <= reference.span.start -> next
+            if best == .Val(current) && current.span.start <= reference.span.start -> skip
             best = Val(CanvasEventOperand{name: reference.name, ty: "EventScope", span: reference.span})
         }
     }

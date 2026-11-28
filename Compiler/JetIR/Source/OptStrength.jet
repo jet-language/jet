@@ -95,9 +95,9 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 
     // Process innermost loops only (loops that contain no nested Loop).
     loop loop_at in 0..<count {
-        if f.op[loop_at] != .Loop -> next
+        if f.op[loop_at] != .Loop -> skip
         loop_end: f.a[loop_at]
-        if loop_end <= loop_at + 2 || loop_end >= count -> next
+        if loop_end <= loop_at + 2 || loop_end >= count -> skip
         ^has_inner: false
         loop k in (loop_at + 1)..<loop_end {
             if f.op[k] == .Loop {
@@ -105,7 +105,7 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 break
             }
         }
-        if has_inner -> next
+        if has_inner -> skip
 
         // Count writes inside this loop per slot, and record top-level mask.
         ^loop_writes: loop _ in 0..<slots -> 0
@@ -122,12 +122,12 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             if op == .End {
                 opener: f.a[k]
                 if opener > loop_at && f.op[opener] == .If -> if_depth -= 1
-                next
+                skip
             }
-            if op == .Else -> next
+            if op == .Else -> skip
             if op == .If {
                 if_depth += 1
-                next
+                skip
             }
             if if_depth == 0 -> top_level[k - loop_at] = true
         }
@@ -136,14 +136,14 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         ^iv_step: loop _ in 0..<slots -> 0
         ^iv_at: loop _ in 0..<slots -> -1
         loop s in 0..<slots {
-            if loop_writes[s] != 1 || dropped[s] -> next
+            if loop_writes[s] != 1 || dropped[s] -> skip
             st: loop_write_at[s]
-            if st <= loop_at || !top_level[st - loop_at] -> next
+            if st <= loop_at || !top_level[st - loop_at] -> skip
             s_row: f.slot_type[s]
-            if m.types[s_row].kind != .Word || m.types[s_row].bits != 64 -> next
+            if m.types[s_row].kind != .Word || m.types[s_row].bits != 64 -> skip
             op: f.op[st]
-            if (op != .Add && op != .Sub) || f.c[st] != IR_OVERFLOW_WRAP -> next
-            if f.dst[st] != s -> next
+            if (op != .Add && op != .Sub) || f.c[st] != IR_OVERFLOW_WRAP -> skip
+            if f.dst[st] != s -> skip
             ^step: 0
             if op == .Add {
                 if f.a[st] == s && f.b[st] >= 0 && is_const[f.b[st]] -> step = const_val[f.b[st]] else if f.b[st] == s && f.a[st] >= 0 && is_const[f.a[st]] {
@@ -152,19 +152,19 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             } else if f.a[st] == s && f.b[st] >= 0 && is_const[f.b[st]] {
                 step = 0 - const_val[f.b[st]]
             }
-            if step == 0 -> next
+            if step == 0 -> skip
             iv_step[s] = step
             iv_at[s] = st
         }
 
         // Scan top-level Mul(idx, stride) before idx's step.
         loop mul_at in (loop_at + 1)..<loop_end {
-            if !top_level[mul_at - loop_at] || kill[mul_at] -> next
-            if f.op[mul_at] != .Mul || f.c[mul_at] != IR_OVERFLOW_WRAP -> next
+            if !top_level[mul_at - loop_at] || kill[mul_at] -> skip
+            if f.op[mul_at] != .Mul || f.c[mul_at] != IR_OVERFLOW_WRAP -> skip
             scaled: f.dst[mul_at]
-            if scaled < f.param_count || writes[scaled] != 1 || dropped[scaled] -> next
+            if scaled < f.param_count || writes[scaled] != 1 || dropped[scaled] -> skip
             scaled_row: f.slot_type[scaled]
-            if m.types[scaled_row].kind != .Word || m.types[scaled_row].bits != 64 -> next
+            if m.types[scaled_row].kind != .Word || m.types[scaled_row].bits != 64 -> skip
 
             ^idx: -1
             ^stride: 0
@@ -179,10 +179,10 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     stride = const_val[a]
                 }
             }
-            if idx < 0 -> next
+            if idx < 0 -> skip
             step_at: iv_at[idx]
             step: iv_step[idx]
-            if mul_at >= step_at || !ir_strength_worth(stride, step) -> next
+            if mul_at >= step_at || !ir_strength_worth(stride, step) -> skip
 
             // Check if `scaled` is used ONLY by one top-level `addr = Add(base, scaled)`
             // with loop-invariant `base` before `step_at`.
@@ -190,8 +190,8 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             ^base: -1
             if read_count[scaled] == 1 {
                 loop k in (mul_at + 1)..<step_at {
-                    if !top_level[k - loop_at] || kill[k] -> next
-                    if f.op[k] != .Add || f.c[k] != IR_OVERFLOW_WRAP -> next
+                    if !top_level[k - loop_at] || kill[k] -> skip
+                    if f.op[k] != .Add || f.c[k] != IR_OVERFLOW_WRAP -> skip
                     if f.a[k] == scaled && f.b[k] >= 0 && loop_writes[f.b[k]] == 0 {
                         add_at = k
                         base = f.b[k]
@@ -217,7 +217,7 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     use_base = base
                 } else { add_at = -1 }
             }
-            if replace_slot[target_old] >= 0 -> next
+            if replace_slot[target_old] >= 0 -> skip
 
             // Verify every read of `target_old` lies inside `(mul_at..step_at)` so
             // stepping the new IV right after `step_at` never alters any read.
@@ -225,7 +225,7 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             ^reads: [Int]{}
             ^reads_safe: true
             loop k in 0..<count {
-                if k > def_pos && k < step_at -> next
+                if k > def_pos && k < step_at -> skip
                 ir_x64_reads_into(f, k, ^reads)
                 if f.op[k] == .If || f.op[k] == .BrIf -> reads.push(f.a[k])
                 if reads.contains(target_old) {
@@ -233,7 +233,7 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     break
                 }
             }
-            if !reads_safe -> next
+            if !reads_safe -> skip
 
             // When fusing `base + idx * stride` into a running pointer, avoid
             // keeping both `base` and `ptr` live simultaneously across the loop
@@ -248,7 +248,7 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                         break
                     }
                 }
-                if base_escapes -> next
+                if base_escapes -> skip
             }
 
             // Check whether `idx` is provably initialized to 0 before the loop

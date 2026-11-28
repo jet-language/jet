@@ -148,7 +148,7 @@ scan_identifier_end: fn(source: [U8], start: Int) -> Int {
         if value < 128 {
             if SCAN_IDENT_CONT[value] != (U8{0}) {
                 i += 1
-                next
+                skip
             }
             return i
         }
@@ -169,7 +169,7 @@ scan_glued_paste_end: fn(source: [U8], end: Int) -> Int {
             paste_end: scan_identifier_end(source, i + 2)
             if byte_at(source, paste_end) != 125 -> return i
             i = paste_end + 1
-            next
+            skip
         }
         if !is_identifier_continue(source, i) -> return i
         i = scan_identifier_end(source, i)
@@ -269,7 +269,7 @@ decimal_digits_fit_int: fn(source: [U8], start: Int, end: Int) -> Bool Never! {
     loop i < end {
         code: byte_at(source, i)
         i += 1
-        if code == 95 -> next
+        if code == 95 -> skip
         if !ascii_digit(code) -> return false
         digit: code - 48
         // value * 10 + digit <= I64 max exactly when value is below max /% 10,
@@ -288,17 +288,17 @@ scan_plain_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int Never
         // Plain ASCII text bytes advance inline.
         if value < 128 && value != 10 && value != 34 && value != 123 && value != 125 && value != 92 {
             i += 1
-            next
+            skip
         }
         if value == 10 -> return -(i + 1)
         if value == 34 -> return i + 1
         if (value == 123 || value == 125) && byte_at(source, i + 1) == value {
             i += 2
-            next
+            skip
         }
         if value == 123 {
             i = scan_plain_interpolation_end(source, i)
-            next
+            skip
         }
         // Text a typed head may take scans as that head's body: a backslash
         // pairs only with `"` or `\`, so `\{` still opens a hole. Plain text
@@ -349,7 +349,7 @@ scan_plain_interpolation_end: fn(source: [U8], open: Int) -> Int Never! {
                 fence_end: scan_raw_fence_end(source, j)
                 if fence_end < 0 -> return source.len()
                 j = fence_end
-                next
+                skip
             }
             value == 123 -> depth += 1
             value == 125 -> {
@@ -371,7 +371,7 @@ scan_raw_fence_end: fn(source: [U8], start: Int) -> Int Never! {
     loop cursor < source.len() {
         if byte_at(source, cursor) != 96 {
             cursor += 1
-            next
+            skip
         }
         run_start: cursor
         loop byte_at(source, cursor) == 96 -> cursor += 1
@@ -396,27 +396,27 @@ scan_triple_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int Neve
                     }
                     else -> { i += 1 }
                 }
-                next
+                skip
             }
             if value == 123 && byte_at(source, i + 1) == 123 {
                 i += 2
-                next
+                skip
             }
             if value == 123 {
                 depth = 1
                 i += 1
-                next
+                skip
             }
             if value == 34 && byte_at(source, i + 1) == 34 && byte_at(source, i + 2) == 34 {
                 return i + 3
             }
             i += utf8_width(source, i)
-            next
+            skip
         }
         if value == LINE_COMMENT_FIRST && byte_at(source, i + 1) == LINE_COMMENT_SECOND {
             i += 2
             loop i < source.len() && byte_at(source, i) != 10 -> i += utf8_width(source, i)
-            next
+            skip
         }
         if value == BLOCK_OPEN_FIRST && byte_at(source, i + 1) == BLOCK_OPEN_SECOND {
             i += 2
@@ -434,7 +434,7 @@ scan_triple_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int Neve
                     else -> { i += utf8_width(source, i) }
                 }
             }
-            next
+            skip
         }
         if value == 34 {
             triple: byte_at(source, i + 1) == 34 && byte_at(source, i + 2) == 34
@@ -443,7 +443,7 @@ scan_triple_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int Neve
                 nested >= 0 -> { i = nested }
                 else -> { i = -nested - 1 }
             }
-            next
+            skip
         }
         if value == 39 {
             nested: scan_char_end(source, i)
@@ -451,7 +451,7 @@ scan_triple_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int Neve
                 nested >= 0 -> { i = nested }
                 else -> { i = source.len() }
             }
-            next
+            skip
         }
         if value == 96 {
             nested: scan_raw_fence_end(source, i)
@@ -459,17 +459,17 @@ scan_triple_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int Neve
                 nested >= 0 -> { i = nested }
                 else -> { i = source.len() }
             }
-            next
+            skip
         }
         if value == 123 {
             depth += 1
             i += 1
-            next
+            skip
         }
         if value == 125 {
             depth -= 1
             i += 1
-            next
+            skip
         }
         i += utf8_width(source, i)
     }
@@ -637,12 +637,12 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
         if b == 10 {
             seen_newline = true
             j += 1
-            next
+            skip
         }
         if b == 123 {
             depth += 1
             j += 1
-            next
+            skip
         }
         if b == 125 {
             depth -= 1
@@ -650,18 +650,18 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                 return if hostile -> j else -> -1
             }
             j += 1
-            next
+            skip
         }
         if b == 92 {
             hostile = true
             nb: byte_at(source, j + 1)
             if nb == 125 || nb == 123 || nb == 92 -> j += 2 else -> j += 1
-            next
+            skip
         }
         if b == 58 && byte_at(source, j + 1) == 47 && byte_at(source, j + 2) == 47 {
             hostile = true
             j += 3
-            next
+            skip
         }
         if b == 47 && byte_at(source, j + 1) == 47 {
             ^eol: j + 2
@@ -676,7 +676,7 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
             } else {
                 j = eol
             }
-            next
+            skip
         }
         if b == 47 && byte_at(source, j + 1) == 42 {
             bc_end: scan_block_comment_end(source, j)
@@ -686,12 +686,12 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
             } else {
                 j = bc_end
             }
-            next
+            skip
         }
         if b == 59 && depth == 1 {
             hostile = true
             j += 1
-            next
+            skip
         }
         if b == 34 {
             if byte_at(source, j + 1) == 34 && byte_at(source, j + 2) == 34 {
@@ -702,7 +702,7 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                     hostile = true
                     j += 1
                 }
-                next
+                skip
             }
             ^k: j + 1
             ^s_depth: 0
@@ -717,7 +717,7 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                         s_hostile = true
                     }
                     k = if k + 2 <= count -> k + 2 else -> count
-                    next
+                    skip
                 }
                 if c == 34 {
                     if s_depth > 0 {
@@ -726,7 +726,7 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                         loop k < count && byte_at(source, k) != 10 {
                             if byte_at(source, k) == 92 && k + 1 < count {
                                 k += 2
-                                next
+                                skip
                             }
                             if byte_at(source, k) == 34 {
                                 k += 1
@@ -734,7 +734,7 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                             }
                             k += 1
                         }
-                        next
+                        skip
                     }
                     closed = true
                     k += 1
@@ -745,20 +745,20 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                 if c == 123 {
                     if s_depth == 0 && byte_at(source, k + 1) == 123 {
                         k += 2
-                        next
+                        skip
                     }
                     s_depth += 1
                     k += 1
-                    next
+                    skip
                 }
                 if c == 125 {
                     if s_depth == 0 && byte_at(source, k + 1) == 125 {
                         k += 2
-                        next
+                        skip
                     }
                     if s_depth == 0 -> s_hostile = true else -> s_depth -= 1
                     k += 1
-                    next
+                    skip
                 }
                 k += 1
             }
@@ -769,18 +769,18 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                 hostile = true
                 j += 1
             }
-            next
+            skip
         }
         if b == 39 {
             ce: scan_dsl_single_char_end(source, j, count)
             if ce > 0 {
                 j = ce
-                next
+                skip
             }
             hostile = true
             if byte_at(source, j + 1) == 39 {
                 j += 2
-                next
+                skip
             }
             ^q: j + 1
             ^q_close: -1
@@ -788,12 +788,12 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                 qb: Int{source[q]}
                 if qb == 92 && q + 1 < count {
                     q += 2
-                    next
+                    skip
                 }
                 if qb == 39 {
                     if byte_at(source, q + 1) == 39 {
                         q += 2
-                        next
+                        skip
                     }
                     q_close = q
                     break
@@ -801,7 +801,7 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                 q += 1
             }
             if q_close > 0 -> j = q_close + 1 else -> j += 1
-            next
+            skip
         }
         if b == 91 {
             first_in: byte_at(source, j + 1)
@@ -821,7 +821,7 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                     if kb == 92 && k + 1 < count {
                         saw_raw_esc = true
                         k += 2
-                        next
+                        skip
                     }
                     if kb == 34 -> dquote_cnt += 1
                     if kb == 39 -> squote_cnt += 1
@@ -857,12 +857,12 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                     if ok_skip {
                         hostile = true
                         j = close_bracket + 1
-                        next
+                        skip
                     }
                 }
             }
             j += 1
-            next
+            skip
         }
         if b == 96 {
             fe: scan_raw_fence_end(source, j)
@@ -872,7 +872,7 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int N
                 hostile = true
                 j += 1
             }
-            next
+            skip
         }
         j += 1
     }
@@ -942,7 +942,7 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 bw: source[i]
                 if bw == (U8{32}) || (bw >= (U8{9}) && bw <= (U8{13})) {
                     i += 1
-                    next
+                    skip
                 }
                 break
             }
@@ -959,7 +959,7 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
             case_name: kind == TOKEN_IDENT && ((value <= 90 && value >= 65) || (value == 95 && case_name_start(source, i, end)))
             last_code = push_code(^facts, kind, i, end, case_name)
             i = end
-            next
+            skip
         }
         if value >= 48 && value <= 57 {
             start: i
@@ -973,12 +973,12 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
             }
             last_code = push_code(^facts, kind, start, end, false)
             i = end
-            next
+            skip
         }
         if value >= 128 {
             if is_whitespace_at(source, i) {
                 i += utf8_width(source, i)
-                next
+                skip
             }
             if is_identifier_start(source, i) {
                 word_end: scan_identifier_end(source, i)
@@ -990,10 +990,10 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 if kind == TOKEN_IDENT -> case_name = case_name_start(source, i, end)
                 last_code = push_code(^facts, kind, i, end, case_name)
                 i = end
-                next
+                skip
             }
             i += utf8_width(source, i)
-            next
+            skip
         }
         start: i
         if value == {

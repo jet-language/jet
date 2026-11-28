@@ -1003,7 +1003,7 @@ sema_type_graph_resolve_size_name: fn(graph: SemaRegistrationGraph, name: String
     fallback: foundation_size_alias(name) ?? return Type.Named{name: name}
     loop row in sema_registration_nominal_rows_named(graph, name) {
         if graph.modules[row.module_index].module_name != "core.prelude" || !module_is_core(graph.modules[row.module_index].module_identity) {
-            next
+            skip
         }
         if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
             if item == .TypeAlias(definition) {
@@ -1080,7 +1080,7 @@ sema_type_alias_cycle_visit: fn(graph: ^SemaRegistrationGraph, rows: [SemaTypeAl
     loop target in rows[at].edges {
         if marks[target] == 0 {
             sema_type_alias_cycle_visit(^graph, rows, target, ^marks, ^path)
-            next
+            skip
         }
         if marks[target] == 1 {
             ^start: 0
@@ -1112,7 +1112,7 @@ sema_type_alias_cycles_check: fn(graph: ^SemaRegistrationGraph) Never! {
         loop row in 0..<graph.modules[module_index].nominals.len() {
             // Read in place: binding the row copied every nominal, methods included.
             if graph.modules[module_index].nominals[row].kind != SemaRegistrationNominalKind.TypeAlias {
-                next
+                skip
             }
             positions[graph.modules[module_index].nominals[row].symbol.id.id] = rows.len()
             rows.push(SemaTypeAliasCycleRow{module_index: module_index, row: row, edges: [Int]{}})
@@ -1121,7 +1121,7 @@ sema_type_alias_cycles_check: fn(graph: ^SemaRegistrationGraph) Never! {
     loop at in 0..<rows.len() {
         source: rows[at]
         nominal: graph.modules[source.module_index].nominals[source.row]
-        item: sema_registration_nominal_source_item(nominal.source) ?? next
+        item: sema_registration_nominal_source_item(nominal.source) ?? skip
         if item == .TypeAlias(definition) {
             ^names: [String]{}
             sema_type_alias_references(definition.target, ^names)
@@ -1131,9 +1131,9 @@ sema_type_alias_cycles_check: fn(graph: ^SemaRegistrationGraph) Never! {
                 loop parameter in definition.type_params {
                     if parameter.name == name -> bound = true
                 }
-                if bound -> next
-                resolved: sema_type_graph_lookup_symbol(graph, nominal.symbol.module_identity, name) ?? next
-                target: positions.get(sema_resolved_id(graph, resolved).id) ?? next
+                if bound -> skip
+                resolved: sema_type_graph_lookup_symbol(graph, nominal.symbol.module_identity, name) ?? skip
+                target: positions.get(sema_resolved_id(graph, resolved).id) ?? skip
                 rows[at].edges.push(target)
             }
         }
@@ -1494,7 +1494,7 @@ sema_type_names_undeclared: fn(graph: SemaRegistrationGraph, caller: Int, ty: Ty
         }
         .Fn(params, ret, effect_bound, _, _, _) -> {
             loop entry in effect_bound ?? [] {
-                if entry.name.starts_with("..") -> next
+                if entry.name.starts_with("..") -> skip
                 raw: if entry.name.starts_with("!") -> entry.name.split("!").to_list()[1] else -> entry.name
                 if sema_effect_parse_name(raw) == None -> return true
             }
@@ -1959,7 +1959,7 @@ sema_type_alias_shown_params: fn(graph: SemaRegistrationGraph, caller: Int, item
 
 sema_type_alias_shown_add: fn(graph: SemaRegistrationGraph, caller: Int, params: [Param], shown: ^[Int:String]) -[]> {
     loop param in params {
-        text: sema_type_alias_shown(graph, param.ty, caller, [TGenericParam]{}) ?? next
+        text: sema_type_alias_shown(graph, param.ty, caller, [TGenericParam]{}) ?? skip
         shown[param.name_span.start] = text
     }
 }
@@ -2010,9 +2010,9 @@ sema_type_alias_number_values: fn(graph: SemaRegistrationGraph, module_index: In
 sema_type_alias_constant_names: fn(definition: TypeAliasDef) -> [String] Never! {
     ^names: [String]{}
     loop choice in definition.choices {
-        cond: choice.cond ?? next
+        cond: choice.cond ?? skip
         loop site in comptime_walk_identifiers(cond) {
-            if names.contains(site.name) -> next
+            if names.contains(site.name) -> skip
             ^shadowed: false
             loop param in definition.type_params {
                 if param.name == site.name -> shadowed = true
@@ -2088,7 +2088,7 @@ sema_type_measure_type_name: fn(graph: SemaRegistrationGraph, module_identity: M
 sema_type_measure_constant: fn(graph: SemaRegistrationGraph, caller: Int, name: String, depth: Int) -> Int? Never! {
     if caller < 0 || depth > 32 -> return None
     loop constant_index in 0..<graph.modules[caller].constants.len() {
-        if graph.modules[caller].constants[constant_index].symbol.name != name -> next
+        if graph.modules[caller].constants[constant_index].symbol.name != name -> skip
         if graph.modules[caller].constants[constant_index].declaration.mutable -> return None
         if graph.modules[caller].constants[constant_index].declaration.ct == .Val(.Int(value)) {
             return Val(value)
@@ -2139,7 +2139,7 @@ sema_type_core_pointer_name: fn(graph: SemaRegistrationGraph, name: String, call
     qualified: name.split_once(".") ?? return false
     if qualified.after != "Ptr" -> return false
     loop import in graph.modules[caller].imports {
-        if sema_registration_file_import_taken_over(graph.modules[caller], import) -> next
+        if sema_registration_file_import_taken_over(graph.modules[caller], import) -> skip
         // `use core.mem` binds the submodule by its last segment, `mem`, to
         // its interned identity, which may have no module row of its own.
         loop binding in import.bindings {
@@ -2228,7 +2228,7 @@ sema_type_graph_lookup_symbol_at: fn(graph: SemaRegistrationGraph, caller: Int, 
             // The module and nominal are passed as places: binding the module
             // copied it whole per row.
             found: sema_type_graph_bare_owned(graph.modules[row.module_index], graph.modules[row.module_index].nominals[row.row], row, owner_name)
-            if found == None -> next
+            if found == None -> skip
             if graph.modules[row.module_index].nominals[row.row].kind != SemaRegistrationNominalKind.Trait {
                 return found
             }
@@ -2263,7 +2263,7 @@ sema_type_graph_lookup_scoped_type_at: fn(graph: SemaRegistrationGraph, caller: 
         }
         loop row in sema_registration_nominal_rows_named(graph, name) {
             found: sema_type_graph_bare_owned(graph.modules[row.module_index], graph.modules[row.module_index].nominals[row.row], row, owner_name)
-            if found == None -> next
+            if found == None -> skip
             if graph.modules[row.module_index].nominals[row.row].kind != SemaRegistrationNominalKind.Trait {
                 return found
             }
@@ -2300,7 +2300,7 @@ sema_type_graph_bare_owned: fn(module_row: SemaRegistrationModule, nominal: Sema
 sema_type_graph_bare_rename: fn(graph: SemaRegistrationGraph, declared: String, owner_name: String) -> SemaRegistrationResolvedSymbol? Never! {
     loop row in sema_registration_nominal_rows_named(graph, declared) {
         if graph.modules[row.module_index].module_name != owner_name || !module_is_core(graph.modules[row.module_index].module_identity) {
-            next
+            skip
         }
         identity: graph.modules[row.module_index].module_identity
         return Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Nominal{module_index: row.module_index, row: row.row}, source_module_identity: identity, target_module_identity: identity, visibility: graph.modules[row.module_index].nominals[row.row].symbol.visibility, nominal_row: Val(row)})
@@ -2333,10 +2333,10 @@ sema_type_graph_unique_type_owner: fn(graph: SemaRegistrationGraph, caller_index
         loop row in rows {
             carrier_row: graph.modules[row.module_index]
             if carrier_row.module_name != carrier || !module_is_core(carrier_row.module_identity) {
-                next
+                skip
             }
             symbol: carrier_row.nominals[row.row].symbol
-            if symbol.name != name -> next
+            if symbol.name != name -> skip
             return Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Nominal{module_index: row.module_index, row: row.row}, source_module_identity: carrier_row.module_identity, target_module_identity: carrier_row.module_identity, visibility: symbol.visibility, nominal_row: Val(row)})
         }
         return None
@@ -2377,9 +2377,9 @@ sema_type_graph_scan_type_owners: fn(graph: SemaRegistrationGraph, caller_index:
         alias: alias_row.nominals[row.row]
         if alias.kind == SemaRegistrationNominalKind.TypeAlias && alias.generic_params.len() == 0 {
             if module_is_core(alias_row.module_identity) && core_bare_source_module(name) == None && !core_root_type(name) {
-                next
+                skip
             }
-            item: sema_registration_nominal_source_item(alias.source) ?? next
+            item: sema_registration_nominal_source_item(alias.source) ?? skip
             if item == .TypeAlias(definition) {
                 if definition.target == .Named(target_name) {
                     if (target_name.contains(".") || target_name.contains(".")) && sema_type_graph_leaf(target_name) == name {
@@ -2394,31 +2394,31 @@ sema_type_graph_scan_type_owners: fn(graph: SemaRegistrationGraph, caller_index:
             }
         }
         owner_row: graph.modules[owner.module_index]
-        if caller_is_core && !module_is_core(owner_row.module_identity) -> next
+        if caller_is_core && !module_is_core(owner_row.module_identity) -> skip
         nominal: owner_row.nominals[owner.row]
-        if nominal.symbol.name != name -> next
+        if nominal.symbol.name != name -> skip
         // A carrier's declaration (`priv ProcessChild: struct {}` in Core's
         // builtins door) is never what its bare name means: the checker types
         // the carrier itself (builtin_carrier_declaration).
         if module_is_core(owner_row.module_identity) && builtin_carrier_declaration(owner_row.module_name, sema_name_visibility(nominal.symbol.visibility)) {
-            next
+            skip
         }
         // A bare unapplied `Group` is the task group (sema_type_graph_resolve_named),
         // so only a generic `Group<K, V>` (core.data's) can own the bare applied
         // spelling; core.sys's and core.ui.xkb's records never compete for it.
-        if name == "Group" && nominal.generic_params.len() == 0 -> next
+        if name == "Group" && nominal.generic_params.len() == 0 -> skip
         if nominal.kind != SemaRegistrationNominalKind.Struct && nominal.kind != SemaRegistrationNominalKind.Enum && nominal.kind != SemaRegistrationNominalKind.Distinct && nominal.kind != SemaRegistrationNominalKind.TypeAlias && (nominal.kind != SemaRegistrationNominalKind.Trait || (module_is_core(owner_row.module_identity) && !core_root_type(name))) {
             // A trait in type position (`CompilerTraceSink?`) is a type too: a signature from
             // another package spells it bare where the caller holds its owner-qualified name.
             // A Core root trait (the TypedDecodeSource filler, the source a generated
             // decode reads) is seen bare wherever Core is loaded, as a Core root value type is.
-            next
+            skip
         }
         if !sema_registration_visible(nominal.symbol.visibility, graph.modules[caller_index].module_identity, graph.modules[caller_index].package_identity, owner_row.module_identity, owner_row.package_identity) {
-            next
+            skip
         }
         if count == SemaOwnerCount.Reached && !sema_registration_reaches(graph, caller_index, owner.module_index) {
-            next
+            skip
         }
         if found == .Val(previous) {
             if previous.module_index != owner.module_index {
@@ -2505,9 +2505,9 @@ sema_type_unscoped_nominal_row: fn(graph: SemaRegistrationGraph, name: String, c
 sema_type_scan_unscoped_rows: fn(graph: SemaRegistrationGraph, name: String, caller: Int, count: SemaOwnerCount) -> SemaTypeOwnerScan {
     ^found: SemaRegistrationRowRef?{None}
     loop row in sema_registration_nominal_rows_named(graph, name) {
-        if module_is_core(graph.modules[row.module_index].module_identity) -> next
+        if module_is_core(graph.modules[row.module_index].module_identity) -> skip
         if count == SemaOwnerCount.Reached && !sema_registration_reaches(graph, caller, row.module_index) {
-            next
+            skip
         }
         if found == .Val(previous) {
             if previous.module_index != row.module_index || previous.row != row.row {
@@ -2544,7 +2544,7 @@ sema_type_graph_trait_symbol_at: fn(graph: SemaRegistrationGraph, caller: Int, b
 sema_type_trait_value_meets: fn(graph: SemaRegistrationGraph, carried: [String], bound_name: String, caller: Int) -> Bool Never! {
     wanted: sema_type_trait_identity(graph, caller, bound_name) ?? return false
     loop name in carried {
-        own: sema_type_trait_identity(graph, caller, name) ?? next
+        own: sema_type_trait_identity(graph, caller, name) ?? skip
         if own == wanted -> return true
     }
     false
@@ -2614,7 +2614,7 @@ sema_type_graph_checked_text_raw: fn(graph: SemaRegistrationGraph, name: String)
             }
         }
         loop row in 0..<graph.modules[module_index].nominals.len() {
-            if graph.modules[module_index].nominals[row].symbol.name != name -> next
+            if graph.modules[module_index].nominals[row].symbol.name != name -> skip
             if graph.modules[module_index].nominals[row].kind == SemaRegistrationNominalKind.Distinct {
                 raw = true
             }
@@ -2696,7 +2696,7 @@ sema_type_graph_inline_impl_matches_trait: fn(graph: SemaRegistrationGraph, nomi
 
 sema_type_graph_trait_blocks_match: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, blocks: [TraitImplBlock], trait_symbol: Symbol) -> Bool {
     loop block in blocks {
-        resolved: sema_type_graph_trait_symbol(graph, module_identity, block.trait_name) ?? next
+        resolved: sema_type_graph_trait_symbol(graph, module_identity, block.trait_name) ?? skip
         if resolved.id == trait_symbol.id -> return true
     }
     false
@@ -2740,9 +2740,9 @@ sema_type_bound_satisfied_builtin_target: fn(graph: SemaRegistrationGraph, actua
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {
             if graph.modules[module_index].impls[impl_index].target_type_name != target && sema_type_structural_head_bindings(graph.modules[module_index].impls[impl_index].target_type, actual_resolved) == None {
-                next
+                skip
             }
-            trait_matches: sema_type_graph_impl_matches_trait(graph, graph.modules[module_index].impls[impl_index], trait_symbol) ?? next
+            trait_matches: sema_type_graph_impl_matches_trait(graph, graph.modules[module_index].impls[impl_index], trait_symbol) ?? skip
             if trait_matches -> return Val(true)
         }
     }
@@ -2776,12 +2776,12 @@ sema_type_bound_satisfied_nominal: fn(graph: SemaRegistrationGraph, nominal: Sem
             loop impl_row in graph.impl_trait_buckets[found] {
                 target_matches: sema_type_graph_impl_matches_nominal(graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal) ?? {
                     unresolved_impl = true
-                    next
+                    skip
                 }
-                if !target_matches -> next
+                if !target_matches -> skip
                 conditions_met: sema_type_impl_conditions_met(graph, graph.modules[impl_row.module_index].impls[impl_row.row], actual, generic_params) ?? {
                     unresolved_impl = true
-                    next
+                    skip
                 }
                 if conditions_met -> return Val(true)
             }
@@ -2789,16 +2789,16 @@ sema_type_bound_satisfied_nominal: fn(graph: SemaRegistrationGraph, nominal: Sem
     } else {
         loop module_index in 0..<graph.modules.len() {
             loop impl_index in 0..<graph.modules[module_index].impls.len() {
-                trait_matches: sema_type_graph_impl_matches_trait(graph, graph.modules[module_index].impls[impl_index], trait_symbol) ?? next
-                if !trait_matches -> next
+                trait_matches: sema_type_graph_impl_matches_trait(graph, graph.modules[module_index].impls[impl_index], trait_symbol) ?? skip
+                if !trait_matches -> skip
                 target_matches: sema_type_graph_impl_matches_nominal(graph, graph.modules[module_index].impls[impl_index], nominal) ?? {
                     unresolved_impl = true
-                    next
+                    skip
                 }
-                if !target_matches -> next
+                if !target_matches -> skip
                 conditions_met: sema_type_impl_conditions_met(graph, graph.modules[module_index].impls[impl_index], actual, generic_params) ?? {
                     unresolved_impl = true
-                    next
+                    skip
                 }
                 if conditions_met -> return Val(true)
             }
@@ -2846,12 +2846,12 @@ sema_type_conditional_impl_head: fn(graph: SemaRegistrationGraph, actual: Type, 
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {
             if graph.modules[module_index].impls[impl_index].declaration.type_params.len() == 0 {
-                next
+                skip
             }
-            trait_matches: sema_type_graph_impl_matches_trait(graph, graph.modules[module_index].impls[impl_index], trait_symbol) ?? next
-            if !trait_matches -> next
-            target_matches: sema_type_graph_impl_matches_nominal(graph, graph.modules[module_index].impls[impl_index], graph.modules[nominal_row.module_index].nominals[nominal_row.row]) ?? next
-            if !target_matches -> next
+            trait_matches: sema_type_graph_impl_matches_trait(graph, graph.modules[module_index].impls[impl_index], trait_symbol) ?? skip
+            if !trait_matches -> skip
+            target_matches: sema_type_graph_impl_matches_nominal(graph, graph.modules[module_index].impls[impl_index], graph.modules[nominal_row.module_index].nominals[nominal_row.row]) ?? skip
+            if !target_matches -> skip
             declaration: graph.modules[module_index].impls[impl_index].declaration
             written: loop param in declaration.type_params -> if param.bounds.len() == 1 -> "{param.name}: {param.bounds[0]}" else if param.bounds.len() > 1 -> "{param.name}: [{param.bounds.join(", ")}]" else -> "{param.name}"
             return Val("impl {declaration.type_name}<{written.join(", ")}>.{bound_name}")
@@ -3140,8 +3140,8 @@ sema_type_dyn_bound: fn(graph: SemaRegistrationGraph, actual_resolved: Type, bou
     if bound_name == "Debug" -> return Val(handle.debug)
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {
-            if graph.modules[module_index].impls[impl_index].target_type_name != "Dyn" -> next
-            trait_name: graph.modules[module_index].impls[impl_index].trait_name ?? next
+            if graph.modules[module_index].impls[impl_index].target_type_name != "Dyn" -> skip
+            trait_name: graph.modules[module_index].impls[impl_index].trait_name ?? skip
             if sema_serde_named_leaf(trait_name) == bound_name -> return Val(true)
         }
     }
@@ -3177,7 +3177,7 @@ sema_type_generic_bound_satisfied: fn(graph: SemaRegistrationGraph, actual_resol
     // A bound on a trait that requires `bound_name` admits it: `T: Numeric`
     // has `+`, `-`, `*` and ordering.
     loop requirer in owned_trait_requirers(bound_name) {
-        requirer_symbol: sema_type_graph_trait_symbol_at(graph, caller, requirer) ?? sema_type_builtin_trait_symbol(requirer) ?? next
+        requirer_symbol: sema_type_graph_trait_symbol_at(graph, caller, requirer) ?? sema_type_builtin_trait_symbol(requirer) ?? skip
         loop bound in current.bounds {
             if bound == requirer_symbol.id -> return Val(true)
         }
@@ -3241,7 +3241,7 @@ sema_type_assignable_in_graph_at: fn(graph: SemaRegistrationGraph, required: Typ
                 generic_satisfied: sema_type_generic_bound_satisfied(graph, offered_resolved, bound, caller, generic_params)
                 if generic_satisfied == .Val(generic_ok) {
                     if !generic_ok -> return Val(false)
-                    next
+                    skip
                 }
                 satisfied: sema_type_bound_satisfied_resolved(graph, offered_resolved, bound, caller, generic_params) ?? return None
                 if !satisfied -> return Val(false)
@@ -3333,7 +3333,7 @@ sema_type_core_row_owner: fn(graph: SemaRegistrationGraph, name: String, caller:
         return None
     }
     loop module_name in core_type_modules(name) {
-        owner: sema_registration_module_index_text(graph, "{MODULE_CORE_PREFIX}{module_name}") ?? next
+        owner: sema_registration_module_index_text(graph, "{MODULE_CORE_PREFIX}{module_name}") ?? skip
         return Val(owner)
     }
     None
@@ -3359,24 +3359,24 @@ sema_type_associated_nominal: fn(graph: SemaRegistrationGraph, nominal: SemaRegi
     // unset (sema_owned_failure_binds).
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {
-            trait_matches: sema_type_graph_impl_matches_trait(graph, graph.modules[module_index].impls[impl_index], trait_symbol) ?? next
-            if !trait_matches -> next
-            target_matches: sema_type_graph_impl_matches_nominal(graph, graph.modules[module_index].impls[impl_index], nominal) ?? next
-            if !target_matches -> next
+            trait_matches: sema_type_graph_impl_matches_trait(graph, graph.modules[module_index].impls[impl_index], trait_symbol) ?? skip
+            if !trait_matches -> skip
+            target_matches: sema_type_graph_impl_matches_nominal(graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
+            if !target_matches -> skip
             ^written: false
             associated_types: graph.modules[module_index].impls[impl_index].associated_types.len()
             loop associated_index in 0..<associated_types {
                 if graph.modules[module_index].impls[impl_index].associated_types[associated_index].symbol.name != associated_name {
-                    next
+                    skip
                 }
                 if resolved_type != None -> return None
                 written = true
                 resolved_type = Val(sema_type_resolve_declared(graph, graph.modules[module_index].impls[impl_index].associated_types[associated_index].ty, graph.modules[module_index].impls[impl_index].source_module_identity))
             }
-            if written -> next
+            if written -> skip
             loop method in graph.modules[module_index].impls[impl_index].methods {
                 if !sema_owned_failure_binds(trait_symbol.name, associated_name, method.declaration.name) {
-                    next
+                    skip
                 }
                 if resolved_type != None -> return None
                 resolved_type = Val(sema_type_resolve_failure(graph, method.declaration.return_type, graph.modules[module_index].impls[impl_index].source_module_identity))
@@ -3387,21 +3387,21 @@ sema_type_associated_nominal: fn(graph: SemaRegistrationGraph, nominal: SemaRegi
     // An `impl Trait` block in the nominal's own body binds the same way.
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            trait_row: sema_checked_trait_nominal_row(graph, nominal.symbol.module_identity, block.trait_name) ?? next
+            trait_row: sema_checked_trait_nominal_row(graph, nominal.symbol.module_identity, block.trait_name) ?? skip
             if graph.modules[trait_row.module_index].nominals[trait_row.row].symbol.id != trait_symbol.id {
-                next
+                skip
             }
             ^written: false
             loop associated in block.assoc_type_impls {
-                if associated.name != associated_name -> next
+                if associated.name != associated_name -> skip
                 if resolved_type != None -> return None
                 written = true
                 resolved_type = Val(sema_type_resolve_declared(graph, associated.ty, nominal.symbol.module_identity))
             }
-            if written -> next
+            if written -> skip
             loop method in block.methods {
                 if !sema_owned_failure_binds(trait_symbol.name, associated_name, method.name) {
-                    next
+                    skip
                 }
                 if resolved_type != None -> return None
                 resolved_type = Val(sema_type_resolve_failure(graph, method.return_type, nominal.symbol.module_identity))

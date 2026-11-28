@@ -91,9 +91,9 @@ ir_copy_fixup_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: 
     loop member in members {
         if member.boxed {
             ir_wrapper_copy(^m, ^b, at, member)
-            next
+            skip
         }
-        if !ir_copy_needs(^m, p, member.ty) -> next
+        if !ir_copy_needs(^m, p, member.ty) -> skip
         ir_copy_fixup_at(^m, p, ^b, member.ty, at, member.offset)
     }
 }
@@ -505,10 +505,10 @@ ir_box_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, shap
         loop member in shape.members {
             if ir_box_member_drops(m, member) -> dropped = true
         }
-        if !dropped -> next
+        if !dropped -> skip
         opened: ir_box_shape_open(^m, ^a, at, shape)
         loop member in shape.members {
-            if !ir_box_member_drops(m, member) -> next
+            if !ir_box_member_drops(m, member) -> skip
             if member.boxed {
                 pointer_row: ir_pointer_row(^m)
                 wrapper: ir_temp(m, ^a, pointer_row)
@@ -520,7 +520,7 @@ ir_box_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, shap
                 size: m.types[member.ty].size
                 wrapper_bytes: ir_word_const(^m, ^a, ir_align8(size))
                 ir_free(^m, ^a, wrapper, wrapper_bytes)
-                next
+                skip
             }
             value: ir_load_at(m, ^a, at, member.offset, member.ty)
             ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line)
@@ -601,7 +601,7 @@ ir_box_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) ->
         loop member in shape.members {
             if member.boxed || ir_copy_needs(^m, p, member.ty) -> copied = true
         }
-        if !copied -> next
+        if !copied -> skip
         opened: ir_box_shape_open(^m, ^a, replica, shape)
         loop member in shape.members {
             if member.boxed {
@@ -614,7 +614,7 @@ ir_box_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) ->
                 ir_emit(^a.f, IROp.CopyBytes, -1, wrapper, old, width, a.line)
                 ir_emit(^a.f, IROp.Store, -1, replica, member.offset, wrapper, a.line)
                 ir_copy_fixup_at(^m, p, ^a, member.ty, wrapper, 0)
-                next
+                skip
             }
             if ir_copy_needs(^m, p, member.ty) {
                 ir_copy_fixup_at(^m, p, ^a, member.ty, replica, member.offset)
@@ -785,9 +785,9 @@ ir_drop_glue: fn(m: ^IRModule, p: IRProgram, row: Int) Never! {
         loop member in members {
             if member.boxed {
                 ir_wrapper_drop(^m, ^a, at, member)
-                next
+                skip
             }
-            if !ir_glue_drops(m, member.ty) -> next
+            if !ir_glue_drops(m, member.ty) -> skip
             value: ir_load_at(m, ^a, at, member.offset, member.ty)
             ir_drop_part(^m, ^a, value)
         }
@@ -1174,7 +1174,7 @@ ir_close_holds_handle: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool Never! {
     if p.types[definition].kind == .Enum(variants, _) {
         args: ir_type_args(ty)
         loop index in 0..<variants.len() {
-            members: ir_variant_members(^m, p, definition, args, index) ?? next
+            members: ir_variant_members(^m, p, definition, args, index) ?? skip
             loop member in members {
                 if !member.boxed && ir_close_handle(m, member.ty) -> return true
             }
@@ -1215,7 +1215,7 @@ ir_close_part_rows: fn(m: ^IRModule, p: IRProgram, row: Int) -> [Int] Never! {
     if p.types[definition].kind == .Enum(variants, _) {
         args: ir_type_args(ty)
         loop index in 0..<variants.len() {
-            members: ir_variant_members(^m, p, definition, args, index) ?? next
+            members: ir_variant_members(^m, p, definition, args, index) ?? skip
             loop member in members -> parts.push(member.ty)
         }
     }
@@ -1236,9 +1236,9 @@ ir_close_parts_reach: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool Never! {
     ^pending: ir_close_part_rows(^m, p, row)
     loop pending.len() > 0 {
         part: pending.pop() ?? break
-        if seen.get(part) != None -> next
+        if seen.get(part) != None -> skip
         seen[part] = true
-        if m.close_free.get(part) != None -> next
+        if m.close_free.get(part) != None -> skip
         if ir_close_method(m, p, part) >= 0 || ir_close_holds_handle(^m, p, part) -> return true
         visited.push(part)
         loop next_row in ir_close_part_rows(^m, p, part) -> pending.push(next_row)
@@ -1347,10 +1347,10 @@ ir_close_parts: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value: I
             under: ir_parts_under(parts, depth, IRPartStep{selector: -1, offset: member.offset})
             if !member.boxed && ir_close_handle(m, member.ty) {
                 ir_close_handle_member(^m, ^b, value, member, under, armed)
-                next
+                skip
             }
             glue: ir_close_glue(^m, p, ^b, member.ty, false, span)
-            if glue < 0 -> next
+            if glue < 0 -> skip
             item: ir_member_value(^m, ^b, value, member)
             ir_close_member(^m, p, ^b, glue, member.ty, item, under, depth, armed, span)
         }
@@ -1413,7 +1413,7 @@ ir_close_parts: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value: I
         count: variants.len()
         discriminant: ir_enum_tag_of(^m, ^b, value)
         loop index in 0..<count {
-            members: ir_variant_members(^m, p, definition, args, index) ?? next
+            members: ir_variant_members(^m, p, definition, args, index) ?? skip
             ^glues: [Int]{}
             ^handles: [Bool]{}
             ^closing: false
@@ -1424,12 +1424,12 @@ ir_close_parts: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value: I
                 handles.push(handle)
                 if handle || glue >= 0 -> closing = true
             }
-            if !closing -> next
+            if !closing -> skip
             variant_word: ir_word_const(^m, ^b, index)
             selected: ir_bool_op(^m, ^b, IROp.Eq, discriminant, variant_word)
             ir_open_if(^b.f, selected, b.line)
             loop (at, member) in members {
-                if !handles[at] && glues[at] < 0 -> next
+                if !handles[at] && glues[at] < 0 -> skip
                 item: ir_member_value(^m, ^b, value, member)
                 under: ir_parts_under(parts, depth, IRPartStep{selector: index, offset: member.offset})
                 if handles[at] -> ir_close_handle_drop(^m, ^b, item, under, armed) else {
@@ -1775,7 +1775,7 @@ ir_path_starts: fn(path: [IRPartStep], prefix: [IRPartStep]) -> Bool Never! {
 ir_moved_bit: fn(b: ^IRBuilder, root: Int, path: [IRPartStep]) -> Int Never! {
     ^count: 0
     loop part in b.moved {
-        if part.root != root -> next
+        if part.root != root -> skip
         count += 1
         if ir_path_same(part.path, path) -> return part.bit
     }
@@ -1808,7 +1808,7 @@ ir_close_disarm: fn(b: ^IRBuilder, slot: Int) Never! {
     ^whole: false
     loop index in 0..<b.closes.len() {
         close: b.closes[index]
-        if close.slot != slot -> next
+        if close.slot != slot -> skip
         ir_emit(^b.f, IROp.Const, close.armed, 0, -1, -1, b.line)
         whole = true
     }
@@ -1862,8 +1862,8 @@ ir_close_overwritten: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, m
     ^parts: [IRMovedPart]{}
     ^cleared: 0
     loop part in b.moved {
-        if place.root < 0 || part.root != place.root || part.path.len() <= depth -> next
-        if !ir_path_starts(part.path, place.path) || !ir_step_same(part.path[depth], step) -> next
+        if place.root < 0 || part.root != place.root || part.path.len() <= depth -> skip
+        if !ir_path_starts(part.path, place.path) || !ir_step_same(part.path[depth], step) -> skip
         parts.push(part.copy())
         cleared += ir_part_bit(part.bit)
     }
@@ -1942,7 +1942,7 @@ ir_close_deferred: fn(b: ^IRBuilder, mark: Int) Never! {
     loop index >= 0 {
         close: b.closes[index]
         index -= 1
-        if !close.deferred -> next
+        if !close.deferred -> skip
         ^bound: false
         loop at in mark..<b.bindings.len() {
             if b.bindings[at].slot == close.slot && b.bindings[at].indirect < 0 && !ir_binding_is_alias(b, at) {

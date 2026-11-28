@@ -35,7 +35,7 @@ use jet_foundation.[
 sema_key_by_pure: fn(owner_name: String, methods: [Func], diagnostics: ^[Diagnostic]) -> Bool {
     ^pure: true
     loop method in methods {
-        if method.name != "key" -> next
+        if method.name != "key" -> skip
         if method.return_type == .Val(returned) {
             if returned == .Result(_, err) && err != (Type.Named{name: "Never"}) {
                 diagnostics.push(sema_key_by_unstable("`{owner_name}.key` can fail with `{type_name(err)}`", method.name_span))
@@ -67,8 +67,8 @@ sema_key_by_alone: fn(graph: SemaRegistrationGraph, module_row: SemaRegistration
     key_fields: if owner == .Val(found) -> sema_key_by_key_fields(graph, found, module_row.program.items, owner_name) else -> None
     loop item in module_row.program.items {
         if item == .Impl(definition) {
-            if definition.type_name != owner_name || definition.is_generated_serde -> next
-            written: definition.trait_name ?? next
+            if definition.type_name != owner_name || definition.is_generated_serde -> skip
+            written: definition.trait_name ?? skip
             if written != "KeyBy" && owned_trait_implies("KeyBy", written) {
                 removal: sema_key_by_agreeing(graph, owner, module_row.source, definition.methods, Val(definition.span), key_fields)
                 diagnostics.push(sema_key_by_second(owner_name, "`impl {owner_name}.{written}`", written, definition.trait_span ?? definition.type_span, key_span, removal))
@@ -118,13 +118,13 @@ sema_key_by_reaches: fn(graph: SemaRegistrationGraph, owner: SemaRegistrationRow
 sema_key_by_declaration: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, item: Item, markers: [Marker], owner_name: String, key_span: Span, owner: SemaRegistrationRowRef?, key_fields: [Int]?, diagnostics: ^[Diagnostic]) {
     loop block in sema_registration_item_trait_blocks(item) {
         if block.compiler_generated || block.trait_name == "KeyBy" || !owned_trait_implies("KeyBy", block.trait_name) {
-            next
+            skip
         }
         removal: sema_key_by_agreeing(graph, owner, module_row.source, block.methods, block.span, key_fields)
         diagnostics.push(sema_key_by_second(owner_name, "`impl {block.trait_name}`", block.trait_name, block.trait_span, key_span, removal))
     }
     loop marker in markers {
-        if marker.name == "KeyBy" || !owned_trait_implies("KeyBy", marker.name) -> next
+        if marker.name == "KeyBy" || !owned_trait_implies("KeyBy", marker.name) -> skip
         sign: if marker.negated -> "#!" else -> "#"
         diagnostics.push(sema_key_by_second(owner_name, "`{sign}{marker.name}`", marker.name, marker.name_span, key_span, None))
     }
@@ -149,14 +149,14 @@ sema_key_by_second: fn(owner_name: String, written: String, trait_name: String, 
 sema_key_by_key_fields: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, items: [Item], owner_name: String) -> [Int]? {
     loop item in items {
         if item == .Impl(definition) {
-            if definition.type_name != owner_name || definition.trait_name != (Val("KeyBy")) -> next
-            fields: sema_key_by_methods_key_fields(graph, row, definition.methods) ?? next
+            if definition.type_name != owner_name || definition.trait_name != (Val("KeyBy")) -> skip
+            fields: sema_key_by_methods_key_fields(graph, row, definition.methods) ?? skip
             return Val(fields)
         }
-        if !sema_key_by_item_named(item, owner_name) -> next
+        if !sema_key_by_item_named(item, owner_name) -> skip
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.trait_name != "KeyBy" -> next
-            fields: sema_key_by_methods_key_fields(graph, row, block.methods) ?? next
+            if block.trait_name != "KeyBy" -> skip
+            fields: sema_key_by_methods_key_fields(graph, row, block.methods) ?? skip
             return Val(fields)
         }
     }
@@ -171,7 +171,7 @@ sema_key_by_item_named: fn(item: Item, name: String) -> Bool {
 
 sema_key_by_methods_key_fields: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, methods: [Func]) -> [Int]? {
     loop method in methods {
-        if method.name != "key" || method.body.len() != 1 -> next
+        if method.name != "key" || method.body.len() != 1 -> skip
         if method.body[0] == .Expr(value) {
             ^fields: [Int]{}
             if sema_key_by_path_fields(graph, row, value, ^fields) != None -> return Val(fields)
@@ -295,7 +295,7 @@ sema_key_by_all_fields: fn(source: String, nominal: SemaRegistrationNominal, typ
     if nominal.source == .SourceAST(item) {
         if item == .Struct(definition) {
             loop field in definition.fields {
-                if field.computed != None -> next
+                if field.computed != None -> skip
                 if field.name == "equal_by_rule" -> return false
                 text: foundation_byte_text(source.bytes(), field.ty_span.start, field.ty_span.end)
                 if text == "" -> return false
@@ -314,7 +314,7 @@ sema_key_by_writes_compare: fn(graph: SemaRegistrationGraph, nominal: SemaRegist
     loop module_row in graph.modules {
         loop implementation in module_row.impls {
             if implementation.compiler_generated || implementation.declaration.trait_name != (Val("Comparable")) {
-                next
+                skip
             }
             if sema_type_graph_impl_matches_nominal(graph, implementation, nominal) == (Val(true)) {
                 return true
@@ -359,7 +359,7 @@ sema_key_by_dedent: fn(text: String) -> String Never! { text.replace("\n    ", "
 // call keeps an answer the fix would change.
 sema_complete_call_rewrites: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], diagnostics: ^[Diagnostic]) {
     loop index in 0..<diagnostics.len() {
-        rewrite: diagnostics[index].fix_calls ?? next
+        rewrite: diagnostics[index].fix_calls ?? skip
         ^edits: [TextEdit]{}
         if sema_call_rewrite_edits(graph, modules, rewrite, ^edits) {
             diagnostics[index].fix_edits.extend(edits.move())
@@ -373,8 +373,8 @@ sema_complete_call_rewrites: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
 sema_call_rewrite_edits: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], rewrite: DiagnosticCallRewrite, edits: ^[TextEdit]) -> Bool {
     loop module_result in modules {
         loop fact in module_result.call_facts {
-            callee: fact.callee ?? next
-            if callee != rewrite.symbol -> next
+            callee: fact.callee ?? skip
+            if callee != rewrite.symbol -> skip
             edit: sema_call_rewrite_edit(graph, module_result.module_identity, fact, rewrite.method) ?? return false
             ^seen: false
             loop kept in edits {
@@ -591,7 +591,7 @@ sema_key_by_changing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID
 sema_key_by_changing_item: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, item: Item, visited: ^SemaKeyRows) -> String? {
     if item == .Struct(definition) {
         loop field in definition.fields {
-            if field.computed != None -> next
+            if field.computed != None -> skip
             if sema_key_by_changing(graph, module_identity, field.ty, ^visited) == .Val(held) {
                 return Val(held)
             }

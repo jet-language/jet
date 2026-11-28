@@ -86,7 +86,7 @@ closed_list_string_members: fn(line: String, out: ^[String]) {
         }
         if (Int{bytes[index]}) != 34 {
             index += 1
-            next
+            skip
         }
         start: index + 1
         ^end: start
@@ -94,7 +94,7 @@ closed_list_string_members: fn(line: String, out: ^[String]) {
             if end >= bytes.len() -> break
             if (Int{bytes[end]}) == 92 {
                 end += 2
-                next
+                skip
             }
             if (Int{bytes[end]}) == 34 -> break
             end += 1
@@ -136,7 +136,7 @@ closed_list_header: fn(path: String) -> String {
     ^cut: 0
     ^lines: 0
     loop index in 0..<bytes.len() {
-        if (Int{bytes[index]}) != 10 -> next
+        if (Int{bytes[index]}) != 10 -> skip
         cut = index
         lines += 1
         if lines == 5 -> break
@@ -151,7 +151,7 @@ closed_list_unique: fn(members: [String]) -> [String] {
     ^seen: [String:Bool]{}
     ^out: [String]{}
     loop member in members {
-        if member == "" || (seen.get(member) ?? false) -> next
+        if member == "" || (seen.get(member) ?? false) -> skip
         seen[member] = true
         out.push(member.copy())
     }
@@ -208,7 +208,7 @@ closed_list_raw_end: fn(bytes: [U8], start: Int) -> Int {
     loop cursor < bytes.len() {
         if closed_list_at(bytes, cursor) != 96 {
             cursor += 1
-            next
+            skip
         }
         run: cursor
         loop closed_list_at(bytes, cursor) == 96 -> cursor += 1
@@ -227,11 +227,11 @@ closed_list_interpolation_end: fn(bytes: [U8], open: Int) -> Int {
         value: closed_list_at(bytes, cursor)
         if value == 34 {
             cursor = closed_list_string_end(bytes, cursor)
-            next
+            skip
         }
         if value == 96 {
             cursor = closed_list_raw_end(bytes, cursor)
-            next
+            skip
         }
         if value == 10 -> return cursor
         if value == 123 -> depth += 1
@@ -254,22 +254,22 @@ closed_list_string_end: fn(bytes: [U8], start: Int) -> Int {
         value: closed_list_at(bytes, cursor)
         if value == 92 {
             cursor += 2
-            next
+            skip
         }
         if triple {
             if value == 34 && closed_list_at(bytes, cursor + 1) == 34 && closed_list_at(bytes, cursor + 2) == 34 {
                 return cursor + 3
             }
             cursor += 1
-            next
+            skip
         }
         if value == 123 && closed_list_at(bytes, cursor + 1) == 123 {
             cursor += 2
-            next
+            skip
         }
         if value == 123 {
             cursor = closed_list_interpolation_end(bytes, cursor)
-            next
+            skip
         }
         if value == 34 -> return cursor + 1
         if value == 10 -> return cursor
@@ -287,7 +287,7 @@ closed_list_char_end: fn(bytes: [U8], start: Int) -> Int {
         if value == 10 -> break
         if value == 92 {
             cursor += 2
-            next
+            skip
         }
         if value == 39 -> return cursor + 1
         cursor += 1
@@ -303,7 +303,7 @@ closed_list_token: fn(bytes: [U8], from: Int) -> ClosedListToken {
         value: closed_list_at(bytes, cursor)
         if value == 32 || value == 9 || value == 10 || value == 13 {
             cursor += 1
-            next
+            skip
         }
         if value == 47 && closed_list_at(bytes, cursor + 1) == 47 {
             ^end: cursor
@@ -322,7 +322,7 @@ closed_list_token: fn(bytes: [U8], from: Int) -> ClosedListToken {
                     cursor += 2
                 } else { cursor += 1 }
             }
-            next
+            skip
         }
         if value == 34 {
             return ClosedListToken{kind: CLOSED_LIST_TOKEN_STRING, start: cursor, end: closed_list_string_end(bytes, cursor)}
@@ -365,7 +365,7 @@ closed_list_block_end: fn(text: String, bytes: [U8], from: Int) -> Int {
     loop start < bytes.len() {
         if closed_list_at(bytes, start) == 10 {
             start += 1
-            next
+            skip
         }
         ^end: start
         loop end < bytes.len() && closed_list_at(bytes, end) != 10 -> end += 1
@@ -409,7 +409,7 @@ closed_list_enum_members: fn(text: String, bytes: [U8], from: Int, out: ^[String
         token: closed_list_token(bytes, cursor)
         if token.kind == CLOSED_LIST_TOKEN_END -> return cursor
         cursor = token.end
-        if token.kind == CLOSED_LIST_TOKEN_COMMENT -> next
+        if token.kind == CLOSED_LIST_TOKEN_COMMENT -> skip
         value: if token.kind == CLOSED_LIST_TOKEN_PUNCT -> closed_list_at(bytes, token.start) else -> 0
         if value == 123 || value == 40 || value == 91 {
             if depth == 1 {
@@ -417,7 +417,7 @@ closed_list_enum_members: fn(text: String, bytes: [U8], from: Int, out: ^[String
                 payload_start = if state == CLOSED_LIST_AFTER_VARIANT -> token.start else -> -1
             }
             depth += 1
-            next
+            skip
         }
         if value == 125 || value == 41 || value == 93 {
             depth -= 1
@@ -429,38 +429,38 @@ closed_list_enum_members: fn(text: String, bytes: [U8], from: Int, out: ^[String
                 payload_start = -1
                 state = if resume -> CLOSED_LIST_AFTER_VARIANT else -> CLOSED_LIST_AFTER_ITEM
             }
-            next
+            skip
         }
-        if depth > 1 -> next
+        if depth > 1 -> skip
         if token.kind == CLOSED_LIST_TOKEN_WORD {
             if state == CLOSED_LIST_AFTER_HASH {
                 state = CLOSED_LIST_AFTER_MARKER
-                next
+                skip
             }
             upper: closed_list_upper_byte(bytes[token.start])
             if state != CLOSED_LIST_AFTER_ITEM && upper && !closed_list_is_punct(bytes, closed_list_code_token(bytes, token.end), 58) {
                 variant = policy_slice_bytes(text, token.start, token.end).to_lower()
                 out.push(variant.copy())
                 state = CLOSED_LIST_AFTER_VARIANT
-                next
+                skip
             }
             if state == CLOSED_LIST_IN_DISCRIMINANT && !upper && !closed_list_is_punct(bytes, closed_list_code_token(bytes, token.end), 58) {
-                next
+                skip
             }
             state = CLOSED_LIST_AFTER_ITEM
-            next
+            skip
         }
         if value == 44 {
             state = CLOSED_LIST_AT_START
-            next
+            skip
         }
         if value == 35 {
             state = CLOSED_LIST_AFTER_HASH
-            next
+            skip
         }
         if value == 61 && state == CLOSED_LIST_AFTER_VARIANT {
             state = CLOSED_LIST_IN_DISCRIMINANT
-            next
+            skip
         }
         if state != CLOSED_LIST_IN_DISCRIMINANT -> state = CLOSED_LIST_AFTER_ITEM
     }
@@ -478,9 +478,9 @@ closed_list_string_body: fn(text: String, bytes: [U8], from: Int, out: ^[String]
         cursor = token.end
         if token.kind == CLOSED_LIST_TOKEN_STRING && closed_list_at(bytes, token.start) == 34 && token.end - token.start >= 2 {
             out.push(policy_slice_bytes(text, token.start + 1, token.end - 1).to_lower())
-            next
+            skip
         }
-        if token.kind != CLOSED_LIST_TOKEN_PUNCT -> next
+        if token.kind != CLOSED_LIST_TOKEN_PUNCT -> skip
         value: closed_list_at(bytes, token.start)
         if value == 123 || value == 40 || value == 91 -> depth += 1
         if value == 125 || value == 41 || value == 93 {
@@ -556,25 +556,25 @@ closed_list_findings_in: fn(path: String, text: String, out: ^[ClosedListFinding
             if depth == 0 && (token.start == 0 || closed_list_at(bytes, token.start - 1) == 10) && closed_list_registered_block(policy_slice_bytes(text, token.start, token.end)) {
                 cursor = closed_list_block_end(text, bytes, token.end)
             }
-            next
+            skip
         }
         if token.kind == CLOSED_LIST_TOKEN_PUNCT {
             value: closed_list_at(bytes, token.start)
             if value == 123 || value == 40 || value == 91 -> depth += 1
             if (value == 125 || value == 41 || value == 93) && depth > 0 -> depth -= 1
             held = value == 46
-            next
+            skip
         }
-        if depth > 0 -> next
+        if depth > 0 -> skip
         if token.kind != CLOSED_LIST_TOKEN_WORD {
             held = false
-            next
+            skip
         }
         if !held {
             end: closed_list_declaration(path, text, bytes, token, ^out)
             if end >= 0 {
                 cursor = end
-                next
+                skip
             }
         }
         held = closed_list_is_word(text, token, "priv") || closed_list_is_word(text, token, "pub")
@@ -593,7 +593,7 @@ closed_list_scan: fn(path: String, out: ^[ClosedListFinding]) {
     }
     if kind.is_dir {
         loop child in (closed_list_files.list_dir(path) ?? panic("list {path}: {err}")) {
-            if closed_list_skipped_dir(child.name) -> next
+            if closed_list_skipped_dir(child.name) -> skip
             closed_list_scan("{path}/{child.name}", ^out)
         }
         return
@@ -713,9 +713,9 @@ closed_list_function_members: fn(text: String, bytes: [U8], from: Int, keys_only
                 literal: policy_slice_bytes(text, token.start + 1, token.end - 1)
                 if closed_list_member_shaped(literal) -> out.push(literal.to_lower())
             }
-            next
+            skip
         }
-        if token.kind != CLOSED_LIST_TOKEN_PUNCT -> next
+        if token.kind != CLOSED_LIST_TOKEN_PUNCT -> skip
         value: closed_list_at(bytes, token.start)
         if value == 123 && depth == 0 -> opened = true
         if value == 123 || value == 40 || value == 91 -> depth += 1
@@ -741,13 +741,13 @@ closed_list_dispatch_in: fn(path: String, text: String, keys_only: Bool, out: ^[
             value: closed_list_at(bytes, token.start)
             if value == 123 || value == 40 || value == 91 -> depth += 1
             if (value == 125 || value == 41 || value == 93) && depth > 0 -> depth -= 1
-            next
+            skip
         }
-        if depth > 0 || token.kind != CLOSED_LIST_TOKEN_WORD -> next
+        if depth > 0 || token.kind != CLOSED_LIST_TOKEN_WORD -> skip
         colon: closed_list_code_token(bytes, token.end)
-        if !closed_list_is_punct(bytes, colon, 58) -> next
+        if !closed_list_is_punct(bytes, colon, 58) -> skip
         head: closed_list_code_token(bytes, colon.end)
-        if !closed_list_is_word(text, head, "fn") -> next
+        if !closed_list_is_word(text, head, "fn") -> skip
         ^members: [String]{}
         cursor = closed_list_function_members(text, bytes, head.end, keys_only, ^members)
         closed_list_record(path, policy_slice_bytes(text, token.start, token.end), members, ^out)
@@ -772,7 +772,7 @@ closed_list_rows: fn(path: String) -> [[String]] {
     text: closed_list_files.read(path) ?? panic("read {path}")
     ^rows: [[String]]{}
     loop line in text.lines() {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         rows.push(line.split("\t").to_list())
     }
     rows
@@ -800,13 +800,13 @@ closed_list_mirror_problems: fn(findings: [ClosedListFinding], rows: [[String]],
     loop row in rows {
         if row.len() != 4 {
             problems.push("mirror ledger row needs copy file, copy name, home file and home name: {row.join("\t")}")
-            next
+            skip
         }
         copy_at: at.get(closed_list_key(row[0], row[1])) ?? -1
         home_at: at.get(closed_list_key(row[2], row[3])) ?? -1
         if copy_at < 0 || home_at < 0 {
             problems.push("mirror ledger row {row.join(" ")} names a list that is gone; delete the row")
-            next
+            skip
         }
         copies.push(closed_list_key(row[0], row[1]))
         if findings[copy_at].members.join(" ") != findings[home_at].members.join(" ") {
@@ -832,17 +832,17 @@ closed_list_subset_problems: fn(findings: [ClosedListFinding], rows: [[String]],
     loop row in rows {
         if (row.len() != 4 && row.len() != 5) || row[2].trim() == "" || row[3].trim() == "" {
             problems.push("subset ledger row needs view file, view name, check constant, vocabulary constant and an optional check file: {row.join("\t")}")
-            next
+            skip
         }
         if !(known.get(closed_list_key(row[0], row[1])) ?? false) {
             problems.push("subset ledger row {row.join(" ")} names a list that is gone; delete the row")
-            next
+            skip
         }
         holder: if row.len() == 5 -> row[4] else -> row[0]
         text: texts.get(holder) ?? ""
         if !text.contains("\n{row[2]}: #run ") || !text.contains(row[3]) || (holder != row[0] && !text.contains("\"{row[1]}\"")) {
             problems.push("{row[0]} {row[1]} is in the subset ledger, but {holder} has no `{row[2]}: #run …` check of {row[1]} reading {row[3]}; the check is what makes the view derived")
-            next
+            skip
         }
         views.push(closed_list_key(row[0], row[1]))
     }
@@ -858,7 +858,7 @@ closed_list_home_problems: fn(findings: [ClosedListFinding], copies: [String], p
     loop row in closed_list_rows(CLOSED_LIST_KERNEL_PATH) {
         if row.len() != 4 || row[3].trim() == "" {
             problems.push("kernel ledger row needs file, name, reason class and way out: {row.join("\t")}")
-            next
+            skip
         }
         if !CLOSED_LIST_REASONS.contains(row[2]) {
             problems.push("kernel ledger row {row[0]} {row[1]}: the reason class must be one of {CLOSED_LIST_REASONS.join(", ")}")
@@ -871,7 +871,7 @@ closed_list_home_problems: fn(findings: [ClosedListFinding], copies: [String], p
     loop row in closed_list_rows(CLOSED_LIST_BASELINE_PATH) {
         if row.len() != 2 {
             problems.push("baseline row needs file and name: {row.join("\t")}")
-            next
+            skip
         }
         key: closed_list_key(row[0], row[1])
         if kernel.get(key) ?? false {
@@ -895,7 +895,7 @@ closed_list_home_problems: fn(findings: [ClosedListFinding], copies: [String], p
         key: closed_list_key(finding.path, finding.name)
         hand[key] = true
         if (kernel.get(key) ?? false) || (baseline.get(key) ?? false) || copies.contains(key) {
-            next
+            skip
         }
         problems.push(closed_list_new_list_problem(finding))
     }
@@ -982,7 +982,7 @@ closed_list_shared_pairs: fn(findings: [ClosedListFinding]) -> [ClosedListPair] 
     loop slot in 0..<pair_count.len() {
         left: pair_left[slot]
         right: pair_right[slot]
-        if findings[left].path == findings[right].path -> next
+        if findings[left].path == findings[right].path -> skip
         left_size: findings[left].members.len()
         right_size: findings[right].members.len()
         smaller: if left_size < right_size -> left_size else -> right_size
@@ -1037,11 +1037,11 @@ closed_list_payload_type: fn(payload: String) -> String {
         after: closed_list_code_token(bytes, token.end)
         if token.kind == CLOSED_LIST_TOKEN_WORD && closed_list_is_punct(bytes, after, 58) {
             cursor = after.end
-            next
+            skip
         }
         value: if token.kind == CLOSED_LIST_TOKEN_PUNCT -> closed_list_at(bytes, token.start) else -> 0
         if value == 44 && (closed_list_is_punct(bytes, after, 41) || closed_list_is_punct(bytes, after, 125)) {
-            next
+            skip
         }
         piece: if value == 123 -> "(" else if value == 125 -> ")" else -> policy_slice_bytes(payload, token.start, token.end)
         out.push(piece)
@@ -1076,7 +1076,7 @@ closed_list_value_model: fn(left_text: String, left_name: String, right_text: St
     right: closed_list_enum_payloads(right_text, right_name) ?? return false
     ^shared: 0
     loop (member, payload) in left {
-        other: right.get(member) ?? next
+        other: right.get(member) ?? skip
         if payload == "" || other == "" || payload == other -> return false
         shared += 1
     }
@@ -1093,10 +1093,10 @@ closed_list_parent: fn(path: String) -> String {
 closed_list_normalize: fn(path: String) -> String {
     ^stack: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             if stack.len() > 0 -> _popped: stack.pop() ?? ""
-            next
+            skip
         }
         stack.push(part)
     }
@@ -1123,11 +1123,11 @@ closed_list_package_deps: fn(package: String, text: String) -> [String]? {
     loop line in text.lines() {
         if !inside {
             if line.starts_with("deps: {{") && !line.ends_with("}}") -> inside = true
-            next
+            skip
         }
         if line.starts_with("}}") -> break
         entry: line.trim().removesuffix(",")
-        if entry == "" || entry.starts_with("//") -> next
+        if entry == "" || entry.starts_with("//") -> skip
         parts: entry.split(": ").to_list()
         if parts.len() != 2 || !parts[1].starts_with(".") -> return None
         deps.push(closed_list_normalize("{package}/{parts[1]}"))
@@ -1145,7 +1145,7 @@ closed_list_package_reaches: fn(package: String, target: String) -> Bool? {
     loop {
         current: pending.pop() ?? break
         if current == target -> return Val(true)
-        if seen.get(current) ?? false -> next
+        if seen.get(current) ?? false -> skip
         seen[current.copy()] = true
         text: closed_list_files.read("{current}/package.jet") ?? return None
         deps: closed_list_package_deps(current, text) ?? return None
@@ -1196,7 +1196,7 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
     ^pairs: [String:ClosedListPair]{}
     ^pair_keys: [String]{}
     loop pair in closed_list_shared_pairs(findings) {
-        if closed_list_mirror_pair(pair.key, copies) -> next
+        if closed_list_mirror_pair(pair.key, copies) -> skip
         pair_keys.push(pair.key)
         pairs[pair.key] = pair
     }
@@ -1207,7 +1207,7 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
         count: if row.len() == 5 || row.len() == 6 -> Int.parse(row[4]) ?? -1 else -> -1
         if count < 0 {
             problems.push("duplicate baseline row needs file, name, file, name, shared count and an optional reason: {row.join("\t")}")
-            next
+            skip
         }
         if row.len() == 6 {
             reasoned += 1
@@ -1238,7 +1238,7 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
         problems.push("the open duplicate baseline shrank to {rows} pairs; lower CLOSED_LIST_DUPLICATE_BASELINE to {rows}")
     }
     loop key in pair_keys {
-        pair: pairs.get(key) ?? next
+        pair: pairs.get(key) ?? skip
         if pair.duplicate && !(known.get(key) ?? false) {
             problems.push(closed_list_duplicate_problem(key))
         }
@@ -1364,7 +1364,7 @@ CLOSED_LIST_BUILD_OPTIONS_PATH: "Compiler/JetFoundation/Source/Registry/BuildOpt
 // when no row has that name.
 closed_list_build_option_values: fn(text: String, name: String) -> [String]? {
     loop line in text.lines() {
-        if !line.trim().starts_with("{{name: \"{name}\",") -> next
+        if !line.trim().starts_with("{{name: \"{name}\",") -> skip
         rest: policy_slice_bytes(line, closed_list_after(line, "values: [String]{{"), line.bytes().len())
         ^values: [String]{}
         closed_list_string_members(rest.split("}}").to_list()[0], ^values)
@@ -1481,7 +1481,7 @@ closed_list_marker_names: fn(text: String) -> [String:Int] {
     loop line in text.lines() {
         ident: closed_list_ident_prefix(line)
         if ident == "" || !policy_slice_bytes(line, ident.bytes().len(), line.bytes().len()).starts_with(": struct") {
-            next
+            skip
         }
         names[ident] = 1
     }
@@ -1493,7 +1493,7 @@ closed_list_marker_names: fn(text: String) -> [String:Int] {
 closed_list_marker_syntax_copies: fn(spellings: [ClosedListSpelling], markers: [String:Int]) -> [String] {
     ^problems: [String]{}
     loop spelling in spellings {
-        if markers.get(spelling.text) == None -> next
+        if markers.get(spelling.text) == None -> skip
         problems.push("{spelling.path} {spelling.name} copies the marker name `{spelling.text}`; markers are named only by their struct in {CLOSED_LIST_MARKER_REGISTRY_PATH}, so delete the constant and read the registry")
     }
     problems
@@ -1517,7 +1517,7 @@ closed_list_literal_at: fn(text: String, start: Int) -> String? {
         if end >= bytes.len() -> return None
         if (Int{bytes[end]}) == 92 {
             end += 2
-            next
+            skip
         }
         if (Int{bytes[end]}) == 34 -> return Val(policy_slice_bytes(text, start + 1, end))
         end += 1
@@ -1528,10 +1528,10 @@ closed_list_literal_at: fn(text: String, start: Int) -> String? {
 closed_list_spellings_in: fn(path: String, text: String, out: ^[ClosedListSpelling]) {
     loop line in text.lines() {
         ident: closed_list_ident_prefix(line)
-        if ident == "" || !closed_list_upper_byte(ident.bytes()[0]) -> next
+        if ident == "" || !closed_list_upper_byte(ident.bytes()[0]) -> skip
         width: ident.bytes().len()
-        if !policy_slice_bytes(line, width, line.bytes().len()).starts_with(": \"") -> next
-        literal: closed_list_literal_at(line, width + 2) ?? next
+        if !policy_slice_bytes(line, width, line.bytes().len()).starts_with(": \"") -> skip
+        literal: closed_list_literal_at(line, width + 2) ?? skip
         out.push(ClosedListSpelling{name: ident, text: literal, path: path})
     }
 }
@@ -1552,20 +1552,20 @@ closed_list_syntax_dictionary_problems: fn(dictionary: String, spellings: [Close
     loop (index, spelling) in spellings -> by_name[spelling.name] = index
     ^problems: [String]{}
     loop line in dictionary.lines() {
-        if !line.starts_with("    {{token: \"") -> next
-        token: closed_list_row_field(line, "token") ?? next
-        name: closed_list_row_field(line, "registry_name") ?? next
-        if name == token || name == "OWNED_TRAITS" -> next
+        if !line.starts_with("    {{token: \"") -> skip
+        token: closed_list_row_field(line, "token") ?? skip
+        name: closed_list_row_field(line, "registry_name") ?? skip
+        if name == token || name == "OWNED_TRAITS" -> skip
         if name == "MARKER_SOURCE" {
             if markers.get(token) == None {
                 problems.push("{CLOSED_LIST_SYNTAX_DICTIONARY_PATH} row `{token}` names MARKER_SOURCE, but {CLOSED_LIST_MARKER_REGISTRY_PATH} declares no `{token}` marker; the registry is the marker's one home")
             }
-            next
+            skip
         }
         index: by_name.get(name) ?? -1
         if index < 0 {
             problems.push("{CLOSED_LIST_SYNTAX_DICTIONARY_PATH} row `{token}` names `{name}`, which no spelling in {CLOSED_LIST_SYNTAX_REGISTRY_DIR} declares; name the registry constant that spells the token")
-            next
+            skip
         }
         home: spellings[index]
         if home.text != token {
@@ -1580,7 +1580,7 @@ closed_list_syntax_dictionary_problems: fn(dictionary: String, spellings: [Close
     ^spellings: [ClosedListSpelling]{}
     entries: closed_list_files.list_dir(CLOSED_LIST_SYNTAX_REGISTRY_DIR) ?? panic("list {CLOSED_LIST_SYNTAX_REGISTRY_DIR}")
     loop entry in entries {
-        if !entry.name.ends_with(".jet") -> next
+        if !entry.name.ends_with(".jet") -> skip
         path: "{CLOSED_LIST_SYNTAX_REGISTRY_DIR}/{entry.name}"
         closed_list_spellings_in(path, closed_list_files.read(path) ?? panic("read {path}"), ^spellings)
     }
@@ -1649,8 +1649,8 @@ closed_list_marker_case_problems: fn(markers: [String:Int], dictionary: String) 
         }
     }
     loop line in dictionary.lines() {
-        if !line.contains("kind: JetCLISyntaxKind.Marker,") -> next
-        token: closed_list_row_field(line, "token") ?? next
+        if !line.contains("kind: JetCLISyntaxKind.Marker,") -> skip
+        token: closed_list_row_field(line, "token") ?? skip
         if !closed_list_marker_name_case(token) {
             problems.push("{CLOSED_LIST_SYNTAX_DICTIONARY_PATH} has the marker row `{token}`; a marker name is PascalCase")
         }

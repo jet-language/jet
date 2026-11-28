@@ -63,8 +63,8 @@ IRWriteBack: struct {
     link_mode: Int{0},
 }
 
-// An open loop: `exit` is the Block that `break` leaves, `next` the
-// construct that `next` (continue) leaves or restarts; `mark` the bindings
+// An open loop: `exit` is the Block that `break` leaves, `skip` the
+// construct that `skip` (continue) leaves or restarts; `mark` the bindings
 // visible when it opened (leaving it drops the owned ones declared since);
 // `guards` the statement guards held when it opened (leaving it drops the
 // ones taken since, ir_exit_statement_guards).
@@ -721,7 +721,7 @@ IRSourceTexts: struct {
 ir_source_texts: fn(files: [SourceFile]) -> IRSourceTexts Never! {
     ^sources: IRSourceTexts{keys: name_column_table(files.len()), texts: [String]{""}}
     loop file in files {
-        if name_find(sources.keys, file.path) != None -> next
+        if name_find(sources.keys, file.path) != None -> skip
         ^_: name_intern(^sources.keys, file.path)
         sources.texts.push(file.source)
     }
@@ -988,14 +988,14 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
     ^tier4: [Int]{}
     loop (index, definition) in types {
         name_column_set_first(^type_rows_keys, ^type_rows, definition.key, index)
-        if ir_host_value_name(definition.name) -> next
+        if ir_host_value_name(definition.name) -> skip
         if definition.key.starts_with(builtins) {
             visibility: if {
                 definition.public -> NameVisibility.Public
                 definition.package_public -> NameVisibility.Package
                 else -> NameVisibility.Private
             }
-            if builtin_carrier_declaration(CORE_BUILTINS_MODULE, visibility) -> next
+            if builtin_carrier_declaration(CORE_BUILTINS_MODULE, visibility) -> skip
         }
         if {
             definition.key.starts_with(builtins) -> tier1.push(index)
@@ -1026,9 +1026,9 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
     ^defs: constant_defs.move()
     loop implementation in impls {
         trait_name: if implementation.trait_ref == .Val(name) -> name else if implementation.trait_name == .Val(name) -> name else -> ""
-        if trait_name == "" || implementation.constants.len() == 0 -> next
+        if trait_name == "" || implementation.constants.len() == 0 -> skip
         if implementation.target_os == .Val(os) {
-            if os != .Linux -> next
+            if os != .Linux -> skip
         }
         owner: ir_type_identity(type_rows_keys, type_rows, types, implementation.self_type)
         loop constant in implementation.constants {
@@ -1059,12 +1059,12 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
     ^empty_impls: [IREmptyImpl]{}
     loop implementation in impls.move() {
         trait_name: if implementation.trait_ref == .Val(name) -> name else if implementation.trait_name == .Val(name) -> name else -> ""
-        if trait_name == "" -> next
+        if trait_name == "" -> skip
         identity: ir_type_identity(type_rows_keys, type_rows, types, implementation.self_type)
         first: ir_trait_key_hash(identity, 0)
         implementers.push({identity: identity.move(), first: first})
         if implementation.target_os == .Val(os) {
-            if os != .Linux -> next
+            if os != .Linux -> skip
         }
         trait_short: ir_short_name(trait_name)
         owner_key: ir_render_type_key(type_rows_keys, type_rows, types, implementation.self_type)
@@ -1089,7 +1089,7 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
             "KeyBy" -> "key"
             else -> ""
         }
-        if method == "" -> next
+        if method == "" -> skip
         impl_methods.push(IRImplMethod{method: method, trait_short: trait_short, owner_key: owner_key})
     }
     IRProgram{functions: [FnBody]{}, rows: IRFunctionRows{keys: name_column_table(), rows: name_column()}, symbols: symbols.move(), interner: interner.move(), types: types.move(), type_rows_keys: type_rows_keys, type_rows: type_rows, constants_keys: constants_keys, constants: constants, constant_defs: defs.move(), render_impls_keys: name_column_table(), render_impls: name_column(), close_methods_keys: name_column_table(), close_methods: name_column(), impl_slots_keys: impl_slots_keys, impl_slots: impl_slots, impl_traits: impl_traits, impl_methods: impl_methods, trait_keys: ir_trait_key_table(implementers), empty_impls: empty_impls, source_bytes: [[U8]]{}, source_lines: [[Int]]{}}
@@ -1152,7 +1152,7 @@ ir_program_bind_parallel: fn(p: ^IRProgram, owned: [FnBody], decls: DeclTable, w
         loop (index, function) in owned {
             if function.role != "" -> core_roles.push(index)
             if function.name != "display" && function.name != "show" && function.name != "close" && function.name != "compare" && function.name != "key" {
-                next
+                skip
             }
             if function.kind == {
                 .TopLevel -> {}
@@ -1175,7 +1175,7 @@ ir_program_bind_parallel: fn(p: ^IRProgram, owned: [FnBody], decls: DeclTable, w
         }
         loop implementation in p.impl_methods {
             row: name_column_value(owner_methods_keys, owner_methods, "{implementation.method}|{implementation.trait_short}|{implementation.owner_key}") ?? name_column_value(owner_methods_keys, owner_methods, "{implementation.method}||{implementation.owner_key}") ?? -1
-            if row < 0 -> next
+            if row < 0 -> skip
             if implementation.trait_short == "Close" {
                 name_column_set_first(^close_methods_keys, ^close_methods, implementation.owner_key, row)
             } else {
@@ -1202,11 +1202,11 @@ ir_program_bind_parallel: fn(p: ^IRProgram, owned: [FnBody], decls: DeclTable, w
     p.foreign = name_column()
     p.foreign_rows = [SemaCheckedForeignFunction]{}
     loop operator_trait in OWNED_TRAITS {
-        if !owned_trait_arithmetic(operator_trait.name) -> next
+        if !owned_trait_arithmetic(operator_trait.name) -> skip
         trait_short: operator_trait.name
-        hook: owned_trait_operator_hook(trait_short) ?? next
+        hook: owned_trait_operator_hook(trait_short) ?? skip
         loop index in p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, trait_short, hook)] {
-            if owned[index].params.len() != 1 -> next
+            if owned[index].params.len() != 1 -> skip
             if owned[index].kind == {
                 .Method(_, owner) -> {
                     ir_operator_hook_key(p, ^render_impls_keys, ^render_impls, trait_short, owner, owned[index].params[0].ty, index)
@@ -1219,7 +1219,7 @@ ir_program_bind_parallel: fn(p: ^IRProgram, owned: [FnBody], decls: DeclTable, w
         }
     }
     loop index in p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, "Neg", "neg")] {
-        if owned[index].params.len() != 0 -> next
+        if owned[index].params.len() != 0 -> skip
         if owned[index].kind == {
             .Method(_, owner) -> {
                 ir_operator_hook_key(p, ^render_impls_keys, ^render_impls, "Neg", owner, owner, index)
@@ -1262,7 +1262,7 @@ ir_program_bind: fn(p: ^IRProgram, functions: ^^[FnBody], decls: DeclTable, thre
     ^render_impls: name_column()
     loop (index, function) in owned {
         if function.name != "display" && function.name != "show" && function.name != "close" && function.name != "compare" && function.name != "key" {
-            next
+            skip
         }
         if function.kind == {
             .TopLevel -> {}
@@ -1287,7 +1287,7 @@ ir_program_bind: fn(p: ^IRProgram, functions: ^^[FnBody], decls: DeclTable, thre
     ^close_methods: name_column()
     loop implementation in p.impl_methods {
         row: name_column_value(owner_methods_keys, owner_methods, "{implementation.method}|{implementation.trait_short}|{implementation.owner_key}") ?? name_column_value(owner_methods_keys, owner_methods, "{implementation.method}||{implementation.owner_key}") ?? -1
-        if row < 0 -> next
+        if row < 0 -> skip
         if implementation.trait_short == "Close" {
             name_column_set_first(^close_methods_keys, ^close_methods, implementation.owner_key, row)
         } else {
@@ -1300,11 +1300,11 @@ ir_program_bind: fn(p: ^IRProgram, functions: ^^[FnBody], decls: DeclTable, thre
     // instantiation's hook for its own right-hand type: a method of the
     // owner's operator-trait implementation, local trait or Core's.
     loop operator_trait in OWNED_TRAITS {
-        if !owned_trait_arithmetic(operator_trait.name) -> next
+        if !owned_trait_arithmetic(operator_trait.name) -> skip
         trait_short: operator_trait.name
-        hook: owned_trait_operator_hook(trait_short) ?? next
+        hook: owned_trait_operator_hook(trait_short) ?? skip
         loop index in p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, trait_short, hook)] {
-            if owned[index].params.len() != 1 -> next
+            if owned[index].params.len() != 1 -> skip
             if owned[index].kind == {
                 .Method(_, owner) -> {
                     ir_operator_hook_key(p, ^render_impls_keys, ^render_impls, trait_short, owner, owned[index].params[0].ty, index)
@@ -1317,7 +1317,7 @@ ir_program_bind: fn(p: ^IRProgram, functions: ^^[FnBody], decls: DeclTable, thre
         }
     }
     loop index in p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, "Neg", "neg")] {
-        if owned[index].params.len() != 0 -> next
+        if owned[index].params.len() != 0 -> skip
         if owned[index].kind == {
             .Method(_, owner) -> {
                 ir_operator_hook_key(p, ^render_impls_keys, ^render_impls, "Neg", owner, owner, index)
@@ -1433,9 +1433,9 @@ IR_CORE_INTRINSICS: [IRCoreIntrinsicRow]{
 ir_core_intrinsics: fn(functions: [FnBody]) -> IRIntrinsics Never! {
     ^intrinsics: ir_intrinsics()
     loop function in functions {
-        if !ir_core_inline_role(function.role) -> next
+        if !ir_core_inline_role(function.role) -> skip
         loop row in IR_CORE_INTRINSICS {
-            if row.role != function.role -> next
+            if row.role != function.role -> skip
             if ir_core_intrinsic_shaped(function, row.intrinsic) {
                 ir_intrinsics_put(^intrinsics, function.key, row.intrinsic.copy())
             }
@@ -1585,7 +1585,7 @@ ir_declared_owners: fn(functions: ^[FnBody], types: [TTypeDef]) Never! {
     // types of those names are keyed.
     ^owners: name_table_sized(64)
     loop index in 0..<functions.len() {
-        name: ir_declared_owner_name(functions[index].kind) ?? next
+        name: ir_declared_owner_name(functions[index].kind) ?? skip
         ^_: name_intern(^owners, name)
     }
     if name_count(owners) == 0 {
@@ -1614,7 +1614,7 @@ ir_declared_owner_rows: fn(owners: NameTable, types: [TTypeDef]) -> IRDeclaredOw
     ^declared_keys: name_column_table()
     ^declared: name_column()
     loop (index, definition) in types {
-        if name_find(owners, definition.name) == None -> next
+        if name_find(owners, definition.name) == None -> skip
         scoped: "{definition.module_identity.id}|{definition.name}"
         name_column_set_first(^declared_keys, ^declared, scoped, index)
     }
@@ -1693,14 +1693,14 @@ ir_quiet_points: fn(p: IRProgram) -[]> [Int:Bool] {
         loop node in function.tree.nodes {
             if node.kind == .ConstRef(symbol) {
                 key: if symbol_is_local(symbol) -> symbol_local_keys_text(function.tree.symbols, symbol) else -> symbol_table_key(p.symbols, symbol)
-                row: ir_constant_row(p, key) ?? next
+                row: ir_constant_row(p, key) ?? skip
                 if receivers.get(node.id) != None -> run[row] = true else -> other[row] = true
             }
         }
     }
     ^quiet: [Int:Bool]{}
     loop (row, _) in run {
-        if other.get(row) != None -> next
+        if other.get(row) != None -> skip
         definition: p.constant_defs[row]
         if ir_point_type(p, definition.ty) && !definition.is_storage -> quiet[row] = true
     }
@@ -1798,7 +1798,7 @@ ir_program_scan_bodies_apply: fn(p: ^IRProgram, spawns: [IRBodyScanSpawn], candi
         ^ordinal: 0
         loop start in starts[id] {
             key: "{file}:{start}"
-            if name_column_get(sites_keys, sites, key) != None -> next
+            if name_column_get(sites_keys, sites, key) != None -> skip
             name_column_set(^sites_keys, ^sites, key, ordinal)
             ordinal += 1
         }
@@ -2062,14 +2062,14 @@ ir_owner_binders: fn(p: IRProgram, function: FnBody) -> [IROwnerBinder] Never! {
         declared: p.types[row].generic_params
         if declared.len() != args.len() -> return binders
         loop (index, arg) in args {
-            name: ir_type_parameter_name(arg) ?? next
-            if !ir_declares(declared, name) || ir_declares(function.generic_params, name) -> next
+            name: ir_type_parameter_name(arg) ?? skip
+            if !ir_declares(declared, name) || ir_declares(function.generic_params, name) -> skip
             binders.push(IROwnerBinder{index: index, name: name})
         }
     }
     if type_structural_head_names(owner) == .Val(names) {
         loop (index, name) in names {
-            if ir_declares(function.generic_params, name) -> next
+            if ir_declares(function.generic_params, name) -> skip
             binders.push(IROwnerBinder{index: index, name: name})
         }
     }
@@ -2236,17 +2236,17 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
         }
     }
     loop hook in p.checks.hooks {
-        hook_row: ir_function_row(p, hook.key) ?? next
+        hook_row: ir_function_row(p, hook.key) ?? skip
         if hook_row != row && !kept_rows.contains(hook_row) -> kept_rows.push(hook_row)
     }
     loop key in p.checks.roots {
-        root_row: ir_function_row(p, key) ?? next
+        root_row: ir_function_row(p, key) ?? skip
         if root_row != row && !kept_rows.contains(root_row) -> kept_rows.push(root_row)
     }
     ^kept_keys: [String]{}
     loop kept in kept_rows {
         if p.functions[kept].generic_params.len() > 0 || ir_owner_binders(p, p.functions[kept]).len() > 0 || ir_intrinsic_of(p, p.functions[kept].key) != None {
-            next
+            skip
         }
         roots.push(IRWaveJob{key: p.functions[kept].key.copy(), row: kept, args: [Type]{}, lambda: -1, part: -1, local: -1})
         kept_keys.push(p.functions[kept].key.copy())
@@ -2256,16 +2256,16 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     waves: ir_build_waves_kept(p, roots, true, threads, trace_sink, release_program: release_program)
     ^built: waves.result.move()
     loop key in kept_keys {
-        at: name_column_get(built.program.function_rows_keys, built.program.function_rows, key) ?? next
+        at: name_column_get(built.program.function_rows_keys, built.program.function_rows, key) ?? skip
         built.program.kept.push(at)
     }
     loop hook in waves.program.checks.hooks.move() {
-        at: name_column_get(built.program.function_rows_keys, built.program.function_rows, hook.key) ?? next
+        at: name_column_get(built.program.function_rows_keys, built.program.function_rows, hook.key) ?? skip
         built.program.hooks.push(IRLibraryExport{function: at, symbol: hook.symbol, init_priority: -1, fini_priority: -1, guards: [Int]{}})
     }
     if waves.program.checks.debug_views {
         loop view in waves.program.trait_methods.rows[ir_trait_method_slot(waves.program.trait_methods, "DebugView", "debug_view")] {
-            at: name_column_get(built.program.function_rows_keys, built.program.function_rows, waves.program.functions[view].key) ?? next
+            at: name_column_get(built.program.function_rows_keys, built.program.function_rows, waves.program.functions[view].key) ?? skip
             items: built.program.functions[at].result
             if items >= 0 && built.program.types[items].drop != "" {
                 built.program.kept.push(ir_cell_drop(^built.program, X64_DEBUG_ITEMS_DROP_SYMBOL, items))
@@ -2289,7 +2289,7 @@ ir_build_roots_in: fn(program: ^^IRProgram, root_keys: [String], threads: Compil
     loop key in root_keys {
         row: ir_function_row(p, key) ?? {
             failures.push(IRBuildFailure{key: key.copy(), name: key.copy(), message: "the root function is not among the checked functions", source_file: "", span: Span{start: 0, end: 0}})
-            next
+            skip
         }
         rows.push(row)
     }
@@ -2340,14 +2340,14 @@ ir_held_symbols: fn(functions: [FnBody]) -> NameTable Never! {
     ^symbols: name_table_sized(names.len() + 1)
     ^counts: [Int]{0}
     loop name in names {
-        if name == "" -> next
+        if name == "" -> skip
         row: name_index(name_intern(^symbols, name))
         if row == counts.len() -> counts.push(1) else -> counts[row] = counts[row] + 1
     }
     ^held: name_table_sized(names.len() + 1)
     loop (index, name) in names {
-        if name == "" -> next
-        id: name_find(symbols, name) ?? next
+        if name == "" -> skip
+        id: name_find(symbols, name) ?? skip
         if counts[name_index(id)] == 1 -> ^_: name_intern(^held, functions[index].key)
     }
     held
@@ -2719,9 +2719,9 @@ ir_build_all: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable
     ^roots: [IRWaveJob]{}
     loop row in 0..<p.functions.len() {
         if p.functions[row].generic_params.len() > 0 || ir_owner_binders(p, p.functions[row]).len() > 0 {
-            next
+            skip
         }
-        if ir_intrinsic_of(p, p.functions[row].key) != None -> next
+        if ir_intrinsic_of(p, p.functions[row].key) != None -> skip
         roots.push(IRWaveJob{key: p.functions[row].key.copy(), row: row, args: [Type]{}, lambda: -1, part: -1, local: -1})
     }
     ir_build_waves(p, roots, false, threads)
@@ -3171,7 +3171,7 @@ ir_bind_pending: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) Never! {
         // A view Result's Ok names a view of its allocator's storage.
         if row.selector == 1 && ir_view_result(ir_row_ty(m, p, subject_row)) {
             ir_bind_view_result(^m, p, ^b, row.name, row.subject, row_type)
-            next
+            skip
         }
         if row.window && ir_option_inline(m, subject_row) {
             // An inline Option's payload is its word (zero-extended, so a
@@ -3180,10 +3180,10 @@ ir_bind_pending: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) Never! {
             address: b.windows.get(row.subject) ?? -1
             if address < 0 {
                 ir_fail(^b, Span{start: 0, end: 0}, "a write window into an inline {ir_type_name(ir_row_ty(m, p, subject_row))} without its place")
-                next
+                skip
             }
             b.bindings.push(IRBinding{name: row.name, slot: address, indirect: row_type})
-            next
+            skip
         }
         // A recursive edge's counted wrapper may be shared by copies of
         // the struct holding it: a window writes through its holder's own.
@@ -3195,7 +3195,7 @@ ir_bind_pending: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) Never! {
             address: ir_temp(m, ^b, pointer_row)
             ir_emit(^b.f, if row.boxed -> IROp.Load else -> IROp.Offset, address, row.subject, row.offset, -1, b.line)
             b.bindings.push(IRBinding{name: row.name, slot: address, indirect: row_type})
-            next
+            skip
         }
         if !row.loaded -> ir_pending_load(^m, ^b, row, row.slot)
         ir_close_note(^m, p, ^b, row.slot, row.subject, IRPartStep{selector: row.selector, offset: row.offset})
@@ -3308,7 +3308,7 @@ ir_exit_statement_guards: fn(b: ^IRBuilder, mark: Int) Never! {
     loop index >= mark {
         guard: b.statement_guards[index]
         index -= 1
-        if !ir_statement_guard_held(b.f, guard) -> next
+        if !ir_statement_guard_held(b.f, guard) -> skip
         if guard.glue >= 0 -> ir_close_call(^b, guard.glue, guard.slot)
         if guard.drops -> ir_emit(^b.f, IROp.Drop, -1, guard.slot, -1, -1, b.line)
     }
@@ -3337,12 +3337,12 @@ ir_drop_bindings: fn(m: ^IRModule, b: ^IRBuilder, mark: Int) Never! {
         index -= 1
         if binding.cleanup >= 0 {
             ir_run_defer(^m, ^b, binding.cleanup)
-            next
+            skip
         }
         if binding.indirect < 0 && !alias && !ir_close_is_deferred(b, binding.slot) {
             ir_close_now(^b, binding.slot)
         }
-        if !binding.owned -> next
+        if !binding.owned -> skip
         ir_drop_binding(m, ^b, binding)
     }
 }
@@ -3613,7 +3613,7 @@ ir_movable_binding: fn(b: IRBuilder, slot: Int) -> Bool Never! {
 // The owned variables whose value is in `slot` no longer own it.
 ir_disown: fn(b: ^IRBuilder, slot: Int) Never! {
     loop index in 0..<b.bindings.len() {
-        if b.bindings[index].slot != slot || b.bindings[index].indirect >= 0 || !b.bindings[index].owned -> next
+        if b.bindings[index].slot != slot || b.bindings[index].indirect >= 0 || !b.bindings[index].owned -> skip
         b.bindings[index].owned = false
         b.bindings[index].live = -1
         b.bindings[index].cleanup = -1
@@ -3716,7 +3716,7 @@ ir_end_tested: fn(m: ^IRModule, b: ^IRBuilder, before: [IROwnState]) Never! {
     loop index in 0..<before.len() {
         kept: then_states[index]
         other: before[index]
-        if kept.owned == other.owned && kept.live == other.live -> next
+        if kept.owned == other.owned && kept.live == other.live -> skip
         if {
             !kept.owned && !other.owned -> ir_set_own_state(^b, index, IROwnState{owned: false})
             else -> joined.push(index)
@@ -3787,16 +3787,16 @@ ir_loop_join: fn(m: ^IRModule, b: ^IRBuilder, edge: Int, tested: Bool) Never! {
             if state.owned != base.owned || state.live != base.live -> differs = true
             if state.owned -> held = true
         }
-        if !differs -> next
+        if !differs -> skip
         if !held {
             ir_set_own_state(^b, index, IROwnState{owned: false})
-            next
+            skip
         }
         live: ir_temp(m, ^b, bool_row)
         ir_live_set(^b, live, base)
         loop at in first..<rows.len() {
             state: b.loop_edges[rows[at]].states[index]
-            if state.owned == base.owned && state.live == base.live -> next
+            if state.owned == base.owned && state.live == base.live -> skip
             id: ir_word_const(^m, ^b, b.loop_edges[rows[at]].id)
             taken: ir_bool_op(^m, ^b, IROp.Eq, edge, id)
             ir_open_if(^b.f, taken, b.line)
@@ -3894,14 +3894,14 @@ ir_write_backs: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, backs: [IRWriteBac
             if back.ends && ir_has_drop(m, b, back.cell) {
                 ir_emit(^b.f, IROp.Drop, -1, back.cell, -1, -1, b.line)
             }
-            next
+            skip
         }
         if back.link_mode == IR_LINK_BACK_READ {
             ir_link_read_leave(^m, ^b, back.cell)
             if back.ends && ir_has_drop(m, b, back.cell) {
                 ir_emit(^b.f, IROp.Drop, -1, back.cell, -1, -1, b.line)
             }
-            next
+            skip
         }
         ir_emit(^b.f, IROp.Load, back.slot, back.cell, 0, -1, b.line)
         if back.ends {
@@ -4276,7 +4276,7 @@ ir_recursion_part: fn(count: Int, recursive: [Bool], part: ^^IRRecursionPart) ->
         if scanning {
             ir_recursion_calls(walked.functions[row], count, ^walked.calls, ^walked.taken)
             walked.ends.push(walked.calls.len())
-            next
+            skip
         }
         ir_recursion_entry(^walked.functions[row], recursive, start + row, walked.stacks)
     }
@@ -4364,10 +4364,10 @@ ir_recursion_drop_slots: fn(f: ^IRFunction, written: [Int]) Never! {
                 arg: f.args[k]
                 if arg >= min_w && arg <= max_w -> dropped[arg] = false
             }
-            next
+            skip
         }
         if (d < min_w || d > max_w) && (a < min_w || a > max_w) && (b < min_w || b > max_w) && (c < min_w || c > max_w) {
-            next
+            skip
         }
         if op == {
             .Nop | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
@@ -4412,7 +4412,7 @@ ir_recursion_drop_slots: fn(f: ^IRFunction, written: [Int]) Never! {
     loop slot in 0..<count {
         if dropped[slot] {
             renamed.push(-1)
-            next
+            skip
         }
         renamed.push(kept)
         kept += 1
@@ -4488,7 +4488,7 @@ ir_recursion_drop_slots: fn(f: ^IRFunction, written: [Int]) Never! {
     }
     ^write: 0
     loop slot in 0..<count {
-        if dropped[slot] -> next
+        if dropped[slot] -> skip
         if write != slot {
             f.slot_type[write] = f.slot_type[slot]
             f.slot_kind[write] = f.slot_kind[slot]
@@ -4570,7 +4570,7 @@ ir_slot_renamed: fn(renamed: [Int], role: IRLintRole, value: Int) -> Int Never! 
     loop id in 0..<3 {
         if id == 1 {
             m.functions.push(ir_function_new("f1", "test:slots.jet.f1", "f1", "slots.jet", 1))
-            next
+            skip
         }
         ^f: ir_function_new("f{id}", "test:slots.jet.f{id}", "f{id}", "slots.jet", 1)
         param: ir_slot(^f, 0, IRSlotKind.Param, -1, 1)
@@ -5369,7 +5369,7 @@ ir_result_rebox: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: I
         // A `Never` side (an `Err(e)` literal's Ok) is never selected.
         if ir_never_type(from[side]) {
             ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
-            next
+            skip
         }
         from_row: ir_value_type(^m, p, from[side]) ?? return ir_type_fail(^b, span, from[side])
         to_row: ir_value_type(^m, p, to[side]) ?? return ir_type_fail(^b, span, to[side])

@@ -288,19 +288,19 @@ jet_cli_repl_balance: fn(text: String) -> Int Never! {
         byte: Int{raw}
         if escaped {
             escaped = false
-            next
+            skip
         }
         if (in_string || in_char) && byte == 92 {
             escaped = true
-            next
+            skip
         }
         if in_string {
             if byte == 34 -> in_string = false
-            next
+            skip
         }
         if in_char {
             if byte == 39 -> in_char = false
-            next
+            skip
         }
         if byte == {
             34 -> in_string = true
@@ -404,7 +404,7 @@ jet_cli_repl_declares_run: fn(items: String) -> Bool {
     loop index in 0..<tokens.len() {
         token: tokens[index]
         if token.kind != TOKEN_IDENT || jet_cli_repl_bytes(items, token.span.start, token.span.end) != "run" {
-            next
+            skip
         }
         if index + 2 < tokens.len() && tokens[index + 1].kind == TOKEN_COLON && tokens[index + 2].kind == TOKEN_KW_FN && (index == 0 || tokens[index - 1].kind != TOKEN_DOT) {
             return true
@@ -423,10 +423,10 @@ jet_cli_repl_rename_run: fn(source: String, replacement: String?) -> String {
     ^cursor: 0
     loop (index, token) in lexed.tokens {
         if token.kind != TOKEN_IDENT || token.span.start < cursor || token.span.end > bytes.len() {
-            next
+            skip
         }
-        if index > 0 && lexed.tokens[index - 1].kind == TOKEN_DOT -> next
-        if jet_cli_repl_bytes(source, token.span.start, token.span.end) != "run" -> next
+        if index > 0 && lexed.tokens[index - 1].kind == TOKEN_DOT -> skip
+        if jet_cli_repl_bytes(source, token.span.start, token.span.end) != "run" -> skip
         loop at in cursor..<token.span.start -> renamed.push(bytes[at])
         loop byte in name.bytes() -> renamed.push(byte)
         cursor = token.span.end
@@ -592,7 +592,7 @@ jet_cli_repl_locals: fn(inputs: JetDriverLoweringInputs?) -> [JetCLIReplLocal] {
     if inputs == .Val(checked) {
         entry: checked.entry_key ?? ""
         loop function in checked.functions {
-            if function.key != entry -> next
+            if function.key != entry -> skip
             loop row in function.body {
                 if function.tree.stmts[row - function.tree.stmt_base] == .Let(local, _, _, _, _, _) {
                     locals.push(JetCLIReplLocal{name: local.name, ty: local.ty})
@@ -640,7 +640,7 @@ jet_cli_repl_localize: fn(session: JetCLIReplSession, diagnostics: [Diagnostic],
         }
         if foreign {
             localized.push(diagnostic.copy())
-            next
+            skip
         }
         ^shifted: repl_reanchor(diagnostic.copy(), input_start)
         shifted.origin = None
@@ -686,7 +686,7 @@ jet_cli_repl_rows: fn(invocation: JetCLIInvocationAuthority?) -> JetCLIInvocatio
     rows: invocation ?? return None
     ^deny: [String]{}
     loop right in rows.deny {
-        if right == "IO" || right.starts_with("IO.") -> next
+        if right == "IO" || right.starts_with("IO.") -> skip
         deny.push(right)
     }
     Val(JetCLIInvocationAuthority{all: rows.all, allow: rows.allow, deny: deny})
@@ -923,7 +923,7 @@ jet_cli_repl_child_plan: fn(raw: [String]) -> JetCLIPlan Never! {
     ^session: ""
     ^rows: [String]{}
     loop (index, argument) in raw {
-        if index == 0 -> next
+        if index == 0 -> skip
         if {
             argument.starts_with("--session=") -> {
                 session = jet_cli_repl_bytes(argument, 10, argument.count_bytes())
@@ -962,7 +962,7 @@ jet_cli_repl_error_summary: fn(diagnostics: [Diagnostic]) -> String Never! {
 jet_cli_repl_summary: fn(output: String) -> String Never! {
     loop line in output.lines() {
         trimmed: line.trim()
-        if trimmed == "" -> next
+        if trimmed == "" -> skip
         if trimmed.len() > 96 -> return trimmed.copy().slice(0..<96)
         return trimmed.copy()
     }
@@ -999,23 +999,23 @@ jet_cli_repl_parse_list_echo: fn(shown: String, ty: Type?) -> [String] Never! {
         b: Int{bytes[i]}
         if escaped {
             escaped = false
-            next
+            skip
         }
         if in_str {
             if b == 92 -> escaped = true else if b == 34 -> in_str = false
-            next
+            skip
         }
         if b == 34 {
             in_str = true
-            next
+            skip
         }
         if b == 40 || b == 91 || b == 123 {
             depth += 1
-            next
+            skip
         }
         if b == 41 || b == 93 || b == 125 {
             depth -= 1
-            next
+            skip
         }
         if b == 44 && depth == 0 {
             items.push(jet_cli_repl_bytes(inner, start, i).trim())
@@ -1104,7 +1104,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
     ^fresh: [JetCLIReplReport]{}
     loop stmt in body {
         if ast_stmt(tables, stmt) == .Val(binding) {
-            if binding.name == "__repl_echo__" || moved.contains(binding.name) -> next
+            if binding.name == "__repl_echo__" || moved.contains(binding.name) -> skip
             ^kept: [JetCLIReplReport]{}
             loop earlier in fresh {
                 if earlier.name != binding.name -> kept.push(earlier)
@@ -1116,7 +1116,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
     // Earlier mutable bindings this turn may have changed, by name.
     ^live_names: [String]{}
     loop binding in session.bindings {
-        if !binding.mutable || moved.contains(binding.name) -> next
+        if !binding.mutable || moved.contains(binding.name) -> skip
         ^fresh_name: false
         loop report in fresh {
             if report.name == binding.name -> fresh_name = true
@@ -1126,7 +1126,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
     live_names.sort()
     ^live: [JetCLIReplReport]{}
     loop name in live_names {
-        index: jet_cli_repl_binding_index(session.bindings, name) ?? next
+        index: jet_cli_repl_binding_index(session.bindings, name) ?? skip
         live.push(JetCLIReplReport{name: name, ty: session.bindings[index].ty, mutable: true})
     }
     ^bindings: [JetCLIReplReport]{}
@@ -1201,11 +1201,11 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
                     session.statements.push(statement)
                     ^echo_shown: if echo_unshown -> JET_CLI_REPL_UNSHOWN else -> ""
                     loop value in values {
-                        if value.index < 0 || value.index >= shown.len() -> next
+                        if value.index < 0 || value.index >= shown.len() -> skip
                         report: shown[value.index]
                         if echoed && !echo_unshown && value.index == 0 {
                             echo_shown = value.shown
-                            next
+                            skip
                         }
                         jet_cli_repl_bind(^session, report, value.shown)
                     }
@@ -1417,9 +1417,9 @@ jet_cli_repl_load_dir: fn(session: ^JetCLIReplSession, dir: String) -> Int {
     paths.sort()
     ^count: 0
     loop path in paths {
-        source: repl_files.read(path) ?? next
+        source: repl_files.read(path) ?? skip
         parsed: parse_source(source.bytes())
-        if jet_cli_errors(parsed.diagnostics).len() > 0 || parsed.program.items.len() == 0 -> next
+        if jet_cli_errors(parsed.diagnostics).len() > 0 || parsed.program.items.len() == 0 -> skip
         session.items.push(source)
         count += 1
     }
@@ -1514,7 +1514,7 @@ jet_cli_repl_core_docs: fn(session: JetCLIReplSession, name: String) -> String? 
     ^aliased: String?{None}
     loop import in session.imports {
         loop declared in parse_source(import.bytes()).program.imports {
-            if declared.alias != prefix -> next
+            if declared.alias != prefix -> skip
             if declared.kind == .Module(imported, _) -> aliased = Val(imported)
         }
     }
@@ -1525,11 +1525,11 @@ jet_cli_repl_core_docs: fn(session: JetCLIReplSession, name: String) -> String? 
     }
     if !exported -> return None
     loop source in jet_cli_builtin_core_rows() {
-        if source.module_name != module_name -> next
+        if source.module_name != module_name -> skip
         text: source.source()
         loop item in parse_source(text.bytes()).program.items {
             if item == .Func(function) {
-                if function.name != member -> next
+                if function.name != member -> skip
                 docs: semindex_symbol_source_docs(text, function.span.start)
                 return Val(jet_cli_repl_docs_page("{module_name}.{jet_cli_repl_core_signature(text, function.name_span.start, function.return_type_span)}", docs.summary, module_name, docs.examples))
             }
@@ -1710,9 +1710,9 @@ jet_cli_repl_replay_from: fn(session: ^JetCLIReplSession, target_index: Int, edi
     session.bindings = [JetCLIReplBinding]{}
     // Re-execute accepted turns before target_index silently to reconstruct state.
     loop i in 0..<target_index {
-        if session.turns[i].status != JetCLIReplStatus.Ok || session.turns[i].stale -> next
+        if session.turns[i].status != JetCLIReplStatus.Ok || session.turns[i].stale -> skip
         src: "{session.turns[i].source}"
-        if src.trim() == "" -> next
+        if src.trim() == "" -> skip
         jet_cli_repl_replay_one(^session, i, src, false).drop("replaying upstream turn")
     }
     // Execute the edited target turn.
@@ -1722,21 +1722,21 @@ jet_cli_repl_replay_from: fn(session: ^JetCLIReplSession, target_index: Int, edi
     // Replay downstream turns, prompting before each effectful turn.
     ^skipped: !ok
     loop i in (target_index + 1)..<session.turns.len() {
-        if session.turns[i].status != JetCLIReplStatus.Ok -> next
+        if session.turns[i].status != JetCLIReplStatus.Ok -> skip
         if skipped {
             session.turns[i].stale = true
-            next
+            skip
         }
         if session.turns[i].has_effect {
             run_it: ask_effect(^session, i + 1)?
             if !run_it {
                 session.turns[i].stale = true
                 skipped = true
-                next
+                skip
             }
         }
         src: "{session.turns[i].source}"
-        if src.trim() == "" -> next
+        if src.trim() == "" -> skip
         jet_cli_repl_write_out(session, "rerun #{i + 1}: {src}\n")
         if !jet_cli_repl_replay_one(^session, i, src, true)? {
             skipped = true
@@ -1953,19 +1953,19 @@ jet_cli_repl_plan: fn(jet_argv: [String], args: [String], color: Bool) -> JetCLI
     loop argument in jet_argv {
         if argument == "--color" || argument == "--color=always" {
             color_mode = JET_CLI_REPL_COLOR_ALWAYS
-            next
+            skip
         }
         if argument == "--no-color" || argument == "--color=never" {
             color_mode = JET_CLI_REPL_COLOR_NEVER
-            next
+            skip
         }
         if argument == "--color=auto" {
             color_mode = JET_CLI_REPL_COLOR_AUTO
-            next
+            skip
         }
         if argument == "--console" || argument == "--console-ttl" || argument.starts_with("--console-ttl=") || argument == "--sandbox" || argument.starts_with("--sandbox=") {
             console = true
-            next
+            skip
         }
         if argument.starts_with("--console") {
             return jet_cli_fail("E2102", "unknown `jet repl` console option `{argument}`", jet_cli_why("E2102"), "use `--console`, `--sandbox data`, or `--console-ttl <milliseconds>", color, JET_DRIVER_EXIT_USAGE)

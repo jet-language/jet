@@ -24,22 +24,22 @@ LSPFileRename: struct {
 lsp_will_rename_files_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     ^renames: [LSPFileRename]{}
     loop row in lsp_member_rows(params ?? Dyn.Null, "files") {
-        from: lsp_text_member(row, "oldUri") ?? next
-        to: lsp_text_member(row, "newUri") ?? next
+        from: lsp_text_member(row, "oldUri") ?? skip
+        to: lsp_text_member(row, "newUri") ?? skip
         renames.push(LSPFileRename{from: lsp_folder_path(from), to: lsp_folder_path(to)})
     }
     ^files: [String]{}
     loop source in lsp_rename_sources(server) {
         own: lsp_rename_row(renames, source.path)
-        if own == None && !lsp_may_name_renamed(source.source, renames) -> next
+        if own == None && !lsp_may_name_renamed(source.source, renames) -> skip
         ^edits: [String]{}
         loop import in lsp_source_imports(source.source) {
             if import.kind == .File(written, span) {
-                new_text: lsp_file_import_text(source, import, written, span, renames, own) ?? next
+                new_text: lsp_file_import_text(source, import, written, span, renames, own) ?? skip
                 edits.push("{{\"range\":{lsp_range_json(lsp_byte_span_to_range(source.source, span))},\"newText\":{foundation_json_quote(new_text)}}}")
             }
         }
-        if edits.len() == 0 -> next
+        if edits.len() == 0 -> skip
         uri: foundation_json_quote(lsp_path_to_uri(source.path))
         files.push(if server.document_changes -> "{{\"textDocument\":{{\"uri\":{uri},\"version\":{lsp_open_version(server, source.path)}}},\"edits\":[{edits.join(",")}]}}" else -> "{uri}:[{edits.join(",")}]")
     }
@@ -55,7 +55,7 @@ lsp_rename_sources: fn(server: LSPServer) -> [JetDriverSourceDocument] {
     loop root in server.workspace_roots {
         saved: server.checker.sources(root)
         loop file in saved.move() {
-            if lsp_path_open(server, file.path) -> next
+            if lsp_path_open(server, file.path) -> skip
             seen: loop source in sources {
                 if source.path == file.path {
                     break true

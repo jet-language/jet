@@ -315,20 +315,20 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
                 if field.name == "dir" {
                     checked_dir: sema_check_expression(field.value, None, ^check) ?? {
                         complete = false
-                        next
+                        skip
                     }
                     if sema_stmt_context_dir_path(checked_dir.ty) {
                         reference: TFieldRef{owner: None, name: "raw", ty: Type.String, boxed: false}
                         raw_dir: sema_tree_node(Type.String, TExprKind.Field{receiver: checked_dir, field: reference}, field.span)
                         guards.push(TContextGuard{field: field.name, value: raw_dir, key: found.key})
-                        next
+                        skip
                     }
                     dir_val: sema_expr_expected_owned(checked_dir, Val(found.ty), check.environment.*, check.program.*, ^check.diagnostics) ?? {
                         complete = false
-                        next
+                        skip
                     }
                     guards.push(TContextGuard{field: field.name, value: dir_val, key: found.key})
-                    next
+                    skip
                 }
                 checked_opt: if field.name == "env" && sema_stmt_context_env_desugar(field.value) == .Val(desugared) -> {
                     sema_check_expression(desugared, Val(found.ty), ^check)
@@ -337,33 +337,33 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
                 }
                 checked_key: checked_opt ?? {
                     complete = false
-                    next
+                    skip
                 }
                 // A value of another type is the ordinary mismatch; an optional
                 // key takes a present value as `T?`.
                 value: sema_expr_expected_owned(checked_key, Val(found.ty), check.environment.*, check.program.*, ^check.diagnostics) ?? {
                     complete = false
-                    next
+                    skip
                 }
                 guards.push(TContextGuard{field: field.name, value: value, key: found.key})
-                next
+                skip
             }
             if sema_context_non_swappable_builtin(field.name) {
                 ^_: sema_check_expression(field.value, None, ^check)
                 check.diagnostics.push(sema_error("E0782", name_span, "`{field.name}` is not a swappable effect and cannot be installed in `#Context`", "Structural and non-swappable effects (`Unsafe`, `Panic`, `Mem.*`, `FFI.*`, `Meta.*`, or any `#Effect(swappable: false)` trait) represent language or machine guarantees that cannot be replaced or discharged by a local handler", "Remove `{field.name}: ...` from `#Context(...)` and declare or control `{field.name}` in the function's effect row"))
                 complete = false
-                next
+                skip
             }
             if sema_context_resolve_effect_trait(field.name, check) == .Val(resolved) {
                 if !resolved.meta.swappable || resolved.meta.deny_only {
                     ^_: sema_check_expression(field.value, None, ^check)
                     check.diagnostics.push(sema_error("E0782", name_span, "`{field.name}` is not a swappable effect and cannot be installed in `#Context`", "Structural and non-swappable effects (`Unsafe`, `Panic`, `Mem.*`, `FFI.*`, `Meta.*`, or any `#Effect(swappable: false)` trait) represent language or machine guarantees that cannot be replaced or discharged by a local handler", "Remove `{field.name}: ...` from `#Context(...)` and declare or control `{field.name}` in the function's effect row"))
                     complete = false
-                    next
+                    skip
                 }
                 checked_handler: sema_check_expression(field.value, None, ^check) ?? {
                     complete = false
-                    next
+                    skip
                 }
                 graph: check.program.registration_graph
                 caller: sema_scope_caller_row(check.environment.*, graph)
@@ -372,7 +372,7 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
                 if !fit.satisfied {
                     check.diagnostics.push(sema_error("E0762", field.span, "`{field.name}` needs a handler implementing `{field.name}`, got {sema_type_show(checked_handler.ty)}", "installing an `#Effect` provider in `#Context({field.name}: ...)` requires a value whose type implements `{field.name}`", "implement `{field.name}` for `{sema_type_show(checked_handler.ty)}` or pass a type that implements `{field.name}`"))
                     complete = false
-                    next
+                    skip
                 }
                 if field.borrowed {
                     if sema_scope_place_root(field.value) == .Val(root) && sema_scope_resolve_index(check.scopes, root) == .Val(index) {
@@ -394,34 +394,34 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
                     boxed_value: if actual == .TraitObject(_) -> checked_handler else -> sema_tree_node(Type.TraitObject{bounds: [String]{resolved.trait_name}}, TExprKind.TraitBox{value: checked_handler, target: Type.TraitObject{bounds: [String]{resolved.trait_name}}}, field.span)
                     guards.push(TContextGuard{field: field.name, value: boxed_value, key: resolved.effect_key, effect_trait: resolved.trait_key, effect_token: resolved.effect_token, borrowed: false, concrete_type: fit.concrete})
                 }
-                next
+                skip
             }
             ^_: sema_check_expression(field.value, None, ^check)
             check.diagnostics.push(sema_error("E0761", name_span, "`{field.name}` isn't a context field, effect trait, or key", "`#Context` sets `allocator`, `logger`, `on_stop`, `dir` and `env`, swappable `#Effect` traits, and constants declared with `#ContextKey`", "declare `#Effect {field.name}: trait {{ … }}`, declare `#ContextKey {field.name}: …`, or write `#Context(allocator: …)`"))
             complete = false
-            next
+            skip
         }
         if field.name == "allocator" && sema_stmt_context_scratch(field.value, ^check) {
             guards.push(TContextGuard{field: field.name, value: sema_tree_node(Type.Named{name: SEMA_MEMORY_ARENA}, TExprKind.HostCall{call: THostCall.ContextRead{field: "scratch"}}, field.span)})
-            next
+            skip
         }
         checked: sema_check_expression(field.value, None, ^check) ?? {
             complete = false
-            next
+            skip
         }
         if field.name == "deadline" {
             if signature_valid -> guards.push(sema_stmt_deadline_guard(checked, field.span))
-            next
+            skip
         }
         if field.name == "frame" {
             if signature_valid {
                 framed: sema_expr_expected_owned(checked, Val(Type.String), check.environment.*, check.program.*, ^check.diagnostics) ?? {
                     complete = false
-                    next
+                    skip
                 }
                 guards.push(TContextGuard{field: field.name, value: framed})
             }
-            next
+            skip
         }
         if signature_valid && field.name == "allocator" && !sema_stmt_context_allocator_type(checked.ty) {
             if !sema_stmt_context_user_allocator(checked.ty, check) {
@@ -435,10 +435,10 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
                 }
                 handler: sema_stmt_context_allocator_handler(field, checked.ty, ^check) ?? {
                     complete = false
-                    next
+                    skip
                 }
                 guards.push(TContextGuard{field: field.name, value: handler})
-                next
+                skip
             }
         }
         guards.push(TContextGuard{field: field.name, value: checked})
@@ -450,7 +450,7 @@ sema_stmt_check_context_block: fn(fields: [ContextField], body: [Stmt], span: Sp
     open_borrows: check.state.context_borrows.len()
     ^names_allocator: false
     loop field in fields {
-        if field.name != "allocator" -> next
+        if field.name != "allocator" -> skip
         names_allocator = true
         places: sema_ownership_places_from_expr_in_state(field.value, check.scopes, check.state)
         if places.len() > 0 && !symbol_is_none(places[0].root_id) {

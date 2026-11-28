@@ -30,7 +30,7 @@ ir_young_storage: fn(b: IRBuilder, slot: Int) -> Bool Never! {
     if slot < b.young_slots || slot < b.f.param_count -> return false
     ^made: false
     loop at in b.young_ops..<b.f.op.len() {
-        if b.f.dst[at] != slot -> next
+        if b.f.dst[at] != slot -> skip
         if b.f.op[at] == .StackAddress || ((b.f.op[at] == .Offset || b.f.op[at] == .Move || b.f.op[at] == .Copy) && b.f.a[at] != slot && ir_young_storage(b, b.f.a[at])) {
             made = true
         } else { return false }
@@ -165,7 +165,7 @@ ir_list_bounds_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, length: Int, 
     ^labels: ""
     ^floats: false
     loop row in ir_frame_stop_locals(m, p, b) {
-        binding: ir_lookup_binding(b, b.bindings[row].name) ?? next
+        binding: ir_lookup_binding(b, b.bindings[row].name) ?? skip
         value: ir_read_binding(m, ^b, binding)
         ty: ir_row_ty(m, p, b.f.slot_type[value])
         kind: if {
@@ -927,7 +927,7 @@ ir_string_edit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, sym
         if ir_kind_of(m, b, value) == .String {
             texts.push(value)
             operands.push(value)
-            next
+            skip
         }
         position: ir_native_index(^m, p, ^b, value, span)
         if ir_failed(b) -> return -1
@@ -4997,7 +4997,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
     ^record_lists: [IRRecordHandles]{}
     loop (index, slot) in args {
         carrier: route.params[index]
-        if carrier == .Unit -> next
+        if carrier == .Unit -> skip
         if slot < 0 {
             return ir_fail_slot(^b, span, "runtime route {name} argument {index} without a value")
         }
@@ -5056,7 +5056,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                     widened: ir_numeric_cast(^m, p, ^b, slot, float_row, span)
                     if widened < 0 -> return -1
                     lowered.push(widened)
-                    next
+                    skip
                 }
                 if kind != .Float {
                     return ir_fail_slot(^b, span, "runtime route {name} Float argument of {shown}")
@@ -5097,7 +5097,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                         lowered.push(handles)
                         lowered.push(ir_load_word(^m, ^b, slot, 0))
                         record_lists.push(IRRecordHandles{list: slot, item_row: item_row, handles: handles, drop: "jet_rt_handle_drop_{runtime_abi_atom(record.runtime)}"})
-                        next
+                        skip
                     }
                     // A List of runtime handles is already the buffer of
                     // handle words the route borrows.
@@ -5128,7 +5128,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                         if tree < 0 -> return -1
                         lowered.push(tree)
                         trees.push(tree)
-                        next
+                        skip
                     }
                 }
                 // A native source record (FileReader, FileWriter) crosses as
@@ -5137,7 +5137,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 // where no record schema converts it).
                 if kind == .Aggregate && ir_route_shell(^m, p, shown, carrier) {
                     lowered.push(slot)
-                    next
+                    skip
                 }
                 // A record the program lays out itself crosses as a runtime
                 // record handle made for the call and dropped after it
@@ -5148,7 +5148,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                     lowered.push(made)
                     records.push(made)
                     record_drops.push("jet_rt_handle_drop_{runtime_abi_atom(record.runtime)}")
-                    next
+                    skip
                 }
                 // A payload-free enum crosses as its tag word, as a Tag
                 // carrier's does: a binding that names a Core enum gets its
@@ -5158,7 +5158,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                         return ir_fail_slot(^b, span, "runtime route {name} Tag argument of {shown:Debug}")
                     }
                     lowered.push(slot)
-                    next
+                    skip
                 }
                 // A runtime handle crosses as itself (a mutable one too: the
                 // route mutates the runtime value behind it).
@@ -5232,7 +5232,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
     loop (index, record) in records -> _: ir_runtime(^m, ^b, record_drops[index], [Int]{record}, -1)
     loop handles in record_lists -> ir_record_handles_free(^m, ^b, handles)
     loop (index, slot) in args {
-        if slot < 0 -> next
+        if slot < 0 -> skip
         if index < borrowed.len() && !borrowed[index] -> b.fresh[slot] = false else {
             ir_release(m, ^b, slot)
         }
@@ -6696,7 +6696,7 @@ ir_route_of_signature: fn(symbol: String, params: [Type], writes: [Bool], return
         written: index < writes.len() && writes[index]
         if !written {
             carriers.push(carrier)
-            next
+            skip
         }
         if carrier == {
             .Handle(name) -> carriers.push(IRRouteCarrier.HandleMut{name: name})

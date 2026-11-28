@@ -205,10 +205,10 @@ parse_method: fn(text: String, context: String) -> TraitMethod OwnedTraitRowsErr
     ^receiver: ""
     ^params: [TraitParam]{}
     loop written in signature.head.split(", ").to_list() {
-        if written == "" -> next
+        if written == "" -> skip
         if params.len() == 0 && receiver == "" && (written == "self" || written == "^self" || written == "^^self") {
             receiver = written.copy()
-            next
+            skip
         }
         param: written.partition(": ")
         if param.sep == "" || METHOD_NAME.match(param.head) == None {
@@ -233,23 +233,23 @@ read_traits: fn(source_text: String) -> [TraitSource] OwnedTraitRowsError! {
         if role != "" && TRAIT_OPEN.match(line.trim()) == None {
             return Err(rows_fail("line {role_line}: `#Builtin.Role(.{role})` stands above no trait"))
         }
-        if line.trim() == "" || line.trim().starts_with("//") -> next
+        if line.trim() == "" || line.trim().starts_with("//") -> skip
         if group == "" && MODULE_OPEN.match(line) == .Val(opened) {
             if opened.groups[0] != "Literal" {
                 return Err(rows_fail("line {index}: only `Literal: module` groups traits, found `{line}`"))
             }
             group = opened.groups[0].copy()
-            next
+            skip
         }
         if group != "" && line == "}}" {
             group = ""
-            next
+            skip
         }
         indent: if group == "" -> "" else -> "    "
         if line.starts_with(indent) && ROLE_MARKER.match(line.remove_prefix(indent)) == .Val(marked) {
             role = marked.groups[0].copy()
             role_line = index
-            next
+            skip
         }
         opened: (if line.starts_with(indent) -> TRAIT_OPEN.match(line.remove_prefix(indent)) else -> None) ?? return Err(rows_fail("line {index}: expected `{indent}Name: trait {{`, found `{line}`"))
         name: if group == "" -> opened.groups[0].copy() else -> "{group}.{opened.groups[0]}"
@@ -263,7 +263,7 @@ read_traits: fn(source_text: String) -> [TraitSource] OwnedTraitRowsError! {
         loop index < lines.len() && lines[index] != "{indent}}}" {
             member: lines[index]
             index += 1
-            if member.trim() == "" || member.trim().starts_with("//") -> next
+            if member.trim() == "" || member.trim().starts_with("//") -> skip
             if !member.starts_with(member_indent) || member.remove_prefix(member_indent).starts_with(" ") {
                 return Err(rows_fail("line {index}: {context}: members sit one level in, found `{member}`"))
             }
@@ -451,7 +451,7 @@ jet_text: fn(text: String) -> String Never! {
 // default can reach itself.
 check_defaults: fn(source: TraitSource, context: String) OwnedTraitRowsError! {
     loop method in source.methods {
-        if method.default_source == "" -> next
+        if method.default_source == "" -> skip
         loop other in source.methods {
             if other.default_source != "" && method.default_source.contains("self.{other.name}(") {
                 return Err(rows_fail("{context}: the default `{method.name}` calls `{other.name}`, which has a default; a default calls only methods every impl writes"))
@@ -629,7 +629,7 @@ check_table: fn(traits: [TraitSource]) OwnedTraitRowsError! {
             }
             roles.push(source.role.copy())
         }
-        family: fact(source, FAMILY_COLUMN) ?? next
+        family: fact(source, FAMILY_COLUMN) ?? skip
         if declared(traits, family) {
             return Err(rows_fail("trait {source.name}: the family marker `{family}` is also a trait name"))
         }
@@ -645,7 +645,7 @@ homed: fn(source: TraitSource, homes: [TraitSource]) -> TraitSource OwnedTraitRo
         return Err(rows_fail("{context}: `declared_in` takes its members from the declaration in {module_name}"))
     }
     loop home in homes {
-        if home.name != source.name -> next
+        if home.name != source.name -> skip
         if home.facts.len() > 0 {
             return Err(rows_fail("{context}: the declaration in {module_name} writes a fact column; facts stay in {SOURCE_PATH}"))
         }
@@ -703,7 +703,7 @@ render_dictionary_rows: fn(source_text: String) -> String OwnedTraitRowsError! {
         if (flag(source, "auto_derive") || flag(source, "bundle")) && !markers.contains(source.name) {
             markers.push(source.name.copy())
         }
-        family: fact(source, FAMILY_COLUMN) ?? next
+        family: fact(source, FAMILY_COLUMN) ?? skip
         if !markers.contains(family) -> markers.push(family.copy())
     }
     markers.sort()
@@ -737,7 +737,7 @@ trait_block: fn(source_text: String, name: String) -> String Never! {
     loop line in source_text.split("\n").to_list() {
         if block.len() == 0 {
             if line == opening -> block.push(line.copy())
-            next
+            skip
         }
         block.push(line.copy())
         if line == "}}" -> return "{block.join("\n")}\n"
@@ -776,7 +776,7 @@ home_traits: fn(source_text: String) -[FS]> [TraitSource] OwnedTraitRowsError! {
     ^homes: [TraitSource]{}
     ^core_rows: ""
     loop source in traits {
-        module_name: fact(source, DECLARED_IN_COLUMN) ?? next
+        module_name: fact(source, DECLARED_IN_COLUMN) ?? skip
         if core_rows == "" -> core_rows = read_text(CORE_ROWS_PATH) ?? return Err(err)
         path: core_source_path(core_rows, module_name) ?? return Err(err)
         module_text: read_text(path) ?? return Err(err)
@@ -804,9 +804,9 @@ function_roles: fn(path: String, text: String, marks: ^[RoleMark]) {
     loop line in text.split("\n").to_list() {
         marked: line.trim_start()
         if !marked.starts_with("#{FUNCTION_ROLE_PREFIX}") && !marked.starts_with("#[{FUNCTION_ROLE_PREFIX}") {
-            next
+            skip
         }
-        found: FUNCTION_ROLE_MARKER.match(marked) ?? next
+        found: FUNCTION_ROLE_MARKER.match(marked) ?? skip
         marks.push(RoleMark{role: found.groups[0].copy(), path: path.copy()})
     }
 }
@@ -822,9 +822,9 @@ core_roles: fn(folder: String, marks: ^[RoleMark]) -[FS]> OwnedTraitRowsError! {
         path: "{folder}/{name}"
         if files.is_dir(path) {
             core_roles(path, ^marks) ?? return Err(err)
-            next
+            skip
         }
-        if !path.ends_with(".jet") -> next
+        if !path.ends_with(".jet") -> skip
         function_roles(path, read_text(path) ?? return Err(err), ^marks)
     }
 }
@@ -877,7 +877,7 @@ owned_trait_rows_main: fn(args: [String]) -[FS]> String OwnedTraitRowsError! {
     ^differing: [String]{}
     loop file in generated {
         current: if files.exists(file.path) -> read_text(file.path) ?? return Err(err) else -> ""
-        if current == file.text -> next
+        if current == file.text -> skip
         differing.push(file.path.copy())
         if mode == "--write" {
             files.write(file.path, file.text) ?? return Err(rows_fail("cannot write {file.path}: {err}"))

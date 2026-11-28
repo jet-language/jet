@@ -95,7 +95,7 @@ sema_call_try_build_context_method: fn(receiver: Expr, receiver_value: TExpr, me
     ^params: [SemaCallParam]{}
     ^ordinary: [CallArg]{}
     loop argument in args {
-        if argument.flags.template_items != None -> next
+        if argument.flags.template_items != None -> skip
         ordinary.push(argument.copy())
         ^required: Type?{None}
         if ordinary.len() == 1 -> required = Val(Type.String)
@@ -119,7 +119,7 @@ sema_call_try_build_context_method: fn(receiver: Expr, receiver_value: TExpr, me
     ^generated: [TExpr]{}
     if method == "generate" {
         loop argument in args {
-            body: argument.flags.template_items ?? next
+            body: argument.flags.template_items ?? skip
             splices: sema_build_generate_splices(body, argument.span, false, ^check) ?? return failed
             generated.push(sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: splices.source}}}, argument.span))
             ^splice_values: splices.values.move()
@@ -167,7 +167,7 @@ sema_call_build_output: fn(receiver: Expr, receiver_value: TExpr, method: String
                 return failed
             }
             positional += 1
-            next
+            skip
         }
         if label.name == "toolchain" && toolchain_at < 0 && positional <= 5 -> toolchain_at = index else if label.name == "options" && options_at < 0 {
             options_at = index
@@ -189,7 +189,7 @@ sema_call_build_output: fn(receiver: Expr, receiver_value: TExpr, method: String
     loop (index, argument) in args {
         if index == options_at {
             params.push(SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.Named{name: "Unit"}), variadic: false})
-            next
+            skip
         }
         required: if index == toolchain_at -> sema_build_output_parameter(5) else -> sema_build_output_parameter(index)
         value: sema_check_expression(argument.expr, Val(required), ^check) ?? return failed
@@ -246,7 +246,7 @@ sema_build_output_settings: fn(options: Expr, options_span: Span, check: ^SemaBo
                             pair: sema_build_output_setting(field, declared, ^check) ?? return None
                             pairs.extend(pair.move())
                         }
-                        next
+                        skip
                     }
                 }
                 check.diagnostics.push(sema_error("E0104", option.name_span, shape, "an output's options name the declared settings it gives its own values", "write `options: {{settings: {{key: value}}}}`"))
@@ -1188,11 +1188,11 @@ sema_type_diagnostic_report: fn(graph: SemaRegistrationGraph, finding: Type, mod
     loop module_index in 0..<graph.modules.len() {
         loop item in graph.modules[module_index].program.items {
             if item == .Impl(definition) {
-                trait_name: definition.trait_name ?? next
-                if trait_name != "Diagnostic" -> next
+                trait_name: definition.trait_name ?? skip
+                if trait_name != "Diagnostic" -> skip
                 // The impl's type resolves from the module that writes it.
                 written: Type.Named{name: definition.type_name.copy()}
-                row: sema_type_resolve_nominal_row(graph, written, graph.modules[module_index].module_identity) ?? next
+                row: sema_type_resolve_nominal_row(graph, written, graph.modules[module_index].module_identity) ?? skip
                 if row.module_index == owner.module_index && row.row == owner.row {
                     return Val(SemaDeriveReport{module_name: owner_module.copy(), definition: definition})
                 }
@@ -1534,7 +1534,7 @@ sema_build_splice_scope: fn(splices: ^SemaBuildGenerateSplices, span: Span, name
     owner: if named -> "`#code`" else -> "`b.generate`"
     ^scope: [NamedCtValue]{}
     loop name in sema_build_generate_splice_names(splices.source) {
-        if sema_scope_resolve_index(check.scopes, name) == None -> next
+        if sema_scope_resolve_index(check.scopes, name) == None -> skip
         local: Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
         value: sema_check_expression(local, None, ^check) ?? return None
         if named && value.ty != Type.String {
@@ -1568,7 +1568,7 @@ sema_build_generate_splice_names: fn(text: String) -> [String] Never! {
     loop index + 1 < bytes.len() {
         if (bytes[index] != U8{35}) || (bytes[index + 1] != U8{123}) {
             index += 1
-            next
+            skip
         }
         start: index + 2
         ^end: start

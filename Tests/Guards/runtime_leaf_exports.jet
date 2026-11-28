@@ -165,7 +165,7 @@ RLRow: struct {
 rl_close: fn(text: String, open: Int) -> Int Never! {
     ^depth: 0
     loop (at, byte) in text.bytes() {
-        if at < open -> next
+        if at < open -> skip
         if byte == 40 || byte == 91 || byte == 123 -> depth += 1
         if byte == 41 || byte == 93 || byte == 125 {
             depth -= 1
@@ -204,11 +204,11 @@ rl_quoted: fn(line: String, label: String) -> String? Never! {
 rl_bindings: fn(source: String) -> [RLBinding] Never! {
     ^rows: [RLBinding]{}
     loop line in source.lines() {
-        if !line.trim().starts_with("RuntimeInterfaceRow{{module_name: ") -> next
-        module_name: rl_quoted(line, "module_name: ") ?? next
-        member: rl_quoted(line, "member: ") ?? next
-        written: rl_quoted(line, "declaration: ") ?? next
-        symbol: rl_quoted(line, "symbol: ") ?? next
+        if !line.trim().starts_with("RuntimeInterfaceRow{{module_name: ") -> skip
+        module_name: rl_quoted(line, "module_name: ") ?? skip
+        member: rl_quoted(line, "member: ") ?? skip
+        written: rl_quoted(line, "declaration: ") ?? skip
+        symbol: rl_quoted(line, "symbol: ") ?? skip
         rows.push(RLBinding{module_name: module_name, member: member, declaration: written.replace("{{{{", "{{").replace("}}}}", "}}"), symbol: symbol})
     }
     rows
@@ -217,17 +217,17 @@ rl_bindings: fn(source: String) -> [RLBinding] Never! {
 // The `#Export(c)` declarations of one runtime source.
 rl_exports: fn(source: String, out: ^[String:RLExport]) Never! {
     loop line in source.lines() {
-        if !line.starts_with("#Export(c) ") -> next
+        if !line.starts_with("#Export(c) ") -> skip
         ^head: line.slice("#Export(c) ".len(), line.len())
         if head.starts_with("priv ") -> head = head.slice("priv ".len(), head.len())
-        parts: head.split_once(": fn(") ?? next
+        parts: head.split_once(": fn(") ?? skip
         open: parts.before.len() + ": fn".len()
         close: rl_close(head, open)
-        if close < 0 -> next
+        if close < 0 -> skip
         ^names: [String]{}
         ^types: [String]{}
         loop param in rl_split(head.slice(open + 1, close), 44) {
-            pair: param.split_once(": ") ?? next
+            pair: param.split_once(": ") ?? skip
             names.push(pair.before.trim())
             types.push(pair.after.trim())
         }
@@ -235,7 +235,7 @@ rl_exports: fn(source: String, out: ^[String:RLExport]) Never! {
         ^returned: ""
         if rest.starts_with("-> ") {
             tail: rest.slice(3, rest.len())
-            returned = (tail.split_once(" {{") ?? next).before.trim()
+            returned = (tail.split_once(" {{") ?? skip).before.trim()
         }
         out[parts.before] = RLExport{names: names, types: types, returned: returned}
     }
@@ -262,15 +262,15 @@ rl_mask: fn(text: String) -> [Bool] Never! {
 rl_rows: fn(source: String) -> [RLRow] Never! {
     ^rows: [RLRow]{}
     loop line in source.lines() {
-        if !line.starts_with("dispatcher_row ") -> next
-        call: (line.split_once(".new(") ?? line.split_once(".receiver_with_symbol(") ?? next).after
-        mask_at: call.split_once(", &[") ?? next
+        if !line.starts_with("dispatcher_row ") -> skip
+        call: (line.split_once(".new(") ?? line.split_once(".receiver_with_symbol(") ?? skip).after
+        mask_at: call.split_once(", &[") ?? skip
         head: rl_split(mask_at.before, 44)
-        if head.len() < 2 -> next
+        if head.len() < 2 -> skip
         symbol: head[head.len() - 2]
-        if !symbol.starts_with("\"") || symbol.len() < 3 -> next
-        mask_text: (mask_at.after.split_once("]") ?? next).before
-        words: (line.split_once(" | ") ?? next).before.split(" ").to_list()
+        if !symbol.starts_with("\"") || symbol.len() < 3 -> skip
+        mask_text: (mask_at.after.split_once("]") ?? skip).before
+        words: (line.split_once(" | ") ?? skip).before.split(" ").to_list()
         name: if words.len() >= 4 -> "{words[2]}.{words[3]}" else -> line.copy()
         // A `jet_std.<export>` symbol routes to `<export>` (JetIR RuntimeRoutes.jet).
         quoted: symbol.slice(1, symbol.len() - 1)
@@ -308,7 +308,7 @@ rl_width: fn(carrier: String) -> String Never! {
 rl_tuple: fn(ty: String) -> [[String]] Never! {
     ^fields: [[String]]{}
     loop field in rl_split(ty.slice(1, ty.len() - 1), 44) {
-        pair: field.split_once(": ") ?? next
+        pair: field.split_once(": ") ?? skip
         fields.push([String]{pair.before.trim(), pair.after.trim()})
     }
     fields
@@ -420,10 +420,10 @@ rl_mask_text: fn(mask: [Bool]) -> String Never! {
 rl_field_word: fn(field_words: [String], symbol: String, field: String) -> String Never! {
     loop row in field_words {
         words: row.split(" ").to_list()
-        if words[0] != symbol -> next
+        if words[0] != symbol -> skip
         loop (at, word) in words {
-            if at == 0 -> next
-            pair: word.split_once("=") ?? next
+            if at == 0 -> skip
+            pair: word.split_once("=") ?? skip
             if pair.before == field -> return pair.after.copy()
         }
     }
@@ -461,7 +461,7 @@ rl_binding_findings: fn(binding: RLBinding, export: RLExport?, rows: [RLRow], fi
         }
         loop field in shape.fields {
             word: rl_field_word(field_words, binding.symbol, field.name)
-            if rl_names(found.names[field.word], word) -> next
+            if rl_names(found.names[field.word], word) -> skip
             ^elsewhere: -1
             loop at in shape.inputs.len()..<words {
                 if rl_names(found.names[at], word) -> elsewhere = at
@@ -479,13 +479,13 @@ rl_binding_findings: fn(binding: RLBinding, export: RLExport?, rows: [RLRow], fi
         findings.push("{name} reads {returned} back; {binding.symbol} returns {given}")
     }
     loop row in rows {
-        if row.symbol != binding.symbol -> next
+        if row.symbol != binding.symbol -> skip
         if row.mask.len() != shape.lent.len() {
             findings.push("{name} takes {shape.lent.len()} arguments; the Core.rows row {row.name} gives {binding.symbol} {row.mask.len()}")
-            next
+            skip
         }
         loop (at, lent) in shape.lent {
-            if !shape.owned[at] || row.mask[at] == lent -> next
+            if !shape.owned[at] || row.mask[at] == lent -> skip
             findings.push("{name} crosses {rl_mask_text(shape.lent)}; the Core.rows row {row.name} gives {binding.symbol} {rl_mask_text(row.mask)}")
             break
         }
@@ -506,15 +506,15 @@ rl_findings: fn(bindings: [RLBinding], exports: [String:RLExport], rows: [RLRow]
     loop row in field_words {
         words: row.split(" ").to_list()
         loop (at, word) in words {
-            if at == 0 -> next
+            if at == 0 -> skip
             pair: word.split_once("=") ?? {
                 findings.push("RL_FIELD_WORDS row `{row}`: `{word}` is not `<field>=<word>`")
-                next
+                skip
             }
             ^used: false
             loop binding in bindings {
-                if binding.symbol != words[0] -> next
-                shape: rl_shape(binding.declaration) ?? next
+                if binding.symbol != words[0] -> skip
+                shape: rl_shape(binding.declaration) ?? skip
                 loop field in shape.fields {
                     if field.name == pair.before -> used = true
                 }
@@ -537,21 +537,21 @@ rl_taken_findings: fn(source: String, bindings: [RLBinding]) -> [String] Never! 
     ^module_name: ""
     loop line in source.lines() {
         if !line.starts_with(" ") && line.ends_with(": module {{") {
-            head: line.split_once(": module {{") ?? next
+            head: line.split_once(": module {{") ?? skip
             module_name = "jet.runtime.{head.before}"
-            next
+            skip
         }
         ^text: line.trim()
-        if !text.starts_with("#Import(c) ") -> next
-        text = (text.slice("#Import(c) ".len(), text.len()).split_once(" = \"") ?? next).before
+        if !text.starts_with("#Import(c) ") -> skip
+        text = (text.slice("#Import(c) ".len(), text.len()).split_once(" = \"") ?? skip).before
         if text.starts_with("priv ") -> text = text.slice("priv ".len(), text.len())
-        parts: text.split_once(": fn(") ?? next
+        parts: text.split_once(": fn(") ?? skip
         open: parts.before.len() + ": fn".len()
         close: rl_close(text, open)
-        if close < 0 -> next
+        if close < 0 -> skip
         loop param in rl_split(text.slice(open + 1, close), 44) {
-            pair: param.split_once(": ") ?? next
-            if !pair.after.trim().starts_with("^^") -> next
+            pair: param.split_once(": ") ?? skip
+            if !pair.after.trim().starts_with("^^") -> skip
             ^kept: false
             loop binding in bindings {
                 if binding.module_name == module_name && binding.member == parts.before && binding.declaration.contains(param) {
@@ -612,18 +612,18 @@ rl_blank: fn(text: String) -> String Never! {
                 comment = false
                 out.push(byte)
             }
-            next
+            skip
         }
         if quoted {
             if escaped -> escaped = false else if byte == 92 -> escaped = true else if byte == 34 {
                 quoted = false
                 out.push(byte)
             }
-            next
+            skip
         }
         if byte == 47 && at + 1 < bytes.len() && bytes[at + 1] == 47 {
             comment = true
-            next
+            skip
         }
         if byte == 34 -> quoted = true
         out.push(byte)
@@ -664,7 +664,7 @@ rl_functions: fn(source: String, out: ^[String:RLFunction]) Never! {
         name: rl_function_name(lines[at])
         if name == "" {
             at += 1
-            next
+            skip
         }
         ^end: at
         if !lines[at].ends_with("}}") {
@@ -685,13 +685,13 @@ rl_functions: fn(source: String, out: ^[String:RLFunction]) Never! {
         text: parts.join("\n")
         open: text.find(": fn(") + ": fn".len()
         close: rl_close(text, open)
-        if close < 0 -> next
+        if close < 0 -> skip
         brace: text.slice(close, text.len()).find("{{")
         last: text.rfind("}}")
-        if brace < 0 || last <= close + brace -> next
+        if brace < 0 || last <= close + brace -> skip
         ^params: [String]{}
         loop param in rl_split(text.slice(open + 1, close), 44) {
-            params.push((param.split_once(":") ?? next).before.trim())
+            params.push((param.split_once(":") ?? skip).before.trim())
         }
         out[name] = RLFunction{params: params, body: rl_blank(text.slice(close + brace + 1, last)), doc: doc.join("\n")}
     }
@@ -777,7 +777,7 @@ rl_param_reads: fn(functions: [String:RLFunction], name: String, index: Int, sta
         call: rl_call_of(function.body, at, at + param.len()) ?? RLCall{callee: "", index: 0, args: [String]{}}
         if call.callee == "" || RL_NATIVE_CALLS.contains(call.callee) {
             reasons.push("{name} reads `{param}` natively: `{rl_line_at(function.body, at)}`")
-            next
+            skip
         }
         loop reason in rl_param_reads(functions, call.callee, call.index, inner, ^memo) {
             reasons.push(reason)
@@ -936,7 +936,7 @@ rl_returns: fn(functions: [String:RLFunction], name: String, depth: Int) -> [Str
             line = line.slice(0, line.rfind("}}"))
         }
         value: line.trim()
-        if value == "" -> next
+        if value == "" -> skip
         loop reason in rl_classify(functions, value, name, depth) -> reasons.push(reason)
     }
     statements: rl_statements(body)
@@ -963,7 +963,7 @@ rl_stores: fn(functions: [String:RLFunction], name: String, param: String, depth
     function: functions.get(name) ?? return [String]{"the guard reads no runtime function `{name}`"}
     ^reasons: [String]{}
     loop at in rl_occurrences(function.body, param) {
-        call: rl_call_of(function.body, at, at + param.len()) ?? next
+        call: rl_call_of(function.body, at, at + param.len()) ?? skip
         value: rl_store_value(call.callee)
         if value >= 0 {
             if call.index == 0 && value < call.args.len() {
@@ -971,16 +971,16 @@ rl_stores: fn(functions: [String:RLFunction], name: String, param: String, depth
                     reasons.push(reason)
                 }
             }
-            next
+            skip
         }
-        callee: functions.get(call.callee) ?? next
-        if depth >= 4 || call.index >= callee.params.len() -> next
+        callee: functions.get(call.callee) ?? skip
+        if depth >= 4 || call.index >= callee.params.len() -> skip
         loop reason in rl_stores(functions, call.callee, callee.params[call.index], depth + 1) {
             if !reason.starts_with("=") {
                 reasons.push(reason)
-                next
+                skip
             }
-            j: Int.parse(reason.slice(1, reason.len())) ?? next
+            j: Int.parse(reason.slice(1, reason.len())) ?? skip
             if j < call.args.len() {
                 loop inner in rl_classify(functions, call.args[j], name, depth) {
                     reasons.push(inner)
@@ -1052,17 +1052,17 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     ^memo: [String:[String]]{}
     loop binding in bindings {
         name: "{binding.module_name}.{binding.member}"
-        words: rl_int_words(binding.declaration) ?? next
-        export: functions.get(binding.symbol) ?? next
+        words: rl_int_words(binding.declaration) ?? skip
+        export: functions.get(binding.symbol) ?? skip
         loop at in words.arguments {
-            if at >= export.params.len() -> next
+            if at >= export.params.len() -> skip
             loop reason in rl_param_reads(functions, binding.symbol, at, [String]{}, ^memo) {
                 findings.push("{name}: argument `{export.params[at]}` is a lent exact-Int carrier; {reason}")
             }
         }
-        if export.doc.contains(RL_INLINE_MARK) -> next
+        if export.doc.contains(RL_INLINE_MARK) -> skip
         loop at in words.results {
-            if at >= export.params.len() -> next
+            if at >= export.params.len() -> skip
             word: if at < 0 -> "its returned word" else -> "out word `{export.params[at]}`"
             reasons: if at < 0 -> rl_returns(functions, binding.symbol, 0) else -> rl_stores(functions, binding.symbol, export.params[at], 0)
             loop reason in reasons {
@@ -1109,7 +1109,7 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     rl_walk(RL_RUNTIME_SOURCES, ^sources)
     ^functions: [String:RLFunction]{}
     loop path in sources {
-        if path.starts_with(RL_PUBLIC_SOURCES) -> next
+        if path.starts_with(RL_PUBLIC_SOURCES) -> skip
         rl_functions(rl_ascii(rl_files.read(path) ?? panic("read {path}: {err}")), ^functions)
     }
     // A parse that finds few functions checks little.

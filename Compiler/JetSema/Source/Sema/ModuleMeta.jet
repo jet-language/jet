@@ -136,7 +136,7 @@ sema_module_meta_doc_line: fn(line: String) -> String? Never! {
 sema_module_meta_file_doc: fn(source: String) -> String Never! {
     ^lines: [String]{}
     loop line in source.split("\n") {
-        if lines.len() == 0 && line.trim() == "" -> next
+        if lines.len() == 0 && line.trim() == "" -> skip
         text: sema_module_meta_doc_line(line) ?? break
         lines.push(text)
     }
@@ -161,9 +161,9 @@ sema_module_meta_doc_above: fn(bytes: [U8], at: Int) -> String Never! {
         line_start = start
         if sema_module_meta_doc_line(line) == .Val(text) {
             collected.push(text)
-            next
+            skip
         }
-        if collected.len() == 0 && line.trim().starts_with("#") -> next
+        if collected.len() == 0 && line.trim().starts_with("#") -> skip
         break
     }
     collected.reverse()
@@ -200,7 +200,7 @@ sema_module_meta_record: fn(items: ^[Item], name: String, doc: String, source: S
         if items[index] == .Const(line) {
             if sema_module_meta_compiler_field(line.name) {
                 diagnostics.push(sema_error("E0111", line.name_span, "`{line.name}` of module `{name}` is set by the compiler", "a module's name, file, doc and package come from its source and its package, so a field line can't set them", "remove the `{line.name}:` line"))
-                next
+                skip
             }
             // copy: the field line leaves the body; its value keeps its span for the field type check.
             fields.push(ExprField{name: line.name, name_span: line.name_span, value: line.value.copy()})
@@ -268,8 +268,8 @@ sema_module_meta_inline: fn(items: ^[Item], meta_source: SemaModuleMetaSource, b
     loop index in 0..<items.len() {
         ^updated: CodeModule?{None}
         if items[index] == .CodeModule(definition) {
-            if !sema_module_meta_tree_has_record(definition, meta_source.reads) -> next
-            ^body: definition.body ?? next
+            if !sema_module_meta_tree_has_record(definition, meta_source.reads) -> skip
+            ^body: definition.body ?? skip
             ^_: sema_module_meta_inline(^body, meta_source, bytes, ^diagnostics)
             if sema_module_meta_has_record(body, definition.name, meta_source.reads) {
                 sema_module_meta_record(^body, definition.name, sema_module_meta_doc_above(bytes, definition.span.start), meta_source, definition.name_span, ^diagnostics)
@@ -279,7 +279,7 @@ sema_module_meta_inline: fn(items: ^[Item], meta_source: SemaModuleMetaSource, b
             module_item.body = Val(body.move())
             updated = Val(module_item.move())
         }
-        items[index] = Item.CodeModule{value: updated ?? next}
+        items[index] = Item.CodeModule{value: updated ?? skip}
         added = true
     }
     added
@@ -367,16 +367,16 @@ sema_module_meta_value_reads: fn(text: String, modules: NameTable, reads: ^NameT
         code: Int{bytes[index]}
         if code == 47 && index + 1 < bytes.len() && (Int{bytes[index + 1]}) == 47 {
             loop index < bytes.len() && (Int{bytes[index]}) != 10 -> index += 1
-            next
+            skip
         }
         if !sema_module_meta_word_byte(code) {
             index += 1
-            next
+            skip
         }
         start: index
         loop index < bytes.len() && sema_module_meta_word_byte(Int{bytes[index]}) -> index += 1
-        word: String.from_bytes(bytes[start..<index]) ?? next
-        if name_find(modules, word) == None || name_find(reads, word) != None -> next
+        word: String.from_bytes(bytes[start..<index]) ?? skip
+        if name_find(modules, word) == None || name_find(reads, word) != None -> skip
         if sema_module_meta_value_at(bytes, index) -> ^_: name_intern(^reads, word)
     }
 }
@@ -399,7 +399,7 @@ sema_module_meta_compiler_source: fn(input: SemaRegistrationModuleInput) -> Bool
 sema_module_meta_mark_reads: fn(inputs: ^[SemaRegistrationModuleInput]) {
     ^names: name_table_sized(2)
     loop input in inputs {
-        if sema_module_meta_compiler_source(input) -> next
+        if sema_module_meta_compiler_source(input) -> skip
         sema_module_meta_declared_names(input.program.items, input.declared_module, ^names)
     }
     if name_count(names) <= 1 {
@@ -407,7 +407,7 @@ sema_module_meta_mark_reads: fn(inputs: ^[SemaRegistrationModuleInput]) {
     }
     ^reads: name_table_sized(2)
     loop input in inputs {
-        if sema_module_meta_compiler_source(input) -> next
+        if sema_module_meta_compiler_source(input) -> skip
         sema_module_meta_value_reads(input.source, names, ^reads)
     }
     if name_count(reads) <= 1 {

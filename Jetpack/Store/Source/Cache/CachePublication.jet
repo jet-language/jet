@@ -140,15 +140,15 @@ store_publish_cache_entry: fn(verification: StoreVerification, roots: HangarRoot
     loop mirror in binding.mirrors {
         endpoint: store_cache_parse_endpoint(mirror) ?? {
             failures.push("{mirror}: {err.message()}")
-            next
+            skip
         }
         store_cache_validate_endpoint_binding(binding, endpoint, true) ?? {
             failures.push("{mirror}: {err.message()}")
-            next
+            skip
         }
         proof: store_cache_publish_endpoint(endpoint, info, nar, key, entry, role) ?? {
             failures.push("{mirror}: {err.message()}")
-            next
+            skip
         }
         builder: store_cache_builder_for_entry(entry)
         trust_allow_cache_builder(roots.root, role, builder) ?? return Err(StoreError.Other(err.message()))
@@ -234,11 +234,11 @@ store_verify_cache_transfer: fn(verification: StoreVerification, roots: HangarRo
     loop mirror in binding.mirrors {
         endpoint: store_cache_parse_endpoint(mirror) ?? {
             failures.push("{mirror}: {err.message()}")
-            next
+            skip
         }
         store_cache_validate_endpoint_binding(binding, endpoint, false) ?? {
             failures.push("{mirror}: {err.message()}")
-            next
+            skip
         }
         if store_cache_verify_hangar_endpoint(verification, roots, endpoint, expected) == {
             .Ok(hit) -> {
@@ -253,18 +253,18 @@ store_verify_cache_transfer: fn(verification: StoreVerification, roots: HangarRo
             .Ok(value) -> value
             .Err(error) -> {
                 failures.push("{mirror}: {error.message()}")
-                next
+                skip
             }
         }
         if found == {
             .Val(artifact) -> {
                 store_cache_verify_artifact_bytes(artifact.info, artifact.nar) ?? {
                     failures.push("{mirror}: NAR validation failed: {err.message()}")
-                    next
+                    skip
                 }
                 store_cache_verify_decoded_output_hash(roots, expected, artifact.nar) ?? {
                     failures.push("{mirror}: output identity failed: {err.message()}")
-                    next
+                    skip
                 }
                 // Admit the signed receipt only after the complete payload
                 // has passed transport, NAR, and output-identity checks. A
@@ -273,7 +273,7 @@ store_verify_cache_transfer: fn(verification: StoreVerification, roots: HangarRo
                 // decision.
                 store_cache_verify_receipt(roots, role, expected, artifact.receipt, key) ?? {
                     failures.push("{mirror}: trust receipt rejected: {err.message()}")
-                    next
+                    skip
                 }
                 return Ok(store_cache_report_for(binding, mirror, artifact.info, artifact.nar.len(), Val(expected), Val(artifact.receipt)))
             }
@@ -301,11 +301,11 @@ store_substitute_cache_entry: fn(verification: StoreVerification, roots: HangarR
     loop mirror in binding.mirrors {
         endpoint: store_cache_parse_endpoint(mirror) ?? {
             failures.push("{mirror}: {err.message()}")
-            next
+            skip
         }
         store_cache_validate_endpoint_binding(binding, endpoint, false) ?? {
             failures.push("{mirror}: {err.message()}")
-            next
+            skip
         }
         if store_cache_substitute_hangar_endpoint(verification, roots, endpoint, expected, destination) == {
             .Ok(hit) -> {
@@ -320,7 +320,7 @@ store_substitute_cache_entry: fn(verification: StoreVerification, roots: HangarR
             .Ok(value) -> value
             .Err(error) -> {
                 failures.push("{mirror}: {error.message()}")
-                next
+                skip
             }
         }
         if found == {
@@ -328,7 +328,7 @@ store_substitute_cache_entry: fn(verification: StoreVerification, roots: HangarR
                 stats: store_cache_restore_artifact(roots, role, expected, artifact, key, destination) ?? {
                     store_cache_remove_tree(destination).drop("the failed restore may not have created the destination")
                     failures.push("{mirror}: {err.message()}")
-                    next
+                    skip
                 }
                 return Ok(
                     CacheTransferReport{
@@ -539,17 +539,17 @@ store_cache_find_local_artifact: fn(mirror: String, expected: StoreEntry?, key: 
         return Err(StoreError.InvalidData("cache mirror is not a real directory"))
     }
     loop listed in files.list_dir(mirror) {
-        if store_cache_extension_stem(listed.name, "narinfo") == None -> next
+        if store_cache_extension_stem(listed.name, "narinfo") == None -> skip
         info_metadata: files.stat(listed.path)
         if info_metadata.is_symlink || !info_metadata.is_file {
             return Err(StoreError.InvalidData("cache mirror contains a non-regular narinfo"))
         }
         text: String.from_bytes(store_cache_read_regular_bounded(listed.path, STORE_CACHE_MAX_INFO_BYTES)) ?? return Err(StoreError.InvalidData("narinfo is not UTF-8"))
-        info: NarInfo.parse(text) ?? next
+        info: NarInfo.parse(text) ?? skip
         store_name: store_cache_store_name(info.store_path)
-        wanted: expected ?? next
-        if identity != Val(store_name) || !store_cache_nar_info_matches_entry(info, wanted) -> next
-        info.verify(key) ?? next
+        wanted: expected ?? skip
+        if identity != Val(store_name) || !store_cache_nar_info_matches_entry(info, wanted) -> skip
+        info.verify(key) ?? skip
         receipt_bytes: store_cache_read_regular_bounded(files.join(mirror, store_cache_receipt_key(store_name)), STORE_CACHE_MAX_INFO_BYTES) ?? {
             if err.is_not_found() {
                 return Err(StoreError.InvalidData("cache entry has no signed trust receipt"))
@@ -560,11 +560,11 @@ store_cache_find_local_artifact: fn(mirror: String, expected: StoreEntry?, key: 
         nar_path: files.join(mirror, info.url)
         store_cache_validate_path_components(nar_path)
         nar: store_cache_read_regular_bounded(nar_path, STORE_MAX_NAR_BYTES) ?? {
-            if err.is_not_found() -> next
+            if err.is_not_found() -> skip
             return Err(err)
         }
-        if nar.len() == 0 -> next
-        store_cache_verify_artifact_bytes(info, nar) ?? next
+        if nar.len() == 0 -> skip
+        store_cache_verify_artifact_bytes(info, nar) ?? skip
         return Ok(Val(CacheArtifact{info: info, nar: nar, receipt: receipt}))
     }
     if identity == {

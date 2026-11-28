@@ -66,7 +66,7 @@ jet_cli_perf_instructions_section: fn(elf: [U8], level: Int, sampled: JetCLIPerf
     ^found: [JetCLIPerfCode]{}
     ^at: [Int:Int]{}
     loop named in sampled.pcs {
-        index: jet_cli_perf_code_entry(^found, ^at, sampled.table, sampled.functions, named.pc, captured.len()) ?? next
+        index: jet_cli_perf_code_entry(^found, ^at, sampled.table, sampled.functions, named.pc, captured.len()) ?? skip
         events: loop counter in captured -> named.events[counter]
         found[index].samples += named.samples
         loop k in 0..<events.len() -> found[index].events[k] = found[index].events[k] + events[k]
@@ -135,8 +135,8 @@ jet_cli_perf_instructions_section: fn(elf: [U8], level: Int, sampled: JetCLIPerf
         ^inlined: [CanonicalJSON]{}
         if code.function >= 0 && sampled.inlines.functions.get(code.low) == .Val(facts) {
             loop run in facts.inlined {
-                if run.low < code.low || run.high > code.high || run.high <= run.low -> next
-                origin: sampled.inlines.abstracts.get(run.origin) ?? next
+                if run.low < code.low || run.high > code.high || run.high <= run.low -> skip
+                origin: sampled.inlines.abstracts.get(run.origin) ?? skip
                 inlined.push(
                     CanonicalJSON.Object(
                         [CanonicalJSONField]{
@@ -226,7 +226,7 @@ jet_cli_perf_code_symbols: fn(table: X64Jetline, functions: [X64ImageFunction]) 
         starts[function.low] = true
     }
     loop function in functions {
-        if starts.has_key(function.start) -> next
+        if starts.has_key(function.start) -> skip
         symbols.push(X64ListingSymbol{address: function.start, size: function.size, name: "{function.name}"})
     }
     symbols.sort_by(fn(left: X64ListingSymbol, right: X64ListingSymbol) { (left.address <=> right.address).then(left.name <=> right.name) })
@@ -317,8 +317,8 @@ JetCLIPerfListedInstruction: struct {
 jet_cli_perf_section_fields: fn(trace: CanonicalJSON, name: String) -> View<CanonicalJSONField>? Never! from trace {
     items: jet_cli_perf_rows(trace, "receipt_sections") ?? return None
     loop index in 0..<items.len() {
-        fields: jettrace_object_view(items[index], "receipt section") ?? next
-        if (jet_cli_perf_field_text(fields, "name") ?? "") != name -> next
+        fields: jettrace_object_view(items[index], "receipt section") ?? skip
+        if (jet_cli_perf_field_text(fields, "name") ?? "") != name -> skip
         at: jet_cli_perf_key(fields, "value") ?? return None
         value: jettrace_object_view(fields[at].value, "receipt {name}") ?? return None
         return Val(value)
@@ -428,7 +428,7 @@ jet_cli_perf_listed_instructions: fn(listed: JetCLIPerfListed, line: Int, run: I
             loop place in listed.lines {
                 if place.at <= row.offset -> held = place.line
             }
-            if (line != 0 && held != line) || !jet_cli_perf_in_run(listed, run, row.offset) -> next
+            if (line != 0 && held != line) || !jet_cli_perf_in_run(listed, run, row.offset) -> skip
             shown.push(JetCLIPerfListedInstruction{address: listed.address + row.offset, offset: row.offset, line: held, bytes: "", text: "", samples: row.samples, events: jet_cli_perf_listed_events(listed, sampled.get(row.offset) ?? -1)})
         }
         return shown
@@ -440,7 +440,7 @@ jet_cli_perf_listed_instructions: fn(listed: JetCLIPerfListed, line: Int, run: I
     lines: X64Jetline{table: table, functions: [X64JetlineFunction]{X64JetlineFunction{low: listed.address, high: high, name: "{listed.symbol}", file: "{listed.file}", dir: "", decl: 0, rows: 0, rows_end: end}}, ascending: true}
     function: if listed.lines.len() > 0 -> 0 else -> -1
     loop row in x64_listing(listed.code, listed.address, lines, function, listed.names, [Int:String]{}) {
-        if (line != 0 && row.line != line) || !jet_cli_perf_in_run(listed, run, row.offset) -> next
+        if (line != 0 && row.line != line) || !jet_cli_perf_in_run(listed, run, row.offset) -> skip
         index: sampled.get(row.offset) ?? -1
         shown.push(
             JetCLIPerfListedInstruction{
@@ -469,7 +469,7 @@ jet_cli_perf_in_run: fn(listed: JetCLIPerfListed, run: Int, offset: Int) -> Bool
 jet_cli_perf_innermost: fn(listed: JetCLIPerfListed, offset: Int) -> Int Never! {
     ^found: -1
     loop (index, run) in listed.inlined {
-        if offset < run.offset || offset >= run.offset + run.size -> next
+        if offset < run.offset || offset >= run.offset + run.size -> skip
         if found < 0 || run.size <= listed.inlined[found].size -> found = index
     }
     found
@@ -491,9 +491,9 @@ jet_cli_perf_run_holder: fn(listed: JetCLIPerfListed, run: Int) -> String Never!
     ^found: -1
     loop (index, outer) in listed.inlined {
         if index == run || outer.offset > inner.offset || outer.offset + outer.size < inner.offset + inner.size {
-            next
+            skip
         }
-        if outer.size == inner.size && index > run -> next
+        if outer.size == inner.size && index > run -> skip
         if found < 0 || outer.size <= listed.inlined[found].size -> found = index
     }
     if found < 0 -> return "{listed.symbol}"
@@ -512,7 +512,7 @@ jet_cli_perf_run_counted: fn(listed: JetCLIPerfListed, run: Int) -> JetCLIPerfCo
     loop count in listed.events -> counted.events.push(if run < 0 -> count else -> 0)
     if run < 0 -> return counted
     loop row in listed.rows {
-        if !jet_cli_perf_in_run(listed, run, row.offset) -> next
+        if !jet_cli_perf_in_run(listed, run, row.offset) -> skip
         counted.samples += row.samples
         loop (counter, count) in row.events {
             if counter < counted.events.len() {
@@ -652,10 +652,10 @@ jet_cli_perf_instructions_shown: fn(read: JetCLIPerfInstructions, wanted: String
     by_line: jet_cli_perf_wanted_line(wanted)
     loop (index, listed) in read.functions {
         if by_line == .Val(place) {
-            if !jet_cli_perf_listed_in(listed, place.file) -> next
+            if !jet_cli_perf_listed_in(listed, place.file) -> skip
             rows: jet_cli_perf_listed_instructions(listed, place.line, -1)
             if rows.len() > 0 -> shown.push(JetCLIPerfShown{index: index, run: -1, rows: rows})
-            next
+            skip
         }
         if listed.symbol == wanted {
             shown.push(JetCLIPerfShown{index: index, run: -1, rows: jet_cli_perf_listed_instructions(listed, 0, -1)})

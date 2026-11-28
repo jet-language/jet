@@ -208,7 +208,7 @@ ParserWordIds: struct {
     id_val: Int{-1},
     id_new: Int{-1},
     id_run: Int{-1},
-    id_next: Int{-1},
+    id_skip: Int{-1},
     id_after: Int{-1},
     id_group: Int{-1},
 }
@@ -235,7 +235,7 @@ parser_word_ids_for: fn(tables: TokenTables) -> ParserWordIds Never! {
         id_val: parser_word_id_of(tables, "Val"),
         id_new: parser_word_id_of(tables, "new"),
         id_run: parser_word_id_of(tables, "#run"),
-        id_next: parser_word_id_of(tables, "next"),
+        id_skip: parser_word_id_of(tables, "skip"),
         id_after: parser_word_id_of(tables, "after"),
         id_group: parser_word_id_of(tables, "group"),
     }
@@ -975,19 +975,19 @@ parser_report_unclosed_by_indent: fn(state: ^JetParserState, open: Token) -> Boo
     ^openers: [Int]{}
     loop index in 0..<state.tokens.len() {
         token: state.tokens[index]
-        if token.span.start < open.span.start || token.span.start == token.span.end -> next
+        if token.span.start < open.span.start || token.span.start == token.span.end -> skip
         if token.kind == TOKEN_LBRACE {
             openers.push(index)
-            next
+            skip
         }
-        if token.kind != TOKEN_RBRACE -> next
+        if token.kind != TOKEN_RBRACE -> skip
         opener: state.tokens[openers.pop() ?? return false]
         close_start: parser_line_start_of(state, token.span.start)
         close_column: token.span.start - close_start
-        if parser_line_indent_width(state, close_start) != close_column -> next
+        if parser_line_indent_width(state, close_start) != close_column -> skip
         opener_start: parser_line_start_of(state, opener.span.start)
         indent: parser_line_indent_width(state, opener_start)
-        if close_column >= indent -> next
+        if close_column >= indent -> skip
         parser_report_misindented_close(^state, opener, token, opener_start, indent)
         return true
     }
@@ -1188,7 +1188,7 @@ parser_branch_gap_is_connector: fn(state: JetParserState, start: Int, end: Int) 
     loop index < end {
         if parser_is_space_byte(parser_source_byte(state, index)) {
             index += 1
-            next
+            skip
         }
         word_start: index
         loop index < end && !parser_is_space_byte(parser_source_byte(state, index)) -> index += 1
@@ -1286,7 +1286,7 @@ parser_arm_table_edit: fn(state: JetParserState, if_span: Span, parts: [ParserBr
             if parser_source_slice(state, cond.start, word_end) == "after" -> return None
             arms = "{arms}{indent}{unit}{parser_indent_following_lines(state, cond, unit)} -> {parser_indent_following_lines(state, body, unit)}\n"
             arm_count += 1
-            next
+            skip
         }
         body: parser_take_branch_piece(state, part.body, cursor, end) ?? return None
         cursor = part.body.end

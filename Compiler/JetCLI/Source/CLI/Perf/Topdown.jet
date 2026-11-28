@@ -322,7 +322,7 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
         at: 40 + (core.first + index) * 32
         if at + 32 > words.len() {
             if refused == "" -> refused = "the program listed no {name} event"
-            next
+            skip
         }
         pmu: link_debug_addr(words, at)
         config: link_debug_addr(words, at + 8)
@@ -380,7 +380,7 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
         ^rows: [JetCLIPerfTopdownRow]{}
         if sampled == .Val(found) {
             loop line in found.lines {
-                if !line.own -> next
+                if !line.own -> skip
                 ^estimates: [Int]{}
                 ^held: false
                 loop index in 0..<listed {
@@ -389,7 +389,7 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
                     if taken > 0 -> held = true
                     estimates.push(taken * periods[index] * scales[index] /% 1000)
                 }
-                if !held -> next
+                if !held -> skip
                 first: core.first
                 samples: if first < line.topdown.len() -> line.topdown[first] else -> 0
                 rows.push(JetCLIPerfTopdownRow{function: line.name.copy(), line: line.line, events: estimates, samples: samples})  // copy: the samples keep their lines.
@@ -475,29 +475,29 @@ jet_cli_perf_topdown_lines: fn(trace: CanonicalJSON) -> [String] Never! {
     items: jet_cli_perf_rows(trace, "receipt_sections") ?? return [String]{}
     ^out: [String]{}
     loop item in items {
-        section: trace_receipt_section_from_json(item) ?? next
-        if section.name != "topdown" -> next
+        section: trace_receipt_section_from_json(item) ?? skip
+        if section.name != "topdown" -> skip
         status: jet_cli_perf_member_text(section.value, "status") ?? ""
         if status != "captured" {
             out.push("topdown unavailable: {jet_cli_perf_member_text(section.value, "reason") ?? "the trace names no reason"}")
-            next
+            skip
         }
         path: jet_cli_perf_member_text(section.value, "path") ?? ""
         file: perf_files.basename(path)
-        fields: jettrace_object_view(section.value, "receipt topdown") ?? next
-        at: jet_cli_perf_key(fields, "cores") ?? next
-        cores: jettrace_array(fields[at].value, "receipt topdown.cores") ?? next
+        fields: jettrace_object_view(section.value, "receipt topdown") ?? skip
+        at: jet_cli_perf_key(fields, "cores") ?? skip
+        cores: jettrace_array(fields[at].value, "receipt topdown.cores") ?? skip
         ^low: false
         loop core in cores {
             label: jet_cli_perf_member_text(core, "label") ?? "this CPU"
             if (jet_cli_perf_member_text(core, "status") ?? "") != "captured" {
                 out.push("topdown on {label} unavailable: {jet_cli_perf_member_text(core, "reason") ?? "the trace names no reason"}")
-                next
+                skip
             }
-            members: jettrace_object_view(core, "receipt topdown core") ?? next
+            members: jettrace_object_view(core, "receipt topdown core") ?? skip
             loop (heading, key) in ([String]{"functions", "lines"}) {
-                slot: jet_cli_perf_key(members, key) ?? next
-                rows: jettrace_array(members[slot].value, "receipt topdown core.{key}") ?? next
+                slot: jet_cli_perf_key(members, key) ?? skip
+                rows: jettrace_array(members[slot].value, "receipt topdown core.{key}") ?? skip
                 out.push("Why hot {key} are slow ({label}, level 1)")
                 out.push("  {jet_cli_pad(if heading == 0 -> "function" else -> "line", 24)}{jet_cli_perf_topdown_cells([String]{"time", "retiring", "bad spec", "front end", "back end"})}")
                 loop (index, row) in rows {

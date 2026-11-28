@@ -183,7 +183,7 @@ sema_function_generic_params: fn(func: Func, graph: SemaRegistrationGraph, modul
             // registers none; the bound stays unresolved.
             if graph.mode == .Snapshot {
                 complete = false
-                next
+                skip
             }
             // A generic bound registers as its written name, and an
             // unregistered one is never rejected at the declaration
@@ -192,12 +192,12 @@ sema_function_generic_params: fn(func: Func, graph: SemaRegistrationGraph, modul
             // drops it (sema_registration_identity_settled).
             resolved: sema_type_graph_bound_symbol(graph, module_identity, bound) ?? {
                 if !sema_registration_identity_settled(graph, module_identity) -> complete = false
-                next
+                skip
             }
             if sema_resolved_kind(graph, resolved) != SymbolKind.Trait {
                 diagnostics.push(sema_error("E0301", parameter.name_span, "the generic bound `{bound}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
                 complete = false
-                next
+                skip
             }
             bounds.push(sema_resolved_id(graph, resolved))
         }
@@ -274,7 +274,7 @@ sema_function_owner_generic_params: fn(graph: SemaRegistrationGraph, owner_type:
         parameter: nominal.generic_params[index]
         if owner_args[index] != (Type.Named{name: parameter.name}) {
             index += 1
-            next
+            skip
         }
         ^bounds: [SymbolID]{}
         loop bound in parameter.bounds {
@@ -284,13 +284,13 @@ sema_function_owner_generic_params: fn(graph: SemaRegistrationGraph, owner_type:
                 if !sema_registration_identity_settled(graph, owner_module.module_identity) {
                     complete = false
                 }
-                next
+                skip
             }
             symbol: resolved
             if sema_resolved_kind(graph, symbol) != SymbolKind.Trait {
                 diagnostics.push(sema_error("E0301", parameter.span, "the generic bound `{bound}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
                 complete = false
-                next
+                skip
             }
             bounds.push(sema_resolved_id(graph, symbol))
         }
@@ -420,7 +420,7 @@ sema_function_check_passes: fn(func: Func, owner_key: String, function_kind: TFu
             instance: sema_name_instance_span(graph, environment.module_identity, func.name)
             if instance == .Val(owner) {
                 loop diagnostic in pass_diagnostics {
-                    placed: sema_name_at_instance(diagnostic, owner) ?? next
+                    placed: sema_name_at_instance(diagnostic, owner) ?? skip
                     diagnostics.push(placed)
                 }
             } else { diagnostics.extend(pass_diagnostics.move()) }
@@ -450,10 +450,10 @@ sema_function_accept_share_sites: fn(share_known: ^[Span], found: [SemaOwnership
         loop span in share_known {
             if span.start == site.span.start && span.end == site.span.end -> known = true
         }
-        if known -> next
+        if known -> skip
         facts: sema_copy_classify(site.ty, SemaCopyIntent.Clone, environment, program, environment.generic_params, false)
         if !facts.accepted || facts.copyable || facts.materializes_view || facts.dynamic_loan {
-            next
+            skip
         }
         share_known.push(site.span)
         added = true
@@ -701,7 +701,7 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
         caller: sema_scope_caller_row(updated, graph)
         bare_start: check.diagnostics.len()
         loop param in func.params {
-            if param.name == "self" -> next
+            if param.name == "self" -> skip
             sema_type_bare_generic_names(graph, caller, param.ty, param.ty_span, generic_names, ^check.diagnostics)
         }
         if func.return_type == .Val(written_return) {
@@ -908,10 +908,10 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     ^deadline_guards: [TContextGuard]{}
     loop marker in func.markers {
         if stand_in != None || !markers_valid || !sema_marker_is_hook(marker, MarkerHook.Deadline) || marker.negated || marker.args.len() != 1 {
-            next
+            skip
         }
         if marker.args[0] == .Expr(value) {
-            limit: sema_check_expression(value, None, ^check) ?? next
+            limit: sema_check_expression(value, None, ^check) ?? skip
             deadline_guards.push(sema_stmt_deadline_guard(limit, marker.span))
         }
     }
@@ -1218,8 +1218,8 @@ sema_function_declared_emit_types: fn(func: Func, env: SemaScopeEnvironment, pro
     ^elements: [Type]{}
     entries: func.declared_effects ?? return elements
     loop entry in entries {
-        if entry.name.starts_with("!") -> next
-        if !entry.name.starts_with("Emit<") || !entry.name.ends_with(">") -> next
+        if entry.name.starts_with("!") -> skip
+        if !entry.name.starts_with("Emit<") || !entry.name.ends_with(">") -> skip
         if parse_type_text(entry.name) == .Val(.Apply(name, args)) && name == "Emit" && args.len() == 1 {
             resolved: sema_function_resolve_declared(env, program, args[0], module_identity, generic_params)
             elements.push(resolved)

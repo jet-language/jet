@@ -230,7 +230,7 @@ code_only: fn(text: String) -> [U8] {
                 start: at
                 loop at < count && byte(out, at) != 10 -> at += 1
                 blank(^out, start, at)
-                next
+                skip
             }
             if code == 47 && byte(out, at + 1) == 42 {
                 start: at
@@ -250,7 +250,7 @@ code_only: fn(text: String) -> [U8] {
                     }
                 }
                 blank(^out, start, at)
-                next
+                skip
             }
             if code == 96 {
                 start: at
@@ -260,7 +260,7 @@ code_only: fn(text: String) -> [U8] {
                 loop at < count {
                     if byte(out, at) != 96 {
                         at += 1
-                        next
+                        skip
                     }
                     ^run: 0
                     loop byte(out, at + run) == 96 -> run += 1
@@ -270,17 +270,17 @@ code_only: fn(text: String) -> [U8] {
                 blank(^out, start, at)
                 out[start] = U8{34}
                 if at - 1 > start && at - 1 < count -> out[at - 1] = U8{34}
-                next
+                skip
             }
             if code == 34 {
                 mode = if byte(out, at + 1) == 34 && byte(out, at + 2) == 34 -> 2 else -> 1
                 at += if mode == 2 -> 3 else -> 1
-                next
+                skip
             }
             if code == 39 && byte(out, at + 2) == 39 {
                 blank(^out, at, at + 3)
                 at += 3
-                next
+                skip
             }
             if code == 123 -> depth += 1
             if code == 125 {
@@ -289,12 +289,12 @@ code_only: fn(text: String) -> [U8] {
                     depth = depths.pop() ?? 0
                     out[at] = U8{32}
                     at += 1
-                    next
+                    skip
                 }
                 depth -= 1
             }
             at += 1
-            next
+            skip
         }
         if code == 10 {
             if mode == 1 {
@@ -304,12 +304,12 @@ code_only: fn(text: String) -> [U8] {
                 depth = 0
             }
             at += 1
-            next
+            skip
         }
         if code == 92 || (code == 123 && byte(out, at + 1) == 123) {
             blank(^out, at, at + 2)
             at += 2
-            next
+            skip
         }
         if code == 123 {
             returns.push(mode)
@@ -317,12 +317,12 @@ code_only: fn(text: String) -> [U8] {
             mode = 0
             out[at] = U8{32}
             at += 1
-            next
+            skip
         }
         if code == 34 && (mode == 1 || (byte(out, at + 1) == 34 && byte(out, at + 2) == 34)) {
             at += if mode == 2 -> 3 else -> 1
             mode = 0
-            next
+            skip
         }
         out[at] = U8{32}
         at += 1
@@ -346,13 +346,13 @@ call_names: fn(code: [U8], open: Int, close: Int, growth: [String:Bool]) -> Call
         first: byte(code, at)
         if !is_name_byte(first) {
             at += 1
-            next
+            skip
         }
         ^stop: at
         loop is_name_byte(byte(code, stop)) -> stop += 1
         if is_digit(first) {
             at = stop
-            next
+            skip
         }
         ^after: stop
         if byte(code, after) == 60 {
@@ -527,7 +527,7 @@ allocating_names: fn(sources: [Source]) -> [String:Bool] {
         changed = false
         loop source in sources {
             loop decl in source.fns {
-                if reached.has_key(decl.name) -> next
+                if reached.has_key(decl.name) -> skip
                 loop name in decl.calls {
                     if reached.has_key(name) {
                         reached[decl.name.copy()] = true
@@ -640,7 +640,7 @@ receiver_start: fn(code: [U8], start: Int) -> Int Never! {
         before: byte(code, at - 1)
         if before == 46 || is_name_byte(before) {
             at -= 1
-            next
+            skip
         }
         if before != 41 && before != 93 -> break
         opening: group_start(code, at - 1)
@@ -672,13 +672,13 @@ handle_body: fn(source: Source, index: Int, decl: FnDecl, growth: [String:Bool],
         first: byte(code, at)
         if !is_name_byte(first) {
             at += 1
-            next
+            skip
         }
         ^stop: at
         loop is_name_byte(byte(code, stop)) -> stop += 1
         if is_digit(first) || byte(code, stop) != 40 {
             at = stop
-            next
+            skip
         }
         name: slice(code, at, stop)
         method: byte(code, at - 1) == 46
@@ -727,7 +727,7 @@ plan_edits: fn(sources: [Source], domains: String, never: String, growth: [Strin
     ^handled: 0
     loop (index, source) in sources {
         loop decl in source.fns {
-            if !reached.has_key(decl.name) || decl.bang < 0 -> next
+            if !reached.has_key(decl.name) || decl.bang < 0 -> skip
             contract: decl.contract
             if contract == "Never" {
                 if never == {
@@ -741,9 +741,9 @@ plan_edits: fn(sources: [Source], domains: String, never: String, growth: [Strin
                     }
                     else -> {}
                 }
-                next
+                skip
             }
-            if domains == "" || contract == "Err" || contract.contains("AllocError") -> next
+            if domains == "" || contract == "Err" || contract.contains("AllocError") -> skip
             choice: type_choice(contract, domains, sources, index, declared)
             if choice.how == {
                 "admit" -> {
@@ -850,7 +850,7 @@ census: fn(sources: [Source], growth: [String:Bool]) -[IO]> {
     loop source in sources {
         loop decl in source.fns {
             total += 1
-            if !reached.has_key(decl.name) -> next
+            if !reached.has_key(decl.name) -> skip
             allocating += 1
             ^kind: "typed"
             if {
@@ -909,7 +909,7 @@ contracts_main: fn(args: [String]) -[Exec, FS, IO, Time.Wait]> Int ContractError
     loop word in GROWTH.split(" ") -> growth[word.copy()] = true
     ^sources: [Source]{}
     loop path in tracked(paths) ?? return Err(err) {
-        text: files.read(path) ?? next
+        text: files.read(path) ?? skip
         sources.push(load_source(path, text, growth))
     }
     if counting {
@@ -919,7 +919,7 @@ contracts_main: fn(args: [String]) -[Exec, FS, IO, Time.Wait]> Int ContractError
     plan: plan_edits(sources, domains, never, growth)
     ^changed: 0
     loop (index, source) in sources {
-        edits: plan.edits.get(index) ?? next
+        edits: plan.edits.get(index) ?? skip
         changed += 1
         if {
             check -> term.eprint("{source.path}: {edits.len()} contract edit(s)")

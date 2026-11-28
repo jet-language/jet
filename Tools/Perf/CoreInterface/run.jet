@@ -202,7 +202,7 @@ run: fn() -> Never Err! {
     files.remove_all(work) ?? ()
     ^programs: [Program]{}
     loop program in all_programs() {
-        if args["programs"] != "" && !listed(args["programs"], program.name) -> next
+        if args["programs"] != "" && !listed(args["programs"], program.name) -> skip
         dir: files.join(work, "programs/{program.name}")
         files.create_dir_all(dir)
         text: if program.copied == "" -> program.text.copy() else -> files.read(files.join(root, program.copied))  // copy: the program keeps its text
@@ -268,7 +268,7 @@ parse_cpus: fn(text: String) -> [Int] {
     ^cpus: [Int]{}
     loop part in text.split(",") {
         span: part.trim().partition("-")
-        first: Int.parse(span.head) ?? next
+        first: Int.parse(span.head) ?? skip
         last: if span.sep == "" -> first else -> Int.parse(span.tail) ?? first
         loop cpu in first..<(last + 1) -> cpus.push(cpu)
     }
@@ -338,7 +338,7 @@ measure_row: fn(jets: [String], gnu: String, cpus: [Int], work: String, arm: Arm
 // from the page cache.
 evict: fn(jet: String) Err! {
     loop entry in files.list_dir(files.dirname(jet)) {
-        if entry.is_dir -> next
+        if entry.is_dir -> skip
         receipt: process.cmd([String]{"dd", "if={entry.path}", "iflag=nocache", "count=0", "status=none"}).output_limit(1048576).run()
         if receipt.code != 0 {
             return Err("could not drop {entry.path} from the page cache: {receipt.errors.trim()}")
@@ -401,10 +401,10 @@ phases: fn(text: String, dir: String) -> Phases {
     ^open: [Int:[Open]]{}
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> next
-        event: json.decode<TraceEvent>(line) ?? next
-        if event.ph != "B" && event.ph != "E" -> next
-        tid: event.tid ?? next
+        if line == "" || line == "[" || line == "]" -> skip
+        event: json.decode<TraceEvent>(line) ?? skip
+        if event.ph != "B" && event.ph != "E" -> skip
+        tid: event.tid ?? skip
         ^stack: open.remove(tid) ?? [Open]{}
         if event.ph == "B" {
             key: event.cat ?? event.name
@@ -412,11 +412,11 @@ phases: fn(text: String, dir: String) -> Phases {
             parent_under: stack.len() > 0 && stack[stack.len() - 1].under
             stack.push(Open{key: key.copy(), own: mine, under: mine || parent_under})  // copy: the open span outlives the event
             open[tid] = stack
-            next
+            skip
         }
         span: stack.pop() ?? {
             open[tid] = stack
-            next
+            skip
         }
         cpu: event.args?.cpu_ns ?? 0
         parent_under: stack.len() > 0 && stack[stack.len() - 1].under
@@ -437,12 +437,12 @@ counters: fn(text: String) -> [Total] {
     ^found: COUNTERS.map(fn(name) { Total{name: name.copy(), value: -1} })  // copy: the totals outlive the list
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> next
-        if !line.contains("\"ph\":\"C\"") -> next
-        event: json.decode<TraceEvent>(line) ?? next
-        value: event.args?.value ?? next
+        if line == "" || line == "[" || line == "]" -> skip
+        if !line.contains("\"ph\":\"C\"") -> skip
+        event: json.decode<TraceEvent>(line) ?? skip
+        value: event.args?.value ?? skip
         loop at in 0..<found.len() {
-            if found[at].name != event.name -> next
+            if found[at].name != event.name -> skip
             found[at].value = if found[at].value < 0 -> value else -> found[at].value + value
         }
     }
@@ -494,7 +494,7 @@ ratio: fn(after: Int, before: Int) -> String Never! {
 headline_lines: fn(rows: [Row]) -> [String] {
     ^lines: [String]{"", "## Headline", ""}
     loop row in rows {
-        if row.arm != "built-in" -> next
+        if row.arm != "built-in" -> skip
         if row.program == "hello" && row.command == "run" {
             lines.push("- hello `jet run`: peak {pair_mb(row.warm)} MB (warm), {pair_mb(row.cold)} MB (cold).")
         }
@@ -567,7 +567,7 @@ listed: fn(names: String, name: String) -> Bool Never! {
 body_lines: fn(rows: [Row]) -> [String] {
     ^lines: [String]{"", "## Per-body load against check", "", "From one run per jet with `--trace-detail=functions` (the core.timed counters, task CPU). A load gate holds when a loaded body costs at most a tenth of a body checked from text. `-` is a counter the jet does not trace.", "", "| Program | Command | Jet | Loaded (timed) | µs per load | From text (timed) | µs per check | Load/check | Bodies loaded | Bodies file read MiB | From text | Kept bodies |", "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"}
     loop row in rows {
-        if row.arm != "built-in" -> next
+        if row.arm != "built-in" -> skip
         loop side in 0..<2 {
             got: row.counters[side]
             jet: if side == 0 -> "before" else -> "after"

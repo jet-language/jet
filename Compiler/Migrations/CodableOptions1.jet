@@ -58,7 +58,7 @@ codable_options1_file: fn(path: String, text: String) -> MigrationOutcome {
     loop at < bytes.len() {
         first: codable_options1_group(bytes, at) ?? {
             at += 1
-            next
+            skip
         }
         ^end: first.end
         ^run: [CodableOptionsGroup]{first.move()}
@@ -74,11 +74,11 @@ codable_options1_file: fn(path: String, text: String) -> MigrationOutcome {
                 if codable_options1_retired(entry.name) -> sites += 1
             }
         }
-        if sites == 0 -> next
+        if sites == 0 -> skip
         merge: codable_options1_merge(run)
         if merge.problem == .Val(problem) {
             skipped.push("{path}:{codable_options1_line(bytes, run[0].start)}: {problem}")
-            next
+            skip
         }
         codable_options1_run_edits(bytes, run, merge.codable, ^edits)
         rewritten += sites
@@ -112,15 +112,15 @@ codable_options1_merge: fn(run: [CodableOptionsGroup]) -> CodableOptionsMerge {
                     entry.name == "Decode" -> return CodableOptionsMerge{problem: Val("`#!Decode` refuses one codec: write `#!Codable` when the type writes its encoder by hand, else `#Codable(only: .Encode)`")}
                     codable_options1_retired(entry.name) -> return CodableOptionsMerge{problem: Val("`#!{entry.name}` has no `#Codable` option")}
                 }
-                next
+                skip
             }
             if entry.name == "Codable" {
                 wire = true
                 codable = true
                 if entry.args == .Val(written) -> args.push(written.copy())
-                next
+                skip
             }
-            if !codable_options1_retired(entry.name) -> next
+            if !codable_options1_retired(entry.name) -> skip
             if entry.name != "CodableAsBase" -> wire = true
             if entry.args != None && entry.name != "Discriminant" {
                 return CodableOptionsMerge{problem: Val("`#{entry.name}` takes no arguments")}
@@ -171,7 +171,7 @@ codable_options1_run_edits: fn(bytes: [U8], run: [CodableOptionsGroup], codable:
             wire: (codable_options1_retired(entry.name) || entry.name == "Codable") && !(entry.negated && entry.name == "Codable")
             if !wire {
                 entries.push(entry.text.copy())
-                next
+                skip
             }
             changed = true
             if !placed {
@@ -179,13 +179,13 @@ codable_options1_run_edits: fn(bytes: [U8], run: [CodableOptionsGroup], codable:
                 if codable == .Val(text) -> entries.push(text.copy())
             }
         }
-        if !changed -> next
+        if !changed -> skip
         if entries.len() > 0 {
             text: if entries.len() == 1 -> "#{entries[0]}" else -> "#[{entries.join(", ")}]"
             if text != codable_options1_text(bytes, group.start, group.end) {
                 edits.push(CodableOptionsEdit{start: group.start, end: group.end, text: text})
             }
-            next
+            skip
         }
         ^start: group.start
         loop start > 0 && (bytes[start - 1] == 32 || bytes[start - 1] == 9) -> start -= 1

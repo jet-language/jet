@@ -225,7 +225,7 @@ dns_read_name: fn(packet: I64, position: I64, error: I64) -> I64 {
             if !jumped -> trap_store(position, p + I64{2})
             p = pointer
             jumped = true
-            next
+            skip
         }
         if (length & I64{192} != I64{0}) {
             failure = dns_protocol(error, rt_static_text("reserved DNS label encoding")) + I64{1}
@@ -467,7 +467,7 @@ dns_tcp_exchange: fn(server: I64, request: I64, deadline: I64, name: I64, error:
             left: deadline - sync_now_ns()
             if (left <= I64{0}) { break }
             ready: dns_poll(state, I64{4}, (left + I64{999999}) /% I64{1000000})
-            if (ready == I64{-4}) { next }
+            if (ready == I64{-4}) { skip }
             if (ready < I64{0}) {
                 failure = dns_cause(dns_named(rt_static_text("DNS TCP connect to `"), shown, rt_static_text("` failed: ")), -ready)
                 break
@@ -517,7 +517,7 @@ dns_tcp_exchange: fn(server: I64, request: I64, deadline: I64, name: I64, error:
             ^_: dns_fail(error, dns_cause(rt_static_text("DNS TCP query send failed: "), -ready))
             break
         }
-        if (ready <= I64{0}) { next }
+        if (ready <= I64{0}) { skip }
         sent: jet_socket_write_raw(state, wrapping(rt_text_data(framed) + written), rt_text_len(framed) - written, scratch)
         if (sent == I64{0}) {
             ^_: dns_protocol(error, rt_static_text("DNS TCP connection closed while sending query"))
@@ -525,7 +525,7 @@ dns_tcp_exchange: fn(server: I64, request: I64, deadline: I64, name: I64, error:
         }
         if (sent < I64{0}) {
             code: net_word(scratch, I64{8})
-            if (code == I64{11} || code == I64{4} || code == I64{110}) { next }
+            if (code == I64{11} || code == I64{4} || code == I64{110}) { skip }
             ^_: dns_fail(error, dns_cause(rt_static_text("DNS TCP query send failed: "), code))
             break
         }
@@ -552,7 +552,7 @@ dns_tcp_fill: fn(state: I64, target: I64, length: I64, deadline: I64, name: I64,
             ^_: dns_fail(error, dns_cause(failed, -ready))
             return false
         }
-        if (ready <= I64{0}) { next }
+        if (ready <= I64{0}) { skip }
         got: jet_socket_read_raw(state, wrapping(target + have), length - have, scratch)
         if (got == I64{0}) {
             ^_: dns_protocol(error, closed)
@@ -560,7 +560,7 @@ dns_tcp_fill: fn(state: I64, target: I64, length: I64, deadline: I64, name: I64,
         }
         if (got < I64{0}) {
             code: net_word(scratch, I64{8})
-            if (code == I64{11} || code == I64{4} || code == I64{110}) { next }
+            if (code == I64{11} || code == I64{4} || code == I64{110}) { skip }
             ^_: dns_fail(error, dns_cause(failed, code))
             return false
         }
@@ -667,14 +667,14 @@ dns_query: fn(server: I64, name: I64, qtype: I64, milliseconds: I64, packet_out:
                 ^_: dns_fail(error, dns_cause(dns_named(rt_static_text("dns query for `"), name, rt_static_text("` failed: ")), -ready))
                 break
             }
-            if (ready <= I64{0}) { next }
+            if (ready <= I64{0}) { skip }
             got: jet_socket_read_raw(state, buffer, I64{65535}, scratch)
             if (got >= I64{0}) {
                 packet = rt_text_copy(buffer, got)
                 break
             }
             code: net_word(scratch, I64{8})
-            if (code == I64{11} || code == I64{4} || code == I64{110}) { next }
+            if (code == I64{11} || code == I64{4} || code == I64{110}) { skip }
             ^_: dns_fail(error, dns_cause(dns_named(rt_static_text("dns query for `"), name, rt_static_text("` failed: ")), code))
             break
         }

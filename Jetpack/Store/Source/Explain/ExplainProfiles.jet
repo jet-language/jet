@@ -45,13 +45,13 @@ store_explain_profile_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainRe
     loop profile in profile_dirs {
         profile_info: files.stat(profile.path) ?? {
             reports.push(ExplainReport.loss("profile provider facts are unavailable for {profile.path}: {err}"))
-            next
+            skip
         }
         if profile_info.is_symlink {
             reports.push(ExplainReport.loss("profile provider facts are unavailable: {profile.path} is a symlink"))
-            next
+            skip
         }
-        if !profile_info.is_dir -> next
+        if !profile_info.is_dir -> skip
         store_explain_profile_generations(entry, profile.name, profile.path, profiles, reports)
     }
     store_explain_sorted_profiles(profiles)
@@ -68,14 +68,14 @@ store_explain_profile_generations: fn(entry: StoreEntry, profile_name: String, p
     loop generation in generations {
         info: files.stat(generation.path) ?? {
             reports.push(ExplainReport.loss("profile {profile_name} generation provider facts are unavailable for {generation.path}: {err}"))
-            next
+            skip
         }
         if info.is_symlink {
             reports.push(ExplainReport.loss("profile {profile_name} contains a symlinked generation `{generation.name}`"))
-            next
+            skip
         }
-        if !info.is_dir -> next
-        number: store_broker_parse_unsigned(generation.name) ?? next
+        if !info.is_dir -> skip
+        number: store_broker_parse_unsigned(generation.name) ?? skip
         store_explain_generation_packages(entry, profile_name, number, files.join(generation.path, "meta.json"), profiles, reports)
     }
 }
@@ -106,24 +106,24 @@ store_explain_generation_packages: fn(entry: StoreEntry, profile_name: String, n
     loop item in packages {
         package: pkg_json_object(item) ?? {
             reports.push(ExplainReport.loss("{label} contains a non-object package"))
-            next
+            skip
         }
         output_hash: store_explain_json_text(package, "output_hash") ?? ""
         raw_reference: store_explain_json_text(package, "raw") ?? ""
         target: store_explain_json_text(package, "target") ?? ""
         if output_hash != entry.envelope.output_hash && raw_reference != entry.reference && target != entry.name {
-            next
+            skip
         }
         if output_hash != entry.envelope.output_hash {
             reports.push(ExplainReport.loss("{label} package identity does not retain the current output hash"))
         }
         facts_value: package.get("provider_facts") ?? {
             reports.push(ExplainReport.loss("{label} package {entry.reference} lacks provider facts"))
-            next
+            skip
         }
         facts: ProviderFacts.from_json_tree(facts_value) ?? {
             reports.push(ExplainReport.loss("{label} provider facts are invalid: {err.message}"))
-            next
+            skip
         }
         store_explain_report_provider_facts(facts, reports)
         store_explain_report_provider_validation(facts, "profile", reports)

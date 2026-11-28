@@ -117,7 +117,7 @@ kit_ui_arg: fn(source: String, name: String) -> String? {
     ^present: false
     loop raw in source.split("\n") {
         line: raw.trim().copy()
-        if !line.starts_with("//") -> next
+        if !line.starts_with("//") -> skip
         directive: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
         prefix: "@{name}"
         if {
@@ -141,7 +141,7 @@ kit_ui_requirements: fn(source: String) -> [String] {
     ^found: [String]{}
     loop raw in source.split("\n") {
         line: raw.trim().copy()
-        if !line.starts_with("//") -> next
+        if !line.starts_with("//") -> skip
         directive: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
         if directive.starts_with("@requires ") || directive.starts_with("@requires\t") || directive == "@requires" {
             found.push(kit_steps_byte_slice(directive, 9, directive.count_bytes()).trim())
@@ -166,9 +166,9 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
     rows: kit_ui_directives()
     loop raw in source.split("\n") {
         line: raw.trim().copy()
-        if !line.starts_with("//") -> next
+        if !line.starts_with("//") -> skip
         body: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
-        if !body.starts_with("@") -> next
+        if !body.starts_with("@") -> skip
         name: kit_steps_byte_slice(body, 1, body.count_bytes()).replace("\t", " ").split(" ").to_list()[0]
         ^known: false
         loop row in rows {
@@ -182,7 +182,7 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
     if call.refused != "" -> return call
     ^selected: false
     loop row in rows {
-        if row.argv.len() == 0 || kit_ui_arg(source, row.name) == None -> next
+        if row.argv.len() == 0 || kit_ui_arg(source, row.name) == None -> skip
         selected = true
         call.argv = []
         maximum: (kit_ui_arg(source, "complexity_cli") ?? "").replace("\t", " ").split(" ").filter(fn(word) { word != "" }).to_list()
@@ -255,7 +255,7 @@ kit_ui_collect: fn(root: String, directory: String, lint: Bool) -> [KitEntry] {
     if !files.exists(files.join(root, directory)) -> return entries
     loop child in
         (files.list_dir(files.join(root, directory)) ?? panic("discover UI {directory}: {err}")) {
-        if child.name.starts_with(".") -> next
+        if child.name.starts_with(".") -> skip
         shown: files.join(directory, child.name)
         if child.is_dir {
             entry: kit_ui_project_entry(child.path)
@@ -325,8 +325,8 @@ kit_ui_normalize: fn(shown: String, actual: String, root: String) -> String {
     lines: text.replace(crlf, "\n").split("\n").to_list()
     ^out: ""
     loop (index, line) in lines {
-        if index == lines.len() - 1 && line == "" -> next
-        if line.contains("Blocking waiting for file lock on package cache") -> next
+        if index == lines.len() - 1 && line == "" -> skip
+        if line.contains("Blocking waiting for file lock on package cache") -> skip
         out = "{out}{line}\n"
     }
     out
@@ -358,7 +358,7 @@ kit_ui_lint_compiled: fn(code: Int, actual: String, root: String) -> Bool {
     rows: kit_ui_registry(registry)
     ^reports: 0
     loop line in actual.split("\n") {
-        name: kit_expect_heading_name(line) ?? next
+        name: kit_expect_heading_name(line) ?? skip
         if !rows.any(fn(row) { row.lint && row.name == name }) -> return false
         reports += 1
     }
@@ -404,12 +404,12 @@ kit_ui_fixed: fn(entry: KitEntry, ctx: KitCtx, source: String, overlay: [KitEnvV
         failure: kit_exec_process_failure(built) ?? kit_expect_verdict(if built.code == 0 -> "PASS" else -> "FAIL", "fixed companion build/run exit {built.code}")
         if failure.status != "PASS" || direct {
             outcomes.push(KitOutcome{verdict: failure, run: built, tier: tier})
-            next
+            skip
         }
         binary: kit_steps_artifact(fixed, source, "")
         if binary == "" {
             outcomes.push(KitOutcome{verdict: kit_expect_verdict("ERROR", "fixed companion build did not report artifact"), run: built, tier: tier})
-            next
+            skip
         }
         ran: kit_exec_invoke_with_env(ctx.env, [binary], source, ctx.scratch, [U8]{}, overlay)
         outcomes.push(KitOutcome{verdict: kit_exec_process_failure(ran) ?? kit_expect_verdict(if ran.code == 0 -> "PASS" else -> "FAIL", "fixed companion run exit {ran.code}"), run: ran, tier: tier})
@@ -432,7 +432,7 @@ kit_ui_fixed_path: fn(path: String) -> String {
 kit_ui_stage: fn(root: String, scratch: String, projects: Bool, corpora: [String]) {
     loop directory in corpora {
         original: files.join(root, directory)
-        if !files.exists(original) -> next
+        if !files.exists(original) -> skip
         if projects {
             kit_exec_copy_tree(original, files.join(files.join(scratch, "ui-source"), directory), true, false)
         }
@@ -453,7 +453,7 @@ kit_ui_stage_support: fn(root: String, directory: String, scratch: String) -> Bo
     owned: kit_ui_sidecars(children)
     ^holds: owned.len() > 0
     loop child in children {
-        if child.name == ".git" || child.name == ".jet" -> next
+        if child.name == ".git" || child.name == ".jet" -> skip
         name: if child.name == "state" || child.name == "fixture-state" -> ".jet" else -> child.name
         if {
             child.is_dir && ((!child.name.starts_with(".") && kit_ui_project_entry(child.path) != "") || kit_ui_stage_support(root, files.join(directory, child.name), scratch)) -> {
@@ -475,7 +475,7 @@ kit_ui_sidecars: fn(children: [DirEntry]) -> [String:Bool] {
     ^owned: [String:Bool]{}
     loop child in children {
         if child.is_dir || child.name.starts_with(".") || !kit_ui_loose(child.path, child.name) {
-            next
+            skip
         }
         stem: kit_steps_byte_slice(child.name, 0, child.name.count_bytes() - 4)
         loop suffix in [".jet", ".fixed.jet", ".stderr", ".warn", ".published.snapshot"] {
@@ -638,7 +638,7 @@ kit_ui_core_insert: fn(text: String, below: String, top: String, after: String) 
     ^offset: 0
     loop (index, line) in below.split("\n").to_list() {
         offset += line.count_bytes() + 1
-        if line != anchor -> next
+        if line != anchor -> skip
         if found >= 0 {
             return Err("@check_core {top} after {after}: Core/{top} has the anchor line twice (lines {found + 1} and {index + 1})")
         }
@@ -688,7 +688,7 @@ kit_ui_registry: fn(text: String) -> [KitUIRegistryRow] {
         } else if line == "    impl Diagnostic {{" {
             row = KitUIRegistryRow{code: "", name: "Jet.{name}", active: true, lint: false}
             open = true
-        } else if !open { next } else if line.starts_with("        code: \"") && line.ends_with("\",") {
+        } else if !open { skip } else if line.starts_with("        code: \"") && line.ends_with("\",") {
             row.code = kit_steps_byte_slice(line, 15, line.count_bytes() - 2)
         } else if line.starts_with("        status: .") {
             row.active = line == "        status: .Active,"
@@ -744,7 +744,7 @@ kit_ui_extract_source: fn(text: String, rows: [KitUIRegistryRow]) -> [String] {
     ^codes: [String]{}
     bytes: text.bytes()
     loop (index, byte) in bytes {
-        if byte != (U8{34}) && byte != (U8{91}) -> next
+        if byte != (U8{34}) && byte != (U8{91}) -> skip
         close: if byte == (U8{34}) -> U8{34} else -> U8{93}
         ^end: index + 1
         loop end < bytes.len() {
@@ -760,17 +760,17 @@ kit_ui_extract_source: fn(text: String, rows: [KitUIRegistryRow]) -> [String] {
         }
     }
     loop (index, byte) in bytes {
-        if byte != (U8{74}) || index + 4 >= bytes.len() -> next
+        if byte != (U8{74}) || index + 4 >= bytes.len() -> skip
         if index > 0 && (kit_ui_name_byte(bytes[index - 1]) || bytes[index - 1] == (U8{95}) || bytes[index - 1] == (U8{46})) {
-            next
+            skip
         }
         if bytes[index + 1] != (U8{101}) || bytes[index + 2] != (U8{116}) || bytes[index + 3] != (U8{46}) {
-            next
+            skip
         }
-        if bytes[index + 4] < (U8{65}) || bytes[index + 4] > (U8{90}) -> next
+        if bytes[index + 4] < (U8{65}) || bytes[index + 4] > (U8{90}) -> skip
         ^end: index + 5
         loop end < bytes.len() && kit_ui_name_byte(bytes[end]) -> end += 1
-        if end + 1 >= bytes.len() || bytes[end] != (U8{58}) || bytes[end + 1] != (U8{32}) -> next
+        if end + 1 >= bytes.len() || bytes[end] != (U8{58}) || bytes[end + 1] != (U8{32}) -> skip
         name: kit_steps_byte_slice(text, index, end)
         loop row in rows {
             if row.name == name -> kit_ui_add_code(^codes, row.code)
@@ -803,7 +803,7 @@ kit_ui_emitted: fn(root: String, directory: String, rows: [KitUIRegistryRow], co
                 kit_ui_emitted(root, relative, rows, ^codes)
             }
         } else if child.name.ends_with(".jet") && !kit_expect_named(KIT_UI_REGISTRY_FILES, relative) {
-            text: files.read(child.path) ?? next
+            text: files.read(child.path) ?? skip
             loop code in kit_ui_extract_source(text, rows) -> kit_ui_add_code(^codes, code)
         }
     }
@@ -824,7 +824,7 @@ kit_ui_extract_reports: fn(text: String, rows: [KitUIRegistryRow]) -> [String] {
     ^codes: [String]{}
     loop line in text.split("\n") {
         named: if line.starts_with(KIT_UI_TRAIL_HEADER) -> Val(KIT_UI_TRAIL_ROW) else -> kit_expect_heading_name(line)
-        token: named ?? next
+        token: named ?? skip
         if token.starts_with("Jet.") {
             loop row in rows {
                 if row.name == token -> kit_ui_add_code(^codes, row.code)
@@ -871,13 +871,13 @@ kit_ui_set_coverage: fn(rows: [KitUIRegistryRow], emitted: [String], rendered: [
         line: raw.trim().copy()
         if line == "" || line.starts_with("#") {
             kept.push(raw.copy())
-            next
+            skip
         }
         fields: line.split("\t").to_list()
         if fields.len() != 3 {
             errors.push("coverage allowlist requires code, side, card")
             kept.push(raw.copy())
-            next
+            skip
         }
         code: fields[0]
         side: fields[1]
@@ -891,7 +891,7 @@ kit_ui_set_coverage: fn(rows: [KitUIRegistryRow], emitted: [String], rendered: [
         needed: if side == "left-only" -> kit_expect_named(left, code) && !kit_expect_named(right, code) else -> kit_expect_named(right, code) && !kit_expect_named(left, code)
         if valid && !needed {
             errors.push("stale coverage allowance: {code} ({side}; {fields[2]})")
-            next
+            skip
         }
         kept.push(raw.copy())
     }
@@ -933,7 +933,7 @@ kit_ui_coverage: fn(root: String, bless: Bool) -> KitVerdict {
         ["Tests/CLI\t.txt", "Tests/Release\t.txt", "Tests/Fixtures/CLIDiagnostics\t.stderr", "Tests/Fixtures/JetpackDiagnostics\t.stderr", "Tests/Fixtures/ModuleEvalDiagnostics\t.stderr"] {
         fields: pair.split("\t").to_list()
         path: files.join(root, fields[0])
-        if !files.exists(path) -> next
+        if !files.exists(path) -> skip
         loop child in (files.list_dir(path) ?? panic("coverage report scan: {err}")) {
             if !child.is_dir && child.name.ends_with(fields[1]) -> snapshots.push(child.path)
         }

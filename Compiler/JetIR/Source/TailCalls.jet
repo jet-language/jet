@@ -156,14 +156,14 @@ ir_tail_has_candidate: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int) -> B
     n: f.op.len()
     fn_count: m.functions.len()
     loop ret in 0..<n {
-        if f.op[ret] != .Return -> next
+        if f.op[ret] != .Return -> skip
         ^at: ret - 1
         ^ok: true
         loop at >= 0 {
             op: f.op[at]
             if op == .Drop || op == .Move || op == .Copy {
                 at -= 1
-                next
+                skip
             }
             if op != .End -> break
             opener: f.a[at]
@@ -173,10 +173,10 @@ ir_tail_has_candidate: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int) -> B
             }
             at = opener - 2
         }
-        if !ok || at < 0 || f.op[at] != .Call -> next
+        if !ok || at < 0 || f.op[at] != .Call -> skip
         callee: f.a[at]
-        if callee < 0 || callee >= fn_count || callee == poll || callee == trap -> next
-        if m.functions[callee].asm != None || m.functions[callee].op.len() == 0 -> next
+        if callee < 0 || callee >= fn_count || callee == poll || callee == trap -> skip
+        if m.functions[callee].asm != None || m.functions[callee].op.len() == 0 -> skip
         if f.c[at] == m.functions[callee].param_count -> return true
     }
     false
@@ -243,12 +243,12 @@ ir_tail_sites: fn(m: IRModule, f: IRFunction, owned: Int, poll: Int, trap: Int, 
     ^plan: IRTailPlan{calls: [Int]{}, returns: [Int]{}, targets: [Int]{}, masks: [Int]{}, polls: [Int]{}, drop_start: [Int]{0}, drops: [Int]{}}
     if f.asm != None -> return plan
     loop at in 0..<f.op.len() {
-        if f.op[at] != .Return -> next
+        if f.op[at] != .Return -> skip
         site: ir_tail_site(m, f, at, owned, poll, trap, ^ownable)
-        if site.call < 0 -> next
+        if site.call < 0 -> skip
         // Sites never overlap: a Return inside an earlier site's stop poll
         // has no Call shape of its own.
-        if plan.returns.len() > 0 && site.call <= plan.returns[plan.returns.len() - 1] -> next
+        if plan.returns.len() > 0 && site.call <= plan.returns[plan.returns.len() - 1] -> skip
         plan.calls.push(site.call)
         plan.returns.push(at)
         plan.targets.push(f.a[site.call])
@@ -265,7 +265,7 @@ ir_tail_sites: fn(m: IRModule, f: IRFunction, owned: Int, poll: Int, trap: Int, 
 ir_tail_targets: fn(plan: ^IRTailPlan, keys: ^NameTable, rows: ^[Int], base_count: Int, sources: ^[Int], masks: ^[Int]) Never! {
     loop site in 0..<plan.calls.len() {
         mask: plan.masks[site]
-        if mask == 0 -> next
+        if mask == 0 -> skip
         callee: plan.targets[site]
         key: "{callee}#{mask}"
         ^target: name_column_value(keys, rows, key) ?? -1
@@ -290,7 +290,7 @@ ir_tail_site: fn(m: IRModule, f: IRFunction, ret: Int, owned: Int, poll: Int, tr
         op: f.op[at]
         if op == .Drop || op == .Move || op == .Copy {
             at -= 1
-            next
+            skip
         }
         if op != .End -> break
         opener: f.a[at]
@@ -322,7 +322,7 @@ ir_tail_site: fn(m: IRModule, f: IRFunction, ret: Int, owned: Int, poll: Int, tr
                 if f.op[inner] == .Drop -> stopped.push(f.a[inner])
             }
             at = end + 1
-            next
+            skip
         }
         if op == .Drop {
             slot: f.a[at]
@@ -406,9 +406,9 @@ ir_tail_poll: fn(m: IRModule, f: IRFunction, opener: Int, end: Int, poll: Int, t
     }
     if end - 1 <= opener || f.op[end - 1] != .Return || f.a[end - 1] >= 0 -> return false
     loop at in (opener + 1)..<(end - 1) {
-        if f.op[at] == .Drop -> next
+        if f.op[at] == .Drop -> skip
         if f.op[at] == .CallRuntime && (m.names[f.a[at]] == "jet_rt_cleanup_enter" || m.names[f.a[at]] == "jet_rt_cleanup_leave") {
-            next
+            skip
         }
         return false
     }
@@ -427,7 +427,7 @@ ir_tail_safe: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool Never! {
     if slot < f.param_count -> return true
     if kind != .Int -> return false
     loop at in 0..<f.op.len() {
-        if ir_x64_write(f, at) != slot -> next
+        if ir_x64_write(f, at) != slot -> skip
         if f.op[at] == {
             .Const | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg -> {}
             .Nop | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
@@ -468,7 +468,7 @@ ir_tail_rewrite: fn(f: ^IRFunction, plan: IRTailPlan, owned: Int) Never! {
                 }
                 if !scoped -> ir_tail_put_handed(^code, f, at, plan.masks[site], line)
                 loop inner in (poll + 2)..<stop {
-                    if f.op[inner] == .Drop -> next
+                    if f.op[inner] == .Drop -> skip
                     ir_opt_code_put(^code, f.op[inner], f.dst[inner], f.a[inner], f.b[inner], f.c[inner], f.code_line[inner])
                     if scoped && f.dst[inner] >= 0 {
                         ir_tail_put_handed(^code, f, at, plan.masks[site], line)
@@ -483,7 +483,7 @@ ir_tail_rewrite: fn(f: ^IRFunction, plan: IRTailPlan, owned: Int) Never! {
             ir_opt_code_put(^code, .Return, -1, returned, IR_TAIL_JUMP, -1, f.code_line[ret])
             at = ret + 1
             site += 1
-            next
+            skip
         }
         if f.op[at] == .Return {
             loop slot in params {

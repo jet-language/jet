@@ -31,7 +31,7 @@ interact, one of the forms is defective. The test matrix for each law is
 2. `if` and `loop` take their bodies only as `{ … }`. The `cond -> expr` body
    short form is removed from both. One spelling covers statement and value
    position: `x: if c { a } else { b }`.
-3. A block that ends in a diverging statement (`return`, `break`, `next`, a
+3. A block that ends in a diverging statement (`return`, `break`, `skip`, a
    `Never` call) has type `Never` (Law 2).
 
 **Live baseline.** The `->` body form is used throughout today's sources:
@@ -73,7 +73,7 @@ interact, one of the forms is defective. The test matrix for each law is
 
    A bare loop in value position is not a collection. It is a `break`-valued loop
    (point 4).
-2. **Labels.** `outer: loop … { … }` names a loop. `break(outer)` and `next(outer)`
+2. **Labels.** `outer: loop … { … }` names a loop. `break(outer)` and `skip(outer)`
    target it.
 3. **Label vs value.** `break(ident)` with no space means "break the loop labelled
    `ident`". `break (expr)` with a space, or `break expr`, means "break with this
@@ -237,7 +237,7 @@ postfix-chain context, so `a |> f(<>)?.g()` chains.
 
 ## Law 8: Three-class lexically scoped jumps
 
-**Rule.** `return`, `break`, `next`, and `?`/`!` propagation are jumps. Each
+**Rule.** `return`, `break`, `skip`, and `?`/`!` propagation are jumps. Each
 enclosing construct falls into one of three classes:
 
 | Class | Constructs | Rule |

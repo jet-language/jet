@@ -108,13 +108,13 @@ priv path_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] Never! {
         skip_to: path_dsl_in_hole(i, holes)
         if skip_to > i {
             i = skip_to
-            next
+            skip
         }
         b: Int{bytes[i]}
         if b == 47 || b == 92 {
             tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
             i += 1
-            next
+            skip
         }
         start: i
         loop i < n && (Int{bytes[i]}) != 47 && (Int{bytes[i]}) != 92 {
@@ -1550,7 +1550,7 @@ join_parts: fn(parts: [String]) -> String Never! {
     ^s: ""
     ^first: true
     loop p in parts {
-        if p.bytes().len() == 0 -> next
+        if p.bytes().len() == 0 -> skip
         if first {
             s = p
             first = false
@@ -1635,17 +1635,17 @@ collapse_impl: fn(path: String) -> String Never! {
     tail: slice(raw, start, raw.len())
     ^out: [String]{}
     loop p in split_slash_impl(tail) {
-        if p == "" || p == "." -> next
+        if p == "" || p == "." -> skip
         if p == ".." {
             if out.len() > 0 {
                 prev: out[out.len() - 1]
                 if prev != ".." {
                     _: out.pop()
-                    next
+                    skip
                 }
             }
             if !absolute -> out.push("..")
-            next
+            skip
         }
         out.push(p)
     }
@@ -1731,7 +1731,7 @@ temp_prefix: fn(prefix: String) -> String Never! {
     ^out: [U8]{}
     loop byte in prefix.bytes() {
         // Continuation bytes belong to the scalar whose lead byte emitted `_`.
-        if byte >= (U8{128}) && byte < (U8{192}) -> next
+        if byte >= (U8{128}) && byte < (U8{192}) -> skip
         ascii: (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122}))
         out.push(if ascii -> byte else -> U8{95})
     }
@@ -2270,7 +2270,7 @@ priv walk_batch: fn(context: Int, directory: Int, depth: Int, root: String, igno
         if skipped || !entry.directory {
             // Only a directory has a child slot to release.
             if entry.child != 0 -> rt.walk_release(context, entry.child)
-            next
+            skip
         }
         if ignore != None -> rt.walk_inherit(context, entry.child, directory)
         // The walk joins a child's name to its directory with `/`.
@@ -2393,7 +2393,7 @@ priv WalkCursor: struct {
                         return Val(Ok(entry))
                     }
                     ^_: self.frames.pop()
-                    next
+                    skip
                 }
                 entries: self.frames[top].entries.len()
                 if entries == 0 || self.frames[top].children[children - 1].key < self.frames[top].entries[entries - 1].path {
@@ -2409,7 +2409,7 @@ priv WalkCursor: struct {
                             return Val(Err(error))
                         }
                     }
-                    next
+                    skip
                 }
                 if self.frames[top].entries.pop() == .Val(entry) -> return Val(Ok(entry))
                 ^_: self.frames.pop()
@@ -2994,7 +2994,7 @@ expandvars: fn(path: String) -[Env]> String IOError! {
             if braced && i < raw.len() && raw[i] == (U8{125}) -> i += 1
             val: sys.get(key) ?? ""
             out = "{out}{val}"
-            next
+            skip
         }
         out = "{out}{String.from_bytes([U8]{raw[i]}) ?? ""}"
         i += 1
@@ -3152,15 +3152,15 @@ priv scope_reads: module {
     scope_roots: fn(scope: FileScope, platform: host_path.PathPlatform) -> [ScopeRoot] Never! {
         ^roots: [ScopeRoot]{}
         loop right in rt.authority_to_wire(scope.authority).split("\n") {
-            if !right.starts_with("FS.Read(\"") || !right.ends_with("\")") -> next
+            if !right.starts_with("FS.Read(\"") || !right.ends_with("\")") -> skip
             root: right.removeprefix("FS.Read(\"").removesuffix("\")")
-            if root == "" -> next
+            if root == "" -> skip
             if root == "repo" {
                 roots.push(ScopeRoot{encoded: ".".bytes(), absolute: false})
-                next
+                skip
             }
             path: host_path.from_text(root, platform)
-            if scope_has_parent(path) -> next
+            if scope_has_parent(path) -> skip
             absolute: host_path.is_absolute(path)
             roots.push(ScopeRoot{encoded: path.encoded, absolute: absolute})
         }

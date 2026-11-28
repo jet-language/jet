@@ -170,7 +170,7 @@ sema_db_policy_find_func: fn(name: String, module_hint: String, check: SemaBodyC
     // Prefer the current module when unqualified.
     if module_hint == "" {
         loop mod_idx in 0..<graph.modules.len() {
-            if graph.modules[mod_idx].module_name != current_name -> next
+            if graph.modules[mod_idx].module_name != current_name -> skip
             loop item in graph.modules[mod_idx].program.items {
                 if item == .Func(func) && func.name == name -> return Val(func)
             }
@@ -179,7 +179,7 @@ sema_db_policy_find_func: fn(name: String, module_hint: String, check: SemaBodyC
     loop mod_idx in 0..<graph.modules.len() {
         mod_name: graph.modules[mod_idx].module_name
         if module_hint != "" && mod_name != module_hint && !mod_name.ends_with(".{module_hint}") {
-            next
+            skip
         }
         loop item in graph.modules[mod_idx].program.items {
             if item == .Func(func) && func.name == name -> return Val(func)
@@ -223,7 +223,7 @@ sema_policy_key_struct_ok: fn(type_name: String, check: SemaBodyCheck) -> Bool N
     if !sema_data_filter_derived(definition) -> return false
     if definition.kind == .Struct(fields, _) {
         loop field in fields {
-            if field.skip || field.computed -> next
+            if field.skip || field.computed -> skip
             if (field.shape_names.format_key("json") ?? field.shape_names.text) != field.name {
                 return false
             }
@@ -600,7 +600,7 @@ sema_policy_eval_if_match: fn(root: Expr, subject: Expr, env: ^[SemaPolicyBindin
                 arms.push(SwitchArm{cond: cond, body: sema_policy_if_branch_stmts(then_body.move(), then_val), span: span, through: None})
                 if eb.len() == 0 && ev == .If(_, _, _, _, _, _, _) {
                     cursor = ev
-                    next
+                    skip
                 }
                 if eb.len() == 0 && ev == .NoElse(_, _) -> break
                 else_body = Val(sema_policy_if_branch_stmts(eb.move(), ev))
@@ -747,14 +747,14 @@ sema_policy_eval_stmts: fn(stmts: [Stmt], env: ^[SemaPolicyBinding], state: ^Sem
             val: sema_policy_eval_expr(binding.init, ^env, ^state, depth, check)
             sema_policy_env_set(^env, binding.name, val)
             last = val
-            next
+            skip
         }
         if stmt == .Assign(target, op, _, value) {
             if target == .Local(name, _) && op == None {
                 val: sema_policy_eval_expr(value, ^env, ^state, depth, check)
                 sema_policy_env_set(^env, name, val)
                 last = val
-                next
+                skip
             }
             sema_policy_fail(^state, "assigns outside local flags")
             return SemaPolicyBlockResult{returned: false, value: sema_policy_sym_plain(POLICY_SYM_UNKNOWN)}
@@ -765,7 +765,7 @@ sema_policy_eval_stmts: fn(stmts: [Stmt], env: ^[SemaPolicyBinding], state: ^Sem
         }
         if stmt == .Expr(expr) {
             last = sema_policy_eval_expr(expr, ^env, ^state, depth, check)
-            next
+            skip
         }
         if stmt == .Switch(subject, arms, else_body, _) {
             subj: sema_policy_eval_expr(subject, ^env, ^state, depth, check)
@@ -773,13 +773,13 @@ sema_policy_eval_stmts: fn(stmts: [Stmt], env: ^[SemaPolicyBinding], state: ^Sem
                 res: sema_policy_eval_who_switch(arms, else_body, ^env, ^state, depth, check)
                 if res.returned -> return res
                 last = res.value
-                next
+                skip
             }
             if subj.kind == POLICY_SYM_LOOKUP {
                 res: sema_policy_eval_lookup_switch(subj.lookup_index, arms, ^env, ^state, depth, check)
                 if res.returned -> return res
                 last = res.value
-                next
+                skip
             }
             if subj.kind == POLICY_SYM_BOOL && subj.flag {
                 ^matched: false
@@ -793,7 +793,7 @@ sema_policy_eval_stmts: fn(stmts: [Stmt], env: ^[SemaPolicyBinding], state: ^Sem
                             matched = true
                             break
                         }
-                        next
+                        skip
                     }
                     sema_policy_fail(^state, "branch condition depends on runtime values outside key lookups")
                     return SemaPolicyBlockResult{returned: false, value: sema_policy_sym_plain(POLICY_SYM_UNKNOWN)}
@@ -803,7 +803,7 @@ sema_policy_eval_stmts: fn(stmts: [Stmt], env: ^[SemaPolicyBinding], state: ^Sem
                     if res.returned -> return res
                     last = res.value
                 }
-                next
+                skip
             }
             sema_policy_fail(^state, "branches on values outside key lookups")
             return SemaPolicyBlockResult{returned: false, value: sema_policy_sym_plain(POLICY_SYM_UNKNOWN)}

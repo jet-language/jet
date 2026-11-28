@@ -426,7 +426,7 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
                 expr: Expr.OrFallback{value: left.expr.move(), fallback: fallback, is_option: false, span: span, id: parser_node_id(^state)},
                 span: span,
             }
-            next
+            skip
         }
         habit: parser_operator_habit_kind(^state, operator)
         if habit != 0 -> operator = habit
@@ -447,7 +447,7 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
                 expr: Expr.OrFallback{value: left.expr.move(), fallback: fallback, is_option: true, span: span, id: parser_node_id(^state)},
                 span: span,
             }
-            next
+            skip
         }
 
         // `slot.in_place() == .Val(item)` is the same one-arm writing match.
@@ -465,7 +465,7 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
             if !named || !parser_error_since(state, saved_diagnostics) {
                 span: parser_cover(left.span, pattern.span)
                 left = ParsedExpr{expr: Expr.PatternTest{subject: left.expr.move(), pattern: pattern.pattern, span: span, id: parser_node_id(^state)}, span: span}
-                next
+                skip
             }
             parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
         }
@@ -490,7 +490,7 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
             if parser_current_kind(^state) == TOKEN_DOT_DOT || parser_current_kind(^state) == TOKEN_DOT_DOT_LT {
                 break
             }
-            next
+            skip
         }
 
         if parser_is_relational(operator) {
@@ -530,7 +530,7 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
                     left = ParsedExpr{expr: Expr.Binary{op: parser_binary_operator(operator), left: left.expr, right: right.expr, span: chain_span, id: parser_node_id(^state)}, span: chain_span}
                 }
             }
-            next
+            skip
         }
 
         if operator == TOKEN_OR_OR {
@@ -590,7 +590,7 @@ parser_source_text: fn(state: JetParserState, span: Span) -> String Never! {
     ^cursor: span.start
     loop token in state.tokens {
         if token.span.start < span.start || token.span.end > span.end || token.span.start == token.span.end {
-            next
+            skip
         }
         loop cursor < token.span.start {
             text = "{text} "
@@ -635,18 +635,18 @@ parser_typed_literal_head_ahead: fn(state: ^JetParserState) -> Bool Never! {
     loop index < state.tokens.len() {
         kind: state.tokens[index].kind
         index += 1
-        if parser_is_trivia(kind) -> next
+        if parser_is_trivia(kind) -> skip
         if kind == TOKEN_EOF || kind == TOKEN_SEMI || kind == TOKEN_RBRACE -> return false
         if {
             nested == 0 -> {
                 if after_dot {
                     if kind != TOKEN_IDENT -> return false
                     after_dot = false
-                    next
+                    skip
                 }
                 if kind == TOKEN_DOT {
                     after_dot = true
-                    next
+                    skip
                 }
                 if kind == TOKEN_QUESTION {
                     return parser_lookahead_forward(state, index, 0).kind == TOKEN_LBRACE
@@ -1684,14 +1684,14 @@ parser_brace_record_value_at: fn(state: ^JetParserState, at: Int, one_field: Boo
                     return parser_kind_at(^state, end) == TOKEN_RBRACE && (commas > 0 || spreads > 0 || (one_field && fields == 1 && !loop_value))
                 }
                 offset += 1
-                next
+                skip
             }
             if member_start {
                 if kind == TOKEN_DOT_DOT_DOT {
                     spreads += 1
                     member_start = false
                     offset += 1
-                    next
+                    skip
                 }
                 follower: parser_kind_at(^state, offset + 1)
                 if kind != TOKEN_IDENT || (follower != TOKEN_COLON && follower != TOKEN_COMMA && follower != TOKEN_RBRACE && follower != TOKEN_SEMI) {
@@ -1703,19 +1703,19 @@ parser_brace_record_value_at: fn(state: ^JetParserState, at: Int, one_field: Boo
                 }
                 member_start = false
                 offset += 1
-                next
+                skip
             }
             if kind == TOKEN_COMMA {
                 commas += 1
                 member_start = true
                 offset += 1
-                next
+                skip
             }
             if kind == TOKEN_LT {
                 close: parser_generic_head_close_at(^state, offset)
                 if close > offset {
                     offset = close + 1
-                    next
+                    skip
                 }
             }
         }
@@ -2147,7 +2147,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                     expression = parser_parse_typed_literal_body(^state, Val(head), expression.span, depth + 1)
                     tail_done = true
                 }
-                next
+                skip
             }
         }
         if kind == TOKEN_LT {
@@ -2157,12 +2157,12 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             if expression.expr == .Field(base, member, _, _) && member == "Ptr" {
                 if parser_dotted_ident_path(base) == .Val(path) {
                     expression = parser_parse_ptr_from_addr(^state, path.name, path.span, depth)
-                    next
+                    skip
                 }
             }
             if expression.expr == .Ident(name, ident_span, _) && name == "Ptr" && parser_turbofish_ahead(^state, TOKEN_DOT) {
                 expression = parser_parse_ptr_from_addr(^state, "", ident_span, depth)
-                next
+                skip
             }
             literal_name: if expression.expr == {
                 .Ident(name, _, _) -> name
@@ -2175,7 +2175,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             touching: state.position > 0 && state.tokens[state.position - 1].span.end == parser_current(^state).span.start
             if owner_type_args.len() == 0 && touching && parser_pascal_name(literal_name) && (allow_struct_lit || parser_turbofish_ahead(^state, TOKEN_DOT)) {
                 owner_type_args = parser_parse_call_type_args(^state, depth + 1)
-                next
+                skip
             }
             callee: if expression.expr == {
                 .Ident(_, _, _) | .Field(_, _, _, _) -> true
@@ -2183,7 +2183,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             }
             if callee && call_type_args.len() == 0 && parser_turbofish_ahead(^state, TOKEN_LPAREN) {
                 call_type_args = parser_parse_call_type_args(^state, depth + 1)
-                next
+                skip
             }
             break
         }
@@ -2256,7 +2256,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             owner_type_args = [Type]{}
             call_type_args = [Type]{}
             tail_done = true
-            next
+            skip
         }
         // A bare `{ }` after a field chain is a struct literal only on an
         // `alias.Type` head; after any other field or an index it is E0335.
@@ -2293,7 +2293,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             expression = ParsedExpr{expr: literal, span: span}
             owner_type_args = [Type]{}
             tail_done = true
-            next
+            skip
         }
         if kind == TOKEN_LBRACKET {
             open: parser_bump(^state)
@@ -2309,12 +2309,12 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                     slice_close: parser_expect(^state, TOKEN_RBRACKET, "`]` after a slice range")
                     slice_span: parser_cover(open.span, slice_close.span)
                     expression = ParsedExpr{expr: Expr.Slice{base: expression.expr.move(), start: selector, end: end.expr, range: None, span: slice_span, id: parser_node_id(^state)}, span: slice_span}
-                    next
+                    skip
                 }
                 selector_close: parser_expect(^state, TOKEN_RBRACKET, "`]` after an index")
                 selector_span: parser_cover(open.span, selector_close.span)
                 expression = ParsedExpr{expr: Expr.Index{base: expression.expr.move(), index: selector.move(), span: selector_span, kind: IndexKind.Unknown, id: parser_node_id(^state)}, span: selector_span}
-                next
+                skip
             }
             index: parser_parse_expression(^state, 1, depth + 1)
             // `m[key, or: start]`: the map slot that starts at `start` when the
@@ -2329,7 +2329,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                 slot_whole: parser_cover(expression.span, slot_close.span)
                 slot: expr_map_slot_or(index.expr, start.expr, label.span, parser_node_id(^state))
                 expression = ParsedExpr{expr: Expr.Index{base: expression.expr.move(), index: slot, span: slot_span, kind: IndexKind.Unknown, id: parser_node_id(^state)}, span: slot_whole}
-                next
+                skip
             }
             close: parser_expect(^state, TOKEN_RBRACKET, "`]` after the index")
             span: parser_cover(expression.span, close.span)
@@ -2348,7 +2348,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                     expression = ParsedExpr{expr: Expr.Index{base: expression.expr.move(), index: index.expr, span: bracket_span, kind: IndexKind.Unknown, id: parser_node_id(^state)}, span: span}
                 }
             }
-            next
+            skip
         }
         if kind == TOKEN_DOT || kind == TOKEN_QUESTION_DOT {
             operator: parser_bump(^state)
@@ -2362,12 +2362,12 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                 star: parser_bump(^state)
                 deref_span: parser_cover(expression.span, star.span)
                 expression = ParsedExpr{expr: Expr.Deref{value: expression.expr.move(), span: deref_span, id: parser_node_id(^state)}, span: deref_span}
-                next
+                skip
             }
             // `prefix.[a, b, c]` member spread.
             if operator.kind == TOKEN_DOT && parser_current_kind(^state) == TOKEN_LBRACKET {
                 expression = parser_parse_member_spread(^state, expression)
-                next
+                skip
             }
             // After `.` or `?.` a member is a name even when the word is a
             // keyword elsewhere (`x.copy()`, `p.effect`): no keyword
@@ -2387,7 +2387,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             if operator.kind == TOKEN_DOT && parser_current_kind(^state) != TOKEN_LPAREN && fact_read_kind("${member_name}") != None {
                 if parser_reflect_subject(expression.expr) == .Val(subject) {
                     expression = ParsedExpr{expr: Expr.Field{base: subject, member: "${member_name}", span: member.span, id: parser_node_id(^state)}, span: span}
-                    next
+                    skip
                 }
             }
             // `Phantom<Space>.Marker` keeps the owner's `<…>` on the type it
@@ -2406,7 +2406,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             // A field access is spanned at its member name, as in the
             // reference; `span` covers the base too.
             expression = if operator.kind == TOKEN_QUESTION_DOT -> ParsedExpr{expr: Expr.OptField{base: expression.expr.move(), member: member_name, member_span: member.span, flatten: false, span: span, id: parser_node_id(^state)}, span: span} else -> ParsedExpr{expr: Expr.Field{base: expression.expr.move(), member: member_name, span: member.span, id: parser_node_id(^state)}, span: span}
-            next
+            skip
         }
         if kind == TOKEN_QUESTION {
             operator: parser_bump(^state)
@@ -2418,7 +2418,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                 parser_expect(^state, TOKEN_RPAREN, "`)` to finish the failure context")
                 note_span: parser_cover(expression.span, note.span)
                 expression = ParsedExpr{expr: Expr.Try{value: expression.expr, span: note_span, conversion: TryConvert.NoConversion, context: Val(note.expr), is_option: true, id: parser_node_id(^state)}, span: note_span}
-                next
+                skip
             }
             if parser_current_kind(^state) != TOKEN_RPAREN && !parser_expression_is_call(expression.expr) {
                 parser_add_fatal_code(^state, "E-ERR-PROPAGATE", operator.span, "A bare `?` has no meaning.", "Fallible calls propagate automatically; `?(text)` is reserved for adding one failure-context frame.", "remove the trailing `?`, or write `?(text)` to add one context frame.")
@@ -2426,7 +2426,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             }
             span: parser_cover(expression.span, operator.span)
             expression = ParsedExpr{expr: Expr.Try{value: expression.expr, span: span, conversion: TryConvert.NoConversion, context: None, is_option: true, id: parser_node_id(^state)}, span: span}
-            next
+            skip
         }
         // A `!` touching the value before it propagates a failure (`call()!`),
         // and `!(text)` touching it adds a failure-context frame. A `!` with
@@ -2440,11 +2440,11 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                 parser_expect(^state, TOKEN_RPAREN, "`)` to finish the failure context")
                 note_span: parser_cover(expression.span, note.span)
                 expression = ParsedExpr{expr: Expr.Try{value: expression.expr, span: note_span, conversion: TryConvert.NoConversion, context: Val(note.expr), is_option: false, id: parser_node_id(^state)}, span: note_span}
-                next
+                skip
             }
             span: parser_cover(expression.span, operator.span)
             expression = ParsedExpr{expr: Expr.Try{value: expression.expr, span: span, conversion: TryConvert.NoConversion, context: None, is_option: false, id: parser_node_id(^state)}, span: span}
-            next
+            skip
         }
         break
     }
@@ -2541,11 +2541,11 @@ parser_turbofish_ahead: fn(state: ^JetParserState, following: Int) -> Bool Never
         // A record type argument, `<{key: String, value: Dyn}>`, holds braces.
         if token.kind == TOKEN_LBRACE && nested > 0 {
             skip_braces += 1
-            next
+            skip
         }
         if token.kind == TOKEN_RBRACE && skip_braces > 0 {
             skip_braces -= 1
-            next
+            skip
         }
         if skip_braces == 0 && (token.kind == TOKEN_SEMI || token.kind == TOKEN_LBRACE || token.kind == TOKEN_RBRACE || token.kind == TOKEN_EOF) {
             return false
@@ -2759,7 +2759,7 @@ parser_parse_expression_fields: fn(state: ^JetParserState, depth: Int) -> Parsed
                 if parser_current_kind(^state) == TOKEN_RBRACE || parser_current_kind(^state) == TOKEN_EOF {
                     break
                 }
-                next
+                skip
             }
             if parser_current_kind(^state) == TOKEN_DOT_DOT_DOT {
                 dots: parser_bump(^state)
@@ -2769,7 +2769,7 @@ parser_parse_expression_fields: fn(state: ^JetParserState, depth: Int) -> Parsed
                 if parser_current_kind(^state) == TOKEN_RBRACE || parser_current_kind(^state) == TOKEN_EOF || parser_aborting(^state) || state.position == entry_start {
                     break
                 }
-                next
+                skip
             }
             name_token: parser_field_name(^state, "for a record field")
             ^value: Expr.Ident{name: parser_value(state, name_token), span: name_token.span, id: parser_node_id(^state)}
@@ -2845,8 +2845,8 @@ parser_parse_or_fallback: fn(state: ^JetParserState, depth: Int, allow_struct_li
         }
         return OrFallback.Return{value: value, span: token.span}
     }
-    // Bare `?? next` is contextual control and
-    // `break(name)` / `next(name)` exit the named loop; `?? next(value)`
+    // Bare `?? skip` is contextual control and
+    // `break(name)` / `skip(name)` exit the named loop; `?? skip(value)`
     // with anything but one name stays an ordinary call fallback.
     if token.kind == TOKEN_BREAK {
         parser_bump(^state)
@@ -2858,7 +2858,7 @@ parser_parse_or_fallback: fn(state: ^JetParserState, depth: Int, allow_struct_li
         }
         return OrFallback.Break{span: token.span}
     }
-    if token.kind == TOKEN_IDENT && parser_value(state, token) == "next" && (parser_kind_at(^state, 1) != TOKEN_LPAREN || (parser_kind_at(^state, 2) == TOKEN_IDENT && parser_kind_at(^state, 3) == TOKEN_RPAREN)) {
+    if token.kind == TOKEN_IDENT && parser_value(state, token) == "skip" && (parser_kind_at(^state, 1) != TOKEN_LPAREN || (parser_kind_at(^state, 2) == TOKEN_IDENT && parser_kind_at(^state, 3) == TOKEN_RPAREN)) {
         parser_bump(^state)
         if parser_current_kind(^state) == TOKEN_LPAREN {
             parser_bump(^state)

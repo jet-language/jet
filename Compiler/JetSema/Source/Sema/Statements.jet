@@ -127,7 +127,7 @@ sema_stmt_value_tail_marker: fn(statements: [Stmt]) -> Span? {
     ^seen: 0
     loop last in statements {
         seen += 1
-        if seen < statements.len() -> next
+        if seen < statements.len() -> skip
         if last == {
             .Expr(tail) -> return Val(expr_span(tail))
             .Switch(_, _, _, span) -> return Val(span)
@@ -156,7 +156,7 @@ sema_stmt_check_value_block_end: fn(statements: [Stmt], checked: [TStmt], expect
         seen += 1
         if seen < statements.len() {
             if sema_stmt_definitely_returns(last) -> left = true
-            next
+            skip
         }
         if last == {
             .Expr(value) -> {
@@ -241,16 +241,16 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 complete = false
             }
             index += 1
-            next
+            skip
         }
         if sema_unsafe_is_assertion(statements[index]) {
             index += 1
-            next
+            skip
         }
         if sema_stmt_body_exit(statements[index], ^check) {
             complete = false
             index += 1
-            next
+            skip
         }
         // The binding is still checked, so its name is declared and later
         // reads of it report nothing more.
@@ -292,7 +292,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
             sema_local_obligation_record_stmt(^check, statements[index], "after", reachable)
             sema_stmt_note_silent_incomplete(statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
             index += 1
-            next
+            skip
         }
         if statements[index] == {
             .Expr(expr) -> {
@@ -386,7 +386,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         } else if !binding.mutable && !binding.uninit && !binding.is_comptime {
                             if binding.pattern == .Val(destructure_pattern) {
                                 loop bound in sema_stmt_destructure_names(destructure_pattern) {
-                                    if !bound.mutable -> next
+                                    if !bound.mutable -> skip
                                     local_name: if bound.rename == .Val(rename) -> rename.name else -> bound.name
                                     local_span: if bound.rename == .Val(rename) -> rename.span else -> bound.span
                                     if local_name != "_" {
@@ -932,7 +932,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
             }
             // An arm must fall through to the statement loop's `index += 1`:
-            // a `next` here re-checks the same statement forever, pushing one
+            // a `skip` here re-checks the same statement forever, pushing one
             // more diagnostic each time.
             .Break(span) -> {
                 resolved: sema_loop_value_resolve_frame(check.context, None)
@@ -949,7 +949,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         }
                     }
                 } else {
-                    check.diagnostics.push(sema_error("E0115", span, "`break` only works inside a loop", "`break` and `next` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
+                    check.diagnostics.push(sema_error("E0115", span, "`break` only works inside a loop", "`break` and `skip` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
                     complete = false
                 }
             }
@@ -963,12 +963,12 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
             .Continue(span) -> {
                 if {
                     loop_depth == 0 -> {
-                        check.diagnostics.push(sema_error("E0115", span, "`next` only works inside a loop", "`break` and `next` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
+                        check.diagnostics.push(sema_error("E0115", span, "`skip` only works inside a loop", "`break` and `skip` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
                         complete = false
                     }
                     else -> {
                         if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) {
-                            sema_single_use_check_loop_exit(^check, frame_index, "next", span)
+                            sema_single_use_check_loop_exit(^check, frame_index, "skip", span)
                             sema_ownership_check_loop_move_backedge(^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
                         }
                         output.push(TStmt.Continue{label: None, span: span})
@@ -1009,7 +1009,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                     }
                     else -> {
                         if sema_loop_value_resolve_frame(check.context, Val(name)) == .Val(frame_index) {
-                            sema_single_use_check_loop_exit(^check, frame_index, "next", span)
+                            sema_single_use_check_loop_exit(^check, frame_index, "skip", span)
                             sema_ownership_check_loop_move_backedge(^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
                         }
                         output.push(TStmt.Continue{label: Val(name), span: span})

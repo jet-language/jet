@@ -1390,10 +1390,10 @@ ir_record_out: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: In
     }
     ^args: [Int]{}
     loop entry in schema.fields.split(",").to_list() {
-        if entry == "" -> next
+        if entry == "" -> skip
         field: entry.split("=").to_list()[0]
         loop member in members {
-            if member.name != field -> next
+            if member.name != field -> skip
             arg: ir_record_member_arg(^m, p, ^b, value, member, span)
             if arg < 0 -> return -1
             args.push(arg)
@@ -2491,7 +2491,7 @@ ir_struct_members_in: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type], lay
         ^sizes: [Int]{}
         ^aligns: [Int]{}
         loop field in fields {
-            if field.computed -> next
+            if field.computed -> skip
             field_ty: sema_type_def_instance_type(p.types[row], args, field.ty)
             edge: definition.boxed_edges.contains(field.name)
             ^ty: -1
@@ -3161,7 +3161,7 @@ ir_order_nominal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, left: 
         ir_order_step(^m, ^b, left_tag, right_tag, sign, decided)
         loop index in 0..<variants.len() {
             members: ir_variant_members(^m, p, definition_row, ir_type_args(ty), index) ?? return ir_fail(^b, span, "comparison of {ir_type_name(ty)}")
-            if members.len() == 0 -> next
+            if members.len() == 0 -> skip
             variant_word: ir_word_const(^m, ^b, index)
             selected: ir_bool_op(^m, ^b, IROp.Eq, left_tag, variant_word)
             ir_open_if(^b.f, selected, b.line)
@@ -3484,7 +3484,7 @@ ir_equal_into: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, left: Int
         ir_exit_unless(m, ^b, same_tag, differ)
         loop index in 0..<variants.len() {
             members: ir_variant_members(^m, p, definition_row, ir_type_args(ty), index) ?? return ir_fail(^b, span, "comparison of {ir_type_name(ty)}")
-            if members.len() == 0 -> next
+            if members.len() == 0 -> skip
             variant_word: ir_word_const(^m, ^b, index)
             selected: ir_bool_op(^m, ^b, IROp.Eq, left_tag, variant_word)
             ir_open_if(^b.f, selected, b.line)
@@ -3606,7 +3606,7 @@ ir_add_union_types: fn(types: ^[TTypeDef], functions: [FnBody], interner: Intern
     ^found: [Type]{}
     ir_collect_signature_unions(functions, interner, ^found)
     loop definition in types {
-        if definition.generic_params.len() > 0 -> next
+        if definition.generic_params.len() > 0 -> skip
         if definition.kind == {
             .Struct(fields, _) -> {
                 loop field in fields -> ir_collect_unions(field.ty, ^found)
@@ -3647,9 +3647,9 @@ ir_add_union_types: fn(types: ^[TTypeDef], functions: [FnBody], interner: Intern
     }
     module_identity: types[0].module_identity
     loop index in 0..<found.len() {
-        found_id: name_find(pending_names, keys[index]) ?? next
+        found_id: name_find(pending_names, keys[index]) ?? skip
         id: name_index(found_id)
-        if !pending_keep[id] -> next
+        if !pending_keep[id] -> skip
         pending_keep[id] = false
         if found[index] == .Union(members) {
             types.push(ir_union_def(module_identity, keys[index], members))
@@ -3686,7 +3686,7 @@ ir_add_found_union_types: fn(types: ^[TTypeDef], type_rows_keys: ^NameTable, typ
     module_identity: types[0].module_identity
     loop ty in found {
         key: ir_union_key(ty)
-        if name_column_value(type_rows_keys, type_rows, key) != None -> next
+        if name_column_value(type_rows_keys, type_rows, key) != None -> skip
         if ty == .Union(members) {
             name_column_set(^type_rows_keys, ^type_rows, key, types.len())
             types.push(ir_union_def(module_identity, key, members))
@@ -3713,7 +3713,7 @@ ir_collect_function_unions: fn(function: FnBody, interner: Interner, seen_ids: ^
     loop param in function.params -> ir_collect_unions(param.ty, ^found)
     if function.ret == .Val(ret) -> ir_collect_unions(ret, ^found)
     loop row in function.tree.expr_types {
-        if seen_ids.has_key(row.ty.id) -> next
+        if seen_ids.has_key(row.ty.id) -> skip
         seen_ids[row.ty.id] = true
         if type_kind(interner, row.ty) == .Result {
             err_id: type_b_type(interner, row.ty)
@@ -4247,8 +4247,8 @@ ir_compiler_owned_boxed_edges: fn(names: [String], fields: [[TypeTupleField]]) -
     loop (index, record) in fields {
         ^edges: [String]{}
         loop field in record {
-            target: ir_nominal_name(ir_untag(field.ty)) ?? next
-            row: names.index_of(target) ?? next
+            target: ir_nominal_name(ir_untag(field.ty)) ?? skip
+            row: names.index_of(target) ?? skip
             if ir_compiler_owned_reaches(targets, row, index) -> edges.push(field.name)
         }
         out.push(edges)
@@ -4265,7 +4265,7 @@ ir_compiler_owned_reaches: fn(targets: [[Int]], from: Int, to: Int) -> Bool Neve
     loop pending.len() > 0 {
         row: pending.pop() ?? return false
         if row == to -> return true
-        if seen[row] -> next
+        if seen[row] -> skip
         seen[row] = true
         loop target in targets[row] -> pending.push(target)
     }
@@ -4293,9 +4293,9 @@ ir_add_compiler_owned_types: fn(types: ^[TTypeDef]) Never! {
     }
     loop row in IR_COMPILER_OWNED_TYPE_ROWS {
         name: row.definition.name
-        if name_find(declared, name) != None -> next
+        if name_find(declared, name) != None -> skip
         if row.class == .CoreEnum && (name_column_get(core_enum_keys, core_enums, name) ?? 0) == 1 {
-            next
+            skip
         }
         ^_: name_intern(^declared, name)
         ^definition: row.definition
@@ -4404,7 +4404,7 @@ ir_variant_members_laid: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type], 
         // every case's own payload, giving every case identical offsets so
         // `e.field` lowers to one branchless load.
         loop shared in definition.enum_fields {
-            if shared.computed -> next
+            if shared.computed -> skip
             names.push(shared.name)
             types.push(shared.ty)
             edges.push(shared.name)
@@ -4420,7 +4420,7 @@ ir_variant_members_laid: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type], 
             }
             .Named(fields) -> {
                 loop field in fields {
-                    if field.computed -> next
+                    if field.computed -> skip
                     names.push(field.name)
                     types.push(field.ty)
                     edges.push("{variant.name}.{field.name}")
@@ -4602,7 +4602,7 @@ ir_render_record: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, ba
         }
         if mode == .Debug && member.redact {
             ir_push_static(^m, ^b, builder, "[redacted]")
-            next
+            skip
         }
         value: ir_member_value(^m, ^b, base, member)
         ir_render_push_value_member(^m, p, ^b, builder, value, mode, span)
@@ -4816,7 +4816,7 @@ ir_print_style_int: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, style: IRPrint
     ^opened: 0
     if p.types[enum_row].kind == .Enum(variants, _) {
         loop (index, variant) in variants {
-            selector: ir_print_base_selector(symbol_key_leaf(variant.name)) ?? next
+            selector: ir_print_base_selector(symbol_key_leaf(variant.name)) ?? skip
             row: ir_print_style_impl(p, selector, Type.Int)
             if row < 0 {
                 return ir_fail_slot(^b, span, "print style without the {variant.name} format implementation of Int")

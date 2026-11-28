@@ -117,20 +117,20 @@ parser_parse_marker_impl: fn(state: ^JetParserState, value: ^StructDef) {
         token: parser_current(^state)
         if token.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON {
             parser_parse_marker_setting(^state, ^declaration, ^constants)
-            next
+            skip
         }
         if token.kind == TOKEN_KW_FN && parser_value_at(^state, 1) == "check" {
             parser_parse_marker_check(^state, ^value, ^declaration)
-            next
+            skip
         }
         if token.kind == TOKEN_KW_FN && parser_value_at(^state, 1) == "row" {
             parser_parse_marker_row(^state, ^value, ^declaration)
-            next
+            skip
         }
         if token.kind == TOKEN_KW_FN {
             span: parser_parse_marker_expand(^state, ^declaration)
             if expand_span == None -> expand_span = Val(span)
-            next
+            skip
         }
         found: parser_describe_token(state, token)
         parser_add_error(^state, token.span, "expected a marker setting, `expand: fn`, `check: fn` or `row: fn`, found {found}", "an `impl Marker` block holds `name: value` settings, a `group: #[…]`, the `expand: fn(self, target: Target)` template, the `check: fn(self, call: CompilerCall)` rule and the `row: fn(self, call: CompilerCall) -> String?` key that pairs its calls", "write a setting such as `sites: [.Function]`, or `check: fn(self, call: CompilerCall) {{ … }}`")
@@ -230,7 +230,7 @@ parser_marker_rule_param: fn(param: Param, name: String, ty: Type?) -> Bool Neve
 // such a `check` (E0907).
 parser_check_marker_pairing: fn(state: ^JetParserState, methods: [Func], declaration: MarkerDecl) {
     loop method in methods {
-        if !method.marker_check || method.name != "check" -> next
+        if !method.marker_check || method.name != "check" -> skip
         if method.params.len() == 3 && declaration.pairs == None {
             parser_add_error_code(^state, "E0907", Span{start: method.span.start, end: method.name_span.end}, "`check: fn` takes `first` without a `row` member", "`first` is the earliest earlier call whose row on the same table has an equal key, so only a rule with `row: fn` pairs its calls", "add `row: fn(self, call: CompilerCall) -> String? {{ … }}`, or write `check: fn(self, call: CompilerCall) {{ … }}`")
         }
@@ -362,7 +362,7 @@ parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifi
         token: parser_current(^state)
         if token.kind == TOKEN_KW_FN {
             ^_: parser_parse_marker_expand(^state, ^declaration)
-            next
+            skip
         }
         found: parser_describe_token(state, token)
         parser_add_error(^state, token.span, "expected `expand: fn(target: Target)`, found {found}", "`impl {name}.Derive` holds one method, the template the compiler expands for each type marked `#{name}`", "write `expand: fn(target: Target) {{ … }}`")
@@ -402,7 +402,7 @@ parser_join_derive_visibility: fn(items: ^[Item]) Never! {
                 }
             }
             items[index] = Item.MarkerDecl{value: updated}
-            next
+            skip
         }
         if items[index] == .CodeModule(definition) && definition.body == .Val(inner) {
             ^body: inner
@@ -425,7 +425,7 @@ parser_finish_marker_struct: fn(state: ^JetParserState, value: ^StructDef) {
         if index == value.fields.len() - 1 && field.default == None {
             if field.ty == .List(element) {
                 params.push(MarkerDeclParam{name: field.name, name_span: field.name_span, ty: Val(element), value: None, variadic: true})
-                next
+                skip
             }
         }
         params.push(MarkerDeclParam{name: field.name, name_span: field.name_span, ty: Val(field.ty), value: field.default, variadic: false})
@@ -498,18 +498,18 @@ parser_marker_body: fn(state: ^JetParserState) -> [DeriveBodyItem] {
         if parser_current_kind(^state) == TOKEN_RBRACE -> break
         if parser_template_loop_ahead(^state) {
             body.push(parser_marker_template_loop(^state))
-            next
+            skip
         }
         if parser_prep_verb_ahead(^state, 0, TOKEN_KW_IF) {
             body.push(parser_marker_template_if(^state))
-            next
+            skip
         }
         // A visibility word and declaration markers (`#Codable Name: struct …`)
         // on their own line attach to the member item below.
         if parser_current_kind(^state) == TOKEN_KW_PRIV || (parser_current_kind(^state) == TOKEN_HASH && !parser_test_ahead(^state) && parser_hash_leads_to_item(^state)) {
             modifiers: parser_parse_item_modifiers(^state, true)
             body.push(DeriveBodyItem.Item{value: parser_marker_body_item(^state, modifiers)})
-            next
+            skip
         }
         if {
             parser_current_kind(^state) == TOKEN_KW_FN || parser_current_kind(^state) == TOKEN_KW_STRUCT || parser_current_kind(^state) == TOKEN_KW_ENUM || parser_current_kind(^state) == TOKEN_KW_IMPL -> {
@@ -617,7 +617,7 @@ parser_parse_marker_group_entries: fn(state: ^JetParserState, declaration: Bool)
         markers.push(Marker{name: parser_value(state, name), negated: negated, name_span: name.span, args: args.args, arg_labels: args.labels, span: parser_cover(start, end), ct: None, required: args.required})
         if parser_current_kind(^state) == TOKEN_COMMA {
             parser_bump(^state)
-            next
+            skip
         }
         if parser_current_kind(^state) != TOKEN_RBRACKET {
             parser_add_error_here(^state, "expected `,` between marker-group entries", "marker groups are ordered comma-separated lists", "add a comma or close the marker group")

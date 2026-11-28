@@ -438,7 +438,7 @@ code_mask: fn(raw: [U8]) -> [U8] Never! {
             loop i < n {
                 if raw[i] == (U8{92}) && b != (U8{96}) {
                     i += 2
-                    next
+                    skip
                 }
                 closing: raw[i] == b
                 i += 1
@@ -474,7 +474,7 @@ tests_in: fn(text: String) -> [String] Problem! {
         if found < 0 -> break
         at = found + 5
         open: skip_space(masked, at)
-        if open >= masked.len() || masked[open] != (U8{40}) -> next
+        if open >= masked.len() || masked[open] != (U8{40}) -> skip
         quote: skip_space(raw, open + 1)
         if quote >= raw.len() || raw[quote] != (U8{34}) {
             return Err(problem("registry Test must have an exact literal name"))
@@ -484,7 +484,7 @@ tests_in: fn(text: String) -> [String] Problem! {
         loop end < raw.len() {
             if raw[end] == (U8{92}) {
                 end += 2
-                next
+                skip
             }
             if raw[end] == (U8{34}) {
                 closed = true
@@ -526,7 +526,7 @@ inventory: fn(repo: String) -[Env, Exec, FS, IO]> [Census] Never! {
     ^packages: files.list_dir("{repo}/Compiler") ?? return fail("Compiler cannot be listed: {err}")
     packages.sort_by(fn(left: DirEntry, right: DirEntry) { collate(left.name, right.name) })
     loop item in packages {
-        if !item.is_dir || !files.is_dir("{repo}/Compiler/{item.name}/Tests") -> next
+        if !item.is_dir || !files.is_dir("{repo}/Compiler/{item.name}/Tests") -> skip
         loop source in files_under(repo, "Compiler/{item.name}/Tests", ".jet") {
             text: files.read("{repo}/{source}") ?? return fail("`{source}` cannot be read: {err}")
             masked: String.from_bytes(code_mask(text.bytes())) ?? return fail("`{source}` masks to invalid UTF-8")
@@ -565,7 +565,7 @@ texts: fn(items: [String]) -> Dyn Never! {
 registry_rows: fn(census: [Census]) -> [Registry] Never! {
     ^rows: [Registry]{}
     loop row in census {
-        if row.role != "registry" -> next
+        if row.role != "registry" -> skip
         id: row.source.removeprefix("Compiler/").removesuffix(".jet")
         rows.push(Registry{row: row.copy(), id: id.copy(), mode: if row.names.len() > 0 -> "test" else -> "run"})
         if row.names.len() > 0 && row.entry {
@@ -627,13 +627,13 @@ unblock_uses: fn(text: String) -> String Never! {
                 open = true
                 lines[at] = " ".repeat(line.len())
             }
-            next
+            skip
         }
         closer: "{indent}}}"
         if depth == 0 && line.trim_end() == closer {
             open = false
             lines[at] = " ".repeat(line.len())
-            next
+            skip
         }
         row: "{indent}    "
         if depth == 0 && line.starts_with(row) {
@@ -671,7 +671,7 @@ strip_imports: fn(text: String) -[Exec, IO]> String Never! {
             key: line.trim_end()
             if seen.contains(key) {
                 lines.push(" ".repeat(line.len()))
-                next
+                skip
             }
             seen.push(key.copy())
         }
@@ -771,7 +771,7 @@ collections_stop_unit: fn(unit: String) -> String Problem! {
     loop segment in unit.split(marker) {
         if instrumented || !segment.starts_with("Compiler/JetRuntime/Source/Iter.jet]") {
             segments.push(segment.copy())
-            next
+            skip
         }
         loop call in ([String]{"jet_rt_free(", "jet_rt_progress_state_advance("}) {
             if !segment.contains(call) {
@@ -1107,12 +1107,12 @@ static_text_literal: fn(source: String, what: String) -> String Problem! {
                 }
                 bytes.push(U8{plain})
                 at += 2
-                next
+                skip
             }
             if (code == 123 || code == 125) && at + 1 < body.len() && (Int{body[at + 1]}) == code {
                 bytes.push(U8{code})
                 at += 2
-                next
+                skip
             }
             bytes.push(U8{code})
             at += 1
@@ -1394,7 +1394,7 @@ copy_tree: fn(from: String, to: String) -[FS]> Problem! {
         meta: files.stat(source, .Follow) ?? return Err(problem("`{source}` cannot be read: {err}"))
         if meta.is_dir {
             copy_tree(source, "{to}/{entry.name}") ?? return Err(err)
-            next
+            skip
         }
         files.copy(source, "{to}/{entry.name}") ?? return Err(problem("`{source}` cannot be copied: {err}"))
         files.set_mode("{to}/{entry.name}", meta.mode % 4096) ?? return Err(problem("`{to}/{entry.name}` mode: {err}"))
@@ -1583,7 +1583,7 @@ world_sentry_verdict: fn(lane: ^Lane, binary: String, object: String) -[Env, Exe
             .Ok(_) -> {
                 expected: puts_lines(source) ?? {
                     failures.push("{name}: {err.message}")
-                    next
+                    skip
                 }
                 failures.extend(step_failures(name, execute(^lane, host, [String]{}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS), expected, ""))
             }
@@ -1604,7 +1604,7 @@ world_sentry_verdict: fn(lane: ^Lane, binary: String, object: String) -[Env, Exe
     loop path in ([String]{returned, stopped}) {
         text: files.read(path) ?? {
             failures.push("`{path}` cannot be read: {err}")
-            next
+            skip
         }
         if text == "" || text.trim_end().split("\n").to_list().len() != 1 {
             failures.push("`{path}` does not hold exactly one ledger row")
@@ -1791,7 +1791,7 @@ age_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time.Wa
         sealed: step_failures("seal {name}", execute(^lane, binary, [String]{"seal", text_field(test, "identity"), plain_path, cipher_path, "{count}", capture_path.copy()}, lane.out.copy(), [Setting]{}, 0, 60000), "", "")
         if sealed.len() > 0 {
             failures.extend(sealed)
-            next
+            skip
         }
         captured: files.read_bytes(capture_path) ?? return Err(problem("`{capture_path}` cannot be read: {err}"))
         if captured != cipher {
@@ -1928,7 +1928,7 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
         if !standalone {
             if prepare_transport(repo, registry, out, adapter) == .Val(transport) {
                 entries.push(transport)
-                next
+                skip
             }
         }
         ^reason: ""
@@ -1969,7 +1969,7 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
                 entry["reason"] = Dyn.Text(reason.copy())
             }
             entries.push(Dyn.Object(entry.move()))
-            next
+            skip
         }
         ^entry: [String:Dyn]{
             "id": Dyn.Text(id.copy()),
@@ -1988,7 +1988,7 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
             entry["status"] = Dyn.Text("BLOCKED")
             entry["reason"] = Dyn.Text(reason.copy())
             entries.push(Dyn.Object(entry.move()))
-            next
+            skip
         }
         text: files.read("{repo}/{row.source}") ?? return fail("`{row.source}` cannot be read: {err}")
         // The source's launch line is a comment once the source no longer
@@ -2386,7 +2386,7 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
     if mode == "test" {
         ^reports: [Dyn]{}
         loop line in stdout.split("\n") {
-            parsed: json.parse(line) ?? next
+            parsed: json.parse(line) ?? skip
             if text_field(parsed, "schema") == text_field(entry, "stdout") -> reports.push(parsed)
         }
         if reports.len() != 1 {
@@ -2611,7 +2611,7 @@ fragment_registry: fn(name: String) -> Registry Never! {
             assert(field(transport, "ended") == if name == "Secret" -> Dyn.Text("secret_tests_ended") else -> Dyn.Null)
             assert(array_field(entry, "sources").contains(Dyn.Text(FRAGMENT_HOST.copy())))
             assert(field(transport, "fragments") == texts([String]{name.copy()}))
-            next
+            skip
         }
         host: if name == {
             "TestSuite" -> "Compiler/JetRuntime/Tests/test-suite-fixture.c"

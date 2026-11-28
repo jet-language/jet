@@ -546,7 +546,7 @@ priv __dismiss: fn(at: Int) {
         }
         ^kept: [U8]{}
         loop index in 0..<listed.len() {
-            if index == at -> next
+            if index == at -> skip
             live_put(^kept, listed[index].text)
             live_put(^kept, if listed[index].retry -> "1" else -> "0")
         }
@@ -1012,7 +1012,7 @@ priv remote_send_as: fn(address: String, method: String, body: String, key: Stri
         reply: remote_send_once("{address}/{method}", headers, body)
         if reply.status == 0 {
             lost = reply.text
-            next
+            skip
         }
         return if {
             reply.status == 200 -> Ok(reply.text)
@@ -1604,11 +1604,11 @@ priv(package) live_reads: module {
         ^seen: [String]{}
         loop record in registry.records {
             loop read in record.reads {
-                if !read.starts_with(prefix) || seen.contains(read) -> next
+                if !read.starts_with(prefix) || seen.contains(read) -> skip
                 seen.push(read.copy())
-                tree: live_json.parse(read.slice(prefix.len(), read.len())) ?? next
-                fields: tree.decode<[String]>() ?? next
-                if fields.len() == 0 -> next
+                tree: live_json.parse(read.slice(prefix.len(), read.len())) ?? skip
+                fields: tree.decode<[String]>() ?? skip
+                if fields.len() == 0 -> skip
                 ^values: [String]{}
                 loop at in 1..<fields.len() -> values.push(fields[at].copy())
                 out.push({entry: read.copy(), condition: fields[0].copy(), values: values})
@@ -1737,13 +1737,13 @@ priv live_presence_keep: fn(id: Int, account: String, asked: [String]) -> [Strin
         mine: entry.binding == id
         if mine && (account == "" || entry.account != account || !asked.contains(entry.address)) {
             changed.push(entry.address.copy())
-            next
+            skip
         }
         if mine -> had.push(entry.address.copy())
         kept.push(entry.copy())
     }
     loop address in asked {
-        if account == "" || had.contains(address) -> next
+        if account == "" || had.contains(address) -> skip
         kept.push(AppPresent{binding: id, account: account.copy(), address: address.copy()})
         changed.push(address.copy())
     }
@@ -1762,8 +1762,8 @@ priv live_present: fn(address: String, asking: String) -> [auth.AccountID] {
     registry: live_decode(live_cell_load())
     held: APP_PRESENT.guard_read()
     loop entry in held.value {
-        if entry.address != address || names.contains(entry.account) -> next
-        if registry == .Val(bindings) && live_index(bindings, entry.binding) == None -> next
+        if entry.address != address || names.contains(entry.account) -> skip
+        if registry == .Val(bindings) && live_index(bindings, entry.binding) == None -> skip
         names.push(entry.account.copy())
     }
     names.sort()
@@ -1786,8 +1786,8 @@ priv __live_left_settle: fn() Never! { live_left(rt_web.live_left()) }
 // the run asks again, counting its account.
 priv live_left: fn(topics: String) Never! {
     loop topic in topics.split("\n") {
-        if !topic.starts_with("live:") -> next
-        id: Int.parse(topic.slice(5, topic.len())) ?? next
+        if !topic.starts_with("live:") -> skip
+        id: Int.parse(topic.slice(5, topic.len())) ?? skip
         changed: live_presence_keep(id, "", [String]{})
         loop address in changed {
             live_invalidate(Val("{LIVE_PRESENCE_SOURCE}{address}"), None, None, 0)
@@ -1839,7 +1839,7 @@ priv(package) resume: module {
         ^stored: 0
         loop read in reads {
             id: live_register(read.source, read.key, caller, 0)
-            if id == 0 -> next
+            if id == 0 -> skip
             live_store(id, read.value, -1, None)
             stored += 1
         }
@@ -1900,7 +1900,7 @@ priv resume_note: fn(id: Int) Never! {
     ^at: held.value.len()
     loop at > 0 {
         at -= 1
-        if held.value[at].task != me -> next
+        if held.value[at].task != me -> skip
         if !held.value[at].ids.contains(id) -> held.value[at].ids.push(id)
         return
     }
@@ -1919,9 +1919,9 @@ priv resume_script: fn(ids: [Int]) -> String Never! {
     ^reads: [AppResumed]{}
     registry: live_decode(live_cell_load()) ?? return "{RESUME_OPEN}[]</script>"
     loop id in ids {
-        index: live_index(registry, id) ?? next
+        index: live_index(registry, id) ?? skip
         record: registry.records[index]
-        if record.value == "" || record.dirty -> next
+        if record.value == "" || record.dirty -> skip
         reads.push(AppResumed{source: record.source.copy(), key: record.key.copy(), value: record.value.copy()})
     }
     text: live_json.to_string<[AppResumed]>(reads) ?? "[]"
@@ -2418,7 +2418,7 @@ priv(package) transactions: module {
             return false
         }
         loop (index, joined) in ended.joins {
-            if joined.end(true) || index > 0 -> next
+            if joined.end(true) || index > 0 -> skip
             loop rest in 1..<ended.joins.len() -> _: ended.joins[rest].end(false)
             return false
         }
@@ -2527,7 +2527,7 @@ priv(package) push: module {
         ^found: [PushDevice]{}
         loop devices in push_stores() {
             held: devices.guard_read()
-            listed: held.value.of(account.copy()) ?? next
+            listed: held.value.of(account.copy()) ?? skip
             loop device in listed {
                 if !push_device_listed(found, device) -> found.push(device.copy())
             }
@@ -2724,7 +2724,7 @@ App: struct {
         path: cut.head
         query: cut.tail
         loop screen in self.__screens() {
-            fields: app_link_fields(screen, path, query) ?? next
+            fields: app_link_fields(screen, path, query) ?? skip
             graph: app_graph_open(screen.state, fields.copy())
             me: tasks.current_task()
             resume_begin(me)
@@ -3130,7 +3130,7 @@ App: struct {
         loop segment in screen.path.split("/") {
             if !segment.starts_with(":") {
                 parts.push(segment)
-                next
+                skip
             }
             name: segment.removeprefix(":")
             index: names.index_of(name) ?? panic("`{state}` has no field `{name}` for the path `{screen.path}`")
@@ -3139,8 +3139,8 @@ App: struct {
         ^address: parts.join("/")
         ^separator: "?"
         loop field in screen.query {
-            index: names.index_of(field) ?? next
-            if values[index] == "" -> next
+            index: names.index_of(field) ?? skip
+            if values[index] == "" -> skip
             address = "{address}{separator}{url.percent_encode(field)}={url.percent_encode(values[index])}"
             separator = "&"
         }
@@ -3207,10 +3207,10 @@ App: struct {
         loop device in devices {
             if !push_wire.push_configured(device.service) {
                 push_note(true, device.service, account, "no {push_wire.push_service_label(device.service)} settings")
-                next
+                skip
             }
             outcome: push_wire.push_deliver(device.service, device.token, device.key, device.auth, key, title, body, open_route, now)
-            if outcome.reason == "" -> next
+            if outcome.reason == "" -> skip
             if outcome.gone {
                 push.forget(device.service, device.token)
                 push_note(false, device.service, account, "{outcome.reason}; the device is forgotten")
@@ -3606,7 +3606,7 @@ priv(package) sitemap: module {
         ^found: [String]{}
         loop listed in app_sitemaps() {
             held: listed.guard_read()
-            if !app_screen_public(held.value.state) -> next
+            if !app_screen_public(held.value.state) -> skip
             loop address in held.value.addresses() {
                 if !found.contains(address) -> found.push(address)
             }
@@ -3621,7 +3621,7 @@ priv(package) sitemap: module {
         held: APP_GRAPH.guard_read()
         ^paths: [String]{}
         loop screen in held.value.screens {
-            if !screen.signed_in -> next
+            if !screen.signed_in -> skip
             ^segments: [String]{}
             loop segment in screen.path.split("/") {
                 segments.push(if segment.starts_with(":") -> "*" else -> segment)
@@ -4198,7 +4198,7 @@ priv app_link_address: fn(link: String) -> String? Never! {
     ^path: "/"
     loop index in 0..<authority.len() {
         mark: authority.slice(index, index + 1)
-        if mark != "/" && mark != "?" -> next
+        if mark != "/" && mark != "?" -> skip
         path = if mark == "/" -> authority.slice(index, authority.len()) else -> "/{authority.slice(index, authority.len())}"
         authority = authority.slice(0, index)
         break
@@ -4230,7 +4230,7 @@ priv app_link_fields: fn(screen: AppScreen, path: String, query: String) -> [Str
     loop index in 0..<want.len() {
         if !want[index].starts_with(":") {
             if want[index] != have[index] -> return None
-            next
+            skip
         }
         if have[index] == "" -> return None
         fields[want[index].removeprefix(":")] = url.percent_decode(have[index]) ?? return None
@@ -4275,7 +4275,7 @@ C_APP_HANDOFF_WAIT_NS: 5000000000
 priv app_launch_desktop: fn(graph: App) -[Env, Exec.Args, Exec.Exit, FS.Read, FS.Write, Net, Time]> Bool Never! {
     ^link: ""
     loop given in process.args() {
-        if app_link_address(given) == None -> next
+        if app_link_address(given) == None -> skip
         link = given.copy()
         break
     }
@@ -4362,7 +4362,7 @@ priv app_page_moments: fn() -[Net, Time]> Never! {
             "freeze" -> AppMoment.Suspend
             "resume" -> AppMoment.Wake
             "gone" -> AppMoment.Closed
-            else -> next
+            else -> skip
         }
         app_moment(moment)
     }
@@ -4411,8 +4411,8 @@ priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Ti
             ^held: APP_GRAPH.guard_edit()
             held.value.activations.push(given[1].copy())
         }
-        net.unix_write(^peer, "ok\n") ?? next
-        net.unix_close(peer) ?? next
+        net.unix_write(^peer, "ok\n") ?? skip
+        net.unix_close(peer) ?? skip
     }
 }
 
@@ -4782,7 +4782,7 @@ priv app_sleep_watch: fn() -[Env, Net, Time]> Never! {
     loop {
         got: dbus.signals(^bus, APP_SLEEP_WAIT_NS) ?? return
         loop signal in got {
-            if signal.member != "PrepareForSleep" || signal.body.len() != 1 -> next
+            if signal.member != "PrepareForSleep" || signal.body.len() != 1 -> skip
             if signal.body[0] == .Bool(sleeping) {
                 app_moment(if sleeping -> AppMoment.Suspend else -> AppMoment.Wake)
             }
@@ -4821,7 +4821,7 @@ priv app_desktop_id: fn(title: String) -> String Never! {
     loop scalar in unicode.scalars(title.lower()) {
         if !"abcdefghijklmnopqrstuvwxyz0123456789".contains(scalar) {
             gap = true
-            next
+            skip
         }
         if gap && id != "" -> id = "{id}-"
         gap = false
@@ -4880,10 +4880,10 @@ priv app_mimeapps_with: fn(text: String, schemes: [String], id: String) -> Strin
                 loop handler in handlers -> out.push(handler.copy())
                 added = true
             }
-            next
+            skip
         }
         cut: trimmed.partition("=")
-        if group && cut.sep != "" && cut.head != "" && keys.contains(cut.head.trim()) -> next
+        if group && cut.sep != "" && cut.head != "" && keys.contains(cut.head.trim()) -> skip
         out.push(line.copy())
     }
     if !added {
@@ -5469,7 +5469,7 @@ PickedFolder: struct {
 priv app_folder_files: fn(path: String) -[FS.Read]> [PickedFile] IOError! {
     ^found: [PickedFile]{}
     loop entry in files.list_dir(path) ?? return Err(err) {
-        if entry.is_dir -> next
+        if entry.is_dir -> skip
         found.push(app_picked(entry.path) ?? return Err(err))
     }
     Ok(found)
@@ -5820,8 +5820,8 @@ priv app_window_drop: fn(id: Int, items: [UIDropItem]) -[FS.Read]> Never! {
     ^dropped: [PickedFile]{}
     loop item in items {
         if item == .URI(uri) {
-            path: app_chosen_path(uri) ?? next
-            if !app_file_kind(files.basename(path), target.types) -> next
+            path: app_chosen_path(uri) ?? skip
+            if !app_file_kind(files.basename(path), target.types) -> skip
             if app_picked(path) == {
                 .Ok(file) -> { dropped.push(file) }
                 .Err(err) -> {
@@ -6252,8 +6252,8 @@ priv app_drag_items: fn(drag: Int) -> [MenuItem] Never! {
     ^items: [MenuItem]{}
     loop index in 0..<app_zones() {
         zone: index + 1
-        target: app_zone(zone) ?? next
-        if target.kind != moved.kind -> next
+        target: app_zone(zone) ?? skip
+        if target.kind != moved.kind -> skip
         items.push(
             item("Move {moved.label} to {target.label}", fn() Notice! {
                 app_drag_drop(drag, zone)
@@ -6669,7 +6669,7 @@ heading_updates: fn() -[Env, Net, Time]> Stream<Float> {
                 defer app_page_unwatch(started[1])
                 loop {
                     reading: app_page_reading(started[1]) ?? break
-                    degrees: Float.parse(app_page_first(reading) ?? "") ?? next
+                    degrees: Float.parse(app_page_first(reading) ?? "") ?? skip
                     emit(degrees)
                 }
             }
@@ -6798,7 +6798,7 @@ priv app_notify_show: fn(title: String, body: String, open_route: String) -[Env,
             }
             .Ok(got) -> got
         }
-        clicked: ended ?? next
+        clicked: ended ?? skip
         if clicked -> _: App{title: app_graph_title()}.open_link(open_route)
         return
     }
@@ -6856,14 +6856,14 @@ priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[
             }
             .Ok(got) -> got
         }
-        call: asked ?? next
+        call: asked ?? skip
         chosen: if dbus.tray_answer(^bus, tray, call) == {
             .Err(err) -> {
                 return app_tray_lost("{err}")
             }
             .Ok(got) -> got
         }
-        index: chosen ?? next
+        index: chosen ?? skip
         app_menu_choose(shown[index])
     }
 }
@@ -6955,7 +6955,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
             if event == .PointerDown(.Right) {
                 open = app_context_open(frame, app_context_items(tree.__menu_at(frame, frame.get_mouse_x(), frame.get_mouse_y())))
                 stale = true
-                next
+                skip
             }
             if open == .Val(_) {
                 // An open context menu takes the next click and Escape.
@@ -6966,30 +6966,30 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
                     if chosen == .Val(item) {
                         _: app_window_choose(window, frame, ^tree, ^focused, item)
                     }
-                    next
+                    skip
                 }
                 if event == .KeyDown(.Escape) {
                     open = None
                     stale = true
-                    next
+                    skip
                 }
             }
             if event == .PointerDown(.Left) && app_resumed_dismissed(frame, ^back) {
                 stale = true
-                next
+                skip
             }
             if event == .PointerDown(.Left) && app_notice_dismissed(frame) {
                 stale = true
-                next
+                skip
             }
             if app_window_drag(frame, tree, event, focused, ^pressed, ^picked, ^open) {
                 stale = true
-                next
+                skip
             }
             if event == .KeyDown(key) {
                 if app_menu_bar_keyed(frame, key) == .Val(chosen) {
                     if app_window_choose(window, frame, ^tree, ^focused, chosen) -> stale = true
-                    next
+                    skip
                 }
             }
             if tree.__input(frame, event, ^focused) -> stale = true
@@ -7003,7 +7003,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
                 __keep_notice(Notice{text: "Copied the link to share it: {text}"})
             }
         }
-        loop asked in woken.pastes { asked.send(app_window_clipboard(window)) ?? next }
+        loop asked in woken.pastes { asked.send(app_window_clipboard(window)) ?? skip }
         if woken.noticed -> stale = true
         if woken.resumed == .Val(notice) {
             back = Val(notice.copy())
@@ -7023,7 +7023,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
             saved_seen = saved_ver
             stale = true
         }
-        if !stale -> next
+        if !stale -> skip
         tree.__draw(frame)
         if picked == .Val(held) -> app_picked_draw(frame, tree, held)
         if open == .Val(menu) -> app_context_draw(frame, menu)
@@ -7179,14 +7179,14 @@ priv app_menu_bar_run: fn(named: Sender<String>, menus: Shared<AppMenuBar>) -[En
             }
             .Ok(got) -> got
         }
-        call: asked ?? next
+        call: asked ?? skip
         chosen: if dbus.menu_answer(^connection, bar, call) == {
             .Err(err) -> {
                 return app_menu_bar_lost("{err}")
             }
             .Ok(got) -> got
         }
-        index: chosen ?? next
+        index: chosen ?? skip
         item: shown.items[index]
         if item.kind == .Cut || item.kind == .Copy || item.kind == .Paste || item.kind == .Minimize {
             app_window_act(item)
@@ -7222,8 +7222,8 @@ priv app_menu_bar_keyed: fn(frame: ui.Frame, key: Key) -> MenuItem? Never! {
     menus: app_menu_bar_make(held.value.menus) ?? return None
     loop menu in menus {
         loop item in menu.items {
-            if !item.enabled || item.kind == .Separator || item.kind == .Notice -> next
-            shortcut: app_menu_shortcut(item.key) ?? next
+            if !item.enabled || item.kind == .Separator || item.kind == .Notice -> skip
+            shortcut: app_menu_shortcut(item.key) ?? skip
             if frame.__pressed(shortcut, key) -> return Val(item.copy())
         }
     }
@@ -8544,7 +8544,7 @@ priv blob_text: fn(head: [U8], cut: Bool) -> Bool Never! {
     }
     loop index in 0..<end {
         n: blob_byte(head, index)
-        if n == 32 || n == 9 || n == 10 || n == 12 || n == 13 -> next
+        if n == 32 || n == 9 || n == 10 || n == 12 || n == 13 -> skip
         return n != 60
     }
     true
@@ -8559,7 +8559,7 @@ priv blob_byte: fn(head: [U8], at: Int) -> Int Never! { Int{head[at]} }
 priv blobs_serve: fn(id: String) -[FS.Read, DB.Read]> builtin.FileDone Never! {
     if !blob_id_valid(id) || !blobs_admitted(id) -> return file_done(404)
     loop store in blob_stores() {
-        body: files.read_bytes("{store}/{id}") ?? next
+        body: files.read_bytes("{store}/{id}") ?? skip
         kind: blob_type(blob_head(body), body.len())
         return builtin.FileDone{status: 200, body: body, media: if kind == "" -> "application/octet-stream" else -> kind}
     }
@@ -8611,7 +8611,7 @@ priv blob_readers: fn() -> [Shared<BlobReader>] Never! {
     held: BLOBS.guard_read()
     ^readers: [Shared<BlobReader>]{}
     loop key in held.value.readers.keys() {
-        reader: held.value.readers.get(key) ?? next
+        reader: held.value.readers.get(key) ?? skip
         readers.push(reader.copy())
     }
     readers
@@ -8831,7 +8831,7 @@ priv jobs_left: fn(outbox: Shared<CallOutbox>?, key: String) -> Bool Never! {
 priv jobs_store: fn(outbox: ^^CallOutbox, named: Bool) -> Shared<CallOutbox> Never! {
     ^runtime: JOBS.guard_edit()
     loop index in 0..<runtime.value.stores.len() {
-        if runtime.value.stores[index].store != outbox.store -> next
+        if runtime.value.stores[index].store != outbox.store -> skip
         if named -> runtime.value.stores[index].named = true
         return runtime.value.stores[index].outbox.copy()
     }
@@ -8872,7 +8872,7 @@ priv jobs_ticks: fn() -> [JobTick]? Never! {
     }
     ^ticks: [JobTick]{}
     loop store in runtime.value.stores {
-        if store.running.len() == 0 && names.len() == 0 -> next
+        if store.running.len() == 0 && names.len() == 0 -> skip
         ticks.push(JobTick{store: store.store.copy(), outbox: store.outbox.copy(), running: store.running.copy(), names: names.copy()})
     }
     if ticks.len() == 0 && names.len() == 0 {
@@ -8898,7 +8898,7 @@ priv jobs_tend: fn() Never! {
 priv jobs_tick: fn(tick: JobTick) Never! {
     taken: jobs_tick_rows(tick) ?? return jobs_forget(tick.store)
     loop queued in taken {
-        job: jobs_declared(queued) ?? next
+        job: jobs_declared(queued) ?? skip
         job_start(job, queued.key.copy(), Val(tick.outbox.copy()), queued.runs)
     }
 }
@@ -8942,7 +8942,7 @@ priv jobs_forget: fn(store: String) Never! {
 priv jobs_running: fn(store: String, key: String, running: Bool) Never! {
     ^runtime: JOBS.guard_edit()
     loop index in 0..<runtime.value.stores.len() {
-        if runtime.value.stores[index].store != store -> next
+        if runtime.value.stores[index].store != store -> skip
         if running {
             runtime.value.stores[index].running.push(key.copy())
             return jobs_tend_start(^runtime.value)
@@ -9163,7 +9163,7 @@ priv schedule_run: fn(name: String, line: CronLine, run: fn(RemoteArgs) -> Strin
         if schedule_stopped(stop) -> return
         ^next: cron_due_after(line, due) ?? return
         now: schedule_minute()
-        if next < now -> next = cron_due_by(line, now) ?? next
+        if next < now -> next = cron_due_by(line, now) ?? skip
         loop {
             if schedule_stopped(stop) -> return
             wait_ms: next * 60000 - time.unix_ns() /% 1000000
@@ -9316,11 +9316,11 @@ priv cron_due_by: fn(line: CronLine, minute: Int) -> Int? {
     first_day: minute /% 1440
     loop back in 0..<CRON_SEARCH_DAYS {
         day: first_day - back
-        if !cron_day_allowed(line, day) -> next
+        if !cron_day_allowed(line, day) -> skip
         top_hour: if back == 0 -> (minute % 1440) /% 60 else -> 23
         loop hour_back in 0..<(top_hour + 1) {
             hour: top_hour - hour_back
-            if !line.hours[hour] -> next
+            if !line.hours[hour] -> skip
             top_minute: if back == 0 && hour == top_hour -> minute % 60 else -> 59
             loop minute_back in 0..<(top_minute + 1) {
                 at: top_minute - minute_back
@@ -9338,10 +9338,10 @@ priv cron_due_after: fn(line: CronLine, minute: Int) -> Int? {
     first_day: start /% 1440
     loop ahead in 0..<CRON_SEARCH_DAYS {
         day: first_day + ahead
-        if !cron_day_allowed(line, day) -> next
+        if !cron_day_allowed(line, day) -> skip
         low_hour: if ahead == 0 -> (start % 1440) /% 60 else -> 0
         loop hour in low_hour..<24 {
-            if !line.hours[hour] -> next
+            if !line.hours[hour] -> skip
             low_minute: if ahead == 0 && hour == low_hour -> start % 60 else -> 0
             loop at in low_minute..<60 {
                 if line.minutes[at] -> return Val(day * 1440 + hour * 60 + at)
@@ -9674,7 +9674,7 @@ live_register: fn(source: String, key: String, caller: String, every_ns: Int) ->
         ^found: 0
         loop index in 0..<registry.records.len() {
             if registry.records[index].source != source || registry.records[index].key != key || registry.records[index].caller != caller {
-                next
+                skip
             }
             found = registry.records[index].id
             current: registry.records[index].every_ns
@@ -9690,7 +9690,7 @@ live_register: fn(source: String, key: String, caller: String, every_ns: Int) ->
                 loop record in registry.records {
                     if !evicted && record.source != LIVE_SYNC_SOURCE {
                         evicted = true
-                        next
+                        skip
                     }
                     kept.push(record)
                 }
@@ -9856,16 +9856,16 @@ live_invalidate: fn(source: String?, key: String?, reached: [String]?, skip: Int
         ^hits: [Int]{}
         ^events: [String]{}
         loop index in 0..<registry.records.len() {
-            if registry.records[index].id == skip -> next
+            if registry.records[index].id == skip -> skip
             if source == .Val(named) {
                 // An exact-key invalidation names one binding of `named`; a
                 // whole-source one also reaches every binding that read it.
                 if registry.records[index].source == named {
-                    if key == .Val(only) && registry.records[index].key != only -> next
+                    if key == .Val(only) && registry.records[index].key != only -> skip
                 } else if key != None || !live_read_hit(registry.records[index].reads, named, reached) {
-                    next
+                    skip
                 }
-            } else if registry.records[index].source == LIVE_SYNC_SOURCE { next }
+            } else if registry.records[index].source == LIVE_SYNC_SOURCE { skip }
             registry.records[index].dirty = true
             registry.records[index].generation += 1
             id: registry.records[index].id
@@ -9892,8 +9892,8 @@ priv live_read_hit: fn(reads: [String], source: String, held: [String]?) -> Bool
     if reads.contains(source) -> return true
     prefix: "{source}?"
     loop read in reads {
-        if !read.starts_with(prefix) -> next
-        if held == .Val(narrowed) && !narrowed.contains(read) -> next
+        if !read.starts_with(prefix) -> skip
+        if held == .Val(narrowed) && !narrowed.contains(read) -> skip
         return true
     }
     false
@@ -10027,7 +10027,7 @@ sync: fn(doc_show: String, over: String) -> String Never! {
         ^found: -1
         ^sessions: 0
         loop index in 0..<registry.records.len() {
-            if registry.records[index].source != LIVE_SYNC_SOURCE -> next
+            if registry.records[index].source != LIVE_SYNC_SOURCE -> skip
             sessions += 1
             if registry.records[index].key == over -> found = index
         }
@@ -10106,7 +10106,7 @@ sync_document_merge: fn(left: String, right: String) -> String? {
         ^entries: sync_map_entries(left) ?? return None
         other: sync_map_entries(right) ?? return None
         loop key in other.keys() {
-            value: other.get(key) ?? next
+            value: other.get(key) ?? skip
             if entries.get(key) == .Val(existing) {
                 if existing != value -> return None
             } else { _: entries.add(key, value) }
@@ -10124,7 +10124,7 @@ sync_document_merge: fn(left: String, right: String) -> String? {
         ^counts: sync_counter_entries(left) ?? return None
         other: sync_counter_entries(right) ?? return None
         loop replica in other.keys() {
-            count: other.get(replica) ?? next
+            count: other.get(replica) ?? skip
             slot: counts.get(replica) ?? SyncCount{positive: 0, negative: 0}
             positive: if count.positive > slot.positive -> count.positive else -> slot.positive
             negative: if count.negative > slot.negative -> count.negative else -> slot.negative
@@ -10168,7 +10168,7 @@ sync_map_show: fn(entries: [String:String]) -> String {
     keys.sort()
     ^shown: [String]{}
     loop key in keys {
-        value: entries.get(key) ?? next
+        value: entries.get(key) ?? skip
         shown.push("{sync_escape(key)}={sync_escape(value)}")
     }
     "SyncMap({shown.join(",")})"
@@ -10229,7 +10229,7 @@ sync_counter_entries: fn(value: String) -> [String:SyncCount]? {
     // The checked total of positive minus negative counts must stay an Int.
     ^total: 0
     loop replica in counts.keys() {
-        count: counts.get(replica) ?? next
+        count: counts.get(replica) ?? skip
         if total > 0 && count.positive > SYNC_MAX_INT - total -> return None
         total += count.positive
         if total < 0 && count.negative > SYNC_MAX_INT + total + 1 -> return None
@@ -10244,7 +10244,7 @@ sync_counter_show: fn(counts: [String:SyncCount]) -> String {
     replicas.sort()
     ^shown: [String]{}
     loop replica in replicas {
-        count: counts.get(replica) ?? next
+        count: counts.get(replica) ?? skip
         shown.push("{sync_escape(replica)}=+{count.positive}/-{count.negative}")
     }
     "PNCounter({shown.join(",")})"

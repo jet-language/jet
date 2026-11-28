@@ -300,11 +300,11 @@ jet_cli_debug_eval_params: fn(text: String, binders: [NativeEvalBinder]) -> [Nat
         if name == "self" -> return None
         ^held: NativeEvalBinder?{None}
         loop binder in binders {
-            if binder.name != name -> next
+            if binder.name != name -> skip
             if held != None || !binder.live -> return None
             held = Val(binder)
         }
-        found: held ?? next
+        found: held ?? skip
         ty: parse_type_text(found.type_name) ?? return None
         if type_name(ty) != found.type_name || !sema_ownership_type_is_copy(ty) -> return None
         params.push(found)
@@ -360,7 +360,7 @@ jet_cli_debug_eval_alone: fn(text: String, params: [NativeEvalBinder], declared:
         slot: declared.index.get(wanted[asked]) ?? -2
         asked += 1
         if slot == -1 -> return None
-        if slot < 0 || kept.has_key(slot) -> next
+        if slot < 0 || kept.has_key(slot) -> skip
         owner: declared.owners[slot]
         item: declared.files[owner][declared.rows[slot]]
         if !item.function || item.name == "run" || declared.valued.has_key(item.name) -> return None
@@ -392,7 +392,7 @@ jet_cli_debug_eval_alone: fn(text: String, params: [NativeEvalBinder], declared:
         // A row the carrier and a `use` block both keep is cut once.
         ^last: -1
         loop at in picked[file] {
-            if at == last -> next
+            if at == last -> skip
             last = at
             // An item's code runs to the next item's first line.
             parts.push("\n".repeat(items[at].line - line))
@@ -447,11 +447,11 @@ jet_cli_debug_eval_declared: fn(sources: ^^[String]) -> JetCLIDebugEvalDeclared 
         imports.push([Int]{})
         loop (at, item) in items {
             if item.imports -> imports[file].push(at)
-            if item.name == "" -> next
+            if item.name == "" -> skip
             if index.get(item.name) == .Val(slot) {
                 if slot < 0 || owners[slot] != file -> index[item.name] = -1
                 if slot >= 0 && owners[slot] == file -> rows[slot] = at
-                next
+                skip
             }
             index[item.name] = owners.len()
             owners.push(file)
@@ -475,7 +475,7 @@ jet_cli_debug_eval_valued: fn(sources: [String], declared: [String:Int]) -> [Str
     ^valued: [String:Bool]{}
     loop source in sources {
         loop line in source.split("\n") {
-            if line.trim().starts_with(COMMENT_PREFIX) -> next
+            if line.trim().starts_with(COMMENT_PREFIX) -> skip
             bytes: line.bytes()
             ^quoted: false
             ^nested: 0
@@ -487,7 +487,7 @@ jet_cli_debug_eval_valued: fn(sources: [String], declared: [String:Int]) -> [Str
                     if byte == 34 -> quoted = false
                     if byte == 123 && !doubled -> nested = 1
                     at += if byte == 92 || doubled -> 2 else -> 1
-                    next
+                    skip
                 }
                 if byte == 34 -> quoted = true
                 if quoted && byte == 123 -> nested += 1
@@ -496,14 +496,14 @@ jet_cli_debug_eval_valued: fn(sources: [String], declared: [String:Int]) -> [Str
                 loop at < bytes.len() && native_eval_name_byte(bytes[at]) -> at += 1
                 if at == start {
                     at += 1
-                    next
+                    skip
                 }
-                if bytes[start] >= 48 && bytes[start] <= 57 -> next
-                if start > 0 && bytes[start - 1] == 46 -> next
+                if bytes[start] >= 48 && bytes[start] <= 57 -> skip
+                if start > 0 && bytes[start - 1] == 46 -> skip
                 ^after: at
                 loop after < bytes.len() && bytes[after] == 32 -> after += 1
-                if after < bytes.len() && (bytes[after] == 40 || bytes[after] == 58) -> next
-                name: String.from_bytes(bytes[start..<at]) ?? next
+                if after < bytes.len() && (bytes[after] == 40 || bytes[after] == 58) -> skip
+                name: String.from_bytes(bytes[start..<at]) ?? skip
                 if declared.has_key(name) -> valued[name] = true
             }
         }
@@ -544,7 +544,7 @@ jet_cli_debug_eval_sliced: fn(entry: String, color: Bool, options: BuildOptions,
         place: paths.pop() ?? break
         if cut.len() != at {
             others.push(JetDriverSourceDocument{path: place, source: piece})
-            next
+            skip
         }
         source = piece
         if at > 0 -> asked = place
@@ -610,7 +610,7 @@ jet_cli_debug_eval_stale: fn(snapshot: JetDriverAuthorizedSourceSnapshot, runnin
     ^declaring: [[Int]]{}
     loop (file, items) in files {
         loop (at, item) in items {
-            if item.name == "" -> next
+            if item.name == "" -> skip
             ^slot: slots.get(item.name) ?? -1
             if slot < 0 {
                 slot = declaring.len()
@@ -633,7 +633,7 @@ jet_cli_debug_eval_stale: fn(snapshot: JetDriverAuthorizedSourceSnapshot, runnin
         }
         reached: typed ?? [String]{name}
         loop more in reached {
-            if asked.has_key(more) -> next
+            if asked.has_key(more) -> skip
             asked[more] = true
             wanted.push(more)
         }
@@ -643,16 +643,16 @@ jet_cli_debug_eval_stale: fn(snapshot: JetDriverAuthorizedSourceSnapshot, runnin
     loop taken < wanted.len() {
         name: wanted[taken]
         taken += 1
-        slot: slots.get(name) ?? next
+        slot: slots.get(name) ?? skip
         loop item in declaring[slot] {
-            if seen.has_key(item) -> next
+            if seen.has_key(item) -> skip
             seen[item] = true
             file: owners[item]
             if edited[file] {
                 return Val(jet_cli_debug_eval_stale_refusal(name, digests[file].path, running))
             }
             loop more in jet_cli_debug_eval_item_names(jet_cli_debug_eval_item_code(sources[file], files[file], rows[item])) {
-                if asked.has_key(more) -> next
+                if asked.has_key(more) -> skip
                 asked[more] = true
                 wanted.push(more)
             }
@@ -695,7 +695,7 @@ jet_cli_debug_eval_members_of: fn(snapshot: ^^JetDriverAuthorizedSourceSnapshot)
     }
     loop files.len() > 0 {
         file: files.pop() ?? break
-        at: order.get(files.len()) ?? next
+        at: order.get(files.len()) ?? skip
         sources[at] = file.source.move()
         paths[at] = file.path.move()
     }
@@ -707,7 +707,7 @@ jet_cli_debug_eval_members_of: fn(snapshot: ^^JetDriverAuthorizedSourceSnapshot)
 jet_cli_debug_eval_host: fn(paths: [String], path: String) -> Int? Never! {
     ^host: -1
     loop (at, file) in paths {
-        if !debug_eval_path_same(file, path) -> next
+        if !debug_eval_path_same(file, path) -> skip
         if host >= 0 -> return None
         host = at
     }
@@ -736,11 +736,11 @@ jet_cli_debug_eval_members: fn(files: [JetDriverAuthorizedSourceFile], entry_pat
     if !manifest || alone -> return rows
     folder: jet_cli_relative_parent(files[entry].relative_path)
     loop (row, file) in files {
-        if row == entry || !file.relative_path.ends_with(".jet") -> next
+        if row == entry || !file.relative_path.ends_with(".jet") -> skip
         name: jet_cli_file_name(file.relative_path)
-        if jet_cli_relative_parent(file.relative_path) != folder || name == "pkg.jet" -> next
+        if jet_cli_relative_parent(file.relative_path) != folder || name == "pkg.jet" -> skip
         configures: jet_driver_is_project_configuration(file.relative_path)
-        if configures || jet_driver_declares_workspace(file.source) -> next
+        if configures || jet_driver_declares_workspace(file.source) -> skip
         rows.push(row)
     }
     rows
@@ -781,13 +781,13 @@ jet_cli_debug_eval_items: fn(source: String) -> [JetCLIDebugEvalItem] Never! {
         }
         end: at
         at += 1
-        if end == line -> next
+        if end == line -> skip
         first: bytes[line]
         // Whitespace, then `}`, `)` and `]`.
-        if first == 32 || first == 9 || first == 13 -> next
+        if first == 32 || first == 9 || first == 13 -> skip
         if first == 125 || first == 41 || first == 93 {
             above = -1
-            next
+            skip
         }
         // A `//` comment, or an attribute that opens no block.
         if first == 47 || (first == 35 && !opens) {
@@ -795,7 +795,7 @@ jet_cli_debug_eval_items: fn(source: String) -> [JetCLIDebugEvalItem] Never! {
                 above = line
                 above_line = number
             }
-            next
+            skip
         }
         start: if above >= 0 -> above else -> line
         start_line: if above >= 0 -> above_line else -> number
@@ -834,7 +834,7 @@ jet_cli_debug_eval_item_code: fn(source: String, items: [JetCLIDebugEvalItem], a
 jet_cli_debug_eval_item_names: fn(code: String) -> [String] Never! {
     ^names: [String]{}
     loop line in code.split("\n") {
-        if line.trim().starts_with(COMMENT_PREFIX) -> next
+        if line.trim().starts_with(COMMENT_PREFIX) -> skip
         loop name in native_eval_names(line) {
             if !names.contains(name) -> names.push(name)
         }
@@ -1487,7 +1487,7 @@ jet_cli_debug_eval_held_append: fn(held: ^JetCLIDebugEvalHeld, running: [String:
             }
             loop slot in order {
                 item: items.declared.files[file][items.declared.rows[slot]]
-                if items.appended.has_key(item.name) -> next
+                if items.appended.has_key(item.name) -> skip
                 names.push(item.name)
                 codes.push(jet_cli_debug_eval_item_code(items.declared.sources[file], items.declared.files[file], items.declared.rows[slot]))
             }
@@ -1777,7 +1777,7 @@ jet_cli_debug_eval_held_change: fn(stamp: JetCLIDebugEvalHeldStamp) -[FS]> Strin
     loop (file, source) in stamp.sources {
         if stamp.keys.get(file) == .Val(key) {
             if debug_eval_files.stat(file) == .Ok(found) {
-                if jet_cli_identity_key("file", found) == key -> next
+                if jet_cli_identity_key("file", found) == key -> skip
             }
         }
         now: debug_eval_files.read(file) ?? return Val(file)
@@ -1801,8 +1801,8 @@ priv jet_cli_debug_eval_stamp_pair: fn(snapshot: JetDriverAuthorizedSourceSnapsh
         loop file in root.files {
             sources_a["{file.path}"] = file.source
             sources_b["{file.path}"] = file.source
-            found: debug_eval_files.stat(file.path) ?? next
-            written: found.modified.to_unix_ns() ?? next
+            found: debug_eval_files.stat(file.path) ?? skip
+            written: found.modified.to_unix_ns() ?? skip
             if written < since - JET_CLI_DEBUG_EVAL_RACY_NS && jet_cli_identity_key("file", found) == file.identity {
                 keys_a["{file.path}"] = file.identity
                 keys_b["{file.path}"] = file.identity
@@ -1825,8 +1825,8 @@ jet_cli_debug_eval_stamp: fn(snapshot: JetDriverAuthorizedSourceSnapshot, since:
     loop root in snapshot.roots {
         loop file in root.files {
             sources["{file.path}"] = file.source
-            found: debug_eval_files.stat(file.path) ?? next
-            written: found.modified.to_unix_ns() ?? next
+            found: debug_eval_files.stat(file.path) ?? skip
+            written: found.modified.to_unix_ns() ?? skip
             if written < since - JET_CLI_DEBUG_EVAL_RACY_NS && jet_cli_identity_key("file", found) == file.identity {
                 keys["{file.path}"] = file.identity
             }

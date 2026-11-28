@@ -213,7 +213,7 @@ parse_admit_args: fn(args: [String]) -> AdmitOptions Never! {
             index += 1
             if index >= args.len() {
                 options.errors.push("{flag} needs a value")
-                next
+                skip
             }
             value: args[index]
             if {
@@ -314,13 +314,13 @@ parse_dispositions: fn(text: String, suites: [String]) -> Dispositions Never! {
     ^out: Dispositions{rows: [Disposition]{}, errors: [String]{}}
     lines: text.split("\n").to_list()
     loop (index, line) in lines {
-        if line.trim() == "" || line.starts_with("#") -> next
+        if line.trim() == "" || line.starts_with("#") -> skip
         cells: line.split("\t").to_list()
         why: if cells.len() > 4 -> cells[4..<cells.len()].join("\t").trim().copy() else -> ""
         if cells.len() < 5 || (!suites.contains(cells[0]) && cells[0] != SPEED_ROW) || cells[1] == "" || cells[2] == "" || !is_card(cells[3]) || why == "" {
             shown: json.dumps(Dyn.Text(line.copy())) ?? line.copy()
             out.errors.push("dispositions line {index + 1}: want suite<TAB>case<TAB>tier|*<TAB>#card<TAB>reason, got {shown}")
-            next
+            skip
         }
         out.rows.push(Disposition{suite: cells[0].copy(), id: cells[1].copy(), tier: cells[2].copy(), card: cells[3].copy(), reason: why})
     }
@@ -333,7 +333,7 @@ parse_dispositions: fn(text: String, suites: [String]) -> Dispositions Never! {
 native_suites_of: fn(text: String) -> [String] Never! {
     loop line in text.split("\n").to_list() {
         decl: line.trim()
-        if !line.starts_with(NATIVE_SUITES_DECL) || !decl.ends_with("}}") -> next
+        if !line.starts_with(NATIVE_SUITES_DECL) || !decl.ends_with("}}") -> skip
         ^out: [String]{}
         loop part in decl.slice(NATIVE_SUITES_DECL.len()..<decl.len() - 1).split(",").to_list() {
             quoted: part.trim()
@@ -518,7 +518,7 @@ compare_suites: fn(before_rows: [SuiteRow], after_rows: [SuiteRow], retry: [Suit
             if found == .Val(at) && !passes(was.status) && passes(now_status) {
                 out.gained.push(GainedRow{id: after_rows[at].id.copy(), tier: after_rows[at].tier.copy(), status: now_status.copy(), was: was.status.copy()})
             }
-            next
+            skip
         }
         if again.at.get(key) == .Val(at) && passes(retry[at].status) {
             // copy: the release's row stands for the candidate's first run, which may be missing.
@@ -526,7 +526,7 @@ compare_suites: fn(before_rows: [SuiteRow], after_rows: [SuiteRow], retry: [Suit
             first.status = now_status.copy()
             first.detail = if found == .Val(index) -> after_rows[index].detail.copy() else -> ""
             out.flaky.push(flaky_of(first, retry[at], dispositions))
-            next
+            skip
         }
         ^lost: LostRow{suite: was.suite.copy(), id: was.id.copy(), tier: was.tier.copy(), was: was.status.copy(), now: now_status.copy(), detail: if found == .Val(at) -> after_rows[at].detail.copy() else -> "", disposed: false, disposition: Disposition{suite: "", id: "", tier: "", card: "", reason: ""}}
         if disposition_for(dispositions, was.suite, was.id, was.tier) == .Val(entry) {
@@ -553,19 +553,19 @@ compare_suites: fn(before_rows: [SuiteRow], after_rows: [SuiteRow], retry: [Suit
     }
     loop row in out.flaky -> tracked[row_key(row.suite, row.id, row.tier)] = true
     loop item in after_rows {
-        if !is_untracked(item.status) -> next
+        if !is_untracked(item.status) -> skip
         key: row_key(item.suite, item.id, item.tier)
-        if tracked.has_key(key) -> next
+        if tracked.has_key(key) -> skip
         if item.status == "TIMEOUT" && again.at.get(key) == .Val(at) && !is_untracked(retry[at].status) {
             out.flaky.push(flaky_of(item, retry[at], dispositions))
             tracked[key.copy()] = true
-            next
+            skip
         }
         if before.at.get(key) == .Val(at) && before_rows[at].status == item.status {
             if disposition_for(dispositions, item.suite, item.id, item.tier) == .Val(entry) {
                 out.carded.push(LostRow{suite: item.suite.copy(), id: item.id.copy(), tier: item.tier.copy(), was: before_rows[at].status.copy(), now: item.status.copy(), detail: item.detail.copy(), disposed: true, disposition: entry})
                 tracked[key.copy()] = true
-                next
+                skip
             }
         }
         out.untracked.push(item.copy())
@@ -583,9 +583,9 @@ jetpack_keys: fn(text: String) -> [String] Never! {
         // `total errors: 0`.
         if line.starts_with("errors per file:") || line.starts_with("total errors:") -> break
         fields: line.split(": ").to_list()
-        if fields.len() < 2 -> next
+        if fields.len() < 2 -> skip
         key: "{fields[0].partition(":").head}\t{fields[1]}"
-        if seen.has_key(key) -> next
+        if seen.has_key(key) -> skip
         seen[key.copy()] = true
         keys.push(key)
     }
@@ -661,7 +661,7 @@ pack_field: fn(body: String, name: String) -> String Never! {
     loop line in body.split("\n").to_list() {
         loop item in line.split(",").to_list() {
             entry: item.trim()
-            if !entry.starts_with("{name}:") -> next
+            if !entry.starts_with("{name}:") -> skip
             value: entry.slice(name.len() + 1..<entry.len()).trim()
             return value.removeprefix("\"").removesuffix("\"").copy()
         }
@@ -675,7 +675,7 @@ pinned_assets: fn(text: String, table: String) -> [PinnedAsset] Never! {
     if !text.contains("{table}:") -> return rows
     body_text: text.partition("{table}:").tail.partition("}} }}").head
     loop piece in body_text.split("{{").to_list() {
-        if !piece.contains("}}") -> next
+        if !piece.contains("}}") -> skip
         body: piece.partition("}}").head
         row: PinnedAsset{platform: pack_field(body, "platform"), arch: pack_field(body, "arch"), file: pack_field(body, "file"), sha256: pack_field(body, "sha256"), size: Int.parse(pack_field(body, "size")) ?? 0}
         if row.file != "" -> rows.push(row)
@@ -1468,15 +1468,15 @@ suite_rows: fn(ctx: Ctx, batch: SuiteBatch, results: [Finished]) -[FS]> SuiteRun
         // The kit refuses an empty selection (a --filter or a shard that
         // matches nothing): zero rows.
         if !files.exists(file) && result.rc == 2 && (read_text(log) ?? "").contains("no matching corpus entries") {
-            next
+            skip
         }
         text: read_text(file) ?? {
             errors.push("{label} rc={result.rc}{if result.timed_out -> " (timed out)" else -> ""} wrote no results: {tail_of(log, 3)}")
-            next
+            skip
         }
         tree: json.parse(text) ?? {
             errors.push("{label}: {file} is not JSON: {err}")
-            next
+            skip
         }
         rows.extend(rows_of(array_field(tree, "results")))
     }
@@ -1582,7 +1582,7 @@ has_prefix: fn(path: String, prefixes: [String]) -> Bool Never! {
 rerun_ids: fn(rows: [SuiteRow], paths: [String]) -> [String] Never! {
     ^out: [String]{}
     loop item in rows {
-        if out.contains(item.id) -> next
+        if out.contains(item.id) -> skip
         dir: files.dirname(item.id)
         loop path in paths {
             if path == item.id || path.starts_with("{dir}/") {
@@ -1655,7 +1655,7 @@ reuse_plan: fn(ctx: Ctx) -[Env, Exec, FS, Time.Wait]> ReusePlan Never! {
     }
     loop line in changed.out.split("\n").to_list() {
         cells: line.split("\t").to_list()
-        if cells.len() != 2 -> next
+        if cells.len() != 2 -> skip
         status: cells[0]
         changed_path: cells[1]
         if {
@@ -1714,7 +1714,7 @@ ledger_changes: fn(before: String, after: String) -> [String:Bool] Never! {
     loop raw in "{before}\n{after}".split("\n").to_list() {
         line: raw.trim()
         fields: line.split("\t").to_list()
-        if line.starts_with("#") || fields.len() != 3 -> next
+        if line.starts_with("#") || fields.len() != 3 -> skip
         if old.has_key(fields[0]) != new.has_key(fields[0]) -> out[fields[0].copy()] = true
     }
     out
@@ -1731,7 +1731,7 @@ carried_stale: fn(rows: [SuiteRow], paths: [String], sources: [String:String], l
     if paths.len() == 0 -> return stale
     index: change_index(rows, paths)
     loop item in rows {
-        if stale.has_key(item.id) -> next
+        if stale.has_key(item.id) -> skip
         if ledger_owns(ledger, item.id) || change_reason(item.id, sources.get(item.id) ?? "", index) != "" {
             stale[item.id.copy()] = true
         }
@@ -1782,7 +1782,7 @@ ledger_ids: fn(text: String) -> [String:Bool] Never! {
     ^out: [String:Bool]{}
     loop raw in text.split("\n").to_list() {
         line: raw.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         fields: line.split("\t").to_list()
         if fields.len() == 3 -> out[fields[0].copy()] = true
     }
@@ -1853,7 +1853,7 @@ change_index: fn(rows: [SuiteRow], paths: [String]) -> ChangeIndex Never! {
             if dirs.has_key(dir) -> held = true
             dir = files.dirname(dir)
         }
-        if held || ids.has_key(path) || !has_prefix(path, REUSE_ROWS) -> next
+        if held || ids.has_key(path) || !has_prefix(path, REUSE_ROWS) -> skip
         name: files.basename(path)
         if !names.contains(name) -> names.push(name.copy())
     }
@@ -1889,14 +1889,14 @@ release_picks: fn(rows: [SuiteRow], rule: ReleaseRule) -> [ReleasePick] Never! {
     ^out: [ReleasePick]{}
     ^picked: [String:Bool]{}
     loop item in rows {
-        if picked.has_key(item.id) || opt_in.has_key(item.id) -> next
+        if picked.has_key(item.id) || opt_in.has_key(item.id) -> skip
         reason: if {
             rule.every -> "every row"
             !passes(item.status) && item.status != "SKIP-HOST" -> "failing on s2"
             item.status == "UNEXPECTED-PASS" || ledger_owns(rule.known, item.id) -> "known-failing"
             else -> change_reason(item.id, rule.sources.get(item.id) ?? "", index)
         }
-        if reason == "" -> next
+        if reason == "" -> skip
         picked[item.id.copy()] = true
         out.push(ReleasePick{id: item.id.copy(), reason: reason})
     }
@@ -1908,7 +1908,7 @@ release_picks: fn(rows: [SuiteRow], rule: ReleaseRule) -> [ReleasePick] Never! {
 row_sources: fn(tree: String, rows: [SuiteRow]) -[FS]> [String:String] Never! {
     ^out: [String:String]{}
     loop item in rows {
-        if out.has_key(item.id) -> next
+        if out.has_key(item.id) -> skip
         sidecar: if {
             item.id.ends_with("/run.jet") -> "{item.id.removesuffix("/run.jet")}.case"
             item.id.ends_with(".jet") -> "{item.id.removesuffix(".jet")}.case"
@@ -2038,7 +2038,7 @@ reused_suites: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
         // copy: the rows a change reaches stay apart from the failures run again.
         ^ids: changed.copy()
         loop item in after {
-            if !is_untracked(item.status) || changed.contains(item.id) -> next
+            if !is_untracked(item.status) || changed.contains(item.id) -> skip
             // A failure no change reaches is run again: a pass now is a retry's.
             ctx.reused_failures.push(item.copy())
             if !ids.contains(item.id) {
@@ -2083,14 +2083,14 @@ judge_suites: fn(ctx: ^Ctx, kit: [String], release: [SuiteRun], candidate: [Suit
         compared: compare_suites(column, candidate[index].rows, [SuiteRow]{}, ctx.dispositions)
         judged.push(column.copy())
         firsts.push(compared.copy())
-        if release[index].error != "" || candidate[index].error != "" -> next
+        if release[index].error != "" || candidate[index].error != "" -> skip
         loop lost in compared.lost {
-            if seen.has_key(lost.id) -> next
+            if seen.has_key(lost.id) -> skip
             seen[lost.id.copy()] = true
             lines.push(lost.id.copy())
         }
         loop item in compared.untracked {
-            if item.status != "TIMEOUT" || seen.has_key(item.id) -> next
+            if item.status != "TIMEOUT" || seen.has_key(item.id) -> skip
             seen[item.id.copy()] = true
             lines.push(item.id.copy())
         }
@@ -2107,7 +2107,7 @@ judge_suites: fn(ctx: ^Ctx, kit: [String], release: [SuiteRun], candidate: [Suit
             if release[index].error != "" -> parts.push("release: {release[index].error}")
             if candidate[index].error != "" -> parts.push("candidate: {candidate[index].error}")
             row(^ctx, "suite:{suite}", "BLOCKED", parts.join("; "))
-            next
+            skip
         }
         ^compared: firsts[index].copy()
         retried: suite_part(again, suite)
@@ -2197,7 +2197,7 @@ registries_verdict: fn(texts: [String], sha: String, dispositions: [Disposition]
         entries: array_field(receipt, "entries")
         loop entry in entries {
             one: text_field(entry, "status")
-            if one == "PASS" -> next
+            if one == "PASS" -> skip
             id: text_field(entry, "id")
             if disposition_for(dispositions, REGISTRY_SUITE, id, "-") != None -> carded += 1 else {
                 untracked.push("{id} {one}")
@@ -2290,7 +2290,7 @@ speed_detail: fn(text: String) -> {verdict: String, detail: String} Never! {
     loop line in text.split("\n").to_list() {
         if line.starts_with("speed gate: ") {
             verdict = line.slice(12..<line.len()).trim().copy()
-            next
+            skip
         }
         ^words: [String]{}
         loop word in line.split(" ") {
@@ -2298,10 +2298,10 @@ speed_detail: fn(text: String) -> {verdict: String, detail: String} Never! {
         }
         if words.len() >= 2 && words[0] == "mode" && words[1] == "quantity" {
             in_gate = true
-            next
+            skip
         }
         if words.len() == 0 -> in_gate = false
-        if !in_gate || words.len() < 7 -> next
+        if !in_gate || words.len() < 7 -> skip
         if words[1] == "cpu" -> cpu.push("{words[0]} CPU {words[2]} -> {words[3]} s ({words[4]})")
         // A phase's quantity is two words (`phase KIND`), so its verdict is one further.
         status_at: if words[1] == "phase" -> 7 else -> 6
@@ -2330,7 +2330,7 @@ reused_flaky: fn(failures: [SuiteRow], rows: [SuiteRow], suite: String, disposit
     now: index_rows(rows)
     ^out: [LostRow]{}
     loop first in failures {
-        if first.suite != suite -> next
+        if first.suite != suite -> skip
         if now.at.get(row_key(first.suite, first.id, first.tier)) == .Val(at) && passes(rows[at].status) {
             out.push(flaky_of(first, rows[at], dispositions))
         }
@@ -2344,7 +2344,7 @@ reused_flaky: fn(failures: [SuiteRow], rows: [SuiteRow], suite: String, disposit
 unused_dispositions: fn(dispositions: [Disposition], suites: [SuiteResult]) -> [String] Never! {
     ^unused: [String]{}
     loop entry in dispositions {
-        if entry.suite == REGISTRY_SUITE || entry.suite == SPEED_ROW -> next
+        if entry.suite == REGISTRY_SUITE || entry.suite == SPEED_ROW -> skip
         ^used: false
         loop result in suites {
             loop lost in result.compared.lost {
@@ -2949,7 +2949,7 @@ rows_main: fn(args: [String], root: String) -[Exec, FS, IO, Time.Wait]> Int Neve
             }
             flags[arg.copy()] = args[index + 1].copy()
             index += 2
-            next
+            skip
         }
         if {
             arg.starts_with("-") -> problems.push("unknown option {arg}")
@@ -2985,7 +2985,7 @@ rows_main: fn(args: [String], root: String) -[Exec, FS, IO, Time.Wait]> Int Neve
         found: rows_of(array_field(json.parse(text) ?? Dyn.Null, "results"))
         if found.len() == 0 {
             problems.push("{path} holds no testkit result rows")
-            next
+            skip
         }
         rows.extend(found)
     }

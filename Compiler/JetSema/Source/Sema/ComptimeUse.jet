@@ -100,7 +100,7 @@ sema_comptime_use_check: fn(graph: ^^SemaRegistrationGraph, threads: CompilerThr
     ^weights: [Int]{}
     ^work: 0
     loop module_index in 0..<count {
-        if module_is_core(owned.modules[module_index].module_identity) -> next
+        if module_is_core(owned.modules[module_index].module_identity) -> skip
         bytes: owned.modules[module_index].source.count_bytes()
         rows.push(module_index)
         weights.push(bytes)
@@ -299,10 +299,10 @@ sema_comptime_use_scan_for: fn(graph: SemaRegistrationGraph, module_index: Int, 
     ^scan: SemaComptimeUseScan{tables: module_row.program.tables, import_locals: name_table_sized(16), comptime_spans: [Span?]{None}, comptime_callees: own_callees[module_index].copy(), source: [U8]{}, bound_mark: [Int]{0}, bound_gen: 1, wrap: None, pending: [SemaComptimeUseReference]{}, runtime_names: name_table_sized(16), diagnostics: [Diagnostic]{}}
     sema_comptime_use_bind_imports(module_row.program.imports, ^scan)
     loop import in module_row.imports {
-        target: sema_registration_module_index(graph, import.target_module_identity) ?? next
-        if target == module_index -> next
+        target: sema_registration_module_index(graph, import.target_module_identity) ?? skip
+        if target == module_index -> skip
         callees: own_callees[target]
-        if name_count(callees) <= 1 -> next
+        if name_count(callees) <= 1 -> skip
         if import.declaration.kind == {
             .Unqualified(_, _, items, _, _) -> {
                 loop item in items {
@@ -515,9 +515,9 @@ sema_comptime_use_flush: fn(scan: ^SemaComptimeUseScan) {
         pending: compiler_take_rows<SemaComptimeUseReference>(^scan.pending)
         gen: scan.bound_gen
         loop reference in pending {
-            if scan.bound_mark[reference.id] == gen -> next
+            if scan.bound_mark[reference.id] == gen -> skip
             ^_: name_intern(^scan.runtime_names, reference.name)
-            prefix: scan.comptime_spans[reference.id] ?? next
+            prefix: scan.comptime_spans[reference.id] ?? skip
             ^diagnostic: diagnostic_with_edit(sema_error("E0944", reference.span, "`{reference.name}` comes from a `#run use` import, but this code runs in the shipped program", "A `#run use` import exists only while building, so the shipped program does not contain its module", "Import it with plain `use`, or move this use into compile-time code: a `#run {{ … }}` block, a `#run fn`, or a value computed while building"), TextEdit{span: prefix, new_text: ""})
             if reference.wrap == .Val(value_span) {
                 if sema_comptime_use_wrap_edit(scan.source, value_span) == .Val(alternative) {
@@ -933,7 +933,7 @@ sema_comptime_use_record_targets: fn(graph: ^SemaRegistrationGraph) Never! {
                 break
             }
         }
-        if !has_comptime -> next
+        if !has_comptime -> skip
         ^plain: [U32:Bool]{}
         loop import in module_row.imports {
             if import.declaration.comptime_span == None {
@@ -941,8 +941,8 @@ sema_comptime_use_record_targets: fn(graph: ^SemaRegistrationGraph) Never! {
             }
         }
         loop import in module_row.imports {
-            prefix: import.declaration.comptime_span ?? next
-            if plain.has_key(import.target_module_identity.id) -> next
+            prefix: import.declaration.comptime_span ?? skip
+            if plain.has_key(import.target_module_identity.id) -> skip
             targets[sema_comptime_use_slot(module_row.module_identity, import.target_module_identity)] = prefix
         }
     }
@@ -966,11 +966,11 @@ sema_comptime_use_build_only: fn(graph: SemaRegistrationGraph, runtime_names: [N
     ^edges: (loop _ in 0..<count -> [Int]{})
     loop module_index in 0..<count {
         loop import in graph.modules[module_index].imports {
-            target: sema_registration_module_index(graph, import.target_module_identity) ?? next
-            if target == module_index -> next
+            target: sema_registration_module_index(graph, import.target_module_identity) ?? skip
+            if target == module_index -> skip
             imported[target] = true
             if scanned[module_index] && !import.declaration.is_pub && !import.declaration.is_package_pub && !sema_comptime_use_import_runtime(import.declaration, runtime_names[module_index]) {
-                next
+                skip
             }
             edges[module_index].push(target)
             loop binding in import.bindings {

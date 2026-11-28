@@ -230,7 +230,7 @@ parse_request: fn(args: [String]) -> Request Failure! {
         at += 1
         if !arg.starts_with("--") {
             words.push(arg.copy())
-            next
+            skip
         }
         ^name: arg.removeprefix("--")
         ^value: ""
@@ -242,7 +242,7 @@ parse_request: fn(args: [String]) -> Request Failure! {
         }
         if BOOLEAN_FLAGS.contains(name) {
             flags[name.copy()] = "true"
-            next
+            skip
         }
         if !VALUE_FLAGS.contains(name) || words.len() == 0 {
             shown: if words.len() == 0 -> "tower" else -> "tower {words.join(" ")}"
@@ -263,10 +263,10 @@ resolve: fn(cwd: String, path: String) -> String Never! {
     joined: if path.starts_with("/") -> path.copy() else -> "{cwd}/{path}"
     ^kept: [String]{}
     loop part in joined.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             if kept.len() > 0 -> ^_: kept.pop()
-            next
+            skip
         }
         kept.push(part.copy())
     }
@@ -290,7 +290,7 @@ linked_worktree: fn(path: String) -[FS]> {root: String, main: String}? {
             if !files.is_file(git) -> return None
             text: files.read(git) ?? return None
             loop line in text.split("\n") {
-                if !line.starts_with("gitdir:") -> next
+                if !line.starts_with("gitdir:") -> skip
                 link: resolve(dir, line.removeprefix("gitdir:").trim())
                 parts: link.split("/").to_list()
                 if parts.len() < 4 || parts[parts.len() - 3] != ".git" || parts[parts.len() - 2] != "worktrees" {
@@ -552,7 +552,7 @@ kept_cards: fn(rows: ^[CardRow], keep: ArchiveKeep) Never! {
     if keep == .Card(asked) -> ref = asked.copy()
     wanted: if ref == "" -> None else -> ref_number(ref)
     loop at in 0..<rows.len() {
-        if ref != "" && (rows[at].id == ref || (wanted != None && rows[at].num == wanted)) -> next
+        if ref != "" && (rows[at].id == ref || (wanted != None && rows[at].num == wanted)) -> skip
         rows[at].record = ""
     }
 }
@@ -561,7 +561,7 @@ kept_decisions: fn(rows: ^[DecisionRow], keep: ArchiveKeep) Never! {
     ^ref: ""
     if keep == .Decision(asked) -> ref = asked.copy()
     loop at in 0..<rows.len() {
-        if ref != "" && rows[at].id == ref -> next
+        if ref != "" && rows[at].id == ref -> skip
         rows[at].record = ""
     }
 }
@@ -716,7 +716,7 @@ migrated_losses: fn(losses: Dyn) -> Dyn Never! {
     loop item in items(losses) {
         if !(item == .Object(_)) {
             shaped.push(item)
-            next
+            skip
         }
         ^out: item.copy()
         if has(out, "whyUnavoidable") {
@@ -821,7 +821,7 @@ cards_by_milestone: fn(cards: [CardRow], archived: [CardRow]) -> [String:[Linked
 
 link_cards: fn(index: ^[String:[Linked]], cards: [CardRow]) Never! {
     loop card in cards {
-        if card.milestone == "" -> next
+        if card.milestone == "" -> skip
         ^linked: index.get(card.milestone) ?? [Linked]{}
         ^at: 0
         loop at < linked.len() && linked[at].id != card.id -> at += 1
@@ -914,13 +914,13 @@ lane_of: fn(card: Dyn, live: Live) -> Dyn Never! {
     loop blocker in items(field(card, "blockedBy")) {
         ref: if blocker == .Text(value) -> value.copy() else -> (json.to_string(blocker) ?? "")
         if find_by_ref(live.cards, ref) == .Val(at) {
-            if live.cards[at].phase == "done" -> next
+            if live.cards[at].phase == "done" -> skip
             blockers.push(blocker.copy())
             labels.push("#{live.cards[at].num_text}")
-            next
+            skip
         }
         loop decision in live.decisions {
-            if decision.draft || decision.id != ref -> next
+            if decision.draft || decision.id != ref -> skip
             if decision.status != "ratified" {
                 blockers.push(blocker.copy())
                 labels.push(ref.copy())
@@ -973,14 +973,14 @@ project_card: fn(live: Live, at: Int, hidden: [String]) -> Dyn Failure! {
     ^linked: [Dyn]{}
     ^open: [Dyn]{}
     loop decision in live.decisions {
-        if decision.draft || decision.card_id != id -> next
+        if decision.draft || decision.card_id != id -> skip
         linked.push(live_decision(decision, live) ?? return Err(err))
         if decision.status != "ratified" -> open.push(Dyn.Text(decision.id.copy()))
     }
     ^questions: [Dyn]{}
     ^open_questions: 0
     loop question in live.questions {
-        if hidden.contains(question.decision_id) || question.card_id != id -> next
+        if hidden.contains(question.decision_id) || question.card_id != id -> skip
         questions.push(record_tree(question.record) ?? return Err(err))
         if question.kind != "message" && question.status == "open" -> open_questions += 1
     }
@@ -1068,9 +1068,9 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
         }
         ^shown: [String]{}
         loop decision in live.decisions {
-            if !drafts && decision.draft -> next
-            if open_only && decision.status == "ratified" -> next
-            if by_card && (card_id == "" || decision.card_id != card_id) -> next
+            if !drafts && decision.draft -> skip
+            if open_only && decision.status == "ratified" -> skip
+            if by_card && (card_id == "" || decision.card_id != card_id) -> skip
             shown.push(pretty(live_decision(decision, live) ?? return Err(err)) ?? return Err(err))
         }
         return Ok(pretty_list(shown))
@@ -1084,10 +1084,10 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
             linked: index.get(text(field(milestone, "id"))) ?? [Linked]{}
             synced: sync_milestone(milestone, linked)
             if !request.flags.has_key("retired") && is_text(field(synced, "status"), "retired") {
-                next
+                skip
             }
             if request.flags.get("epoch") == .Val(epoch) {
-                if !is_text(field(synced, "epochId"), epoch) -> next
+                if !is_text(field(synced, "epochId"), epoch) -> skip
             }
             list.push(with(synced, "progress", milestone_progress(synced, linked)))
         }
@@ -1165,13 +1165,13 @@ docs_findings: fn(place: Place, docs: String) -[FS]> [Dyn] Failure! {
     ^card_order: cards.order.copy()
     card_order.sort_by(fn(left: String, right: String) { numeric_order(left, right) })
     loop ref in card_order {
-        slot: cards.slots.get(ref) ?? next
+        slot: cards.slots.get(ref) ?? skip
         found.push(finding("spec-card-ref-missing", ref, "{cards.locations[slot].join(", ")} cites {ref}, but Tower has no card record"))
     }
     ^decision_order: decisions.order.copy()
     decision_order.sort_by(fn(left: String, right: String) { unicode.collate(left, right) })
     loop id in decision_order {
-        slot: decisions.slots.get(id) ?? next
+        slot: decisions.slots.get(id) ?? skip
         found.push(finding("spec-decision-ref-missing", id, "{decisions.locations[slot].join(", ")} cites {id}, but Tower has no decision record"))
     }
     Ok(found)
@@ -1204,7 +1204,7 @@ spec_files: fn(dir: String, out: ^[String]) -[FS]> Failure! {
     ^listed: files.list_dir(dir) ?? return Err(fail("E_IO", "cannot list {dir}: {err}"))
     listed.sort_by(fn(left: DirEntry, right: DirEntry) { unicode.collate(left.name, right.name) })
     loop entry in listed {
-        if entry.name.starts_with(".") -> next
+        if entry.name.starts_with(".") -> skip
         path: "{dir}/{entry.name}"
         if entry.is_dir && !files.is_symlink(path) -> spec_files(path, out) ?? return Err(err) else {
             folded: entry.name.lower()
@@ -1231,7 +1231,7 @@ decision_ids: fn(bytes: [U8]) -> [String] Never! {
     loop at + 2 < bytes.len() {
         if bytes[at] != (U8{68}) || bytes[at + 1] != (U8{45}) || (at > 0 && ascii_word(bytes[at - 1])) {
             at += 1
-            next
+            skip
         }
         ^end: -1
         ^cursor: at + 1
@@ -1242,7 +1242,7 @@ decision_ids: fn(bytes: [U8]) -> [String] Never! {
         }
         if end < 0 {
             at += 1
-            next
+            skip
         }
         found.push(String.from_bytes_lossy(bytes[at..<end]))
         at = end
@@ -1260,13 +1260,13 @@ card_refs: fn(bytes: [U8]) -> [String] Never! {
         if bytes[at] == (U8{96}) -> ticks += 1
         if bytes[at] != (U8{35}) {
             at += 1
-            next
+            skip
         }
         ^end: at + 1
         loop end < bytes.len() && bytes[end] >= (U8{48}) && bytes[end] <= (U8{57}) -> end += 1
         if end == at + 1 || (end < bytes.len() && ascii_word(bytes[end])) {
             at += 1
-            next
+            skip
         }
         if ticks % 2 == 0 -> found.push(String.from_bytes_lossy(bytes[at..<end]))
         at = end
@@ -1281,7 +1281,7 @@ card_context: fn(bytes: [U8]) -> Bool Never! {
     loop at < bytes.len() {
         if !ascii_word(bytes[at]) {
             at += 1
-            next
+            skip
         }
         start: at
         loop at < bytes.len() && ascii_word(bytes[at]) -> at += 1

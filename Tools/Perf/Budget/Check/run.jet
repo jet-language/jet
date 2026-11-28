@@ -204,7 +204,7 @@ read_events: fn(text: String) -> [Dyn] Never! {
     loop raw in text.split("\n") {
         trimmed: js_trim(raw)
         line: if trimmed.ends_with(",") -> String.from_bytes_lossy(trimmed.bytes()[0..<trimmed.bytes().len() - 1]) else -> trimmed
-        if line == "" || line == "[" || line == "]" -> next
+        if line == "" || line == "[" || line == "]" -> skip
         if json.parse(line) == .Ok(event) -> events.push(event)
     }
     events
@@ -276,7 +276,7 @@ collect: fn(events: [Dyn]) -> Trace Never! {
                 )
                 stacks[at].push(spans.len() - 1)
             } else {
-                if stacks[at].len() == 0 -> next
+                if stacks[at].len() == 0 -> skip
                 index: stacks[at][stacks[at].len() - 1]
                 ^_: stacks[at].pop()
                 spans[index].end = ts ?? math.NAN
@@ -285,10 +285,10 @@ collect: fn(events: [Dyn]) -> Trace Never! {
             }
         } else if phase == "C" {
             name_value: field(event, "name")
-            if (text_of(name_value) ?? "") == "memory" && text_of(name_value) != None -> next
+            if (text_of(name_value) ?? "") == "memory" && text_of(name_value) != None -> skip
             args: field(event, "args") ?? Dyn.Null
             counted: number_field(args, "value")
-            if counted == None -> next
+            if counted == None -> skip
             value: counted
             key: map_key(name_value, position)
             at: counter_index(counters, key)
@@ -340,7 +340,7 @@ measure_row: fn(kinds: [String], excluded: [String], spans: [Span], clock: Strin
     ^ns: ZERO
     ^count: 0
     loop index in 0..<spans.len() {
-        if !included[index] || any_in(spans[index].ancestors, included) -> next
+        if !included[index] || any_in(spans[index].ancestors, included) -> skip
         ns += span_ns(spans[index], clock, notes)
         count += 1
     }
@@ -349,7 +349,7 @@ measure_row: fn(kinds: [String], excluded: [String], spans: [Span], clock: Strin
         removed.push(span.kind_is_text && excluded.contains(span.kind) && any_in(span.ancestors, included))
     }
     loop index in 0..<spans.len() {
-        if !removed[index] || any_in(spans[index].ancestors, removed) -> next
+        if !removed[index] || any_in(spans[index].ancestors, removed) -> skip
         ns -= span_ns(spans[index], clock, notes)
     }
     Measure{ns: ns, count: count}
@@ -419,7 +419,7 @@ LabelEntry: struct {
 detail: fn(spans: [Span], kind: String, clock: String, notes: ^[String]) -> [LabelEntry] Never! {
     ^entries: [LabelEntry]{}
     loop span in spans {
-        if !span.kind_is_text || span.kind != kind -> next
+        if !span.kind_is_text || span.kind != kind -> skip
         same: span.label_is_text && span.label == span.kind
         label: if same -> "" else -> span.label
         sort: if same -> "" else -> span.label_sort
@@ -492,7 +492,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome Never! 
         if inner == .Array(items) -> rows = items
     }
     loop row in rows {
-        if truthy(field(row, "residual")) -> next
+        if truthy(field(row, "residual")) -> skip
         result: measure_row(texts(field(row, "spans")), texts(field(row, "exclude")), spans, clock, notes)
         accounted += result.ns
         measured.push(Measured{row: row, ns: result.ns, present: result.count > 0})
@@ -500,7 +500,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome Never! 
     // Residual: the top-level spans (and, on the wall clock, the gaps between
     // them up to the last event) less every measured row.
     loop row in rows {
-        if !truthy(field(row, "residual")) -> next
+        if !truthy(field(row, "residual")) -> skip
         ^total: ZERO
         if clock == "wall" -> total = trace.last_ts * THOUSAND else {
             loop span in spans {
@@ -570,7 +570,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome Never! 
     ^roots: [String]{}
     ^unowned: false
     loop at in 0..<measured.len() {
-        if cells[at][6] != "OVER" -> next
+        if cells[at][6] != "OVER" -> skip
         owners: texts(field(measured[at].row, "owners"))
         if owners.len() == 0 -> unowned = true
         roots.push("  {cells[at][0]} {cells[at][1]}: {if owners.len() > 0 -> owners.join(", ") else -> "no owner card"}")
@@ -662,7 +662,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome Never! 
         ^entries: detail(spans, item.kind, clock, notes)
         if entries.len() == 0 {
             census.push([String]{item.name, item.kind, "-", "-", "-", "not in trace"})
-            next
+            skip
         }
         if item.labeled {
             entries.sort_by(fn(left: LabelEntry, right: LabelEntry) { "{left.sort},[object Object]" <=> "{right.sort},[object Object]" })
@@ -852,7 +852,7 @@ gate_limits: fn(doc: String, path: String) -> GateLimits CheckError! {
         line: raw.trim()
         if !inside {
             inside = line == GATE_HEADER
-            next
+            skip
         }
         if !line.starts_with("|") -> break
         ^cells: [String]{}
@@ -860,7 +860,7 @@ gate_limits: fn(doc: String, path: String) -> GateLimits CheckError! {
         if cells.len() != 4 {
             return Err(gate_error("{path}: the limit table row `{line}` is not `| measure | limit |`"))
         }
-        if cells[2].replace("-", "").replace(":", "") == "" -> next
+        if cells[2].replace("-", "").replace(":", "") == "" -> skip
         limit: parse_limit(cells[1], cells[2]) ?? return Err(gate_error("{path}: `{cells[2]}` is not a size (B, KB, MB) or a time (ns, us, ms, s)"))
         if limit.time -> starts.push(limit) else -> sizes.push(limit)
     }
@@ -984,7 +984,7 @@ test_event: fn(kind: String, phase: String, ts: Int, proc_cpu_ns: Int) -> String
 // The cells of the report row starting `id`, split on runs of 2+ spaces.
 test_row: fn(out: [String], id: String) -> [String] Never! {
     loop line in out.join("\n").split("\n") {
-        if !line.starts_with("{id} ") -> next
+        if !line.starts_with("{id} ") -> skip
         ^cells: [String]{}
         loop cell in line.trim().split("  ") {
             if cell.trim() != "" -> cells.push(cell.trim())

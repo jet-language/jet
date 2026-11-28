@@ -185,7 +185,7 @@ provider_registry_dependency_objects: fn(root: String, objects: [RegistrySourceO
     ^references: [String]{}
     ^facts: [String:String]{}
     loop object in objects {
-        if object.name == root -> next
+        if object.name == root -> skip
         digest: "sha256-{object.sha256}"
         facts["dependency.object.{digest}"] = "sources/{object.file_name}"
         references.push(digest)
@@ -323,7 +323,7 @@ provider_registry_crlf_to_lf: fn(text: String) -> String Never! {
     raw: text.bytes()
     ^out: [U8]{}
     loop index in 0..<raw.len() {
-        if (Int{raw[index]}) == 13 && pkg_bytes_code(raw, index + 1) == 10 -> next
+        if (Int{raw[index]}) == 13 && pkg_bytes_code(raw, index + 1) == 10 -> skip
         out.push(raw[index])
     }
     pkg_bytes_text(out, 0, out.len())
@@ -756,7 +756,7 @@ RegistryTarPreflight: struct {
                 self.remaining -= count
                 index += count
                 if self.remaining == 0 -> self.finish_payload()
-                next
+                skip
             }
             need: PROVIDER_TAR_BLOCK - self.pending.len()
             available: chunk.len() - index
@@ -847,10 +847,10 @@ RegistryTarPreflight: struct {
 // The first `<len> GNU.sparse.realsize=<n>` or `GNU.sparse.size=<n>` record.
 provider_registry_pax_logical_size: fn(text: String) -> Int? Never! {
     loop line in provider_lines(text) {
-        record: line.split_once(" ") ?? next
-        field: record.after.split_once("=") ?? next
-        if field.before != "GNU.sparse.realsize" && field.before != "GNU.sparse.size" -> next
-        size: provider_registry_parse_u64(field.after) ?? next
+        record: line.split_once(" ") ?? skip
+        field: record.after.split_once("=") ?? skip
+        if field.before != "GNU.sparse.realsize" && field.before != "GNU.sparse.size" -> skip
+        size: provider_registry_parse_u64(field.after) ?? skip
         return Val(size)
     }
     None
@@ -953,13 +953,13 @@ provider_registry_tar_members: fn(stream: [U8]) -> [RegistryTarMember] RegistryE
             120 -> {
                 named: provider_registry_pax_path(payload.copy())
                 if named != None -> pending_name = named
-                next
+                skip
             }
             76 -> {
                 pending_name = Val(provider_registry_tar_text(payload.copy()))
-                next
+                skip
             }
-            103 | 75 -> next
+            103 | 75 -> skip
             else -> {}
         }
         name: pending_name ?? provider_registry_tar_header_name(header.copy())
@@ -1059,7 +1059,7 @@ provider_registry_extract_tar: fn(path: String, gzipped: Bool, destination: Stri
     loop member in members {
         entry: member.entry
         prepared: provider_registry_prepare_entry(entry.name, entry.kind, destination)
-        target: prepared ?? next
+        target: prepared ?? skip
         ^out: if files.create(target, if_exists: .Replace, mode: (member.mode) & 0o777) == {
             .Ok(writer) -> writer
             .Err(error) -> {

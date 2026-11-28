@@ -44,16 +44,16 @@ lsp_conformance_parse_inventory: fn(text: String, errors: ^[String]) -> [LSPConf
     }
     loop index in 1..<lines.len() {
         raw: lines[index].trim()
-        if raw == "" -> next
+        if raw == "" -> skip
         cols: raw.split("\t").to_list()
         if cols.len() != 5 {
             errors.push("line {index + 1}: expected 5 tab-separated columns, got {cols.len()}")
-            next
+            skip
         }
         method: cols[0].trim()
         if seen.has_key(method) {
             errors.push("line {index + 1}: duplicate method `{method}`")
-            next
+            skip
         }
         seen[method] = true
         rows.push(
@@ -84,9 +84,9 @@ lsp_conformance_witness_corpus: fn(root: String, case_path: String) -[FS.Read]> 
     ^combined: "{case_text}"
     loop line in case_text.lines() {
         split: line.partition("Messages/")
-        if split.sep == "" -> next
+        if split.sep == "" -> skip
         tail_words: split.tail.trim().split(" ").to_list()
-        if tail_words.len() == 0 -> next
+        if tail_words.len() == 0 -> skip
         msg_path: "{root}/{LSP_CONFORMANCE_CASES_DIR}/Messages/{tail_words[0].trim()}"
         if conf_files.read(msg_path) == .Ok(msg_text) -> combined = "{combined}\n{msg_text}"
     }
@@ -98,7 +98,7 @@ lsp_conformance_known_failing_set: fn(root: String) -[FS.Read]> [String:Bool] Ne
     text: conf_files.read("{root}/{LSP_CONFORMANCE_KNOWN_FAILING}") ?? return failing
     loop line in text.lines() {
         trimmed: line.trim()
-        if trimmed == "" || trimmed.starts_with("#") -> next
+        if trimmed == "" || trimmed.starts_with("#") -> skip
         cols: trimmed.split("\t").to_list()
         if cols.len() > 0 -> failing[cols[0].trim()] = true
     }
@@ -111,22 +111,22 @@ lsp_conformance_validate_rows: fn(root: String, rows: [LSPConformanceRow], check
         if row.status == "applicable" {
             if row.witness == "" || row.witness == "-" {
                 errors.push("line {row.line} (`{row.method}`): applicable row has no witness")
-                next
+                skip
             }
             if !row.witness.ends_with(".case") {
                 errors.push("line {row.line} (`{row.method}`): witness `{row.witness}` is not a .case file")
-                next
+                skip
             }
             if check_files {
                 rel_path: "{LSP_CONFORMANCE_CASES_DIR}/{row.witness}"
                 case_path: "{root}/{rel_path}"
                 if failing.has_key(rel_path) {
                     errors.push("line {row.line} (`{row.method}`): witness `{rel_path}` is in Tests/known-failing.tsv")
-                    next
+                    skip
                 }
                 corpus: lsp_conformance_witness_corpus(root, case_path) ?? {
                     errors.push("line {row.line} (`{row.method}`): witness `{rel_path}` does not exist")
-                    next
+                    skip
                 }
                 if !corpus.contains("content-length: jet self lsp") {
                     errors.push("line {row.line} (`{row.method}`): witness `{row.witness}` does not exercise real stdio transport (`jet self lsp`)")
@@ -161,19 +161,19 @@ lsp_conformance_implemented_methods: fn(source: String) -> [String] Never! {
         trimmed: line.trim()
         if trimmed.starts_with("lsp_handle_request:") || trimmed.starts_with("lsp_handle_notification:") {
             in_dispatch = true
-            next
+            skip
         }
         if trimmed == "}}" {
             in_dispatch = false
-            next
+            skip
         }
-        if !in_dispatch -> next
-        if !trimmed.starts_with("\"") -> next
+        if !in_dispatch -> skip
+        if !trimmed.starts_with("\"") -> skip
         rest: trimmed.removeprefix("\"")
         parts: rest.partition("\"")
-        if parts.sep == "" -> next
+        if parts.sep == "" -> skip
         method: parts.head
-        if method.starts_with("resources/") -> next
+        if method.starts_with("resources/") -> skip
         if !methods.contains(method) -> methods.push("{method}")
     }
     methods

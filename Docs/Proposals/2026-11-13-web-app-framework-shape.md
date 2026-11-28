@@ -1492,8 +1492,8 @@ Crew: struct {
     remind_due_today: fn(self) -[DB.Read, Net, Time]> TaskError! {
         today: time.today()
         loop t in self.tasks.query().filter(fn(t: Task) { due_on(t, today) }).collect() {
-            who: t.assignee ?? next
-            if !self.is_member(t.project, who) -> next
+            who: t.assignee ?? skip
+            if !self.is_member(t.project, who) -> skip
             app.notify(to: who, title: "Due today", body: t.title, open: TaskView{id: t.id})
         }
         Ok()

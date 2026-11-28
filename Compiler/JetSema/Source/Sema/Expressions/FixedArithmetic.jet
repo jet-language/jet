@@ -359,7 +359,7 @@ sema_expr_swizzle_const_int: fn(expr: Expr, check: SemaBodyCheck, depth: Int) ->
             graph: check.program.registration_graph
             module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return None
             loop row in graph.modules[module_index].constants {
-                if row.symbol.id != symbol.id -> next
+                if row.symbol.id != symbol.id -> skip
                 if row.declaration.mutable -> return None
                 if row.declaration.ct == .Val(inner) && inner == .Int(number) -> return Val(number)
                 return sema_expr_swizzle_const_int(row.declaration.value, check, depth - 1)
@@ -388,16 +388,16 @@ sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method:
         if arg.label != None || arg.spread {
             check.diagnostics.push(sema_error("E3110", arg.span, "swizzle slot indexes must be positional constant integers", "numeric swizzle takes plain constant `Int` slot numbers without labels or spreads", "write constant slot numbers such as `.swizzle(2, 1, 0)`"))
             valid = false
-            next
+            skip
         }
         checked_arg: sema_check_expression(arg.expr, Val(Type.Int), ^check) ?? {
             valid = false
-            next
+            skip
         }
         if checked_arg.ty != Type.Int {
             check.diagnostics.push(sema_error("E3110", arg.span, "swizzle slot index must be a constant `Int`, got `{type_name(checked_arg.ty)}`", "numeric swizzle indexes slots with compile-time `Int` constants", "pass a constant integer between `0` and `{slots.length - 1}`"))
             valid = false
-            next
+            skip
         }
         ^folded: sema_expr_swizzle_const_int(arg.expr, check, 16)
         if folded == None -> folded = sema_call_memory_compiletime_int(arg.expr, checked_arg, check)
@@ -405,12 +405,12 @@ sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method:
         idx: folded ?? {
             check.diagnostics.push(sema_error("E3110", arg.span, "swizzle slot index must be a compile-time constant integer", "numeric swizzle selects fixed slots while compiling, so every index must be known at compile time", "pass a constant integer between `0` and `{slots.length - 1}`"))
             valid = false
-            next
+            skip
         }
         if idx < 0 || idx >= slots.length {
             check.diagnostics.push(sema_error("E3110", arg.span, "swizzle index `{idx}` is out of range for `{slots.shown}`", "`{slots.shown}` has {slots.length} slots (`0` through `{slots.length - 1}`)", "use slot indexes between `0` and `{slots.length - 1}`"))
             valid = false
-            next
+            skip
         }
         indices.push(idx)
     }

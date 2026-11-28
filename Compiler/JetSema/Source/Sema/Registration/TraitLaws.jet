@@ -74,14 +74,14 @@ sema_trait_laws_add: fn(graph: ^SemaRegistrationGraph) Never! {
         loop item in row.program.items {
             if item == .Trait(definition) {
                 if definition.laws.len() == 0 || name_find(declared.names, definition.name) != None {
-                    next
+                    skip
                 }
                 if bytes.len() == 0 -> bytes = row.source.bytes()
                 ^_: name_intern(^declared.names, definition.name)
                 first: declared.law_rows.len()
                 loop law in definition.laws {
-                    if law.span.start < 0 || law.span.end > bytes.len() -> next
-                    source: String.from_bytes(bytes.slice(law.span.start, law.span.end)) ?? next
+                    if law.span.start < 0 || law.span.end > bytes.len() -> skip
+                    source: String.from_bytes(bytes.slice(law.span.start, law.span.end)) ?? skip
                     declared.law_rows.push(declared.laws.add(SemaTraitLaw{name: law.name ?? "", source: source}))
                 }
                 declared.group_rows.push(declared.groups.add(SemaTraitLawGroup{first: first, count: declared.law_rows.len() - first}))
@@ -90,7 +90,7 @@ sema_trait_laws_add: fn(graph: ^SemaRegistrationGraph) Never! {
     }
     loop module_index in 0..<graph.modules.len() {
         if graph.modules[module_index].package_identity != graph.package_identity || module_is_core(graph.modules[module_index].module_identity) {
-            next
+            skip
         }
         ^tests: [TestDef]{}
         ^faults: [String?]{}
@@ -104,7 +104,7 @@ sema_trait_laws_add: fn(graph: ^SemaRegistrationGraph) Never! {
                 tests.push(sema_trait_law_test(graph, module_index, written, law, offset, ^faults))
             }
         }
-        if tests.len() == 0 -> next
+        if tests.len() == 0 -> skip
         identity: module_text(graph.module_table, graph.modules[module_index].module_identity)
         loop (index, test) in tests {
             key: checked_test_artifact_key(identity, test)
@@ -142,9 +142,9 @@ sema_trait_law_impls: fn(items: [Item]) -> [SemaTraitLawImpl] Never! {
     loop item in items {
         if item == {
             .Impl(definition) -> {
-                trait_name: definition.trait_name ?? next
+                trait_name: definition.trait_name ?? skip
                 if definition.is_generated_serde || !sema_trait_law_written(definition.methods) {
-                    next
+                    skip
                 }
                 found.push(SemaTraitLawImpl{type_name: definition.type_name, trait_name: trait_name, at: definition.trait_span ?? definition.type_span, end: definition.span.end, markers: definition.markers, rhs: definition.operator_rhs})
             }
@@ -170,8 +170,8 @@ sema_trait_law_written: fn(methods: [Func]) -> Bool Never! {
 
 sema_trait_law_blocks: fn(type_name_value: String, blocks: [TraitImplBlock], found: ^[SemaTraitLawImpl]) Never! {
     loop block in blocks {
-        if block.compiler_generated -> next
-        span: block.span ?? next
+        if block.compiler_generated -> skip
+        span: block.span ?? skip
         found.push(SemaTraitLawImpl{type_name: type_name_value, trait_name: block.trait_name, at: block.trait_span, end: span.end, markers: block.markers, rhs: block.operator_rhs})
     }
 }
@@ -198,7 +198,7 @@ sema_trait_law_test: fn(graph: SemaRegistrationGraph, module_index: Int, written
     }
     loop parameter in test.params {
         ^seen: [Int]{}
-        reason: sema_property_param_ungeneratable(graph, module_index, parameter.ty, ^seen) ?? next
+        reason: sema_property_param_ungeneratable(graph, module_index, parameter.ty, ^seen) ?? skip
         return sema_trait_law_skipped(offset, "{name}, not checked: {reason}", ^faults)
     }
     test.name = Val(name)
@@ -209,12 +209,12 @@ sema_trait_law_test: fn(graph: SemaRegistrationGraph, module_index: Int, written
 // The reason `#Waive(law, "reason")` among `markers` gives for `law`.
 sema_trait_law_waiver: fn(markers: [Marker], law: String) -> String? Never! {
     loop marker in markers {
-        if marker.name != MARKER_WAIVE || marker.negated || marker.args.len() < 2 -> next
+        if marker.name != MARKER_WAIVE || marker.negated || marker.args.len() < 2 -> skip
         ^waived: false
         if marker.args[0] == .Expr(named) {
             if named == .Ident(name, _, _) -> waived = name == law
         }
-        if !waived -> next
+        if !waived -> skip
         ^reason: ""
         if marker.args[1] == .Expr(text) {
             if text == .Str(parts, _, _) {
@@ -318,7 +318,7 @@ sema_trait_law_self: fn(source: String, type_name_value: String) -> String Never
             if !before && !after {
                 loop byte in replacement -> out.push(byte)
                 index += 4
-                next
+                skip
             }
         }
         out.push(bytes[index])
@@ -355,7 +355,7 @@ sema_trait_law_name_byte: fn(byte: U8) -> Bool Never! {
         name: "Equatable.law{index} for Price"
         ^test: sema_trait_law_parse(index + 3, source) ?? {
             tests.push(sema_trait_law_stopped(index + 3, name, "the law `law{index}` of `Equatable` for `Price` does not reparse: {err.message} \"{{\\\n", ^faults))
-            next
+            skip
         }
         test.name = Val(name)
         faults.push(None)

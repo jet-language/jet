@@ -427,7 +427,7 @@ parse_counters: fn(output: String) -> [String:Float] Err! {
     ^counters: [String:Float]{}
     loop raw in output.split("\n") {
         line: raw.removesuffix("\r")
-        if !line.starts_with("JET_PHASE_COUNTERS") -> next
+        if !line.starts_with("JET_PHASE_COUNTERS") -> skip
         found: COUNTER_LINE.match(line) ?? return Err("Malformed counter line: {line}")
         parsed: json.parse(found.group(1) ?? "") ?? return Err(err.display_text())
         if parsed == .Object(entries) {
@@ -554,10 +554,10 @@ dominating: fn(metrics: [String:Growth], phase: String) -> String? Never! {
     ^best: String?{None}
     ^best_ratio: -math.INFINITY
     loop (key, metric) in metrics {
-        if !counter_key(key) || !JUDGED.contains(metric.verdict) -> next
+        if !counter_key(key) || !JUDGED.contains(metric.verdict) -> skip
         owner: metric_phase(key) ?? ""
         if owner != phase && !owner.starts_with("{phase}.") && !phase.starts_with("{owner}.") {
-            next
+            skip
         }
         ratio: metric.ratio ?? Float{0.0}
         if ratio > best_ratio {
@@ -590,7 +590,7 @@ judge: fn(series: Series) -> Judged Never! {
     }
     ^failures: [Failure]{}
     loop (key, metric) in metrics {
-        if !superlinear(metric) -> next
+        if !superlinear(metric) -> skip
         phase: metric_phase(key) ?? key.copy()
         ^counter: String?{None}
         ^counter_text: ""
@@ -641,7 +641,7 @@ check_floors: fn(point: Point, limits: Limits) -> {rows: [FloorRow], failures: [
         failures.push(floor_failure("end to end", "end to end {whole(total)} lines/s < floor {js(limits.total_lines_per_second)}"))
     }
     loop rule in limits.rows {
-        if rule.kinds.filter(fn(kind) { point.metrics.has_key("phase.{kind}") }).len() == 0 -> next
+        if rule.kinds.filter(fn(kind) { point.metrics.has_key("phase.{kind}") }).len() == 0 -> skip
         ^seconds: Float{0.0}
         loop kind in rule.kinds -> seconds += point.metrics.get("phase.{kind}") ?? Float{0.0}
         loop kind in rule.exclude -> seconds -= point.metrics.get("phase.{kind}") ?? Float{0.0}
@@ -663,7 +663,7 @@ project: fn(series: Series, judged: Judged) -> Projection? Never! {
     scale: Float{TARGET_LINES} / Float{top.code_lines}
     ^phases: [String:Projected]{}
     loop (key, value) in top.metrics {
-        if !key.starts_with("phase.") && key != "wall_seconds" -> next
+        if !key.starts_with("phase.") && key != "wall_seconds" -> skip
         fitted: judged.metrics.get(key)?.exponent ?? Float{1.0}
         b: if fitted > ONE -> fitted else -> ONE
         phases[key.copy()] = Projected{measured_s: value, at_lines: top.code_lines, exponent: b, projected_s: value * scale.pow(b)}
@@ -696,7 +696,7 @@ expand: fn(template: String, values: [{key: String, value: String}]) -> String E
         key: piece.partition("}}").head
         if !piece.contains("}}") || !PLACEHOLDER.is_match(key) {
             out = "{out}{{{piece}"
-            next
+            skip
         }
         missing: "Unknown command placeholder: {{{key}}}"
         rest: piece.removeprefix("{key}}}")
@@ -794,8 +794,8 @@ phase_table: fn(path: String, spawn_unix_ms: Int) -> PhaseTable Never! {
     text: files.read(path) ?? ""
     loop raw in text.split("\n") {
         line: raw.trim().removesuffix(",")
-        if !line.starts_with("{{") -> next
-        event: json.parse(line) ?? next
+        if !line.starts_with("{{") -> skip
+        event: json.parse(line) ?? skip
         events.push(event)
     }
     offset_ns: if events.find(fn(event) { shown(event, "name") == "trace.start" }) == .Val(origin) -> (number(origin.get("args") ?? Dyn.Null, "unix_ms") - Float{spawn_unix_ms}) * Float{1000000.0} else -> Float{0.0}
@@ -807,7 +807,7 @@ phase_table: fn(path: String, spawn_unix_ms: Int) -> PhaseTable Never! {
     loop event in events {
         ph: shown(event, "ph")
         if (ph != "B" && ph != "E") || (event.get("name") ?? UNDEFINED) != (event.get("cat") ?? UNDEFINED) {
-            next
+            skip
         }
         kind: shown(event, "cat")
         tid: shown(event, "tid")
@@ -820,10 +820,10 @@ phase_table: fn(path: String, spawn_unix_ms: Int) -> PhaseTable Never! {
                 open.push({kind: kind.copy(), starts: [Float]{}})
             }
             open[slots[key]].starts.push(t)
-            next
+            skip
         }
-        slot: slots.get(key) ?? next
-        begun: open[slot].starts.pop() ?? next
+        slot: slots.get(key) ?? skip
+        begun: open[slot].starts.pop() ?? skip
         if !kinds.has_key(kind) {
             kinds[kind.copy()] = spans.len()
             spans.push([Span]{})
@@ -1047,7 +1047,7 @@ measure_counters: fn(config: Config, compiler: Compiler, shape: Shape, layout: S
             n: pending[running.len()]
             running.push(start(prepare(config, compiler, corpus(shape, n, config.seed, layout), n, where(config, compiler, shape.name, layout, "{n}"), false)))
             finished.push(false)
-            next
+            skip
         }
         ^done: -1
         loop i in 0..<running.len() {
@@ -1058,7 +1058,7 @@ measure_counters: fn(config: Config, compiler: Compiler, shape: Shape, layout: S
         }
         if done < 0 {
             time.sleep(5ms)
-            next
+            skip
         }
         finished[done] = true
         point: finish(config, compiler, running[done])
@@ -1158,7 +1158,7 @@ run_gate: fn(config: Config) -> Receipt Err! {
                     at = receipt.series.len()
                     receipt.series.push(Series{shape: name.copy(), layout: layout.copy(), compiler: compiler.label.copy(), mode: config.mode.copy(), kind: kind_name(shape.kind), dimension: shape.dimension.copy(), ladder: ladder_for(config, shape), baseline: None, points: [Point]{}, truncated: None, metrics: [String:Growth]{}, failures: [Failure]{}, floors: None, projection: None, profile: None, profile_point: None, done: false})
                 }
-                if receipt.series[at].done -> next
+                if receipt.series[at].done -> skip
                 if config.mode == "counters" {
                     measure_counters(config, compiler, shape, layout, label, receipt, at)
                 } else { measure_timing(config, compiler, shape, layout, label, receipt, at) }
@@ -1209,7 +1209,7 @@ usage: fn() -> String Never! { USAGE.join("\n") }
 sizes: fn(text: String) -> [Int] Never! {
     ^found: [Int]{}
     loop item in text.split(",") {
-        n: Int.parse(item.trim()) ?? next
+        n: Int.parse(item.trim()) ?? skip
         if n > 1 -> found.push(n)
     }
     found
@@ -1232,11 +1232,11 @@ options: fn(args: [String], repo: String) -> Config Err! {
         if flag == "--stress" || flag == "--domains" {
             wanted: if flag == "--stress" -> ShapeKind.Stress else -> ShapeKind.Domain
             config.shapes.extend(known.filter(fn(shape) { shape.kind == wanted }).map(fn(shape) { shape.name.copy() }))
-            next
+            skip
         }
         if flag == "--profile" {
             config.profile_top = true
-            next
+            skip
         }
         if i >= args.len() -> return Err("Missing value for {flag}")
         value: args[i]

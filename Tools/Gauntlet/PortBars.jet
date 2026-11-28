@@ -534,9 +534,9 @@ tool_entries: fn(repo: String) -[FS]> [String] JudgeError! {
     listed: files.list_dir(root) ?? return Err(judge_fail("`{root}` cannot be listed: {err}"))
     ^names: [String]{}
     loop item in listed {
-        if !item.is_dir -> next
-        text: files.read(files.join(root, "{item.name}/entry.json")) ?? next
-        tree: json.parse(text) ?? next
+        if !item.is_dir -> skip
+        text: files.read(files.join(root, "{item.name}/entry.json")) ?? skip
+        tree: json.parse(text) ?? skip
         if text_field(tree, "mode") == "tool" -> names.push(item.name.copy())
     }
     names.sort()
@@ -727,7 +727,7 @@ string_end: fn(bytes: [U8], at: Int, language: Language) -> Int Never! {
             if inner >= bytes.len() -> return bytes.len()
             if byte_at(bytes, inner) == 92 {
                 inner += 2
-                next
+                skip
             }
             if byte_at(bytes, inner) == quote && byte_at(bytes, inner + 1) == quote && byte_at(bytes, inner + 2) == quote {
                 return inner + 3
@@ -743,21 +743,21 @@ string_end: fn(bytes: [U8], at: Int, language: Language) -> Int Never! {
         code: byte_at(bytes, index)
         if code == 92 && !raw {
             index += 2
-            next
+            skip
         }
         if code == quote -> return index + 1
         if code == 10 && line_bound -> return index
         if language == .Jet && code == 123 {
             if byte_at(bytes, index + 1) == 123 {
                 index += 2
-                next
+                skip
             }
             index = braces_end(bytes, index + 1, language)
-            next
+            skip
         }
         if language == .JavaScript && quote == 96 && code == 36 && byte_at(bytes, index + 1) == 123 {
             index = braces_end(bytes, index + 2, language)
-            next
+            skip
         }
         index += 1
     }
@@ -773,7 +773,7 @@ braces_end: fn(bytes: [U8], at: Int, language: Language) -> Int Never! {
         code: byte_at(bytes, index)
         if is_quote(language, code) {
             index = string_end(bytes, index, language)
-            next
+            skip
         }
         if code == 123 -> depth += 1
         if code == 125 {
@@ -828,16 +828,16 @@ interpolated: fn(bytes: [U8], start: Int, end: Int, language: Language) -> Strin
         at: byte_at(bytes, index)
         if at == 92 {
             index += 2
-            next
+            skip
         }
         if !template && at == 123 && byte_at(bytes, index + 1) == 123 {
             index += 2
-            next
+            skip
         }
         opens: if template -> at == 36 && byte_at(bytes, index + 1) == 123 else -> at == 123
         if !opens {
             index += 1
-            next
+            skip
         }
         body: if template -> index + 2 else -> index + 1
         index = braces_end(bytes, body, language)
@@ -851,7 +851,7 @@ interpolated: fn(bytes: [U8], start: Int, end: Int, language: Language) -> Strin
 symbol_len: fn(bytes: [U8], at: Int) -> Int Never! {
     loop symbol in MULTI_SYMBOLS {
         spelled: symbol.bytes()
-        if at + spelled.len() > bytes.len() -> next
+        if at + spelled.len() > bytes.len() -> skip
         ^matched: true
         loop index in 0..<spelled.len() {
             if bytes[at + index] != spelled[index] {
@@ -902,7 +902,7 @@ without_tests: fn(list: [Token]) -> [Token] Never! {
         token: list[index]
         if token.kind == .Symbol && token.text == "#" && index + 1 < list.len() && list[index + 1].kind == .Word && list[index + 1].text == "Test" {
             index = block_end(list, index + 2)
-            next
+            skip
         }
         out.push(token.copy())
         index += 1
@@ -988,7 +988,7 @@ regex_end: fn(bytes: [U8], at: Int) -> Int Never! {
         if code == -1 || code == 10 -> return index
         if code == 92 {
             index += 2
-            next
+            skip
         }
         if code == 47 && !in_class {
             index += 1
@@ -1016,21 +1016,21 @@ tokens: fn(source: String, language: Language) -> [Token] Never! {
             at += 1
             first = true
             column = 0
-            next
+            skip
         }
         if code == 92 && byte_at(bytes, at + 1) == 10 && (language == .Shell || language == .Python) {
             at += 2
-            next
+            skip
         }
         if code == 32 || code == 9 || code == 13 {
             if first -> column += 1
             at += 1
-            next
+            skip
         }
         comment: comment_at(bytes, at, language)
         if comment == 1 {
             at = line_end(bytes, at)
-            next
+            skip
         }
         if comment == 2 {
             at += 2
@@ -1042,7 +1042,7 @@ tokens: fn(source: String, language: Language) -> [Token] Never! {
                 }
                 at += 1
             }
-            next
+            skip
         }
         start: at
         ^kind: TokenKind.Symbol
@@ -1134,11 +1134,11 @@ Program: struct {
 normalized: fn(path: String) -> String Never! {
     ^parts: [String]{}
     loop part in path.split("/").to_list() {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             if parts.len() == 0 -> return ""
             ^_: parts.pop()
-            next
+            skip
         }
         parts.push(part.copy())
     }
@@ -1223,9 +1223,9 @@ package_deps: fn(text: String) -> [String] Never! {
         line: raw.trim()
         if line == "deps: {{" {
             in_deps = true
-            next
+            skip
         }
-        if !in_deps -> next
+        if !in_deps -> skip
         if line.starts_with("}}") -> return out
         pair: line.copy().removesuffix(",").partition(":")
         written: pair.tail.trim()
@@ -1245,17 +1245,17 @@ package_names: fn(text: String, name: String) -> [String] Never! {
         line: raw.trim()
         if line == "use {{" {
             in_use_block = true
-            next
+            skip
         }
         if in_use_block && line == "}}" -> in_use_block = false
-        if !in_use_block && !line.starts_with("use ") -> next
+        if !in_use_block && !line.starts_with("use ") -> skip
         bare: line.copy().removeprefix("use ").trim()
         target: if bare.starts_with(prefix) -> bare else -> bare.partition(":").tail.trim()
-        if !target.starts_with(prefix) -> next
+        if !target.starts_with(prefix) -> skip
         rest: target.removeprefix(prefix)
         if !rest.starts_with("[") {
             out.push(rest.partition(".").head.trim())
-            next
+            skip
         }
         loop word in rest.removeprefix("[").partition("]").head.split(",").to_list() {
             if word.trim() != "" -> out.push(word.trim())
@@ -1269,7 +1269,7 @@ package_names: fn(text: String, name: String) -> [String] Never! {
 declared: fn(text: String) -> [String] Never! {
     ^out: [String]{}
     loop line in text.split("\n").to_list() {
-        if !line.contains(":") -> next
+        if !line.contains(":") -> skip
         name: line.partition(":").head
         bytes: name.bytes()
         ^word: bytes.len() > 0
@@ -1288,9 +1288,9 @@ package_sources: fn(repo: String, dir: String, wanted: [String]) -[FS]> [String]
     listed: files.list_dir(files.join(repo, source)) ?? return [String]{}
     ^out: [String]{}
     loop item in listed {
-        if item.is_dir || !item.name.ends_with(".jet") -> next
+        if item.is_dir || !item.name.ends_with(".jet") -> skip
         path: "{source}/{item.name}"
-        text: files.read(files.join(repo, path)) ?? next
+        text: files.read(files.join(repo, path)) ?? skip
         ^hit: false
         loop name in declared(text) {
             if wanted.contains(name) -> hit = true
@@ -1341,13 +1341,13 @@ bound_words: fn(list: [Token], start: Int, end: Int) -> [String] Never! {
                 if text == "(" {
                     depth += 1
                     inner += 1
-                    next
+                    skip
                 }
                 if text == ")" {
                     depth -= 1
                     if depth == 0 -> break
                     inner += 1
-                    next
+                    skip
                 }
                 if depth == 1 {
                     if text == "," -> expect_name = true else if text == ":" -> expect_name = false else if expect_name && list[inner].kind == .Word {
@@ -1392,7 +1392,7 @@ bound_words: fn(list: [Token], start: Int, end: Int) -> [String] Never! {
 interpolations: fn(list: [Token], start: Int, end: Int, language: Language) -> [Token] Never! {
     ^out: [Token]{}
     loop at in start..<end {
-        if list[at].inner == "" -> next
+        if list[at].inner == "" -> skip
         inner: tokens(list[at].inner, language)
         nested: interpolations(inner, 0, inner.len(), language)
         out.extend(inner)
@@ -1409,7 +1409,7 @@ free_words: fn(list: [Token], start: Int, end: Int, bound: [String]) -> [String]
     loop at in start..<end {
         token: list[at]
         if token.kind != .Word || token_text(list, at - 1) == "." || out.contains(token.text) {
-            next
+            skip
         }
         if token_text(list, at + 1) == "(" || capitalized(token.text) || !bound.contains(token.text) {
             out.push(token.text.copy())
@@ -1476,7 +1476,7 @@ program: fn(repo: String, roots: [String], language: Language) -[FS]> Program Ne
                 loop dep in package_deps(manifest) {
                     pair: dep.partition("\t")
                     dir: normalized("{owner}/{pair.tail}")
-                    if dir == "" -> next
+                    if dir == "" -> skip
                     loop target in package_sources(repo, dir, package_names(text, pair.head)) {
                         reached.push("{dir}\t{target}")
                     }
@@ -1485,7 +1485,7 @@ program: fn(repo: String, roots: [String], language: Language) -[FS]> Program Ne
             loop dep in package_deps(text) {
                 pair: dep.partition("\t")
                 dir: normalized("{files.dirname(file)}/{pair.tail}")
-                if dir == "" -> next
+                if dir == "" -> skip
                 loop target in package_sources(repo, dir, package_names(text, pair.head)) {
                     reached.push("{dir}\t{target}")
                 }
@@ -1526,7 +1526,7 @@ path_words: fn(literal: String) -> [String] Never! {
         code: byte_at(bytes, at)
         if is_word_byte(code) || code == 46 || code == 47 || code == 45 || code == 43 || code == 64 {
             word.push(bytes[at])
-            next
+            skip
         }
         if word.len() > 0 -> out.push(String.from_bytes_lossy(word))
         word = [U8]{}
@@ -1546,15 +1546,15 @@ unnamed_programs: fn(repo: String, found: Program, own: String) -[FS]> [String] 
     ^out: [String]{}
     root: found.paths[0]
     loop at in 0..<found.counts[0] {
-        if found.tokens[at].kind != .Text -> next
+        if found.tokens[at].kind != .Text -> skip
         loop word in path_words(found.tokens[at].literal) {
             targets: [String]{normalized(word), normalized("{files.dirname(root)}/{word}")}
             loop target in targets {
                 if target == "" || out.contains(target) || found.paths.contains(target) || target.starts_with("{own}/") {
-                    next
+                    skip
                 }
                 if language_of(target, "") == None || !files.is_file(files.join(repo, target)) {
-                    next
+                    skip
                 }
                 out.push(target.copy())
             }
@@ -1571,7 +1571,7 @@ unnamed_problems: fn(repo: String, entry: Entry, sides: [Program]) -[FS]> [Strin
     ^out: [String]{}
     loop side in 0..<SIDES.len() {
         driver: sides[side].paths[0]
-        if !driver.starts_with(DRIVERS) && !driver.starts_with("{entry.dir}/") -> next
+        if !driver.starts_with(DRIVERS) && !driver.starts_with("{entry.dir}/") -> skip
         loop named in unnamed_programs(repo, sides[side], entry.dir) {
             out.push("its {SIDES[side]} driver `{driver}` names the repository program `{named}`, which `tool.programs.{SIDES[side]}` does not name")
         }
@@ -1624,7 +1624,7 @@ namespace_aliases: fn(text: String, language: Language) -> [String] Never! {
         }
         if language == .Python && line.starts_with("from .") {
             split: line.copy().removeprefix("from ").partition(" import ")
-            if split.head.trim().replace(".", "") != "" -> next
+            if split.head.trim().replace(".", "") != "" -> skip
             loop name in split.tail.replace("(", "").replace(")", "").split(",").to_list() {
                 bound: name.trim().rpartition(" as ").tail.trim()
                 if bound != "" -> out.push(bound.copy())
@@ -1733,7 +1733,7 @@ definitions: fn(list: [Token], start: Int, end: Int, file: Int, language: Langua
     ^head: ""
     loop at in start..<end {
         token: list[at]
-        if !token.first -> next
+        if !token.first -> skip
         opens: token.column == 0 && !CONTINUATIONS.contains(token.text) && head != "#" && head != "@"
         if language != .Shell && at > from && opens {
             out.push(definition(list, from, at, file, language))
@@ -1752,7 +1752,7 @@ definitions: fn(list: [Token], start: Int, end: Int, file: Int, language: Langua
 plain_words: fn(list: [Token], start: Int, end: Int, language: Language, aliases: [String]) -> [String] Never! {
     ^out: [String]{}
     loop at in start..<end {
-        if list[at].kind != .Word -> next
+        if list[at].kind != .Word -> skip
         member: [".", "?."].contains(token_text(list, at - 1))
         if (language != .Jet && !member) || (member && aliases.contains(token_text(list, at - 2))) {
             out.push(list[at].text.copy())
@@ -1817,7 +1817,7 @@ reached_tokens: fn(found: Program, language: Language) -> [Token] Never! {
     loop grown {
         grown = false
         loop item in all {
-            if kept[item.start] || item.inert -> next
+            if kept[item.start] || item.inert -> skip
             // A root named with its `#definition` starts there alone.
             chosen: if item.file < found.roots -> found.entries[item.file].copy() else -> ""
             runs: item.name == "" && item.owner == "" && chosen == ""
@@ -1828,7 +1828,7 @@ reached_tokens: fn(found: Program, language: Language) -> [Token] Never! {
             }
             called: item.owner == "" && (named.has_key("{item.file}\t{item.name}") || anywhere.has_key(item.name))
             method: item.owner != "" && written.has_key(item.owner) && (item.name == "" || members.has_key(item.name))
-            if !(runs || entry || called || method) -> next
+            if !(runs || entry || called || method) -> skip
             grown = true
             loop at in item.start..<item.end -> kept[at] = true
             inner: interpolations(list, item.start, item.end, language)
@@ -1891,7 +1891,7 @@ shell_fallbacks: fn(text: String) -> Int Never! {
     bytes: text.bytes()
     ^count: 0
     loop at in 0..<bytes.len() {
-        if byte_at(bytes, at) != 36 || byte_at(bytes, at + 1) != 123 -> next
+        if byte_at(bytes, at) != 36 || byte_at(bytes, at + 1) != 123 -> skip
         ^index: at + 2
         loop is_word_byte(byte_at(bytes, index)) -> index += 1
         if index == at + 2 && is_shell_special(byte_at(bytes, index)) -> index += 1
@@ -1924,14 +1924,14 @@ shell_arms: fn(list: [Token]) -> Int Never! {
         before: if index > 0 && list[index - 1].kind == .Symbol -> list[index - 1].text else -> ""
         if word && token.text == "case" {
             states.push(.Header)
-            next
+            skip
         }
-        if states.len() == 0 -> next
+        if states.len() == 0 -> skip
         last: states.len() - 1
         if word && token.text == "esac" {
             ^_: states.pop()
             pattern = ""
-            next
+            skip
         }
         if states[last] == {
             .Header -> {
@@ -1968,7 +1968,7 @@ jet_arms: fn(list: [Token], open: Int) -> Int Never! {
     ^arms: 0
     loop index in open..<list.len() {
         token: list[index]
-        if token.kind != .Symbol -> next
+        if token.kind != .Symbol -> skip
         if token.text == "{{" -> braces += 1
         if token.text == "}}" {
             braces -= 1
@@ -2013,7 +2013,7 @@ branches: fn(list: [Token], language: Language) -> Int Never! {
     ^count: if language == .Shell -> shell_arms(list) else -> 0
     loop index in 0..<list.len() {
         token: list[index]
-        if token.kind == .Text -> next
+        if token.kind == .Text -> skip
         count += if counted.contains(token.text) -> 1 else -> ruled_branches(list, index, language)
     }
     count
@@ -2047,7 +2047,7 @@ brace_depth: fn(list: [Token]) -> Int Never! {
     loop index in 0..<list.len() {
         token: list[index]
         if token.first -> head = index
-        if token.kind != .Symbol -> next
+        if token.kind != .Symbol -> skip
         if token.text == "{{" {
             control: control_brace(list, head, index)
             if size < open.len() -> open[size] = control else -> open.push(control)
@@ -2115,7 +2115,7 @@ shell_depth: fn(list: [Token]) -> Int Never! {
     ^open: 0
     ^deepest: 0
     loop token in list {
-        if token.kind != .Word -> next
+        if token.kind != .Word -> skip
         if SHELL_OPENERS.contains(token.text) {
             open += 1
             if open > deepest -> deepest = open
@@ -2178,7 +2178,7 @@ review_of: fn(text: String) -> Review Never! {
         scores: field(checklist, side)
         if !is_object(scores) {
             review.problems.push("`checklist.{side}` is missing")
-            next
+            skip
         }
         loop key in keys_of(scores) {
             if !CHECKLIST.contains(key) {
@@ -2190,7 +2190,7 @@ review_of: fn(text: String) -> Review Never! {
             score: int_of(field(scores, item)) ?? -1
             if score < 0 || score > CHECKLIST_TOP {
                 review.problems.push("`checklist.{side}.{item}` is missing or not a score from 0 to {CHECKLIST_TOP}")
-                next
+                skip
             }
             total += score
         }
@@ -2209,7 +2209,7 @@ review_of: fn(text: String) -> Review Never! {
     }
     loop side in SIDES {
         listed: field(helpers, side)
-        if is_null(listed) -> next
+        if is_null(listed) -> skip
         ^is_list: false
         ^names: [Dyn]{}
         if listed == .Array(items) {
@@ -2218,14 +2218,14 @@ review_of: fn(text: String) -> Review Never! {
         }
         if !is_list {
             review.problems.push("`helpers.{side}` is not a list of helper names")
-            next
+            skip
         }
         ^count: 0
         loop item in names {
             name: if item == .Text(helper) -> helper.trim().copy() else -> ""
             if name == "" {
                 review.problems.push("`helpers.{side}` holds a value that is not a helper name")
-                next
+                skip
             }
             count += 1
         }
@@ -2623,10 +2623,10 @@ scratch_root: fn() -[Env, FS]> String Never! { roots.value("JET_SCRATCH_ROOT") }
 work_dir: fn(label: String) -[Env, FS, Time]> String IOError! {
     root: scratch_root()
     loop dir in [root, files.gettempdir()] {
-        entries: files.list_dir(dir, matching: "port_bars_*") ?? next
+        entries: files.list_dir(dir, matching: "port_bars_*") ?? skip
         loop entry in entries {
             fields: entry.name.split("_").to_list()
-            pid: fields[fields.len() - 2].to_int() ?? next
+            pid: fields[fields.len() - 2].to_int() ?? skip
             if entry.is_dir && !files.exists("/proc/{pid}") {
                 files.remove_all(files.join(dir, entry.name)) ?? ()
             }
@@ -2660,12 +2660,12 @@ run: fn() {
         if args[index] == "--measure" {
             measure = true
             index += 1
-            next
+            skip
         }
         if args[index] == "--parity" {
             parity = true
             index += 1
-            next
+            skip
         }
         if index + 1 >= args.len() -> usage()
         value: args[index + 1]

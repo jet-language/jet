@@ -119,12 +119,12 @@ ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREval
         id: row.function
         if stubs[id] != "" {
             rows.push("export\t{row.symbol}\tstub\t{stubs[id]}")
-            next
+            skip
         }
         ^refused: ""
         loop (index, site) in sites[id] {
             why: ir_eval_syscall_refusal(site)
-            if why == "" -> next
+            if why == "" -> skip
             refused = "{why}\t{ir_eval_syscall_path(m, sites, id, index)}"
             break
         }
@@ -157,7 +157,7 @@ ir_eval_function_files: fn(m: IRModule, units: [IREvalUnit]) -> [String] Never! 
     loop unit in units {
         starts: loop source in unit.map.sources -> source.line
         loop (id, f) in m.functions {
-            if f.source_file != unit.path -> next
+            if f.source_file != unit.path -> skip
             at: sema_unsafe_last_at(starts, f.line) ?? -1
             files[id] = if at < 0 -> "" else -> ir_eval_file_name(unit.map.sources[at].path)
         }
@@ -189,14 +189,14 @@ ir_eval_calls: fn(m: IRModule, name_callees: [Int], roots: [Bool]) -> IREvalCall
             if op == .Else || op == .End {
                 if dead_depth == depth -> dead_depth = -1
                 if op == .End -> depth -= 1
-                next
+                skip
             }
             if op == .Block || op == .Loop || op == .If {
                 depth += 1
-                next
+                skip
             }
             callee: ir_eval_callee(m, f, at, name_callees)
-            if callee < 0 -> next
+            if callee < 0 -> skip
             if dead_depth >= 0 -> dead.push(callee) else {
                 live.push(at)
                 if roots[callee] -> dead_depth = depth
@@ -233,7 +233,7 @@ ir_eval_stubs: fn(m: IRModule, name_callees: [Int], calls: IREvalCalls, roots: [
     }
     loop callees in calls.dead {
         loop callee in callees {
-            if reached[callee] -> next
+            if reached[callee] -> skip
             reached[callee] = true
             work.push(callee)
         }
@@ -250,7 +250,7 @@ ir_eval_stubs: fn(m: IRModule, name_callees: [Int], calls: IREvalCalls, roots: [
         ^callees: loop at in calls.live[id] -> ir_eval_callee(m, f, at, name_callees)
         loop callee in calls.dead[id] -> callees.push(callee)
         loop callee in callees {
-            if reached[callee] -> next
+            if reached[callee] -> skip
             reached[callee] = true
             work.push(callee)
         }
@@ -260,7 +260,7 @@ ir_eval_stubs: fn(m: IRModule, name_callees: [Int], calls: IREvalCalls, roots: [
     loop {
         ^dropped: false
         loop id in 0..<count {
-            if !reached[id] || roots[id] -> next
+            if !reached[id] || roots[id] -> skip
             ^outside: entries[id]
             loop caller in callers[id] {
                 if !reached[caller] -> outside = true
@@ -303,10 +303,10 @@ ir_eval_syscalls: fn(m: IRModule, stubs: [String], name_callees: [Int], calls: I
     loop {
         ^grown: false
         loop (id, f) in m.functions {
-            if stubs[id] != "" -> next
+            if stubs[id] != "" -> skip
             loop at in calls.live[id] {
                 callee: ir_eval_callee(m, f, at, name_callees)
-                if stubs[callee] != "" -> next
+                if stubs[callee] != "" -> skip
                 loop index in 0..<sites[callee].len() {
                     site: sites[callee][index]
                     numbers: ir_eval_argument(f, writes[id], at, site.number)
@@ -314,7 +314,7 @@ ir_eval_syscalls: fn(m: IRModule, stubs: [String], name_callees: [Int], calls: I
                     loop number in numbers {
                         loop second in seconds {
                             if sites[id].any(fn(known) { known.number == number && known.second == second }) {
-                                next
+                                skip
                             }
                             sites[id].push(IREvalSyscall{number: number, second: second, callee: callee, site: index})
                             grown = true
@@ -350,9 +350,9 @@ ir_eval_word_values: fn(f: IRFunction, writes: [[Int]], slot: Int) -> [Int] Neve
         at: work.pop() ?? break
         if at < 0 || at >= writes.len() {
             ir_eval_value_add(^found, X64_ASM_UNKNOWN)
-            next
+            skip
         }
-        if seen.contains(at) -> next
+        if seen.contains(at) -> skip
         seen.push(at)
         if {
             at < f.param_count -> ir_eval_value_add(^found, -1 - at)

@@ -346,7 +346,7 @@ store_lifecycle_snapshot_unlocked: fn(roots: HangarRoots, known: [String], closu
     ^state: store_lifecycle_load_state(roots, known)
     loop root in legacy {
         targets: store_lifecycle_checked_targets(root.targets, known)
-        if state.has_key(root.identity.id.as_str()) -> next
+        if state.has_key(root.identity.id.as_str()) -> skip
         store_lifecycle_apply_entry(state, LifecycleJournalEntry.Legacy{identity: root.identity, targets: targets, at: root.observed_at})
     }
     store_lifecycle_snapshot_from_state(state, closure_head)
@@ -396,7 +396,7 @@ store_lifecycle_load_state: fn(roots: HangarRoots, known: [String]) -[FS, Env]> 
         work += root.targets.len() + root.protected_targets.len() + 1
     }
     loop transaction in scan.transactions {
-        if transaction.sequence <= through -> next
+        if transaction.sequence <= through -> skip
         work += transaction.entry.work()
         if work > STORE_LIFECYCLE_MAX_RECOVERY_WORK {
             return Err(StoreError.InvalidData("lifecycle recovery exceeds work bound"))
@@ -723,7 +723,7 @@ store_lifecycle_scan_journal: fn(journal: PinnedLifecycleDirectory) -[FS]> Lifec
     ^last_sequence: through
     ^sequences: [Int]{}
     loop name in names {
-        if store_lifecycle_valid_partial_name(name) || name == STORE_LIFECYCLE_SNAPSHOT_FILE -> next
+        if store_lifecycle_valid_partial_name(name) || name == STORE_LIFECYCLE_SNAPSHOT_FILE -> skip
         if !store_lifecycle_valid_transaction_name(name) {
             return Err(store_lifecycle_corrupt_name(journal, name, "invalid journal member"))
         }
@@ -745,7 +745,7 @@ store_lifecycle_scan_journal: fn(journal: PinnedLifecycleDirectory) -[FS]> Lifec
         // sequence. Every old file and filename is still authenticated, but
         // it is neither decoded nor charged as recovery work after a crash
         // between snapshot publication and journal deletion.
-        if sequence <= through -> next
+        if sequence <= through -> skip
         decoded_bytes += raw.bytes().len()
         if decoded_bytes > STORE_LIFECYCLE_MAX_RECOVERY_BYTES {
             return Err(StoreError.InvalidData("lifecycle journal exceeds aggregate byte bound"))
@@ -760,7 +760,7 @@ store_lifecycle_scan_journal: fn(journal: PinnedLifecycleDirectory) -[FS]> Lifec
     transactions.sort_by(fn(transaction) { transaction.sequence })
     ^expected_sequence: through + 1
     loop transaction in transactions {
-        if transaction.sequence <= through -> next
+        if transaction.sequence <= through -> skip
         if transaction.sequence != expected_sequence {
             return Err(store_lifecycle_corrupt_name(journal, transaction.name, "journal sequence is missing, duplicate, or invalid"))
         }

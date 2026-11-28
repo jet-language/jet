@@ -287,10 +287,10 @@ JetCLIDap: struct {
                 }
                 ^raw: false
                 loop member in request.arguments {
-                    if member.key != "showRawFrames" -> next
+                    if member.key != "showRawFrames" -> skip
                     if member.value == .Bool(flag) {
                         raw = flag
-                        next
+                        skip
                     }
                     return self.refuse(request, NATIVE_ATTACH_INVALID, "field showRawFrames must be true or false")
                 }
@@ -582,7 +582,7 @@ JetCLIDap: struct {
             }
             if placed < 0 {
                 rows.push("{{\"verified\":false,\"line\":{line},\"message\":{foundation_json_quote("No code on {file}:{line}")}}}")
-                next
+                skip
             }
             ^reason: ""
             if spec.condition.trim() != "" || spec.log != "" {
@@ -591,7 +591,7 @@ JetCLIDap: struct {
                     .Err(refused) -> {
                         session.take_back(placed) ?? return Err(err)
                         rows.push("{{\"verified\":false,\"line\":{line},\"message\":{foundation_json_quote(refused.message)}}}")
-                        next
+                        skip
                     }
                 }
             }
@@ -646,17 +646,17 @@ JetCLIDap: struct {
             if number < 0 {
                 if !live {
                     rows.push("{{\"verified\":false,\"message\":\"the program is not paused\"}}")
-                    next
+                    skip
                 }
                 at: jet_cli_dap_data_place(id)
                 if at.stop != self.stops || at.index < 0 || at.index >= JET_CLI_DAP_RAW {
                     rows.push(jet_cli_dap_unverified(JET_CLI_DAP_STALE, "data id `{id}` expired when execution resumed"))
-                    next
+                    skip
                 }
                 placed: jet_cli_dap_watch(^session, at.name, at.index) ?? return Err(err)
                 if placed.refused != "" {
                     rows.push(jet_cli_dap_unverified(NATIVE_DEBUG_REFUSED, placed.refused))
-                    next
+                    skip
                 }
                 number = placed.number
             }
@@ -745,7 +745,7 @@ JetCLIDap: struct {
                 // A launched program runs on to its next stop or its end,
                 // which the waiting requests are answered at.
                 self.ended = true
-                next
+                skip
             }
             request: jet_cli_dap_request(read)
             if request.command == {
@@ -801,7 +801,7 @@ JetCLIDap: struct {
         frames: session.backtrace() ?? return Err(err)
         ^rows: [String]{}
         loop (index, frame) in frames {
-            if !native_debug_jet_frame(frame) -> next
+            if !native_debug_jet_frame(frame) -> skip
             id: self.frame_id(task, index) ?? return Err(NativeDebugError{detail: "this stop's frames outnumber the frame ids a stop has"})
             source: self.source(session, frame.file, frame.path)
             // A caller's frame at a call with a call-site row names the
@@ -971,7 +971,7 @@ JetCLIDap: struct {
     // protocol, is E2236, and a file that can't be read E2105.
     stdin_of: fn(^self, request: JetCLIDapRequest, members: [{key: String, value: Dyn}]) -[FS, IO, Time.Wait]> String? {
         loop member in members {
-            if member.key != "stdin" -> next
+            if member.key != "stdin" -> skip
             ^path: ""
             if member.value == .Text(text) -> path = text
             if path == "" {
@@ -1088,7 +1088,7 @@ jet_cli_dap_read: fn() -[IO, Time.Wait]> String? Never! {
         if byte.len() == 0 -> return None
         if byte[0] != 10 {
             header.push(byte[0])
-            next
+            skip
         }
         line: (String.from_bytes(header) ?? "").trim()
         header = [U8]{}
@@ -1147,7 +1147,7 @@ jet_cli_dap_texts_of: fn(members: ^^[{key: String, value: Dyn}], name: String) -
     ^fields: members.move()
     loop fields.len() > 0 {
         ^field: fields.pop() ?? break
-        if field.key != name -> next
+        if field.key != name -> skip
         ^items: if field.value.move() == {
             .Array(list) -> list
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> [Dyn]{}

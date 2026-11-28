@@ -75,7 +75,7 @@ number_field: fn(bytes: [U8], start: Int, width: Int) -> Int {
         byte: bytes.get(start + i) ?? return -1
         if byte == 0 || byte == 32 {
             if seen -> break
-            next
+            skip
         }
         if byte < 48 || byte > 55 -> return -1
         seen = true
@@ -135,20 +135,20 @@ glob_match: fn(pattern: String, path: String) -> Bool {
             if pattern_byte == 63 || pattern_byte == s[path_index] {
                 pattern_index += 1
                 path_index += 1
-                next
+                skip
             }
             if pattern_byte == 42 {
                 star = pattern_index
                 pattern_index += 1
                 star_match = path_index
-                next
+                skip
             }
         }
         if star >= 0 {
             pattern_index = star + 1
             star_match += 1
             path_index = star_match
-            next
+            skip
         }
         return false
     }
@@ -212,27 +212,27 @@ run: fn(args: WorkloadArgs) {
             malformed += 1
             rejected += 1
             offset += 512
-            next
+            skip
         }
         if !valid_field(raw, offset + 257, 6) {
             malformed += 1
             rejected += 1
             offset += 512
-            next
+            skip
         }
         magic: field_text(raw, offset + 257, 6)
         if (args.format == "ustar" && !magic.starts_with("ustar")) || (magic != "" && !magic.starts_with("ustar")) {
             malformed += 1
             rejected += 1
             offset += 512
-            next
+            skip
         }
         size: number_field(raw, offset + 124, 12)
         if size < 0 {
             malformed += 1
             rejected += 1
             offset += 512
-            next
+            skip
         }
         padded: ((size + 511) /% 512) * 512
         next_offset: offset + 512 + padded
@@ -250,13 +250,13 @@ run: fn(args: WorkloadArgs) {
             oversize += 1
             rejected += 1
             offset = next_offset
-            next
+            skip
         }
         if !valid_field(raw, offset, 100) || !valid_field(raw, offset + 345, 155) {
             malformed += 1
             rejected += 1
             offset = next_offset
-            next
+            skip
         }
         name: field_text(raw, offset, 100)
         prefix: field_text(raw, offset + 345, 155)
@@ -264,27 +264,27 @@ run: fn(args: WorkloadArgs) {
             malformed += 1
             rejected += 1
             offset = next_offset
-            next
+            skip
         }
         path: if prefix == "" -> name else -> "{prefix}/{name}"
         if !safe_path(path) {
             traversal += 1
             rejected += 1
             offset = next_offset
-            next
+            skip
         }
         if seen.has_key(path) {
             duplicates += 1
             rejected += 1
             offset = next_offset
-            next
+            skip
         }
         seen[path] = 1
         if entries > args.max_entries {
             limited += 1
             rejected += 1
             offset = next_offset
-            next
+            skip
         }
         type_byte: raw.get(offset + 156) ?? 0
         kind: entry_kind(type_byte)
@@ -292,7 +292,7 @@ run: fn(args: WorkloadArgs) {
             malformed += 1
             rejected += 1
             offset = next_offset
-            next
+            skip
         }
         if glob_match(args.filter, path) {
             rows.push("path={path}|type={kind}|size={size}")

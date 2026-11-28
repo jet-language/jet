@@ -157,13 +157,13 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
         next_word: if index + 1 < words.len() -> words[index + 1].copy() else -> ""
         has_value: index + 1 < words.len() && !next_word.starts_with("-")
         index += 1
-        if CLI_GLOBAL_FLAGS.contains(word) || word.starts_with("--color=") -> next
+        if CLI_GLOBAL_FLAGS.contains(word) || word.starts_with("--color=") -> skip
         if jet_cli_prove_capture_flag(word) == .Val(found) {
             if capture != None || replay != None {
                 return Err(jet_cli_prove_one_of("--capture", "--replay"))
             }
             capture = Val(found)
-            next
+            skip
         }
         if word == "--replay" || word.starts_with("--replay=") {
             if capture != None || replay != None {
@@ -171,14 +171,14 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
             }
             if word != "--replay" {
                 replay = Val(word.removeprefix("--replay="))
-                next
+                skip
             }
             if !has_value {
                 return Err(jet_cli_prove_refusal("E2104", "`--replay` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --replay=path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
             }
             replay = Val(next_word)
             index += 1
-            next
+            skip
         }
         if word == "--save" || word.starts_with("--save=") || word == "--unsave" || word.starts_with("--unsave=") {
             name: if word.starts_with("--save") -> "--save" else -> "--unsave"
@@ -198,7 +198,7 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
                 name == "--save" -> save = Val(value)
                 else -> unsave = Val(value)
             }
-            next
+            skip
         }
         if word == "--lens" || word.starts_with("--lens=") {
             ^value: word.removeprefix("--lens=")
@@ -219,7 +219,7 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
                 )
             }
             lenses.push(value)
-            next
+            skip
         }
         if word.starts_with("-") {
             return Err(jet_cli_prove_refusal("E2102", "unknown `jet prove` flag `{word}`", "run `jet prove --help` to see the flags it accepts", JET_DRIVER_EXIT_USAGE))
@@ -311,10 +311,10 @@ jet_cli_prove_reject_symlink_ancestors: fn(raw: String, cwd: String) -[FS]> JetC
     absolute: if raw.starts_with("/") -> raw else -> jet_cli_rooted_join(cwd, raw)
     ^current: "/"
     loop part in absolute.split("/").to_list() {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             current = jet_cli_parent(current) ?? "/"
-            next
+            skip
         }
         current = jet_cli_rooted_join(current, part)
         info: cli_files.stat(current) ?? return Err(jet_cli_prove_target_refusal("couldn't inspect proof target ancestor `{current}`: {jet_cli_io_error_text(err)}"))
@@ -334,13 +334,13 @@ jet_cli_prove_collect: fn(directory: String, found: ^[String]) -[FS]> JetCLIRead
         path: jet_cli_rooted_join(directory, entry.name)
         info: cli_files.stat(path) ?? return Err(jet_cli_read_error("couldn't inspect `{path}`: {jet_cli_io_error_text(err)}"))
         if info.is_symlink {
-            if cli_files.is_dir(path) -> next
+            if cli_files.is_dir(path) -> skip
             return Err(jet_cli_read_error("proof target contains symlink `{path}`"))
         }
-        if pkg_authority_source_walk_skips(entry.name) -> next
+        if pkg_authority_source_walk_skips(entry.name) -> skip
         if info.is_dir {
             jet_cli_prove_collect(path, ^found)?
-            next
+            skip
         }
         if info.is_file && entry.name.ends_with(".jet") && !JET_CLI_PROVE_AUTHORITY_FILES.contains(entry.name) {
             found.push(path)

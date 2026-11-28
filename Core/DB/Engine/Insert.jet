@@ -151,7 +151,7 @@ compute_generated_columns: fn(p: ^cg.Parse, a: ^ast.AST, i_reg_store: Int, t: In
                     loop jj < z.len() {
                         cf: p.db.tables[t].cols[ii].col_flags
                         ii += 1
-                        if cf & conn.COLFLAG_VIRTUAL != 0 -> next
+                        if cf & conn.COLFLAG_VIRTUAL != 0 -> skip
                         if cf & conn.COLFLAG_STORED != 0 -> z[jj] = U8{base.AFF_NONE}
                         jj += 1
                     }
@@ -179,7 +179,7 @@ compute_generated_columns: fn(p: ^cg.Parse, a: ^ast.AST, i_reg_store: Int, t: In
         redo = -1
         loop i in 0..<n_col {
             cf: p.db.tables[t].cols[i].col_flags
-            if cf & conn.COLFLAG_NOTAVAIL == 0 -> next
+            if cf & conn.COLFLAG_NOTAVAIL == 0 -> skip
             p.db.tables[t].cols[i].col_flags = cf | conn.COLFLAG_BUSY
             w.col_flags = [Int]{}
             loop c in 0..<n_col -> w.col_flags.push(p.db.tables[t].cols[c].col_flags)
@@ -189,7 +189,7 @@ compute_generated_columns: fn(p: ^cg.Parse, a: ^ast.AST, i_reg_store: Int, t: In
             p.db.tables[t].cols[i].col_flags = util.clear_bits(p.db.tables[t].cols[i].col_flags, conn.COLFLAG_BUSY)
             if w.e_code & conn.COLFLAG_NOTAVAIL != 0 {
                 redo = i
-                next
+                skip
             }
             progress = true
             x: cat.table_column_to_storage(p.db, t, i) + i_reg_store
@@ -344,20 +344,20 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         loop {
             loop i in 0..<n_col {
                 ^on_error: p.db.tables[t].cols[i].not_null
-                if on_error == ast.OE_NONE -> next
-                if i == p.db.tables[t].ipkey -> next
+                if on_error == ast.OE_NONE -> skip
+                if i == p.db.tables[t].ipkey -> skip
                 is_generated: p.db.tables[t].cols[i].col_flags & conn.COLFLAG_GENERATED != 0
                 if is_generated && !b2nd_pass {
                     n_generated += 1
-                    next
+                    skip
                 }
-                if has_ai_chng && chng[i] < 0 && !is_generated -> next
+                if has_ai_chng && chng[i] < 0 && !is_generated -> skip
                 if override_error != ast.OE_DEFAULT -> on_error = override_error else if on_error == ast.OE_DEFAULT {
                     on_error = ast.OE_ABORT
                 }
                 if on_error == ast.OE_REPLACE {
                     if b2nd_pass || p.db.tables[t].cols[i].i_dflt == 0 -> on_error = ast.OE_ABORT
-                } else if b2nd_pass && !is_generated { next }
+                } else if b2nd_pass && !is_generated { skip }
                 i_reg: cat.table_column_to_storage(p.db, t, i) + reg_new_data + 1
                 if on_error == ast.OE_REPLACE {
                     addr1: cg.op1(^p, opc.OP_NOT_NULL, i_reg)
@@ -392,7 +392,7 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         ^on_error: if override_error != ast.OE_DEFAULT -> override_error else -> ast.OE_ABORT
         loop i in 0..<ast.list_len(a, chk) {
             e: ast.list_expr(a, chk, i)
-            if has_ai_chng && !expr_references_updated_column(^a, e, chng, pk_chng) -> next
+            if has_ai_chng && !expr_references_updated_column(^a, e, chng, pk_chng) -> skip
             if !b_affinity_done {
                 table_affinity(^p, t, reg_new_data + 1)
                 b_affinity_done = true
@@ -460,7 +460,7 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         k: ix
         idx = p.db.indexes[cur].next
         ix += 1
-        if a_reg_idx[k] == 0 -> next
+        if a_reg_idx[k] == 0 -> skip
         addr_unique_ok: cg.v_make_label(^p)
         if !b_affinity_done {
             table_affinity(^p, t, reg_new_data + 1)
@@ -500,12 +500,12 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         // cannot collide on it.
         if is_update && cur == pk && !pk_chng {
             cg.v_resolve_label(^p, addr_unique_ok)
-            next
+            skip
         }
         ^on_error: p.db.indexes[cur].on_error
         if on_error == ast.OE_NONE {
             cg.v_resolve_label(^p, addr_unique_ok)
-            next
+            skip
         }
         if override_error != ast.OE_DEFAULT -> on_error = override_error else if on_error == ast.OE_DEFAULT {
             on_error = ast.OE_ABORT
@@ -515,7 +515,7 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         // other index needs no collision check: the insert overwrites.
         if k == 0 && idx < 0 && cur == pk && on_error == ast.OE_REPLACE {
             cg.v_resolve_label(^p, addr_unique_ok)
-            next
+            skip
         }
 
         n_key_col: p.db.indexes[cur].n_key_col
@@ -602,7 +602,7 @@ complete_insertion: fn(p: ^cg.Parse, a: ast.AST, t: Int, i_data_cur: Int, i_idx_
         k: i
         ix = p.db.indexes[cur].next
         i += 1
-        if a_reg_idx[k] == 0 -> next
+        if a_reg_idx[k] == 0 -> skip
         if p.db.indexes[cur].part_idx_where >= 0 {
             // A row outside the partial index has a NULL record.
             skip: cg.v_current_addr(p) + 2
@@ -864,7 +864,7 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
         if i == p.db.tables[t].ipkey {
             // The INTEGER PRIMARY KEY is the rowid: its slot holds NULL.
             _: cg.op1(^p, opc.OP_SOFT_NULL, store)
-            next
+            skip
         }
         col_flags: p.db.tables[t].cols[i].col_flags
         if col_flags & conn.COLFLAG_NOINSERT != 0 {
@@ -872,12 +872,12 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
             if col_flags & conn.COLFLAG_VIRTUAL != 0 {
                 // A VIRTUAL column has no slot in the record.
                 i_reg_store -= 1
-                next
-            } else if col_flags & conn.COLFLAG_STORED != 0 { next } else if column < 0 {
+                skip
+            } else if col_flags & conn.COLFLAG_STORED != 0 { skip } else if column < 0 {
                 // A hidden column not named gets its default.
                 dflt: cat.column_expr(p.db, a, t, i)
                 ex.expr_code_factorable(^p, ^a, dflt, store)
-                next
+                skip
             }
         }
         ^k: 0
@@ -888,14 +888,14 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
                 // A column the IDLIST does not name gets its default.
                 dflt: cat.column_expr(p.db, a, t, i)
                 ex.expr_code_factorable(^p, ^a, dflt, store)
-                next
+                skip
             }
             k = j
         } else if n_column == 0 {
             // DEFAULT VALUES.
             dflt: cat.column_expr(p.db, a, t, i)
             ex.expr_code_factorable(^p, ^a, dflt, store)
-            next
+            skip
         } else { k = i - n_hidden }
         if use_temp_table -> _: cg.op3(^p, opc.OP_COLUMN, src_tab, k, store) else if select >= 0 {
             if reg_from_select != reg_data -> _: cg.op2(^p, opc.OP_SCOPY, reg_from_select + k, store)

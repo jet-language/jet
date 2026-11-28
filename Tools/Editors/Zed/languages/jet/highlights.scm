@@ -41,7 +41,7 @@
 (inline_package "package" @keyword)
 
 ; BEGIN GENERATED JET SYNTAX HIGHLIGHTS
-; keyword.control: after break defer else if in loop next return task task.all task.any task.group task.race
+; keyword.control: after break defer else if in loop return skip task task.all task.any task.group task.race
 [
   "break"
   "else"

@@ -102,7 +102,7 @@ sema_core_demand_index: fn(graph: ^SemaRegistrationGraph, enabled: Bool) -> [Sem
         ^eager_ready: [Bool]{true}
         loop module_index in 0..<graph.modules.len() {
             loop implementation in graph.modules[module_index].impls {
-                if sema_core_demand_impl_deferrable(implementation) -> next
+                if sema_core_demand_impl_deferrable(implementation) -> skip
                 pending: sema_codec_impl_pending(implementation)
                 loop method in implementation.methods {
                     id: name_index(name_intern(^eager, symbol_table_key(graph.symbols, method.symbol.id)))
@@ -186,7 +186,7 @@ sema_core_demand_module_rows: fn(graph: SemaRegistrationGraph, module_index: Int
             key: symbol_key_text(SymbolKind.Function, identity_text, "", func.name)
             if name_find(roots, key) != None {
                 upfront.push(SemaCoreBodiesAheadKey{key: key, module_index: module_index})
-                next
+                skip
             }
             sema_core_demand_defer(^rows, key, module_index)
         }
@@ -204,7 +204,7 @@ sema_core_demand_module_rows: fn(graph: SemaRegistrationGraph, module_index: Int
                 if !derived && ready {
                     upfront.push(SemaCoreBodiesAheadKey{key: key, module_index: module_index})
                 }
-                next
+                skip
             }
             sema_core_demand_defer(^rows, key, module_index)
         }
@@ -218,7 +218,7 @@ sema_core_demand_module_rows: fn(graph: SemaRegistrationGraph, module_index: Int
                 if !pending {
                     upfront.push(SemaCoreBodiesAheadKey{key: key, module_index: module_index})
                 }
-                next
+                skip
             }
             sema_core_demand_defer(^rows, key, module_index)
         }
@@ -359,7 +359,7 @@ sema_core_demand_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrai
     if trace_sink == .Val(sink) -> sink.begin("sema.core_demand.seeds", "", -1, -1)
     if graph.core_lowering_roots != None {
         loop result in comptime_functions {
-            if result.demand_round != round -> next
+            if result.demand_round != round -> skip
             if result.function == .Val(function) {
                 sema_core_demand_body_names(function, graph.decls, graph.symbols, ^tally.names)
             }
@@ -383,7 +383,7 @@ sema_core_demand_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrai
             loop id in sema_core_stand_in_flush(^graph, ^tally.names) {
                 key: decl_table_key(graph.decls, graph.symbols, id)
                 ^_: name_intern(^wave, key)
-                module_index: sema_core_demand_module(graph.core_demand, key) ?? next
+                module_index: sema_core_demand_module(graph.core_demand, key) ?? skip
                 if !affected.contains(module_index) -> affected.push(module_index)
             }
         }
@@ -477,14 +477,14 @@ sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
     ^upfront: 0
     loop checked in modules {
         in_prelude: sema_core_prelude_module(checked.package_identity, checked.module_identity, checked.module_name)
-        if !in_prelude && !module_is_core(checked.module_identity) -> next
+        if !in_prelude && !module_is_core(checked.module_identity) -> skip
         // Each timed body's CPU time, by its position in `functions`.
         ^took: [Int:Int]{}
         if timed {
             loop (at, row) in checked.core_check_rows -> took[row] = checked.core_check_ns[at]
         }
         loop (index, function) in checked.functions {
-            if function.stand_in -> next
+            if function.stand_in -> skip
             spent: took.get(index)
             if name_find(loaded_keys, function.key) != None {
                 loaded += 1
@@ -492,7 +492,7 @@ sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
                     load_bodies += 1
                     load_ns += ns
                 }
-                next
+                skip
             }
             if spent == .Val(ns) {
                 check_bodies += 1
@@ -557,7 +557,7 @@ sema_core_demand_pass: fn(owned: ^^SemaRegistrationGraph, first_affected: ^^[Int
             ^wanted: [SemaCoreBodiesAheadKey]{}
             loop at in 1..<name_count(ahead_graph.core_wave_rows) {
                 key: ahead_graph.core_wave_rows.texts[at]
-                module_index: sema_core_demand_module(ahead_graph.core_demand, key) ?? next
+                module_index: sema_core_demand_module(ahead_graph.core_demand, key) ?? skip
                 wanted.push(SemaCoreBodiesAheadKey{key: key, module_index: module_index})
             }
             sema_core_bodies_ahead(ahead_graph, wanted.move(), host_hooks, threads)?
@@ -635,7 +635,7 @@ sema_check_demand_module_lent: fn(environment: ^SemaScopeEnvironment, program: S
         loop position in 0..<before -> prelude_demands[position] = [SemaPreludeConversionDemand]{}
         loop item_index in 0..<item_count {
             if !sema_check_registered_item_is_jet_function(environment, program, module_index, item_index) || !sema_check_registered_item_in_core_wave(environment, program, module_index, item_index) {
-                next
+                skip
             }
             started: if timed -> sema_core_bound_clock(trace_sink) else -> 0
             count: result.functions.len()
@@ -740,9 +740,9 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
             if sema_core_demand_row(graph.core_demand, key) == None {
                 sema_core_demand_body_keys(modules[module_index].functions[position], graph.decls, graph.symbols, ^names)
                 sema_core_bound_values(modules[module_index].functions[position], graph, ^valued, ^names)
-                next
+                skip
             }
-            id: symbol_find(graph.symbols, key) ?? next
+            id: symbol_find(graph.symbols, key) ?? skip
             places[id.id] = module_index
             positions[id.id] = position
         }
@@ -757,9 +757,9 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
                 if modules[module_index].call_facts[position].callee == .Val(callee) {
                     sema_core_demand_symbol_key(graph.symbols, callee, ^names)
                 }
-                next
+                skip
             }
-            id: symbol_find(graph.symbols, caller) ?? next
+            id: symbol_find(graph.symbols, caller) ?? skip
             ^at: fact_index.get(id.id) ?? -1
             if at < 0 {
                 at = fact_rows.len()
@@ -796,7 +796,7 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     ^reasons: [String]{}
     ^reason_counts: [Int]{}
     loop row in 1..<graph.core_demand.checked.len() {
-        if !graph.core_demand.checked[row] -> next
+        if !graph.core_demand.checked[row] -> skip
         key: graph.core_demand.keys.texts[row]
         ^found: symbol_find(graph.symbols, key)
         if found == None -> found = symbol_find(graph.symbols, sema_core_demand_template_key(key))
@@ -807,11 +807,11 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
                 if bound.get(id.id) != None {
                     bound_bodies += 1
                     bound_ns += took
-                    next
+                    skip
                 }
                 behind_bodies += 1
                 behind_ns += took
-                next
+                skip
             }
             kept_ns += took
             if comptime.get(id.id) != None -> reason = "comptime"
@@ -864,10 +864,10 @@ sema_core_bound_walk: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
         key: names.keys.pop() ?? break
         template: sema_core_demand_template_key(key)
         if template != key -> names.keys.push(template)
-        if sema_core_demand_row(graph.core_demand, key) == None -> next
-        id: symbol_find(graph.symbols, key) ?? next
-        if kept.get(id.id) != None -> next
-        if stops.get(id.id) != None && valued.get(id.id) == None -> next
+        if sema_core_demand_row(graph.core_demand, key) == None -> skip
+        id: symbol_find(graph.symbols, key) ?? skip
+        if kept.get(id.id) != None -> skip
+        if stops.get(id.id) != None && valued.get(id.id) == None -> skip
         kept[id.id] = true
         reached[id.id] = true
         if places.get(id.id) == .Val(module_index) {
@@ -1125,7 +1125,7 @@ sema_core_stand_in_bind: fn(graph: ^SemaRegistrationGraph, host_hooks: SemaHostH
 sema_core_demand_defers: fn(graph: SemaRegistrationGraph, keys: [String]) -> Bool Never! {
     loop key in keys {
         if sema_core_demand_deferred(graph, key) -> return true
-        if !key.ends_with(">") -> next
+        if !key.ends_with(">") -> skip
         template: sema_core_demand_template_key(key)
         if sema_core_demand_deferred(graph, template) -> return true
     }
@@ -1246,11 +1246,11 @@ sema_core_demand_join_callees: fn(graph: SemaRegistrationGraph, join: SemaCoreDe
     }
     identity: graph.modules[join.module_index].module_identity
     loop name in calls.plain {
-        resolved: sema_registration_lookup_name_at(graph, join.module_index, identity, name) ?? next
+        resolved: sema_registration_lookup_name_at(graph, join.module_index, identity, name) ?? skip
         sema_core_demand_callee(graph, resolved, name, calls.locals, ^found)
     }
     loop call in calls.qualified {
-        resolved: sema_registration_lookup_qualified(graph, identity, call.alias, call.name) ?? next
+        resolved: sema_registration_lookup_qualified(graph, identity, call.alias, call.name) ?? skip
         sema_core_demand_callee(graph, resolved, call.alias, calls.locals, ^found)
     }
 }
@@ -1545,7 +1545,7 @@ sema_core_stand_in_flush: fn(graph: ^SemaRegistrationGraph, names: ^SemaCoreDema
         row: decl_id_index(id)
         if full && !names.valued && names.full_rows.get(row) == None {
             names.pending.push(id)
-            next
+            skip
         }
         if !full -> names.stood_in[row] = true
         flushed.push(id)

@@ -114,7 +114,7 @@ pascal_name: fn(name: String) -> String Never! {
         c: Int{b}
         if c == 95 {
             upper = true
-            next
+            skip
         }
         if upper && is_lower(c) -> out.push(U8{c - 32}) else -> out.push(b)
         upper = false
@@ -127,7 +127,7 @@ folded_name: fn(name: String) -> String Never! {
     ^out: [U8]{}
     loop b in name.bytes() {
         c: Int{b}
-        if c == 95 -> next
+        if c == 95 -> skip
         if is_upper(c) -> out.push(U8{c + 32}) else -> out.push(b)
     }
     String.from_bytes(out) ?? name.copy()
@@ -139,11 +139,11 @@ check_rule_names: fn(work: ^GrammarWork) Never! {
         name: rule.name
         if name == "EOF" || name == "HOLE" {
             work.faults.push(grammar_fault(.Notation, rule.at, "`{name}` is built in, so no rule may take its name", "Rename the rule"))
-            next
+            skip
         }
         if (names.get(name) ?? -1) >= 0 {
             work.faults.push(grammar_fault(.Notation, rule.at, "the rule `{name}` is defined twice", "Merge the two definitions into one rule with `|` between their alternatives"))
-            next
+            skip
         }
         _: names.add(name.copy(), i)
         if rule.kind == .Parser && !is_snake(name) {
@@ -163,7 +163,7 @@ merge_imports: fn(work: ^GrammarWork, wanted: [GrammarImport], sources: [Grammar
     loop wanted_import in wanted {
         at: if spot >= 0 -> spot else -> wanted_import.at
         name: wanted_import.name
-        if seen.contains(name) -> next
+        if seen.contains(name) -> skip
         seen.push(name.copy())
         ^found: -1
         loop (i, source) in sources {
@@ -171,7 +171,7 @@ merge_imports: fn(work: ^GrammarWork, wanted: [GrammarImport], sources: [Grammar
         }
         if found < 0 {
             work.faults.push(grammar_fault(.UndefinedRule, at, "there is no grammar `{name}` to import", "Import a grammar bound in this module, by its binding name"))
-            next
+            skip
         }
         if read_notation(sources[found].text) == {
             .Ok(sub) -> {
@@ -228,15 +228,15 @@ bind: fn(work: ^GrammarWork) Never! {
     loop n in 0..<work.tree.nodes.len() {
         owner: work.owner[n]
         node: work.tree.nodes[n]
-        if owner < 0 || node.kind != .Ref -> next
+        if owner < 0 || node.kind != .Ref -> skip
         name: node.text
         target: names.get(name) ?? -1
         if target < 0 {
             work.faults.push(grammar_fault(.UndefinedRule, node.at, "`{name}` names no rule", "Define `{name} : … ;`, or import the grammar that defines it"))
-            next
+            skip
         }
         work.tree.nodes[n].rule = target
-        if work.tree.rules[owner].kind != .Parser -> next
+        if work.tree.rules[owner].kind != .Parser -> skip
         if work.tree.rules[target].kind == .Fragment {
             work.faults.push(grammar_fault(.UndefinedRule, node.at, "`{name}` is a fragment, a piece of token rules only", "Use a token rule here, or drop `fragment` from `{name}`"))
         } else if work.tree.rules[target].skip {
@@ -268,7 +268,7 @@ check_alternatives: fn(work: ^GrammarWork) Never! {
         ^names: [String]{}
         loop alt in alts {
             name: work.tree.nodes[alt].text
-            if name == "" -> next
+            if name == "" -> skip
             if names.contains(name) {
                 work.faults.push(grammar_fault(.FieldShape, work.tree.nodes[alt].at, "two alternatives of `{rule.name}` are named `{name}`", "Give each alternative its own name"))
             } else if !is_upper(Int{name.bytes()[0]}) {
@@ -278,7 +278,7 @@ check_alternatives: fn(work: ^GrammarWork) Never! {
         }
     }
     loop (n, node) in work.tree.nodes {
-        if work.owner[n] < 0 || node.kind != .Alt || own[n] || node.text == "" -> next
+        if work.owner[n] < 0 || node.kind != .Alt || own[n] || node.text == "" -> skip
         work.faults.push(grammar_fault(.Notation, node.at, "`# {node.text}` names a case of the rule, so it belongs on the rule's own alternatives", "Drop the name from the group's alternative"))
     }
 }
@@ -286,11 +286,11 @@ check_alternatives: fn(work: ^GrammarWork) Never! {
 /// Every label snake_case and no label named as a rule.
 check_labels: fn(work: ^GrammarWork) Never! {
     loop (n, node) in work.tree.nodes {
-        if work.owner[n] < 0 || node.label == "" -> next
+        if work.owner[n] < 0 || node.label == "" -> skip
         label: node.label
         if !is_snake(label) {
             work.faults.push(grammar_fault(.FieldShape, node.at, "the label `{label}` is not snake_case", "Name it `{snake_name(label)}`: it becomes a field"))
-            next
+            skip
         }
         loop rule in work.tree.rules {
             if rule.name == label {
@@ -339,7 +339,7 @@ split_operators: fn(work: ^GrammarWork) Never! {
     loop _ in 0..<work.tree.rules.len() -> work.operator_of.push(-1)
     loop r in 0..<work.tree.rules.len() {
         rule: work.tree.rules[r]
-        if rule.kind != .Parser -> next
+        if rule.kind != .Parser -> skip
         alts: work.tree.nodes[rule.body].children
         ^leads: 0
         ^operands: 0
@@ -350,7 +350,7 @@ split_operators: fn(work: ^GrammarWork) Never! {
             if lead -> leads += 1
             if !lead && !trail -> operands += 1
         }
-        if leads == 0 -> next
+        if leads == 0 -> skip
         // Without an operand the rule still splits, so the fault is not
         // reported again as a cycle.
         if operands == 0 {
@@ -423,7 +423,7 @@ mark_nullable: fn(work: ^GrammarWork) Never! {
         changed = false
         loop n in 0..<work.tree.nodes.len() {
             work.steps += 1
-            if work.nullable[n] || !node_nullable(work, n) -> next
+            if work.nullable[n] || !node_nullable(work, n) -> skip
             work.nullable[n] = true
             changed = true
         }
@@ -538,7 +538,7 @@ report_left_recursion: fn(work: ^GrammarWork) Never! {
         loop r in component {
             if r < first -> first = r
         }
-        if component.len() == 1 && !graph.edges[first].contains(first) -> next
+        if component.len() == 1 && !graph.edges[first].contains(first) -> skip
         path: cycle_path(graph.edges, component, first)
         ^names: [String]{}
         loop r in path -> names.push(work.tree.rules[r].name.copy())

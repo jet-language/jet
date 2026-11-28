@@ -235,14 +235,14 @@ jfmt_block_marker: fn(stmt: Stmt, policies: [PolicyDeclaration]) -> JetFmtBlockM
                 audit == .Val(reason) -> { args.push(JetFmtMarkerArgument.Text{value: reason}) }
             }
             loop declaration in policies {
-                if declaration.key != PolicyKey.Unsafe -> next
-                target: declaration.target ?? next
-                if target != span -> next
+                if declaration.key != PolicyKey.Unsafe -> skip
+                target: declaration.target ?? skip
+                if target != span -> skip
                 tracked: if declaration.value == {
                     .Track | .Skip -> true
                     .Enabled | .Limit(_) | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Allow | .On | .Off | .Explicit | .Arithmetic(_) | .NoEager | .Only -> false
                 }
-                if !tracked -> next
+                if !tracked -> skip
                 args.push(JetFmtMarkerArgument.Expr{label: Val("obligations"), value: Expr.Ident{name: jfmt_policy_value_display(declaration.value), span: span, id: AST_NODE_GENERATED}})
                 break
             }
@@ -377,8 +377,8 @@ jfmt_fmt_statement_switch_attr: fn(f: ^JetFmt, marker: Marker, body: [Stmt]) {
     body_start: if body.len() > 0 -> jfmt_stmt_start(body[0]) else -> marker.span.end
     ^body_is_block: false
     loop token in f.source_toks {
-        if token.span.start < marker.span.end || token.span.start >= body_start -> next
-        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT -> next
+        if token.span.start < marker.span.end || token.span.start >= body_start -> skip
+        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT -> skip
         body_is_block = token.kind == TOKEN_LBRACE
         break
     }
@@ -512,7 +512,7 @@ jfmt_fmt_block_lines: fn(f: ^JetFmt, body: [Stmt], markers: [Marker]) {
             jfmt_emit_trailing(^f, marker.span.end)
             previous_end = Val(marker.span.end)
             marker_index += 1
-            next
+            skip
         }
         stmt: body[index]
         fence: jfmt_fenced_statement_for(f, stmt)
@@ -755,7 +755,7 @@ jfmt_emit_leading_statement_gap: fn(f: ^JetFmt, start: Int, end: Int) {
             f.comment_i += 1
             f.pending_blank = false
             if span.end > cursor -> cursor = span.end
-            next
+            skip
         }
         if jfmt_src_range_valid(f, cursor, span.start) && jfmt_source_has_blank_line(f.src_bytes, cursor, span.start) {
             jfmt_newline(^f)
@@ -1039,7 +1039,7 @@ jfmt_fmt_stmt: fn(f: ^JetFmt, stmt: Stmt) {
             jfmt_write(^f, "break ")
             jfmt_fmt_expr(^f, value, JFMT_PREC_OR_FALLBACK)
         }
-        .Continue(_) -> { jfmt_write(^f, "next") }
+        .Continue(_) -> { jfmt_write(^f, "skip") }
         .BreakLabel(name, _) -> {
             if jfmt_is_generated_label(name) -> jfmt_write(^f, "break") else {
                 jfmt_write(^f, "break({name})")
@@ -1059,8 +1059,8 @@ jfmt_fmt_stmt: fn(f: ^JetFmt, stmt: Stmt) {
             }
         }
         .ContinueLabel(name, _) -> {
-            if jfmt_is_generated_label(name) -> jfmt_write(^f, "next") else {
-                jfmt_write(^f, "next({name})")
+            if jfmt_is_generated_label(name) -> jfmt_write(^f, "skip") else {
+                jfmt_write(^f, "skip({name})")
             }
         }
         // `loop ^name: value, condition [, afterthought]`.
@@ -1565,7 +1565,7 @@ jfmt_fmt_dispatch_table: fn(f: ^JetFmt, subject: Expr, arms: [SwitchArm], else_b
         if compact {
             if index > 0 -> jfmt_write(^f, ", ")
             jfmt_fmt_switch_arm(^f, subject, table_op, arm, false, statement_table)
-            next
+            skip
         }
         if {
             index > 0 -> {
@@ -2095,7 +2095,7 @@ jfmt_dispatch_op_from_source: fn(f: JetFmt, subject: Expr) -> BinOp? Never! {
     ^depth: 0
     ^pending: BinOp?{None}
     loop token in f.source_toks {
-        if token.span.start < start || jfmt_is_comment_kind(token.kind) -> next
+        if token.span.start < start || jfmt_is_comment_kind(token.kind) -> skip
         kind: token.kind
         if pending != None {
             if kind == TOKEN_LBRACE -> return pending

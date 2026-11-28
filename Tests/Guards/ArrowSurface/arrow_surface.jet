@@ -224,7 +224,7 @@ arrow_surface_inline_hits: fn(line: String) -> [String] {
     loop at < bytes.len() {
         if (Int{bytes[at]}) != 96 {
             at += 1
-            next
+            skip
         }
         ^delimiter: 0
         loop at + delimiter < bytes.len() && (Int{bytes[at + delimiter]}) == 96 -> delimiter += 1
@@ -234,7 +234,7 @@ arrow_surface_inline_hits: fn(line: String) -> [String] {
         loop close < bytes.len() {
             if (Int{bytes[close]}) != 96 {
                 close += 1
-                next
+                skip
             }
             ^run: 0
             loop close + run < bytes.len() && (Int{bytes[close + run]}) == 96 -> run += 1
@@ -279,11 +279,11 @@ arrow_surface_markdown_lines: fn(text: String) -> [ArrowSurfaceLine] {
             }
             if !closes {
                 fenced.push(line)
-                next
+                skip
             }
             if jet -> arrow_surface_fence_lines(fenced, start_line, out)
             open = false
-            next
+            skip
         }
         if fence == .Val(found) {
             open = true
@@ -292,7 +292,7 @@ arrow_surface_markdown_lines: fn(text: String) -> [ArrowSurfaceLine] {
             open_width = found.width
             start_line = index + 2
             fenced = [String]{}
-            next
+            skip
         }
         loop spelling in arrow_surface_inline_hits(line) {
             out.push(ArrowSurfaceLine{line: index + 1, text: line, spelling: spelling})
@@ -344,14 +344,14 @@ arrow_surface_markdown_path: fn(path: String) -> Bool {
 arrow_surface_paths: fn(root: String, out: ^[String]) {
     entries: arrow_surface_files.list_dir(root) ?? return
     loop entry in entries {
-        kind: arrow_surface_files.stat(entry.path) ?? next
-        if kind.is_symlink -> next
+        kind: arrow_surface_files.stat(entry.path) ?? skip
+        if kind.is_symlink -> skip
         if kind.is_dir {
             if ARROW_SURFACE_SKIPPED_DIRS.contains(entry.name) || entry.name.starts_with("target-") || entry.name.starts_with("build-") || entry.name.starts_with("result-") {
-                next
+                skip
             }
             arrow_surface_paths(entry.path, out)
-            next
+            skip
         }
         if entry.name.ends_with(".jet") || entry.name.ends_with(".fixed") || entry.name.ends_with(".md") {
             out.push(entry.path.removeprefix("./"))
@@ -383,15 +383,15 @@ arrow_surface_ui_subject_lines: fn(path: String) -> [Int] {
     loop line in snapshot.lines() {
         if line.starts_with("Error: ") {
             error = true
-            next
+            skip
         }
         if line.starts_with("Warning: ") || line.starts_with("Stop: ") || line.starts_with("Lint: ") {
             error = false
-            next
+            skip
         }
-        if !error || !line.contains(marker) -> next
+        if !error || !line.contains(marker) -> skip
         rest: line.split(marker).to_list()
-        number: Int.parse(rest[rest.len() - 1].split(":").to_list()[0]) ?? next
+        number: Int.parse(rest[rest.len() - 1].split(":").to_list()[0]) ?? skip
         lines.push(number)
     }
     lines
@@ -403,17 +403,17 @@ arrow_surface_ui_subject_lines: fn(path: String) -> [Int] {
     arrow_surface_paths(".", paths)
     ^failures: [String]{}
     loop path in paths {
-        if arrow_surface_record(path) || arrow_surface_retired_fixture(path) -> next
+        if arrow_surface_record(path) || arrow_surface_retired_fixture(path) -> skip
         markdown: path.ends_with(".md")
-        if markdown && (!arrow_surface_markdown_path(path) || arrow_surface_dated(path)) -> next
-        text: arrow_surface_files.read(path) ?? next
+        if markdown && (!arrow_surface_markdown_path(path) || arrow_surface_dated(path)) -> skip
+        text: arrow_surface_files.read(path) ?? skip
         if markdown {
             loop found in arrow_surface_markdown_lines(text) {
                 if !arrow_surface_exempt_line(found.text) {
                     failures.push("{path}:{found.line}: {found.spelling}: {found.text.trim()}")
                 }
             }
-            next
+            skip
         }
         subjects: arrow_surface_ui_subject_lines(path)
         loop found in arrow_surface_source_lines(text) {
@@ -422,13 +422,13 @@ arrow_surface_ui_subject_lines: fn(path: String) -> [Int] {
             }
         }
     }
-    assert(failures.is_empty(), "superseded spellings (write `->`, `-[E]>`, `-[E]> T F!`, `break(name)`, `next(name)`, `client: Msg(...)`, or a plain capture):\n{failures.join("\n")}")
+    assert(failures.is_empty(), "superseded spellings (write `->`, `-[E]>`, `-[E]> T F!`, `break(name)`, `skip(name)`, `client: Msg(...)`, or a plain capture):\n{failures.join("\n")}")
 }
 
 #Test("arrow surface scan reads tokens, not text") {
     flagged: [String]{"f: fn() => Int {{ 1 }}", "f: fn() :> Int {{ 1 }}", "f: fn() =[IO]=> Int {{ 1 }}", "f: fn() :[IO]> Int {{ 1 }}", "f: fn() =[IO]> Int {{ 1 }}", "f: fn() Int ParseError! -[IO]> {{ 1 }}", "f: fn() (ParseError | IOError)! -[IO]> {{ 1 }}", "f: fn() [FieldError]! -[IO]> {{ 1 }}", "h: fn(Int) Int E!-[IO]>", "f: fn() {{ loop {{ ?break }} }}", "f: fn() {{ loop {{ ?return }} }}", "f: fn() {{ loop {{ ?next }} }}", "f: fn() {{ loop {{ break.outer }} }}", "f: fn() {{ loop {{ break @outer }} }}", "f: fn() {{ loop {{ next @outer }} }}", "g: take(a) (x) -> x", "g: take(a) -> a", "p: protocol {{\n    client -> server: Ping\n}}"}
     loop source in flagged -> assert(arrow_surface_source_hits(source).len() == 1, source)
-    lawful: [String]{"f: fn() -[IO]> Int {{ 1 }}", "f: fn() -> Int {{ 1 }}", "f: fn() -[IO]> Int ParseError! {{ 1 }}", "f: fn() -[IO]> (ParseError | IOError)! {{ 1 }}", "f: fn() -[IO]> [FieldError]! {{ 1 }}", "// f: fn() Int E! -[IO]>\nx: 1", "// f: fn() => Int\nx: 1", "s: \"a => b, :[IO]>\"", "f: fn() {{ loop {{ break(outer) }} }}", "f: fn() {{ loop {{ next(outer) }} }}", "n: next.x", "t: take(9.99)", "r: fn() {{ loop x in xs.take(2) -> print(x) }}", "v: <:a:> + 1", "c: a <=> b", "w: a >= b", "l: x = [1]", "p: protocol {{\n    client: Ping(),\n}}"}
+    lawful: [String]{"f: fn() -[IO]> Int {{ 1 }}", "f: fn() -> Int {{ 1 }}", "f: fn() -[IO]> Int ParseError! {{ 1 }}", "f: fn() -[IO]> (ParseError | IOError)! {{ 1 }}", "f: fn() -[IO]> [FieldError]! {{ 1 }}", "// f: fn() Int E! -[IO]>\nx: 1", "// f: fn() => Int\nx: 1", "s: \"a => b, :[IO]>\"", "f: fn() {{ loop {{ break(outer) }} }}", "f: fn() {{ loop {{ skip(outer) }} }}", "n: next.x", "t: take(9.99)", "r: fn() {{ loop x in xs.take(2) -> print(x) }}", "v: <:a:> + 1", "c: a <=> b", "w: a >= b", "l: x = [1]", "p: protocol {{\n    client: Ping(),\n}}"}
     loop source in lawful -> assert(arrow_surface_source_hits(source).is_empty(), source)
     assert_eq(arrow_surface_source_hits("s: \"{{f(fn() => 1)}}\"").len(), 1)
 }

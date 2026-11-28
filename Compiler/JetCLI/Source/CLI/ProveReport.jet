@@ -346,9 +346,9 @@ jet_cli_prove_run: fn(target: JetCLIProveTarget, lenses: [String], capture: JetC
 jet_cli_prove_floor: fn(groups: [JetCLIProveGroup]) -> ClaimsGrade? Never! {
     ^floor: ClaimsGrade?{None}
     loop group in groups {
-        required: group.floor ?? next
+        required: group.floor ?? skip
         if floor == .Val(current) {
-            if current.meets(required) -> next
+            if current.meets(required) -> skip
         }
         floor = Val(required)
     }
@@ -395,7 +395,7 @@ jet_cli_prove_groups: fn(members: [JetCLIProveMember], color: Bool, json: Bool) 
     ^groups: [JetCLIProveGroup]{}
     ^owned: loop _ in members -> false
     loop (index, member) in members {
-        if owned[index] -> next
+        if owned[index] -> skip
         compiled: jet_cli_compile_entry(member.path, color, None, JetDriverCompileMode.Check, None, None) ?? return Err(JetCLIProveStop{output: jet_cli_ice("the front end failed before returning diagnostics for `{member.path}`")})
         if compiled.move() == {
             .Refused(refusal) -> return Err(JetCLIProveStop{output: refusal.move()})
@@ -413,8 +413,8 @@ jet_cli_prove_groups: fn(members: [JetCLIProveMember], color: Bool, json: Bool) 
                 ^has_tests: false
                 ^sites: [JetCLIProveTestSite]{}
                 loop (other, candidate) in members {
-                    if owned[other] -> next
-                    if other != index && !files.contains(candidate.absolute) -> next
+                    if owned[other] -> skip
+                    if other != index && !files.contains(candidate.absolute) -> skip
                     owned[other] = true
                     if jet_cli_prove_collect_tests(candidate, parse_source(candidate.source.bytes()).program.items, ^sites) {
                         has_tests = true
@@ -612,10 +612,10 @@ jet_cli_prove_front: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
                 jet_driver_run_receipt_frame(^framed, part.bytes())
             }
             key: prove_crypto.sha256(framed).hex()
-            if seen.contains(key) -> next
+            if seen.contains(key) -> skip
             seen.push(key)
             if diagnostic.severity != DIAGNOSTIC_ERROR && jet_driver_is_a11y_lint(diagnostic.code) {
-                next
+                skip
             }
             item: jet_cli_prove_error_item(identity, members, group.entry, diagnostic, cwd)
             if diagnostic.severity == DIAGNOSTIC_ERROR -> errors.push(item) else {
@@ -825,7 +825,7 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
     requested: cli_sys.get(ENV_JET_PROP_SEED)
     seed: if requested == .Val(text) -> jet_cli_prove_seed(text) ?? 0 else -> jet_cli_prove_input_seed(identity.input_sha256)
     loop group in groups {
-        if !group.has_tests -> next
+        if !group.has_tests -> skip
         entry: members[group.entry]
         unavailable: JetCLIProveTestItem{
             id: jet_cli_prove_evidence_id(identity, "unit", entry.path, "0:0-0:0", "producer unavailable"),
@@ -864,11 +864,11 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
         }
         receipt: spec.run() ?? {
             items.push(unavailable.move())
-            next
+            skip
         }
         if receipt.timed_out {
             items.push(unavailable.move())
-            next
+            skip
         }
         child_exit: if receipt.signal != None -> JET_CLI_EXIT_ICE else -> jet_cli_prove_child_exit(receipt.code)
         if jet_cli_prove_exit_rank(child_exit) > jet_cli_prove_exit_rank(exit_code) {
@@ -879,7 +879,7 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
             // error, exit 1) or failed inside Jet. Its own stderr says why.
             if child_exit == JET_DRIVER_EXIT_OK -> exit_code = JET_CLI_EXIT_ICE
             errors = "{errors}{receipt.errors}"
-            next
+            skip
         }
         report: evidence_report_read(report_path) ?? return Err(jet_cli_prove_evidence_refusal("couldn't read the test evidence of `{entry.path}`: {err.message}"))
         bytes: evidence_report_encode(report) ?? return Err(jet_cli_prove_evidence_refusal("couldn't encode the test evidence of `{entry.path}`: {err.message}"))
@@ -963,7 +963,7 @@ jet_cli_prove_test_items: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
     ^stops: [JetCLIProveStopRecord]{}
     ^stopped: false
     loop record in records {
-        if record.kind != EvidenceKind.Runtime -> next
+        if record.kind != EvidenceKind.Runtime -> skip
         caught: jet_cli_prove_attachment(record, "caught_by") != ""
         expected: record.expectation == EvidenceExpectation.ExpectedFailure
         if record.outcome == EvidenceOutcome.Failed && !caught && !expected -> stopped = true
@@ -988,7 +988,7 @@ jet_cli_prove_test_items: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
     // clauses with one text stay apart. An untied failure counts as failed.
     ^contract_tests: [String]{}
     loop record in records {
-        if record.kind != EvidenceKind.Contract -> next
+        if record.kind != EvidenceKind.Contract -> skip
         held: record.outcome == EvidenceOutcome.Passed
         ^seen: JetCLIProveObserved{
             marker: record.identity.claim_id.copy(),
@@ -1009,12 +1009,12 @@ jet_cli_prove_test_items: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
             if test == "" -> seen.expected = false
             loop other in records {
                 if test == "" || other.kind == EvidenceKind.Runtime || other.kind == EvidenceKind.Contract || other.identity.claim_id != test {
-                    next
+                    skip
                 }
-                if !last || !other.detail.starts_with(prefix) -> next
+                if !last || !other.detail.starts_with(prefix) -> skip
                 matched_detail = Val(other.detail.copy())
                 if other.outcome != EvidenceOutcome.Failed || other.expectation == EvidenceExpectation.ExpectedFailure {
-                    next
+                    skip
                 }
                 seen.expected = false
                 failed_contract = true
@@ -1025,7 +1025,7 @@ jet_cli_prove_test_items: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
         observed.push(seen)
     }
     loop record in records {
-        if record.kind == EvidenceKind.Runtime || record.kind == EvidenceKind.Contract -> next
+        if record.kind == EvidenceKind.Runtime || record.kind == EvidenceKind.Contract -> skip
         kind: record.kind.to_int()
         known: evidence_outcome_test_state(record.outcome)
         ^state: if evidence_outcome_is_incomplete(record.outcome) -> 3 else -> 0
@@ -1036,7 +1036,7 @@ jet_cli_prove_test_items: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
         matching: loop site in sites -> if site.name == record.identity.claim_id -> 1 else -> 0
         if line == 0 && matching.sum() == 1 {
             loop site in sites {
-                if site.name != record.identity.claim_id -> next
+                if site.name != record.identity.claim_id -> skip
                 path = site.path.copy()
                 line = site.line
             }
@@ -1050,8 +1050,8 @@ jet_cli_prove_test_items: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
         ^contract_stop: false
         if state == 1 {
             loop index in 0..<stops.len() {
-                if stops[index].used || stops[index].message != record.detail -> next
-                if stops[index].test != "" && stops[index].test != record.identity.claim_id -> next
+                if stops[index].used || stops[index].message != record.detail -> skip
+                if stops[index].test != "" && stops[index].test != record.identity.claim_id -> skip
                 stops[index].used = true
                 path = stops[index].path.copy()
                 line = stops[index].line
@@ -1062,7 +1062,7 @@ jet_cli_prove_test_items: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
                 break
             }
         }
-        if contract_stop -> next
+        if contract_stop -> skip
         if record.expectation == EvidenceExpectation.ExpectedFailure {
             if {
                 state == 1 -> state = 0
@@ -1100,7 +1100,7 @@ jet_cli_prove_test_items: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
     }
     // A stop no failed test claimed is still a failed execution.
     loop stop in stops.move() {
-        if stop.used -> next
+        if stop.used -> skip
         id: jet_cli_prove_evidence_id(identity, "unit", entry.path, "0:0-0:0", "2:{stop.code}:{stop.message}")
         code: if diagnostic_registry_row(stop.code) != None -> stop.code.copy() else -> "E3001"
         items.push(
@@ -1129,14 +1129,14 @@ jet_cli_prove_contracts_settle: fn(declared: [JetCLIProveContract], observed: [J
     ^contracts: declared
     loop index in 0..<contracts.len() {
         loop seen in observed {
-            if !jet_cli_prove_contract_observes(declared, index, seen) -> next
+            if !jet_cli_prove_contract_observes(declared, index, seen) -> skip
             state: if {
                 seen.held -> 0
                 seen.expected -> 2
                 else -> 1
             }
             if jet_cli_prove_contract_rank(state) <= jet_cli_prove_contract_rank(contracts[index].state) {
-                next
+                skip
             }
             contracts[index].state = state
             contracts[index].evidence = seen.evidence.copy()
@@ -1695,7 +1695,7 @@ jet_cli_prove_outside: fn(lenses: [String], tests: JetCLIProveTests, budgets: Je
     ^rows: ""
     if !jet_cli_prove_lens_shows(lenses, "tests") {
         loop item in tests.items {
-            if item.state < 1 -> next
+            if item.state < 1 -> skip
             kind: if item.kind == {
                 2 -> "Runtime"
                 3 -> "Property"

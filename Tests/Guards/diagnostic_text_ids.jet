@@ -49,22 +49,22 @@ dt_ids: fn(text: String) -> [String] {
             before_ok: at == 0 || bytes[at - 1] == (U8{32}) || bytes[at - 1] == (U8{40}) || bytes[at - 1] == (U8{44}) || bytes[at - 1] == (U8{47})
             end: dt_digits_end(bytes, at + 1)
             if before_ok && end - at - 1 >= 3 -> found.push(s5_grammar_slice_bytes(text, at, end))
-            next
+            skip
         }
-        if !dt_starts_token(bytes, at) -> next
+        if !dt_starts_token(bytes, at) -> skip
         if byte == (U8{73}) {
             end: dt_digits_end(bytes, at + 1)
             if end > at + 1 && dt_ends_token(bytes, end) && !DT_TYPE_WIDTHS.contains(s5_grammar_slice_bytes(text, at + 1, end)) {
                 found.push(s5_grammar_slice_bytes(text, at, end))
             }
-            next
+            skip
         }
         if byte == (U8{99}) {
             end: dt_digits_end(bytes, at + 1)
             if end - at - 1 >= 2 && dt_ends_token(bytes, end) {
                 found.push(s5_grammar_slice_bytes(text, at, end))
             }
-            next
+            skip
         }
         if byte == (U8{68}) && at + 2 < bytes.len() && bytes[at + 1] == (U8{45}) && dt_is_upper(bytes[at + 2]) {
             ^end: at + 2
@@ -102,7 +102,7 @@ dt_leaks: fn(text: String) -> [String] {
         byte: bytes[at]
         if byte == (U8{92}) && dt_has_at(bytes, at, "\\\\n") {
             found.push("literal \\n")
-            next
+            skip
         }
         if byte == (U8{64}) {
             first: dt_digits_end(bytes, at + 1)
@@ -110,11 +110,11 @@ dt_leaks: fn(text: String) -> [String] {
                 end: dt_digits_end(bytes, first + 2)
                 if end > first + 2 -> found.push(s5_grammar_slice_bytes(text, at, end))
             }
-            next
+            skip
         }
         if byte == (U8{115}) && dt_has_at(bytes, at, "source-root:") {
             found.push("source-root:")
-            next
+            skip
         }
         if byte == (U8{40}) && dt_has_at(bytes, at, "(os error ") {
             end: dt_digits_end(bytes, at + 10)
@@ -143,7 +143,7 @@ dt_file_violations: fn(path: String, keys: [String], marker: String, scan: fn(St
     text: id_files.read(path) ?? panic("read {path}: {err}")
     ^violations: [String]{}
     loop (index, line) in text.split("\n").to_list() {
-        if line.trim().starts_with("//") -> next
+        if line.trim().starts_with("//") -> skip
         ^value: dt_row_value(line, keys)
         if marker != "" {
             at: s5_grammar_find(line, marker, 0)
@@ -151,7 +151,7 @@ dt_file_violations: fn(path: String, keys: [String], marker: String, scan: fn(St
                 value = s5_grammar_slice_bytes(line, at + marker.bytes().len(), line.bytes().len())
             }
         }
-        if value == "" -> next
+        if value == "" -> skip
         found: scan(value)?
         if found.len() > 0 -> violations.push("{path}:{index + 1}: shows {found.join(", ")}")
     }

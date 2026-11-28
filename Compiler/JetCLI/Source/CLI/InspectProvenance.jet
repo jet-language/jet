@@ -202,7 +202,7 @@ jet_cli_lock_kv_field: fn(inline: String, key: String) -> String? Never! {
     parts.push(foundation_byte_text(bytes, start, bytes.len()))
     loop raw_part in parts {
         part: raw_part.trim()
-        if !part.starts_with(key) -> next
+        if !part.starts_with(key) -> skip
         rest: part.after(key).trim()
         if !rest.starts_with("=") -> return None
         value: rest.slice(1..<rest.len()).trim()
@@ -332,7 +332,7 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
     loop raw_line in raw.split("\n").to_list() {
         if raw_line.len() > JET_CLI_LOCK_MAX_BYTES -> return JetCLILockLoad.Missing
         line: raw_line.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         if line.starts_with("[") {
             if section == "package" {
                 if jet_cli_lock_finish(partial, ^packages) == {
@@ -359,7 +359,7 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
                 "[build.stamp]" -> in_build_stamp = true
                 else -> return JetCLILockLoad.Missing
             }
-            next
+            skip
         }
         line_bytes: line.copy().bytes()
         ^equals: -1
@@ -374,7 +374,7 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
         value: foundation_byte_text(line_bytes, equals + 1, line_bytes.len()).trim()
         if key == "version" && section != "package" && section != "toolchain" && !in_root {
             version = Val(jet_cli_lock_u32(jet_cli_lock_trim_quotes(value)) ?? return JetCLILockLoad.Missing)
-            next
+            skip
         }
         if in_build_stamp {
             if key == {
@@ -384,7 +384,7 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
                 }
                 else -> return JetCLILockLoad.Missing
             }
-            next
+            skip
         }
         if section != "package" && !in_root {
             if key == "workspace_source_digest" || key == "workspace_policy_allow_unfree" || key == "workspace_policy_build_deny" {
@@ -398,9 +398,9 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
             if key == "authority" {
                 return JetCLILockLoad.Unported{shape: "lock with a root authority row"}
             }
-            next
+            skip
         }
-        if section != "package" -> next
+        if section != "package" -> skip
         if key.starts_with("nix-") {
             return JetCLILockLoad.Unported{shape: "lock with a Nix closure record"}
         }
@@ -518,9 +518,9 @@ jet_cli_provenance_report: fn(package: JetCLILockPackage) -> JetCLIProvenanceRep
 jet_cli_provenance_reports: fn(packages: [JetCLILockPackage], target: String?) -> [JetCLIProvenanceReport] Never! {
     ^reports: [JetCLIProvenanceReport]{}
     loop package in packages {
-        if package.root -> next
+        if package.root -> skip
         if target == .Val(name) {
-            if package.name != name -> next
+            if package.name != name -> skip
         }
         reports.push(jet_cli_provenance_report(package))
     }
@@ -633,7 +633,7 @@ jet_cli_inspect_provenance_host: fn(job: JetCLIInspectJob) -> JetDriverVerbOutpu
 // manifest names none.
 jet_cli_provenance_requirement: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> String Never! {
     loop root in snapshot.roots {
-        if root.identity != snapshot.entry_root_identity -> next
+        if root.identity != snapshot.entry_root_identity -> skip
         facts: jet_cli_root_package_facts(root) ?? break
         trust: facts.authority.trust ?? break
         require: trust.require ?? break

@@ -122,8 +122,8 @@ lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? Never! {
     owner: lsp_type_owner(shown)
     ^fallback: String?{None}
     loop symbol in view.checked.symbols {
-        if symbol.name != name -> next
-        symbol_owner: symbol.owner ?? next
+        if symbol.name != name -> skip
+        symbol_owner: symbol.owner ?? skip
         if symbol_owner == owner {
             return Val(lsp_hover_markdown(symbol.signature, symbol.summary))
         }
@@ -219,7 +219,7 @@ lsp_derivation_markdown: fn(at: LSPAt, index: SemIndex, hovered: SemDef?) -> Str
     ^lines: [String]{}
     if hovered == .Val(def) {
         loop fact in index.definition_facts {
-            if fact.human_identity != def.identity || fact.module_path != def.module_path -> next
+            if fact.human_identity != def.identity || fact.module_path != def.module_path -> skip
             loop record in derivation_store_subject(index.derivations, fact.stable_id) {
                 if derivation_record_notable(record) {
                     lines.push("Known by {derivation_record_line(record)}: {record.claim}")
@@ -248,7 +248,7 @@ lsp_derivation_markdown: fn(at: LSPAt, index: SemIndex, hovered: SemDef?) -> Str
 lsp_layout_markdown: fn(checked: LSPChecked, def: SemDef) -> String? Never! {
     module_ref: checked.modules[lsp_module_index(checked, def.module_path) ?? return None]
     loop row in module_ref.layout_facts {
-        if row.name != def.name || !lsp_span_holds(def.def_span, row.span.start) -> next
+        if row.name != def.name || !lsp_span_holds(def.def_span, row.span.start) -> skip
         summary: jet_driver_layout_summary(row.value) ?? return None
         return Val("Layout on `{summary.target}`: {jet_driver_layout_line(summary)} (not promised)")
     }
@@ -301,7 +301,7 @@ lsp_goal_markdown: fn(at: LSPAt) -> String? Never! {
     ^found: String?{None}
     loop function in at.view.checked.modules[module_index].functions {
         loop goal in function.typed_goals {
-            if !lsp_span_holds(goal.span, at.offset) -> next
+            if !lsp_span_holds(goal.span, at.offset) -> skip
             shown: if goal.candidates.len() == 0 -> "none in scope" else -> "`{goal.candidates.join("`, `")}`"
             found = Val("Goal: `{goal.expected}`\n\nCandidates: {shown}")
         }
@@ -318,7 +318,7 @@ lsp_catch_all_markdown: fn(at: LSPAt) -> String? Never! {
     loop function in at.view.checked.modules[module_index].functions {
         loop fact in function.catch_alls {
             else_span: Span{start: fact.arm_span.start, end: fact.arm_span.start + 4}
-            if !lsp_span_holds(fact.marker_span, at.offset) && !lsp_span_holds(else_span, at.offset) -> next
+            if !lsp_span_holds(fact.marker_span, at.offset) && !lsp_span_holds(else_span, at.offset) -> skip
             shown: if fact.cases.len() == 0 -> "none" else -> "`{fact.cases.join("`, `")}`"
             found = Val("`#CatchAll` on `{fact.subject}`\n\nCovers unlisted cases: {shown}")
         }
@@ -366,7 +366,7 @@ lsp_keyword_hover: fn(view: LSPView, offset: Int) -> String? Never! {
 lsp_keyword_symbol_at: fn(view: LSPView, offset: Int) -> Int? Never! {
     loop token in view.lexed.tokens {
         if token.span.start > offset -> break
-        if !lsp_span_holds(token.span, offset) || token.kind == TOKEN_IDENT -> next
+        if !lsp_span_holds(token.span, offset) || token.kind == TOKEN_IDENT -> skip
         text: token_text(view.lexed.tables, token)
         loop slot in 0..<view.checked.symbols.len() {
             symbol: view.checked.symbols[slot]
@@ -424,9 +424,9 @@ lsp_document_highlight_response: fn(server: LSPServer, params: Dyn?, id: Dyn) ->
     target: lsp_target_at(at.view, at.offset) ?? return lsp_response(id, "[]")
     ^rows: [String]{}
     loop occurrence in lsp_occurrences(index, target, declaration: true) {
-        if lsp_occurrence_module_path(index, target, occurrence) != module_path -> next
+        if lsp_occurrence_module_path(index, target, occurrence) != module_path -> skip
         kind: if occurrence.is_declaration -> 3 else -> 2
-        mapped: lsp_doc_to_host_span(at.view.doc, occurrence.span) ?? next
+        mapped: lsp_doc_to_host_span(at.view.doc, occurrence.span) ?? skip
         rows.push("{{\"range\":{lsp_range_json(lsp_byte_span_to_range(at.view.doc.text, mapped))},\"kind\":{kind}}}")
     }
     lsp_response(id, "[{rows.join(",")}]")
@@ -577,7 +577,7 @@ lsp_rename_edit: fn(server: LSPServer, view: LSPView, def: SemDef, new_name: Str
         source: placed.source
         span: lsp_name_span(source, placed.span, def.name)
         if span.end > source.count_bytes() || foundation_byte_text(source.bytes(), span.start, span.end) != def.name {
-            next
+            skip
         }
         ^uri: lsp_path_to_uri(placed.path)
         ^range_json: lsp_range_json(lsp_byte_span_to_range(source, span))
@@ -618,7 +618,7 @@ lsp_rename_edit: fn(server: LSPServer, view: LSPView, def: SemDef, new_name: Str
 lsp_rename_semantic_op: fn(index: SemIndex, def: SemDef, to: String) -> String Never! {
     ^targets: [String]{}
     loop fact in index.definition_facts {
-        if fact.human_identity != def.identity -> next
+        if fact.human_identity != def.identity -> skip
         targets.push("{{\"stable_id\":{foundation_json_quote(fact.stable_id)},\"before\":{foundation_json_quote(fact.human_identity)},\"after\":{foundation_json_quote(semindex_renamed_identity(fact, to))},\"kind\":{foundation_json_quote(fact.kind)},\"module_path\":{foundation_json_quote(fact.module_path)}}}")
     }
     "{{\"kind\":\"rename\",\"rule_id\":\"lsp.rename\",\"from\":{foundation_json_quote(def.name)},\"to\":{foundation_json_quote(to)},\"targets\":[{targets.join(",")}],\"files\":[]}}"
@@ -647,12 +647,12 @@ lsp_active_call: fn(lexed: Lexed, offset: Int) -> LSPActiveCall? Never! {
         kind: tokens[cursor].kind
         if kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE {
             depth += 1
-            next
+            skip
         }
         if kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE || kind == TOKEN_LPAREN {
             if depth > 0 {
                 depth -= 1
-                next
+                skip
             }
             if kind != TOKEN_LPAREN || cursor == 0 || tokens[cursor - 1].kind != TOKEN_IDENT {
                 return None

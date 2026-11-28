@@ -41,7 +41,7 @@ sema_gate_ledger_collect: fn(modules: [SemaGateModule], names: NameLedger, gates
         sema_gate_statements(row.source, row.program.tables, row.program.script_body, ^ledger, context)
         sema_gate_items(row.source, row.program.tables, row.program.items, ^ledger, context)
         loop application in row.program.rule_facts {
-            if application.marker.name != MARKER_ALLOW -> next
+            if application.marker.name != MARKER_ALLOW -> skip
             reason_expr: sema_gate_marker_expr(application.marker, 1)
             reason: if sema_gate_literal_text(reason_expr) == .Val(literal) -> Val(literal) else -> reason_expr.map(fn(expression) { sema_gate_expression_text(expression) })
             detail: if sema_gate_marker_expr(application.marker, 0) == .Val(value) -> sema_gate_expression_text(value) else -> "None"
@@ -50,7 +50,7 @@ sema_gate_ledger_collect: fn(modules: [SemaGateModule], names: NameLedger, gates
         }
     }
     loop fact in names.facts.structure_facts {
-        if name_find(owned, fact.source) == None -> next
+        if name_find(owned, fact.source) == None -> skip
         sema_gate_push_structure(^ledger, fact)
     }
     // copy: the ledger owns its entries, while `external` is the caller's read-only gate list,
@@ -368,12 +368,12 @@ sema_gate_checked_receiver: fn(receiver: Expr, names: NameTable) -> Bool Never! 
 sema_gate_checked_raw: fn(source: String, span: Span, explicit_reason: String?, context: SemaGateContext) -> GateEntry Never! {
     ^enclosing: UnsafeGateInspection?{None}
     loop gate in context.unsafe_gates {
-        if gate.source != source || gate.span.start > span.start || span.end > gate.span.end -> next
+        if gate.source != source || gate.span.start > span.start || span.end > gate.span.end -> skip
         if enclosing == .Val(previous) {
             width: gate.span.end - gate.span.start
             previous_width: previous.span.end - previous.span.start
             if width > previous_width || (width == previous_width && gate.span.start >= previous.span.start) {
-                next
+                skip
             }
         }
         enclosing = Val(gate)
@@ -489,7 +489,7 @@ sema_gate_policy_diagnostics: fn(ledger: GateLedger, modules: [SemaGateModule], 
     ^result: [GateDiagnostic]{}
     loop entry in ledger.rows {
         key: gate_kind_policy_key(entry.kind)
-        if key == PolicyKey.Unsafe -> next
+        if key == PolicyKey.Unsafe -> skip
         ^selected: entry_module
         loop (index, row) in modules {
             if row.source == entry.source {
@@ -497,11 +497,11 @@ sema_gate_policy_diagnostics: fn(ledger: GateLedger, modules: [SemaGateModule], 
                 break
             }
         }
-        if selected < 0 || selected >= modules.len() -> next
+        if selected < 0 || selected >= modules.len() -> skip
         row: modules[selected]
         ^declarations: row.declarations
         loop declaration in row.program.policy_declarations -> declarations.push(declaration.copy())
-        policy: policy_gate_forbidding(key, declarations) ?? next
+        policy: policy_gate_forbidding(key, declarations) ?? skip
         site: if entry.span == .Val(span) -> "{entry.source}:{span.start}..{span.end}" else -> "{entry.source} ({entry.subject})"
         result.push(GateDiagnostic{source: row.source, diagnostic: sema_gate_denied(key, site, entry.span, policy.source)})
     }
@@ -516,7 +516,7 @@ sema_gate_source_policy_diagnostics: fn(modules: [SemaGateModule]) -> [GateDiagn
     context: Shared{SemaGateContext{checked_text_types: name_table_sized(2), unsafe_gates: [UnsafeGateInspection]{}}}
     ^ledger: GateLedger{}
     loop row in modules {
-        if !sema_gate_module_forbids(row) -> next
+        if !sema_gate_module_forbids(row) -> skip
         sema_gate_statements(row.source, row.program.tables, row.program.script_body, ^ledger, context)
         sema_gate_items(row.source, row.program.tables, row.program.items, ^ledger, context)
     }

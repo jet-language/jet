@@ -89,7 +89,7 @@ jet_cli_is_builtin: fn(name: String) -> Bool Never! {
     if jet_cli_command_index(name) != None -> return true
     loop command in JET_CLI_COMMANDS {
         loop action in command.actions {
-            handler: jet_cli_handler_index(action.handler) ?? next
+            handler: jet_cli_handler_index(action.handler) ?? skip
             if JET_CLI_HANDLERS[handler].dispatch_word == name -> return true
         }
     }
@@ -139,7 +139,7 @@ jet_cli_group_label: fn(name: String) -> String Never! {
     loop part in name.split("-").to_list() {
         if part.len() == 0 {
             parts.push("")
-            next
+            skip
         }
         parts.push("{part.slice(0..<1).to_upper()}{part.slice(1..<part.len())}")
     }
@@ -180,7 +180,7 @@ jet_cli_group_usage: fn(name: String, family: Bool) -> String Never! {
         out = "  {JET_CLI_BINARY} {jet_cli_pad(usage, 48)} {group.summary}\n"
     }
     loop action in group.actions {
-        if !family && !jet_cli_form_ported("{group.name} {action.name}") -> next
+        if !family && !jet_cli_form_ported("{group.name} {action.name}") -> skip
         summary: jet_cli_action_help_summary(group.name, action)
         loop usage in action.usage.split("\n").to_list() {
             out = "{out}  {JET_CLI_BINARY} {group.name} {jet_cli_pad(usage, 48)} {summary}\n"
@@ -231,14 +231,14 @@ jet_cli_flag_commands: fn(help: String) -> [String]? Never! {
             clause.starts_with("with ") || clause.starts_with("With ") -> {
                 rest = clause.slice(5..<clause.len())
             }
-            else -> next
+            else -> skip
         }
         parts: rest.split(":").to_list()
-        if parts.len() < 2 -> next
+        if parts.len() < 2 -> skip
         scoped = true
         loop form in parts[0].split("/").to_list() {
             loop word in form.split(" ").to_list() {
-                if jet_cli_command_index(word) == None && jet_cli_word_group(word) == None -> next
+                if jet_cli_command_index(word) == None && jet_cli_word_group(word) == None -> skip
                 if !commands.contains(word) -> commands.push(word)
                 break
             }
@@ -256,7 +256,7 @@ jet_cli_word_group: fn(word: String) -> String? Never! {
     loop command in JET_CLI_COMMANDS {
         loop action in command.actions {
             if action.name == word -> return Val(command.name.copy())
-            handler: jet_cli_handler_index(action.handler) ?? next
+            handler: jet_cli_handler_index(action.handler) ?? skip
             if JET_CLI_HANDLERS[handler].dispatch_word == word -> return Val(command.name.copy())
         }
     }
@@ -300,11 +300,11 @@ jet_cli_flags_for_command: fn(name: String) -> [JetCLIFlagSpec] Never! {
     loop spec in JET_CLI_FLAGS {
         commands: jet_cli_flag_commands(spec.help) ?? [String]{}
         global: CLI_GLOBAL_FLAGS.contains(spec.long)
-        if !commands.contains(name) && !global -> next
-        if !jet_cli_form_ported("{name} {spec.long}") -> next
-        shown: jet_cli_flag_ported_help(spec) ?? next
+        if !commands.contains(name) && !global -> skip
+        if !jet_cli_form_ported("{name} {spec.long}") -> skip
+        shown: jet_cli_flag_ported_help(spec) ?? skip
         help: jet_cli_flag_help_for(shown, name)
-        if help == "" && !global -> next
+        if help == "" && !global -> skip
         flags.push(JetCLIFlagSpec{long: spec.long, help: if help == "" -> shown else -> help})
     }
     flags
@@ -322,10 +322,10 @@ jet_cli_flag_help_for: fn(help: String, name: String) -> String Never! {
         if jet_cli_flag_scope(clause) == .Val(parts) {
             commands: jet_cli_flag_commands(clause) ?? [String]{}
             taken = commands.contains(name)
-            if !taken -> next
+            if !taken -> skip
             text: parts[1]
             texts.push("{text.slice(0..<1).to_upper()}{text.slice(1..<text.len())}")
-            next
+            skip
         }
         if taken -> texts.push(clause.copy())  // copy: the clause list keeps its row.
     }
@@ -357,7 +357,7 @@ jet_cli_form_score: fn(row: String, form: String, words: [String]) -> Int Never!
         word: pattern[index]
         if word.starts_with("<") && word.ends_with(">") {
             if words[index].starts_with("-") -> return -1
-            next
+            skip
         }
         if word != words[index] -> return -1
         literal += 1
@@ -416,13 +416,13 @@ jet_cli_flag_ported_help: fn(spec: JetCLIFlagSpec) -> String? Never! {
         scope: rest.split(":").to_list()
         if !scoped || scope.len() < 2 {
             kept.push(clause.copy())  // copy: the clause list keeps its row.
-            next
+            skip
         }
         ^forms: [String]{}
         loop form in scope[0].split("/").to_list() {
             if jet_cli_form_ported("{form} {spec.long}") -> forms.push(form.copy())  // copy: the form list keeps its row.
         }
-        if forms.len() == 0 -> next
+        if forms.len() == 0 -> skip
         kept.push("with {forms.join("/")}:{rest.slice(scope[0].len() + 1..<rest.len())}")
     }
     if kept.len() == 0 -> return None
@@ -439,8 +439,8 @@ jet_cli_dispatch_form: fn(argv: [String]) -> String Never! {
     group: jet_cli_word_group(word) ?? return word.copy()  // copy: the argv keeps its word.
     index: jet_cli_group_index(group) ?? return word.copy()  // copy: the argv keeps its word.
     loop action in JET_CLI_COMMANDS[index].actions {
-        handler: jet_cli_handler_index(action.handler) ?? next
-        if action.name != word && JET_CLI_HANDLERS[handler].dispatch_word != word -> next
+        handler: jet_cli_handler_index(action.handler) ?? skip
+        if action.name != word && JET_CLI_HANDLERS[handler].dispatch_word != word -> skip
         if argv.len() > 1 && !argv[1].starts_with("-") -> return "{group} {action.name} {argv[1]}"
         return "{group} {action.name}"
     }
@@ -452,7 +452,7 @@ jet_cli_dispatch_form: fn(argv: [String]) -> String Never! {
 jet_cli_not_built_page: fn() -> String Never! {
     ^out: "\nNot built yet:\n"
     loop row in JET_CLI_FORMS {
-        if row.ported -> next
+        if row.ported -> skip
         form: if row.form.starts_with("<") -> "{JET_CLI_BINARY} <command> {row.form}" else -> "{JET_CLI_BINARY} {row.form}"
         out = "{out}  {jet_cli_pad(form, 48)} #{row.card}\n"
     }
@@ -512,7 +512,7 @@ jet_cli_commands_in: fn(order: String) -> [Int] Never! {
     loop ordered.len() < JET_CLI_COMMANDS.len() {
         ^best: -1
         loop index in 0..<JET_CLI_COMMANDS.len() {
-            if picked[index] -> next
+            if picked[index] -> skip
             if best < 0 || jet_cli_command_before(index, best, order) -> best = index
         }
         picked[best] = true
@@ -542,13 +542,13 @@ jet_cli_usage_page: fn(order: String, version: String) -> String Never! {
     }
     loop index in commands {
         command: JET_CLI_COMMANDS[index]
-        if command.actions.len() == 0 || !jet_cli_form_ported(command.name) -> next
+        if command.actions.len() == 0 || !jet_cli_form_ported(command.name) -> skip
         usage: jet_cli_group_usage(command.name, false)
         if usage != "" -> out = "{out}\n{jet_cli_group_label(command.name)} Commands:\n{usage}"
     }
     out = "{out}\nFlags:\n"
     loop spec in JET_CLI_FLAGS {
-        help: jet_cli_flag_ported_help(spec) ?? next
+        help: jet_cli_flag_ported_help(spec) ?? skip
         out = "{out}  {jet_cli_pad(spec.long, 28)} {help}\n"
     }
     out
@@ -579,7 +579,7 @@ jet_cli_palette: fn(version_line: String) -> String Never! {
         loop index in commands {
             command: JET_CLI_COMMANDS[index]
             if !jet_cli_command_listed(command.name) || jet_cli_palette_category(command.name) != category {
-                next
+                skip
             }
             out = "{out}  {jet_cli_pad("{JET_CLI_BINARY} {command.name}", 18)} {command.summary}\n"
         }

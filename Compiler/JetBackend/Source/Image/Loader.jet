@@ -298,7 +298,7 @@ loader_pread: fn(fd: Int, address: Int, count: Int, offset: Int) -> String {
     ^done: 0
     loop done < count {
         got: Int{os_pread64_i64(I64{fd}, I64{address + done}, I64{count - done}, I64{offset + done})}
-        if got == -OS_EINTR -> next
+        if got == -OS_EINTR -> skip
         if got <= 0 -> return "reading the image memfd failed ({got})"
         done += got
     }
@@ -374,7 +374,7 @@ loader_segments: fn(header: [U8], table: [U8], table_at: Int, size: Int) -> X64S
             phdr = loader_u64(table, at + 16)
             phdr_known = true
         }
-        if kind != 1 -> next
+        if kind != 1 -> skip
         segment: X64Segment{vaddr: loader_u64(table, at + 16), file_size: loader_u64(table, at + 32), memory_size: loader_u64(table, at + 40), flags: loader_u32(table, at + 4), offset: loader_u64(table, at + 8)}
         if segment.vaddr % OS_PAGE_SIZE != segment.offset % OS_PAGE_SIZE || segment.file_size > segment.memory_size || segment.offset + segment.file_size > size {
             return loader_segments_failed("PT_LOAD {k} of the image is malformed")
@@ -445,7 +445,7 @@ x64_image_functions: fn(bytes: [U8]) -> X64ImageFunctions Never! {
     loop k in 0..<shnum {
         at: shoff + k * 64
         // SHT_SYMTAB; its sh_link names the string table.
-        if loader_u32(bytes, at + 4) != 2 -> next
+        if loader_u32(bytes, at + 4) != 2 -> skip
         symbols: loader_u64(bytes, at + 24)
         symbols_size: loader_u64(bytes, at + 32)
         link: loader_u32(bytes, at + 40)
@@ -462,11 +462,11 @@ x64_image_functions: fn(bytes: [U8]) -> X64ImageFunctions Never! {
         loop s in 0..<symbols_size /% 24 {
             symbol: symbols + s * 24
             // STT_FUNC
-            if (Int{bytes[symbol + 4]}) & 15 != 2 -> next
+            if (Int{bytes[symbol + 4]}) & 15 != 2 -> skip
             value: loader_u64(bytes, symbol + 8)
             length: loader_u64(bytes, symbol + 16)
             name: names + loader_u32(bytes, symbol)
-            if value == 0 || length == 0 || name >= names_end -> next
+            if value == 0 || length == 0 || name >= names_end -> skip
             text: x64_jetline_text(bytes, name)
             if text != "" {
                 read.functions.push(X64ImageFunction{start: value, size: length, name: text})
@@ -650,7 +650,7 @@ loader_protect: fn(plan: X64Segments) -> String {
         if segment.flags & 4 != 0 -> protection += OS_PROT_READ
         if segment.flags & 2 != 0 -> protection += OS_PROT_WRITE
         if segment.flags & 1 != 0 -> protection += OS_PROT_EXEC
-        if protection == OS_PROT_READ + OS_PROT_WRITE -> next
+        if protection == OS_PROT_READ + OS_PROT_WRITE -> skip
         result: os_protect(start, end - start, protection)
         if os_failed(result) {
             return if protection & OS_PROT_EXEC != 0 -> "executable memory was refused (errno {-result})" else -> "protecting the image failed (errno {-result})"
@@ -725,7 +725,7 @@ loader_view: fn(image: ^X64LoadedImage, exe: X64Executable, file: Int, memfd: In
         // The image's tables take the names of the program's.
         ^names: [Int]{0, 0}
         loop k in 0..<count {
-            if loader_u32(table, 64 * k + 4) != 2 -> next
+            if loader_u32(table, 64 * k + 4) != 2 -> skip
             names[0] = loader_u32(table, 64 * k)
             link: loader_u32(table, 64 * k + 40)
             if link < count -> names[1] = loader_u32(table, 64 * link)
@@ -804,7 +804,7 @@ loader_image_symbols: fn(exe: X64Executable, file: Int) -> LoaderImageSymbols? {
     table: loader_files.read_at("/proc/self/fd/{file}", exe.image_at + offset, 64 * count) ?? return None
     if table.len() != 64 * count -> return None
     loop k in 1..<count {
-        if loader_u32(table, 64 * k + 4) != 2 -> next
+        if loader_u32(table, 64 * k + 4) != 2 -> skip
         link: loader_u32(table, 64 * k + 40)
         if link == 0 || link >= count -> return None
         symbols: loader_u64(table, 64 * k + 24)
@@ -898,17 +898,17 @@ x64_image_part_file: fn(name: String) -> X64ImagePart? {
         ^ats: [Int]{}
         ^sizes: [Int]{}
         loop k in 0..<phnum {
-            if loader_u32(table, k * 56) != 4 -> next
+            if loader_u32(table, k * 56) != 4 -> skip
             at: loader_u64(table, k * 56 + 8)
             size: loader_u64(table, k * 56 + 32)
-            if size < 24 || at + size > before[2] -> next
+            if size < 24 || at + size > before[2] -> skip
             want: if size < 144 -> size else -> 144
             note: x64_self_read(at, want) ?? return None
             if loader_u32(note, 0) != 4 || loader_u32(note, 8) != ELF64_JET_PART_NOTE || loader_u32(note, 12) != 0x0074654a {
-                next
+                skip
             }
             length: loader_u32(note, 4)
-            if 16 + length > size -> next
+            if 16 + length > size -> skip
             limit: if 16 + length < note.len() -> 16 + length else -> note.len()
             ^nul: -1
             loop p in 16..<limit {
@@ -917,10 +917,10 @@ x64_image_part_file: fn(name: String) -> X64ImagePart? {
                     break
                 }
             }
-            if nul < 16 -> next
+            if nul < 16 -> skip
             name_len: nul - 16
             descriptor: (name_len + 8) /% 8 * 8
-            if length < descriptor -> next
+            if length < descriptor -> skip
             labels.push(note[16..<nul])
             ats.push(at + 16 + descriptor)
             sizes.push(length - descriptor)
@@ -937,10 +937,10 @@ x64_image_part_file: fn(name: String) -> X64ImagePart? {
     table: x64_self_read(phoff, phnum * 56) ?? return None
     descriptor: (label.len() + 8) /% 8 * 8
     loop k in 0..<phnum {
-        if loader_u32(table, k * 56) != 4 -> next
+        if loader_u32(table, k * 56) != 4 -> skip
         at: loader_u64(table, k * 56 + 8)
         size: loader_u64(table, k * 56 + 32)
-        if size < 16 + descriptor || at + size > before[2] -> next
+        if size < 16 + descriptor || at + size > before[2] -> skip
         note: x64_self_read(at, 16 + descriptor) ?? return None
         if x64_part_note(note, 0, size, label) == .Val(length) {
             if !loader_same_stamp(loader_file_stamp(X64_SELF_EXECUTABLE), before) -> return None
@@ -984,7 +984,7 @@ loader_self_part_lookup: fn(label: [U8], stamp: [Int]) -> LoaderPartLookup {
         return LoaderPartLookup{checked: false, found: None}
     }
     loop i in 0..<guard.value.part_labels.len() {
-        if guard.value.part_labels[i].len() != label.len() -> next
+        if guard.value.part_labels[i].len() != label.len() -> skip
         ^same: true
         loop k in 0..<label.len() {
             if guard.value.part_labels[i][k] != label[k] {
@@ -1424,7 +1424,7 @@ loader_environ_starts: fn(block: [U8]) -> [Int] {
     ^starts: [Int]{}
     ^start: 0
     loop (k, byte) in block {
-        if byte != (U8{0}) -> next
+        if byte != (U8{0}) -> skip
         if k > start -> starts.push(start)
         start = k + 1
     }
@@ -1446,7 +1446,7 @@ x64_process_env: fn() -> [String] {
     loop start in loader_environ_starts(block) {
         ^end: start
         loop block[end] != (U8{0}) -> end += 1
-        row: String.from_bytes(block[start..<end]) ?? next
+        row: String.from_bytes(block[start..<end]) ?? skip
         rows.push(row)
     }
     rows
@@ -1552,9 +1552,9 @@ loader_kernel_ranges: fn() -> [Int] {
     ^ranges: [Int]{}
     maps: loader_files.read("/proc/self/maps") ?? return ranges
     loop line in maps.split("\n").to_list() {
-        if !line.contains("[vdso]") && !line.contains("[vvar") -> next
+        if !line.contains("[vdso]") && !line.contains("[vvar") -> skip
         bounds: line.split(" ").to_list()[0].split("-").to_list()
-        if bounds.len() != 2 -> next
+        if bounds.len() != 2 -> skip
         ranges.push(loader_hex_parse(bounds[0]))
         ranges.push(loader_hex_parse(bounds[1]))
     }
@@ -1662,7 +1662,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     if fds.len() > 0 -> loader_fd_records(^rows, fds) else {
         listed: loader_files.list_dir("/proc/self/fd") ?? return loader_plan_failed(plan, "couldn't list /proc/self/fd: {err}")
         loop entry in listed {
-            fd: Int.parse(entry.name) ?? next
+            fd: Int.parse(entry.name) ?? skip
             flags: Int{os_fcntl_i64(I64{fd}, I64{1}, I64{0})}
             if !os_failed(flags) && flags & 1 != 0 {
                 loader_record(^rows, OS_SYS_CLOSE, fd, 0, 0, 0, 0, 0, 0)
@@ -1671,7 +1671,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     }
     // Handled signals go back to the default; ignored ones stay ignored.
     loop signal in 1..<65 {
-        if signal == 9 || signal == 19 -> next
+        if signal == 9 || signal == 19 -> skip
         ^handler: 0
         #Unsafe("rt_sigaction with no new action writes the old one (32 bytes) to the scratch") {
             if os_syscall(OS_SYS_RT_SIGACTION, signal, 0, data + LOADER_DATA_SCRATCH, 8, 0, 0) == 0 {
@@ -1754,9 +1754,9 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
         if kind == 0 -> break
         // AT_PHDR AT_PHENT AT_PHNUM AT_BASE AT_ENTRY AT_PLATFORM AT_BASE_PLATFORM AT_RANDOM AT_EXECFN
         if kind == 3 || kind == 4 || kind == 5 || kind == 7 || kind == 9 || kind == 15 || kind == 24 || kind == 25 || kind == 31 {
-            next
+            skip
         }
-        if kind >= LOADER_AT_EXECUTABLE && kind <= LOADER_AT_RELAUNCH -> next
+        if kind >= LOADER_AT_EXECUTABLE && kind <= LOADER_AT_RELAUNCH -> skip
         words.push(kind)
         words.push(value)
     }
@@ -2682,7 +2682,7 @@ loader_trace_serve: fn(call: I64, program: I64) {
     ^served: os_write_i64(I64{LOADER_TRACE_FD}, call + I64{LOADER_TRACE_SIGNAL}, I64{1}) == I64{1}
     loop served {
         got: os_read_i64(I64{LOADER_TRACE_FD}, call + I64{LOADER_TRACE_SIGNAL}, I64{1})
-        if got == (I64{-OS_EINTR}) -> next
+        if got == (I64{-OS_EINTR}) -> skip
         if got != 1 -> break
         result: if os_load_i64(call) == (I64{LOADER_TRACE_STEP}) -> loader_trace_step(call) else -> os_syscall_forwarded_i64(os_load_i64(call), os_load_i64(call + I64{8}), os_load_i64(call + I64{16}), os_load_i64(call + I64{24}), os_load_i64(call + I64{32}), os_load_i64(call + I64{40}), os_load_i64(call + I64{48}))
         os_store_i64(call + I64{LOADER_TRACE_RESULT}, result)
@@ -3134,7 +3134,7 @@ x64_trace_write: fn(trace: X64Trace, address: Int, bytes: [U8]) -> Bool {
                 os_store_byte(trace.scratch + LOADER_TRACE_BYTES + k, Int{bytes[done + k]})
             }
             wrote: os_syscall(OS_SYS_PWRITE64, fd, trace.scratch + LOADER_TRACE_BYTES, want, address + done, 0, 0)
-            if wrote == -OS_EINTR -> next
+            if wrote == -OS_EINTR -> skip
             if wrote <= 0 -> break
             done += wrote
         }
@@ -3577,7 +3577,7 @@ x64_sampler_drain: fn(sampler: X64Sampler, into: ^X64Samples) {
                             // Kernel addresses and the kernel's context markers
                             // (PERF_CONTEXT_USER and its kin) are negative.
                             frame: os_load_word(data + (at + 40 + 8 * k) % size)
-                            if frame <= 0 -> next
+                            if frame <= 0 -> skip
                             into.words.push(frame)
                             frames += 1
                         }

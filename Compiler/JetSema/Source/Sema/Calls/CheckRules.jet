@@ -110,11 +110,11 @@ SemaCallRuleHearing: struct {
 // declaring module (sema_marker_module_bind_marker) and brings none.
 sema_call_rules: fn(graph: SemaRegistrationGraph, markers: [Marker], written_in: ModuleID) -> [SemaCallRule] {
     rules: loop marker in markers -> {
-        if marker.negated || marker.declaration_module == None -> next
+        if marker.negated || marker.declaration_module == None -> skip
         resolved: sema_marker_module_resolve_application(graph, written_in, marker)
-        declaration: resolved.declaration ?? next
-        span: declaration.check ?? next
-        value: sema_checked_comptime(sema_user_rule_receiver(declaration, marker)) ?? next
+        declaration: resolved.declaration ?? skip
+        span: declaration.check ?? skip
+        value: sema_checked_comptime(sema_user_rule_receiver(declaration, marker)) ?? skip
         SemaCallRule{module_identity: resolved.declaring_module_identity, marker: declaration.name, span: span, value: value, paired: declaration.pairs != None}
     }
     rules
@@ -199,7 +199,7 @@ sema_call_rules_hear: fn(
                 hearing.rejected = true
                 return hearing
             }
-            next
+            skip
         }
         index
     }
@@ -212,7 +212,7 @@ sema_call_rules_hear: fn(
     // a call most often has one rule.
     loop index in waiting {
         if sema_comptime_body_source_row(check.context, check.environment.module_identity, site_owner, rules[index].span, name_span) != None {
-            next
+            skip
         }
         ^call: sema_rule_call_value(graph, callee, name, name_span, span, args, bound, type_args, receiver_type, receiver_known, receiver_span, source, keys, owner, ^check)
         call.words[SEMA_CALL_RULE_PAIRED_WORD] = if rules[index].paired -> 1 else -> 0
@@ -1206,7 +1206,7 @@ sema_rule_value_dyn: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, val
 // the compiler derives (SerdeItems), not a written impl.
 sema_rule_value_derives_encode: fn(graph: SemaRegistrationGraph, module_index: Int, name: String) -> Bool {
     loop index in 0..<graph.modules[module_index].impls.len() {
-        if graph.modules[module_index].impls[index].target_type_name != name -> next
+        if graph.modules[module_index].impls[index].target_type_name != name -> skip
         if graph.modules[module_index].impls[index].trait_name == .Val(trait_name) && trait_name == "Encode" {
             return graph.modules[module_index].impls[index].declaration.is_generated_serde
         }
@@ -1220,7 +1220,7 @@ sema_rule_value_struct_dyn: fn(graph: SemaRegistrationGraph, module_index: Int, 
     if definition.serde_markers.len() > 0 -> return None
     if value == .Struct(_, written) {
         entries: loop field in definition.fields -> {
-            if field.computed != None || sema_serde_items_drops(field, false) -> next
+            if field.computed != None || sema_serde_items_drops(field, false) -> skip
             if field.serde_markers.len() > 0 -> return None
             ^found: -1
             loop (index, candidate) in written {
@@ -1243,7 +1243,7 @@ sema_rule_value_enum_dyn: fn(graph: SemaRegistrationGraph, module_index: Int, de
     }
     if value == .Enum(_, written, args) {
         loop variant in definition.variants {
-            if variant.name != written -> next
+            if variant.name != written -> skip
             if variant.serde_markers.len() > 0 -> return None
             key: sema_serde_items_variant_key(variant, sema_checked_rename_case(definition.serde_markers))
             if variant.payload == .Unit {
@@ -1294,11 +1294,11 @@ sema_call_rule_rejects: fn(answer: TComptimeValue, fallback: Span, diagnostics: 
         loop field in fields {
             if field.name == "span" {
                 if sema_comptime_reflection_span_of(field.value) == .Val(at) -> span = at
-                next
+                skip
             }
             if field.name == "also" {
                 if field.value == .Present(other) -> also = sema_comptime_reflection_span_of(other)
-                next
+                skip
             }
             if field.value == .String(text) {
                 if {
@@ -1355,7 +1355,7 @@ SemaCallRuleBatchSite: struct {
 sema_call_rule_batches: fn(graph: SemaRegistrationGraph, pending: ^[SemaComptimeBodySource], pass: Int, sources: ^[SemaComptimeItemSource], modules: [SemaGraphModuleResult]) -> [SemaCallRuleBatch] {
     ^batches: [SemaCallRuleBatch]{}
     loop index in 0..<pending.len() {
-        site: pending[index].rule ?? next
+        site: pending[index].rule ?? skip
         // A run holds few rules, so a batch is found by a scan.
         ^row: 0
         loop row < batches.len() && (batches[row].module_identity != site.module_identity || batches[row].marker != site.marker) {
@@ -1637,7 +1637,7 @@ sema_call_rule_batches_land: fn(batches: [SemaCallRuleBatch], values: ^[SemaComp
         loop batch < batches.len() && batches[batch].key != row.key -> batch += 1
         if batch == batches.len() {
             kept.push(row)
-            next
+            skip
         }
         ^answers: [TComptimeValue]{}
         if row.value.move() == .List(list) -> answers = list.move()
@@ -1645,7 +1645,7 @@ sema_call_rule_batches_land: fn(batches: [SemaCallRuleBatch], values: ^[SemaComp
         if sema_call_rule_batch_land(batches[batch], ^answers, ^kept) -> rejected = true
     }
     loop batch in 0..<batches.len() {
-        if landed[batch] -> next
+        if landed[batch] -> skip
         ^unanswered: [TComptimeValue]{}
         ^_: sema_call_rule_batch_land(batches[batch], ^unanswered, ^kept)
     }

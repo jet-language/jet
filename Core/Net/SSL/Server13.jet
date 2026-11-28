@@ -331,9 +331,9 @@ ssl_srv13_parse_pre_shared_key_ext: fn(ssl: ^ssldefs.SSLContext, pre_shared_key_
         ssltls.ssl_chk_buf_read(^ssl, binder, binders_end, binder_len) ?? return Err(err)
         p_binder_len += binder_len + 1
         identity_id += 1
-        if matched_identity != -1 -> next
+        if matched_identity != -1 -> skip
         ret: ssl_srv13_offered_psks_check_identity_match(^ssl, identity, identity_len, obfuscated_ticket_age, ^psk_type, ^session) ?? return Err(err)
-        if ret != SSL_SRV13_PSK_IDENTITY_MATCH -> next
+        if ret != SSL_SRV13_PSK_IDENTITY_MATCH -> skip
         ^psk_ciphersuite_id: 0
         ^psk_hash_alg: hashes.Md?{None}
         ^allowed_key_exchange_modes: 0
@@ -352,7 +352,7 @@ ssl_srv13_parse_pre_shared_key_ext: fn(ssl: ^ssldefs.SSLContext, pre_shared_key_
         } else if allowed_key_exchange_modes & ssldefs.SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK != 0 && ssl_srv13_key_exchange_is_psk_available(ssl) {
             psk.key_exchange_mode = ssldefs.SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK
         }
-        if psk.key_exchange_mode == ssldefs.SSL_TLS1_3_KEY_EXCHANGE_MODE_NONE -> next
+        if psk.key_exchange_mode == ssldefs.SSL_TLS1_3_KEY_EXCHANGE_MODE_NONE -> skip
         psk.ciphersuite_info = ssl_srv13_select_ciphersuite(ssl, ciphersuites, ciphersuites_end, psk_ciphersuite_id, psk_hash_alg)
         if psk.ciphersuite_info == None {
             ssl_srv13_session_free(^session)
@@ -452,7 +452,7 @@ ssl_srv13_parse_supported_groups_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end
         named_group: ssldefs.ssl_get_u16(ssl.in_buf, p)
         p += 2
         if !ssltls.ssl_named_group_is_offered(ssl, named_group) || !ssltls.ssl_named_group_is_supported(named_group) || ssl.handshake.hrr_selected_group != 0 {
-            next
+            skip
         }
         ssl.handshake.hrr_selected_group = named_group
     }
@@ -479,11 +479,11 @@ ssl_srv13_parse_key_shares_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int)
         ssltls.ssl_chk_buf_read(^ssl, p, client_shares_end, key_exchange_len) ?? return Err(err)
         p += key_exchange_len
         if !ssltls.ssl_named_group_is_offered(ssl, group) || !ssltls.ssl_named_group_is_supported(group) || ssl.handshake.offered_group_id != 0 {
-            next
+            skip
         }
         if ssltls.ssl_tls13_named_group_is_ecdhe(group) || ssltls.ssl_tls13_named_group_is_ffdh(group) {
             gen13.ssl_tls13_read_public_xxdhe_share(^ssl, key_exchange - 2, key_exchange_len + 2) ?? return Err(err)
-        } else { next }
+        } else { skip }
         ssl.handshake.offered_group_id = group
     }
     Ok(ssl.handshake.offered_group_id != 0)
@@ -559,8 +559,8 @@ ssl_srv13_pick_key_cert: fn(ssl: ^ssldefs.SSLContext) -> Bool Never! {
     if count == 0 -> return false
     sig_algs: ssl.handshake.received_sig_algs.copy()
     loop sig_alg in sig_algs {
-        if !ssltls.ssl_sig_alg_is_offered(ssl, sig_alg) -> next
-        if !ssltls.ssl_tls13_sig_alg_for_cert_verify_is_supported(sig_alg) -> next
+        if !ssltls.ssl_sig_alg_is_offered(ssl, sig_alg) -> skip
+        if !ssltls.ssl_tls13_sig_alg_for_cert_verify_is_supported(sig_alg) -> skip
         loop i in 0..<count {
             suits: if from_sni -> ssl_srv13_key_cert_suits(ssl.handshake.sni_key_cert[i], sig_alg) else -> ssl_srv13_key_cert_suits(ssl.conf.key_cert[i], sig_alg)
             if suits {

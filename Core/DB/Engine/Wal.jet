@@ -380,9 +380,9 @@ wal_flush: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Never! {
         hi: w.wi_hi[i]
         w.wi_lo[i] = 0
         w.wi_hi[i] = 0
-        if local || hi <= lo -> next
+        if local || hi <= lo -> skip
         if i == 0 && lo < WALINDEX_HDR_SIZE -> lo = WALINDEX_HDR_SIZE
-        if hi <= lo -> next
+        if hi <= lo -> skip
         rc: file.file_shm_write(^db, i * WALINDEX_PGSZ + lo, w.wi[i], lo, hi - lo)
         shm_fail(^w, rc)
     }
@@ -834,7 +834,7 @@ wal_iterator_init: fn(w: ^Wal, db: ^file.SQLFile, n_backfill: Int, iter: ^WalIte
     n: keys.len()
     loop k in 0..<n {
         pg: keys[k] >> 32
-        if k + 1 < n && (keys[k + 1] >> 32) == pg -> next
+        if k + 1 < n && (keys[k + 1] >> 32) == pg -> skip
         iter.pages.push(pg)
         iter.frames.push(keys[k] & os.U32_MASK)
     }
@@ -890,7 +890,7 @@ ckpt_backfill: fn(w: ^Wal, db: ^file.SQLFile, iter: WalIterator, mx_safe: Int, m
         db_page: iter.pages[k]
         frame: iter.frames[k]
         k += 1
-        if frame <= n_backfill || frame > mx_safe || db_page > mx_page -> next
+        if frame <= n_backfill || frame > mx_safe || db_page > mx_page -> skip
         rc = file.file_read(^w.fd, ^buf, sz_page, wal_frame_offset(frame, sz_page) + WAL_FRAME_HDRSIZE)
         if rc != base.OK -> break
         rc = file.file_write(^db, buf, sz_page, (db_page - 1) * sz_page)
@@ -1481,7 +1481,7 @@ wal_frames_in: fn(w: ^Wal, db: ^file.SQLFile, pc: ^cache.PCache, sz_page: Int, l
                 rc = file.file_write(^w.fd, pc.pages[s].data, sz_page, wal_frame_offset(i_write, sz_page) + WAL_FRAME_HDRSIZE)
                 if rc != base.OK -> return rc
                 pc.pages[s].flags = util.clear_bits(pc.pages[s].flags, cache.PGHDR_WAL_APPEND)
-                next
+                skip
             }
         }
         frame += 1
@@ -1523,7 +1523,7 @@ wal_frames_in: fn(w: ^Wal, db: ^file.SQLFile, pc: ^cache.PCache, sz_page: Int, l
     loop k in 0..<n {
         if rc != base.OK -> break
         s: list[k]
-        if pc.pages[s].flags & cache.PGHDR_WAL_APPEND == 0 -> next
+        if pc.pages[s].flags & cache.PGHDR_WAL_APPEND == 0 -> skip
         frame += 1
         rc = wal_index_append(^w, ^db, frame, pc.pages[s].pgno)
     }

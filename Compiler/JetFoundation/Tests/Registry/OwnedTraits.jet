@@ -22,7 +22,7 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
     ^found: [String]{}
     parts: line.split("\"").to_list()
     loop index in 0..<parts.len() {
-        if index % 2 == 0 -> next
+        if index % 2 == 0 -> skip
         if owned_traits_known(parts[index]) && !found.contains(parts[index]) {
             found.push(parts[index])
         }
@@ -91,7 +91,7 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
     ^violations: [String]{}
     loop row in OWNED_OPERATOR_ROLES {
         if owned_trait_for_role(row.role) == .Val(owned) && owned.contract == .Operator(_, _) {
-            next
+            skip
         }
         violations.push("`{row.symbol}` reads the role `{row.role}`, which no operator trait fills")
     }
@@ -140,12 +140,12 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
     ^violations: [String]{}
     loop item in owned_traits_files.walk("Compiler", None) {
         entry: item ?? panic("walk Compiler: {err}")
-        if entry.is_dir || !entry.path.ends_with(".jet") -> next
-        if !entry.path.contains("/Source/") && !entry.path.contains("/Data/") -> next
-        if entry.path.ends_with(OWNED_TRAITS_ROWS) -> next
+        if entry.is_dir || !entry.path.ends_with(".jet") -> skip
+        if !entry.path.contains("/Source/") && !entry.path.contains("/Data/") -> skip
+        if entry.path.ends_with(OWNED_TRAITS_ROWS) -> skip
         source: owned_traits_files.read(entry.path) ?? panic("read {entry.path}: {err}")
         loop (index, line) in source.split("\n").to_list() {
-            if line.trim_start().starts_with("//") -> next
+            if line.trim_start().starts_with("//") -> skip
             quoted: owned_traits_quoted(line)
             if quoted.len() >= 3 {
                 violations.push("{entry.path}:{index + 1} lists {quoted.join(" ")}; ask OWNED_TRAITS instead")
@@ -163,16 +163,16 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
     ^violations: [String]{}
     loop item in owned_traits_files.walk(OWNED_TRAITS_SYNTAX, None) {
         entry: item ?? panic("walk {OWNED_TRAITS_SYNTAX}: {err}")
-        if entry.is_dir || !entry.path.ends_with(".jet") -> next
+        if entry.is_dir || !entry.path.ends_with(".jet") -> skip
         source: owned_traits_files.read(entry.path) ?? panic("read {entry.path}: {err}")
         loop (index, line) in source.split("\n").to_list() {
             parts: line.split(": \"").to_list()
-            if parts.len() < 2 || parts[0].contains(" ") || parts[0] == "" -> next
+            if parts.len() < 2 || parts[0].contains(" ") || parts[0] == "" -> skip
             value: parts[1].split("\"").to_list()[0]
-            if !owned_traits_known(value) -> next
+            if !owned_traits_known(value) -> skip
             marker: parts[0].starts_with("MARKER_")
             if marker && !owned_trait_auto_derive_marker(value) && !owned_trait_bundle(value) {
-                next
+                skip
             }
             violations.push("{entry.path}:{index + 1} spells `{value}` as {parts[0]}; OWNED_TRAITS owns it")
         }
@@ -203,19 +203,19 @@ owned_traits_declared: fn(line: String) -> String? Never! {
     loop root in OWNED_TRAITS_DECLARING {
         loop item in owned_traits_files.walk(root, None) {
             entry: item ?? panic("walk {root}: {err}")
-            if entry.is_dir || !entry.path.ends_with(".jet") -> next
+            if entry.is_dir || !entry.path.ends_with(".jet") -> skip
             source: owned_traits_files.read(entry.path) ?? panic("read {entry.path}: {err}")
             loop line in source.split("\n") {
-                name: owned_traits_declared(line) ?? next
+                name: owned_traits_declared(line) ?? skip
                 if !traits.contains(name) -> traits.push(name)
             }
         }
     }
     ^violations: [String]{}
     loop rule in registration_marker_rules() {
-        if !traits.contains(rule.name) -> next
+        if !traits.contains(rule.name) -> skip
         if owned_trait(rule.name) != None && (owned_trait_auto_derive_marker(rule.name) || owned_trait_bundle(rule.name) || rule.name == "Close") {
-            next
+            skip
         }
         violations.push("`#{rule.name}` shares its name with the trait `{rule.name}`")
     }

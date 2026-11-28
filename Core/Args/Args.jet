@@ -71,28 +71,28 @@ decode_argv: fn(argv: [String]) -> Dyn Never! {
                 val: slice_str(rest, eq + 1, rest.bytes().len())
                 put_entry(^entries, key, parse_atom(val))
                 i += 1
-                next
+                skip
             }
             if starts(rest, "no-") && rest.bytes().len() > 3 {
                 put_entry(^entries, drop_prefix(rest, 3), Dyn.Bool(false))
                 i += 1
-                next
+                skip
             }
             // A following negative number is a value, not another option.
             if i + 1 < argv.len() && argv[i + 1] != "--" && (!starts(argv[i + 1], "-") || negative_number(argv[i + 1])) {
                 put_entry(^entries, rest, parse_atom(argv[i + 1]))
                 i += 2
-                next
+                skip
             }
             put_entry(^entries, rest, Dyn.Bool(true))
             i += 1
-            next
+            skip
         }
         if a == "-h" {
             put_entry(^entries, "help", Dyn.Bool(true))
             put_entry(^entries, "h", Dyn.Bool(true))
             i += 1
-            next
+            skip
         }
         if starts(a, "-") && a.bytes().len() > 1 {
             // Clustered short flags: -abc. Repeated flags become counts.
@@ -103,7 +103,7 @@ decode_argv: fn(argv: [String]) -> Dyn Never! {
                 if ch == "h" -> put_entry(^entries, "help", Dyn.Bool(true))
             }
             i += 1
-            next
+            skip
         }
         positionals.push(Dyn.Text(a.copy()))
         i += 1
@@ -424,7 +424,7 @@ missing_required: fn(tree: Dyn, defs: [ArgDef]) -> [String] Never! {
 apply_defaults: fn(tree: Dyn, defs: [ArgDef]) -> Dyn Never! {
     ^out: tree
     loop d in defs {
-        if d.default_text.bytes().len() == 0 -> next
+        if d.default_text.bytes().len() == 0 -> skip
         if out.copy() == {
             .Object(entries) -> {
                 if object_get(entries, d.dest) == .None && object_get(entries, d.name) == .None {
@@ -600,7 +600,7 @@ cli_take: fn(cursor: ^CLITableCursor) -> String Never! {
             name: cli_take(^cursor)
             command_help: cli_take(^cursor)
             spec.commands.push(CLICommand{name: name, help: command_help, inputs: [CLIInput]{}})
-            next
+            skip
         }
         kind: Int{cursor.raw[cursor.at + 1]} - 48
         flag: cursor.raw[cursor.at + 2] == (U8{102})
@@ -835,7 +835,7 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
     loop input in all {
         if input.flag {
             cli_set_flag(^out, input.name, false)
-            next
+            skip
         }
         if input.env == .Val(value) -> cli_store(^fallbacks, input.name, value) else if input.default == .Val(value) {
             cli_store(^fallbacks, input.name, value)
@@ -858,7 +858,7 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                 cli_set_flag(^out, rest, true)
                 cli_mark(^out, rest)
                 i += 1
-                next
+                skip
             }
             eq: if rest.bytes().len() > 0 -> index_of(rest, "=") else -> -1
             if eq >= 0 {
@@ -889,7 +889,7 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                 cli_mark(^out, rest)
             }
             i += 1
-            next
+            skip
         }
         if starts(arg, "-") && arg.bytes().len() > 1 {
             rest: drop_prefix(arg, 1)
@@ -906,7 +906,7 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                     cli_set_flag(^out, input.name, true)
                     cli_mark(^out, input.name)
                     k += 1
-                    next
+                    skip
                 }
                 // A value option takes the rest of a cluster, else the next word.
                 ^value: slice_str(rest, k + 1, length)
@@ -924,7 +924,7 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                 break
             }
             i += 1
-            next
+            skip
         }
         if out.command.bytes().len() == 0 {
             ^command_index: -1
@@ -966,10 +966,10 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
     ^missing: [String]{}
     ^filled: [String]{}
     loop input in all {
-        if !input.positional -> next
+        if !input.positional -> skip
         if cli_slot(out.options.names, input.name) >= 0 {
             if bare < out.positionals.len() -> bare += 1
-            next
+            skip
         }
         if bare < out.positionals.len() {
             value: out.positionals[bare].copy()
@@ -987,7 +987,7 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
     }
     loop input in all {
         if input.flag || filled.contains(input.name) || cli_slot(out.options.names, input.name) >= 0 {
-            next
+            skip
         }
         if cli_lookup(fallbacks, input.name) == .Val(value) {
             cli_store(^out.options, input.name, value)
@@ -1040,8 +1040,8 @@ cli_parse: fn(spec: CLISpec, argv: [String], float_ok: fn(String) -> Bool Never!
         }
     }
     loop input in inputs {
-        if input.flag -> next
-        value: cli_lookup(parsed.options, input.name) ?? next
+        if input.flag -> skip
+        value: cli_lookup(parsed.options, input.name) ?? skip
         reason: if {
             input.kind == CLI_INT && !__cli_is_int(value) -> "is not a whole number"
             input.kind == CLI_FLOAT && !float_ok(value) -> "is not a number"
@@ -1568,7 +1568,7 @@ args_find: fn(all: [ArgEntry], kind: Int, name: String) -> Int Never! {
 
 args_find_short: fn(all: [ArgEntry], short: String) -> Int Never! {
     loop (index, entry) in all {
-        if entry.kind != ARG_FLAG && entry.kind != ARG_OPTION -> next
+        if entry.kind != ARG_FLAG && entry.kind != ARG_OPTION -> skip
         if entry.short == .Val(letter) {
             if letter == short -> return index
         }
@@ -1625,9 +1625,9 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
     loop entry in all {
         if entry.kind == ARG_FLAG {
             out.flags[entry.name.copy()] = false
-            next
+            skip
         }
-        if entry.kind != ARG_OPTION -> next
+        if entry.kind != ARG_OPTION -> skip
         environment: if entry.env == .Val(key) -> core.process.env_get(key) else -> String?{None}
         if environment == .Val(value) -> fallbacks[entry.name.copy()] = value.copy() else if entry.default == .Val(value) {
             fallbacks[entry.name.copy()] = value.copy()
@@ -1650,7 +1650,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                 out.flags[rest.copy()] = true
                 out.explicit_flags[rest.copy()] = true
                 i += 1
-                next
+                skip
             }
             eq: if rest.bytes().len() > 0 -> index_of(rest, "=") else -> -1
             if eq >= 0 {
@@ -1677,7 +1677,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                 out.explicit_options[rest.copy()] = true
             }
             i += 1
-            next
+            skip
         }
         if starts(arg, "-") && arg.bytes().len() > 1 {
             rest: drop_prefix(arg, 1)
@@ -1691,7 +1691,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                     out.flags[all[found].name.copy()] = true
                     out.explicit_flags[all[found].name.copy()] = true
                     k += 1
-                    next
+                    skip
                 }
                 // A value option takes the rest of a cluster, else the next word.
                 ^value: slice_str(rest, k + 1, length)
@@ -1708,7 +1708,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                 break
             }
             i += 1
-            next
+            skip
         }
         if out.command == None {
             ^command: -1
@@ -1752,10 +1752,10 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
     ^bare: 0
     ^missing: [String]{}
     loop entry in all {
-        if entry.kind != ARG_POSITIONAL -> next
+        if entry.kind != ARG_POSITIONAL -> skip
         if out.option_values.get(entry.name) != None {
             if bare < out.positionals.len() -> bare += 1
-            next
+            skip
         }
         if bare < out.positionals.len() {
             value: out.positionals[bare].copy()

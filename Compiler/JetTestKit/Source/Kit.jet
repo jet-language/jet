@@ -511,11 +511,11 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
         if kit_steps_build_target_text(requirement) {
             return kit_steps_finish(state, kit_expect_verdict("REFUSED", "build-target"))
         }
-        if !requirement.starts_with("first-existing ") -> next
+        if !requirement.starts_with("first-existing ") -> skip
         words: kit_steps_words(requirement) ?? return kit_steps_finish(state, kit_expect_verdict("REFUSED", "invalid first-existing requirement"))
         ^found: false
         loop index in 3..<words.len() {
-            if index % 2 == 0 -> next
+            if index % 2 == 0 -> skip
             expanded: kit_steps_runtime_expand(words[index], context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "requirement token unavailable"))
             path: files.join(context.work, expanded)
             if files.exists(path) {
@@ -592,7 +592,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
                     state = kit_steps_loop_restore(loops[slot], state)
                     cursor = loops[slot].end + 1
                     loops = loops.slice(0, slot)
-                    next
+                    skip
                 }
                 if kit_steps_repeat_exceeded(opening, loops[slot], context, state) == .Val(failed) {
                     return kit_steps_finish(state, failed)
@@ -605,7 +605,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
         if kit_steps_build_target_conditions(original.conditions) {
             return kit_steps_finish(state, kit_expect_verdict("REFUSED", "build-target"))
         }
-        if !kit_steps_conditions(original.conditions, context, state) -> next
+        if !kit_steps_conditions(original.conditions, context, state) -> skip
         if kit_steps_build_target_used(original, plan) {
             return kit_steps_finish(state, kit_expect_verdict("REFUSED", "build-target"))
         }
@@ -618,9 +618,9 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
                     cursor += 1
                 }
             }
-            next
+            skip
         }
-        if original.action == "end when" -> next
+        if original.action == "end when" -> skip
         // Selected nonZ loops/awaits refuse before loop state or PID expansion.
         // Attached assertions select their own conditions after the command.
         if ((original.action == "repeat" && kit_steps_process_nonzombie_mode(original.argv[4])) || (original.action == "await" && original.argv[0] == "process" && kit_steps_process_nonzombie_mode(original.argv[2]))) && sys.name() != "linux" {
@@ -634,12 +634,12 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             end: kit_steps_block_end(plan.steps, index)
             if values.len() == 0 {
                 cursor = end + 1
-                next
+                skip
             }
             frame: KitLoopFrame{start: index, end: end, kind: original.argv[1], name: original.argv[original.argv.len() - 1], values: values, captures: state.captures, bindings: state.bindings, started: time.instant()}
             loops.push(frame.copy())
             state = kit_steps_loop_bind(frame, state)
-            next
+            skip
         }
         if original.action == "repeat" {
             activity: kit_steps_repeat_check(original, context, state)
@@ -649,10 +649,10 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             end: kit_steps_block_end(plan.steps, index)
             if activity.status == "FAIL" {
                 cursor = end + 1
-                next
+                skip
             }
             loops.push(KitLoopFrame{start: index, end: end, kind: "repeat", captures: state.captures, bindings: state.bindings, started: time.instant(), cpu_ns: kit_steps_repeat_cpu(original, context, state)})
-            next
+            skip
         }
         if original.action == "end for" || original.action == "end repeat" {
             slot: loops.len() - 1
@@ -672,7 +672,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
                     interval: kit_steps_duration_ns(opening.argv[8]) ?? 0
                     time.sleep(time.duration_ns(if interval < remaining -> interval else -> remaining))
                     cursor = frame.start + 1
-                    next
+                    skip
                 }
             } else {
                 frame.position += 1
@@ -680,11 +680,11 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
                     state = kit_steps_loop_bind(frame, state)
                     cursor = frame.start + 1
                     loops[slot] = frame
-                    next
+                    skip
                 }
             }
             loops = loops.slice(0, slot)
-            next
+            skip
         }
         if original.action == "parallel" {
             end: kit_steps_block_end(plan.steps, index)
@@ -692,7 +692,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             state = invoked.state
             if invoked.verdict.status != "PASS" -> return kit_steps_finish(state, invoked.verdict)
             cursor = end + 1
-            next
+            skip
         }
         ^step: kit_steps_resolve_step(original, context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "undefined capture or unavailable tool token"))
         if step.refused_capability != "" {
@@ -712,7 +712,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
         if step.action == "capture" || step.action == "await" {
             step.assertions = kit_steps_resolve_assertions(step.assertions, context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "undefined capture or unavailable tool token"))
         }
-        if kit_expect_named(["spawn", "session", "send", "signal"], step.action) -> next
+        if kit_expect_named(["spawn", "session", "send", "signal"], step.action) -> skip
         if kit_expect_named(["", "wait", "close", "poll"], step.action) {
             wired: kit_steps_wiring_finish(step, context, state)
             state = wired.state
@@ -723,7 +723,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
                 verdict: kit_steps_hook_check(hooks, step, index, context, state)
                 if verdict.status != "PASS" -> return kit_steps_finish(state, verdict)
             }
-            next
+            skip
         }
         step.replacements = kit_steps_replacements(step.replacements, context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "replacement token unavailable"))
         state.replacements = step.replacements
@@ -1220,12 +1220,12 @@ kit_history_file: fn(dir: String, suite: String) -> String { files.join(dir, "{s
 kit_history_load: fn(dir: String, suites: [String]) -> [String:KitHistory] {
     ^history: [String:KitHistory]{}
     loop suite in suites {
-        text: kit_exec_optional(kit_history_file(dir, suite)) ?? next
+        text: kit_exec_optional(kit_history_file(dir, suite)) ?? skip
         loop line in text.split("\n") {
             fields: line.split("\t").to_list()
-            if fields.len() != 3 -> next
-            wall: Int.parse(fields[1]) ?? next
-            peak: Int.parse(fields[2]) ?? next
+            if fields.len() != 3 -> skip
+            wall: Int.parse(fields[1]) ?? skip
+            peak: Int.parse(fields[2]) ?? skip
             history[kit_history_key(suite, fields[0])] = KitHistory{wall_ms: wall, peak_kib: peak}
         }
     }
@@ -1297,7 +1297,7 @@ kit_execute_entries: fn(entries: [KitSelected], schedule: KitSchedule, options: 
                     started += 1
                     running += 1
                     claimed += schedule.weights[index]
-                    next
+                    skip
                 }
             }
             ^run: finished.receive() ?? break
@@ -1361,7 +1361,7 @@ kit_pool_run: fn(specs: [ProcessSpec], schedule: KitSchedule) -> [KitPoolRun] {
                     started += 1
                     running += 1
                     claimed += schedule.weights[index]
-                    next
+                    skip
                 }
             }
             run: finished.receive() ?? break
@@ -1403,8 +1403,8 @@ kit_pool_send: fn(done: Sender<KitPoolRun>, run: ^^KitPoolRun) Err! { done.send(
 kit_pool_save: fn(dir: String, suite: String, paths: [String], history: [String:KitHistory], runs: [KitPoolRun]) {
     ^measured: [KitCaseResult]{}
     loop run in runs {
-        receipt: run.receipt ?? next
-        peak: receipt.peak_memory_bytes ?? next
+        receipt: run.receipt ?? skip
+        peak: receipt.peak_memory_bytes ?? skip
         measured.push(KitCaseResult{suite: suite, case: paths[run.index], tier: "-", status: if receipt.success -> "PASS" else -> "FAIL", detail: "", exit: receipt.code, wall_ms: run.wall_ms, peak_kib: peak /% 1024})
     }
     kit_history_save(dir, [suite], history, measured)

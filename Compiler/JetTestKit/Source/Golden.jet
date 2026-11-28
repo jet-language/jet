@@ -40,14 +40,14 @@ kit_golden_collect: fn(root: String, directory: String) -> [KitEntry] {
     if !kit_golden_exists(files.join(root, directory)) -> return entries
     children: files.list_dir(files.join(root, directory)) ?? panic("discover {directory}: {err}")
     loop child in children {
-        if child.name.starts_with(".") -> next
+        if child.name.starts_with(".") -> skip
         shown: files.join(directory, child.name)
         if child.is_dir {
             if kit_golden_exists(files.join(child.path, "package.jet")) || kit_golden_exists(files.join(child.path, "workspace.jet")) || kit_golden_exists(files.join(child.path, "run.jet")) {
                 if kit_golden_exists(files.join(child.path, "run.jet")) {
                     entries.push(KitEntry{path: files.join(shown, "run.jet"), expected: shown, project: shown, suite: "golden", mode: ""})
                 }
-                next
+                skip
             }
             nested: kit_golden_collect(root, shown)
             loop entry in nested -> entries.push(entry)
@@ -264,9 +264,9 @@ kit_golden_stage: fn(project: String, entry: KitEntry, work: String) {
     ^source_indices: [Int]{}
     loop (index, child) in listed {
         if child.is_dir || child.name == own || child.name == "package.jet" || child.name == "workspace.jet" {
-            next
+            skip
         }
-        stem: kit_golden_entry_stem(child.name) ?? next
+        stem: kit_golden_entry_stem(child.name) ?? skip
         siblings.push(stem)
         source_indices.push(index)
     }
@@ -289,7 +289,7 @@ kit_golden_stage: fn(project: String, entry: KitEntry, work: String) {
     own_stem: kit_golden_entry_stem(own) ?? own
     loop child in listed {
         if !child.is_dir && !child.name.starts_with("{own_stem}.") && kit_golden_unnamed_sibling(child.name, siblings, named) {
-            next
+            skip
         }
         kit_exec_copy_entry(child, work, true, false)
     }
@@ -512,7 +512,7 @@ kit_golden_step_check: fn(step: KitStep, index: Int, context: KitStepCtx, state:
 kit_golden_mark_tier_splits: fn(results: ^[KitCaseResult]) {
     loop i in 0..<results.len() {
         loop j in 0..<i {
-            if results[i].case != results[j].case -> next
+            if results[i].case != results[j].case -> skip
             a_pass: results[i].status == "PASS" || results[i].status == "UNEXPECTED-PASS"
             b_pass: results[j].status == "PASS" || results[j].status == "UNEXPECTED-PASS"
             a_fail: results[i].status == "FAIL" || results[i].status == "KNOWN-FAILING"
@@ -536,12 +536,12 @@ kit_golden_run_suite: fn(entry: KitEntry, context: KitCtx) -> [KitOutcome] {
     independent: kit_golden_tier_independent(plan)
     ^results: [KitOutcome]{}
     loop (index, tier_name) in context.options.tiers {
-        if independent && index > 0 -> next
+        if independent && index > 0 -> skip
         tier: kit_golden_tier(tier_name)
         scratch: files.join(context.scratch, "{index}")
         files.create_dir_all(scratch) ?? {
             results.push(KitOutcome{verdict: kit_expect_verdict("ERROR", "tier scratch: {err}"), run: kit_exec_failed("{err}"), tier: tier_name})
-            next
+            skip
         }
         ^bless: context.bless
         bless.first_tier = index == 0

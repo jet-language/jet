@@ -400,14 +400,14 @@ sema_check_method_jobs: fn(graph: SemaRegistrationGraph, source_module: SemaRegi
             loop (method_index, method) in nominal.methods {
                 method_key: symbol_table_key(graph.symbols, method.symbol.id)
                 shared_span: if impl_method_spans.get(method.symbol.id.id) == .Val(spans) -> spans.contains(sema_core_demand_span_slot(method.declaration.span.start, method.declaration.span.end)) else -> false
-                if shared_span || sema_check_unusable_body(graph, method_key) -> next
+                if shared_span || sema_check_unusable_body(graph, method_key) -> skip
                 if core_wave {
-                    if name_find(graph.core_wave_rows, method_key) == None -> next
+                    if name_find(graph.core_wave_rows, method_key) == None -> skip
                 } else if method.declaration.compiler_generated && graph.derive_method_rows.get(method.symbol.id.id) != None {
                     if derive_wave {
-                        if graph.derive_wave_rows.get(method.symbol.id.id) == None -> next
-                    } else if graph.derive_checked.get(method.symbol.id.id) == None { next }
-                } else if derive_wave || sema_core_demand_deferred(graph, method_key) { next }
+                        if graph.derive_wave_rows.get(method.symbol.id.id) == None -> skip
+                    } else if graph.derive_checked.get(method.symbol.id.id) == None { skip }
+                } else if derive_wave || sema_core_demand_deferred(graph, method_key) { skip }
                 jobs.push(SemaMethodJob{ordinal: jobs.len(), kind: SemaMethodOwnerKind.Nominal, owner: nominal_index, method_index: method_index})
             }
         }
@@ -419,21 +419,21 @@ sema_check_method_jobs: fn(graph: SemaRegistrationGraph, source_module: SemaRegi
     loop (implementation_index, implementation) in source_module.impls {
         if codec_wave {
             if graph.codec_wave_rows.get(sema_codec_wave_slot(module_index_value, implementation_index)) == None {
-                next
+                skip
             }
-        } else if sema_codec_impl_pending(implementation) { next }
+        } else if sema_codec_impl_pending(implementation) { skip }
         if implementation.declaration.trait_name != None && module_is_none(implementation.target_module_identity) {
             if coherence == None -> coherence = Val(sema_checked_coherence_state(source_module))
             if coherence == .Val(state) {
-                if sema_checked_impl_refused(graph, source_module, state, implementation) -> next
+                if sema_checked_impl_refused(graph, source_module, state, implementation) -> skip
             }
         }
         loop (method_index, method) in implementation.methods {
             method_key: symbol_table_key(graph.symbols, method.symbol.id)
-            if sema_check_unusable_body(graph, method_key) -> next
+            if sema_check_unusable_body(graph, method_key) -> skip
             if core_wave {
-                if name_find(graph.core_wave_rows, method_key) == None -> next
-            } else if sema_core_demand_deferred(graph, method_key) { next }
+                if name_find(graph.core_wave_rows, method_key) == None -> skip
+            } else if sema_core_demand_deferred(graph, method_key) { skip }
             jobs.push(SemaMethodJob{ordinal: jobs.len(), kind: SemaMethodOwnerKind.Impl, owner: implementation_index, method_index: method_index})
         }
     }
@@ -462,7 +462,7 @@ sema_check_parallel_method_jobs: fn(graph: SemaRegistrationGraph, source_module:
                 nominal: source_module.nominals[job.owner]
                 method: nominal.methods[job.method_index]
                 if !sema_check_method_parallel_eligible(graph, source_module, memory_plan, method, nominal.ty, comptime_rows) {
-                    next
+                    skip
                 }
                 weights.push(method.declaration.span.end - method.declaration.span.start)
             }
@@ -470,7 +470,7 @@ sema_check_parallel_method_jobs: fn(graph: SemaRegistrationGraph, source_module:
                 implementation: source_module.impls[job.owner]
                 method: implementation.methods[job.method_index]
                 if !sema_check_method_parallel_eligible(graph, source_module, memory_plan, method, implementation.target_type, comptime_rows) {
-                    next
+                    skip
                 }
                 weights.push(method.declaration.span.end - method.declaration.span.start)
             }
@@ -631,7 +631,7 @@ sema_check_body_stream_part: fn(shared: Shared<SemaCheckShared>, cells: SemaStre
                     sema_check_body_stream_finish_module(inputs.value.environments[0], inputs.value.programs[0], inputs.value.memory_plans[0], cells, handle, step, args, wanted, false)
                 }
             }
-            next
+            skip
         }
         if step.action == {
             .Body -> {
@@ -676,7 +676,7 @@ sema_check_body_stream_finish_module: fn(base_environment: SemaScopeEnvironment,
         loop placed.len() > step.tops {
             popped: placed.pop() ?? break
             delta: placed_deltas.pop() ?? None
-            body: popped.move() ?? next
+            body: popped.move() ?? skip
             bodies.methods.push(body)
             bodies.method_deltas.push(delta)
         }
@@ -684,7 +684,7 @@ sema_check_body_stream_finish_module: fn(base_environment: SemaScopeEnvironment,
         loop placed.len() > 0 {
             popped: placed.pop() ?? break
             delta: placed_deltas.pop() ?? None
-            body: popped.move() ?? next
+            body: popped.move() ?? skip
             bodies.bodies.push(body)
             bodies.body_deltas.push(delta)
         }
@@ -1113,7 +1113,7 @@ sema_check_bodies_parallel: fn(shared: Shared<SemaCheckShared>, module_index_val
     loop placed.len() > 0 {
         taken: placed.pop() ?? break
         delta: placed_deltas.pop() ?? None
-        body: taken.move() ?? next
+        body: taken.move() ?? skip
         prepared.bodies.push(body)
         prepared.body_deltas.push(delta)
     }
@@ -1330,7 +1330,7 @@ sema_check_body_stream_lead: fn(shared: Shared<SemaCheckShared>, cells: SemaStre
                 checked: sema_check_registration_module_lent(^environment, inputs.value.programs[0], host_hooks, inputs.value.memory_plans[0], step.module_index, args.values, args.comptime_functions, args.comptime_rows, args.pending_obligations, bodies, phase, None)
                 sema_check_body_stream_mark_ready(cells, step.stream_module, Val(checked.move()), [SemaCodecWant]{}, [String]{}, handle.changed)
                 sema_check_body_stream_done_slot(handle, step.stream_module)
-                next
+                skip
             }
             if step.finish {
                 if own_program == {
@@ -1341,7 +1341,7 @@ sema_check_body_stream_lead: fn(shared: Shared<SemaCheckShared>, cells: SemaStre
                         sema_check_body_stream_finish_module(inputs.value.environments[0], inputs.value.programs[0], inputs.value.memory_plans[0], cells, handle, step, args, wanted, false)
                     }
                 }
-                next
+                skip
             }
             if step.action == {
                 .Body -> {
@@ -1433,7 +1433,7 @@ sema_check_body_stream_take: fn(cells: SemaStreamCells, stream_module: Int, tops
     loop placed.len() > tops {
         popped: placed.pop() ?? break
         delta: placed_deltas.pop() ?? None
-        body: popped.move() ?? next
+        body: popped.move() ?? skip
         bodies.methods.push(body)
         bodies.method_deltas.push(delta)
     }
@@ -1441,7 +1441,7 @@ sema_check_body_stream_take: fn(cells: SemaStreamCells, stream_module: Int, tops
     loop placed.len() > 0 {
         popped: placed.pop() ?? break
         delta: placed_deltas.pop() ?? None
-        body: popped.move() ?? next
+        body: popped.move() ?? skip
         bodies.bodies.push(body)
         bodies.body_deltas.push(delta)
     }
@@ -1729,7 +1729,7 @@ sema_check_body_stream: fn(shared_state: Shared<SemaCheckShared>, host_hooks: Se
             module_index: selected[position]
             if kind != SemaWaveKind.Modules {
                 checked_functions += sema_check_demand_module_in_shared(shared_state, host_hooks, module_index, kind, comptime_functions, comptime_rows, pending_obligations, phase, trace_sink, ^modules[module_index])
-                next
+                skip
             }
             ^bodies: sema_check_prepared_none()
             // A module whose declaration check was not made up front makes it
@@ -2061,7 +2061,7 @@ sema_check_body_stream_advance: fn(stream: ^SemaBodyStream) {
         at: stream.claim_from
         if stream.stages[at] == SemaStreamStage.Rescan && stream.parallel_finish {
             stream.claim_from = at + 1
-            next
+            skip
         }
         if stream.stages[at] != SemaStreamStage.Open || stream.next[at] < stream.orders[at].len() {
             return

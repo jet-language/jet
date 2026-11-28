@@ -20,7 +20,7 @@ sema_policy_wrapper_function: fn(func: Func) -> Bool Never! {
 sema_policy_calls: fn(function: Func) -> [Call] Never! {
     ^calls: [Call]{}
     loop marker in function.markers {
-        if marker.name != MARKER_POLICY -> next
+        if marker.name != MARKER_POLICY -> skip
         loop argument in marker.args {
             if argument == .Expr(value) && value == .Call(call, _) && !sema_policy_builtin(call.name) {
                 calls.push(call.copy())
@@ -86,7 +86,7 @@ sema_policy_wrappers: fn(tables: ASTTables, items: [Item], declarations: [UserPo
     ^generated: [Item]{}
     loop item in items {
         if item == .Func(target) {
-            names: uses.get(target.name) ?? next
+            names: uses.get(target.name) ?? skip
             signature: sema_function_symbol_type(target, false, symbol_key_text(SymbolKind.Function, module_identity, "", target.name), source_file, origin, segments)
             loop used in names {
                 name: used.name
@@ -99,7 +99,7 @@ sema_policy_wrappers: fn(tables: ASTTables, items: [Item], declarations: [UserPo
                 }
                 policy: declaration ?? {
                     diagnostics.push(sema_error("E0355", used.span, "unknown callable policy setting `{name}`", "a callable policy name must be a compiler-owned setting or a public policy declared in this package", "declare `policy {name}(...) {{ wrap(call) {{ … }} }}`"))
-                    next
+                    skip
                 }
                 ^wrapper: ast_func(sema_policy_wrapper_name(name, target.name), policy.name_span, policy.span)
                 wrapper.params = policy.params
@@ -128,11 +128,11 @@ sema_policy_declarations_checked: fn(input: [UserPolicyDecl], diagnostics: ^[Dia
     loop declaration in input {
         if sema_policy_builtin(declaration.name) {
             diagnostics.push(sema_error("E0105", declaration.name_span, "policy setting `{declaration.name}` redeclares a compiler-owned setting", "built-in callable policies and package settings share one nominal vocabulary", "choose a different policy setting name"))
-            next
+            skip
         }
         if names.get(declaration.name) != None {
             diagnostics.push(sema_error("E0105", declaration.name_span, "policy `{declaration.name}` is declared more than once in this package", "one package-owned policy name must resolve to one checked wrapper", "rename or remove one of the policy declarations"))
-            next
+            skip
         }
         names[declaration.name] = true
         declarations.push(declaration.copy())
@@ -244,7 +244,7 @@ sema_policy_try_apply: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) ->
     loop index > 0 {
         index -= 1
         if call.args[index].expr == .Call(policy, _) {
-            if sema_policy_builtin(policy.name) -> next
+            if sema_policy_builtin(policy.name) -> skip
             callee = sema_policy_wrap(callee, target, policy, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
         } else {
             check.diagnostics.push(sema_error("E0355", call.args[index].span, "`apply` received an invalid callable policy", "policy values are checked before application and cannot change a callable's signature", "write `apply(policy(…), function)`"))
@@ -275,7 +275,7 @@ sema_policy_unsupported_applications: fn(program: Program) -> [AppliedRuleApplic
     ^unsupported: [AppliedRuleApplication]{}
     loop application in program.applied_rules {
         if sema_policy_statement_form(application) || application.marker.declaration_module != None {
-            next
+            skip
         }
         if application.marker.name != MARKER_ALLOW -> unsupported.push(application.copy())
     }
@@ -285,14 +285,14 @@ sema_policy_unsupported_applications: fn(program: Program) -> [AppliedRuleApplic
         // html_path (the web output's companion page), which are checked on
         // their own.
         if application.site == .Val(site) && site == RuleSite.File && (application.marker.name == MARKER_TARGET || application.marker.name == MARKER_NO_PRELUDE || application.marker.name == MARKER_HTML) {
-            next
+            skip
         }
         // An error conversion's markers stay its impl's markers after the
         // conversion became its routine (sema_error_conversion_items), and are
         // checked as every impl's markers are.
-        if application.site == .Val(site) && site == RuleSite.Impl -> next
+        if application.site == .Val(site) && site == RuleSite.Impl -> skip
         if sema_policy_statement_form(application) || application.marker.declaration_module != None {
-            next
+            skip
         }
         if application.marker.name != MARKER_ALLOW -> unsupported.push(application.copy())
     }

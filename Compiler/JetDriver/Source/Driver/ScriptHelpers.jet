@@ -62,11 +62,11 @@ jet_driver_script_chain_writes: fn(written: ^[String:[String]], reach: JetDriver
     loop grew {
         grew = false
         loop (caller, callees) in reach.calls {
-            reached: reach.variables.get(caller) ?? next
-            ^writes: written.get(caller) ?? next
+            reached: reach.variables.get(caller) ?? skip
+            ^writes: written.get(caller) ?? skip
             before: writes.len()
             loop callee in callees {
-                callee_writes: written.get(callee) ?? next
+                callee_writes: written.get(callee) ?? skip
                 loop name in callee_writes {
                     // copy: the callee keeps its list
                     if reached.contains(name) && !writes.contains(name) -> writes.push(name.copy())
@@ -97,7 +97,7 @@ JetDriverScriptReach: struct {
 jet_driver_script_reach: fn(load: JetDriverLoadResult) -> JetDriverScriptReach Never! {
     ^reach: JetDriverScriptReach{variables: [String:[String]]{}, calls: [String:[String]]{}}
     loop loaded_index in 0..<load.modules.len() {
-        if load.modules[loaded_index].module_identity != load.entry_module_identity -> next
+        if load.modules[loaded_index].module_identity != load.entry_module_identity -> skip
         locals: load.modules[loaded_index].program.entry_locals
         if locals.len() == 0 -> return reach
         functions: sema_script_functions(load.modules[loaded_index].program.items)
@@ -142,10 +142,10 @@ jet_driver_script_reach_chains: fn(named: ^[[String]], calls: [[Int]], hidden: [
         grew = false
         loop caller in 0..<calls.len() {
             loop callee in calls[caller] {
-                if callee == caller -> next
+                if callee == caller -> skip
                 loop position in 0..<named[callee].len() {
                     if named[caller].contains(named[callee][position]) || hidden[caller].contains(named[callee][position]) {
-                        next
+                        skip
                     }
                     // copy: the callee keeps its list
                     named[caller].push(named[callee][position].copy())
@@ -162,14 +162,14 @@ jet_driver_script_reach_chains: fn(named: ^[[String]], calls: [[Int]], hidden: [
 jet_driver_script_add_parameters: fn(load: ^JetDriverLoadResult, reach: [String:[String]], variables: [String:SemaScriptVariable]) -> [String:[String]] {
     ^candidates: [String:[String]]{}
     loop loaded_index in 0..<load.modules.len() {
-        if load.modules[loaded_index].module_identity != load.entry_module_identity -> next
+        if load.modules[loaded_index].module_identity != load.entry_module_identity -> skip
         loop item_index in 0..<load.modules[loaded_index].program.items.len() {
             if load.modules[loaded_index].program.items[item_index] == .Func(function) && sema_script_function(function) {
-                named: reach.get(function.name) ?? next
+                named: reach.get(function.name) ?? skip
                 ^updated: function
                 ^writes: [String]{}
                 loop name in named {
-                    variable: variables.get(name) ?? next
+                    variable: variables.get(name) ?? skip
                     updated.params.push(jet_driver_script_parameter(name, variable, updated.name_span))
                     // copy: the reach keeps its names; the write probe owns its list
                     if variable.mutable -> writes.push(name.copy())
@@ -214,10 +214,10 @@ jet_driver_script_parameter: fn(name: String, variable: SemaScriptVariable, at: 
 // read parameter. A function the probe could not check keeps its `^`.
 jet_driver_script_settle_writes: fn(load: ^JetDriverLoadResult, written: [String:[String]]) {
     loop loaded_index in 0..<load.modules.len() {
-        if load.modules[loaded_index].module_identity != load.entry_module_identity -> next
+        if load.modules[loaded_index].module_identity != load.entry_module_identity -> skip
         loop item_index in 0..<load.modules[loaded_index].program.items.len() {
             if load.modules[loaded_index].program.items[item_index] == .Func(function) && sema_script_function(function) {
-                writes: written.get(function.name) ?? next
+                writes: written.get(function.name) ?? skip
                 ^updated: function
                 loop index in 0..<updated.params.len() {
                     if updated.params[index].script_variable && !writes.contains(updated.params[index].name) {
@@ -236,10 +236,10 @@ jet_driver_script_settle_writes: fn(load: ^JetDriverLoadResult, written: [String
 // functions gained.
 jet_driver_script_carry_parameters: fn(load: JetDriverLoadResult, program: ^Program) {
     loop entry in load.modules {
-        if entry.module_identity != load.entry_module_identity -> next
+        if entry.module_identity != load.entry_module_identity -> skip
         loop item_index in 0..<program.items.len() {
             if program.items[item_index] == .Func(function) && sema_script_function(function) {
-                loaded_index: jet_driver_script_function_index(entry.program.items, function.name) ?? next
+                loaded_index: jet_driver_script_function_index(entry.program.items, function.name) ?? skip
                 ^updated: function
                 if entry.program.items[loaded_index] == .Func(loaded) {
                     loop parameter in loaded.params {

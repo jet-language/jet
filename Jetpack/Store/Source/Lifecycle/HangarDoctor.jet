@@ -76,7 +76,7 @@ store_hangar_doctor: fn(verification: StoreVerification, roots: HangarRoots, rep
         if finding.repair == {
             .Refresh(path, digest) -> {
                 store_invalidate_verified_digest(verification, path)
-                store_path: scan.repair_paths.get(digest) ?? next
+                store_path: scan.repair_paths.get(digest) ?? skip
                 if !requests.has_key(store_path) {
                     requests[store_path] = NixOutputRequest{name: "doctor-{requests.len()}", store_path: store_path}
                 }
@@ -112,12 +112,12 @@ store_hangar_doctor: fn(verification: StoreVerification, roots: HangarRoots, rep
             .Refresh(path, digest) -> {
                 store_path: scan.repair_paths.get(digest) ?? {
                     scan.report.findings[index].detail = "no native binary-cache provenance"
-                    next
+                    skip
                 }
                 if repair_errors.get(store_path) == {
                     .Val(error) -> {
                         scan.report.findings[index].detail = "cache repair failed: {error}"
-                        next
+                        skip
                     }
                     .None -> {}
                 }
@@ -198,17 +198,17 @@ store_scan_doctor_objects: fn(verification: StoreVerification, hangar: String, r
     canonical_hangar: files.canonicalize(hangar) ?? hangar
     ^cas_keys: [String]{}
     loop entry in entries {
-        if entry.name.ends_with(STORE_PARTIAL_SUFFIX) -> next
+        if entry.name.ends_with(STORE_PARTIAL_SUFFIX) -> skip
         report.objects += 1
         metadata: files.stat(entry.path)
         subject: store_doctor_subject(hangar, entry.path)
         if !store_valid_receipt_digest(entry.name) {
             report.push("drift", subject, "object name is not a content digest", DoctorRepair.NoRepair)
-            next
+            skip
         }
         if !metadata.is_symlink && !metadata.is_dir && !metadata.is_file {
             report.push("drift", subject, "object is not a directory, regular file, or symlink", DoctorRepair.NoRepair)
-            next
+            skip
         }
         refresh: DoctorRepair.Refresh{path: entry.path, digest: entry.name}
         if store_doctor_object_digest(verification, entry.path, canonical_hangar, write_seals) == {
@@ -232,9 +232,9 @@ store_scan_doctor_objects: fn(verification: StoreVerification, hangar: String, r
 store_collect_doctor_cas_keys: fn(object: String, keys: ^[String]) -[FS, Env]> Never! {
     members: store_files_under(object)
     loop file in members {
-        metadata: files.stat(file) ?? next
-        if !metadata.is_file || metadata.size == 0 -> next
-        bytes: files.read_bytes(file) ?? next
+        metadata: files.stat(file) ?? skip
+        if !metadata.is_file || metadata.size == 0 -> skip
+        bytes: files.read_bytes(file) ?? skip
         key: "{pkg_sha256_hex(bytes)}-{store_doctor_hex8(store_optimize_permission_identity(metadata))}"
         if !keys.contains(key) -> keys.push(key)
     }
@@ -260,7 +260,7 @@ store_scan_doctor_staging: fn(hangar: String, report: ^HangarDoctorReport) -[FS,
     }
     entries: store_doctor_sorted_entries(objects)
     loop entry in entries {
-        if !entry.name.ends_with(STORE_PARTIAL_SUFFIX) -> next
+        if !entry.name.ends_with(STORE_PARTIAL_SUFFIX) -> skip
         report.push("stale stage", store_doctor_subject(hangar, entry.path), "abandoned partial object", store_doctor_remove_repair(entry.path))
     }
 }
@@ -279,7 +279,7 @@ store_scan_doctor_stage_dir: fn(hangar: String, relative: String, admission_only
     loop entry in entries {
         if admission_only && !sys.is_windows() {
             native: entry.name.starts_with("nix-cache-")
-            if native && !store_nix_admission_stage_is_dead(entry.name, sys.pid()) -> next
+            if native && !store_nix_admission_stage_is_dead(entry.name, sys.pid()) -> skip
         }
         report.push("stale stage", store_doctor_subject(hangar, entry.path), "abandoned staging directory", store_doctor_remove_repair(entry.path))
     }
@@ -331,8 +331,8 @@ store_scan_doctor_cas: fn(hangar: String, referenced: [String], report: ^HangarD
 // digest of Nix-produced records.
 store_doctor_repair_paths: fn(entries: [StoreEntry], paths: ^[String:String]) Never! {
     loop entry in entries {
-        producer: ProducerRecord.decode(entry.producer_record) ?? next
-        if producer.provider != "nix" -> next
+        producer: ProducerRecord.decode(entry.producer_record) ?? skip
+        if producer.provider != "nix" -> skip
         primary: entry.envelope.output_hash
         if producer.facts.get("nix.store-path") == {
             .Val(store_path) -> {
@@ -345,11 +345,11 @@ store_doctor_repair_paths: fn(entries: [StoreEntry], paths: ^[String:String]) Ne
         ^keys: producer.facts.keys().to_list()
         keys.sort()
         loop key in keys {
-            if !key.starts_with("nix.output.") -> next
+            if !key.starts_with("nix.output.") -> skip
             store_path: producer.facts[key]
-            if !store_path_below(store_path, "/nix/store") -> next
+            if !store_path_below(store_path, "/nix/store") -> skip
             output_name: key.removeprefix("nix.output.")
-            digest: if output_name == "out" -> primary else -> entry.named_outputs.get(output_name) ?? next
+            digest: if output_name == "out" -> primary else -> entry.named_outputs.get(output_name) ?? skip
             if !paths.has_key(digest) -> paths[digest] = store_path
         }
     }

@@ -184,7 +184,7 @@ FlakeGraph: struct {
         loop input in self.inputs -> facts[input.name] = input.copy()
         loop index in 0..<self.inputs.len() {
             follows: self.inputs[index].follows
-            if follows == "" -> next
+            if follows == "" -> skip
             if trust_flake_follow_revision(follows, facts, [String]{})? == {
                 .Val(revision) -> { self.inputs[index].revision = revision }
                 .None -> {}
@@ -532,7 +532,7 @@ FlakeGraph: struct {
             if !trust_path_within(canonical, project_root) || !files.is_file(canonical) {
                 return Err(TrustError.IO("flake-parts module `{module_path}` must be a file inside the flake project"))
             }
-            if visited.contains(canonical) -> next
+            if visited.contains(canonical) -> skip
             visited.push(canonical.copy())
             bytes: files.read_bytes(canonical) ?? return Err(TrustError.IO("couldn't read flake-parts module `{module_path}`: {err}"))
             module_text: String.from_bytes(bytes) ?? return Err(TrustError.IO("couldn't read flake-parts module `{module_path}` as UTF-8: invalid utf-8"))
@@ -645,7 +645,7 @@ trust_flake_output_shape: fn(outputs: [FlakeOutput]) -> [FlakeOutputShape] Never
     facts.sort_by(fn(fact) { fact.name })
     ^unique: [FlakeOutputShape]{}
     loop fact in facts {
-        if unique.len() > 0 && unique[unique.len() - 1] == fact -> next
+        if unique.len() > 0 && unique[unique.len() - 1] == fact -> skip
         unique.push(fact)
     }
     unique
@@ -701,7 +701,7 @@ trust_flake_lock_has_facts: fn(lock: SemanticLockFile) -> Bool Never! {
             .SourceRef | .AdapterOutput | .FlakeComposition | .FlakeUnsupported -> true
             .Package | .WorkspaceMember | .SourceBuild | .CacheObject | .Toolchain | .SecretReference | .ServicePackage | .ImageInput | .ReplacementOverlay | .PackageOverlay | .FlakeEvaluator | .Variant | .Future(_) -> false
         }
-        if !flake_kind -> next
+        if !flake_kind -> skip
         key: record.identity.key
         if key.starts_with("flake-input:") || key.starts_with("flake-output:") || key.starts_with("flake-composition:") || key.starts_with("flake-unsupported:") || key == "flake-source" {
             return true
@@ -715,14 +715,14 @@ trust_flake_lock_has_facts: fn(lock: SemanticLockFile) -> Bool Never! {
 trust_flake_lock_source: fn(lock: SemanticLockFile, supplied: String) -> String Never! {
     loop record in lock.records {
         if record.identity.kind != LockRecordKind.SourceRef || record.identity.key != "flake-source" {
-            next
+            skip
         }
         if record.rationales.len() > 0 && record.rationales[0].source_ref != "" {
             return record.rationales[0].source_ref
         }
     }
     loop record in lock.records {
-        if record.identity.kind != LockRecordKind.AdapterOutput -> next
+        if record.identity.kind != LockRecordKind.AdapterOutput -> skip
         if record.rationales.len() > 0 && record.rationales[0].source_ref != "" {
             return record.rationales[0].source_ref
         }
@@ -760,7 +760,7 @@ trust_flake_lock_inputs: fn(lock: SemanticLockFile, source: String) -> [FlakeInp
         ^found: false
         loop record in lock.records {
             if record.identity.kind != LockRecordKind.SourceRef || record.identity.key != key {
-                next
+                skip
             }
             if record.identity.exact == "" {
                 return Err(TrustError.MissingRevision{input: input.name})
@@ -773,7 +773,7 @@ trust_flake_lock_inputs: fn(lock: SemanticLockFile, source: String) -> [FlakeInp
     }
     loop record in lock.records {
         if record.identity.kind != LockRecordKind.SourceRef || !record.identity.key.starts_with("flake-input:") {
-            next
+            skip
         }
         name: record.identity.key.removeprefix("flake-input:")
         if !names.contains(name) {
@@ -788,7 +788,7 @@ trust_flake_lock_outputs: fn(lock: SemanticLockFile, source: String) -> [FlakeOu
     ^outputs: [FlakeOutput]{}
     loop record in lock.records {
         if record.identity.kind != LockRecordKind.AdapterOutput || !record.identity.key.starts_with("flake-output:") {
-            next
+            skip
         }
         exact: record.identity.exact
         ^kind_text: exact.copy()
@@ -819,7 +819,7 @@ trust_flake_lock_unsupported: fn(lock: SemanticLockFile) -> [String] Never! {
     ^fields: [String]{}
     loop record in lock.records {
         if record.identity.kind != LockRecordKind.FlakeUnsupported || !record.identity.key.starts_with("flake-unsupported:") {
-            next
+            skip
         }
         fields.push(record.identity.key.removeprefix("flake-unsupported:"))
     }
@@ -832,7 +832,7 @@ trust_flake_lock_nodes: fn(lock: SemanticLockFile) -> [FlakeLockNode] TrustError
     ^names: [String]{}
     loop record in lock.records {
         if record.identity.kind != LockRecordKind.FlakeEvaluator || !record.identity.key.starts_with("flake-lock-node:") {
-            next
+            skip
         }
         name: record.identity.key.removeprefix("flake-lock-node:")
         if names.contains(name) {
@@ -854,7 +854,7 @@ trust_flake_lock_registries: fn(lock: SemanticLockFile) -> [FlakeRegistryEntry] 
     ^aliases: [String]{}
     loop record in lock.records {
         if record.identity.kind != LockRecordKind.FlakeEvaluator || !record.identity.key.starts_with("flake-registry:") {
-            next
+            skip
         }
         alias: record.identity.key.removeprefix("flake-registry:")
         if aliases.contains(alias) {

@@ -255,7 +255,7 @@ cli_tool_generation_numbers: fn() -[FS, Env]> [Int] CLIError! {
     ^generations: [Int]{}
     loop entry in files.list_dir(cli_tool_generations_dir()) {
         info: files.stat(entry.path)
-        if !info.is_dir || info.is_symlink -> next
+        if !info.is_dir || info.is_symlink -> skip
         generation: cli_parse_u64(entry.name) ?? return Err(CLIError.Other("invalid tool generation name"))
         if generation == 0 -> return Err(CLIError.Other("invalid tool generation name"))
         generations.push(generation)
@@ -302,7 +302,7 @@ cli_disk_file_bytes: fn(path: String, excluded: String?) -[FS]> Int CLIError! {
     if !info.is_dir -> return Ok(0)
     ^total: 0
     loop entry in files.list_dir(path) {
-        if (excluded ?? "") == entry.name && excluded != None -> next
+        if (excluded ?? "") == entry.name && excluded != None -> skip
         total += cli_disk_file_bytes(entry.path, None)
     }
     Ok(total)
@@ -422,9 +422,9 @@ cli_publish_tool_generation: fn(generation: Int, witness: String, tools: [Instal
     loop tool in previous {
         loop bin in tool.bins {
             physical: cli_physical_bin_name(bin)
-            if active.contains(physical) -> next
+            if active.contains(physical) -> skip
             path: files.join(cli_user_bin_dir(), physical)
-            info: cli_stat_optional(path) ?? next
+            info: cli_stat_optional(path) ?? skip
             if info.is_symlink {
                 return Err(CLIError.ManagedTool("managed tool `{bin}` cannot remove symlink projection `{path}`"))
             }
@@ -460,7 +460,7 @@ cli_recover_tool_profile_state: fn(verification: StoreVerification) -[FS, Env, E
     partials: [String]{TOOL_PROFILE_POINTER_PARTIAL, TOOL_PROFILE_CURRENT_PARTIAL, TOOL_PROFILE_PENDING_PARTIAL, TOOL_MANIFEST_PARTIAL}
     loop name in partials {
         partial: files.join(cli_tools_state_dir(), name)
-        info: cli_stat_optional(partial) ?? next
+        info: cli_stat_optional(partial) ?? skip
         if !info.is_file || info.is_symlink {
             return Err(CLIError.Other("tool generation pointer partial is not a regular file"))
         }
@@ -485,7 +485,7 @@ cli_recover_tool_profile_state: fn(verification: StoreVerification) -[FS, Env, E
         generations.sort()
         loop generation in generations {
             complete: files.join(cli_tool_generation_dir(generation), TOOL_PROFILE_COMPLETE_FILE)
-            if !files.is_file(complete) -> next
+            if !files.is_file(complete) -> skip
             tools: cli_read_tool_generation_record(generation).tools
             metadata: cli_read_bounded(files.join(cli_tool_generation_dir(generation), TOOL_PROFILE_META_FILE))
             witness: cli_tool_generation_record_witness(metadata, generation)
@@ -535,7 +535,7 @@ cli_migrate_legacy_tool_generations_locked: fn(verification: StoreVerification) 
         generation: cli_parse_u64(entry.name) ?? return Err(CLIError.Other("invalid tool generation name"))
         if generation == 0 -> return Err(CLIError.Other("invalid tool generation name"))
         if !files.is_file(files.join(entry.path, TOOL_PROFILE_COMPLETE_FILE)) || !files.is_file(files.join(entry.path, TOOL_PROFILE_META_FILE)) {
-            next
+            skip
         }
         metadata: cli_read_bounded(files.join(entry.path, TOOL_PROFILE_META_FILE))
         root: pkg_json_object(cli_json_parse(metadata)) ?? return Err(CLIError.Other("tool metadata root is not an object"))
@@ -571,9 +571,9 @@ cli_migrate_legacy_tool_generations_locked: fn(verification: StoreVerification) 
 // Whether a readable canonical generation already records `legacy`'s tools.
 cli_canonical_tool_generation_matches: fn(verification: StoreVerification, legacy: [InstalledUserTool]) -[FS, Env, Time]> Bool CLIError! {
     loop entry in files.list_dir(cli_tool_generations_dir()) {
-        generation: cli_parse_u64(entry.name) ?? next
-        record: cli_read_tool_generation_record(generation) ?? next
-        if record.tools.len() != legacy.len() -> next
+        generation: cli_parse_u64(entry.name) ?? skip
+        record: cli_read_tool_generation_record(generation) ?? skip
+        if record.tools.len() != legacy.len() -> skip
         ^equal: true
         loop index in 0..<legacy.len() {
             if !record.tools[index].same_authority(legacy[index]) -> equal = false

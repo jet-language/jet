@@ -237,8 +237,8 @@ corpus: fn(glob: String) -[FS]> [String] Never! {
     paths.sort()
     ^values: [String]{}
     loop path in paths {
-        if !files.is_file(path) -> next
-        value: files.read(path) ?? next
+        if !files.is_file(path) -> skip
+        value: files.read(path) ?? skip
         values.push(value)
     }
     values
@@ -265,13 +265,13 @@ corpus_entries: fn(root: String, suffix: String) -[FS]> [CorpusEntry] Never! {
 testing_corpus_walk: fn(directory: String, prefix: String, suffix: String, entries: ^[CorpusEntry]) -[FS]> {
     children: files.list_dir(directory) ?? return
     loop child in children {
-        if child.name.starts_with(".") -> next
+        if child.name.starts_with(".") -> skip
         relative: if prefix == "" -> child.name.copy() else -> "{prefix}/{child.name}"
         if child.is_dir {
             testing_corpus_walk(child.path, relative, suffix, ^entries)
-            next
+            skip
         }
-        if !relative.ends_with(suffix) || !files.is_file(child.path) -> next
+        if !relative.ends_with(suffix) || !files.is_file(child.path) -> skip
         bytes: relative.bytes()
         id: String.from_bytes(bytes[0..<(bytes.len() - suffix.count_bytes())]) ?? relative.copy()
         entries.push(CorpusEntry{id: id, path: child.path.copy()})
@@ -994,7 +994,7 @@ testing_history_campaign: fn<T>(
             if discarded > bounds.max_discarded_cases {
                 return Err(testing_history_err("invalid history config: discarded cases exceeded the configured bound"))
             }
-            next
+            skip
         }
         explored += 1
         observation: testing_history_observe<T>(case, strategy, model, actual, observe)?
@@ -1010,7 +1010,7 @@ testing_history_campaign: fn<T>(
             if discarded > bounds.max_discarded_cases {
                 return Err(testing_history_err("invalid history config: discarded cases exceeded the configured bound"))
             }
-            next
+            skip
         }
         if observation.sample == .Val(sample) -> samples.push(sample.copy())
         inputs.push(observation.input.copy())
@@ -1131,9 +1131,9 @@ testing_history_shrink: fn<T>(
         ^changed: false
         loop index in 0..<current.operations.len() {
             if attempts >= bounds.max_shrink_attempts -> break
-            candidate: testing_history_without(current, index) ?? next
+            candidate: testing_history_without(current, index) ?? skip
             attempts += 1
-            if !testing_history_admits<T>(candidate, bounds, strategy) -> next
+            if !testing_history_admits<T>(candidate, bounds, strategy) -> skip
             observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)?
             if observation.status == "mismatch" {
                 current = candidate.copy()
@@ -1142,7 +1142,7 @@ testing_history_shrink: fn<T>(
                 break
             }
         }
-        if changed -> next
+        if changed -> skip
         ^exhausted: false
         loop operation_index in 0..<current.operations.len() {
             if changed || exhausted -> break
@@ -1155,7 +1155,7 @@ testing_history_shrink: fn<T>(
                     }
                     candidate: testing_history_with_argument(current, operation_index, argument_index, value)
                     attempts += 1
-                    if !testing_history_admits<T>(candidate, bounds, strategy) -> next
+                    if !testing_history_admits<T>(candidate, bounds, strategy) -> skip
                     observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)?
                     if observation.status == "mismatch" {
                         current = candidate.copy()
@@ -1225,11 +1225,11 @@ testing_history_without: fn(case: HistoryCase, index: Int) -> HistoryCase? Never
         changed = false
         ^handles: [Int:Bool]{}
         loop position in 0..<count {
-            if removed.get(position) == None -> next
+            if removed.get(position) == None -> skip
             loop handle in case.operations[position].creates -> handles[handle.value] = true
         }
         loop position in 0..<count {
-            if removed.get(position) != None -> next
+            if removed.get(position) != None -> skip
             if testing_history_cascades(case.operations[position], removed, handles) {
                 removed[position] = true
                 changed = true
@@ -1240,13 +1240,13 @@ testing_history_without: fn(case: HistoryCase, index: Int) -> HistoryCase? Never
     ^remap: [Int:Int]{}
     ^kept: 0
     loop position in 0..<count {
-        if removed.get(position) != None -> next
+        if removed.get(position) != None -> skip
         remap[case.operations[position].index] = kept
         kept += 1
     }
     ^operations: [HistoryOperation]{}
     loop position in 0..<count {
-        if removed.get(position) != None -> next
+        if removed.get(position) != None -> skip
         ^operation: case.operations[position].copy()
         ^depends: [Int]{}
         loop dependency in operation.depends_on {
@@ -1259,7 +1259,7 @@ testing_history_without: fn(case: HistoryCase, index: Int) -> HistoryCase? Never
     }
     ^schedule: [HistoryScheduleChoice]{}
     loop choice in case.schedule {
-        mapped: remap.get(choice.operation) ?? next
+        mapped: remap.get(choice.operation) ?? skip
         ^entry: choice.copy()
         entry.operation = mapped
         schedule.push(entry)
@@ -1281,7 +1281,7 @@ testing_history_cascades: fn(operation: HistoryOperation, removed: [Int:Bool], h
         if argument == .Handle(handle) && handles.get(handle.value) != None -> return true
     }
     loop precondition in operation.preconditions {
-        handle: testing_history_precondition_handle(precondition) ?? next
+        handle: testing_history_precondition_handle(precondition) ?? skip
         if handles.get(handle) != None -> return true
     }
     false

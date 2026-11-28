@@ -148,7 +148,7 @@ pkg_effect_module_owners: fn(program: EffectBudgetProgram) -> [String] Never! {
 pkg_effect_owner_among: fn(program: EffectBudgetProgram, names: [String], roots: [String], path: String) -> String Never! {
     target: files.collapse(path)
     loop (index, name) in names {
-        if roots[index] != "." && !target.starts_with(roots[index]) -> next
+        if roots[index] != "." && !target.starts_with(roots[index]) -> skip
         if pkg_authority_path_within(path, program.dep_roots[name]) -> return name.copy()
     }
     EFFECT_ROOT_PACKAGE
@@ -190,10 +190,10 @@ pkg_compute_package_effects: fn(program: EffectBudgetProgram, solved: [String:[S
         entry.effects = authority_holds(entry.effects)
         entry.panic_sites = authority_holds(entry.panic_sites)
         loop chain in entry.effect_chains.values() {
-            if chain.len() == 0 -> next
+            if chain.len() == 0 -> skip
             site: chain[chain.len() - 1]
-            if entry.effect_witnesses.has_key(site) -> next
-            witness: pkg_effect_witness(program, site) ?? next
+            if entry.effect_witnesses.has_key(site) -> skip
+            witness: pkg_effect_witness(program, site) ?? skip
             entry.effect_witnesses[site] = witness
         }
         out.push(entry)
@@ -204,9 +204,9 @@ pkg_compute_package_effects: fn(program: EffectBudgetProgram, solved: [String:[S
 pkg_effect_witness: fn(program: EffectBudgetProgram, site: String) -> EffectBudgetWitness? Never! {
     loop loaded in program.modules {
         prefix: "{loaded.alias}."
-        if !site.starts_with(prefix) -> next
+        if !site.starts_with(prefix) -> skip
         key: site.removeprefix(prefix)
-        span: loaded.function_spans.get(key) ?? next
+        span: loaded.function_spans.get(key) ?? skip
         return Val(EffectBudgetWitness{path: loaded.path, span: span})
     }
     None
@@ -251,8 +251,8 @@ pkg_effect_entry_reachable_keys: fn(program: EffectBudgetProgram, summaries: [St
     ^reachable: [String:Bool]{}
     loop pending.len() > 0 {
         key: pending.pop() ?? break
-        summary: summaries.get(key) ?? next
-        if reachable.has_key(key) -> next
+        summary: summaries.get(key) ?? skip
+        if reachable.has_key(key) -> skip
         reachable[key] = true
         loop edge in summary.edges -> pending.push(edge)
     }
@@ -305,8 +305,8 @@ pkg_effect_chain: fn(key: String, effect_name: String, solved: [String:[String]]
     }
     owner: owners.get(key)
     loop callee in authority_holds(summary.edges) {
-        if owners.get(callee) != owner -> next
-        effects: solved.get(callee) ?? next
+        if owners.get(callee) != owner -> skip
+        effects: solved.get(callee) ?? skip
         if authority_covers_any(effects, effect_name) || pkg_effect_any_covers(effects, effect_name) {
             pkg_effect_chain(callee, effect_name, solved, summaries, owners, ^seen, ^chain)
             return
@@ -333,7 +333,7 @@ pkg_panic_site: fn(key: String, summaries: [String:PackageEffectSummary], seen: 
         if authority_root(direct) == AUTHORITY_PANIC_ROOT -> return Val(key)
     }
     loop callee in authority_holds(summary.edges) {
-        site: pkg_panic_site(callee, summaries, ^seen) ?? next
+        site: pkg_panic_site(callee, summaries, ^seen) ?? skip
         return Val(site)
     }
     None
@@ -409,7 +409,7 @@ pkg_effect_enforce_with_written_allow: fn(entries: [PackageEffects], manifest: P
         ^root_missing: [String]{}
         if root && limit == .Val(rights) {
             loop effect_name in package.effects {
-                if authority_is_deny_only(effect_name) -> next
+                if authority_is_deny_only(effect_name) -> skip
                 if authority_answer(rights, empty, effect_name) != AuthorityVerdict.Allowed {
                     root_missing.push("{effect_name}")
                 }
@@ -419,18 +419,18 @@ pkg_effect_enforce_with_written_allow: fn(entries: [PackageEffects], manifest: P
             is_panic: authority_root(effect_name) == AUTHORITY_PANIC_ROOT
             deny_only: authority_is_deny_only(effect_name)
             if !deny_only && granted != None {
-                if authority_answer(granted, empty, effect_name) == AuthorityVerdict.Allowed -> next
+                if authority_answer(granted, empty, effect_name) == AuthorityVerdict.Allowed -> skip
             }
             outside_limit: if limit == {
                 .Val(rights) -> !deny_only && authority_answer(rights, empty, effect_name) != AuthorityVerdict.Allowed
                 .None -> false
             }
             inside_deny: !root && authority_answer(empty, deny, effect_name) == AuthorityVerdict.Denied
-            if !outside_limit && !inside_deny -> next
+            if !outside_limit && !inside_deny -> skip
             if is_panic {
                 site: if package.panic_sites.len() > 0 -> package.panic_sites[0] else -> "a reachable dependency function"
                 diagnostics.push(pkg_e1220_panic(package.name, site, package.boundary_span))
-                next
+                skip
             }
             chain: package.effect_chains.get(effect_name) ?? [String]{}
             ^site: String?{None}
@@ -453,7 +453,7 @@ pkg_effect_enforce_with_written_allow: fn(entries: [PackageEffects], manifest: P
 pkg_effect_without_library_grants: fn(rights: [String]) -> [String] Never! {
     ^out: [String]{}
     loop right in rights {
-        if authority_root(right) == "FFI" && effect_scope_is_scoped(right) -> next
+        if authority_root(right) == "FFI" && effect_scope_is_scoped(right) -> skip
         // copy: the borrowed manifest row stays the root's limit.
         out.push(right.copy())
     }
@@ -509,8 +509,8 @@ pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects],
     ^changed: false
     loop index in 0..<lock.packages.len() {
         ^package: lock.packages[index]
-        if package.is_root() -> next
-        entry: pkg_effect_entry_for(entries, package.name) ?? next
+        if package.is_root() -> skip
+        entry: pkg_effect_entry_for(entries, package.name) ?? skip
         recorded: package.required_effect_roles()
         ^gained: [String]{}
         ^reaches: [PackageEffectReach]{}
@@ -518,8 +518,8 @@ pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects],
             // A deny-only right (`Panic`, `Mem`, `Time.Wait`) is never
             // granted, so the lock records none: a stop is refused by a
             // budget's `deny` (E1220), not recorded as a widening.
-            if authority_is_deny_only(effect_name) -> next
-            if authority_covers_any(recorded, effect_name) -> next
+            if authority_is_deny_only(effect_name) -> skip
+            if authority_covers_any(recorded, effect_name) -> skip
             gained.push(effect_name.copy())
             chain: entry.effect_chains.get(effect_name) ?? [String]{}
             ^witness: EffectBudgetWitness?{None}
@@ -527,7 +527,7 @@ pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects],
             reaches.push(PackageEffectReach{effect_name: effect_name.copy(), chain: chain, witness: witness})
         }
         first: package.effect_authority == None
-        if !first && gained.len() == 0 -> next
+        if !first && gained.len() == 0 -> skip
         if !first -> gains.push(PackageEffectGain{name: package.name.copy(), reaches: reaches})
         ^row: recorded.copy()
         loop effect_name in gained -> row.push(effect_name)

@@ -98,7 +98,7 @@ lsp_import_candidates: fn(ledger: NameLedger, modules: [JetDriverDocModule], fro
     if from < 0 || from >= ledger.facts.modules.len() -> return found
     loop index in (ledger.declaration_names.get(name) ?? [Int]{}) {
         row: ledger.facts.declarations[index]
-        if row.name != name -> next
+        if row.name != name -> skip
         identity: "{ledger.facts.modules[row.module_index].alias}.{name}"
         if lsp_import_offered(found, ledger, from, row.module_index, name, identity) {
             found.push(LSPImportCandidate{module_index: row.module_index, identity: identity, binding: lsp_import_module_binding(ledger, from, imports, row.module_index)})
@@ -106,8 +106,8 @@ lsp_import_candidates: fn(ledger: NameLedger, modules: [JetDriverDocModule], fro
     }
     loop index in (ledger.alias_names.get(name) ?? [Int]{}) {
         alias: ledger.facts.aliases[index]
-        if alias.name != name -> next
-        identity: lsp_import_reexport_identity(ledger, modules, alias.module_index, name, alias.target, alias.target_module) ?? next
+        if alias.name != name -> skip
+        identity: lsp_import_reexport_identity(ledger, modules, alias.module_index, name, alias.target, alias.target_module) ?? skip
         if lsp_import_offered(found, ledger, from, alias.module_index, name, identity) {
             found.push(LSPImportCandidate{module_index: alias.module_index, identity: identity, binding: lsp_import_module_binding(ledger, from, imports, alias.module_index)})
         }
@@ -144,8 +144,8 @@ lsp_import_offered: fn(found: [LSPImportCandidate], ledger: NameLedger, from: In
 // `module_index`.
 lsp_import_module_binding: fn(ledger: NameLedger, from: Int, imports: [ImportDecl], module_index: Int) -> Int? Never! {
     loop (index, import) in imports {
-        if !lsp_import_plain(import) || import.kind == .Unqualified(_, _, _, _, _) -> next
-        alias: name_ledger_alias(ledger, from, import.alias) ?? next
+        if !lsp_import_plain(import) || import.kind == .Unqualified(_, _, _, _, _) -> skip
+        alias: name_ledger_alias(ledger, from, import.alias) ?? skip
         if alias.target_module == .Val(target) && target == module_index -> return Val(index)
     }
     None
@@ -160,9 +160,9 @@ lsp_import_reexport_identity: fn(ledger: NameLedger, modules: [JetDriverDocModul
     if owner < 0 || owner >= ledger.facts.modules.len() -> return None
     if target.contains(".") -> return lsp_import_declared(ledger, owner, name_facts_leaf(target))
     loop doc_module in modules {
-        if doc_module.name_module_index != module_index -> next
+        if doc_module.name_module_index != module_index -> skip
         loop import in doc_module.imports {
-            if import.alias != name -> next
+            if import.alias != name -> skip
             if import.kind == {
                 .Unqualified(_, _, items, _, _) -> {
                     if items.len() == 1 {
@@ -203,7 +203,7 @@ lsp_import_row_edit: fn(text: String, imports: [ImportDecl], module_alias: Strin
     bytes: text.bytes()
     ^last: -1
     loop (index, import) in imports {
-        if !lsp_import_plain(import) -> next
+        if !lsp_import_plain(import) -> skip
         if import.kind == .Unqualified(written, _, items, _, _) && written == module_alias && items.len() > 0 && import.span.end <= bytes.len() && bytes[import.span.end - 1] == 93 {
             return TextEdit{span: Span{start: import.span.end - 1, end: import.span.end - 1}, new_text: ", {name}"}
         }
@@ -280,12 +280,12 @@ lsp_import_statements: fn(bytes: [U8], imports: [ImportDecl]) -> [LSPImportState
         at += 1
         if lsp_import_starts_use(bytes, first.start) {
             statements.push(LSPImportStatement{start: first.start, end: first.end, rows: [Int]{order[at - 1]}})
-            next
+            skip
         }
         open: lsp_import_back(bytes, first.start)
-        if open < 0 || bytes[open] != 123 -> next
+        if open < 0 || bytes[open] != 123 -> skip
         keyword: lsp_import_back(bytes, open)
-        if !lsp_import_starts_use(bytes, keyword - 2) -> next
+        if !lsp_import_starts_use(bytes, keyword - 2) -> skip
         ^rows: [Int]{order[at - 1]}
         ^cursor: first.end
         ^end: -1
@@ -309,7 +309,7 @@ lsp_import_statements: fn(bytes: [U8], imports: [ImportDecl]) -> [LSPImportState
 // Whether a span the check reports unused (L0103) lies inside `span`.
 lsp_import_reported: fn(diagnostics: [Diagnostic], span: Span) -> Bool Never! {
     loop diagnostic in diagnostics {
-        if diagnostic.code != "L0103" -> next
+        if diagnostic.code != "L0103" -> skip
         if diagnostic.span == .Val(reported) && reported.start >= span.start && reported.end <= span.end {
             return true
         }
@@ -329,7 +329,7 @@ lsp_import_kept_row: fn(bytes: [U8], imports: [ImportDecl], index: Int, diagnost
             item_span: if at < import.item_spans.len() -> import.item_spans[at] else -> import.span
             local_span: if at < import.local_spans.len() -> import.local_spans[at] else -> item_span
             if lsp_import_reported(diagnostics, item_span) || lsp_import_reported(diagnostics, local_span) {
-                next
+                skip
             }
             members += if kept == 0 -> item.original else -> ", {item.original}"
             kept += 1
@@ -356,9 +356,9 @@ lsp_organize_imports_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Tex
     slot: lsp_import_doc_slot(view) ?? return edits
     ^needed: [Int]{}
     loop diagnostic in diagnostics {
-        candidates: lsp_import_unresolved(view, slot, diagnostic) ?? next
+        candidates: lsp_import_unresolved(view, slot, diagnostic) ?? skip
         loop candidate in candidates {
-            binding: candidate.binding ?? next
+            binding: candidate.binding ?? skip
             if !needed.contains(binding) -> needed.push(binding)
         }
     }
@@ -376,7 +376,7 @@ lsp_organize_imports_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Tex
             kept.len() == 1 -> "use {kept[0]}"
             else -> "use {{\n    {kept.join("\n    ")}\n}}"
         }
-        if written == foundation_byte_text(bytes, statement.start, statement.end) -> next
+        if written == foundation_byte_text(bytes, statement.start, statement.end) -> skip
         ^end: statement.end
         if kept.len() == 0 {
             ^breaks: 0

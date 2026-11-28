@@ -228,7 +228,7 @@ jet_cli_solver_bound_facts: fn(name: String, bounds: JetCLISolverBounds, facts: 
 jet_cli_solver_entry: fn(interner: Interner, function: FnBody, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
     loop parameter in function.params {
         bounds: jet_cli_solver_type_bounds(parameter.ty)
-        if !bounds.integer -> next
+        if !bounds.integer -> skip
         if scope.names.contains(parameter.name) {
             return Err(jet_cli_solver_unsupported("a shadowed name"))
         }
@@ -285,7 +285,7 @@ jet_cli_solver_index_obligations: fn(function: FnBody, source: String, out: ^[Je
             row.reason = err.reason
             row.detail = err.detail
             out.push(row)
-            next
+            skip
         }
         row.formula = Val(formula)
         out.push(row)
@@ -322,7 +322,7 @@ jet_cli_solver_post_obligations: fn(interner: Interner, function: FnBody, source
                 row.reason = err.reason
                 row.detail = err.detail
                 out.push(row)
-                next
+                skip
             }
             row.formula = Val(formula)
             out.push(row)
@@ -515,10 +515,10 @@ jet_cli_solver_call_block: fn(function: FnBody, block: Int, source: String, call
         if statement == .Let(local, _, init, _, _, _) {
             value: jet_cli_solver_affine_of(callees.interner, tree, init, scope) ?? {
                 pinned.pins.push(JetCLISolverPin{name: local.name, symbol: local.symbol_id, value: None})
-                next
+                skip
             }
             pinned.pins.push(JetCLISolverPin{name: local.name, symbol: local.symbol_id, value: Val(value)})
-            next
+            skip
         }
         if statement == .Contract(contract) && contract.kind == .Pre {
             claim_text: jet_cli_solver_text(source, body_node(tree, contract.condition).span)
@@ -527,13 +527,13 @@ jet_cli_solver_call_block: fn(function: FnBody, block: Int, source: String, call
                 row.reason = "unsupported_formula"
                 row.detail = blocked
                 out.push(row)
-                next
+                skip
             }
             claim: jet_cli_solver_bool_of(callees.interner, tree, contract.condition, pinned) ?? {
                 row.reason = err.reason
                 row.detail = err.detail
                 out.push(row)
-                next
+                skip
             }
             row.formula = Val(jet_cli_solver_formula(facts.copy(), [JetCLISolverBool]{claim.copy()}))
             out.push(row)
@@ -570,7 +570,7 @@ jet_cli_solver_obligation_order: fn(left: JetCLISolverKeyedObligation, right: Je
 jet_cli_solver_obligations: fn(functions: [FnBody], callees: JetCLISolverCallees, file: String, source: String) -> [JetCLISolverObligation] Never! {
     ^out: [JetCLISolverObligation]{}
     loop function in functions {
-        if function.synthetic || function.source_file != file -> next
+        if function.synthetic || function.source_file != file -> skip
         jet_cli_solver_index_obligations(function, source, ^out)
         jet_cli_solver_call_obligations(function, source, callees, ^out)
         jet_cli_solver_post_obligations(callees.interner, function, source, ^out)
@@ -585,7 +585,7 @@ jet_cli_solver_obligations: fn(functions: [FnBody], callees: JetCLISolverCallees
     ^prev_text: ""
     loop item in keyed.move() {
         if has_prev && prev_span == item.obligation.span && prev_kind == item.obligation.kind && prev_text == item.text {
-            next
+            skip
         }
         has_prev = true
         prev_span = item.obligation.span

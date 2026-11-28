@@ -151,7 +151,7 @@ jet_cli_rust_foreign_has_std: fn(root: String) -[FS]> Bool Never! {
     entries: directory.list() ?? return false
     loop entry in entries {
         if entry.name.starts_with("libstd-") && entry.name.ends_with(".rlib") {
-            library: cli_files.canonicalize(entry.path) ?? next
+            library: cli_files.canonicalize(entry.path) ?? skip
             if cli_files.is_file(library) -> return true
         }
     }
@@ -214,10 +214,10 @@ jet_cli_rust_foreign_cargo_detail: fn(stderr: String, plan: JetDriverRustForeign
     loop line in stderr.lines() {
         text: line.trim()
         if text == "" || text.starts_with("Updating crates.io") || text.starts_with("Locking ") || text.starts_with("Adding ") || text.contains("waiting for other jobs") {
-            next
+            skip
         }
         if (text.starts_with("Compiling ") || text.starts_with("Checking ")) && !text.contains("jet_ffi_") {
-            next
+            skip
         }
         ^normalized: line.replace("{cache}/deps/{plan.shared_key}", "~/.cache/jet/ffi/deps/<hash>").replace("{cache}/{plan.key}", "~/.cache/jet/ffi/<hash>").replace(plan.crate_name, "jet_ffi_<hash>")
         loop marker in ([String]{"match std::panic::catch_unwind(", "match ffi_catch_unwind("}) {
@@ -267,7 +267,7 @@ jet_cli_rust_foreign_metadata: fn(text: String, crate_name: String) -> Bool JetD
                 return Err(jet_cli_rust_foreign_io("Cargo metadata package name must be a string"))
             }
         }
-        if name == crate_name -> next
+        if name == crate_name -> skip
         targets_value: jet_cli_rust_foreign_json_field(package, "targets") ?? return Err(jet_cli_rust_foreign_io("Cargo metadata package has no targets"))
         targets: if targets_value == {
             .Array(values) -> values
@@ -330,20 +330,20 @@ jet_cli_rust_foreign_overlay: fn(args: ^[String], registry: String, destination:
 jet_cli_rust_foreign_bwrap: fn(bwrap: String, source: String, output: String, registry: String, share_network: Bool, metadata: Bool) -[FS, Env]> [String] JetDriverRustForeignError! {
     ^args: [String]{bwrap, "--die-with-parent", "--new-session", "--unshare-all", "--unshare-user", "--disable-userns", "--assert-userns-disabled", "--cap-drop", "ALL", "--ro-bind-try", "/nix/store", "/nix/store", "--proc", "/proc", "--dev", "/dev", "--size", "67108864", "--tmpfs", "/tmp", "--dir", "/homeless-shelter", "--clearenv", "--setenv", "PATH", "/nix/store", "--setenv", "HOME", "/homeless-shelter"}
     loop directory in ([String]{"/usr", "/bin", "/lib", "/lib64"}) {
-        if !cli_files.exists(directory) -> next
+        if !cli_files.exists(directory) -> skip
         resolved: cli_files.canonicalize(directory) ?? return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable system directory `{directory}`: {err}"))
         jet_cli_rust_foreign_mount(^args, resolved, directory)?
     }
     // NixOS keeps the trust roots behind absolute `/etc/static` links into its
     // immutable /etc generation; without it Cargo cannot verify the registry.
     loop directory in ([String]{"/etc/ssl", "/etc/pki", "/etc/static"}) {
-        if !cli_files.exists(directory) -> next
+        if !cli_files.exists(directory) -> skip
         resolved: cli_files.canonicalize(directory) ?? return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable system directory `{directory}`: {err}"))
         jet_cli_rust_foreign_mount(^args, resolved, directory)?
     }
     loop file in
         ([String]{"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group"}) {
-        if !cli_files.exists(file) -> next
+        if !cli_files.exists(file) -> skip
         resolved: cli_files.canonicalize(file) ?? return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable system file `{file}`: {err}"))
         jet_cli_rust_foreign_mount(^args, resolved, file)?
     }
@@ -351,7 +351,7 @@ jet_cli_rust_foreign_bwrap: fn(bwrap: String, source: String, output: String, re
     cargo_home: cli_sys.get("CARGO_HOME") ?? "{home}/.cargo"
     rustup_home: cli_sys.get("RUSTUP_HOME") ?? "{home}/.rustup"
     loop directory in ([String]{"{cargo_home}/bin", rustup_home}) {
-        if !cli_files.is_dir(directory) -> next
+        if !cli_files.is_dir(directory) -> skip
         resolved: cli_files.canonicalize(directory) ?? return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable Rust toolchain `{directory}`: {err}"))
         jet_cli_rust_foreign_mount(^args, resolved, directory)?
     }
@@ -513,7 +513,7 @@ jet_cli_rust_foreign_copy_tree: fn(source: cli_files.Directory, destination: cli
     entries: source.list() ?? return Err(jet_cli_rust_foreign_io("couldn't list private Cargo output: {err}"))
     loop entry in entries {
         if jet_cli_rust_foreign_unpublished(entry.name) || jet_cli_rust_foreign_helper_product(entry.name) {
-            next
+            skip
         }
         if !entry.name_is_unicode {
             return Err(jet_cli_rust_foreign_sandbox_error("Cargo output contains a non-Unicode filename"))
@@ -561,7 +561,7 @@ jet_cli_rust_foreign_helper_product: fn(name: String) -> Bool Never! {
 jet_cli_rust_foreign_move_tree: fn(source: cli_files.Directory, destination: cli_files.Directory) -[FS, Env]> JetDriverRustForeignError! {
     entries: source.list() ?? return Err(jet_cli_rust_foreign_io("couldn't list private Cargo output: {err}"))
     loop entry in entries {
-        if jet_cli_rust_foreign_unpublished(entry.name) -> next
+        if jet_cli_rust_foreign_unpublished(entry.name) -> skip
         if !entry.name_is_unicode {
             return Err(jet_cli_rust_foreign_sandbox_error("Cargo output contains a non-Unicode filename"))
         }

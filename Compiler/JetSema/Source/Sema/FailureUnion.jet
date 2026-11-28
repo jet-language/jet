@@ -296,7 +296,7 @@ sema_failure_union_mint: fn(graph: ^SemaRegistrationGraph, row: SemaFailureUnion
                 arguments: loop field in case_row.payload -> field.span
                 settled.push(SemaFailureSettledCase{module_index: row.module_index, site: case_row.span, arguments: arguments})
             }
-            next
+            skip
         }
         variants.push(Variant{name: case_row.name, name_span: case_row.span, payload: payload, discriminant: None, discriminant_expr: None, serde_markers: [Marker]{}})
     }
@@ -363,7 +363,7 @@ sema_failure_union_restates: fn(diagnostic: Diagnostic, case_row: SemaFailureSet
 // copied.
 sema_failure_union_drop_settled: fn(modules: ^[SemaGraphModuleResult], settled: [SemaFailureSettledCase]) Never! {
     loop case_row in settled {
-        if case_row.module_index < 0 || case_row.module_index >= modules.len() -> next
+        if case_row.module_index < 0 || case_row.module_index >= modules.len() -> skip
         ^index: modules[case_row.module_index].diagnostics.len()
         loop index > 0 {
             index -= 1
@@ -468,8 +468,8 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
     }
     loop (slot, module_index) in declaring {
         loop index in 0..<graph.modules[module_index].symbols.len() {
-            if slot_keys[slot].get(graph.modules[module_index].symbols[index].id.id) == None -> next
-            symbol: symbols.get(graph.modules[module_index].symbols[index].id.id) ?? next
+            if slot_keys[slot].get(graph.modules[module_index].symbols[index].id.id) == None -> skip
+            symbol: symbols.get(graph.modules[module_index].symbols[index].id.id) ?? skip
             trail.entries.push(SemaGraphUndo.SymbolRow{module_index: module_index, position: index, old: graph.modules[module_index].symbols[index]})
             graph.modules[module_index].symbols[index] = symbol
         }
@@ -478,8 +478,8 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
             if graph.modules[module_index].declarations[index] == .Func(declared) {
                 found = slot_names[slot].get(declared.name)
             }
-            key: found ?? next
-            item: items.get(key) ?? next
+            key: found ?? skip
+            item: items.get(key) ?? skip
             trail.entries.push(SemaGraphUndo.DeclarationRow{module_index: module_index, position: index, old: graph.modules[module_index].declarations[index]})
             graph.modules[module_index].declarations[index] = sema_registration_declared_item(item)
         }
@@ -488,17 +488,17 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
             if graph.modules[module_index].program.items[index] == .Func(declared) {
                 found = slot_names[slot].get(declared.name)
             }
-            key: found ?? next
-            item: items.get(key) ?? next
+            key: found ?? skip
+            item: items.get(key) ?? skip
             trail.entries.push(SemaGraphUndo.ProgramItemRow{module_index: module_index, position: index, old: graph.modules[module_index].program.items[index]})
             graph.modules[module_index].program.items[index] = item
         }
         loop index in 0..<graph.modules[module_index].exports.len() {
-            if graph.modules[module_index].exports[index].target_symbol_row >= 0 -> next
+            if graph.modules[module_index].exports[index].target_symbol_row >= 0 -> skip
             if slot_keys[slot].get(graph.modules[module_index].exports[index].symbol.id.id) == None {
-                next
+                skip
             }
-            symbol: symbols.get(graph.modules[module_index].exports[index].symbol.id.id) ?? next
+            symbol: symbols.get(graph.modules[module_index].exports[index].symbol.id.id) ?? skip
             trail.entries.push(SemaGraphUndo.ExportRow{module_index: module_index, position: index, old: graph.modules[module_index].exports[index]})
             graph.modules[module_index].exports[index].symbol = symbol
         }
@@ -507,9 +507,9 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
         loop import_index in 0..<graph.modules[importer_index].imports.len() {
             loop binding_index in 0..<graph.modules[importer_index].imports[import_index].bindings.len() {
                 if graph.modules[importer_index].imports[import_index].bindings[binding_index].target_symbol_row >= 0 {
-                    next
+                    skip
                 }
-                symbol: symbols.get(graph.modules[importer_index].imports[import_index].bindings[binding_index].symbol.id.id) ?? next
+                symbol: symbols.get(graph.modules[importer_index].imports[import_index].bindings[binding_index].symbol.id.id) ?? skip
                 trail.entries.push(SemaGraphUndo.ImportBindingRow{module_index: importer_index, import_index: import_index, binding: binding_index, old: graph.modules[importer_index].imports[import_index].bindings[binding_index]})
                 graph.modules[importer_index].imports[import_index].bindings[binding_index].symbol = symbol
             }
@@ -543,7 +543,7 @@ sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphM
     if rows.len() == 0 -> return projected
     loop row_index in 0..<rows.len() {
         cases: modules[rows[row_index].result_index].failure_facts[rows[row_index].fact_index].union_cases
-        minted: sema_failure_union_mint(^graph, rows[row_index], cases, ^diagnostics, ^trail, ^projected.settled) ?? next
+        minted: sema_failure_union_mint(^graph, rows[row_index], cases, ^diagnostics, ^trail, ^projected.settled) ?? skip
         rows[row_index].members.push(minted)
         projected.modules.push(rows[row_index].module_index)
         projected.minted = true
@@ -559,7 +559,7 @@ sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphM
         loop row_index in 0..<rows.len() {
             facts: modules[rows[row_index].result_index].failure_facts[rows[row_index].fact_index]
             loop edge in facts.union_edges {
-                if edge == facts.function_key -> next
+                if edge == facts.function_key -> skip
                 if row_slots.get(edge) == .Val(other) {
                     if other != row_index {
                         loop member_index in 0..<rows[other].members.len() {
@@ -599,11 +599,11 @@ sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphM
                 break true
             }
         } ?? false
-        if !typed -> next
+        if !typed -> skip
         key: modules[rows[row_index].result_index].failure_facts[rows[row_index].fact_index].function_key
         module_index: rows[row_index].module_index
         function_row: sema_failure_function_row(graph, module_index, key)
-        if function_row < 0 -> next
+        if function_row < 0 -> skip
         if rows[row_index].general || !settled -> rows[row_index].members.push(Type.Named{name: "Err"})
         contract: Type.Result{ok: sema_failure_union_success(graph.modules[module_index].functions[rows[row_index].function_row].declaration), err: sema_failure_union_canonical(rows[row_index].members)}
         projections.push(SemaFailureProjection{key: key, module_index: module_index, row: function_row, return_type: contract})
@@ -638,17 +638,17 @@ sema_failure_union_row_parts: fn(graph: SemaRegistrationGraph, modules: [SemaGra
 sema_failure_union_row_part: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], entry_index: Int, from: Int, to: Int) -> [SemaFailureUnionRow] Never! {
     ^rows: [SemaFailureUnionRow]{}
     loop at in from..<to {
-        module_index: sema_registration_module_index(graph, modules[at].module_identity) ?? next
+        module_index: sema_registration_module_index(graph, modules[at].module_identity) ?? skip
         loop (fact_index, facts) in modules[at].failure_facts {
             function_row: sema_failure_function_row(graph, module_index, facts.function_key)
             if function_row < 0 || !sema_failure_inference_candidate(graph.modules[module_index].functions[function_row].declaration) {
-                next
+                skip
             }
             // The entry `run: fn` carries the default `Unit Err!` exit
             // contract, so its failures meet `Err` instead of joining an
             // inferred union.
             if module_index == entry_index && graph.modules[module_index].functions[function_row].declaration.name == "run" {
-                next
+                skip
             }
             rows.push(SemaFailureUnionRow{result_index: at, fact_index: fact_index, module_index: module_index, members: facts.union_members.copy(), general: facts.union_general, function_row: function_row})
         }
@@ -670,7 +670,7 @@ sema_failure_project_infallible: fn(graph: ^SemaRegistrationGraph, solved: [Stri
     ^projections: [SemaFailureProjection]{}
     ^methods: [String]{}
     loop key in solved {
-        row: sema_registration_callable_row(graph, key) ?? next
+        row: sema_registration_callable_row(graph, key) ?? skip
         if row == {
             .Function(module_index, index) -> {
                 contract: Type.Result{ok: sema_failure_union_success(graph.modules[module_index].functions[index].declaration), err: Type.Named{name: "Never"}}

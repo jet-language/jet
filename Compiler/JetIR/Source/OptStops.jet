@@ -33,11 +33,11 @@ ir_opt_stops_after_calls: fn(f: ^IRFunction, m: IRModule, keys: [String]) Never!
     ^after: [Int]{}
     ^moved: false
     loop site in 0..<count {
-        if f.op[site] != .Call && f.op[site] != .CallIndirect -> next
+        if f.op[site] != .Call && f.op[site] != .CallIndirect -> skip
         ^k: site + 1
         loop k < count && f.op[k] == .Drop && ir_opt_stops_plain(m, f, f.a[k]) -> k += 1
-        if k == site + 1 || !ir_opt_stops_any_poll(f, poll, turn, k) -> next
-        if ir_opt_dead_end(f, k + 1) < 0 -> next
+        if k == site + 1 || !ir_opt_stops_any_poll(f, poll, turn, k) -> skip
+        if ir_opt_dead_end(f, k + 1) < 0 -> skip
         if !moved {
             poll_of.try_reserve(count) ?? ()
             after.try_reserve(count) ?? ()
@@ -61,7 +61,7 @@ ir_opt_stops_after_calls: fn(f: ^IRFunction, m: IRModule, keys: [String]) Never!
         poll_at: poll_of[at]
         if poll_at < 0 {
             at += 1
-            next
+            skip
         }
         // The poll, its If, then the drops at the start of the edge.
         loop k in poll_at..<(poll_at + 2) {
@@ -155,14 +155,14 @@ ir_opt_stops_hand_off: fn(f: ^IRFunction, m: IRModule) Never! {
     ^into: [Int]{}
     ^handed: false
     loop at in 0..<count {
-        if !ir_opt_stops_any_poll(f, poll, turn, at) || ir_opt_dead_end(f, at + 1) < 0 -> next
+        if !ir_opt_stops_any_poll(f, poll, turn, at) || ir_opt_dead_end(f, at + 1) < 0 -> skip
         end: ir_opt_stops_before_drops(f, at)
-        if end < 0 || f.op[end] != .End -> next
+        if end < 0 || f.op[end] != .End -> skip
         ^edge: f.a[end]
         loop edge < end {
             if f.op[edge] == .Loop {
                 edge = f.a[edge] + 1
-                next
+                skip
             }
             br: ir_opt_stops_handing(f, poll, trap, turn, edge, end)
             if br >= 0 {
@@ -184,7 +184,7 @@ ir_opt_stops_hand_off: fn(f: ^IRFunction, m: IRModule) Never! {
         target: into[at]
         if target < 0 {
             ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
-            next
+            skip
         }
         ir_opt_stops_drops(^code, f, ir_opt_stops_before_drops(f, target) + 1, target)
         ir_opt_stops_edge_copy(^code, ^f, target + 2, f.c[target + 1])
@@ -316,7 +316,7 @@ ir_opt_stops_scan: fn(m: IRModule, f: IRFunction, id: Int, keys: [String], bodie
     body: bodies[id]
     if body {
         loop at in 0..<f.op.len() {
-            if f.op[at] != .Call -> next
+            if f.op[at] != .Call -> skip
             callee: f.a[at]
             if callee >= 0 && callee < bodies.len() && bodies[callee] -> scan.calls.push(callee)
         }
@@ -351,7 +351,7 @@ ir_opt_stops_reports: fn(scan: IROptStopsScan) -> [Bool] Never! {
             break
         }
         loop caller in callers[callee] {
-            if reports[caller] -> next
+            if reports[caller] -> skip
             reports[caller] = true
             work.push(caller)
         }
@@ -433,11 +433,11 @@ ir_opt_stops_starts: fn(m: IRModule, f: IRFunction, keys: [String], bodies: [Boo
     loop at in 0..<f.op.len() {
         if f.op[at] != .Call {
             if !ir_opt_stops_quiet(m, f, at) -> return true
-            next
+            skip
         }
         callee: f.a[at]
         if callee < 0 || callee >= keys.len() || keys[callee] == IR_STOP_TURN_KEY -> return true
-        if keys[callee] != IR_STOP_POLL_KEY -> next
+        if keys[callee] != IR_STOP_POLL_KEY -> skip
         if !ir_opt_stops_poll(f, keys, at) || !ir_opt_stops_checks_body(f, bodies, at) {
             return true
         }
@@ -494,7 +494,7 @@ ir_opt_stops_unreported: fn(f: ^IRFunction, keys: [String], bodies: [Bool], repo
     ^removed: false
     loop at in 1..<f.op.len() {
         if !ir_opt_stops_poll(f, keys, at) || !ir_opt_stops_checks_body(f, bodies, at) || reports[f.a[at - 1]] {
-            next
+            skip
         }
         loop k in at..<(f.c[at + 1] + 1) -> ir_opt_kill(^f, k)
         removed = true
@@ -533,13 +533,13 @@ ir_opt_fold_polls: fn(f: ^IRFunction, m: IRModule) Never! {
     widen: ir_interned_name(m, "jet_int_checked_widen") ?? -2
     ^folded: false
     loop at in 0..<f.op.len() {
-        if !ir_opt_stops_any_poll(f, poll, turn, at) -> next
+        if !ir_opt_stops_any_poll(f, poll, turn, at) -> skip
         if ir_opt_polls_checks_call(m, f, poll, trap, turn, at) && !ir_opt_polls_after_exact(m, f, poll, trap, turn, widen, at) {
-            next
+            skip
         }
         end: f.c[at + 1]
         later: ir_opt_polls_reach(f, poll, trap, turn, end + 1)
-        if later < 0 -> next
+        if later < 0 -> skip
         if f.a[at] == turn -> f.a[later] = turn
         loop k in at..<(end + 1) -> ir_opt_kill(^f, k)
         folded = true
@@ -578,7 +578,7 @@ ir_opt_only_write: fn(f: IRFunction, slot: Int) -> Int Never! {
     if slot < f.param_count -> return -1
     ^writer: -1
     loop at in 0..<f.op.len() {
-        if f.dst[at] != slot -> next
+        if f.dst[at] != slot -> skip
         if writer >= 0 -> return -1
         writer = at
     }
@@ -608,7 +608,7 @@ ir_opt_polls_checked: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn:
         if op == .End {
             if ir_opt_polls_hands_on(f, f.a[k], k) -> return k
             k = f.a[k] - 1
-            next
+            skip
         }
         if (op == .Call && (f.a[k] < 0 || (f.a[k] != poll && f.a[k] != trap && f.a[k] != turn))) || (op == .CallRuntime && !ir_opt_route_quiet(m, f.a[k])) || op == .CallIndirect {
             return k
@@ -629,10 +629,10 @@ ir_opt_route_quiet: fn(m: IRModule, id: Int) -> Bool Never! {
 // `start` to `end` branches rather than ending in a Return.
 ir_opt_polls_hands_on: fn(f: IRFunction, start: Int, end: Int) -> Bool Never! {
     loop k in start..<end {
-        if k == 0 || f.op[k] != .If || f.b[k] >= 0 || ir_opt_dead_end(f, k) >= 0 -> next
+        if k == 0 || f.op[k] != .If || f.b[k] >= 0 || ir_opt_dead_end(f, k) >= 0 -> skip
         call: f.op[k - 1]
         if (call != .Call && call != .CallRuntime && call != .CallIndirect) || f.a[k] != f.dst[k - 1] {
-            next
+            skip
         }
         loop j in (k + 1)..<f.c[k] {
             if f.op[j] == .Br || f.op[j] == .BrIf -> return true
@@ -657,7 +657,7 @@ ir_opt_polls_reach: fn(f: IRFunction, poll: Int, trap: Int, turn: Int, start: In
         exit: ir_opt_dead_end(f, at)
         if exit > at {
             at = exit + 1
-            next
+            skip
         }
         op: f.op[at]
         if depth == 0 && at > past && ir_opt_stops_any_poll(f, poll, turn, at) && !ir_opt_polls_after_call(f, poll, trap, turn, at) {
@@ -758,7 +758,7 @@ ir_opt_strip_mine_with: fn(m: IRModule, f: ^IRFunction, poll: Int, trap: Int, tu
     ^plans: [IRStripMineLoop]{}
     ^skip_until: -1
     loop at in 0..<f.op.len() {
-        if at <= skip_until || f.op[at] != .Loop -> next
+        if at <= skip_until || f.op[at] != .Loop -> skip
         plan: ir_opt_strip_mine_find(m, f, facts, poll, trap, turn, at)
         if plan.loop_at >= 0 {
             skip_until = plan.loop_end
@@ -773,7 +773,7 @@ ir_opt_strip_mine_with: fn(m: IRModule, f: ^IRFunction, poll: Int, trap: Int, tu
         if p >= plans.len() || at != plans[p].loop_at {
             ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
             at += 1
-            next
+            skip
         }
         ir_opt_strip_mine_emit(^f, ^code, plans[p])
         at = plans[p].loop_end + 1
@@ -850,7 +850,7 @@ ir_opt_strip_mine_find: fn(m: IRModule, f: IRFunction, facts: OptFacts, poll: In
             if depth <= 0 -> return none
             depth -= 1
             k += 1
-            next
+            skip
         }
         if depth == 0 && op == .Call && f.a[k] == turn && ir_opt_stops_any_poll(f, poll, turn, k) {
             if poll_at >= 0 || ir_opt_polls_checks_call(m, f, poll, trap, turn, k) -> return none
@@ -868,18 +868,18 @@ ir_opt_strip_mine_find: fn(m: IRModule, f: IRFunction, facts: OptFacts, poll: In
             poll_at = k
             poll_end = p_end
             k = p_end + 1
-            next
+            skip
         }
         // Skip dead-end cold arms (e.g. bounds traps ending in Unreachable).
         if op == .If && f.b[k] < 0 && ir_version_exit_arm(f, k + 1, f.c[k]) {
             k = f.c[k] + 1
-            next
+            skip
         }
         if op == .Block || op == .Loop || op == .If {
             if op == .Loop -> return none
             depth += 1
             k += 1
-            next
+            skip
         }
         if op == .IntBig || op == .Call || op == .CallRuntime || op == .CallIndirect -> return none
         if op == .Br && f.a[k] == depth -> return none
@@ -911,7 +911,7 @@ ir_opt_strip_mine_find: fn(m: IRModule, f: IRFunction, facts: OptFacts, poll: In
             ir_x64_reads_into(f, j, ^reads)
             if f.op[j] == .If -> reads.push(f.a[j])
             loop slot in reads {
-                if slot < 0 -> next
+                if slot < 0 -> skip
                 loop pre in (exit_at + 1)..<poll_at {
                     if ir_x64_write(f, pre) == slot -> return none
                 }
@@ -1011,7 +1011,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
     loop k < plan.loop_end - 1 {
         if k == plan.poll_at {
             k = plan.poll_end + 1
-            next
+            skip
         }
         op: f.op[k]
         if op == .End -> open -= 1
@@ -1241,7 +1241,7 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
     ir_opt_stops_hand_off(^f, ir_opt_view(^m, [String]{}))
     ^starts: [Int]{}
     loop (at, op) in f.op {
-        if op != .CallRuntime || f.a[at] != leave -> next
+        if op != .CallRuntime || f.a[at] != leave -> skip
         assert_eq(f.args[f.b[at]], token)
         starts.push(f.b[at])
     }

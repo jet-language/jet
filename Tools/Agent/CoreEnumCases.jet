@@ -133,16 +133,16 @@ skip_space: fn(bytes: [U8], start: Int) -> Int Never! {
 module_sources: fn(rows: String, parts: String) -> [String:[String]] Never! {
     ^sources: [String:[String]]{}
     loop line in rows.lines() {
-        if !line.starts_with("source_module ") -> next
+        if !line.starts_with("source_module ") -> skip
         words: line.split(" ").to_list()
-        if words.len() < 4 || words[2] != "path" -> next
+        if words.len() < 4 || words[2] != "path" -> skip
         if !sources.has_key(words[1]) -> sources[words[1]] = [String]{}
         sources[words[1]].push(words[3])
     }
     loop line in parts.lines() {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         columns: line.split("\t").to_list()
-        if columns.len() < 3 -> next
+        if columns.len() < 3 -> skip
         if !sources.has_key(columns[1]) -> sources[columns[1]] = [String]{}
         sources[columns[1]].push(columns[2])
     }
@@ -181,11 +181,11 @@ declared_enum: fn(text: String, name: String) -> [EnumCase]? {
         if found < 0 -> return None
         at: start + found
         start = at + 1
-        if !declaration_start(bytes, at) -> next
+        if !declaration_start(bytes, at) -> skip
         keyword: skip_space(bytes, at + needle.bytes().len())
-        if keyword + 4 > bytes.len() || byte_text(bytes, keyword, keyword + 4) != "enum" -> next
+        if keyword + 4 > bytes.len() || byte_text(bytes, keyword, keyword + 4) != "enum" -> skip
         brace: skip_space(bytes, keyword + 4)
-        if brace >= bytes.len() || code_at(bytes, brace) != 123 -> next
+        if brace >= bytes.len() || code_at(bytes, brace) != 123 -> skip
         return Val(body_cases(bytes, brace + 1))
     }
 }
@@ -221,21 +221,21 @@ body_cases: fn(bytes: [U8], open: Int) -> [EnumCase] Never! {
         code: code_at(bytes, index)
         if code == 47 && index + 1 < body_end && code_at(bytes, index + 1) == 47 {
             loop index < body_end && code_at(bytes, index) != 10 -> index += 1
-            next
+            skip
         }
         if code == 40 || code == 91 || code == 123 {
             nesting += 1
             index += 1
-            next
+            skip
         }
         if code == 41 || code == 93 || code == 125 {
             nesting -= 1
             index += 1
-            next
+            skip
         }
         if nesting != 0 || !(lower_byte(code) || upper_byte(code) || code == 95) {
             index += 1
-            next
+            skip
         }
         ^word_end: index + 1
         loop word_end < body_end && word_byte(code_at(bytes, word_end)) -> word_end += 1
@@ -291,8 +291,8 @@ carried_payload: fn(payload: String) -> Bool Never! {
 module_cases: fn(texts: [String:String], sources: [String:[String]], module_name: String, name: String) -> {cases: [String], path: String}? {
     paths: sources.get(module_name) ?? [String]{}
     loop path in paths {
-        text: texts.get(path) ?? next
-        cases: declared_cases(text, name) ?? next
+        text: texts.get(path) ?? skip
+        cases: declared_cases(text, name) ?? skip
         return Val({cases: cases, path: path})
     }
     None
@@ -313,14 +313,14 @@ module_line: fn(line: String, texts: [String:String], sources: [String:[String]]
         listed: entry.partition(LIST_OPEN)
         if listed.sep == "" || !listed.tail.ends_with(")") {
             entries.push(entry)
-            next
+            skip
         }
         name: listed.head
         written: listed.tail.removesuffix(")")
         found: module_cases(texts, sources, module_name, name) ?? {
             lists.residue += 1
             entries.push(entry)
-            next
+            skip
         }
         if found.cases.len() == 0 {
             return Err(cases_fail("{found.path} declares the enum {name} of {module_name} with no cases"))
@@ -342,7 +342,7 @@ case_lists: fn(rows: String, texts: [String:String], sources: [String:[String]])
     loop line in rows.split("\n") {
         if !line.starts_with("module ") {
             out.push(line)
-            next
+            skip
         }
         out.push(module_line(line, texts, sources, ^lists) ?? return Err(err))
     }
@@ -396,7 +396,7 @@ enum_carrier: fn(prefix: String, layout: CarrierLayout, cases: [EnumCase]) -> {c
         .SharedPayload -> {
             ^payload: false
             loop entry in cases {
-                if entry.payload == "" -> next
+                if entry.payload == "" -> skip
                 if !word_payload(entry.payload) {
                     return {constants: [String]{}, problem: "its case {entry.name} carries `{entry.payload}`, which no one word holds"}
                 }
@@ -409,7 +409,7 @@ enum_carrier: fn(prefix: String, layout: CarrierLayout, cases: [EnumCase]) -> {c
         .LabeledSlots -> {
             ^labels: [String]{}
             loop entry in cases {
-                if entry.payload == "" -> next
+                if entry.payload == "" -> skip
                 if !word_payload(entry.payload) {
                     return {constants: [String]{}, problem: "its case {entry.name} carries `{entry.payload}`, which no one word holds"}
                 }
@@ -436,19 +436,19 @@ ordinal_text: fn(enums: [OrdinalEnum], texts: [String:String]) -> {text: String,
     loop listed in enums {
         ^declared: [{cases: [EnumCase], path: String}]{}
         loop path in texts.keys().to_list() {
-            cases: declared_enum(texts.get(path) ?? "", listed.core) ?? next
+            cases: declared_enum(texts.get(path) ?? "", listed.core) ?? skip
             declared.push({cases: cases, path: path})
         }
         if declared.len() != 1 || declared[0].cases.len() == 0 {
             problems.push("{listed.core}: {declared.len()} Core sources declare it with cases, not one")
-            next
+            skip
         }
         ^constants: [String]{}
         if listed.carrier != CarrierLayout.OrdinalsOnly {
             carrier: enum_carrier(listed.prefix, listed.carrier, declared[0].cases)
             if carrier.problem != "" {
                 problems.push("{listed.core}: {carrier.problem}")
-                next
+                skip
             }
             loop constant in carrier.constants -> constants.push(constant)
         }
@@ -472,7 +472,7 @@ core_enum_cases_main: fn(args: [String]) -[FS]> String CoreEnumCasesError! {
     loop module_name in sources.keys().to_list() {
         paths: sources.get(module_name) ?? [String]{}
         loop path in paths {
-            if texts.get(path) != None -> next
+            if texts.get(path) != None -> skip
             texts[path] = files.read(path) ?? return Err(cases_fail("cannot read {path}, a source of {module_name}: {err}"))
         }
     }

@@ -172,7 +172,7 @@ publication_read_entries: fn(repo: String, name: String) -[FS]> [PublicationInde
     ^line_number: 0
     loop raw in text.lines() {
         line_number += 1
-        if raw.trim() == "" -> next
+        if raw.trim() == "" -> skip
         entry: publication_index_parse_line(raw) ?? return Err(publication_index_error(.InvalidInput, path, "malformed registry index record at line {line_number}"))
         out.push(entry)
     }
@@ -201,7 +201,7 @@ publication_package_names: fn(repo: String) -[FS]> [String] IOError! {
         if metadata.is_symlink {
             return Err(publication_index_error(.InvalidInput, directory.path, "registry index package directory must not be a symlink"))
         }
-        if !metadata.is_dir -> next
+        if !metadata.is_dir -> skip
         name: directory.name
         publication_validate_index_component(name, "package name")?
         path: publication_index_entry_path(repo, name)?
@@ -210,7 +210,7 @@ publication_package_names: fn(repo: String) -[FS]> [String] IOError! {
                 .NotFound(_) -> {}
                 .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(err)
             }
-            next
+            skip
         }
         if info.is_symlink || !info.is_file {
             return Err(publication_index_error(.InvalidInput, path, "registry index for `{name}` is not a regular file"))
@@ -255,11 +255,11 @@ publication_with_index_lock: fn<T>(repo: String, name: String, action: fn() -[FS
             if files.stat(path) == .Ok(metadata) {
                 if time.unix_ns() - (metadata.modified.to_unix_ns() ?? panic("file times fit Unix nanoseconds")) > 300000000000 {
                     files.remove(path).drop("stale index lock reclamation is best-effort; the next attempt re-races")
-                    next
+                    skip
                 }
             }
             time.sleep(time.duration_ms(50))
-            next
+            skip
         }
         if writer.fsync() == .Err(error) {
             close(writer)
@@ -323,7 +323,7 @@ publication_write_index_entry_locked: fn(repo: String, entry: PublicationIndexEn
     text: publication_index_read_or_empty(path)?
     ^entries: [PublicationIndexEntry]{}
     loop line in text.lines() {
-        if line.trim() == "" -> next
+        if line.trim() == "" -> skip
         existing: publication_index_parse_line(line) ?? return Err(publication_index_error(.InvalidInput, path, "malformed registry index record"))
         if existing.name == entry.name && existing.version == entry.version {
             if existing == entry {
@@ -356,7 +356,7 @@ publication_mark_yanked_locked: fn(repo: String, name: String, version: String) 
     ^found: false
     ^output: [String]{}
     loop line in text.lines() {
-        if line.trim() == "" -> next
+        if line.trim() == "" -> skip
         ^entry: publication_index_parse_line(line) ?? return Err(publication_index_error(.InvalidInput, path, "malformed registry index record"))
         if entry.name == name && entry.version == version && !entry.yanked {
             entry.yanked = true

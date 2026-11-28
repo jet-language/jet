@@ -177,9 +177,9 @@ sema_has_error_since: fn(diagnostics: [Diagnostic], start: Int) -> Bool Never! {
     mark: sema_failure_obligation_mark()
     stale: sema_failure_marks_stale_mark()
     loop index in start..<diagnostics.len() {
-        if diagnostics[index].severity != DIAGNOSTIC_ERROR -> next
+        if diagnostics[index].severity != DIAGNOSTIC_ERROR -> skip
         detail: diagnostics[index].detail ?? ""
-        if detail.starts_with(mark) || detail.starts_with(stale) -> next
+        if detail.starts_with(mark) || detail.starts_with(stale) -> skip
         return true
     }
     false
@@ -391,14 +391,15 @@ sema_unknown_name_declare_fix: fn(name: String) -> String Never! {
 }
 
 // The Jet spelling of a built-in value or type that other languages name
-// differently: no value is `None`, the Bool values are lower case, and `Int`
-// is exact at any size.
+// differently: no value is `None`, the Bool values are lower case, `Int`
+// is exact at any size, and a loop's next pass is `skip`.
 sema_unknown_name_jet_spelling: fn(name: String) -> String? Never! {
     if name == {
         "null" | "nil" | "undefined" | "NULL" | "nullptr" -> Val("None")
         "True" | "TRUE" -> Val("true")
         "False" | "FALSE" -> Val("false")
         "BigInt" | "BigInteger" | "bigint" -> Val("Int")
+        "next" | "continue" -> Val("skip")
         else -> None
     }
 }
@@ -407,6 +408,7 @@ sema_unknown_name_jet_spelling_fix: fn(name: String, spelling: String) -> String
     if spelling == {
         "None" -> "Jet writes no value as `None`: replace `{name}` with `None`"
         "Int" -> "Jet's `Int` is exact at any size: replace `{name}` with `Int`, as in `Int.parse(text)`"
+        "skip" -> "Jet's loop word for the next pass is `skip` (`skip(name)` for a named loop): replace `{name}` with `skip`"
         else -> "Jet writes this Bool value as `{spelling}`: replace `{name}` with `{spelling}`"
     }
 }
@@ -1038,22 +1040,22 @@ sema_diagnostic_loaded_origins: fn(diagnostics: [Diagnostic], files: [SourceFile
     // The entry text may be named both ways; it is hashed once.
     ^entry_digest: ""
     loop diagnostic in diagnostics {
-        file: sema_diagnostic_origin_file(diagnostic) ?? next
-        if sema_diagnostic_origin_file_row(origins, file) >= 0 -> next
+        file: sema_diagnostic_origin_file(diagnostic) ?? skip
+        if sema_diagnostic_origin_file_row(origins, file) >= 0 -> skip
         if sema_diagnostic_placed_origin(diagnostic, entry_file, entry_path) == .Val(placed) {
             if diagnostic.origin == .Val(entry) {
                 if entry.display == entry_file -> entry_digest = "{placed.digest}"
             }
             origins.push(placed)
-            next
+            skip
         }
         if file == "" || file == entry_file {
             if entry_digest == "" -> entry_digest = sha256_hex(entry_source)
             origins.push(SemaDiagnosticOrigin{file: "{file}", path: sema_diagnostic_entry_path(entry_path), digest: "{entry_digest}"})
-            next
+            skip
         }
         loop loaded in files {
-            if loaded.path != file -> next
+            if loaded.path != file -> skip
             origins.push(SemaDiagnosticOrigin{file: "{file}", path: Val("{file}"), digest: sha256_hex(loaded.source)})
             break
         }
@@ -1076,15 +1078,15 @@ sema_diagnostic_checked_origins: fn(diagnostics: [Diagnostic], registration: Sem
     }
     ^origins: [SemaDiagnosticOrigin]{}
     loop diagnostic in diagnostics {
-        file: sema_diagnostic_origin_file(diagnostic) ?? next
-        if sema_diagnostic_origin_file_row(origins, file) >= 0 -> next
+        file: sema_diagnostic_origin_file(diagnostic) ?? skip
+        if sema_diagnostic_origin_file_row(origins, file) >= 0 -> skip
         if sema_diagnostic_placed_origin(diagnostic, entry_file, entry_path) == .Val(placed) {
             origins.push(placed)
-            next
+            skip
         }
         if file == "" || file == entry_file {
             origins.push(SemaDiagnosticOrigin{file: "{file}", path: sema_diagnostic_entry_path(entry_path), digest: "{entry_digest}"})
-            next
+            skip
         }
         if sema_diagnostic_module_origin(registration, file) == .Val(origin) -> origins.push(origin)
     }
@@ -1097,14 +1099,14 @@ sema_diagnostic_module_origin: fn(registration: SemaRegistrationGraph, file: Str
             if row.source_file == file {
                 return Val(SemaDiagnosticOrigin{file: "{file}", path: Val("{file}"), digest: sha256_hex(row.source)})
             }
-            next
+            skip
         }
         bytes: row.source.bytes()
         loop segment in row.source_segments {
             if segment.source_file != file || segment.source_start != 0 || segment.generated.start >= segment.generated.end || segment.generated.end > bytes.len() {
-                next
+                skip
             }
-            text: String.from_bytes(bytes[segment.generated.start..segment.generated.end - 1]) ?? next
+            text: String.from_bytes(bytes[segment.generated.start..segment.generated.end - 1]) ?? skip
             return Val(SemaDiagnosticOrigin{file: "{file}", path: Val("{file}"), digest: sha256_hex(text)})
         }
     }

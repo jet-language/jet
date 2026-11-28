@@ -62,7 +62,7 @@ lsp_named_type_slot: fn(index: SemIndex, module_path: String, written: String, t
     loop slot in 0..<index.definitions.len() {
         def: index.definitions[slot].def
         fits: if traits -> lsp_hierarchy_trait_kind(def.kind) else -> lsp_hierarchy_type_kind(def.kind)
-        if !fits || def.name != leaf -> next
+        if !fits || def.name != leaf -> skip
         if def.module_path == module_path -> return Val(slot)
         count += 1
         found = Val(slot)
@@ -89,7 +89,7 @@ lsp_hierarchy_item: fn(server: LSPServer, params: Dyn?, calls: Bool{false}) -> L
     name: lsp_text_member(item, "name") ?? ""
     loop slot in 0..<index.definitions.len() {
         def: index.definitions[slot].def
-        if !lsp_hierarchy_kind(def.kind, calls: calls) -> next
+        if !lsp_hierarchy_kind(def.kind, calls: calls) -> skip
         named: if identity != "" -> def.identity == identity else -> def.name == name && (view.module_path ?? "") == def.module_path
         if named -> return Val(LSPHierarchyItem{view: view, slot: slot})
     }
@@ -149,10 +149,10 @@ lsp_type_supertypes_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> St
     ^rows: [String]{}
     ^seen: [Int]{}
     loop contract in definition.trait_contracts {
-        slot: lsp_named_type_slot(index, own.module_path, contract.trait_name, traits: true) ?? next
-        if slot == found.slot || seen.contains(slot) -> next
+        slot: lsp_named_type_slot(index, own.module_path, contract.trait_name, traits: true) ?? skip
+        if slot == found.slot || seen.contains(slot) -> skip
         seen.push(slot)
-        rows.push(lsp_hierarchy_item_json(found.view.checked, index.definitions[slot].def) ?? next)
+        rows.push(lsp_hierarchy_item_json(found.view.checked, index.definitions[slot].def) ?? skip)
     }
     lsp_response(id, "[{rows.join(",")}]")
 }
@@ -160,10 +160,10 @@ lsp_type_supertypes_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> St
 lsp_type_subtypes_collect: fn(checked: LSPChecked, index: SemIndex, trait_slot: Int, seen: ^[String:Bool], rows: ^[String]) Never! {
     loop slot in 0..<index.definitions.len() {
         definition: index.definitions[slot]
-        if slot == trait_slot || !lsp_hierarchy_type_kind(definition.def.kind) -> next
+        if slot == trait_slot || !lsp_hierarchy_type_kind(definition.def.kind) -> skip
         loop contract in definition.trait_contracts {
-            named: lsp_named_type_slot(index, definition.def.module_path, contract.trait_name, traits: true) ?? next
-            if named != trait_slot -> next
+            named: lsp_named_type_slot(index, definition.def.module_path, contract.trait_name, traits: true) ?? skip
+            if named != trait_slot -> skip
             location: lsp_location(checked, definition.def.module_path, definition.def.def_span) ?? break
             key: "{location.uri}:{location.span.start}"
             if seen.has_key(key) -> break
@@ -190,12 +190,12 @@ lsp_type_subtypes_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> Stri
             ^uris: server.published.keys().to_list()
             uris.sort()
             loop uri in uris {
-                if uri == found.view.uri -> next
+                if uri == found.view.uri -> skip
                 other_checked: server.published[uri]
-                other_index: other_checked.index ?? next
+                other_index: other_checked.index ?? skip
                 loop module_ref in other_checked.modules {
                     if !lsp_source_paths_equal(module_ref.physical_path, declaring.physical_path) || module_ref.source != declaring.source {
-                        next
+                        skip
                     }
                     other_target: LSPTarget{module_path: module_ref.path, span: target_def.def_span}
                     loop slot in 0..<other_index.definitions.len() {
@@ -218,9 +218,9 @@ lsp_type_subtypes_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> Stri
 lsp_call_callee: fn(index: SemIndex, call: SemCall) -> Int? Never! {
     loop reference in index.references {
         if reference.module_path != call.module_path || reference.span.end != call.span.end {
-            next
+            skip
         }
-        anchor: reference.target ?? next
+        anchor: reference.target ?? skip
         target: LSPTarget{module_path: anchor.module_path, span: anchor.def_span}
         loop slot in 0..<index.definitions.len() {
             def: index.definitions[slot].def
@@ -278,8 +278,8 @@ lsp_call_groups_json: fn(groups: [LSPCallGroup], side: String) -> String Never! 
 
 lsp_incoming_calls_collect: fn(checked: LSPChecked, index: SemIndex, target_slot: Int, seen_calls: ^[String:Bool], groups: ^[LSPCallGroup]) Never! {
     loop call in index.calls {
-        if lsp_call_callee(index, call) != Val(target_slot) -> next
-        caller: lsp_call_caller(index, call) ?? next
+        if lsp_call_callee(index, call) != Val(target_slot) -> skip
+        caller: lsp_call_caller(index, call) ?? skip
         lsp_call_group_add(^groups, ^seen_calls, checked, index, caller, call)
     }
 }
@@ -297,12 +297,12 @@ lsp_incoming_calls_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> Str
             ^uris: server.published.keys().to_list()
             uris.sort()
             loop uri in uris {
-                if uri == found.view.uri -> next
+                if uri == found.view.uri -> skip
                 other_checked: server.published[uri]
-                other_index: other_checked.index ?? next
+                other_index: other_checked.index ?? skip
                 loop module_ref in other_checked.modules {
                     if !lsp_source_paths_equal(module_ref.physical_path, declaring.physical_path) || module_ref.source != declaring.source {
-                        next
+                        skip
                     }
                     other_target: LSPTarget{module_path: module_ref.path, span: target_def.def_span}
                     loop slot in 0..<other_index.definitions.len() {
@@ -326,8 +326,8 @@ lsp_outgoing_calls_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> Str
     ^groups: [LSPCallGroup]{}
     ^seen_calls: [String:Bool]{}
     loop call in index.calls {
-        if call.module_path != caller.module_path || call.caller != caller.name -> next
-        callee: lsp_call_callee(index, call) ?? next
+        if call.module_path != caller.module_path || call.caller != caller.name -> skip
+        callee: lsp_call_callee(index, call) ?? skip
         lsp_call_group_add(^groups, ^seen_calls, found.view.checked, index, callee, call)
     }
     lsp_response(id, lsp_call_groups_json(groups, "to"))

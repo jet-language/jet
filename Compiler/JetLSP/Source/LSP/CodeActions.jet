@@ -34,7 +34,7 @@ lsp_code_actions: fn(server: LSPServer, view: LSPView, start: Int, end: Int, onl
     organized: if lsp_code_action_wanted(only, "source.organizeImports") -> lsp_organize_imports_edits(view, document) else -> [TextEdit]{}
     ^diagnostics: [Diagnostic]{}
     loop diagnostic in document.move() {
-        span: diagnostic.span ?? next
+        span: diagnostic.span ?? skip
         if span.start <= end && start <= span.end -> diagnostics.push(diagnostic)
     }
     ^actions: [LSPCodeAction]{}
@@ -50,11 +50,11 @@ lsp_code_actions: fn(server: LSPServer, view: LSPView, start: Int, end: Int, onl
         loop diagnostic in diagnostics.move() {
             if lsp_acronym_rename_action(server, view, diagnostic) == .Val(action) {
                 actions.push(action)
-                next
+                skip
             }
             if lsp_path_case_rename_action(view, diagnostic) == .Val(action) {
                 actions.push(action)
-                next
+                skip
             }
             fixable.push(diagnostic)
         }
@@ -96,9 +96,9 @@ lsp_fix_all_safe_mark_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Te
     length: view.doc.text.count_bytes()
     ^raw: [TextEdit]{}
     loop diagnostic in diagnostics {
-        if diagnostic.applicability != Val(DiagnosticFixApplicability.Safe) -> next
-        if diagnostic.code != "E0434" && diagnostic.code != "L0537" && diagnostic.code != "E0228" -> next
-        if diagnostic.code == "E0228" && diagnostic.what.starts_with("`.") -> next
+        if diagnostic.applicability != Val(DiagnosticFixApplicability.Safe) -> skip
+        if diagnostic.code != "E0434" && diagnostic.code != "L0537" && diagnostic.code != "E0228" -> skip
+        if diagnostic.code == "E0228" && diagnostic.what.starts_with("`.") -> skip
         if diagnostic.edit == .Val(first) -> raw.push(TextEdit{span: first.span, new_text: "{first.new_text}"})
         loop edit in diagnostic.fix_edits -> raw.push(TextEdit{span: edit.span, new_text: "{edit.new_text}"})
     }
@@ -110,8 +110,8 @@ lsp_fix_all_safe_mark_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Te
     ^edits: [TextEdit]{}
     ^cursor: 0
     loop edit in raw {
-        if edit.span.start < 0 || edit.span.end < edit.span.start || edit.span.end > length -> next
-        if edit.span.start < cursor -> next
+        if edit.span.start < 0 || edit.span.end < edit.span.start || edit.span.end > length -> skip
+        if edit.span.start < cursor -> skip
         ^dup: false
         loop existing in edits {
             if existing.span.start == edit.span.start && existing.span.end == edit.span.end && existing.new_text == edit.new_text && edit.new_text != "(" {
@@ -119,7 +119,7 @@ lsp_fix_all_safe_mark_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Te
                 break
             }
         }
-        if dup -> next
+        if dup -> skip
         cursor = edit.span.end
         edits.push(edit)
     }
@@ -203,7 +203,7 @@ lsp_acronym_rename_action: fn(server: LSPServer, view: LSPView, diagnostic: Diag
 lsp_path_case_rename_action: fn(view: LSPView, diagnostic: Diagnostic) -> LSPCodeAction? {
     if diagnostic.code != "L0536" -> return None
     loop placed in path_case_disk_findings([String]{view.doc.path}) {
-        if "`{placed.finding.path}`: {placed.finding.problem}" != diagnostic.what -> next
+        if "`{placed.finding.path}`: {placed.finding.problem}" != diagnostic.what -> skip
         old: lsp_path_to_uri(placed.named)
         new: lsp_path_to_uri("{path_case_parent(placed.named)}/{placed.finding.spelled}")
         rename: "\"documentChanges\":[{{\"kind\":\"rename\",\"oldUri\":{foundation_json_quote(old)},\"newUri\":{foundation_json_quote(new)}}}]"

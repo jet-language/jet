@@ -973,7 +973,7 @@ jfmt_emit_leading: fn(f: ^JetFmt, pos: Int) Never! {
             jfmt_emit_comment_inline(^f, comment.text)
             jfmt_write(^f, " ")
             f.comment_i += 1
-            next
+            skip
         }
         if jfmt_is_trailing_comment_at(f, comment.span) -> break
         jfmt_emit_comment_line(^f, comment.text)
@@ -1169,7 +1169,7 @@ jfmt_statement_source_end: fn(f: JetFmt, stmt: Stmt) -> Int Never! {
     loop index in jfmt_first_token_at(f, start)..<f.source_toks.len() {
         token: f.source_toks[index]
         kind: token.kind
-        if jfmt_is_comment_kind(kind) -> next
+        if jfmt_is_comment_kind(kind) -> skip
         if {
             kind == TOKEN_SEMI && parens == 0 && brackets == 0 && braces == 0 -> return last_end
             kind == TOKEN_EOF -> return last_end
@@ -1380,7 +1380,7 @@ jfmt_source_list_span_after: fn(f: JetFmt, start: Int, delimiter: Int) -> JetFmt
                 depth = 1
                 open_start = Val(token.span.start)
             }
-            next
+            skip
         }
         if {
             is_open -> depth += 1
@@ -1401,7 +1401,7 @@ jfmt_source_effect_row_span_after: fn(f: JetFmt, start: Int) -> JetFmtSourceList
     first: jfmt_first_token_at(f, start)
     limit: jfmt_saturating_sub(f.source_toks.len(), 1)
     loop index in first..<limit {
-        if f.source_toks[index].kind != TOKEN_MINUS -> next
+        if f.source_toks[index].kind != TOKEN_MINUS -> skip
         following: f.source_toks[index + 1]
         if following.kind == TOKEN_LBRACKET {
             return jfmt_source_list_span_after(f, following.span.start, JFMT_DELIM_BRACKET)
@@ -1474,9 +1474,9 @@ jfmt_source_list_item_spans: fn(f: JetFmt, source: JetFmtSourceList) -> [Span] N
     loop index in first..<f.source_toks.len() {
         token: f.source_toks[index]
         if token.span.start >= source.close_start -> break
-        if token.span.start == source.span.start -> next
+        if token.span.start == source.span.start -> skip
         kind: token.kind
-        if jfmt_is_comment_kind(kind) -> next
+        if jfmt_is_comment_kind(kind) -> skip
         top_level: parens == 0 && brackets == 0 && braces == 0 && angles == 0
         if top_level && kind == TOKEN_COMMA {
             if item_start == .Val(item_from) {
@@ -1484,7 +1484,7 @@ jfmt_source_list_item_spans: fn(f: JetFmt, source: JetFmtSourceList) -> [Span] N
             }
             item_start = None
             item_end = None
-            next
+            skip
         }
         if item_start == None -> item_start = Val(token.span.start)
         item_end = Val(token.span.end)
@@ -1561,7 +1561,7 @@ jfmt_braces_before: fn(f: JetFmt, start: Int) -> JetFmtBraces? Never! {
     if !jfmt_source_gap_is_trivia(f, open, start) -> return None
     ^depth: 1
     loop token in f.source_toks {
-        if token.span.start < open -> next
+        if token.span.start < open -> skip
         if {
             token.kind == TOKEN_LBRACE -> depth += 1
             token.kind == TOKEN_RBRACE && depth == 1 -> return Val(JetFmtBraces{open: open, close: token.span.start})
@@ -1575,7 +1575,7 @@ jfmt_braces_before: fn(f: JetFmt, start: Int) -> JetFmtBraces? Never! {
 jfmt_source_gap_is_trivia: fn(f: JetFmt, start: Int, end: Int) -> Bool Never! {
     ^cursor: start
     loop comment in f.comments {
-        if comment.span.start < cursor -> next
+        if comment.span.start < cursor -> skip
         if comment.span.start >= end -> break
         if !jfmt_src_all_whitespace(f, cursor, comment.span.start) -> return false
         cursor = if comment.span.end < end -> comment.span.end else -> end
@@ -1775,7 +1775,7 @@ jfmt_strip_optional_returns_in_body: fn(body: ^^[Stmt]) -> [Stmt] Never! {
         stmt: reversed.pop() ?? break
         if !jfmt_stmt_strips_optional(stmt) {
             out.push(stmt)
-            next
+            skip
         }
         if stmt == {
             .Return(value, span) -> {
@@ -1881,7 +1881,7 @@ jfmt_strip_redundant_optional_returns: fn(items: ^^[Item]) -> [Item] Never! {
         item: reversed.pop() ?? break
         if !jfmt_item_strips_optional(item) {
             out.push(item)
-            next
+            skip
         }
         if item == {
             .Func(function) -> { out.push(Item.Func{value: jfmt_strip_optional_func(function)}) }
@@ -2042,7 +2042,7 @@ jfmt_value_tail_func_rewrites: fn(f: JetFmt, function: Func, edits: ^[TextEdit])
     loop tail in tails {
         if tail.kind == {
             .ElseArm -> {
-                edit: parser_else_arm_edit(f.src_bytes, tail.table, tail.returns, tail.keyword, tail.default) ?? next
+                edit: parser_else_arm_edit(f.src_bytes, tail.table, tail.returns, tail.keyword, tail.default) ?? skip
                 taken = tail.keyword
                 edits.push(edit)
             }
@@ -2248,11 +2248,11 @@ jfmt_note_inline_temporaries: fn(f: ^JetFmt, body: [Stmt]) -[]> Never! {
     loop index in 0..<body.len() - 1 {
         if inlined_before {
             inlined_before = false
-            next
+            skip
         }
-        edits: jfmt_inline_temporary_edits(f, body[index], body[index + 1], block_end) ?? next
+        edits: jfmt_inline_temporary_edits(f, body[index], body[index + 1], block_end) ?? skip
         inlined_before = true
-        if f.inline_rewrites.any(fn(kept) { kept.span.start == edits[0].span.start }) -> next
+        if f.inline_rewrites.any(fn(kept) { kept.span.start == edits[0].span.start }) -> skip
         f.inline_rewrites.extend(edits)
     }
 }
@@ -2460,7 +2460,7 @@ jfmt_is_teaching_parse_diag: fn(code: String) -> Bool Never! {
 jfmt_check_parse_accepts: fn(diagnostics: [Diagnostic]) -> Bool Never! {
     loop diagnostic in diagnostics {
         if diagnostic.severity == DIAGNOSTIC_LINT || jfmt_is_teaching_parse_diag(diagnostic.code) || diagnostic.code == "E0081" {
-            next
+            skip
         }
         return false
     }
@@ -2470,8 +2470,8 @@ jfmt_check_parse_accepts: fn(diagnostics: [Diagnostic]) -> Bool Never! {
 // No errors, or every error is a teaching diagnostic.
 jfmt_fmt_parse_accepts: fn(diagnostics: [Diagnostic]) -> Bool Never! {
     loop diagnostic in diagnostics {
-        if diagnostic.severity != DIAGNOSTIC_ERROR -> next
-        if jfmt_is_teaching_parse_diag(diagnostic.code) -> next
+        if diagnostic.severity != DIAGNOSTIC_ERROR -> skip
+        if jfmt_is_teaching_parse_diag(diagnostic.code) -> skip
         return false
     }
     true
@@ -2576,7 +2576,7 @@ jfmt_one_line_trial_lost: fn(f: JetFmt) -> Bool Never! {
 jfmt_inline_rules: fn(applications: [AppliedRuleApplication]) -> [AppliedRuleApplication] Never! {
     ^rules: [AppliedRuleApplication]{}
     loop application in applications {
-        if application.target == None -> next
+        if application.target == None -> skip
         if jfmt_rule_at(application, RuleSite.Statement) || jfmt_rule_at(application, RuleSite.Expression) || jfmt_rule_at(application, RuleSite.Parameter) || jfmt_rule_at(application, RuleSite.Method) || jfmt_rule_at(application, RuleSite.Declaration) {
             rules.push(application.copy())
         }
@@ -2590,7 +2590,7 @@ jfmt_inline_rules: fn(applications: [AppliedRuleApplication]) -> [AppliedRuleApp
 // construct follows.
 jfmt_fmt_rules_before: fn(f: ^JetFmt, site: RuleSite, start: Int) {
     loop application in f.inline_rules {
-        if !jfmt_rule_anchored(f, application, site, start) -> next
+        if !jfmt_rule_anchored(f, application, site, start) -> skip
         jfmt_write(^f, "#")
         jfmt_fmt_marker(^f, application.marker)
         jfmt_write(^f, " ")
@@ -2675,7 +2675,7 @@ jfmt_format_program_with: fn(f: ^JetFmt, prog: Program) -> String {
     ^file_rules: [Marker]{}
     if !has_ordered_file_rules {
         loop application in prog.rule_facts {
-            if application.target != None || !jfmt_rule_at(application, RuleSite.File) -> next
+            if application.target != None || !jfmt_rule_at(application, RuleSite.File) -> skip
             name: application.marker.name
             if name == MARKER_NO_PRELUDE || name == MARKER_TARGET || name == MARKER_HTML {
                 file_rules.push(application.marker)
@@ -2744,7 +2744,7 @@ jfmt_format_program_with: fn(f: ^JetFmt, prog: Program) -> String {
                 jfmt_emit_trailing(^f, declaration.span.end)
                 policy_i += 1
                 previous_was_script = false
-                next
+                skip
             }
         }
         emit_stmt: if {
@@ -2755,7 +2755,7 @@ jfmt_format_program_with: fn(f: ^JetFmt, prog: Program) -> String {
         // A marker or an effect name prints inside the type that declares it.
         if !emit_stmt && jfmt_item_prints_inside_type(prog.items, item_i) {
             item_i += 1
-            next
+            skip
         }
         if !first {
             if {
@@ -2799,12 +2799,12 @@ jfmt_format_program_with: fn(f: ^JetFmt, prog: Program) -> String {
 jfmt_fmt_trailing_file_markers: fn(f: ^JetFmt, prog: Program, ordered_file_rules: [Marker], first: Bool) {
     ^written: !first
     loop application in prog.rule_facts {
-        if application.target != None || !jfmt_rule_at(application, RuleSite.File) -> next
+        if application.target != None || !jfmt_rule_at(application, RuleSite.File) -> skip
         marker: application.marker
         if marker.name == MARKER_NO_PRELUDE || marker.name == MARKER_TARGET || marker.name == MARKER_HTML {
-            next
+            skip
         }
-        if jfmt_trailing_marker_followed(f, prog, ordered_file_rules, marker.span.start) -> next
+        if jfmt_trailing_marker_followed(f, prog, ordered_file_rules, marker.span.start) -> skip
         if written -> jfmt_blank_line_between_items(^f)
         written = true
         jfmt_emit_leading(^f, marker.span.start)
@@ -2949,7 +2949,7 @@ jet_format_redundant_grouping: fn(src: String) -> [Span]? {
     loop span in f.dropped_grouping {
         ^at: 0
         loop at < spans.len() && spans[at].start < span.start -> at += 1
-        if at < spans.len() && spans[at].start == span.start -> next
+        if at < spans.len() && spans[at].start == span.start -> skip
         spans.insert(at, span)
     }
     Val(spans)
@@ -2993,7 +2993,7 @@ jet_format_unified_diff: fn(path: String, old: String, new: String) -> String Ne
         if i < a.len() && j < b.len() && old_kept[i] && new_kept[j] {
             i += 1
             j += 1
-            next
+            skip
         }
         start_i: i
         start_j: j

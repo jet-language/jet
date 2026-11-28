@@ -381,13 +381,13 @@ ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [I
         written: ir_x64_write(f, k)
         if written >= 0 -> reads.push(written)
         loop slot in reads {
-            if slot < 0 -> next
+            if slot < 0 -> skip
             if k < first[slot] -> first[slot] = k
             if k > latest[slot] -> latest[slot] = k
         }
     }
     loop at in 0..<f.op.len() {
-        if f.op[at] != .Loop -> next
+        if f.op[at] != .Loop -> skip
         found: ir_reduce_loop(m, f, at, first, latest)
         what: if {
             found.plan.kind == IR_REDUCE_SUM -> "sum"
@@ -426,11 +426,11 @@ ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduc
         at2: p2.at
         if f.b[at1] != IR_LOOP_VERSIONED || f.b[at2] != IR_LOOP_VERSIONED {
             i += 1
-            next
+            skip
         }
         if p1.kind != p2.kind || p1.total != p2.total || p1.index != p2.index {
             i += 1
-            next
+            skip
         }
         // Locate the fast-copy Block (`fast_blk .. fast_end`) right before `at2`
         // (or right before a Block directly wrapping `at2`).
@@ -438,23 +438,23 @@ ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduc
         fast_end: fb_start - 1
         if fast_end <= f.a[at1] || f.op[fast_end] != .End {
             i += 1
-            next
+            skip
         }
         fast_blk: f.a[fast_end]
         if fast_blk <= 0 || fast_blk >= at1 || f.op[fast_blk] != .Block {
             i += 1
-            next
+            skip
         }
         // Must sit inside the outer versioned Block whose End follows the fallback.
         outer: fast_blk - 1
         fb_end: if fb_start == at2 - 1 -> f.a[fb_start] else -> f.a[at2]
         if f.op[outer] != .Block || f.a[outer] != fb_end + 1 {
             i += 1
-            next
+            skip
         }
         if f.op[fast_end - 1] != .Br || f.a[fast_end - 1] != 1 {
             i += 1
-            next
+            skip
         }
         // Verify nothing in the fast wrapper before `at1` or after `f.a[at1]`
         // has side effects, and nothing written inside `fast_blk..=fast_end`
@@ -487,7 +487,7 @@ ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduc
         }
         if !safe {
             i += 1
-            next
+            skip
         }
         loop k in fast_blk..<(fast_end + 1) -> ir_opt_kill(^f, k)
         keep_value[i] = false
@@ -686,7 +686,7 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
     }
     loop k in body {
         if k == add || k == step || f.dst[k] < 0 || m.types[f.slot_type[f.dst[k]]].kind != .Int {
-            next
+            skip
         }
         if f.op[k] == .Add || f.op[k] == .Sub || f.op[k] == .Mul {
             return ir_reduce_declined(kind, "more Int arithmetic")
@@ -697,13 +697,13 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
     // before the add (a sum or count), which comes before the step.
     ^bound: -1
     loop k in body {
-        if f.op[k] != .BrIf && !guards.contains(k) -> next
+        if f.op[k] != .BrIf && !guards.contains(k) -> skip
         if (f.op[k] == .BrIf && f.b[k] < 1) || k > access {
             return ir_reduce_declined(kind, "an exit after the element {if fill -> "store" else -> "load"}")
         }
         test: ir_reduce_def(f, at, end, f.a[k])
         if test < 0 -> return ir_reduce_declined(kind, "an exit")
-        if f.op[test] == .IntBig && (f.a[test] == total || f.a[test] == index) -> next
+        if f.op[test] == .IntBig && (f.a[test] == total || f.a[test] == index) -> skip
         if f.op[k] == .If -> return ir_reduce_declined(kind, "an exit other than the index test")
         found: ir_reduce_bound(f, at, end, test, index)
         if found < 0 || bound >= 0 {
@@ -734,7 +734,7 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
         checked: f.b[test]
         checks.push(checked)
         if ir_reduce_same(m, f, at, end, checked, bound, 0) || (limit >= 0 && ir_reduce_same(m, f, at, end, checked, limit, 0)) {
-            next
+            skip
         }
         if limit >= 0 || !ir_reduce_invariant(m, f, at, end, checked, 0) || m.types[f.slot_type[checked]].kind != .Word || m.types[f.slot_type[checked]].size != 8 {
             return ir_reduce_declined(kind, "a fault test the run does not rule out")
@@ -768,7 +768,7 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
             }
         }
         written: ir_x64_write(f, k)
-        if written < 0 || written == total || written == index -> next
+        if written < 0 || written == total || written == index -> skip
         if written < f.param_count || first[written] < at || latest[written] > end || first[written] != k {
             return ir_reduce_declined(kind, "a slot lives past one pass")
         }
@@ -783,12 +783,12 @@ ir_reduce_sum_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [I
     ^found: ir_reduce_no_update(IR_REDUCE_SUM, "-")
     ^adds: 0
     loop k in body {
-        if f.op[k] != .Add || f.dst[k] < 0 || m.types[f.slot_type[f.dst[k]]].kind != .Int -> next
+        if f.op[k] != .Add || f.dst[k] < 0 || m.types[f.slot_type[f.dst[k]]].kind != .Int -> skip
         total: ir_reduce_total(f, body, k)
-        if total < 0 -> next
+        if total < 0 -> skip
         other: if f.a[k] == total -> f.b[k] else -> f.a[k]
         def: ir_reduce_def(f, at, end, other)
-        if def < 0 || f.op[def] != .Load -> next
+        if def < 0 || f.op[def] != .Load -> skip
         adds += 1
         found = IRReduceUpdate{kind: IR_REDUCE_SUM, add: k, total: total, element: other, carry: if total == f.dst[k] -> -1 else -> ir_reduce_carry(f, body, k, total), match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: ""}
     }
@@ -817,15 +817,15 @@ ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: 
     ^found: ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "-")
     ^counts: 0
     loop k in body {
-        if f.op[k] != .If || f.b[k] >= 0 || faults.contains(k) || guards.contains(k) -> next
+        if f.op[k] != .If || f.b[k] >= 0 || faults.contains(k) || guards.contains(k) -> skip
         loop j in (k + 1)..<f.c[k] {
             if f.op[j] != .Add || f.dst[j] < 0 || m.types[f.slot_type[f.dst[j]]].kind != .Int {
-                next
+                skip
             }
             total: ir_reduce_total(f, body, j)
-            if total < 0 -> next
+            if total < 0 -> skip
             one: if f.a[j] == total -> f.b[j] else -> f.a[j]
-            if !ir_reduce_is_const(f, at, end, one, 1) -> next
+            if !ir_reduce_is_const(f, at, end, one, 1) -> skip
             counts += 1
             found = IRReduceUpdate{kind: IR_REDUCE_COUNT_BYTES, add: j, total: total, element: -1, carry: if total == f.dst[j] -> -1 else -> ir_reduce_carry(f, body, j, total), match: k, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: ""}
         }
@@ -834,10 +834,10 @@ ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: 
     if counts > 1 -> return ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "more than one total")
     k: found.match
     loop j in (k + 1)..<f.c[k] {
-        if j == found.add || j == found.carry -> next
-        if f.op[j] == .Const && (f.dst[j] == f.a[found.add] || f.dst[j] == f.b[found.add]) -> next
+        if j == found.add || j == found.carry -> skip
+        if f.op[j] == .Const && (f.dst[j] == f.a[found.add] || f.dst[j] == f.b[found.add]) -> skip
         if f.op[j] == .Drop && f.a[j] == found.total && found.carry >= 0 && found.add < j && j < found.carry {
-            next
+            skip
         }
         // Other work under the test: not a count.
         return ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "-")
@@ -900,7 +900,7 @@ ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: 
 ir_reduce_fill_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int]) -> IRReduceUpdate Never! {
     ^store: -1
     loop k in body {
-        if f.op[k] != .Store -> next
+        if f.op[k] != .Store -> skip
         if store >= 0 -> return ir_reduce_no_update(IR_REDUCE_FILL, "-")
         store = k
     }
@@ -976,7 +976,7 @@ ir_reduce_carry: fn(f: IRFunction, body: [Int], k: Int, total: Int) -> Int Never
     if total < 0 || total == f.dst[k] -> return -1
     ^found: -1
     loop j in body {
-        if j <= k || f.op[j] != .Move || f.dst[j] != total || f.a[j] != f.dst[k] -> next
+        if j <= k || f.op[j] != .Move || f.dst[j] != total || f.a[j] != f.dst[k] -> skip
         if found >= 0 -> return -1
         found = j
     }
@@ -1000,7 +1000,7 @@ ir_reduce_def: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int Never! {
     if slot < 0 -> return -1
     ^def: -1
     loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) != slot -> next
+        if ir_x64_write(f, k) != slot -> skip
         if def >= 0 -> return -1
         def = k
     }

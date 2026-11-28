@@ -35,7 +35,7 @@ sema_web_host_check_core_usage: fn(target_name: String, used_core: [String], dia
     unsupported: sema_web_host_unsupported_core_apis()
     ^complete: true
     loop usage in used_core {
-        if !unsupported.contains(usage) -> next
+        if !unsupported.contains(usage) -> skip
         operation: usage.replace(".", ".")
         diagnostics.push(
             sema_error_optional(
@@ -72,7 +72,7 @@ sema_target_wasip2_unsupported_operations: fn(used_core: [String]) -> [String] N
     ^operations: [String]{}
     loop usage in used_core {
         separator: usage.rfind(".")
-        if separator < 0 -> next
+        if separator < 0 -> skip
         module_name: foundation_byte_text(usage.bytes(), 0, separator)
         member: foundation_byte_text(usage.bytes(), separator + 1, usage.count_bytes())
         unsupported: if module_name == {
@@ -102,7 +102,7 @@ sema_target_check_socket_surfaces: fn(graph: SemaRegistrationGraph, used_core: [
         // imports are its implementation: which of that code a target reaches
         // is settled where Core gates it on the target (`#build.target.os`,
         // `#Target`) and by the denial row of the target's `core.target` facts.
-        if module_is_core(graph.modules[module_row_index].module_identity) -> next
+        if module_is_core(graph.modules[module_row_index].module_identity) -> skip
         diagnostic_start: diagnostics.len()
         // Each module's reports, once per (code, span, surface or operation).
         ^seen: SemaKeyRows{}
@@ -112,7 +112,7 @@ sema_target_check_socket_surfaces: fn(graph: SemaRegistrationGraph, used_core: [
             if sema_registration_module_index(graph, target_identity) == .Val(index) {
                 path = graph.modules[index].module_name
             }
-            surface: sema_target_socket_surface(path) ?? next
+            surface: sema_target_socket_surface(path) ?? skip
             // The diagnostic names the module, so it points at the path the
             // `use` names, or at the members a member import takes from it.
             span: if graph.modules[module_row_index].imports[imported_index].declaration.kind == {
@@ -124,7 +124,7 @@ sema_target_check_socket_surfaces: fn(graph: SemaRegistrationGraph, used_core: [
                 diagnostics.push(sema_error("E3304", span, "`{surface}` is not available for target `{target}`.", "`{surface}` needs native sockets or WASI Preview 2 sockets, and this target provides neither runtime boundary. A `jet build` or `jet run` run reports this target-support diagnostic.", "Build for `wasm32-wasip2` or a supported native target, or remove the `{surface}` import."))
                 complete = false
             }
-            if !wasip2 -> next
+            if !wasip2 -> skip
             unsupported_surface: surface == "core.net.tls" || surface == "core.net.dtls" || surface == "core.net.ws" || surface == "core.http.client"
             if unsupported_surface {
                 if sema_key_report_first(^seen, "E3305", Val(span), surface) {
@@ -135,9 +135,9 @@ sema_target_check_socket_surfaces: fn(graph: SemaRegistrationGraph, used_core: [
             loop operation in operations {
                 separator: operation.rfind(".")
                 if separator < 0 || foundation_byte_text(operation.bytes(), 0, separator) != surface {
-                    next
+                    skip
                 }
-                if !sema_key_report_first(^seen, "E3305", Val(span), operation) -> next
+                if !sema_key_report_first(^seen, "E3305", Val(span), operation) -> skip
                 diagnostics.push(sema_error("E3305", span, "`{operation}` is not available for target `{target}`.", "The selected target has no Prelude adapter for `{operation}`; WASI Preview 2 provides TCP/UDP sockets but not this operation. A `jet build` or `jet run` run reports this target-support diagnostic.", "Use a supported TCP/UDP operation, or build for a native target."))
                 complete = false
             }

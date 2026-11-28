@@ -33,7 +33,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
         before_assertions = if before_steps == 0 -> 0 else -> plan.steps[before_steps - 1].assertions.len()
         conditions = []
         ^line: raw.trim().copy()
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         if line == "end for" || line == "end repeat" || line == "end parallel" {
             kind: kit_steps_byte_slice(line, 4, line.count_bytes())
             if blocks.len() == 0 || blocks[blocks.len() - 1] != kind {
@@ -54,13 +54,13 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             plan.steps.push(KitStep{argv: [line], stdin: "", exit: "0", assertions: [], action: end_action})
             plan.steps.push(KitStep{argv: [], stdin: "", exit: "any", assertions: [], action: "assert"})
             modifier_adjacent = false
-            next
+            skip
         }
         if line == "parallel" {
             blocks.push("parallel")
             plan.steps.push(KitStep{argv: [], stdin: "", exit: "0", assertions: [], action: "parallel"})
             modifier_adjacent = false
-            next
+            skip
         }
         if line.starts_with("for ") || line.starts_with("repeat ") {
             is_for: line.starts_with("for ")
@@ -75,7 +75,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             capture_scopes.push(KitCaptureScope{start: plan.steps.len(), names: captures, aggregates: []})
             plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: kind})
             modifier_adjacent = false
-            next
+            skip
         }
         if line == "end when" {
             if blocks.len() == 0 || blocks[blocks.len() - 1] != "when" {
@@ -86,7 +86,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             plan.steps.push(KitStep{argv: ["end when"], stdin: "", exit: "0", assertions: [], action: "end when"})
             plan.steps.push(KitStep{argv: [], stdin: "", exit: "any", assertions: [], action: "assert"})
             modifier_adjacent = false
-            next
+            skip
         }
         loop line.starts_with("when ") {
             delimiter: kit_steps_condition_colon(line)
@@ -107,7 +107,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             conditions.push(condition)
             line = kit_steps_byte_slice(line, end + 1, line.count_bytes()).trim().copy()
         }
-        if line == "" -> next
+        if line == "" -> skip
         if line.starts_with("recv ") {
             words: kit_steps_words(kit_steps_body(line)) ?? []
             ^session: false
@@ -122,7 +122,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             plan.steps.push(KitStep{argv: words.slice(2, words.len()), stdin: "", exit: "0", assertions: [], action: "recv", label: words[1], instruction: line})
             modifier_adjacent = false
-            next
+            skip
         }
         closing: line.starts_with("close ")
         if closing -> line = "close: {kit_steps_byte_slice(line, 6, line.count_bytes())}"
@@ -187,7 +187,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps.push(step)
-            next
+            skip
         }
         if key == "opt-in" {
             if value == "" || plan.opt_in != "" || plan.steps.len() != 0 {
@@ -195,7 +195,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.opt_in = value
-            next
+            skip
         }
         if key == "repo-cwd" {
             if value == "" || plan.repo_cwd != "" || plan.steps.len() != 0 {
@@ -203,7 +203,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.repo_cwd = value
-            next
+            skip
         }
         if key == "host-port" {
             port: Int.parse(value) ?? 0
@@ -212,11 +212,11 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.host_port = port
-            next
+            skip
         }
         if key == "tools-any" || key == "probes-any" {
             plan.requires.push("{key} {value}")
-            next
+            skip
         }
         if key == "requires" {
             if value.starts_with("first-existing ") {
@@ -233,14 +233,14 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             // A probe keeps its reason: its stdout assertion needs one, as a step's does.
             plan.requires.push(if value.starts_with("probe ") -> original else -> value)
-            next
+            skip
         }
         if key == "fixture" {
             plan.fixture = kit_steps_scalar_word(value) ?? {
                 plan.error = "line {line_number}: fixture needs one quoted or literal path"
                 return plan
             }
-            next
+            skip
         }
         if key == "env" {
             equals: kit_steps_byte_index(value, "=") ?? -1
@@ -259,7 +259,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 selected: if conditions == owner_conditions -> [String]{} else -> conditions
                 plan.steps[plan.steps.len() - 1].environment.push(KitEnvVar{name: kit_steps_byte_slice(value, 0, equals), value: Val(decoded), conditions: selected})
             }
-            next
+            skip
         }
         // Header refusals remain case-wide; guarded refusals are ordered actions
         // so a false branch cannot refuse the entire case before selection.
@@ -271,11 +271,11 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             if conditions.len() > 0 || kit_expect_named(blocks, "when") {
                 plan.steps.push(KitStep{argv: [], stdin: "", exit: "any", assertions: [], action: "assert", refused_capability: value})
             } else { plan.refused = value }
-            next
+            skip
         }
         if key == "artifact" {
             plan.artifact = value
-            next
+            skip
         }
         if key == "ref-audit" {
             plan.error = "line {line_number}: ref-audit is retired"
@@ -298,7 +298,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 if !process_seen -> plan.replacements.push(rule) else {
                     plan.steps[plan.steps.len() - 1].replacements.push(rule)
                 }
-                next
+                skip
             }
             if value.starts_with("json ") {
                 rule: kit_steps_json_normalizer(original) ?? {
@@ -308,14 +308,14 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 if !process_seen -> plan.json_normalize.push(rule) else {
                     plan.steps[plan.steps.len() - 1].json_normalize.push(rule)
                 }
-                next
+                skip
             }
             if value != "paths" && value != "argv0" && value != "version" {
                 plan.error = "line {line_number}: unknown normalizer"
                 return plan
             }
             plan.normalize.push(value)
-            next
+            skip
         }
         if key == "run" {
             if value != "none" {
@@ -323,7 +323,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.compile_only = true
-            next
+            skip
         }
         if key == "await" {
             words: kit_steps_words(value) ?? []
@@ -346,7 +346,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 cursor += 2
             }
             plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: "await", instruction: original})
-            next
+            skip
         }
         if kit_steps_setup_kind(key) {
             if key == "append" {
@@ -364,7 +364,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             ^argv: [String]{key.copy()}
             loop word in words -> argv.push(word)
             plan.steps.push(KitStep{argv: argv, stdin: "", exit: "0", assertions: [], action: key})
-            next
+            skip
         }
         if key == "copy" || key == "remove" || key == "concat" || key == "write" {
             tokens: kit_steps_tokens(value) ?? {
@@ -407,7 +407,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 argv.push(path)
             }
             plan.steps.push(KitStep{argv: argv, stdin: "", exit: "0", assertions: [], action: key, literal_input: literal})
-            next
+            skip
         }
         if key == "apply-edits" {
             words: kit_steps_words(value) ?? []
@@ -416,7 +416,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: "apply-edits"})
-            next
+            skip
         }
         if key == "capture" {
             ^words: kit_steps_words(value) ?? []
@@ -454,7 +454,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             if accumulating -> words[1] = "+="
             plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: "capture"})
-            next
+            skip
         }
         if key == "inventory" || key.starts_with("inventory ") {
             words: kit_steps_words(value) ?? []
@@ -485,7 +485,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 }
             }
             plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], label: label, action: "inventory"})
-            next
+            skip
         }
         if key == "wait" || key == "close" {
             if key == "close" && !closing {
@@ -508,7 +508,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             joined.push(label.copy())
             plan.steps.push(KitStep{argv: ["wait", label.copy()], stdin: "", exit: "0", assertions: [], label: label, action: if key == "close" -> "close" else -> "wait", duration: duration})
-            next
+            skip
         }
         if key.starts_with("send ") || key.starts_with("signal ") {
             sending: key.starts_with("send ")
@@ -534,7 +534,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 }
             }
             plan.steps.push(KitStep{argv: [tokens[0].text], stdin: "", exit: "0", assertions: [], label: label, action: if sending -> "send" else -> "signal", literal_input: literal, session_mode: if verbatim -> "raw" else -> ""})
-            next
+            skip
         }
         if key.starts_with("session ") {
             header: kit_steps_words(key) ?? []
@@ -552,7 +552,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             pending.push(header[1])
             plan.steps.push(KitStep{argv: argv, stdin: "", exit: "0", assertions: [], label: header[1], action: "session", session_mode: mode})
-            next
+            skip
         }
         if key == "step" || key.starts_with("step ") || key.starts_with("spawn ") {
             spawning: key.starts_with("spawn ")
@@ -583,7 +583,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             if spawning -> pending.push(label.copy())
             plan.steps.push(KitStep{argv: argv, stdin: "", exit: "0", assertions: [], label: label, action: if spawning -> "spawn" else -> ""})
-            next
+            skip
         }
         independent: kit_steps_independent_assertion(key, original)
         if !process_seen && (key == "exit" || key == "elapsed" || ((key == "json" || kit_steps_assertion_subject_valid(key)) && !independent)) {
@@ -613,13 +613,13 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             if key == "stderr-to-stdout" {
                 plan.steps[i].refused_capability = "process-merge-stderr"
-                next
+                skip
             }
             plan = kit_steps_terminal_line(plan, key, original, joined) ?? {
                 plan.error = "line {line_number}: {err}"
                 return plan
             }
-            next
+            skip
         }
         if modifier && kit_expect_named(["stdout", "stderr"], key) {
             words: kit_steps_words(value) ?? []
@@ -631,7 +631,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             if key == "stdout" -> plan.steps[i].stdout_target = target else {
                 plan.steps[i].stderr_target = target
             }
-            next
+            skip
         }
         if key == "timeout" {
             duration: kit_steps_duration_ns(value) ?? {
@@ -639,7 +639,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps[i].duration = duration
-            next
+            skip
         }
         if key == "env-clear" {
             if value != "true" || plan.steps[i].env_clear || (plan.steps[i].action != "" && plan.steps[i].action != "spawn" && plan.steps[i].action != "session") {
@@ -647,7 +647,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps[i].env_clear = true
-            next
+            skip
         }
         if key == "isolate" {
             isolation: kit_steps_words(value) ?? []
@@ -666,7 +666,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             plan.steps[i].isolate = "no-nix"
             plan.steps[i].isolate_network = network
-            next
+            skip
         }
         if key == "cwd" {
             path: kit_steps_words(value) ?? []
@@ -675,7 +675,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps[i].cwd = path[0]
-            next
+            skip
         }
         if key == "unset" {
             if value == "" || value.contains("=") || value.contains(" ") || value.contains("\t") {
@@ -683,7 +683,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps[i].unset.push(value)
-            next
+            skip
         }
         if key == "limit" {
             bounds: kit_steps_words(value) ?? []
@@ -739,7 +739,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     plan.steps[i].limit_resident = amount
                 }
             }
-            next
+            skip
         }
         if (plan.steps[i].action == "spawn" || plan.steps[i].action == "session") && key != "stdin" {
             plan.error = "line {line_number}: live child assertions belong after wait/close/recv"
@@ -751,7 +751,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps[i].assertions.push(assertion)
-            next
+            skip
         }
         if key == "tree" {
             assertion: kit_steps_tree_assertion(original) ?? {
@@ -759,7 +759,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps[i].assertions.push(assertion)
-            next
+            skip
         }
         if key == "elapsed" {
             if (kit_steps_words(value) ?? []).len() == 3 {
@@ -768,7 +768,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     return plan
                 }
                 plan.steps[i].assertions.push(assertion)
-                next
+                skip
             }
             if value.starts_with("median ") {
                 assertion: kit_steps_median_assertion(original, plan, i + 1) ?? {
@@ -776,7 +776,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     return plan
                 }
                 plan.steps[i].assertions.push(assertion)
-                next
+                skip
             }
             relation: kit_steps_words(value) ?? []
             if relation.len() != 5 || relation[1] != "<=" || relation[3] != "*" {
@@ -789,7 +789,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps[i].assertions.push(KitAssertion{stream: "elapsed", path: relation[0], mode: "ratio", value: relation[4], ratio: factor})
-            next
+            skip
         }
         if key.starts_with("process ") {
             ^assertion: kit_steps_process_form(original) ?? {
@@ -798,7 +798,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             assertion.path = kit_steps_byte_slice(key, 8, key.count_bytes()).trim().copy()
             plan.steps[i].assertions.push(assertion)
-            next
+            skip
         }
         if key == "json" {
             assertion: kit_steps_json_assertion(original) ?? {
@@ -812,14 +812,14 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 return plan
             }
             plan.steps[i].assertions.push(assertion)
-            next
+            skip
         }
         if key == "stdin" {
             plan.steps[i].stdin = kit_steps_scalar_word(value) ?? {
                 plan.error = "line {line_number}: stdin needs one path"
                 return plan
             }
-            next
+            skip
         }
         if key == "exit" {
             words: kit_steps_words(value) ?? []
@@ -830,7 +830,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 }
                 if !plan.steps[i].exit_explicit -> plan.steps[i].exit = "any"
                 plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "==", value: words[1]})
-                next
+                skip
             }
             if value.starts_with("in ") {
                 codes: kit_steps_exit_codes(kit_steps_byte_slice(value, 3, value.count_bytes()).trim()) ?? {
@@ -843,7 +843,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 }
                 if !plan.steps[i].exit_explicit -> plan.steps[i].exit = "any"
                 plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "in", value: "", alternatives: codes})
-                next
+                skip
             }
             not_equal: words.len() == 2 && words[0] == "!=" && kit_steps_integer(words[1]) != None && kit_steps_reason(original)
             ordinary: value == "any" || value == "nonzero" || kit_steps_integer(value) != None
@@ -856,11 +856,11 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             if conditions.len() > 0 && plan.steps[i].conditions != conditions {
                 if !plan.steps[i].exit_explicit -> plan.steps[i].exit = "any"
                 plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "status", value: value})
-                next
+                skip
             }
             plan.steps[i].exit = value
             plan.steps[i].exit_explicit = true
-            next
+            skip
         }
         if !kit_steps_assertion_subject_valid(key) {
             plan.error = "line {line_number}: unknown key {key}"
@@ -915,7 +915,7 @@ kit_steps_parse_case: fn(source: String) -> KitPlan {
     if plan.error != "" -> return plan
     ^built: false
     loop step in plan.steps {
-        if step.argv.len() == 0 -> next
+        if step.argv.len() == 0 -> skip
         if step.argv.len() > 1 && step.argv[0] == "jet" && step.argv[1] == "build" -> built = true
         if step.argv[0] == "built" && !built {
             plan.error = "built has no preceding jet build"
@@ -1205,10 +1205,10 @@ kit_steps_streams_verdict: fn(verdict: ^^KitVerdict, context: KitStepCtx, step: 
     ^errors: [String]{}
     ^counters: 0
     loop line in result.stderr.split("\n") {
-        if line == "" -> next
+        if line == "" -> skip
         if line.starts_with(KIT_STEPS_PHASE_COUNTER_PREFIX) {
             counters += 1
-            next
+            skip
         }
         errors.push(line)
     }
@@ -1312,7 +1312,7 @@ kit_steps_artifact: fn(entry: String, source: String, artifact: String) -> Strin
         sources.push(files.join(root, "package.jet"))
     } else { sources.push(files.join(source, entry)) }
     loop path in sources {
-        text: files.read(path) ?? next
+        text: files.read(path) ?? skip
         if kit_steps_build_entry_executable(text) == .Val(target) {
             return files.join(files.join(root, ".jet/build"), target)
         }
@@ -1330,7 +1330,7 @@ kit_steps_package_sources: fn(directory: String, sources: ^[String]) {
     entries.sort_by(fn(entry) { entry.name })
     loop entry in entries {
         if entry.name.starts_with(".") || kit_expect_named(["target", "build", "node_modules", "bin"], entry.name) {
-            next
+            skip
         }
         if entry.is_dir {
             if !files.exists(files.join(entry.path, "package.jet")) {
@@ -1369,9 +1369,9 @@ kit_steps_build_entry_executable: fn(text: String) -> String? {
         if line == "}}" -> break
         if line.split_once("{builder}.default(") == .Val(chosen) && chosen.after.split_once(")") == .Val(handle) {
             selected = handle.before.trim().copy()
-            next
+            skip
         }
-        call: line.split_once("{builder}.add_executable(") ?? next
+        call: line.split_once("{builder}.add_executable(") ?? skip
         handle: if call.before.split_once(":") == .Val(bound) -> bound.before.trim().copy() else -> ""
         // The target name is the call's first string, on its line or a later one.
         ^rest_line: -1
@@ -1380,11 +1380,11 @@ kit_steps_build_entry_executable: fn(text: String) -> String? {
             loop cursor < lines.len() && !lines[cursor].contains("\"") {
                 cursor += 1
             }
-            if cursor >= lines.len() -> next
+            if cursor >= lines.len() -> skip
             rest_line = cursor
         }
-        quoted: (if rest_line < 0 -> call.after else -> lines[rest_line]).split_once("\"") ?? next
-        name: quoted.after.split_once("\"") ?? next
+        quoted: (if rest_line < 0 -> call.after else -> lines[rest_line]).split_once("\"") ?? skip
+        name: quoted.after.split_once("\"") ?? skip
         handles.push(handle)
         names.push(name.before.copy())
     }
@@ -1434,12 +1434,12 @@ kit_steps_manifest_tokens: fn(text: String) -> [String] {
         c: Int{bytes[i]}
         if c == 47 && i + 1 < bytes.len() && bytes[i + 1] == (U8{47}) {
             loop i < bytes.len() && bytes[i] != (U8{10}) -> i += 1
-            next
+            skip
         }
         if c == 123 || c == 125 || c == 91 || c == 93 || c == 58 || c == 44 || c == 46 {
             tokens.push(kit_steps_byte_slice(text, i, i + 1))
             i += 1
-            next
+            skip
         }
         start: i
         if c == 34 {
@@ -1450,12 +1450,12 @@ kit_steps_manifest_tokens: fn(text: String) -> [String] {
             }
             i = if i < bytes.len() -> i + 1 else -> bytes.len()
             tokens.push(kit_steps_byte_slice(text, start, i))
-            next
+            skip
         }
         loop i < bytes.len() && kit_steps_manifest_word_byte(Int{bytes[i]}) -> i += 1
         if i == start {
             i += 1
-            next
+            skip
         }
         tokens.push(kit_steps_byte_slice(text, start, i))
     }
@@ -1494,11 +1494,11 @@ kit_steps_manifest_entry_stem: fn(root: String) -> String? {
     loop i < tokens.len() {
         if tokens[i] == "{{" || tokens[i] == "[" {
             i = kit_steps_manifest_close(tokens, i) + 1
-            next
+            skip
         }
         if i + 2 >= tokens.len() || tokens[i + 1] != ":" || tokens[i + 2] != "{{" {
             i += 1
-            next
+            skip
         }
         close: kit_steps_manifest_close(tokens, i + 2)
         if tokens[i] == "defaults" {
@@ -1514,7 +1514,7 @@ kit_steps_manifest_entry_stem: fn(root: String) -> String? {
                 kind_at: if j + 2 < close && tokens[j + 2] == "." -> j + 3 else -> j + 2
                 if j + 1 >= close || tokens[j + 1] != ":" || kind_at + 1 >= close || tokens[kind_at + 1] != "{{" {
                     j += 1
-                    next
+                    skip
                 }
                 record_close: kit_steps_manifest_close(tokens, kind_at + 1)
                 if tokens[kind_at] == "Executable" {
@@ -1523,7 +1523,7 @@ kit_steps_manifest_entry_stem: fn(root: String) -> String? {
                             // `entry: file.callable`, or a bare `entry: callable`
                             // built under the stem of the file declaring it.
                             stem: if k + 3 < record_close && tokens[k + 3] == "." -> Val(tokens[k + 2].copy()) else -> kit_steps_callable_stem(root, tokens[k + 2])
-                            found: stem ?? next
+                            found: stem ?? skip
                             name_indices.push(j)
                             stems.push(found)
                         }
@@ -1551,7 +1551,7 @@ kit_steps_callable_stem: fn(root: String, callable: String) -> String? {
     ^sources: [String]{}
     kit_steps_package_sources(root, ^sources)
     loop path in sources {
-        text: files.read(path) ?? next
+        text: files.read(path) ?? skip
         loop line in text.split("\n").to_list() {
             if line.starts_with("{callable}: fn") {
                 name: files.basename(path)
@@ -1579,7 +1579,7 @@ kit_steps_member_dir: fn(root: String, name: String) -> String? {
     entries.sort_by(fn(entry) { entry.name })
     loop entry in entries {
         if !entry.is_dir || entry.name.starts_with(".") || kit_expect_named(["target", "build", "node_modules", "bin"], entry.name) {
-            next
+            skip
         }
         if kit_exec_optional(files.join(entry.path, "package.jet")) == .Val(text) {
             tokens: kit_steps_manifest_tokens(text)

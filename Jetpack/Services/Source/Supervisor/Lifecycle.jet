@@ -131,8 +131,8 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
     // it fails, so a dependent whose dependency already failed must not start:
     // nothing would ever stop it.
     loop dependency in services_dependency_names(plan) {
-        facts: services_read_lifecycle(services_service_dir(project_dir, dependency)) ?? next
-        if facts.phase != ServicePhase.Failed -> next
+        facts: services_read_lifecycle(services_service_dir(project_dir, dependency)) ?? skip
+        if facts.phase != ServicePhase.Failed -> skip
         message: "dependency `{dependency}` failed"
         failed: services_lifecycle_for(ServiceAuthority.Unsupported, generation, ServicePhase.Failed, "dependency-failed", None, services_dependency_names(plan))
         services_write_lifecycle_quiet(resolved.dir, failed)
@@ -393,7 +393,7 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
             if !services_restart_generation(host, project_dir, env, plan, recovery, watched, started, stamps, "service restart did not produce a running process") {
                 return
             }
-            next
+            skip
         }
         if watched.len() > 0 {
             changed: services_watch_changed_debounced(project_dir, watched, stamps, pending) ?? {
@@ -427,7 +427,7 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
                 if !services_restart_generation(host, project_dir, env, plan, "watch-restart", watched, started, stamps, "service watch restart did not produce a running process") {
                     return
                 }
-                next
+                skip
             }
         }
         time.sleep(time.duration_ms(25))
@@ -627,18 +627,18 @@ services_stop_dependents: fn(project_dir: String, dependency: String, visited: ^
     entries: files.list_dir(root) ?? return
     ^dependents: [String]{}
     loop entry in entries {
-        facts: services_read_lifecycle(entry.path) ?? next
+        facts: services_read_lifecycle(entry.path) ?? skip
         if facts.dependencies.contains(dependency) -> dependents.push(entry.name)
     }
     dependents.sort()
     loop name in dependents {
         services_stop_dependents(project_dir, name, visited)
         dir: services_service_dir(project_dir, name)
-        facts: services_read_lifecycle(dir) ?? next
-        if !facts.phase.is_live() -> next
-        record: services_read_process_state(dir) ?? next
-        state: services_verified_state(record) ?? next
-        authority: services_authority_from_lifecycle(facts) ?? next
+        facts: services_read_lifecycle(dir) ?? skip
+        if !facts.phase.is_live() -> skip
+        record: services_read_process_state(dir) ?? skip
+        state: services_verified_state(record) ?? skip
+        authority: services_authority_from_lifecycle(facts) ?? skip
         files.write(services_stopping_path(dir), "dependency-failed\n").drop("the stop marker is best-effort")
         // A Windows guardian observes the marker itself.
         ^stopped: true

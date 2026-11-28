@@ -451,7 +451,7 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
     loop (region, part) in parts {
         if !has_body[region] {
             write.regions.push(JetDriverCoreFragment{at: write.bytes.len(), size: 0})
-            next
+            skip
         }
         fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) ?? return Err(err)
         write.regions.push(fragment)
@@ -459,7 +459,7 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
     loop declaration in held {
         ^part: ast_program()
         loop item in open.program.items {
-            end: jet_driver_core_item_end(item) ?? next
+            end: jet_driver_core_item_end(item) ?? skip
             if end > declaration.span.start && end <= declaration.span.end -> part.items.push(item)
         }
         if part.items.len() != 1 {
@@ -672,7 +672,7 @@ jet_driver_core_ready_part: fn(records: ^^[JetDriverCoreReadyRecord]) -> [JetDri
     loop record in records.move() {
         if !record.found {
             decoded.push(JetDriverCoreReadyRead{owner: record.owner, slot: record.slot, part: None})
-            next
+            skip
         }
         bytes: record.bytes
         input.at = 0
@@ -681,7 +681,7 @@ jet_driver_core_ready_part: fn(records: ^^[JetDriverCoreReadyRecord]) -> [JetDri
         program: body_codec_get_program(bytes, ^input)
         if input.failed || input.at != input.end {
             decoded.push(JetDriverCoreReadyRead{owner: record.owner, slot: record.slot, part: None})
-            next
+            skip
         }
         decoded.push(JetDriverCoreReadyRead{owner: record.owner, slot: record.slot, part: Val(JetDriverCoreReadyPart{program: program, size: bytes.len()})})
     }
@@ -725,7 +725,7 @@ jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDri
     ^braces: [Int]{}
     ^opens: [Bool]{}
     loop token in lexed.lexed.tokens {
-        if token.kind != TOKEN_LBRACE && token.kind != TOKEN_RBRACE -> next
+        if token.kind != TOKEN_LBRACE && token.kind != TOKEN_RBRACE -> skip
         braces.push(token.span.start)
         opens.push(token.kind == TOKEN_LBRACE)
     }
@@ -741,14 +741,14 @@ jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDri
             .Struct(value) -> {
                 last_const: jet_driver_core_last_const_start(value.trait_impls)
                 loop method in value.methods {
-                    if method.span.start < last_const -> next
+                    if method.span.start < last_const -> skip
                     if !jet_driver_core_body_blank(method) {
                         jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                     }
                 }
                 loop block in value.trait_impls {
                     loop method in block.methods {
-                        if method.span.start < last_const -> next
+                        if method.span.start < last_const -> skip
                         if !jet_driver_core_body_blank(method) {
                             jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                         }
@@ -758,14 +758,14 @@ jet_driver_core_open_parse: fn(text: String, threads: CompilerThreads) -> JetDri
             .Enum(value) -> {
                 last_const: jet_driver_core_last_const_start(value.trait_impls)
                 loop method in value.methods {
-                    if method.span.start < last_const -> next
+                    if method.span.start < last_const -> skip
                     if !jet_driver_core_body_blank(method) {
                         jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                     }
                 }
                 loop block in value.trait_impls {
                     loop method in block.methods {
-                        if method.span.start < last_const -> next
+                        if method.span.start < last_const -> skip
                         if !jet_driver_core_body_blank(method) {
                             jet_driver_core_body_push(^spans, braces, opens, method.name_span.end, method.span.end)
                         }
@@ -818,7 +818,7 @@ jet_driver_core_body_push: fn(spans: ^[Span], braces: [Int], opens: [Bool], name
         middle: (low + high) /% 2
         if braces[middle] < end {
             low = middle + 1
-            next
+            skip
         }
         high = middle
     }
@@ -1425,7 +1425,7 @@ jet_driver_core_side_order: fn(own: [Int], restored: [Bool], fresh: [Int]) -> [I
     ^picks: [Int]{}
     ^next_fresh: 0
     loop (index, region) in own {
-        if region >= 0 && restored[region] -> next
+        if region >= 0 && restored[region] -> skip
         if region >= 0 {
             loop next_fresh < fresh.len() && fresh[next_fresh] < region {
                 picks.push(-next_fresh - 1)
@@ -1480,11 +1480,11 @@ jet_driver_core_restore_bodies: fn(request: JetDriverCompileRequest, lazy: [JetD
                 read[region] = true
                 wanted[region] = body.end
                 wanted_ends.push(body.end)
-                next
+                skip
             }
             stripped.push(Span{start: body.start + 1, end: body.end - 1})
         }
-        if wanted_ends.len() == 0 -> next
+        if wanted_ends.len() == 0 -> skip
         loop region in 0..<read.len() {
             if read[region] {
                 places.push(jet_driver_core_ready_place(row.ready, region, plans.len()))
@@ -1573,11 +1573,11 @@ jet_driver_core_restore_join: fn(fresh: ^Program, part: ^^Program, stripped: [Sp
         }
     }
     loop rule in part.applied_rules {
-        if rule.target == .Val(target) && jet_driver_core_stripped(stripped, target.start) -> next
+        if rule.target == .Val(target) && jet_driver_core_stripped(stripped, target.start) -> skip
         fresh.applied_rules.push(rule)
     }
     loop fact in part.rule_facts {
-        if fact.target == .Val(target) && jet_driver_core_stripped(stripped, target.start) -> next
+        if fact.target == .Val(target) && jet_driver_core_stripped(stripped, target.start) -> skip
         fresh.rule_facts.push(fact)
     }
 }
@@ -1617,7 +1617,7 @@ jet_driver_core_restore_check: fn(module_row: JetDriverLoadedModule, ends: [Int]
 // (jet_driver_core_blanked_ends).
 jet_driver_core_blank_name: fn(items: [Item], end: Int) -> String Never! {
     loop item in items {
-        name: jet_driver_core_item_blank_name(item, end) ?? next
+        name: jet_driver_core_item_blank_name(item, end) ?? skip
         return name
     }
     "?"
@@ -1842,22 +1842,22 @@ jet_driver_core_restore_items: fn(items: ^[Item], funcs: [Int:Func], sigs: [Int:
     ^restored: 0
     loop position in 0..<items.len() {
         if items[position] == .Func(value) {
-            if !jet_driver_core_body_blank(value) -> next
-            found: funcs.get(value.span.start) ?? next
+            if !jet_driver_core_body_blank(value) -> skip
+            found: funcs.get(value.span.start) ?? skip
             items[position] = Item.Func{value: found}
             restored += 1
         } else if items[position] == .Struct(value) {
-            if !jet_driver_core_restorable(value.methods, value.trait_impls, funcs) -> next
+            if !jet_driver_core_restorable(value.methods, value.trait_impls, funcs) -> skip
             ^updated: value
             restored += jet_driver_core_restore_methods(^updated.methods, ^updated.trait_impls, funcs)
             items[position] = Item.Struct{value: updated}
         } else if items[position] == .Enum(value) {
-            if !jet_driver_core_restorable(value.methods, value.trait_impls, funcs) -> next
+            if !jet_driver_core_restorable(value.methods, value.trait_impls, funcs) -> skip
             ^updated: value
             restored += jet_driver_core_restore_methods(^updated.methods, ^updated.trait_impls, funcs)
             items[position] = Item.Enum{value: updated}
         } else if items[position] == .Impl(value) {
-            if !jet_driver_core_restorable(value.methods, [TraitImplBlock]{}, funcs) -> next
+            if !jet_driver_core_restorable(value.methods, [TraitImplBlock]{}, funcs) -> skip
             ^updated: value
             ^blocks: [TraitImplBlock]{}
             restored += jet_driver_core_restore_methods(^updated.methods, ^blocks, funcs)
@@ -1869,11 +1869,11 @@ jet_driver_core_restore_items: fn(items: ^[Item], funcs: [Int:Func], sigs: [Int:
                     restorable = true
                 }
             }
-            if !restorable -> next
+            if !restorable -> skip
             ^updated: value
             loop index in 0..<updated.methods.len() {
-                if updated.methods[index].default_body == .Val(body) && body.len() > 0 -> next
-                found: sigs.get(updated.methods[index].span.start) ?? next
+                if updated.methods[index].default_body == .Val(body) && body.len() > 0 -> skip
+                found: sigs.get(updated.methods[index].span.start) ?? skip
                 updated.methods[index] = found
                 restored += 1
             }
@@ -1905,15 +1905,15 @@ jet_driver_core_restorable: fn(methods: [Func], blocks: [TraitImplBlock], funcs:
 jet_driver_core_restore_methods: fn(methods: ^[Func], blocks: ^[TraitImplBlock], funcs: [Int:Func]) -> Int Never! {
     ^restored: 0
     loop index in 0..<methods.len() {
-        if !jet_driver_core_body_blank(methods[index]) -> next
-        found: funcs.get(methods[index].span.start) ?? next
+        if !jet_driver_core_body_blank(methods[index]) -> skip
+        found: funcs.get(methods[index].span.start) ?? skip
         methods[index] = found
         restored += 1
     }
     loop block in 0..<blocks.len() {
         loop index in 0..<blocks[block].methods.len() {
-            if !jet_driver_core_body_blank(blocks[block].methods[index]) -> next
-            found: funcs.get(blocks[block].methods[index].span.start) ?? next
+            if !jet_driver_core_body_blank(blocks[block].methods[index]) -> skip
+            found: funcs.get(blocks[block].methods[index].span.start) ?? skip
             blocks[block].methods[index] = found
             restored += 1
         }

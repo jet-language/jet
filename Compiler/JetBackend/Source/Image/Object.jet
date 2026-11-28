@@ -723,7 +723,7 @@ x64_object_data_place: fn(data: [X64Data], row: Int, placed: ^[Bool], order: ^[I
     ^pending: [Int]{row}
     loop pending.len() > 0 {
         at: pending.pop() ?? -1
-        if at < 0 || at >= placed.len() || placed[at] -> next
+        if at < 0 || at >= placed.len() || placed[at] -> skip
         placed[at] = true
         order.push(at)
         relocs: data[at].relocs
@@ -1180,15 +1180,15 @@ x64_object_lay: fn(program: X64ObjectModule, functions: [X64CompiledFunction], c
     ^data_rela_ends: [Int]{}
     ^data_errors: [String]{}
     loop (index, object) in program.data {
-        if !own_sections && !placed[index] -> next
+        if !own_sections && !placed[index] -> skip
         loop reloc in object.relocs {
             if reloc.offset < 0 || reloc.offset % 8 != 0 || reloc.offset > object.bytes.len() - 8 {
                 data_errors.push("data {index}: relocation offset {reloc.offset} is not an aligned word in bounds")
-                next
+                skip
             }
             if reloc.target.value < 0 || reloc.target.value >= data_offsets.len() {
                 data_errors.push("data {index}: relocation target {reloc.target.value} is not in the object")
-                next
+                skip
             }
             data_relas.push(X64ObjectRela{at: data_offsets[index] + reloc.offset, symbol: data_symbols[reloc.target.value], kind: ELF64_R_X86_64_64, addend: data_offsets[reloc.target.value] + reloc.addend})
         }
@@ -1324,7 +1324,7 @@ x64_object_lay: fn(program: X64ObjectModule, functions: [X64CompiledFunction], c
             id: x64_object_symbol(^symbol_names, ^import_of, ^export_of, symbol)
             if export_of[id] >= 0 {
                 globals.push(export_of[id])
-                next
+                skip
             }
             if import_of[id] < 0 {
                 import_of[id] = imports.len()
@@ -1359,7 +1359,7 @@ x64_object_lay: fn(program: X64ObjectModule, functions: [X64CompiledFunction], c
                 rela_size += rows.relas.len()
                 rela_text.push(X64ObjectPiece{at: at, bytes: rows.relas.move()})
             }
-            next
+            skip
         }
         // Popped in function order.
         ^pieces: rows.text.move()
@@ -1647,7 +1647,7 @@ x64_object_file_assembled: fn(dwarf: X64DwarfSections, text: [X64ObjectPiece], t
     // never starts or stops; a system linker keeps every hook.
     ^lifecycle_order: [Int]{}
     loop (index, entry_row) in exports {
-        if entry_row.init_priority < 0 && entry_row.fini_priority < 0 -> next
+        if entry_row.init_priority < 0 && entry_row.fini_priority < 0 -> skip
         ^at: lifecycle_order.len()
         loop at > 0 && exports[lifecycle_order[at - 1]].symbol > entry_row.symbol -> at -= 1
         lifecycle_order.insert(at, index)
@@ -1655,7 +1655,7 @@ x64_object_file_assembled: fn(dwarf: X64DwarfSections, text: [X64ObjectPiece], t
     loop index in lifecycle_order {
         entry_row: exports[index]
         loop (kind, priority) in ([Int]{entry_row.init_priority, entry_row.fini_priority}) {
-            if priority < 0 -> next
+            if priority < 0 -> skip
             ^digits: "{priority}"
             loop digits.len() < 5 -> digits = "0{digits}"
             name: if kind == 0 -> ".init_array.{digits}" else -> ".fini_array.{digits}"
@@ -1726,25 +1726,25 @@ x64_object_file_assembled: fn(dwarf: X64DwarfSections, text: [X64ObjectPiece], t
             sec_idx: index + 1
             if sec_idx == ELF64_OBJECT_SHSTRTAB {
                 shstrtab_bytes = sec.bytes.move()
-                next
+                skip
             }
             if sec_sizes[index] == 0 {
                 buf_idx: split_bufs.len()
                 split_bufs.push([U8]{})
                 split_sec_buf[sec_idx] = buf_idx
-                next
+                skip
             }
             if sec.pieces.len() == 0 && sec.relas.len() == 0 {
                 buf_idx: split_bufs.len()
                 split_bufs.push(sec.bytes.move())
                 split_sec_buf[sec_idx] = buf_idx
-                next
+                skip
             }
             if sec.pieces.len() == 1 && sec.bytes.len() == 0 && sec.relas.len() == 0 && sec.pieces[0].at == 0 && sec.pieces.pop() == .Val(p) {
                 buf_idx: split_bufs.len()
                 split_bufs.push(p.bytes.move())
                 split_sec_buf[sec_idx] = buf_idx
-                next
+                skip
             }
             multi_items.push(sec)
             multi_sec_indices.push(sec_idx)

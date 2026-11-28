@@ -66,7 +66,7 @@ ir_trait_key_table: fn(identities: ^^[{identity: String, first: Int}]) -> IRTrai
     order.sort_by(fn(left: {identity: String, first: Int}, right: {identity: String, first: Int}) { left.identity <=> right.identity })
     ^table: IRTraitKeys{identities: name_table_sized(order.len() + 1)}
     loop entry in order.move() {
-        if name_find(table.identities, entry.identity) != None -> next
+        if name_find(table.identities, entry.identity) != None -> skip
         key: ir_trait_key_free(table, entry.identity, entry.first)
         table.held[key] = true
         ^_: name_intern(^table.identities, entry.identity)
@@ -103,7 +103,7 @@ ir_trait_implementers: fn(p: IRProgram, bound: String) -> [Type] Never! {
     ^seen: name_table_sized(8)
     ^owners: [Type]{}
     loop function in p.functions {
-        if function.generic_params.len() > 0 -> next
+        if function.generic_params.len() > 0 -> skip
         ^owner: Type?{None}
         if function.kind == {
             .TraitMethod(_, _, owner_type, trait_name, _) -> {
@@ -122,19 +122,19 @@ ir_trait_implementers: fn(p: IRProgram, bound: String) -> [Type] Never! {
             }
             .TopLevel -> {}
         }
-        concrete: owner ?? next
-        if ir_owner_generic(p, concrete) -> next
-        if !ir_trait_first(^seen, ir_trait_identity(p, concrete)) -> next
+        concrete: owner ?? skip
+        if ir_owner_generic(p, concrete) -> skip
+        if !ir_trait_first(^seen, ir_trait_identity(p, concrete)) -> skip
         owners.push(concrete)
     }
     loop declared in p.empty_impls {
-        if declared.trait_short != short || ir_owner_generic(p, declared.owner) -> next
-        if !ir_trait_first(^seen, ir_trait_identity(p, declared.owner)) -> next
+        if declared.trait_short != short || ir_owner_generic(p, declared.owner) -> skip
+        if !ir_trait_first(^seen, ir_trait_identity(p, declared.owner)) -> skip
         owners.push(declared.owner.copy())
     }
     instances: ir_trait_boxed_of(p.trait_boxed, short)
     loop instance in instances.move() {
-        if !ir_trait_first(^seen, ir_trait_identity(p, instance)) -> next
+        if !ir_trait_first(^seen, ir_trait_identity(p, instance)) -> skip
         owners.push(instance)
     }
     owners
@@ -170,7 +170,7 @@ ir_trait_boxed: fn(p: IRProgram) -> IRTraitBoxed Never! {
     ^boxed: IRTraitBoxed{}
     ^seen: name_table_sized(8)
     loop function in p.functions {
-        if function.generic_params.len() > 0 || ir_owner_binders(p, function).len() > 0 -> next
+        if function.generic_params.len() > 0 || ir_owner_binders(p, function).len() > 0 -> skip
         loop node in function.tree.nodes {
             if node.kind == {
                 .TraitBox(value, target) -> {
@@ -346,7 +346,7 @@ ir_owner_generic: fn(p: IRProgram, owner: Type) -> Bool Never! {
     if ir_untag(owner) == .Apply(name, args) {
         row: ir_type_def(p, name) ?? return false
         loop arg in args {
-            parameter: ir_type_parameter_name(arg) ?? next
+            parameter: ir_type_parameter_name(arg) ?? skip
             if ir_declares(p.types[row].generic_params, parameter) -> return true
         }
     }
@@ -387,7 +387,7 @@ ir_trait_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) ->
     key: ir_load_word(^m, ^a, at, 0)
     loop concrete in owners {
         ^payload_row: -1
-        if !ir_unit_type(concrete) -> payload_row = ir_value_type(^m, p, concrete) ?? next
+        if !ir_unit_type(concrete) -> payload_row = ir_value_type(^m, p, concrete) ?? skip
         payload_key: ir_trait_key(p, concrete)
         expected: ir_word_const(^m, ^a, payload_key)
         selected: ir_bool_op(^m, ^a, IROp.Eq, key, expected)
@@ -496,12 +496,12 @@ ir_method_key: fn(m: IRModule, p: IRProgram, receiver: Type, method: TMethodRef)
     concrete: ir_trait_identity(p, receiver)
     candidates: p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, ir_short_name(ir_symbol_key(p, owner)), method.name)]
     loop row in candidates {
-        implementer: ir_trait_implementer(p, row, owner) ?? next
+        implementer: ir_trait_implementer(p, row, owner) ?? skip
         if ir_trait_identity(p, implementer) == concrete -> return p.functions[row].key.copy()
     }
     head: ir_trait_head_identity(p, receiver) ?? return method_key
     loop row in candidates {
-        implementer: ir_trait_implementer(p, row, owner) ?? next
+        implementer: ir_trait_implementer(p, row, owner) ?? skip
         implementer_head: ir_trait_implementer_head(p, implementer)
         if implementer_head == head -> return p.functions[row].key.copy()
     }
@@ -577,7 +577,7 @@ ir_decode_env_names: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, own
         if ir_type_def(p, nominal) == .Val(row) {
             if p.types[row].kind == .Struct(fields, _) {
                 loop field in fields {
-                    if field.computed || field.skip -> next
+                    if field.computed || field.skip -> skip
                     env_name: TComptimeValue.String{value: field.shape_names.env.copy()}
                     key: TComptimeValue.String{value: field.shape_names.format_key("json") ?? field.shape_names.text.copy()}
                     rows.push(TComptimeValue.Struct{type_name: "Tuple", fields: [TComptimeField]{TComptimeField{name: "env_name", value: env_name}, TComptimeField{name: "key", value: key}}})
@@ -720,20 +720,20 @@ ir_trait_collect_targets_in: fn(p: IRProgram, b: ^IRBuilder, candidates: [Int], 
     ^generic: [Int]{}
     loop index in candidates {
         func: p.functions[index]
-        if func.generic_params.len() > 0 -> next
-        if ir_function_row(p, func.key) != Val(index) -> next
+        if func.generic_params.len() > 0 -> skip
+        if ir_function_row(p, func.key) != Val(index) -> skip
         if emit_elem_name != "" {
-            if func.name != "emit" || func.params.len() != 1 -> next
-            if ir_type_name(ir_untag(func.params[0].ty)) != emit_elem_name -> next
+            if func.name != "emit" || func.params.len() != 1 -> skip
+            if ir_type_name(ir_untag(func.params[0].ty)) != emit_elem_name -> skip
         }
         implementer: if owner_filter == .Val(owner) -> {
             ir_trait_implementer(p, index, owner)
         } else -> {
             ir_trait_any_implementer(p, index)
-        } ?? next
+        } ?? skip
         if ir_owner_generic(p, implementer) {
             generic.push(index)
-            next
+            skip
         }
         picks.push({row: index, concrete: implementer, args: [Type]{}})
     }
@@ -742,19 +742,19 @@ ir_trait_collect_targets_in: fn(p: IRProgram, b: ^IRBuilder, candidates: [Int], 
             ir_trait_implementer(p, index, owner)
         } else -> {
             ir_trait_any_implementer(p, index)
-        } ?? next
-        head: ir_trait_head_identity(p, implementer) ?? next
+        } ?? skip
+        head: ir_trait_head_identity(p, implementer) ?? skip
         instances: ir_trait_boxed_of(p.trait_boxed, short)
         loop instance in instances.move() {
-            instance_head: ir_trait_head_identity(p, instance) ?? next
-            if instance_head != head -> next
-            instance_args: ir_owner_args(p, p.functions[index], instance) ?? next
+            instance_head: ir_trait_head_identity(p, instance) ?? skip
+            if instance_head != head -> skip
+            instance_args: ir_owner_args(p, p.functions[index], instance) ?? skip
             picks.push({row: index, concrete: instance, args: instance_args})
         }
     }
     loop pick in picks.move() {
         // One implementation per concrete type: its payload key selects it.
-        if !ir_trait_first(^seen, ir_trait_identity(p, pick.concrete)) -> next
+        if !ir_trait_first(^seen, ir_trait_identity(p, pick.concrete)) -> skip
         if targets.len() == 0 {
             declared: ir_executable_return(p.functions[pick.row]) ?? Type.Named{name: "Unit"}
             returned = ir_callee_fact(p, b, pick.row, pick.args, declared, span)

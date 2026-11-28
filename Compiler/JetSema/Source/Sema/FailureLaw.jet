@@ -185,7 +185,7 @@ sema_error_source_reaches_err: fn(source: Type, environment: SemaScopeEnvironmen
     if normalized == .Union(members) {
         if members.len() == 0 -> return false
         loop member in members {
-            if sema_expr_unwrap_tag(member) == (Type.Named{name: "Err"}) -> next
+            if sema_expr_unwrap_tag(member) == (Type.Named{name: "Err"}) -> skip
             if !sema_error_source_reaches_err(member, environment, program) -> return false
         }
         return true
@@ -531,9 +531,9 @@ sema_error_conversion_path_exists: fn(edges: [SemaErrorConversionEdge], from_ty:
     ^seen: [String]{}
     loop pending.len() > 0 {
         current: pending.pop() ?? break
-        if seen.contains(current) -> next
+        if seen.contains(current) -> skip
         loop edge in edges {
-            if edge.source != current -> next
+            if edge.source != current -> skip
             if edge.target == to_ty -> return true
             pending.push(edge.target)
         }
@@ -555,7 +555,7 @@ priv sema_error_conversion_path_count_nodes: fn(edges: [SemaErrorConversionEdge]
     visiting.push(from_index)
     ^paths: 0
     loop edge in edges {
-        if edge.source != nodes[from_index] -> next
+        if edge.source != nodes[from_index] -> skip
         next_index: sema_error_conversion_node_index(nodes, edge.target)
         paths += sema_error_conversion_path_count_nodes(edges, nodes, next_index, to_index, ^visiting)
         if paths >= 2 -> break
@@ -593,7 +593,7 @@ sema_error_conversion_ambiguous_pair: fn(edges: [SemaErrorConversionEdge]) -> Se
     ^visiting: [Int]{}
     loop source_index in 0..<nodes.len() {
         loop target_index in 0..<nodes.len() {
-            if source_index == target_index -> next
+            if source_index == target_index -> skip
             if sema_error_conversion_path_count_nodes(edges, nodes, source_index, target_index, ^visiting) > 1 {
                 return Val(SemaErrorConversionEdge{source: nodes[source_index], target: nodes[target_index]})
             }
@@ -684,9 +684,9 @@ sema_error_conversion_items: fn(items: ^[Item], facts: ^[AppliedRuleApplication]
                 facts.push(AppliedRuleApplication{marker: marker, target: Val(definition.from_span), site: Val(RuleSite.Impl)})
             }
             type_params: conversion_params.pop() ?? [TypeParam]{}
-            routine: sema_error_conversion_routine(definition, "self", AccessConvention.Move, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? next
+            routine: sema_error_conversion_routine(definition, "self", AccessConvention.Move, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? skip
             output.push(routine)
-            next
+            skip
         }
         if sema_error_conversion_from_route(plain_types, item) == .Val(route) {
             type_params: conversion_params.pop() ?? [TypeParam]{}
@@ -705,7 +705,7 @@ sema_error_conversion_items: fn(items: ^[Item], facts: ^[AppliedRuleApplication]
                         facts.push(AppliedRuleApplication{marker: marker, target: Val(route.from_span), site: Val(RuleSite.Impl)})
                     }
                 }
-                routine: sema_error_conversion_routine(route, param_name, convention, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? next
+                routine: sema_error_conversion_routine(route, param_name, convention, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? skip
                 if kept {
                     ^hooked: definition.copy()
                     hooked.methods[0].body = sema_error_conversion_hook_body(route, hooked.methods[0])
@@ -713,7 +713,7 @@ sema_error_conversion_items: fn(items: ^[Item], facts: ^[AppliedRuleApplication]
                 }
                 output.push(routine)
             }
-            next
+            skip
         }
         // A From impl nested in its target's body keeps its block, its hook
         // calling the routine as a kept top-level one's does; a rejected
@@ -721,7 +721,7 @@ sema_error_conversion_items: fn(items: ^[Item], facts: ^[AppliedRuleApplication]
         nested_routes: sema_error_conversion_nested_routes(plain_types, item)
         if nested_routes.len() == 0 {
             output.push(item)
-            next
+            skip
         }
         ^routines: [Item]{}
         ^dropped: [Int]{}
@@ -729,7 +729,7 @@ sema_error_conversion_items: fn(items: ^[Item], facts: ^[AppliedRuleApplication]
             type_params: conversion_params.pop() ?? [TypeParam]{}
             routine: sema_error_conversion_routine(nested.route, nested.param_name, nested.convention, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? {
                 dropped.push(nested.index)
-                next
+                skip
             }
             routines.push(routine)
         }
@@ -751,7 +751,7 @@ sema_error_conversion_items: fn(items: ^[Item], facts: ^[AppliedRuleApplication]
 // hook calls its routine, and the blocks at the `dropped` indices go.
 sema_error_conversion_route_blocks: fn(blocks: ^[TraitImplBlock], routes: [SemaErrorConversionNestedRoute], dropped: [Int]) {
     loop nested in routes {
-        if dropped.contains(nested.index) -> next
+        if dropped.contains(nested.index) -> skip
         body: sema_error_conversion_hook_body(nested.route, blocks[nested.index].methods[0])
         blocks[nested.index].methods[0].body = body
     }
@@ -1099,7 +1099,7 @@ sema_prelude_conversion_demands: fn(module_identity: String, functions: [FnBody]
     loop (position, function) in functions {
         if walked.get(position) == .Val(demands) {
             loop demand in demands -> sema_prelude_conversion_demand_keep(^out, demand)
-            next
+            skip
         }
         sema_prelude_function_demands(module_identity, function, ^out)
     }
@@ -1139,24 +1139,24 @@ sema_inject_prelude_error_conversions: fn(module_identity: String, environment: 
         loop function in functions {
             if function.key == demand.key -> present = true
         }
-        if present -> next
+        if present -> skip
         // The module's own conversion of the same pair carries the demanded
         // key, so it serves the site even where `functions` holds only the
         // bodies of one check (a compile-time closure's) and not the declared
         // routine.
         if sema_scope_resolve_index(scopes, sema_failure_conversion_function_name(demand.source, Type.Named{name: "Err"})) == .Val(index) {
-            if scopes.bindings[index].key == demand.key -> next
+            if scopes.bindings[index].key == demand.key -> skip
         }
         label: "prelude error conversion `impl Err.From({type_name(demand.source)})`"
         conversion: sema_prelude_error_conversion(demand.source, environment, program, ^diagnostics) ?? {
             complete = false
             reasons.push("{label}: its Prelude declaration did not parse into one conversion")
-            next
+            skip
         }
         ^symbol: sema_item_symbol(Item.Func{value: conversion}, environment.module_identity, module_identity, environment.source_file, environment.source_origin, environment.source_segments) ?? {
             complete = false
             reasons.push("{label}: its routine has no module symbol")
-            next
+            skip
         }
         // The routine is injected after registration: a registered run finds
         // its id, and a snapshot run has none, since its calls name the key.
@@ -1165,7 +1165,7 @@ sema_inject_prelude_error_conversions: fn(module_identity: String, environment: 
         if !sema_scope_add_module_symbol(^scopes, symbol, key) {
             complete = false
             diagnostics.push(sema_defined_twice(symbol.name, "module declarations share one name space with the error conversion routines", demand.site))
-            next
+            skip
         }
         before: diagnostics.len()
         references_before: name_references.len()
@@ -1184,7 +1184,7 @@ sema_inject_prelude_error_conversions: fn(module_identity: String, environment: 
                     sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped.value, ^comptime_requests, requests_before)
                 } else { scopes.type_delta = [InternerDelta]{} }
                 sema_keep_going_push_stub(trap, label, sema_keep_going_cause(checked.incomplete_reasons, diagnostics, before), ^functions, ^reasons)
-                next
+                skip
             }
             scopes.type_delta = [InternerDelta]{}
             loop reason in checked.incomplete_reasons -> reasons.push("{label}: {reason}")
@@ -1196,7 +1196,7 @@ sema_inject_prelude_error_conversions: fn(module_identity: String, environment: 
                     reasons.push("{label}: body checking stopped on {reported.join("; ")}")
                 }
             }
-            next
+            skip
         }
         sema_drain_scope_delta(program, ^type_delta, ^scopes, ^checked.value, ^comptime_requests, requests_before)
         if !sema_append_function(^functions, checked.value.move()) {
@@ -1289,7 +1289,7 @@ sema_failure_nominal_is_error: fn(leaf: String, seen: [Int], environment: SemaSc
     ^last_module: -1
     loop reference in sema_registration_nominal_rows_named(graph, leaf) {
         module_row_index: reference.module_index
-        if module_row_index == caller_index || module_row_index == last_module -> next
+        if module_row_index == caller_index || module_row_index == last_module -> skip
         last_module = module_row_index
         imported: sema_failure_items_nominal_is_error(graph.modules[module_row_index].program.items, graph.modules[module_row_index].module_identity, leaf, seen, environment, program)
         if imported != None -> return imported
@@ -1399,7 +1399,7 @@ sema_check_failure_contract_type: fn(ty: Type, span: Span, in_return: Bool, gene
             // (sema_inference_failure_union). Every other member is an error.
             if error == .Union(members) && sema_failure_union_names_generic(members, generic_names) {
                 loop member in members {
-                    if member == .Named(name) && generic_names.contains(name) -> next
+                    if member == .Named(name) && generic_names.contains(name) -> skip
                     sema_check_failure_contract_type(member, span, true, generic_names, environment, program, ^diagnostics)
                     if !sema_failure_domain_is_error(member, [Int]{}, environment, program) {
                         diagnostics.push(sema_error("E2417", span, "Explicit failure domain {sema_type_show_quoted(error)} is not an Error type", "A `!` contract may name `Err`, a Core error, a type marked `#Error`, an all-error union, or `Never`; arbitrary value types do not describe failures.", "use a Core error, add `#Error` to a local error type, or remove the explicit error contract."))
@@ -1515,7 +1515,7 @@ sema_check_expiring_secret_declared_type: fn(ty: Type, span: Span, generic_names
 sema_expiring_secret_declared_by: fn(graph: SemaRegistrationGraph, caller: Int) -> Bool Never! {
     if caller < 0 -> return false
     loop row in 0..<graph.modules[caller].nominals.len() {
-        if graph.modules[caller].nominals[row].symbol.name != "ExpiringSecret" -> next
+        if graph.modules[caller].nominals[row].symbol.name != "ExpiringSecret" -> skip
         if sema_is_expiring_secret_name("{module_text(graph.module_table, graph.modules[caller].nominals[row].symbol.module_identity)}.ExpiringSecret") {
             return true
         }
@@ -1554,9 +1554,9 @@ priv sema_unknown_type_suggestion: fn(name: String, declared: [String]) -> Strin
     ^best_distance: 3
     ^ambiguous: false
     loop known in TYPE_NAMES {
-        if known == "()" || known.contains(".") -> next
+        if known == "()" || known.contains(".") -> skip
         distance: sema_taint_edit_distance(name, known)
-        if distance == 0 || distance > 2 -> next
+        if distance == 0 || distance > 2 -> skip
         if {
             distance < best_distance -> {
                 best = known
@@ -1568,7 +1568,7 @@ priv sema_unknown_type_suggestion: fn(name: String, declared: [String]) -> Strin
     }
     loop own in declared {
         distance: sema_taint_edit_distance(name, own)
-        if distance == 0 || distance > 2 -> next
+        if distance == 0 || distance > 2 -> skip
         if {
             distance < best_distance -> {
                 best = own
@@ -1752,13 +1752,13 @@ sema_check_public_failure_carrier_graph: fn(function: String, error_type: Type, 
     loop pending.len() > 0 {
         carrier: pending.pop() ?? break
         leaf: sema_error_conversion_leaf(carrier)
-        row: sema_type_resolve_nominal_row(graph, Type.Named{name: carrier}, module_identity) ?? next
+        row: sema_type_resolve_nominal_row(graph, Type.Named{name: carrier}, module_identity) ?? skip
         leaf_id: name_index(name_intern(^names, leaf))
         key: (row.module_index << 32) | leaf_id
-        if checked.get(key) != None -> next
+        if checked.get(key) != None -> skip
         checked[key] = true
         nominal: graph.modules[row.module_index].nominals[row.row]
-        if nominal.symbol.name != leaf -> next
+        if nominal.symbol.name != leaf -> skip
         // The module source is read in place at the (rare) diagnostic sites;
         // binding it here copied the whole source text for every carrier.
         // A member type hoisted out of an inline module is registered under
@@ -1769,12 +1769,12 @@ sema_check_public_failure_carrier_graph: fn(function: String, error_type: Type, 
                 reported_types[leaf_id] = true
                 diagnostics.push(sema_public_failure_diagnostic(function, shown, nominal.symbol.span, graph.modules[row.module_index].source))
             }
-            next
+            skip
         }
         loop field in nominal.fields {
             sema_public_failure_collect_named(field.ty, ^pending)
             member: name_pair_slot(^names, leaf, field.symbol.name)
-            if field.symbol.visibility >= 2 || reported_members.get(member) != None -> next
+            if field.symbol.visibility >= 2 || reported_members.get(member) != None -> skip
             reported_members[member] = true
             diagnostics.push(sema_public_failure_diagnostic(function, "{shown}.{field.symbol.name}", field.symbol.span, graph.modules[row.module_index].source))
         }

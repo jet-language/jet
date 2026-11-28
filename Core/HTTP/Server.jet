@@ -1380,10 +1380,10 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick Never! {
     ^matched: [String]{}
     loop index in 0..<routes.len() {
         route: routes[index]
-        if !route_matches(route.segments, segments) -> next
+        if !route_matches(route.segments, segments) -> skip
         if !list_contains(matched, route.method) -> matched.push(route.method)
         if route.method != request.method && !(request.method == "HEAD" && route.method == "GET") {
-            next
+            skip
         }
         if best < 0 || route_better(route.segments, routes[best].segments) -> best = index
     }
@@ -1414,7 +1414,7 @@ priv allow_value: fn(methods: [String]) -> String Never! {
     sorted: sorted_text(names)
     ^out: ""
     loop name in sorted {
-        if name == "OPTIONS" -> next
+        if name == "OPTIONS" -> skip
         out = if out == "" -> name else -> "{out}, {name}"
     }
     if out == "" -> return "OPTIONS"
@@ -1605,7 +1605,7 @@ priv __route_pattern_error: fn(pattern: String) -> String? Never! {
     loop index in 1..<segments.len() {
         segment: segments[index]
         if segment == "" {
-            if pattern == "/" && segments.len() == 2 -> next
+            if pattern == "/" && segments.len() == 2 -> skip
             return Val("empty path segments are not allowed")
         }
         if segment.contains("{{") || segment.contains("}}") {
@@ -1614,7 +1614,7 @@ priv __route_pattern_error: fn(pattern: String) -> String? Never! {
         if segment == "*" -> return Val("write a named catch-all such as `*wildcard`")
         if !segment.starts_with(":") && !segment.starts_with("*") {
             if route_segment_error(segment.bytes()) == .Val(reason) -> return Val(reason)
-            next
+            skip
         }
         catch_all: segment.starts_with("*")
         if catch_all && index != segments.len() - 1 -> return Val("`*name` catch-all must be final")
@@ -1647,7 +1647,7 @@ priv route_segment_error: fn(raw: [U8]) -> String? Never! {
         if raw[i] != (U8{37}) {
             decoded.push(raw[i])
             i += 1
-            next
+            skip
         }
         hi: if i + 1 < raw.len() -> http.from_hex(raw[i + 1]) else -> -1
         lo: if i + 2 < raw.len() -> http.from_hex(raw[i + 2]) else -> -1
@@ -1731,7 +1731,7 @@ priv route_complete_contract: fn(method: String, pattern: String, segments: [HTT
         name: if segment == {
             .Param(found) | .CatchAll(found) -> found
             .Static(_) -> {
-                next
+                skip
             }
         }
         ^bound: false
@@ -2574,7 +2574,7 @@ priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time]> [U8] H
     push_text(^out, "HTTP/1.1 {status} {http.reason_phrase(status)}\r\n")
     if http.headers_get(reply.headers, "date") == None -> push_text(^out, "Date: {imf_now()}\r\n")
     loop field in reply.headers.fields {
-        if list_contains(skipped, http.ascii_lower(field.name)) -> next
+        if list_contains(skipped, http.ascii_lower(field.name)) -> skip
         push_text(^out, "{field.name}: {field.value}\r\n")
     }
     if chunked {
@@ -2764,7 +2764,7 @@ priv static_hashed_serve: fn(mount: HTTPStaticMount, relative: String) -[FS.Read
 priv static_target: fn(mount: HTTPStaticMount, relative: String) -[FS.Read]> HTTPStaticFile? Never! {
     ^current: trim_trailing_slashes(mount.root)
     loop segment in relative.split("/").to_list() {
-        if segment == "" -> next
+        if segment == "" -> skip
         if segment == "." || segment == ".." -> return None
         if http.index_byte_str(segment, 92) >= 0 || http.index_byte_str(segment, 0) >= 0 {
             return None

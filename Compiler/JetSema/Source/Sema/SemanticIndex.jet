@@ -303,11 +303,11 @@ sema_compiler_index_definition_kind: fn(symbol: Symbol, registration: SemaRegist
         .Type -> {
             loop registered_module_index in 0..<registration.modules.len() {
                 if registration.modules[registered_module_index].module_identity != symbol.module_identity {
-                    next
+                    skip
                 }
                 loop nominal_index in 0..<registration.modules[registered_module_index].nominals.len() {
                     if registration.modules[registered_module_index].nominals[nominal_index].symbol.id != symbol.id {
-                        next
+                        skip
                     }
                     if registration.modules[registered_module_index].nominals[nominal_index].kind == SemaRegistrationNominalKind.Struct {
                         return "struct"
@@ -375,7 +375,7 @@ sema_compiler_index_symbol_kind: fn(registration: SemaRegistrationGraph, caller:
     mutable: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Bool}}
     if symbol.kind == .Function {
         loop function in registered_module.functions {
-            if function.symbol.id != symbol.id -> next
+            if function.symbol.id != symbol.id -> skip
             params = sema_compiler_index_parameter_values(registration, caller, function.parameters)
             if function.signature == .Fn(_, return_type, _, _, _, _) {
                 if return_type != None {
@@ -386,7 +386,7 @@ sema_compiler_index_symbol_kind: fn(registration: SemaRegistrationGraph, caller:
     }
     if symbol.kind == .Type {
         loop nominal in registered_module.nominals {
-            if nominal.symbol.id != symbol.id -> next
+            if nominal.symbol.id != symbol.id -> skip
             if nominal.kind == SemaRegistrationNominalKind.Struct {
                 loop field in nominal.fields {
                     fields.push(
@@ -621,7 +621,7 @@ sema_compiler_call_heard: fn(caller: String, callee: String, module_name: String
 sema_compiler_index_provenance: fn(function: FnBody, registration: SemaRegistrationGraph, effect_name: String, file: String) -> [TComptimeValue] {
     ^output: [TComptimeValue]{}
     loop source in function.effects.direct_spans {
-        if source.name != effect_name -> next
+        if source.name != effect_name -> skip
         output.push(
             TComptimeValue.Struct{
                 type_name: "CompilerEffectProvenance",
@@ -883,7 +883,7 @@ sema_compiler_index_fact_registry: fn(registration: SemaRegistrationGraph) -> TC
         )
     }
     loop name in sema_taint_builtin_tag_names() {
-        builtin: sema_taint_builtin_tag(name) ?? next
+        builtin: sema_taint_builtin_tag(name) ?? skip
         rows.push(
             SemaCompilerFactRegistryRow{
                 kind: "Tag",
@@ -1450,7 +1450,7 @@ sema_compiler_index_walk_arms: fn(state: ^SemaCompilerIndexWalkState, arms: [Swi
     state.slot = "arms"
     state.slot_is_list = true
     loop arm in arms {
-        id: sema_compiler_index_walk_node(^state, "arm", "switch_arm", arm.span) ?? next
+        id: sema_compiler_index_walk_node(^state, "arm", "switch_arm", arm.span) ?? skip
         state.parents.push(id)
         sema_compiler_index_walk_expr_slot(^state, "condition", arm.cond)
         sema_compiler_index_walk_stmt_slot(^state, "body", arm.body)
@@ -1806,7 +1806,7 @@ sema_compiler_index_definition_signature: fn(symbol: Symbol, registered_module: 
     }
     if symbol.kind == SymbolKind.Type {
         loop nominal in registered_module.nominals {
-            if nominal.symbol.id != symbol.id -> next
+            if nominal.symbol.id != symbol.id -> skip
             if nominal.kind == SemaRegistrationNominalKind.Struct {
                 fields: loop field in nominal.fields -> type_name(field.ty)
                 return "{{{fields.join(",")}}}"
@@ -1844,18 +1844,18 @@ sema_compiler_index_normalize_definition: fn(source: String) -> String Never! {
             output.push(bytes[index])
             if code == 34 -> in_string = false
             index += 1
-            next
+            skip
         }
         if code == 34 {
             in_string = true
             output.push(bytes[index])
             index += 1
-            next
+            skip
         }
         if code == 47 && index + 1 < bytes.len() && (Int{bytes[index + 1]}) == 47 {
             index += 2
             loop index < bytes.len() && (Int{bytes[index]}) != 10 -> index += 1
-            next
+            skip
         }
         if code != 9 && code != 10 && code != 11 && code != 12 && code != 13 && code != 32 {
             output.push(bytes[index])
@@ -2003,12 +2003,12 @@ sema_compiler_index_derivations: fn(registration: SemaRegistrationGraph, module_
     ^missing: ""
     loop module_index in 0..<registration.modules.len() {
         registered_module: registration.modules[module_index]
-        if registered_module.program.items.len() == 0 && registered_module.impls.len() == 0 -> next
+        if registered_module.program.items.len() == 0 && registered_module.impls.len() == 0 -> skip
         source: sema_compiler_index_module_source(module_sources, registered_module.module_identity) ?? {
             if missing == "" {
                 missing = "module `{module_text(registration.module_table, registered_module.module_identity)}` has no source"
             }
-            next
+            skip
         }
         ^catalog: [NamedSpan]{}
         loop item in registered_module.program.items {
@@ -2017,16 +2017,16 @@ sema_compiler_index_derivations: fn(registration: SemaRegistrationGraph, module_
             }
         }
         loop item in registered_module.program.items {
-            if item == .Impl(_) || sema_compiler_index_catalog_item(item) -> next
+            if item == .Impl(_) || sema_compiler_index_catalog_item(item) -> skip
             span: sema_compiler_index_item_span(item)
             item_kind: sema_compiler_index_derivation_item_kind(item)
             ^symbol: Symbol?{None}
             loop candidate in registered_module.symbols {
-                if !sema_compiler_index_derivation_definition_eligible(candidate) -> next
-                if item_kind == .Val(kind) && candidate.kind != kind -> next
-                if candidate.span.start < span.start || candidate.span.end > span.end -> next
+                if !sema_compiler_index_derivation_definition_eligible(candidate) -> skip
+                if item_kind == .Val(kind) && candidate.kind != kind -> skip
+                if candidate.span.start < span.start || candidate.span.end > span.end -> skip
                 if catalog.len() > 0 && sema_compiler_index_catalog_symbol(catalog, candidate) {
-                    next
+                    skip
                 }
                 if {
                     symbol == None -> { symbol = Val(candidate) }
@@ -2036,21 +2036,21 @@ sema_compiler_index_derivations: fn(registration: SemaRegistrationGraph, module_
                     }
                 }
             }
-            definition: symbol ?? next
+            definition: symbol ?? skip
             sema_compiler_index_derivation_push(registration, registered_module, source, definition, span, ^records, ^credited, ^missing)
         }
         loop nominal in registered_module.nominals {
             loop method in nominal.methods {
-                if method.declaration.compiler_generated -> next
+                if method.declaration.compiler_generated -> skip
                 sema_compiler_index_derivation_push(registration, registered_module, source, method.symbol, method.declaration.span, ^records, ^credited, ^missing)
             }
         }
         loop implementation in registered_module.impls {
             made: implementation.compiler_generated || (implementation.declaration.span.start == implementation.declaration.type_span.start && implementation.declaration.span.end == implementation.declaration.type_span.end)
-            if made -> next
+            if made -> skip
             sema_compiler_index_derivation_push(registration, registered_module, source, implementation.symbol, implementation.declaration.span, ^records, ^credited, ^missing)
             loop method in implementation.methods {
-                if method.declaration.compiler_generated -> next
+                if method.declaration.compiler_generated -> skip
                 sema_compiler_index_derivation_push(registration, registered_module, source, method.symbol, method.declaration.span, ^records, ^credited, ^missing)
             }
         }
@@ -2287,7 +2287,7 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
         }
     }
     loop checked_module in graph.modules {
-        module_index: sema_registration_module_index(registration, checked_module.module_identity) ?? next
+        module_index: sema_registration_module_index(registration, checked_module.module_identity) ?? skip
         registered_module: registration.modules[module_index]
         module_source_text: sema_compiler_index_module_source(module_sources, checked_module.module_identity) ?? ""
         module_source_sha256: if module_source_text.len() > 0 -> sha256_hex(module_source_text) else -> source_digest
@@ -2324,9 +2324,9 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
         loop function in checked_module.functions {
             effects.push(sema_compiler_index_effect(function, registration, registered_module.source_file))
             loop parameter in function.params {
-                parameter_id: parameter.local.symbol_id ?? next
+                parameter_id: parameter.local.symbol_id ?? skip
                 parameter_symbol: Symbol{id: parameter_id, kind: SymbolKind.Parameter, name: parameter.name, module_identity: checked_module.module_identity, owner: Val(function.key), span: parameter.span, ty: Val(parameter.ty), visibility: 0}
-                parameter_key: sema_compiler_index_body_key(registration.symbols, function.tree.symbols, parameter_id, parameter.name, parameter.span, function.key, ^refused) ?? next
+                parameter_key: sema_compiler_index_body_key(registration.symbols, function.tree.symbols, parameter_id, parameter.name, parameter.span, function.key, ^refused) ?? skip
                 sema_compiler_index_append_definition(registration, module_index, parameter_symbol, Val(parameter_key), function_views, ^definitions, ^definition_keys)
             }
             sema_compiler_index_collect_checked_locals(function, checked_module.module_identity, function.key, registration, module_index, function_views, ^definitions, ^definition_keys, ^refused)
@@ -2335,7 +2335,7 @@ sema_compiler_semantic_index_from_checked: fn(registration: SemaRegistrationGrap
             }
         }
         loop call in checked_module.call_facts {
-            value: sema_compiler_index_call(call, registration, registered_module.module_name, registered_module.source_file) ?? next
+            value: sema_compiler_index_call(call, registration, registered_module.module_name, registered_module.source_file) ?? skip
             calls.push(value)
         }
     }

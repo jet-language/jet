@@ -414,7 +414,7 @@ build: fn(b: Build) {
         if {
             info.name == "CustomerID" -> {
                 if {
-                    info.marker(Comparable) != None -> { next }
+                    info.marker(Comparable) != None -> { skip }
                     else -> {
                         b.error(info.span, "REFLECT", "missing marker",
                             "#Comparable was lost",
@@ -422,7 +422,7 @@ build: fn(b: Build) {
                     }
                 }
             }
-            else -> { next }
+            else -> { skip }
         }
     }
     app: b.add_executable("distinct_reflect", ["distinct_reflect.jet"], [])
@@ -461,7 +461,7 @@ build: fn(b: Build) {
             b.error(binding.span, "FFI01", "`{binding.name}` has no verified evidence",
                 "a foreign binding is used only when every obligation was checked",
                 "regenerate the binding with `jet inspect bind`")
-            next
+            skip
         }
         checked.push(binding.name)
     }

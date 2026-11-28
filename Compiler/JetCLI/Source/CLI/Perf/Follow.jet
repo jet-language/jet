@@ -277,19 +277,19 @@ jet_cli_perf_follow_gone: fn(pid: Int) -[FS.Read]> Bool {
 jet_cli_perf_follow_link: fn(follow: ^JetCLIPerfFollow, home: String) -[FS, Env, Time]> {
     owner: follow_sys.geteuid()
     loop dir in ([String]{home, "/dev/shm/jet-{owner}"}) {
-        place: follow_files.lstat(dir) ?? next
+        place: follow_files.lstat(dir) ?? skip
         if !place.is_dir || place.is_symlink || place.owner != Val(owner) || place.mode & 0o077 != 0 {
-            next
+            skip
         }
         live: follow_files.join(dir, "jet-flight-{follow.pid}.samples.live")
-        facts: follow_files.lstat(live) ?? next
-        if !facts.is_file || facts.is_symlink || facts.owner != Val(owner) -> next
+        facts: follow_files.lstat(live) ?? skip
+        if !facts.is_file || facts.is_symlink || facts.owner != Val(owner) -> skip
         link: follow_files.join(dir, "jet-perf-attach-{follow_process.current_pid()}-{follow.pid}-{follow_time.unix_ns()}.live")
-        if follow_files.hard_link(live, link) == .Err(_) -> next
-        held: follow_files.lstat(link) ?? next
+        if follow_files.hard_link(live, link) == .Err(_) -> skip
+        held: follow_files.lstat(link) ?? skip
         if !held.is_file || held.is_symlink || held.owner != Val(owner) {
             follow_files.remove(link).drop("a name that isn't the live file is not read")
-            next
+            skip
         }
         follow.link = link
         return
@@ -378,13 +378,13 @@ jet_cli_perf_follow_slot: fn(follow: ^JetCLIPerfFollow, index: Int, head: Int, t
     loop at < head {
         if at < kept {
             at = kept
-            next
+            skip
         }
         relative: at - slot.at
         room: JET_CLI_PERF_LIVE_ZONES - at % JET_CLI_PERF_LIVE_ZONES
         if room < 32 {
             at += room
-            next
+            skip
         }
         // A record's words past the bytes read are no record's.
         whole: relative + JET_CLI_PERF_LIVE_RECORD <= chunk.len()
@@ -392,7 +392,7 @@ jet_cli_perf_follow_slot: fn(follow: ^JetCLIPerfFollow, index: Int, head: Int, t
         kind: shape >> 32
         if kind == JET_CLI_PERF_LIVE_SKIP {
             at += room
-            next
+            skip
         }
         length: shape & 4294967295
         size: JET_CLI_PERF_LIVE_RECORD + ((length + 7) /% 8) * 8
@@ -551,11 +551,11 @@ jet_cli_perf_follow_turn: fn(follow: ^JetCLIPerfFollow, path: String) -[FS.Read]
         at += 32 + length
         if kind == JET_CLI_PERF_ZONE_REFUSED {
             text = "{text}Zones are off: {jet_cli_perf_follow_shown(jet_cli_perf_follow_name(name) ?? "")}\n"
-            next
+            skip
         }
-        if kind > JET_CLI_PERF_ZONE_PLOT -> next
-        shown: jet_cli_perf_follow_name(name) ?? next
-        timed: jet_cli_perf_follow_timed(kind, start, end) ?? next
+        if kind > JET_CLI_PERF_ZONE_PLOT -> skip
+        shown: jet_cli_perf_follow_name(name) ?? skip
+        timed: jet_cli_perf_follow_timed(kind, start, end) ?? skip
         text = "{text}{jet_cli_perf_follow_line(^follow, kind, timed, shown.move())}"
     }
     jet_cli_perf_follow_keep(^follow, bytes.slice(0, at))

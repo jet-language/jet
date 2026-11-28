@@ -126,7 +126,7 @@ foundation_collect_tree_files: fn(directory: String, relative_dir: String, root:
         }
         if stat.is_symlink -> return Err(TreeHashError.Symlink(entry.path))
         if !stat.is_dir && !stat.is_file -> return Err(TreeHashError.Special(entry.path))
-        if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" -> next
+        if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" -> skip
         relative: if relative_dir == "" -> entry.name else -> "{relative_dir}/{entry.name}"
         if {
             stat.is_dir -> {
@@ -410,7 +410,7 @@ foundation_write_file_nofollow_at_root: fn(root: String, relative: String, conte
                 .AlreadyExists(_) -> {}
                 .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> return Err(FoundationPublicationError{phase: .CreateStage, error: err})
             }
-            next
+            skip
         }
         if foundation_stage_and_rename(directories, directories[leaf].handle, ^writer, candidate, final_name, contents, expected_destination, before_rename, policy) == {
             .Ok(staged) -> {
@@ -626,7 +626,7 @@ FoundationDirectoryAuthority: struct {
         loop attempt in 0..<128 {
             name: ".jet-{prefix}-{pid}-{stamp}-{attempt}"
             self.directories[leaf].handle.create_directory(name, mode: Val(448)) ?? {
-                if err == .AlreadyExists(_) -> next
+                if err == .AlreadyExists(_) -> skip
                 return Err(err)
             }
             self.directories[leaf].handle.fsync()?
@@ -731,7 +731,7 @@ foundation_collect_held_tree: fn(directory: Directory, relative: String, rows: ^
         }
         if info.is_dir {
             child: directory.open_directory(name)?
-            if foundation_source_tree_ignored(name) -> next
+            if foundation_source_tree_ignored(name) -> skip
             foundation_collect_held_tree(child, path, ^rows, depth + 1, reject_hardlinks)?
         } else if info.is_file {
             reader: directory.open(name)?
@@ -742,7 +742,7 @@ foundation_collect_held_tree: fn(directory: Directory, relative: String, rows: ^
             if reject_hardlinks && opened.links > 1 {
                 return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("refusing multiply linked source file")}))
             }
-            if foundation_source_tree_ignored(name) -> next
+            if foundation_source_tree_ignored(name) -> skip
             if rows.len() >= MAX_TREE_FILES {
                 return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("package tree contains too many files")}))
             }
@@ -766,7 +766,7 @@ foundation_copy_held_tree: fn(source: Directory, destination: Directory, relativ
         }
         if info.is_dir {
             child_source: source.open_directory(name)?
-            if foundation_source_tree_ignored(name) -> next
+            if foundation_source_tree_ignored(name) -> skip
             destination.create_directory(name, mode: Val(448))?
             destination.fsync()?
             child_destination: destination.open_directory(name)?
@@ -780,7 +780,7 @@ foundation_copy_held_tree: fn(source: Directory, destination: Directory, relativ
             if reject_hardlinks && opened.links > 1 {
                 return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("refusing multiply linked source file")}))
             }
-            if foundation_source_tree_ignored(name) -> next
+            if foundation_source_tree_ignored(name) -> skip
             actual: foundation_copy_held_reader(^reader, destination, name)?
             if actual != opened.size || !foundation_same_file_identity(opened, reader.stat()?) {
                 return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("package source file changed while copying")}))
@@ -984,7 +984,7 @@ foundation_open_root_directories: fn(root: String, create: Bool{false}) -[FS, En
     absolute: files.absolute(root)?
     ^directories: [FoundationPublicationDirectory]{FoundationPublicationDirectory{handle: files.open_directory("/")?, path: "/", publication_parent: false}}
     loop part in absolute.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         parent_index: directories.len() - 1
         child: if create -> foundation_open_or_create_directory(directories[parent_index].handle, part)? else -> directories[parent_index].handle.open_directory(part)?
         child_path: files.join(directories[parent_index].path, part)
@@ -1030,7 +1030,7 @@ foundation_normal_components: fn(write: Bool, relative: String) -> [String] IOEr
     }
     ^components: [String]{}
     loop part in relative.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             return Err(foundation_io_error(write, relative, "file authority path must be relative and normalized"))
         }

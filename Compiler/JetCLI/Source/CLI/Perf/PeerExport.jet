@@ -156,13 +156,13 @@ jet_cli_perf_otlp: fn(trace: CanonicalJSON) -> String Never! {
         // Each task's span, so a child's parent resolves in any row order.
         ^tasks: [Int:Int]{}
         loop (index, item) in items {
-            if (jet_cli_perf_member_text(item, "kind") ?? "") != "task_observed" -> next
+            if (jet_cli_perf_member_text(item, "kind") ?? "") != "task_observed" -> skip
             if jet_cli_perf_member_number(item, "task_id") == .Val(task) -> tasks[task] = index + 1
         }
         loop (index, item) in items {
-            if (jet_cli_perf_member_text(item, "status") ?? "") != "captured" -> next
-            start: jet_cli_perf_member_number(item, "start_ns") ?? next
-            end: jet_cli_perf_member_number(item, "end_ns") ?? next
+            if (jet_cli_perf_member_text(item, "status") ?? "") != "captured" -> skip
+            start: jet_cli_perf_member_number(item, "start_ns") ?? skip
+            end: jet_cli_perf_member_number(item, "end_ns") ?? skip
             kind: jet_cli_perf_member_text(item, "kind") ?? "span"
             ^attributes: [perf_log.LogField]{perf_log.field("jet.kind", kind)}
             keys: [String]{"task_id", "awaited_task_id", "spawn_line", "channel_id", "waker_task_id", "waker_line"}
@@ -190,8 +190,8 @@ jet_cli_perf_otlp: fn(trace: CanonicalJSON) -> String Never! {
     }
     if jet_cli_perf_rows(trace, "browser") == .Ok(items) {
         loop (index, item) in items {
-            start: jet_cli_perf_member_number(item, "start_ns") ?? next
-            duration: jet_cli_perf_member_number(item, "duration_ns") ?? next
+            start: jet_cli_perf_member_number(item, "start_ns") ?? skip
+            duration: jet_cli_perf_member_number(item, "duration_ns") ?? skip
             attributes: [perf_log.LogField]{perf_log.field("jet.kind", "browser")}
             spans.push(perf_log.TraceSpan{trace_id: trace_hex.copy(), span_id: jet_cli_perf_hex16(rows + index + 1), parent_span_id: "", name: jet_cli_perf_member_symbol(item) ?? "browser", kind: .Internal, start_ns: start, end_ns: start + duration, attributes: attributes, status: .Unset})
         }
@@ -266,15 +266,15 @@ jet_cli_perf_pprof_read: fn(bytes: [U8]) -> JetCLIPerfImport JetCLIReadError! {
         wire: key & 7
         if field == 12 && wire == 0 {
             period = record_read_uvarint(bytes, ^cursor)
-            next
+            skip
         }
         if field == 13 {
             loop at in jet_cli_perf_pb_ints(bytes, ^cursor, wire) -> comments.push(at)
-            next
+            skip
         }
         if wire != 2 || (field != 2 && field != 4 && field != 5 && field != 6) {
             jet_cli_perf_pb_skip(bytes, ^cursor, wire)
-            next
+            skip
         }
         size: record_read_len(bytes, ^cursor)
         outer: cursor.end
@@ -323,7 +323,7 @@ jet_cli_perf_pprof_sample: fn(bytes: [U8], cursor: ^RecordCursor) -> {location: 
         field: key >> 3
         if field != 1 && field != 2 {
             jet_cli_perf_pb_skip(bytes, ^cursor, key & 7)
-            next
+            skip
         }
         values: jet_cli_perf_pb_ints(bytes, ^cursor, key & 7)
         if field == 1 && location < 0 && values.len() > 0 -> location = values[0]
@@ -444,14 +444,14 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
     ^timeline: [String]{}
     ^spans: 0
     loop line in text.split("\n") {
-        if line.trim() == "" -> next
+        if line.trim() == "" -> skip
         request: perf_json.parse(line) ?? return Err(jet_cli_read_error("an OTLP/JSON line is not JSON"))
         if jet_cli_perf_optional(request, "resourceSpans") == .Val(resources) {
             loop resource in jet_cli_perf_array(resources)? {
                 loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeSpans")?)? {
                     loop span in jet_cli_perf_array(jet_cli_perf_field(scope, "spans")?)? {
                         spans += 1
-                        if timeline.len() >= 16 -> next
+                        if timeline.len() >= 16 -> skip
                         name: jet_cli_perf_text(jet_cli_perf_field(span, "name")?)?
                         start: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "startTimeUnixNano")?)?
                         end: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "endTimeUnixNano")?)?
@@ -469,7 +469,7 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
                 loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeMetrics")?)? {
                     loop metric in jet_cli_perf_array(jet_cli_perf_field(scope, "metrics")?)? {
                         if jet_cli_perf_text(jet_cli_perf_field(metric, "name")?)? != "jet.profile.samples" {
-                            next
+                            skip
                         }
                         sum: jet_cli_perf_field(metric, "sum")?
                         loop point in jet_cli_perf_array(jet_cli_perf_field(sum, "dataPoints")?)? {

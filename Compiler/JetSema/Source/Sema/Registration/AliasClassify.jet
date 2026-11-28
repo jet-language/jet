@@ -99,13 +99,13 @@ sema_alias_globals_add: fn(globals: ^SemaAliasGlobals, items: [Item], delta: Int
     globals.stamp += 1
     loop item in items {
         name: sema_alias_item_name(item)
-        if name == "" -> next
+        if name == "" -> skip
         id: name_index(name_intern(^globals.names, name))
         loop globals.types.len() <= id {
             globals.types.push(0)
             globals.seen.push(0)
         }
-        if globals.seen[id] == globals.stamp -> next
+        if globals.seen[id] == globals.stamp -> skip
         globals.seen[id] = globals.stamp
         if sema_alias_item_declares(item, name).meaning == .Type {
             globals.types[id] = globals.types[id] + delta
@@ -207,7 +207,7 @@ sema_alias_keyed: fn(keys: [SemaAliasKey], definition: ConstDef) -> Bool Never! 
 sema_alias_collect_types: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, index: Int, items: [Item], scope: [String], keys: ^[SemaAliasKey]) Never! {
     loop item_index in 0..<items.len() {
         if items[item_index] == .Const(definition) {
-            path: sema_alias_binding_path(definition) ?? next
+            path: sema_alias_binding_path(definition) ?? skip
             if sema_alias_path_meaning(inputs, edges, rows, globals, SemaAliasSite{input: index, scope: scope, depth: 0}, path) == .Type {
                 keys.push(sema_alias_key(definition))
             }
@@ -236,7 +236,7 @@ sema_alias_rewrite_items: fn(items: ^[Item], keys: [SemaAliasKey]) Never! {
                 path: sema_alias_binding_path(definition) ?? [String]{}
                 items.push(Item.TypeAlias{value: TypeAliasDef{is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, name: definition.name, name_span: definition.name_span, type_params: [TypeParam]{}, target: foundation_named_type(path.join(".")), target_span: sema_alias_expr_path_span(definition.value), span: definition.span}})
             }
-            next
+            skip
         }
         is_code_module: item == .CodeModule(_)
         if is_code_module {
@@ -247,7 +247,7 @@ sema_alias_rewrite_items: fn(items: ^[Item], keys: [SemaAliasKey]) Never! {
                 }
                 items.push(Item.CodeModule{value: row})
             }
-            next
+            skip
         }
         items.push(item)
     }
@@ -353,9 +353,9 @@ sema_alias_imported: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegis
     identity: inputs[site.input].module_identity
     source_scope: site.scope.join(".")
     loop edge in edges {
-        if edge.source_module_identity != identity || edge.source_scope != source_scope -> next
-        if exported && !edge.declaration.is_pub -> next
-        target: rows.get(edge.target_module_identity.id) ?? next
+        if edge.source_module_identity != identity || edge.source_scope != source_scope -> skip
+        if exported && !edge.declaration.is_pub -> skip
+        target: rows.get(edge.target_module_identity.id) ?? skip
         meaning: sema_alias_import_meaning(inputs, edges, rows, globals, SemaAliasSite{input: target, scope: [String]{}, depth: site.depth + 1}, edge.declaration, path)
         if meaning != .Unknown -> return meaning
     }
@@ -366,13 +366,13 @@ sema_alias_import_meaning: fn(inputs: [SemaRegistrationModuleInput], edges: [Sem
     rest: path.slice(1, path.len())
     loop binding in import_walk_bindings(declaration) {
         if binding.original == .Val(original) {
-            if binding.local != path[0] -> next
+            if binding.local != path[0] -> skip
             ^member: original.split(".").to_list()
             loop part in rest -> member.push(part)
             return sema_alias_member_meaning(inputs, edges, rows, globals, target, member)
         }
         parts: binding.local.split(".").to_list()
-        if binding.local != path[0] && parts[parts.len() - 1] != path[0] -> next
+        if binding.local != path[0] && parts[parts.len() - 1] != path[0] -> skip
         if rest.len() == 0 -> return .Unknown
         return sema_alias_member_meaning(inputs, edges, rows, globals, target, rest)
     }

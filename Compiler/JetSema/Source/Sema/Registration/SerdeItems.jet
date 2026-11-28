@@ -151,7 +151,7 @@ sema_serde_expand_builtin_items: fn(items: ^[Item], foreign: SemaCodecNames) {
             .Distinct(definition) -> {
                 // A distinct built on a distinct declared before it is not
                 // registered (E0129), so it gets no codec to register either.
-                if sema_serde_items_base_is_earlier_distinct(items, index, definition) -> next
+                if sema_serde_items_base_is_earlier_distinct(items, index, definition) -> skip
                 span: sema_serde_items_derive_span(definition.derives, definition.name_span)
                 codecs: [String]{"Encode", "Decode"}
                 loop trait_name in codecs {
@@ -159,7 +159,7 @@ sema_serde_expand_builtin_items: fn(items: ^[Item], foreign: SemaCodecNames) {
                     flags: sema_serde_items_impl_flags(facts, definition.name, trait_name)
                     wanted: !sema_serde_items_written(flags) && (sema_derive_has_name(definition.derives, trait_name) || name_find(auto, definition.name) != None)
                     if !wanted || sema_serde_items_generated(flags) || !sema_serde_items_codable(items, facts, definition.base, trait_name, auto) {
-                        next
+                        skip
                     }
                     generated.push(sema_serde_items_distinct_codec(definition, trait_name, span))
                 }
@@ -186,7 +186,7 @@ sema_serde_items_struct_valid: fn(items: [Item], facts: SemaDeriveItemIndex, def
     decode: trait_name == "Decode"
     loop field in definition.fields {
         if field.computed != None || sema_serde_items_skips(field) || sema_serde_items_flattens(field) {
-            next
+            skip
         }
         if !sema_serde_items_codable(items, facts, field.ty, trait_name, auto) -> return false
         if decode && sema_serde_items_union_shapes_invalid(items, field.ty, field.name_span) {
@@ -786,7 +786,7 @@ sema_serde_items_struct_encode_body: fn(definition: StructDef, stored: Bool, spa
     pair_type: sema_data_object_pair_type()
     ^body: [Stmt]{sema_serde_items_binding(pairs, Val(pairs_type), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, true, span)}
     loop field in definition.fields {
-        if sema_serde_items_drops(field, stored) -> next
+        if sema_serde_items_drops(field, stored) -> skip
         key: sema_serde_items_field_key(definition, field)
         if sema_serde_items_flattens(field) {
             nested: "jet_serde_nested_{field.name}"
@@ -866,7 +866,7 @@ sema_serde_items_decode_error_body: fn(error_name: String, missing: String?, key
 sema_serde_items_allowed_keys: fn(definition: StructDef, items: [Item], stored: Bool) -> [String]? Never! {
     ^keys: [String]{}
     loop field in definition.fields {
-        if field.computed != None || sema_serde_items_drops(field, stored) -> next
+        if field.computed != None || sema_serde_items_drops(field, stored) -> skip
         if sema_serde_items_flattens(field) {
             if field.ty == .Named(flattened) {
                 ^found: false
@@ -1026,9 +1026,9 @@ sema_serde_items_struct_decode_body: fn(definition: StructDef, items: [Item], st
     ^required_names: [String]{}
     required_keys: loop field in definition.fields -> {
         if field.computed != None || sema_serde_items_drops(field, stored) || sema_serde_items_flattens(field) {
-            next
+            skip
         }
-        if field.ty == .Option(_) || sema_serde_items_default_expr(field) != None -> next
+        if field.ty == .Option(_) || sema_serde_items_default_expr(field) != None -> skip
         required_names.push("jet_serde_missing_required_{field.name}")
         sema_serde_items_field_key(definition, field)
     }
@@ -1062,14 +1062,14 @@ sema_serde_items_struct_decode_body: fn(definition: StructDef, items: [Item], st
     ^decoded_slots: [String]{}
     ^decoded_values: [String]{}
     loop field in definition.fields {
-        if field.computed != None -> next
+        if field.computed != None -> skip
         if field.name == SEMA_SERDE_WIRE_ORDER_FIELD {
             field_values.push(ExprField{name: field.name, name_span: span, value: sema_serde_items_take("jet_serde_wire_order", span)})
-            next
+            skip
         }
         if field.name == SEMA_SERDE_WIRE_KNOWN_FIELD {
             field_values.push(ExprField{name: field.name, name_span: span, value: sema_serde_items_take("jet_serde_wire_known", span)})
-            next
+            skip
         }
         ^value: Expr.Absent{span: span, id: AST_NODE_GENERATED}
         if sema_serde_items_drops(field, stored) {
@@ -1175,7 +1175,7 @@ sema_serde_items_struct_read_body: fn(definition: StructDef, span: Span) -> [Stm
     ^decoded_values: [String]{}
     ^decoded_flags: [String]{}
     loop field in definition.fields {
-        if field.computed != None -> next
+        if field.computed != None -> skip
         ^value: Expr.Absent{span: span, id: AST_NODE_GENERATED}
         if sema_serde_items_skips(field) {
             value = sema_serde_items_default_expr(field) ?? sema_serde_items_zero_expr(field.ty, span)
@@ -1610,7 +1610,7 @@ sema_serde_items_untagged: fn(definition: EnumDef) -> Bool Never! {
 // casing of the variant name.
 sema_serde_items_variant_key: fn(variant: Variant, style: String?) -> String Never! {
     loop marker in variant.serde_markers {
-        if marker.name != MARKER_RENAME -> next
+        if marker.name != MARKER_RENAME -> skip
         if sema_checked_marker_text_label(marker, "json") == .Val(label) -> return label
         if sema_serde_items_static_string(marker) == .Val(text) -> return text
         break
@@ -1768,7 +1768,7 @@ sema_serde_items_enum_decode_body: fn(definition: EnumDef, span: Span) -> [Stmt]
             // An Object never decodes as text, so it skips the route.
             object_test: Expr.PatternTest{subject: sema_serde_items_ident("tree", span), pattern: Pattern.Variant{variant: "Object", bindings: [PatSlot]{PatSlot.Wildcard}, leading_dot: true, span: span}, span: span, id: AST_NODE_GENERATED}
             body.push(Stmt.Switch{subject: sema_serde_items_ident("tree", span), arms: [SwitchArm]{SwitchArm{cond: object_test, body: [Stmt]{}, span: span}}, else_body: Val([Stmt]{named}), span: span})
-            next
+            skip
         }
         // Each variant's attempt is its own scope: its candidate and field
         // results end with it, so a later variant's `return` does not also
@@ -1869,7 +1869,7 @@ sema_serde_items_enum_read_body: fn(definition: EnumDef, span: Span) -> [Stmt] N
         sema_serde_items_binding(errors, Val(sema_data_decode_error()), Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}, true, span),
     }
     arms: loop variant in definition.variants -> {
-        if variant.payload == .Unit -> next
+        if variant.payload == .Unit -> skip
         key: sema_serde_items_variant_key(variant, style)
         SwitchArm{cond: sema_serde_items_reader_call("key_is", [Expr]{sema_serde_items_string(key, span)}, span), body: sema_serde_items_enum_read_variant(variant, key, found, errors, definition.name, span), span: span}
     }
@@ -2141,7 +2141,7 @@ sema_serde_index_codec_methods: fn(graph: ^SemaRegistrationGraph) {
     ^rows: [U32:SemaRegistrationRowRef]{}
     loop module_index in 0..<graph.modules.len() {
         loop row in 0..<graph.modules[module_index].impls.len() {
-            if !graph.modules[module_index].impls[row].declaration.is_generated_serde -> next
+            if !graph.modules[module_index].impls[row].declaration.is_generated_serde -> skip
             loop method_index in 0..<graph.modules[module_index].impls[row].methods.len() {
                 rows[graph.modules[module_index].impls[row].methods[method_index].symbol.id.id] = SemaRegistrationRowRef{module_index: module_index, row: row}
             }
@@ -2201,7 +2201,7 @@ sema_serde_graph_codecs: fn(graph: SemaRegistrationGraph, items: [Item]) -> Sema
     ^codecs: SemaCodecNames{names: name_table_sized(names.len() + 3)}
     loop name in names {
         loop reference in sema_registration_impl_rows_named(graph, name) {
-            trait_name: graph.modules[reference.module_index].impls[reference.row].trait_name ?? next
+            trait_name: graph.modules[reference.module_index].impls[reference.row].trait_name ?? skip
             if owned_trait_codec(trait_name) -> sema_codec_names_add(^codecs, trait_name, name)
         }
     }
@@ -2325,15 +2325,15 @@ sema_codec_fill_demanded: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
             loop row_ref in rows {
                 module_index: row_ref.module_index
                 row: row_ref.row
-                if graph.modules[module_index].impls[row].trait_name != (Val(trait_name)) -> next
-                if !sema_codec_impl_pending(graph.modules[module_index].impls[row]) -> next
+                if graph.modules[module_index].impls[row].trait_name != (Val(trait_name)) -> skip
+                if !sema_codec_impl_pending(graph.modules[module_index].impls[row]) -> skip
                 if indexed.get(module_index) == None {
                     sema_codec_index_module(graph.modules[module_index].program.items, module_index, ^position_names, ^positions)
                     indexed[module_index] = true
                 }
                 type_name_value: graph.modules[module_index].impls[row].target_type_name
-                declaration: sema_codec_position(position_names, positions, module_index, type_name_value, "") ?? next
-                generated: sema_serde_items_codec_body(graph.modules[module_index].program.items, declaration, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? next
+                declaration: sema_codec_position(position_names, positions, module_index, type_name_value, "") ?? skip
+                generated: sema_serde_items_codec_body(graph.modules[module_index].program.items, declaration, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? skip
                 sema_codec_set_body(^graph, module_index, row, generated, sema_codec_position(position_names, positions, module_index, type_name_value, trait_name))
                 trail.entries.push(SemaGraphUndo.CodecBody{module_index: module_index, row: row})
                 if !modules.contains(module_index) -> modules.push(module_index)
@@ -2379,12 +2379,12 @@ sema_codec_index_module: fn(items: [Item], module_index: Int, names: ^NameTable,
             .Enum(definition) -> { pair = name_pair_slot(^names, definition.name, "") }
             .Distinct(definition) -> { pair = name_pair_slot(^names, definition.name, "") }
             .Impl(implementation) -> {
-                if !implementation.is_generated_serde -> next
-                trait_name: implementation.trait_name ?? next
+                if !implementation.is_generated_serde -> skip
+                trait_name: implementation.trait_name ?? skip
                 pair = name_pair_slot(^names, implementation.type_name, trait_name)
             }
             .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
-                next
+                skip
             }
         }
         key: SemaCodecItemKey{module_index: module_index, pair: pair}
@@ -2448,13 +2448,13 @@ sema_derive_index_methods: fn(graph: ^SemaRegistrationGraph) {
     ^types: SemaDeriveTypeMethods{leaves: name_table_sized(64), keys: [[String]]{[String]{}}}
     loop module_index in 0..<graph.modules.len() {
         if graph.modules[module_index].source_file != SEMA_PRELUDE_ERROR_SOURCE_PATH && !module_is_core(graph.modules[module_index].module_identity) {
-            next
+            skip
         }
         loop nominal in 0..<graph.modules[module_index].nominals.len() {
             loop method in 0..<graph.modules[module_index].nominals[nominal].methods.len() {
                 declaration: graph.modules[module_index].nominals[nominal].methods[method].declaration
                 if !declaration.compiler_generated || (declaration.name != "equal" && declaration.name != "compare") {
-                    next
+                    skip
                 }
                 id: graph.modules[module_index].nominals[nominal].methods[method].symbol.id
                 key: symbol_table_key(graph.symbols, id)
@@ -2577,9 +2577,9 @@ sema_derive_demand_type: fn(graph: SemaRegistrationGraph, ty: Type) {
     ^names: [String]{}
     sema_codec_type_names(ty, ^names)
     loop name in names {
-        leaf: name_find(graph.derive_type_methods.leaves, name) ?? next
+        leaf: name_find(graph.derive_type_methods.leaves, name) ?? skip
         keys: graph.derive_type_methods.keys[name_index(leaf)]
-        if keys.len() == 0 -> next
+        if keys.len() == 0 -> skip
         sema_derive_demand_add(graph.derive_demand, keys)
     }
 }

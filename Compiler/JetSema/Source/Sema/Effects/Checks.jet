@@ -771,7 +771,7 @@ sema_effect_source_from_header: fn(func: Func, key: String, facts: ^^SemaEffectB
 // Extracts the first `#Repeatable` marker contract from `func.markers`.
 sema_effect_repeatable_spec: fn(func: Func) -> SemaEffectRepeatableSpec? Never! {
     loop marker in func.markers {
-        if marker.negated || marker.name != MARKER_REPEATABLE -> next
+        if marker.negated || marker.name != MARKER_REPEATABLE -> skip
         ^has_reason: false
         ^key_expr: Expr?{None}
         loop (index, argument) in marker.args {
@@ -798,7 +798,7 @@ sema_effect_repeatable_spec: fn(func: Func) -> SemaEffectRepeatableSpec? Never! 
 // when resolved against `graph` in `module_identity`.
 sema_effect_app_job_retry_spec: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, func: Func) -> SemaEffectJobRetrySpec? Never! {
     loop marker in func.markers {
-        if !sema_app_marker_is(marker, SEMA_APP_JOB_MARKER, graph, module_identity) -> next
+        if !sema_app_marker_is(marker, SEMA_APP_JOB_MARKER, graph, module_identity) -> skip
         ^retries: SEMA_APP_JOB_RETRIES
         ^at_least_once: false
         if sema_app_marker_arg_at(marker, "retries", 0) == .Val(at) {
@@ -899,7 +899,7 @@ sema_effect_nondeterministic_core: fn(node: SemaEffectNode, expression: BodyNode
     row: fact.facts.effect_bound ?? return None
     if sema_effect_in_assume_det(node, expression.span) -> return None
     loop entry in row {
-        if entry.name.starts_with("!") -> next
+        if entry.name.starts_with("!") -> skip
         root: sema_effect_root(entry.name)
         if root == "Time" || root == "Rand" -> return Val(api)
     }
@@ -933,7 +933,7 @@ sema_effect_report_nondeterministic_intrinsic: fn(nodes: ^[SemaEffectNode], node
     row: fact.facts.effect_bound ?? return false
     if sema_effect_in_assume_det(nodes[node_index], span) -> return false
     loop entry in row {
-        if entry.name.starts_with("!") || sema_effect_root(entry.name) != "Time" -> next
+        if entry.name.starts_with("!") || sema_effect_root(entry.name) != "Time" -> skip
         nodes[node_index].nondeterministic_call = true
         // A wrapper node at the site's own span reports once.
         loop previous in diagnostics {
@@ -1035,7 +1035,7 @@ sema_effect_comptime_nondeterministic: fn(fact: SemaCallSiteFact, program: SemaP
     api: if fact.callee == .Val(callee) -> sema_effect_decl_label(sema_symbol_key(program, context, callee)) else -> detail.intrinsic_api ?? return
     row: fact.facts.effect_bound ?? return
     loop entry in row {
-        if entry.name.starts_with("!") -> next
+        if entry.name.starts_with("!") -> skip
         root: sema_effect_root(entry.name)
         if root == "Time" || root == "Rand" {
             diagnostic: sema_error("E3403", fact.span, "`{api}` is non-deterministic and cannot appear in a pure evaluation.", "Pure evaluation must produce the same result on every machine.", "remove this call, or keep it at runtime outside the `#run` value.")
@@ -1076,10 +1076,10 @@ sema_effect_comptime_net_unavailable: fn(fact: SemaCallSiteFact, program: SemaPr
 // carries one.
 sema_effect_comptime_call_name: fn(facts: [SemaCallSiteFact], program: SemaProgramTables, context: SemaCheckContext) -> String? Never! {
     loop fact in facts {
-        callee: fact.callee ?? next
-        row: fact.facts.effect_bound ?? next
+        callee: fact.callee ?? skip
+        row: fact.facts.effect_bound ?? skip
         loop entry in row {
-            if entry.name.starts_with("!") -> next
+            if entry.name.starts_with("!") -> skip
             return Val(sema_effect_comptime_callee_name(sema_symbol_key(program, context, callee)))
         }
     }
@@ -1189,7 +1189,7 @@ sema_effect_set_of: fn(values: [String]) -> [String] Never! {
     ranked.sort_by(fn(left: SemaEffectRanked, right: SemaEffectRanked) { (left.rank <=> right.rank).then(left.name <=> right.name) })
     ^set: [String]{}
     loop entry in ranked {
-        if set.len() > 0 && set[set.len() - 1] == entry.name -> next
+        if set.len() > 0 && set[set.len() - 1] == entry.name -> skip
         set.push(entry.name)
     }
     set
@@ -1350,7 +1350,7 @@ sema_effect_access: fn(effect_name: String, library_effects: [SemaLibraryEffectN
 sema_effect_row_access: fn(effects: [String], library_effects: [SemaLibraryEffectName]) -> EffectAccess Never! {
     ^highest: EffectAccess.Reads
     loop effect_name in effects {
-        if effect_name.starts_with("!") -> next
+        if effect_name.starts_with("!") -> skip
         highest = effect_access_max(highest, sema_effect_access(effect_name, library_effects))
     }
     highest
@@ -1388,8 +1388,8 @@ sema_effect_check_transaction_wall: fn(environment: SemaScopeEnvironment, progra
     if scopes.transaction_wall_depth <= 0 -> return Val(true)
     row: effect_row ?? return Val(true)
     loop entry in row {
-        if entry.name.starts_with("!") || entry.name.starts_with("..") -> next
-        parsed: sema_effect_parse_name(entry.name) ?? next
+        if entry.name.starts_with("!") || entry.name.starts_with("..") -> skip
+        parsed: sema_effect_parse_name(entry.name) ?? skip
         irreversible: sema_effect_is_irreversible(environment, program, parsed) ?? return None
         if irreversible {
             diagnostics.push(sema_effect_transaction_wall_diagnostic(api, parsed, span))
@@ -1536,7 +1536,7 @@ sema_effect_apply_via: fn(node: ^SemaEffectNode, function: FnBody, library: [Sem
                 .Val(effect_row) -> {
                     loop index in 0..<effect_row.len() {
                         entry: effect_row[index]
-                        if entry.name.starts_with("..") -> next
+                        if entry.name.starts_with("..") -> skip
                         ^raw: entry.name
                         if raw.starts_with("!") {
                             pieces: raw.split("!").to_list()
@@ -1550,14 +1550,14 @@ sema_effect_apply_via: fn(node: ^SemaEffectNode, function: FnBody, library: [Sem
                                         if sema_effect_set_add(^node.direct, kernel) -> node.direct_spans.push(TEffectSpan{name: kernel, span: entry.span})
                                     }
                                 }
-                                next
+                                skip
                             }
                             diagnostics.push(sema_effect_unknown_entry(raw, entry.span, sema_effect_row_sources(effect_row), index))
-                            next
+                            skip
                         }
                         if sema_effect_root(effect_name) == "Panic" {
                             diagnostics.push(sema_effect_positive_panic(entry.span))
-                            next
+                            skip
                         }
                         if sema_effect_set_add(^node.direct, effect_name) {
                             node.direct_spans.push(TEffectSpan{name: effect_name, span: entry.span})
@@ -1694,7 +1694,7 @@ sema_effect_expert_not_held_diagnostic: fn(node: SemaEffectNode, right: String, 
     ^why: "no package holds an expert effect by default: the main package holds one only where its `authority.allow` row names it or an expert effect above it"
     allowed: policy.authority_allow ?? [String]{}
     loop entry in allowed {
-        if !effect_scope_covers(entry, right) -> next
+        if !effect_scope_covers(entry, right) -> skip
         left_out: authority_expert_left_out(entry)
         if left_out.len() > 0 {
             why = "`allow: [{entry}]` holds only the effects under `{entry}` that are not expert; it leaves out the expert effects `{left_out.join("`, `")}`, which must be named"
@@ -1740,9 +1740,9 @@ sema_effect_state_writer_path: fn(nodes: [SemaEffectNode], index: Int, seen: ^[B
     calls: nodes[index].call_targets.len()
     loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
         target: if position < calls -> nodes[index].call_targets[position] else -> sema_effect_node_value_target(nodes[index], position - calls)
-        if target < 0 -> next
+        if target < 0 -> skip
         tail: sema_effect_state_writer_path(nodes, target, ^seen, ^visited)
-        if tail.len() == 0 -> next
+        if tail.len() == 0 -> skip
         ^path: [Int]{index}
         loop step in tail -> path.push(step)
         return path
@@ -1794,9 +1794,9 @@ sema_effect_state_reader_path: fn(nodes: [SemaEffectNode], index: Int, seen: ^[B
     calls: nodes[index].call_targets.len()
     loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
         target: if position < calls -> nodes[index].call_targets[position] else -> sema_effect_node_value_target(nodes[index], position - calls)
-        if target < 0 -> next
+        if target < 0 -> skip
         tail: sema_effect_state_reader_path(nodes, target, ^seen, ^visited)
-        if tail.len() == 0 -> next
+        if tail.len() == 0 -> skip
         ^path: [Int]{index}
         loop step in tail -> path.push(step)
         return path
@@ -1848,10 +1848,10 @@ sema_effect_solve_module_writes: fn(nodes: [SemaEffectNode], callers: [[Int]], a
     ^seen: (loop _ in 0..<count -> false)
     ^visited: [Int]{}
     loop index in 0..<count {
-        if !can_write[index] -> next
+        if !can_write[index] -> skip
         if nodes[index].rare == .Val(rare) && rare.module_writes.len() > 0 {
             out[index] = Val(rare.module_writes[0].name)
-            next
+            skip
         }
         path: sema_effect_state_writer_path(nodes, index, ^seen, ^visited)
         loop row in visited -> seen[row] = false
@@ -1876,9 +1876,9 @@ sema_effect_raw_storage_words: fn(nodes: [SemaEffectNode]) -> NameTable Never! {
     ^unsafe_names: [String]{}
     ^plain_written: name_table_sized(8)
     loop node in nodes {
-        rare: node.rare ?? next
+        rare: node.rare ?? skip
         loop write in rare.module_writes {
-            if !write.storage -> next
+            if !write.storage -> skip
             if write.in_unsafe {
                 if name_find(unsafe_written, write.name) == None {
                     ^_: name_intern(^unsafe_written, write.name)
@@ -1945,9 +1945,9 @@ sema_effect_tracked_storage_touch_path: fn(nodes: [SemaEffectNode], index: Int, 
     calls: nodes[index].call_targets.len()
     loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
         target: if position < calls -> nodes[index].call_targets[position] else -> sema_effect_node_value_target(nodes[index], position - calls)
-        if target < 0 -> next
+        if target < 0 -> skip
         tail: sema_effect_tracked_storage_touch_path(nodes, target, raw_words, ^seen, ^visited)
-        if tail.len() == 0 -> next
+        if tail.len() == 0 -> skip
         ^path: [Int]{index}
         loop step in tail -> path.push(step)
         return path
@@ -1965,9 +1965,9 @@ sema_effect_tracked_storage_write_path: fn(nodes: [SemaEffectNode], index: Int, 
     calls: nodes[index].call_targets.len()
     loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
         target: if position < calls -> nodes[index].call_targets[position] else -> sema_effect_node_value_target(nodes[index], position - calls)
-        if target < 0 -> next
+        if target < 0 -> skip
         tail: sema_effect_tracked_storage_write_path(nodes, target, raw_words, ^seen, ^visited)
-        if tail.len() == 0 -> next
+        if tail.len() == 0 -> skip
         ^path: [Int]{index}
         loop step in tail -> path.push(step)
         return path
@@ -1998,9 +1998,9 @@ sema_effect_tracked_non_sendable_path: fn(nodes: [SemaEffectNode], index: Int, r
     calls: nodes[index].call_targets.len()
     loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
         target: if position < calls -> nodes[index].call_targets[position] else -> sema_effect_node_value_target(nodes[index], position - calls)
-        if target < 0 -> next
+        if target < 0 -> skip
         tail: sema_effect_tracked_non_sendable_path(nodes, target, raw_words, ^seen, ^visited)
-        if tail.len() == 0 -> next
+        if tail.len() == 0 -> skip
         ^path: [Int]{index}
         loop step in tail -> path.push(step)
         return path
@@ -2029,7 +2029,7 @@ sema_effect_collect_tracked_storage_touches: fn(nodes: [SemaEffectNode], index: 
     calls: nodes[index].call_targets.len()
     loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
         target: if position < calls -> nodes[index].call_targets[position] else -> sema_effect_node_value_target(nodes[index], position - calls)
-        if target < 0 -> next
+        if target < 0 -> skip
         sema_effect_collect_tracked_storage_touches(nodes, target, raw_words, ^seen, ^visited, ^reads, ^writes)
     }
 }
@@ -2141,7 +2141,7 @@ sema_effect_storage_root_leaf: fn(tree: BodyTree, node_id: Int, tracked: NameTab
 
 sema_effect_call_mut_borrow_leaves: fn(tree: BodyTree, args: [BodyCallArg], tracked: NameTable, calls: SemaEffectCallIndex, out: ^[String]) Never! {
     loop arg in args {
-        if !arg.mut_borrow -> next
+        if !arg.mut_borrow -> skip
         if sema_effect_storage_root_leaf(tree, arg.value, tracked, calls) == .Val(leaf) {
             if !out.contains(leaf) -> out.push(leaf)
         }
@@ -2260,7 +2260,7 @@ sema_effect_collect_lambda_targets: fn(tree: BodyTree, lambda: BodyLambda, calls
         .Block(body) -> {
             loop stmt_id in body {
                 offset: stmt_id - tree.stmt_base
-                if offset < 0 || offset >= tree.stmts.len() -> next
+                if offset < 0 || offset >= tree.stmts.len() -> skip
                 body_each_stmt_child(tree, tree.stmts[offset], fn(child: Int) { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) })
             }
         }
@@ -2433,10 +2433,10 @@ sema_effect_group_check_opener_expr: fn(tree: BodyTree, group_name: String, node
 sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [Int], tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], in_loop: Bool, out: ^[Diagnostic]) Never! {
     loop stmt_id in stmts {
         offset: stmt_id - tree.stmt_base
-        if offset < 0 || offset >= tree.stmts.len() -> next
+        if offset < 0 || offset >= tree.stmts.len() -> skip
         statement: tree.stmts[offset]
         if statement == {
-            .TaskGroup(_, _, _, _) -> next
+            .TaskGroup(_, _, _, _) -> skip
             .Let(local, _, init_id, _, _, _) -> {
                 sema_effect_group_check_opener_expr(tree, group_name, init_id, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, Val(local.name), ^out)
             }
@@ -2505,11 +2505,11 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
     // 1. `#Export(c)` functions may be called by a C host on any thread, so
     // touching any non-raw-word storage global (directly or transitively) is E3219.
     loop node_index in 0..<nodes.len() {
-        if !nodes[node_index].is_guest_export -> next
+        if !nodes[node_index].is_guest_export -> skip
         touch_path: sema_effect_tracked_storage_touch_path(nodes, node_index, raw_words, ^state_seen, ^state_visited)
         loop row in state_visited -> state_seen[row] = false
         state_visited.clear()
-        if touch_path.len() == 0 -> next
+        if touch_path.len() == 0 -> skip
         export_diagnostics: [Diagnostic]{sema_effect_guest_export_storage_diagnostic(nodes, touch_path, raw_words)}
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, export_diagnostics)
     }
@@ -2517,7 +2517,7 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
     // matching direct reads/writes inside `task.group` bodies.
     ^tracked_names: name_table_sized(8)
     loop node in nodes {
-        rare: node.rare ?? next
+        rare: node.rare ?? skip
         loop write in rare.module_writes {
             if write.storage && name_find(raw_words, write.name) == None -> ^_: name_intern(^tracked_names, write.name)
         }
@@ -2570,23 +2570,23 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
                                 }
                                 if reported_write || reported_non_sendable -> break
                             }
-                            next
+                            skip
                         }
-                        if !sema_effect_spawn_is_unscoped(function, group) -> next
+                        if !sema_effect_spawn_is_unscoped(function, group) -> skip
                         ^targets: [Int]{}
                         sema_effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
                         loop target in targets {
                             touch_path: sema_effect_tracked_storage_touch_path(nodes, target, raw_words, ^state_seen, ^state_visited)
                             loop row in state_visited -> state_seen[row] = false
                             state_visited.clear()
-                            if touch_path.len() == 0 -> next
+                            if touch_path.len() == 0 -> skip
                             module_diags.push(sema_effect_unscoped_task_storage_diagnostic(nodes, touch_path, raw_words, item_node.span))
                             break
                         }
                     }
                 } else if item_node.kind == .ClosureMethod(_, operation, args) {
                     is_para: operation == TClosureOp.ParaMap || operation == TClosureOp.ParaFilter || operation == TClosureOp.ParaPartition || operation == TClosureOp.ParaFold
-                    if !is_para -> next
+                    if !is_para -> skip
                     loop arg_id in args {
                         arg_node: body_node(function.tree, arg_id)
                         ^targets: [Int]{}
@@ -2723,7 +2723,7 @@ sema_effect_context_reach: fn(nodes: [SemaEffectNode], root: Int, facts: ^TEffec
             ^all_keys: [TEffectContextKey]{}
             ^traced: false
             loop node in nodes {
-                held: node.rare ?? next
+                held: node.rare ?? skip
                 loop key in held.context_keys -> sema_effect_add_context_key(^all_keys, key.copy())
                 if held.context_reads.contains("trace") -> traced = true
             }
@@ -2738,8 +2738,8 @@ sema_effect_context_reach: fn(nodes: [SemaEffectNode], root: Int, facts: ^TEffec
         calls: nodes[index].call_targets.len()
         loop position in 0..<(calls + rare.value_targets.len()) {
             target: if position < calls -> nodes[index].call_targets[position] else -> rare.value_targets[position - calls]
-            if target < 0 -> next
-            if seen[target] -> next
+            if target < 0 -> skip
+            if seen[target] -> skip
             seen[target] = true
             pending.push(target)
         }
@@ -2772,9 +2772,9 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
     ^comptime_callees: prep_functions.copy()
     loop module_row in inputs {
         loop fact in modules[module_row.module_index].call_facts {
-            if !fact.compile_time -> next
-            callee: fact.callee ?? next
-            key: sema_effect_run_key(symbols, callee) ?? next
+            if !fact.compile_time -> skip
+            callee: fact.callee ?? skip
+            key: sema_effect_run_key(symbols, callee) ?? skip
             ^_: name_intern(^comptime_callees, key)
         }
     }
@@ -2783,7 +2783,7 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
         calls: node.call_targets.len()
         loop position in 0..<(calls + sema_effect_node_value_count(node)) {
             target: if position < calls -> node.call_targets[position] else -> sema_effect_node_value_target(node, position - calls)
-            if target < 0 -> next
+            if target < 0 -> skip
             if target != index -> named[target] = true
         }
     }
@@ -2792,7 +2792,7 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
     ^queue: [Int]{}
     loop (index, node) in nodes {
         if named[index] || name_find(comptime_callees, node.key) != None || node.chain_name == "build" {
-            next
+            skip
         }
         parent[index] = -1
         queue.push(index)
@@ -2804,15 +2804,15 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
         calls: nodes[index].call_targets.len()
         loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
             target: if position < calls -> nodes[index].call_targets[position] else -> sema_effect_node_value_target(nodes[index], position - calls)
-            if target < 0 -> next
-            if parent[target] != -2 -> next
+            if target < 0 -> skip
+            if parent[target] != -2 -> skip
             parent[target] = index
             queue.push(target)
         }
     }
     loop index in queue {
-        rare: nodes[index].rare ?? next
-        if rare.comptime_inputs.len() == 0 -> next
+        rare: nodes[index].rare ?? skip
+        if rare.comptime_inputs.len() == 0 -> skip
         ^path: [Int]{index}
         ^step: parent[index]
         loop step >= 0 {
@@ -2865,9 +2865,9 @@ sema_effect_check_compiler_hooks: fn(table: ModuleTable, modules: [SemaGraphModu
                     }
                 }
             }
-            hook_param: taken ?? next
-            node_index: sema_effect_node_index(node_by_key, function.key) ?? next
-            if sema_effect_covered(solved[node_index], launch).len() == 0 -> next
+            hook_param: taken ?? skip
+            node_index: sema_effect_node_index(node_by_key, function.key) ?? skip
+            if sema_effect_covered(solved[node_index], launch).len() == 0 -> skip
             reported[node_index] = true
             ^seen: (loop _ in nodes -> false)
             path: sema_effect_launch_path(nodes, solved, node_index, ^seen)
@@ -2877,22 +2877,22 @@ sema_effect_check_compiler_hooks: fn(table: ModuleTable, modules: [SemaGraphModu
         }
     }
     loop node_index in 0..<nodes.len() {
-        if reported[node_index] -> next
-        rare: nodes[node_index].rare ?? next
+        if reported[node_index] -> skip
+        rare: nodes[node_index].rare ?? skip
         loop hook in rare.hook_lambdas {
             ^inferred: hook.direct.copy()
             if hook.maximal -> sema_effect_set_union(^inferred, authority_grantable_roots())
             loop edge in hook.call_edges {
-                target: sema_effect_node_index(node_by_key, edge) ?? next
+                target: sema_effect_node_index(node_by_key, edge) ?? skip
                 sema_effect_set_union(^inferred, solved[target])
             }
-            if sema_effect_covered(inferred, launch).len() == 0 -> next
+            if sema_effect_covered(inferred, launch).len() == 0 -> skip
             ^chain: [String]{if hook.taken == "CompilerEvent" -> "meta.events handler" else -> "lambda"}
             if sema_effect_covered(hook.direct, launch).len() == 0 {
                 ^seen: (loop _ in nodes -> false)
                 loop edge in hook.call_edges {
-                    target: sema_effect_node_index(node_by_key, edge) ?? next
-                    if sema_effect_covered(solved[target], launch).len() == 0 -> next
+                    target: sema_effect_node_index(node_by_key, edge) ?? skip
+                    if sema_effect_covered(solved[target], launch).len() == 0 -> skip
                     loop step in sema_effect_launch_path(nodes, solved, target, ^seen) {
                         chain.push(sema_effect_launch_step_name(table, nodes[step]))
                     }
@@ -2934,10 +2934,10 @@ sema_effect_launch_path: fn(nodes: [SemaEffectNode], solved: [[String]], index: 
         return [Int]{index}
     }
     loop target in nodes[index].call_targets {
-        if target < 0 -> next
-        if sema_effect_covered(solved[target], launch).len() == 0 -> next
+        if target < 0 -> skip
+        if sema_effect_covered(solved[target], launch).len() == 0 -> skip
         rest: sema_effect_launch_path(nodes, solved, target, ^seen)
-        if rest.len() == 0 -> next
+        if rest.len() == 0 -> skip
         ^path: [Int]{index}
         loop step in rest -> path.push(step)
         return path
@@ -2986,17 +2986,17 @@ SemaEffectTypeCap: struct {
 sema_effect_check_module_cap: fn(nodes: [SemaEffectNode], node_index: Int, solved: [String], cap: SemaEffectModuleCap, notes: [SemaEffectInstanceNote], stack: ^SemaStackWalk, frames: SemaStackFrames, diagnostics: ^[Diagnostic]) {
     node: nodes[node_index]
     loop entry in cap.cap.entries {
-        if !entry.name.starts_with("!") -> next
-        effect_name: sema_effect_parse_name(entry.name.slice(1, entry.name.len())) ?? next
+        if !entry.name.starts_with("!") -> skip
+        effect_name: sema_effect_parse_name(entry.name.slice(1, entry.name.len())) ?? skip
         if sema_effect_stack_bound(effect_name) != None {
             span: if cap.site == None -> entry.span else -> node.name_span
             sema_effect_check_stack(^stack, frames, nodes, node_index, EffectRowEntry{name: effect_name, span: span}, "cap `#FX({entry.name})` over {node.display_key}", ^diagnostics)
-            next
+            skip
         }
         if sema_effect_memory_fact(effect_name) == .Val(fact) {
             span: if cap.site == None -> entry.span else -> node.name_span
             _: sema_effect_memory_project(nodes, node_index, EffectRowEntry{name: effect_name, span: span}, fact, ^diagnostics)
-            next
+            skip
         }
         reached: sema_effect_covered_one(solved, effect_name)
         if reached.len() == 0 {
@@ -3004,7 +3004,7 @@ sema_effect_check_module_cap: fn(nodes: [SemaEffectNode], node_index: Int, solve
             if declared.len() > 0 {
                 diagnostics.push(sema_effect_module_row_denied_diagnostic(node, declared, effect_name, cap))
             }
-            next
+            skip
         }
         ^panic_steps: [String]{}
         if sema_effect_root(effect_name) == "Panic" {
@@ -3141,21 +3141,21 @@ sema_effect_module_ceiling_diagnostic: fn(node: SemaEffectNode, over: [String], 
 // field path itself, called or not.
 sema_effect_check_field_rows: fn(module_row: SemaRegistrationModule, caps: [U32:SemaEffectTypeCap], diagnostics: ^[Diagnostic]) {
     loop nominal in module_row.nominals {
-        found: caps.get(nominal.symbol.id.id) ?? next
+        found: caps.get(nominal.symbol.id.id) ?? skip
         cap: SemaEffectModuleCap{cap: found.cap.cap, site: None}
         ceiling: sema_effect_cap_ceiling(cap.cap)
         loop field in nominal.fields {
-            row: if field.ty == .Fn(_, _, bound, _, _, _) -> bound ?? next else -> next
+            row: if field.ty == .Fn(_, _, bound, _, _, _) -> bound ?? skip else -> skip
             ^declared: [String]{}
             loop entry in row {
-                if entry.name.starts_with("!") || entry.name.starts_with("..") -> next
-                effect_name: sema_effect_parse_name(entry.name) ?? next
+                if entry.name.starts_with("!") || entry.name.starts_with("..") -> skip
+                effect_name: sema_effect_parse_name(entry.name) ?? skip
                 sema_effect_set_add(^declared, effect_name)
             }
             ^outside: [String]{}
             loop entry in cap.cap.entries {
-                if !entry.name.starts_with("!") -> next
-                denied: sema_effect_parse_name(entry.name.slice(1, entry.name.len())) ?? next
+                if !entry.name.starts_with("!") -> skip
+                denied: sema_effect_parse_name(entry.name.slice(1, entry.name.len())) ?? skip
                 loop hit in sema_effect_declared_hits(declared, denied) {
                     sema_effect_set_add(^outside, hit)
                 }
@@ -3216,7 +3216,7 @@ sema_effect_cap_entry_names: fn(cap: ModuleCap, diagnostics: ^[Diagnostic]) {
         raw: if entry.name.starts_with("!") -> entry.name.slice(1, entry.name.len()) else -> entry.name
         effect_name: sema_effect_parse_name(raw) ?? {
             diagnostics.push(sema_effect_unknown_entry(raw, entry.span, (loop written in cap.entries -> written.span), index))
-            next
+            skip
         }
         if !entry.name.starts_with("!") && sema_effect_root(effect_name) == "Panic" {
             diagnostics.push(sema_effect_positive_panic(entry.span))
@@ -3230,7 +3230,7 @@ sema_effect_type_caps: fn(graph_modules: [SemaRegistrationModule]) -> [U32:SemaE
     ^caps: [U32:SemaEffectTypeCap]{}
     loop module_row in graph_modules {
         loop nominal in module_row.nominals {
-            cap: sema_effect_nominal_cap(nominal) ?? next
+            cap: sema_effect_nominal_cap(nominal) ?? skip
             caps[nominal.symbol.id.id] = SemaEffectTypeCap{module_identity: module_row.module_identity, cap: SemaEffectModuleCap{cap: cap.copy(), site: Val(sema_effect_cap_site(module_row, cap.span))}}
         }
     }
@@ -3244,8 +3244,8 @@ sema_effect_trait_caps: fn(graph: SemaRegistrationGraph) -> [U32:SemaEffectTypeC
     loop module_row in graph.modules {
         loop item in module_row.declarations {
             if item == .Trait(definition) {
-                cap: definition.cap ?? next
-                trait_id: sema_type_graph_trait_symbol(graph, module_row.module_identity, definition.name) ?? next
+                cap: definition.cap ?? skip
+                trait_id: sema_type_graph_trait_symbol(graph, module_row.module_identity, definition.name) ?? skip
                 site: sema_effect_cap_site(module_row, cap.span)
                 caps[trait_id.id.id] = SemaEffectTypeCap{module_identity: module_row.module_identity, cap: SemaEffectModuleCap{cap: cap, site: Val(site)}}
             }
@@ -3262,7 +3262,7 @@ sema_effect_cap_ceiling: fn(cap: ModuleCap) -> [String]? Never! {
     ^ceiling: [String]{}
     ^bounded: cap.entries.len() == 0
     loop entry in cap.entries {
-        if entry.name.starts_with("!") -> next
+        if entry.name.starts_with("!") -> skip
         bounded = true
         effect_name: sema_effect_parse_name(entry.name) ?? return None
         if sema_effect_root(effect_name) != "Panic" -> sema_effect_set_add(^ceiling, effect_name)
@@ -3330,19 +3330,19 @@ sema_effect_file_module_caps: fn(graph_modules: [SemaRegistrationModule], edges:
     ^seen: [Int:[Int]]{}
     loop edge in edges {
         if edge.declaration.kind == .File(_, _) {
-            source: rows.get(edge.source_module_identity.id) ?? next
-            target: rows.get(edge.target_module_identity.id) ?? next
+            source: rows.get(edge.source_module_identity.id) ?? skip
+            target: rows.get(edge.target_module_identity.id) ?? skip
             pair: source * graph_modules.len() + target
             alias: name_index(name_intern(^aliases, edge.declaration.alias))
             ^taken: seen.get(pair) ?? [Int]{}
-            if taken.contains(alias) -> next
+            if taken.contains(alias) -> skip
             if !sema_effect_declares_file_module(graph_modules[source].program.items, edge.declaration.alias) {
-                next
+                skip
             }
             taken.push(alias)
             seen[pair] = taken
             parents[target].push(source)
-            cap: sema_effect_file_module_cap(graph_modules[source].program.items, edge.declaration.alias) ?? next
+            cap: sema_effect_file_module_cap(graph_modules[source].program.items, edge.declaration.alias) ?? skip
             direct[target].push(SemaEffectModuleCap{cap: cap.copy(), site: Val(sema_effect_cap_site(graph_modules[source], cap.span))})
         }
     }
@@ -3350,7 +3350,7 @@ sema_effect_file_module_caps: fn(graph_modules: [SemaRegistrationModule], edges:
     // written; the files it declares name it by `file:line`.
     ^heads: (loop _ in graph_modules -> false)
     loop (index, module_row) in graph_modules {
-        ^head: module_row.program.file_cap ?? next
+        ^head: module_row.program.file_cap ?? skip
         head.owner = sema_effect_source_display(sema_source_file_at(module_row.source_segments, module_row.source_file, module_row.source_origin, head.span))
         direct[index].push(SemaEffectModuleCap{cap: head.copy(), site: Val(sema_effect_cap_site(module_row, head.span))})
         heads[index] = true
@@ -3436,9 +3436,9 @@ sema_effect_panic_path: fn(nodes: [SemaEffectNode], index: Int, seen: ^[Bool]) -
         if edge == "__jet_panic__" -> return [Int]{index}
     }
     loop target in nodes[index].call_targets {
-        if target < 0 -> next
+        if target < 0 -> skip
         rest: sema_effect_panic_path(nodes, target, ^seen)
-        if rest.len() == 0 -> next
+        if rest.len() == 0 -> skip
         ^path: [Int]{index}
         loop step in rest -> path.push(step)
         return path
@@ -3497,9 +3497,9 @@ sema_effect_unsafe_path: fn(nodes: [SemaEffectNode], index: Int, seen: ^[Bool]) 
     seen[index] = true
     if sema_effect_unsafe_opens(nodes[index]) -> return [Int]{index}
     loop target in nodes[index].call_targets {
-        if target < 0 -> next
+        if target < 0 -> skip
         rest: sema_effect_unsafe_path(nodes, target, ^seen)
-        if rest.len() == 0 -> next
+        if rest.len() == 0 -> skip
         ^path: [Int]{index}
         loop step in rest -> path.push(step)
         return path
@@ -3836,7 +3836,7 @@ sema_effect_node_from_source: fn(function: FnBody, sources: [SemaEffectFunctionS
         dispatches: [TEffectSpan]{},
     }
     loop effect_name in function.effects.direct {
-        if !sema_effect_set_add(^node.direct, effect_name) -> next
+        if !sema_effect_set_add(^node.direct, effect_name) -> skip
         node.direct_spans.push(TEffectSpan{name: effect_name, span: function.source_span})
     }
     loop edge in function.effects.call_edges -> sema_effect_set_add(^node.call_edges, edge)
@@ -3912,7 +3912,7 @@ sema_effect_node_from_source: fn(function: FnBody, sources: [SemaEffectFunctionS
             // its named effects are a floor, so no bound is checked.
             if entry.name.starts_with("..") {
                 node.has_declared_row = false
-                next
+                skip
             }
             prohibited: entry.name.starts_with("!")
             if prohibited && node.prohibition_span == None {
@@ -3923,7 +3923,7 @@ sema_effect_node_from_source: fn(function: FnBody, sources: [SemaEffectFunctionS
             effect_name: sema_effect_parse_name(raw) ?? {
                 if sema_library_effect_value_problem(library, raw, entry.span) == .Val(problem) {
                     diagnostics.push(problem)
-                    next
+                    skip
                 }
                 // A library effect admits the kernel effects it lists; a
                 // denial of it is checked over the library effects reached.
@@ -3932,23 +3932,23 @@ sema_effect_node_from_source: fn(function: FnBody, sources: [SemaEffectFunctionS
                     SemaLibraryEffectName{written: raw.move(), kernel: [String]{}, token: emit_token, ancestors: [String]{}, fields: [SemaLibraryEffectField]{}, access: EffectAccess.Adds, is_trait: true, swappable: true, has_write_receiver: true}
                 } else -> {
                     diagnostics.push(sema_effect_unknown_entry(raw, entry.span, sema_effect_row_sources(effect_row), index))
-                    next
+                    skip
                 }
                 if prohibited {
                     sema_effect_node_rare_open(^node)
                     if node.rare.in_place() == .Val(rare) {
                         rare.library_denials.push(SemaLibraryEffectDenial{name: library_name, span: entry.span})
                     }
-                    next
+                    skip
                 }
                 loop listed in library_name.kernel -> sema_effect_set_add(^node.declared, listed)
                 sema_effect_node_rare_open(^node)
                 if node.rare.in_place() == .Val(rare) -> rare.library_rows.push(library_name)
-                next
+                skip
             }
             if !prohibited && sema_effect_root(effect_name) == "Panic" {
                 diagnostics.push(sema_effect_positive_panic(entry.span))
-                next
+                skip
             }
             if {
                 // Memory denials are proved over memory
@@ -4097,7 +4097,7 @@ sema_effect_record_fact: fn(nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex
     if fact.facts.effect_bound == .Val(effect_row) {
         loop entry in effect_row {
             raw: entry.name
-            if raw.starts_with("!") || raw.starts_with("..") -> next
+            if raw.starts_with("!") || raw.starts_with("..") -> skip
             effect_name: sema_effect_parse_name(raw) ?? {
                 // A callback row may name a library effect, which stands for
                 // the kernel effects its `#FX(…)` lists.
@@ -4105,12 +4105,12 @@ sema_effect_record_fact: fn(nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex
                     if declared_row {
                         loop kernel in listed.kernel -> sema_effect_node_add_direct(^nodes, node_index, kernel, entry.span)
                     }
-                    next
+                    skip
                 }
                 // A callee with a body checks its own row where it is
                 // written, library effects included (sema_effect_node_from_source).
                 if !known_callee -> diagnostics.push(sema_effect_unknown(raw, entry.span))
-                next
+                skip
             }
             if declared_row {
                 sema_effect_node_add_direct(^nodes, node_index, effect_name, if known_callee -> fact.span else -> entry.span)
@@ -4276,11 +4276,11 @@ sema_effect_nodes_by_decl: fn(node_by_key: SemaEffectNodeKeys, node_decls: [Int]
     ^row_keys: (loop _ in 0..<decl_rows -> -1)
     loop key_index in 0..<node_by_key.nodes.len() {
         node: node_by_key.nodes[key_index]
-        if node < 0 -> next
+        if node < 0 -> skip
         row: node_decls[node]
-        if row < 0 -> next
+        if row < 0 -> skip
         if row_keys[row] >= 0 && node_by_key.names.texts[row_keys[row]] > node_by_key.names.texts[key_index] {
-            next
+            skip
         }
         rows[row] = node
         row_keys[row] = key_index
@@ -4418,7 +4418,7 @@ sema_effect_clock_intrinsic_position: fn(index: SemaEffectCallIndex, module_fact
         position: calls.positions[at]
         at += 1
         fact: module_facts[position]
-        if fact.span.end != span.end || fact.callee != None -> next
+        if fact.span.end != span.end || fact.callee != None -> skip
         if fact.detail == .Val(detail) && detail.intrinsic_api == .Val(api) && api.starts_with("Clock.") {
             return Val(position)
         }
@@ -4497,7 +4497,7 @@ sema_effect_written_lambda: fn(tree: BodyTree, value: Int) -> Bool Never! {
         if local.mutable || local.symbol_id == None -> return false
         loop statement in tree.stmts {
             if statement == .Let(bound, _, init, _, _, _) {
-                if bound.symbol_id != local.symbol_id -> next
+                if bound.symbol_id != local.symbol_id -> skip
                 return sema_effect_written_lambda(tree, init)
             }
         }
@@ -4555,7 +4555,7 @@ sema_effect_record_function_arguments: fn(nodes: ^[SemaEffectNode], facts: SemaE
             value: body_node(tree, argument.value)
             if value.kind == .ConstRef(symbol) {
                 key: symbol_key(facts.symbols, tree.symbols, symbol)
-                target: sema_effect_node_index(facts.node_by_key, key) ?? next
+                target: sema_effect_node_index(facts.node_by_key, key) ?? skip
                 sema_effect_node_add_edge(^nodes, node_index, key)
                 nodes[node_index].memory_call_rows[sema_effect_memory_call_key(target, value.span)] = true
                 nodes[node_index].memory_calls.push(SemaMemoryCall{callee: key, span: value.span, executions: None})
@@ -4578,7 +4578,7 @@ sema_effect_via_param_read: fn(tree: BodyTree, value: Int, via: SymbolID?) -> Bo
         if symbol == parameter -> return true
         loop statement in tree.stmts {
             if statement == .Let(bound, _, init, _, _, _) {
-                if bound.symbol_id != local.symbol_id -> next
+                if bound.symbol_id != local.symbol_id -> skip
                 return sema_effect_via_param_read(tree, init, via)
             }
         }
@@ -4596,11 +4596,11 @@ sema_effect_record_via_arguments: fn(nodes: ^[SemaEffectNode], facts: SemaEffect
     target: sema_effect_decl_node(facts, callee)
     if target < 0 || facts.via_nodes.get(target) != Val(true) -> return
     loop argument in args {
-        if type_kind(facts.interner, body_type_id(tree, argument.value)) != TypeKind.Fn -> next
-        if sema_effect_written_lambda(tree, argument.value) -> next
+        if type_kind(facts.interner, body_type_id(tree, argument.value)) != TypeKind.Fn -> skip
+        if sema_effect_written_lambda(tree, argument.value) -> skip
         value: body_node(tree, argument.value)
-        if value.kind == .ConstRef(_) -> next
-        if sema_effect_via_param_read(tree, argument.value, nodes[node_index].via_pass) -> next
+        if value.kind == .ConstRef(_) -> skip
+        if sema_effect_via_param_read(tree, argument.value, nodes[node_index].via_pass) -> skip
         nodes[node_index].maximal = true
         nodes[node_index].maximal_span = Val(value.span)
     }
@@ -4620,11 +4620,11 @@ sema_effect_record_callback_libraries: fn(node: ^SemaEffectNode, function: FnBod
     if library.len() == 0 -> return
     loop parameter in function.params {
         if parameter.ty == .Fn(_, _, bound, _, _, _) {
-            row: bound ?? next
+            row: bound ?? skip
             loop entry in row {
-                if entry.name.starts_with("!") || entry.name.starts_with("..") -> next
-                if sema_effect_parse_name(entry.name) != None -> next
-                name: sema_library_effect_find(library, entry.name) ?? next
+                if entry.name.starts_with("!") || entry.name.starts_with("..") -> skip
+                if sema_effect_parse_name(entry.name) != None -> skip
+                name: sema_library_effect_find(library, entry.name) ?? skip
                 sema_effect_node_rare_open(^node)
                 if node.rare.in_place() == .Val(rare) {
                     if sema_library_effect_find(rare.callback_libraries, name.written) == None -> rare.callback_libraries.push(name)
@@ -4653,7 +4653,7 @@ sema_effect_callback_row: fn(ty: Type) -> SemaEffectCallbackRow? {
                 if sema_effect_root(effect_name) != "Mem" {
                     sema_effect_set_add(^parsed.denied, effect_name)
                 }
-                next
+                skip
             }
             if sema_effect_root(effect_name) == "Panic" -> return None
             ^_: sema_effect_set_add(^parsed.bound, effect_name)
@@ -4769,7 +4769,7 @@ sema_effect_record_lambda_bound: fn(nodes: ^[SemaEffectNode], node_index: Int, f
 sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: SemaEffectNodeKeys, solved: [[String]], node_index: Int, diagnostics: ^[Diagnostic]) {
     rare: nodes[node_index].rare ?? return
     loop obligation in rare.callback_bounds {
-        target: sema_effect_node_index(node_by_key, obligation.callee) ?? next
+        target: sema_effect_node_index(node_by_key, obligation.callee) ?? skip
         row: if nodes[target].has_declared_row || nodes[target].is_pure -> nodes[target].declared else -> solved[target]
         over: sema_effect_uncovered(row, obligation.row.bound)
         if over.len() > 0 {
@@ -4791,9 +4791,9 @@ sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: Sema
         loop edge in obligation.call_edges {
             if edge == "__jet_panic__" {
                 sema_effect_set_add(^inferred, "Panic")
-                next
+                skip
             }
-            target: sema_effect_node_index(node_by_key, edge) ?? next
+            target: sema_effect_node_index(node_by_key, edge) ?? skip
             sema_effect_set_union(^inferred, solved[target])
         }
         over: sema_effect_uncovered(inferred, obligation.row.bound)
@@ -5023,7 +5023,7 @@ sema_effect_param_binding: fn(callee: SemaEffectNode, site: SemaEffectInstantiat
     }
     ^own: 0
     loop name in callee.type_params {
-        if callee.owner_params.contains(name) -> next
+        if callee.owner_params.contains(name) -> skip
         if name == param {
             if own < site.type_args.len() -> return Val(site.type_args[own])
             return None
@@ -5057,16 +5057,16 @@ sema_effect_resolve_type_params: fn(nodes: ^[SemaEffectNode], calls: SemaEffectC
         changed = false
         loop index in 0..<nodes.len() {
             loop site in nodes[index].instantiations {
-                callee: sema_effect_node_index(calls.node_by_key, site.callee) ?? next
+                callee: sema_effect_node_index(calls.node_by_key, site.callee) ?? skip
                 ^forwarded: [SemaEffectParamDispatch]{}
                 loop dispatch in open[callee] {
-                    bound: sema_effect_param_binding(nodes[callee], site, dispatch.param) ?? next
+                    bound: sema_effect_param_binding(nodes[callee], site, dispatch.param) ?? skip
                     if bound == .Named(name) && nodes[index].type_params.contains(name) {
                         forwarded.push(SemaEffectParamDispatch{param: name, method_row: dispatch.method_row})
                     }
                 }
                 loop row in forwarded {
-                    if sema_effect_has_param_dispatch(open[index], row) -> next
+                    if sema_effect_has_param_dispatch(open[index], row) -> skip
                     open[index].push(row)
                     changed = true
                 }
@@ -5078,12 +5078,12 @@ sema_effect_resolve_type_params: fn(nodes: ^[SemaEffectNode], calls: SemaEffectC
         ^bound_callees: [String]{}
         sites: nodes[index].instantiations.copy()
         loop site in sites {
-            callee: sema_effect_node_index(calls.node_by_key, site.callee) ?? next
+            callee: sema_effect_node_index(calls.node_by_key, site.callee) ?? skip
             sema_effect_set_add(^bound_callees, site.callee)
             loop dispatch in open[callee] {
                 bound: sema_effect_param_binding(nodes[callee], site, dispatch.param)
                 if bound == .Val(ty) {
-                    if ty == .Named(name) && nodes[index].type_params.contains(name) -> next
+                    if ty == .Named(name) && nodes[index].type_params.contains(name) -> skip
                     owner: symbol_key_leaf(type_name(ty))
                     if name_find(calls.impls.names, owner) == .Val(owner_id) {
                         if sema_effect_trait_impl_of(calls.impls, dispatch.method_row, name_index(owner_id)) == .Val(impl_key) {
@@ -5092,7 +5092,7 @@ sema_effect_resolve_type_params: fn(nodes: ^[SemaEffectNode], calls: SemaEffectC
                             if nodes[index].rare.in_place() == .Val(rare) {
                                 rare.instance_reaches.push(SemaEffectInstanceReach{label: site.label, target: impl_key, span: site.span})
                             }
-                            next
+                            skip
                         }
                     }
                 }
@@ -5107,9 +5107,9 @@ sema_effect_resolve_type_params: fn(nodes: ^[SemaEffectNode], calls: SemaEffectC
         settled = nodes[index].call_edges.len()
         span: nodes[index].span
         loop at in 0..<settled {
-            callee: sema_effect_node_index(calls.node_by_key, nodes[index].call_edges[at]) ?? next
+            callee: sema_effect_node_index(calls.node_by_key, nodes[index].call_edges[at]) ?? skip
             if open[callee].len() == 0 || bound_callees.contains(nodes[index].call_edges[at]) {
-                next
+                skip
             }
             loop dispatch in open[callee] {
                 sema_effect_add_dispatch_union(^nodes, calls, index, dispatch.method_row, span)
@@ -5136,7 +5136,7 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
     ^reached: (loop _ in nodes -> false)
     ^queue: [Int]{}
     loop index in 0..<nodes.len() {
-        if nodes[index].type_params.len() > 0 -> next
+        if nodes[index].type_params.len() > 0 -> skip
         reached[index] = true
         queue.push(index)
     }
@@ -5164,14 +5164,14 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
     ^edges: (loop _ in 0..<vertices -> [Int]{})
     ^expanding: [SemaEffectExpandingSite]{}
     loop index in 0..<nodes.len() {
-        if !reached[index] || nodes[index].type_params.len() == 0 -> next
+        if !reached[index] || nodes[index].type_params.len() == 0 -> skip
         loop (site_row, site) in nodes[index].instantiations {
             callee: site.callee_node
-            if callee < 0 -> next
+            if callee < 0 -> skip
             loop (position, param) in nodes[callee].type_params {
-                bound: sema_effect_param_binding(nodes[callee], site, param) ?? next
+                bound: sema_effect_param_binding(nodes[callee], site, param) ?? skip
                 loop (own, name) in nodes[index].type_params {
-                    if !sema_inference_type_mentions_param(bound, name) -> next
+                    if !sema_inference_type_mentions_param(bound, name) -> skip
                     from: first[index] + own
                     to: first[callee] + position
                     edges[from].push(to)
@@ -5188,7 +5188,7 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
     ^reported: SemaKeyRows{}
     loop row in expanding {
         key: sema_key_pair(^reported, row.node, row.site)
-        if reported.seen.has_key(key) -> next
+        if reported.seen.has_key(key) -> skip
         // Whether the expanding edge's target leads back to its source.
         ^touched: [Int]{row.to}
         seen[row.to] = true
@@ -5202,13 +5202,13 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
                     cycle = true
                     break
                 }
-                if seen[next_vertex] -> next
+                if seen[next_vertex] -> skip
                 seen[next_vertex] = true
                 touched.push(next_vertex)
             }
         }
         loop vertex in touched -> seen[vertex] = false
-        if !cycle -> next
+        if !cycle -> skip
         reported.seen[key] = true
         site: nodes[row.node].instantiations[row.site]
         function: symbol_key_leaf(site.callee)
@@ -5222,7 +5222,7 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
     ^on_stack: (loop _ in nodes -> false)
     ^depth_reported: SemaKeyRows{}
     loop root in 0..<nodes.len() {
-        if nodes[root].type_params.len() > 0 -> next
+        if nodes[root].type_params.len() > 0 -> skip
         ^stack_node: [Int]{root}
         ^stack_site: [Int]{0}
         ^stack_depth: [Int]{0}
@@ -5237,12 +5237,12 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
                 ^_: stack_node.pop()
                 ^_: stack_site.pop()
                 ^_: stack_depth.pop()
-                next
+                skip
             }
             stack_site[top] = site_row + 1
             site: nodes[cur].instantiations[site_row]
             callee: site.callee_node
-            if callee < 0 || nodes[callee].type_params.len() == 0 -> next
+            if callee < 0 || nodes[callee].type_params.len() == 0 -> skip
             ^arg_nesting: 0
             loop arg in site.type_args {
                 d: sema_effect_type_nesting(arg)
@@ -5256,9 +5256,9 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
                     batch: [Diagnostic]{sema_error("E0909", site.span, "Instantiating `{function}` through `{site.label}` reaches nesting depth {arg_nesting}, exceeding `polymorph_depth` ({polymorph_depth})", "Generic instantiation depth is capped by the `polymorph_depth` build option to keep specialization bounded.", "Simplify the generic nesting or raise `--polymorph-depth=<n>`.")}
                     sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[cur].module_index].source_segments, batch)
                 }
-                next
+                skip
             }
-            if on_stack[callee] -> next
+            if on_stack[callee] -> skip
             next_depth: cur_depth + 1
             if next_depth > polymorph_depth {
                 key: sema_key_pair(^depth_reported, cur, site_row)
@@ -5268,9 +5268,9 @@ sema_effect_check_expanding_instances: fn(nodes: [SemaEffectNode], inputs: [Sema
                     batch: [Diagnostic]{sema_error("E0909", site.span, "Instantiating `{function}` through `{site.label}` reaches depth {next_depth}, exceeding `polymorph_depth` ({polymorph_depth})", "Generic instantiation depth is capped by the `polymorph_depth` build option to keep specialization bounded.", "Flatten the generic call chain or raise `--polymorph-depth=<n>`.")}
                     sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[cur].module_index].source_segments, batch)
                 }
-                next
+                skip
             }
-            if best_depth[callee] >= next_depth -> next
+            if best_depth[callee] >= next_depth -> skip
             best_depth[callee] = next_depth
             on_stack[callee] = true
             stack_node.push(callee)
@@ -5358,7 +5358,7 @@ sema_effect_type_reflections: fn(nodes: [SemaEffectNode]) -> [SemaTypeReflection
     loop changed {
         changed = false
         loop index in 0..<nodes.len() {
-            if leads[index] -> next
+            if leads[index] -> skip
             loop site in nodes[index].instantiations {
                 if site.callee_node >= 0 && leads[site.callee_node] {
                     leads[index] = true
@@ -5393,25 +5393,25 @@ sema_effect_type_reflections: fn(nodes: [SemaEffectNode]) -> [SemaTypeReflection
                 guards: sema_effect_instance_guards(queue[current].guards, read.guards, nodes[at].type_params, queue[current].args)
                 before: name_count(types)
                 ^_: name_intern(^types, "{key}{sema_effect_guards_shown(guards)}")
-                if name_count(types) == before -> next
+                if name_count(types) == before -> skip
                 params: if read.owner == .Apply(_, written) -> (loop param in written -> type_name(param)) else -> [String]{type_name(read.owner)}
                 found.push(SemaTypeReflection{ty: concrete, module_identity: nodes[origin].module_identity, span: read.span, read_module_identity: nodes[at].module_identity, key: key, site: read.site, type_id: read.type_id, params: params, guards: guards})
             }
         }
         loop site in nodes[at].instantiations {
             callee: site.callee_node
-            if callee < 0 || !leads[callee] -> next
+            if callee < 0 || !leads[callee] -> skip
             ^bound: [Type]{}
             loop param in nodes[callee].type_params {
                 binding: sema_effect_param_binding(nodes[callee], site, param) ?? break
                 bound.push(sema_inference_substitute_type(binding, nodes[at].type_params, queue[current].args))
             }
-            if bound.len() != nodes[callee].type_params.len() -> next
+            if bound.len() != nodes[callee].type_params.len() -> skip
             guards: sema_effect_instance_guards(queue[current].guards, site.guards, nodes[at].type_params, queue[current].args)
             shown: (loop ty in bound -> type_carrier_identity(ty)).join(",")
             before: name_count(visited)
             ^_: name_intern(^visited, "{callee}<{shown}>{sema_effect_guards_shown(guards)}")
-            if name_count(visited) == before -> next
+            if name_count(visited) == before -> skip
             queue.push(SemaEffectReflectionInstance{node: callee, args: bound.move(), origin: origin, guards: guards})
         }
     }
@@ -5442,7 +5442,7 @@ sema_effect_instance_notes: fn(nodes: [SemaEffectNode], solved: [[String]], node
     rare: node.rare ?? return [SemaEffectInstanceNote]{}
     notes: loop reach in rare.instance_reaches -> {
         target: reach.target_node
-        if target < 0 -> next
+        if target < 0 -> skip
         SemaEffectInstanceNote{label: reach.label, callee: nodes[target].chain_name, row: solved[target], span: reach.span}
     }
     notes
@@ -5459,7 +5459,7 @@ sema_effect_with_instance_notes: fn(diagnostic: Diagnostic, notes: [SemaEffectIn
                 sema_effect_set_add(^hits, effect_name)
             }
         }
-        if hits.len() == 0 -> next
+        if hits.len() == 0 -> skip
         labeled = diagnostic_with_label(labeled, note.span, "`{note.label}` runs `{note.callee}` here, which uses `{sema_effect_show(hits)}`")
     }
     labeled
@@ -6157,7 +6157,7 @@ sema_effect_deep_check_over: fn(inferred: [String]) -> [String] Never! {
     ^result: [String]{}
     loop name in inferred {
         root: sema_effect_root(name)
-        if root == "Panic" || root == "Mem" || root == "Unsafe" -> next
+        if root == "Panic" || root == "Mem" || root == "Unsafe" -> skip
         sema_effect_set_add(^result, name)
     }
     result
@@ -6199,17 +6199,17 @@ sema_effect_check_callback_bound: fn(callback_effects: [String], bounds: [String
     ^parsed_bounds: [String]{}
     ^valid: true
     loop raw in bounds {
-        if raw.starts_with("..") -> next
-        if raw.starts_with("!") -> next
+        if raw.starts_with("..") -> skip
+        if raw.starts_with("!") -> skip
         effect_name: sema_effect_parse_name(raw) ?? {
             diagnostics.push(sema_effect_unknown(raw, span))
             valid = false
-            next
+            skip
         }
         if sema_effect_root(effect_name) == "Panic" {
             diagnostics.push(sema_effect_positive_panic(span))
             valid = false
-            next
+            skip
         }
         sema_effect_set_add(^parsed_bounds, effect_name)
     }
@@ -6237,8 +6237,8 @@ sema_effect_callers: fn(nodes: [SemaEffectNode], table: ModuleTable) -> [[Int]] 
     ^callers: (loop _ in nodes -> [Int]{})
     loop (index, node) in nodes {
         loop target in node.call_targets {
-            if target < 0 -> next
-            if sema_effect_sealed_edge(table, core_db, node, nodes[target]) -> next
+            if target < 0 -> skip
+            if sema_effect_sealed_edge(table, core_db, node, nodes[target]) -> skip
             callers[target].push(index)
         }
     }
@@ -6269,7 +6269,7 @@ sema_effect_core_seal_rows: fn(nodes: ^^[SemaEffectNode], solved: [[String]], ta
     ^rows: [SemaCoreSealEffects]{}
     ^roots: [Int]{}
     loop root in 0..<nodes.len() {
-        if !module_is_core(nodes[root].module_identity) || !plain[root] -> next
+        if !module_is_core(nodes[root].module_identity) || !plain[root] -> skip
         ^reach: [Int]{root}
         seen[root] = true
         ^sealed: true
@@ -6291,22 +6291,22 @@ sema_effect_core_seal_rows: fn(nodes: ^^[SemaEffectNode], solved: [[String]], ta
             loop (position, edge) in nodes[at].call_edges {
                 if edge == "__jet_panic__" {
                     panic_value = true
-                    next
+                    skip
                 }
                 target: nodes[at].call_targets[position]
-                if target < 0 -> next
+                if target < 0 -> skip
                 if sema_effect_sealed_edge(table, core_db, nodes[at], nodes[target]) {
                     sealed = false
                     break
                 }
-                if seen[target] -> next
+                if seen[target] -> skip
                 seen[target] = true
                 reach.push(target)
             }
             if !sealed -> break
         }
         loop at in reach -> seen[at] = false
-        if !sealed -> next
+        if !sealed -> skip
         // Both rows are sets in the same canonical order (sema_effect_set_add),
         // so a solved row that holds the direct row and the stop alone lists
         // the direct row as it is.
@@ -6314,11 +6314,11 @@ sema_effect_core_seal_rows: fn(nodes: ^^[SemaEffectNode], solved: [[String]], ta
         loop name in solved[root] {
             if direct.contains(name) {
                 matched += 1
-                next
+                skip
             }
             if !(panic_value && name == "Panic") -> sealed = false
         }
-        if !sealed || matched != direct.len() || (panic_value && !solved[root].contains("Panic")) -> next
+        if !sealed || matched != direct.len() || (panic_value && !solved[root].contains("Panic")) -> skip
         rows.push(SemaCoreSealEffects{key: "", effects: direct.move(), panic: panic_value, writes: writes, reads: reads})
         roots.push(root)
     }
@@ -6463,7 +6463,7 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] N
         cursor += 1
         in_queue[node_index] = false
         cur_bits: bits[node_index]
-        if cur_bits == 0 -> next
+        if cur_bits == 0 -> skip
         loop caller in callers[node_index] {
             if nodes[caller].rare == .Val(rare) && rare.scoped_calls.len() > 0 {
                 callee_key: nodes[node_index].key
@@ -6471,11 +6471,11 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] N
                 bare_ok: rare.bare_scope_callees.contains(callee_key)
                 loop id in 0..<names.texts.len() {
                     bit: 1 << id
-                    if (cur_bits & bit) == 0 -> next
+                    if (cur_bits & bit) == 0 -> skip
                     effect_name: names.texts[id]
                     ^renamed: false
                     loop call in rare.scoped_calls {
-                        if call.callee != callee_key || call.published != effect_name -> next
+                        if call.callee != callee_key || call.published != effect_name -> skip
                         renamed = true
                         scoped_id: sema_effect_intern_bit(^names, call.scoped)
                         if scoped_id < 0 -> return sema_effect_solve_slow(nodes, callers)
@@ -6516,11 +6516,11 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] N
     loop mask in bits {
         if mask == 0 {
             solved.push([String]{})
-            next
+            skip
         }
         if by_mask.get(mask) == .Val(slot) {
             solved.push(unique_rows[slot])
-            next
+            skip
         }
         row: loop k in 0..<ordered_masks.len() if (mask & ordered_masks[k]) != 0 -> ordered_names[k]
         slot: unique_rows.len()
@@ -6539,7 +6539,7 @@ sema_effect_solve_scoped: fn(solved: ^[[String]], pending: ^[SemaEffectPending],
     rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
     ^renamed: false
     loop call in rare.scoped_calls {
-        if call.callee != callee_key || call.published != name -> next
+        if call.callee != callee_key || call.published != name -> skip
         renamed = true
         if sema_effect_set_add(^solved[caller], call.scoped) {
             pending.push(SemaEffectPending{node: caller, name: call.scoped})
@@ -6573,7 +6573,7 @@ sema_effect_secret_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [Bool
         incoming: pending[cursor]
         cursor += 1
         loop caller in callers[incoming] {
-            if reached[caller] -> next
+            if reached[caller] -> skip
             reached[caller] = true
             pending.push(caller)
         }
@@ -6624,7 +6624,7 @@ sema_effect_dispatch_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [Bo
         incoming: pending[cursor]
         cursor += 1
         loop caller in callers[incoming] {
-            if reach[caller] -> next
+            if reach[caller] -> skip
             reach[caller] = true
             pending.push(caller)
         }
@@ -6643,7 +6643,7 @@ sema_effect_find_dispatch: fn(nodes: [SemaEffectNode], reach: [Bool], index: Int
         return Val(SemaEffectDispatchSite{dispatch: nodes[index].dispatches[0], module_index: nodes[index].module_index})
     }
     loop target in nodes[index].call_targets {
-        if target < 0 || !reach[target] -> next
+        if target < 0 || !reach[target] -> skip
         found: sema_effect_find_dispatch(nodes, reach, target, ^seen, ^visited)
         if found != None -> return found
     }
@@ -6671,10 +6671,10 @@ sema_effect_check_trait_bounds: fn(module_row: SemaEffectModuleInput, functions:
             .Method(_, owner) -> owner
             .TraitMethod(_, _, owner, _, _) -> owner
             .TopLevel -> {
-                next
+                skip
             }
         }
-        node_index: sema_effect_node_index(node_by_key, function.key) ?? next
+        node_index: sema_effect_node_index(node_by_key, function.key) ?? skip
         ^trait_name: if symbol_find(symbols, function.key) == .Val(id) -> module_row.owned_trait_hooks.get(id.id) ?? "" else -> ""
         if nodes[node_index].trait_symbol == .Val(trait_id) {
             trait_name = symbol_key_leaf(symbol_table_key(symbols, trait_id))
@@ -6682,10 +6682,10 @@ sema_effect_check_trait_bounds: fn(module_row: SemaEffectModuleInput, functions:
         if function.kind == .TraitMethod(_, _, _, trait_symbol, _) {
             trait_name = symbol_key_leaf(symbol_key(symbols, function.tree.symbols, trait_symbol))
         }
-        if trait_name == "" -> next
+        if trait_name == "" -> skip
         method: sema_effect_method_name(function, module_row.sources, source_index)
         loop bound in module_row.trait_bounds {
-            if bound.trait_name != trait_name || bound.method != method -> next
+            if bound.trait_name != trait_name || bound.method != method -> skip
             over: sema_effect_uncovered(solved[node_index], bound.bound)
             if over.len() > 0 {
                 diagnostics.push(sema_effect_trait_bound_diagnostic(bound, over, nodes[node_index].name_span, "{type_name(owner_type)}.{method}"))
@@ -6799,7 +6799,7 @@ sema_effect_memory_search: fn(nodes: [SemaEffectNode], root: Int, kind: String, 
             return Val(sema_effect_memory_found(nodes, parents, index, None, Val(rare.memory_opens[0].copy())))
         }
         loop target in nodes[index].call_targets {
-            if target < 0 || seen[target] -> next
+            if target < 0 || seen[target] -> skip
             seen[target] = true
             parents[target] = index
             queue.push(target)
@@ -6829,9 +6829,9 @@ sema_effect_memory_found: fn(nodes: [SemaEffectNode], parents: [Int], owner: Int
 sema_effect_check_heap_free: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], own_modules: [Bool], calls: SemaEffectCallIndex, entries: [String], machine: String, diagnostics: ^[Diagnostic]) Never! {
     ^reported: SemaKeyRows{}
     loop key in entries {
-        root: sema_effect_node_index(calls.node_by_key, key) ?? next
-        found: sema_effect_memory_search(nodes, root, "alloc", opens: false) ?? next
-        event: found.event ?? next
+        root: sema_effect_node_index(calls.node_by_key, key) ?? skip
+        found: sema_effect_memory_search(nodes, root, "alloc", opens: false) ?? skip
+        event: found.event ?? skip
         // The program's own code runs from the entry to the first step
         // outside it, which the last step inside it calls.
         ^own: 0
@@ -6852,7 +6852,7 @@ sema_effect_check_heap_free: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModu
         }
         at: sema_key_span(^reported, Val(span))
         site_key: sema_key_pair(^reported, nodes[caller].module_index, at)
-        if !sema_key_first(^reported, site_key) -> next
+        if !sema_key_first(^reported, site_key) -> skip
         heap_diagnostics: [Diagnostic]{sema_effect_heap_free_diagnostic(nodes, inputs, found, event, own, span, machine)}
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[caller].module_index].source_segments, heap_diagnostics)
     }
@@ -6891,7 +6891,7 @@ sema_effect_may_reach_arena: fn(nodes: [SemaEffectNode], index: Int, visiting: ^
     }
     if !found {
         loop target in nodes[index].call_targets {
-            if target < 0 -> next
+            if target < 0 -> skip
             if sema_effect_may_reach_arena(nodes, target, ^visiting) {
                 found = true
                 break
@@ -6943,19 +6943,19 @@ sema_effect_arena_bound_inner: fn(nodes: [SemaEffectNode], index: Int, visiting:
         if sema_effect_unsized_alloc(node, event) {
             return sema_effect_arena_failure(sema_effect_memory_finding(nodes, Val(event), index, None, steps, total))
         }
-        if event.kind != "arena" -> next
+        if event.kind != "arena" -> skip
         bytes: event.bytes ?? return sema_effect_arena_failure(sema_effect_memory_finding(nodes, Val(event), index, None, steps, total))
         executions: event.executions ?? return sema_effect_arena_failure(sema_effect_memory_open_finding(nodes, event.span, node.source_display, "loop iteration count is not statically bounded for arena accounting", index, steps, total))
         total += bytes * executions
         witness = Val(sema_effect_memory_finding(nodes, Val(event), index, None, steps, 0))
     }
     loop target in node.call_targets {
-        if target < 0 -> next
+        if target < 0 -> skip
         ^called: false
         loop call in node.memory_calls {
             if call.target == target -> called = true
         }
-        if called -> next
+        if called -> skip
         ^reach_visiting: (loop _ in nodes -> false)
         if sema_effect_may_reach_arena(nodes, target, ^reach_visiting) {
             return sema_effect_arena_failure(sema_effect_memory_open_finding(nodes, Span{start: 0, end: 0}, nodes[target].display_key, "call-site multiplicity is unavailable for arena accounting", index, steps, total))
@@ -6971,7 +6971,7 @@ sema_effect_arena_bound_inner: fn(nodes: [SemaEffectNode], index: Int, visiting:
     loop call_index in sema_effect_memory_sorted_call_indices(node.memory_calls) {
         call: node.memory_calls[call_index]
         target: call.target
-        if target < 0 -> next
+        if target < 0 -> skip
         steps.push(target)
         proof: sema_effect_arena_bound(nodes, target, ^visiting, ^steps)
         if proof.failure != None {
@@ -6980,7 +6980,7 @@ sema_effect_arena_bound_inner: fn(nodes: [SemaEffectNode], index: Int, visiting:
         }
         if proof.bytes == 0 {
             ^_: steps.pop()
-            next
+            skip
         }
         executions: call.executions ?? {
             failure: sema_effect_arena_failure(sema_effect_memory_open_finding(nodes, call.span, node.source_display, "loop iteration count is not statically bounded for arena accounting", index, steps, total))
@@ -7035,7 +7035,7 @@ sema_effect_heap_visit: fn(walk: ^SemaHeapWalk, nodes: [SemaEffectNode], index: 
             sema_effect_heap_open(^walk, index, "{event.operation} at {node.source_display}", -1)
             return
         }
-        if event.kind != "arena" -> next
+        if event.kind != "arena" -> skip
         if event.bytes == None {
             sema_effect_heap_open(^walk, index, "{event.operation} at {node.source_display} has no proven size", -1)
             return
@@ -7049,7 +7049,7 @@ sema_effect_heap_visit: fn(walk: ^SemaHeapWalk, nodes: [SemaEffectNode], index: 
         total += bytes * executions
     }
     loop target in node.call_targets {
-        if target < 0 -> next
+        if target < 0 -> skip
         if walk.state[target] == 1 {
             sema_effect_heap_open(^walk, index, "recursion through {nodes[target].display_key}", -1)
             return
@@ -7059,7 +7059,7 @@ sema_effect_heap_visit: fn(walk: ^SemaHeapWalk, nodes: [SemaEffectNode], index: 
             sema_effect_heap_open(^walk, index, "", target)
             return
         }
-        if walk.bytes[target] == 0 -> next
+        if walk.bytes[target] == 0 -> skip
         ^counted: false
         loop call in node.memory_calls {
             if call.target == target -> counted = true
@@ -7071,7 +7071,7 @@ sema_effect_heap_visit: fn(walk: ^SemaHeapWalk, nodes: [SemaEffectNode], index: 
     }
     loop call in node.memory_calls {
         target: call.target
-        if target < 0 -> next
+        if target < 0 -> skip
         if walk.state[target] == 0 -> sema_effect_heap_visit(^walk, nodes, target)
         if walk.state[target] == 1 {
             sema_effect_heap_open(^walk, index, "recursion through {nodes[target].display_key}", -1)
@@ -7081,7 +7081,7 @@ sema_effect_heap_visit: fn(walk: ^SemaHeapWalk, nodes: [SemaEffectNode], index: 
             sema_effect_heap_open(^walk, index, "", target)
             return
         }
-        if walk.bytes[target] == 0 -> next
+        if walk.bytes[target] == 0 -> skip
         executions: call.executions ?? {
             sema_effect_heap_open(^walk, index, "a call to {nodes[target].display_key} in a loop no bound covers", -1)
             return
@@ -7098,7 +7098,7 @@ sema_effect_called: fn(nodes: [SemaEffectNode]) -> [Bool] Never! {
     ^called: (loop _ in nodes -> false)
     loop node in nodes {
         loop target in node.call_targets {
-            if target < 0 -> next
+            if target < 0 -> skip
             called[target] = true
         }
     }
@@ -7112,12 +7112,12 @@ sema_effect_heap_bounds: fn(nodes: [SemaEffectNode], called: [Bool]) -> [String]
     loop index in 0..<nodes.len() {
         if called[index] {
             texts.push("")
-            next
+            skip
         }
         if walk.state[index] == 0 -> sema_effect_heap_visit(^walk, nodes, index)
         if walk.bytes[index] >= 0 {
             texts.push("{walk.bytes[index]} B")
-            next
+            skip
         }
         ^path: [String]{}
         ^seen: [Int:Bool]{}
@@ -7273,7 +7273,7 @@ sema_effect_stack_bodies: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffe
     loop (input_position, module_row) in inputs {
         loop (function_index, function) in modules[module_row.module_index].functions {
             node_index: function_nodes[input_position][function_index]
-            if node_index < 0 -> next
+            if node_index < 0 -> skip
             job_module.push(module_row.module_index)
             job_function.push(function_index)
             job_node.push(node_index)
@@ -7369,7 +7369,7 @@ sema_effect_stack_bodies_claimed: fn(modules: [SemaGraphModuleResult], nodes: [S
 // The nodes of `keys` that have a body, in order.
 sema_effect_stack_call_targets: fn(keys: [String], node_by_key: SemaEffectNodeKeys) -> [Int] Never! {
     targets: loop key in keys -> {
-        target: sema_effect_node_index(node_by_key, key) ?? next
+        target: sema_effect_node_index(node_by_key, key) ?? skip
         target
     }
     targets
@@ -7464,8 +7464,8 @@ sema_effect_stack_impls: fn(method: TMethodRef, facts: SemaEffectCallIndex) -> [
     method_row: sema_effect_method_row(facts.impls, trait_key, method.name)
     if method_row < 0 -> return targets
     loop owner in facts.impls.implementers[facts.impls.method_traits[method_row]] {
-        impl_key: sema_effect_trait_impl_of(facts.impls, method_row, owner) ?? next
-        target: sema_effect_node_index(facts.node_by_key, impl_key) ?? next
+        impl_key: sema_effect_trait_impl_of(facts.impls, method_row, owner) ?? skip
+        target: sema_effect_node_index(facts.node_by_key, impl_key) ?? skip
         targets.push(target)
     }
     targets
@@ -7541,7 +7541,7 @@ sema_effect_stack_seal: fn(frames: ^SemaStackFrames, nodes: [SemaEffectNode], ar
         loop target in frames.edges[index] -> sema_effect_stack_reach(^seal, target)
         loop at in 0..<sema_effect_node_value_count(nodes[index]) {
             target: sema_effect_node_value_target(nodes[index], at)
-            if target < 0 -> next
+            if target < 0 -> skip
             sema_effect_stack_take(^seal, ^frames, arity, values, target)
         }
         loop target in wrappers_at[index] {
@@ -7569,8 +7569,8 @@ sema_effect_stack_seal: fn(frames: ^SemaStackFrames, nodes: [SemaEffectNode], ar
         }
     }
     loop index in 0..<nodes.len() {
-        if !seal.reached[index] -> next
-        if seal.names[index].len() == 0 && frames.dynamic_calls[index].len() == 0 -> next
+        if !seal.reached[index] -> skip
+        if seal.names[index].len() == 0 && frames.dynamic_calls[index].len() == 0 -> skip
         frames.sealed[index] = if seal.names[index].len() == 0 -> "nothing" else -> sema_effect_stack_names_text(nodes, seal.names[index])
     }
     loop call in values.calls {
@@ -7579,7 +7579,7 @@ sema_effect_stack_seal: fn(frames: ^SemaStackFrames, nodes: [SemaEffectNode], ar
         }
     }
     loop entry in values.bodiless {
-        if !seal.reached[entry.node] -> next
+        if !seal.reached[entry.node] -> skip
         loop row in seal.calls {
             call: values.calls[row]
             frames.open[call.node] = "a call through a function value in {nodes[call.node].display_key} may run {entry.name}, a function value with no checked body"
@@ -7694,7 +7694,7 @@ sema_effect_stack_names_text: fn(nodes: [SemaEffectNode], ids: [Int]) -> String 
     names.sort()
     ^distinct: [String]{}
     loop name in names {
-        if distinct.len() > 0 && distinct[distinct.len() - 1] == name -> next
+        if distinct.len() > 0 && distinct[distinct.len() - 1] == name -> skip
         distinct.push(name)
     }
     distinct.join(", ")
@@ -7807,7 +7807,7 @@ sema_effect_stack_guard: fn(walk: ^SemaStackWalk, frames: SemaStackFrames, root:
             break
         }
         loop target in frames.edges[index] {
-            if walk.guarded[target] -> next
+            if walk.guarded[target] -> skip
             walk.guarded[target] = true
             pending.push(target)
         }
@@ -7820,7 +7820,7 @@ sema_effect_stack_own_why: fn(frames: SemaStackFrames, nodes: [SemaEffectNode], 
     if frames.own[index] < 0 -> return sema_effect_stack_body_why(frames, node, index)
     rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
     loop open in rare.memory_opens {
-        if sema_effect_stack_dynamic_call(frames.dynamic_calls[index], open.span) -> next
+        if sema_effect_stack_dynamic_call(frames.dynamic_calls[index], open.span) -> skip
         return "{open.reason} at {open.source}"
     }
     if node.dispatches.len() > 0 -> return "a call through a trait value in {node.display_key}"
@@ -7916,7 +7916,7 @@ sema_effect_stack_settle: fn(walk: ^SemaStackWalk, frames: SemaStackFrames, node
         loop target in frames.edges[member] {
             if walk.part[target] == root {
                 cyclic = true
-                next
+                skip
             }
             if walk.next[member] < 0 || walk.bytes[target] > walk.bytes[walk.next[member]] {
                 walk.next[member] = target
@@ -7970,10 +7970,10 @@ sema_effect_stack_segment: fn(walk: ^SemaStackWalk, frames: SemaStackFrames, roo
     ^deepest: 0
     ^marked: -1
     loop target in frames.edges[index] {
-        if walk.part[target] != root -> next
+        if walk.part[target] != root -> skip
         if frames.depth[target] > 0 {
             if marked < 0 -> marked = target
-            next
+            skip
         }
         if walk.segment[target] == -3 -> return target
         if walk.segment[target] == -2 {
@@ -8039,7 +8039,7 @@ sema_effect_stack_bounds: fn(walk: ^SemaStackWalk, frames: SemaStackFrames, node
     loop index in 0..<nodes.len() {
         if called[index] {
             texts.push("")
-            next
+            skip
         }
         if walk.state[index] == 0 -> sema_effect_stack_visit(^walk, frames, nodes, index)
         trail: sema_effect_stack_trail(walk, frames, nodes, index)
@@ -8137,9 +8137,9 @@ sema_effect_check_memory_denials: fn(nodes: [SemaEffectNode], root: Int, stack: 
     loop denial in rare.memory_denials {
         if sema_effect_stack_bound(denial.name) != None {
             sema_effect_check_stack(^stack, frames, nodes, root, denial, "signature denial `-[!{denial.name}]>` in {nodes[root].source_display}", ^diagnostics)
-            next
+            skip
         }
-        fact: sema_effect_memory_fact(denial.name) ?? next
+        fact: sema_effect_memory_fact(denial.name) ?? skip
         projection: sema_effect_memory_project(nodes, root, denial, fact, ^diagnostics)
         sema_effect_memory_publish(nodes, root, denial, projection, ^facts)
     }
@@ -8190,7 +8190,7 @@ sema_effect_check_node: fn(node: SemaEffectNode, solved: [String], secret_reache
             // E3403 for its `Time`/`Rand` row; any other effect still reports.
             over: loop name in reached -> {
                 root: sema_effect_root(name)
-                if node.nondeterministic_call && (root == "Time" || root == "Rand") -> next
+                if node.nondeterministic_call && (root == "Time" || root == "Rand") -> skip
                 name
             }
             if node.nondeterministic_call -> valid = false
@@ -8315,9 +8315,9 @@ sema_effect_region_inferred: fn(nodes: [SemaEffectNode], solved: [[String]], own
     loop edge in walked.call_edges {
         if edge == "__jet_panic__" {
             sema_effect_set_add(^inferred, "Panic")
-            next
+            skip
         }
-        target: sema_effect_node_index(facts.node_by_key, edge) ?? next
+        target: sema_effect_node_index(facts.node_by_key, edge) ?? skip
         loop name in solved[target] {
             sema_effect_region_add_scoped(^inferred, walked_rare.scoped_calls, walked_rare.bare_scope_callees, edge, name)
         }
@@ -8335,11 +8335,11 @@ sema_effect_region_inferred: fn(nodes: [SemaEffectNode], solved: [[String]], own
 sema_effect_check_transact_calls: fn(nodes: [SemaEffectNode], solved: [[String]], owner: Int, function: FnBody, span: Span, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int, diagnostics: ^[Diagnostic]) {
     walked: sema_effect_region_walk(nodes, owner, function, span, "Transact", facts, module_facts, module_index)
     loop call in walked.memory_calls {
-        target: sema_effect_node_index(facts.node_by_key, call.callee) ?? next
-        if nodes[target].has_declared_row -> next
+        target: sema_effect_node_index(facts.node_by_key, call.callee) ?? skip
+        if nodes[target].has_declared_row -> skip
         // The first effect of the callee's row that can't be rolled back.
         loop effect_name in solved[target] {
-            if !sema_effect_vocabulary_irreversible(effect_name) -> next
+            if !sema_effect_vocabulary_irreversible(effect_name) -> skip
             diagnostics.push(sema_effect_transaction_wall_diagnostic(sema_effect_decl_label(call.callee), effect_name, call.span))
             break
         }
@@ -8367,7 +8367,7 @@ sema_effect_vocabulary_irreversible: fn(effect_name: String) -> Bool Never! {
 sema_effect_region_add_scoped: fn(inferred: ^[String], scoped_calls: [SemaEffectScopedCall], bare_scope_callees: [String], callee_key: String, name: String) Never! {
     ^renamed: false
     loop call in scoped_calls {
-        if call.callee != callee_key || call.published != name -> next
+        if call.callee != callee_key || call.published != name -> skip
         renamed = true
         sema_effect_set_add(^inferred, call.scoped)
     }
@@ -8468,7 +8468,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
     }
     loop id in 0..<node_by_key.nodes.len() {
         node_index: node_by_key.nodes[id]
-        if node_index < 0 -> next
+        if node_index < 0 -> skip
         key: node_by_key.names.texts[id]
         if nodes[node_index].is_unsafe {
             unsafe_rows[id] = unsafe_name_texts.len()
@@ -8498,23 +8498,23 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
     solved: sema_effect_solve(nodes, callers)
     loop module_index in 0..<inputs.len() {
         ^facts: sema_effect_shared_facts(modules[inputs[module_index].module_index].call_facts)
-        if facts.len() == 0 -> next
+        if facts.len() == 0 -> skip
         ^sites: [U32:SharedLifetime]{}
         ^site_diagnostics: [Diagnostic]{}
         facts = loop fresh_item in facts -> fresh_item
         facts.sort_by(fn(left: SemaCallSiteFact, right: SemaCallSiteFact) { (sema_call_site_detail(left).shared_source <=> sema_call_site_detail(right).shared_source).then(left.span.start <=> right.span.start).then(left.span.end <=> right.span.end).then(sema_call_site_detail(left).shared_member <=> sema_call_site_detail(right).shared_member) })
         loop fact in facts {
-            detail: fact.detail ?? next
-            lifetime: detail.shared_lifetime ?? next
+            detail: fact.detail ?? skip
+            lifetime: detail.shared_lifetime ?? skip
             // A publication with no initializer, or one whose effects were
             // not solved, has no direct Core initializer to prove pure.
             initializer: fact.callee ?? {
                 site_diagnostics.push(sema_call_core_shared_diagnostic(detail.shared_member, fact.span))
-                next
+                skip
             }
             target: sema_effect_node_index(calls.node_by_key, symbol_table_key(calls.symbols, initializer)) ?? {
                 site_diagnostics.push(sema_call_core_shared_diagnostic(detail.shared_member, fact.span))
-                next
+                skip
             }
             // `Panic` is the deny-only stop row, not an effect
             // the published value can carry, so it does not make it impure.
@@ -8545,8 +8545,8 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
     sema_effect_check_repeatable_and_retries(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
     sema_effect_check_get_routes(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
     loop node_index in 0..<nodes.len() {
-        rare: nodes[node_index].rare ?? next
-        if rare.callback_bounds.len() == 0 && rare.lambda_bounds.len() == 0 -> next
+        rare: nodes[node_index].rare ?? skip
+        if rare.callback_bounds.len() == 0 && rare.lambda_bounds.len() == 0 -> skip
         ^callback_diagnostics: [Diagnostic]{}
         sema_effect_check_callback_bounds(nodes, calls.node_by_key, solved, node_index, ^callback_diagnostics)
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, callback_diagnostics)
@@ -8579,7 +8579,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
         loop node_index in 0..<nodes.len() {
             is_pure: nodes[node_index].is_pure
             memo_span: nodes[node_index].memo_span
-            if !is_pure && memo_span == None -> next
+            if !is_pure && memo_span == None -> skip
             if is_pure {
                 if any_module_writes {
                     write_path: sema_effect_state_writer_path(nodes, node_index, ^state_seen, ^state_visited)
@@ -8589,7 +8589,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
                         state_diagnostics: [Diagnostic]{sema_effect_pure_state_diagnostic(nodes, write_path)}
                         // The report points at the write, which may be in another module.
                         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[write_path[write_path.len() - 1]].module_index].source_segments, state_diagnostics)
-                        next
+                        skip
                     }
                 }
                 if any_module_reads {
@@ -8602,7 +8602,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
                         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[read_path[read_path.len() - 1]].module_index].source_segments, state_diagnostics)
                     }
                 }
-                next
+                skip
             }
             if memo_span == .Val(at_memo) && sema_effect_uncovered(solved[node_index], [String]{}).len() == 0 {
                 if any_module_writes {
@@ -8612,7 +8612,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
                     if write_path.len() > 0 {
                         memo_diagnostics: [Diagnostic]{sema_effect_memo_state_diagnostic(nodes, write_path, at_memo, true)}
                         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, memo_diagnostics)
-                        next
+                        skip
                     }
                 }
                 if any_module_reads {
@@ -8658,7 +8658,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
     sema_effect_trace_step(trace_sink, "sema.effects.stack", "sema.effects.denials")
     ^walks: false
     loop node_index in 0..<nodes.len() {
-        if nodes[node_index].rare == None && nodes[node_index].kernel == None -> next
+        if nodes[node_index].rare == None && nodes[node_index].kernel == None -> skip
         if nodes[node_index].rare == .Val(rare) && rare.memory_denials.len() > 0 -> walks = true
         if nodes[node_index].kernel != None -> walks = true
         ^memory_diagnostics: [Diagnostic]{}
@@ -8685,9 +8685,9 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
                 sema_effect_check_stack(^stack, frames, nodes, root, EffectRowEntry{name: name, span: Span{start: 0, end: 0}}, provenance, ^stack_diagnostics)
                 sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[root].module_index].source_segments, stack_diagnostics)
             }
-            next
+            skip
         }
-        fact: sema_effect_memory_fact(name) ?? next
+        fact: sema_effect_memory_fact(name) ?? skip
         walks = true
         source: if denial.organization == "" -> "package.jet" else -> denial.organization
         declaration: SemaMemoryFactDeclaration{fact: fact, roots: loop node in nodes -> node.display_key, span: Span{start: 0, end: 0}, source: source, provenance: provenance}
@@ -8710,14 +8710,14 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
     // memory denials are the facts above.
     loop denial in denials {
         if sema_effect_memory_fact(denial.name) != None || sema_effect_stack_bound(denial.name) != None {
-            next
+            skip
         }
-        denied: sema_effect_parse_name(denial.name) ?? next
+        denied: sema_effect_parse_name(denial.name) ?? skip
         loop node_index in 0..<nodes.len() {
             graph_module: inputs[nodes[node_index].module_index].module_index
-            if graph_module >= denial_modules.len() || !denial_modules[graph_module] -> next
+            if graph_module >= denial_modules.len() || !denial_modules[graph_module] -> skip
             reached: sema_effect_covered_one(solved[node_index], denied)
-            if reached.len() == 0 -> next
+            if reached.len() == 0 -> skip
             ^panic_steps: [String]{}
             if sema_effect_root(denied) == "Panic" {
                 panic_steps = sema_effect_panic_steps(nodes, node_index)
@@ -8742,21 +8742,21 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
     // row; `direct_spans` names each effect once.
     loop node_index in 0..<nodes.len() {
         graph_module: inputs[nodes[node_index].module_index].module_index
-        if graph_module >= expert_modules.len() || expert_modules[graph_module] < 0 -> next
-        if nodes[node_index].direct_spans.len() == 0 -> next
+        if graph_module >= expert_modules.len() || expert_modules[graph_module] < 0 -> skip
+        if nodes[node_index].direct_spans.len() == 0 -> skip
         policy: package_policies[expert_modules[graph_module]]
         main: policy.package_identity == main_package
         expert_diagnostics: loop used in nodes[node_index].direct_spans -> {
-            if !authority_expert(used.name) -> next
+            if !authority_expert(used.name) -> skip
             ^row_denied: false
             loop bound in nodes[node_index].prohibited {
                 if sema_effect_covers(bound, used.name) -> row_denied = true
             }
-            if row_denied -> next
+            if row_denied -> skip
             denied: authority_covers_any(package_denials, used.name) || authority_covers_any(organization_denials, used.name) || authority_covers_any(policy.authority_deny ?? [String]{}, used.name)
             verdict: authority_expert_answer(policy.expert_held, denied, used.name)
             if verdict == AuthorityVerdict.Allowed || (main && verdict == AuthorityVerdict.Denied) {
-                next
+                skip
             }
             sema_effect_expert_not_held_diagnostic(nodes[node_index], used.name, used.span, policy, main, verdict)
         }
@@ -8777,7 +8777,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
         has_file_caps: graph_module < file_caps.len() && file_caps[graph_module].len() > 0
         if !has_file_caps && nodes[node_index].rare == None && nodes[node_index].type_cap == None && nodes[node_index].trait_symbol == None {
             cap_frames.push("")
-            next
+            skip
         }
         ^caps: [SemaEffectModuleCap]{}
         if has_file_caps {
@@ -8795,7 +8795,7 @@ sema_effects_check_modules: fn(modules: ^[SemaGraphModuleResult], inputs: [SemaE
         }
         if caps.len() == 0 {
             cap_frames.push("")
-            next
+            skip
         }
         cap_frames.push(sema_effect_cap_frames(caps))
         if !module_is_core(nodes[node_index].module_identity) -> walks = true
@@ -9086,7 +9086,7 @@ sema_effect_build_tfacts_range: fn(modules: [SemaGraphModuleResult], inputs: [Se
         target: inputs[input_position].module_index
         loop function_index in 0..<modules[target].functions.len() {
             node_index: function_nodes[input_position][function_index]
-            if node_index < 0 -> next
+            if node_index < 0 -> skip
             solved_write: if node_index < solved_writes.len() -> solved_writes[node_index] else -> String?{None}
             ^effects: sema_effect_tfacts(nodes[node_index], solved[node_index], solved_write)
             memoized: modules[target].functions[function_index].memo_bound != None || modules[target].functions[function_index].memo_unbounded
@@ -9269,7 +9269,7 @@ sema_effect_add_implementer: fn(impls: ^SemaEffectTraitImpls, trait_module: Stri
 // trait count too.
 sema_effect_add_trait_impls: fn(functions: [FnBody], module_row: SemaEffectModuleInput, source_index: SemaEffectSourceIndex, symbols: SymbolTable, impls: ^SemaEffectTraitImpls) {
     loop function in functions {
-        if function.kind == .TopLevel -> next
+        if function.kind == .TopLevel -> skip
         ^trait_key: ""
         if sema_effect_source_position(function, source_index) == .Val(at) {
             if module_row.sources[at].trait_symbol == .Val(trait_id) {
@@ -9284,9 +9284,9 @@ sema_effect_add_trait_impls: fn(functions: [FnBody], module_row: SemaEffectModul
                 owner_type
             }
             .Method(_, owner_type) -> owner_type
-            .TopLevel -> next
+            .TopLevel -> skip
         }
-        if trait_key == "" -> next
+        if trait_key == "" -> skip
         owner: symbol_key_leaf(type_name(owner_type))
         trait_row: sema_effect_add_implementer(^impls, sema_effect_symbol_module(trait_key) ?? "", symbol_key_leaf(trait_key), owner)
         method_slot: sema_effect_impl_slot(trait_row, name_intern(^impls.names, sema_effect_method_name(function, module_row.sources, source_index)))
@@ -9309,7 +9309,7 @@ sema_effect_add_trait_impls: fn(functions: [FnBody], module_row: SemaEffectModul
 sema_effect_collect_module: fn(functions: [FnBody], module_facts: [SemaCallSiteFact], function_nodes: [Int], module_row: SemaEffectModuleInput, module_index: Int, calls: SemaEffectCallIndex, has_unsafe: Bool, nodes: ^[SemaEffectNode], diagnostics: ^[Diagnostic]) {
     loop (function_index, function) in functions {
         node_index: function_nodes[function_index]
-        if node_index < 0 -> next
+        if node_index < 0 -> skip
         ^function_diagnostics: [Diagnostic]{}
         sema_effect_collect_one(^nodes, node_index, function, calls, module_facts, module_index, has_unsafe, ^function_diagnostics)
         sema_effect_publish_diagnostics(^diagnostics, module_row.source_segments, function_diagnostics)
@@ -9396,7 +9396,7 @@ sema_effect_collect_threads: fn(modules: [SemaGraphModuleResult], inputs: [SemaE
     loop (input_position, module_row) in inputs {
         loop (function_index, function) in modules[module_row.module_index].functions {
             node_index: function_nodes[input_position][function_index]
-            if node_index < 0 -> next
+            if node_index < 0 -> skip
             job: job_input.len()
             job_input.push(input_position)
             job_function.push(function_index)
@@ -9561,14 +9561,14 @@ sema_effect_shared_facts: fn(call_facts: [SemaCallSiteFact]) -> [SemaCallSiteFac
 sema_effect_check_module_regions: fn(functions: [FnBody], module_facts: [SemaCallSiteFact], module_row: SemaEffectModuleInput, module_index: Int, source_index: SemaEffectSourceIndex, solved: [[String]], calls: SemaEffectCallIndex, nodes: [SemaEffectNode], diagnostics: ^[Diagnostic]) {
     ^region_diagnostics: [Diagnostic]{}
     loop function in functions {
-        at: sema_effect_source_position(function, source_index) ?? next
+        at: sema_effect_source_position(function, source_index) ?? skip
         source: module_row.sources[at]
-        if source.fx_regions.len() == 0 && source.transact_spans.len() == 0 -> next
-        node_index: sema_effect_node_index(calls.node_by_key, function.key) ?? next
+        if source.fx_regions.len() == 0 && source.transact_spans.len() == 0 -> skip
+        node_index: sema_effect_node_index(calls.node_by_key, function.key) ?? skip
         loop region in source.fx_regions {
             inferred: sema_effect_region_inferred(nodes, solved, node_index, function, region, calls, module_facts, module_index)
             over: if region.deep -> sema_effect_deep_check_over(inferred) else -> sema_effect_uncovered(inferred, region.caps)
-            if over.len() == 0 -> next
+            if over.len() == 0 -> skip
             region_diagnostics.push(if region.deep -> sema_effect_deep_check_diagnostic(over, region.caps_span) else -> sema_effect_scope_diagnostic("FX", over, region.caps, region.caps_span))
         }
         loop span in source.transact_spans {
@@ -9581,14 +9581,14 @@ sema_effect_check_module_regions: fn(functions: [FnBody], module_facts: [SemaCal
 // A discarded call result of a function whose row has no outcome (L0508).
 sema_effect_check_discarded: fn(call_facts: [SemaCallSiteFact], module_row: SemaEffectModuleInput, nodes: [SemaEffectNode], node_by_key: SemaEffectNodeKeys, symbols: SymbolTable, solved: [[String]], diagnostics: ^[Diagnostic]) {
     discarded: loop fact in call_facts -> {
-        if !fact.discarded -> next
-        callee: fact.callee ?? next
-        callee_key: sema_effect_run_key(symbols, callee) ?? next
-        node_index: sema_effect_node_index(node_by_key, callee_key) ?? next
+        if !fact.discarded -> skip
+        callee: fact.callee ?? skip
+        callee_key: sema_effect_run_key(symbols, callee) ?? skip
+        node_index: sema_effect_node_index(node_by_key, callee_key) ?? skip
         // What the call binds the callee's type parameters to does its own
         // work (`measure(Square{…})` runs `Square.area`).
-        if nodes[node_index].rare == .Val(rare) && rare.param_dispatches.len() > 0 -> next
-        if !sema_effect_row_has_no_outcome(nodes[node_index], solved[node_index]) -> next
+        if nodes[node_index].rare == .Val(rare) && rare.param_dispatches.len() > 0 -> skip
+        if !sema_effect_row_has_no_outcome(nodes[node_index], solved[node_index]) -> skip
         sema_effect_discarded_result_diagnostic(nodes[node_index], fact.span)
     }
     sema_effect_publish_diagnostics(^diagnostics, module_row.source_segments, discarded)
@@ -9604,20 +9604,20 @@ sema_effect_check_hole_headers: fn(call_facts: [SemaCallSiteFact], module_row: S
     ^reported: [Diagnostic]{}
     ^seen: [Span]{}
     loop fact in call_facts {
-        detail: fact.detail ?? next
-        fix: detail.hole_header ?? next
-        if fix.reported || seen.contains(fact.span) -> next
+        detail: fact.detail ?? skip
+        fix: detail.hole_header ?? skip
+        if fix.reported || seen.contains(fact.span) -> skip
         if fact.callee == .Val(callee) {
-            callee_key: sema_effect_run_key(calls.symbols, callee) ?? next
-            node_index: sema_effect_node_index(calls.node_by_key, callee_key) ?? next
-            if sema_effect_deep_check_over(solved[node_index]).len() == 0 -> next
+            callee_key: sema_effect_run_key(calls.symbols, callee) ?? skip
+            node_index: sema_effect_node_index(calls.node_by_key, callee_key) ?? skip
+            if sema_effect_deep_check_over(solved[node_index]).len() == 0 -> skip
             seen.push(fact.span)
             reported.push(sema_expr_hole_header_diagnostic(nodes[node_index].name, "has an effect", fix, fact.span))
-            next
+            skip
         }
-        bound: fact.facts.effect_bound ?? next
+        bound: fact.facts.effect_bound ?? skip
         names: loop entry in bound -> entry.name
-        if sema_effect_deep_check_over(names).len() == 0 -> next
+        if sema_effect_deep_check_over(names).len() == 0 -> skip
         seen.push(fact.span)
         reported.push(sema_expr_hole_header_diagnostic(detail.intrinsic_api ?? "this call", "has an effect", fix, fact.span))
     }
@@ -10263,7 +10263,7 @@ sema_effect_walk_stmt_children: fn(walk: SemaEffectWalk, nodes: ^[SemaEffectNode
             if sema_effect_walk_node_index(walk) == .Val(node_index) {
                 ^to_discharge: [String]{}
                 loop guard in guards {
-                    if guard.effect_token == "" -> next
+                    if guard.effect_token == "" -> skip
                     if guard.concrete_type == .Val(concrete) {
                         owner_leaf: symbol_key_leaf(type_name(concrete))
                         sema_effect_add_context_handler_edges(^nodes, node_index, facts.impls, guard.effect_trait, owner_leaf)
@@ -10573,7 +10573,7 @@ sema_effect_add_context_handler_edges: fn(nodes: ^[SemaEffectNode], node_index: 
     trait_row: impls.traits.get(trait_slot) ?? return
     owner_id: name_find(impls.names, owner) ?? return
     loop method_row in 0..<impls.method_traits.len() {
-        if impls.method_traits[method_row] != trait_row -> next
+        if impls.method_traits[method_row] != trait_row -> skip
         if impls.impl_keys.get(sema_effect_impl_slot(method_row, owner_id)) == .Val(fn_key) {
             sema_effect_node_add_edge(^nodes, node_index, fn_key)
         }
@@ -10641,8 +10641,8 @@ sema_effect_solved_unstable_key_effect: fn(effects: [String]) -> String? Never! 
 
 sema_effect_node_unstable_key_effect: fn(nodes: [SemaEffectNode], solved: [[String]], caller_module: ModuleID, callee_name: String) -> String? Never! {
     loop (index, candidate) in nodes {
-        if candidate.name != callee_name -> next
-        if candidate.module_identity != caller_module && !module_is_core(candidate.module_identity) -> next
+        if candidate.name != callee_name -> skip
+        if candidate.module_identity != caller_module && !module_is_core(candidate.module_identity) -> skip
         if sema_effect_solved_unstable_key_effect(solved[index]) == .Val(found) -> return Val(found)
         if sema_effect_solved_unstable_key_effect(candidate.declared) == .Val(found) -> return Val(found)
     }
@@ -10841,10 +10841,10 @@ sema_effect_find_unkeyed_irreversible: fn(nodes: [SemaEffectNode], inputs: [Sema
     }
     ^has_guarded_callee: false
     loop target in node.call_targets {
-        if target < 0 -> next
+        if target < 0 -> skip
         if sema_effect_is_deferred_enqueue(nodes[target].key) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) {
             has_guarded_callee = true
-            next
+            skip
         }
         if sema_effect_find_unkeyed_irreversible(nodes, inputs, solved, target, ^seen, ^visited) == .Val(found) {
             return Val(found)
@@ -10874,7 +10874,7 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
     ^seen: (loop _ in nodes -> false)
     ^visited: [Int]{}
     loop node_index in 0..<nodes.len() {
-        rare: nodes[node_index].rare ?? next
+        rare: nodes[node_index].rare ?? skip
         node: nodes[node_index]
         ^node_diagnostics: [Diagnostic]{}
         if rare.repeatable == .Val(spec) {
@@ -10906,8 +10906,8 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
                 }
                 ^checked_targets: [Int]{}
                 loop call in node.memory_calls {
-                    if sema_effect_is_deferred_enqueue(call.callee) -> next
-                    target: sema_effect_node_index(node_by_key, call.callee) ?? next
+                    if sema_effect_is_deferred_enqueue(call.callee) -> skip
+                    target: sema_effect_node_index(node_by_key, call.callee) ?? skip
                     checked_targets.push(target)
                     if !sema_effect_node_is_repeatable(nodes, inputs, solved, target) {
                         callee_label: nodes[target].name
@@ -10924,8 +10924,8 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
                     }
                 }
                 loop target in node.call_targets {
-                    if target < 0 || checked_targets.contains(target) -> next
-                    if sema_effect_is_deferred_enqueue(nodes[target].key) -> next
+                    if target < 0 || checked_targets.contains(target) -> skip
+                    if sema_effect_is_deferred_enqueue(nodes[target].key) -> skip
                     if !sema_effect_node_is_repeatable(nodes, inputs, solved, target) {
                         callee_label: nodes[target].name
                         node_diagnostics.push(
@@ -10962,9 +10962,9 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
             if !sema_effect_node_is_repeatable(nodes, inputs, solved, node_index) {
                 ^reported_retry: false
                 loop call in node.memory_calls {
-                    if sema_effect_is_deferred_enqueue(call.callee) -> next
-                    target: sema_effect_node_index(node_by_key, call.callee) ?? next
-                    if sema_effect_node_is_repeatable(nodes, inputs, solved, target) -> next
+                    if sema_effect_is_deferred_enqueue(call.callee) -> skip
+                    target: sema_effect_node_index(node_by_key, call.callee) ?? skip
+                    if sema_effect_node_is_repeatable(nodes, inputs, solved, target) -> skip
                     found: sema_effect_find_unkeyed_irreversible(nodes, inputs, solved, target, ^seen, ^visited)
                     loop row in visited -> seen[row] = false
                     visited = [Int]{}
@@ -10984,8 +10984,8 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
                 }
                 if !reported_retry {
                     loop target in node.call_targets {
-                        if target < 0 || sema_effect_is_deferred_enqueue(nodes[target].key) -> next
-                        if sema_effect_node_is_repeatable(nodes, inputs, solved, target) -> next
+                        if target < 0 || sema_effect_is_deferred_enqueue(nodes[target].key) -> skip
+                        if sema_effect_node_is_repeatable(nodes, inputs, solved, target) -> skip
                         found: sema_effect_find_unkeyed_irreversible(nodes, inputs, solved, target, ^seen, ^visited)
                         loop row in visited -> seen[row] = false
                         visited = [Int]{}
@@ -11048,8 +11048,8 @@ sema_effect_library_written_name: fn(effect_name: String, library_effects: [Sema
 // replaces kept state is E0781 (`Jet.GetRouteReachesMutation`).
 sema_effect_check_get_routes: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], node_by_key: SemaEffectNodeKeys, solved: [[String]], diagnostics: ^[Diagnostic]) {
     loop node_index in 0..<nodes.len() {
-        rare: nodes[node_index].rare ?? next
-        if rare.get_routes.len() == 0 -> next
+        rare: nodes[node_index].rare ?? skip
+        if rare.get_routes.len() == 0 -> skip
         library: inputs[nodes[node_index].module_index].library_effects
         ^route_diagnostics: [Diagnostic]{}
         loop route in rare.get_routes {
@@ -11060,8 +11060,8 @@ sema_effect_check_get_routes: fn(nodes: [SemaEffectNode], inputs: [SemaEffectMod
             ^seen_targets: [Int]{}
             ^queue: [Int]{}
             loop edge in route.call_edges {
-                if edge == "__jet_panic__" -> next
-                target: sema_effect_node_index(node_by_key, edge) ?? next
+                if edge == "__jet_panic__" -> skip
+                target: sema_effect_node_index(node_by_key, edge) ?? skip
                 sema_effect_set_union(^inferred, solved[target])
                 if !seen_targets.contains(target) {
                     seen_targets.push(target)
@@ -11090,9 +11090,9 @@ sema_effect_check_get_routes: fn(nodes: [SemaEffectNode], inputs: [SemaEffectMod
                 }
             }
             loop effect_name in inferred {
-                if effect_name == "Net" -> next
+                if effect_name == "Net" -> skip
                 access: sema_effect_access(effect_name, library)
-                if access == EffectAccess.Reads -> next
+                if access == EffectAccess.Reads -> skip
                 if offender_name == "" || (offender_access != EffectAccess.Replaces && access == EffectAccess.Replaces) {
                     offender_name = sema_effect_library_written_name(effect_name, library) ?? effect_name
                     offender_access = access

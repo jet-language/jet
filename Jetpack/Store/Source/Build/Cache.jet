@@ -156,14 +156,14 @@ build_snapshot_declared_inputs: fn(base: String, action: HermeticBuildAction, *,
         reads: loop input in action.inputs -> task build_snapshot_input(base, input, file_limit)
         loop (index, handle) in reads {
             read: handle.join() ?? {capture: None, error: Val(BuildIOError.new(.Other, "reading `{action.inputs[index]}` stopped"))}
-            if failure != None -> next
+            if failure != None -> skip
             if read.capture == {
                 .Val(capture) -> {
                     if bounded {
                         budget: build_read_budget(total)
                         if capture.snapshot.byte_len > budget {
                             failure = Val(BuildIOError.new(.InvalidData, "cache entry `{capture.snapshot.path}` ({capture.snapshot.byte_len} bytes) exceeds its byte limit ({budget} bytes)"))
-                            next
+                            skip
                         }
                     }
                     total += capture.snapshot.byte_len
@@ -217,7 +217,7 @@ build_snapshot_folders: fn(stamps: ^StampTable, base: String, action: HermeticBu
         real: files.realpath(root) ?? return Err(BuildIOError.from(err))
         loop walked in files.walk(real, Val(".gitignore")) {
             entry: walked ?? return Err(BuildIOError.from(err))
-            if entry.is_dir || build_folder_skipped(entry.relative) -> next
+            if entry.is_dir || build_folder_skipped(entry.relative) -> skip
             path: if folder.path == "." -> entry.relative.copy() else -> "{folder.path}/{entry.relative}"
             info: files.stat(entry.path) ?? return Err(BuildIOError.from(err))
             if info.is_symlink {
@@ -227,7 +227,7 @@ build_snapshot_folders: fn(stamps: ^StampTable, base: String, action: HermeticBu
                 }
                 target: files.read_link(entry.path) ?? return Err(BuildIOError.from(err))
                 snapshots.push(ActionInputSnapshot{path: path, digest: ContentDigest.from_bytes("link:{target}".bytes()), byte_len: 0})
-                next
+                skip
             }
             if !info.is_file {
                 return Err(BuildIOError.new(.InvalidInput, "`{path}` in the folder step `{action.name}` reads is neither a file, a folder nor a link"))
@@ -300,7 +300,7 @@ build_restore_action_outputs: fn(store: BuildArtifactStoreHandle, base: String, 
         writes.push(write)
     }
     loop index in 0..<record.outputs.len() {
-        if writes[index] == .Unchanged -> next
+        if writes[index] == .Unchanged -> skip
         output: record.outputs[index]
         path: build_resolve_under(base, output.path)?
         found: if store.get_blob(output.digest) == {
@@ -365,7 +365,7 @@ build_relative_components: fn(base: String, path: String, escape: String) -> [St
     relative: files.relative(path, base)
     ^parts: [String]{}
     loop part in relative.split("/") {
-        if part == "" || part == "." || part == ".." -> next
+        if part == "" || part == "." || part == ".." -> skip
         parts.push(part)
     }
     Ok(parts)
@@ -682,7 +682,7 @@ build_atomic_restore_file: fn(base: String, path: String, bytes: [U8], *, execut
 build_ensure_real_directory: fn(path: String) -[FS]> BuildIOError! {
     ^current: if path.starts_with("/") -> "/" else -> ""
     loop part in path.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             return Err(BuildIOError.new(.InvalidInput, "directory path contains `..`"))
         }
@@ -853,7 +853,7 @@ build_read_action_record: fn(store: BuildArtifactStoreHandle, key: String) -[FS,
                 return Err(BuildIOError.new(.InvalidData, "action record has duplicate outcome"))
             }
             outcome = Val(build_parse_outcome(line.removeprefix("outcome="))?)
-            next
+            skip
         }
         if line.starts_with("failure=") {
             value: line.removeprefix("failure=")
@@ -864,7 +864,7 @@ build_read_action_record: fn(store: BuildArtifactStoreHandle, key: String) -[FS,
             report_text: String.from_bytes(decoded) ?? return Err(BuildIOError.new(.InvalidData, "action failure report is not UTF-8"))
             report: build_report_from_json(report_text) ?? return Err(BuildIOError.new(.InvalidData, "action failure report is invalid: {err.message}"))
             failure_report = Val(report)
-            next
+            skip
         }
         fields: line.split("\t").to_list()
         // A runnable output's line ends in a fourth field, `x`.

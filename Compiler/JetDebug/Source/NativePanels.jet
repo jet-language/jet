@@ -134,7 +134,7 @@ native_panel_jet_frame: fn(session: ^NativeSession) -> NativePanelJet? NativeDeb
     from: if session.selected < levels.len() -> session.selected else -> 0
     loop index in from..<levels.len() {
         at: native_panel_level(^session, frames, levels[index].frame, levels[index].site)
-        function: native_function_at(session.image, at.lookup) ?? next
+        function: native_function_at(session.image, at.lookup) ?? skip
         return Ok(Val(NativePanelJet{at: at, function: function.name, moved: index != from}))
     }
     Ok(None)
@@ -213,8 +213,8 @@ native_register_locals: fn(image: NativeImage, at: NativePanelFrame) -> [Int:Str
     ^held: [Int:String]{}
     function: native_function_at(image, at.lookup) ?? return held
     loop variable in function.variables {
-        if variable.site != at.site || variable.list < 0 -> next
-        located: native_variable_covering(image, variable, at.lookup) ?? next
+        if variable.site != at.site || variable.list < 0 -> skip
+        located: native_variable_covering(image, variable, at.lookup) ?? skip
         dwarf: native_location_register(image.loclists, located.from, located.to)
         index: if {
             dwarf < 0 -> -1
@@ -222,7 +222,7 @@ native_register_locals: fn(image: NativeImage, at: NativePanelFrame) -> [Int:Str
             dwarf >= NATIVE_PANEL_DWARF_XMM0 && dwarf < NATIVE_PANEL_DWARF_XMM0 + 16 -> NATIVE_PANEL_VECTOR + dwarf - NATIVE_PANEL_DWARF_XMM0
             else -> -1
         }
-        if index < 0 -> next
+        if index < 0 -> skip
         held[index] = if held.get(index) == .Val(names) -> "{names}, {variable.name}" else -> variable.name
     }
     held
@@ -251,11 +251,11 @@ native_panel_flags: fn(value: Int) -[]> String {
 // whose bytes start there, else "".
 native_memory_points: fn(spans: [NativeMemorySpan], value: Int) -[]> String {
     loop span in spans {
-        if value < span.address || value >= span.address + span.size -> next
+        if value < span.address || value >= span.address + span.size -> skip
         offset: value - span.address
         if span.stride == 0 {
             if offset == 0 -> return "-> {span.name}"
-            next
+            skip
         }
         if offset % span.stride == 0 -> return "-> {span.name}[{offset.div_euclid(span.stride)}]"
     }
@@ -268,16 +268,16 @@ native_memory_spans: fn(session: NativeSession, at: NativePanelFrame) -> [Native
     function: native_function_at(session.image, at.lookup) ?? return spans
     memory: native_panel_memory(session)
     loop variable in function.variables {
-        if variable.site != at.site || variable.list < 0 -> next
+        if variable.site != at.site || variable.list < 0 -> skip
         path: NativeWatchPath{root: variable.name, fields: [String]{}, index: -1, refusal: ""}
         found: native_watch_place(session.image, memory, at.frame, at.lookup, at.site, path)
-        if found.refusal != "" -> next
-        own: native_memory_own(session.image, memory, at.frame, found) ?? next
+        if found.refusal != "" -> skip
+        own: native_memory_own(session.image, memory, at.frame, found) ?? skip
         size: native_type_size(session.image, own.ty)
-        if size <= 0 -> next
+        if size <= 0 -> skip
         secret: native_panel_secret(session.image, variable.ty)
         spans.push(NativeMemorySpan{address: own.address, size: size, name: variable.name, secret: secret})
-        list: native_memory_list(session.image, memory, own) ?? next
+        list: native_memory_list(session.image, memory, own) ?? skip
         if list.length > 0 && list.stride > 0 {
             spans.push(NativeMemorySpan{address: list.data, size: list.length * list.stride, name: variable.name, stride: list.stride, secret: secret})
         }
@@ -324,7 +324,7 @@ native_memory_view: fn(session: NativeSession, at: NativePanelFrame?, address: I
                 length: if block.from >= 0 -> block.size else -> block.bytes.len()
                 low: if block.address > address -> block.address else -> address
                 high: if block.address + length < address + count -> block.address + length else -> address + count
-                if low >= high -> next
+                if low >= high -> skip
                 loop byte_at in low..<high {
                     bytes[byte_at - address] = if block.from >= 0 -> dumped.memory.backing[block.from + byte_at - block.address] else -> block.bytes[byte_at - block.address]
                     mapped[byte_at - address] = true
@@ -786,9 +786,9 @@ native_memory_pointers: fn(session: NativeSession, view: NativeMemoryView) -> [I
         loop k in offset..<offset + 8 {
             if !view.mapped[k] || view.secret[k] || view.debugger[k] -> whole = false
         }
-        if !whole -> next
+        if !whole -> skip
         value: native_number(view.bytes, offset, 8, X64DebugEncoding.Signed)
-        if value < NATIVE_FIX_PAGE || native_memory_debugger(session, value) -> next
+        if value < NATIVE_FIX_PAGE || native_memory_debugger(session, value) -> skip
         page: value.div_euclid(NATIVE_FIX_PAGE)
         if pages.get(page) == None -> pages[page] = native_debug_bytes(memory, value, 1) != None
         if pages.get(page) ?? false -> found.push(offset)
@@ -821,7 +821,7 @@ native_memory_byte_rows: fn(session: ^NativeSession, view: NativeMemoryView) -> 
             loop stop < count && view.debugger[stop] -> stop += 1
             text = "{text}{x64_hex(address)}  {NATIVE_LISTING_DEBUGGER}, {stop - start} bytes\n"
             start = stop
-            next
+            skip
         }
         ^end: start
         loop end < count && end < start + NATIVE_MEMORY_ROW_BYTES && !view.debugger[end] -> end += 1
@@ -922,18 +922,18 @@ native_memory_row_labels: fn(session: NativeSession, view: NativeMemoryView, low
     loop span in view.spans {
         if span.stride == 0 {
             if span.address >= low && span.address < high -> labels.push(span.name)
-            next
+            skip
         }
         ^first: -1
         ^last: -1
         loop item in 0..<span.size.div_euclid(span.stride) {
             start: span.address + item * span.stride
             if start >= high -> break
-            if start < low -> next
+            if start < low -> skip
             if first < 0 -> first = item
             last = item
         }
-        if first < 0 -> next
+        if first < 0 -> skip
         labels.push(if first == last -> "{span.name}[{first}]" else -> "{span.name}[{first}..{last}]")
     }
     loop fixed in session.fixed {
@@ -975,7 +975,7 @@ native_gdb_word: fn(command: String) -[]> String? {
             code: Int{byte}
             if code >= 48 && code <= 57 && letter == "" && unit == "" {
                 count = count * 10 + code - 48
-                next
+                skip
             }
             text: String.from_bytes([U8]{byte}) ?? ""
             if text == {

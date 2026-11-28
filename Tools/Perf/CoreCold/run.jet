@@ -226,7 +226,7 @@ parse_cpus: fn(text: String) -> [Int] {
     ^cpus: [Int]{}
     loop part in text.split(",") {
         span: part.trim().partition("-")
-        first: Int.parse(span.head) ?? next
+        first: Int.parse(span.head) ?? skip
         last: if span.sep == "" -> first else -> Int.parse(span.tail) ?? first
         loop cpu in first..<(last + 1) -> cpus.push(cpu)
     }
@@ -326,33 +326,33 @@ summarize: fn(text: String) -> Summary {
     ^end_us: 0
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> next
-        event: json.decode<TraceEvent>(line) ?? next
+        if line == "" || line == "[" || line == "]" -> skip
+        event: json.decode<TraceEvent>(line) ?? skip
         if event.ph == "C" {
-            if !event.name.starts_with("core.") && !event.name.starts_with("load.core") -> next
-            value: event.args?.value ?? next
+            if !event.name.starts_with("core.") && !event.name.starts_with("load.core") -> skip
+            value: event.args?.value ?? skip
             ^at: 0
             loop at < counters.len() && counters[at].name != event.name -> at += 1
             if at == counters.len() -> counters.push(Total{name: event.name.copy(), value: 0})  // copy: the summary outlives the event
             counters[at].value += value
-            next
+            skip
         }
-        if event.ph != "B" && event.ph != "E" -> next
-        ts: event.ts ?? next
-        tid: event.tid ?? next
+        if event.ph != "B" && event.ph != "E" -> skip
+        ts: event.ts ?? skip
+        tid: event.tid ?? skip
         if event.ph == "B" {
             if lane < 0 -> lane = tid
             if first < 0 -> first = ts
             outer: tid == lane && !open.any(fn(o) { o.lane == lane && !o.closed })
             open.push(Open{lane: tid, name: event.name.copy(), start_us: ts, top: outer, closed: false})  // copy: the open span outlives the event
-            next
+            skip
         }
         if ts > end_us -> end_us = ts
         ^at: open.len() - 1
         loop at >= 0 && (open[at].closed || open[at].lane != tid || open[at].name != event.name) {
             at -= 1
         }
-        if at < 0 -> next
+        if at < 0 -> skip
         open[at].closed = true
         start: open[at].start_us
         if event.name == "comptime.bodies" -> bodies.push({start: start, end: ts})
@@ -378,7 +378,7 @@ summarize: fn(text: String) -> Summary {
     loop span in bodies {
         if union_end >= 0 && span.start <= union_end {
             if span.end > union_end -> union_end = span.end
-            next
+            skip
         }
         if union_end >= 0 -> bodies_us += union_end - union_start
         union_start = span.start

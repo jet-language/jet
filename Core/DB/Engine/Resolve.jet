@@ -475,13 +475,13 @@ lookup_name: fn(p: ^cg.Parse, a: ^ast.AST, db_name0: [U8]?, z_tab: [U8]?, z_col:
                     el: a.selects[a.items[si].select].elist
                     loop j in 0..<ast.list_len(a, el) {
                         m: match_ename(a.lists[el].items[j], Val(z_col), z_tab, z_db, true)
-                        if m == 0 -> next
+                        if m == 0 -> skip
                         if m == 1 {
                             if cnt > 0 {
                                 if !a.items[si].is_using || ast.id_list_index(a, a.items[si].u3, z_col) < 0 {
                                     ast.expr_list_delete(^a, fj)
                                     fj = -1
-                                } else if a.items[si].jointype & ast.JT_RIGHT == 0 { next } else if a.items[si].jointype & ast.JT_LEFT == 0 {
+                                } else if a.items[si].jointype & ast.JT_RIGHT == 0 { skip } else if a.items[si].jointype & ast.JT_LEFT == 0 {
                                     cnt = 0
                                     ast.expr_list_delete(^a, fj)
                                     fj = -1
@@ -489,25 +489,25 @@ lookup_name: fn(p: ^cg.Parse, a: ^ast.AST, db_name0: [U8]?, z_tab: [U8]?, z_col:
                             }
                             cnt += 1
                             hit = true
-                        } else if cnt > 0 { next }
+                        } else if cnt > 0 { skip }
                         cnt_tab += 1
                         match_si = si
                         a.exprs[e].icolumn = j
                         a.lists[el].items[j].used = true
                         if a.lists[el].items[j].using_term -> break
                     }
-                    if hit || z_tab == None -> next
+                    if hit || z_tab == None -> skip
                 }
                 if z_tab == .Val(ztab) {
                     if z_db == .Val(zdb) {
-                        if p.db.tables[t].schema != schema -> next
-                        if schema < 0 && zdb != "*".bytes() -> next
+                        if p.db.tables[t].schema != schema -> skip
+                        if schema < 0 && zdb != "*".bytes() -> skip
                     }
                     if a.items[si].alias == .Val(alias) {
-                        if util.str_icmp(ztab, alias) != 0 -> next
+                        if util.str_icmp(ztab, alias) != 0 -> skip
                     } else if util.str_icmp(ztab, p.db.tables[t].name) != 0 {
-                        if p.db.tables[t].tnum != 1 -> next
-                        if !is_valid_schema_table_name(ztab, p.db.tables[t], schema) -> next
+                        if p.db.tables[t].tnum != 1 -> skip
+                        if !is_valid_schema_table_name(ztab, p.db.tables[t], schema) -> skip
                     }
                     if ast.in_rename(a) && a.items[si].alias != None {
                         cg.rename_token_remap(^p, cg.RENAME_EXPR_TAB, -1, cg.RENAME_EXPR_TAB, e)
@@ -520,7 +520,7 @@ lookup_name: fn(p: ^cg.Parse, a: ^ast.AST, db_name0: [U8]?, z_tab: [U8]?, z_col:
                             if !a.items[si].is_using || ast.id_list_index(a, a.items[si].u3, z_col) < 0 {
                                 ast.expr_list_delete(^a, fj)
                                 fj = -1
-                            } else if a.items[si].jointype & ast.JT_RIGHT == 0 { next } else if a.items[si].jointype & ast.JT_LEFT == 0 {
+                            } else if a.items[si].jointype & ast.JT_RIGHT == 0 { skip } else if a.items[si].jointype & ast.JT_LEFT == 0 {
                                 cnt = 0
                                 ast.expr_list_delete(^a, fj)
                                 fj = -1
@@ -1090,10 +1090,10 @@ resolve_compound_order_by: fn(p: ^cg.Parse, a: ^ast.AST, s0: Int) -[DB]> Int Nev
         more_to_do = false
         elist: a.selects[s].elist
         loop i in 0..<ast.list_len(a, ob) {
-            if a.lists[ob].items[i].done -> next
+            if a.lists[ob].items[i].done -> skip
             item_e: a.lists[ob].items[i].expr
             pe: ast.skip_collate_and_likely(a, item_e)
-            if pe < 0 -> next
+            if pe < 0 -> skip
             ^i_col: -1
             if ast.expr_is_integer(a, pe) == .Val(iv) {
                 i_col = iv
@@ -1210,12 +1210,12 @@ resolve_order_group_by_nc: fn(p: ^cg.Parse, a: ^ast.AST, nc: Int, sel: Int, ob: 
     loop i in 0..<ast.list_len(a, ob) {
         pe: ast.list_expr(a, ob, i)
         pe2: ast.skip_collate_and_likely(a, pe)
-        if pe2 < 0 -> next
+        if pe2 < 0 -> skip
         if z_type != "GROUP" {
             i_col: resolve_as_name(a, a.selects[sel].elist, pe2)
             if i_col > 0 {
                 a.lists[ob].items[i].order_by_col = i_col
-                next
+                skip
             }
         }
         if ast.expr_is_integer(a, pe2) == .Val(iv) {
@@ -1224,7 +1224,7 @@ resolve_order_group_by_nc: fn(p: ^cg.Parse, a: ^ast.AST, nc: Int, sel: Int, ob: 
                 return 1
             }
             a.lists[ob].items[i].order_by_col = iv
-            next
+            skip
         }
         a.lists[ob].items[i].order_by_col = 0
         if resolve_expr_names(^p, ^a, nc, pe) != 0 -> return 1
@@ -1439,7 +1439,7 @@ resolve_expr_list_names: fn(p: ^cg.Parse, a: ^ast.AST, nc: Int, list: Int) -[DB]
     nc_clear(^p, nc, NC_AGG_FLAGS)
     loop i in 0..<ast.list_len(a, list) {
         e: ast.list_expr(a, list, i)
-        if e < 0 -> next
+        if e < 0 -> skip
         height: a.exprs[e].height
         p.f.n_height += height
         if ast.check_height(^a, p.f.n_height) != base.OK -> return ast.WRC_ABORT

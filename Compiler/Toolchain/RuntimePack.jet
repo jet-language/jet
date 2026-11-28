@@ -140,7 +140,7 @@ inventory: fn(paths: [String], where: fn(String) -> String) -> Inventory {
     ^total: crypto.new()
     ^rows: [InventoryFile]{}
     loop path in sorted {
-        if rows.len() > 0 && rows[rows.len() - 1].path == path -> next
+        if rows.len() > 0 && rows[rows.len() - 1].path == path -> skip
         bytes: files.read_bytes(where(path)?) ?? fail("cannot read `{path}`: {err}")
         total.update("{path.count_bytes()}:{path}:{bytes.len()}:".bytes())
         total.update(bytes)
@@ -199,7 +199,7 @@ elf_symbol_names: fn(b: [U8], base: Int, end: Int, what: String, names: ^[String
     loop i in 0..<shnum {
         header: base + shoff + i * shentsize
         kind: le(b, header + 4, 4)
-        if kind != 2 && kind != 11 -> next
+        if kind != 2 && kind != 11 -> skip
         table: le(b, header + 24, 8)
         table_size: le(b, header + 32, 8)
         link: le(b, header + 40, 4)
@@ -273,7 +273,7 @@ rust_symbols: fn(bytes: [U8], what: String) -> String {
     loop i in 0..<shnum {
         header: shoff + i * shentsize
         kind: le(bytes, header + 4, 4)
-        if kind != 2 && kind != 11 -> next
+        if kind != 2 && kind != 11 -> skip
         table: le(bytes, header + 24, 8)
         table_size: le(bytes, header + 32, 8)
         link: le(bytes, header + 40, 4)
@@ -463,7 +463,7 @@ parse_flags: fn(args: [String]) -> Flags {
         if pair.tail == "" -> fail(USAGE)
         if pair.head == "tree" {
             trees.push(pair.tail.copy())
-            next
+            skip
         }
         if values.get(pair.head) != None -> fail("--{pair.head} is given twice")
         values[pair.head] = pair.tail.copy()
@@ -539,7 +539,7 @@ pack_inventories: fn(root: String, flags: Flags) -> PackInventories {
     source: inventory(source_paths, in_package)?
     ^backend_paths: [String]{}
     loop tree in flags.trees {
-        if tree == RUNTIME_TREE -> next
+        if tree == RUNTIME_TREE -> skip
         directory: "{PACKAGE}/{tree}"
         loop path in tree_files(at(root, directory), fn(name: String) { name.ends_with(".jet") })? {
             backend_paths.push("{directory}/{path}")
@@ -578,14 +578,14 @@ keep_issues: fn(work: String, out: String) {
     suffixes: [String]{".issues", ".pack-issues"}
     loop suffix in suffixes {
         path: files.join(work, "jet_runtime_jet{suffix}")
-        if !files.exists(path) -> next
+        if !files.exists(path) -> skip
         files.copy(path, files.join(out, "runtime{suffix}")) ?? ()
         print_issues(path)
     }
     core_names: [String]{"issues", "skipped"}
     loop name in core_names {
         core_file: files.join(work, "jet_core.{name}")
-        if !files.exists(core_file) -> next
+        if !files.exists(core_file) -> skip
         files.copy(core_file, files.join(out, "core.{name}")) ?? ()
         if name == "issues" -> print_issues(core_file)
     }
@@ -811,7 +811,7 @@ runtime_sources: fn(listed: String) -> [String] {
     ^paths: [String]{}
     loop row in listed.split("\n") {
         trimmed: row.trim()
-        if trimmed == "" || trimmed.starts_with("#") -> next
+        if trimmed == "" || trimmed.starts_with("#") -> skip
         line: trimmed.copy()
         if paths.contains(line) -> fail("`{RUNTIME_SOURCES}` lists `{line}` twice")
         paths.push(line)
@@ -843,7 +843,7 @@ unit_body: fn(text: String, uses: ^[String]) -> String {
             kept.push("")
             if depth == 0 && line.trim_end() == "}}" {
                 block = false
-                next
+                skip
             }
             row: line.trim()
             if depth == 0 && row != "" && !row.starts_with("//") && core_import(line) {
@@ -854,24 +854,24 @@ unit_body: fn(text: String, uses: ^[String]) -> String {
                 if b == (U8{91}) -> depth += 1
                 if b == (U8{93}) -> depth -= 1
             }
-            next
+            skip
         }
         if depth > 0 {
             kept.push("")
             if line.contains("]") -> depth = 0
-            next
+            skip
         }
         if line.starts_with("use ") {
             kept.push("")
             if line.trim_end() == "use {{" {
                 block = true
-                next
+                skip
             }
             if core_import(line.removeprefix("use ")) && !uses.contains(line) {
                 uses.push(line.copy())
             }
             if line.contains("[") && !line.contains("]") -> depth = 1
-            next
+            skip
         }
         kept.push(line.copy())
     }
@@ -905,7 +905,7 @@ unit_kernel: fn(root: String, paths: [String]) -> [String] {
     ^kernel: [String]{}
     loop directory in unit_packages(root, paths) {
         manifest: files.read(at(root, "{directory}/package.jet")) ?? fail("`{directory}/package.jet` cannot be read: {err}")
-        field_value: MEMORY_KERNEL_FIELD.match(manifest) ?? next
+        field_value: MEMORY_KERNEL_FIELD.match(manifest) ?? skip
         loop found in QUOTED_PATH.matches(field_value.groups[0]) {
             entry: found.groups[0].removeprefix("./").removesuffix("/")
             kernel.push("{directory}/{entry}")
@@ -923,7 +923,7 @@ unit_manifest: fn(manifest: String, kernel: [String]) -> String {
     ^replaced: false
     loop at_value in 0..<lines.len() {
         field_value: lines[at_value].partition("memory:")
-        if field_value.sep == "" || !field_value.tail.contains(".Kernel(") -> next
+        if field_value.sep == "" || !field_value.tail.contains(".Kernel(") -> skip
         lines[at_value] = "{field_value.head}{memory}{field_value.tail.partition("])").tail}"
         replaced = true
     }
@@ -1024,7 +1024,7 @@ unit_check: fn(root: String, out: String) -> Int {
         if trimmed.len() == line.len() && line != "" -> error = line.starts_with("Error")
         if !error || !trimmed.starts_with("-->") {
             print(line)
-            next
+            skip
         }
         parts: trimmed.removeprefix("-->").trim().partition(" ").head.split(":").to_list()
         number: if parts.len() >= 3 -> Int.parse(parts[parts.len() - 2]) ?? 0 else -> 0

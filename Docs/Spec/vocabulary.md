@@ -13,7 +13,7 @@ and returns one `[T]` in iteration order.
 
 Authority: D-LOOPEVAL1 and D-COMPREHENSION1 in [syntax decisions](syntax-decisions.md).
 
-A collecting loop does not yield; use `next` to omit an item from its result.
+A collecting loop does not yield; use `skip` to omit an item from its result.
 
 ## Event
 

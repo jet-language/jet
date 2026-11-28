@@ -317,15 +317,15 @@ NATIVE_DUMP_CYCLE_ENTRY: 24
 native_dump_waits: fn(memory: NativeMemory, registry: Int) -> [Int:String] Never! {
     ^waits: [Int:String]{}
     loop task in native_registry_tasks(memory, registry) {
-        if task.control == 0 -> next
-        delivered: native_debug_read(memory, task.control + NATIVE_DUMP_WAIT_CYCLE, 8, 1) ?? next
+        if task.control == 0 -> skip
+        delivered: native_debug_read(memory, task.control + NATIVE_DUMP_WAIT_CYCLE, 8, 1) ?? skip
         record: delivered[0]
-        if record == 0 -> next
-        count: native_debug_read(memory, record + NATIVE_DUMP_CYCLE_COUNT, 8, 1) ?? next
+        if record == 0 -> skip
+        count: native_debug_read(memory, record + NATIVE_DUMP_CYCLE_COUNT, 8, 1) ?? skip
         entries: if count[0] < NATIVE_DEBUG_MOST_TASKS -> count[0] else -> NATIVE_DEBUG_MOST_TASKS
         loop at in 0..<entries {
             entry: native_debug_read(memory, record + NATIVE_DUMP_CYCLE_ENTRIES + at * NATIVE_DUMP_CYCLE_ENTRY, 8, 2) ?? break
-            if entry[0] != task.control -> next
+            if entry[0] != task.control -> skip
             line: native_debug_text(entry[1], memory) ?? break
             if line.contains("  ") -> waits[task.id] = line.after("  ")
             break
@@ -406,11 +406,11 @@ native_dump_loaded: fn(blocks: ^[NativeBlock], elf: [U8], from: Int, bias: Int) 
     loop index in 0..<count {
         at: table + index * entry
         if table < 0 || at + 56 > length -> break
-        if native_number(elf, at, 4, X64DebugEncoding.Unsigned) != 1 -> next
+        if native_number(elf, at, 4, X64DebugEncoding.Unsigned) != 1 -> skip
         offset: native_dump_word(elf, at + 8)
         address: native_dump_word(elf, at + 16)
         size: native_dump_word(elf, at + 32)
-        if offset < 0 || size <= 0 || offset + size > length -> next
+        if offset < 0 || size <= 0 || offset + size > length -> skip
         blocks.push(NativeBlock{address: address + bias, bytes: [U8]{}, from: from + offset, size: size})
     }
 }
@@ -420,7 +420,7 @@ native_dump_loaded: fn(blocks: ^[NativeBlock], elf: [U8], from: Int, bias: Int) 
 native_dump_jet_frame: fn(frames: [NativeFrame], jet: Int) -> Int? Never! {
     ^seen: 0
     loop (index, frame) in frames {
-        if !native_debug_jet_frame(frame) -> next
+        if !native_debug_jet_frame(frame) -> skip
         if seen == jet -> return Val(index)
         seen += 1
     }
@@ -544,7 +544,7 @@ native_dump_where: fn(image: NativeImage, ring: [U8], at: Int, pc: Int, first: I
     }
     loop index in first..<words {
         site: native_dump_word(ring, at + 8 * index)
-        if site <= 0 -> next
+        if site <= 0 -> skip
         ^frame: native_frame_at(image, site - 1)
         if native_call_row(image, site - 1) == .Val(call) -> frame.line = call.line
         if native_debug_jet_frame(frame) -> return "  at {frame.function} {frame.file}:{frame.line}"
@@ -590,7 +590,7 @@ native_dump_sources: fn(path: String, image: NativeImage) -[FS.Read]> NativeDump
     ^text: ""
     ^changed: [String]{}
     loop name in names {
-        built: image.sources.get(name) ?? next
+        built: image.sources.get(name) ?? skip
         line: "Source: {name}, sha256 {native_dump_hex.encode(built)}"
         if native_dump_files.read_bytes(native_dump_source(path, "{name}")) == {
             .Ok(bytes) -> {

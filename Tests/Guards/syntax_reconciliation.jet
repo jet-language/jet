@@ -25,7 +25,7 @@ s2_syntax_paths: fn(root: String) -> [String] {
             if name == candidate -> omit = true
         }
         if entry.is_dir && (omit || name.starts_with("target-") || name.starts_with("build-") || name.starts_with("result-")) {
-            next
+            skip
         }
         children: s2_syntax_paths(entry.path)
         loop child in children -> out.push(child)
@@ -56,11 +56,11 @@ s2_syntax_forbidden: fn(line: String, needle: String) -> Bool {
         index: s2_syntax_parse.find_from(line, needle, offset)
         if index < 0 -> return false
         offset = index + width
-        if index > 0 && s2_syntax_ident_byte(Int{raw[index - 1]}) -> next
+        if index > 0 && s2_syntax_ident_byte(Int{raw[index - 1]}) -> skip
         if offset < raw.len() {
             after: Int{raw[offset]}
-            if s2_syntax_ident_byte(last) && (s2_syntax_ident_byte(after) || after == 45) -> next
-            if marker && after == 46 -> next
+            if s2_syntax_ident_byte(last) && (s2_syntax_ident_byte(after) || after == 45) -> skip
+            if marker && after == 46 -> skip
         }
         return true
     }
@@ -115,16 +115,16 @@ s2_syntax_ui_subject_lines: fn(path: String) -> [Int] {
     loop line in snapshot.lines() {
         if line.starts_with("Error: ") {
             error = true
-            next
+            skip
         }
         if line.starts_with("Warning: ") || line.starts_with("Stop: ") || line.starts_with("Lint: ") {
             error = false
-            next
+            skip
         }
         at: s2_syntax_parse.find_from(line, marker, 0)
-        if !error || at < 0 -> next
+        if !error || at < 0 -> skip
         rest: policy_slice_bytes(line, at + marker.bytes().len(), line.bytes().len())
-        number: Int.parse(rest.split(":").to_list()[0]) ?? next
+        number: Int.parse(rest.split(":").to_list()[0]) ?? skip
         lines.push(number)
     }
     lines
@@ -151,18 +151,18 @@ s2_syntax_live_surface_has_no_retired_spellings: fn() {
     ^failures: [String]{}
     loop root in roots {
         loop path in s2_syntax_paths(root) {
-            if path.ends_with(".rs") || s2_syntax_skip(path) || s2_syntax_data_file(path) -> next
+            if path.ends_with(".rs") || s2_syntax_skip(path) || s2_syntax_data_file(path) -> skip
             if !s2_syntax_curated(path) && (!s2_syntax_scanned_text(path) || s6_ratchet_history(path)) {
-                next
+                skip
             }
-            source: s2_syntax_files_api.read(path) ?? next
+            source: s2_syntax_files_api.read(path) ?? skip
             subjects: s2_syntax_ui_subject_lines(path)
             loop (index, line) in source.lines() {
                 if subjects.contains(index + 1) || s2_syntax_ui_excerpt(path, line) || line.contains("_RETIRED") {
-                    next
+                    skip
                 }
                 loop needle in forbidden {
-                    if needle == "pure fn" && !path.starts_with("Docs") -> next
+                    if needle == "pure fn" && !path.starts_with("Docs") -> skip
                     if s2_syntax_forbidden(line, needle) {
                         failures.push("{path}:{index + 1} contains retired {needle}")
                     }
@@ -228,8 +228,8 @@ s2_syntax_old_binding_migration_paths_stay_removed: fn() {
     ^failures: [String]{}
     loop root in roots {
         loop path in s2_syntax_paths(root) {
-            if path.ends_with(".rs") || s2_syntax_skip(path) -> next
-            source: s2_syntax_files_api.read(path) ?? next
+            if path.ends_with(".rs") || s2_syntax_skip(path) -> skip
+            source: s2_syntax_files_api.read(path) ?? skip
             loop (index, line) in source.lines() {
                 loop code in codes {
                     if line.contains(code) {
@@ -262,8 +262,8 @@ s2_syntax_foreign_word_facts_have_one_table: fn() {
     ^failures: [String]{}
     loop root in roots {
         loop path in s2_syntax_paths(root) {
-            if !path.ends_with(".jet") || s2_syntax_skip(path) -> next
-            source: s2_syntax_files_api.read(path) ?? next
+            if !path.ends_with(".jet") || s2_syntax_skip(path) -> skip
+            source: s2_syntax_files_api.read(path) ?? skip
             loop (index, line) in source.lines() {
                 trimmed: s2_syntax_trim_start(line)
                 if trimmed.starts_with("FOREIGN_") && trimmed.contains(": \"") {
@@ -299,9 +299,9 @@ s2_syntax_ratified_unshipped_spellings_are_listed_and_triaged: fn() {
     ^expected: [String:Int]{"S74": 1, "D-ONCE-UITREE1": 1}
     loop line in reference.lines() {
         suffix: s2_syntax_parse.split_once(line, "# RATIFIED, NOT YET IMPLEMENTED (")
-        if !suffix.found -> next
+        if !suffix.found -> skip
         ids: s2_syntax_parse.split_once(suffix.tail, ")")
-        if !ids.found -> next
+        if !ids.found -> skip
         loop raw in ids.head.split("/") {
             // map[key] = v with a trimmed view key ICEs; owned key here.
             id: raw.trim().copy()
@@ -341,9 +341,9 @@ s2_syntax_syntax_status_matrix_covers_unbuilt_notes: fn() {
     lines: spec.lines()
     loop (index, line) in lines {
         lower: s2_syntax_parse.lower(line)
-        if !lower.contains("unbuilt") && !lower.contains("not yet implemented") -> next
-        if index < 20 || lower.contains("have/have-not ledger") -> next
-        if !lower.contains("ratified") && !lower.contains("not yet implemented") -> next
+        if !lower.contains("unbuilt") && !lower.contains("not yet implemented") -> skip
+        if index < 20 || lower.contains("have/have-not ledger") -> skip
+        if !lower.contains("ratified") && !lower.contains("not yet implemented") -> skip
         ^start: index
         loop start > 0 {
             if lines[start - 1].trim().is_empty() -> break
@@ -409,9 +409,9 @@ s2_syntax_rewrite_rows: fn(path: String, head: String) -> [String] {
     loop line in source.lines() {
         if line.starts_with(head) {
             inside = true
-            next
+            skip
         }
-        if !inside -> next
+        if !inside -> skip
         if line.trim() == "}}" -> break
         if line.contains("name: \"") && line.contains("toolchain: \"") {
             parts: line.split("\"").to_list()
@@ -492,9 +492,9 @@ s2_syntax_artifact_extensions_are_one_closed_kind_specific_family: fn() {
         loop path in s2_syntax_paths(root) {
             // Dated evidence keeps its words as recorded (retirement_ratchet.jet).
             if path.ends_with(".rs") || path.ends_with("Tests/Guards/syntax_reconciliation.jet") || guards_dated_evidence(path) {
-                next
+                skip
             }
-            source: s2_syntax_files_api.read(path) ?? next
+            source: s2_syntax_files_api.read(path) ?? skip
             loop (index, line) in source.lines() {
                 loop suffix in retired {
                     if line.contains(suffix) && !line.contains("jet.jproof") {

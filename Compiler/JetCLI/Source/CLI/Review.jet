@@ -285,16 +285,16 @@ jet_cli_review_positional: fn(argv: [String]) -> [String] Never! {
     ^values: [String]{}
     ^skip: false
     loop (index, word) in argv {
-        if index == 0 -> next
+        if index == 0 -> skip
         if skip {
             skip = false
-            next
+            skip
         }
         if word == "--base-receipt" || word == "--receipt" || word == "--head-receipt" || word == "--after-receipt" || word == "--annotations" {
             skip = true
-            next
+            skip
         }
-        if word.starts_with("-") -> next
+        if word.starts_with("-") -> skip
         values.push(word.copy())
     }
     values
@@ -364,7 +364,7 @@ jet_cli_review_side: fn(path: String, result: JetDriverCompileResult) -> JetCLIR
     inputs.sort_by(fn(left: JetCLIReviewInput, right: JetCLIReviewInput) { left.path <=> right.path })
     ^unique: [JetCLIReviewInput]{}
     loop input in inputs.move() {
-        if unique.len() > 0 && unique[unique.len() - 1].path == input.path -> next
+        if unique.len() > 0 && unique[unique.len() - 1].path == input.path -> skip
         unique.push(input)
     }
     entry: jet_cli_sem_normalize(path)
@@ -431,22 +431,22 @@ jet_cli_review_pair: fn(before: [SemDefinitionFact], after: [SemDefinitionFact],
     ^old_seen: [String:Int]{}
     ^new_seen: [String:Int]{}
     loop (index, fact) in before {
-        if matched_before.has_key(index) -> next
+        if matched_before.has_key(index) -> skip
         key: jet_cli_review_fact_key(fact, stage)
         if old_seen.has_key(key) -> old_seen[key.move()] = -1 else -> old_seen[key.move()] = index
     }
     loop (index, fact) in after {
-        if matched_after.has_key(index) -> next
+        if matched_after.has_key(index) -> skip
         key: jet_cli_review_fact_key(fact, stage)
         if new_seen.has_key(key) -> new_seen[key.move()] = -1 else -> new_seen[key.move()] = index
     }
     ^keys: old_seen.keys().to_list()
     keys.sort()
     loop key in keys {
-        old_index: old_seen.get(key) ?? next
-        new_index: new_seen.get(key) ?? next
-        if old_index < 0 || new_index < 0 -> next
-        if before[old_index].name != after[new_index].name -> next
+        old_index: old_seen.get(key) ?? skip
+        new_index: new_seen.get(key) ?? skip
+        if old_index < 0 || new_index < 0 -> skip
+        if before[old_index].name != after[new_index].name -> skip
         matched_before[old_index] = true
         matched_after[new_index] = true
         pairs.push(JetCLIReviewPair{before_index: old_index, after_index: new_index})
@@ -540,12 +540,12 @@ jet_cli_review_checked_ops: fn(before: SemIndex, after: SemIndex) -> [JetCLIRevi
     old_counts: jet_cli_review_key_counts(old_defs)
     new_counts: jet_cli_review_key_counts(new_defs)
     loop (index, fact) in old_defs {
-        if matched_before.has_key(index) -> next
+        if matched_before.has_key(index) -> skip
         identity: jet_cli_review_identity(before.derivations, fact)
         operations.push(JetCLIReviewOp{kind: "removed", stable_id: fact.stable_id.copy(), identity: identity.copy(), before: Val(identity.copy()), after: None, before_identity: Val(identity.move()), after_identity: None, alignment: jet_cli_review_unmatched_alignment(fact, old_counts, new_counts, true), source_operation: None})
     }
     loop (index, fact) in new_defs {
-        if matched_after.has_key(index) -> next
+        if matched_after.has_key(index) -> skip
         identity: jet_cli_review_identity(after.derivations, fact)
         operations.push(JetCLIReviewOp{kind: "added", stable_id: fact.stable_id.copy(), identity: identity.copy(), before: None, after: Val(identity.copy()), before_identity: None, after_identity: Val(identity.move()), alignment: jet_cli_review_unmatched_alignment(fact, old_counts, new_counts, false), source_operation: None})
     }
@@ -574,7 +574,7 @@ jet_cli_review_effect_ops: fn(operations: ^[JetCLIReviewOp], before: [SemEffect]
         if new_by_function.get(function) == .Val(index) {
             new_shape = Val(jet_cli_review_effect_shape(after[index]))
         }
-        if old_shape == new_shape -> next
+        if old_shape == new_shape -> skip
         operations.push(JetCLIReviewOp{kind: "effect_changed", stable_id: "effect:{function}", identity: function.copy(), before: old_shape.move(), after: new_shape.move(), before_identity: Val(function.copy()), after_identity: Val(function.move()), alignment: "matched", source_operation: None})
     }
 }
@@ -594,7 +594,7 @@ jet_cli_review_set_owned: fn(values: ^^[String]) -> [String] Never! {
     sorted.sort()
     ^unique: [String]{}
     loop value in sorted.move() {
-        if unique.len() > 0 && unique[unique.len() - 1] == value -> next
+        if unique.len() > 0 && unique[unique.len() - 1] == value -> skip
         unique.push(value)
     }
     unique
@@ -605,7 +605,7 @@ jet_cli_review_set: fn(values: [String]) -> [String] Never! {
     sorted.sort()
     ^unique: [String]{}
     loop value in sorted.move() {
-        if unique.len() > 0 && unique[unique.len() - 1] == value -> next
+        if unique.len() > 0 && unique[unique.len() - 1] == value -> skip
         unique.push(value)
     }
     unique
@@ -660,17 +660,17 @@ jet_cli_review_candidates: fn(facts: [SemDefinitionFact], receipt: JetCLISemOp, 
         if receipt.targets.len() > 0 {
             anchor: receipt.targets[0]
             identity: if before_side -> anchor.before else -> anchor.after
-            if anchor.kind != "" && anchor.kind != fact.kind -> next
+            if anchor.kind != "" && anchor.kind != fact.kind -> skip
             if {
                 identity == "" -> {
-                    if anchor.stable_id != "" && anchor.stable_id != fact.stable_id -> next
-                    if anchor.module_path != "" && anchor.module_path != fact.module_path -> next
+                    if anchor.stable_id != "" && anchor.stable_id != fact.stable_id -> skip
+                    if anchor.module_path != "" && anchor.module_path != fact.module_path -> skip
                 }
-                !jet_cli_review_identity_matches(fact, identity) -> { next }
+                !jet_cli_review_identity_matches(fact, identity) -> { skip }
             }
         }
         if requested == .Val(name) {
-            if !jet_cli_review_identity_matches(fact, name) -> next
+            if !jet_cli_review_identity_matches(fact, name) -> skip
         }
         candidates.push(index)
     }
@@ -692,7 +692,7 @@ jet_cli_review_meaning: fn(before: SemIndex, after: SemIndex, receipts: [JetCLIS
     ^removed_ids: [String:Bool]{}
     ^recorded: [String:Bool]{}
     loop receipt in receipts {
-        if receipt.kind != "rename" && receipt.kind != "move" && receipt.kind != "moved" -> next
+        if receipt.kind != "rename" && receipt.kind != "move" && receipt.kind != "moved" -> skip
         is_move: receipt.kind == "move" || receipt.kind == "moved"
         before_name: if receipt.targets.len() > 0 -> Val(receipt.targets[0].before.copy()) else -> receipt.from.copy()
         after_name: if receipt.targets.len() > 0 -> Val(receipt.targets[0].after.copy()) else -> receipt.to.copy()
@@ -748,14 +748,14 @@ jet_cli_review_meaning: fn(before: SemIndex, after: SemIndex, receipts: [JetCLIS
             source_operation: Val(source.copy()),
         }
         key: jet_cli_review_op_key(operation)
-        if recorded.has_key(key) -> next
+        if recorded.has_key(key) -> skip
         recorded[key.move()] = true
         operations.push(operation.move())
     }
     ^filtered: [JetCLIReviewOp]{}
     loop operation in operations.move() {
         if (operation.kind == "added" || operation.kind == "removed") && removed_ids.has_key(operation.stable_id) {
-            next
+            skip
         }
         filtered.push(operation)
     }
@@ -778,7 +778,7 @@ jet_cli_review_effect_list: fn(list: String) -> [String] Never! {
     ^names: [String]{}
     loop raw in list.split(",") {
         name: raw.trim()
-        if name == "" || name == "none" -> next
+        if name == "" || name == "none" -> skip
         names.push(name.copy())
     }
     names
@@ -803,13 +803,13 @@ jet_cli_review_authority: fn(ledger: GateLedger, index: SemIndex) -> [JetCLIRevi
                     loop name in jet_cli_review_effect_list(pair.after) {
                         facts[slot].granted.push(name)
                     }
-                    next
+                    skip
                 }
                 if pair.before == "denied effects" {
                     loop name in jet_cli_review_effect_list(pair.after) {
                         facts[slot].denied.push(name)
                     }
-                    next
+                    skip
                 }
                 if pair.before == "authority" {
                     if pair.after.starts_with(entry.source) {
@@ -817,7 +817,7 @@ jet_cli_review_authority: fn(ledger: GateLedger, index: SemIndex) -> [JetCLIRevi
                     } else {
                         facts[slot].terms.push("authority: {pair.after}")
                     }
-                    next
+                    skip
                 }
             }
             facts[slot].terms.push(clause)
@@ -901,7 +901,7 @@ jet_cli_review_authority_diff: fn(before: [JetCLIReviewFact], after: [JetCLIRevi
             old_index == .Val(oi) -> jet_cli_review_authority_entry(key.move(), before[oi], empty, true, false)
             new_index == .Val(ni) -> jet_cli_review_authority_entry(key.move(), empty, after[ni], false, true)
             else -> None
-        }) ?? next
+        }) ?? skip
         changes.push(entry.move())
     }
     changes
@@ -952,7 +952,7 @@ jet_cli_review_strings: fn(object: Dyn, field: String) -> [String] JetCLIReadErr
     loop item in items {
         if item == .Text(text) {
             texts.push(text.copy())
-            next
+            skip
         }
         return Err(jet_cli_read_error("{field} has a non-text item"))
     }
@@ -1138,7 +1138,7 @@ jet_cli_review_first_field: fn(value: Dyn, names: [String]) -> Dyn? Never! {
 
 jet_cli_review_first_nonempty_text: fn(holder: Dyn, names: [String]) -> String? Never! {
     loop name in names {
-        text: jet_cli_review_text_field(holder, name) ?? next
+        text: jet_cli_review_text_field(holder, name) ?? skip
         if text != "" -> return Val(text.move())
     }
     None
@@ -1268,7 +1268,7 @@ jet_cli_review_mismatches: fn(before: JetCLIReviewObservation, after: JetCLIRevi
                     else -> new.target
                 }
                 if old_value != new_value -> mismatches.push("{name} identity differs")
-                next
+                skip
             }
         }
         mismatches.push("{name} identity is missing")
@@ -1428,7 +1428,7 @@ jet_cli_review_receipt_diff: fn(before: JetCLIReviewReceipt, after: JetCLIReview
             change: JetCLIReviewChange{status: status.move(), key: key.move(), before: old_claim.move(), after: new_claim.move()}
             diff.changed_contracts.push(change.copy())
             diff.changes.push(change.move())
-            next
+            skip
         }
         diff.retained += 1
         if old_index == .Val(old_i) {
@@ -1521,8 +1521,8 @@ jet_cli_failure_functions: fn(interner: Interner, modules: [JetDriverDocModule],
     loop doc_module in modules {
         alias: aliases.get(doc_module.module_identity) ?? ""
         loop function in doc_module.functions {
-            if function.synthetic -> next
-            key: semindex_function_key(function.key, aliases) ?? next
+            if function.synthetic -> skip
+            key: semindex_function_key(function.key, aliases) ?? skip
             can_fail: jet_cli_failure_carrier_fails(function.failure_carrier)
             ^points: [JetCLIFailurePoint]{}
             jet_cli_failure_points(interner, doc_module, function, aliases, infallible, ^points)
@@ -1544,17 +1544,17 @@ jet_cli_failure_name: fn(alias: String, local: String) -> String Never! {
 jet_cli_failure_points: fn(interner: Interner, doc_module: JetDriverDocModule, function: FnBody, aliases: [String:String], infallible: [String:Bool], points: ^[JetCLIFailurePoint]) Never! {
     tree: function.tree
     loop node in tree.nodes {
-        call: jet_cli_failure_site_call(interner, tree, node) ?? next
+        call: jet_cli_failure_site_call(interner, tree, node) ?? skip
         span: body_node(tree, call).span
-        callee: jet_cli_failure_callee(doc_module, function.key, span, aliases, infallible) ?? next
+        callee: jet_cli_failure_callee(doc_module, function.key, span, aliases, infallible) ?? skip
         points.push(JetCLIFailurePoint{callee: callee, site: "{doc_module.path}:{diagnostic_line_at(doc_module.source, span.start)}", offset: span.start})
     }
     loop stmt in tree.stmts {
         if stmt == .ForIn(_, _, _, source, _, _, method_kind, _, _, _, _, loop_span) {
             if method_kind == .Val(method) {
                 if method == .Iterable(_, _, _, next_symbol, _, failure) {
-                    if failure == .Never -> next
-                    callee: jet_cli_failure_target_name(next_symbol, aliases, infallible) ?? next
+                    if failure == .Never -> skip
+                    callee: jet_cli_failure_target_name(next_symbol, aliases, infallible) ?? skip
                     use_span: if loop_span.start == 0 && loop_span.end == 0 -> body_node(tree, source).span else -> loop_span
                     points.push(JetCLIFailurePoint{callee: callee, site: "{doc_module.path}:{diagnostic_line_at(doc_module.source, use_span.start)}", offset: use_span.start})
                 }
@@ -1600,11 +1600,11 @@ jet_cli_failure_callee: fn(doc_module: JetDriverDocModule, caller: String, span:
     ^best: -1
     loop (index, fact) in doc_module.call_facts {
         if (fact.caller_key != caller && !fact.caller_key.starts_with("lambda@")) || fact.span.start < span.start || fact.span.end > span.end {
-            next
+            skip
         }
         if best >= 0 {
             held: doc_module.call_facts[best].span
-            if fact.span.end - fact.span.start <= held.end - held.start -> next
+            if fact.span.end - fact.span.start <= held.end - held.start -> skip
         }
         best = index
     }
@@ -1634,15 +1634,15 @@ jet_cli_failure_changes: fn(before: [JetCLIFailureFunction], after: [JetCLIFailu
             if row.can_fail || row.points.len() > 0 {
                 changes.push(JetCLIFailureChange{function: row.function, before: None, after: Val(row.can_fail), points: jet_cli_failure_point_changes([JetCLIFailurePoint]{}, row.points)})
             }
-            next
+            skip
         }
         old: before[old_index]
         points: jet_cli_failure_point_changes(old.points, row.points)
-        if old.can_fail == row.can_fail && !jet_cli_failure_points_differ(points) -> next
+        if old.can_fail == row.can_fail && !jet_cli_failure_points_differ(points) -> skip
         changes.push(JetCLIFailureChange{function: row.function, before: Val(old.can_fail), after: Val(row.can_fail), points: points})
     }
     loop row in before {
-        if new_rows.has_key(row.function) || (!row.can_fail && row.points.len() == 0) -> next
+        if new_rows.has_key(row.function) || (!row.can_fail && row.points.len() == 0) -> skip
         changes.push(JetCLIFailureChange{function: row.function, before: Val(row.can_fail), after: None, points: jet_cli_failure_point_changes(row.points, [JetCLIFailurePoint]{})})
     }
     changes.sort_by(fn(left: JetCLIFailureChange, right: JetCLIFailureChange) { left.function <=> right.function })
@@ -1658,7 +1658,7 @@ jet_cli_failure_point_changes: fn(before: [JetCLIFailurePoint], after: [JetCLIFa
     loop point in after {
         ^status: "new"
         loop (index, old) in before {
-            if paired[index] || old.callee != point.callee -> next
+            if paired[index] || old.callee != point.callee -> skip
             paired[index] = true
             status = "kept"
             break
@@ -1775,7 +1775,7 @@ jet_cli_review_failure_annotations: fn(head_failures: [JetCLIFailureFunction], c
         changed_functions[change.function] = true
         kind: jet_cli_failure_kind(change)
         loop point in change.points {
-            if point.status == "gone" -> next
+            if point.status == "gone" -> skip
             if point.status == "new" {
                 message: if kind == "newly_fallible" -> "{change.function} newly can fail: new failure point calling {point.callee}" else if kind == "added" && change.after == Val(true) -> "{change.function} (added) can fail: new failure point calling {point.callee}" else -> "{change.function}: new failure point calling {point.callee}"
                 out = "{out}{jet_cli_review_failure_annotation_line("warning", "Jet new failure point", point.site, message)}"
@@ -1786,7 +1786,7 @@ jet_cli_review_failure_annotations: fn(head_failures: [JetCLIFailureFunction], c
         }
     }
     loop row in head_failures {
-        if changed_functions.has_key(row.function) -> next
+        if changed_functions.has_key(row.function) -> skip
         loop point in row.points {
             message: "{row.function}: failure point calling {point.callee}"
             out = "{out}{jet_cli_review_failure_annotation_line("notice", "Jet failure point", point.site, message)}"
@@ -2178,7 +2178,7 @@ jet_cli_review_occurrences: fn(side: JetCLIReviewDiagnosticSide) -> [JetCLIRevie
 jet_cli_review_identity_map: fn(occurrences: [JetCLIReviewOccurrence]) -> [String:[Int]] Never! {
     ^map: [String:[Int]]{}
     loop (index, occurrence) in occurrences {
-        identity: occurrence.identity ?? next
+        identity: occurrence.identity ?? skip
         ^indices: map.get(identity) ?? [Int]{}
         indices.push(index)
         map[identity] = indices.move()
@@ -2199,7 +2199,7 @@ jet_cli_review_unmatched: fn(at: Int, occurrence: JetCLIReviewOccurrence, side_c
     ^same_scope: false
     ^same_code: false
     loop candidate in other {
-        if candidate.code != occurrence.code -> next
+        if candidate.code != occurrence.code -> skip
         same_code = true
         if candidate.scope == occurrence.scope -> same_scope = true
     }
@@ -2283,11 +2283,11 @@ jet_cli_review_diagnostic_compare: fn(base: JetCLIReviewDiagnosticSide, head: Je
         }
     }
     loop at in 0..<base_occurrences.len() {
-        if base_seen.has_key(at) -> next
+        if base_seen.has_key(at) -> skip
         diff.unknown.push(JetCLIReviewRelation{status: "unknown", reason: "diagnostic occurrence identity is unavailable", base: Val(at), head: None})
     }
     loop at in 0..<head_occurrences.len() {
-        if head_seen.has_key(at) -> next
+        if head_seen.has_key(at) -> skip
         diff.unknown.push(JetCLIReviewRelation{status: "unknown", reason: "diagnostic occurrence identity is unavailable", base: None, head: Val(at)})
     }
     diff

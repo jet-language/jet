@@ -181,7 +181,7 @@ sema_coverage_keys: fn(subject_ty: Type, shapes: [TPatternShape], check: SemaBod
     }
     ^key_set: sema_coverage_key_set(keys)
     loop key in partial_keys {
-        if sema_coverage_leaf_covered(key_set, key) -> next
+        if sema_coverage_leaf_covered(key_set, key) -> skip
         group: groups.get(key) ?? [{field: Int, inner: TPatternShape}]{}
         ^fields: [Int]{}
         loop entry in group {
@@ -244,7 +244,7 @@ sema_coverage_table: fn(conditions: [TExpr]) -> SemaCoverageTable? {
     ^shapes: [TPatternShape]{}
     loop condition in conditions {
         if sema_coverage_guard_subject_span(condition) == .Val(tested_span) {
-            if tested_span == subject.span -> next
+            if tested_span == subject.span -> skip
             return None
         }
         if condition.kind == {
@@ -418,7 +418,7 @@ sema_coverage_nested_witnesses: fn(subject_ty: Type, missing: ^^[String], shapes
         cases: if key == "" -> [String]{} else -> sema_coverage_nested_cases(subject_ty, key, shapes, check)
         if cases.len() == 0 {
             named.push(entry)
-            next
+            skip
         }
         loop case in cases -> named.push("{key}({case})")
     }
@@ -588,7 +588,7 @@ sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span,
         // A nested witness (`Err(.High)`) is already a whole pattern.
         if name.contains("(") && !name.ends_with("(...)") {
             patterns.push(".{name}")
-            next
+            skip
         }
         pattern: sema_coverage_case_pattern(subject_ty, name, check) ?? {
             check.diagnostics.push(diagnostic)
@@ -1097,7 +1097,7 @@ sema_coverage_shown_cases: fn(subject_ty: Type, missing: [String]) -> String Nev
 // an identifier (`[Int]` is `M__Int_`), which no arm writes.
 sema_coverage_spelled_member: fn(members: [Type], name: String) -> Type? {
     loop member in members {
-        if sema_pattern_union_tag(members, member) != name -> next
+        if sema_pattern_union_tag(members, member) != name -> skip
         plain: sema_pattern_unwrap_tags(member)
         if plain == .Case(_, _) -> return None
         if type_name(type_unqualified_nominals(plain)) == name -> return None
@@ -1296,7 +1296,7 @@ sema_pattern_matrix_default: fn(rows: [SemaPatternCoverageRow]) -> [SemaPatternC
 
 sema_pattern_matrix_list_rows: fn(rows: [SemaPatternCoverageRow], length: Int, long: Bool) -> [SemaPatternCoverageRow] Never! {
     specialized: loop row in rows -> {
-        if row.cells.len() == 0 -> next
+        if row.cells.len() == 0 -> skip
         ^cells: [SemaPatternCoverageCell]{}
         first: row.cells[0]
         if first == {
@@ -1305,14 +1305,14 @@ sema_pattern_matrix_list_rows: fn(rows: [SemaPatternCoverageRow], length: Int, l
             }
             .Shape(shape) -> {
                 if shape == .List(items, rest, _) {
-                    if rest == None && (long || items.len() != length) -> next
-                    if items.len() > length -> next
+                    if rest == None && (long || items.len() != length) -> skip
+                    if items.len() > length -> skip
                     loop index in 0..<length {
                         cells.push(if index < items.len() -> sema_pattern_matrix_slot(items[index]) else -> SemaPatternCoverageCell.Any)
                     }
-                } else { next }
+                } else { skip }
             }
-            .Refutable -> next
+            .Refutable -> skip
         }
         sema_pattern_matrix_append_tail(cells, row)
     }
@@ -1388,14 +1388,14 @@ sema_pattern_matrix_head: fn(shape: TPatternShape) -> String? Never! {
 
 sema_pattern_matrix_constructor_rows: fn(rows: [SemaPatternCoverageRow], constructor: SemaPatternCoverageConstructor) -> [SemaPatternCoverageRow] Never! {
     specialized: loop row in rows -> {
-        if row.cells.len() == 0 -> next
+        if row.cells.len() == 0 -> skip
         ^cells: (loop _ in constructor.payload -> SemaPatternCoverageCell.Any)
         if row.cells[0] == {
             .Any -> {}
-            .Refutable -> { next }
+            .Refutable -> { skip }
             .Shape(shape) -> {
-                head: sema_pattern_matrix_head(shape) ?? next
-                if head != constructor.name && !constructor.name.starts_with("{head}.") -> next
+                head: sema_pattern_matrix_head(shape) ?? skip
+                if head != constructor.name && !constructor.name.starts_with("{head}.") -> skip
                 if head == constructor.name {
                     if shape == {
                         .Variant(_, slots, _, _) -> {
@@ -1464,7 +1464,7 @@ sema_pattern_matrix_complete: fn(written_rows: [SemaPatternCoverageRow], types: 
                 field_types.push(sema_inference_substitute_type(field.ty, generic_names, args))
             }
             specialized: loop row in rows -> {
-                if row.cells.len() == 0 -> next
+                if row.cells.len() == 0 -> skip
                 ^cells: (loop _ in field_types -> SemaPatternCoverageCell.Any)
                 if row.cells[0] == .Shape(shape) && shape == .Struct(written, _) {
                     loop (index, declared) in nominal.fields {
@@ -1484,7 +1484,7 @@ sema_pattern_matrix_complete: fn(written_rows: [SemaPatternCoverageRow], types: 
                             }
                         }
                     }
-                } else if row.cells[0] != SemaPatternCoverageCell.Any { next }
+                } else if row.cells[0] != SemaPatternCoverageCell.Any { skip }
                 sema_pattern_matrix_append_tail(cells, row)
             }
             loop rest_ty in tail -> field_types.push(rest_ty)
@@ -1525,7 +1525,7 @@ sema_coverage_matrix_witnesses: fn(subject_ty: Type, missing: ^[String], rows: [
     constructors: sema_pattern_matrix_constructors(subject_ty, check)
     loop index in 0..<missing.len() {
         loop constructor in constructors {
-            if constructor.name != missing[index] || constructor.payload.len() == 0 -> next
+            if constructor.name != missing[index] || constructor.payload.len() == 0 -> skip
             if sema_pattern_matrix_witness(sema_pattern_matrix_constructor_rows(expanded, constructor), constructor.payload, check) == .Val(found) {
                 missing[index] = sema_pattern_matrix_witness_case(constructor.name, found).removeprefix(".")
             }
@@ -1549,7 +1549,7 @@ sema_pattern_matrix_witness: fn(written_rows: [SemaPatternCoverageRow], types: [
     loop constructor in sema_pattern_matrix_constructors(ty, check) {
         ^payload: constructor.payload
         loop rest_ty in tail -> payload.push(rest_ty)
-        found: sema_pattern_matrix_witness(sema_pattern_matrix_constructor_rows(rows, constructor), payload, check) ?? next
+        found: sema_pattern_matrix_witness(sema_pattern_matrix_constructor_rows(rows, constructor), payload, check) ?? skip
         arity: constructor.payload.len()
         ^cells: [String]{sema_pattern_matrix_witness_case(constructor.name, found.slice(0, arity))}
         loop rest in found.slice(arity, found.len()) -> cells.push(rest)

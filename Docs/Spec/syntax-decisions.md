@@ -76,7 +76,7 @@ Do not hand-edit these rows. Add or change a spelling in Spellings.jet, then rer
 | `!` | error-contract mark after its error type (`E!`, `(A \| B)!`); deny-only root in an effect row; touching a value, the Fallible propagation of a `T E!` failure (`call()!`), and `!(text)` propagates it with one context frame |
 | `?` | optional type mark after its type (`T?`); touching an optional call in a function that returns `T?`, the Optional early return of `None` (`find(id)?`) |
 | `??` | fallback |
-| `!!` | error recovery of a `T E!` value: `!! value`, `!! { … err … }` with the failure bound as `err`, `!! next`, `!! break` or `!! return`; a plain optional takes `??` (E0403) |
+| `!!` | error recovery of a `T E!` value: `!! value`, `!! { … err … }` with the failure bound as `err`, `!! skip`, `!! break` or `!! return`; a plain optional takes `??` (E0403) |
 | `\|>` | pipe step: the expression after it runs on the value from the line above, which it reads as `<>`; a first step on a named changeable head may edit it in place as `^<>`, while a computed head or later step is a hidden read-only binding |
 | `<>` | the value of the nearest enclosing `\|>` step, legal only inside a step, which must read it at least once (`^<>` edits a named head in place in the first step); in an `if` table header, the hole each arm's candidate fills |
 | `x.move()` | an early take: a compiler-owned method that moves a named place or one of its fields out before its last use; a call into a `^^` parameter accepts either the plain name or `^^name`, while fields use `owner.field.move()` |

@@ -600,12 +600,12 @@ jet_cli_replay_encode: fn(run: JetCLIReplayRun, reads: [JetCLIReplayRead], salt:
             )
             kinds.push(JET_CLI_REPLAY_KIND_RAND)
             rand_calls += 1
-            next
+            skip
         }
         if read.kind == JET_CLI_REPLAY_JOURNAL_NET {
             jet_cli_replay_net_frames(^payloads, ^kinds, read, net_calls, salt_bytes)
             net_calls += 1
-            next
+            skip
         }
         // Each read is its own stream, named by its IORead frame's sequence.
         stream: jet_cli_replay_integer_field("stream_id", payloads.len())
@@ -642,7 +642,7 @@ jet_cli_replay_encode: fn(run: JetCLIReplayRun, reads: [JetCLIReplayRead], salt:
                 kinds.push(JET_CLI_REPLAY_KIND_IO_CHUNK)
                 chunk += 1
             }
-            next
+            skip
         }
         outcome: if read.kind == JET_CLI_REPLAY_JOURNAL_STDIN -> jet_cli_replay_io_outcome(None) else -> jet_cli_replay_io_outcome(jet_cli_replay_io_error_name(read.result))
         payloads.push(
@@ -1251,7 +1251,7 @@ jet_cli_replay_journal_reads: fn(journal: JetCLIReplayJournal, run: JetCLIReplay
             }
             reads.push(JetCLIReplayRead{kind: kind, site_id: run.net_site_id.copy(), request: 0, result: result, bytes: record})
             at = begin + result
-            next
+            skip
         }
         start: at + JET_CLI_REPLAY_JOURNAL_HEAD
         size: if kind == JET_CLI_REPLAY_JOURNAL_STDIN_FAILED -> 0 else -> result
@@ -1328,7 +1328,7 @@ jet_cli_replay_journal_divergence: fn(journal: JetCLIReplayJournal, artifact: Je
             }
             hops += 1
             at += 9 + size
-            next
+            skip
         }
         if mark != 67 {
             return Val(jet_cli_replay_diverged("raw read {served + 1} of the replayed run asked for a value the recording does not hold next"))
@@ -1477,7 +1477,7 @@ jet_cli_replay_capture_preflight: fn(sites: [JetCLIReplaySite], sensitive: Bool)
     loop site in sites {
         authority: site.authority ?? return Val(jet_cli_replay_unmodeled(site.operation, "the reachable call shape is opaque to the replay authority", "route the operation through a supported deterministic input, or remove it from the captured target"))
         if authority == "Time" {
-            if jet_cli_replay_is_time_now(site) -> next
+            if jet_cli_replay_is_time_now(site) -> skip
             return Val(jet_cli_replay_unmodeled(site.operation, "the current replay adapter records only `core.time.now`; this Time operation would sleep or read an unrecorded clock", "capture a target that uses `core.time.now`, or route the operation through an injected deterministic input"))
         }
         if authority == "Rand" || authority == "IO" || authority == "Net" {
@@ -1485,7 +1485,7 @@ jet_cli_replay_capture_preflight: fn(sites: [JetCLIReplaySite], sensitive: Bool)
                 return Val(jet_cli_replay_refusal("E3627", "replay capture refused sensitive data", "safe capture reached raw {authority} at {site.operation}; untainted values still require sensitive-data consent", "inject deterministic data, or explicitly use --capture-sensitive"))
             }
             if authority == "Rand" || jet_cli_replay_is_terminal_io(site) || jet_cli_replay_is_http_client(site) {
-                next
+                skip
             }
         }
         if authority == "Net" {
@@ -1610,12 +1610,12 @@ jet_cli_replay_target_refusal: fn(sites: [JetCLIReplaySite], roots: [String]) ->
         return Val(jet_cli_replay_refusal("E3623", "replay diverged from captured authority", "the target requests more than one `core.time.now` site, but the artifact has one bounded Time record", "recapture a target with one supported Time request, or route time through an injected deterministic input"))
     }
     loop site in sites {
-        if jet_cli_replay_is_time_now(site) -> next
+        if jet_cli_replay_is_time_now(site) -> skip
         ^why: "replay reached an opaque authority boundary at {site.operation}"
         if site.authority == .Val(authority) {
-            if authority == "Rand" && roots.contains("Rand") -> next
-            if roots.contains("IO") && jet_cli_replay_is_terminal_io(site) -> next
-            if roots.contains("Net") && jet_cli_replay_is_http_client(site) -> next
+            if authority == "Rand" && roots.contains("Rand") -> skip
+            if roots.contains("IO") && jet_cli_replay_is_terminal_io(site) -> skip
+            if roots.contains("Net") && jet_cli_replay_is_http_client(site) -> skip
             why = if authority == "Time" -> "replay reached unsupported Time operation at {site.operation}; the artifact records only `core.time.now`" else -> "replay reached unrecorded {authority} authority at {site.operation}"
         }
         return Val(jet_cli_replay_refusal("E3623", "replay diverged from captured authority", why, "recapture the target with every authority it reaches recorded, or remove the unrecorded boundary"))
@@ -2212,7 +2212,7 @@ jet_cli_replay_net_request_payload: fn(payload: [U8], call: Int, sequence: Int) 
     redirect: Int.parse(jet_cli_replay_integer(fields, "redirect_index") ?? "-1") ?? -1
     if redirect < 0 -> return Err(jet_cli_replay_corrupt("{what} redirect_index is not a count"))
     loop field in fields {
-        if field.key != "body_digest" -> next
+        if field.key != "body_digest" -> skip
         valid: if field.value == {
             .Null -> true
             .String(text) -> jet_cli_replay_lower_hex(text, 64)
@@ -2354,7 +2354,7 @@ jet_cli_replay_net_pairs: fn(fields: [CanonicalJSONField], key: String, keys: [S
 
 jet_cli_replay_array: fn(fields: [CanonicalJSONField], key: String, name: String) -> [CanonicalJSON] JetCLIReplayFault! {
     loop field in fields {
-        if field.key != key -> next
+        if field.key != key -> skip
         if field.value == .Array(items) -> return Ok(items.copy())
     }
     Err(jet_cli_replay_corrupt("{name} `{key}` must be an array"))
@@ -2523,7 +2523,7 @@ jet_cli_replay_act_payload: fn(payload: [U8]) JetCLIReplayFault! {
         return Err(jet_cli_replay_corrupt("recorded act locals must be an array"))
     }
     loop field in fields {
-        if field.key != "locals" -> next
+        if field.key != "locals" -> skip
         if field.value == .Array(locals) {
             if locals.len() > JET_CLI_REPLAY_MAX_FRAMES {
                 return Err(jet_cli_replay_corrupt("recorded act has too many locals"))
@@ -2591,7 +2591,7 @@ jet_cli_replay_has: fn(fields: [CanonicalJSONField], key: String) -> Bool Never!
 // True when `key` holds an `object` or `array`.
 jet_cli_replay_is_kind: fn(fields: [CanonicalJSONField], key: String, kind: String) -> Bool Never! {
     loop field in fields {
-        if field.key != key -> next
+        if field.key != key -> skip
         if kind == "object" && field.value == .Object(_) -> return true
         if kind == "array" && field.value == .Array(_) -> return true
         return false
@@ -2601,7 +2601,7 @@ jet_cli_replay_is_kind: fn(fields: [CanonicalJSONField], key: String, kind: Stri
 
 jet_cli_replay_text: fn(fields: [CanonicalJSONField], key: String, name: String) -> String JetCLIReplayFault! {
     loop field in fields {
-        if field.key != key -> next
+        if field.key != key -> skip
         if field.value == .String(text) -> return Ok(text.copy())
         return Err(jet_cli_replay_corrupt("{name} `{key}` must be a string"))
     }
@@ -2610,7 +2610,7 @@ jet_cli_replay_text: fn(fields: [CanonicalJSONField], key: String, name: String)
 
 jet_cli_replay_object: fn(fields: [CanonicalJSONField], key: String, name: String) -> [CanonicalJSONField] JetCLIReplayFault! {
     loop field in fields {
-        if field.key != key -> next
+        if field.key != key -> skip
         if field.value == .Object(inner) -> return Ok(inner.copy())
         return Err(jet_cli_replay_corrupt("{name} `{key}` must be an object"))
     }
@@ -2634,7 +2634,7 @@ jet_cli_replay_integer_is: fn(fields: [CanonicalJSONField], key: String, expecte
 jet_cli_replay_roots: fn(capture: [CanonicalJSONField]) -> [String] JetCLIReplayFault! {
     ^roots: [String]{}
     loop field in capture {
-        if field.key != "roots" -> next
+        if field.key != "roots" -> skip
         if field.value == .Array(items) {
             loop item in items {
                 if item == .String(root) -> roots.push(root.copy()) else {
@@ -2767,7 +2767,7 @@ jet_cli_replay_sites: fn(members: [JetCLIProveMember]) -> [JetCLIReplaySite] {
     ^sites: [JetCLIReplaySite]{}
     loop member in members {
         parsed: parse_source(member.source.bytes())
-        if jet_cli_errors(parsed.diagnostics).len() != 0 -> next
+        if jet_cli_errors(parsed.diagnostics).len() != 0 -> skip
         aliases: jet_cli_replay_aliases(parsed.program.imports)
         ^locals: [String]{}
         jet_cli_replay_local_names(parsed.program.items, ^locals)
@@ -2806,7 +2806,7 @@ jet_cli_replay_resolve: fn(sites: ^[JetCLIReplaySite], input: String) {
         ^site: walked.pop() ?? break
         if !site.pending {
             sites.push(site)
-            next
+            skip
         }
         member: site.operation.rpartition(".").tail
         site.authority = jet_cli_replay_core_authority(^core, site.owner, member)
@@ -2819,7 +2819,7 @@ jet_cli_replay_resolve: fn(sites: ^[JetCLIReplaySite], input: String) {
 
 jet_cli_replay_core_authority: fn(core: ^JetCLIReplayCore, module_name: String, member: String) -> String? {
     loop (index, source) in core.sources {
-        if source.module_name != module_name || core.parsed.contains(index) -> next
+        if source.module_name != module_name || core.parsed.contains(index) -> skip
         core.parsed.push(index)
         parsed: parse_source(source.source().bytes())
         loop item in parsed.program.items {
@@ -2855,7 +2855,7 @@ jet_cli_replay_aliases: fn(imports: [ImportDecl]) -> [String:String] Never! {
             .Unqualified(module_alias, _, _, _, _) -> {
                 if module_alias == "core" || module_alias.starts_with("core.") {
                     loop binding in import_walk_bindings(declaration) {
-                        original: binding.original ?? next
+                        original: binding.original ?? skip
                         aliases[binding.local] = "{module_alias}.{original}"
                     }
                 }

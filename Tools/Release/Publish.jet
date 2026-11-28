@@ -67,7 +67,7 @@ audit_number: fn(dir: String) -[FS]> Int Never! {
     entries: files.list_dir(files.join(dir, AUDIT_DIR)) ?? return 1
     loop entry in entries {
         name: entry.name
-        if name.len() < 4 || name.slice(3..<4) != "-" -> next
+        if name.len() < 4 || name.slice(3..<4) != "-" -> skip
         ^value: 0
         ^digits: true
         loop byte in name.slice(0..<3).bytes() {
@@ -130,8 +130,8 @@ write_audit: fn(dir: String, number: Int, step: String, verdict: String, problem
 candidate_audited: fn(dir: String, digest: String) -[FS]> Bool Never! {
     entries: files.list_dir(files.join(dir, AUDIT_DIR)) ?? return false
     loop entry in entries {
-        if !entry.name.ends_with("-candidate.json") -> next
-        tree: read_json(files.join(files.join(dir, AUDIT_DIR), entry.name)) ?? next
+        if !entry.name.ends_with("-candidate.json") -> skip
+        tree: read_json(files.join(files.join(dir, AUDIT_DIR), entry.name)) ?? skip
         if text_field(tree, "verdict") == "CANDIDATE" && text_field(tree, "content_digest") == digest {
             return true
         }
@@ -190,7 +190,7 @@ personal_problems: fn(root: String, dir: String, paths: [String], literals: [Str
     ^word_args: [String]{}
     loop line in rules.output.split("\n").to_list() {
         cells: line.split("\t").to_list()
-        if cells.len() != 2 || cells[1] == "" -> next
+        if cells.len() != 2 || cells[1] == "" -> skip
         if {
             cells[0] == "path" -> path_args.extend([String]{"-e", cells[1].copy()})
             cells[0] == "word" -> word_args.extend([String]{"-e", cells[1].copy()})
@@ -203,7 +203,7 @@ personal_problems: fn(root: String, dir: String, paths: [String], literals: [Str
     ^problems: [Problem]{}
     passes: [{flags: [String], args: [String]}]{{flags: [String]{"-P"}, args: path_args}, {flags: [String]{"-i", "-P"}, args: word_args}, {flags: [String]{"-F"}, args: literal_args}}
     loop pass in passes {
-        if pass.args.len() == 0 -> next
+        if pass.args.len() == 0 -> skip
         ^argv: [String]{"git", "grep", "--no-index", "-a", "-l"}
         argv.extend(pass.flags)
         argv.extend(pass.args)
@@ -213,7 +213,7 @@ personal_problems: fn(root: String, dir: String, paths: [String], literals: [Str
         found: run_argv(argv, dir)
         if found.code > 1 {
             problems.push(problem(PERSONAL, "git grep failed (exit {found.code}): {found.errors.trim()}"))
-            next
+            skip
         }
         loop name in found.output.split("\n").to_list() {
             if name.trim() != "" {
@@ -260,7 +260,7 @@ archive_names: fn(dir: String, paths: [String]) -[FS]> [String] Never! {
         loop suffix in ARCHIVE_SUFFIXES {
             if entry.name.ends_with(suffix) -> archive = true
         }
-        if !archive -> next
+        if !archive -> skip
         ^listed: false
         loop path in paths {
             if path == "." || path == entry.name -> listed = true
@@ -314,7 +314,7 @@ pinned_hash_problems: fn(pack_source: String, bwrap_source: String, staged: [Art
     loop artifact in staged {
         bwrap: artifact.path.starts_with(BWRAP_PREFIX)
         if !bwrap && !(artifact.path.starts_with(CC_PACK_PREFIX) && artifact.path.ends_with(".tar.zst")) {
-            next
+            skip
         }
         table: if bwrap -> "{BWRAP_TABLE} in {BWRAP_SOURCE}" else -> "{CC_PACK_TABLE} in {CC_PACK_SOURCE}"
         ^expected: PinnedAsset?{None}
@@ -324,7 +324,7 @@ pinned_hash_problems: fn(pack_source: String, bwrap_source: String, staged: [Art
         }
         asset: expected ?? {
             problems.push(problem(MISMATCH, "the staged {artifact.path} is no asset the release's jet embeds ({table})"))
-            next
+            skip
         }
         if artifact.sha256 != asset.sha256 || artifact.size != asset.size {
             problems.push(problem(MISMATCH, "the staged {artifact.path} is sha256 {artifact.sha256} ({artifact.size} bytes), but the release's jet embeds {asset.sha256} ({asset.size} bytes) in {table} and refuses any other bytes"))
@@ -447,7 +447,7 @@ copy_receipts: fn(dir: String, evidence: [String]) -[FS]> [Receipt] Never! {
             ^receipt: empty_receipt("verify-full", file, [U8]{})
             receipt.problems.push(problem(MISSING_RUNNER, "{source}/verify-full.json does not exist: that runner never reported"))
             receipts.push(receipt)
-            next
+            skip
         }
         ^receipt: parse_verify_full(file, bytes)
         files.write_bytes(files.join(dir, file), bytes) ?? receipt.problems.push(problem(INPUT, "cannot keep {source}/verify-full.json as {file}: {err}"))

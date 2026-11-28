@@ -124,7 +124,7 @@ parser_statement_is_keyword: fn(state: ^JetParserState) -> Bool Never! {
     if parser_scope_member_ahead(^state) -> return true
     if token.kind == TOKEN_IDENT {
         word: parser_value(state, token)
-        if parser_next_statement_ahead(^state) || word == "defer" -> return true
+        if parser_skip_statement_ahead(^state) || word == "defer" -> return true
         if parser_kind_at(^state, 1) == TOKEN_COLON -> return true
     }
     if parser_changeable_name_ahead(^state, 0) -> return true
@@ -358,7 +358,7 @@ parser_parse_body_lines: fn(state: ^JetParserState, value_tail: Bool) -> ParsedB
         if state.block_depth == state.inbody_marker_depth && parser_inbody_marker_ahead(^state) {
             if parser_parse_inbody_marker(^state) == .Val(line) -> state.inbody_markers.push(line)
             parser_skip_semicolons(^state)
-            next
+            skip
         }
         before: state.position
         kind: parser_current_kind(^state)
@@ -594,7 +594,7 @@ parser_parse_statement: fn(state: ^JetParserState) -> Stmt {
             parser_parse_assignment_or_expression(^state)
         }
         TOKEN_IDENT -> {
-            if parser_next_statement_ahead(^state) -> return parser_parse_next_statement(^state)
+            if parser_skip_statement_ahead(^state) -> return parser_parse_skip_statement(^state)
             word: parser_value(state, token)
             if word == "yield" && parser_retired_yield_ahead(^state) {
                 start: parser_bump(^state)
@@ -753,26 +753,27 @@ parser_parse_scope_member: fn(state: ^JetParserState) -> Stmt {
     Stmt.ScopeMember{name: parser_value(state, name), name_span: name.span, args: args, args_span: args_span, body: body.statements, dsl: false, dot_span: dot.span, span: parser_cover(dot.span, body.span)}
 }
 
-// `next` is the loop-control word only before a line end, `}`, the `,` that
+// `skip` is the loop-control word only before a line end, `}`, the `,` that
 // ends a compact table arm, or a `(name)` target; anywhere else it is an
-// ordinary name (`next: 0`).
-parser_next_statement_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    if state.words.id_next < 0 -> return false
+// ordinary name (`skip: 0`), as `next` and `continue` always are.
+parser_skip_statement_ahead: fn(state: ^JetParserState) -> Bool Never! {
+    if state.words.id_skip < 0 -> return false
     token: parser_current(^state)
-    if token.kind != TOKEN_IDENT || !parser_token_decoded_is_id(token, state.words.id_next) {
+    if token.kind != TOKEN_IDENT || !parser_token_decoded_is_id(token, state.words.id_skip) {
         return false
     }
     following: parser_kind_at(^state, 1)
     following == TOKEN_SEMI || following == TOKEN_RBRACE || (following == TOKEN_COMMA && state.table_arm_block_depth == state.block_depth) || (following == TOKEN_LPAREN && parser_kind_at(^state, 2) == TOKEN_IDENT && parser_kind_at(^state, 3) == TOKEN_RPAREN)
 }
 
-// `next` or `next(name)`: continue the innermost or the named loop.
-parser_parse_next_statement: fn(state: ^JetParserState) -> Stmt {
+// `skip` or `skip(name)`: start the next pass of the innermost or the named
+// loop.
+parser_parse_skip_statement: fn(state: ^JetParserState) -> Stmt {
     start: parser_bump(^state)
     if parser_current_kind(^state) == TOKEN_LPAREN {
         parser_bump(^state)
-        name: parser_expect_name(^state, "as the loop name in `next(name)`")
-        parser_expect(^state, TOKEN_RPAREN, "`)` after the named next target")
+        name: parser_expect_name(^state, "as the loop name in `skip(name)`")
+        parser_expect(^state, TOKEN_RPAREN, "`)` after the named skip target")
         parser_finish_statement(^state)
         return Stmt.ContinueLabel{name: parser_value(state, name), span: start.span}
     }
@@ -1220,11 +1221,11 @@ parser_parse_if_arms: fn(state: ^JetParserState, subject: Expr, start: Span, op:
         loop {
             if parser_at_arm_catch_all(^state) {
                 prefix_catch_all = parser_parse_arm_catch_all(^state, token.span.start)
-                next
+                skip
             }
             if parser_at_arm_through(^state) {
                 prefix_through = parser_parse_arm_through(^state, token.span.start)
-                next
+                skip
             }
             if !parser_parse_arm_marker(^state, token.span.start) -> break
         }
@@ -1251,7 +1252,7 @@ parser_parse_if_arms: fn(state: ^JetParserState, subject: Expr, start: Span, op:
             else_arm.catch_all = prefix_catch_all
             state.else_arms.push(else_arm)
             parser_table_arm_separator(^state)
-            next
+            skip
         }
         arm_position: state.position
         condition: parser_parse_if_arm_head(^state, subject, pattern_subject, op)
@@ -2260,6 +2261,7 @@ parser_parse_assignment_or_expression: fn(state: ^JetParserState) -> Stmt {
     if parser_report_step_habit(^state) -> return Stmt.Expr{expr: left.expr}
     // In an arm of a one-line `if` that a joining `;` ends, that `;` is the
     // report (E0448), not the value the arm computes.
+    if named && parser_report_loop_word_habit(^state, left.expr) -> return Stmt.Expr{expr: left.expr}
     if named && !parser_named_line_does_work(^state, left.expr) && !parser_arm_before_joining_semicolon(^state) {
         parser_add_error(^state, expr_span(left.expr), "this line computes a value but doesn't do anything with it", "only calls, bindings, assignments, and `return` are allowed here", "use the value, e.g. `x: ...` or `print(...)`")
         return Stmt.Expr{expr: left.expr}
@@ -2318,7 +2320,7 @@ parser_report_unknown_word: fn(state: ^JetParserState, top_level: Bool) {
     site: if top_level -> "declaration" else -> "statement"
     keyword: token.kind != TOKEN_IDENT || [String]{"fn", "struct", "enum", "trait", "module"}.contains(word)
     what: if keyword -> "the keyword `{word}` doesn't start a {site}" else -> "`{word}` is not a Jet word"
-    why: if top_level -> "a declaration here is `name: value` (`run: fn() {{ … }}`, `Point: struct {{ … }}`) or an `impl`, `use` or `extern`, and a script line is a call, binding or assignment" else -> "a statement here starts with a binding (`name: value`), an assignment, a call, `if`, `loop`, `return`, `break` or `next`"
+    why: if top_level -> "a declaration here is `name: value` (`run: fn() {{ … }}`, `Point: struct {{ … }}`) or an `impl`, `use` or `extern`, and a script line is a call, binding or assignment" else -> "a statement here starts with a binding (`name: value`), an assignment, a call, `if`, `loop`, `return`, `break` or `skip`"
     parser_add_error(^state, token.span, what, why, "start the line with one of these forms")
 }
 
@@ -2763,7 +2765,7 @@ parser_context_fields: fn(state: ^JetParserState, marker: Marker, args: [CallArg
             .None -> {
                 if index >= params.len() {
                     parser_marker_shape_error(^state, marker)
-                    next
+                    skip
                 }
                 // copy: `args` is a read parameter the marker keeps; the field owns its value.
                 fields.push(ContextField{name: if single == .Val(name) -> name.copy() else -> params[index].copy(), value: arg.expr.copy(), span: value_span, borrowed: borrowed, mark_span: mark_span})

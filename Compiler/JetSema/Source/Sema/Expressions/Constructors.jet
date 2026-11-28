@@ -501,7 +501,7 @@ sema_expression_struct_field_view_escape: fn(field_value: Expr, check: ^SemaBody
         }
         id: check.scopes.bindings[index].symbol.id
         loop fact in check.state.views {
-            if !fact.active || fact.carrier_id != id -> next
+            if !fact.active || fact.carrier_id != id -> skip
             owner_name: fact.source.root
             owner: sema_scope_resolve(check.scopes, owner_name) ?? return
             if owner.kind == SymbolKind.Parameter || owner.kind == SymbolKind.Constant {
@@ -647,7 +647,7 @@ sema_expression_core_record_literal: fn(owner_name: String, fields: [ExprField],
     ^values: [TStructFieldValue]{}
     loop source in fields {
         loop row in declared {
-            if row.name != source.name -> next
+            if row.name != source.name -> skip
             field: TypeTupleField{name: row.name, ty: sema_expr_core_row_type(row.ty, check.environment.*, check.program.*)}
             checked: sema_expression_core_record_field_value(owner_name, field, source.value, ^check) ?? return None
             values.push(checked)
@@ -818,7 +818,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
         if struct_def.fields[found].computed != None {
             check.diagnostics.push(sema_error("E0339", source.name_span, "`{source.name}` is a computed field on `{type_name(result_ty)}` — it can't be set", "`{source.name}` is declared `{source.name} -> …` — its value always comes from that formula, never from a struct literal", "remove `{source.name}` from this `.{{ … }}`"))
             computed_written = true
-            next
+            skip
         }
         // Only the type's own module writes a `priv` field, so a literal
         // elsewhere cannot forge a value whose invariant that field carries.
@@ -838,7 +838,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
     // reports both.
     if computed_written {
         loop (index, field) in struct_def.fields {
-            if supplied[index] || field.computed != None -> next
+            if supplied[index] || field.computed != None -> skip
             if !sema_expression_field_visible(field.is_pub, field.is_package_pub, owner.module_identity, struct_def.inline_module, span, sema_expr_sees_private_fields(check.context), check.environment.*, check.program.*) {
                 check.diagnostics.push(sema_expression_private_field_omitted_error(struct_name, field.name, span))
                 return None
@@ -871,7 +871,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
         }
         if checked == None {
             failed = true
-            next
+            skip
         }
         values.push(checked ?? return None)
     }
@@ -906,7 +906,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
     }
     ^missing: [String]{}
     loop (index, field) in struct_def.fields {
-        if supplied[index] || field.computed != None -> next
+        if supplied[index] || field.computed != None -> skip
         // An omitted `priv` field is still written, by its default, base spread,
         // or not at all, so only the type's own module may build the value.
         if !sema_expression_field_visible(field.is_pub, field.is_package_pub, owner.module_identity, struct_def.inline_module, span, sema_expr_sees_private_fields(check.context), check.environment.*, check.program.*) {
@@ -925,11 +925,11 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
             base_ref: sema_tree_node(result_ty, TExprKind.Local{local: base_local}, span)
             field_read: sema_tree_node(fact.field_ty, TExprKind.Field{receiver: base_ref, field: reference}, span)
             values.push(TStructFieldValue{field: reference, value: field_read, boxed: reference.boxed})
-            next
+            skip
         }
         default_value: field.default ?? {
             missing.push(field.name)
-            next
+            skip
         }
         checked: sema_expression_struct_field_default(field, default_value, span, owner, names, args, ^check) ?? return None
         values.push(checked)
@@ -1137,7 +1137,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
     selected_variant: selected ?? {
         // E0332: a group name in value position; a value is always a leaf.
         loop group in enum_def.groups {
-            if group.path != variant -> next
+            if group.path != variant -> skip
             ^leaves: [String]{}
             loop candidate in enum_def.variants {
                 if candidate.name.starts_with("{variant}.") {
@@ -1243,7 +1243,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
             if checked_value == None {
                 sema_expression_enum_payload_replace_mismatch(owner.name, variant, Val(label), field_ty, payload_expr, diagnostic_start, ^check)
                 failed = true
-                next
+                skip
             }
             checked: checked_value
             if !sema_copy_site_check_guard_owned(checked, ^check, false) -> return None
@@ -1251,7 +1251,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
             if !compatible {
                 check.diagnostics.push(sema_expression_enum_payload_mismatch(owner.name, variant, Val(label), field_ty, checked.ty, expr_span(payload_expr), check))
                 failed = true
-                next
+                skip
             }
             if !sema_copy_site_record_move(payload_expr, "the variant payload", ^check) {
                 return None
@@ -1260,14 +1260,14 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
         }
         ^missing: [String]{}
         loop (index, shared) in enum_def.fields {
-            if supplied[index] -> next
+            if supplied[index] -> skip
             if !sema_expression_field_visible(shared.is_pub, shared.is_package_pub, owner.module_identity, None, span, sema_expr_sees_private_fields(check.context), check.environment.*, check.program.*) {
                 check.diagnostics.push(sema_expression_private_field_omitted_error(resolved_name, shared.name, span))
                 return None
             }
             default_value: shared.default ?? {
                 missing.push(shared.name)
-                next
+                skip
             }
             checked_default: sema_expression_struct_field_default(shared, default_value, span, owner, generic_names, generic_args, ^check) ?? return None
             named_values.push(TNamedEnumArg{name: shared.name, value: TEnumArg{value: checked_default.value}})
@@ -1370,7 +1370,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
                 if checked_value == None {
                     sema_expression_enum_payload_replace_mismatch(owner.name, variant, Val(label), field_ty, payload_expr, diagnostic_start, ^check)
                     failed = true
-                    next
+                    skip
                 }
                 checked: checked_value
                 if !sema_copy_site_check_guard_owned(checked, ^check, false) -> return None
@@ -1378,7 +1378,7 @@ sema_expression_enum_literal: fn(type_name_value: String, type_args: [Type], var
                 if !compatible {
                     check.diagnostics.push(sema_expression_enum_payload_mismatch(owner.name, variant, Val(label), field_ty, checked.ty, expr_span(payload_expr), check))
                     failed = true
-                    next
+                    skip
                 }
                 if !sema_copy_site_record_move(payload_expr, "the variant payload", ^check) {
                     return None
@@ -1795,7 +1795,7 @@ sema_expression_case_owners: fn(variant: String, span: Span, expected: Type?, ch
                 if sema_pattern_union_tag(members, member) == variant -> return [String]{}
                 ^probe: [Diagnostic]{}
                 if !sema_pattern_payload(member, variant, check.environment.*, check.program.*, span, ^probe).known {
-                    next
+                    skip
                 }
                 owner: sema_pattern_nominal_row(graph, check.environment.module_identity, sema_pattern_unwrap_tags(member)) ?? return [String]{}
                 if owner.module_index != caller -> return [String]{}
@@ -1805,7 +1805,7 @@ sema_expression_case_owners: fn(variant: String, span: Span, expected: Type?, ch
         return owners
     }
     loop nominal in graph.modules[caller].nominals {
-        if nominal.kind != SemaRegistrationNominalKind.Enum || nominal.compiler_owned -> next
+        if nominal.kind != SemaRegistrationNominalKind.Enum || nominal.compiler_owned -> skip
         loop row in nominal.variants {
             if row.symbol.name == variant {
                 owners.push(nominal.symbol.name)
@@ -1977,16 +1977,16 @@ sema_expression_dsl_target: fn(head: Type, environment: SemaScopeEnvironment, pr
     if owner == None && head_module == None -> return None
     if graph.impl_traits_indexed {
         loop impl_row in graph.dsl_impl_rows {
-            found: sema_expression_dsl_impl_target(graph, impl_row.module_index, impl_row.row, owner, identity_key, name, head_module, string_backed) ?? next
+            found: sema_expression_dsl_impl_target(graph, impl_row.module_index, impl_row.row, owner, identity_key, name, head_module, string_backed) ?? skip
             return Val(found)
         }
     } else {
         loop graph_module_index in 0..<graph.modules.len() {
             loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
                 if !sema_type_graph_is_dsl_impl(graph, graph.modules[graph_module_index].impls[implementation_index]) {
-                    next
+                    skip
                 }
-                found: sema_expression_dsl_impl_target(graph, graph_module_index, implementation_index, owner, identity_key, name, head_module, string_backed) ?? next
+                found: sema_expression_dsl_impl_target(graph, graph_module_index, implementation_index, owner, identity_key, name, head_module, string_backed) ?? skip
                 return Val(found)
             }
         }
@@ -1998,7 +1998,7 @@ sema_expression_dsl_target: fn(head: Type, environment: SemaScopeEnvironment, pr
             if !sema_registration_item_has_trait_block(item, "DSL") -> return None
             loop block in sema_registration_item_trait_blocks(item) {
                 if block.trait_name != "DSL" || sema_type_graph_trait_symbol(graph, graph.modules[registered_row.module_index].module_identity, "DSL") != None {
-                    next
+                    skip
                 }
                 ^parse_fn: SemaRegistrationFunction?{None}
                 ^grammar_fn: SemaRegistrationFunction?{None}
@@ -2013,7 +2013,7 @@ sema_expression_dsl_target: fn(head: Type, environment: SemaScopeEnvironment, pr
                     loop declared in block.methods {
                         if declared.span == method.declaration.span -> written = true
                     }
-                    if !written -> next
+                    if !written -> skip
                     if method.symbol.name == "parse" -> parse_fn = Val(method)
                     if method.symbol.name == "grammar" -> grammar_fn = Val(method)
                     if method.symbol.name == "scan_end" -> scan_end_fn = Val(method)
@@ -2307,7 +2307,7 @@ sema_dsl_fields_match_struct: fn(head: Type, fields: [ExprField], check: ^SemaBo
     if source == .Struct(def) {
         if fields.len() == 0 -> return false
         loop field in fields {
-            if field.name == "..." -> next
+            if field.name == "..." -> skip
             ^found: false
             loop declared in def.fields {
                 if declared.name == field.name {
@@ -2441,7 +2441,7 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
             if h_start < raw_span.start || h_end > raw_span.end || h_end < h_start {
                 check.diagnostics.push(sema_error("E2712", span, "`{type_name_value}.parse` returned an out-of-bounds hole span", "every `DSLHoleSpec.span` must lie within `0..raw.len()`", "fix the byte offsets returned by `{type_name_value}.parse`"))
                 hole_failed = true
-                next
+                skip
             }
             sub: if source_bytes.len() >= h_end -> {
                 parse_dsl_hole_expr(source_bytes, h_start, h_end)
@@ -2452,7 +2452,7 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
             if sub.diagnostics.len() > 0 {
                 loop d in sub.diagnostics -> check.diagnostics.push(d)
                 hole_failed = true
-                next
+                skip
             }
             if sub.expr == .Val(hole_expr) {
                 holes.push(hole_expr)
@@ -2481,7 +2481,7 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
     functions: sema_comptime_reachable_function_keys(graph, check.context.call_facts)
     ^reachable: [String]{}
     loop key in functions {
-        id: symbol_find(graph.symbols, key) ?? next
+        id: symbol_find(graph.symbols, key) ?? skip
         ^fact_index: fact_start
         loop fact_index < check.context.call_facts.len() {
             callee: check.context.call_facts[fact_index].callee
@@ -2507,7 +2507,7 @@ sema_expression_dsl_literal: fn(head: Type, source_head: Type?, body: TypedLitBo
     ^dependencies: [String]{}
     loop reference_index in reference_start..<check.context.name_references.len() {
         reference: check.context.name_references[reference_index]
-        if reference.symbol.kind != SymbolKind.Constant -> next
+        if reference.symbol.kind != SymbolKind.Constant -> skip
         dependency: sema_registration_symbol_key(graph, reference.symbol.id)
         if dependency != "" && !dependencies.contains(dependency) {
             dependencies.push(dependency)
@@ -2755,11 +2755,11 @@ sema_expression_dsl_refused: fn(type_name_value: String, target: SemaExpressionD
                 check.diagnostics.push(sema_error("E2715", hole_span, "`{type_name_value}` refuses this hole's type where it sits", reason, SEMA_DSL_HOLE_SLOT_FIX))
                 refused = true
             }
-            next
+            skip
         }
         ^probe_diagnostics: [Diagnostic]{}
-        probed: sema_probe_expression(hole, None, ^check, ^probe_diagnostics) ?? next
-        if sema_ownership_type_mentions_generic(probed.ty, check.environment.generic_params) -> next
+        probed: sema_probe_expression(hole, None, ^check, ^probe_diagnostics) ?? skip
+        if sema_ownership_type_mentions_generic(probed.ty, check.environment.generic_params) -> skip
         owner: "{owner_key}/dsl-accepts@{hole_span.start}"
         mark: sema_scope_mark(^check.scopes)
         sema_scope_enter(^check.scopes, ^check.state, owner)
@@ -2909,17 +2909,17 @@ sema_dsl_mark_hole_reads: fn(raw_text: String, check: ^SemaBodyCheck) {
         doubled: depth == 0 && i + 1 < n && (Int{bytes[i + 1]}) == b
         if (b == 123 || b == 125) && doubled {
             i += 2
-            next
+            skip
         }
         if b == 123 {
             depth += 1
             i += 1
-            next
+            skip
         }
         if b == 125 {
             if depth > 0 -> depth -= 1
             i += 1
-            next
+            skip
         }
         word_start: (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
         if depth > 0 && word_start {
@@ -2930,7 +2930,7 @@ sema_dsl_mark_hole_reads: fn(raw_text: String, check: ^SemaBodyCheck) {
                 i += 1
             }
             names.push(foundation_byte_text(bytes, start, i))
-            next
+            skip
         }
         i += 1
     }
@@ -3165,7 +3165,7 @@ sema_expression_variant_head: fn(head: Type, check: ^SemaBodyCheck) -> SemaExpre
     if !path.contains(".") -> return None
     bytes: path.bytes()
     loop separator in 1..<bytes.len() {
-        if (Int{bytes[separator]}) != 46 -> next
+        if (Int{bytes[separator]}) != 46 -> skip
         head_value: SemaExpressionVariantHead{enum_name: foundation_byte_text(bytes, 0, separator), variant: foundation_byte_text(bytes, separator + 1, bytes.len())}
         owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, head_value.enum_name)
         if owner == .Val(symbol) && sema_scope_declaration_enum_declares(check, symbol.id, head_value.variant) {
@@ -3205,8 +3205,8 @@ sema_expression_conversion_head: fn(head: Type?, shorthand: String?, check: ^Sem
         }
         loop impl_row in sema_registration_impl_rows_named(graph, nominal.symbol.name) {
             implementation: graph.modules[impl_row.module_index].impls[impl_row.row]
-            trait_name: implementation.trait_name ?? next
-            if !owned_trait_conversion(trait_name) -> next
+            trait_name: implementation.trait_name ?? skip
+            if !owned_trait_conversion(trait_name) -> skip
             if implementation.target_identity_key == nominal.identity_key || (!module_is_none(implementation.target_module_identity) && implementation.target_module_identity == nominal.symbol.module_identity && implementation.target_type_name == nominal.symbol.name) {
                 return true
             }
@@ -3240,7 +3240,7 @@ sema_expression_conversion: fn(written_name: String, value: Expr, span: Span, ex
     bytes: written_name.bytes()
     ^segment_start: 0
     loop index in 0..<(bytes.len() + 1) {
-        if index < bytes.len() && (Int{bytes[index]}) != 46 -> next
+        if index < bytes.len() && (Int{bytes[index]}) != 46 -> skip
         part: foundation_byte_text(bytes, segment_start, index)
         receiver = if receiver == {
             .Val(base) -> Val(Expr.Field{base: base, member: part, span: span, id: AST_NODE_GENERATED})
@@ -3263,11 +3263,11 @@ sema_expression_has_builtin_conversion: fn(head: Type, value: Expr, check: ^Sema
     graph: check.program.registration_graph
     sources: loop impl_row in sema_registration_impl_rows_named(graph, head_name) -> {
         implementation: graph.modules[impl_row.module_index].impls[impl_row.row]
-        trait_name: implementation.trait_name ?? next
+        trait_name: implementation.trait_name ?? skip
         if !owned_trait_conversion(trait_name) || !module_is_none(implementation.target_module_identity) {
-            next
+            skip
         }
-        source: implementation.declaration.operator_rhs ?? next
+        source: implementation.declaration.operator_rhs ?? skip
         sema_expression_type_leaf(type_name(source))
     }
     if sources.len() == 0 -> return false

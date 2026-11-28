@@ -131,7 +131,7 @@ lsp_definition_at: fn(index: SemIndex, target: LSPTarget) -> SemDef? Never! {
 // The symbol built from a source definition.
 lsp_symbol_for: fn(symbols: [SemSymbol], def: SemDef) -> SemSymbol? Never! {
     loop symbol in symbols {
-        if symbol.module_path != def.module_path || symbol.name != def.name -> next
+        if symbol.module_path != def.module_path || symbol.name != def.name -> skip
         if symbol.span == .Val(span) {
             if span.start == def.def_span.start && span.end == def.def_span.end {
                 return Val(symbol)
@@ -161,9 +161,9 @@ lsp_target_at: fn(view: LSPView, offset: Int) -> LSPTarget? Never! {
     ^best: LSPTarget?{None}
     ^width: -1
     loop reference in index.references {
-        if reference.module_path != module_path || !lsp_span_holds(reference.span, offset) -> next
-        anchor: reference.target ?? next
-        if !lsp_written_at(bytes, reference.span, reference.name) -> next
+        if reference.module_path != module_path || !lsp_span_holds(reference.span, offset) -> skip
+        anchor: reference.target ?? skip
+        if !lsp_written_at(bytes, reference.span, reference.name) -> skip
         if width < 0 || reference.span.end - reference.span.start < width {
             best = Val(LSPTarget{module_path: anchor.module_path, span: anchor.def_span})
             width = reference.span.end - reference.span.start
@@ -171,8 +171,8 @@ lsp_target_at: fn(view: LSPView, offset: Int) -> LSPTarget? Never! {
     }
     loop definition in index.definitions {
         def: definition.def
-        if def.module_path != module_path || !lsp_span_holds(def.def_span, offset) -> next
-        if !lsp_written_at(bytes, def.def_span, def.name) -> next
+        if def.module_path != module_path || !lsp_span_holds(def.def_span, offset) -> skip
+        if !lsp_written_at(bytes, def.def_span, def.name) -> skip
         if width < 0 || def.def_span.end - def.def_span.start < width {
             best = Val(LSPTarget{module_path: def.module_path, span: def.def_span})
             width = def.def_span.end - def.def_span.start
@@ -201,10 +201,10 @@ lsp_occurrences: fn(index: SemIndex, target: LSPTarget, declaration: Bool{false}
         }
     }
     loop (ref_index, reference) in index.references {
-        anchor: reference.target ?? next
-        if !lsp_same_target(target, anchor.module_path, anchor.def_span) -> next
+        anchor: reference.target ?? skip
+        if !lsp_same_target(target, anchor.module_path, anchor.def_span) -> skip
         key: "{reference.module_path}:{reference.span.start}"
-        if seen.has_key(key) -> next
+        if seen.has_key(key) -> skip
         seen[key] = true
         found.push(LSPOccurrence{is_declaration: false, ref_index: ref_index, span: reference.span})
     }
@@ -245,11 +245,11 @@ lsp_open_occurrences: fn(server: LSPServer, view: LSPView, target: LSPTarget, de
     ^uris: server.published.keys().to_list()
     uris.sort()
     loop uri in uris {
-        if uri == view.uri -> next
+        if uri == view.uri -> skip
         checked: server.published[uri]
         loop module_ref in checked.modules {
             if !lsp_source_paths_equal(module_ref.physical_path, declaring.physical_path) || module_ref.source != declaring.source {
-                next
+                skip
             }
             if lsp_place_occurrences(checked, LSPTarget{module_path: module_ref.path, span: target.span}, ^seen, ^found, declaration: declaration) {
                 loop diagnostic in checked.diagnostics {
@@ -273,11 +273,11 @@ lsp_place_occurrences: fn(checked: LSPChecked, target: LSPTarget, seen: ^[String
     ^placed: false
     loop occurrence in lsp_occurrences(index, target, declaration: declaration) {
         occ_path: lsp_occurrence_module_path(index, target, occurrence)
-        module_ref: checked.modules[lsp_module_index(checked, occ_path) ?? next]
-        if module_ref.physical_path == "" -> next
-        if occurrence.span.end > module_ref.source.count_bytes() -> next
+        module_ref: checked.modules[lsp_module_index(checked, occ_path) ?? skip]
+        if module_ref.physical_path == "" -> skip
+        if occurrence.span.end > module_ref.source.count_bytes() -> skip
         key: "{module_ref.physical_path}:{occurrence.span.start}"
-        if seen.has_key(key) -> next
+        if seen.has_key(key) -> skip
         seen[key] = true
         placed = true
         found.placed.push(LSPPlaced{path: module_ref.physical_path, source: module_ref.source, span: occurrence.span})

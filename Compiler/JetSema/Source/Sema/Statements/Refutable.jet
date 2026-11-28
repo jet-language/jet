@@ -101,8 +101,8 @@ sema_stmt_lint_same_enum_guards: fn(arms: [SwitchArm], conditions: [SemaCheckedC
         return
     }
     loop condition in conditions {
-        checked: condition ?? next
-        enum_name: sema_stmt_leading_guard_enum(checked.condition) ?? next
+        checked: condition ?? skip
+        enum_name: sema_stmt_leading_guard_enum(checked.condition) ?? skip
         diagnostics.push(sema_lint("L0302", span, "These arm heads all dispatch on `{enum_name}`", "Naming the subject makes one closed enum's cases explicit and exhaustively checked", "Write `if {first} == {{ ... }}` and put each variant pattern in an arm"))
         return
     }
@@ -208,9 +208,9 @@ sema_stmt_lint_map_group_round_trip: fn(statements: [Stmt], check: ^SemaBodyChec
     graph: check.program.registration_graph
     caller: sema_scope_caller_index(check.environment.*, graph) ?? return
     loop index in 0..<statements.len() {
-        if !sema_stmt_map_group_takes(statements[index]) -> next
+        if !sema_stmt_map_group_takes(statements[index]) -> skip
         raw: graph.modules[caller].source_bytes
-        taken: sema_stmt_map_group_take(statements[index], raw) ?? next
+        taken: sema_stmt_map_group_take(statements[index], raw) ?? skip
         ^stored: -1
         ^written: ""
         loop later in (index + 1)..<statements.len() {
@@ -225,9 +225,9 @@ sema_stmt_lint_map_group_round_trip: fn(statements: [Stmt], check: ^SemaBodyChec
             }
         }
         if stored < 0 || written == "" || sema_stmt_map_group_moved(statements, index, stored, taken, raw, check.scopes) {
-            next
+            skip
         }
-        ^diagnostic: sema_lint("L0534", taken.span, "`{taken.name}` copies the whole group out of `{taken.map}` and stores it back", "`{taken.name}` still shares the entry's buffer when it is written, so the write first copies the whole group, and storing it back drops the Map's old copy; in a loop that is quadratic. The build grows the entry in place only when the Map is a variable the function declares, the statements before the store neither name it nor `break` or `next`, and nothing after the store names the group", "Grow the entry in place: `if !{taken.map}.has_key({taken.key}) -> {taken.map}[{taken.key}] = {taken.fallback}`, then `{taken.map}[{taken.key}].{written}(…)`")
+        ^diagnostic: sema_lint("L0534", taken.span, "`{taken.name}` copies the whole group out of `{taken.map}` and stores it back", "`{taken.name}` still shares the entry's buffer when it is written, so the write first copies the whole group, and storing it back drops the Map's old copy; in a loop that is quadratic. The build grows the entry in place only when the Map is a variable the function declares, the statements before the store neither name it nor `break` or `skip`, and nothing after the store names the group", "Grow the entry in place: `if !{taken.map}.has_key({taken.key}) -> {taken.map}[{taken.key}] = {taken.fallback}`, then `{taken.map}[{taken.key}].{written}(…)`")
         if stored == index + 2 && sema_stmt_map_group_edit(statements, index, taken, raw) == .Val(edit) {
             diagnostic = diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
         }
@@ -240,7 +240,7 @@ sema_stmt_lint_map_group_round_trip: fn(statements: [Stmt], check: ^SemaBodyChec
 // function declares, not a parameter; the key is a variable or a field of
 // one, and that variable is constant or the statements between the take and
 // the store never name it; those statements never name the Map and never
-// `break` or `next`; and nothing after the store names the group. The build
+// `break` or `skip`; and nothing after the store names the group. The build
 // also copies where a closure of the function names the Map or a
 // transaction holds the update, which this check does not see.
 sema_stmt_map_group_moved: fn(statements: [Stmt], index: Int, stored: Int, taken: SemaStmtMapGroupTake, raw: [U8], scopes: SemaScopeTable) -> Bool {
@@ -257,7 +257,7 @@ sema_stmt_map_group_moved: fn(statements: [Stmt], index: Int, stored: Int, taken
                 ^line_start: store.start
                 loop line_start > 0 && raw[line_start - 1] != (U8{10}) -> line_start -= 1
                 between: sema_stmt_source_text(raw, Span{start: taken.span.end, end: line_start}) ?? ""
-                if sema_stmt_names_word(between, map) || sema_stmt_names_word(between, "break") || sema_stmt_names_word(between, "next") {
+                if sema_stmt_names_word(between, map) || sema_stmt_names_word(between, "break") || sema_stmt_names_word(between, "skip") {
                     return false
                 }
                 if sema_stmt_map_group_mutable(statements, index, root, scopes) && sema_stmt_names_word(between, root) {
@@ -429,7 +429,7 @@ sema_stmt_scan_close: fn(raw: [U8], from: Int) -> Int? {
         if in_string {
             if byte == (U8{92}) {
                 at += 2
-                next
+                skip
             }
             if byte == (U8{34}) -> in_string = false
         } else if byte == (U8{34}) { in_string = true } else if byte == (U8{40}) || byte == (U8{91}) || byte == (U8{123}) {
@@ -449,7 +449,7 @@ sema_stmt_names_word: fn(text: String, word: String) -> Bool {
     wanted: word.bytes()
     loop at in 0..<bytes.len() {
         end: at + wanted.len()
-        if end > bytes.len() || bytes[at..<end] != wanted -> next
+        if end > bytes.len() || bytes[at..<end] != wanted -> skip
         before: at == 0 || !sema_stmt_identifier_byte(bytes[at - 1])
         after: end >= bytes.len() || !sema_stmt_identifier_byte(bytes[end])
         if before && after -> return true
@@ -538,7 +538,7 @@ sema_stmt_guard_body_text: fn(raw: [U8], from: Int, indent: String) -> {text: St
         if in_string {
             if byte == (U8{92}) {
                 close += 2
-                next
+                skip
             }
             if byte == (U8{34}) -> in_string = false
         } else if byte == (U8{34}) { in_string = true } else if byte == (U8{123}) { depth += 1 } else if byte == (U8{125}) {
@@ -1201,7 +1201,7 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
                 result.or_fallback = Val(TOrFallback.Value{value: item})
                 result.statements.push(TStmt.ExprStmt{value: item, span: expr_span(value)})
             }
-            check.diagnostics.push(sema_error("E0405", expr_span(value), "`??` must diverge after a refutable binding", "a failed pattern match cannot continue without defining the captures", "use `return`, `panic(...)`, `break`, or `next` as the fallback"))
+            check.diagnostics.push(sema_error("E0405", expr_span(value), "`??` must diverge after a refutable binding", "a failed pattern match cannot continue without defining the captures", "use `return`, `panic(...)`, `break`, or `skip` as the fallback"))
         }
         .Block(body, value, block_span) -> {
             block_mark: sema_scope_mark(^check.scopes)
@@ -1217,7 +1217,7 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
             diverges: value == None && (sema_stmt_refutable_block_exits(body) || sema_stmt_refutable_tree_block_has_never_expr(checked_block.value))
             valid: diverges && checked_block.complete
             if value != None || !diverges {
-                check.diagnostics.push(sema_error("E0405", block_span, "`??` fallback blocks cannot continue after a refutable binding", "a refutable binding needs one direct diverging miss route", "end the block with `return`, `panic(...)`, `break`, or `next`"))
+                check.diagnostics.push(sema_error("E0405", block_span, "`??` fallback blocks cannot continue after a refutable binding", "a refutable binding needs one direct diverging miss route", "end the block with `return`, `panic(...)`, `break`, or `skip`"))
             }
             if valid {
                 block_expr: sema_tree_node(Type.Named{name: "Never"}, TExprKind.InlineBlock{body: checked_block.value}, block_span)
@@ -1293,7 +1293,7 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
         .Break(route_span) -> {
             if {
                 check.scopes.loop_depth <= 0 -> {
-                    check.diagnostics.push(sema_error("E0115", route_span, "`break` only works inside a loop", "`break` and `next` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
+                    check.diagnostics.push(sema_error("E0115", route_span, "`break` only works inside a loop", "`break` and `skip` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
                 }
                 else -> {
                     if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) -> sema_single_use_check_loop_exit(^check, frame_index, "break", route_span)
@@ -1306,11 +1306,11 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
         .Continue(route_span) -> {
             if {
                 check.scopes.loop_depth <= 0 -> {
-                    check.diagnostics.push(sema_error("E0115", route_span, "`next` only works inside a loop", "`break` and `next` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
+                    check.diagnostics.push(sema_error("E0115", route_span, "`skip` only works inside a loop", "`break` and `skip` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
                 }
                 else -> {
                     if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) {
-                        sema_single_use_check_loop_exit(^check, frame_index, "next", route_span)
+                        sema_single_use_check_loop_exit(^check, frame_index, "skip", route_span)
                         sema_ownership_check_loop_move_backedge(^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
                     }
                     result.or_fallback = Val(TOrFallback.Continue)
@@ -1335,11 +1335,11 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
         .ContinueLabel(label, route_span) -> {
             if {
                 check.scopes.loop_depth <= 0 || !sema_scope_has_loop_label(check.scopes, label) -> {
-                    check.diagnostics.push(sema_error("E0405", route_span, "the `?? next` label is not an enclosing loop", "the fallback route must name an active loop label", "use an enclosing loop label"))
+                    check.diagnostics.push(sema_error("E0405", route_span, "the `?? skip` label is not an enclosing loop", "the fallback route must name an active loop label", "use an enclosing loop label"))
                 }
                 else -> {
                     if sema_loop_value_resolve_frame(check.context, Val(label)) == .Val(frame_index) {
-                        sema_single_use_check_loop_exit(^check, frame_index, "next", route_span)
+                        sema_single_use_check_loop_exit(^check, frame_index, "skip", route_span)
                         sema_ownership_check_loop_move_backedge(^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
                     }
                     result.or_fallback = Val(TOrFallback.ContinueLabel{label: label})
@@ -1386,14 +1386,14 @@ sema_stmt_check_refutable_binding: fn(binding: Binding, pattern: Pattern, fallba
         if fact == None && (if pattern == {
             .StrMatch(_, _) | .BinMatch(_, _) -> true
             .Variant(_, _, _, _) | .Present(_, _, _, _) | .Absent(_) | .Ok(_, _, _, _) | .Err(_, _, _, _) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) -> false
-        }) && !sema_pattern_hole_name_available(name.name, check.scopes) -> next
+        }) && !sema_pattern_hole_name_available(name.name, check.scopes) -> skip
         ty: if fact == {
             .Val(value) -> value.ty
             .None -> Type.Int
         }
-        installed: sema_stmt_destructure_local(name, ty, binding.mutable, ^check) ?? next
+        installed: sema_stmt_destructure_local(name, ty, binding.mutable, ^check) ?? skip
         if checked_pattern_tree != None {
-            ^typed: checked_pattern_tree ?? next
+            ^typed: checked_pattern_tree ?? skip
             sema_stmt_refutable_assign_capture_identity(^typed.pattern, name, installed)
             checked_pattern_tree = Val(typed)
         }
@@ -1431,8 +1431,8 @@ sema_stmt_optional_exit_guard_name: fn(subject: Expr, arms: [SwitchArm], else_bo
 sema_stmt_else_presence_names: fn(arms: [SwitchArm], scopes: SemaScopeTable) -> [BindName] {
     ^names: [BindName]{}
     loop arm in arms {
-        test: sema_expression_absent_optional_test(arm.cond) ?? next
-        if sema_expression_flow_optional_payload(scopes, test.name.name) == None -> next
+        test: sema_expression_absent_optional_test(arm.cond) ?? skip
+        if sema_expression_flow_optional_payload(scopes, test.name.name) == None -> skip
         ^repeated: false
         loop name in names {
             if name.name == test.name.name -> repeated = true

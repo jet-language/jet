@@ -582,7 +582,7 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
     loop (index, capture) in lambda.captures {
         if capture.ty == (Type.Named{name: "Group"}) {
             diagnostics.push(sema_error("E1110", span, "`{capture.source}` is a `Group` and cannot escape in a task", "a group is a scoped spawn authority and only lives until its owning block joins", "pass `group: Group` to a direct helper instead of capturing the handle"))
-            next
+            skip
         }
         // A capture the lambda check left to this spawn (a scoped child's
         // capture it has no copy of) is borrowed until the join. One the
@@ -608,10 +608,10 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         ^walked: [String]{}
         if !sema_taskgroup_contains_name(lambda.capture_facts.moved, capture.source) && sema_taskgroup_holds_atomic(capture.ty, environment, program, ^walked) {
             admitted: sema_taskgroup_admit_cell_borrow(capture, span, scopes, ^state, ^context, ^diagnostics)
-            if admitted == (Val(false)) -> next
+            if admitted == (Val(false)) -> skip
             if admitted == None {
                 diagnostics.push(sema_error("E1102", span, "`{capture.source}` cannot be shared into this task: it holds an Atomic cell that does not live long enough", "the task holds the cell by address, and a task outside a `task.group` can outlive the block that owns the cell", "spawn the task in a `task.group` the cell outlives, give the cell to the task with `task ^^{capture.source}`, or share it with `Shared{{…}}`"))
-                next
+                skip
             }
             sema_taskgroup_note_detach_problem(^context, true)
         }
@@ -634,7 +634,7 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
                 sema_expression_lambda_append_name(^lambda.capture_facts.cloned, capture.source)
             } else {
                 if !sema_taskgroup_take_capture(^lambda, capture, span, scopes, ^state, ^diagnostics) {
-                    next
+                    skip
                 }
                 taken = true
             }
@@ -657,7 +657,7 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         // A scoped `task.group` borrow is admitted, but a detached task could
         // outlive it.
         if borrowed == (Val(true)) -> sema_taskgroup_note_detach_problem(^context, true)
-        if borrowed == (Val(false)) || (borrowed == (Val(true)) && !left) -> next
+        if borrowed == (Val(false)) || (borrowed == (Val(true)) && !left) -> skip
         // What the child has no copy of crosses as the value it would
         // otherwise take, borrowed or not.
         if left -> taken = true
@@ -665,7 +665,7 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         if problem == .Val(value) {
             sema_taskgroup_note_detach_problem(^context, value.kind == SemaSendProblemKind.ViewBorrow)
             diagnostics.push(sema_ownership_crossing_diagnostic(capture.source, capture.ty, value, SemaSendCrossing.TaskCapture, span))
-            next
+            skip
         }
         // A capture of the function's own type parameter crosses as each
         // call's type argument (Ownership/GenericCrossings.jet).
@@ -675,7 +675,7 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         // handle orders its own crossing, and the owner of a window the task
         // also captures is judged through that window.
         if taken || frozen || materialized || sema_taskgroup_shared_capture(capture.ty) || sema_taskgroup_window_owner(lambda, capture.source, state) {
-            next
+            skip
         }
         if sema_taskgroup_contains_name(lambda.capture_facts.mutable, capture.source) {
             diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(capture.source, "task capture", span))
@@ -687,7 +687,7 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
 sema_taskgroup_window_owner: fn(lambda: TLambda, owner: String, state: SemaOwnershipState) -> Bool Never! {
     loop view in state.views {
         if !view.active || view.invalidated || view.source.root != owner || view.carrier == owner {
-            next
+            skip
         }
         loop capture in lambda.captures {
             if capture.source == view.carrier -> return true
@@ -963,7 +963,7 @@ sema_taskgroup_check_global_accesses: fn(check: ^SemaBodyCheck, start: Int, keep
             if is_write && check.context.taskgroups.global_accesses[chosen_indices[matched]].access != AccessConvention.Write {
                 chosen_indices[matched] = index
             }
-            next
+            skip
         }
         chosen_indices.push(index)
     }
@@ -973,19 +973,19 @@ sema_taskgroup_check_global_accesses: fn(check: ^SemaBodyCheck, start: Int, keep
             if sema_ownership_crossing_problem(global_ty, SemaSendCrossing.TaskCapture, true, check.environment.*, check.program.*, check.scopes, check.context) == .Val(problem) {
                 sema_taskgroup_note_detach_problem(^check.context, problem.kind == SemaSendProblemKind.ViewBorrow)
                 check.diagnostics.push(sema_ownership_crossing_diagnostic(item.name, global_ty, problem, SemaSendCrossing.TaskCapture, item.span))
-                next
+                skip
             }
         }
         admitted: sema_taskgroup_admit_scoped_borrow(^check.context, item.name, item.place, item.access, true, item.span, check.scopes, ^check.diagnostics)
         if admitted == Val(true) {
             sema_taskgroup_publish_loans(check.context, ^check.state)
             sema_taskgroup_note_detach_problem(^check.context, true)
-            next
+            skip
         }
-        if admitted == Val(false) -> next
+        if admitted == Val(false) -> skip
         if check.context.taskgroups.combinator_branch {
             check.diagnostics.push(sema_error("E1101", item.span, "`{item.name}` cannot be written inside a concurrent task combinator", "branches of `task.all`, `task.race`, and `task.any` run concurrently, so writing changeable module state `{item.name}` would race sibling branches", "read `{item.name}` only, move the write after the combinator, or share it with `Shared{{…}}`"))
-            next
+            skip
         }
         check.diagnostics.push(sema_error("E1102", item.span, "`{item.name}` is changeable module state, so a task that can outlive its starter cannot use it", "this task is started outside a lexical `task.group`, so it may run after its starter returns and race other accesses to `{item.name}`", "spawn the task inside a `task.group`, pass `{item.name}` in by value, or keep shared state in `Shared{{…}}`"))
     }
@@ -1014,7 +1014,7 @@ sema_taskgroup_check_para_global_accesses: fn(check: ^SemaBodyCheck, start: Int)
             if is_write && check.context.taskgroups.global_accesses[chosen_indices[matched]].access != AccessConvention.Write {
                 chosen_indices[matched] = index
             }
-            next
+            skip
         }
         chosen_indices.push(index)
     }
@@ -1024,7 +1024,7 @@ sema_taskgroup_check_para_global_accesses: fn(check: ^SemaBodyCheck, start: Int)
         if is_write {
             check.diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(item.name, "parallel worker", item.span))
             valid = false
-            next
+            skip
         }
         if sema_taskgroup_global_type(check.program.*, item.symbol_id, item.module_identity) == .Val(global_ty) {
             if sema_ownership_crossing_problem(global_ty, SemaSendCrossing.ParallelWorker, true, check.environment.*, check.program.*, check.scopes, check.context) == .Val(problem) {

@@ -82,7 +82,7 @@ jet_cli_config_export: fn(jet_argv: [String], color: Bool, json: Bool) -[FS, Env
     loop word in jet_argv {
         if !seen_export {
             if word == "export" -> seen_export = true
-            next
+            skip
         }
         if expect_format {
             normalized: word.to_lower()
@@ -92,7 +92,7 @@ jet_cli_config_export: fn(jet_argv: [String], color: Bool, json: Bool) -[FS, Env
             format = normalized
             format_explicit = true
             expect_format = false
-            next
+            skip
         }
         if expect_value {
             if word == "" {
@@ -100,23 +100,23 @@ jet_cli_config_export: fn(jet_argv: [String], color: Bool, json: Bool) -[FS, Env
             }
             name = Val("{word}")
             expect_value = false
-            next
+            skip
         }
         if word == {
             "--help" | "-h" -> return jet_cli_done(CONFIG_EXPORT_HELP, "", JET_DRIVER_EXIT_OK)
             "--schema" -> {
                 schema = true
-                next
+                skip
             }
             "--format" -> {
                 expect_format = true
-                next
+                skip
             }
             "--value" -> {
                 expect_value = true
-                next
+                skip
             }
-            "--no-color" | "-q" | "--quiet" -> next
+            "--no-color" | "-q" | "--quiet" -> skip
             else -> {}
         }
         if word.starts_with("--format=") {
@@ -126,7 +126,7 @@ jet_cli_config_export: fn(jet_argv: [String], color: Bool, json: Bool) -[FS, Env
             }
             format = raw_fmt
             format_explicit = true
-            next
+            skip
         }
         if word.starts_with("--value=") {
             raw_val: word.slice(8..<word.len())
@@ -134,19 +134,19 @@ jet_cli_config_export: fn(jet_argv: [String], color: Bool, json: Bool) -[FS, Env
                 return jet_cli_fail("E2104", "`--value` needs a config value name", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
             }
             name = Val(raw_val)
-            next
+            skip
         }
-        if word.starts_with("--color=") -> next
+        if word.starts_with("--color=") -> skip
         if word.starts_with("-") {
             return jet_cli_fail("E2104", "`jet config export` takes no `{word}`", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
         }
         if file == "" {
             file = "{word}"
-            next
+            skip
         }
         if name == None {
             name = Val("{word}")
-            next
+            skip
         }
         return jet_cli_fail("E2104", "unexpected argument `{word}` to `jet config export`", jet_cli_why("E2104"), usage, color, JET_DRIVER_EXIT_USAGE)
     }
@@ -270,7 +270,7 @@ jet_cli_config_export_host: fn(file: String, source: String, base_dir: String, n
     ^errors: [Diagnostic]{}
     source_len: source.bytes().len()
     loop diagnostic in result.diagnostics {
-        if diagnostic.severity != DIAGNOSTIC_ERROR -> next
+        if diagnostic.severity != DIAGNOSTIC_ERROR -> skip
         kept_span: if diagnostic.span == .Val(span) && span.end <= source_len -> diagnostic.span else -> None
         errors.push(diagnostic_from_registry(diagnostic.code, kept_span, diagnostic.what, diagnostic.why, diagnostic.fix))
     }
@@ -280,7 +280,7 @@ jet_cli_config_export_host: fn(file: String, source: String, base_dir: String, n
     if result.internal_problem == .Val(problem) -> return jet_cli_ice(problem)
     loop value in result.comptime_values {
         if value.kind != SemaComptimeItemKind.Constant || !symbol_key_names(value.key, CONFIG_EXPORT_TYPED_NAME) {
-            next
+            skip
         }
         if schema {
             schema_value: jet_config_export_schema_root(value.ty, parsed.program.items)
@@ -355,7 +355,7 @@ jet_config_export_ct_value: fn(value: CtValue, ty: Type, items: [Item], format: 
                 return Val(jet_cli_status_object(out_fields))
             }
             loop field in ct_fields {
-                if jet_config_value_absent(field.value) -> next
+                if jet_config_value_absent(field.value) -> skip
                 encoded: jet_config_export_ct_value(field.value, Type.String, items, format) ?? return None
                 out_fields.push(jet_cli_status_field("{field.name}", encoded))
             }
@@ -402,15 +402,15 @@ jet_config_export_wire_name: fn(definition: StructDef, field_index: Int, format:
 jet_config_export_ct_struct_fields: fn(definition: StructDef, ct_fields: [NamedCtValue], items: [Item], format: String, out: ^[JetCLIStatusField]) -> Bool Never! {
     loop index in 0..<definition.fields.len() {
         field: definition.fields[index]
-        if field.computed != None || codable_skips(field.serde_markers) -> next
-        raw: jet_config_export_find_ct_field(ct_fields, field.name) ?? next
-        if jet_config_value_absent(raw) -> next
+        if field.computed != None || codable_skips(field.serde_markers) -> skip
+        raw: jet_config_export_find_ct_field(ct_fields, field.name) ?? skip
+        if jet_config_value_absent(raw) -> skip
         if codable_flattens(field.serde_markers) {
             if raw == .Struct(flat_name, flat_fields) && jet_config_export_find_struct(items, flat_name) == .Val(flat_def) {
                 if !jet_config_export_ct_struct_fields(flat_def, flat_fields, items, format, ^out) {
                     return false
                 }
-                next
+                skip
             }
         }
         wire_name: jet_config_export_wire_name(definition, index, format)
@@ -470,7 +470,7 @@ jet_config_export_ct_enum: fn(type_name: String, variant_name: String, args: [Ct
         fields.push(jet_cli_status_field("{tag_key}", jet_cli_status_text("{wire_name}")))
     }
     loop arg in args {
-        if jet_config_value_absent(arg.value) -> next
+        if jet_config_value_absent(arg.value) -> skip
         label: arg.label ?? return None
         encoded: jet_config_export_ct_value(arg.value, Type.String, items, format) ?? return None
         fields.push(jet_cli_status_field("{label}", encoded))
@@ -641,11 +641,11 @@ jet_config_export_schema_named: fn(name: String, items: [Item], active: [String]
 
 jet_config_export_append_struct_fields: fn(definition: StructDef, items: [Item], active: [String], props: ^[JetCLIStatusField], required: ^[String]) Never! {
     loop field in definition.fields {
-        if field.computed != None || codable_skips(field.serde_markers) -> next
+        if field.computed != None || codable_skips(field.serde_markers) -> skip
         if codable_flattens(field.serde_markers) {
             if field.ty == .Named(flat_name) && jet_config_export_find_struct(items, flat_name) == .Val(flat_def) {
                 jet_config_export_append_struct_fields(flat_def, items, active, ^props, ^required)
-                next
+                skip
             }
         }
         names: sema_checked_field_shape_names(definition, field)

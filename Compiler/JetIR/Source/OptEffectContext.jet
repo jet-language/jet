@@ -70,10 +70,10 @@ ir_opt_effect_resolve_alias: fn(f: IRFunction, facts: OptFacts, slot: Int, at: I
 ir_opt_effect_loop_balanced: fn(f: IRFunction, facts: OptFacts, start: Int, end: Int, push_id: Int, pop_id: Int) -> Bool Never! {
     ^depth: 0
     loop k in (start + 1)..<end {
-        if f.op[k] != .CallRuntime -> next
+        if f.op[k] != .CallRuntime -> skip
         if f.a[k] == push_id {
             depth += 1
-            next
+            skip
         }
         if f.a[k] == pop_id {
             if f.c[k] != 1 -> return false
@@ -96,7 +96,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     ^has_push: false
     ^has_find: false
     loop at in 0..<f.op.len() {
-        if f.op[at] != .CallRuntime -> next
+        if f.op[at] != .CallRuntime -> skip
         if f.a[at] == push_id -> has_push = true
         if f.a[at] == find_id -> has_find = true
     }
@@ -115,9 +115,9 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         nodes.push(ir_opt_effect_node_empty())
     }
     loop at in 0..<f.op.len() {
-        if f.op[at] != .Store -> next
+        if f.op[at] != .Store -> skip
         base: ir_opt_effect_resolve_alias(f, facts, f.a[at], at)
-        if base < 0 || base >= count -> next
+        if base < 0 || base >= count -> skip
         off: f.b[at]
         val_slot: f.c[at]
         if off == 0 {
@@ -127,7 +127,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             } else {
                 box_key_stores[base] = 2
             }
-            next
+            skip
         }
         if off == 24 {
             nodes[base].key_stores += 1
@@ -135,7 +135,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 nodes[base].key = k
                 nodes[base].has_key = true
             }
-            next
+            skip
         }
         if off == 40 {
             nodes[base].tag_stores += 1
@@ -143,7 +143,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 nodes[base].is_borrowed = tag
                 nodes[base].has_tag = true
             }
-            next
+            skip
         }
         if off == 48 {
             nodes[base].slot48_stores += 1
@@ -153,7 +153,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 nodes[base].payload_key = pk
                 nodes[base].has_payload_key = true
             }
-            next
+            skip
         }
         if off == 56 {
             nodes[base].slot56_stores += 1
@@ -164,10 +164,10 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 
     // Finalize valid static context node metadata.
     loop slot in 0..<count {
-        if facts.defs[slot] != 1 -> next
-        if nodes[slot].key_stores != 1 || !nodes[slot].has_key -> next
-        if nodes[slot].tag_stores != 1 || !nodes[slot].has_tag -> next
-        if nodes[slot].slot48_stores != 1 || !nodes[slot].has_48 -> next
+        if facts.defs[slot] != 1 -> skip
+        if nodes[slot].key_stores != 1 || !nodes[slot].has_key -> skip
+        if nodes[slot].tag_stores != 1 || !nodes[slot].has_tag -> skip
+        if nodes[slot].slot48_stores != 1 || !nodes[slot].has_48 -> skip
         if nodes[slot].is_borrowed == 0 {
             // Owned TraitBox at +48: recover concrete payload key from box+0 when statically known.
             boxed: nodes[slot].slot48
@@ -207,7 +207,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             loop item in active -> snap.push(item)
             saved_stacks.push(snap)
             saved_kinds.push(0)
-            next
+            skip
         }
         if op == .Else {
             if saved_stacks.len() > 0 {
@@ -216,7 +216,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 loop item in saved_stacks[top] -> restored.push(item)
                 active = restored
             }
-            next
+            skip
         }
         if op == .Loop {
             ^snap: [Int]{}
@@ -227,14 +227,14 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             if end_at <= at || !ir_opt_effect_loop_balanced(f, facts, at, end_at, push_id, pop_id) {
                 active = [Int]{}
             }
-            next
+            skip
         }
         if op == .Block {
             ^snap: [Int]{}
             loop item in active -> snap.push(item)
             saved_stacks.push(snap)
             saved_kinds.push(2)
-            next
+            skip
         }
         if op == .End {
             if saved_stacks.len() > 0 {
@@ -242,7 +242,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 ^_: saved_kinds.pop()
                 active = prev
             }
-            next
+            skip
         }
         if op == .CallRuntime {
             if f.a[at] == push_id && f.c[at] == 1 {
@@ -252,7 +252,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 } else {
                     active.push(-1)
                 }
-                next
+                skip
             }
             if f.a[at] == pop_id {
                 if f.c[at] == 1 && ir_opt_const_at(f, facts, f.args[f.b[at]], at) == .Val(n) && n >= 0 {
@@ -264,10 +264,10 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 } else {
                     active = [Int]{}
                 }
-                next
+                skip
             }
             if f.a[at] == find_id && f.c[at] == 1 && f.dst[at] >= 0 {
-                key_word: ir_opt_const_at(f, facts, f.args[f.b[at]], at) ?? next
+                key_word: ir_opt_const_at(f, facts, f.args[f.b[at]], at) ?? skip
                 ^matched: -1
                 ^idx: active.len() - 1
                 loop idx >= 0 {
@@ -289,9 +289,9 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     }
                     rewrites += 1
                 }
-                next
+                skip
             }
-            next
+            skip
         }
         if (op == .Eq || op == .Ne) && f.dst[at] >= 0 {
             lhs: ir_opt_effect_resolve_alias(f, facts, f.a[at], at)
@@ -305,11 +305,11 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 f.c[at] = -1
                 rewrites += 1
             }
-            next
+            skip
         }
         if op == .Load && f.dst[at] >= 0 {
             base: ir_opt_effect_resolve_alias(f, facts, f.a[at], at)
-            if base < 0 || base >= count -> next
+            if base < 0 || base >= count -> skip
             off: f.b[at]
             if off == 0 && boxed_has_key[base] {
                 f.op[at] = IROp.Const
@@ -317,17 +317,17 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 f.b[at] = -1
                 f.c[at] = -1
                 rewrites += 1
-                next
+                skip
             }
             node: if find_node[base] >= 0 -> find_node[base] else if nodes[base].valid -> base else -> -1
-            if node < 0 -> next
+            if node < 0 -> skip
             if off == 40 {
                 f.op[at] = IROp.Const
                 f.a[at] = nodes[node].is_borrowed
                 f.b[at] = -1
                 f.c[at] = -1
                 rewrites += 1
-                next
+                skip
             }
             if off == 48 {
                 if nodes[node].is_borrowed == 1 && nodes[node].has_payload_key {
@@ -350,7 +350,7 @@ ir_opt_effect_context: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                         rewrites += 1
                     }
                 }
-                next
+                skip
             }
             if off == 56 && nodes[node].is_borrowed == 1 {
                 src56: nodes[node].slot56

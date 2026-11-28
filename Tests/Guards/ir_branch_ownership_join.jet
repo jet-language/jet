@@ -70,9 +70,9 @@ ir_branch_join_functions: fn(path: String, text: String, out: ^[IRBranchJoinFunc
                 start = index + 1
                 signature = line.copy()
             }
-            next
+            skip
         }
-        if name == "" -> next
+        if name == "" -> skip
         ^mask: [Bool]{}
         loop _ in 0..<bytes.len() -> mask.push(false)
         as_jet_code(bytes, ^mask)
@@ -80,11 +80,11 @@ ir_branch_join_functions: fn(path: String, text: String, out: ^[IRBranchJoinFunc
         loop at < bytes.len() {
             if !mask[at] || !as_word_byte(Int{bytes[at]}) {
                 at += 1
-                next
+                skip
             }
             first: at
             loop at < bytes.len() && as_word_byte(Int{bytes[at]}) -> at += 1
-            if as_byte_at(bytes, at) != 40 || as_byte_at(bytes, first - 1) == 46 -> next
+            if as_byte_at(bytes, at) != 40 || as_byte_at(bytes, first - 1) == 46 -> skip
             word: String.from_bytes(bytes.slice(first, at)) ?? ""
             if word.starts_with("ir_") -> calls.push(IRBranchJoinCall{name: word, line: index + 1})
         }
@@ -99,10 +99,10 @@ ir_branch_join_takes_node: fn(signature: String) -> Bool Never! {
     if !signature.contains("p: IRProgram") -> return false
     parameters: signature.split_once("(") ?? return false
     loop parameter in parameters.after.split(", ").to_list() {
-        parts: parameter.split_once(": ") ?? next
+        parts: parameter.split_once(": ") ?? skip
         ty: parts.after.trim()
         if ty.starts_with("Body") || ty.starts_with("[Body") -> return true
-        if !(ty.starts_with("Int") || ty.starts_with("[Int]")) -> next
+        if !(ty.starts_with("Int") || ty.starts_with("[Int]")) -> skip
         loop prefix in IR_BRANCH_JOIN_NODE_PARAMS {
             if parts.before.trim().starts_with(prefix) -> return true
         }
@@ -119,7 +119,7 @@ ir_branch_join_builders: fn(functions: [IRBranchJoinFunction]) -> [String:Bool] 
         changed = false
         loop function in functions {
             if builders.get(function.name) != None || !ir_branch_join_takes_node(function.signature) {
-                next
+                skip
             }
             loop call in function.calls {
                 if builders.get(call.name) != None {
@@ -155,7 +155,7 @@ ir_branch_join_problems: fn(functions: [IRBranchJoinFunction], reviewed: [IRBran
                 }
             }
         }
-        if joined || inside.is_empty() -> next
+        if joined || inside.is_empty() -> skip
         unjoined[function.name] = true
         ^listed: false
         loop row in reviewed {
@@ -218,7 +218,7 @@ ir_branch_join_problems: fn(functions: [IRBranchJoinFunction], reviewed: [IRBran
     ^functions: [IRBranchJoinFunction]{}
     loop child in
         (ir_branch_join_files.list_dir(IR_BRANCH_JOIN_ROOT) ?? panic("list {IR_BRANCH_JOIN_ROOT}: {err}")) {
-        if !child.name.ends_with(".jet") -> next
+        if !child.name.ends_with(".jet") -> skip
         path: "{IR_BRANCH_JOIN_ROOT}/{child.name}"
         text: ir_branch_join_files.read(path) ?? panic("read {path}: {err}")
         ir_branch_join_functions(path, text, ^functions)

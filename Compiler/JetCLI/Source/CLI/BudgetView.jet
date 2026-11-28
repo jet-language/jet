@@ -59,15 +59,15 @@ jet_cli_budget_read_compatible: fn(root: String, sources: [JetCLIBudgetSource]) 
     }
     wanted: loop source in sources -> JetCLIBudgetSource{path: jet_cli_budget_normal(source.path), sha256: source.sha256.copy()}
     loop entry in entries {
-        if !entry.name.ends_with(".json") -> next
+        if !entry.name.ends_with(".json") -> skip
         label: entry.name
         if !entry.is_file {
             projection.rejected.push("{label}: not a regular no-follow report")
-            next
+            skip
         }
         if entry.size > JET_CLI_BUDGET_REPORT_LIMIT {
             projection.rejected.push("{label}: report exceeds 16 MiB projection limit")
-            next
+            skip
         }
         ^bytes: [U8]{}
         if held.read(entry.name, JET_CLI_BUDGET_REPORT_LIMIT) == {
@@ -76,34 +76,34 @@ jet_cli_budget_read_compatible: fn(root: String, sources: [JetCLIBudgetSource]) 
                     .Val(contents) -> { bytes = contents }
                     None -> {
                         projection.rejected.push("{label}: unreadable: it was removed while it was read")
-                        next
+                        skip
                     }
                 }
             }
             .Err(error) -> {
                 projection.rejected.push("{label}: unreadable: {jet_cli_budget_relative(root, error.message)}")
-                next
+                skip
             }
         }
         report: perf_verify_budget_report(bytes) ?? {
             projection.rejected.push("{label}: {err.message}")
-            next
+            skip
         }
         ^facts: [JetCLIBudgetFact]{}
         if jet_cli_budget_facts(label, report, wanted) == {
             .Ok(found) -> {
                 // An incompatible report describes other sources: skip it.
-                if found == .Val(rows) -> facts = rows else -> next
+                if found == .Val(rows) -> facts = rows else -> skip
             }
             .Err(error) -> {
                 projection.rejected.push(error.message)
-                next
+                skip
             }
         }
         loop fact in facts {
             ^replaced: false
             loop (index, known) in projection.facts {
-                if known.budget_id != fact.budget_id -> next
+                if known.budget_id != fact.budget_id -> skip
                 replaced = true
                 if jet_cli_budget_worse(fact, known) -> projection.facts[index] = fact.copy()
             }

@@ -328,14 +328,14 @@ sema_core_bodies_bytes: fn(bodies: ^^[SemaCoreBody], context: String) -> [U8] Ne
     loop _ in 0..<kept * SEMA_CORE_BODIES_ENTRY_BYTES -> out.bytes.push(U8{0})
     ^entry: table
     loop index in 0..<sorted.len() {
-        if sema_core_bodies_recaptured(sorted, index) -> next
+        if sema_core_bodies_recaptured(sorted, index) -> skip
         sema_core_bodies_put_offset(^out, entry)
         entry += SEMA_CORE_BODIES_ENTRY_BYTES
         body_codec_put_string(^out, sorted[index].key)
     }
     entry = table + SEMA_CORE_BODIES_OFFSET_BYTES
     loop index in 0..<sorted.len() {
-        if sema_core_bodies_recaptured(sorted, index) -> next
+        if sema_core_bodies_recaptured(sorted, index) -> skip
         sema_core_bodies_put_offset(^out, entry)
         entry += SEMA_CORE_BODIES_ENTRY_BYTES
         sema_core_bodies_put_keys(^out, sorted[index].symbols)
@@ -485,7 +485,7 @@ sema_core_bodies_position: fn(bodies: SemaCoreBodies?, key: String, from: Int{0}
             if order == 0 -> return Val(middle)
             if order < 0 {
                 low = middle + 1
-                next
+                skip
             }
             high = middle
         }
@@ -526,7 +526,7 @@ sema_core_bodies_loaded_keys: fn(bodies: SemaCoreBodies?, loaded: [Bool]) -> Nam
     ^keys: name_table_sized(loaded.len() + 1)
     if bodies == .Val(file) {
         loop position in 0..<loaded.len() {
-            if !loaded[position] || position >= file.head.count -> next
+            if !loaded[position] || position >= file.head.count -> skip
             ^input: sema_core_bodies_record(file.bytes, sema_core_bodies_key_at(file.bytes, file.head, position))
             ^_: name_intern(^keys, body_codec_get_string(file.bytes, ^input))
         }
@@ -841,10 +841,10 @@ sema_core_bodies_ahead_find: fn(hooks: SemaRegistrationHostHooks, graph: SemaReg
         loop entry in wanted {
             key: entry.key
             if !sema_core_body_module(graph.modules[entry.module_index]) || sema_core_body_stands_in(graph, key) {
-                next
+                skip
             }
-            owner: symbol_find(graph.symbols, key) ?? next
-            position: sema_core_bodies_position(hooks.core_bodies, key, from) ?? next
+            owner: symbol_find(graph.symbols, key) ?? skip
+            position: sema_core_bodies_position(hooks.core_bodies, key, from) ?? skip
             from = position + 1
             at: sema_core_bodies_offset(file.bytes, file.head, position)
             end: if position + 1 < file.head.count -> sema_core_bodies_offset(file.bytes, file.head, position + 1) else -> file.bytes.len()
@@ -878,7 +878,7 @@ sema_core_bodies_ahead_load: fn(graph: SemaRegistrationGraph, hooks: ^SemaRegist
     sema_core_bodies_ahead_stream(graph, hooks, records.move(), feed.move(), taken.move(), decoders, ^decoded)?
     loop {
         entry: decoded.pop() ?? break
-        packet: entry.packet.move() ?? next
+        packet: entry.packet.move() ?? skip
         hooks.core_bodies_ahead[entry.record.owner.id] = Val(SemaCoreBodyAhead{packet: packet.move(), position: entry.record.position, size: entry.record.size, type_delta: entry.type_delta.move()})
     }
 }
@@ -918,7 +918,7 @@ sema_core_bodies_ahead_feed: fn(hooks: SemaRegistrationHostHooks, found: ^^[Sema
     pending.reverse()
     loop {
         ^record: pending.pop() ?? break
-        record.bytes = sema_core_bodies_ahead_bytes(hooks, record.at, record.size) ?? next
+        record.bytes = sema_core_bodies_ahead_bytes(hooks, record.at, record.size) ?? skip
         feed.send(^^record) ?? break
     }
 }
@@ -982,18 +982,18 @@ sema_core_derive_module: fn(input: SemaRegistrationModuleInput) -> Bool Never! {
 // expands over, so a record serves a compile in any context.
 sema_core_derives_attach: fn(inputs: ^[SemaRegistrationModuleInput], table: ModuleTable, hooks: SemaHostHookAccess?, capture: Bool) {
     loop index in 0..<inputs.len() {
-        if !sema_core_derive_module(inputs[index]) -> next
+        if !sema_core_derive_module(inputs[index]) -> skip
         if capture {
             ^out: body_codec_out()
             out.indexed = true
             inputs[index].derive_memo.capture = Val(out.move())
-            next
+            skip
         }
         if sema_host_hook_callbacks(hooks) == .Val(shared) {
             permit: shared.guard_edit()
             key: "{SEMA_CORE_DERIVE_KEY}{module_text(table, inputs[index].module_identity)}"
-            position: sema_core_bodies_position(permit.value.core_bodies, key) ?? next
-            memo: sema_core_derive_read(permit.value.core_bodies, permit.value.core_bodies_records, table, position, ^permit.value.core_bodies_read, ^permit.value.core_bodies_unread) ?? next
+            position: sema_core_bodies_position(permit.value.core_bodies, key) ?? skip
+            memo: sema_core_derive_read(permit.value.core_bodies, permit.value.core_bodies_records, table, position, ^permit.value.core_bodies_read, ^permit.value.core_bodies_unread) ?? skip
             inputs[index].derive_memo = memo.move()
         }
     }

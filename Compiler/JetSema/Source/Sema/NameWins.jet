@@ -110,7 +110,7 @@ sema_name_wins_with_edits: fn(base: ^^Diagnostic, primary_span: Span, extra_span
     ^seen_starts: [Int]{primary_span.start}
     ^seen_ends: [Int]{primary_span.end}
     loop span in extra_spans {
-        if !sema_name_wins_exact_span(span, original_name) -> next
+        if !sema_name_wins_exact_span(span, original_name) -> skip
         ^duplicate: false
         loop i in 0..<seen_starts.len() {
             if seen_starts[i] == span.start && seen_ends[i] == span.end {
@@ -118,7 +118,7 @@ sema_name_wins_with_edits: fn(base: ^^Diagnostic, primary_span: Span, extra_span
                 break
             }
         }
-        if duplicate -> next
+        if duplicate -> skip
         seen_starts.push(span.start)
         seen_ends.push(span.end)
         diag.fix_edits.push(TextEdit{span: span, new_text: replacement})
@@ -206,7 +206,7 @@ sema_name_wins_scan_ident_spans: fn(source: String, region: Span, name: String, 
             loop pos < region.end && src[pos] != 10 {
                 pos += 1
             }
-            next
+            skip
         }
         // Skip `"..."` string literals.
         if src[pos] == 34 {
@@ -214,7 +214,7 @@ sema_name_wins_scan_ident_spans: fn(source: String, region: Span, name: String, 
             loop pos < region.end {
                 if src[pos] == 92 && pos + 1 < region.end {
                     pos += 2
-                    next
+                    skip
                 }
                 if src[pos] == 34 {
                     pos += 1
@@ -222,7 +222,7 @@ sema_name_wins_scan_ident_spans: fn(source: String, region: Span, name: String, 
                 }
                 pos += 1
             }
-            next
+            skip
         }
         ^matched: true
         ^offset: 0
@@ -246,7 +246,7 @@ sema_name_wins_scan_ident_spans: fn(source: String, region: Span, name: String, 
             if before_ok && after_ok && !after_dot {
                 out.push(Span{start: pos, end: pos + name_len})
                 pos += name_len
-                next
+                skip
             }
         }
         pos += 1
@@ -285,7 +285,7 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
         module_row: graph.modules[module_index]
         own_param_names: sema_name_wins_type_param_names(func.type_params)
         loop tp in func.type_params {
-            if tp.name == "" || tp.name.starts_with("_") -> next
+            if tp.name == "" || tp.name.starts_with("_") -> skip
             ^shadowed: ""
             if owner_generic_names.contains(tp.name) {
                 shadowed = "the enclosing type parameter `{tp.name}`"
@@ -293,7 +293,7 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
             if shadowed == "" && sema_name_wins_module_has_type(module_row, tp.name) {
                 shadowed = "the type `{tp.name}` in this module"
             }
-            if shadowed == "" -> next
+            if shadowed == "" -> skip
             suggested: sema_name_wins_suggest_type_name(module_row, owner_generic_names, own_param_names, tp.name, "Inner")
             ^extra: [Span]{}
             loop param in func.params {
@@ -311,14 +311,14 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
     ^seen_starts: [Int]{}
     ^seen_ends: [Int]{}
     loop index in start_index..<check.scopes.bindings.len() {
-        if check.scopes.bindings[index].frame <= 0 || check.scopes.bindings[index].compiler_builtin -> next
+        if check.scopes.bindings[index].frame <= 0 || check.scopes.bindings[index].compiler_builtin -> skip
         sym_kind: check.scopes.bindings[index].symbol.kind
-        if sym_kind != SymbolKind.Local && sym_kind != SymbolKind.Parameter -> next
+        if sym_kind != SymbolKind.Local && sym_kind != SymbolKind.Parameter -> skip
         name: check.scopes.bindings[index].symbol.name
-        if sema_name_wins_skip_local_name(name) -> next
+        if sema_name_wins_skip_local_name(name) -> skip
         span: check.scopes.bindings[index].symbol.span
-        if !sema_name_wins_exact_span(span, name) -> next
-        if sema_name_wins_is_ambient(check.state.declarations, check.scopes.bindings[index].symbol.id, span) -> next
+        if !sema_name_wins_exact_span(span, name) -> skip
+        if sema_name_wins_is_ambient(check.state.declarations, check.scopes.bindings[index].symbol.id, span) -> skip
         ^already_seen: false
         loop i in 0..<seen_starts.len() {
             if seen_starts[i] == span.start && seen_ends[i] == span.end {
@@ -326,7 +326,7 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
                 break
             }
         }
-        if already_seen -> next
+        if already_seen -> skip
         seen_starts.push(span.start)
         seen_ends.push(span.end)
 
@@ -334,7 +334,7 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
             suggested: sema_name_wins_suggest_local(check.scopes, "err")
             refs: sema_name_wins_local_ref_spans(check.scopes.bindings[index].symbol, graph.modules[module_index].source, check)
             check.diagnostics.push(sema_name_wins_err_diagnostic(suggested, span, refs))
-            next
+            skip
         }
 
         kind: if sym_kind == SymbolKind.Parameter -> "Parameter" else -> "Local"
@@ -350,7 +350,7 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
         if shadowed == "" && check_prelude && SEMA_CALL_PRELUDE_NAMES.contains(name) {
             shadowed = "the Core prelude alias `{name}`"
         }
-        if shadowed == "" -> next
+        if shadowed == "" -> skip
         suggested: sema_name_wins_suggest_local(check.scopes, name)
         refs: sema_name_wins_local_ref_spans(check.scopes.bindings[index].symbol, graph.modules[module_index].source, check)
         check.diagnostics.push(sema_name_wins_diagnostic(kind, name, shadowed, suggested, span, refs))
@@ -365,10 +365,10 @@ sema_name_wins_check_markers: fn(catalog: SemaScopeMembersMarkerRegistry, module
     applications: sema_marker_rules_applications(program)
     loop item in program.items {
         if item == .MarkerDecl(declaration) {
-            if declaration.is_derive -> next
+            if declaration.is_derive -> skip
             // Trait collisions are already hard error E0106.
-            if owned_trait(declaration.name) != None -> next
-            if sema_marker_rules_catalog_rule_index(catalog.applied_rules, declaration.name) == None -> next
+            if owned_trait(declaration.name) != None -> skip
+            if sema_marker_rules_catalog_rule_index(catalog.applied_rules, declaration.name) == None -> skip
             name: declaration.name
             ^suggested: "Local{name}"
             if sema_marker_rules_catalog_rule_index(catalog.applied_rules, suggested) != None {
@@ -459,8 +459,8 @@ sema_name_wins_check_module: fn(environment: SemaScopeEnvironment, program: Sema
                 }
                 existing: sema_name_wins_type_param_names(definition.type_params)
                 loop tp in definition.type_params {
-                    if tp.name == "" || tp.name.starts_with("_") -> next
-                    if !sema_name_wins_module_has_type(module_row, tp.name) -> next
+                    if tp.name == "" || tp.name.starts_with("_") -> skip
+                    if !sema_name_wins_module_has_type(module_row, tp.name) -> skip
                     suggested: sema_name_wins_suggest_type_name(module_row, existing, empty_names, tp.name, "Item")
                     ^extra: [Span]{}
                     loop field in definition.fields {
@@ -475,8 +475,8 @@ sema_name_wins_check_module: fn(environment: SemaScopeEnvironment, program: Sema
                 }
                 existing: sema_name_wins_type_param_names(definition.type_params)
                 loop tp in definition.type_params {
-                    if tp.name == "" || tp.name.starts_with("_") -> next
-                    if !sema_name_wins_module_has_type(module_row, tp.name) -> next
+                    if tp.name == "" || tp.name.starts_with("_") -> skip
+                    if !sema_name_wins_module_has_type(module_row, tp.name) -> skip
                     suggested: sema_name_wins_suggest_type_name(module_row, existing, empty_names, tp.name, "Item")
                     ^extra: [Span]{}
                     sema_name_wins_scan_ident_spans(module_row.source, definition.span, tp.name, ^extra)

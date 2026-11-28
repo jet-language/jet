@@ -211,12 +211,12 @@ scan_next: fn(p: ^cg.Parse, a: ^ast.AST, wi: we.WhereInfo, s: ^WhereScan) -> Int
                 t: wi.wcs[wc].a[k]
                 k += 1
                 term: wi.terms[t]
-                if term.left_cursor != i_cur || term.left_column != i_column -> next
+                if term.left_cursor != i_cur || term.left_column != i_column -> skip
                 x: term.expr
                 if i_column == conn.XN_EXPR && ast.expr_compare_skip(^a, a.exprs[x].left, s.idx_expr, i_cur) != 0 {
-                    next
+                    skip
                 }
-                if s.i_equiv > 1 && ast.has(a, x, ast.EP_OUTER_ON) -> next
+                if s.i_equiv > 1 && ast.has(a, x, ast.EP_OUTER_ON) -> skip
                 if term.e_operator & we.WO_EQUIV != 0 && s.n_equiv < 11 {
                     px: right_subexpr_is_column(a, x)
                     if px >= 0 {
@@ -231,16 +231,16 @@ scan_next: fn(p: ^cg.Parse, a: ^ast.AST, wi: we.WhereInfo, s: ^WhereScan) -> Int
                         }
                     }
                 }
-                if term.e_operator & s.op_mask == 0 -> next
+                if term.e_operator & s.op_mask == 0 -> skip
                 if s.coll_name == .Val(zc) && term.e_operator & we.WO_ISNULL == 0 {
-                    if !ex.index_affinity_ok(p.db, a, x, s.idxaff) -> next
+                    if !ex.index_affinity_ok(p.db, a, x, s.idxaff) -> skip
                     c: ex.expr_compare_coll_seq(^p, ^a, x)
-                    if util.str_icmp(coll_zname(p.db, c), zc) != 0 -> next
+                    if util.str_icmp(coll_zname(p.db, c), zc) != 0 -> skip
                 }
                 if term.e_operator & (we.WO_EQ | we.WO_IS) != 0 {
                     r: a.exprs[x].right
                     if r >= 0 && a.exprs[r].op == tk.TK_COLUMN && a.exprs[r].itable == s.ai_cur[0] && a.exprs[r].icolumn == s.ai_column[0] {
-                        next
+                        skip
                     }
                 }
                 s.wc = wc
@@ -341,8 +341,8 @@ is_distinct_redundant: fn(p: ^cg.Parse, a: ^ast.AST, wi: we.WhereInfo, src: Int,
     t: a.items[si].tab
     loop i in 0..<ast.list_len(a, distinct) {
         e: ast.skip_collate_and_likely(a, ast.list_expr(a, distinct, i))
-        if e < 0 -> next
-        if a.exprs[e].op != tk.TK_COLUMN && a.exprs[e].op != tk.TK_AGG_COLUMN -> next
+        if e < 0 -> skip
+        if a.exprs[e].op != tk.TK_COLUMN && a.exprs[e].op != tk.TK_AGG_COLUMN -> skip
         if a.exprs[e].itable == i_base && a.exprs[e].icolumn < 0 -> return true
     }
     ^ix: p.db.tables[t].index
@@ -350,7 +350,7 @@ is_distinct_redundant: fn(p: ^cg.Parse, a: ^ast.AST, wi: we.WhereInfo, src: Int,
         nxt: p.db.indexes[ix].next
         if !is_unique_index(p.db, ix) || p.db.indexes[ix].part_idx_where >= 0 {
             ix = nxt
-            next
+            skip
         }
         n_key: p.db.indexes[ix].n_key_col
         ^i: 0
@@ -379,7 +379,7 @@ translate_column_to_copy: fn(p: ^cg.Parse, i_start: Int, i_tab_cur: Int, i_regis
     }
     i_end: cg.v_current_addr(p)
     loop i in i_start..<i_end {
-        if p.f.v.ops[i].p1 != i_tab_cur -> next
+        if p.f.v.ops[i].p1 != i_tab_cur -> skip
         if p.f.v.ops[i].opcode == opc.OP_COLUMN {
             p.f.v.ops[i].opcode = opc.OP_COPY
             p.f.v.ops[i].p1 = p.f.v.ops[i].p2 + i_register
@@ -470,7 +470,7 @@ generate_index_key: fn(p: ^cg.Parse, a: ^ast.AST, ix: Int, i_data_cur: Int, reg_
     }
     loop j in 0..<n_col {
         cj: p.db.indexes[ix].ai_column[j]
-        if prior >= 0 && p.db.indexes[prior].ai_column[j] == cj && cj != conn.XN_EXPR -> next
+        if prior >= 0 && p.db.indexes[prior].ai_column[j] == cj && cj != conn.XN_EXPR -> skip
         ex.expr_code_load_index_column(^p, ^a, ix, i_data_cur, j, reg_base + j)
         if cj >= 0 -> _: cg.v_delete_prior_opcode(^p, opc.OP_REAL_AFFINITY)
     }
@@ -539,10 +539,10 @@ construct_automatic_index: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, wc: 
     idx_cols = 0
     loop k in 0..<n_wc {
         term: wi.wcs[wc].a[k]
-        if !term_can_drive_index(p.db, a, wi, term, si, not_ready) -> next
+        if !term_can_drive_index(p.db, a, wi, term, si, not_ready) -> skip
         i_col: wi.terms[term].left_column
         c_mask: if i_col >= rs.BMS -> mask_bit(rs.BMS - 1) else -> mask_bit(i_col)
-        if idx_cols & c_mask != 0 -> next
+        if idx_cols & c_mask != 0 -> skip
         x: wi.terms[term].expr
         idx_cols |= c_mask
         p.db.indexes[ix].ai_column[n] = i_col
@@ -705,12 +705,12 @@ allocate_index_info: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, wc: Int, m
     loop i in 0..<n_wc {
         x: wi.wcs[wc].a[i]
         wi.terms[x].wt_flags = util.clear_bits(wi.terms[x].wt_flags, we.TERM_OK)
-        if wi.terms[x].left_cursor != cur -> next
-        if wi.terms[x].prereq_right & m_unusable != 0 -> next
-        if util.clear_bits(wi.terms[x].e_operator, we.WO_EQUIV) == 0 -> next
-        if wi.terms[x].wt_flags & we.TERM_VNULL != 0 -> next
+        if wi.terms[x].left_cursor != cur -> skip
+        if wi.terms[x].prereq_right & m_unusable != 0 -> skip
+        if util.clear_bits(wi.terms[x].e_operator, we.WO_EQUIV) == 0 -> skip
+        if wi.terms[x].wt_flags & we.TERM_VNULL != 0 -> skip
         if jt & (ast.JT_LEFT | ast.JT_LTORJ | ast.JT_RIGHT) != 0 && !constraint_compatible_with_outer_join(a, wi, x, si) {
-            next
+            skip
         }
         we.add_wt_flags(^wi, x, we.TERM_OK)
     }
@@ -724,12 +724,12 @@ allocate_index_info: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, wc: Int, m
             e: ast.list_expr(a, ob, i)
             if ast.expr_is_constant(^a, e) {
                 i += 1
-                next
+                skip
             }
             if a.lists[ob].items[i].sort_flags & base.KEYINFO_ORDER_BIGNULL != 0 -> break
             if a.exprs[e].op == tk.TK_COLUMN && a.exprs[e].itable == cur {
                 i += 1
-                next
+                skip
             }
             if a.exprs[e].op != tk.TK_COLLATE -> break
             e2: a.exprs[e].left
@@ -753,7 +753,7 @@ allocate_index_info: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, wc: Int, m
     ^no_omit: 0
     loop i in 0..<n_wc {
         x: wi.wcs[wc].a[i]
-        if wi.terms[x].wt_flags & we.TERM_OK == 0 -> next
+        if wi.terms[x].wt_flags & we.TERM_OK == 0 -> skip
         j: info.constraints.len()
         xe: wi.terms[x].expr
         ^op: wi.terms[x].e_operator & we.WO_ALL
@@ -786,7 +786,7 @@ allocate_index_info: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, wc: Int, m
     }
     loop i in 0..<n_order_by {
         e: ast.list_expr(a, ob, i)
-        if ast.expr_is_constant(^a, e) -> next
+        if ast.expr_is_constant(^a, e) -> skip
         info.order_by.push(conn.IndexOrderBy{i_column: a.exprs[e].icolumn, desc: a.lists[ob].items[i].sort_flags & base.KEYINFO_ORDER_DESC != 0})
     }
     {info: info, no_omit: no_omit}
@@ -1085,7 +1085,7 @@ loop_output_adjust: fn(a: ast.AST, wi: ^we.WhereInfo, wc: Int, l: Int, n_row: In
         term: wi.wcs[wc].a[i]
         pa: wi.terms[term].prereq_all
         if pa & not_allowed != 0 || pa & mask_self == 0 || wi.terms[term].wt_flags & we.TERM_VIRTUAL != 0 {
-            next
+            skip
         }
         ^j: wi.loops[l].n_lterm - 1
         loop j >= 0 {
@@ -1097,7 +1097,7 @@ loop_output_adjust: fn(a: ast.AST, wi: ^we.WhereInfo, wc: Int, l: Int, n_row: In
             }
             j -= 1
         }
-        if j >= 0 -> next
+        if j >= 0 -> skip
         if mask_self == pa {
             jt: a.items[ast.src_item(a, wi.tab_list, wi.loops[l].i_tab)].jointype
             if wi.terms[term].e_operator & 63 != 0 || jt & (ast.JT_LEFT | ast.JT_LTORJ) == 0 {
@@ -1190,12 +1190,12 @@ add_btree_index: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopB
         term = scan_next(^p, ^a, wi, ^s)
         e_op: wi.terms[x].e_operator
         if (e_op == we.WO_ISNULL || wi.terms[x].wt_flags & we.TERM_VNULL != 0) && index_column_not_null(p.db, probe, saved_n_eq) {
-            next
+            skip
         }
-        if wi.terms[x].prereq_right & wi.loops[nw].mask_self != 0 -> next
-        if wi.terms[x].wt_flags & we.TERM_LIKEOPT != 0 && e_op == we.WO_LT -> next
+        if wi.terms[x].prereq_right & wi.loops[nw].mask_self != 0 -> skip
+        if wi.terms[x].wt_flags & we.TERM_LIKEOPT != 0 && e_op == we.WO_LT -> skip
         if jt & (ast.JT_LEFT | ast.JT_LTORJ | ast.JT_RIGHT) != 0 && !constraint_compatible_with_outer_join(a, wi, x, si) {
-            next
+            skip
         }
         if is_unique_index(p.db, probe) && saved_n_eq == p.db.indexes[probe].n_key_col - 1 {
             b.bld_flags1 |= we.BLDF1_UNIQUE
@@ -1229,7 +1229,7 @@ add_btree_index: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopB
                 if m + log_k + 10 - (n_in + r_log_size) < 0 {
                     if n_in_mul < 2 && cg.opt_enabled(p, cg.OPT_SEEK_SCAN) {
                         wi.loops[nw].ws_flags = wi.loops[nw].ws_flags | we.WHERE_IN_SEEKSCAN
-                    } else { next }
+                    } else { skip }
                 }
             }
             wi.loops[nw].ws_flags = wi.loops[nw].ws_flags | we.WHERE_COLUMN_IN
@@ -1338,7 +1338,7 @@ index_might_help_with_order_by: fn(db: conn.Conn, a: ^ast.AST, wi: we.WhereInfo,
     n_key_col: db.indexes[ix].n_key_col
     loop ii in 0..<ast.list_len(a, ob) {
         e: ast.skip_collate_and_likely(a, ast.list_expr(a, ob, ii))
-        if e < 0 -> next
+        if e < 0 -> skip
         if a.exprs[e].op == tk.TK_COLUMN && a.exprs[e].itable == i_cursor {
             if a.exprs[e].icolumn < 0 -> return true
             loop jj in 0..<n_key_col {
@@ -1369,8 +1369,8 @@ where_usable_partial_index: fn(p: ^cg.Parse, a: ^ast.AST, wi: we.WhereInfo, i_ta
     loop k in 0..<wi.wcs[wc].a.len() {
         t: wi.wcs[wc].a[k]
         e: wi.terms[t].expr
-        if ast.has(a, e, ast.EP_OUTER_ON) && a.exprs[e].w != i_tab -> next
-        if jt & ast.JT_OUTER != 0 && !ast.has(a, e, ast.EP_OUTER_ON) -> next
+        if ast.has(a, e, ast.EP_OUTER_ON) && a.exprs[e].w != i_tab -> skip
+        if jt & ast.JT_OUTER != 0 && !ast.has(a, e, ast.EP_OUTER_ON) -> skip
         ^implies: false
         if qpsg {
             ^m: ex.ParseVarMatch{vars: [base.Mem]{}, used: [Int]{}}
@@ -1516,8 +1516,8 @@ add_btree: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopBuilder
         loop rc == base.OK && k < n_wc {
             term: wi.wcs[wc].a[k]
             k += 1
-            if wi.terms[term].prereq_right & wi.loops[nw].mask_self != 0 -> next
-            if !term_can_drive_index(p.db, a, wi, term, si, 0) -> next
+            if wi.terms[term].prereq_right & wi.loops[nw].mask_self != 0 -> skip
+            if !term_can_drive_index(p.db, a, wi, term, si, 0) -> skip
             wi.loops[nw].n_eq = 1
             wi.loops[nw].n_skip = 0
             wi.loops[nw].index = -1
@@ -1544,8 +1544,8 @@ add_btree: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopBuilder
         sort_idx: i_sort_idx
         i_sort_idx += 1
         pw: p.db.indexes[pr].part_idx_where
-        if pw >= 0 && !where_usable_partial_index(^p, ^a, wi, cur, jt, wc, pw) -> next
-        if p.db.indexes[pr].b_no_query -> next
+        if pw >= 0 && !where_usable_partial_index(^p, ^a, wi, cur, jt, wc, pw) -> skip
+        if p.db.indexes[pr].b_no_query -> skip
         r_size = p.db.indexes[pr].ai_row_log_est[0]
         wi.loops[nw].n_eq = 0
         wi.loops[nw].n_btm = 0
@@ -1680,7 +1680,7 @@ add_virtual_one: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopB
     wi.loops[nw].m_handle_in = 0
     loop i in 0..<n_constraint {
         i_term: info.usage[i].argv_index - 1
-        if i_term < 0 -> next
+        if i_term < 0 -> skip
         j: info.constraints[i].i_term_offset
         if i_term >= n_constraint || j < 0 || j >= wi.wcs[wc].a.len() || wi.loops[nw].lterm[i_term] >= 0 || !info.constraints[i].usable {
             tname: ast.text(p.db.tables[t].name)
@@ -1789,7 +1789,7 @@ add_virtual: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopBuild
         }
         m_prev = m_next
         if m_next == rs.ALLBITS -> break
-        if m_next == m_best || m_next == m_best_no_in -> next
+        if m_next == m_best || m_next == m_best_no_in -> skip
         r4: add_virtual_one(^p, ^a, ^wi, ^b, m_prereq, m_next | m_prereq, 0, ^info, no_omit, false)
         rc = r4.rc
         b_in = r4.b_in
@@ -1842,7 +1842,7 @@ add_or: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopBuilder, m
         term: wi.wcs[wc].a[k]
         k += 1
         if wi.terms[term].e_operator & we.WO_OR == 0 || wi.terms[term].indexable & wi.loops[nw].mask_self == 0 {
-            next
+            skip
         }
         or_wc: wi.terms[term].sub_wc
         ^sum: we.WhereOrSet{a: [we.WhereOrCost]{}}
@@ -1857,7 +1857,7 @@ add_or: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopBuilder, m
                 wi.wcs[temp_wc].n_base = 1
                 wi.wcs[temp_wc].a = [Int]{or_term}
                 sub.wc = temp_wc
-            } else { next }
+            } else { skip }
             sub.or_set.a = [we.WhereOrCost]{}
             rc = if is_vtab -> add_virtual(^p, ^a, ^wi, ^sub, m_prereq, m_unusable) else -> add_btree(^p, ^a, ^wi, ^sub, m_prereq)
             if rc == base.OK -> rc = add_or(^p, ^a, ^wi, ^sub, m_prereq, m_unusable)
@@ -1967,7 +1967,7 @@ path_satisfies_order_by: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, ob: In
         if il > 0 -> ready |= wi.loops[l].mask_self
         if il < n_loop {
             l = path_loops[il]
-            if wctrl & cg.WHERE_ORDERBY_LIMIT != 0 -> next
+            if wctrl & cg.WHERE_ORDERBY_LIMIT != 0 -> skip
         } else { l = last }
         if wi.loops[l].ws_flags & we.WHERE_VIRTUALTABLE != 0 {
             if wi.loops[l].is_ordered != 0 && wctrl & (cg.WHERE_DISTINCTBY | cg.WHERE_SORTBYGROUP) != cg.WHERE_DISTINCTBY {
@@ -1977,13 +1977,13 @@ path_satisfies_order_by: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, ob: In
         } else if wctrl & cg.WHERE_DISTINCTBY != 0 { wi.loops[l].n_distinct_col = 0 }
         i_cur: a.items[ast.src_item(a, wi.tab_list, wi.loops[l].i_tab)].cursor
         loop i in 0..<n_order_by {
-            if mask_bit(i) & ob_sat != 0 -> next
+            if mask_bit(i) & ob_sat != 0 -> skip
             oe: ast.skip_collate_and_likely(a, ast.list_expr(a, ob, i))
-            if oe < 0 -> next
-            if a.exprs[oe].op != tk.TK_COLUMN && a.exprs[oe].op != tk.TK_AGG_COLUMN -> next
-            if a.exprs[oe].itable != i_cur -> next
+            if oe < 0 -> skip
+            if a.exprs[oe].op != tk.TK_COLUMN && a.exprs[oe].op != tk.TK_AGG_COLUMN -> skip
+            if a.exprs[oe].itable != i_cur -> skip
             term: where_find_term(^p, ^a, wi, 0, i_cur, a.exprs[oe].icolumn, mask_not(ready), eq_op_mask, -1)
-            if term < 0 -> next
+            if term < 0 -> skip
             if wi.terms[term].e_operator == we.WO_IN {
                 ^found: false
                 loop j in 0..<wi.loops[l].n_lterm {
@@ -1992,13 +1992,13 @@ path_satisfies_order_by: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, ob: In
                         break
                     }
                 }
-                if !found -> next
+                if !found -> skip
             }
             if wi.terms[term].e_operator & (we.WO_EQ | we.WO_IS) != 0 && a.exprs[oe].icolumn >= 0 {
                 ob_e: ast.list_expr(a, ob, i)
                 c1: ex.expr_nn_coll_seq(^p, ^a, ob_e)
                 c2: ex.expr_compare_coll_seq(^p, ^a, wi.terms[term].expr)
-                if c2 < 0 || util.str_icmp(coll_zname(p.db, c1), coll_zname(p.db, c2)) != 0 -> next
+                if c2 < 0 || util.str_icmp(coll_zname(p.db, c1), coll_zname(p.db, c2)) != 0 -> skip
             }
             ob_sat |= mask_bit(i)
         }
@@ -2026,7 +2026,7 @@ path_satisfies_order_by: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, ob: In
                     if e_op & eq_op_mask != 0 {
                         if e_op & (we.WO_ISNULL | we.WO_IS) != 0 -> is_order_distinct = false
                         j += 1
-                        next
+                        skip
                     } else if e_op & we.WO_IN != 0 {
                         px: wi.terms[wi.loops[l].lterm[j]].expr
                         loop i in (j + 1)..<n_eq {
@@ -2058,24 +2058,24 @@ path_satisfies_order_by: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, ob: In
                 loop b_once && i < n_order_by {
                     ii: i
                     i += 1
-                    if mask_bit(ii) & ob_sat != 0 -> next
+                    if mask_bit(ii) & ob_sat != 0 -> skip
                     oe: ast.skip_collate_and_likely(a, ast.list_expr(a, ob, ii))
-                    if oe < 0 -> next
+                    if oe < 0 -> skip
                     if wctrl & (cg.WHERE_GROUPBY | cg.WHERE_DISTINCTBY) == 0 -> b_once = false
                     if i_column >= conn.XN_ROWID {
                         if a.exprs[oe].op != tk.TK_COLUMN && a.exprs[oe].op != tk.TK_AGG_COLUMN {
-                            next
+                            skip
                         }
-                        if a.exprs[oe].itable != i_cur -> next
-                        if a.exprs[oe].icolumn != i_column -> next
+                        if a.exprs[oe].itable != i_cur -> skip
+                        if a.exprs[oe].icolumn != i_column -> skip
                     } else {
                         ix_e: ast.list_expr(a, p.db.indexes[ix].col_expr, j)
-                        if ast.expr_compare_skip(^a, oe, ix_e, i_cur) != 0 -> next
+                        if ast.expr_compare_skip(^a, oe, ix_e, i_cur) != 0 -> skip
                     }
                     if i_column != conn.XN_ROWID {
                         ob_e: ast.list_expr(a, ob, ii)
                         c: ex.expr_nn_coll_seq(^p, ^a, ob_e)
-                        if util.str_icmp(coll_zname(p.db, c), p.db.indexes[ix].coll[j]) != 0 -> next
+                        if util.str_icmp(coll_zname(p.db, c), p.db.indexes[ix].coll[j]) != 0 -> skip
                     }
                     if wctrl & cg.WHERE_DISTINCTBY != 0 -> wi.loops[l].n_distinct_col = j + 1
                     is_match = true
@@ -2110,10 +2110,10 @@ path_satisfies_order_by: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, ob: In
         if is_order_distinct {
             order_distinct_mask |= wi.loops[l].mask_self
             loop i in 0..<n_order_by {
-                if mask_bit(i) & ob_sat != 0 -> next
+                if mask_bit(i) & ob_sat != 0 -> skip
                 pe: ast.list_expr(a, ob, i)
                 m_term: we.expr_usage(^wi.mask_set, a, pe)
-                if m_term == 0 && !ast.expr_is_constant(^a, pe) -> next
+                if m_term == 0 && !ast.expr_is_constant(^a, pe) -> skip
                 if m_term & mask_not(order_distinct_mask) == 0 -> ob_sat |= mask_bit(i)
             }
         }
@@ -2182,9 +2182,9 @@ path_solver: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, n_row_est: Int) ->
                 wl: w
                 w = wi.loops[wl].next
                 f_mask: paths[fr].mask_loop
-                if wi.loops[wl].prereq & mask_not(f_mask) != 0 -> next
-                if wi.loops[wl].mask_self & f_mask != 0 -> next
-                if wi.loops[wl].ws_flags & we.WHERE_AUTO_INDEX != 0 && paths[fr].n_row < 3 -> next
+                if wi.loops[wl].prereq & mask_not(f_mask) != 0 -> skip
+                if wi.loops[wl].mask_self & f_mask != 0 -> skip
+                if wi.loops[wl].ws_flags & we.WHERE_AUTO_INDEX != 0 && paths[fr].n_row < 3 -> skip
                 ^r_unsorted: util.log_est_add(wi.loops[wl].r_setup, wi.loops[wl].r_run + paths[fr].n_row)
                 r_unsorted = util.log_est_add(r_unsorted, paths[fr].r_unsorted)
                 n_out: paths[fr].n_row + wi.loops[wl].n_out
@@ -2215,7 +2215,7 @@ path_solver: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, n_row_est: Int) ->
                 }
                 if jj >= n_to {
                     if n_to >= mx_choice && (r_cost > mx_cost || (r_cost == mx_cost && r_unsorted >= mx_unsorted)) {
-                        next
+                        skip
                     }
                     if n_to < mx_choice {
                         jj = n_to
@@ -2225,7 +2225,7 @@ path_solver: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, n_row_est: Int) ->
                     tc: paths[to_b + jj].r_cost
                     tn: paths[to_b + jj].n_row
                     if tc < r_cost || (tc == r_cost && (tn < n_out || (tn == n_out && paths[to_b + jj].r_unsorted <= r_unsorted))) {
-                        next
+                        skip
                     }
                 }
                 t: to_b + jj
@@ -2348,7 +2348,7 @@ short_cut: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: WhereLoopBuilder)
             ix = p.db.indexes[cx].next
             n_key_col: p.db.indexes[cx].n_key_col
             if !is_unique_index(p.db, cx) || p.db.indexes[cx].part_idx_where >= 0 || n_key_col > 3 {
-                next
+                skip
             }
             op_mask: if p.db.indexes[cx].uniq_not_null -> we.WO_EQ | we.WO_IS else -> we.WO_EQ
             ^j: 0
@@ -2359,7 +2359,7 @@ short_cut: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: WhereLoopBuilder)
                 wi.loops[l].lterm[j] = tm
                 j += 1
             }
-            if j != n_key_col -> next
+            if j != n_key_col -> skip
             ^ws: we.WHERE_COLUMN_EQ | we.WHERE_ONEROW | we.WHERE_INDEXED
             if p.db.indexes[cx].is_covering || a.items[si].col_used & p.db.indexes[cx].col_not_idxed == 0 {
                 ws |= we.WHERE_IDX_ONLY
@@ -2436,12 +2436,12 @@ omit_noop_join: fn(a: ast.AST, wi: ^we.WhereInfo, not_ready: Int) -> Int Never! 
         l: wi.levels[lv].w_loop
         si: ast.src_item(a, wi.tab_list, wi.loops[l].i_tab)
         cur: a.items[si].cursor
-        if a.items[si].jointype & (ast.JT_LEFT | ast.JT_RIGHT) != ast.JT_LEFT -> next
+        if a.items[si].jointype & (ast.JT_LEFT | ast.JT_RIGHT) != ast.JT_LEFT -> skip
         if wi.wctrl_flags & cg.WHERE_WANT_DISTINCT == 0 && wi.loops[l].ws_flags & we.WHERE_ONEROW == 0 {
-            next
+            skip
         }
         mask_self: wi.loops[l].mask_self
-        if tab_used & mask_self != 0 -> next
+        if tab_used & mask_self != 0 -> skip
         n_wc: wi.wcs[0].a.len()
         ^used: false
         loop k in 0..<n_wc {
@@ -2456,7 +2456,7 @@ omit_noop_join: fn(a: ast.AST, wi: ^we.WhereInfo, not_ready: Int) -> Int Never! 
                 break
             }
         }
-        if used -> next
+        if used -> skip
         nr &= mask_not(mask_self)
         loop k in 0..<n_wc {
             t: wi.wcs[0].a[k]
@@ -2500,13 +2500,13 @@ add_indexed_expr: fn(p: ^cg.Parse, a: ^ast.AST, ix: Int, i_idx_cur: Int, si: Int
             null_row = a.items[si].jointype & (ast.JT_LEFT | ast.JT_LTORJ | ast.JT_RIGHT) != 0
         } else if j >= 0 && p.db.tables[t].cols[j].col_flags & conn.COLFLAG_VIRTUAL != 0 {
             e = cat.column_expr(p.db, a, t, j)
-        } else { next }
-        if ast.expr_is_constant(^a, e) -> next
+        } else { skip }
+        if ast.expr_is_constant(^a, e) -> skip
         if a.exprs[e].op == tk.TK_FUNCTION {
             x: a.exprs[e].x
             n: if x >= 0 -> ast.list_len(a, x) else -> 0
-            def: cat.find_function(p.db, a.exprs[e].token ?? [U8]{}, n, p.db.enc) ?? next
-            if def.flags & conn.FUNC_RESULT_SUBTYPE != 0 -> next
+            def: cat.find_function(p.db, a.exprs[e].token ?? [U8]{}, n, p.db.enc) ?? skip
+            if def.flags & conn.FUNC_RESULT_SUBTYPE != 0 -> skip
         }
         d: ast.expr_dup(^a, e, 0)
         aff: Int{index_affinity_str(^p.db, a, ix)[i]}
@@ -2586,12 +2586,12 @@ where_begin: fn(p: ^cg.Parse, a: ^ast.AST, tab_list: Int, where_e: Int, order_by
     if cg.n_err(a) != 0 -> return where_begin_error(^p, ^a, ^wi)
     loop ii in 0..<wi.wcs[0].n_base {
         t: wi.wcs[0].a[ii]
-        if wi.terms[t].wt_flags & we.TERM_VIRTUAL != 0 -> next
+        if wi.terms[t].wt_flags & we.TERM_VIRTUAL != 0 -> skip
         x: wi.terms[t].expr
-        if wi.terms[t].prereq_all != 0 -> next
-        if n_tab_list != 0 && !expr_is_deterministic(^a, x) -> next
+        if wi.terms[t].prereq_all != 0 -> skip
+        if n_tab_list != 0 && !expr_is_deterministic(^a, x) -> skip
         if ast.has(a, x, ast.EP_INNER_ON) && a.items[ast.src_item(a, tab_list, 0)].jointype & ast.JT_LTORJ != 0 {
-            next
+            skip
         }
         ex.expr_if_false(^p, ^a, x, wi.i_break, cg.JUMPIFNULL)
         we.add_wt_flags(^wi, t, we.TERM_CODED)
@@ -2877,18 +2877,18 @@ where_end: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo) -[DB]> Never! {
         l: wi.levels[lv].w_loop
         if wi.levels[lv].has_rj {
             right_join_loop(^p, ^a, wi, lv)
-            next
+            skip
         }
         if a.items[si].via_coroutine {
             translate_column_to_copy(^p, wi.levels[lv].addr_body, wi.levels[lv].i_tab_cur, a.items[si].reg_result, 0)
-            next
+            skip
         }
         ws: wi.loops[l].ws_flags
         ^ix: -1
         if ws & (we.WHERE_INDEXED | we.WHERE_IDX_ONLY) != 0 -> ix = wi.loops[l].index else if ws & we.WHERE_MULTI_OR != 0 {
             ix = wi.levels[lv].covering_idx
         }
-        if ix < 0 || p.db.malloc_failed -> next
+        if ix < 0 || p.db.malloc_failed -> skip
         last: if wi.e_one_pass == we.ONEPASS_OFF || !ex.has_rowid(p.db, p.db.indexes[ix].table) -> i_end else -> wi.i_end_where
         i_tab_cur: wi.levels[lv].i_tab_cur
         i_idx_cur: wi.levels[lv].i_idx_cur
@@ -3115,7 +3115,7 @@ update_range_affinity_str: fn(db: conn.Conn, a: ast.AST, right: Int, n: Int, aff
     loop i in 0..<n {
         e: ast.vector_field_subexpr(a, right, i)
         k: off + i
-        if k >= aff.len() -> next
+        if k >= aff.len() -> skip
         x: Int{aff[k]}
         if ex.compare_affinity(db, a, e, x) == base.AFF_BLOB || ex.expr_needs_no_affinity_change(a, e, x) {
             aff[k] = U8{base.AFF_BLOB}
@@ -3136,10 +3136,10 @@ remove_unindexable_in_clause_terms: fn(p: cg.Parse, a: ^ast.AST, wi: we.WhereInf
         ^lhs: -1
         loop i in i_eq..<wi.loops[l].n_lterm {
             lt: wi.loops[l].lterm[i]
-            if wi.terms[lt].expr != x -> next
+            if wi.terms[lt].expr != x -> skip
             i_field: wi.terms[lt].i_field - 1
             re: ast.list_expr(a, orig_rhs, i_field)
-            if re < 0 -> next
+            if re < 0 -> skip
             rhs = ast.expr_list_append(^a, rhs, re)
             a.lists[orig_rhs].items[i_field].expr = -1
             if orig_lhs >= 0 {
@@ -3233,7 +3233,7 @@ code_equality_term: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, t: Int, lv:
         }
         ^i_map: 0
         loop i in i_eq..<n_lterm {
-            if wi.terms[wi.loops[l].lterm[i]].expr != x -> next
+            if wi.terms[wi.loops[l].lterm[i]].expr != x -> skip
             i_out: i_reg + i - i_eq
             ^top: 0
             if e_type == ex.IN_INDEX_ROWID -> top = cg.op2(^p, opc.OP_ROWID, i_tab, i_out) else {
@@ -3379,7 +3379,7 @@ where_apply_partial_index_constraints: fn(a: ^ast.AST, wi: ^we.WhereInfo, truth0
         truth = a.exprs[truth].right
     }
     loop t in wi.wcs[wc].a {
-        if wi.terms[t].wt_flags & we.TERM_CODED != 0 -> next
+        if wi.terms[t].wt_flags & we.TERM_CODED != 0 -> skip
         if ast.expr_compare(^a, wi.terms[t].expr, truth, i_tab_cur) == 0 {
             we.add_wt_flags(^wi, t, we.TERM_CODED)
         }
@@ -3394,9 +3394,9 @@ filter_pull_down: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, i_level: Int,
         k: lv
         lv += 1
         l: wi.levels[k].w_loop
-        if wi.levels[k].reg_filter == 0 -> next
-        if wi.loops[l].n_skip != 0 -> next
-        if wi.loops[l].prereq & not_ready != 0 -> next
+        if wi.levels[k].reg_filter == 0 -> skip
+        if wi.loops[l].n_skip != 0 -> skip
+        if wi.loops[l].prereq & not_ready != 0 -> skip
         wi.levels[k].addr_brk = addr_nxt
         reg_filter: wi.levels[k].reg_filter
         if wi.loops[l].ws_flags & we.WHERE_IPK != 0 {
@@ -3426,7 +3426,7 @@ code_vtab_loop: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, lv: Int, cur: I
     loop j in 0..<n_constraint {
         i_target: i_reg + j + 2
         t: wi.loops[l].lterm[j]
-        if t < 0 -> next
+        if t < 0 -> skip
         x: wi.terms[t].expr
         if wi.terms[t].e_operator & we.WO_IN != 0 {
             if smask_bit32(j) & wi.loops[l].m_handle_in != 0 {
@@ -3460,10 +3460,10 @@ code_vtab_loop: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, lv: Int, cur: I
         t: wi.loops[l].lterm[j]
         if j < 16 && (wi.loops[l].omit_mask >> j) & 1 != 0 {
             disable_term(a, ^wi, lv, t)
-            next
+            skip
         }
         if wi.terms[t].e_operator & we.WO_IN == 0 || smask_bit32(j) & wi.loops[l].m_handle_in != 0 || p.db.malloc_failed {
-            next
+            skip
         }
         reg: i_reg + j + 2
         loop inl in wi.levels[lv].in_loops {
@@ -3844,13 +3844,13 @@ code_multi_or_loop: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, lv: Int, cu
     if n_wc > 1 {
         loop i_term in 0..<n_wc {
             tt: wi.wcs[0].a[i_term]
-            if tt == term -> next
+            if tt == term -> skip
             if wi.terms[tt].wt_flags & (we.TERM_VIRTUAL | we.TERM_CODED | we.TERM_SLICE) != 0 {
-                next
+                skip
             }
-            if wi.terms[tt].e_operator & we.WO_ALL == 0 -> next
+            if wi.terms[tt].e_operator & we.WO_ALL == 0 -> skip
             e: wi.terms[tt].expr
-            if ast.has(a, e, ast.EP_SUBQUERY) -> next
+            if ast.has(a, e, ast.EP_SUBQUERY) -> skip
             d: ast.expr_dup(^a, e, 0)
             and_expr = ast.expr_and(^a, and_expr, d)
         }
@@ -3861,12 +3861,12 @@ code_multi_or_loop: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, lv: Int, cu
     loop ii in 0..<n_or {
         or_term: wi.wcs[or_wc].a[ii]
         if wi.terms[or_term].left_cursor != cur && wi.terms[or_term].e_operator & we.WO_AND == 0 {
-            next
+            skip
         }
         del: ast.expr_dup(^a, wi.terms[or_term].expr, 0)
         if p.db.malloc_failed {
             ast.expr_delete(^a, del)
-            next
+            skip
         }
         ^or_expr: del
         if and_expr >= 0 {
@@ -3984,24 +3984,24 @@ code_one_loop_start: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, lv: Int, n
         loop k in 0..<n_term {
             t: wi.wcs[0].a[k]
             f: wi.terms[t].wt_flags
-            if f & (we.TERM_VIRTUAL | we.TERM_CODED) != 0 -> next
+            if f & (we.TERM_VIRTUAL | we.TERM_CODED) != 0 -> skip
             if wi.terms[t].prereq_all & wi.levels[lv].not_ready != 0 {
                 wi.untested_terms = true
-                next
+                skip
             }
             e: wi.terms[t].expr
             if outer_join {
-                if !ast.has(a, e, ast.EP_OUTER_ON | ast.EP_INNER_ON) -> next
-                if jt & ast.JT_LEFT != 0 && !ast.has(a, e, ast.EP_OUTER_ON) -> next
-                if we.get_mask(wi.mask_set, a.exprs[e].w) & wi.levels[lv].not_ready != 0 -> next
+                if !ast.has(a, e, ast.EP_OUTER_ON | ast.EP_INNER_ON) -> skip
+                if jt & ast.JT_LEFT != 0 && !ast.has(a, e, ast.EP_OUTER_ON) -> skip
+                if we.get_mask(wi.mask_set, a.exprs[e].w) & wi.levels[lv].not_ready != 0 -> skip
             }
             if i_loop == 1 && !ex.expr_covered_by_index(p.db, ^a, e, wi.levels[lv].i_tab_cur, ix) {
                 i_next = 2
-                next
+                skip
             }
             if i_loop < 3 && f & we.TERM_VARSELECT != 0 {
                 if i_next == 0 -> i_next = 3
-                next
+                skip
             }
             ^skip_like_addr: 0
             if f & we.TERM_LIKECOND != 0 {
@@ -4020,16 +4020,16 @@ code_one_loop_start: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, lv: Int, n
     n_base: wi.wcs[0].n_base
     loop k in 0..<n_base {
         t: wi.wcs[0].a[k]
-        if wi.terms[t].wt_flags & (we.TERM_VIRTUAL | we.TERM_CODED) != 0 -> next
+        if wi.terms[t].wt_flags & (we.TERM_VIRTUAL | we.TERM_CODED) != 0 -> skip
         eop: wi.terms[t].e_operator
-        if eop & (we.WO_EQ | we.WO_IS) == 0 || eop & we.WO_EQUIV == 0 -> next
-        if wi.terms[t].left_cursor != cur || outer_join -> next
+        if eop & (we.WO_EQ | we.WO_IS) == 0 || eop & we.WO_EQUIV == 0 -> skip
+        if wi.terms[t].left_cursor != cur || outer_join -> skip
         e: wi.terms[t].expr
         alt: where_find_term(^p, ^a, wi, 0, cur, wi.terms[t].left_column, not_ready, we.WO_EQ | we.WO_IN | we.WO_IS, -1)
-        if alt < 0 || wi.terms[alt].wt_flags & we.TERM_CODED != 0 -> next
+        if alt < 0 || wi.terms[alt].wt_flags & we.TERM_CODED != 0 -> skip
         ax: wi.terms[alt].expr
         if wi.terms[alt].e_operator & we.WO_IN != 0 && ast.has(a, ax, ast.EP_X_IS_SELECT) && ast.list_len(a, a.selects[a.exprs[ax].x].elist) > 1 {
-            next
+            skip
         }
         ^alt_e: a.exprs[ax].copy()
         alt_e.left = a.exprs[e].left
@@ -4076,9 +4076,9 @@ code_one_loop_start: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, lv: Int, n
     if outer_constraints {
         loop k in 0..<wi.wcs[0].n_base {
             t: wi.wcs[0].a[k]
-            if wi.terms[t].wt_flags & (we.TERM_VIRTUAL | we.TERM_CODED) != 0 -> next
-            if wi.terms[t].prereq_all & wi.levels[lv].not_ready != 0 -> next
-            if jt & ast.JT_LTORJ != 0 -> next
+            if wi.terms[t].wt_flags & (we.TERM_VIRTUAL | we.TERM_CODED) != 0 -> skip
+            if wi.terms[t].prereq_all & wi.levels[lv].not_ready != 0 -> skip
+            if jt & ast.JT_LTORJ != 0 -> skip
             ex.expr_if_false(^p, ^a, wi.terms[t].expr, addr_cont, cg.JUMPIFNULL)
             we.add_wt_flags(^wi, t, we.TERM_CODED)
         }
@@ -4110,9 +4110,9 @@ right_join_loop: fn(p: ^cg.Parse, a: ^ast.AST, wi: we.WhereInfo, lv: Int) -[DB]>
             if wi.terms[t].wt_flags & (we.TERM_VIRTUAL | we.TERM_SLICE) != 0 && wi.terms[t].e_operator != we.WO_ROWVAL {
                 break
             }
-            if wi.terms[t].prereq_all & mask_not(m_all) != 0 -> next
+            if wi.terms[t].prereq_all & mask_not(m_all) != 0 -> skip
             e: wi.terms[t].expr
-            if ast.has(a, e, ast.EP_OUTER_ON | ast.EP_INNER_ON) -> next
+            if ast.has(a, e, ast.EP_OUTER_ON | ast.EP_INNER_ON) -> skip
             d: ast.expr_dup(^a, e, 0)
             sub_where = ast.expr_and(^a, sub_where, d)
         }

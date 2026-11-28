@@ -94,7 +94,7 @@ build_session_schedule_edges: fn(state: BuildSessionState, promises: [String:Int
     loop action in state.actions {
         ^row: [Int]{}
         loop path in action.inputs {
-            producer: promises.get(path) ?? next
+            producer: promises.get(path) ?? skip
             if producer >= 0 -> build_session_append_int(^row, producer)
         }
         row.sort()
@@ -120,7 +120,7 @@ build_session_schedule_rounds: fn(state: BuildSessionState, promises: [String:In
         loop (id, action) in state.actions {
             ^round: 1
             loop path in action.inputs {
-                producer: promises.get(path) ?? next
+                producer: promises.get(path) ?? skip
                 reached: build_session_schedule_reached(rounds, producer, path)
                 if reached > round -> round = reached
             }
@@ -160,8 +160,8 @@ build_session_schedule_chain: fn(state: BuildSessionState, promises: [String:Int
     loop {
         ^found: -1
         loop path in state.actions[current].inputs {
-            producer: promises.get(path) ?? next
-            if producer < 0 || producer == current -> next
+            producer: promises.get(path) ?? skip
+            if producer < 0 || producer == current -> skip
             if build_session_schedule_reached(rounds, producer, path) == rounds[current] {
                 found = producer
                 break
@@ -190,7 +190,7 @@ build_session_schedule_named: fn(names: ^^[String], steps: [Int]) -> [String] Ne
     // step cycle, so the chain it passes walks an acyclic producer graph and
     // fills every slot.)
     ^named: [String]{}
-    loop slot in slots.move() -> named.push(slot ?? next)
+    loop slot in slots.move() -> named.push(slot ?? skip)
     named
 }
 
@@ -217,7 +217,7 @@ build_session_schedule_check: fn(state: BuildSessionState) -> BuildSessionDiagno
     }
     rounds: build_session_schedule_rounds(state, promises)
     loop (id, action) in state.actions {
-        if rounds[id] <= BUILD_SESSION_GENERATION_ROUNDS -> next
+        if rounds[id] <= BUILD_SESSION_GENERATION_ROUNDS -> skip
         chain: build_session_schedule_named(names.move(), build_session_schedule_chain(state, promises, rounds, id))
         ^diagnostic: build_session_error_diag(state, BuildSessionError.GenerationRoundLimit{step: action.name, round: rounds[id], chain: chain})
         diagnostic.start = action.start
@@ -239,7 +239,7 @@ build_session_schedule: fn(state: BuildSessionState) -> [BuildSessionScheduleNod
     loop (id, action) in state.actions {
         ^waits: [BuildSessionScheduleWait]{}
         loop (input, path) in action.inputs {
-            producer: promises.get(path) ?? next
+            producer: promises.get(path) ?? skip
             barrier: if build_session_schedule_typed(path) -> "typed" else -> "file"
             kind: if producer < 0 -> "module" else -> "step"
             waits.push(BuildSessionScheduleWait{input: input, kind: kind, producer: producer, barrier: barrier})

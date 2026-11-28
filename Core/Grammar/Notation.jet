@@ -151,11 +151,11 @@ NoteLexer: struct {
             c: self.peek(0)
             if c == 32 || c == 9 || c == 10 || c == 13 {
                 self.i += 1
-                next
+                skip
             }
             if c == 47 && self.peek(1) == 47 {
                 loop self.i < self.bytes.len() && self.peek(0) != 10 -> self.i += 1
-                next
+                skip
             }
             if c == 47 && self.peek(1) == 42 {
                 self.i += 2
@@ -171,67 +171,67 @@ NoteLexer: struct {
                 if !closed {
                     self.fault(at, "this `/*` comment is never closed", "End the comment with `*/`")
                 }
-                next
+                skip
             }
             if is_name_start(c) {
                 loop is_name_char(self.peek(0)) -> self.i += 1
                 self.push(.Name, self.text_between(at, self.i), at)
-                next
+                skip
             }
             if c == 39 || c == 34 {
                 self.literal(at, c)
-                next
+                skip
             }
             if c == 91 {
                 self.i += 1
                 class: self.class_body(at)
                 self.tokens.push(NoteToken{kind: .Class, text: "", at: at, end: self.i, fold: false, class: class})
-                next
+                skip
             }
             if c == 92 {
                 self.escape_class(at)
-                next
+                skip
             }
             if c == 60 {
                 self.option(at)
-                next
+                skip
             }
             self.i += 1
             if c == 58 {
                 if self.peek(0) == 58 && self.peek(1) == 61 {
                     self.i += 2
                     self.fault(at, "`::=` does not define a rule here", "Write the rule as `name : alternatives ;`")
-                    next
+                    skip
                 }
                 self.push(.Colon, ":", at)
-                next
+                skip
             }
             if c == 59 {
                 self.push(.Semi, ";", at)
-                next
+                skip
             }
             if c == 124 {
                 self.push(.Bar, "|", at)
-                next
+                skip
             }
             if c == 40 {
                 self.push(.Open, "(", at)
-                next
+                skip
             }
             if c == 41 {
                 self.push(.Close, ")", at)
-                next
+                skip
             }
             if c == 63 {
                 self.push(.Question, "?", at)
-                next
+                skip
             }
             if c == 42 {
                 if self.peek(0) == 63 {
                     self.i += 1
                     self.push(.LazyStar, "*?", at)
                 } else { self.push(.Star, "*", at) }
-                next
+                skip
             }
             if c == 43 {
                 if self.peek(0) == 61 {
@@ -241,33 +241,33 @@ NoteLexer: struct {
                     self.i += 1
                     self.push(.LazyPlus, "+?", at)
                 } else { self.push(.Plus, "+", at) }
-                next
+                skip
             }
             if c == 61 {
                 self.push(.Equals, "=", at)
-                next
+                skip
             }
             if c == 35 {
                 self.push(.Hash, "#", at)
-                next
+                skip
             }
             if c == 44 {
                 self.push(.Comma, ",", at)
-                next
+                skip
             }
             if c == 45 && self.peek(0) == 62 {
                 self.i += 1
                 self.push(.Arrow, "->", at)
-                next
+                skip
             }
             if c == 46 {
                 if self.peek(0) == 46 {
                     self.i += 1
                     self.fault(at, "`..` ranges are not part of the notation", "Write the range as a class, as in `[a-z]`")
-                    next
+                    skip
                 }
                 self.push(.Dot, ".", at)
-                next
+                skip
             }
             if c == 123 {
                 // An action `{…}`, or the block of `options {…}`: skip to
@@ -285,25 +285,25 @@ NoteLexer: struct {
                 } else if !self.after_block_word() {
                     self.fault(at, "actions `{{…}}` are not supported: `{{` opens a hole in a checked body", "Use code over the parsed tree, or a GrammarSink; write a literal brace as '{{{{'")
                 }
-                next
+                skip
             }
             if c == 126 {
                 self.fault(at, "`~` negation is not part of the notation", "Write a negated class, as in `[^\"\\\\]`")
-                next
+                skip
             }
             if c == 33 || c == 38 {
                 self.fault(at, "PEG predicates `!` and `&` are not supported", "Every choice is decided by lookahead; factor the rules instead")
-                next
+                skip
             }
             if c == 37 {
                 self.fault(at, "`%` separators are not supported", "Spell a separated list as `items+=x (',' items+=x)*`")
-                next
+                skip
             }
             if c >= 128 {
                 width: code_point_width(c)
                 self.i = at + width
                 self.fault(at, "`{self.text_between(at, self.i)}` is not part of the notation", "Quote it as a literal, as in '{self.text_between(at, self.i)}'")
-                next
+                skip
             }
             self.fault(at, "`{self.text_between(at, self.i)}` is not part of the notation", "Quote it as a literal, as in '{self.text_between(at, self.i)}'")
         }
@@ -327,7 +327,7 @@ NoteLexer: struct {
             if c == 92 {
                 escaped: self.literal_escape()
                 if escaped >= 0 -> push_code_point(^out, escaped) else -> broken = true
-                next
+                skip
             }
             out.push(self.bytes[self.i])
             self.i += 1
@@ -461,23 +461,23 @@ NoteLexer: struct {
             }
             item_at: self.i
             lo: self.class_char(at)
-            if lo == -1 -> next
+            if lo == -1 -> skip
             members += 1
             if lo < -1 {
                 class.properties.push(-lo - 2)
-                next
+                skip
             }
             if self.peek(0) == 45 && self.peek(1) != 93 && self.peek(1) >= 0 {
                 self.i += 1
                 hi: self.class_char(at)
-                if hi == -1 -> next
+                if hi == -1 -> skip
                 if hi < -1 {
                     self.fault(item_at, "a range ends at a code point, not a property", "Write the property as its own member of the class")
-                    next
+                    skip
                 }
                 if hi < lo {
                     self.fault(item_at, "this range runs backward", "Write the smaller end first")
-                    next
+                    skip
                 }
                 add_range(^class.ranges, lo, hi)
             } else { add_range(^class.ranges, lo, lo) }
@@ -885,7 +885,7 @@ is_suffix: fn(kind: NoteKind) -> Bool Never! {
 first_letter_upper: fn(name: String) -> Bool Never! {
     loop b in name.bytes() {
         c: Int{b}
-        if c == 95 -> next
+        if c == 95 -> skip
         return c >= 65 && c <= 90
     }
     false

@@ -416,7 +416,7 @@ family_names: fn(family: Family) -> [String] Never! {
     }
     loop name in family.names.split(" ") {
         out.push(name.copy())
-        if name.contains("*") -> next
+        if name.contains("*") -> skip
         loop suffix in suffixes -> out.push("{name}{suffix}")
     }
     out
@@ -472,7 +472,7 @@ core_sources: fn(core: Dyn) -> [String:String] Never! {
     loop source in json_items(core, "sources") {
         module_name: json_text(source, "module")
         if (source.get("runtime") ?? Dyn.Null) == .Bool(true) || out.get(module_name) != None {
-            next
+            skip
         }
         out[module_name] = json_text(source, "path")
     }
@@ -487,13 +487,13 @@ declares_method: fn(source: String, type_name: String, method: String) -> Bool N
     loop line in source.split("\n") {
         if line == "}}" {
             inside = false
-            next
+            skip
         }
         if !line.starts_with(" ") && line != "" {
             inside = line.starts_with("{type_name}: struct {{") || line.starts_with("impl {type_name} {{") || line.starts_with("impl {type_name}.")
-            next
+            skip
         }
-        if !inside -> next
+        if !inside -> skip
         item: line.trim()
         if item.starts_with("{method}: fn") || item.contains(") {method}: fn") -> return true
     }
@@ -541,15 +541,15 @@ unresolved: fn(exports: [String:[String]], sources: [String:String]) -[FS]> [Str
             if family.coverage == .Covered || family.coverage == .Partial {
                 problems.push("{family.names}: a {coverage_label(family.coverage)} family names no Jet API")
             }
-            next
+            skip
         }
         if family.coverage == .Gap || family.coverage == .NotNeeded {
             problems.push("{family.names}: a {coverage_label(family.coverage)} family names Jet API {family.jet}")
         }
         loop claim in family.jet.split(" ") {
-            if claim == "F32" || claim == "Float" -> next
+            if claim == "F32" || claim == "Float" -> skip
             if claim.starts_with("core.") {
-                if exports.has_key(claim) -> next
+                if exports.has_key(claim) -> skip
                 cut: claim.rpartition(".")
                 owner: cut.head
                 member: cut.tail
@@ -558,30 +558,30 @@ unresolved: fn(exports: [String:[String]], sources: [String:String]) -[FS]> [Str
                     if !members.contains(member) {
                         problems.push("{family.names}: {claim} is not exported by {CORE_PRELUDE_PATH}")
                     }
-                    next
+                    skip
                 }
                 type_cut: owner.rpartition(".")
                 home: type_cut.head
                 type_name: type_cut.tail
                 if !(exports.get(home) ?? [String]{}).contains(type_name) {
                     problems.push("{family.names}: {claim}: {owner} is neither a module nor a type exported by {CORE_PRELUDE_PATH}")
-                    next
+                    skip
                 }
                 path: sources.get(home) ?? ""
                 if path == "" {
                     problems.push("{family.names}: {claim}: {CORE_PRELUDE_PATH} names no source file for {home}")
-                    next
+                    skip
                 }
                 source: files.read(path) ?? return Err(census_fail("cannot read {path}: {err}"))
                 if !declares_method(source, type_name, member) {
                     problems.push("{family.names}: {claim}: {path} declares no method {member} of {type_name}")
                 }
-                next
+                skip
             }
             cut: claim.partition(".")
             if cut.sep == "" {
                 problems.push("{family.names}: {claim} is neither core.<module>.<member> nor <Type>.<method>")
-                next
+                skip
             }
             if !builtin_resolves(cut.head, cut.tail, methods, statics, collections, shared) {
                 problems.push("{family.names}: {claim} is not a built-in method, static or collection operation, or a Shared method")
@@ -654,7 +654,7 @@ report: fn() -> String Never! {
     loop area in areas() {
         ^counts: [Int]{0, 0, 0, 0, 0, 0, 0}
         loop family in FAMILIES {
-            if family.area != area -> next
+            if family.area != area -> skip
             counts[0] = counts[0] + 1
             counts[1] = counts[1] + function_count(family)
             slot: if family.coverage == {
@@ -677,7 +677,7 @@ report: fn() -> String Never! {
     loop area in areas() {
         ^rows: [String]{}
         loop family in FAMILIES {
-            if family.area != area -> next
+            if family.area != area -> skip
             if family.coverage == {
                 .Gap -> {
                     rows.push(if family.note == "" -> "- GAP: {c_names(family)} (`{family.header}`)" else -> "- GAP: {c_names(family)} (`{family.header}`): {family.note}")
@@ -688,7 +688,7 @@ report: fn() -> String Never! {
                 .Covered | .Language | .NotNeeded -> {}
             }
         }
-        if rows.len() == 0 -> next
+        if rows.len() == 0 -> skip
         lines.push("")
         lines.push("### {area}")
         lines.push("")
@@ -703,7 +703,7 @@ report: fn() -> String Never! {
         lines.push("| Header | Standard | C functions | Jet | Status | Note |")
         lines.push("| --- | --- | --- | --- | --- | --- |")
         loop family in FAMILIES {
-            if family.area != area -> next
+            if family.area != area -> skip
             lines.push("| `{family.header}` | {family.standard} | {cell(c_names(family))} | {cell(code_list(family.jet))} | {coverage_label(family.coverage)} | {cell(family.note)} |")
         }
     }

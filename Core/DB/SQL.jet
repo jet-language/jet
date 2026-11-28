@@ -98,14 +98,14 @@ sql_tokens: fn(sql: String) -> [String] Err! {
         peek: if at < raw.len() -> sql_text.scalar_at(raw, at) else -> -1
         if line_comment {
             if ch == 10 -> line_comment = false
-            next
+            skip
         }
         if block_comment {
             if ch == 42 && peek == 47 {
                 at += sql_text.utf8_width_at(raw, at)
                 block_comment = false
             }
-            next
+            skip
         }
         if quote != 0 {
             sql_text.append_cp(^token, ch)
@@ -115,19 +115,19 @@ sql_tokens: fn(sql: String) -> [String] Err! {
                     at += sql_text.utf8_width_at(raw, at)
                 } else { quote = 0 }
             }
-            next
+            skip
         }
         if ch == 45 && peek == 45 {
             at += sql_text.utf8_width_at(raw, at)
             token = push_token(^tokens, token)
             line_comment = true
-            next
+            skip
         }
         if ch == 47 && peek == 42 {
             at += sql_text.utf8_width_at(raw, at)
             token = push_token(^tokens, token)
             block_comment = true
-            next
+            skip
         }
         if {
             ch == 39 || ch == 34 -> {
@@ -262,7 +262,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
             }
             query.filter = Val({field: field, operator: operator.copy(), value: value.copy()})
             cursor += 4
-            next
+            skip
         }
         if keyword(clause, "group") {
             if stage > (U8{2}) || query.group_by.len() != 0 {
@@ -288,7 +288,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
                 if !token_is(tokens, cursor, ",") -> break
                 cursor += 1
             }
-            next
+            skip
         }
         if keyword(clause, "order") {
             if stage > (U8{3}) || query.order != None {
@@ -311,7 +311,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
             }
             query.order = Val({field: field, descending: descending})
             cursor += if explicit -> 4 else -> 3
-            next
+            skip
         }
         if keyword(clause, "limit") {
             if stage > (U8{4}) || query.limit != None {
@@ -322,7 +322,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
             limit: parse_usize(token) ?? return Err("SQL LIMIT needs a non-negative integer")
             query.limit = Val(limit)
             cursor += 2
-            next
+            skip
         }
         if clause == ";" -> return Err("SQL statement has more than one terminator")
         return Err("unsupported SQL clause `{clause}`; accepted clauses are WHERE, GROUP BY, ORDER BY, and LIMIT")
@@ -400,16 +400,16 @@ sql_aggregate_value: fn<E>(group: [U64], function: JetSQLAggregate, field: Strin
     ^all_int: true
     ^selected: JetSQLValue?{None}
     loop index in group {
-        name: field ?? next
+        name: field ?? skip
         found: cell(index, name)?
-        value: found ?? next
-        if value == .Null -> next
+        value: found ?? skip
+        if value == .Null -> skip
         if function == .Count {
             count = count_increment(count)
-            next
+            skip
         }
         if value_number(value) == .Val(number) {
-            if !sql_math.is_finite(number) -> next
+            if !sql_math.is_finite(number) -> skip
             count = count_increment(count)
             if value == {
                 .Int(integer) -> {
@@ -423,7 +423,7 @@ sql_aggregate_value: fn<E>(group: [U64], function: JetSQLAggregate, field: Strin
                 .Null | .Bool(_) | .Text(_) -> {}
             }
         } else {
-            if function != .Min && function != .Max -> next
+            if function != .Min && function != .Max -> skip
             count = count_increment(count)
         }
         if function == .Min || function == .Max {
@@ -618,7 +618,7 @@ priv internal: module {
             }
         }
         loop key in query.group_by {
-            field: group_field(query, key) ?? next
+            field: group_field(query, key) ?? skip
             visit(field)
         }
         if query.filter == .Val(filter) -> visit(filter.field)

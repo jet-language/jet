@@ -221,7 +221,7 @@ sema_checked_marker_text: fn(marker: Marker) -> String? {
 // it. None when the type has no casing `#Rename`.
 sema_checked_rename_case: fn(markers: [Marker]) -> String? {
     loop marker in markers {
-        if marker.name != MARKER_RENAME || marker.negated -> next
+        if marker.name != MARKER_RENAME || marker.negated -> skip
         return sema_checked_rename_case_word(marker)
     }
     None
@@ -341,9 +341,9 @@ sema_checked_shape_names: fn(name: String) -> TShapeFieldNames Never! {
 // checks the name), with its written text.
 sema_checked_rename_formats: fn(marker: Marker) -> [TShapeFormatName] Never! {
     formats: loop label in marker.arg_labels -> {
-        written: label ?? next
-        if RENAME_PARAMETERS.contains(written.name) -> next
-        key: sema_checked_marker_text_label(marker, written.name) ?? next
+        written: label ?? skip
+        if RENAME_PARAMETERS.contains(written.name) -> skip
+        key: sema_checked_marker_text_label(marker, written.name) ?? skip
         TShapeFormatName{format: written.name, name: key}
     }
     formats
@@ -375,7 +375,7 @@ sema_checked_field_shape_names: fn(definition: StructDef, field: Field) -> TShap
 sema_checked_serde_attributes: fn(markers: [Marker], type_markers: [Marker]) -> [TSerdeAttribute] Never! {
     ^attributes: [TSerdeAttribute]{}
     loop marker in markers {
-        if marker.negated || marker.name != MARKER_RENAME -> next
+        if marker.negated || marker.name != MARKER_RENAME -> skip
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.RenameAll, value: sema_checked_rename_case_word(marker), span: marker.span})
     }
     codable: codable_marker(type_markers) ?? return attributes
@@ -657,7 +657,7 @@ sema_checked_foreign_provider: fn(input: SemaForeignProviderInput, diagnostics: 
         if handle.library != input.library || handle.typedef_name == "" || handle.jet_name == "" || handle.close == "" || (handle.close_source != "conventional" && handle.close_source != "overlay") || (handle.thread_safety != "unspecified" && handle.thread_safety != "safe" && handle.thread_safety != "unsafe") {
             diagnostics.push(sema_checked_foreign_provider_error(input.source_span, "foreign provider has an invalid handle fact", "handle ownership, close provenance, library identity, and thread-safety facts are compiler-owned ABI evidence", "preserve the complete approved handle metadata"))
             valid = false
-            next
+            skip
         }
         duplicate: loop existing in handles {
             if existing.jet_name == handle.jet_name {
@@ -667,7 +667,7 @@ sema_checked_foreign_provider: fn(input: SemaForeignProviderInput, diagnostics: 
         if duplicate {
             diagnostics.push(sema_checked_foreign_provider_error(input.source_span, "foreign provider repeats a handle type", "one Jet handle name must resolve to one native typedef and close symbol", "remove the duplicate provider handle row"))
             valid = false
-            next
+            skip
         }
         handles.push(
             SemaCheckedForeignHandle{
@@ -690,7 +690,7 @@ sema_checked_foreign_provider: fn(input: SemaForeignProviderInput, diagnostics: 
         if adapter.library != input.library || adapter.handle_type == "" || adapter.raw_function == "" || adapter.adapter_function == "" {
             diagnostics.push(sema_checked_foreign_provider_error(input.source_span, "foreign provider has an invalid close adapter", "status-returning native closers need one complete raw/adapter identity", "preserve the approved close adapter metadata"))
             valid = false
-            next
+            skip
         }
         SemaCheckedForeignCloseAdapter{library: input.library, handle_type: adapter.handle_type, raw_function: adapter.raw_function, adapter_function: adapter.adapter_function}
     }
@@ -698,7 +698,7 @@ sema_checked_foreign_provider: fn(input: SemaForeignProviderInput, diagnostics: 
         if override.generated_symbol == "" || override.overlay_symbol == "" {
             diagnostics.push(sema_checked_foreign_provider_error(input.source_span, "foreign provider has an incomplete overlay override", "each accepted generated-symbol replacement must retain both exact Rust symbols", "preserve the generated binding symbol and overlay Rust path"))
             valid = false
-            next
+            skip
         }
         SemaCheckedForeignOverlayOverride{generated_symbol: override.generated_symbol, overlay_symbol: override.overlay_symbol}
     }
@@ -733,7 +733,7 @@ sema_checked_foreign_provider: fn(input: SemaForeignProviderInput, diagnostics: 
 
 sema_checked_foreign_providers: fn(inputs: [SemaForeignProviderInput], diagnostics: ^[Diagnostic]) -> [SemaCheckedForeignProvider] Never! {
     result: loop input in inputs -> {
-        value: sema_checked_foreign_provider(input, ^diagnostics) ?? next
+        value: sema_checked_foreign_provider(input, ^diagnostics) ?? skip
         value
     }
     result
@@ -979,7 +979,7 @@ priv sema_checked_foreign_by_reference_struct_seen: fn(graph: SemaRegistrationGr
         if item == .Struct(definition) {
             if definition.type_params.len() == 0 {
                 valid = loop field in definition.fields {
-                    if field.computed != None -> next
+                    if field.computed != None -> skip
                     if !sema_checked_foreign_by_reference_field_seen(graph, field.ty, nominal.symbol.module_identity, ^seen) {
                         break false
                     }
@@ -1078,7 +1078,7 @@ sema_checked_foreign_c_value_struct: fn(graph: SemaRegistrationGraph, definition
     ^max_align: 1
     ^stored: 0
     loop field in definition.fields {
-        if field.computed != None -> next
+        if field.computed != None -> skip
         size: sema_checked_foreign_c_struct_field_size(graph, field.ty, module_identity) ?? return false
         if size > max_align -> max_align = size
         rem: offset % size
@@ -1119,7 +1119,7 @@ sema_checked_foreign_c_marshals: fn(graph: SemaRegistrationGraph, ty: Type, modu
                     .Struct(definition) -> return written || sema_checked_foreign_c_value_struct(graph, definition, nominal.symbol.module_identity)
                     .Enum(definition) -> {
                         loop variant in definition.variants {
-                            if variant.payload == .Unit -> next
+                            if variant.payload == .Unit -> skip
                             return false
                         }
                     }
@@ -1551,9 +1551,9 @@ sema_checked_foreign_close: fn(graph: SemaRegistrationGraph, module_row: SemaReg
     }
     if candidate == None {
         loop provider in providers {
-            if provider.module_identity != module_row.module_identity -> next
+            if provider.module_identity != module_row.module_identity -> skip
             loop adapter in provider.close_adapters {
-                if adapter.adapter_function != close.name -> next
+                if adapter.adapter_function != close.name -> skip
                 loop function_index in 0..<module_row.foreign_functions.len() {
                     if module_row.foreign_functions[function_index].declaration.name == adapter.raw_function && module_row.foreign_functions[function_index].declaration.return_type != None && module_row.foreign_functions[function_index].parameters.len() == 1 {
                         parameter: module_row.foreign_functions[function_index].parameters[0]
@@ -1587,11 +1587,11 @@ sema_checked_foreign_undo: fn(graph: SemaRegistrationGraph, module_row: SemaRegi
     ^owners: [Int]{}
     loop edge in graph.edges {
         if edge.target_module_identity != module_row.module_identity || edge.source_module_identity == module_row.module_identity {
-            next
+            skip
         }
         loop (position, candidate) in graph.modules {
             if candidate.module_identity != edge.source_module_identity || owners.contains(position) {
-                next
+                skip
             }
             loop function in candidate.functions {
                 if function.declaration.name == inverse.name {
@@ -1812,7 +1812,7 @@ sema_checked_foreign_handle_key_for_type: fn(graph: SemaRegistrationGraph, modul
 
 sema_checked_foreign_handle_key: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, registered: SemaRegistrationForeignFunction, providers: [SemaCheckedForeignProvider]) -> String? {
     loop provider in providers {
-        if provider.module_identity != module_identity -> next
+        if provider.module_identity != module_identity -> skip
         if registered.declaration.return_type == .Val(return_type) {
             key: sema_checked_foreign_handle_key_for_type(graph, module_identity, return_type, provider)
             if key != None -> return key
@@ -1831,9 +1831,9 @@ sema_checked_foreign_close_foreign_key: fn(graph: SemaRegistrationGraph, module_
         return None
     }
     loop provider in providers {
-        if provider.module_identity != module_row.module_identity -> next
+        if provider.module_identity != module_row.module_identity -> skip
         loop adapter in provider.close_adapters {
-            if adapter.adapter_function != close.name -> next
+            if adapter.adapter_function != close.name -> skip
             loop function_index in 0..<module_row.foreign_functions.len() {
                 if module_row.foreign_functions[function_index].declaration.name == adapter.raw_function {
                     return Val(symbol_table_key(graph.symbols, module_row.foreign_functions[function_index].symbol.id))
@@ -1861,7 +1861,7 @@ sema_checked_foreign_registered_close_key: fn(graph: SemaRegistrationGraph, modu
 
 sema_checked_foreign_boundary_effect: fn(module_identity: ModuleID, registered: SemaRegistrationForeignFunction, providers: [SemaCheckedForeignProvider], diagnostics: ^[Diagnostic]) -> Bool {
     loop provider in providers {
-        if provider.module_identity != module_identity -> next
+        if provider.module_identity != module_identity -> skip
         if provider.boundary == .Val(boundary) {
             if registered.abi.foreign_effect_root == .Val(root) {
                 if root != boundary.effect_root || !sema_checked_foreign_list_has(boundary.effects.split(";").to_list(), root) {
@@ -1883,7 +1883,7 @@ sema_checked_foreign_row: fn(graph: SemaRegistrationGraph, module_row: SemaRegis
     if {
         c_abi -> {
             loop provider in providers {
-                if provider.module_identity != module_row.module_identity -> next
+                if provider.module_identity != module_row.module_identity -> skip
                 scoped_providers.push(provider.copy())
                 loop handle in provider.handles -> handles.push(handle.copy())
             }
@@ -2085,15 +2085,15 @@ sema_checked_foreign_functions: fn(graph: SemaRegistrationGraph, module_row: Sem
     ^result: [SemaCheckedForeignFunction]{}
     ^source: [U8]{}
     loop registered_index in 0..<module_row.foreign_functions.len() {
-        row_value: sema_checked_foreign_row(graph, module_row, module_row.foreign_functions[registered_index], providers, ^diagnostics) ?? next
+        row_value: sema_checked_foreign_row(graph, module_row, module_row.foreign_functions[registered_index], providers, ^diagnostics) ?? skip
         result.push(row_value)
     }
     loop registered_index in 0..<module_row.functions.len() {
         if sema_checked_inline_foreign_row(graph, module_row, module_row.functions[registered_index], ^source, ^diagnostics) == .Val(inline_row) {
             result.push(inline_row)
-            next
+            skip
         }
-        guest_row: sema_checked_guest_import_foreign_row(graph, module_row, module_row.functions[registered_index]) ?? next
+        guest_row: sema_checked_guest_import_foreign_row(graph, module_row, module_row.functions[registered_index]) ?? skip
         result.push(guest_row)
     }
     result
@@ -2223,7 +2223,7 @@ sema_checked_ascii_lower: fn(text: String) -> String Never! {
 sema_checked_wire_words: fn(name: String) -> [String] Never! {
     ^words: [String]{}
     loop segment in name.split("_") {
-        if segment == "" -> next
+        if segment == "" -> skip
         bytes: segment.bytes()
         ^start: 0
         loop index in 0..<bytes.len() {
@@ -2558,7 +2558,7 @@ sema_checked_money_like_name: fn(name: String) -> Bool Never! {
 
 sema_checked_allows_float_money: fn(markers: [Marker]) -> Bool Never! {
     loop marker in markers {
-        if (sema_lint_allowance_name(marker) ?? next) == "Jet.FloatMoney" -> return true
+        if (sema_lint_allowance_name(marker) ?? skip) == "Jet.FloatMoney" -> return true
     }
     false
 }
@@ -2636,9 +2636,9 @@ sema_checked_validate_static_only: fn(graph: SemaRegistrationGraph, nominal: Sem
 // of its states.
 sema_checked_validate_constructor: fn(owner: String, leaf: String, methods: [Func], diagnostics: ^[Diagnostic]) {
     loop method in methods {
-        if method.name != "new" || method.compiler_generated || sema_owned_has_self(method) -> next
+        if method.name != "new" || method.compiler_generated || sema_owned_has_self(method) -> skip
         result: method.return_type ?? Type.Named{name: "Unit"}
-        if sema_checked_constructor_result(result, owner, leaf) -> next
+        if sema_checked_constructor_result(result, owner, leaf) -> skip
         row: sema_diagnostic_row("E0181")
         what: row.what.replace("{{type}}", leaf).replace("{{result}}", type_name(result))
         diagnostics.push(sema_error("E0181", method.return_type_span ?? method.name_span, what, row.why.replace("{{type}}", leaf), row.fix.replace("{{type}}", leaf)))
@@ -2677,7 +2677,7 @@ sema_checked_usable_alignment: fn(alignment: Int, target_mode: Bool) -> Int Neve
 sema_checked_validate_field_policy: fn(definition: StructDef, diagnostics: ^[Diagnostic]) {
     loop field_index in 0..<definition.fields.len() {
         loop marker in definition.fields[field_index].serde_markers {
-            if marker.name != MARKER_MEMO -> next
+            if marker.name != MARKER_MEMO -> skip
             if definition.fields[field_index].computed == None || marker.args.len() != 0 {
                 diagnostics.push(sema_error("E0382", marker.span, "`#Memo` cannot mark `{definition.fields[field_index].name}`.", "A stored computed result needs a formula and its dependency set; field `#Memo` does not take cache arguments.", "Write `#Memo` before `{definition.fields[field_index].name}: T -> expr` without arguments."))
             }
@@ -2936,7 +2936,7 @@ sema_checked_box_components: fn(box_graph: SemaCheckedBoxGraph) -> [Int] Never! 
     ^next_order: 0
     ^components: 0
     loop start in 0..<count {
-        if order[start] >= 0 -> next
+        if order[start] >= 0 -> skip
         order[start] = next_order
         low[start] = next_order
         next_order += 1
@@ -2960,7 +2960,7 @@ sema_checked_box_components: fn(box_graph: SemaCheckedBoxGraph) -> [Int] Never! 
                     frame_nodes.push(child)
                     frame_cursors.push(box_graph.target_starts[box_graph.edge_starts[child]])
                 } else if on_stack[child] && order[child] < low[node] { low[node] = order[child] }
-                next
+                skip
             }
             ^_: frame_nodes.pop()
             ^_: frame_cursors.pop()
@@ -2999,7 +2999,7 @@ sema_checked_box_select: fn(box_graph: SemaCheckedBoxGraph, component: [Int]) ->
                 }
             }
         }
-        if owner_edges.len() == 0 -> next
+        if owner_edges.len() == 0 -> skip
         owner_edges.sort()
         boxed[box_graph.keys[node]] = owner_edges
     }
@@ -3017,12 +3017,12 @@ sema_checked_program_boxed_edges: fn(graph: SemaRegistrationGraph) -> [U32:[Stri
     ^box_graph: SemaCheckedBoxGraph{keys: [U32]{}, edge_starts: [Int]{}, names: [String]{}, target_starts: [Int]{}, targets: [Int]{}}
     loop module_index in 0..<graph.modules.len() {
         loop row in 0..<graph.modules[module_index].nominals.len() {
-            if !sema_checked_box_is_node(graph.modules[module_index].nominals[row]) -> next
+            if !sema_checked_box_is_node(graph.modules[module_index].nominals[row]) -> skip
             id: graph.modules[module_index].nominals[row].symbol.id
             // Names resolve to the first registered row of a symbol.
-            first: graph.nominal_symbol_rows.get(id.id) ?? next
+            first: graph.nominal_symbol_rows.get(id.id) ?? skip
             if first.module_index != module_index || first.row != row || nodes.get(id.id) != None {
-                next
+                skip
             }
             nodes[id.id] = box_graph.keys.len()
             box_graph.keys.push(id.id)
@@ -3060,10 +3060,10 @@ sema_checked_generic_params: fn(graph: SemaRegistrationGraph, module_row: SemaRe
         loop bound in parameter.bounds {
             // An unregistered bound name is never rejected at the declaration
             // (`T: Clone`); it carries no trait identity, so it is dropped.
-            symbol: sema_type_graph_bound_symbol(graph, module_row.module_identity, bound) ?? next
+            symbol: sema_type_graph_bound_symbol(graph, module_row.module_identity, bound) ?? skip
             if sema_resolved_kind(graph, symbol) != SymbolKind.Trait {
                 diagnostics.push(sema_error("E0301", parameter.span, "the generic bound `{bound}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
-                next
+                skip
             }
             bounds.push(sema_resolved_id(graph, symbol))
         }
@@ -3135,7 +3135,7 @@ sema_checked_shared_reaches: fn(graph: SemaRegistrationGraph, owner: SymbolID, c
                     ^cut: false
                     module_identity: graph.modules[row.module_index].module_identity
                     loop field in definition.fields {
-                        if field.computed != None -> next
+                        if field.computed != None -> skip
                         result: sema_checked_shared_reaches(graph, owner, module_identity, field.ty, ^memo, ^active)
                         cut = cut || result.cut
                         if result.reaches {
@@ -3245,7 +3245,7 @@ sema_checked_shared_witness: fn(graph: SemaRegistrationGraph, owner: SymbolID, c
                     ^witness: String?{None}
                     module_identity: graph.modules[row.module_index].module_identity
                     loop field in definition.fields {
-                        if field.computed != None -> next
+                        if field.computed != None -> skip
                         witness = sema_checked_shared_witness(graph, owner, module_identity, field.ty, ^memo, ^walk)
                         if witness != None -> break
                     }
@@ -3558,7 +3558,7 @@ sema_checked_validate_trait_contract: fn(graph: SemaRegistrationGraph, module_ro
         ^missing: [String]{}
         loop required_index in 0..<graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods.len() {
             if graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods[required_index].declaration.default_body != None {
-                next
+                skip
             }
             required_name: graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods[required_index].declaration.name
             ^provided: false
@@ -3619,7 +3619,7 @@ sema_checked_validate_trait_contract: fn(graph: SemaRegistrationGraph, module_ro
                 break
             }
         }
-        if found < 0 -> next
+        if found < 0 -> skip
         actual: methods[found]
         declared_signature: graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods[expected_index].signature
         expected_signature: sema_inference_substitute_type(declared_signature, associated_names, associated_types)
@@ -3786,7 +3786,7 @@ sema_checked_coherence_state: fn(module_row: SemaRegistrationModule) -> SemaChec
         }
     }
     loop implementation in module_row.impls {
-        trait_name: implementation.declaration.trait_name ?? next
+        trait_name: implementation.declaration.trait_name ?? skip
         if implementation.declaration.assoc_type_impls.len() > 0 {
             sema_checked_associated_put(^state, implementation.declaration.type_name, trait_name, implementation.declaration.assoc_type_impls)
         }
@@ -3954,7 +3954,7 @@ sema_checked_coherence_trait_known: fn(graph: SemaRegistrationGraph, module_row:
 sema_checked_coherence_core_trait: fn(graph: SemaRegistrationGraph, owner_module: String, trait_name: String) -> Bool {
     ^loaded: false
     loop index in 0..<graph.modules.len() {
-        if graph.modules[index].module_name != owner_module -> next
+        if graph.modules[index].module_name != owner_module -> skip
         loaded = true
         if sema_registration_lookup_name_at(graph, index, graph.modules[index].module_identity, trait_name) == .Val(found) {
             if sema_resolved_kind(graph, found) == SymbolKind.Trait -> return true
@@ -4011,7 +4011,7 @@ sema_checked_coherence_blocks: fn(graph: SemaRegistrationGraph, module_row: Sema
                 rhs: block.operator_rhs ?? sema_checked_coherence_owner_type(state, owner_name)
                 sema_checked_coherence_add_operator(^state, owner_name, block.trait_name, rhs)
             }
-            next
+            skip
         }
         sema_checked_coherence_register(graph, module_row, owner_name, block.trait_name, block.operator_rhs, block.operator_marker, block.methods, block.assoc_type_impls, block.compiler_generated, true, block.trait_span, ^state, ^diagnostics)
     }
@@ -4035,7 +4035,7 @@ sema_checked_validate_delegation: fn(graph: SemaRegistrationGraph, module_row: S
 sema_checked_validate_block_delegations: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, blocks: [TraitImplBlock], diagnostics: ^[Diagnostic]) {
     owner_index: sema_registration_module_index(graph, module_row.module_identity) ?? return
     loop block in blocks {
-        field_name: block.delegation_field ?? next
+        field_name: block.delegation_field ?? skip
         sema_checked_validate_delegation_field(graph, module_row, owner_index, owner_name, block.trait_name, field_name, block.trait_span, ^diagnostics)
     }
 }
@@ -4044,11 +4044,11 @@ sema_checked_validate_delegation_field: fn(graph: SemaRegistrationGraph, module_
     loop nominal_index in 0..<graph.modules[owner_index].nominals.len() {
         // Read in place: binding the row copied every nominal of the module.
         if graph.modules[owner_index].nominals[nominal_index].kind != SemaRegistrationNominalKind.Struct || graph.modules[owner_index].nominals[nominal_index].symbol.name != type_name_text {
-            next
+            skip
         }
         loop field_index in 0..<graph.modules[owner_index].nominals[nominal_index].fields.len() {
             if graph.modules[owner_index].nominals[nominal_index].fields[field_index].symbol.name != field_name {
-                next
+                skip
             }
             field_type_name: type_name(graph.modules[owner_index].nominals[nominal_index].fields[field_index].ty)
             satisfied: sema_type_bound_satisfied(graph, graph.modules[owner_index].nominals[nominal_index].fields[field_index].ty, trait_name, module_row.module_identity) ?? true
@@ -4092,7 +4092,7 @@ sema_checked_member_names: fn(graph: SemaRegistrationGraph, module_row: SemaRegi
         // unattached impls are named here.
         if sema_registration_module_index(graph, module_row.impls[implementation_index].target_module_identity) == .Val(target_index) {
             if sema_registration_impl_nominal_index(graph.modules[target_index], module_row.impls[implementation_index].target_type_name) >= 0 {
-                next
+                skip
             }
         }
         row: sema_type_resolve_nominal_row(graph, module_row.impls[implementation_index].target_type, module_row.module_identity)
@@ -4458,7 +4458,7 @@ sema_checked_module_literal: fn(value: Expr) -> Bool Never! {
         .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Char(_, _, _) | .Unit(_, _) | .Absent(_, _) -> true
         .Str(parts, _, _) -> {
             loop part in parts {
-                if part == .Lit(_) -> next
+                if part == .Lit(_) -> skip
                 return false
             }
             true
@@ -4685,7 +4685,7 @@ sema_checked_layout_engine: fn(graph: SemaRegistrationGraph, module_row: SemaReg
     ^name_resolutions: [TargetLayoutNameResolution]{}
     loop source_module_index in 0..<graph.modules.len() {
         loop item_index in 0..<graph.modules[source_module_index].program.items.len() {
-            item_name: sema_checked_layout_item_name(graph.modules[source_module_index].program.items[item_index]) ?? next
+            item_name: sema_checked_layout_item_name(graph.modules[source_module_index].program.items[item_index]) ?? skip
             identity: sema_checked_module_key(module_text(graph.module_table, graph.modules[source_module_index].module_identity), item_name)
             qualified_items.push(TargetLayoutQualifiedItem{qualified_name: identity, core: module_is_core(graph.modules[source_module_index].module_identity), item: graph.modules[source_module_index].program.items[item_index]})
             sema_checked_layout_item_resolutions(graph, graph.modules[source_module_index], identity, graph.modules[source_module_index].program.items[item_index], ^name_resolutions)
@@ -4746,15 +4746,15 @@ sema_checked_declaration_facts: fn(graph: SemaRegistrationGraph, module_index: I
     if module_row.constants.len() > 0 {
         loop value in values {
             if value.kind != SemaComptimeItemKind.Constant || value.module_identity != module_row.module_identity {
-                next
+                skip
             }
-            symbol: symbol_find(graph.symbols, value.key) ?? next
+            symbol: symbol_find(graph.symbols, value.key) ?? skip
             if staged_values.get(symbol.id) == None -> staged_values[symbol.id] = value
         }
     }
     loop constant in module_row.constants {
-        if sema_output_metadata_binding(constant.declaration) -> next
-        row: sema_checked_constant_with_values(graph, module_row, constant, staged_values.get(constant.symbol.id.id), ^diagnostics) ?? next
+        if sema_output_metadata_binding(constant.declaration) -> skip
+        row: sema_checked_constant_with_values(graph, module_row, constant, staged_values.get(constant.symbol.id.id), ^diagnostics) ?? skip
         constants.push(row)
     }
     TDeclarationFacts{type_defs: type_defs, traits: traits, impls: impls, constants: constants, core_builtin_owners: core_builtin_owners}

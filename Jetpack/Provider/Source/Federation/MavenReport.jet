@@ -179,7 +179,7 @@ impl ProviderFactReport {
                 .None -> {}
             }
             loop field in profile_fields {
-                raw_value: provider_xml_tag(block, field) ?? next
+                raw_value: provider_xml_tag(block, field) ?? skip
                 value: if field == "os" -> provider_xml_tag(raw_value, "name") ?? raw_value else -> raw_value
                 facts.add_typed_text("provider.maven.variant.profile.{index}.{field}", value)
                 if field == "os" || field == "arch" -> facts.platforms.push(value)
@@ -256,25 +256,25 @@ provider_maven_xml_loss: fn(document: String) -> String? Never! {
             close: provider_find(bytes, "-->".bytes(), start + 4, bytes.len())
             if close < 0 -> return Val("Maven POM has an unterminated XML comment")
             cursor = close + 3
-            next
+            skip
         }
         if pkg_bytes_starts_with(bytes, start, "<![CDATA[".bytes()) {
             close: provider_find(bytes, "]]>".bytes(), start + 9, bytes.len())
             if close < 0 -> return Val("Maven POM has an unterminated CDATA section")
             cursor = close + 3
-            next
+            skip
         }
         if pkg_bytes_starts_with(bytes, start, "<?".bytes()) {
             close: provider_find(bytes, "?>".bytes(), start + 2, bytes.len())
             if close < 0 -> return Val("Maven POM has an unterminated processing instruction")
             cursor = close + 2
-            next
+            skip
         }
         if pkg_bytes_starts_with(bytes, start, "<!".bytes()) {
             end: provider_xml_opening_end(bytes, start, bytes.len())
             if end < 0 -> return Val("Maven POM has an unterminated declaration")
             cursor = end + 1
-            next
+            skip
         }
         end: provider_xml_opening_end(bytes, start, bytes.len())
         if end < 0 -> return Val("Maven POM has an unterminated XML element")
@@ -390,7 +390,7 @@ provider_xml_openings: fn(document: String, element: String) -> [XMLOpening] Nev
         boundary: pkg_bytes_code(bytes, name_end)
         if pkg_bytes_space_width(bytes, name_end) == 0 && boundary != 62 && boundary != 47 {
             cursor = name_end
-            next
+            skip
         }
         end: provider_xml_opening_end(bytes, start, bytes.len())
         if end < 0 -> break
@@ -406,9 +406,9 @@ provider_xml_blocks: fn(document: String, element: String) -> [String] Never! {
     closing: "</{element}>".bytes()
     ^blocks: [String]{}
     loop opening in provider_xml_openings(document, element) {
-        if opening.text.trim_end().ends_with("/>") -> next
+        if opening.text.trim_end().ends_with("/>") -> skip
         close: provider_find(bytes, closing, opening.end + 1, bytes.len())
-        if close < 0 -> next
+        if close < 0 -> skip
         blocks.push(pkg_bytes_text(bytes, opening.start, close + closing.len()))
     }
     blocks
@@ -421,9 +421,9 @@ provider_xml_tag_values: fn(document: String, element: String) -> [String] Never
     closing: "</{element}>".bytes()
     ^values: [String]{}
     loop opening in provider_xml_openings(document, element) {
-        if opening.text.trim_end().ends_with("/>") -> next
+        if opening.text.trim_end().ends_with("/>") -> skip
         close: provider_find(bytes, closing, opening.end + 1, bytes.len())
-        if close < 0 -> next
+        if close < 0 -> skip
         values.push(provider_xml_unescape(pkg_bytes_text(bytes, opening.end + 1, close).trim()))
     }
     values
@@ -452,12 +452,12 @@ provider_xml_direct_child_values: fn(document: String, parent: String, child: St
         if pkg_bytes_starts_with(bytes, start, "<!--".bytes()) {
             close: provider_find(bytes, "-->".bytes(), start + 4, body_end)
             cursor = if close < 0 -> body_end else -> close + 3
-            next
+            skip
         }
         if pkg_bytes_starts_with(bytes, start, "<![CDATA[".bytes()) {
             close: provider_find(bytes, "]]>".bytes(), start + 9, body_end)
             cursor = if close < 0 -> body_end else -> close + 3
-            next
+            skip
         }
         end: provider_xml_opening_end(bytes, start, body_end)
         if end < 0 -> break
@@ -465,11 +465,11 @@ provider_xml_direct_child_values: fn(document: String, parent: String, child: St
         if opening.starts_with("</") {
             if depth > 0 -> depth -= 1
             cursor = end + 1
-            next
+            skip
         }
         if opening.starts_with("<?") || opening.starts_with("<!") {
             cursor = end + 1
-            next
+            skip
         }
         self_closing: opening.trim_end().ends_with("/>")
         if depth == 0 && !self_closing && provider_xml_opening_name(opening) == child {
@@ -477,7 +477,7 @@ provider_xml_direct_child_values: fn(document: String, parent: String, child: St
             if close >= 0 {
                 values.push(provider_xml_unescape(pkg_bytes_text(bytes, end + 1, close).trim()))
                 cursor = close + child_closing.len()
-                next
+                skip
             }
         }
         if !self_closing -> depth += 1

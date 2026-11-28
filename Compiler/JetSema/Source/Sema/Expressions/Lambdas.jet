@@ -67,7 +67,7 @@ sema_expression_lambda_binding_frame: fn(name: String, use_span: Span, frame: In
         binding: scopes.bindings[scopes.name_positions[slot][position]]
         if (binding.symbol.kind == SymbolKind.Local || binding.symbol.kind == SymbolKind.Parameter) && binding.symbol.span.start <= use_span.start && binding.symbol.span.start >= selected_start {
             if binding.frame < frame && !sema_expression_lambda_frame_encloses(binding.frame, frame, scopes) {
-                next
+                skip
             }
             selected_frame = binding.frame
             selected_start = binding.symbol.span.start
@@ -597,7 +597,7 @@ sema_expression_lambda_add_call_effects: fn(fact: SemaCallSiteFact, callee_key: 
         fact.facts.effect_bound != None -> {
             row: fact.facts.effect_bound ?? [EffectRowEntry]{}
             loop entry in row {
-                if entry.name.starts_with("!") || entry.name.starts_with("..") -> next
+                if entry.name.starts_with("!") || entry.name.starts_with("..") -> skip
                 sema_expression_lambda_append_name(^direct, entry.name)
                 spans.push(TEffectSpan{name: entry.name, span: fact.span})
             }
@@ -1125,13 +1125,13 @@ sema_expression_lambda_bound_capture_escapes: fn(lambda: Lambda, written: [Strin
     loop index < check.scopes.bindings.len() {
         candidate: check.scopes.bindings[index]
         index += 1
-        active_index: sema_scope_resolve_index_at(check.scopes, candidate.symbol.name, lambda.span) ?? next
-        if check.scopes.bindings[active_index].symbol.id != candidate.symbol.id -> next
+        active_index: sema_scope_resolve_index_at(check.scopes, candidate.symbol.name, lambda.span) ?? skip
+        if check.scopes.bindings[active_index].symbol.id != candidate.symbol.id -> skip
         ^skip_parameter: false
         loop parameter_name in parameter_names {
             if candidate.symbol.name == parameter_name -> skip_parameter = true
         }
-        if skip_parameter -> next
+        if skip_parameter -> skip
         ^used: false
         ^mutated: false
         if lambda.body == .Expr(value) {
@@ -1143,7 +1143,7 @@ sema_expression_lambda_bound_capture_escapes: fn(lambda: Lambda, written: [Strin
             mutated = sema_expression_lambda_bound_statements_mut_use(body, candidate.symbol.name)
         }
         if !mutated && written.contains(candidate.symbol.name) -> mutated = true
-        if !used -> next
+        if !used -> skip
         used_indexes.push(index - 1)
         mutated_flags.push(mutated)
         if mutated && candidate.mutable && !candidate.string_view && candidate.symbol.ty != None {
@@ -1166,7 +1166,7 @@ sema_expression_lambda_bound_capture_escapes: fn(lambda: Lambda, written: [Strin
             return Val(false)
         }
         shared_capture: if capture_ty == .Shared(_) -> true else -> false
-        if mutated && candidate.mutable && !shared_capture -> next
+        if mutated && candidate.mutable && !shared_capture -> skip
         facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, candidate.string_view)
         if !facts.complete -> return None
         if facts.cloneable && !writes_local -> return Val(true)
@@ -2110,7 +2110,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             }
             ^exceeds: false
             loop entry in written {
-                if entry.name.starts_with("!") || entry.name.starts_with("..") -> next
+                if entry.name.starts_with("!") || entry.name.starts_with("..") -> skip
                 ^covered: false
                 loop allowed in bound {
                     if sema_effect_covers(allowed.name, entry.name) -> covered = true
@@ -2474,7 +2474,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     if {
         inline_loop && lambda_work.meta.collecting_loop -> {
             item_type: sema_loop_value_pop_collecting_type(^lambda_context) ?? {
-                check.diagnostics.push(sema_error("E0073", lambda.span, "this collecting loop path produces no item", "every accepted iteration must contribute one non-unit value unless `next` omits it", "return a value on this path, or remove `->`"))
+                check.diagnostics.push(sema_error("E0073", lambda.span, "this collecting loop path produces no item", "every accepted iteration must contribute one non-unit value unless `skip` omits it", "return a value on this path, or remove `->`"))
                 return None
             }
             // A declared `module.Name` slot and a written `Name` item are one
@@ -2560,17 +2560,17 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             // above the lambda's own depth: the body's state carried it in,
             // and the lambda never moved it.
             if moved.origin.deferred_depth == .Val(deferred) && deferred <= lambda_parent_state.scope_depth {
-                next
+                skip
             }
-            if sema_ownership_place_moved(lambda_parent_state, moved.place) != None -> next
-            outer_row: sema_expression_lambda_outer_binding_key(moved.place.root_id, frame, check.scopes) ?? next
+            if sema_ownership_place_moved(lambda_parent_state, moved.place) != None -> skip
+            outer_row: sema_expression_lambda_outer_binding_key(moved.place.root_id, frame, check.scopes) ?? skip
             outer_binding: check.scopes.bindings[outer_row]
             outer_borrowed: outer_binding.symbol.kind == SymbolKind.Parameter && outer_binding.access != AccessConvention.Move
             ^explicit_capture: false
             loop capture in lambda.take_names {
                 if capture.name == moved.place.root -> explicit_capture = true
             }
-            if explicit_capture -> next
+            if explicit_capture -> skip
             if !task_body && !expected_once && !sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
                 sema_expression_lambda_repeated_capture_move(^check, moved, lambda.span)
             }

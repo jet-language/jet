@@ -269,7 +269,7 @@ jet_cli_web_labeled_bool: fn(tables: ASTTables, args: [CallArg], label: String) 
     }
     loop index in 0..<args.len() {
         argument: args[args.len() - 1 - index]
-        if argument.label != None -> next
+        if argument.label != None -> skip
         if ast_expr(tables, argument.expr) == .Bool(flag, _, _) -> return flag
         return false
     }
@@ -417,7 +417,7 @@ JetCLIWebFunction: struct {
 // The user function `name`, found in jet_cli_web_user_functions order.
 jet_cli_web_module_function: fn(modules: [JetDriverDocModule], name: String) -> JetCLIWebFunction? {
     loop doc_module in modules {
-        if doc_module.alias != "" -> next
+        if doc_module.alias != "" -> skip
         ^declared: [Func]{}
         jet_cli_web_collect_functions(doc_module.items, ^declared)
         if jet_cli_web_function(declared, name) == .Val(function) {
@@ -452,7 +452,7 @@ JetCLIWebRecord: struct {
 
 jet_cli_web_struct: fn(modules: [JetDriverDocModule], name: String) -> JetCLIWebRecord? {
     loop doc_module in modules {
-        if doc_module.alias != "" -> next
+        if doc_module.alias != "" -> skip
         if jet_cli_web_find_struct(doc_module.items, name) == .Val(found) {
             return Val(JetCLIWebRecord{tables: doc_module.tables, definition: found})
         }
@@ -570,10 +570,10 @@ jet_cli_web_function_effects: fn(modules: [JetDriverDocModule], entry_identity: 
     loop doc_module in modules -> identities[doc_module.module_identity] = ""
     loop pass in 0..<2 {
         loop doc_module in modules {
-            if pass == 0 && doc_module.module_identity != entry_identity -> next
+            if pass == 0 && doc_module.module_identity != entry_identity -> skip
             loop body in doc_module.functions {
-                if body.synthetic -> next
-                key: semindex_function_key(body.key, identities) ?? next
+                if body.synthetic -> skip
+                key: semindex_function_key(body.key, identities) ?? skip
                 if key.local == function.name -> return body.effects.solved.copy()
             }
         }
@@ -865,16 +865,16 @@ jet_cli_web_images_apply: fn(tables: ASTTables, args: [CallArg], settings: ^JetC
         name: if argument.label == .Val(given) -> "{given.name}" else -> ""
         if name == {
             "formats" -> {
-                settings.formats = Val(jet_cli_web_variant_names(tables, argument.expr) ?? next)
+                settings.formats = Val(jet_cli_web_variant_names(tables, argument.expr) ?? skip)
             }
-            "widths" -> settings.widths = Val(jet_cli_web_int_list(tables, argument.expr) ?? next)
+            "widths" -> settings.widths = Val(jet_cli_web_int_list(tables, argument.expr) ?? skip)
             "quality" -> {
-                settings.quality = Val(jet_cli_web_const_int(tables, argument.expr) ?? next)
+                settings.quality = Val(jet_cli_web_const_int(tables, argument.expr) ?? skip)
             }
             "enabled" -> {
-                settings.enabled = Val(jet_cli_web_const_bool(tables, argument.expr) ?? next)
+                settings.enabled = Val(jet_cli_web_const_bool(tables, argument.expr) ?? skip)
             }
-            else -> next
+            else -> skip
         }
     }
 }
@@ -916,11 +916,11 @@ jet_cli_web_expand_roots: fn(walk: ^JetCLIWebWalk, roots: [AppRouteRoot]) {
     sources: walk.graph.routes_from.copy()
     loop given in sources {
         loop root in roots {
-            if root.root != given.root || !root.found -> next
+            if root.root != given.root || !root.found -> skip
             loop file in root.files {
-                if !file.has_page -> next
+                if !file.has_page -> skip
                 address: app_route_file_address(file.path)
-                if address.bad_part != None -> next
+                if address.bad_part != None -> skip
                 stem: if file.path.ends_with(".jet") -> file.path.slice(0, file.path.len() - 4) else -> file.path
                 handler: stem.replace("/", "_").replace("\\", "_").replace("[", "_").replace("]", "_")
                 jet_cli_web_record_route(^walk, jet_cli_web_new_route(address.path, handler, render.copy(), override_mode.copy(), "{given.root}/{file.path}", given.span))
@@ -959,16 +959,16 @@ jet_cli_web_expand_mounts: fn(modules: [JetDriverDocModule], table: ^[JetCLIWebR
     loop row in table {
         if row.form != "marked" || row.mounted == "" {
             expanded.push(row.copy())
-            next
+            skip
         }
         ^found: false
         loop doc_module in modules {
-            if doc_module.alias != "" -> next
-            definition: jet_cli_web_find_struct(doc_module.items, row.mounted) ?? next
+            if doc_module.alias != "" -> skip
+            definition: jet_cli_web_find_struct(doc_module.items, row.mounted) ?? skip
             found = true
             loop method in definition.methods {
                 loop marker in method.markers {
-                    route: jet_cli_web_marker_route(doc_module.tables, marker) ?? next
+                    route: jet_cli_web_marker_route(doc_module.tables, marker) ?? skip
                     ^marked: jet_cli_web_row(route[0], "{row.address}{route[1]}", "{row.mounted}.{method.name}", "marked", marker.span)
                     marked.file = doc_module.path
                     expanded.push(marked)
@@ -1016,7 +1016,7 @@ jet_cli_web_route_field: fn(tables: ASTTables, name: String, ty: Type, default: 
 jet_cli_web_route_function: fn(modules: [JetDriverDocModule], route: JetCLIWebRoute) -> JetCLIWebFunction? {
     if jet_cli_web_module_function(modules, route.handler) == .Val(found) -> return Val(found)
     loop doc_module in modules {
-        if doc_module.alias != "" || !doc_module.path.ends_with(route.provenance) -> next
+        if doc_module.alias != "" || !doc_module.path.ends_with(route.provenance) -> skip
         ^page: [Func]{}
         jet_cli_web_collect_functions(doc_module.items, ^page)
         function: jet_cli_web_function(page, "page") ?? return None
@@ -1031,26 +1031,26 @@ jet_cli_web_route_inputs: fn(modules: [JetDriverDocModule], handler: JetCLIWebFu
     function: handler.function
     ^used: [Int]{}
     loop part in sema_app_route_parts(route.path) {
-        if part.kind == 0 -> next
+        if part.kind == 0 -> skip
         loop (index, parameter) in function.params {
-            if parameter.name != part.name || used.contains(index) -> next
+            if parameter.name != part.name || used.contains(index) -> skip
             used.push(index)
             route.path_params.push(jet_cli_web_route_field(handler.tables, parameter.name, parameter.ty, parameter.default, true))
             break
         }
     }
     loop (index, parameter) in function.params {
-        if used.contains(index) || parameter.name == "data" -> next
+        if used.contains(index) || parameter.name == "data" -> skip
         ^record: JetCLIWebRecord?{None}
         if jet_cli_web_named(parameter.ty) == .Val(name) {
             record = jet_cli_web_struct(modules, name)
         }
-        if record == None && parameter.name != "search" && parameter.name != "query" -> next
+        if record == None && parameter.name != "search" && parameter.name != "query" -> skip
         if {
             record == .Val(found) -> {
                 ^fields: [JetCLIWebField]{}
                 loop field in found.definition.fields {
-                    if field.computed != None -> next
+                    if field.computed != None -> skip
                     fields.push(jet_cli_web_route_field(found.tables, field.name, field.ty, field.default, !jet_cli_web_is_option(field.ty) && field.default == None))
                 }
                 route.search_params = fields
@@ -1115,7 +1115,7 @@ jet_cli_web_render_facts: fn(modules: [JetDriverDocModule], entry_identity: Stri
         ^loader: String?{None}
         ^form: String?{None}
         loop action in graph.actions {
-            if !jet_cli_web_action_matches(path, handler, action) -> next
+            if !jet_cli_web_action_matches(path, handler, action) -> skip
             is_form: action.kind == "form" || action.kind == "action"
             if action.kind == "data" || action.kind == "loader" -> loader = Val(action.handler)
             if is_form -> form = Val(action.handler)
@@ -1275,7 +1275,7 @@ jet_cli_web_form_model: fn(tables: ASTTables, expression: ExprNode) -> String? {
 jet_cli_web_form_label: fn(name: String) -> String {
     ^words: [String]{}
     loop part in name.split("_") {
-        if part == "" -> next
+        if part == "" -> skip
         words.push("{part.slice(0, 1).upper()}{part.slice(1, part.len())}")
     }
     words.join(" ")
@@ -1297,7 +1297,7 @@ jet_cli_web_form: fn(tables: ASTTables, modules: [JetDriverDocModule], functions
     record: jet_cli_web_struct(modules, model) ?? return None
     ^fields: [JetCLIWebFormField]{}
     loop field in record.definition.fields {
-        if field.computed != None -> next
+        if field.computed != None -> skip
         base: if field.ty == .Option(inner) -> inner else -> field.ty
         ^ty: type_name(base)
         ^control: "Text"
@@ -1391,7 +1391,7 @@ jet_cli_web_note_use: fn(tables: ASTTables, uses: ^JetCLIWebUses, node: ExprNode
 jet_cli_web_collect_uses: fn(modules: [JetDriverDocModule], functions: [Func], graph: ^JetCLIWebGraph) {
     ^uses: JetCLIWebUses{queries: [JetCLIWebQuery]{}, stores: [JetCLIWebStore]{}, forms: [JetCLIWebForm]{}, images: [JetCLIWebImage]{}}
     loop doc_module in modules {
-        if doc_module.alias != "" -> next
+        if doc_module.alias != "" -> skip
         ^module_functions: [Func]{}
         jet_cli_web_collect_functions(doc_module.items, ^module_functions)
         loop function in module_functions {
@@ -1405,7 +1405,7 @@ jet_cli_web_collect_uses: fn(modules: [JetDriverDocModule], functions: [Func], g
     loop fact in queries {
         last: graph.queries.len() - 1
         if last >= 0 && graph.queries[last].key == fact.key && graph.queries[last].footprint == fact.footprint && graph.queries[last].source == fact.source && graph.queries[last].kind == fact.kind {
-            next
+            skip
         }
         graph.queries.push(fact)
     }
@@ -1413,7 +1413,7 @@ jet_cli_web_collect_uses: fn(modules: [JetDriverDocModule], functions: [Func], g
     loop fact in stores {
         last: graph.stores.len() - 1
         if last >= 0 && graph.stores[last].name == fact.name && graph.stores[last].source == fact.source && graph.stores[last].kind == fact.kind && graph.stores[last].history_limit == fact.history_limit {
-            next
+            skip
         }
         graph.stores.push(fact)
     }
@@ -1436,7 +1436,7 @@ jet_cli_web_collect_uses: fn(modules: [JetDriverDocModule], functions: [Func], g
     loop fact in images {
         last: graph.images.len() - 1
         if last >= 0 && graph.images[last].source == fact.source && graph.images[last].provenance == fact.provenance {
-            next
+            skip
         }
         graph.images.push(fact)
     }

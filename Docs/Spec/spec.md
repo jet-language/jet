@@ -470,7 +470,7 @@ param    = [ "#Root" ] ( [ "&" | "^" ] "self"
 module-binding = [ "#Track" ] [ "^" ] ident ":" expr NL ;
 comptime = "@" ident "::" expr NL ;
 alias    = ident [ type-params ] "::" type NL ;
-stmt     = binding | assign | if | loop | "break" | "next"
+stmt     = binding | assign | if | loop | "break" | "skip"
          | "return" [ expr ] | result-handler | expr ;
 binding  = [ "^" ] ident ":" expr NL | pattern ":" expr NL ;
 pattern  = ident | ".{" ident { "," ident } [ "," ".." ] "}"
@@ -966,18 +966,20 @@ list and rejects payload breaks (D-COMPREHENSION1).
 A collecting expression needs a finite source or explicit-state exhaustion
 edge; bare infinite and condition-only headers are rejected with E0072.
 
-`break` and `next` are legal only inside loops (E0115). A loop may have an
+`break` and `skip` are legal only inside loops (E0115). A loop may have an
 ordinary-name label, `outer: loop … { … }`; `break(outer)`,
-`break(outer, value)`, and `next(outer)` target it from a nested loop. E0987
+`break(outer, value)`, and `skip(outer)` target it from a nested loop. E0987
 reports an out-of-scope label. E0988 teaches retired loop-name and `@` forms,
 rejects `^outer: loop`, and explains that a loop name is not a runtime value.
-Normal explicit-state fallthrough and targeted `next` run the afterthought once
-and retest. Source fallthrough and targeted `next` pull the stride and use the
+Normal explicit-state fallthrough and targeted `skip` run the afterthought once
+and retest. Source fallthrough and targeted `skip` pull the stride and use the
 final pull. `break`, `return`, propagated failure, and panic skip the target
-afterthought; abandoning an inner loop runs no edge. Bare `next` is control only
-as a complete statement or `??` fallback. `next()`, `.next()`, and `next: fn`
-remain ordinary identifier uses; a value named `next` after `??` needs
-parentheses: `value ?? (next)`.
+afterthought; abandoning an inner loop runs no edge. Bare `skip` is control only
+as a complete statement or `??`/`!!` fallback. `skip()`, `.skip()`, and
+`skip: fn` remain ordinary identifier uses; a value named `skip` after `??`
+needs parentheses: `value ?? (skip)`. `next` and `continue` are ordinary names
+(`next: item + 1`); read where nothing of that name exists, each reports E0107
+with the fix `skip`.
 
 In an `if` or `loop` header, a typed literal head whose `{` touches it opens
 the literal (`if Point{x: 1, y: 2} == p {`, `if a > I32{0} {`,
@@ -1874,7 +1876,7 @@ interval may index without a runtime bounds check when `lo >= 0` and `hi < N`
 An immutable integer name whose interval is known keeps, after a guard of the
 form `if i >= N -> return` (also `>`, `<`, `<=`, the mirrored forms and
 `a || b`, with an integer literal or a fixed-size list's `.len()` as the
-bound, and any exit: `return`, `break`, `next`, a diverging call), only the
+bound, and any exit: `return`, `break`, `skip`, a diverging call), only the
 part of its interval that the guard lets through, for the rest of the block:
 
 ```jet
@@ -2461,7 +2463,7 @@ require an explicit `.copy()` or an owning `^^` contract (D-MEM1,
 D-MEM-COPYSEM1).
 
 Move facts follow executable control-flow paths. A loop repeats a move only
-when that path reaches its back edge (including `next`); a `return` or `break`
+when that path reaches its back edge (including `skip`); a `return` or `break`
 after a move ends that path instead. Assigning a fresh whole value clears the
 old move fact before another iteration. A move completed before the loop, or
 while evaluating its one-time collection header, is not repeated by the loop
@@ -2895,7 +2897,7 @@ not automatically snapshotted (D-STM1, D-CONC-STM1=A, D-TXN-ROLLBACK).
 
 Every exit other than the body's clean end rolls back, the same way on `jet run`,
 `jet build` and `--release`: a failure that propagates out of the block, an
-early `return`, a `break` or `next` out of the block, a panic or trap, a
+early `return`, a `break` or `skip` out of the block, a panic or trap, a
 cancellation or deadline, `process.exit` and `os.stop`. Rollback restores the
 snapshotted values (latest first), drops the buffered `Shared` writes, then runs
 the `on_rollback` hooks in reverse registration order, in the same cleanup that
@@ -4897,7 +4899,7 @@ returns `T TaskFailure!`. Calling `join()` twice is **E0121**. Dropping a bound
 `Task` without joining, using its result, or detaching it is **E0140**, whose
 text names `join` and `detach`. Every written exit counts as a drop: a
 `return` (`return Err(…)` included), a `?? return` route, and a `break` or
-`next` that leaves the loop body the handle is bound in each report E0140 while
+`skip` that leaves the loop body the handle is bound in each report E0140 while
 the handle is unsettled. A binding whose `#SingleUse` value was already
 consumed and is then set to `None` owes nothing until it is given a value
 again; `None` written over a value that still owes its job leaves that job
@@ -7000,7 +7002,7 @@ changes freely. It reaches no effect but `Panic`, `Mem.*` and `Unsafe`,
 itself or through any call, lambda or method it reaches: file, network,
 clock, randomness, logging and the rest are E0713. Those three stay under the
 function's own denials, as anywhere else. It never
-leaves its body: a `return`, or a `break` or `next` steering a loop outside
+leaves its body: a `return`, or a `break` or `skip` steering a loop outside
 it, is E0515, and a `?` or propagating call whose failure would pass out is
 E0516. A lambda made in the body leaves only itself, and its writes to the
 state around the check are still E0517. Examples:

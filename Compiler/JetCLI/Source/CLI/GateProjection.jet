@@ -18,8 +18,8 @@ jet_cli_gate_ledger: fn(compiled: JetDriverCompileResult) -> Shared<GateLedger>?
 jet_cli_gate_entries_at: fn(ledger: GateLedger, source: String, span: Span) -> [GateEntry] Never! {
     ^rows: [GateEntry]{}
     loop entry in ledger.rows {
-        if entry.source != source -> next
-        site: entry.span ?? next
+        if entry.source != source -> skip
+        site: entry.span ?? skip
         // copy: `entry` stays in the iterated collection (`entry` is a view of its element; no move
         // out of an element, E0225) and the pushed row owns its own.
         if span.start <= site.start && site.end <= span.end -> rows.push(entry.copy())
@@ -33,7 +33,7 @@ jet_cli_gate_entries_at: fn(ledger: GateLedger, source: String, span: Span) -> [
 // are pushed in sorted key order.
 jet_cli_gate_append_package_writers: fn(ledger: ^GateLedger, snapshot: JetDriverAuthorizedSourceSnapshot) {
     loop root in snapshot.roots {
-        if root.identity != snapshot.entry_root_identity -> next
+        if root.identity != snapshot.entry_root_identity -> skip
         facts: jet_cli_root_package_facts(root) ?? break
         jet_cli_gate_append_authority(^ledger, facts.authority, facts.origin)
         recorded: facts.provenance.get("build_allow") ?? [String]{}
@@ -51,7 +51,7 @@ jet_cli_gate_append_package_writers: fn(ledger: ^GateLedger, snapshot: JetDriver
         }
         else -> {
             loop package in lock.packages {
-                if package.effect_grants.len() == 0 && package.granted_effects.len() == 0 -> next
+                if package.effect_grants.len() == 0 && package.granted_effects.len() == 0 -> skip
                 authority: package.effect_authority ?? ".jet/lock effect provenance"
                 detail: "required effects: {jet_cli_gate_effect_names(package.required_effects, package.effects)}; granted effects: {jet_cli_gate_effect_names(package.granted_effects, package.effect_grants)}; denied effects: {jet_cli_gate_effect_names(package.denied_effects, [String]{})}; authority: {authority}"
                 gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.DependencyGrant, "package", UNIFIED_LOCK_FILE, package.name, detail, [String]{"{UNIFIED_LOCK_FILE}:dependency.effect-grants"}))
@@ -72,7 +72,7 @@ jet_cli_gate_append_package_writers: fn(ledger: ^GateLedger, snapshot: JetDriver
             loop name in names {
                 if (package.field_priorities.get(name) ?? 0) >= 100 -> fields.push(name)
             }
-            if package.priority < 100 && fields.len() == 0 -> next
+            if package.priority < 100 && fields.len() == 0 -> skip
             detail: if fields.len() == 0 -> "workspace override" else -> "workspace override fields: {fields.join(",")}"
             gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.ForcePin, "package", UNIFIED_LOCK_FILE, package.package, detail, [String]{"{UNIFIED_LOCK_FILE}:overlay {overlay.name} priority=Force"}))
         }

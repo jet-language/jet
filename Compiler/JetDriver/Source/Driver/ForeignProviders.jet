@@ -238,7 +238,7 @@ jet_driver_foreign_import_libraries: fn(declaration: ImportDecl) -> {libraries: 
     if declaration.kind == .Unqualified(module_alias, _, items, _, _) {
         if module_alias == "c" {
             loop item in items {
-                library: jet_driver_foreign_library_from_c_path("c.{item.original}") ?? next
+                library: jet_driver_foreign_library_from_c_path("c.{item.original}") ?? skip
                 libraries.push(library)
             }
             return {form: "module", libraries: libraries}
@@ -447,12 +447,12 @@ jet_driver_foreign_collect_items: fn(items: [Item], root_index: Int, module_inde
                 if !jet_driver_foreign_valid_library(c_module.lib) {
                     diagnostic: jet_driver_diagnostic("E3208", c_module.path_span, "a C module has an invalid library identity", "foreign cache and overlay paths must identify one native library without path traversal", "use `c.<library>` with one safe library name")
                     diagnostics.push(diagnostic_with_source_path(diagnostic, source_path, 0))
-                    next
+                    skip
                 }
                 if c_module.kind == CModuleKind.Bindgen {
                     diagnostic: jet_driver_diagnostic("E3207", c_module.path_span, "`#Bindgen` is only allowed in generated cache files", "`.jet/bindings/c/{c_module.lib}.jet` is written by `jet inspect bind`; hand-written sources use `#Import module`", "edit your overlay file with `#Import module`, or regenerate the cache with `jet inspect bind`")
                     diagnostics.push(diagnostic_with_source_path(diagnostic, source_path, 0))
-                    next
+                    skip
                 }
                 ^surface_index: -1
                 loop index in 0..<overlays.len() {
@@ -497,7 +497,7 @@ jet_driver_foreign_collect_requests: fn(load: JetDriverLoadResult, host_is_windo
         // Read through the index: a local binding of the module would copy
         // its whole parsed program.
         unit_index: load.modules[module_index].source_unit_index
-        if unit_index < 0 || unit_index >= load.source_units.len() -> next
+        if unit_index < 0 || unit_index >= load.source_units.len() -> skip
         root_index: load.source_units[unit_index].root_index
         unit_path: load.source_units[unit_index].path
         scope: ""
@@ -607,7 +607,7 @@ jet_driver_foreign_stale_descriptor: fn(language: String, source: String) -> Str
     expected: resolved.stamp()
     prefix: "// jet-ffi-descriptor="
     loop line in source.split("\n") {
-        if !line.starts_with(prefix) -> next
+        if !line.starts_with(prefix) -> skip
         actual: line.removeprefix(prefix)
         if actual == expected -> return None
         return Val("the generated cache descriptor is stale (expected `{expected}`, found `{actual}`)")
@@ -635,7 +635,7 @@ jet_driver_foreign_unescape: fn(value: String) -> String? {
         if bytes[index] != (U8{37}) {
             output.push(bytes[index])
             index += 1
-            next
+            skip
         }
         if index + 2 >= bytes.len() -> return None
         high: jet_driver_foreign_hex_digit(Int{bytes[index + 1]})
@@ -673,12 +673,12 @@ jet_driver_foreign_parse_metadata: fn(file: JetDriverAuthorizedSourceFile, libra
     ^handles: [SemaForeignHandleInput]{}
     ^valid: true
     loop line in file.source.split("\n") {
-        if line == "" -> next
+        if line == "" -> skip
         parts: jet_driver_foreign_line_parts(line)
         if !parts.valid {
             jet_driver_foreign_metadata_error(file.path, "contains a malformed key/value row", ^diagnostics)
             valid = false
-            next
+            skip
         }
         name: parts.name
         value: parts.value
@@ -713,7 +713,7 @@ jet_driver_foreign_parse_metadata: fn(file: JetDriverAuthorizedSourceFile, libra
                 decoded: jet_driver_foreign_unescape(value) ?? {
                     jet_driver_foreign_metadata_error(file.path, "contains an invalid percent escape", ^diagnostics)
                     valid = false
-                    next
+                    skip
                 }
                 direct.push(decoded)
             }
@@ -721,7 +721,7 @@ jet_driver_foreign_parse_metadata: fn(file: JetDriverAuthorizedSourceFile, libra
                 decoded: jet_driver_foreign_unescape(value) ?? {
                     jet_driver_foreign_metadata_error(file.path, "contains an invalid percent escape", ^diagnostics)
                     valid = false
-                    next
+                    skip
                 }
                 transitive.push(decoded)
             }
@@ -730,7 +730,7 @@ jet_driver_foreign_parse_metadata: fn(file: JetDriverAuthorizedSourceFile, libra
                 if fields.len() != 6 {
                     jet_driver_foreign_metadata_error(file.path, "contains a handle row with the wrong field count", ^diagnostics)
                     valid = false
-                    next
+                    skip
                 }
                 lib: jet_driver_foreign_unescape(fields[0]) ?? ""
                 typedef_name: jet_driver_foreign_unescape(fields[1]) ?? ""
@@ -741,7 +741,7 @@ jet_driver_foreign_parse_metadata: fn(file: JetDriverAuthorizedSourceFile, libra
                 if lib == "" || typedef_name == "" || jet_name == "" || close == "" || (close_source != "conventional" && close_source != "overlay") || (thread_safety != "unspecified" && thread_safety != "safe" && thread_safety != "unsafe") {
                     jet_driver_foreign_metadata_error(file.path, "contains an incomplete handle row", ^diagnostics)
                     valid = false
-                    next
+                    skip
                 }
                 duplicate: loop existing in handles {
                     if existing.library == lib && existing.typedef_name == typedef_name && existing.jet_name == jet_name && existing.close == close && existing.close_source == close_source && existing.thread_safety == thread_safety {
@@ -821,12 +821,12 @@ jet_driver_foreign_parse_provenance: fn(file: JetDriverAuthorizedSourceFile, lib
     ^obligations: [SemaForeignBoundaryObligationInput]{}
     ^valid: true
     loop line in file.source.split("\n") {
-        if line == "" -> next
+        if line == "" -> skip
         parts: jet_driver_foreign_line_parts(line)
         if !parts.valid {
             jet_driver_foreign_provenance_error(file.path, "contains a malformed key/value row", ^diagnostics)
             valid = false
-            next
+            skip
         }
         name: parts.name
         value: parts.value.move()
@@ -862,7 +862,7 @@ jet_driver_foreign_parse_provenance: fn(file: JetDriverAuthorizedSourceFile, lib
                 if fields.len() != 5 {
                     jet_driver_foreign_provenance_error(file.path, "contains a boundary obligation with the wrong field count", ^diagnostics)
                     valid = false
-                    next
+                    skip
                 }
                 ^assumptions: [String]{}
                 loop assumption in fields[4].split("|") {
@@ -931,10 +931,10 @@ jet_driver_foreign_find_generated_module: fn(program: Program, language: String,
             .CModule(value) -> {
                 if {
                     language == "c" -> {
-                        if value.kind != CModuleKind.Bindgen || value.lib != library -> next
+                        if value.kind != CModuleKind.Bindgen || value.lib != library -> skip
                     }
                     else -> {
-                        if value.kind != CModuleKind.Extern -> next
+                        if value.kind != CModuleKind.Extern -> skip
                     }
                 }
                 module_library = value.lib
@@ -994,7 +994,7 @@ jet_driver_foreign_prepare_functions: fn(functions: [ExternFn], handles: [SemaFo
     ^adapters: [SemaForeignCloseAdapterInput]{}
     ^adapter_functions: [Func]{}
     loop handle in handles {
-        if handle.close == "" -> next
+        if handle.close == "" -> skip
         ^constructor_index: -1
         ^raw_index: -1
         loop index in 0..<prepared.len() {
@@ -1006,7 +1006,7 @@ jet_driver_foreign_prepare_functions: fn(functions: [ExternFn], handles: [SemaFo
                 if close.name == handle.close -> constructor_index = index
             }
         }
-        if constructor_index < 0 || raw_index < 0 -> next
+        if constructor_index < 0 || raw_index < 0 -> skip
         adapter_name: "__jet_ffi_close_{handle.jet_name}"
         adapter_path: jet_driver_foreign_adapter_path(surface, adapters.len())
         if jet_driver_foreign_make_adapter_function(handle.jet_name, handle.close, adapter_path, ^diagnostics) == .Val(adapter) {
@@ -1117,7 +1117,7 @@ jet_driver_foreign_collect_canonical_overlay_items: fn(items: [Item], overlay_ba
     loop item in items {
         if item == {
             .CModule(value) -> {
-                if value.kind != CModuleKind.Extern || value.lib != library -> next
+                if value.kind != CModuleKind.Extern || value.lib != library -> skip
                 loop range_index in 0..<overlay_bases.len() {
                     if value.path_span.start >= overlay_bases[range_index] && value.path_span.start < overlay_ends[range_index] {
                         loop function in value.functions -> functions.push(function.copy())
@@ -1363,7 +1363,7 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
     ^synthetic_items: [Item]{}
     loop item in program.items {
         if item == {
-            .CModule(_) -> { next }
+            .CModule(_) -> { skip }
             .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 synthetic_items.push(item)
             }
@@ -1425,7 +1425,7 @@ jet_driver_foreign_rewrite_module: fn(load: ^JetDriverLoadResult, surface: JetDr
 
 jet_driver_foreign_remove_overlay_items: fn(load: ^JetDriverLoadResult) Never! {
     loop index in 0..<load.modules.len() {
-        if jet_driver_foreign_is_synthetic_module(load.modules[index].module_name) -> next
+        if jet_driver_foreign_is_synthetic_module(load.modules[index].module_name) -> skip
         // A module without overlay items keeps its list as is (rebuilding it
         // copied every item of every module).
         ^has_overlay: false
@@ -1435,11 +1435,11 @@ jet_driver_foreign_remove_overlay_items: fn(load: ^JetDriverLoadResult) Never! {
                 break
             }
         }
-        if !has_overlay -> next
+        if !has_overlay -> skip
         ^reversed: [Item]{}
         loop load.modules[index].program.items.len() > 0 {
             item: load.modules[index].program.items.pop() ?? break
-            if item == .CModule(_) -> next
+            if item == .CModule(_) -> skip
             reversed.push(item)
         }
         loop reversed.len() > 0 {
@@ -1468,7 +1468,7 @@ jet_driver_assemble_foreign_providers: fn(snapshot: JetDriverAuthorizedSourceSna
     ^providers: [SemaForeignProviderInput]{}
     ^user_targets: [JetDriverForeignUserTarget]{}
     loop surface in surfaces {
-        if !surface.valid -> next
+        if !surface.valid -> skip
         ^generated_functions: [ExternFn]{}
         cache_program: surface.cache_program ?? jet_driver_foreign_empty_program()
         if surface.cache_program != None {
@@ -1567,7 +1567,7 @@ jet_driver_assemble_foreign_providers: fn(snapshot: JetDriverAuthorizedSourceSna
             }
         }
         source_span: if surface.overlay_span.start != 0 || surface.overlay_span.end != 0 -> surface.overlay_span else -> surface.cache_span
-        rewritten: jet_driver_foreign_rewrite_module(^load, surface, merged, prepared.adapters, prepared.adapter_functions, ^diagnostics) ?? next
+        rewritten: jet_driver_foreign_rewrite_module(^load, surface, merged, prepared.adapters, prepared.adapter_functions, ^diagnostics) ?? skip
         user_targets.push(JetDriverForeignUserTarget{language: surface.language, library: surface.library, root_index: surface.root_index, identity: rewritten.user_identity, package_identity: rewritten.user_package})
         prepared_adapters: prepared.adapters
         if surface.language == "c" || surface.language == "cpp" || merged.len() > 0 || handles.len() > 0 || boundary != None || direct_links.len() > 0 {
@@ -1575,7 +1575,7 @@ jet_driver_assemble_foreign_providers: fn(snapshot: JetDriverAuthorizedSourceSna
         }
     }
     loop request in requests {
-        if request.form == "item" -> next
+        if request.form == "item" -> skip
         loop target in user_targets {
             if target.language == request.language && target.library == request.library && target.root_index == request.root_index {
                 jet_driver_foreign_add_import_edge(^load, request, target.identity, target.package_identity)

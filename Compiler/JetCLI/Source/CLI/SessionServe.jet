@@ -105,19 +105,19 @@ jet_cli_session_strip_policy_flag: fn(raw: [String]) -> [String] Never! {
     loop word in raw {
         if skip_next {
             skip_next = false
-            next
+            skip
         }
         if !after_sep && word == "--" {
             after_sep = true
             out.push("{word}")
-            next
+            skip
         }
         if !after_sep {
             if word == "--session" {
                 skip_next = true
-                next
+                skip
             }
-            if word.starts_with("--session=") -> next
+            if word.starts_with("--session=") -> skip
         }
         out.push("{word}")
     }
@@ -134,7 +134,7 @@ jet_cli_session_policy_from: fn(jet_argv: [String]) -> JetSessionPolicyParse Nev
             if idx + 1 >= jet_argv.len() -> return JetSessionPolicyParse.Invalid{value: ""}
             policy = jet_argv[idx + 1]
             idx += 2
-            next
+            skip
         }
         if word.starts_with("--session=") {
             policy = word.slice(10..<word.len())
@@ -299,14 +299,14 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) Never!
             .TooLong(bytes) -> {
                 report: jet_cli_session_report_line("E2104", "session message exceeds the {JET_SESSION_MAX_LINE_BYTES}-byte line limit ({bytes} bytes)", jet_cli_why("E2104"), "keep each jet.session.v1 message at or under 1 MiB")
                 if !jet_cli_session_send_line(client_fd, report) -> break
-                next
+                skip
             }
             .Line(text) -> {
-                if text.trim() == "" -> next
+                if text.trim() == "" -> skip
                 obj: jet_cli_session_parse_object(text) ?? {
                     report: jet_cli_session_report_line("E2104", "malformed jet.session.v1 JSON message", jet_cli_why("E2104"), "send one valid JSON object per line")
                     if !jet_cli_session_send_line(client_fd, report) -> break
-                    next
+                    skip
                 }
                 kind: compiler_service_text(obj, "kind") ?? ""
                 op: compiler_service_text(obj, "op") ?? kind
@@ -317,12 +317,12 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) Never!
                 }
                 if op == "cancel" {
                     ^_: jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "cancelled", 0))
-                    next
+                    skip
                 }
                 if op == "ping" {
                     extra: "\"owner_pid\":{cli_sys.getpid()},\"session_id\":{jet_cli_json_control_quote(owner.session_id)}"
                     if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "ok", 0, "", "", extra)) -> break
-                    next
+                    skip
                 }
                 if op == "invoke" {
                     rid: req_id ?? 1
@@ -337,7 +337,7 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) Never!
                     status: if output.exit_code == 0 -> "ok" else -> "failed"
                     extra: "\"owner_pid\":{cli_sys.getpid()}"
                     if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(Val(rid), status, output.exit_code, "", "", extra)) -> break
-                    next
+                    skip
                 }
                 report: jet_cli_session_report_line("E2104", "unknown workspace session operation `{op}`", jet_cli_why("E2104"), "send `invoke`, `ping`, `cancel`, or `exit`")
                 ^_: jet_cli_session_send_line(client_fd, report)
@@ -489,13 +489,13 @@ jet_cli_session_remote_invoke: fn(desc: JetSessionDescriptor, argv: [String], re
                 jet_cli_session_close_fd(fd)
                 return Val(JetDriverVerbOutput{stdout: out_chunks.join(""), stderr: err_chunks.join(""), exit_code: 130})
             }
-            if (mask & 1) == 0 -> next
+            if (mask & 1) == 0 -> skip
         }
         line: jet_cli_session_read_line(^reader)
         if line == {
             .EOF | .ReadError(_) | .TooLong(_) -> break
             .Line(text) -> {
-                obj: jet_cli_session_parse_object(text) ?? next
+                obj: jet_cli_session_parse_object(text) ?? skip
                 kind: compiler_service_text(obj, "kind") ?? ""
                 if kind == "event" {
                     ev: compiler_service_text(obj, "event") ?? ""
@@ -510,7 +510,7 @@ jet_cli_session_remote_invoke: fn(desc: JetSessionDescriptor, argv: [String], re
                             }
                         }
                     }
-                    next
+                    skip
                 }
                 if kind == "response" {
                     exit_code = compiler_service_int(obj, "exit") ?? 1

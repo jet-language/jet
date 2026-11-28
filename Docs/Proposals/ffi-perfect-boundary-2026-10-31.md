@@ -749,8 +749,8 @@ fn run() {
     pattern :: re.Regex.new("(\\w+)@(\\w+)\\.com")?
     text :: "write to ada@example.com or bo@test.com"
     loop m in pattern.captures_iter(text) {
-        user :: m.get(1) ?? next                     // a missing group skips this match
-        host :: m.get(2) ?? next
+        user :: m.get(1) ?? skip                     // a missing group skips this match
+        host :: m.get(2) ?? skip
         print("{user.as_str()} at {host.as_str()}")
     }
     if re.Regex.new("(unclosed") == .Err(e) -> print("bad pattern: {e}")

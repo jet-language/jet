@@ -157,11 +157,11 @@ sema_call_unknown_function_in: fn(name: String, span: Span, scopes: SemaScopeTab
     ^frame: scopes.current
     loop frame >= 0 {
         loop binding in scopes.bindings {
-            if binding.frame != frame || binding.symbol.kind != SymbolKind.Function -> next
+            if binding.frame != frame || binding.symbol.kind != SymbolKind.Function -> skip
             candidate: binding.symbol.name
-            if candidate.starts_with("__") || candidate.starts_with("@") -> next
+            if candidate.starts_with("__") || candidate.starts_with("@") -> skip
             distance: sema_taint_edit_distance(name, candidate)
-            if distance == 0 || distance > 2 -> next
+            if distance == 0 || distance > 2 -> skip
             if {
                 distance < best_distance -> {
                     best = candidate
@@ -176,7 +176,7 @@ sema_call_unknown_function_in: fn(name: String, span: Span, scopes: SemaScopeTab
     if !no_prelude {
         loop prelude in SEMA_CALL_PRELUDE_NAMES {
             distance: sema_taint_edit_distance(name, prelude)
-            if distance == 0 || distance > 2 -> next
+            if distance == 0 || distance > 2 -> skip
             if {
                 distance < best_distance -> {
                     best = prelude
@@ -547,7 +547,7 @@ sema_call_resolve_method: fn(receiver_type: Type, method: String, args: [CallArg
 sema_call_trait_row_for_bound: fn(graph: SemaRegistrationGraph, bound: String) -> SemaRegistrationRowRef? {
     loop (module_index, graph_module) in graph.modules {
         loop (row, nominal) in graph_module.nominals {
-            if nominal.kind != SemaRegistrationNominalKind.Trait -> next
+            if nominal.kind != SemaRegistrationNominalKind.Trait -> skip
             canonical: "{module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
             if bound == canonical {
                 return Val(SemaRegistrationRowRef{module_index: module_index, row: row})
@@ -665,7 +665,7 @@ sema_call_trait_method_candidates: fn(graph: SemaRegistrationGraph, receiver_typ
     if resolved_receiver == {
         .TraitObject(bounds) -> {
             loop bound in bounds {
-                row: sema_call_trait_row_for_bound(graph, bound) ?? next
+                row: sema_call_trait_row_for_bound(graph, bound) ?? skip
                 sema_call_trait_rows_push(graph, ^trait_rows, row)
             }
         }
@@ -693,10 +693,10 @@ sema_call_trait_method_candidates: fn(graph: SemaRegistrationGraph, receiver_typ
     ^candidates: [SemaCallMethodCandidate]{}
     loop trait_row in trait_rows {
         nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
-        if !sema_call_trait_visible(graph, nominal, caller_module, caller_package) -> next
+        if !sema_call_trait_visible(graph, nominal, caller_module, caller_package) -> skip
         loop trait_method in nominal.trait_methods {
-            if trait_method.declaration.name != method -> next
-            candidate: sema_call_trait_method_candidate_from_registration(graph, nominal, trait_method, resolved_receiver, type_args, caller_module, generic_params, span, ^diagnostics) ?? next
+            if trait_method.declaration.name != method -> skip
+            candidate: sema_call_trait_method_candidate_from_registration(graph, nominal, trait_method, resolved_receiver, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
             duplicate: loop existing in candidates {
                 if existing.method.symbol == candidate.method.symbol {
                     break true
@@ -708,7 +708,7 @@ sema_call_trait_method_candidates: fn(graph: SemaRegistrationGraph, receiver_typ
     }
     if candidates.len() > 0 -> return candidates
     loop bound in owned_bounds {
-        candidate: sema_call_owned_trait_method_candidate(graph, bound, resolved_receiver, method, type_args, caller_module, generic_params, span, ^diagnostics) ?? next
+        candidate: sema_call_owned_trait_method_candidate(graph, bound, resolved_receiver, method, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
         candidates.push(candidate)
         break
     }
@@ -791,16 +791,16 @@ sema_call_implemented_trait_method_candidates: fn(graph: SemaRegistrationGraph, 
     loop graph_module_index in 0..<graph.modules.len() {
         loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
             if graph.modules[graph_module_index].impls[implementation_index].target_identity_key != nominal.identity_key {
-                next
+                skip
             }
-            trait_symbol: graph.modules[graph_module_index].impls[implementation_index].trait_symbol ?? next
+            trait_symbol: graph.modules[graph_module_index].impls[implementation_index].trait_symbol ?? skip
             written: loop function_index in 0..<graph.modules[graph_module_index].impls[implementation_index].methods.len() {
                 if graph.modules[graph_module_index].impls[implementation_index].methods[function_index].symbol.name == method {
                     break true
                 }
             } ?? false
-            if written -> next
-            trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? next
+            if written -> skip
+            trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
             delegated: graph.modules[graph_module_index].impls[implementation_index].delegation_field != .None
             sema_call_unwritten_trait_method_candidates(graph, trait_row, delegated, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
         }
@@ -811,8 +811,8 @@ sema_call_implemented_trait_method_candidates: fn(graph: SemaRegistrationGraph, 
             loop function in block.methods {
                 if function.name == method -> written = true
             }
-            if written -> next
-            trait_row: sema_checked_trait_nominal_row(graph, nominal.symbol.module_identity, block.trait_name) ?? next
+            if written -> skip
+            trait_row: sema_checked_trait_nominal_row(graph, nominal.symbol.module_identity, block.trait_name) ?? skip
             sema_call_unwritten_trait_method_candidates(graph, trait_row, block.delegation_field != None, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
         }
     }
@@ -827,9 +827,9 @@ sema_call_unwritten_trait_method_candidates: fn(graph: SemaRegistrationGraph, tr
         return
     }
     loop trait_method in trait_nominal.trait_methods {
-        if trait_method.declaration.name != method -> next
-        if !delegated && trait_method.declaration.default_body == .None -> next
-        candidate: sema_call_trait_method_candidate_from_registration(graph, trait_nominal, trait_method, receiver_type, type_args, caller_module, generic_params, span, ^diagnostics) ?? next
+        if trait_method.declaration.name != method -> skip
+        if !delegated && trait_method.declaration.default_body == .None -> skip
+        candidate: sema_call_trait_method_candidate_from_registration(graph, trait_nominal, trait_method, receiver_type, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
         duplicate: loop existing in candidates {
             if existing.method.symbol == candidate.method.symbol {
                 break true

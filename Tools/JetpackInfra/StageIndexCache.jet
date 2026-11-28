@@ -219,7 +219,7 @@ parse_args: fn(argv: [String]) -[Env, FS]> Options StageError! {
                 .Publish -> return Err(failed("duplicate publish mode"))
                 .Stage -> mode = .Publish
             }
-            next
+            skip
         }
         if !name.starts_with("--") || cursor >= argv.len() || argv[cursor].starts_with("--") {
             return Err(failed("{usage()}\ninvalid option near {name}"))
@@ -466,7 +466,7 @@ open_directory_at: fn(parent: files.Directory, name: String, label: String, abse
         ^held: if parent.open_directory(name) == {
             .Ok(directory) -> directory
             .Err(.NotFound(_)) -> {
-                if absent == .Create -> next
+                if absent == .Create -> skip
                 return Err(failed("{label} is missing"))
             }
             .Err(error) -> {
@@ -489,7 +489,7 @@ open_directory_at: fn(parent: files.Directory, name: String, label: String, abse
 open_directory_path: fn(path: String, label: String, absent: Absent) -[FS]> files.Directory StageError! {
     ^current: files.open_directory("/") ?? return Err(failed("{label}: the filesystem root cannot be opened: {err}"))
     loop component in path.split("/") {
-        if component == "" -> next
+        if component == "" -> skip
         child: open_directory_at(current, component, label, absent) ?? return Err(failed("{label}: {err.message}"))
         current = child
     }
@@ -921,7 +921,7 @@ compare_tree: fn(source: files.Directory, destination: files.Directory, kind: Ki
             source_child: open_directory_at(source, name, "{label}/{name}", .Refuse) ?? return Err(err)
             destination_child: open_directory_at(destination, name, "{label}/{name} destination", .Refuse) ?? return Err(err)
             compare_tree(source_child, destination_child, kind, "{label}/{name}") ?? return Err(err)
-            next
+            skip
         }
         if kind == .Index && name.ends_with(".json.zst") && !target_name_ok(name) {
             return Err(failed("invalid immutable index target {name}"))
@@ -1321,7 +1321,7 @@ inspect_generation_history: fn(generations: files.Directory, id: String, generat
             if found == .Present(stat) && (stat.is_symlink || (!stat.is_dir && !stat.is_file)) {
                 return Err(failed("publication generation entry is not safe: {name}"))
             }
-            next
+            skip
         }
         if !is_generation_id(name) {
             return Err(failed("publication generations contains an unexpected entry: {name}"))
@@ -1385,7 +1385,7 @@ release_lock: fn(root: files.Directory, lock: files.Stat) -[FS]> StageError! {
 sync_tree: fn(directory: files.Directory) -[FS]> StageError! {
     listing: entries_at(directory, "publication generation") ?? return Err(err)
     loop entry in listing.entries {
-        if !entry.is_dir -> next
+        if !entry.is_dir -> skip
         child: open_directory_at(directory, entry.name, "publication generation directory", .Refuse) ?? return Err(err)
         sync_tree(child) ?? return Err(err)
     }

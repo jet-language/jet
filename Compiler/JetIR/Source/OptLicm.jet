@@ -189,13 +189,13 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
 
     loop loop_at in loops {
         loop_end: f.a[loop_at]
-        if loop_end <= loop_at + 1 || loop_end >= count -> next
+        if loop_end <= loop_at + 1 || loop_end >= count -> skip
         mem_pure: ir_licm_memory_pure(m, stop_keys, f, safe_routes, loop_at, loop_end)
 
         // Track which slots are currently written inside this loop (and not yet hoisted out).
         ^in_loop: loop _ in 0..<slots -> false
         loop k in (loop_at + 1)..<loop_end {
-            if hoist_to[k] >= 0 && hoist_to[k] <= loop_at -> next
+            if hoist_to[k] >= 0 && hoist_to[k] <= loop_at -> skip
             w: ir_x64_write(f, k)
             if w >= 0 -> in_loop[w] = true
         }
@@ -213,14 +213,14 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
                 if opener > loop_at && (f.op[opener] == .If || f.op[opener] == .Loop) {
                     if_or_loop_depth -= 1
                 }
-                next
+                skip
             }
-            if op == .Else -> next
+            if op == .Else -> skip
             if if_or_loop_depth == 0 {
                 if op == .If || op == .Loop {
                     prefix_open = false
                     if_or_loop_depth += 1
-                    next
+                    skip
                 }
                 if op == .Br || op == .BrIf || op == .Return || op == .Unreachable || op == .Call || op == .CallRuntime || op == .CallIndirect {
                     prefix_open = false
@@ -237,17 +237,17 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
         loop round < 4 {
             ^gained: 0
             loop k in (loop_at + 1)..<loop_end {
-                if !top_level[k - loop_at] -> next
+                if !top_level[k - loop_at] -> skip
                 // If already hoisted to an inner loop inside this loop, we can hoist it
                 // further out to this enclosing loop if its operands are invariant here.
-                if hoist_to[k] >= 0 && hoist_to[k] <= loop_at -> next
+                if hoist_to[k] >= 0 && hoist_to[k] <= loop_at -> skip
                 op: f.op[k]
                 is_char_len: op == .CallRuntime && char_len_route >= 0 && f.a[k] == char_len_route && f.c[k] == 1
-                if op != .Load && !is_char_len && !ir_licm_pure_op(m, f, k) -> next
+                if op != .Load && !is_char_len && !ir_licm_pure_op(m, f, k) -> skip
                 dst: ir_x64_write(f, k)
-                if dst < f.param_count || writes[dst] != 1 || dropped[dst] -> next
+                if dst < f.param_count || writes[dst] != 1 || dropped[dst] -> skip
                 dst_row: f.slot_type[dst]
-                if m.types[dst_row].drop != "" && m.types[dst_row].kind != .Int -> next
+                if m.types[dst_row].drop != "" && m.types[dst_row].kind != .Int -> skip
 
                 // Check all slot operands are invariant in this loop.
                 ir_x64_reads_into(f, k, ^reads)
@@ -258,28 +258,28 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
                         break
                     }
                 }
-                if !invariant -> next
+                if !invariant -> skip
 
                 if is_char_len {
-                    if !mem_pure -> next
+                    if !mem_pure -> skip
                     arg: f.args[f.b[k]]
-                    if arg < 0 -> next
+                    if arg < 0 -> skip
                     if arg >= f.param_count && !(writes[arg] == 1 && ir_licm_dominates(f, write_at[arg], loop_at)) {
-                        next
+                        skip
                     }
                 }
 
                 if op == .Load {
-                    if !mem_pure -> next
+                    if !mem_pure -> skip
                     if m.types[dst_row].drop != "" && !(m.types[dst_row].kind == .Int && f.c[k] == IR_LOAD_LENGTH) {
-                        next
+                        skip
                     }
                     if !always_runs[k - loop_at] {
                         base: f.a[k]
                         offset: f.b[k]
                         base_size: ir_licm_base_size(m, f, write_at, base)
                         if base_size <= 0 || offset < 0 || offset + m.types[dst_row].size > base_size {
-                            next
+                            skip
                         }
                     }
                 }
@@ -300,7 +300,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     ^buckets: [Int:[Int]]{}
     loop k in 0..<count {
         target: hoist_to[k]
-        if target < 0 -> next
+        if target < 0 -> skip
         ^list: buckets.get(target) ?? [Int]{}
         list.push(k)
         buckets[target] = list.move()
@@ -313,7 +313,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
                 ir_opt_code_put(^code, f.op[k], f.dst[k], f.a[k], f.b[k], f.c[k], f.code_line[k])
             }
         }
-        if hoist_to[at] >= 0 -> next
+        if hoist_to[at] >= 0 -> skip
         ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
     }
 

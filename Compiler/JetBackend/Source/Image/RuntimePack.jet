@@ -236,22 +236,22 @@ link_pack_name_kept: fn(c: LinkContext, p: ^LinkPack) Never! {
             at: link_sym_at(c, obj, k)
             info: link_u8(c.bufs, b, at + 4)
             kind: info & 15
-            if kind != 1 && kind != 2 -> next
+            if kind != 1 && kind != 2 -> skip
             name_offset: link_u32(c.bufs, b, at)
-            if name_offset == 0 -> next
+            if name_offset == 0 -> skip
             s: link_sym_shndx(c, obj, k)
-            if s < 0 -> next
+            if s < 0 -> skip
             out: link_pack_out(c, p, s)
-            if out < 0 -> next
+            if out < 0 -> skip
             ^_: link_pack_local(^p, c.obj_first_symbol[obj] + k, link_cstr(c.bufs, b, c.obj_strtab[obj] + name_offset), kind, out, link_u64(c.bufs, b, at + 8), link_u64(c.bufs, b, at + 16))
         }
     }
     loop f in 0..<c.g_name.len() {
-        if c.g_kind[f] != LINK_G_FILE || c.g_alias[f] >= 0 || p.exports.get(f) != None -> next
+        if c.g_kind[f] != LINK_G_FILE || c.g_alias[f] >= 0 || p.exports.get(f) != None -> skip
         s: c.g_section[f]
-        if s < 0 -> next
+        if s < 0 -> skip
         out: link_pack_out(c, p, s)
-        if out < 0 -> next
+        if out < 0 -> skip
         ^_: link_pack_local(^p, -1 - f, c.g_name[f].copy(), link_pack_sym_type(c, s), out, c.g_value[f], c.g_size[f])
     }
 }
@@ -413,8 +413,8 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
     ^eh_out: [Int:Int]{}
     loop piece in 0..<c.ep_sec.len() {
         cie: c.ep_cie[piece]
-        if cie >= 0 && !c.ep_keep[piece] -> next
-        if cie < 0 && cie_used.get(piece) == None -> next
+        if cie >= 0 && !c.ep_keep[piece] -> skip
+        if cie < 0 && cie_used.get(piece) == None -> skip
         s: c.ep_sec[piece]
         obj: c.ep_obj[piece]
         start: link_sec_offset(c, obj, s) + c.ep_start[piece]
@@ -439,10 +439,10 @@ link_pack_write: fn(c: ^LinkContext, exports: [Int]) -> [U8] Never! {
         loop k in 1..<c.obj_count[obj] {
             s: c.obj_first_section[obj] + k
             if link_sec_type(c, obj, s) != LINK_SHT_PROGBITS || link_sec_size(c, obj, s) == 0 {
-                next
+                skip
             }
             if !link_name_has(c.bufs, c.obj_buffer[obj], link_sec_name(c, obj, s), ".debug_jetline", true) {
-                next
+                skip
             }
             lines.push(s)
             lines_rel.push(p.r_off.len())
@@ -649,10 +649,10 @@ x64_link_runtime_pack: fn(names: [String], bufs: ^^[[U8]], extra_roots: [String]
             at: link_sym_at(c, obj, k)
             bind: link_u8(c.bufs, b, at + 4) >> 4
             visibility: link_u8(c.bufs, b, at + 5) & 3
-            if (bind != 1 && bind != 2) || (visibility != 0 && visibility != 3) -> next
-            if link_sym_shndx(c, obj, k) == LINK_UNDEF -> next
+            if (bind != 1 && bind != 2) || (visibility != 0 && visibility != 3) -> skip
+            if link_sym_shndx(c, obj, k) == LINK_UNDEF -> skip
             g: link_global_of(c, obj, k)
-            if g < 0 -> next
+            if g < 0 -> skip
             name: c.g_name[g]
             if link_pack_c_abi(name) && name_find(seen, name) == None {
                 ^_: name_intern(^seen, name)
@@ -687,13 +687,13 @@ x64_link_runtime_pack: fn(names: [String], bufs: ^^[[U8]], extra_roots: [String]
     ^sections: [Int]{entry_section}
     loop name in root_names {
         g: link_global_named(c, name)
-        if g < 0 -> next
+        if g < 0 -> skip
         f: link_final(c, g)
         if c.g_kind[f] != LINK_G_FILE {
             if !optional.contains(name) {
                 link_error(^c, "runtime pack: the input objects do not define the root `{name}`")
             }
-            next
+            skip
         }
         if c.g_section[f] >= 0 -> sections.push(c.g_section[f])
         exports.push(f)
@@ -781,21 +781,21 @@ link_runtime_image_finish: fn(c_in: ^^LinkContext, name: String, entry_g: Int, t
     ^sites: [U8]{}
     ^count: 0
     loop row in 0..<c.live_secs.len() {
-        if c.live_class[row] < 0 -> next
+        if c.live_class[row] < 0 -> skip
         s: c.live_secs[row]
         obj: link_obj_of(c, s)
-        if !obj_has_main[obj] -> next
+        if !obj_has_main[obj] -> skip
         b: c.obj_buffer[obj]
         table: link_rel_table(c, obj, s)
         loop k in 0..<link_rel_count(c, obj, s) {
             at: table + 24 * k
             g: link_global_of(c, obj, link_u32(c.bufs, b, at + 12))
-            if g < 0 || link_final(c, g) != main_final -> next
+            if g < 0 || link_final(c, g) != main_final -> skip
             kind: link_u32(c.bufs, b, at + 8)
             off: link_u64(c.bufs, b, at)
             if kind != LINK_R_PC32 && kind != LINK_R_PLT32 && kind != LINK_R_64 {
                 link_reloc_error(^c, s, off, "runtime image: relocation type {kind} against `main` cannot be bound")
-                next
+                skip
             }
             elf64_u64(^sites, c.live_addr[row] + off)
             elf64_u64(^sites, kind)
@@ -882,10 +882,10 @@ x64_link_runtime_image_objects: fn(names: [String], bufs: ^^[[U8]], threads: Com
             at: link_sym_at(c, obj, k)
             bind: link_u8(c.bufs, b, at + 4) >> 4
             visibility: link_u8(c.bufs, b, at + 5) & 3
-            if (bind != 1 && bind != 2) || (visibility != 0 && visibility != 3) -> next
-            if link_sym_shndx(c, obj, k) == LINK_UNDEF -> next
+            if (bind != 1 && bind != 2) || (visibility != 0 && visibility != 3) -> skip
+            if link_sym_shndx(c, obj, k) == LINK_UNDEF -> skip
             g: link_global_of(c, obj, k)
-            if g < 0 || seen_global[g] -> next
+            if g < 0 || seen_global[g] -> skip
             name_at: strtab + link_u32(c.bufs, b, at)
             if link_pack_c_abi_bytes(c.bufs, strtab_buf, name_at) && !CHECKED_ALLOC_RUNTIME_EXPORTS.contains(c.g_name[g]) {
                 seen_global[g] = true
@@ -906,7 +906,7 @@ x64_link_runtime_image_objects: fn(names: [String], bufs: ^^[[U8]], threads: Com
     optional: [String]{"__jet_link_main", "__tls_get_addr", "__register_frame_info"}
     loop opt_name in optional {
         og: link_global_named(c, opt_name)
-        if og < 0 -> next
+        if og < 0 -> skip
         of: link_final(c, og)
         if c.g_kind[of] == LINK_G_FILE && c.g_section[of] >= 0 -> sections.push(c.g_section[of])
     }
@@ -975,7 +975,7 @@ link_image_add_section_at: fn(elf: ^[U8], tail: ^[U8], origin: Int, name: String
 x64_executable_add_section: fn(exe: ^X64Executable, name: String, payload: [U8]) Never! {
     if exe.image_end == 0 -> return link_image_add_section(^exe.tail, name, payload)
     loop k in 0..<exe.patch_at.len() {
-        if exe.patch_at[k] != 0 -> next
+        if exe.patch_at[k] != 0 -> skip
         ^elf: exe.patch_bytes[k].copy()
         link_image_add_section_at(^elf, ^exe.tail, exe.tail_at, name, payload)
         exe.patch_bytes[k] = elf
@@ -1010,7 +1010,7 @@ link_image_export_index: fn(image: [U8]) -> [U8] Never! {
     ^strtab_at: 0
     loop k in 1..<shnum {
         h: shoff + 64 * k
-        if link_image_u32(image, h + 4) != LINK_SHT_SYMTAB -> next
+        if link_image_u32(image, h + 4) != LINK_SHT_SYMTAB -> skip
         symtab_at = link_image_i64(image, h + 24)
         symtab_count = link_image_i64(image, h + 32).div_euclid(24)
         first_global = link_image_u32(image, h + 44)

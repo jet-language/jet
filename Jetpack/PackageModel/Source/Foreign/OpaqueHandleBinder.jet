@@ -34,7 +34,7 @@ LinkClosure: struct {
     new: fn(primary: String, transitive: [String]) -> LinkClosure Never! {
         ^links: [String]{}
         loop link in transitive {
-            if link == primary || links.contains(link) -> next
+            if link == primary || links.contains(link) -> skip
             links.push(link.copy())
         }
         links.sort()
@@ -176,7 +176,7 @@ OpaqueHandleDiscovery: struct {
         }
         ^opaque: [String:OpaqueHandleShape]{}
         loop name in pkg_opaque_sorted_keys(alias_decls.keys().to_list()) {
-            resolved: pkg_opaque_resolve_alias(name, alias_decls, complete_tags, [String]{}) ?? next
+            resolved: pkg_opaque_resolve_alias(name, alias_decls, complete_tags, [String]{}) ?? skip
             if resolved.pointer_depth <= 1 && !complete_tags.contains(resolved.struct_tag) {
                 opaque[name] = resolved
             }
@@ -196,8 +196,8 @@ OpaqueHandleDiscovery: struct {
             shape: opaque[typedef_name]
             ^candidates: [String]{}
             loop prototype in prototypes {
-                if prototype.params.len() != 1 -> next
-                if !pkg_opaque_matches_shape(prototype.params[0], typedef_name, shape) -> next
+                if prototype.params.len() != 1 -> skip
+                if !pkg_opaque_matches_shape(prototype.params[0], typedef_name, shape) -> skip
                 if pkg_opaque_conventional_close_name(prototype.name, typedef_name, shape.struct_tag) {
                     candidates.push(prototype.name)
                 }
@@ -209,7 +209,7 @@ OpaqueHandleDiscovery: struct {
                 .Val(symbol) -> {
                     if !pkg_opaque_is_ident(symbol) {
                         unresolved.push({reason: "overlay close symbol `{symbol}` for opaque handle `{typedef_name}` is not a valid C identifier", typedef_name: typedef_name.copy()})
-                        next
+                        skip
                     }
                     close = symbol
                     close_source = CloseSource.Overlay
@@ -217,11 +217,11 @@ OpaqueHandleDiscovery: struct {
                 .None -> {
                     if candidates.len() == 0 {
                         unresolved.push({reason: "opaque handle `{typedef_name}` has no conventional close function; provide an overlay close mapping", typedef_name: typedef_name.copy()})
-                        next
+                        skip
                     }
                     if candidates.len() > 1 {
                         unresolved.push({typedef_name: typedef_name.copy(), reason: "opaque handle `{typedef_name}` has ambiguous conventional close functions ({candidates.join(", ")}); provide an overlay close mapping"})
-                        next
+                        skip
                     }
                     close = candidates[0]
                 }
@@ -246,8 +246,8 @@ OpaqueHandleDiscovery: struct {
     // The owned handle a C parameter or return type spells, if any.
     handle_for_type: fn(self, c_type: String) -> HandleFact? Never! {
         loop alias in pkg_opaque_sorted_keys(self.opaque.keys().to_list()) {
-            if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) -> next
-            index: self.handle_indices.get(alias) ?? next
+            if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) -> skip
+            index: self.handle_indices.get(alias) ?? skip
             return Val(self.handles[index])
         }
         None
@@ -256,7 +256,7 @@ OpaqueHandleDiscovery: struct {
     // Why the opaque typedef a C type spells could not become a handle.
     unresolved_reason_for_type: fn(self, c_type: String) -> String? Never! {
         loop alias in pkg_opaque_sorted_keys(self.opaque.keys().to_list()) {
-            if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) -> next
+            if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) -> skip
             loop entry in self.unresolved {
                 if entry.typedef_name == alias -> return Val(entry.reason)
             }
@@ -294,7 +294,7 @@ pkg_opaque_conventional_close_name: fn(function: String, typedef_name: String, s
         ^raw: spelling
         loop raw.starts_with("_") -> raw = raw.removeprefix("_")
         loop raw.ends_with("_t") -> raw = raw.removesuffix("_t")
-        if raw == "" -> next
+        if raw == "" -> skip
         stems.push(raw.to_lower())
         snake: pkg_opaque_camel_to_snake(raw)
         stems.push(snake.copy())
@@ -408,7 +408,7 @@ pkg_opaque_complete_struct_tags: fn(declarations: [String]) -> [String] Never! {
             if tokens[index] == "{{" -> last_brace = index
         }
         loop index in 0..<(tokens.len() - 2) {
-            if tokens[index] != "struct" || !pkg_opaque_is_ident(tokens[index + 1]) -> next
+            if tokens[index] != "struct" || !pkg_opaque_is_ident(tokens[index + 1]) -> skip
             if last_brace >= index + 2 && !complete.contains(tokens[index + 1]) {
                 complete.push(tokens[index + 1])
             }
@@ -558,7 +558,7 @@ pkg_opaque_tokenize: fn(text: String) -> [String] Never! {
         code: Int{bytes[index]}
         if pkg_bytes_is_word(code) {
             if start < 0 -> start = index
-            next
+            skip
         }
         if start >= 0 {
             tokens.push(pkg_bytes_text(bytes, start, index))
@@ -640,7 +640,7 @@ pkg_opaque_strip_comments_and_directives: fn(text: String) -> String Never! {
         line: if position < segments.len() - 1 -> pkg_opaque_without_trailing_cr(segments[position]) else -> segments[position]
         if continued || line.trim_start().starts_with("#") {
             continued = line.trim_end().ends_with("\\")
-            next
+            skip
         }
         out.push("{line}\n")
     }

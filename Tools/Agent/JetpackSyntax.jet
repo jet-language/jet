@@ -145,12 +145,12 @@ registry_constants: fn(source: String) -> [RegistryConstant] Never! {
         at += 1
         if line.starts_with("//") {
             comments = "{comments}{line}\n"
-            next
+            skip
         }
         name: declared_name(line)
         if !constant_name(name) {
             comments = ""
-            next
+            skip
         }
         ^declaration: "{line}\n"
         loop at < lines.len() && continues_declaration(lines[at]) {
@@ -215,7 +215,7 @@ code_names: fn(source: String) -> [String] Never! {
                 }
                 else -> at += 1
             }
-            next
+            skip
         }
         if {
             code == 47 && next_code == 47 -> {
@@ -359,16 +359,16 @@ render_registry: fn(constants: [RegistryConstant], target: SyntaxTarget, unit: [
         // copy: the pop below drops the list's slot.
         name: pending[pending.len() - 1].copy()
         ^_: pending.pop()
-        if declared.get(name) != None || wanted.get(name) != None -> next
+        if declared.get(name) != None || wanted.get(name) != None -> skip
         at: registry.get(name) ?? -1
-        if at < 0 -> next
+        if at < 0 -> skip
         wanted[name] = true
         pending.extend(code_names(declared_value(constants[at])))
     }
     ^unfit: [String]{}
     ^out: [String]{GENERATED_BY, "// Each constant is the registry's, with its comments; the tool keeps", "// exactly those {target.unit}'s sources name or packages import.", ""}
     loop constant in constants {
-        if wanted.get(constant.name) == None -> next
+        if wanted.get(constant.name) == None -> skip
         if !standalone_value(constant) {
             // copy: the list outlives the borrowed name.
             unfit.push(constant.name.copy())
@@ -406,7 +406,7 @@ unit_sources: fn(target: SyntaxTarget) -[FS]> [SourceFile] JetpackSyntaxError! {
         text: files.read(list) ?? return Err(syntax_fail("could not read {list}: {err}"))
         loop line in text.lines() {
             path: line.trim()
-            if path == "" || path.starts_with("#") || path == target.output -> next
+            if path == "" || path.starts_with("#") || path == target.output -> skip
             sources.push(read_source(path.copy()) ?? return Err(err))
         }
     }
@@ -432,7 +432,7 @@ imported_names: fn(targets: [SyntaxTarget]) -[FS]> [[String]] JetpackSyntaxError
     loop root in IMPORT_ROOTS {
         loop entry in files.walk_files(root, skip: IMPORT_SKIP) {
             found: entry ?? return Err(syntax_fail("could not walk {root}: {err}"))
-            if !found.path.ends_with(".jet") -> next
+            if !found.path.ends_with(".jet") -> skip
             text: files.read(found.path) ?? return Err(syntax_fail("could not read {found.path}: {err}"))
             loop index in 0..<targets.len() {
                 if text.contains(targets[index].import_list) {
@@ -457,7 +457,7 @@ jetpack_syntax_main: fn(args: [String]) -[FS]> String JetpackSyntaxError! {
         current: if files.exists(target.output) -> files.read(target.output) ?? return Err(syntax_fail("could not read {target.output}: {err}")) else -> ""
         if current == generated {
             report.push("{target.output} is up to date")
-            next
+            skip
         }
         if mode == "--check" {
             return Err(syntax_fail("{target.output} differs from {SYNTAX_DIR}; run jet Tools/Agent/JetpackSyntax.jet --write"))

@@ -46,11 +46,11 @@ SemaEveryFieldTarget: struct {
 sema_every_field_check_function: fn(func: Func, flat: FnBody, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta], diagnostics: ^[Diagnostic]) {
     ^targets: [SemaEveryFieldTarget]{}
     loop marker in func.markers {
-        if marker.negated || !sema_marker_is_hook(marker, MarkerHook.EveryField) -> next
-        target: sema_every_field_resolve_target(marker, environment, program, generic_params, ^diagnostics) ?? next
+        if marker.negated || !sema_marker_is_hook(marker, MarkerHook.EveryField) -> skip
+        target: sema_every_field_resolve_target(marker, environment, program, generic_params, ^diagnostics) ?? skip
         if sema_every_field_target_duplicate(targets, target) {
             diagnostics.push(sema_error("E0974", marker.span, "duplicate `#EveryField` marker for `{target.display_name}`", "each struct needs at most one `#EveryField` marker on a function", "remove the duplicate `#EveryField` marker"))
-            next
+            skip
         }
         targets.push(target)
     }
@@ -72,8 +72,8 @@ sema_every_field_check_function: fn(func: Func, flat: FnBody, environment: SemaS
         nominal: graph.modules[target.module_index].nominals[target.nominal_row]
         ^missed: [String]{}
         loop field in nominal.fields {
-            if field.computed -> next
-            if target.skipped.get(field.symbol.name) != None -> next
+            if field.computed -> skip
+            if target.skipped.get(field.symbol.name) != None -> skip
             if read.get(field.symbol.name) == None -> missed.push("`{field.symbol.name}`")
         }
         if missed.len() > 0 {
@@ -133,7 +133,7 @@ sema_every_field_nearest_stored: fn(name: String, stored: [String]) -> String? N
     ^ambiguous: false
     loop candidate in stored {
         distance: sema_taint_edit_distance(name, candidate)
-        if distance == 0 || distance > 2 -> next
+        if distance == 0 || distance > 2 -> skip
         if {
             distance < best_distance -> {
                 best = candidate
@@ -179,7 +179,7 @@ sema_every_field_parse_except: fn(
             if skipped.get(member) != None {
                 diagnostics.push(sema_error("E0976", entry_span, "duplicate skipped field `.{member}` in `#EveryField` `except:`", "each deliberately skipped stored field of `{display_name}` should appear at most once in `except:`", "remove the duplicate `.{member}` from `except:`"))
                 had_error = true
-                next
+                skip
             }
             ^is_computed: false
             loop comp in computed_fields {
@@ -188,7 +188,7 @@ sema_every_field_parse_except: fn(
             if is_computed {
                 diagnostics.push(sema_error("E0976", entry_span, "`.{member}` is a computed field of `{display_name}` and cannot be listed in `except:`", "`#EveryField(of: {display_name})` only checks stored fields, so computed fields are already excluded", "remove `.{member}` from `except:`"))
                 had_error = true
-                next
+                skip
             }
             ^is_stored: false
             loop stored in stored_fields {
@@ -204,16 +204,16 @@ sema_every_field_parse_except: fn(
                     diagnostics.push(diag)
                 }
                 had_error = true
-                next
+                skip
             }
             skipped[member] = true
-            next
+            skip
         }
         if sema_field_ref_extract_chain(entry) != None {
             chain_text: sema_expr_bare_member_chain_text(entry)
             diagnostics.push(sema_error("E0976", entry_span, "`{chain_text}` in `except:` must name a direct stored field of `{display_name}`", "`#EveryField(of: {display_name})` checks direct stored fields of `{display_name}` only, not nested sub-fields", "skip the direct field on `{display_name}` (one of {listed_stored}), or annotate a helper for the nested struct"))
             had_error = true
-            next
+            skip
         }
         diagnostics.push(sema_error("E0976", entry_span, "invalid entry in `#EveryField` `except:`", "each entry in `except:` must be a leading-dot stored field key path on `{display_name}`, such as `.cache`", "write a leading-dot stored field name from {listed_stored}"))
         had_error = true
@@ -260,10 +260,10 @@ sema_every_field_resolve_target: fn(marker: Marker, environment: SemaScopeEnviro
     ^stored_fields: [String]{}
     ^computed_fields: [String]{}
     loop field in nominal.fields {
-        if sema_serde_items_is_wire_field(field.symbol.name) -> next
+        if sema_serde_items_is_wire_field(field.symbol.name) -> skip
         if field.computed {
             computed_fields.push(field.symbol.name)
-            next
+            skip
         }
         stored_fields.push(field.symbol.name)
         if !sema_expression_field_visible(field.symbol.visibility == 2, field.symbol.visibility == 1, nominal.symbol.module_identity, inline_module, marker.span, false, environment, program) {
@@ -298,7 +298,7 @@ sema_every_field_resolve_target: fn(marker: Marker, environment: SemaScopeEnviro
 
 sema_every_field_target_duplicate: fn(targets: [SemaEveryFieldTarget], candidate: SemaEveryFieldTarget) -> Bool Never! {
     loop existing in targets {
-        if existing.symbol_id != candidate.symbol_id -> next
+        if existing.symbol_id != candidate.symbol_id -> skip
         if existing.type_args == None || candidate.type_args == None -> return true
         if existing.type_args == candidate.type_args -> return true
     }
@@ -360,7 +360,7 @@ sema_every_field_variant_payload_types: fn(enum_ty: Type, variant_name: String, 
     actual_args: if resolved == .Apply(_, args) -> args else -> [Type]{}
     ^out: [Type]{}
     loop variant in nominal.variants {
-        if variant.symbol.name != variant_name -> next
+        if variant.symbol.name != variant_name -> skip
         if variant.payload == {
             .Unit -> {}
             .Single(ty, _) -> {

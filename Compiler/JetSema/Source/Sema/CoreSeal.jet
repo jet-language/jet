@@ -100,20 +100,20 @@ sema_core_seal_failure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModu
     ^rows: [Int]{}
     ^edges: [[Int]]{}
     loop module_result in modules {
-        source_index: sema_registration_module_index(graph, module_result.module_identity) ?? next
-        if source_index == entry_index -> next
+        source_index: sema_registration_module_index(graph, module_result.module_identity) ?? skip
+        if source_index == entry_index -> skip
         loop function in module_result.functions {
-            if function.return_view_provenance == None -> next
-            row: sema_core_seal_row(graph, function.key) ?? next
+            if function.return_view_provenance == None -> skip
+            row: sema_core_seal_row(graph, function.key) ?? skip
             seal.views[row] = true
         }
         loop facts in module_result.failure_facts {
-            if facts.direct -> next
-            callable: sema_registration_callable_row(graph, facts.function_key) ?? next
+            if facts.direct -> skip
+            callable: sema_registration_callable_row(graph, facts.function_key) ?? skip
             if !sema_failure_row_in_module(graph, callable, source_index) || !sema_failure_row_candidate(graph, callable) {
-                next
+                skip
             }
-            row: sema_core_seal_row(graph, facts.function_key) ?? next
+            row: sema_core_seal_row(graph, facts.function_key) ?? skip
             if seal.infallible.get(row) == None -> seal.keys.push(facts.function_key)
             seal.infallible[row] = true
             rows.push(row)
@@ -123,15 +123,15 @@ sema_core_seal_failure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModu
     // A per-callable `#Import(c)` declaration's body is empty: a candidate
     // with no edge, as sema_failure_solve has it.
     loop module_index in 0..<graph.modules.len() {
-        if module_index == entry_index -> next
+        if module_index == entry_index -> skip
         loop function_index in 0..<graph.modules[module_index].functions.len() {
             declaration: graph.modules[module_index].functions[function_index].declaration
             if !sema_function_is_guest_import(declaration) || !sema_failure_inference_candidate(declaration) {
-                next
+                skip
             }
             key: symbol_table_key(graph.symbols, graph.modules[module_index].functions[function_index].symbol.id)
-            row: sema_core_seal_row(graph, key) ?? next
-            if seal.infallible.get(row) != None -> next
+            row: sema_core_seal_row(graph, key) ?? skip
+            if seal.infallible.get(row) != None -> skip
             seal.infallible[row] = true
             seal.keys.push(key)
             rows.push(row)
@@ -141,7 +141,7 @@ sema_core_seal_failure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModu
     sema_core_seal_fixpoint(^seal.infallible, rows, edges)
     ^inferred: [String]{}
     loop key in seal.keys {
-        row: sema_core_seal_row(graph, key) ?? next
+        row: sema_core_seal_row(graph, key) ?? skip
         if seal.infallible.get(row) ?? false -> inferred.push(key)
     }
     seal.keys = inferred.move()
@@ -163,7 +163,7 @@ sema_core_seal_fixpoint: fn(inferred: ^[Int:Bool], rows: [Int], edges: [[Int]]) 
                     inferred[rows[at]] = false
                     fallen.push(rows[at])
                 }
-                next
+                skip
             }
             ^slot: slots.get(edge) ?? -1
             if slot < 0 {
@@ -176,7 +176,7 @@ sema_core_seal_fixpoint: fn(inferred: ^[Int:Bool], rows: [Int], edges: [[Int]]) 
     }
     loop fallen.len() > 0 {
         row: fallen.pop() ?? break
-        slot: slots.get(row) ?? next
+        slot: slots.get(row) ?? skip
         loop at in dependents[slot] {
             if inferred.get(rows[at]) ?? false {
                 inferred[rows[at]] = false
@@ -196,16 +196,16 @@ sema_core_seal_unions: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModul
     ^rows: [Int]{}
     ^edges: [[Int]]{}
     loop module_result in modules {
-        module_index: sema_registration_module_index(graph, module_result.module_identity) ?? next
+        module_index: sema_registration_module_index(graph, module_result.module_identity) ?? skip
         loop facts in module_result.failure_facts {
             function_row: sema_failure_function_row(graph, module_index, facts.function_key)
             if function_row < 0 || !sema_failure_inference_candidate(graph.modules[module_index].functions[function_row].declaration) {
-                next
+                skip
             }
             if module_index == entry_index && graph.modules[module_index].functions[function_row].declaration.name == "run" {
-                next
+                skip
             }
-            row: sema_core_seal_row(graph, facts.function_key) ?? next
+            row: sema_core_seal_row(graph, facts.function_key) ?? skip
             unclean: facts.union_members.len() > 0 || facts.union_cases.len() > 0
             seal.unclean[row] = (seal.unclean.get(row) ?? false) || unclean
             seal.general[row] = (seal.general.get(row) ?? false) || facts.union_general
@@ -219,7 +219,7 @@ sema_core_seal_unions: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModul
         loop at in 0..<rows.len() {
             row: rows[at]
             loop edge in edges[at] {
-                if edge == row -> next
+                if edge == row -> skip
                 reached_unclean: seal.unclean.get(edge) ?? false
                 reached_general: if seal.general.get(edge) == .Val(general) -> general else -> true
                 if reached_unclean && !(seal.unclean.get(row) ?? false) {
@@ -243,9 +243,9 @@ sema_core_seal_lines: fn(graph: SemaRegistrationGraph, failure: SemaCoreSealFail
     ^lines: [String]{}
     ^stood: [Int:Bool]{}
     loop summary in effects {
-        row: sema_core_seal_row(graph, summary.key) ?? next
-        if failure.unclean.get(row) ?? false -> next
-        if failure.views.get(row) != None -> next
+        row: sema_core_seal_row(graph, summary.key) ?? skip
+        if failure.unclean.get(row) ?? false -> skip
+        if failure.views.get(row) != None -> skip
         ^flags: SEMA_CORE_SEAL_STAND_IN
         if summary.panic -> flags = "{flags}{SEMA_CORE_SEAL_PANIC}"
         if summary.writes -> flags = "{flags}{SEMA_CORE_SEAL_WRITES}"
@@ -258,8 +258,8 @@ sema_core_seal_lines: fn(graph: SemaRegistrationGraph, failure: SemaCoreSealFail
         stood[row] = true
     }
     loop key in failure.keys {
-        row: sema_core_seal_row(graph, key) ?? next
-        if stood.get(row) != None -> next
+        row: sema_core_seal_row(graph, key) ?? skip
+        if stood.get(row) != None -> skip
         lines.push("{key}\t{SEMA_CORE_SEAL_INFALLIBLE}")
     }
     lines.sort()
@@ -298,14 +298,14 @@ sema_core_seal_bound: fn(lines: ^^[String], sealed: [String]) -> [String] Never!
     ^at: 0
     loop line in lines.move() {
         ^columns: line.split("\t").to_list()
-        if columns.len() < 2 -> next
+        if columns.len() < 2 -> skip
         loop at < sealed.len() && sealed[at] < columns[0] -> at += 1
         if at < sealed.len() && sealed[at] == columns[0] {
             bound.push(line)
-            next
+            skip
         }
         columns[1] = columns[1].replace(SEMA_CORE_SEAL_STAND_IN, "")
-        if columns[1] == "" -> next
+        if columns[1] == "" -> skip
         bound.push(columns.join("\t"))
     }
     bound

@@ -1045,17 +1045,17 @@ patch_call: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, f: IRFunction, target:
         cls: fast.type_class[f.slot_type[args[pos]]]
         if cls == O0_CLS_EMPTY {
             p.call_places.push(-2)
-            next
+            skip
         }
         if cls == O0_CLS_FLOAT && floats < 8 {
             p.call_places.push(16 + floats)
             floats += 1
-            next
+            skip
         }
         if cls != O0_CLS_FLOAT && general < 6 {
             p.call_places.push(IR_X64_ARGUMENT_REGISTERS[general])
             general += 1
-            next
+            skip
         }
         p.call_places.push(-1)
         p.call_stacked.push(pos)
@@ -1117,7 +1117,7 @@ patch_tail_jump: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, f: IRFunction, at
         slot: f.args[pos]
         trow: f.slot_type[slot]
         cls: fast.type_class[trow]
-        if cls == O0_CLS_EMPTY -> next
+        if cls == O0_CLS_EMPTY -> skip
         if cls == O0_CLS_FLOAT {
             if floats >= 8 {
                 p.errors.push("{f.name}: tail call with a stack argument")
@@ -1125,7 +1125,7 @@ patch_tail_jump: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, f: IRFunction, at
             }
             patch_load_xmm(^p, fast.type_kind[trow] == O0_KIND_FLOAT32, floats, p.homes[slot])
             floats += 1
-            next
+            skip
         }
         if general >= 6 {
             p.errors.push("{f.name}: tail call with a stack argument")
@@ -2865,7 +2865,7 @@ patch_stop_edge_is_bare_return: fn(p: IRPatchEmitter, f: IRFunction, branch: Int
     if end_idx == branch + 2 -> return true
     if !p.drop.has_moves -> return false
     loop k in (branch + 1)..<last {
-        if f.op[k] == .Nop || p.drop.kill[k] -> next
+        if f.op[k] == .Nop || p.drop.kill[k] -> skip
         return false
     }
     true
@@ -3230,7 +3230,7 @@ patch_emit_stop_edges: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule
             loop k < info.leave {
                 if f.op[k] == .Nop || (p.drop.has_moves && p.drop.kill[k]) {
                     k += 1
-                    next
+                    skip
                 }
                 start_k: k
                 if f.op[k] == .Drop || f.op[k] == .Close -> k += 1 else {
@@ -3327,7 +3327,7 @@ patch_emit_stop_edges: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule
                     p.edge_offs.push(p.pos)
                     patch_cf_barrier(^p)
                     loop u in p.edge_gs[pos]..<p.edge_ge[pos] {
-                        if p.drop.has_moves && p.drop.kill[u] -> next
+                        if p.drop.has_moves && p.drop.kill[u] -> skip
                         ir_x64_debug_line(^p.lines, p.pos, ir_code_line_source(f.code_line[u]))
                         patch_emit_op(^p, fast, m, f, u)
                     }
@@ -3349,7 +3349,7 @@ patch_emit_stop_edges: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule
                 }
             }
             idx -= 1
-            next
+            skip
         }
         if patch_stop_edge_is_drop_chain(f, branch, end_idx) {
             if p.edge_drops.len() > 0 -> p.edge_drops.clear()
@@ -3393,7 +3393,7 @@ patch_emit_stop_edges: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule
                 }
             }
             idx -= 1
-            next
+            skip
         }
         here: p.pos
         p.stop_edges[idx].offset = here
@@ -3415,7 +3415,7 @@ patch_emit_stop_edges: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule
         patch_cf_barrier(^p)
         patch_ctrl_open(^p, branch, -1, -1)
         loop k in (branch + 1)..<end_idx {
-            if p.drop.has_moves && p.drop.kill[k] -> next
+            if p.drop.has_moves && p.drop.kill[k] -> skip
             ir_x64_debug_line(^p.lines, p.pos, ir_code_line_source(f.code_line[k]))
             patch_emit_op(^p, fast, m, f, k)
         }
@@ -3791,18 +3791,18 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
     loop slot in 0..<f.param_count {
         trow: f.slot_type[slot]
         cls: fast.type_class[trow]
-        if cls == O0_CLS_EMPTY -> next
+        if cls == O0_CLS_EMPTY -> skip
         if cls == O0_CLS_FLOAT && floats < 8 {
             patch_store_xmm(^p, fast.type_kind[trow] == O0_KIND_FLOAT32, p.homes[slot], floats)
             floats += 1
-            next
+            skip
         }
         if cls != O0_CLS_FLOAT && general < 6 {
             reg: IR_X64_ARGUMENT_REGISTERS[general]
             patch_normalize_row(^p, fast, trow, reg)
             patch_store_rbp(^p, p.homes[slot], reg)
             general += 1
-            next
+            skip
         }
         patch_load_rbp(^p, 0, 16 + 8 * stacked)
         p.rax_slot = -1
@@ -3849,7 +3849,7 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
         }
         if at <= p.skip_to || (p.drop.has_moves && p.drop.kill[at]) {
             at += 1
-            next
+            skip
         }
         p.at = at
         ir_x64_debug_line(^p.lines, p.pos, ir_code_line_source(f.code_line[at]))
@@ -3860,7 +3860,7 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
             p.fused_cc = -1
             p.rax_slot = -1
             at = stop_end + 1
-            next
+            skip
         }
         depth_before: p.ctrl_open.len()
         patch_emit_op(^p, fast, m, f, at)
@@ -3944,7 +3944,7 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
                 merged.push(p.lines[next_row])
                 next_row += 1
             }
-            if call.line <= 0 -> next
+            if call.line <= 0 -> skip
             merged.push(X64LineRow{at: call.at, line: call.line, column: call.column, call: true})
             back: p.call_returns[k]
             resumed: (next_row < p.lines.len() && p.lines[next_row].at == back) || (k + 1 < p.call_rows.len() && p.call_rows[k + 1].at == back && p.call_rows[k + 1].line > 0)
@@ -4005,8 +4005,8 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
     ^ranges: [X64VariableRange]{}
     loop slot in 0..<slot_count {
         name_id: f.slot_name[slot]
-        if name_id < 0 -> next
-        if p.homes[slot] == 0 -> next
+        if name_id < 0 -> skip
+        if p.homes[slot] == 0 -> skip
         var_id: variables.len()
         variables.push(
             X64DebugVariable{
@@ -4019,7 +4019,7 @@ ir_x64_patch_function_in: fn(m: IRModule, fast: IRX64FastModule, row: Int, poll:
             },
         )
         ^start: p.slot_start[slot]
-        if start < 0 -> next
+        if start < 0 -> skip
         if start < body -> start = body
         ^stop: epilogue
         if p.slot_end[slot] >= start && p.slot_end[slot] < epilogue && p.slot_end_depth[slot] <= p.slot_start_depth[slot] {

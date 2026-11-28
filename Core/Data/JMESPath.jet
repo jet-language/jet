@@ -118,7 +118,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
         b: (Int{bytes[i]})
         if is_ws(b) {
             i += 1
-            next
+            skip
         }
         start: i
         if is_ident_start(b) {
@@ -126,7 +126,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
             loop i < n && is_ident_cont(Int{bytes[i]}) -> i += 1
             text: String.from_bytes(bytes[start..<i]) ?? return Err(jerr(.Syntax, start, "invalid UTF-8 in identifier"))
             out.push(Token{kind: T_IDENT, text: text, num: 0, offset: start})
-            next
+            skip
         }
         if is_digit(b) || (b == 45 && i + 1 < n && is_digit(Int{bytes[i + 1]})) {
             i += 1
@@ -134,7 +134,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
             text: String.from_bytes(bytes[start..<i]) ?? return Err(jerr(.Syntax, start, "invalid number"))
             val: Int.parse(text) ?? return Err(jerr(.Syntax, start, "invalid integer literal `{text}`"))
             out.push(Token{kind: T_NUMBER, text: text, num: val, offset: start})
-            next
+            skip
         }
         if b == 34 {
             // Quoted identifier (JSON string syntax).
@@ -143,7 +143,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 ch: (Int{bytes[i]})
                 if ch == 92 {
                     i += 2
-                    next
+                    skip
                 }
                 if ch == 34 {
                     i += 1
@@ -158,7 +158,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
             parsed: json.parse(raw_json) ?? return Err(jerr(.Syntax, start, "invalid escape in quoted identifier"))
             decoded: parsed.decode<String>() ?? return Err(jerr(.Syntax, start, "quoted identifier must be a string"))
             out.push(Token{kind: T_QUOTED_IDENT, text: decoded, num: 0, offset: start})
-            next
+            skip
         }
         if b == 39 {
             // Raw string literal: only \' and \\ are unescaped.
@@ -172,12 +172,12 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                     if nxt == 39 || nxt == 92 {
                         buf.push(bytes[i + 1])
                         i += 2
-                        next
+                        skip
                     }
                     buf.push(bytes[i])
                     buf.push(bytes[i + 1])
                     i += 2
-                    next
+                    skip
                 }
                 if ch == 39 {
                     i += 1
@@ -190,7 +190,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
             if !closed -> return Err(jerr(.Syntax, start, "unterminated raw string literal"))
             text: String.from_bytes(buf) ?? return Err(jerr(.Syntax, start, "invalid UTF-8 in raw string literal"))
             out.push(Token{kind: T_RAW_STRING, text: text, num: 0, offset: start})
-            next
+            skip
         }
         if b == 96 {
             // Backtick JSON literal: \` unescapes to `.
@@ -202,7 +202,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 if ch == 92 && i + 1 < n && (Int{bytes[i + 1]}) == 96 {
                     buf.push(U8{96})
                     i += 2
-                    next
+                    skip
                 }
                 if ch == 96 {
                     i += 1
@@ -215,17 +215,17 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
             if !closed -> return Err(jerr(.Syntax, start, "unterminated JSON literal"))
             text: String.from_bytes(buf) ?? return Err(jerr(.Syntax, start, "invalid UTF-8 in JSON literal"))
             out.push(Token{kind: T_LITERAL, text: text, num: 0, offset: start})
-            next
+            skip
         }
         if b == 46 {
             out.push(Token{kind: T_DOT, text: ".", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         if b == 42 {
             out.push(Token{kind: T_STAR, text: "*", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         if b == 124 {
             if i + 1 < n && (Int{bytes[i + 1]}) == 124 {
@@ -235,7 +235,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 out.push(Token{kind: T_PIPE, text: "|", num: 0, offset: start})
                 i += 1
             }
-            next
+            skip
         }
         if b == 38 {
             if i + 1 < n && (Int{bytes[i + 1]}) == 38 {
@@ -245,7 +245,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 out.push(Token{kind: T_EXPREF, text: "&", num: 0, offset: start})
                 i += 1
             }
-            next
+            skip
         }
         if b == 33 {
             if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
@@ -255,13 +255,13 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 out.push(Token{kind: T_NOT, text: "!", num: 0, offset: start})
                 i += 1
             }
-            next
+            skip
         }
         if b == 61 {
             if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
                 out.push(Token{kind: T_EQ, text: "==", num: 0, offset: start})
                 i += 2
-                next
+                skip
             }
             return Err(jerr(.Syntax, start, "unexpected `=`; did you mean `==`?"))
         }
@@ -273,7 +273,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 out.push(Token{kind: T_LT, text: "<", num: 0, offset: start})
                 i += 1
             }
-            next
+            skip
         }
         if b == 62 {
             if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
@@ -283,7 +283,7 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 out.push(Token{kind: T_GT, text: ">", num: 0, offset: start})
                 i += 1
             }
-            next
+            skip
         }
         if b == 91 {
             if i + 1 < n && (Int{bytes[i + 1]}) == 93 {
@@ -296,47 +296,47 @@ priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
                 out.push(Token{kind: T_LBRACKET, text: "[", num: 0, offset: start})
                 i += 1
             }
-            next
+            skip
         }
         if b == 93 {
             out.push(Token{kind: T_RBRACKET, text: "]", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         if b == 123 {
             out.push(Token{kind: T_LBRACE, text: "{{", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         if b == 125 {
             out.push(Token{kind: T_RBRACE, text: "}}", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         if b == 40 {
             out.push(Token{kind: T_LPAREN, text: "(", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         if b == 41 {
             out.push(Token{kind: T_RPAREN, text: ")", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         if b == 44 {
             out.push(Token{kind: T_COMMA, text: ",", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         if b == 58 {
             out.push(Token{kind: T_COLON, text: ":", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         if b == 64 {
             out.push(Token{kind: T_CURRENT, text: "@", num: 0, offset: start})
             i += 1
-            next
+            skip
         }
         return Err(jerr(.Syntax, start, "unexpected character in JMESPath expression"))
     }
@@ -484,7 +484,7 @@ priv parse_multiselect_list: fn(p: ^Parser) -> Int JMESPathError! {
         items.push(item)
         if p.peek().kind == T_COMMA {
             _: p.advance()
-            next
+            skip
         }
         break
     }
@@ -509,7 +509,7 @@ priv parse_multiselect_hash: fn(p: ^Parser) -> Int JMESPathError! {
         pairs.push(HashPair{key: kt.text, expr: val_expr})
         if p.peek().kind == T_COMMA {
             _: p.advance()
-            next
+            skip
         }
         break
     }
@@ -596,7 +596,7 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
                     args.push(arg)
                     if p.peek().kind == T_COMMA {
                         _: p.advance()
-                        next
+                        skip
                     }
                     break
                 }

@@ -188,7 +188,7 @@ sema_comptime_reflection_location: fn(segments: [SemaSourceSegment], module_path
     site: span ?? return absent
     if site.end <= site.start -> return absent
     loop segment in segments {
-        if site.start < segment.generated.start || site.start >= segment.generated.end -> next
+        if site.start < segment.generated.start || site.start >= segment.generated.end -> skip
         if segment.origin == SemaSourceOrigin.CompilerGenerated -> return absent
         local: site.start - segment.generated.start
         line: sema_source_segment_line(segment, local) ?? return absent
@@ -334,8 +334,8 @@ sema_comptime_reflection_comment_info: fn(source: SemaComptimeReflectionSource, 
 // Every comment of `source` between byte `start` and byte `end`, in order.
 sema_comptime_reflection_comments: fn(source: SemaComptimeReflectionSource, start: Int, end: Int) -> [TComptimeValue] Never! {
     comments: loop token in source.tokens -> {
-        if token.span.start < start || token.span.end > end -> next
-        comment: sema_comptime_reflection_comment_info(source, token) ?? next
+        if token.span.start < start || token.span.end > end -> skip
+        comment: sema_comptime_reflection_comment_info(source, token) ?? skip
         comment
     }
     comments
@@ -349,7 +349,7 @@ sema_comptime_reflection_written_comments: fn(source: SemaComptimeReflectionSour
     }
     ^comments: [TComptimeValue]{}
     loop segment in segments {
-        if segment.origin == SemaSourceOrigin.CompilerGenerated -> next
+        if segment.origin == SemaSourceOrigin.CompilerGenerated -> skip
         comments.extend(sema_comptime_reflection_comments(source, segment.generated.start, segment.generated.end))
     }
     comments
@@ -394,12 +394,12 @@ sema_comptime_reflection_documentation: fn(source: SemaComptimeReflectionSource,
             }
             below = tokens[cursor].span.start
             cursor -= 1
-            next
+            skip
         }
         if kind == TOKEN_SEMI || kind == TOKEN_KW_PRIV {
             below = tokens[cursor].span.start
             cursor -= 1
-            next
+            skip
         }
         // A marker: `#`, its dotted name, then any arguments in parentheses.
         ^start: cursor
@@ -419,7 +419,7 @@ sema_comptime_reflection_documentation: fn(source: SemaComptimeReflectionSource,
             if tokens[start].kind == TOKEN_KW_PRIV {
                 below = tokens[start].span.start
                 cursor = start - 1
-                next
+                skip
             }
         }
         named: start
@@ -547,15 +547,15 @@ sema_comptime_reflection_marker_rule: fn(registry: SemaScopeMembersMarkerRegistr
         if rule.name == name -> return Val(sema_comptime_reflection_applied_rule(rule))
     }
     loop rule in registry.marker_rules {
-        if rule.name != name -> next
+        if rule.name != name -> skip
         ^params: [SemaComptimeReflectionMarkerParam]{}
         ^variadic_source_type: String?{None}
         loop parameter in rule.params {
-            if parameter.name.starts_with("$") -> next
+            if parameter.name.starts_with("$") -> skip
             ty: parameter.ty ?? Type.Named{name: "Value"}
             if parameter.variadic {
                 variadic_source_type = Val(type_name(ty))
-                next
+                skip
             }
             params.push(SemaComptimeReflectionMarkerParam{name: parameter.name, source_type: type_name(ty)})
         }
@@ -634,7 +634,7 @@ sema_comptime_reflection_marker_menu_candidate: fn(path: String, menu: TAppliedR
 
 sema_comptime_reflection_marker_menu_value: fn(registry: SemaScopeMembersMarkerRegistry, source_type: String, path: String) -> TComptimeValue? {
     loop menu in registry.argument_menus {
-        if menu.name != source_type || menu.variants.len() == 0 -> next
+        if menu.name != source_type || menu.variants.len() == 0 -> skip
         variant: sema_comptime_reflection_marker_menu_candidate(path, menu)
         if !menu.variants.contains(variant) -> return None
         return Val(TComptimeValue.Enum{type_name: source_type, variant: variant, args: [TComptimeEnumArg]{}})
@@ -789,7 +789,7 @@ sema_comptime_reflection_string_list: fn(values: [String]) -> TComptimeValue Nev
 sema_comptime_reflection_effect_access: fn(effects: [String]) -> EffectAccess Never! {
     ^highest: EffectAccess.Reads
     loop entry in effects {
-        if entry.starts_with("!") -> next
+        if entry.starts_with("!") -> skip
         base: effect_scope_split(entry).base
         highest = effect_access_max(highest, effect_vocabulary_access(base))
     }
@@ -800,7 +800,7 @@ sema_comptime_reflection_effect_access: fn(effects: [String]) -> EffectAccess Ne
 // `Exec`, or `FFI`), matching MCP's `openWorldHint`.
 sema_comptime_reflection_effect_open_world: fn(effects: [String]) -> Bool Never! {
     loop entry in effects {
-        if entry.starts_with("!") -> next
+        if entry.starts_with("!") -> skip
         base: effect_scope_split(entry).base
         root: if base.index(".") == .Val(dot) -> base.slice(0..<dot) else -> base
         if root == "Net" || root == "Browser" || root == "Exec" || root == "FFI" {
@@ -822,7 +822,7 @@ sema_comptime_reflection_func_repeatable: fn(function: Func, inferred: [String]?
     if function.declared_effects == .Val(rows) {
         ^highest: EffectAccess.Reads
         loop entry in rows {
-            if entry.name.starts_with("!") -> next
+            if entry.name.starts_with("!") -> skip
             base: effect_scope_split(entry.name).base
             highest = effect_access_max(highest, effect_vocabulary_access(base))
         }
@@ -1262,7 +1262,7 @@ sema_comptime_reflection_layout_engine: fn(graph: SemaRegistrationGraph) -> Targ
         module_identity: graph.modules[registration_module_index].module_identity
         module_name: module_text(graph.module_table, module_identity)
         loop item_index in 0..<graph.modules[registration_module_index].program.items.len() {
-            name: sema_comptime_reflection_layout_item_name(graph.modules[registration_module_index].program.items[item_index]) ?? next
+            name: sema_comptime_reflection_layout_item_name(graph.modules[registration_module_index].program.items[item_index]) ?? skip
             qualified_name: if module_name == "" -> name else -> "{module_name}.{name}"
             qualified_items.push(TargetLayoutQualifiedItem{qualified_name: qualified_name, core: module_is_core(module_identity), item: graph.modules[registration_module_index].program.items[item_index]})
             sema_comptime_reflection_layout_item_resolutions(graph, module_identity, qualified_name, graph.modules[registration_module_index].program.items[item_index], ^resolutions)
@@ -1365,7 +1365,7 @@ sema_comptime_reflection_struct_layout: fn(registration: SemaRegistrationGraph, 
     // `[.name]` selection and `.name` read the one shape fact; the byte facts
     // stay keyed by the declared field.
     layout_fields: loop field_index in 0..<definition.fields.len() -> {
-        if definition.fields[field_index].computed != None -> next
+        if definition.fields[field_index].computed != None -> skip
         layout_fact: sema_comptime_reflection_layout_field(facts, definition.fields[field_index].name)
         layout_name: sema_checked_field_shape_names(definition, definition.fields[field_index]).layout ?? definition.fields[field_index].name
         sema_comptime_reflection_layout_field_info(layout_name, sema_comptime_reflection_type_id(registration, ^types, caller, definition.fields[field_index].ty), target, guarantee, "struct declaration", layout_fact)
@@ -1915,7 +1915,7 @@ sema_comptime_reflection_head_param: fn(heads: [SemaTypeIDHead], written: String
 // for any other head.
 sema_comptime_reflection_head_bindings: fn(heads: [SemaTypeIDHead], written: String, interner: Interner, types: ^[InternerDelta]) -> [TComptimeValue] Never! {
     loop head in heads {
-        if head.written != written -> next
+        if head.written != written -> skip
         if head.base == .Val(base) {
             return [TComptimeValue]{sema_comptime_reflection_headed_binding(heads, "base", base, interner, ^types)}
         }
@@ -2078,7 +2078,7 @@ sema_comptime_reflection_root_name: fn(graph: SemaRegistrationGraph, row: SemaRe
         if sema_comptime_reflection_names_row(graph, root, row, path) -> return Val(path)
     }
     loop import in graph.modules[root].program.imports {
-        if import.alias == "" -> next
+        if import.alias == "" -> skip
         aliased_leaf: "{import.alias}.{leaf}"
         if sema_comptime_reflection_names_row(graph, root, row, aliased_leaf) {
             return Val(aliased_leaf)
@@ -2369,13 +2369,13 @@ sema_arithmetic_policy_facts: fn(function: Func) -> [ArithmeticPolicyFact] {
         ^innermost: -1
         loop index in 0..<scan.scopes.len() {
             block: scan.scopes[index].scope_span
-            if block.start > site.span.start || block.end < site.span.end -> next
-            if innermost >= 0 && scan.scopes[innermost].scope_span.start > block.start -> next
+            if block.start > site.span.start || block.end < site.span.end -> skip
+            if innermost >= 0 && scan.scopes[innermost].scope_span.start > block.start -> skip
             innermost = index
         }
         if innermost >= 0 {
             facts.push(ArithmeticPolicyFact{mode: scan.scopes[innermost].mode, scope_span: scan.scopes[innermost].scope_span, operation_span: site.span, operation: Val(site.operation)})
-            next
+            skip
         }
         if function_policy == .Val(policy) {
             facts.push(ArithmeticPolicyFact{mode: policy.mode, scope_span: Span{start: function_start, end: function.span.end}, operation_span: site.span, operation: Val(site.operation)})
@@ -3111,7 +3111,7 @@ sema_comptime_reflection_trait_contracts_from_items: fn(
         if item == {
             .Impl(implementation) -> {
                 if implementation.type_name == owner && implementation.trait_name != None {
-                    trait_name: implementation.trait_name ?? next
+                    trait_name: implementation.trait_name ?? skip
                     value: sema_comptime_reflection_append_trait_contract(registration, ^types, caller, trait_name, implementation.assoc_type_impls, implementation.methods, module_path, identity, registry)
                     duplicate: loop current in contracts {
                         matched: if current == {
@@ -3208,7 +3208,7 @@ sema_comptime_reflection_declared_constants: fn(graph: SemaRegistrationGraph, ty
     scope: registered_module.module_name
     values: loop constant in constants -> {
         if constant.symbol_key == "" || constant.module_identity != registered_module.module_identity {
-            next
+            skip
         }
         value: if constant.item_function == "" -> sema_comptime_reflection_constant_value(Val(constant.value)) else -> sema_comptime_reflection_none(Type.String)
         sema_comptime_reflection_constant_info(constant.name, "", sema_comptime_reflection_type_id(graph, ^types, index, constant.ty), value, "{scope}.{constant.name}", scope)
@@ -3286,7 +3286,7 @@ sema_comptime_reflection_struct_type_info: fn(
     ^facts: [TComptimeValue]{}
     layout_facts: jet_target_layout_struct_facts_in_module(engine, definition, module_text(registration.module_table, registered_module.module_identity))
     loop field in definition.fields {
-        if field.computed != None -> next
+        if field.computed != None -> skip
         ^default: Span?{None}
         if field.default == .Val(expression) -> default = Val(expr_source_span(expression))
         ^offset: Int?{None}
@@ -3310,7 +3310,7 @@ sema_comptime_reflection_struct_type_info: fn(
         }
     }
     loop field in definition.fields {
-        if field.computed != None -> next
+        if field.computed != None -> skip
         facts.extend(sema_comptime_reflection_type_fact_rows("{definition.name}.{field.name}", field.ty))
     }
     traits: sema_comptime_reflection_trait_contracts(registration, ^types, caller, registered_module.program, definition.name, definition.trait_impls, registered_module.module_path, identity, registry)

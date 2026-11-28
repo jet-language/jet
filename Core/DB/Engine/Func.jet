@@ -575,7 +575,7 @@ pattern_compare: fn(pat: [U8], p_in: Int, str: [U8], s_in: Int, info: LikeInfo, 
                     r: read_utf8(str, s)
                     s = r.next
                     if r.c == 0 -> break
-                    if r.c != c -> next
+                    if r.c != c -> skip
                     b: pattern_compare(pat, p, str, s, info, match_other)
                     if b != NOMATCH -> return b
                 }
@@ -629,15 +629,15 @@ pattern_compare: fn(pat: [U8], p_in: Int, str: [U8], s_in: Int, info: LikeInfo, 
                     p = r.next
                 }
                 if c2 == 0 || seen == invert -> return NOMATCH
-                next
+                skip
             }
         }
         rs: read_utf8(str, s)
         c2: rs.c
         s = rs.next
-        if c == c2 -> next
-        if info.no_case && util.lower_byte(c) == util.lower_byte(c2) && c < 128 && c2 < 128 -> next
-        if c == match_one && p != escaped && c2 != 0 -> next
+        if c == c2 -> skip
+        if info.no_case && util.lower_byte(c) == util.lower_byte(c2) && c < 128 && c2 < 128 -> skip
+        if c == match_one && p != escaped && c2 != 0 -> skip
         return NOMATCH
     }
     if util.sql_byte(str, s) == 0 -> MATCH else -> NOMATCH
@@ -1770,14 +1770,14 @@ json_translate_text_to_blob: fn(p: ^JSONParse, i_in: Int) -> Int Never! {
         if json_is_space(w) {
             i += 1
             loop json_is_space(json_byte(p, i)) -> i += 1
-            next
+            skip
         }
         if w == 11 || w == 12 || w == 47 || w == 194 || w == 225 || w == 226 || w == 227 || w == 239 {
             j: json5_whitespace(p.json, i)
             if j > 0 {
                 i += j
                 p.has_nonstd = true
-                next
+                skip
             }
             p.i_err = i
             return -1
@@ -1893,7 +1893,7 @@ json_parse_object: fn(p: ^JSONParse, i: Int) -> Int Never! {
         c: json_byte(p, j)
         if c == 44 {
             j += 1
-            next
+            skip
         }
         if c == 125 -> break
         if json_is_space(c) {
@@ -1902,14 +1902,14 @@ json_parse_object: fn(p: ^JSONParse, i: Int) -> Int Never! {
             c2: json_byte(p, j)
             if c2 == 44 {
                 j += 1
-                next
+                skip
             }
             if c2 == 125 -> break
         }
         x = json_translate_text_to_blob(^p, j)
         if x == -4 {
             j = p.i_err + 1
-            next
+            skip
         }
         if x == -2 {
             j = p.i_err
@@ -1949,7 +1949,7 @@ json_parse_array: fn(p: ^JSONParse, i: Int) -> Int Never! {
         c: json_byte(p, j)
         if c == 44 {
             j += 1
-            next
+            skip
         }
         if c == 93 -> break
         if json_is_space(c) {
@@ -1958,14 +1958,14 @@ json_parse_array: fn(p: ^JSONParse, i: Int) -> Int Never! {
             c2: json_byte(p, j)
             if c2 == 44 {
                 j += 1
-                next
+                skip
             }
             if c2 == 93 -> break
         }
         x = json_translate_text_to_blob(^p, j)
         if x == -4 {
             j = p.i_err + 1
-            next
+            skip
         }
         if x == -3 {
             j = p.i_err
@@ -1993,7 +1993,7 @@ json_parse_string: fn(p: ^JSONParse, i: Int) -> Int Never! {
                 j += 2
             } else {
                 j += 3
-                next
+                skip
             }
         }
         ^c: json_byte(p, j)
@@ -2096,7 +2096,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int Never! {
             ^c: json_byte(p, j)
             if util.is_digit(c) {
                 j += 1
-                next
+                skip
             }
             if c == 46 {
                 if t & 2 != 0 {
@@ -2105,7 +2105,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int Never! {
                 }
                 t |= 2
                 j += 1
-                next
+                skip
             }
             if c == 101 || c == 69 {
                 if json_byte(p, j - 1) < 48 {
@@ -2133,7 +2133,7 @@ json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int Never! {
                     return -1
                 }
                 j += 1
-                next
+                skip
             }
             break
         }
@@ -2159,10 +2159,10 @@ json_parse_nan_inf: fn(p: ^JSONParse, i: Int) -> Int Never! {
     c: json_lower(json_byte(p, i))
     loop k in 0..<names.len() {
         name: names[k].bytes()
-        if c != json_lower(Int{name[0]}) -> next
+        if c != json_lower(Int{name[0]}) -> skip
         nn: name.len()
-        if !json_nicmp(p.json, i, names[k]) -> next
-        if util.is_alnum(json_byte(p, i + nn)) -> next
+        if !json_nicmp(p.json, i, names[k]) -> skip
+        if util.is_alnum(json_byte(p, i + nn)) -> skip
         if k < 2 -> json_blob_append_node(^p, JSONB_FLOAT, "9e999".bytes(), 0, 5) else {
             p.blob.push(U8{JSONB_NULL})
         }
@@ -2384,7 +2384,7 @@ json_text5_to_text: fn(a: [U8], from: Int, sz: Int, out: ^JSONString) Never! {
             json_append_lit(^out, "\\\"")
             at += 1
             sz2 -= 1
-            next
+            skip
         }
         if sz2 < 2 {
             out.err |= JSTRING_MALFORMED
@@ -2781,7 +2781,7 @@ pragma_table_info: fn(p: ^cg.Parse, a: ^ast.AST, table_name: [U8], z_db: [U8]?, 
         if col.col_flags & conn.COLFLAG_NOINSERT != 0 {
             if i_arg == 0 {
                 n_hidden += 1
-                next
+                skip
             }
             if col.col_flags & conn.COLFLAG_VIRTUAL != 0 {
                 // GENERATED ALWAYS AS ... VIRTUAL.
@@ -3110,10 +3110,10 @@ pragma_test_rows: fn(v: conn.Vdbe) -> String Never! {
         if op.opcode == opc.OP_RESULT_ROW {
             out.push(U8{10})
             cells = 0
-            next
+            skip
         }
         if op.opcode != opc.OP_INTEGER && op.opcode != opc.OP_STRING8 && op.opcode != opc.OP_NULL {
-            next
+            skip
         }
         if cells > 0 -> out.push(U8{124})
         cells += 1

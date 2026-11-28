@@ -91,7 +91,7 @@ expr_affinity: fn(db: conn.Conn, a: ast.AST, e0: Int) -> Int Never! {
         if ast.has(a, e, ast.EP_SKIP | ast.EP_IF_NULL_ROW) {
             e = a.exprs[e].left
             op = a.exprs[e].op
-            next
+            skip
         }
         if op != tk.TK_REGISTER -> break
         op = a.exprs[e].op2
@@ -108,7 +108,7 @@ expr_data_type: fn(db: conn.Conn, a: ast.AST, e0: Int) -> Int Never! {
         op: a.exprs[e].op
         if op == tk.TK_COLLATE || op == tk.TK_IF_NULL_ROW || op == tk.TK_UPLUS {
             e = a.exprs[e].left
-            next
+            skip
         }
         if op == tk.TK_NULL -> return 0
         if op == tk.TK_STRING -> return 2
@@ -155,11 +155,11 @@ expr_coll_seq: fn(p: ^cg.Parse, a: ^ast.AST, e0: Int) -> Int Never! {
         }
         if op == tk.TK_CAST || op == tk.TK_UPLUS {
             q = a.exprs[q].left
-            next
+            skip
         }
         if op == tk.TK_VECTOR {
             q = ast.list_expr(a, a.exprs[q].x, 0)
-            next
+            skip
         }
         if op == tk.TK_COLLATE {
             name: a.exprs[q].token ?? [U8]{}
@@ -555,10 +555,10 @@ find_in_index: fn(p: ^cg.Parse, a: ^ast.AST, x: Int, in_flags: Int, want_null: B
                 ix = p.db.indexes[cur_ix].next
                 n_col: p.db.indexes[cur_ix].n_column
                 if n_col < n_expr || p.db.indexes[cur_ix].part_idx_where >= 0 || n_col >= rs.BMS - 1 {
-                    next
+                    skip
                 }
                 if must_be_unique && (p.db.indexes[cur_ix].n_key_col > n_expr || (n_col > n_expr && p.db.indexes[cur_ix].on_error == ast.OE_NONE)) {
-                    next
+                    skip
                 }
                 ^col_used: 0
                 ^map: [Int]{}
@@ -1169,15 +1169,15 @@ indexed_expr_lookup: fn(p: ^cg.Parse, a: ^ast.AST, e: Int, target: Int) -[DB]> I
         x: p.idx_exprs[ie].copy()
         ie = x.next
         ^i_data_cur: x.i_data_cur
-        if i_data_cur < 0 -> next
+        if i_data_cur < 0 -> skip
         if p.f.i_self_tab != 0 {
-            if x.i_data_cur != p.f.i_self_tab - 1 -> next
+            if x.i_data_cur != p.f.i_self_tab - 1 -> skip
             i_data_cur = -1
         }
-        if ast.expr_compare(^a, e, x.expr, i_data_cur) != 0 -> next
+        if ast.expr_compare(^a, e, x.expr, i_data_cur) != 0 -> skip
         expr_aff: expr_affinity(p.db, a, e)
         if (expr_aff <= base.AFF_BLOB && x.aff != base.AFF_BLOB) || (expr_aff == base.AFF_TEXT && x.aff != base.AFF_TEXT) || (expr_aff >= base.AFF_NUMERIC && x.aff != base.AFF_NUMERIC) {
-            next
+            skip
         }
         if x.b_maybe_null_row {
             addr: cg.v_current_addr(p)
@@ -1236,7 +1236,7 @@ expr_code_target: fn(p: ^cg.Parse, a: ^ast.AST, e0: Int, target: Int) -[DB]> Int
         if (op == tk.TK_COLLATE && ast.has(a, e, ast.EP_COLLATE)) || op == tk.TK_SPAN || op == tk.TK_UPLUS {
             e = a.exprs[e].left
             op = tk.TK_NULL
-            next
+            skip
         }
         break
     }
@@ -1739,7 +1739,7 @@ expr_code_expr_list: fn(p: ^cg.Parse, a: ^ast.AST, list: Int, target: Int, src_r
         if flags & cg.ECEL_REF != 0 && j > 0 {
             if flags & cg.ECEL_OMITREF != 0 {
                 n -= 1
-                next
+                skip
             }
             _: cg.op2(^p, copy_op, j + src_reg - 1, target + i)
         } else if flags & cg.ECEL_FACTOR != 0 && ast.expr_is_constant_not_join(^a, e) {

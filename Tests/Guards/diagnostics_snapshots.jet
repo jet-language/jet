@@ -19,7 +19,7 @@ DS_REPORT_FIXTURE_DIRS: [{directory: String, suffix: String}]{
 ds_fixture_module: fn(source: String) -> Bool {
     loop raw in source.split("\n") {
         line: raw.trim().copy()
-        if !line.starts_with("//") -> next
+        if !line.starts_with("//") -> skip
         directive: dc_slice(line, 2, line.count_bytes()).trim().copy()
         if directive == "@fixture_module" || directive.starts_with("@fixture_module ") || directive.starts_with("@fixture_module\t") {
             return true
@@ -37,7 +37,7 @@ ds_ui_expected: fn(directory: String, lint: Bool, out: ^[String]) {
         return
     }
     loop child in (ds_files.list_dir(directory) ?? panic("list {directory}: {err}")) {
-        if child.name.starts_with(".") -> next
+        if child.name.starts_with(".") -> skip
         shown: ds_files.join(directory, child.name)
         if child.is_dir {
             if ds_files.exists(ds_files.join(shown, "run.jet")) || ds_files.exists(ds_files.join(shown, "main.jet")) {
@@ -59,7 +59,7 @@ ds_report_fixture_snapshot_paths: fn() -> [String] {
     ds_ui_expected("Tests/UI", false, ^paths)
     ds_ui_expected("Tests/UILint", true, ^paths)
     loop row in DS_REPORT_FIXTURE_DIRS {
-        if !ds_files.exists(row.directory) -> next
+        if !ds_files.exists(row.directory) -> skip
         loop child in (ds_files.list_dir(row.directory) ?? panic("list {row.directory}: {err}")) {
             if !child.is_dir && child.name.ends_with(row.suffix) {
                 paths.push(ds_files.join(row.directory, child.name))
@@ -93,7 +93,7 @@ ds_row: fn(rows: [DcRow], id: String) -> Int {
 ds_known_failing: fn() -> [String] {
     ^entries: [String]{}
     loop line in dc_read("Tests/known-failing.tsv").split("\n") {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         entries.push(line.split("\t").to_list()[0].copy())
     }
     entries
@@ -141,19 +141,19 @@ ds_part: fn(line: String, label: String) -> Bool {
     known: ds_known_failing()
     ^failures: [String]{}
     loop path in ds_report_fixture_snapshot_paths() {
-        if !ds_files.exists(path) || dc_has(known, ds_entry(path)) -> next
+        if !ds_files.exists(path) || dc_has(known, ds_entry(path)) -> skip
         lines: dc_read(path).split("\n").to_list()
         loop (start, line) in lines {
             id: ds_opener(line)
-            if id == "" || (!id.starts_with("Jet.") && !dc_is_code(id)) -> next
+            if id == "" || (!id.starts_with("Jet.") && !dc_is_code(id)) -> skip
             row: ds_row(rows, id)
             if row < 0 {
                 failures.push("{path}:{start + 1} opens unregistered diagnostic {id}")
-                next
+                skip
             }
             if rows[row].code == id {
                 failures.push("{path}:{start + 1} opens with the code {id}, not its name {rows[row].name}")
-                next
+                skip
             }
             name: rows[row].name
             ^end: lines.len()
@@ -166,7 +166,7 @@ ds_part: fn(line: String, label: String) -> Bool {
                     returned = true
                 }
             }
-            if returned -> next
+            if returned -> skip
             what: line.index("{id}: ") ?? -1
             if what < 0 || dc_slice(line, what + id.count_bytes() + 2, line.count_bytes()).trim() == "" {
                 failures.push("{path}:{start + 1} lost What for {id}")
@@ -175,7 +175,7 @@ ds_part: fn(line: String, label: String) -> Bool {
             ^fix: false
             ^more: false
             loop (index, other) in lines {
-                if index < start || index >= end -> next
+                if index < start || index >= end -> skip
                 if ds_part(other, "Why") -> why = true
                 if ds_part(other, "Fix") -> fix = true
                 if other.trim() == ("More: jet-lang.dev/e/{name}") -> more = true
@@ -199,7 +199,7 @@ ds_part: fn(line: String, label: String) -> Bool {
     guards_enter_root()
     ^held: [String]{}
     loop path in ds_report_fixture_snapshot_paths() {
-        if !ds_files.exists(path) -> next
+        if !ds_files.exists(path) -> skip
         lines: dc_read(path).split("\n").to_list()
         loop (index, line) in lines {
             if line.trim().starts_with("Registry contract: ") -> held.push("{path}:{index + 1}")

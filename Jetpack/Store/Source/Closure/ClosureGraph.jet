@@ -106,8 +106,8 @@ ClosureGraph: struct {
     action_outputs: fn(self, action_key: String) -> [String:String] Never! {
         ^out: [String:String]{}
         loop record in self.sorted_records() {
-            if record.action_key != action_key -> next
-            projection: store_canonical_action_projection(record) ?? next
+            if record.action_key != action_key -> skip
+            projection: store_canonical_action_projection(record) ?? skip
             loop output in projection.outputs -> out[output.key] = output.value
         }
         out
@@ -159,7 +159,7 @@ store_closure_walk: fn(index: [String:[String]], start: String) -> [String] Neve
     ^pending: index.get(start) ?? [String]{}
     loop pending.len() > 0 {
         next_digest: pending.pop() ?? break
-        if next_digest == start || seen.has_key(next_digest) -> next
+        if next_digest == start || seen.has_key(next_digest) -> skip
         seen[next_digest] = true
         referenced: index.get(next_digest) ?? [String]{}
         loop reference in referenced { pending.push(reference) }
@@ -187,16 +187,16 @@ store_validate_universe_references: fn(provider: String, references: [String], g
         // The graph validator reports missing objects. This helper stays
         // focused on the universe boundary for pre-registration checks, where
         // the candidate has not entered the graph yet.
-        object: graph.objects.get(digest) ?? next
+        object: graph.objects.get(digest) ?? skip
         if !provider_is_compat && object.external {
             return Err(StoreError.Other("native provider `{provider}` crosses the ABI universe via external compatibility object `{digest}` at `{object.path}`"))
         }
         loop owner in graph.sorted_records() {
-            if !store_record_outputs_contain(owner, digest) -> next
+            if !store_record_outputs_contain(owner, digest) -> skip
             owner_provider: if ProducerRecord.decode(owner.producer_record) == {
                 .Ok(producer) -> producer.provider
                 .Err(error) -> {
-                    if owner.producer_record == "" -> next
+                    if owner.producer_record == "" -> skip
                     return Err(StoreError.Other("closure record `{owner.id}` has invalid producer record: {error.message()}"))
                 }
             }
@@ -209,7 +209,7 @@ store_validate_universe_references: fn(provider: String, references: [String], g
 
 store_validate_universe_isolation: fn(graph: ClosureGraph, allow_legacy: Bool) StoreError! {
     loop record in graph.sorted_records() {
-        if allow_legacy && record.producer_record == "" -> next
+        if allow_legacy && record.producer_record == "" -> skip
         producer: ProducerRecord.decode(record.producer_record) ?? return Err(StoreError.Other("closure record `{record.id}` has invalid producer record: {err.message()}"))
         store_validate_universe_references(producer.provider, record.references, graph)
     }
@@ -314,7 +314,7 @@ store_closure_object_rehashes_uncached: fn(verification: StoreVerification, root
     hangar: roots.hangar_dir()
     ^found_owner: false
     loop record in graph.sorted_records() {
-        if !store_record_outputs_contain(record, digest) -> next
+        if !store_record_outputs_contain(record, digest) -> skip
         found_owner = true
         meta: pkg_parse_meta(record.package_meta) ?? return false
         // Hash the owned object itself, not the owner's primary output: a
@@ -384,7 +384,7 @@ store_entry_action_key: fn(entry: StoreEntry) -> String Never! {
             store_push_frame(canonical, producer.policy_facts.bytes())
             plan_facts: producer.plan.facts()
             loop key in store_sorted_keys(plan_facts) {
-                if !store_action_replay_fact(key) || (nix && key == "nix.reference") -> next
+                if !store_action_replay_fact(key) || (nix && key == "nix.reference") -> skip
                 store_push_frame(canonical, key.bytes())
                 store_push_frame(canonical, plan_facts[key].bytes())
             }
@@ -516,7 +516,7 @@ store_migrate_closure_graph_unlocked_ignoring: fn(verification: StoreVerificatio
     graph.deleted_records = store_sorted_unique(deleted)
     ^entries: [StoreEntry]{}
     loop entry in store_list_read_only(roots) {
-        if ignored.contains(entry.id) -> next
+        if ignored.contains(entry.id) -> skip
         entries.push(entry)
     }
     entries.sort_by(fn(entry) { entry.id })
@@ -529,7 +529,7 @@ store_migrate_closure_graph_from_entries: fn(verification: StoreVerification, ro
     ^records: [ClosureRecord]{}
     loop legacy in entries {
         entry: store_normalize_legacy_entry(legacy)
-        if graph.deleted_records.contains(entry.id) -> next
+        if graph.deleted_records.contains(entry.id) -> skip
         descriptor: store_descriptor_for_entry(verification, roots, entry)
         record: descriptor.record
         if seen_records.has_key(record.id) {
@@ -848,7 +848,7 @@ store_recover_closure_journal_graph_unlocked: fn(verification: StoreVerification
     }
     graph: store_load_graph_structure_mode(verification, roots, true)
     loop record in graph.sorted_records() {
-        if record.package_meta == "" -> next
+        if record.package_meta == "" -> skip
         meta: pkg_parse_meta(record.package_meta) ?? return Err(StoreError.InvalidData("closure record `{record.id}` has invalid package metadata"))
         if store_materialize_receipt(roots, store_entry_from_meta(record.id, meta)).wrote {
             recovered += 1
@@ -904,7 +904,7 @@ store_descriptor_for_entry: fn(verification: StoreVerification, roots: HangarRoo
                 objects.push(ClosureObject{digest: digest, path: path, external: !store_path_starts_with(path, hangar)})
             }
             loop digest in entry.references {
-                relative: producer.facts.get("dependency.object.{digest}") ?? next
+                relative: producer.facts.get("dependency.object.{digest}") ?? skip
                 if !store_path_is_normal_relative(relative) {
                     return Err(StoreError.Other("closure record `{entry.id}` has invalid dependency object path `{relative}`"))
                 }
@@ -927,7 +927,7 @@ store_descriptor_for_entry: fn(verification: StoreVerification, roots: HangarRoo
     objects.sort_by(fn(object) { object.digest })
     ^unique: [ClosureObject]{}
     loop object in objects {
-        if unique.len() > 0 && unique[unique.len() - 1].digest == object.digest -> next
+        if unique.len() > 0 && unique[unique.len() - 1].digest == object.digest -> skip
         unique.push(object)
     }
     ^package_entry: entry.copy()

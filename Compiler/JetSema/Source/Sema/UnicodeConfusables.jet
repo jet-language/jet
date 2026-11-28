@@ -156,7 +156,7 @@ sema_confusable_mixed_script: fn(name: String) -> String? Never! {
     ^scripts: [Int]{}
     loop cp in cps {
         script: sema_confusable_script(cp)
-        if script == SEMA_SCRIPT_COMMON -> next
+        if script == SEMA_SCRIPT_COMMON -> skip
         if !scripts.contains(script) -> scripts.push(script)
     }
     if scripts.len() <= 1 -> return None
@@ -365,7 +365,7 @@ sema_confusable_skeleton: fn(text: String) -> String Never! {
 }
 
 sema_confusable_is_keyword: fn(word: String) -> Bool Never! {
-    word == "fn" || word == "if" || word == "else" || word == "loop" || word == "break" || word == "next" || word == "return" || word == "yield" || word == "struct" || word == "enum" || word == "trait" || word == "impl" || word == "use" || word == "priv" || word == "true" || word == "false" || word == "None" || word == "self" || word == "module" || word == "extern" || word == "defer" || word == "in" || word == "as"
+    word == "fn" || word == "if" || word == "else" || word == "loop" || word == "break" || word == "skip" || word == "return" || word == "yield" || word == "struct" || word == "enum" || word == "trait" || word == "impl" || word == "use" || word == "priv" || word == "true" || word == "false" || word == "None" || word == "self" || word == "module" || word == "extern" || word == "defer" || word == "in" || word == "as"
 }
 
 SemaConfusableDecl: struct {
@@ -613,7 +613,7 @@ sema_confusable_findings: fn(decls: [SemaConfusableDecl]) -> [SemaConfusableFind
     ^seen_names: name_table_sized(decls.len() * 2 + 8)
     ^unique: [SemaConfusableDecl]{}
     loop decl in decls {
-        if name_find(seen_names, decl.name) != None -> next
+        if name_find(seen_names, decl.name) != None -> skip
         ^_: name_intern(^seen_names, decl.name)
         unique.push(SemaConfusableDecl{name: decl.name, span: decl.span, module_index: decl.module_index, source_file: decl.source_file})
     }
@@ -649,14 +649,14 @@ sema_confusable_findings: fn(decls: [SemaConfusableDecl]) -> [SemaConfusableFind
                 fix: "Rename `{decl.name}` so every name in the package is visually distinct and uses one script",
             })
             reported_name[idx] = true
-            next
+            skip
         }
         sk_id: name_index(name_intern(^skeleton_table, skeleton))
         loop skeleton_owner.len() <= sk_id -> skeleton_owner.push(-1)
         prev_idx: skeleton_owner[sk_id]
         if prev_idx < 0 {
             skeleton_owner[sk_id] = idx
-            next
+            skip
         }
         prev: unique[prev_idx]
         if non_ascii || sema_confusable_has_non_ascii(prev.name) {
@@ -677,7 +677,7 @@ sema_confusable_findings: fn(decls: [SemaConfusableDecl]) -> [SemaConfusableFind
 
     // Pass 2: single-identifier mixed-script look-alikes not already reported above.
     loop (idx, decl) in unique {
-        if reported_name[idx] -> next
+        if reported_name[idx] -> skip
         if sema_confusable_mixed_script(decl.name) == .Val(scripts) {
             findings.push(SemaConfusableFinding{
                 name: decl.name,
@@ -701,13 +701,13 @@ sema_confusable_check_inputs: fn(inputs: [SemaRegistrationModuleInput], diagnost
     ^pkg_table: name_table_sized(16)
     ^pkg_decls: [[SemaConfusableDecl]]{}
     loop (index, input) in inputs {
-        if !input.check_casing || module_is_core(input.module_identity) -> next
+        if !input.check_casing || module_is_core(input.module_identity) -> skip
         pkg_id: name_index(name_intern(^pkg_table, input.package_identity))
         loop pkg_decls.len() <= pkg_id -> pkg_decls.push([SemaConfusableDecl]{})
         sema_confusable_collect_program(input.program, ^pkg_decls[pkg_id], index, input.source_file)
     }
     loop decls in pkg_decls {
-        if decls.len() == 0 -> next
+        if decls.len() == 0 -> skip
         findings: sema_confusable_findings(decls)
         loop finding in findings {
             ^diag: sema_lint("L0307", finding.span, finding.what, finding.why, finding.fix)

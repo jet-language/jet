@@ -444,7 +444,7 @@ provider_cc_pack_collect_files: fn(path: String, paths: ^[String], sizes: ^[Int]
     entries: files.list_dir(path) ?? return Err(CcToolchainError.Invalid("list C toolchain pack directory `{path}`: {err}"))
     loop entry in entries {
         info: files.stat(entry.path) ?? return Err(CcToolchainError.Invalid("inspect C toolchain pack entry `{entry.path}`: {err}"))
-        if info.is_symlink -> next
+        if info.is_symlink -> skip
         if info.is_dir -> provider_cc_pack_collect_files(entry.path, paths, sizes) else if info.is_file {
             paths.push(entry.path)
             sizes.push(info.size)
@@ -467,14 +467,14 @@ provider_cc_pack_lookup: fn(verification: StoreVerification, roots: HangarRoots,
     if !provider_cc_node_exists(roots.hangar_dir()) -> return Ok(None)
     entries: store_list_checked(verification, roots) ?? return Err(CcToolchainError.Invalid("could not inspect Hangar C toolchain packs: {err.message()}"))
     loop entry in entries {
-        if entry.name != CC_PACK_PACKAGE -> next
+        if entry.name != CC_PACK_PACKAGE -> skip
         producer: ProducerRecord.decode(entry.producer_record) ?? {
             return Err(CcToolchainError.Invalid("Hangar C toolchain pack `{entry.id}` has an invalid producer record: {err.message()}"))
         }
         if producer.provider != CC_TOOLCHAIN_PRODUCER || (producer.facts.get("cc.layout") ?? "") != CC_PACK_LAYOUT {
-            next
+            skip
         }
-        if (producer.facts.get("cc.pack.sha256") ?? "") != asset.sha256 -> next
+        if (producer.facts.get("cc.pack.sha256") ?? "") != asset.sha256 -> skip
         return Ok(Val(provider_cc_pack_tools_from_entry(roots, entry, producer, asset)))
     }
     Ok(None)
@@ -625,7 +625,7 @@ provider_cc_pack_untar: fn(file: ^^files.FileReader, destination: String) -[FS]>
         name: raw_name.removeprefix("./")
         if name == "" || name == "." {
             stream.skip(size + padding)
-            next
+            skip
         }
         entries += 1
         if entries > CC_PACK_MAX_ENTRIES {
@@ -888,7 +888,7 @@ provider_cc_pack_build_musl: fn(tools: CcPackTools, target: CcPackTarget, lib: S
     ^objects: [String]{}
     loop line in text.split("\n").to_list() {
         source: line.trim()
-        if source == "" -> next
+        if source == "" -> skip
         provider_cc_validate_relative_path(source.copy())
         object: "{source.copy().replace("/", "_")}.o"
         objects.push(object.copy())

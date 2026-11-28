@@ -304,11 +304,11 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     loop row in rows {
         index: ir_function_row(p, row.key) ?? {
             unchecked += 1
-            next
+            skip
         }
         if !ir_c_export_law(p.functions[index]) {
             outside += 1
-            next
+            skip
         }
         exports.push(IRLibraryExportRow{key: row.key, symbol: row.symbol})
         export_rows.push(index)
@@ -343,7 +343,7 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     if lifecycle_problem != "" -> return ir_library_failed([String]{lifecycle_problem})
     ^hooked: 0
     loop (index, row) in exports {
-        hook: ir_lifecycle_of(lifecycle, row.symbol) ?? next
+        hook: ir_lifecycle_of(lifecycle, row.symbol) ?? skip
         hooked += 1
         if !ir_lifecycle_hook(p.functions[export_rows[index]], hook) {
             return ir_library_failed([String]{"runtime lifecycle export {row.symbol} must return nothing and take no parameters, or, as an init hook, the init array's (argc, argv, envp) as three I64"})
@@ -359,7 +359,7 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     loop spec in ir_runtime_intrinsic_specs() {
         ^selected: false
         loop function in p.functions {
-            if function.name != spec.name -> next
+            if function.name != spec.name -> skip
             if selected {
                 return ir_library_failed([String]{"ambiguous checked runtime intrinsic {spec.name}"})
             }
@@ -391,7 +391,7 @@ ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
                     }
                     ^target: String?{None}
                     loop (index, row) in exports {
-                        if row.symbol != symbol -> next
+                        if row.symbol != symbol -> skip
                         if !ir_address_target_signature(p.functions[export_rows[index]], arity) {
                             return ir_library_failed([String]{"runtime address target {symbol} must export an infallible C function with {arity} I64 parameters and an I64 result"})
                         }
@@ -615,7 +615,7 @@ ir_thread_exports: fn(m: IRModule, exports: [IRLibraryExport], receipt: [String]
             id: work[head]
             head += 1
             loop caller in callers[id] {
-                if reaches[caller] -> next
+                if reaches[caller] -> skip
                 reaches[caller] = true
                 work.push(caller)
             }
@@ -625,14 +625,14 @@ ir_thread_exports: fn(m: IRModule, exports: [IRLibraryExport], receipt: [String]
         ^added: false
         loop (index, row) in exports {
             if guarded[index] || !reaches[row.function] || (row.init_priority < 0 && row.fini_priority < 0) {
-                next
+                skip
             }
             if row.guards.len() == 0 -> return [String]{"*"}
             guarded[index] = true
             loop data in row.guards {
-                if data < 0 || data >= takers.len() -> next
+                if data < 0 || data >= takers.len() -> skip
                 loop id in takers[data] {
-                    if reaches[id] -> next
+                    if reaches[id] -> skip
                     reaches[id] = true
                     work.push(id)
                     added = true
@@ -790,10 +790,10 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] Never! 
             if op == .FunctionAddress && f.a[at] >= 0 && f.a[at] < count -> entries[f.a[at]] = true
             // A cell's address read by anything but a Load, the base of a
             // Store or a copy escapes: the code it holds is unknown.
-            if op == .Load || op == .Copy || op == .Move -> next
+            if op == .Load || op == .Copy || op == .Move -> skip
             ir_x64_reads_into(f, at, ^reads)
             loop (index, slot) in reads {
-                if (op == .Store || op == .StreamStore) && index == 0 -> next
+                if (op == .Store || op == .StreamStore) && index == 0 -> skip
                 data: ir_code_cell(f, writes[id], slot)
                 if data >= 0 && data < tainted.len() -> tainted[data] = true
             }
@@ -809,13 +809,13 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] Never! 
         at: flow.source.at
         if flow.source.kind == {
             .Function -> {
-                if at < 0 || at >= count -> next
+                if at < 0 || at >= count -> skip
                 if flow.role == IR_CODE_CALLED -> callers[at].push(flow.function) else {
                     installs[flow.role].push(at)
                 }
             }
             .Cell -> {
-                if flow.role == IR_CODE_CALLED && leaf_code[flow.function] -> next
+                if flow.role == IR_CODE_CALLED && leaf_code[flow.function] -> skip
                 if flow.role == IR_CODE_CALLED {
                     called_by.push(flow.function)
                     called_cells.push(at)
@@ -834,7 +834,7 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] Never! 
     // An export's or address-taken function's parameter holds whatever its
     // caller passes, which the library cannot see.
     loop (id, params) in uses {
-        if !entries[id] -> next
+        if !entries[id] -> skip
         loop param_uses in params {
             loop role in param_uses {
                 if role == IR_CODE_CALLED -> roots[id] = true else -> tainted[role] = true
@@ -865,7 +865,7 @@ ir_stop_exports: fn(m: IRModule, exports: [IRLibraryExport]) -> [String] Never! 
         id: work[head]
         head += 1
         loop caller in callers[id] {
-            if reaches[caller] || fatal[caller] -> next
+            if reaches[caller] || fatal[caller] -> skip
             reaches[caller] = true
             work.push(caller)
         }
@@ -892,7 +892,7 @@ ir_code_cell: fn(f: IRFunction, writes: [[Int]], slot: Int) -> Int Never! {
     ^work: [Int]{slot}
     loop {
         at: work.pop() ?? break
-        if seen.contains(at) -> next
+        if seen.contains(at) -> skip
         seen.push(at)
         if at < f.param_count || at >= writes.len() || writes[at].len() == 0 -> return -1
         loop index in writes[at] {
@@ -916,9 +916,9 @@ ir_code_sources: fn(f: IRFunction, writes: [[Int]], slot: Int) -> [IRCodeOrigin]
         at: work.pop() ?? break
         if at < 0 || at >= writes.len() {
             found.push(IRCodeOrigin{kind: IRCodeSource.Unknown, at: -1})
-            next
+            skip
         }
-        if seen.contains(at) -> next
+        if seen.contains(at) -> skip
         seen.push(at)
         if at < f.param_count -> found.push(IRCodeOrigin{kind: IRCodeSource.Param, at: at})
         loop index in writes[at] {
@@ -949,7 +949,7 @@ ir_code_flows: fn(m: IRModule, id: Int, writes: [[Int]], uses: [[[Int]]], name_c
             if data >= 0 -> ir_code_flow(f, id, writes, f.c[at], data, ^flows)
         } else if op == .Call || op == .CallRuntime {
             callee: if op == .Call -> f.a[at] else -> name_callees[f.a[at]]
-            if callee < 0 || callee >= uses.len() -> next
+            if callee < 0 || callee >= uses.len() -> skip
             loop (index, param_uses) in uses[callee] {
                 if index >= f.c[at] -> break
                 loop role in param_uses {
@@ -978,7 +978,7 @@ ir_code_flow: fn(f: IRFunction, id: Int, writes: [[Int]], slot: Int, role: Int, 
 ir_lifecycle_rows: fn(lines: [String], lifecycle: ^IRLifecycles) -> String Never! {
     loop line in lines {
         text: line.trim()
-        if text == "" || text.starts_with("#") -> next
+        if text == "" || text.starts_with("#") -> skip
         ^fields: [String]{}
         loop field in text.copy().split(" ").to_list() {
             if field != "" -> fields.push(field)
@@ -1014,7 +1014,7 @@ ir_lifecycle_rows: fn(lines: [String], lifecycle: ^IRLifecycles) -> String Never
 ir_lifecycle_guard: fn(m: IRModule, p: IRProgram, name: String) -> Int Never! {
     ^found: -1
     loop definition in p.constant_defs {
-        if !definition.is_storage || definition.name != name -> next
+        if !definition.is_storage || definition.name != name -> skip
         if found != -1 -> return -1
         found = name_column_value(m.constant_rows_keys, m.constant_rows, "storage:{definition.key}") ?? -2
     }
@@ -1142,9 +1142,9 @@ ir_export_signature_problems: fn(function: FnBody) -> [String] Never! {
     loop param in function.params {
         if param.convention == AccessConvention.Write {
             problems.push("parameter `{param.name}` is written; C exports take primitives by value")
-            next
+            skip
         }
-        problem: ir_export_native_type(param.ty) ?? next
+        problem: ir_export_native_type(param.ty) ?? skip
         problems.push("parameter `{param.name}`: {problem}")
     }
     if ir_c_export_result(function) == .Val(result) {

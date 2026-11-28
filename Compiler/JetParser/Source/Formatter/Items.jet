@@ -337,7 +337,7 @@ jfmt_unit_type_name: fn(member: String) -> String Never! {
     ^out: ""
     loop segment in member.split("_") {
         bytes: segment.bytes()
-        if bytes.len() == 0 -> next
+        if bytes.len() == 0 -> skip
         out = "{out}{foundation_byte_text(bytes, 0, 1).to_upper()}{foundation_byte_text(bytes, 1, bytes.len())}"
     }
     if out.len() == 0 -> return member.copy()
@@ -382,7 +382,7 @@ jfmt_decode_generated_suffix: fn(suffix: String) -> String? Never! {
         if (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) {
             out.push(bytes[index])
             index += 1
-            next
+            skip
         }
         if code != 95 || index + 1 >= bytes.len() -> return None
         escape: Int{bytes[index + 1]}
@@ -552,7 +552,7 @@ jfmt_has_ambiguous_decode_union: fn(items: [Item], ty: Type) -> Bool {
         ^seen: [SerdeWireShape]{}
         loop member in members {
             ^visited: [String]{}
-            shapes: jfmt_decode_shapes(items, member, ^visited) ?? next
+            shapes: jfmt_decode_shapes(items, member, ^visited) ?? skip
             loop shape in shapes {
                 loop prior in seen {
                     if prior == shape -> return true
@@ -659,7 +659,7 @@ jfmt_write_verbatim: fn(f: ^JetFmt, start: Int, end: Int, newline: Bool) {
 jfmt_write_verbatim_marker_lines: fn(f: ^JetFmt, start: Int, end: Int, markers: [Marker]) {
     ^cursor: start
     loop marker in jfmt_inside_markers(markers) {
-        if marker.span.start < cursor || marker.span.end > end -> next
+        if marker.span.start < cursor || marker.span.end > end -> skip
         text: jfmt_src_text(f, cursor, marker.span.start)
         jfmt_write(^f, text)
         jfmt_fmt_inbody_marker(^f, marker)
@@ -793,7 +793,7 @@ jfmt_fmt_fact_decl: fn(f: ^JetFmt, declaration: FactDecl) {
         jfmt_newline(^f)
         f.indent += 1
         loop (index, param) in declaration.params {
-            value: param.value ?? next
+            value: param.value ?? skip
             if index > 0 -> jfmt_newline(^f)
             jfmt_emit_leading(^f, param.name_span.start)
             jfmt_write(^f, param.name)
@@ -973,7 +973,7 @@ jfmt_fmt_module_body: fn(f: ^JetFmt, imports: [ImportDecl], items: [Item], marke
     jfmt_push_marker_members(^entries, markers)
     loop index in 0..<items.len() {
         // A marker or an effect name prints inside the type that declares it.
-        if jfmt_item_prints_inside_type(items, index) -> next
+        if jfmt_item_prints_inside_type(items, index) -> skip
         entries.push(JetFmtMember{kind: JFMT_MEMBER_ITEM, index: index, start: jfmt_item_span_start(f, items[index])})
     }
     sorted: jfmt_sort_members(entries)
@@ -1292,20 +1292,20 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
         if member.kind == JFMT_MEMBER_MARKER {
             jfmt_fmt_marker_line(^f, t.markers[member.index])
             jfmt_newline(^f)
-            next
+            skip
         }
         if member.kind == JFMT_MEMBER_ASSOC_TYPE {
             jfmt_emit_leading_declaration(^f, member.start)
             jfmt_write(^f, t.assoc_types[member.index].name)
             jfmt_write(^f, ": type,")
             jfmt_newline(^f)
-            next
+            skip
         }
         if member.kind == JFMT_MEMBER_LAW {
             jfmt_emit_leading_declaration(^f, member.start)
             jfmt_fmt_test(^f, t.laws[member.index])
             jfmt_newline(^f)
-            next
+            skip
         }
         if member.kind == JFMT_MEMBER_CONSTANT {
             constant: t.constants[member.index]
@@ -1320,7 +1320,7 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
             }
             jfmt_write(^f, ",")
             jfmt_newline(^f)
-            next
+            skip
         }
         m: t.methods[member.index]
         // A comment above the signature leads it, as in an impl body.
@@ -2211,7 +2211,7 @@ jfmt_fmt_view_source_union: fn(f: ^JetFmt, provenance: ViewProvenance, params: [
                 ^seen_ordinary: 0
                 ^found: -1
                 loop (param_index, param) in params {
-                    if param.name == "self" -> next
+                    if param.name == "self" -> skip
                     if seen_ordinary == position {
                         found = param_index
                         break
@@ -2369,7 +2369,7 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
         if param.name.starts_with("$") && param.value != None -> settings.push(param.copy())
     }
     loop block in impls {
-        if !block.compiler_generated || block.trait_name != "Marker" -> next
+        if !block.compiler_generated || block.trait_name != "Marker" -> skip
         loop constant in block.constants {
             ^at: settings.len()
             loop index in 0..<settings.len() {
@@ -2379,7 +2379,7 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
                 }
             }
             if at < settings.len() && settings[at].name_span.start == constant.name_span.start {
-                next
+                skip
             }
             settings.insert(at, MarkerDeclParam{name: "${constant.name}", name_span: constant.name_span, ty: None, value: Val(constant.value.copy()), variadic: false})
         }
@@ -2399,7 +2399,7 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
     f.indent += 1
     ^rows: 0
     loop setting in settings {
-        value: setting.value ?? next
+        value: setting.value ?? skip
         if rows > 0 -> jfmt_newline(^f)
         jfmt_emit_leading(^f, setting.name_span.start)
         jfmt_write(^f, foundation_byte_text(setting.name.bytes(), 1, setting.name.bytes().len()))
@@ -2582,12 +2582,12 @@ jfmt_fmt_struct: fn(f: ^JetFmt, s: StructDef) {
     }
     // A marker's `impl Marker` prints as the marker member below, not again.
     loop index in 0..<s.trait_impls.len() {
-        if s.trait_impls[index].compiler_generated -> next
+        if s.trait_impls[index].compiler_generated -> skip
         members.push(JetFmtMember{kind: JFMT_MEMBER_TRAIT_IMPL, index: index, start: s.trait_impls[index].trait_span.start})
     }
     // A marker's `check` rule prints in its `impl Marker` block.
     loop index in 0..<s.methods.len() {
-        if s.methods[index].marker_check -> next
+        if s.methods[index].marker_check -> skip
         members.push(JetFmtMember{kind: JFMT_MEMBER_METHOD, index: index, start: s.methods[index].span.start})
     }
     // (card #506): `validate { … }` is one more body member,
@@ -2722,7 +2722,7 @@ jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
                 start: e.variants[index].name_span.start
                 loop marker in e.type_markers {
                     if !marker.inside || marker.span.start <= previous || marker.span.start > start {
-                        next
+                        skip
                     }
                     jfmt_emit_leading_declaration(^f, marker.span.start)
                     jfmt_fmt_marker_line(^f, marker)
@@ -2737,7 +2737,7 @@ jfmt_fmt_enum: fn(f: ^JetFmt, e: EnumDef) {
         }
         else -> {
             loop marker in e.type_markers {
-                if !marker.inside || marker.span.start > first_variant -> next
+                if !marker.inside || marker.span.start > first_variant -> skip
                 jfmt_fmt_marker_line(^f, marker)
                 jfmt_newline(^f)
             }
@@ -2900,7 +2900,7 @@ jfmt_enum_entries_at_prefix: fn(e: EnumDef, prefix: String) -> [JetFmtEnumEntry]
     ^items: [JetFmtEnumEntry]{}
     loop group_index in 0..<e.groups.len() {
         g: e.groups[group_index]
-        if !jfmt_is_direct_child_path(g.path, prefix) -> next
+        if !jfmt_is_direct_child_path(g.path, prefix) -> skip
         group_prefix: "{g.path}."
         ^order: 9223372036854775807
         loop variant_index in 0..<e.variants.len() {
@@ -2982,7 +2982,7 @@ jfmt_fmt_const: fn(f: ^JetFmt, c: ConstDef) {
     if !jfmt_rules_anchored_at(f, RuleSite.Declaration, c.span.start) {
         loop marker in c.markers {
             if marker.name == MARKER_STATIC || marker.name == MARKER_INLINE || (c.meta != None && marker.name == MARKER_META) {
-                next
+                skip
             }
             jfmt_write(^f, "#")
             jfmt_fmt_marker(^f, marker)
@@ -3059,7 +3059,7 @@ jfmt_fmt_import_groups: fn(f: ^JetFmt, imports: [ImportDecl]) {
     }
     ^printed: false
     loop slot in 0..<groups.len() {
-        if groups[slot].len() == 0 -> next
+        if groups[slot].len() == 0 -> skip
         if printed {
             jfmt_newline(^f)
             jfmt_newline(^f)
@@ -3120,7 +3120,7 @@ jfmt_import_rows: fn(imports: [ImportDecl]) -> [ImportDecl] Never! {
             }
             if renamed.len() == 0 {
                 rows.push(import.copy())
-                next
+                skip
             }
             if plain.len() > 0 {
                 ^row: import
@@ -3130,7 +3130,7 @@ jfmt_import_rows: fn(imports: [ImportDecl]) -> [ImportDecl] Never! {
                 rows.push(row)
             }
             loop row in renamed -> rows.push(row)
-            next
+            skip
         }
         rows.push(import.copy())
     }

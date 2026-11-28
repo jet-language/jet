@@ -151,16 +151,16 @@ canvas_project_find: fn(checker: LSPChecker, entry: String, selected_path: Strin
             source: context.sources[at]
             loop definition in source.index.definitions {
                 def: definition.def
-                if !module_belongs_to(context.project_root, source.path, def.module_path) -> next
+                if !module_belongs_to(context.project_root, source.path, def.module_path) -> skip
                 if !contains_lowered(def.name, lowered) && !contains_lowered(def.identity, lowered) {
-                    next
+                    skip
                 }
                 owner: project_source_owner(context, at, def.module_path)
                 push_project_result(^results, ^seen, "definition", def.name, def.module_path, def.def_span, context.sources[owner], Val(projection), context.selected_source_id)
             }
             loop reference in source.index.references {
                 if !module_belongs_to(context.project_root, source.path, reference.module_path) || !contains_lowered(reference.name, lowered) {
-                    next
+                    skip
                 }
                 owner: project_source_owner(context, at, reference.module_path)
                 push_project_result(^results, ^seen, "reference", reference.name, reference.module_path, reference.span, context.sources[owner], Val(projection), context.selected_source_id)
@@ -171,7 +171,7 @@ canvas_project_find: fn(checker: LSPChecker, entry: String, selected_path: Strin
         }
         loop node in projection.node_refs {
             if !contains_lowered(node.title, lowered) && !contains_lowered(node.kind, lowered) {
-                next
+                skip
             }
             selected: project_source_at(context.sources, context.selected_source_id) ?? return Err(query_error("not_found", "Canvas query source is not in the projected project"))
             push_project_result(^results, ^seen, "graph", node.title, context.selected_source_id, node.span, context.sources[selected], Val(projection), context.selected_source_id)
@@ -191,11 +191,11 @@ canvas_references: fn(checker: LSPChecker, path: String, src: String, symbol: St
     ^results: [String]{}
     loop definition in context.index.definitions {
         def: definition.def
-        if def.name != symbol -> next
+        if def.name != symbol -> skip
         results.push(query_result_json("definition", def.name, def.name, def.module_path, def.def_span, node_for_span(context.projection, def.def_span), src))
     }
     loop reference in context.index.references {
-        if reference.name != symbol -> next
+        if reference.name != symbol -> skip
         results.push(query_result_json("reference", reference.name, reference.name, reference.module_path, reference.span, node_for_span(context.projection, reference.span), src))
     }
     impact: ImpactReport.analyze(context.index, symbol, 3).to_json()
@@ -268,7 +268,7 @@ open_project_query_context: fn(checker: LSPChecker, entry: String, selected_path
     selected_source_id: rel_path(project.project_root, selected_path)
     ^sources: [ProjectSourceIndex]{}
     loop file in project.files {
-        if file.kind != "source" -> next
+        if file.kind != "source" -> skip
         path: query_files.join(project.project_root, file.path)
         source: read_source_without_symlinks(path) ?? return Err(query_error("stale", "Canvas project source moved or unreadable: {err.message}"))
         revision: source_revision(source)
@@ -325,7 +325,7 @@ project_symbol_definitions: fn(context: ProjectQueryContext, symbol: String, by_
     ^hits: [ProjectDefinitionHit]{}
     loop at in 0..<context.sources.len() {
         loop definition in context.sources[at].index.definitions {
-            if definition.def.name != symbol -> next
+            if definition.def.name != symbol -> skip
             source: if by_owner -> project_source_owner(context, at, definition.def.module_path) else -> at
             hits.push(ProjectDefinitionHit{source: source, def: definition.def})
         }
@@ -338,7 +338,7 @@ push_project_references: fn(results: ^[String], seen: ^[String:Bool], context: P
         source: context.sources[at]
         loop reference in source.index.references {
             if reference.name != symbol || !module_belongs_to(context.project_root, source.path, reference.module_path) || !reference_targets(reference, definitions) {
-                next
+                skip
             }
             owner: project_source_owner(context, at, reference.module_path)
             push_project_result(^results, ^seen, "reference", reference.name, reference.module_path, reference.span, context.sources[owner], Val(projection), context.selected_source_id)
@@ -413,12 +413,12 @@ canvas_preview_rename: fn(checker: LSPChecker, path: String, src: String, symbol
     ^results: [String]{}
     loop definition in context.index.definitions {
         def: definition.def
-        if def.name != symbol -> next
+        if def.name != symbol -> skip
         edits.push(edit(def.def_span, to))
         results.push(query_result_json("definition", def.name, def.name, def.module_path, def.def_span, node_for_span(context.projection, def.def_span), src))
     }
     loop reference in context.index.references {
-        if reference.name != symbol -> next
+        if reference.name != symbol -> skip
         edits.push(edit(reference.span, to))
         results.push(query_result_json("reference", reference.name, reference.name, reference.module_path, reference.span, node_for_span(context.projection, reference.span), src))
     }
@@ -439,13 +439,13 @@ canvas_actions: fn(checker: LSPChecker, path: String, src: String) -> String Err
     loop definition in context.index.definitions {
         def: definition.def
         if def.kind == .Function(callable) {
-            if def.module_path.starts_with("core.") -> next
-            callee: callable_export_callee(context.callable_exports, def) ?? next
+            if def.module_path.starts_with("core.") -> skip
+            callee: callable_export_callee(context.callable_exports, def) ?? skip
             params: callable_params(callable)
             ret: callable_return(callable)
             pure: callable_is_pure(callable)
             project_functions.push(project_function_catalog_json(def, params, ret, pure, callee))
-            if def.name == "run" -> next
+            if def.name == "run" -> skip
             entries.push(canvas_action_json(def, params, ret, pure, callee, authority))
         }
     }
@@ -534,7 +534,7 @@ core_catalog_entries: fn(query: String, exports: [CoreCatalogExport]) -> [CoreCa
             }
         }
         if !lowered.is_empty() && members.len() == 0 && !contains_lowered(module_ref.path, lowered) && !contains_lowered(module_ref.title, lowered) && !contains_lowered(module_ref.summary, lowered) {
-            next
+            skip
         }
         members.sort_by(fn(left: CoreCatalogMember, right: CoreCatalogMember) { left.name <=> right.name })
         modules.push(CoreCatalogModule{path: module_ref.path, title: module_ref.title, summary: module_ref.summary, members: members})
@@ -559,11 +559,11 @@ core_registry_modules: fn(exports: [CoreCatalogExport]) -> [CoreCatalogModule] {
     ^merged: [CoreCatalogModule]{}
     ^seen: [String:Bool]{}
     loop export in exports {
-        if seen.has_key(export.path) -> next
+        if seen.has_key(export.path) -> skip
         seen[export.path] = true
         ^members: [CoreCatalogMember]{}
         loop other in exports {
-            if other.path != export.path -> next
+            if other.path != export.path -> skip
             loop name in other.names {
                 if !core_catalog_has_member(members, name) {
                     members.push(core_registry_member(other.path, name))
@@ -588,7 +588,7 @@ core_catalog_has_member: fn(members: [CoreCatalogMember], name: String) -> Bool 
 
 core_export_resolves: fn(exports: [CoreCatalogExport], module_path: String, member: String) -> Bool Never! {
     loop export in exports {
-        if export.path != module_path -> next
+        if export.path != module_path -> skip
         loop name in export.names {
             if name == member -> return true
         }
@@ -818,7 +818,7 @@ params_from_signature: fn(signature: String) -> [CanvasParam]? Never! {
     parts: body.split(",").to_list()
     loop at in 0..<parts.len() {
         part: parts[at].trim()
-        if part.is_empty() -> next
+        if part.is_empty() -> skip
         ^name: ""
         ^ty: ""
         if part.split_once(":") == .Val(typed) {
@@ -885,7 +885,7 @@ canvas_game_patch_value: fn(fact: CanvasGameFact) -> String Never! {
         text: "{character}"
         if !escaped {
             if text == "\\" -> escaped = true else -> out.push(text)
-            next
+            skip
         }
         escaped = false
         if text == {

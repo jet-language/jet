@@ -158,7 +158,7 @@ provider_luarocks_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Ex
     envelope: Envelope.for_output(out_dir, spec.raw, LUAROCKS_RECIPE_ID)
     ^dependencies: [String]{}
     loop name in order {
-        if name == root_ref.name -> next
+        if name == root_ref.name -> skip
         dependency: specs.get(name) ?? return Err(RegistryError.Reason("ordered LuaRocks dependency `{name}` has no rockspec"))
         dependencies.push("{dependency.name}#version={dependency.version}")
     }
@@ -269,13 +269,13 @@ LuaRocksResolver: struct {
         dependencies: spec.dependencies
         self.specs[name] = spec
         loop dependency in dependencies {
-            if dependency.name == "lua" -> next
+            if dependency.name == "lua" -> skip
             versions: provider_luarocks_manifest_versions(self.manifest, dependency.name)
             ^selected: ""
             ^found: false
             loop candidate in versions {
                 if !provider_luarocks_requirements_satisfied(candidate, dependency.requirements) {
-                    next
+                    skip
                 }
                 if !found || provider_luarocks_compare_versions(candidate, selected) != Ordering.Less {
                     selected = candidate
@@ -337,7 +337,7 @@ provider_luarocks_parse_dependencies: fn(raw: String) -> [LuaRocksDependency] Re
     items: provider_luarocks_string_values(raw)
     loop item in items {
         words: provider_registry_words(item)
-        if words.len() == 0 -> next
+        if words.len() == 0 -> skip
         name: words[0]
         if !provider_luarocks_valid_component(name) {
             return Err(RegistryError.Reason("unsafe LuaRocks dependency `{name}`"))
@@ -347,7 +347,7 @@ provider_luarocks_parse_dependencies: fn(raw: String) -> [LuaRocksDependency] Re
         pieces: rest.split(",").to_list()
         loop piece in pieces {
             requirement: piece.trim()
-            if requirement == "" -> next
+            if requirement == "" -> skip
             parts: provider_registry_words(requirement.copy())
             operator: if parts.len() > 0 -> parts[0] else -> ""
             wanted: if parts.len() > 1 -> parts[1] else -> ""
@@ -591,7 +591,7 @@ provider_luarocks_assignment_value: fn(raw: String, key: String) -> String? Neve
         cursor = offset + width
         before: pkg_bytes_code(bytes, offset - 1)
         after: pkg_bytes_code(bytes, offset + width)
-        if pkg_bytes_is_word(before) || pkg_bytes_is_word(after) -> next
+        if pkg_bytes_is_word(before) || pkg_bytes_is_word(after) -> skip
         tail: provider_registry_tail(raw, offset + width).trim_start()
         if tail.starts_with("=") -> return Val(tail.removeprefix("=").trim_start())
     }
@@ -625,11 +625,11 @@ provider_luarocks_parse_quoted: fn(input: String) -> {value: String, used: Int} 
         if escaped {
             out.push(raw[index])
             escaped = false
-            next
+            skip
         }
         if code == 92 {
             escaped = true
-            next
+            skip
         }
         if code == quote -> return Ok({value: pkg_bytes_text(out, 0, out.len()), used: index + 1})
         out.push(raw[index])
@@ -664,7 +664,7 @@ provider_luarocks_balanced_table: fn(input: String) -> {inner: String, used: Int
                 code == 39 || code == 34 -> quote = code
                 code == 45 && pkg_bytes_code(bytes, index + 1) == 45 -> {
                     loop index < bytes.len() && (Int{bytes[index]}) != 10 -> index += 1
-                    next
+                    skip
                 }
                 code == 123 -> depth += 1
                 code == 125 -> {
@@ -705,7 +705,7 @@ provider_luarocks_keyed_strings: fn(raw: String) -> [String:String] RegistryErro
         ^line: raw_line.trim()
         loop line.ends_with(",") -> line = line.removesuffix(",")
         line = line.trim()
-        if line == "" || line.starts_with("--") -> next
+        if line == "" || line.starts_with("--") -> skip
         pair: line.split_once("=") ?? return Err(RegistryError.Reason("unsupported module entry `{line}`"))
         written_key: pair.before.trim()
         ^key: written_key.copy()

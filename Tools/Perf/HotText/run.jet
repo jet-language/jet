@@ -143,7 +143,7 @@ run: fn() -> Never Err! {
     ^addresses: [Int]{}
     ^by_address: [Int:String]{}
     loop symbol in symbols.filter(fn(symbol) { symbol.value < boundary && symbol.name != "main" }) {
-        if by_address.has_key(symbol.value) -> next
+        if by_address.has_key(symbol.value) -> skip
         addresses.push(symbol.value)
         by_address[symbol.value] = symbol.name.copy()  // copy: the map owns its names
     }
@@ -194,18 +194,18 @@ run: fn() -> Never Err! {
         command.stdin(.Capture).stdout(.Capture).stderr(.Inherit).run_checked()
         ^traced: [String]{}
         loop line in files.read(entered).split("\n").filter(fn(line) { line != "" }) {
-            name: by_address.get(Int.from_radix(line, 16) ?? return Err("Cannot convert 0x{line} to a BigInt")) ?? next
+            name: by_address.get(Int.from_radix(line, 16) ?? return Err("Cannot convert 0x{line} to a BigInt")) ?? skip
             traced.push(name.copy())  // copy: the map keeps its names
         }
         if trace.ranked {
             ranked.push(traced)
             // The last of the workload's runs: their functions come first.
-            if index + 1 < traces.len() && traces[index + 1].ranked -> next
+            if index + 1 < traces.len() && traces[index + 1].ranked -> skip
             loop name in ranked_names(ranked) {
                 listed.add(name.copy())  // copy: the set and the list each keep the name
                 names.push(name)
             }
-            next
+            skip
         }
         loop name in traced {
             if listed.add(name.copy()) -> names.push(name)  // copy: the set and the list each keep the name
@@ -236,7 +236,7 @@ ranked_names: fn(entries: [[String]]) -> [String] Never! {
     loop names in entries {
         ^seen: Set<String>.new()
         loop name in names {
-            if !seen.add(name.copy()) -> next
+            if !seen.add(name.copy()) -> skip
             count: counts.get(name) ?? 0
             if count == 0 -> order.push(name.copy())
             counts[name.copy()] = count + 1
@@ -343,7 +343,7 @@ hot_text_declared: fn(root: String) -> HotTextDeclared Err! {
         top: files.join(root, dir)
         loop walked in files.walk_files(top) {
             entry: walked ?? return Err("cannot walk {top}: {err}")
-            if !entry.relative.ends_with(".jet") -> next
+            if !entry.relative.ends_with(".jet") -> skip
             hot_text_declare(declared, hot_text_modules(dir, entry.relative, parts), files.read(files.join(top, entry.relative)))
         }
     }
@@ -355,7 +355,7 @@ hot_text_declared: fn(root: String) -> HotTextDeclared Err! {
 hot_text_parts: fn(table: String) -> [String:String] Never! {
     ^parts: [String:String]{}
     loop line in table.lines() {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         fields: line.split("\t").to_list()
         if fields.len() > 2 -> parts[fields[2].copy()] = fields[0].copy()  // copy: the map owns its rows
     }
@@ -401,7 +401,7 @@ hot_text_declare: fn(declared: ^HotTextDeclared, modules: [String], text: String
     loop prefix in modules -> declared.modules.add(prefix.copy())  // copy: the set owns its names
     loop line in text.lines() {
         if FN_DECL.match(line) == .Val(found) {
-            name: found.group(1) ?? next
+            name: found.group(1) ?? skip
             loop prefix in modules {
                 declared.functions.add("{prefix}.{name}")
                 declared.leaves.add("{prefix}_{name}".replace(".", "_"))
@@ -488,12 +488,12 @@ function_symbols: fn(bytes: [U8], path: String) -> [Symbol] Err! {
     loop k in 0..<header[1] {
         // sh_type, sh_offset, sh_size and sh_link.
         table: fields(bytes, header[0] + 64 * k, "<4xI16xQQI", path)
-        if table[0] != 2 -> next
+        if table[0] != 2 -> skip
         strings: fields(bytes, header[0] + 64 * table[3], "<24xQ", path)
         loop entry in 0..<(table[2] + 23) /% 24 {
             // st_name, st_info, st_value and st_size.
             symbol: fields(bytes, table[1] + 24 * entry, "<IB3xQQ", path)
-            if symbol[1] & 15 != 2 || symbol[3] == 0 -> next
+            if symbol[1] & 15 != 2 || symbol[3] == 0 -> skip
             symbols.push(Symbol{value: symbol[2], name: c_string(bytes, strings[0] + symbol[0])})
         }
     }

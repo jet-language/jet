@@ -40,7 +40,7 @@ lsp_inlay_hint_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String 
     hints.sort_by(fn(left: LSPInlayHint, right: LSPInlayHint) { left.at <=> right.at })
     ^rows: [String]{}
     loop hint in hints {
-        if hint.at < start || hint.at > end -> next
+        if hint.at < start || hint.at > end -> skip
         at: lsp_byte_offset_in_table(bytes, table, hint.at)
         kind: if hint.kind == .Val(value) -> ",\"kind\":{value}" else -> ""
         rows.push("{{\"position\":{{\"line\":{at.line},\"character\":{at.character}}},\"label\":{foundation_json_quote(hint.label)}{kind},\"paddingLeft\":false,\"paddingRight\":false}}")
@@ -55,8 +55,8 @@ lsp_checked_inlay_hints: fn(view: LSPView) -> [LSPInlayHint] Never! {
     module_path: view.module_path ?? return hints
     loop definition in index.definitions {
         def: definition.def
-        if def.module_path != module_path -> next
-        if !lsp_source_spells(view.doc.text, def.def_span, def.name) -> next
+        if def.module_path != module_path -> skip
+        if !lsp_source_spells(view.doc.text, def.def_span, def.name) -> skip
         if def.kind == {
             .Local(_, ty) -> {
                 if ty == .Val(shown) {
@@ -77,23 +77,23 @@ lsp_checked_inlay_hints: fn(view: LSPView) -> [LSPInlayHint] Never! {
 lsp_breadcrumb_hints: fn(checked: LSPChecked, index: SemIndex, def: SemDef, hints: ^[LSPInlayHint]) Never! {
     ^declaration: Span?{None}
     loop node in index.nodes {
-        if node.class != "item" || node.module_path != def.module_path -> next
-        if node.span.start > def.def_span.start || def.def_span.end > node.span.end -> next
+        if node.class != "item" || node.module_path != def.module_path -> skip
+        if node.span.start > def.def_span.start || def.def_span.end > node.span.end -> skip
         if declaration == .Val(found) {
-            if node.span.end - node.span.start >= found.end - found.start -> next
+            if node.span.end - node.span.start >= found.end - found.start -> skip
         }
         declaration = Val(node.span)
     }
     loop member in index.members {
-        if member.owner != def.name || member.kind != "method" -> next
-        if member.origin != "inherent_impl" && member.origin != "trait_impl" -> next
+        if member.owner != def.name || member.kind != "method" -> skip
+        if member.origin != "inherent_impl" && member.origin != "trait_impl" -> skip
         if member.module_path == def.module_path && declaration == .Val(span) {
-            if span.start <= member.span.start && member.span.end <= span.end -> next
+            if span.start <= member.span.start && member.span.end <= span.end -> skip
         }
-        module_ref: checked.modules[lsp_module_index(checked, member.module_path) ?? next]
-        if !lsp_source_spells(module_ref.source, member.span, member.name) -> next
+        module_ref: checked.modules[lsp_module_index(checked, member.module_path) ?? skip]
+        if !lsp_source_spells(module_ref.source, member.span, member.name) -> skip
         loop definition in index.definitions {
-            if definition.def.identity != member.identity -> next
+            if definition.def.identity != member.identity -> skip
             if definition.def.kind == .Function(callable) {
                 hints.push(LSPInlayHint{at: def.def_span.end, label: "+ {lsp_method_breadcrumb(member.name, callable)}", kind: None})
             }
@@ -113,7 +113,7 @@ lsp_method_breadcrumb: fn(name: String, callable: SemCallable) -> String Never! 
         ^separator: ""
         loop row in rows {
             root: row.name.split(".").to_list()[0]
-            if root == "Panic" || root == "Mem" -> next
+            if root == "Panic" || root == "Mem" -> skip
             arrow = "{arrow}{separator}{row.name}"
             separator = ", "
         }
@@ -158,9 +158,9 @@ lsp_call_marks: fn(view: LSPView, index: SemIndex) -> [LSPCallMark] Never! {
     tokens: view.lexed.tokens
     loop (position, token) in tokens {
         if token.kind != TOKEN_IDENT || position + 1 >= tokens.len() || tokens[position + 1].kind != TOKEN_LPAREN {
-            next
+            skip
         }
-        callable: lsp_call_callable(view, index, position) ?? next
+        callable: lsp_call_callable(view, index, position) ?? skip
         if callable.receiver == .Val(access) {
             if lsp_receiver_start(view, index, position) == .Val(start) {
                 place: if start == position - 2 -> Span?{Val(tokens[start].span)} else -> Span?{None}
@@ -189,9 +189,9 @@ lsp_call_callable: fn(view: LSPView, index: SemIndex, position: Int) -> SemCalla
     owner: lsp_type_owner(type_name(lsp_checked_type(lsp_definition_at(index, receiver) ?? return None) ?? return None))
     method: token_text(view.lexed.tables, tokens[position])
     loop member in index.members {
-        if member.owner != owner || member.name != method || member.kind != "method" -> next
+        if member.owner != owner || member.name != method || member.kind != "method" -> skip
         loop definition in index.definitions {
-            if definition.def.identity != member.identity -> next
+            if definition.def.identity != member.identity -> skip
             if definition.def.kind == .Function(callable) -> return Val(callable)
         }
     }
@@ -213,7 +213,7 @@ lsp_argument_marks: fn(lexed: Lexed, callable: SemCallable, first_token: Int, ma
     loop (argument, first) in lsp_call_arguments(lexed, first_token) {
         if first + 1 < tokens.len() && tokens[first].kind == TOKEN_IDENT && tokens[first + 1].kind == TOKEN_COLON {
             // A labeled argument binds the parameter its label names.
-            if first + 2 >= tokens.len() -> next
+            if first + 2 >= tokens.len() -> skip
             label: token_text(lexed.tables, tokens[first])
             loop param in params {
                 if param.label == label {
@@ -221,7 +221,7 @@ lsp_argument_marks: fn(lexed: Lexed, callable: SemCallable, first_token: Int, ma
                     break
                 }
             }
-            next
+            skip
         }
         ^bound: argument
         if bound >= params.len() {
@@ -293,7 +293,7 @@ lsp_call_arguments: fn(lexed: Lexed, first: Int) -> [Int] Never! {
         kind: tokens[cursor].kind
         if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
             cursor += 1
-            next
+            skip
         }
         if depth == 0 && kind == TOKEN_RPAREN -> return starts
         if depth == 0 && expecting {

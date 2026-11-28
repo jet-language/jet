@@ -166,7 +166,7 @@ process_join: fn(p: cg.Parse, a: ^ast.AST, s: Int) -> Int Never! {
         sl: ast.src_item(a, src, i)
         sr: ast.src_item(a, src, i + 1)
         right_tab: a.items[sr].tab
-        if a.items[sl].tab < 0 || right_tab < 0 -> next
+        if a.items[sl].tab < 0 || right_tab < 0 -> skip
         join_type: if a.items[sr].jointype & ast.JT_OUTER != 0 -> ast.EP_OUTER_ON else -> ast.EP_INNER_ON
         if a.items[sr].jointype & ast.JT_NATURAL != 0 {
             if a.items[sr].is_using || a.items[sr].u3 >= 0 {
@@ -176,7 +176,7 @@ process_join: fn(p: cg.Parse, a: ^ast.AST, s: Int) -> Int Never! {
             ^using: -1
             loop j in 0..<p.db.tables[right_tab].cols.len() {
                 col: p.db.tables[right_tab].cols[j]
-                if is_hidden_column(col) -> next
+                if is_hidden_column(col) -> skip
                 if table_and_column_index(p.db, ^a, src, 0, i, col.name, true, false).tab >= 0 {
                     using = ast.id_list_append(^a, using, None)
                     k: a.idlists[using].items.len() - 1
@@ -1739,7 +1739,7 @@ recompute_columns_used: fn(p: cg.Parse, a: ^ast.AST, s: Int, si: Int) Never! {
 // size).
 srclist_renumber_cursors: fn(p: ^cg.Parse, a: ^ast.AST, csr_map: ^[Int], src: Int, i_except: Int) Never! {
     loop i in 0..<ast.src_len(a, src) {
-        if i == i_except -> next
+        if i == i_except -> skip
         si: ast.src_item(a, src, i)
         c: a.items[si].cursor
         if !a.items[si].is_recursive || csr_map[c + 1] == 0 {
@@ -2242,7 +2242,7 @@ disable_unused_subquery_result_columns: fn(p: cg.Parse, a: ^ast.AST, si: Int) ->
     n_col: p.db.tables[t].cols.len()
     loop j in 0..<n_col {
         m: if j < rs.BMS - 1 -> 1 << j else -> 1 << (rs.BMS - 1)
-        if m & col_used != 0 -> next
+        if m & col_used != 0 -> skip
         x = sub
         loop x >= 0 {
             y: ast.list_expr(a, a.selects[x].elist, j)
@@ -2546,7 +2546,7 @@ expand_subquery: fn(p: ^cg.Parse, a: ^ast.AST, si: Int) -[DB]> Int Never! {
 in_any_using_clause: fn(a: ast.AST, z: [U8], src: Int, i: Int, n: Int) -> Bool Never! {
     loop k in (i + 1)..<(i + 1 + n) {
         si: ast.src_item(a, src, k)
-        if !a.items[si].is_using || a.items[si].u3 < 0 -> next
+        if !a.items[si].is_using || a.items[si].u3 < 0 -> skip
         if ast.id_list_index(a, a.items[si].u3, z) >= 0 -> return true
     }
     false
@@ -2590,7 +2590,7 @@ select_expander: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Int Never! {
     n_src: ast.src_len(a, tab_list)
     loop i in 0..<n_src {
         si: ast.src_item(a, tab_list, i)
-        if a.items[si].tab >= 0 -> next
+        if a.items[si].tab >= 0 -> skip
         if a.items[si].name == None {
             // A subquery in the FROM clause.
             if cg.pwalk_select(^p, ^a, a.items[si].select) != 0 -> return ast.WRC_ABORT
@@ -2668,7 +2668,7 @@ select_expander: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Int Never! {
                 a.lists[nw].items[last].eename = item.eename
                 a.lists[elist].items[kk].ename = None
                 a.lists[elist].items[kk].expr = -1
-                next
+                skip
             }
             ^table_seen: false
             ^z_tname: [U8]?{None}
@@ -2685,7 +2685,7 @@ select_expander: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Int Never! {
                 ^nested_from: -1
                 ^z_schema_name: [U8]?{None}
                 if a.items[si].is_nested_from -> nested_from = a.selects[a.items[si].select].elist else {
-                    if z_tname != None && util.str_icmp(z_tname ?? [U8]{}, z_tab_name) != 0 -> next
+                    if z_tname != None && util.str_icmp(z_tname ?? [U8]{}, z_tab_name) != 0 -> skip
                     i_db: conn.schema_to_index(p.db, p.db.tables[tb].schema)
                     z_schema_name = Val(if i_db >= 0 -> p.db.dbs[i_db].name.copy() else -> "*".bytes())
                 }
@@ -2712,27 +2712,27 @@ select_expander: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Int Never! {
                     ^z_name: [U8]{}
                     if j == n_col {
                         ra: ex.rowid_alias(p.db, tb)
-                        if ra == .Val(r) -> z_name = r.copy() else -> next
+                        if ra == .Val(r) -> z_name = r.copy() else -> skip
                     } else {
                         col: p.db.tables[tb].cols[j]
                         z_name = col.name.copy()
                         if nested_from >= 0 && a.lists[nested_from].items[j].eename == ast.ENAME_ROWID {
-                            next
+                            skip
                         }
                         if z_tname != None && nested_from >= 0 && rs.match_ename(a.lists[nested_from].items[j], None, z_tname, None, false) == 0 {
-                            next
+                            skip
                         }
                         if a.selects[s].sel_flags & ast.SF_INCLUDE_HIDDEN == 0 && is_hidden_column(col) {
-                            next
+                            skip
                         }
                         if col.col_flags & conn.COLFLAG_NOEXPAND != 0 && z_tname == None && !nested {
-                            next
+                            skip
                         }
                     }
                     table_seen = true
                     if i > 0 && z_tname == None && !nested && a.items[si].is_using && ast.id_list_index(a, a.items[si].u3, z_name) >= 0 {
                         // A USING column of the right-hand table is left out.
-                        next
+                        skip
                     }
                     r: ast.expr_alloc(^a, tk.TK_ID, Val(z_name), false)
                     ^pe: r
@@ -3252,13 +3252,13 @@ is_self_join_view: fn(db: conn.Conn, a: ast.AST, tab_list: Int, this_si: Int, i_
     loop k in i_first..<i_end {
         ki: ast.src_item(a, tab_list, k)
         s1: a.items[ki].select
-        if s1 < 0 || a.items[ki].via_coroutine || a.items[ki].name == None -> next
+        if s1 < 0 || a.items[ki].via_coroutine || a.items[ki].name == None -> skip
         schema: db.tables[a.items[ki].tab].schema
-        if schema != this_schema -> next
-        if util.str_icmp_opt(a.items[ki].name, a.items[this_si].name) != 0 -> next
+        if schema != this_schema -> skip
+        if util.str_icmp_opt(a.items[ki].name, a.items[this_si].name) != 0 -> skip
         // The flattener left two CTE tables of the one name.
-        if schema < 0 && a.selects[this_sel].sel_id != a.selects[s1].sel_id -> next
-        if a.selects[s1].sel_flags & ast.SF_PUSH_DOWN != 0 -> next
+        if schema < 0 && a.selects[this_sel].sel_id != a.selects[s1].sel_id -> skip
+        if a.selects[s1].sel_flags & ast.SF_PUSH_DOWN != 0 -> skip
         return ki
     }
     -1
@@ -3322,7 +3322,7 @@ count_of_view_optimization: fn(p: cg.Parse, a: ^ast.AST, s: Int) -> Bool Never! 
 same_src_alias: fn(a: ast.AST, si0: Int, src: Int) -> Bool Never! {
     loop i in 0..<ast.src_len(a, src) {
         si1: ast.src_item(a, src, i)
-        if si1 == si0 -> next
+        if si1 == si0 -> skip
         if a.items[si0].tab == a.items[si1].tab && util.str_icmp_opt(a.items[si0].alias, a.items[si1].alias) == 0 {
             return true
         }
@@ -3392,7 +3392,7 @@ simplify_join: fn(a: ^ast.AST, s: Int, i: Int) Never! {
     loop j in (i + 1)..<n {
         sj: ast.src_item(a, tab_list, j)
         jj: a.items[sj].jointype
-        if jj & ast.JT_RIGHT == 0 -> next
+        if jj & ast.JT_RIGHT == 0 -> skip
         if jj & ast.JT_LEFT != 0 -> a.items[sj].jointype = util.clear_bits(jj, ast.JT_RIGHT) else {
             a.items[sj].jointype = util.clear_bits(jj, ast.JT_RIGHT | ast.JT_OUTER)
             unset_join_expr(^a, w, a.items[sj].cursor, true)
@@ -3532,7 +3532,7 @@ code_from_subqueries: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Bool Never! {
             _: cg.auth_check(^p, ^a, conn.AUTH_READ, name, Val([U8]{}), database)
         }
         sub: a.items[si].select
-        if sub < 0 -> next
+        if sub < 0 -> skip
         p.f.n_height += ast.height_of_select(a, s, 0)
         ^push_ok: true
         if a.items[si].is_cte {

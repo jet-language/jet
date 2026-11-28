@@ -55,15 +55,15 @@ HangarRoots: struct {
         }
         name_values: [String]{"XDG_DATA_HOME", "XDG_STATE_HOME", "LOCALAPPDATA"}
         loop name in name_values {
-            parent: foundation_environment_path(name) ?? next
+            parent: foundation_environment_path(name) ?? skip
             parents.push(parent)
         }
         parents.push(foundation_environment_path("XDG_CACHE_HOME") ?? files.join(foundation_home_dir(), ".cache"))
         loop parent in authority_holds(parents) {
-            entries: files.list_dir(parent) ?? next
+            entries: files.list_dir(parent) ?? skip
             loop entry in entries {
-                info: files.stat(entry.path) ?? next
-                if info.is_symlink || !info.is_dir -> next
+                info: files.stat(entry.path) ?? skip
+                if info.is_symlink || !info.is_dir -> skip
                 if pkg_hangar_real_directory(files.join(entry.path, foundation_hangar_subdir())) {
                     pkg_hangar_add_machine_root(^roots, HangarRoots{root: entry.path, dev_mode: true})
                 } else if pkg_hangar_real_directory(files.join(entry.path, HANGAR_LEGACY_SUBDIR)) {
@@ -249,7 +249,7 @@ pkg_parse_meta: fn(text: String) -> ParsedMeta? Never! {
         .Val(value) -> {
             items: pkg_json_array(value) ?? [Dyn]{}
             loop item in items {
-                reference_text: pkg_json_text(item) ?? next
+                reference_text: pkg_json_text(item) ?? skip
                 references.push(reference_text)
             }
         }
@@ -260,7 +260,7 @@ pkg_parse_meta: fn(text: String) -> ParsedMeta? Never! {
         .Val(value) -> {
             fields: pkg_json_object(value) ?? [String:Dyn]{}
             loop field in fields {
-                digest: pkg_json_text(field.value) ?? next
+                digest: pkg_json_text(field.value) ?? skip
                 named_outputs[field.key] = digest
             }
         }
@@ -354,16 +354,16 @@ pkg_store_list_impl: fn(roots: HangarRoots, strict: Bool) -[FS, Env]> [StoreEntr
         kind: if files.stat(entry.path) == {
             .Ok(info) -> info
             .Err(error) -> {
-                if pkg_io_is_not_found(error) || !strict -> next
+                if pkg_io_is_not_found(error) || !strict -> skip
                 return Err(HangarReadError.IO(error))
             }
         }
-        if !kind.is_dir -> next
+        if !kind.is_dir -> skip
         meta: files.join(entry.path, "meta.json")
         info: if files.stat(meta) == {
             .Ok(found) -> found
             .Err(error) -> {
-                if pkg_io_is_not_found(error) || !strict -> next
+                if pkg_io_is_not_found(error) || !strict -> skip
                 return Err(HangarReadError.IO(error))
             }
         }
@@ -371,7 +371,7 @@ pkg_store_list_impl: fn(roots: HangarRoots, strict: Bool) -[FS, Env]> [StoreEntr
             if strict {
                 return Err(HangarReadError.InvalidData("Hangar metadata `{meta}` is not a regular file"))
             }
-            next
+            skip
         }
         object_count += 1
         if object_count > HANGAR_MAX_STORE_OBJECTS {
@@ -380,14 +380,14 @@ pkg_store_list_impl: fn(roots: HangarRoots, strict: Bool) -[FS, Env]> [StoreEntr
         text: if pkg_hangar_read_bounded_text(meta, HANGAR_MAX_STORE_META_BYTES) == {
             .Ok(read) -> read
             .Err(error) -> {
-                if !strict -> next
+                if !strict -> skip
                 return Err(error)
             }
         }
         parsed: if pkg_parse_meta(text) == {
             .Val(found) -> found
             .None -> {
-                if !strict -> next
+                if !strict -> skip
                 return Err(HangarReadError.InvalidData("invalid Hangar metadata `{meta}`"))
             }
         }

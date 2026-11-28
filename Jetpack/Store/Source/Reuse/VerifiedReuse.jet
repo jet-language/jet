@@ -24,7 +24,7 @@ store_find_by_reference_read_only: fn(roots: HangarRoots, reference: String) -> 
 store_reuse_newest: fn(entries: [StoreEntry], reference: String) -> StoreEntry? Never! {
     ^best: StoreEntry?{None}
     loop entry in entries {
-        if entry.reference != reference -> next
+        if entry.reference != reference -> skip
         if best == {
             .Val(current) -> {
                 if store_reuse_newer(entry, current) -> best = Val(entry)
@@ -245,7 +245,7 @@ store_find_verified_by_reference: fn(verification: StoreVerification, roots: Han
     ^verified: [StoreEntry]{}
     entries: store_list_unlocked(roots)
     loop entry in entries {
-        if entry.reference != reference -> next
+        if entry.reference != reference -> skip
         if store_verify_cache_entry_with_graph(verification, roots, entry, reference, expectation, Val(graph)).trusted() {
             verified.push(entry)
         }
@@ -291,21 +291,21 @@ store_reuse_user_profile_batch_locked: fn(verification: StoreVerification, roots
     entries: store_list_unlocked(roots)
     ^selected: [StoreEntry]{}
     loop reference in references {
-        candidate: store_reuse_newest(entries, reference) ?? next
+        candidate: store_reuse_newest(entries, reference) ?? skip
         expectation: CacheExpectation{identity: candidate.cache_identity, owned_output: None, allow_unsigned_local: true}
         ^valid: [StoreEntry]{}
         loop entry in entries {
-            if entry.reference != reference -> next
+            if entry.reference != reference -> skip
             if store_verify_cache_entry_with_graph(verification, roots, entry, reference, expectation, Val(graph)).trusted() {
                 valid.push(entry)
             }
         }
-        entry: store_reuse_newest(valid, reference) ?? next
+        entry: store_reuse_newest(valid, reference) ?? skip
         permitted: if store_require_entry_catalog_permission(entry, local_nix_catalog) == {
             .Ok(_) -> true
             .Err(_) -> false
         }
-        if !permitted -> next
+        if !permitted -> skip
         selected.push(entry)
     }
     if selected.len() == 0 -> return Ok(None)
@@ -334,10 +334,10 @@ store_reuse_verified_environment_members: fn(verification: StoreVerification, ro
     ^selected: [StoreEntry]{}
     loop selection in selections {
         reference: selection.reference
-        expectation: expectations.get(reference) ?? next
-        entry: index.get(selection) ?? next
+        expectation: expectations.get(reference) ?? skip
+        entry: index.get(selection) ?? skip
         if !store_verify_cache_entry_with_graph(verification, roots, entry, reference, expectation, Val(graph)).trusted() {
-            next
+            skip
         }
         store_require_entry_catalog_permission(entry, allow_local_nix_catalog)
         // The receipt stamp records external dependency metadata, but the
@@ -349,7 +349,7 @@ store_reuse_verified_environment_members: fn(verification: StoreVerification, ro
         loop path in external {
             if !store_reuse_same_path(path, entry.out) -> auxiliary = true
         }
-        if auxiliary -> next
+        if auxiliary -> skip
         selected.push(entry)
     }
     // A composite-stamp miss with every member independently valid is an

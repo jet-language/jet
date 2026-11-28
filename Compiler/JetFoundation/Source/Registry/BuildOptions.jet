@@ -386,9 +386,9 @@ deep_checks_read: fn(argv: [String]) -> DeepChecksRead Never! {
         if argument == "--" -> break
         if argument == DEEP_CHECKS_FLAG {
             request.all = true
-            next
+            skip
         }
-        if !argument.starts_with(prefix) -> next
+        if !argument.starts_with(prefix) -> skip
         scope: argument.slice(prefix.len()..<argument.len())
         if !deep_checks_scope_valid(scope) {
             return DeepChecksRead.Refused{argument: argument.copy()}  // copy: the refusal outlives argv.
@@ -483,7 +483,7 @@ deep_checks_unselected: fn(request: DeepChecks, modules: [NameModule], paths: [S
             loop path in holders {
                 if deep_checks_selects(scope, path) -> kept = true
             }
-            if kept -> next
+            if kept -> skip
             loop path in paths {
                 if deep_checks_selects(scope, path) && !selected.contains(path) {
                     selected.push(path.copy())  // copy: the report owns its paths.
@@ -552,7 +552,7 @@ deep_checks_text: fn(text: String, argument: String, scope: String, selected: St
 // skipped.
 log_filter_bad_pair: fn(text: String) -> String? {
     loop raw in text.split(",") {
-        if raw.trim() == "" -> next
+        if raw.trim() == "" -> skip
         parts: raw.split("=").to_list()
         valid: if parts.len() == 1 -> log_filter_level(parts[0].trim()) else -> parts.len() == 2 && log_filter_module(parts[0].trim()) && log_filter_level(parts[1].trim())
         if !valid -> return Val(raw.trim().copy())
@@ -621,7 +621,7 @@ build_option_level_flag: fn(value: String) -> String Never! { "-{value}" }
 // includes a level past the last value.
 build_option_level_of_flag: fn(word: String) -> String? Never! {
     loop row in JET_BUILD_OPTIONS {
-        if row.kind != BuildOptionKind.Level -> next
+        if row.kind != BuildOptionKind.Level -> skip
         loop value in row.values {
             if build_option_level_flag(value) == word -> return Val(value.copy())
         }
@@ -723,7 +723,7 @@ build_option_size_bytes: fn(value: String) -> Int? Never! {
         {suffix: "", scale: 1},
     }
     loop unit in units {
-        if unit.suffix != "" && !value.ends_with(unit.suffix) -> next
+        if unit.suffix != "" && !value.ends_with(unit.suffix) -> skip
         raw: if unit.suffix == "" -> value else -> value.removesuffix(unit.suffix)
         digits: raw.replace("_", "")
         if digits == "" || digits.len() > 12 -> return None
@@ -746,7 +746,7 @@ build_option_duration_ms: fn(value: String) -> Int? Never! {
     // Longer suffixes first, so `ms` is not read as `s`.
     units: [{suffix: String, ns: Int}]{{suffix: "ns", ns: 1}, {suffix: "us", ns: 1000}, {suffix: "ms", ns: 1000000}, {suffix: "min", ns: 60000000000}, {suffix: "hour", ns: 3600000000000}, {suffix: "day", ns: 86400000000000}, {suffix: "s", ns: 1000000000}}
     loop unit in units {
-        if !value.ends_with(unit.suffix) -> next
+        if !value.ends_with(unit.suffix) -> skip
         digits: value.removesuffix(unit.suffix).replace("_", "")
         if digits == "" || digits.len() > 12 -> return None
         loop character in digits.chars() {
@@ -875,8 +875,8 @@ build_options_identity: fn(options: BuildOptions) -> String Never! {
     stock: build_options_stock(options.command)
     ^parts: [String]{}
     loop choice in options.values {
-        if !JET_BUILD_OPTIONS[build_option_index(choice.name)].shapes_image -> next
-        if build_options_value(stock, choice.name) == choice.value -> next
+        if !JET_BUILD_OPTIONS[build_option_index(choice.name)].shapes_image -> skip
+        if build_options_value(stock, choice.name) == choice.value -> skip
         parts.push("{choice.name}={choice.value}")
     }
     loop setting in options.settings -> parts.push("set.{setting.name}={setting.value}")
@@ -944,7 +944,7 @@ build_option_flags: fn(argv: [String]) -> BuildOptionsResolved Never! {
     ^flags: [BuildOptionChoice]{}
     loop argument in argv {
         if argument == "--" -> break
-        row: build_option_flag_row(argument) ?? next
+        row: build_option_flag_row(argument) ?? skip
         level: row.kind == BuildOptionKind.Level
         flag: if level -> build_option_level_flags_text(row) else -> build_option_flag(row.name)
         bare: argument == flag && row.kind == BuildOptionKind.Bool
@@ -963,14 +963,14 @@ build_option_flags: fn(argv: [String]) -> BuildOptionsResolved Never! {
         if build_option_listed(row) {
             ^merged: false
             loop at in 0..<flags.len() {
-                if flags[at].name != row.name -> next
+                if flags[at].name != row.name -> skip
                 flags[at].value = "{flags[at].value}\n{value}"
                 flags[at].written = "{flags[at].written} {argument}"
                 flags[at].site = ""
                 flags[at].pinned = false
                 merged = true
             }
-            if merged -> next
+            if merged -> skip
         }
         loop earlier in flags {
             if earlier.name == row.name && earlier.value != value {
@@ -992,7 +992,7 @@ build_options_resolve: fn(command: String, profile: String, written: [BuildOptio
         stock: if command == "build" -> row.stock_build else -> row.stock_run
         ^winner: -1
         loop (at, choice) in written {
-            if choice.name != row.name -> next
+            if choice.name != row.name -> skip
             if choice.layer == BuildOptionLayer.Flag && winner >= 0 {
                 prior: written[winner]
                 if prior.pinned && prior.value != choice.value {
@@ -1054,8 +1054,8 @@ build_options_resolve: fn(command: String, profile: String, written: [BuildOptio
     // The native linker takes no flags and reads `ar` archives only.
     link_args: build_option_index("link_args")
     loop word in build_option_items(values[link_args].value) {
-        if (word.starts_with("-L") || word.starts_with("-l")) && word.len() > 2 -> next
-        if !word.starts_with("-") && word.ends_with(".a") -> next
+        if (word.starts_with("-L") || word.starts_with("-l")) && word.len() > 2 -> skip
+        if !word.starts_with("-") && word.ends_with(".a") -> skip
         return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[link_args])} passes `{word}`, and the native linker takes only `-L<dir>`, `-l<name>` and `.a` archive paths", fix: "drop `{word}`, or name the library or archive it links"}
     }
     // A run, a test and `jet dev` link their image in memory, and a web build
@@ -1168,7 +1168,7 @@ build_options_enforce_policy: fn(options: ^BuildOptions, rules: [BuildOptionPoli
             if current.layer != BuildOptionLayer.Stock {
                 return Val(BuildOptionPolicyRefusal{code: "E2113", what: "`{rule.name}` is forbidden {rule.site}, so {build_option_place(current)} can't set it", fix: "remove {build_option_place(current)}, or change the rule {rule.site}"})
             }
-            next
+            skip
         }
         if current.layer != BuildOptionLayer.Stock && current.value != rule.value {
             return Val(BuildOptionPolicyRefusal{code: "E2113", what: "`{rule.name}` is pinned to `{rule.value}` {rule.site}, so {build_option_place(current)} can't change it", fix: "remove {build_option_place(current)}, or change the pin {rule.site}"})

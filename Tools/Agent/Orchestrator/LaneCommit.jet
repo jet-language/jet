@@ -234,18 +234,18 @@ drain: fn(l: Lander, stop: Shared<Interrupt>) {
     ^batch: [String]{}
     ^union: [String]{}
     loop job in jobs_in(l.queue) {
-        if !files.exists("{job}/ready") || files.exists("{job}/result") -> next
+        if !files.exists("{job}/ready") || files.exists("{job}/result") -> skip
         // A job whose caller died is dropped, never landed.
         if !alive(files.read_or("{job}/pid", "").trim()) {
             files.remove_all(job)?
-            next
+            skip
         }
         lane: files.read("{job}/lane")?.trim()
-        if held(l, lane) -> next
+        if held(l, lane) -> skip
         peek: files_of(l, "{job}/patch")?
         files.write("{job}/files.peek", listed(peek.copy()))?
         // A job that touches a path already in the batch waits for the next round.
-        if frozen(l, lane, peek.copy()) || union.any(fn(path) { peek.contains(path) }) -> next
+        if frozen(l, lane, peek.copy()) || union.any(fn(path) { peek.contains(path) }) -> skip
         if apply_job(l, stop.copy(), job.copy())? == .Val(paths) {
             union.extend(paths)
             batch.push(job)
@@ -266,11 +266,11 @@ drain: fn(l: Lander, stop: Shared<Interrupt>) {
         return
     }
     loop job in batch {
-        paths: apply_job(l, stop.copy(), job.copy()) ?? next
+        paths: apply_job(l, stop.copy(), job.copy()) ?? skip
         alone: run_pre(l, stop.copy(), paths)?
         if alone.code == 0 {
             commit_job(l, stop.copy(), job)?
-            next
+            skip
         }
         revert_job(l, job.copy())?
         finish(job, 5, pre_failed(alone))?
@@ -332,7 +332,7 @@ run: fn() {
         // The lock is held until this round ends.
         _held: files.try_lock(lock) ?? {
             time.sleep(5s)
-            next
+            skip
         }
         drain_trapped(l)?
     }

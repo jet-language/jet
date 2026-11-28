@@ -159,7 +159,7 @@ jet_cli_native_test_records: fn(output: String, incomplete: Bool, contracts: ^[J
             if fields[1] == "0" -> pending.push(contracts.len())
             contracts.push(JetNativeTestContract{held: fields[1] == "1", site: site, test_id: None, test: "", last: false})
             cursor.at = end + 1
-            next
+            skip
         }
         if !identity.starts_with("JET_NATIVE_TEST ") {
             return Err("native test output contains an unframed identity line")
@@ -244,7 +244,7 @@ jet_native_test_isolated_rows: fn(functions: [FnBody], keys: NameTable, by_key: 
     ^reaches: (loop _ in functions -> false)
     loop pending.len() > 0 {
         row: pending.pop() ?? break
-        if reaches[row] -> next
+        if reaches[row] -> skip
         reaches[row] = true
         loop caller in callers[row] -> pending.push(caller)
     }
@@ -270,11 +270,11 @@ jet_cli_native_test_selection: fn(tests: [TTestFact], functions: [FnBody], filte
     loop (index, test) in tests {
         row: name_column_get(keys, by_key, test.function.key) ?? -1
         if filter == .Val(needle) && !test.name.contains(needle) && (row < 0 || jet_cli_stem(functions[row].source_file) != needle) {
-            next
+            skip
         }
         module_name: modules.get(test.function.key) ?? {
             faults.push("{test.name}: native test selection names an absent checked function")
-            next
+            skip
         }
         id: checked(U64{index + 1}) ?? panic("test count fits U64")
         alone: row >= 0 && isolated[row]
@@ -390,7 +390,7 @@ jet_native_test_contracts_unique: fn(contracts: [JetNativeTestContract], tests: 
         ^named: contract.copy()
         if contract.test_id == .Val(id) -> named.test = names.get(id) ?? ""
         key: "{named.held}\n{named.site}\n{named.test}\n{named.last}"
-        if seen.get(key) != None -> next
+        if seen.get(key) != None -> skip
         seen[key] = true
         unique.push(named)
     }
@@ -446,8 +446,8 @@ jet_cli_native_test_sweep: fn(dir: String) Never! {
     }
     entries: native_test_files.list_dir(dir) ?? return
     loop entry in entries {
-        pid: jet_cli_native_test_file_pid(entry.name) ?? next
-        if native_test_files.is_dir("/proc/{pid}") -> next
+        pid: jet_cli_native_test_file_pid(entry.name) ?? skip
+        if native_test_files.is_dir("/proc/{pid}") -> skip
         native_test_files.remove("{dir}/{entry.name}").drop("another run may have swept it first")
     }
 }
@@ -509,7 +509,7 @@ jet_native_test_settle: fn(outcomes: ^[U64:String], streamed: [U64:String], id: 
 jet_native_test_batch_failure: fn(missing: [JetNativeTestCase], serial: Bool, errors: String) -> String Never! {
     ^names: [String]{}
     loop test in missing {
-        if test.isolated -> next
+        if test.isolated -> skip
         names.push("`{test.name}`")
         if serial -> break
     }
@@ -670,11 +670,11 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                     receipt: running.child.wait() ?? {
                         native_test_files.remove(running.path).drop("selected native test wait already failed")
                         wait_error = Val("couldn't wait for native test {running.test.name}: {err}")
-                        next
+                        skip
                     }
                     wire: jet_native_test_one(running.test, receipt, running.path, ^observed, ^fault) ?? {
                         wait_error = Val(err.message)
-                        next
+                        skip
                     }
                     if !receipt.success -> fatal_attributed = true
                     if receipt.success && (!exit_fatal || running.test.isolated) {

@@ -74,7 +74,7 @@ JET_CLI_INSPECT_PLANES: #run jet_cli_inspect_plane_names()
 jet_cli_inspect_plane_names: fn() -> [String] {
     ^out: [String]{}
     loop command in JET_CLI_COMMANDS {
-        if command.name != "inspect" -> next
+        if command.name != "inspect" -> skip
         loop action in command.actions {
             if action.handler == "InspectPlane" -> out.push(action.name.copy())
         }
@@ -163,7 +163,7 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse Never! {
             options.push(if plane == "live" -> "--attach" else -> "--live")
             options.push(value.copy())
             index += 2
-            next
+            skip
         }
         if argument.starts_with("{scope_flag}=") {
             value: argument.slice(scope_flag.len() + 1..<argument.len())
@@ -174,7 +174,7 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse Never! {
             live = Val(pid)
             options.push(argument.copy())
             index += 1
-            next
+            skip
         }
         if argument == "--replay" {
             if index + 1 >= argv.len() || argv[index + 1].starts_with("-") {
@@ -185,7 +185,7 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse Never! {
             options.push("--replay")
             options.push(value.copy())
             index += 2
-            next
+            skip
         }
         if argument.starts_with("--replay=") {
             value: argument.slice(9..<argument.len())
@@ -195,7 +195,7 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse Never! {
             replay = Val(value)
             options.push(argument.copy())
             index += 1
-            next
+            skip
         }
         if argument == "--" {
             return JetCLIInspectParse.Failed{message: "inspect planes do not accept a `--` command tail"}
@@ -205,10 +205,10 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse Never! {
             if jet_cli_inspect_flag_takes_value(argument) && index + 1 < argv.len() && !argv[index + 1].starts_with("-") {
                 options.push(argv[index + 1])
                 index += 2
-                next
+                skip
             }
             index += 1
-            next
+            skip
         }
         if target != None {
             return JetCLIInspectParse.Failed{message: "inspect accepts at most one file or package target"}
@@ -418,7 +418,7 @@ jet_cli_inspect_word: fn(command: String) -> Bool Never! {
     if command == "inspect" -> return true
     group: jet_cli_group_index("inspect") ?? return false
     loop action in JET_CLI_COMMANDS[group].actions {
-        handler: jet_cli_handler_index(action.handler) ?? next
+        handler: jet_cli_handler_index(action.handler) ?? skip
         spec: JET_CLI_HANDLERS[handler]
         if !spec.keeps_group && spec.dispatch_word == command -> return true
     }
@@ -616,7 +616,7 @@ jet_cli_coverage_facts: fn() -> JetCLICoverageFacts Never! {
     ^slots: [String:Int]{}
     ^facts: [JetCLICoverageFact]{}
     loop row in diagnostic_registry_rows() {
-        if row.status != DiagnosticRegistryStatus.Active -> next
+        if row.status != DiagnosticRegistryStatus.Active -> skip
         plane: row.stage
         ^fix_edits: row.structured_fix != None
         if row.structured_fix == .Val(fix) {
@@ -676,7 +676,7 @@ jet_cli_coverage_baseline: fn(text: String) -> JetCLICoverageBaseline Never! {
     ^rows: [JetCLICoverageBaselineRow]{}
     loop (index, raw) in text.split("\n").to_list() {
         line: raw.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         ^fields: [String]{}
         loop word in line.replace("\t", " ").split(" ") {
             if word != "" -> fields.push(word)
@@ -1438,7 +1438,7 @@ jet_cli_inspect_register_trait: fn(owner: String, trait_name: String, methods: [
         return
     }
     loop method in methods {
-        if method.name != method_name -> next
+        if method.name != method_name -> skip
         result: method.return_type ?? return
         impls.push(JetCLIOperatorImpl{left: owner, trait_name: trait_name, rhs: rhs, result: type_name(result), explicit_rhs: operator_rhs != None})
         return
@@ -1530,14 +1530,14 @@ jet_cli_inspect_operator_impls: fn(program: Program) -> [JetCLIOperatorImpl] Nev
 jet_cli_inspect_programs: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [Program] Never! {
     ^programs: [Program]{}
     loop root in snapshot.roots {
-        if root.identity != snapshot.entry_root_identity -> next
+        if root.identity != snapshot.entry_root_identity -> skip
         ^package: false
         loop file in root.files {
             if file.relative_path == "package.jet" -> package = true
         }
         loop file in root.files {
-            if !file.path.ends_with(".jet") || file.relative_path == "package.jet" -> next
-            if !package && file.path != snapshot.entry_path -> next
+            if !file.path.ends_with(".jet") || file.relative_path == "package.jet" -> skip
+            if !package && file.path != snapshot.entry_path -> skip
             programs.push(parse_source(file.source.bytes()).program)
         }
     }
@@ -1558,7 +1558,7 @@ jet_cli_inspect_types: fn(programs: [Program], json: Bool) -> JetDriverVerbOutpu
     ^owners: [String]{}
     ^grouped: [[String]]{}
     loop implementation in registered {
-        symbol: jet_cli_inspect_operator_symbol(implementation.trait_name) ?? next
+        symbol: jet_cli_inspect_operator_symbol(implementation.trait_name) ?? skip
         left: implementation.left
         rhs: implementation.rhs
         owner: if jet_cli_inspect_plain_number(left) && !jet_cli_inspect_plain_number(rhs) -> rhs else -> left
@@ -1686,7 +1686,7 @@ jet_cli_replay_parent_problem: fn(path: String) -[FS]> String? Never! {
     absolute: parent.starts_with("/")
     ^current: if absolute -> "" else -> "."
     loop part in parent.split("/").to_list() {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." -> return Val("replay artifact parent contains an unsafe component")
         current = "{current}/{part}"
         stat: cli_files.stat(current) ?? return Val("could not inspect replay artifact parent `{current}`: {err}")
@@ -2200,12 +2200,12 @@ jet_cli_impact_walk: fn(calls: [SemCall], symbol: String, depth_limit: Int, upst
         // E0225) and the binding `depth` owns its own.
         depth: depths[cursor].copy()
         cursor += 1
-        if depth >= depth_limit -> next
+        if depth >= depth_limit -> skip
         loop call in calls {
             matches: if upstream -> call.callee == current else -> call.caller == current
-            if !matches -> next
+            if !matches -> skip
             key: "{call.caller}\n{call.callee}"
-            if seen.contains(key) -> next
+            if seen.contains(key) -> skip
             seen.push(key)
             out.push(JetCLIImpactEdge{depth: depth + 1, caller: call.caller, callee: call.callee, module_path: call.module_path, span: call.span})
             frontier.push(if upstream -> call.caller else -> call.callee)

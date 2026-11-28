@@ -82,22 +82,22 @@ sema_comptime_dependencies_from_references: fn(graph: SemaRegistrationGraph, ref
     // above its symbol id's 32 bits.
     ^staged: [Int:Bool]{}
     loop value in values {
-        if value.kind != SemaComptimeItemKind.Constant -> next
-        if wanted_modules.get(value.module_identity.id) == None -> next
-        id: symbol_find(graph.symbols, value.key) ?? next
-        if wanted.get(id.id) == None -> next
+        if value.kind != SemaComptimeItemKind.Constant -> skip
+        if wanted_modules.get(value.module_identity.id) == None -> skip
+        id: symbol_find(graph.symbols, value.key) ?? skip
+        if wanted.get(id.id) == None -> skip
         staged[(Int{value.module_identity.id} << 32) | Int{id.id}] = true
     }
     ^seen: [U32:Bool]{}
     loop reference in references {
-        if reference.symbol.kind != SymbolKind.Constant -> next
-        if seen.get(reference.symbol.id.id) != None -> next
+        if reference.symbol.kind != SymbolKind.Constant -> skip
+        if seen.get(reference.symbol.id.id) != None -> skip
         if staged.get((Int{reference.symbol.module_identity.id} << 32) | Int{reference.symbol.id.id}) != None {
-            next
+            skip
         }
         key: symbol_table_key(graph.symbols, reference.symbol.id)
         if sema_comptime_constant_has_ast_value(graph, reference.symbol.module_identity, key) {
-            next
+            skip
         }
         seen[reference.symbol.id.id] = true
         dependencies.push(key)
@@ -170,11 +170,11 @@ sema_comptime_reachable_function_keys: fn(graph: SemaRegistrationGraph, call_fac
     ^keys: [String]{}
     ^seen: [U32:Bool]{}
     loop fact in call_facts {
-        callee: fact.callee ?? next
-        if symbol_is_local(callee) || seen.get(callee.id) != None -> next
+        callee: fact.callee ?? skip
+        if symbol_is_local(callee) || seen.get(callee.id) != None -> skip
         seen[callee.id] = true
         key: symbol_table_key(graph.symbols, callee)
-        if sema_comptime_find_function_source_by_key(graph, key) == None -> next
+        if sema_comptime_find_function_source_by_key(graph, key) == None -> skip
         keys.push(key)
     }
     keys
@@ -203,8 +203,8 @@ sema_comptime_drop_close_keys: fn(graph: SemaRegistrationGraph, type_delta: [Int
     ^walked: [U32:Bool]{}
     has_delta: type_delta.len() > 0
     loop id in dropped {
-        tid: checked_expr_type_id(tree.expr_types, id) ?? next
-        if walked.has_key(tid.id) -> next
+        tid: checked_expr_type_id(tree.expr_types, id) ?? skip
+        if walked.has_key(tid.id) -> skip
         walked[tid.id] = true
         ty: if has_delta -> delta_type_syntax(graph.interner, type_delta[0], tid) else -> type_syntax(graph.interner, tid)
         sema_comptime_close_methods_add(graph, ty, module_identity, ^seen, ^keys)
@@ -252,9 +252,9 @@ sema_comptime_close_methods_add: fn(graph: SemaRegistrationGraph, ty: Type, modu
             seen[nominal_id.id] = true
             loop reference in sema_registration_impl_rows_named(graph, graph.modules[row.module_index].nominals[row.row].symbol.name) {
                 implementation: graph.modules[reference.module_index].impls[reference.row]
-                if !sema_comptime_impl_matches_trait(implementation, "Close") -> next
+                if !sema_comptime_impl_matches_trait(implementation, "Close") -> skip
                 if sema_type_graph_impl_target_nominal(graph, implementation) != Val(nominal_id) {
-                    next
+                    skip
                 }
                 loop method in implementation.methods {
                     if method.symbol.name == "close" {
@@ -266,9 +266,9 @@ sema_comptime_close_methods_add: fn(graph: SemaRegistrationGraph, ty: Type, modu
             // methods the nominal registers.
             if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
                 loop block in sema_registration_item_trait_blocks(item) {
-                    if block.trait_name != "Close" -> next
+                    if block.trait_name != "Close" -> skip
                     loop method in graph.modules[row.module_index].nominals[row.row].methods {
-                        if method.symbol.name != "close" -> next
+                        if method.symbol.name != "close" -> skip
                         loop written in block.methods {
                             if written.span == method.declaration.span {
                                 sema_comptime_close_key_add(graph, ^keys, symbol_table_key(graph.symbols, method.symbol.id))
@@ -352,16 +352,16 @@ sema_comptime_codec_methods_add: fn(graph: SemaRegistrationGraph, ty: Type, modu
                 implementation: graph.modules[reference.module_index].impls[reference.row]
                 want_decode: decode && sema_comptime_impl_matches_trait(implementation, "Decode")
                 want_encode: encode && sema_comptime_impl_matches_trait(implementation, "Encode")
-                if !want_decode && !want_encode -> next
+                if !want_decode && !want_encode -> skip
                 if sema_type_graph_impl_target_nominal(graph, implementation) != Val(nominal_id) {
-                    next
+                    skip
                 }
                 pending: sema_codec_impl_pending(implementation)
                 loop method in implementation.methods {
                     want_method: (want_encode && method.symbol.name == "encode") || (want_decode && (method.symbol.name == "decode" || method.symbol.name == "__read"))
-                    if !want_method -> next
+                    if !want_method -> skip
                     if pending && sema_codec_pending_body(graph, reference.module_index, reference.row, method.symbol.name) == None {
-                        next
+                        skip
                     }
                     found.push({module_identity: graph.modules[reference.module_index].module_identity, key: symbol_table_key(graph.symbols, method.symbol.id)})
                 }
@@ -375,9 +375,9 @@ sema_comptime_codec_methods_add: fn(graph: SemaRegistrationGraph, ty: Type, modu
                         encode && block.trait_name == "Encode" -> "encode"
                         else -> ""
                     }
-                    if method_name == "" -> next
+                    if method_name == "" -> skip
                     loop method in graph.modules[row.module_index].nominals[row.row].methods {
-                        if method.symbol.name != method_name -> next
+                        if method.symbol.name != method_name -> skip
                         loop written in block.methods {
                             if written.span == method.declaration.span {
                                 found.push({module_identity: graph.modules[row.module_index].module_identity, key: symbol_table_key(graph.symbols, method.symbol.id)})
@@ -489,9 +489,9 @@ sema_comptime_render_nominal: fn(graph: SemaRegistrationGraph, memo: ^SemaCompti
     loop reference in sema_registration_impl_rows_named(graph, nominal.symbol.name) {
         implementation: graph.modules[reference.module_index].impls[reference.row]
         method_name: if implementation.trait_name == .Val(written) -> if implementation.trait_symbol == .Val(trait_symbol) -> sema_comptime_render_method_name(written, trait_symbol.name) else -> sema_comptime_render_method_name(written, "") else -> if implementation.trait_symbol == .Val(trait_symbol) -> sema_comptime_render_method_name("", trait_symbol.name) else -> ""
-        if method_name == "" -> next
+        if method_name == "" -> skip
         if sema_type_graph_impl_target_nominal(graph, implementation) != Val(nominal.symbol.id) {
-            next
+            skip
         }
         loop method in implementation.methods {
             if method.symbol.name == method_name && !sema_comptime_derived_compare(method_name, method.declaration.compiler_generated) {
@@ -506,10 +506,10 @@ sema_comptime_render_nominal: fn(graph: SemaRegistrationGraph, memo: ^SemaCompti
         loop block in sema_registration_item_trait_blocks(item) {
             method_name: sema_comptime_render_method_name(block.trait_name, block.trait_name)
             if method_name == "" || sema_comptime_derived_compare(method_name, block.compiler_generated) {
-                next
+                skip
             }
             loop method in nominal.methods {
-                if method.symbol.name != method_name -> next
+                if method.symbol.name != method_name -> skip
                 loop written in block.methods {
                     if written.span == method.declaration.span {
                         found.push({module_identity: graph.modules[row.module_index].module_identity, key: symbol_table_key(graph.symbols, method.symbol.id)})
@@ -566,9 +566,9 @@ sema_comptime_close_methods: fn(graph: SemaRegistrationGraph, ty: Type, module_i
     nominal: graph.modules[row.module_index].nominals[row.row]
     loop reference in sema_registration_impl_rows_named(graph, nominal.symbol.name) {
         implementation: graph.modules[reference.module_index].impls[reference.row]
-        if !sema_comptime_impl_matches_trait(implementation, "Close") -> next
+        if !sema_comptime_impl_matches_trait(implementation, "Close") -> skip
         if sema_type_graph_impl_target_nominal(graph, implementation) != Val(nominal.symbol.id) {
-            next
+            skip
         }
         loop method in implementation.methods {
             if method.symbol.name == "close" {
@@ -580,9 +580,9 @@ sema_comptime_close_methods: fn(graph: SemaRegistrationGraph, ty: Type, module_i
     // nominal registers.
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.trait_name != "Close" -> next
+            if block.trait_name != "Close" -> skip
             loop method in nominal.methods {
-                if method.symbol.name != "close" -> next
+                if method.symbol.name != "close" -> skip
                 loop written in block.methods {
                     if written.span == method.declaration.span {
                         found.push({module_identity: graph.modules[row.module_index].module_identity, key: symbol_table_key(graph.symbols, method.symbol.id)})
@@ -612,7 +612,7 @@ sema_comptime_bound_methods: fn(graph: SemaRegistrationGraph, tree: BodyTree, mo
     loop statement in tree.stmts {
         if statement == .ContextBlock(guards, _, _) {
             loop guard in guards {
-                if guard.effect_trait == "" -> next
+                if guard.effect_trait == "" -> skip
                 if guard.concrete_type == .Val(concrete) {
                     bound_head: guard.field.split("<").to_list()[0]
                     sema_comptime_trait_methods_add(graph, concrete, bound_head, module_identity, ^found)
@@ -682,7 +682,7 @@ sema_comptime_trait_methods_add: fn(graph: SemaRegistrationGraph, ty: Type, boun
         if declared.source == .SourceAST(item) {
             loop block in sema_registration_item_trait_blocks(item) {
                 written: block.trait_name.split(".").to_list()
-                if written[written.len() - 1] != trait_name -> next
+                if written[written.len() - 1] != trait_name -> skip
                 loop method in declared.methods {
                     loop body_method in block.methods {
                         if body_method.span == method.declaration.span {
@@ -695,9 +695,9 @@ sema_comptime_trait_methods_add: fn(graph: SemaRegistrationGraph, ty: Type, boun
     }
     loop reference in sema_registration_impl_rows_named(graph, target) {
         implementation: graph.modules[reference.module_index].impls[reference.row]
-        if !sema_comptime_impl_matches_trait(implementation, trait_name) -> next
+        if !sema_comptime_impl_matches_trait(implementation, trait_name) -> skip
         implemented: if nominal == .Val(id) -> sema_type_graph_impl_target_nominal(graph, implementation) == Val((id)) else -> implementation.target_type == owner
-        if !implemented -> next
+        if !implemented -> skip
         loop method in implementation.methods {
             found.push({module_identity: graph.modules[reference.module_index].module_identity, key: symbol_table_key(graph.symbols, method.symbol.id)})
         }
@@ -789,11 +789,11 @@ sema_comptime_call_facts_impurity_from: fn(graph: SemaRegistrationGraph, call_fa
                     return Val("{reaches} reaches the outside world ({entry.name})")
                 }
             }
-            next
+            skip
         }
         callee: fact.callee ?? return Val("it calls a function value, which doesn't run while building")
         if sema_registration_callable_row_of(graph, callee) == None && sema_comptime_trait_method_callee(graph, callee) {
-            next
+            skip
         }
         callable: sema_registration_callable_row_of(graph, callee) ?? return Val("it calls {name}, which has no body here")
         if callable == .Foreign(_, _) -> return Val("it calls foreign code ({name})")
@@ -805,7 +805,7 @@ sema_comptime_call_facts_impurity_from: fn(graph: SemaRegistrationGraph, call_fa
 sema_comptime_trait_method_callee: fn(graph: SemaRegistrationGraph, callee: SymbolID) -> Bool Never! {
     loop module_index_value in 0..<graph.modules.len() {
         loop nominal_index in 0..<graph.modules[module_index_value].nominals.len() {
-            if graph.modules[module_index_value].nominals[nominal_index].kind != .Trait -> next
+            if graph.modules[module_index_value].nominals[nominal_index].kind != .Trait -> skip
             loop method_index in 0..<graph.modules[module_index_value].nominals[nominal_index].trait_methods.len() {
                 if graph.modules[module_index_value].nominals[nominal_index].trait_methods[method_index].symbol.id == callee {
                     return true
@@ -1156,7 +1156,7 @@ sema_comptime_add_module_item_sources: fn(sources: ^SemaComptimeSourceList, grap
         }
         .Impl(definition) -> {
             loop implementation in source_module.impls {
-                if implementation.declaration.type_name != definition.type_name -> next
+                if implementation.declaration.type_name != definition.type_name -> skip
                 loop method in implementation.methods {
                     sema_comptime_add_function_sources(^sources, graph, source_module, method.declaration, symbol_table_key(graph.symbols, method.symbol.id))
                 }
@@ -1189,13 +1189,13 @@ sema_comptime_struct_bakes_defaults: fn(derives: [NamedSpan]) -> Bool Never! {
 sema_comptime_collect_module_sources: fn(graph: SemaRegistrationGraph, source_module: SemaRegistrationModule) -> [SemaComptimeItemSource] {
     ^sources: SemaComptimeSourceList{items: [SemaComptimeItemSource]{}}
     loop constant in source_module.constants {
-        if sema_span_overlaps_any(constant.declaration.span, source_module.load_error_spans) -> next
-        if sema_output_metadata_binding(constant.declaration) -> next
-        if constant.declaration.ct != None -> next
+        if sema_span_overlaps_any(constant.declaration.span, source_module.load_error_spans) -> skip
+        if sema_output_metadata_binding(constant.declaration) -> skip
+        if constant.declaration.ct != None -> skip
         // Registration reports a `#Persist` binding whose value is not a
         // literal (E0622); it is never evaluated.
         module_value: sema_checked_module_value_computed(constant.declaration)
-        if !module_value && !sema_checked_module_value_evaluates(constant.declaration) -> next
+        if !module_value && !sema_checked_module_value_evaluates(constant.declaration) -> skip
         expression: constant.declaration.value
         // A bare decimal literal binding is a Float constant, not the
         // expression default Decimal.
@@ -1230,7 +1230,7 @@ sema_comptime_collect_module_sources: fn(graph: SemaRegistrationGraph, source_mo
 // (parser_check_step_limit).
 sema_comptime_step_limit: fn(markers: [Marker]) -> Int? Never! {
     loop marker in markers {
-        if !sema_marker_is_hook(marker, MarkerHook.StepLimit) || marker.args.len() != 1 -> next
+        if !sema_marker_is_hook(marker, MarkerHook.StepLimit) || marker.args.len() != 1 -> skip
         if marker.args[0] == .Expr(written) && written == .Int(value, _, _, _, _) && value > 0 {
             return Val(value)
         }
@@ -1340,10 +1340,10 @@ sema_collect_comptime_declarations: fn(graph: ^^SemaRegistrationGraph, package_p
         loop checked_module_index in 0..<modules.len() {
             checked_module: modules[checked_module_index]
             loop request in checked_module.comptime_requests {
-                evaluation: request.dsl ?? next
+                evaluation: request.dsl ?? skip
                 source: sema_comptime_dsl_source(evaluation)
                 if !sema_comptime_key_set_add(^source_keys, source.module_identity, source.key) {
-                    next
+                    skip
                 }
                 sources.push(source)
             }
@@ -1682,7 +1682,7 @@ sema_comptime_declare_prepared_locals: fn(source: SemaComptimeItemSource, module
         id: sema_symbol_id_of(program, ^context, key)
         symbol: Symbol{id: id, kind: SymbolKind.Local, name: local.name, module_identity: module_identity, owner: Val(owner.copy()), span: local.span, ty: Val(local.ty), visibility: 0}
         if !sema_scope_declare_local(^table, symbol, key, false, AccessConvention.Read, None, false) {
-            next
+            skip
         }
         last: table.bindings.len() - 1
         sema_scope_note_binding_edit(^table, last)
@@ -1964,15 +1964,15 @@ sema_effect_module_input: fn(graph: SemaRegistrationGraph, source_index: Int, mo
 sema_effect_owned_trait_hooks: fn(graph: SemaRegistrationGraph, source: SemaRegistrationModule) -> [U32:String] Never! {
     ^hooks: [U32:String]{}
     loop implementation in source.impls {
-        trait_name: implementation.trait_name ?? next
-        if implementation.trait_symbol != None || !owned_trait_bounds_pure(trait_name) -> next
+        trait_name: implementation.trait_name ?? skip
+        if implementation.trait_symbol != None || !owned_trait_bounds_pure(trait_name) -> skip
         loop function in implementation.methods -> hooks[function.symbol.id.id] = trait_name.copy()
     }
     loop nominal in source.nominals {
         if nominal.source == .SourceAST(item) {
             loop block in sema_registration_item_trait_blocks(item) {
                 if !owned_trait_bounds_pure(block.trait_name) || sema_type_graph_trait_symbol(graph, source.module_identity, block.trait_name) != None {
-                    next
+                    skip
                 }
                 loop method in nominal.methods {
                     loop written in block.methods {
@@ -2030,7 +2030,7 @@ sema_runtime_ceiling_import_modules: fn(declaration: ImportDecl) -> [String] Nev
 sema_runtime_ceiling_import_alias: fn(declaration: ImportDecl, module_name: String) -> String Never! {
     if declaration.kind == .Unqualified(module_alias, _, items, _, _) {
         loop item in items {
-            if "{module_alias}.{item.original}" != module_name -> next
+            if "{module_alias}.{item.original}" != module_name -> skip
             if item.alias == .Val(alias) -> return alias.copy()
             return item.original.copy()
         }

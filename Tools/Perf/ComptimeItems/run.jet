@@ -136,7 +136,7 @@ parse_args: fn(argv: [String]) -> Options Refusal! {
         if arg == "--top" {
             top = COUNT.match_full(argv.get(index + 1) ?? "")?.group_int(0) ?? return Err(Refusal{message: "--top takes a decimal count"})
             index += 2
-            next
+            skip
         }
         if {
             arg == "--json" -> as_json = true
@@ -162,7 +162,7 @@ closed_spans: fn(events: [Event]) -[Exec, IO]> [Span] {
     ^open: [[Open]]{}
     ^spans: [Span]{}
     loop event in events {
-        if !["B", "E"].contains(event.ph) -> next
+        if !["B", "E"].contains(event.ph) -> skip
         lane: lanes.index_of(event.tid) ?? {
             lanes.push(event.tid.copy())
             open.push([Open]{})
@@ -171,11 +171,11 @@ closed_spans: fn(events: [Event]) -[Exec, IO]> [Span] {
         kind: if event.cat == .Val(cat) -> Val(cat) else -> event.name
         if event.ph == "B" {
             open[lane].push(Open{kind: kind, label: event.name, args: event.args, ts: event.ts})
-            next
+            skip
         }
         ^at: open[lane].len() - 1
         loop at >= 0 && open[lane][at].kind != kind -> at -= 1
-        if at < 0 -> next
+        if at < 0 -> skip
         begin: open[lane][at].copy()  // copy: the span outlives the dropped stack
         open[lane] = open[lane].slice(0, at)
         spans.push(
@@ -212,7 +212,7 @@ summarize: fn(spans: [Span]) -> Summary {
     ^by_item: [Row]{}
     ^item_at: [String:Int]{}
     loop span in spans {
-        if !span.kind.starts_with("comptime.") -> next
+        if !span.kind.starts_with("comptime.") -> skip
         k: kind_at.get(span.kind) ?? {
             kind_at[span.kind] = kinds.len()
             kinds.push(Kind{kind: span.kind.copy()})
@@ -221,8 +221,8 @@ summarize: fn(spans: [Span]) -> Summary {
         kinds[k].count += 1
         kinds[k].wall += span.wall
         kinds[k].cpu += span.cpu
-        step: STEPS.index_of(span.kind.removeprefix("comptime.")) ?? next
-        item: span.args?.item ?? next
+        step: STEPS.index_of(span.kind.removeprefix("comptime.")) ?? skip
+        item: span.args?.item ?? skip
         file: span.args?.file ?? ""
         names: if STEPS[step] == "build" -> item.split(", ").to_list() else -> [String]{item}
         share: Float.from_int(names.len())

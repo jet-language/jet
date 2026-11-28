@@ -903,7 +903,7 @@ sema_expr_operator_nominal_candidates: fn(graph: SemaRegistrationGraph, nominal:
     if graph.impl_traits_indexed {
         if sema_registration_impl_trait_name_slot(graph, trait_name) == .Val(found) {
             loop impl_row in graph.impl_trait_name_buckets[found] {
-                if impl_row.module_index != module_index -> next
+                if impl_row.module_index != module_index -> skip
                 sema_expr_operator_nominal_impl_candidates(graph, graph.modules[module_index].impls[impl_row.row], nominal, module_index, owner_inference.substitutions, owner_type, self_rhs, receiver_owner, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
             }
         }
@@ -976,14 +976,14 @@ sema_expr_operator_block_methods: fn(graph: SemaRegistrationGraph, nominal: Sema
     }
     trait_symbol: sema_type_graph_trait_symbol(graph, graph.modules[module_index].module_identity, trait_name)
     loop source_index in 0..<block.methods.len() {
-        if block.methods[source_index].name != method -> next
+        if block.methods[source_index].name != method -> skip
         ^registered: -1
         loop index in 0..<nominal.methods.len() {
             if nominal.methods[index].declaration.span == block.methods[source_index].span {
                 registered = index
             }
         }
-        if registered < 0 -> next
+        if registered < 0 -> skip
         sema_expr_operator_function_candidate(graph, nominal.methods[registered], module_index, owner_module, nominal.generic_params, Val(substitutions), owner_type, receiver_owner, trait_symbol, trait_name, method, block_rhs, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
     }
 }
@@ -2665,7 +2665,7 @@ sema_expr_exact_integer_literal: fn(value: Int, raw: String?) -> Int Never! {
     loop i < bytes.len() {
         code: Int{bytes[i]}
         i += 1
-        if code == 95 -> next
+        if code == 95 -> skip
         digit: if {
             code >= 48 && code <= 57 -> code - 48
             code >= 97 && code <= 122 -> code - 87
@@ -3020,7 +3020,7 @@ sema_expr_selector_int_parameters: fn(graph: SemaRegistrationGraph, trait_id: Sy
     ^ints: [Bool]{}
     row: sema_call_trait_row_for_symbol(graph, trait_id) ?? return ints
     loop trait_method in graph.modules[row.module_index].nominals[row.row].trait_methods {
-        if trait_method.declaration.name != method -> next
+        if trait_method.declaration.name != method -> skip
         loop parameter in trait_method.parameters {
             if parameter.name != "self" -> ints.push(parameter.ty == Type.Int)
         }
@@ -3035,7 +3035,7 @@ sema_expr_selector_signature: fn(graph: SemaRegistrationGraph, trait_id: SymbolI
     ^written: [String]{"self"}
     row: sema_call_trait_row_for_symbol(graph, trait_id) ?? return "self"
     loop trait_method in graph.modules[row.module_index].nominals[row.row].trait_methods {
-        if trait_method.declaration.name != method -> next
+        if trait_method.declaration.name != method -> skip
         loop parameter in trait_method.parameters {
             if parameter.name != "self" {
                 written.push("{parameter.name}: {type_name(parameter.ty)}")
@@ -3135,8 +3135,8 @@ sema_expr_call_callee: fn(program: SemaProgramTables, value: TExpr) -> SymbolID?
         .InlineBlock(body) -> {
             if body.len() == 0 -> return None
             loop index in 0..<body.len() - 1 {
-                if body[index] == .Let(local, _, _, _, _, _) && local.generated -> next
-                if body[index] == .Contract(_) -> next
+                if body[index] == .Let(local, _, _, _, _, _) && local.generated -> skip
+                if body[index] == .Contract(_) -> skip
                 return None
             }
             if body[body.len() - 1] == .ExprStmt(tail, _) {
@@ -3524,19 +3524,19 @@ sema_expr_registration_method_candidates: fn(graph: SemaRegistrationGraph, calle
         loop owner_index in owner_modules {
             loop implementation_index in 0..<graph.modules[owner_index].impls.len() {
                 if graph.modules[owner_index].impls[implementation_index].target_type_name != receiver_name {
-                    next
+                    skip
                 }
                 loop function_index in 0..<graph.modules[owner_index].impls[implementation_index].methods.len() {
                     // A static method (no `self`) is named through the type, never a value.
                     if graph.modules[owner_index].impls[implementation_index].methods[function_index].symbol.name != method || graph.modules[owner_index].impls[implementation_index].methods[function_index].parameters.len() == 0 || graph.modules[owner_index].impls[implementation_index].methods[function_index].parameters[0].name != "self" {
-                        next
+                        skip
                     }
                     method_ref: TMethodRef{symbol: graph.modules[owner_index].impls[implementation_index].methods[function_index].symbol.id, name: graph.modules[owner_index].impls[implementation_index].methods[function_index].symbol.name, mangled: true, trait_owner: None, operator_identity: None}
                     // The impl's signature names types as its owning module
                     // sees them.
                     generics: loop param_index in 0..<graph.modules[owner_index].impls[implementation_index].methods[function_index].generic_params.len() -> TGenericParam{name: graph.modules[owner_index].impls[implementation_index].methods[function_index].generic_params[param_index].name, bounds: [SymbolID]{}}
                     owner_signature: sema_type_resolve_declared_with_generics(graph, graph.modules[owner_index].impls[implementation_index].methods[function_index].signature, graph.modules[owner_index].module_identity, generics)
-                    ^candidate: sema_call_method_candidate_from_registration(owner_signature, graph.modules[owner_index].impls[implementation_index].methods[function_index].generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(lookup_type), graph.modules[owner_index].impls[implementation_index].methods[function_index].parameters[0].convention, 1, method_ref, type_args, span, ^diagnostics) ?? next
+                    ^candidate: sema_call_method_candidate_from_registration(owner_signature, graph.modules[owner_index].impls[implementation_index].methods[function_index].generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(lookup_type), graph.modules[owner_index].impls[implementation_index].methods[function_index].parameters[0].convention, 1, method_ref, type_args, span, ^diagnostics) ?? skip
                     candidate.receiver_footprint = graph.modules[owner_index].impls[implementation_index].methods[function_index].receiver_footprint
                     candidates.push(candidate)
                 }
@@ -3559,7 +3559,7 @@ sema_expr_registration_method_candidates: fn(graph: SemaRegistrationGraph, calle
         owner_index: nominal_row.module_index
         nominal: graph.modules[owner_index].nominals[nominal_row.row]
         if scoped_row == .Val(scoped) && graph.modules[scoped.module_index].nominals[scoped.row].kind != SemaRegistrationNominalKind.TypeAlias && (scoped.module_index != owner_index || scoped.row != nominal_row.row) {
-            next
+            skip
         }
         found_owner = true
         ^inference_ty: nominal.ty
@@ -3569,8 +3569,8 @@ sema_expr_registration_method_candidates: fn(graph: SemaRegistrationGraph, calle
         // A same-named nominal that cannot own the receiver is skipped, not
         // reported (see sema_expr_operator_nominal_candidates).
         ^probe_diagnostics: [Diagnostic]{}
-        owner_inference: sema_infer_registered_nominal(nominal, inference_ty, program.registration_graph, caller_module, caller_package, environment.generic_params, lookup_type, owner_type_args, None, span, ^probe_diagnostics) ?? next
-        if !owner_inference.complete || !owner_inference.compatible -> next
+        owner_inference: sema_infer_registered_nominal(nominal, inference_ty, program.registration_graph, caller_module, caller_package, environment.generic_params, lookup_type, owner_type_args, None, span, ^probe_diagnostics) ?? skip
+        if !owner_inference.complete || !owner_inference.compatible -> skip
         // A canonical receiver meets its owner by identity: the candidate's
         // receiver is the declaration's type as its own module names it, so a
         // bare leaf the caller cannot see (`core.crypto`'s `Digest256`) still
@@ -3584,7 +3584,7 @@ sema_expr_registration_method_candidates: fn(graph: SemaRegistrationGraph, calle
         written_before: candidates.len()
         loop function in nominal.methods {
             if function.symbol.name != method || function.parameters.len() == 0 || function.parameters[0].name != "self" {
-                next
+                skip
             }
             // Resolve the declared signature in the owner's module, with the
             // owner's and the method's type parameters kept, before the
@@ -3601,7 +3601,7 @@ sema_expr_registration_method_candidates: fn(graph: SemaRegistrationGraph, calle
             method_signature: sema_inference_substitute_type_bindings(owner_signature, owner_inference.substitutions)
             method_ref: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
             method_type_args: sema_expr_restated_type_args(function.generic_params, owner_inference.substitutions, type_args)
-            ^candidate: sema_call_method_candidate_from_registration(method_signature, function.generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(owner_type), function.parameters[0].convention, 1, method_ref, method_type_args, span, ^diagnostics) ?? next
+            ^candidate: sema_call_method_candidate_from_registration(method_signature, function.generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(owner_type), function.parameters[0].convention, 1, method_ref, method_type_args, span, ^diagnostics) ?? skip
             candidate.receiver_footprint = function.receiver_footprint
             if function.impl_conditions.len() > 0 {
                 sema_expr_impl_conditions_check(graph, function, owner_inference.substitutions, environment.generic_params, span, ^diagnostics)
@@ -3651,10 +3651,10 @@ sema_expr_impl_conditions_check: fn(graph: SemaRegistrationGraph, function: Sema
                 break
             }
         }
-        if found < 0 -> next
+        if found < 0 -> skip
         loop bound in condition.bounds {
-            met: sema_type_bound_satisfied_with_generics(graph, substitutions[found].ty, bound, function.symbol.module_identity, generic_params) ?? next
-            if met -> next
+            met: sema_type_bound_satisfied_with_generics(graph, substitutions[found].ty, bound, function.symbol.module_identity, generic_params) ?? skip
+            if met -> skip
             shown: type_name(substitutions[found].ty)
             row: sema_diagnostic_row("E0905")
             ^fix: "implement `{bound}` for `{shown}`, or call `{function.symbol.name}` on a value whose `{condition.name}` is `{bound}`"
@@ -3685,19 +3685,19 @@ sema_expr_builtin_impl_method_candidates: fn(graph: SemaRegistrationGraph, recei
         if candidates.len() > 0 -> break
         loop impl_row in sema_registration_impl_rows_named(graph, key) {
             implementation: graph.modules[impl_row.module_index].impls[impl_row.row]
-            if !module_is_none(implementation.target_module_identity) -> next
+            if !module_is_none(implementation.target_module_identity) -> skip
             ^head_bindings: [SemaInferenceBinding]{}
             if type_structural_head_names(implementation.target_type) != None {
-                head_bindings = sema_type_structural_head_bindings(implementation.target_type, receiver) ?? next
+                head_bindings = sema_type_structural_head_bindings(implementation.target_type, receiver) ?? skip
             }
-            trait_symbol: implementation.trait_symbol ?? next
-            trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? next
+            trait_symbol: implementation.trait_symbol ?? skip
+            trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
             if !sema_call_trait_visible(graph, graph.modules[trait_row.module_index].nominals[trait_row.row], caller_module, caller_package) {
-                next
+                skip
             }
             loop function in implementation.methods {
                 if function.symbol.name != method || function.parameters.len() == 0 || function.parameters[0].name != "self" {
-                    next
+                    skip
                 }
                 ^generics: loop binding in head_bindings -> TGenericParam{name: binding.name, bounds: [SymbolID]{}}
                 loop param in function.generic_params {
@@ -3706,7 +3706,7 @@ sema_expr_builtin_impl_method_candidates: fn(graph: SemaRegistrationGraph, recei
                 owner_signature: sema_type_resolve_declared_with_generics(graph, function.signature, graph.modules[impl_row.module_index].module_identity, generics)
                 method_signature: sema_inference_substitute_type_bindings(owner_signature, head_bindings)
                 method_ref: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
-                ^candidate: sema_call_method_candidate_from_registration(method_signature, function.generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(receiver), function.parameters[0].convention, 1, method_ref, type_args, span, ^diagnostics) ?? next
+                ^candidate: sema_call_method_candidate_from_registration(method_signature, function.generic_params, program.registration_graph, caller_module, caller_package, environment.generic_params, Val(receiver), function.parameters[0].convention, 1, method_ref, type_args, span, ^diagnostics) ?? skip
                 candidate.receiver_footprint = function.receiver_footprint
                 candidates.push(candidate)
             }
@@ -3730,9 +3730,9 @@ sema_expr_receiver_nominal_identity: fn(check: SemaBodyCheck, receiver_type: Typ
     ^found: String?{None}
     loop row in sema_registration_nominal_rows_named(graph, sema_expr_operator_row_name(base_name)) {
         nominal: graph.modules[row.module_index].nominals[row.row]
-        if nominal.kind == SemaRegistrationNominalKind.TypeAlias -> next
+        if nominal.kind == SemaRegistrationNominalKind.TypeAlias -> skip
         identity: "{module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
-        if base_name.contains(".") && base_name != identity -> next
+        if base_name.contains(".") && base_name != identity -> skip
         if found != None -> return base_name
         found = Val(identity)
     }
@@ -3754,7 +3754,7 @@ sema_expr_declares_nominal_method: fn(check: SemaBodyCheck, receiver_type: Type,
         loop owner_index in owner_modules {
             loop implementation_index in 0..<graph.modules[owner_index].impls.len() {
                 if graph.modules[owner_index].impls[implementation_index].target_type_name != base_name {
-                    next
+                    skip
                 }
                 loop function_index in 0..<graph.modules[owner_index].impls[implementation_index].methods.len() {
                     if graph.modules[owner_index].impls[implementation_index].methods[function_index].symbol.name == method && (!needs_receiver || sema_expr_function_takes_self(graph.modules[owner_index].impls[implementation_index].methods[function_index])) {
@@ -3810,7 +3810,7 @@ sema_expr_declares_own_method: fn(check: SemaBodyCheck, receiver_type: Type, met
         loop owner_index in owner_modules {
             loop implementation in graph.modules[owner_index].impls {
                 if implementation.target_type_name != base_name || sema_derive_is_codec_trait(implementation.trait_name ?? "") {
-                    next
+                    skip
                 }
                 loop function in implementation.methods {
                     if function.symbol.name == method && function.parameters.len() > 0 {
@@ -3823,7 +3823,7 @@ sema_expr_declares_own_method: fn(check: SemaBodyCheck, receiver_type: Type, met
     caller: sema_type_module_row(graph, check.environment.module_identity)
     owner: sema_type_resolve_nominal_row_at(graph, sema_expr_unwrap_tag(receiver_type), caller) ?? return false
     loop function in graph.modules[owner.module_index].nominals[owner.row].methods {
-        if function.declaration.compiler_generated && function.generic_params.len() > 0 -> next
+        if function.declaration.compiler_generated && function.generic_params.len() > 0 -> skip
         if function.symbol.name == method && function.parameters.len() > 0 -> return true
     }
     false
@@ -3963,9 +3963,9 @@ sema_expr_check_mismatched_type_arg_call: fn(call: Call, check: ^SemaBodyCheck) 
     signature: sema_call_direct_type_arg_mismatch_signature(call.name, call.type_args, check) ?? return
     params: sema_call_params_from_type(signature) ?? return
     loop (index, argument) in call.args {
-        value: sema_check_expression(argument.expr, None, ^check) ?? next
-        if index >= params.len() -> next
-        required: params[index].ty ?? next
+        value: sema_check_expression(argument.expr, None, ^check) ?? skip
+        if index >= params.len() -> skip
+        required: params[index].ty ?? skip
         if sema_call_type_assignable(required, value.ty, check) == (Val(false)) {
             check.diagnostics.push(sema_error("E0112", expr_span(argument.expr), "`{call.name}` wants {sema_type_show(required)} for argument {index + 1}, but this is {sema_type_show(value.ty)}", "every argument must match its parameter's type", sema_type_fix_hint(required, value.ty)))
         }
@@ -4763,7 +4763,7 @@ sema_expr_function_field: fn(receiver: Type, name: String, method_name: String, 
         loop declaration_index in 0..<check.environment.declarations.len() {
             if check.environment.declarations[declaration_index].item == {
                 .Struct(value) -> {
-                    if value.name != definition.name -> next
+                    if value.name != definition.name -> skip
                     loop method in value.methods {
                         if method.name == method_name -> return false
                     }
@@ -4774,7 +4774,7 @@ sema_expr_function_field: fn(receiver: Type, name: String, method_name: String, 
                     }
                 }
                 .Impl(value) -> {
-                    if value.type_name != definition.name -> next
+                    if value.type_name != definition.name -> skip
                     loop method in value.methods {
                         if method.name == method_name -> return false
                     }
@@ -4792,12 +4792,12 @@ sema_expr_function_field: fn(receiver: Type, name: String, method_name: String, 
         }
         loop implementation_row in sema_registration_impl_rows_named(graph, nominal.symbol.name) {
             implementation: graph.modules[implementation_row.module_index].impls[implementation_row.row]
-            if implementation.target_identity_key != nominal.identity_key -> next
+            if implementation.target_identity_key != nominal.identity_key -> skip
             loop method in implementation.methods {
                 if method.symbol.name == method_name -> return false
             }
-            trait_symbol: implementation.trait_symbol ?? next
-            trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? next
+            trait_symbol: implementation.trait_symbol ?? skip
+            trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
             trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
             loop method in trait_nominal.trait_methods {
                 if method.declaration.name == method_name && (implementation.delegation_field != None || method.declaration.default_body != None) {
@@ -4807,7 +4807,7 @@ sema_expr_function_field: fn(receiver: Type, name: String, method_name: String, 
         }
         if nominal.source == .SourceAST(item) {
             loop block in sema_registration_item_trait_blocks(item) {
-                trait_row: sema_checked_trait_nominal_row(graph, graph.modules[row.module_index].module_identity, block.trait_name) ?? next
+                trait_row: sema_checked_trait_nominal_row(graph, graph.modules[row.module_index].module_identity, block.trait_name) ?? skip
                 trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
                 loop method in trait_nominal.trait_methods {
                     if method.declaration.name == method_name && (block.delegation_field != None || method.declaration.default_body != None) {
@@ -5056,7 +5056,7 @@ sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: Str
             ^discarded: [CallArg]{}
             loop argument in args {
                 if argument.label == .Val(label) {
-                    if label.name == "at" && argument.expr == .Ident(_, _, _) -> next
+                    if label.name == "at" && argument.expr == .Ident(_, _, _) -> skip
                 }
                 discarded.push(argument.copy())  // copy: `args` is the caller's read parameter
             }
@@ -5339,7 +5339,7 @@ sema_site_root_name: fn(name: String) -> Bool Never! {
 sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     diagnostics_before: check.diagnostics.len()
     if sema_scope_has_loop_label(check.scopes, name) {
-        check.diagnostics.push(sema_error("E0988", span, "loop label `{name}` is not a runtime value", "a loop label names a control-flow destination, so it cannot be read, passed, or stored", "use `break({name})` or `next({name})` to control the loop"))
+        check.diagnostics.push(sema_error("E0988", span, "loop label `{name}` is not a runtime value", "a loop label names a control-flow destination, so it cannot be read, passed, or stored", "use `break({name})` or `skip({name})` to control the loop"))
         return None
     }
     if name == "err" && check.context.fallback_err_denial == .Val(code) {
@@ -5525,7 +5525,7 @@ sema_expr_check_string: fn(parts: [StrPart], span: Span, expected: Type?, check:
                     // to check, so each unknown name in it is reported.
                     failed = true
                     index += 1 + taken
-                    next
+                    skip
                 }
                 checked: checked_value
                 // Formatting a value that holds an observable Clock reads ambient
@@ -5538,7 +5538,7 @@ sema_expr_check_string: fn(parts: [StrPart], span: Span, expected: Type?, check:
                     emitted: if triple && indent_state.indent != "" -> sema_expr_indent_selected_parts(selected, indent_state.indent, span, index, ^check.context) else -> selected
                     loop part in emitted -> tree_parts.push(part)
                     index += 1 + taken
-                    next
+                    skip
                 }
                 if !sema_expression_interpolation_display(checked, ^check) -> return None
                 shown_span: checked.span
@@ -6229,8 +6229,8 @@ sema_expr_lint_inline_autodiff: fn(callee: Expr, check: ^SemaBodyCheck) {
             return
         }
         loop (index, argument) in args {
-            if index == 0 -> next
-            if argument.label == .Val(label) && label.name == "wrt" -> next
+            if index == 0 -> skip
+            if argument.label == .Val(label) && label.name == "wrt" -> skip
             return
         }
         alias: sema_shared_access_without_parens_name(owner) ?? return
@@ -7433,7 +7433,7 @@ sema_expr_copy_fork_over_share: fn(made: ^^String, subject: Expr, step: Stmt, sp
 sema_expr_copy_fork_nominal: fn(subject: Expr, nominal: SemaRegistrationNominal, depth: Int, span: Span) -> Expr Never! {
     if nominal.kind == SemaRegistrationNominalKind.Struct {
         fields: loop field in nominal.fields -> {
-            if field.computed -> next
+            if field.computed -> skip
             read: Expr.Field{base: subject.copy(), member: field.symbol.name.copy(), span: span, id: AST_NODE_GENERATED}
             ExprField{name: field.symbol.name.copy(), name_span: span, value: sema_expr_copy_fork_part(read, span)}
         }
@@ -7770,7 +7770,7 @@ sema_expr_has_literal_hook: fn(check: SemaBodyCheck, ty: Type, capability: Strin
     key: graph.modules[row.module_index].nominals[row.row].identity_key
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {
-            if graph.modules[module_index].impls[impl_index].target_identity_key != key -> next
+            if graph.modules[module_index].impls[impl_index].target_identity_key != key -> skip
             if (graph.modules[module_index].impls[impl_index].declaration.trait_name ?? "") == capability {
                 return true
             }
@@ -8766,7 +8766,7 @@ sema_expr_mark_text_reads: fn(tables: ASTTables, text: Expr, scopes: SemaScopeTa
 
 sema_expr_mark_named_reads: fn(names: [String], scopes: SemaScopeTable, state: ^SemaOwnershipState) {
     loop name in names {
-        index: sema_scope_resolve_index(scopes, name) ?? next
+        index: sema_scope_resolve_index(scopes, name) ?? skip
         state.used_ids[scopes.bindings[index].symbol.id.id] = true
     }
 }

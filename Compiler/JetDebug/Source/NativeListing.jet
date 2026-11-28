@@ -84,7 +84,7 @@ native_disassemble: fn(session: ^NativeSession, operand: String, file: String, l
     ^text: ""
     if line == -1 {
         loop (index, function) in session.image.lines.functions {
-            if function.name != spec || native_listing_replaced(session, function.low) -> next
+            if function.name != spec || native_listing_replaced(session, function.low) -> skip
             text = "{text}{if text == "" -> "" else -> "\n"}{native_listing_block(session, symbols, index, function.low, function.high, function.name, ask, file, lines)}"
         }
         loop place in native_inlined_named(session.image, spec) {
@@ -97,7 +97,7 @@ native_disassemble: fn(session: ^NativeSession, operand: String, file: String, l
         if text != "" -> return Ok(text)
         loop symbol in symbols {
             if symbol.name != spec || symbol.size <= 0 || x64_jetline_find(session.image.lines, symbol.address) >= 0 {
-                next
+                skip
             }
             text = "{text}{if text == "" -> "" else -> "\n"}{native_listing_block(session, symbols, -1, symbol.address, symbol.address + symbol.size, symbol.name, ask, file, lines)}"
         }
@@ -106,7 +106,7 @@ native_disassemble: fn(session: ^NativeSession, operand: String, file: String, l
         // function's lines.
         loop symbol in native_listing_named(^session, spec) {
             index: x64_jetline_find(session.image.lines, symbol.address)
-            if index < 0 || session.image.lines.functions[index].low != symbol.address -> next
+            if index < 0 || session.image.lines.functions[index].low != symbol.address -> skip
             high: if symbol.size > 0 -> symbol.address + symbol.size else -> session.image.lines.functions[index].high
             text = "{text}{if text == "" -> "" else -> "\n"}{native_listing_block(session, symbols, index, symbol.address, high, spec, ask, file, lines)}"
         }
@@ -121,9 +121,9 @@ native_disassemble: fn(session: ^NativeSession, operand: String, file: String, l
     ask.last = last
     loop index in native_line_functions(session.image, in_file) {
         function: session.image.lines.functions[index]
-        if native_listing_replaced(session, function.low) -> next
+        if native_listing_replaced(session, function.low) -> skip
         block: native_listing_block(session, symbols, index, function.low, function.high, function.name, ask, file, lines)
-        if block == "" -> next
+        if block == "" -> skip
         text = "{text}{if text == "" -> "" else -> "\n"}{block}"
     }
     if text == "" -> return Ok("No code on {shown}\n")
@@ -148,7 +148,7 @@ native_listing_block: fn(session: NativeSession, symbols: [X64ListingSymbol], fu
     ^marks: [Int:String]{}
     loop breakpoint in session.breakpoints {
         loop at in breakpoint.addresses {
-            if at < low || at >= high -> next
+            if at < low || at >= high -> skip
             marks[at] = if marks.get(at) == .Val(had) -> "{had},b{breakpoint.number}" else -> "b{breakpoint.number}"
         }
     }
@@ -158,10 +158,10 @@ native_listing_block: fn(session: NativeSession, symbols: [X64ListingSymbol], fu
     ^widest: 0
     ^kept: 0
     loop row in rows {
-        if ask.first > 0 && (row.line < ask.first || row.line > ask.last) -> next
+        if ask.first > 0 && (row.line < ask.first || row.line > ask.last) -> skip
         kept += 1
         if row.bytes.len() > widest -> widest = row.bytes.len()
-        if row.line <= 0 -> next
+        if row.line <= 0 -> skip
         if least == 0 || row.line < least -> least = row.line
         if row.line > most -> most = row.line
     }
@@ -208,7 +208,7 @@ native_listing_block: fn(session: NativeSession, symbols: [X64ListingSymbol], fu
     ^line: 0
     ^run: -1
     loop row in rows {
-        if ask.first > 0 && (row.line < ask.first || row.line > ask.last) -> next
+        if ask.first > 0 && (row.line < ask.first || row.line > ask.last) -> skip
         if row.line > 0 && row.line != line {
             line = row.line
             source: if own -> native_source_line(lines, line) else -> native_source_line(other, line)
@@ -289,7 +289,7 @@ native_listing_table: fn(session: ^NativeSession, symbols: ^[X64ListingSymbol], 
     facts: facts_cell.guard_read()
     loop (name, slot) in facts.value.symbols.slots {
         loop symbol in facts.value.symbols.named[slot] {
-            if symbol.size <= 0 || starts.get(symbol.address) != None -> next
+            if symbol.size <= 0 || starts.get(symbol.address) != None -> skip
             symbols.push(X64ListingSymbol{address: symbol.address, size: symbol.size, name: "{name}"})
         }
     }
@@ -394,7 +394,7 @@ native_listing_invalid: fn(address: Int) -> NativeListedRow Never! {
 native_listing_spans: fn(session: NativeSession, symbols: [X64ListingSymbol]) -> [NativeListingSpan] Never! {
     ^found: [NativeListingSpan]{}
     loop symbol in symbols {
-        if symbol.size <= 0 -> next
+        if symbol.size <= 0 -> skip
         index: x64_jetline_find(session.image.lines, symbol.address)
         function: if index >= 0 && session.image.lines.functions[index].low == symbol.address -> index else -> -1
         found.push(NativeListingSpan{low: symbol.address, high: symbol.address + symbol.size, name: "{symbol.name}", function: function})
@@ -417,7 +417,7 @@ native_listing_spans: fn(session: NativeSession, symbols: [X64ListingSymbol]) ->
     loop span in found.move() {
         if spans.len() > 0 {
             end: spans[spans.len() - 1].high
-            if span.low < end -> next
+            if span.low < end -> skip
             if span.low > end && span.low - end <= NATIVE_LISTING_GAP {
                 spans.push(NativeListingSpan{low: end, high: span.low, name: "", function: -1})
             }
@@ -453,11 +453,11 @@ native_listing_places: fn(image: NativeImage, lookup: Int, site: Int) -> String 
     function: native_function_at(image, lookup) ?? return ""
     ^places: [String]{}
     loop variable in function.variables {
-        if variable.site != site || variable.list < 0 -> next
-        range: native_variable_covering(image, variable, lookup) ?? next
+        if variable.site != site || variable.list < 0 -> skip
+        range: native_variable_covering(image, variable, lookup) ?? skip
         expression: loop k in range.from..<range.to -> image.loclists[k]
-        place: native_place_arg(expression) ?? next
-        if place.register < 0 || place.register >= NATIVE_PLACE_REGS.len() -> next
+        place: native_place_arg(expression) ?? skip
+        if place.register < 0 || place.register >= NATIVE_PLACE_REGS.len() -> skip
         register: X64_REGISTER_NAMES[NATIVE_PLACE_REGS[place.register]]
         offset: if {
             place.offset < 0 -> "-{x64_hex(-place.offset)}"

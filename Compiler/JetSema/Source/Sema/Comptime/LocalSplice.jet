@@ -203,7 +203,7 @@ sema_local_splice_same_demand: fn(before: SemaLocalSpliceDemand, after: SemaLoca
 sema_local_splice_same_codecs: fn(before: SemaCodecDemand, after: SemaCodecDemand) -> Bool Never! {
     ^count: 0
     loop (slot, present) in before.present {
-        if !present -> next
+        if !present -> skip
         count += 1
         found: name_pair_find_slot(after.names, before.names.texts[slot >> 32], before.names.texts[slot & 0xffffffff]) ?? return false
         if !(after.present.get(found) ?? false) -> return false
@@ -390,7 +390,7 @@ sema_local_splice_texts_without: fn(texts: ^^[String], taken: [String]) -> [Stri
         if at < taken.len() && taken[at] < text -> return None
         if at < taken.len() && taken[at] == text {
             at += 1
-            next
+            skip
         }
         rest.push(text)
     }
@@ -480,7 +480,7 @@ sema_local_splice_unlanded: fn(sources: ^[SemaComptimeBodySource], landed: SemaC
 sema_local_splice_same_unlanded: fn(sources: [SemaComptimeBodySource], kept: [SemaComptimeBodySource], landed: SemaComptimeKeySet) -> Bool Never! {
     ^at: 0
     loop source in sources {
-        if sema_comptime_key_set_has(landed, source.module_identity, source.key) -> next
+        if sema_comptime_key_set_has(landed, source.module_identity, source.key) -> skip
         if at >= kept.len() || source != kept[at] -> return false
         at += 1
     }
@@ -701,7 +701,7 @@ sema_local_splice_hold_bodies: fn(interner: Interner, finalized: [FnBody], sites
         if new.functions[index].key != rows.functions[index].key -> return Val("bodies")
         if name_find(sites.owners, rows.functions[index].key) == None {
             if rows.functions[index] != new.functions[index] -> return Val("bodies")
-            next
+            skip
         }
         slot: sema_comptime_key_row(slots, rows.functions[index].key) ?? -1
         if slot < 0 -> return Val("bodies")
@@ -729,10 +729,10 @@ sema_local_splice_computed: fn(landed: SemaComptimeKeySet, values: [SemaComptime
 // span is strictly inside the site's.
 sema_local_splice_inner_call: fn(rows: SemaModuleBodyRows, sites: SemaComptimeKeySet) -> Bool Never! {
     loop source in rows.comptime_body_sources {
-        if !sema_comptime_key_set_has(sites, source.module_identity, source.key) -> next
+        if !sema_comptime_key_set_has(sites, source.module_identity, source.key) -> skip
         loop fact in rows.call_facts {
-            if fact.caller_key != source.function_key -> next
-            if fact.span.start < source.span.start || fact.span.end > source.span.end -> next
+            if fact.caller_key != source.function_key -> skip
+            if fact.span.start < source.span.start || fact.span.end > source.span.end -> skip
             if fact.span.start != source.span.start || fact.span.end != source.span.end {
                 return true
             }
@@ -797,7 +797,7 @@ sema_local_splice_named_core: fn(graph: SemaRegistrationGraph, rows: [SemaModule
     loop keys.len() > 0 {
         key: keys.pop() ?? break
         template: sema_core_demand_template_key(key)
-        if name_find(called, template) != None -> next
+        if name_find(called, template) != None -> skip
         if sema_core_demand_row(graph.core_demand, key) != None -> ^_: name_intern(^named, key)
         if sema_core_demand_row(graph.core_demand, template) != None {
             ^_: name_intern(^named, template)
@@ -916,7 +916,7 @@ sema_local_values_blocked: fn(diagnostics: [Diagnostic]) -> Bool Never! {
     mark: sema_failure_obligation_mark()
     union_mark: sema_failure_union_pending_mark()
     loop diagnostic in diagnostics {
-        if diagnostic.severity != DIAGNOSTIC_ERROR -> next
+        if diagnostic.severity != DIAGNOSTIC_ERROR -> skip
         detail: diagnostic.detail ?? ""
         if !detail.starts_with(mark) && !detail.starts_with(union_mark) -> return true
     }
@@ -997,7 +997,7 @@ sema_local_splice_owners: fn(
     ^found: SemaComptimeKeySet{}
     loop module_index in 0..<modules.len() {
         loop source in modules[module_index].comptime_body_sources {
-            if !sema_comptime_key_set_has(landed, source.module_identity, source.key) -> next
+            if !sema_comptime_key_set_has(landed, source.module_identity, source.key) -> skip
             if source.function_key == "" -> return sema_local_splice_none(graph)
             ^_: sema_comptime_key_set_add(^found, source.module_identity, source.key)
             ^_: name_intern(^owners, source.function_key)
@@ -1033,16 +1033,16 @@ sema_local_splice_owners: fn(
     earlier_rows: sema_comptime_checked_function_rows(earlier_functions)
     loop result in comptime_functions {
         if sema_comptime_function_row(earlier_rows, result.module_identity, result.function_key) != None || name_find(owners, result.function_key) != None {
-            next
+            skip
         }
-        named_rows: identity_rows.get(result.module_identity.id) ?? next
+        named_rows: identity_rows.get(result.module_identity.id) ?? skip
         loop module_index in named_rows {
             if !slots_built[module_index] {
                 module_slots[module_index] = sema_local_splice_slots(modules[module_index].functions)
                 slots_built[module_index] = true
             }
             slot: sema_comptime_key_row(module_slots[module_index], result.function_key) ?? -1
-            if slot < 0 || modules[module_index].functions[slot].stand_in -> next
+            if slot < 0 || modules[module_index].functions[slot].stand_in -> skip
             ^_: name_intern(^owners, result.function_key)
             owner_module[module_index] = true
         }
@@ -1132,7 +1132,7 @@ sema_local_splice_owners: fn(
             ^function: checked.pop() ?? break
             if name_find(sites.owners, function.key) == None {
                 aside.functions.push(function.move())
-                next
+                skip
             }
             slot: sema_comptime_key_row(slots, function.key) ?? -1
             if slot < 0 -> panic("a spliced local value lost its owner function")
@@ -1147,7 +1147,7 @@ sema_local_splice_owners: fn(
             if entry.owner.move() == .Val(owner) {
                 aside.functions.push(entry.finalized.move())
                 kept.push(owner)
-                next
+                skip
             }
             kept.push(entry.finalized.move())
         }

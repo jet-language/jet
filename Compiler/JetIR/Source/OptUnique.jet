@@ -57,7 +57,7 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
     }
     loop at in 0..<f.op.len() {
         dst: f.dst[at]
-        if dst < f.param_count || dst >= count || facts.defs[dst] != 1 -> next
+        if dst < f.param_count || dst >= count || facts.defs[dst] != 1 -> skip
         op: f.op[at]
         if op == .StackAddress -> root[dst] = dst else if (op == .Move || (op == .Offset && f.b[at] >= 0)) && f.a[at] >= 0 && root[f.a[at]] >= 0 {
             root[dst] = root[f.a[at]]
@@ -105,7 +105,7 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
     ^rows: [String]{}
     loop at in 0..<f.op.len() {
         header: ir_opt_unique_header(f, keys, root, disp, at)
-        if header < 0 -> next
+        if header < 0 -> skip
         slot: f.args[f.b[at]]
         // Where the header's address is first there: its own write, or for
         // an Offset's, that Offset's base.
@@ -130,7 +130,7 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
             row: if place >= 0 -> "unique {f.name} {list}: made unique before the Loop" else -> "unique {f.name} {list}: declined ({why})"
             if !rows.contains(row) -> rows.push(row)
         }
-        if place < 0 -> next
+        if place < 0 -> skip
         target[at] = place
         if offset && def > place {
             lift[at] = def
@@ -149,19 +149,19 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
             // Offset making its address.
             ^done: [Int]{}
             loop k in 0..<f.op.len() {
-                if target[k] != at -> next
+                if target[k] != at -> skip
                 made: lift[k]
                 if made >= 0 && !put.contains(made) {
                     put.push(made)
                     ir_opt_code_put(^code, f.op[made], f.dst[made], f.a[made], f.b[made], f.c[made], f.code_line[made])
                 }
                 header: ir_opt_unique_header(f, keys, root, disp, k)
-                if done.contains(header) -> next
+                if done.contains(header) -> skip
                 done.push(header)
                 ir_opt_code_put(^code, f.op[k], f.dst[k], f.a[k], f.b[k], f.c[k], f.code_line[k])
             }
         }
-        if target[at] >= 0 || lifted[at] -> next
+        if target[at] >= 0 || lifted[at] -> skip
         ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
     }
     f.op = code.op.move()
@@ -210,12 +210,12 @@ ir_opt_header_ready: fn(f: IRFunction, facts: OptFacts, root: [Int], disp: [Int]
     loop at in 0..<opener {
         op: f.op[at]
         if (op != .Store && op != .CopyBytes) || f.a[at] < 0 || f.a[at] >= count || root[f.a[at]] != base {
-            next
+            skip
         }
         start: disp[f.a[at]]
         stores: op == .Store && start + f.b[at] == low + 16
         copies: op == .CopyBytes && start <= low && start + f.c[at] >= low + 24
-        if !stores && !copies -> next
+        if !stores && !copies -> skip
         if ir_opt_encloses(facts, facts.region[at], facts.region[opener]) -> return true
     }
     false
@@ -241,20 +241,20 @@ ir_opt_reshares: fn(m: IRModule, f: IRFunction, facts: OptFacts, keys: [String],
         exit: ir_opt_dead_end(f, at)
         if exit > at {
             at = exit
-            next
+            skip
         }
         op: f.op[at]
         ir_x64_reads_into(f, at, ^reads)
         loop slot in reads {
-            if slot < 0 || slot >= count -> next
+            if slot < 0 || slot >= count -> skip
             if root[slot] == base {
                 if !ir_opt_header_kept(m, f, facts, keys, root, disp, header, at, slot) {
                     return "the Loop hands on the list by its {ir_op_name(op)}"
                 }
-                next
+                skip
             }
             if buffer.contains(slot) {
-                if ir_opt_buffer_reader(m, f, at) -> next
+                if ir_opt_buffer_reader(m, f, at) -> skip
                 if op == .CallRuntime {
                     return "the Loop hands the buffer to a runtime route that may keep it"
                 }
@@ -530,7 +530,7 @@ ir_opt_unique_scan: fn(part: ^IROptUniquePart, keys: [String], view: IROptUnique
 ir_opt_unique_entries: fn(m: IRModule, keys: [String], part: ^IROptUniquePart, view: IROptUniqueView) Never! {
     loop row in 0..<part.functions.len() {
         id: part.start + row
-        if view.addressed[id] || !view.unique[id] -> next
+        if view.addressed[id] || !view.unique[id] -> skip
         part.hoisted += ir_opt_hoist_unique(m, ^part.functions[row], keys, ^part.notes)
         first: part.callees.len()
         ir_opt_entry_uniques(m, part.functions[row], keys, id, ^part.callees, ^part.params, ^part.sites, ^part.helpers)
@@ -549,12 +549,12 @@ ir_opt_unique_judge: fn(part: ^IROptUniquePart, view: IROptUniqueView) Never! {
         ^found: false
         loop at in 0..<g.op.len() {
             callee: g.a[at]
-            if g.op[at] != .Call || callee < 0 || callee >= total -> next
+            if g.op[at] != .Call || callee < 0 || callee >= total -> skip
             loop k in view.by_callee[callee] {
                 found = true
                 if g.c[at] != view.arity[k] {
                     part.bad.push(k)
-                    next
+                    skip
                 }
                 arg: g.args[g.b[at] + view.params[k]]
                 if arg < 0 || g.slot_type[arg] != view.types[k] -> part.bad.push(k)
@@ -570,7 +570,7 @@ ir_opt_unique_put: fn(part: ^IROptUniquePart, view: IROptUniqueView) Never! {
     loop row in 0..<part.functions.len() {
         ^killed: false
         loop k in view.by_callee[part.start + row] {
-            if !view.ok[k] -> next
+            if !view.ok[k] -> skip
             ir_opt_kill(^part.functions[row], view.sites[k])
             killed = true
         }
@@ -640,7 +640,7 @@ ir_opt_entry_uniques: fn(m: IRModule, f: IRFunction, keys: [String], id: Int, ca
     loop at < f.op.len() {
         if f.op[at] == .Block {
             at += 1
-            next
+            skip
         }
         param: ir_opt_unique_param(f, keys, at)
         if param >= 0 {
@@ -652,7 +652,7 @@ ir_opt_entry_uniques: fn(m: IRModule, f: IRFunction, keys: [String], id: Int, ca
                 helpers.push(f.a[at])
             }
             at += 1
-            next
+            skip
         }
         if !ir_opt_removable(m, f, at) || (f.dst[at] >= 0 && f.dst[at] < f.param_count) -> break
         at += 1
@@ -674,7 +674,7 @@ ir_opt_put_uniques: fn(f: ^IRFunction, by_callee: [[Int]], params: [Int], helper
     ^found: false
     loop at in 0..<f.op.len() {
         callee: f.a[at]
-        if f.op[at] != .Call || callee < 0 || callee >= count -> next
+        if f.op[at] != .Call || callee < 0 || callee >= count -> skip
         loop k in by_callee[callee] {
             if ok[k] -> found = true
         }
@@ -686,7 +686,7 @@ ir_opt_put_uniques: fn(f: ^IRFunction, by_callee: [[Int]], params: [Int], helper
         callee: f.a[at]
         if f.op[at] == .Call && callee >= 0 && callee < count {
             loop k in by_callee[callee] {
-                if !ok[k] -> next
+                if !ok[k] -> skip
                 arg: f.args[f.b[at] + params[k]]
                 start: ir_args(^f, [Int]{arg})
                 ir_opt_code_put(^code, IROp.Call, -1, helpers[k], start, 1, f.code_line[at])
@@ -760,7 +760,7 @@ ir_opt_unique_field_test: fn(spoil: Int) -> String Never! {
     // The Offset, then the call, go before the Loop; the Loop's data load
     // reads the Offset's address there.
     loop at in 0..<f.op.len() {
-        if f.op[at] != .Loop -> next
+        if f.op[at] != .Loop -> skip
         assert(f.op[at - 2] == .Offset && f.dst[at - 2] == field && f.op[at - 1] == .Call && f.args[f.b[at - 1]] == field)
         loop k in (at + 1)..<f.a[at] {
             assert(f.op[k] != .Offset && !(f.op[k] == .Call && f.a[k] == 1))

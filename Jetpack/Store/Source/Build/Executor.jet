@@ -104,7 +104,7 @@ build_action_failure_report: fn(action: String, exit_code: Int, stderr: String) 
 build_action_failure_stderr: fn(report: DiagnosticBuildError) -> String? Never! {
     details: report.details ?? return None
     loop field in details.fields {
-        if field.name != "stderr" -> next
+        if field.name != "stderr" -> skip
         tree: json.parse(field.value) ?? return None
         return pkg_json_text(tree)
     }
@@ -121,7 +121,7 @@ build_action_failure_stderr: fn(report: DiagnosticBuildError) -> String? Never! 
 build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, artifact_store: BuildArtifactStoreHandle?, grants: [BuildEffect]) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildExecutionResult BuildExecutionError! {
     selected_actions: plan.selected_action_ids() ?? return Err(BuildExecutionError.InvalidGraph(err))
     loop action in plan.actions {
-        if !selected_actions.contains(action.id) -> next
+        if !selected_actions.contains(action.id) -> skip
         loop cap in action.caps {
             if !grants.contains(cap) {
                 return Err(BuildExecutionError.MissingGrant{action: action.name, capability: cap})
@@ -413,19 +413,19 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
             started += 1
         }
         loop at in 0..<children.len() {
-            if !watches[at].live -> next
+            if !watches[at].live -> skip
             run: watches[at].run
             if children[at].exited() ?? true {
                 watches[at].live = false
                 running -= 1
                 finished[run] = Val(build_wait_action(runs[run], children[at], watches[at], cores))
                 pause = 1
-                next
+                skip
             }
             now: clock.elapsed().ns
-            if watches[at].stopped || watches[at].limit_ns <= 0 || now < watches[at].due_ns -> next
+            if watches[at].stopped || watches[at].limit_ns <= 0 || now < watches[at].due_ns -> skip
             watches[at].due_ns = now + BUILD_CPU_SAMPLE_NS
-            used: sys.tree_cpu_time(children[at].id()) ?? next
+            used: sys.tree_cpu_time(children[at].id()) ?? skip
             watches[at].used_ns = used.ns
             if used.ns > watches[at].limit_ns && children[at].kill() == .Ok(_) {
                 watches[at].stopped = true
@@ -705,7 +705,7 @@ build_found_folders: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, pr
     loop folder in action.folders {
         probe: folder.found ?? {
             folders.push(folder.copy())
-            next
+            skip
         }
         name: plan.probes[probe.id].name
         chosen: loop fact in probe_facts {
@@ -812,7 +812,7 @@ build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action:
     }
     move_limit: if bounded -> BUILD_MAX_ACTION_FILE_BYTES else -> BUILD_NO_BYTE_LIMIT
     loop index in 0..<action.outputs.len() {
-        if writes[index] == .Unchanged -> next
+        if writes[index] == .Unchanged -> skip
         declared: action.outputs[index]
         to: build_resolve_under(project_root, declared)?
         build_prepare_output_destination(project_root, to)?
@@ -826,7 +826,7 @@ build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action:
 build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Exec, Time.Wait, Rand]> [BuildProbeFact] BuildExecutionError! {
     ^facts: [BuildProbeFact]{}
     loop probe in plan.probes {
-        if !selected.contains(probe.id) -> next
+        if !selected.contains(probe.id) -> skip
         result: if probe.kind == {
             .FindProgram(program) -> if build_resolve_program_path(plan, probe.toolchain, program) == {
                 .Val(path) -> {success: true, detail: path}
@@ -867,7 +867,7 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
 // only reads the host.
 build_probes_run_sandboxed: fn(plan: HermeticBuildPlan, selected: [Int]) -> Bool Never! {
     loop probe in plan.probes {
-        if !selected.contains(probe.id) -> next
+        if !selected.contains(probe.id) -> skip
         runs: if probe.kind == {
             .FindProgram(_) | .FindFolder(_) -> false
             .PkgConfig(_, _) | .HeaderCheck(_) | .CompileCheck(_, _, _) -> true
@@ -936,8 +936,8 @@ build_path_component_count: fn(path: String) -> Int Never! {
     parts: path.split("/").to_list()
     loop index in 0..<parts.len() {
         part: parts[index]
-        if part == "" -> next
-        if part == "." && !(index == 0 && !path.starts_with("/")) -> next
+        if part == "" -> skip
+        if part == "." && !(index == 0 && !path.starts_with("/")) -> skip
         count += 1
     }
     count
@@ -960,7 +960,7 @@ build_find_program_path: fn(program: String) -[FS, Env]> String? Never! {
     }
     paths: sys.get("PATH") ?? return None
     loop directory in paths.split(":") {
-        if !directory.starts_with("/") -> next
+        if !directory.starts_with("/") -> skip
         candidate: files.join(directory, program)
         if files.is_file(candidate) {
             resolved: files.canonicalize(candidate) ?? return None
@@ -1012,7 +1012,7 @@ build_target_matches_running_host: fn(triple: String) -[Env]> Bool Never! {
 // its source.
 build_canonical_tool_path: fn(toolchain: HermeticBuildToolchain, declared: String) -[FS, Env]> String? Never! {
     loop mount in toolchain.mounts {
-        relative: build_strip_path_prefix(declared, mount.destination) ?? next
+        relative: build_strip_path_prefix(declared, mount.destination) ?? skip
         if relative.contains("..") -> return None
         ^source: mount.source
         loop part in relative -> source = files.join(source, part)
@@ -1026,7 +1026,7 @@ build_canonical_tool_path: fn(toolchain: HermeticBuildToolchain, declared: Strin
 build_path_parts: fn(path: String) -> [String] Never! {
     ^parts: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         parts.push(part)
     }
     parts
@@ -1065,7 +1065,7 @@ build_runtime_toolchain_argument: fn(toolchain: HermeticBuildToolchain, argument
     if build_runtime_mount_path(toolchain, argument) == .Val(path) -> return path
     prefixes: [String]{"--sysroot=", "-isysroot=", "-I", "-L", "-include", "-isystem", "-iquote", "-idirafter", "-imacros"}
     loop prefix in prefixes {
-        if !argument.starts_with(prefix) -> next
+        if !argument.starts_with(prefix) -> skip
         if build_runtime_mount_path(toolchain, argument.removeprefix(prefix)) == .Val(path) {
             return "{prefix}{path}"
         }
@@ -1080,9 +1080,9 @@ build_runtime_mount_path: fn(toolchain: HermeticBuildToolchain, value: String) -
             destination = destination.slice(0, destination.len() - 1)
         }
         if value == destination -> return Val(mount.source)
-        if !value.starts_with(destination) -> next
+        if !value.starts_with(destination) -> skip
         suffix: value.removeprefix(destination)
-        if !suffix.starts_with("/") && !suffix.starts_with("\\") -> next
+        if !suffix.starts_with("/") && !suffix.starts_with("\\") -> skip
         relative: suffix.removeprefix(if suffix.starts_with("/") -> "/" else -> "\\")
         return Val(files.join(mount.source, relative))
     }

@@ -186,7 +186,7 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
     output_names: store_sorted_keys(entry.named_outputs)
     loop name in output_names {
         digest: entry.named_outputs[name]
-        if seen_digests.contains(digest) -> next
+        if seen_digests.contains(digest) -> skip
         seen_digests.push(digest.copy())
         ^source: ""
         loop projection in projections {
@@ -206,11 +206,11 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
             } else {
                 leased_output_roots.push(LeasedOutputRoot{output_root: output.output_root, child_root: snapshot_dir.child_text(""), child_fd: Val(snapshot_dir.child_fd)})
             }
-            next
+            skip
         }
         if sys.name() != "linux" {
             leased_output_roots.push(LeasedOutputRoot{output_root: output.output_root, child_root: LeaseText.plain(output.source), child_fd: None})
-            next
+            skip
         }
         at: store_reuse_binding_index(opened.bindings, output.source) ?? return Err(StoreError.Other("named output `{output.output_root}` has no stable lease handle"))
         // A held directory reaches the child at its descriptor; a symlink
@@ -353,7 +353,7 @@ store_reuse_resolve_projected_path: fn(entry_path: String, projections: [NixStor
         if store_path_starts_with(target, "/nix/store") {
             mapped: store_reuse_project_nix_target(target, projections) ?? return Ok(None)
             current = mapped
-            next
+            skip
         }
         current = if files.is_abs(target) -> target else -> files.join(files.dirname(current), target)
     }
@@ -384,15 +384,15 @@ store_reuse_open_snapshot_executables: fn(snapshot_root: String, bin: String?, p
     loop entry in entries {
         resolved: if store_reuse_resolve_projected_path(entry.path, projections, allow_missing_root: false) == {
             .Val(found) -> found
-            .None -> next
+            .None -> skip
             .Err(error) -> {
                 return Err(error)
             }
         }
-        if !resolved.info.is_file -> next
+        if !resolved.info.is_file -> skip
         file: files.open(resolved.path, links: .Refuse)
         info: file.stat()
-        if !info.is_file -> next
+        if !info.is_file -> skip
         held: if keep_open -> Val(file) else -> None
         out.push(SnapshotFile{relative: entry.name, resolved_path: resolved.path, file: held, id: info.id})
     }

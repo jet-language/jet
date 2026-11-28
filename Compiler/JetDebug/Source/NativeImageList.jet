@@ -135,21 +135,21 @@ native_image_symbols: fn(elf: [U8]) -> [NativeImageSymbol] Never! {
         header: headers + k * size
         if header + size > elf.len() -> break
         if native_number(elf, header + 4, 4, X64DebugEncoding.Unsigned) != NATIVE_IMAGE_SYMTAB {
-            next
+            skip
         }
         table: native_dump_word(elf, header + 24)
         length: native_dump_word(elf, header + 32)
         link: native_number(elf, header + 40, 4, X64DebugEncoding.Unsigned)
-        if table < 0 || length < 0 || table + length > elf.len() || link >= count -> next
+        if table < 0 || length < 0 || table + length > elf.len() || link >= count -> skip
         names: native_dump_word(elf, headers + link * size + 24)
         loop s in 0..<length.div_euclid(24) {
             at: table + s * 24
             kind: native_number(elf, at + 4, 1, X64DebugEncoding.Unsigned) & 15
             if native_number(elf, at + 6, 2, X64DebugEncoding.Unsigned) == 0 || kind == NATIVE_IMAGE_SYMBOL_SECTION || kind == NATIVE_IMAGE_SYMBOL_FILE {
-                next
+                skip
             }
             name: x64_jetline_text(elf, names + native_number(elf, at, 4, X64DebugEncoding.Unsigned))
-            if name == "" -> next
+            if name == "" -> skip
             found.push(NativeImageSymbol{address: native_dump_word(elf, at + 8), size: native_dump_word(elf, at + 16), kind: native_image_symbol_kind(kind), name: name})
         }
     }
@@ -467,11 +467,11 @@ native_image_code_text: fn(session: ^NativeSession, file: String, lines: [String
     ask: NativeListingAsk{pc: -1, first: 0, last: 0, bytes: bytes, places: ""}
     ^text: ""
     loop symbol in symbols {
-        if !native_image_in_runs(runs, symbol.address) -> next
+        if !native_image_in_runs(runs, symbol.address) -> skip
         index: x64_jetline_find(session.image.lines, symbol.address)
         function: if index >= 0 && session.image.lines.functions[index].low == symbol.address -> index else -> -1
         block: native_listing_block(session, symbols, function, symbol.address, symbol.address + symbol.size, symbol.name, ask, file, lines)
-        if block == "" -> next
+        if block == "" -> skip
         text = "{text}{if text == "" -> "" else -> "\n"}{block}"
     }
     if text != "" -> return text

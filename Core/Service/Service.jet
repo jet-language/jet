@@ -1423,10 +1423,10 @@ authority_store_identity: fn(store: String) -> String Never! {
     }
     ^parts: [String]{}
     loop part in absolute.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             if parts.len() > 0 -> _: parts.pop()
-            next
+            skip
         }
         parts.push(part)
     }
@@ -1520,7 +1520,7 @@ authority_file_lock: fn(store: String, suffix: String) -> ServiceFileLock Servic
                 now: service_now()
                 if authority_lock_stale(path, now) {
                     service_remove(path).drop("another waiter may already have removed the stale lock")
-                    next
+                    skip
                 }
                 if now - started >= 30000 {
                     return Err(ServiceError.Unavailable("service authority lock remained held beyond its recovery budget"))
@@ -2092,9 +2092,9 @@ authority_has_uncommitted: fn(endpoint: ServiceEndpoint) -> Bool ServiceError! {
     now: service_now()
     loop entry in entries {
         if entry.tree != endpoint.tree || entry.worker != endpoint.worker || entry.state == DeliveryState.Canceled {
-            next
+            skip
         }
-        if !delivery_routes_to_endpoint(runtime, entry, endpoint) -> next
+        if !delivery_routes_to_endpoint(runtime, entry, endpoint) -> skip
         if !entry.delivered && !entry.dead && entry.retained_until == None && !delivery_entry_expired(entry, now) {
             return Ok(true)
         }
@@ -3239,7 +3239,7 @@ workflow_index_of: fn(workflows: [TreeWorkflowState], run_id: Int, label: String
 workflow_refresh_outcome: fn(workflow: ^TreeWorkflowState) Never! {
     ^keys: 0
     loop step in workflow.steps {
-        definition: workflow_activity_parts(step) ?? next
+        definition: workflow_activity_parts(step) ?? skip
         keys += 1
         if workflow_activity_outcome(workflow.activity_outcomes, definition.key) == None {
             workflow.outcome = None
@@ -3815,7 +3815,7 @@ workflow_activity_parts: fn(step: String) -> WorkflowActivityDefinition? Never! 
 
 workflow_activity_definition: fn(workflow: TreeWorkflowState, key: String) -> WorkflowActivityDefinition? Never! {
     loop step_index in 0..<workflow.steps.len() {
-        ^definition: workflow_activity_parts(workflow.steps[step_index]) ?? next
+        ^definition: workflow_activity_parts(workflow.steps[step_index]) ?? skip
         if definition.key == key {
             definition.index = step_index
             return Val(definition)
@@ -4687,7 +4687,7 @@ authority_route_scan: fn(entry: DeliveryEntry) -> RouteScan Never! {
     registry: service_registry().guard_read()
     ^scan: RouteScan{exact: None, newer_exact: None, candidates: [RouteCandidate]{}, exact_stopped: false, newer_generation: false}
     loop state in registry.value.endpoints {
-        if state.tree != entry.tree || state.worker != entry.worker || state.partitioned -> next
+        if state.tree != entry.tree || state.worker != entry.worker || state.partitioned -> skip
         if state.generation > entry.generation && state.started -> scan.newer_generation = true
         bound: if state.store_generation == state.generation -> state.store else -> None
         candidate: RouteCandidate{authority: state.authority, tree: state.tree, worker: state.worker, generation: state.generation, store: bound}
@@ -4802,18 +4802,18 @@ authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_ids: [
             }
         }
         if entry.authority == "" || entry.tree != endpoint.tree || entry.worker != endpoint.worker || entry.state == DeliveryState.Canceled || entry.dead {
-            next
+            skip
         }
-        if !delivery_routes_to_endpoint(runtime, entry, endpoint) -> next
-        if entry.delivered_to_worker && entry.delivered -> next
+        if !delivery_routes_to_endpoint(runtime, entry, endpoint) -> skip
+        if entry.delivered_to_worker && entry.delivered -> skip
         // A retained receipt is eligible only after an explicit retry queues it.
-        if entry.retained_until != None && !queued -> next
+        if entry.retained_until != None && !queued -> skip
         if delivery_entry_expired(entry, service_now()) || pending_skipped(skip_ids, entry.id) {
-            next
+            skip
         }
         // A receipt already handed to the worker is never retried silently.
-        if entry.delivered_to_worker && !entry.delivered -> next
-        if queued -> next
+        if entry.delivered_to_worker && !entry.delivered -> skip
+        if queued -> skip
         if pending.value.queues[slot].entries.len() >= 100000 {
             return Err(ServiceError.Full("service authority pending delivery queue is full"))
         }
@@ -5038,7 +5038,7 @@ priv runtime_send: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, messag
         entries = authority_entries(runtime, authority_read(runtime)?)?
     }
     loop entry in entries {
-        if entry.key != key || entry.authority == "" -> next
+        if entry.key != key || entry.authority == "" -> skip
         // The authority token is generation-scoped; the logical tree/worker
         // operation still resolves to this receipt. Route or message reuse
         // is rejected before anything is appended or queued.
@@ -5292,7 +5292,7 @@ local_delivery_ids: fn(tree: ServiceTree, endpoint: ServiceEndpoint, store: Stri
     loop record in tree.idempotency {
         recorded: record.endpoint
         if recorded.tree != endpoint.tree || recorded.worker != endpoint.worker || recorded.authority != endpoint.authority {
-            next
+            skip
         }
         ^queued: false
         loop message in messages {
@@ -5900,7 +5900,7 @@ priv feed_one: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, decode
         entry: taken[0]
         message: decode(entry.message) ?? {
             _: authority_dead_letter(ServiceRuntime{store: entry.store, retention_ms: 0}, entry.id)?
-            next
+            skip
         }
         authority_mark_delivered(entry.store, entry.id)?
         if !inbox.send(Job<Q, R>.Message{message: message, reply: None, receipt: Val(entry)}) {
@@ -6981,7 +6981,7 @@ restore_route: fn(tree: ServiceTree, index: Int, running: Bool) ServiceError! {
 restore_handoff_authority: fn(tree: ServiceTree, next_endpoints: [ServiceEndpoint], running: [Bool], pinned: [String]) -> ServiceError? Never! {
     ^first: ServiceError?{None}
     loop index in 0..<tree.workers.len() {
-        if worker_contains(pinned, tree.workers[index].name) -> next
+        if worker_contains(pinned, tree.workers[index].name) -> skip
         authority_update(next_endpoints[index], false, None).drop("the restored old route supersedes the new one")
         if restore_route(tree, index, running[index]) == {
             .Err(error) -> {
@@ -7010,7 +7010,7 @@ priv handoff_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
         .None -> tree.draining.copy()  // copy: as above
     }
     loop name in candidates {
-        index: worker_named(tree, name) ?? next
+        index: worker_named(tree, name) ?? skip
         if !worker_contains(tree.partitioned, name) && worker_depth(tree.workers[index]) == 0 && generation_is_pinned(tree, name, tree.workers[index].endpoint.generation) {
             _: promote_worker_generation(^tree, name)?
         }
@@ -7047,7 +7047,7 @@ priv handoff_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
     }
     ^next_directory: tree.directory.copy()  // copy: the live directory stays intact until every route rotates
     loop entry in 0..<next_directory.len() {
-        if worker_contains(pinned, next_directory[entry].endpoint.worker) -> next
+        if worker_contains(pinned, next_directory[entry].endpoint.worker) -> skip
         next_directory[entry].endpoint.generation = to
         next_directory[entry].proof = directory_sign(tree.authority, tree.name, next_directory[entry].name, next_directory[entry].endpoint)?
     }
@@ -7058,7 +7058,7 @@ priv handoff_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
         }
     }
     loop index in 0..<tree.workers.len() {
-        if worker_contains(pinned, tree.workers[index].name) -> next
+        if worker_contains(pinned, tree.workers[index].name) -> skip
         if handoff_rotate(tree, index, next_endpoints[index], next_running[index]) == {
             .Err(error) -> return Err(rollout_failure(error, restore_handoff_authority(tree, next_endpoints, running, pinned), discard_rollback_store(rollback.store)))
             .Ok(_) -> {}
@@ -7071,7 +7071,7 @@ priv handoff_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
             if worker_contains(tree.partitioned, tree.workers[index].name) {
                 tree.workers[index].running = false
             }
-            next
+            skip
         }
         tree.workers[index].running = next_running[index]
         tree.workers[index].endpoint = next_endpoints[index].copy()  // copy: the list is dropped with this frame

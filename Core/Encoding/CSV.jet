@@ -86,7 +86,7 @@ decode: fn<T: Decode>(text: String) -> [T] [FieldError]! {
         index += 1
         if csv.count() != csv.header.len() {
             errors.push(FieldError{path: "row {index}", reason: ragged_reason(index, csv.count(), csv.header.len())})
-            next
+            skip
         }
         csv.cursor = TYPED_CSV_RECORD
         // `??` hands the decoded row over; a match would copy it out.
@@ -96,7 +96,7 @@ decode: fn<T: Decode>(text: String) -> [T] [FieldError]! {
                 out.path = if out.path == "" -> "row {index}" else if out.path.starts_with("[") -> "row {index}{out.path}" else -> "row {index}.{out.path}"
                 errors.push(out)
             }
-            next
+            skip
         }
         values.push(value)
     }
@@ -238,7 +238,7 @@ priv TypedCSV: struct {
                         if self.at + 1 >= length || self.raw[self.at + 1] != (U8{34}) -> break
                         escaped = true
                         self.at += 2
-                        next
+                        skip
                     }
                     self.at += 1
                     if byte == 10 {
@@ -333,7 +333,7 @@ priv TypedCSV: struct {
             at += 1
             if byte == 46 && fraction < 0 && digits > 0 {
                 fraction = 0
-                next
+                skip
             }
             if byte < 48 || byte > 57 || digits == 15 -> return None
             whole = whole * 10 + (byte - 48)
@@ -709,13 +709,13 @@ parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank: Boo
                     field.push(U8{34})
                     i += 2
                     column += 2
-                    next
+                    skip
                 }
                 quoted = false
                 closed = true
                 i += 1
                 column += 1
-                next
+                skip
             }
             field.push(b)
             i += 1
@@ -723,7 +723,7 @@ parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank: Boo
                 line += 1
                 column = 1
             } else if n < 128 || n >= 192 { column += 1 }
-            next
+            skip
         }
         if n == 13 && (i + 1 >= raw.len() || raw[i + 1] != (U8{10})) {
             // The reader reports a bare CR when the next byte (or EOF) arrives.
@@ -738,7 +738,7 @@ parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank: Boo
                 i += width
                 start = i
                 column += 1
-                next
+                skip
             }
             if n != 10 && n != 13 {
                 return Err(syntax_error(EncodingFormat.CSV, i, line, column, "$[{record}][{fields.len()}]", "only quote, {name}, CRLF, LF, or EOF may follow a closing quote"))
@@ -753,13 +753,13 @@ parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank: Boo
             quoted = true
             i += 1
             column += 1
-            next
+            skip
         } else if n == first && (width == 1 || delimiter_at(raw, i, delimiter)) {
             fields.push(field_text(raw.slice(start, i)))
             i += width
             start = i
             column += 1
-            next
+            skip
         } else if n == 10 || n == 13 { fields.push(field_text(raw.slice(start, i))) } else {
             // The rest of the unquoted field, up to its next quote, delimiter
             // byte or line break.
@@ -771,7 +771,7 @@ parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank: Boo
                 if c < 128 || c >= 192 -> column += 1
                 i += 1
             }
-            next
+            skip
         }
         // LF or CRLF ends the record.
         if kept_record(fields, record, header, skip_blank) {
@@ -1363,7 +1363,7 @@ CSVReader: struct<R: Reader> {
                 self.char0 = b
                 self.char_width = 1
                 self.finish_field() ?? return Err(err)
-                next
+                skip
             }
             if self.field.len() == 0 {
                 start: self.buffered
@@ -1400,7 +1400,7 @@ CSVReader: struct<R: Reader> {
                         }
                         self.column += taken + 1
                         self.parser_column += taken + 1
-                        next
+                        skip
                     }
                 }
             }
@@ -1499,12 +1499,12 @@ CSVReader: struct<R: Reader> {
                 loop self.buffer[pos] != 10 -> pos += 1
                 self.buffered = pos + 1
                 if self.buffered >= self.plain_end -> self.__finish_plain_chunk()
-                next
+                skip
             }
             if self.skip_blank && self.buffer[line_start] == 10 {
                 self.buffered = line_start + 1
                 if self.buffered >= self.plain_end -> self.__finish_plain_chunk()
-                next
+                skip
             }
             ^pos: line_start
             parts: csv_plain_fields(self.buffer, self.plain_chunk, ^pos, delim, self.record_width)
@@ -1592,13 +1592,13 @@ priv csv_plain_fields: fn(buffer: [U8], chunk: String, pos: ^Int, delim: U8, wid
             b: buffer[i]
             if b > delim {
                 i += 1
-                next
+                skip
             }
             if b == delim {
                 parts.push(chunk.slice(start..<i))
                 i += 1
                 start = i
-                next
+                skip
             }
             if b == 10 {
                 parts.push(chunk.slice(start..<i))
@@ -1614,7 +1614,7 @@ priv csv_plain_fields: fn(buffer: [U8], chunk: String, pos: ^Int, delim: U8, wid
             parts.push(chunk.slice(start..<i))
             i += 1
             start = i
-            next
+            skip
         }
         if b == 10 {
             parts.push(chunk.slice(start..<i))

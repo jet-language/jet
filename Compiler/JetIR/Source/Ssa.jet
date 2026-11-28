@@ -189,7 +189,7 @@ ir_ssa_written: fn(s: ^IRSsa, f: IRFunction) Never! {
             s.join_block.push(-1)
             s.join_of[at] = join
             open.push(join)
-            next
+            skip
         }
         if op == .End {
             join: ir_construct_closed(^open)
@@ -197,12 +197,12 @@ ir_ssa_written: fn(s: ^IRSsa, f: IRFunction) Never! {
             loop slot in s.join_slots[join] {
                 if depth[slot] > outer -> depth[slot] = outer
             }
-            next
+            skip
         }
         written: ir_x64_write(f, at)
-        if written < 0 || written >= depth.len() || !exposed[written] -> next
+        if written < 0 || written >= depth.len() || !exposed[written] -> skip
         level: open.len()
-        if depth[written] >= level -> next
+        if depth[written] >= level -> skip
         loop k in depth[written]..<level -> s.join_slots[open[k]].push(written)
         depth[written] = level
     }
@@ -380,12 +380,12 @@ ir_ssa_build: fn(f: IRFunction) -> IRSsa Never! {
                 join: s.join_of[opener]
                 if f.op[opener] == .Loop {
                     if live -> block = ir_ssa_block(^s, [Int]{block})
-                    next
+                    skip
                 }
                 if live -> ir_ssa_edge(^s, join, .Fall, at, block, current)
                 if s.join_edges[join].len() == 0 {
                     live = false
-                    next
+                    skip
                 }
                 ^preds: [Int]{}
                 loop edge in s.join_edges[join] -> preds.push(s.edge_block[edge])
@@ -416,7 +416,7 @@ ir_ssa_build: fn(f: IRFunction) -> IRSsa Never! {
                 live = false
             }
             .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Sqrt | .IntBig | .StreamStore -> {
-                if !live -> next
+                if !live -> skip
                 ir_ssa_reads(^s, f, at, current)
                 written: ir_x64_write(f, at)
                 if written >= 0 {
@@ -440,19 +440,19 @@ ir_ssa_prune: fn(s: ^IRSsa) Never! {
         changed = false
         loop phi in 0..<s.phi_val.len() {
             value: s.phi_val[phi]
-            if s.repl[value] != value -> next
+            if s.repl[value] != value -> skip
             ^same: -1
             ^trivial: true
             loop k in 0..<s.join_edges[s.phi_join[phi]].len() {
                 arg: ir_ssa_find(s, ir_ssa_phi_arg(s, phi, k))
-                if arg == value || arg == same -> next
+                if arg == value || arg == same -> skip
                 if same >= 0 {
                     trivial = false
                     break
                 }
                 same = arg
             }
-            if !trivial -> next
+            if !trivial -> skip
             slot: s.val_slot[value]
             s.repl[value] = if same >= 0 -> same else -> ir_ssa_undef(^s, slot)
             changed = true
@@ -485,10 +485,10 @@ ir_ssa_dominators: fn(s: ^IRSsa) Never! {
     loop block in 1..<count {
         ^dom: -1
         loop pred in s.preds[block] {
-            if pred >= block || s.idom[pred] < 0 -> next
+            if pred >= block || s.idom[pred] < 0 -> skip
             if dom < 0 {
                 dom = pred
-                next
+                skip
             }
             ^x: pred
             ^y: dom
@@ -520,7 +520,7 @@ ir_ssa_dominators: fn(s: ^IRSsa) Never! {
             clock += 1
             work.push(child)
             next_child.push(0)
-            next
+            skip
         }
         s.post[node] = clock
         clock += 1
@@ -553,7 +553,7 @@ ir_ssa_live: fn(s: IRSsa, f: IRFunction) -> [Bool] Never! {
     loop _ in 0..<s.val_slot.len() -> live.push(false)
     ^work: [Int]{}
     loop at in 0..<f.op.len() {
-        if s.block[at] < 0 -> next
+        if s.block[at] < 0 -> skip
         ir_ssa_mark(s, ^live, ^work, s.use_a[at])
         ir_ssa_mark(s, ^live, ^work, s.use_b[at])
         ir_ssa_mark(s, ^live, ^work, s.use_c[at])
@@ -593,7 +593,7 @@ ir_ssa_verify: fn(f: IRFunction, s: IRSsa) -> [String] Never! {
     ^errors: [String]{}
     loop at in 0..<f.op.len() {
         block: s.block[at]
-        if block < 0 -> next
+        if block < 0 -> skip
         op: f.op[at]
         ir_ssa_check(f, s, ^errors, s.use_a[at], f.a[at], block, at)
         ir_ssa_check(f, s, ^errors, s.use_b[at], f.b[at], block, at)
@@ -609,11 +609,11 @@ ir_ssa_verify: fn(f: IRFunction, s: IRSsa) -> [String] Never! {
     }
     loop phi in 0..<s.phi_val.len() {
         value: s.phi_val[phi]
-        if s.repl[value] != value -> next
+        if s.repl[value] != value -> skip
         join: s.phi_join[phi]
         if s.join_block[join] < 0 || s.preds[s.join_block[join]].len() != s.join_edges[join].len() {
             errors.push("{f.key}: phi {value} has {s.join_edges[join].len()} edges for its block's predecessors")
-            next
+            skip
         }
         loop k in 0..<s.join_edges[join].len() {
             edge: s.join_edges[join][k]

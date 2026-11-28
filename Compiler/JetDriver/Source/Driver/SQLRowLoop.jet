@@ -88,12 +88,12 @@ jet_driver_sql_row_loop_function_hits: fn(pos: Int, function: FnBody, symbols: S
         if node.kind == .Call(_, _, args) && args.len() == 2 {
             pieces: body_node(tree, args[0].value)
             if pieces.kind == .CtLit(value) && value == .List(values) {
-                type_id: checked_expr_type_id(tree.expr_types, node_id) ?? next
-                if !jet_driver_is_sql_type(type_syntax(interner, type_id)) -> next
+                type_id: checked_expr_type_id(tree.expr_types, node_id) ?? skip
+                if !jet_driver_is_sql_type(type_syntax(interner, type_id)) -> skip
                 text: jet_driver_sql_pieces_text(values)
-                if text == "" -> next
-                if jet_driver_sql_row_loop_inside(purge_spans, node.span) -> next
-                if jet_driver_sql_has_purge_comment(text) -> next
+                if text == "" -> skip
+                if jet_driver_sql_row_loop_inside(purge_spans, node.span) -> skip
+                if jet_driver_sql_has_purge_comment(text) -> skip
                 verb: jet_driver_sql_missing_where_verb(text)
                 if verb != "" {
                     hits.push(JetDriverSQLRowHit{pos: pos, span: node.span, kind: SQL_HIT_MISSING_WHERE, detail_a: verb, detail_b: "", detail_c: ""})
@@ -113,11 +113,11 @@ jet_driver_sql_row_loop_function_hits: fn(pos: Int, function: FnBody, symbols: S
                 }
             }
             // Existing L0308 check: SELECT/WITH inside a loop over database rows.
-            if bodies.len() == 0 -> next
-            if !jet_driver_sql_row_loop_inside(bodies, node.span) -> next
-            if !jet_driver_sql_driver_read(tree, symbols, method) -> next
-            head: jet_driver_sql_head(tree, args[0].value) ?? next
-            if head != "select" && head != "with" -> next
+            if bodies.len() == 0 -> skip
+            if !jet_driver_sql_row_loop_inside(bodies, node.span) -> skip
+            if !jet_driver_sql_driver_read(tree, symbols, method) -> skip
+            head: jet_driver_sql_head(tree, args[0].value) ?? skip
+            if head != "select" && head != "with" -> skip
             hits.push(JetDriverSQLRowHit{pos: pos, span: node.span, kind: SQL_HIT_ROW_LOOP, detail_a: "", detail_b: "", detail_c: ""})
         }
     }
@@ -132,7 +132,7 @@ jet_driver_sql_row_loop_hits_to_lints: fn(load: JetDriverLoadResult, functions: 
     loop hit in hits {
         function: functions[hit.pos]
         site: (Int{name_intern(^files, function.source_file).id} << 36) | (hit.span.start << 4) | hit.kind
-        if seen.get(site) != None -> next
+        if seen.get(site) != None -> skip
         seen[site] = true
         if hit.kind == {
             SQL_HIT_CLASS_MISMATCH -> {
@@ -244,7 +244,7 @@ jet_driver_sql_expr_class: fn(tree: BodyTree, id: Int, locals: [JetDriverSQLLoca
     }
     span: expr.span
     loop node in tree.nodes {
-        if node.span.start != span.start || node.span.end != span.end -> next
+        if node.span.start != span.start || node.span.end != span.end -> skip
         if node.kind == .Call(_, _, args) && args.len() == 2 {
             pieces: body_node(tree, args[0].value)
             if pieces.kind == .CtLit(value) && value == .List(values) && values.len() > 0 {
@@ -266,7 +266,7 @@ jet_driver_sql_expr_class: fn(tree: BodyTree, id: Int, locals: [JetDriverSQLLoca
 jet_driver_sql_head: fn(tree: BodyTree, id: Int) -> String? Never! {
     span: body_node(tree, id).span
     loop node in tree.nodes {
-        if node.span.start < span.start || node.span.end > span.end -> next
+        if node.span.start < span.start || node.span.end > span.end -> skip
         if node.kind == .Call(_, _, args) && args.len() == 2 {
             pieces: body_node(tree, args[0].value)
             if pieces.kind == .CtLit(value) && value == .List(values) && values.len() > 0 && values[0] == .String(text) {
@@ -314,18 +314,18 @@ jet_driver_sql_scan_tokens: fn(text: String) -> [JetDriverSQLScanToken] Never! {
         b: jet_driver_sql_byte_at(bytes, i)
         if b <= 32 {
             i += 1
-            next
+            skip
         }
         if b == 45 && i + 1 < n && jet_driver_sql_byte_at(bytes, i + 1) == 45 {
             i += 2
             loop i < n && jet_driver_sql_byte_at(bytes, i) != 10 -> i += 1
-            next
+            skip
         }
         if b == 47 && i + 1 < n && jet_driver_sql_byte_at(bytes, i + 1) == 42 {
             i += 2
             loop i + 1 < n && !(jet_driver_sql_byte_at(bytes, i) == 42 && jet_driver_sql_byte_at(bytes, i + 1) == 47) -> i += 1
             if i + 1 < n -> i += 2 else -> i = n
-            next
+            skip
         }
         if b == 39 || b == 34 || b == 96 {
             quote: b
@@ -334,7 +334,7 @@ jet_driver_sql_scan_tokens: fn(text: String) -> [JetDriverSQLScanToken] Never! {
                 if jet_driver_sql_byte_at(bytes, i) == quote {
                     if i + 1 < n && jet_driver_sql_byte_at(bytes, i + 1) == quote {
                         i += 2
-                        next
+                        skip
                     }
                     i += 1
                     break
@@ -342,42 +342,42 @@ jet_driver_sql_scan_tokens: fn(text: String) -> [JetDriverSQLScanToken] Never! {
                 i += 1
             }
             out.push(JetDriverSQLScanToken{word: "__LIT", depth: depth})
-            next
+            skip
         }
         if b == 91 {
             i += 1
             loop i < n && jet_driver_sql_byte_at(bytes, i) != 93 -> i += 1
             if i < n -> i += 1
             out.push(JetDriverSQLScanToken{word: "__LIT", depth: depth})
-            next
+            skip
         }
         if b == 40 {
             out.push(JetDriverSQLScanToken{word: "(", depth: depth})
             depth += 1
             i += 1
-            next
+            skip
         }
         if b == 41 {
             if depth > 0 -> depth -= 1
             out.push(JetDriverSQLScanToken{word: ")", depth: depth})
             i += 1
-            next
+            skip
         }
         if b == 59 {
             out.push(JetDriverSQLScanToken{word: ";", depth: depth})
             i += 1
-            next
+            skip
         }
         if b == 61 {
             out.push(JetDriverSQLScanToken{word: "=", depth: depth})
             i += 1
-            next
+            skip
         }
         if jet_driver_sql_is_ident_byte(b) {
             start: i
             loop i < n && jet_driver_sql_is_ident_byte(jet_driver_sql_byte_at(bytes, i)) -> i += 1
             out.push(JetDriverSQLScanToken{word: foundation_byte_text(bytes, start, i).upper(), depth: depth})
-            next
+            skip
         }
         i += 1
     }
@@ -503,21 +503,21 @@ jet_driver_sql_has_purge_comment: fn(text: String) -> Bool Never! {
                 if jet_driver_sql_byte_at(bytes, i) == quote {
                     if i + 1 < n && jet_driver_sql_byte_at(bytes, i + 1) == quote {
                         i += 2
-                        next
+                        skip
                     }
                     i += 1
                     break
                 }
                 i += 1
             }
-            next
+            skip
         }
         if b == 45 && i + 1 < n && jet_driver_sql_byte_at(bytes, i + 1) == 45 {
             start: i + 2
             i += 2
             loop i < n && jet_driver_sql_byte_at(bytes, i) != 10 -> i += 1
             if foundation_byte_text(bytes, start, i).lower().contains("@purge") -> return true
-            next
+            skip
         }
         if b == 47 && i + 1 < n && jet_driver_sql_byte_at(bytes, i + 1) == 42 {
             start: i + 2
@@ -525,7 +525,7 @@ jet_driver_sql_has_purge_comment: fn(text: String) -> Bool Never! {
             loop i + 1 < n && !(jet_driver_sql_byte_at(bytes, i) == 42 && jet_driver_sql_byte_at(bytes, i + 1) == 47) -> i += 1
             if foundation_byte_text(bytes, start, i).lower().contains("@purge") -> return true
             if i + 1 < n -> i += 2 else -> i = n
-            next
+            skip
         }
         i += 1
     }

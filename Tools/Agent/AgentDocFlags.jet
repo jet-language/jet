@@ -146,7 +146,7 @@ visit_docs: fn(directory: String, found: ^[String]) -[FS]> DocFlagsError! {
     names: ordered_names(entries.map(fn(entry: DirEntry) { entry.name }))
     loop name in names {
         path: join_path(directory, name)
-        if files.is_symlink(path) -> next
+        if files.is_symlink(path) -> skip
         if files.is_dir(path) {
             if !SKIP_DIRECTORIES.contains(name) -> visit_docs(path, ^found) ?? return Err(err)
         } else if files.is_file(path) && is_doc(name) { found.push(path) }
@@ -195,7 +195,7 @@ collect_flags: fn(doc: String, line: LogicalLine, script: String, script_end: In
     loop flag in FLAG.matches(command) {
         number: before + command.slice(0, flag.start).count("\n")
         key: "{doc}:{number}:{script}:{flag.text}"
-        if seen.get(key) != None -> next
+        if seen.get(key) != None -> skip
         seen[key] = true
         findings.push(Finding{doc: doc.copy(), line: number, script: script.copy(), flag: flag.text.copy(), script_path: script_path.copy()})
     }
@@ -230,7 +230,7 @@ argv_source_flags: fn(source: String) -> [String] Never! {
     code: LINE_COMMENT.replace(source, "")
     ^flags: [String]{}
     loop line in LINE_BREAK.split(code) {
-        if !NAMES_ARGV.is_match(line) || !COMPARES_ARGV.is_match(line) -> next
+        if !NAMES_ARGV.is_match(line) || !COMPARES_ARGV.is_match(line) -> skip
         loop flag in FLAG.find_all(line) -> add_flag(^flags, flag)
     }
     ^maps: [String:String]{}
@@ -253,7 +253,7 @@ shell_source_flags: fn(source: String) -> [String] Never! {
     ^flags: [String]{}
     loop raw in LINE_BREAK.split(source) {
         line: SHELL_COMMENT.replace_first(raw, "$1")
-        if !SHELL_PARSER_LINE.is_match(line) -> next
+        if !SHELL_PARSER_LINE.is_match(line) -> skip
         loop flag in FLAG.find_all(line) -> add_flag(^flags, flag)
     }
     flags
@@ -283,11 +283,11 @@ documentation_policy_errors: fn(path: String, text: String) -> [String] Never! {
                 if fence == "" -> fence = run.copy() else if run.slice(0, 1) == fence.slice(0, 1) && run.len() >= fence.len() && line.slice(marker.end, line.len()).trim() == "" {
                     fence = ""
                 }
-                next
+                skip
             }
             .None -> {}
         }
-        if fence != "" -> next
+        if fence != "" -> skip
         if HEADING.match(line) == {
             .Val(heading) -> {
                 if operational.is_match(heading.groups[0]) {
@@ -338,7 +338,7 @@ check_doc_flags: fn() -[FS, IO]> Int DocFlagsError! {
             accepted[finding.script_path.copy()] = source_flags(finding.script_path) ?? return Err(err)
         }
         flags: accepted.get(finding.script_path) ?? [String]{}
-        if flags.contains(finding.flag) -> next
+        if flags.contains(finding.flag) -> skip
         ^sorted: flags
         sorted.sort()
         known: if sorted.len() == 0 -> "(none detected)" else -> sorted.join(", ")

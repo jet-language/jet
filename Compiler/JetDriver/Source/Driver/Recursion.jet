@@ -53,7 +53,7 @@ jet_driver_recursion_calls_range: fn(functions: [FnBody], bodies: [Int?], decls:
         ^targets: [Int]{}
         if jet_driver_cost_reports(function) {
             loop node in function.tree.nodes {
-                target: jet_driver_recursion_target(node.kind, bodies, decls) ?? next
+                target: jet_driver_recursion_target(node.kind, bodies, decls) ?? skip
                 if jet_driver_cost_reports(functions[target]) && !targets.contains(target) {
                     targets.push(target)
                 }
@@ -79,7 +79,7 @@ jet_driver_recursion_must_range: fn(functions: [FnBody], bodies: [Int?], decls: 
         function: functions[position]
         ^hits: [Int:Int]{}
         loop node in function.tree.nodes {
-            target: jet_driver_recursion_target(node.kind, bodies, decls) ?? next
+            target: jet_driver_recursion_target(node.kind, bodies, decls) ?? skip
             if groups[target] == groups[position] -> hits[node.id] = target
         }
         leaving: jet_driver_recursion_leaving(jet_driver_recursion_statements(function.tree, hits, function.body))
@@ -151,9 +151,9 @@ jet_driver_recursion_lints_from_calls: fn(load: JetDriverLoadResult, functions: 
     cycles: jet_driver_recursion_components(must)
     ^lints: [Diagnostic]{}
     loop (position, function) in functions {
-        if !jet_driver_recursion_cyclic(must, cycles, position) -> next
+        if !jet_driver_recursion_cyclic(must, cycles, position) -> skip
         loop (index, target) in must[position] {
-            if cycles[target] != cycles[position] -> next
+            if cycles[target] != cycles[position] -> skip
             cycle: if target == position -> "Every path through `{function.name}` calls `{function.name}` again" else -> "Every path through `{function.name}` calls `{functions[target].name}`, and every path through `{functions[target].name}` leads back to `{function.name}`"
             lints.push(jet_driver_diagnostic_at_loaded_site(load, function.module_identity, "L0305", spans[position][index], "{cycle}, so no call of `{function.name}` returns", "No path through the body reaches a `return` or its end without calling again, so the calls nest until the stack runs out", "Give `{function.name}` a path that returns without calling again, such as a check on an argument that ends the recursion"))
             break
@@ -217,7 +217,7 @@ jet_driver_recursion_components: fn(edges: [[Int]]) -> [Int] Never! {
     ^visited: 0
     ^count: 0
     loop root in 0..<edges.len() {
-        if order[root] != -1 -> next
+        if order[root] != -1 -> skip
         order[root] = visited
         low[root] = visited
         visited += 1
@@ -244,7 +244,7 @@ jet_driver_recursion_components: fn(edges: [[Int]]) -> [Int] Never! {
                     }
                     held[target] && order[target] < low[node] -> low[node] = order[target]
                 }
-                next
+                skip
             }
             if low[node] == order[node] {
                 loop stack.len() > 0 {
@@ -296,7 +296,7 @@ jet_driver_recursion_meet: fn(left: ^^[JetDriverRecursionCall]?, right: ^^[JetDr
     second: right ?? return Val(first)
     ^kept: [JetDriverRecursionCall]{}
     loop call in first {
-        other: jet_driver_recursion_at(second, call.target) ?? next
+        other: jet_driver_recursion_at(second, call.target) ?? skip
         kept.push(JetDriverRecursionCall{target: call.target, span: if other.start < call.span.start -> other else -> call.span})
     }
     Val(kept)

@@ -69,7 +69,7 @@ store_import_broker_archive: fn(verification: StoreVerification, roots: HangarRo
 store_archive_import_verified: fn(verification: StoreVerification, roots: HangarRoots, archive: HangarArchive, allow_nix_absolute_symlinks: Bool) -> HangarArchiveReport StoreError! {
     ^report: archive.report()
     loop object in archive.objects {
-        if object.id != archive.root_id || object.meta == "" -> next
+        if object.id != archive.root_id || object.meta == "" -> skip
         meta: pkg_parse_meta(object.meta) ?? return Err(StoreError.InvalidData("archive root has malformed package metadata"))
         report.root = store_archive_portable_entry(roots, object, meta).id
         break
@@ -119,7 +119,7 @@ store_archive_recover_quarantine_entries: fn(verification: StoreVerification, ro
     ^recovered: 0
     loop item in files.list_dir(quarantine) {
         repair_name: item.name.removeprefix("repair-")
-        if repair_name == item.name -> next
+        if repair_name == item.name -> skip
         if !repair_name.starts_with("sha256-") {
             return Err(StoreError.InvalidData("repair quarantine name is malformed"))
         }
@@ -158,7 +158,7 @@ store_archive_recover_quarantine_entries: fn(verification: StoreVerification, ro
             files.rename(backup, rejected)
             store_sync_store_directory(quarantine)
             recovered += 1
-            next
+            skip
         }
         destination: files.join(objects, digest)
         if store_archive_lstat(destination) == {
@@ -473,7 +473,7 @@ store_archive_build_unlocked: fn(verification: StoreVerification, roots: HangarR
     loop id in store_archive_sorted_unique(selected.keys().to_list()) {
         candidate: selected[id]
         primary: candidate.envelope.output_hash
-        if !digests.contains(primary) -> next
+        if !digests.contains(primary) -> skip
         objects.push(HangarArchiveObject{id: candidate.id, digest: primary, meta: candidate.meta_json(), root_mode: 0, nodes: [HangarArchiveNode]{}})
     }
     objects.sort_by(fn(object) { object.digest })
@@ -547,7 +547,7 @@ store_archive_import_staged: fn(verification: StoreVerification, roots: HangarRo
                 return Err(StoreError.InvalidData("package record `{entry.id}` names `{object.digest}` but its primary output is `{entry.envelope.output_hash}`"))
             }
             package_records.push(entry)
-            next
+            skip
         }
         if seen_digests.contains(object.digest) {
             return Err(StoreError.InvalidData("archive contains duplicate output `{object.digest}`"))
@@ -719,13 +719,13 @@ store_archive_verify_staged: fn(roots: HangarRoots, archive: HangarArchive, stag
     files.create_dir_all(stage)
     ^outputs: [String]{}
     loop object in archive.objects {
-        if object.meta != "" -> next
+        if object.meta != "" -> skip
         store_archive_write_nodes(files.join(stage, object.digest), object.nodes, object.root_mode, allow_nix_absolute_symlinks)
         store_archive_verify_object(roots, object, stage, allow_nix_absolute_symlinks)
         outputs.push(object.digest)
     }
     loop object in archive.objects {
-        if object.meta == "" -> next
+        if object.meta == "" -> skip
         meta: pkg_parse_meta(object.meta) ?? return Err(StoreError.InvalidData("archive contains malformed package metadata"))
         if meta.envelope.output_hash != object.digest || !outputs.contains(object.digest) {
             return Err(StoreError.InvalidData("archive package metadata has no matching output"))
@@ -892,7 +892,7 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
     }
     files.create_dir_all(root)
     loop node in nodes {
-        if node.kind != HangarArchiveNodeKind.Directory -> next
+        if node.kind != HangarArchiveNodeKind.Directory -> skip
         path: files.join(root, node.path)
         if !store_archive_is_under(path, root) {
             return Err(StoreError.InvalidData("archive node escapes its output root"))
@@ -900,7 +900,7 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
         files.create_dir_all(path)
     }
     loop node in nodes {
-        if node.kind != HangarArchiveNodeKind.File -> next
+        if node.kind != HangarArchiveNodeKind.File -> skip
         path: files.join(root, node.path)
         if !store_archive_is_under(path, root) {
             return Err(StoreError.InvalidData("archive node escapes its output root"))
@@ -913,7 +913,7 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
         store_archive_set_mode(path, node.mode)
     }
     loop node in nodes {
-        if node.kind != HangarArchiveNodeKind.Hardlink -> next
+        if node.kind != HangarArchiveNodeKind.Hardlink -> skip
         path: files.join(root, node.path)
         target: store_archive_hardlink_target(root, node.bytes)
         if !files.is_file(target) {
@@ -923,7 +923,7 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
         files.hard_link(target, path)
     }
     loop node in nodes {
-        if node.kind != HangarArchiveNodeKind.Symlink -> next
+        if node.kind != HangarArchiveNodeKind.Symlink -> skip
         path: files.join(root, node.path)
         target: String.from_bytes(node.bytes) ?? return Err(StoreError.InvalidData("archive symlink target is not UTF-8"))
         store_archive_link_target(root, path, node.bytes, allow_nix_absolute_symlinks)
@@ -996,12 +996,12 @@ store_archive_validate_import_destinations: fn(roots: HangarRoots, entries: [Sto
     hangar: roots.hangar_dir()
     objects_dir: files.join(hangar, "objects")
     loop digest in digests {
-        existing: store_archive_lstat_ok(files.join(objects_dir, digest)) ?? next
+        existing: store_archive_lstat_ok(files.join(objects_dir, digest)) ?? skip
         if existing.is_symlink {
             if !allow_nix_absolute_symlinks {
                 return Err(StoreError.InvalidData("existing Hangar object `{digest}` is not a directory or regular file"))
             }
-            next
+            skip
         }
         if !existing.is_dir && !existing.is_file {
             return Err(StoreError.InvalidData("existing Hangar object `{digest}` is not a directory or regular file"))
@@ -1010,7 +1010,7 @@ store_archive_validate_import_destinations: fn(roots: HangarRoots, entries: [Sto
     loop entry in entries {
         destination: files.join(hangar, entry.id)
         observed: store_archive_lstat(destination)
-        existing: observed ?? next
+        existing: observed ?? skip
         if existing.is_symlink || !existing.is_dir {
             return Err(StoreError.InvalidData("existing Hangar record `{entry.id}` is not a directory"))
         }

@@ -136,10 +136,10 @@ NixAdmission: struct {
             wave: store_nix_take_wave(queue, STORE_NIX_MAX_PARALLEL_FETCHES)
             ^pending: [String]{}
             loop store_path in wave {
-                if fetched.has_key(store_path) -> next
+                if fetched.has_key(store_path) -> skip
                 found: store_nix_existing_object(self.verification, self.roots, existing_entries, store_path, store_dir) ?? {
                     pending.push(store_path)
-                    next
+                    skip
                 }
                 loop reference in found.references {
                     if !scheduled.has(reference) {
@@ -150,7 +150,7 @@ NixAdmission: struct {
                 fetched[store_path] = found
                 store_nix_progress_objects(progress, fetched.len(), scheduled.len())
             }
-            if pending.len() == 0 -> next
+            if pending.len() == 0 -> skip
             if offline {
                 return Err(NixCacheError.new(.MissingReference, "offline admission found no complete verified Hangar object"))
             }
@@ -458,8 +458,8 @@ store_nix_validate_requests: fn(requested: [NixOutputRequest]) -> [String:NixOut
 store_nix_entries_by_store_path: fn(entries: [StoreEntry]) -> [String:StoreEntry] Never! {
     ^by_store_path: [String:StoreEntry]{}
     loop entry in entries {
-        producer: ProducerRecord.decode(entry.producer_record) ?? next
-        store_path: producer.facts.get("nix.store-path") ?? next
+        producer: ProducerRecord.decode(entry.producer_record) ?? skip
+        store_path: producer.facts.get("nix.store-path") ?? skip
         if !by_store_path.has_key(store_path) -> by_store_path[store_path] = entry.copy()
     }
     by_store_path
@@ -640,7 +640,7 @@ store_nix_sweep_dead_admission_stages: fn(stage_parent: String) -[FS, Env]> Neve
     entries: files.list_dir(stage_parent) ?? return
     current_pid: sys.pid()
     loop entry in entries {
-        if !store_nix_admission_stage_is_dead(entry.name, current_pid) -> next
+        if !store_nix_admission_stage_is_dead(entry.name, current_pid) -> skip
         store_nix_remove_tree(entry.path).drop("a dead admission stage is swept best-effort")
     }
 }

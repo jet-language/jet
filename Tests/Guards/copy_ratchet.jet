@@ -28,7 +28,7 @@ copy_ratchet_skip_string: fn(bytes: [U8], start: Int, triple: Bool, count: ^Int)
         b: copy_ratchet_byte(bytes, cursor)
         if b == 92 {
             cursor += 2
-            next
+            skip
         }
         if triple {
             if b == 34 && copy_ratchet_byte(bytes, cursor + 1) == 34 && copy_ratchet_byte(bytes, cursor + 2) == 34 -> return cursor + 3
@@ -38,14 +38,14 @@ copy_ratchet_skip_string: fn(bytes: [U8], start: Int, triple: Bool, count: ^Int)
         if b == 123 {
             if copy_ratchet_byte(bytes, cursor + 1) == 123 {
                 cursor += 2
-                next
+                skip
             }
             cursor = copy_ratchet_scan_code(bytes, cursor + 1, true, ^count)
-            next
+            skip
         }
         if b == 125 && copy_ratchet_byte(bytes, cursor + 1) == 125 {
             cursor += 2
-            next
+            skip
         }
         cursor += 1
     }
@@ -60,7 +60,7 @@ copy_ratchet_scan_code: fn(bytes: [U8], start: Int, stop_on_close_brace: Bool, c
         if b == 47 && copy_ratchet_byte(bytes, cursor + 1) == 47 {
             cursor += 2
             loop cursor < bytes.len() && copy_ratchet_byte(bytes, cursor) != 10 -> cursor += 1
-            next
+            skip
         }
         if b == 47 && copy_ratchet_byte(bytes, cursor + 1) == 42 {
             cursor += 2
@@ -69,16 +69,16 @@ copy_ratchet_scan_code: fn(bytes: [U8], start: Int, stop_on_close_brace: Bool, c
                 if copy_ratchet_byte(bytes, cursor) == 47 && copy_ratchet_byte(bytes, cursor + 1) == 42 {
                     depth += 1
                     cursor += 2
-                    next
+                    skip
                 }
                 if copy_ratchet_byte(bytes, cursor) == 42 && copy_ratchet_byte(bytes, cursor + 1) == 47 {
                     depth -= 1
                     cursor += 2
-                    next
+                    skip
                 }
                 cursor += 1
             }
-            next
+            skip
         }
         if b == 96 {
             ^fence: 0
@@ -87,14 +87,14 @@ copy_ratchet_scan_code: fn(bytes: [U8], start: Int, stop_on_close_brace: Bool, c
             loop cursor < bytes.len() {
                 if copy_ratchet_byte(bytes, cursor) != 96 {
                     cursor += 1
-                    next
+                    skip
                 }
                 ^run: 0
                 loop copy_ratchet_byte(bytes, cursor + run) == 96 -> run += 1
                 cursor += run
                 if run == fence -> break
             }
-            next
+            skip
         }
         if b == 39 {
             cursor += 1
@@ -102,35 +102,35 @@ copy_ratchet_scan_code: fn(bytes: [U8], start: Int, stop_on_close_brace: Bool, c
                 cb: copy_ratchet_byte(bytes, cursor)
                 if cb == 92 {
                     cursor += 2
-                    next
+                    skip
                 }
                 cursor += 1
                 if cb == 39 || cb == 10 -> break
             }
-            next
+            skip
         }
         if b == 34 {
             triple: copy_ratchet_byte(bytes, cursor + 1) == 34 && copy_ratchet_byte(bytes, cursor + 2) == 34
             cursor = copy_ratchet_skip_string(bytes, cursor, triple, ^count)
-            next
+            skip
         }
         if stop_on_close_brace {
             if b == 123 {
                 brace_depth += 1
                 cursor += 1
-                next
+                skip
             }
             if b == 125 {
                 if brace_depth == 0 -> return cursor + 1
                 brace_depth -= 1
                 cursor += 1
-                next
+                skip
             }
         }
         if b == 46 && copy_ratchet_matches_call(bytes, cursor) {
             count += 1
             cursor += 7
-            next
+            skip
         }
         cursor += 1
     }
@@ -154,7 +154,7 @@ copy_ratchet_scan: fn(path: String, counts: ^[String:Int]) {
     if kind.is_dir {
         loop child in (copy_ratchet_files.list_dir(path) ?? panic("list {path}: {err}")) {
             if child.name.starts_with(".") || child.name == "target" || child.name == "build" || child.name == "node_modules" {
-                next
+                skip
             }
             copy_ratchet_scan("{path}/{child.name}", ^counts)
         }
@@ -174,16 +174,16 @@ copy_ratchet_problems: fn(counts: [String:Int], ledger: String) -> [String] {
     ^problems: [String]{}
     ^ceilings: [String:Int]{}
     loop line in ledger.lines() {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         row: line.split("\t").to_list()
         ceiling: if row.len() == 2 -> Int.parse(row[1]) ?? -1 else -> -1
         if ceiling < 0 {
             problems.push("malformed ledger row `{line}`: write the path, a tab and the ceiling")
-            next
+            skip
         }
         if ceilings.get(row[0]) != None {
             problems.push("{row[0]}: the ledger names it twice")
-            next
+            skip
         }
         ceilings[row[0]] = ceiling
     }

@@ -51,7 +51,7 @@ sema_public_api_canonical: fn(rows: [PublicAPIItem]) -> [PublicAPIItem] Never! {
     ^unique: [PublicAPIItem]{}
     loop row in ordered {
         if unique.len() > 0 && sema_public_api_order(unique[unique.len() - 1], row) == Ordering.Equal {
-            next
+            skip
         }
         unique.push(row)
     }
@@ -94,31 +94,31 @@ sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, mo
         if item == {
             .Func(function) -> {
                 if function.is_pub && !function.compiler_generated {
-                    name: sema_public_api_row_name(function.name, prefix, modules) ?? next
+                    name: sema_public_api_row_name(function.name, prefix, modules) ?? skip
                     rows.push(sema_public_api_fn(name, function, functions, spellings))
                 }
             }
             .Struct(definition) -> {
                 if definition.is_pub {
-                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? next
+                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? skip
                     sema_public_api_struct(definition, functions, name, spellings, ^rows)
                 }
             }
             .Enum(definition) -> {
                 if definition.is_pub {
-                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? next
+                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? skip
                     sema_public_api_enum(definition, functions, name, spellings, ^rows)
                 }
             }
             .Trait(definition) -> {
                 if definition.is_pub {
-                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? next
+                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? skip
                     sema_public_api_trait(definition, name, spellings, ^rows)
                 }
             }
             .Impl(definition) -> {
-                if !sema_public_api_type_is_pub(items, definition.type_name) -> next
-                name: sema_public_api_row_name(definition.type_name, prefix, modules) ?? next
+                if !sema_public_api_type_is_pub(items, definition.type_name) -> skip
+                name: sema_public_api_row_name(definition.type_name, prefix, modules) ?? skip
                 if definition.trait_name == .Val(trait_name) {
                     rows.push(PublicAPIItem{kind: "impl", name: "{name}.{trait_name}", signature: "impl {name}.{trait_name}"})
                 } else {
@@ -127,7 +127,7 @@ sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, mo
             }
             .Distinct(definition) -> {
                 if definition.is_pub {
-                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? next
+                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? skip
                     range: if definition.range == .Val(bounds) -> " in {bounds.lo}..={bounds.hi}" else -> ""
                     signature: "distinct {name}: {sema_public_api_type(definition.base, spellings)}{range}"
                     rows.push(PublicAPIItem{kind: "distinct", name: name, signature: signature})
@@ -135,7 +135,7 @@ sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, mo
             }
             .TypeAlias(definition) -> {
                 if definition.is_pub {
-                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? next
+                    name: sema_public_api_row_name(definition.name, prefix, modules) ?? skip
                     signature: "type {name}{sema_public_api_type_params(definition.type_params, spellings)} = {sema_public_api_type(definition.target, spellings)}"
                     rows.push(PublicAPIItem{kind: "type", name: name, signature: signature})
                 }
@@ -158,7 +158,7 @@ sema_public_api_scope: fn(items: [Item], functions: [FnBody], prefix: String, mo
                 }
             }
             .CodeModule(module_value) -> {
-                if !sema_public_api_named(module_value.name) -> next
+                if !sema_public_api_named(module_value.name) -> skip
                 path: "{prefix}{module_value.name}"
                 if module_value.body == .Val(body) {
                     if module_value.is_pub {
@@ -282,7 +282,7 @@ sema_public_api_spellings: fn(items: [Item], modules: [String:Bool], inherited: 
     }
     ^units: sema_public_api_spellings_none()
     loop (id, spelled) in inherited.spelled {
-        if name_index(spelled) == 0 -> next
+        if name_index(spelled) == 0 -> skip
         name: inherited.names.texts[id]
         if name_find(local, name) == None {
             sema_public_api_respell(^units, name, name_text(inherited.texts, spelled))
@@ -291,7 +291,7 @@ sema_public_api_spellings: fn(items: [Item], modules: [String:Bool], inherited: 
     if modules.len() > 0 {
         loop id in 1..<local.texts.len() {
             name: local.texts[id]
-            spelled: sema_public_api_lifted_name(name, "", modules) ?? next
+            spelled: sema_public_api_lifted_name(name, "", modules) ?? skip
             if spelled != name -> sema_public_api_respell(^units, name, spelled)
         }
     }
@@ -555,7 +555,7 @@ sema_public_api_struct: fn(definition: StructDef, functions: [FnBody], name: ^^S
     loop field in definition.fields {
         if !field.is_pub || !sema_public_api_named(field.name) {
             hidden = true
-            next
+            skip
         }
         default: if field.default != None -> " = _" else -> ""
         positional: positions.get(field.name) ?? ""
@@ -676,14 +676,14 @@ SemaPublicAPIReexport: struct {
 sema_public_api_reexports: fn(graph: SemaRegistrationGraph, result: SemaGraphResult, module_index: Int) -[]> [SemaPublicAPIReexport] {
     ^reexports: [SemaPublicAPIReexport]{}
     loop import in graph.modules[module_index].imports {
-        if !import.declaration.is_pub || import.declaration.comptime_span != None -> next
+        if !import.declaration.is_pub || import.declaration.comptime_span != None -> skip
         loop binding in import.bindings {
             target: sema_public_api_reexport_target(import.declaration, binding.original)
             ^signature: "module {target}"
             if binding.declaration_position == .Val(position) {
-                owner: binding.target_module_index ?? next
-                signature = sema_public_api_reexport_signature(graph, result, owner, position, target) ?? next
-            } else if import.declaration.kind == .Unqualified(_, _, _, _, _) { next }
+                owner: binding.target_module_index ?? skip
+                signature = sema_public_api_reexport_signature(graph, result, owner, position, target) ?? skip
+            } else if import.declaration.kind == .Unqualified(_, _, _, _, _) { skip }
             reexports.push(SemaPublicAPIReexport{parent: "", name: "{binding.local}", target: target, signature: signature, span: import.declaration.span, public: true})
         }
     }
@@ -708,7 +708,7 @@ priv sema_public_api_inline_reexports: fn(graph: SemaRegistrationGraph, result: 
     module_row: graph.modules[module_index]
     loop item in items {
         if item == .CodeModule(definition) {
-            body: definition.body ?? next
+            body: definition.body ?? skip
             path: if parent == "" -> "{definition.name}" else -> "{parent}.{definition.name}"
             public: reachable && definition.is_pub && sema_public_api_named(definition.name)
             surface: loop (index, candidate) in module_row.inline_bindings.modules {
@@ -718,7 +718,7 @@ priv sema_public_api_inline_reexports: fn(graph: SemaRegistrationGraph, result: 
             } ?? -1
             if surface >= 0 {
                 loop declaration in definition.imports {
-                    if !declaration.is_pub || declaration.comptime_span != None -> next
+                    if !declaration.is_pub || declaration.comptime_span != None -> skip
                     // Each name the row binds, with the member it names.
                     if declaration.kind == {
                         .Unqualified(_, _, members, _, _) -> {
@@ -761,7 +761,7 @@ sema_public_api_inline_target: fn(graph: SemaRegistrationGraph, module_index: In
     }
     loop import in module_row.imports {
         if import.declaration.alias != bound.module_alias || sema_registration_import_is_unqualified(import.declaration) {
-            next
+            skip
         }
         target_index: sema_registration_module_index(graph, import.target_module_identity) ?? return None
         return sema_registration_resolve_export(graph, target_index, bound.member, module_row.module_identity, module_row.package_identity)
@@ -795,7 +795,7 @@ sema_public_api_reexport_signature: fn(graph: SemaRegistrationGraph, result: Sem
 // changed, changes the row.
 sema_public_api_reexport_rows: fn(reexports: [SemaPublicAPIReexport], prefix: String, rows: ^[PublicAPIItem]) -[]> {
     loop reexport in reexports {
-        if !reexport.public || !sema_public_api_named(reexport.name) -> next
+        if !reexport.public || !sema_public_api_named(reexport.name) -> skip
         name: if reexport.parent == "" -> "{prefix}{reexport.name}" else -> "{prefix}{reexport.parent}.{reexport.name}"
         signature: "reexport {name} = {reexport.signature}"
         rows.push(PublicAPIItem{kind: "reexport", name: name, signature: signature})

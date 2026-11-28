@@ -91,7 +91,7 @@ sema_call_registered_method_names: fn(graph: SemaRegistrationGraph, nominal: Sem
     // order.
     loop impl_row in sema_registration_impl_rows_named(graph, nominal.symbol.name) {
         implementation: graph.modules[impl_row.module_index].impls[impl_row.row]
-        if !sema_call_impl_targets(implementation, nominal) -> next
+        if !sema_call_impl_targets(implementation, nominal) -> skip
         loop function in implementation.methods {
             is_static: function.parameters.len() == 0 || function.parameters[0].name != "self"
             if is_static == statics && !names.contains(function.symbol.name) && sema_registration_visible(function.symbol.visibility, check.environment.module_identity, check.environment.package_identity, graph.modules[impl_row.module_index].module_identity, graph.modules[impl_row.module_index].package_identity) {
@@ -119,7 +119,7 @@ sema_call_method_is_generated: fn(graph: SemaRegistrationGraph, nominal: SemaReg
     }
     loop impl_row in sema_registration_impl_rows_named(graph, nominal.symbol.name) {
         implementation: graph.modules[impl_row.module_index].impls[impl_row.row]
-        if !sema_call_impl_targets(implementation, nominal) -> next
+        if !sema_call_impl_targets(implementation, nominal) -> skip
         loop function in implementation.methods {
             if function.symbol.name == name && (implementation.compiler_generated || function.declaration.compiler_generated) {
                 return true
@@ -396,15 +396,15 @@ sema_call_static_registered_targets: fn(graph: SemaRegistrationGraph, nominal: S
     loop impl_row in sema_registration_impl_rows_named(graph, nominal.symbol.name) {
         implementation: graph.modules[impl_row.module_index].impls[impl_row.row]
         if implementation.trait_name == .Val(trait_name) && !owned_trait_conversion(trait_name) {
-            next
+            skip
         }
         if implementation.target_identity_key != nominal.identity_key && (module_is_none(implementation.target_module_identity) || implementation.target_module_identity != nominal_module || implementation.target_type_name != nominal.symbol.name) {
-            next
+            skip
         }
         loop function in implementation.methods {
-            if function.symbol.name != method -> next
+            if function.symbol.name != method -> skip
             if implementation.trait_name != None && sema_call_static_nominal_declares(nominal, function.symbol.id) {
-                next
+                skip
             }
             sema_call_static_append_registered(^targets, graph, nominal, function, owner_name, graph.modules[impl_row.module_index].module_identity, graph.modules[impl_row.module_index].package_identity, owner_type_args, type_args, args, expected, ^check, span)
         }
@@ -428,20 +428,20 @@ sema_call_static_builtin_conversion_targets: fn(graph: SemaRegistrationGraph, ow
     loop impl_row in sema_registration_impl_rows_named(graph, owner_name) {
         module_row: graph.modules[impl_row.module_index]
         implementation: module_row.impls[impl_row.row]
-        trait_name: implementation.trait_name ?? next
+        trait_name: implementation.trait_name ?? skip
         if !owned_trait_conversion(trait_name) || !module_is_none(implementation.target_module_identity) {
-            next
+            skip
         }
         loop function in implementation.methods {
             if function.symbol.name != method || sema_call_static_has_method(targets, function.symbol.id) {
-                next
+                skip
             }
             if !sema_registration_visible(function.symbol.visibility, check.environment.module_identity, check.environment.package_identity, module_row.module_identity, module_row.package_identity) {
-                next
+                skip
             }
             generics: loop param in function.generic_params -> TGenericParam{name: param.name, bounds: [SymbolID]{}}
             signature: sema_type_resolve_declared_with_generics(graph, function.signature, module_row.module_identity, generics)
-            target: sema_call_static_function_target(function.symbol, signature, sema_inference_registration_params(function.generic_params), [Type]{}, ^check, span) ?? next
+            target: sema_call_static_function_target(function.symbol, signature, sema_inference_registration_params(function.generic_params), [Type]{}, ^check, span) ?? skip
             reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
             targets.push(SemaStaticMethodTarget{owner_name: owner_name, owner_type: owner_type.copy(), method: reference, target: target, function: Val(function.declaration)})
         }
@@ -460,25 +460,25 @@ sema_call_static_builtin_inherent_targets: fn(graph: SemaRegistrationGraph, owne
     loop impl_row in sema_registration_impl_rows_named(graph, owner_name) {
         module_row: graph.modules[impl_row.module_index]
         implementation: module_row.impls[impl_row.row]
-        if implementation.trait_name != None -> next
+        if implementation.trait_name != None -> skip
         if !module_is_none(implementation.target_module_identity) {
             if implementation.target_module_identity != module_row.module_identity || !module_is_core(module_row.module_identity) || owner_module != Val(module_row.module_name) {
-                next
+                skip
             }
         }
         loop function in implementation.methods {
             if function.symbol.name != method || sema_call_static_has_method(targets, function.symbol.id) {
-                next
+                skip
             }
             if function.declaration.params.len() > 0 && function.declaration.params[0].name == "self" {
-                next
+                skip
             }
             if !sema_registration_visible(function.symbol.visibility, check.environment.module_identity, check.environment.package_identity, module_row.module_identity, module_row.package_identity) {
-                next
+                skip
             }
             generics: loop param in function.generic_params -> TGenericParam{name: param.name, bounds: [SymbolID]{}}
             signature: sema_type_resolve_declared_with_generics(graph, function.signature, module_row.module_identity, generics)
-            target: sema_call_static_function_target(function.symbol, signature, sema_inference_registration_params(function.generic_params), [Type]{}, ^check, span) ?? next
+            target: sema_call_static_function_target(function.symbol, signature, sema_inference_registration_params(function.generic_params), [Type]{}, ^check, span) ?? skip
             reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name, mangled: true, trait_owner: None, operator_identity: None}
             targets.push(SemaStaticMethodTarget{owner_name: owner_name, owner_type: Type.Named{name: owner_name}, method: reference, target: target, function: Val(function.declaration)})
         }
@@ -507,21 +507,21 @@ sema_call_static_local_targets: fn(symbol: Symbol, method: String, owner_type_ar
     loop declaration_index in 0..<check.environment.declarations.len() {
         if check.environment.declarations[declaration_index].item == {
             .Struct(value) -> {
-                if value.name != symbol.name -> next
+                if value.name != symbol.name -> skip
                 declared_owner: if value.type_params.len() == 0 -> Type.Named{name: value.name} else -> Type.Apply{name: value.name, args: loop parameter in value.type_params -> Type.Named{name: parameter.name}}
                 loop function in value.methods {
                     if function.name == method {
-                        candidate: sema_call_static_local_target(symbol, value.name, declared_owner, sema_inference_type_params(value.type_params), owner_type_args, function, type_args, args, expected, ^check, span) ?? next
+                        candidate: sema_call_static_local_target(symbol, value.name, declared_owner, sema_inference_type_params(value.type_params), owner_type_args, function, type_args, args, expected, ^check, span) ?? skip
                         targets.push(candidate)
                     }
                 }
             }
             .Enum(value) -> {
-                if value.name != symbol.name -> next
+                if value.name != symbol.name -> skip
                 declared_owner: if value.type_params.len() == 0 -> Type.Named{name: value.name} else -> Type.Apply{name: value.name, args: loop parameter in value.type_params -> Type.Named{name: parameter.name}}
                 loop function in value.methods {
                     if function.name == method {
-                        candidate: sema_call_static_local_target(symbol, value.name, declared_owner, sema_inference_type_params(value.type_params), owner_type_args, function, type_args, args, expected, ^check, span) ?? next
+                        candidate: sema_call_static_local_target(symbol, value.name, declared_owner, sema_inference_type_params(value.type_params), owner_type_args, function, type_args, args, expected, ^check, span) ?? skip
                         targets.push(candidate)
                     }
                 }
@@ -1667,17 +1667,17 @@ sema_call_static_bound_method: fn(name: String, method: String, type_args: [Type
 sema_call_static_bound_declaration: fn(graph: SemaRegistrationGraph, name: String, method: String, environment: SemaScopeEnvironment) -> {owner: SymbolID, declared: SemaRegistrationTraitMethod}? {
     loop index in 0..<environment.generic_params.len() {
         parameter: environment.generic_params[environment.generic_params.len() - 1 - index]
-        if parameter.name != name -> next
+        if parameter.name != name -> skip
         loop bound in parameter.bounds {
-            row: sema_call_trait_row_for_symbol(graph, bound) ?? next
+            row: sema_call_trait_row_for_symbol(graph, bound) ?? skip
             nominal: graph.modules[row.module_index].nominals[row.row]
             if !sema_call_trait_visible(graph, nominal, environment.module_identity, environment.package_identity) {
-                next
+                skip
             }
             loop trait_method in nominal.trait_methods {
-                if trait_method.declaration.name != method -> next
+                if trait_method.declaration.name != method -> skip
                 if trait_method.declaration.params.len() > 0 && trait_method.declaration.params[0].name == "self" {
-                    next
+                    skip
                 }
                 return Val({owner: nominal.symbol.id, declared: trait_method})
             }
@@ -1763,8 +1763,8 @@ sema_call_static_by_argument_types: fn(targets: [SemaStaticMethodTarget], args: 
     ^exact: [Int]{}
     ^assignable: [Int]{}
     loop target_index in 0..<targets.len() {
-        params: sema_call_params_from_type(targets[target_index].target.signature) ?? next
-        if params.len() != argument_types.len() -> next
+        params: sema_call_params_from_type(targets[target_index].target.signature) ?? skip
+        if params.len() != argument_types.len() -> skip
         ^same: true
         ^accepts: true
         loop index in 0..<params.len() {
@@ -1773,7 +1773,7 @@ sema_call_static_by_argument_types: fn(targets: [SemaStaticMethodTarget], args: 
                 break
             }
             required: Val(sema_call_resolved_type(declared, check.environment.*, check.program.*))
-            if required == .Val(resolved) && resolved == argument_types[index] -> next
+            if required == .Val(resolved) && resolved == argument_types[index] -> skip
             same = false
             if !sema_call_static_argument_checks_under(args[index].expr, required, ^check) {
                 accepts = false
@@ -1815,11 +1815,11 @@ sema_call_static_prefer_canonical_numeric: fn(targets: [SemaStaticMethodTarget],
     ^best_rank: 0
     ^best: [Int]{}
     loop target_index in candidates {
-        params: sema_call_params_from_type(targets[target_index].target.signature) ?? next
-        if params.len() != args.len() -> next
+        params: sema_call_params_from_type(targets[target_index].target.signature) ?? skip
+        if params.len() != args.len() -> skip
         ^rank: 0
         loop index in 0..<params.len() {
-            declared: params[index].ty ?? next
+            declared: params[index].ty ?? skip
             resolved: sema_call_resolved_type(declared, check.environment.*, check.program.*)
             rank += sema_call_static_numeric_rank(args[index].expr, resolved)
         }

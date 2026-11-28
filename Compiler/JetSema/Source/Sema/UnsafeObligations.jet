@@ -156,8 +156,8 @@ SEMA_UNSAFE_RAW_OPERATIONS: [SemaRawOperation]{
 // `receiver.method(args)` performs, pushed to `out`; nothing for any other.
 sema_unsafe_method_operation: fn(method: String, receiver: Expr, args: [CallArg], span: Span, out: ^[SemaUnsafeOperation]) Never! {
     loop row in SEMA_UNSAFE_RAW_OPERATIONS {
-        if row.form == SEMA_RAW_CALL || method != row.name -> next
-        if row.form == SEMA_RAW_MEM && !sema_unsafe_mem_receiver(receiver) -> next
+        if row.form == SEMA_RAW_CALL || method != row.name -> skip
+        if row.form == SEMA_RAW_MEM && !sema_unsafe_mem_receiver(receiver) -> skip
         out.push(SemaUnsafeOperation{kind: if row.kind == "" -> method else -> row.kind, span: span, required: row.required, address: sema_unsafe_operation_roots(method, receiver, args)})
         return
     }
@@ -168,10 +168,10 @@ sema_unsafe_method_operation: fn(method: String, receiver: Expr, args: [CallArg]
 // nothing for any other call.
 sema_unsafe_call_operation: fn(name: String, args: [CallArg], span: Span, out: ^[SemaUnsafeOperation]) Never! {
     loop row in SEMA_UNSAFE_RAW_OPERATIONS {
-        if row.form != SEMA_RAW_CALL -> next
-        if !(if row.prefix -> name.starts_with(row.name) else -> name == row.name) -> next
+        if row.form != SEMA_RAW_CALL -> skip
+        if !(if row.prefix -> name.starts_with(row.name) else -> name == row.name) -> skip
         if row.syscalls.len() > 0 && (args.len() == 0 || !row.syscalls.contains(sema_unsafe_syscall_name(args[0].expr))) {
-            next
+            skip
         }
         ^roots: [String]{}
         loop index in 0..<row.pointers {
@@ -214,11 +214,11 @@ sema_unsafe_diagnostic: fn(result: ^UnsafeInspection, source: String, code: Stri
 sema_unsafe_package_surface: fn(modules: [SemaGateModule], result: ^UnsafeInspection) Never! {
     loop row in modules {
         sema_unsafe_mapping_keepers(row, ^result)
-        path: row.policy_path ?? next
+        path: row.policy_path ?? skip
         if row.unsafe_paths == .Val(allowed) {
             if !sema_unsafe_path_within(path, allowed) {
                 loop gate in result.gates {
-                    if gate.source != row.source -> next
+                    if gate.source != row.source -> skip
                     sema_unsafe_diagnostic(^result, row.source, "E2960", Val(gate.span), "Package policy `policy.unsafe` rejects `#Unsafe` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.unsafe` in `package.jet`.")
                 }
             }
@@ -233,7 +233,7 @@ sema_unsafe_package_surface: fn(modules: [SemaGateModule], result: ^UnsafeInspec
                 }
                 if !within {
                     loop gate in result.gates {
-                        if gate.source != row.source -> next
+                        if gate.source != row.source -> skip
                         loop operation in gate.operations {
                             sema_unsafe_memory_refusal(^result, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
                         }
@@ -244,7 +244,7 @@ sema_unsafe_package_surface: fn(modules: [SemaGateModule], result: ^UnsafeInspec
                 }
             }
         }
-        if row.expert != (Val(false)) -> next
+        if row.expert != (Val(false)) -> skip
         if row.program.no_prelude {
             sema_unsafe_expert_diagnostic(^result, row.source, "#NoPrelude", path, None)
         }
@@ -298,15 +298,15 @@ sema_unsafe_mapping_keepers: fn(row: SemaGateModule, result: ^UnsafeInspection) 
     }
     starts: if row.unit == .Val(unit) -> (loop source in unit.sources -> source.start) else -> [Int]{}
     loop gate in result.gates {
-        if gate.source != row.source -> next
+        if gate.source != row.source -> skip
         loop operation in gate.memory_operations {
-            if operation.kind != "mapped" && operation.kind != "unmapping" -> next
+            if operation.kind != "mapped" && operation.kind != "unmapping" -> skip
             if row.unit == .Val(unit) && sema_unsafe_last_at(starts, operation.span.start) == .Val(index) {
                 ^kept: false
                 loop keeper in SEMA_MAPPING_KEEPERS {
                     if unit.sources[index].path == keeper.checkout -> kept = true
                 }
-                if kept -> next
+                if kept -> skip
             }
             result.diagnostics.push(UnsafeDiagnostic{source: row.source, diagnostic: sema_error_optional("E3113", Val(operation.span), "`{operation.kind}` keeps the memory sentry's account of a mapping outside the kernel's mapping primitives", "Only a mapping primitive knows the pages it just mapped or is about to unmap, so only it may tell the sentry they are live or gone.", "Map and unmap through the kernel's primitives (`Region.reserve`, or JetBackend's `os_map`, `os_map_with` and `os_unmap`) instead.")})
         }
@@ -367,7 +367,7 @@ sema_unsafe_last_at: fn(starts: [Int], offset: Int) -> Int? Never! {
 sema_unsafe_unit_kernel: fn(row: SemaGateModule, unit: SemaUnitMap, path: String, kernel: [String], result: ^UnsafeInspection) Never! {
     starts: loop source in unit.sources -> source.start
     loop gate in result.gates {
-        if gate.source != row.source -> next
+        if gate.source != row.source -> skip
         loop operation in gate.operations {
             sema_unsafe_unit_refusal(^result, row.source, unit, starts, path, kernel, operation.kind, operation.span)
         }
@@ -376,7 +376,7 @@ sema_unsafe_unit_kernel: fn(row: SemaGateModule, unit: SemaUnitMap, path: String
         }
     }
     loop item in row.program.items {
-        index: sema_unsafe_last_at(starts, sema_compiler_index_item_span(item).start) ?? next
+        index: sema_unsafe_last_at(starts, sema_compiler_index_item_span(item).start) ?? skip
         if sema_unsafe_path_within(unit.sources[index].path, kernel) {
             sema_unsafe_kernel_item(item, row.program, row.source, ^result)
         }
@@ -486,7 +486,7 @@ sema_unsafe_kernel_function: fn(function: Func, owner: String, fields: [Field], 
     }
     ^reported: [Int]{}
     loop gate in result.gates {
-        if gate.source != source -> next
+        if gate.source != source -> skip
         loop operation in gate.operations {
             sema_unsafe_kernel_address(function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result)
         }
@@ -533,7 +533,7 @@ sema_unsafe_address_local: fn(name: String, value: Expr, names: ^[String], origi
     ^roots: [String]{}
     sema_unsafe_address_roots(value, ^roots)
     loop index in 0..<names.len() {
-        if !roots.contains(names[index]) -> next
+        if !roots.contains(names[index]) -> skip
         names.push(name.copy())
         origins.push(origins[index])
         return
@@ -547,13 +547,13 @@ sema_unsafe_kernel_address: fn(function: Func, owner: String, kind: String, span
         return
     }
     loop index in 0..<names.len() {
-        if !address.contains(names[index]) || reported.contains(origins[index]) -> next
+        if !address.contains(names[index]) || reported.contains(origins[index]) -> skip
         reported.push(origins[index])
         origin: names[origins[index]]
         if origin.starts_with("self.") {
             field: origin.slice(5, origin.len())
             sema_unsafe_diagnostic(^result, source, "E3114", Val(span), "`{owner}.{field}` carries a caller-chosen address to `{kind}`", "Code outside the kernel files sets the public field `{field}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Make `{field}` a `priv` field, so only the kernel files set it.")
-            next
+            skip
         }
         prefix: if owner == "" -> "" else -> "{owner}."
         sema_unsafe_diagnostic(^result, source, "E3114", Val(span), "`{prefix}{function.name}` carries the caller-chosen address `{origin}` to `{kind}`", "Code outside the kernel files calls `{prefix}{function.name}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Take an owner or a `View<T>` in place of `{origin}`, or mark `{prefix}{function.name}` `#Unsafe(\"…\")` so each caller vouches for the address.")
@@ -838,7 +838,7 @@ sema_unsafe_plain_walk: fn(body: [Stmt], source: String, declarations: [PolicyDe
     loop statement in body {
         if statement == .Unsafe(audit, audit_expr, nested, span) {
             sema_unsafe_visit_gate(span, span, false, audit, audit_expr != None, nested, source, declarations, gates, ^result)
-            next
+            skip
         }
         if sema_unsafe_assertion_span(statement) == .Val(span) -> outside.push(span)
         loop nested in sema_unsafe_nested_bodies(statement) {
@@ -863,7 +863,7 @@ sema_unsafe_visit_gate: fn(target: Span, span: Span, is_function: Bool, reason: 
     ^outer: [PolicyDeclaration]{}
     ^site: [PolicyDeclaration]{}
     loop declaration in declarations {
-        if declaration.key != PolicyKey.Unsafe -> next
+        if declaration.key != PolicyKey.Unsafe -> skip
         if declaration.scope == PolicyScope.Organization || declaration.scope == PolicyScope.Package || declaration.scope == PolicyScope.Module {
             outer.push(declaration.copy())
         }
@@ -968,7 +968,7 @@ sema_unsafe_scan_sequence: fn(body: [Stmt], track: Bool, gate: ^UnsafeGateInspec
         if sema_unsafe_assertion(statement) == .Val(assertion) {
             if !sema_unsafe_any_obligation(pending) {
                 diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_error("E3108", assertion.span, "this unsafe assertion has no preceding operation", "typed obligations attach only to the immediately preceding low-level operation statement", "move the assertion directly after the operation it proves")})
-                next
+                skip
             }
             ^asserted: [String]{}
             loop name in assertion.names {
@@ -981,11 +981,11 @@ sema_unsafe_scan_sequence: fn(body: [Stmt], track: Bool, gate: ^UnsafeGateInspec
             asserted.sort()
             sema_unsafe_discharge(pending, asserted, track, ^gate, source, ^diagnostics)
             pending = []
-            next
+            skip
         }
         sema_unsafe_discharge(pending, [String]{}, track, ^gate, source, ^diagnostics)
         pending = []
-        if statement == .Unsafe(_, _, _, _) -> next
+        if statement == .Unsafe(_, _, _, _) -> skip
         sema_unsafe_shallow_operations(statement, ^pending)
         loop nested in sema_unsafe_nested_bodies(statement) {
             sema_unsafe_scan_sequence(nested, track, ^gate, source, ^diagnostics)
@@ -1007,7 +1007,7 @@ sema_unsafe_discharge: fn(operations: ^^[SemaUnsafeOperation], asserted: [String
     loop operation in operations.move() {
         if operation.required.len() == 0 {
             gate.memory_operations.push(operation)
-            next
+            skip
         }
         missing: loop name in operation.required if !asserted.contains(name) -> name.copy()
         discharged: !track || missing.len() == 0

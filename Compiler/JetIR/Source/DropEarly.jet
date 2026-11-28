@@ -71,7 +71,7 @@ ir_drop_early: fn(m: ^IRModule, threads: CompilerThreads) Never! {
     workers: ir_x64_admit(threads, count, total, IR_DROP_EARLY_NS_PER_INSTRUCTION)
     if workers <= 1 {
         loop id in 0..<count {
-            if m.functions[id].asm != None -> next
+            if m.functions[id].asm != None -> skip
             plan: ir_drop_plan(m, m.functions[id], poll, trap, turn)
             if plan.slots.len() > 0 -> ir_drop_apply(^m.functions[id], plan)
         }
@@ -99,7 +99,7 @@ IRDropBuilt: struct {
 ir_drop_plan_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: Int, turn: Int) -> [IRDropBuilt] Never! {
     ^built: [IRDropBuilt]{}
     loop id in start..<end {
-        if m.functions[id].asm != None -> next
+        if m.functions[id].asm != None -> skip
         plan: ir_drop_plan(m, m.functions[id], poll, trap, turn)
         if plan.slots.len() > 0 {
             built.push(IRDropBuilt{id: id, code: ir_drop_build_code(m.functions[id], plan)})
@@ -148,7 +148,7 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
     loop _ in 0..<n -> stop.push(-1)
     loop at in 0..<n {
         if f.op[at] != .If || stop[at] >= 0 || !ir_drop_stop_edge(m, f, at, poll, trap, turn) {
-            next
+            skip
         }
         loop inner in at..<(f.c[at] + 1) -> stop[inner] = at
     }
@@ -162,18 +162,18 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
     ^reads: [Int]{}
     ^any: false
     loop at in 0..<n {
-        if stop[at] >= 0 -> next
+        if stop[at] >= 0 -> skip
         if f.op[at] == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && eligible[slot] {
                 dropped[slot] = true
                 any = true
             }
-            next
+            skip
         }
         ir_x64_reads_into(f, at, ^reads)
         loop slot in reads {
-            if slot < 0 || slot >= count || !eligible[slot] -> next
+            if slot < 0 || slot >= count || !eligible[slot] -> skip
             if !ir_drop_borrows_only(m, f, at) -> eligible[slot] = false
         }
     }
@@ -182,7 +182,7 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
     ^refs: [[Int]]{}
     loop _ in 0..<count -> refs.push([Int]{})
     loop at in 0..<n {
-        if stop[at] >= 0 -> next
+        if stop[at] >= 0 -> skip
         ir_x64_reads_into(f, at, ^reads)
         loop slot in reads {
             if slot >= 0 && slot < count && eligible[slot] && dropped[slot] -> refs[slot].push(at)
@@ -211,9 +211,9 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
     }
     loop _ in 0..<n -> plan.kill.push(false)
     loop at in 0..<n {
-        if f.op[at] != .Drop || stop[at] >= 0 -> next
+        if f.op[at] != .Drop || stop[at] >= 0 -> skip
         slot: f.a[at]
-        if slot < 0 || slot >= count || !eligible[slot] -> next
+        if slot < 0 || slot >= count || !eligible[slot] -> skip
         ^previous: -1
         loop reference in refs[slot] {
             if reference < at -> previous = reference
@@ -224,7 +224,7 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
         if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < n && stop[to + 1] == to + 1 {
             to = f.c[to + 1] + 1
         }
-        if to >= at -> next
+        if to >= at -> skip
         plan.slots.push(slot)
         plan.to.push(to)
         plan.lines.push(if previous >= 0 && reached == previous + 1 -> f.code_line[previous] else -> f.code_line[at])
@@ -274,11 +274,11 @@ ir_drop_stop_edge: fn(m: IRModule, f: IRFunction, opener: Int, poll: Int, trap: 
     last: end - 1
     if f.op[last] != .Br && (f.op[last] != .Return || f.a[last] >= 0) -> return false
     loop at in (opener + 1)..<last {
-        if f.op[at] == .Drop -> next
+        if f.op[at] == .Drop -> skip
         if f.op[at] == .CallRuntime && (m.names[f.a[at]] == "jet_rt_cleanup_enter" || m.names[f.a[at]] == "jet_rt_cleanup_leave") {
-            next
+            skip
         }
-        if f.op[at] == .Move && ir_drop_word(m, f, f.dst[at]) && ir_drop_word(m, f, f.a[at]) -> next
+        if f.op[at] == .Move && ir_drop_word(m, f, f.dst[at]) && ir_drop_word(m, f, f.a[at]) -> skip
         return false
     }
     true
@@ -347,9 +347,9 @@ ir_drop_build_code: fn(f: IRFunction, plan: IRDropPlan) -> IROptCode Never! {
             ir_opt_code_put(^code, .Drop, -1, plan.slots[k], -1, -1, plan.lines[k])
             k = chain[k]
         }
-        if plan.kill[at] -> next
+        if plan.kill[at] -> skip
         op: f.op[at]
-        if op == .Nop -> next
+        if op == .Nop -> skip
         kept: code.op.len()
         ir_opt_code_put(^code, op, f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
         if op == .Block || op == .Loop -> open.push(I64{kept}) else if op == .If {
@@ -472,7 +472,7 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
     }
     loop at in 0..<n {
         if f.op[at] != .If || s.stop[at] >= 0 || !ir_drop_stop_edge(m, f, at, poll, trap, turn) {
-            next
+            skip
         }
         loop inner in at..<(f.c[at] + 1) -> s.stop[inner] = at
     }
@@ -492,18 +492,18 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
                 loop opener in s.open -> s.blocked[opener] = true
             }
         }
-        if s.stop[at] >= 0 -> next
+        if s.stop[at] >= 0 -> skip
         if op == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && s.eligible[slot] {
                 s.dropped[slot] = true
                 any = true
             }
-            next
+            skip
         }
         ir_x64_reads_into(f, at, ^s.reads)
         loop slot in s.reads {
-            if slot < 0 || slot >= count || !s.eligible[slot] -> next
+            if slot < 0 || slot >= count || !s.eligible[slot] -> skip
             if !ir_drop_borrows_only(m, f, at) -> s.eligible[slot] = false
         }
     }
@@ -515,7 +515,7 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
     if s.lines.len() > 0 -> s.lines.clear()
     if s.chain.len() > 0 -> s.chain.clear()
     loop at in 0..<n {
-        if s.stop[at] >= 0 -> next
+        if s.stop[at] >= 0 -> skip
         op: f.op[at]
         if op == .Drop {
             slot: f.a[at]
@@ -539,7 +539,7 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
                 }
                 if s.dropped[slot] -> s.last_ref[slot] = at
             }
-            next
+            skip
         }
         ir_x64_reads_into(f, at, ^s.reads)
         loop slot in s.reads {

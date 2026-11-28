@@ -145,11 +145,11 @@ NativeBuild: struct {
             return false
         }
         loop task in tasks {
-            id: Int.parse(task.name) ?? next
+            id: Int.parse(task.name) ?? skip
             status: x64_trace_seize(self.trace, id)
             if status < 0 {
                 if id == pid -> self.notes = "{self.notes}{native_attach_denied(pid, -status)}\n"
-                next
+                skip
             }
             self.owners[id] = pid
             ^_: x64_trace_resume(x64_trace_of(self.trace, id), X64TraceResume.Run, native_trace_signal(status))
@@ -195,7 +195,7 @@ NativeBuild: struct {
         ^number: 0
         loop (index, breakpoint) in self.breakpoints {
             if breakpoint.line != taken.line || !build_debug_names(breakpoint.file, taken.file) {
-                next
+                skip
             }
             if number == 0 -> number = breakpoint.number
             self.breakpoints[index].placed = true
@@ -228,11 +228,11 @@ NativeBuild: struct {
         child: x64_trace_of(self.trace, event.pid)
         ^codes: native_elf_codes(event.facts, ".text")
         loop place in native_build_sections(event.facts, ".text") {
-            bytes: x64_trace_read(child, place.address, place.size) ?? next
+            bytes: x64_trace_read(child, place.address, place.size) ?? skip
             codes.push(NativeCode{address: place.address, bytes: bytes})
         }
         loop place in native_build_sections(event.facts, ".eh_frame") {
-            bytes: x64_trace_read(child, place.address, place.size) ?? next
+            bytes: x64_trace_read(child, place.address, place.size) ?? skip
             code: NativeCode{address: place.address, bytes: bytes}
             native_frames_index(^image.frames.fdes, code, image.frames.sections.len())
             image.frames.sections.push(code)
@@ -292,7 +292,7 @@ NativeBuild: struct {
                     ^_: self.limits.remove(pid)
                     ^_: self.whats.remove(pid)
                 }
-                next
+                skip
             }
             self.owners[thread] = pid
             if (status >> 8) & 0xff == NATIVE_DEBUG_SIGTRAP && (status >> 16) == 0 {
@@ -343,7 +343,7 @@ NativeBuild: struct {
         ^k: self.sites.len()
         loop k > 0 {
             k -= 1
-            if self.sites[k].number != number -> next
+            if self.sites[k].number != number -> skip
             ^_: x64_trace_write(x64_trace_of(self.trace, self.sites[k].pid), self.sites[k].address, [U8]{self.sites[k].byte})
             ^_: self.sites.remove(k, .Slot)
         }
@@ -351,7 +351,7 @@ NativeBuild: struct {
         k = self.breakpoints.len()
         loop k > 0 {
             k -= 1
-            if self.breakpoints[k].number != number -> next
+            if self.breakpoints[k].number != number -> skip
             ^_: self.breakpoints.remove(k, .Slot)
             found = true
         }
@@ -432,7 +432,7 @@ native_build_starts: fn(batch: NativeBuildBatch, file: String, line: Int) -> [In
     loop k in 0..<addresses.len() {
         index: x64_jetline_find(batch.image.lines, addresses[k])
         if index < 0 || index >= batch.openings.len() || addresses[k] != batch.image.lines.functions[index].low {
-            next
+            skip
         }
         if batch.openings[index].at == addresses[k] && native_frame_open(batch.openings[index].prologue) >= 0 {
             addresses[k] = native_body_start(batch.image, index)
@@ -481,7 +481,7 @@ native_build_frames: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
     loop (index, frame) in unwound {
         lookup: native_lookup(index, frame.pc)
         at: native_build_batch_at(batches, pid, lookup)
-        if at < 0 -> next
+        if at < 0 -> skip
         ^sites: [Int]{}
         if native_function_at(batches[at].image, lookup) == .Val(function) {
             sites = native_inline_chain(function, lookup)

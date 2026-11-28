@@ -188,7 +188,7 @@ shebang_interpreter: fn(first_line: String) -> String Never! {
     program: base_name(words[0])
     if program != "env" -> return program
     loop word in words.slice(1, words.len()) {
-        if word.starts_with("-") || word.contains("=") -> next
+        if word.starts_with("-") || word.contains("=") -> skip
         return base_name(word)
     }
     ""
@@ -241,13 +241,13 @@ js_imports: fn(repo: String, path: String) -[FS]> [String] Never! {
                 specifier: loaded.slice(1, loaded.len()).partition(loaded.slice(0, 1)).head
                 if specifier.starts_with(".") -> out.push(files.normalize("{dir}/{specifier}"))
             }
-            next
+            skip
         }
         statement = "{statement} {trimmed}".trim()
         quoted: statement.partition(" from ").tail.trim()
         if !quoted.starts_with("'") && !quoted.starts_with("\"") {
             if statement.contains(";") -> statement = ""
-            next
+            skip
         }
         specifier: quoted.slice(1, quoted.len()).partition(quoted.slice(0, 1)).head
         statement = ""
@@ -277,12 +277,12 @@ subdirectories: fn(repo: String, root: String, found: ^Entries) -[FS]> [String] 
 read_entries: fn(repo: String, paths: [String]) -[FS]> Entries Never! {
     ^found: Entries{pairings: [Pairing]{}, links: [Link]{}, problems: [String]{}}
     loop name in subdirectories(repo, ENTRIES_ROOT, ^found) {
-        text: files.read(files.join(repo, "{ENTRIES_ROOT}/{name}/entry.json")) ?? next
-        tree: json.parse(text) ?? next
+        text: files.read(files.join(repo, "{ENTRIES_ROOT}/{name}/entry.json")) ?? skip
+        tree: json.parse(text) ?? skip
         if text_field(tree, "mode") == "tool" -> tool_entry(repo, name, tree, ^found)
     }
     loop path in paths {
-        if test_script(path) || class_of(repo, path) != .Script -> next
+        if test_script(path) || class_of(repo, path) != .Script -> skip
         loop taken in js_imports(repo, path) {
             found.links.push(Link{from: path.copy(), to: taken.copy()})
         }
@@ -407,7 +407,7 @@ importer_coverage: fn(entries: Entries, path: String) -> Coverage Never! {
     ^names: [String]{}
     ^reached: [String]{}
     loop importer in closure {
-        pair: pair_of(entries, importer) ?? next
+        pair: pair_of(entries, importer) ?? skip
         reached.push(importer.copy())
         if !names.contains(pair.entry) -> names.push(pair.entry.copy())
     }
@@ -415,13 +415,13 @@ importer_coverage: fn(entries: Entries, path: String) -> Coverage Never! {
     loop grown {
         grown = false
         loop importer in closure {
-            if reached.contains(importer) -> next
+            if reached.contains(importer) -> skip
             above: importers_of(entries, importer)
             ^ready: above.len() > 0
             loop name in above {
                 if !reached.contains(name) -> ready = false
             }
-            if !ready -> next
+            if !ready -> skip
             reached.push(importer.copy())
             grown = true
         }
@@ -443,7 +443,7 @@ test_coverage: fn(repo: String, entries: Entries, path: String) -[FS]> Coverage 
         own: if pair_of(entries, taken) == .Val(pair) -> Coverage{entries: [String]{pair.entry.copy()}, missing: [String]{}} else -> importer_coverage(entries, taken)
         if !covered(own) {
             missing.push(taken.copy())
-            next
+            skip
         }
         loop name in own.entries {
             if !names.contains(name) -> names.push(name.copy())
@@ -458,9 +458,9 @@ test_coverage: fn(repo: String, entries: Entries, path: String) -[FS]> Coverage 
 refusals: fn(repo: String, added: [String], entries: Entries) -[FS]> [String] Never! {
     ^out: [String]{}
     loop path in added {
-        if class_of(repo, path) != .Script || pair_of(entries, path) != None -> next
+        if class_of(repo, path) != .Script || pair_of(entries, path) != None -> skip
         coverage: covering(repo, entries, path)
-        if covered(coverage) -> next
+        if covered(coverage) -> skip
         detail: if coverage.missing.len() > 0 -> " (missing: {coverage.missing.join(", ")})" else -> ""
         out.push("{path}: a script in another language with no gauntlet pair{detail}; {PAIRING_RULE}")
     }
@@ -533,7 +533,7 @@ switched_entries: fn(entries: Entries, changed: [String]) -> [String] Never! {
     ^out: [String]{}
     loop known in entries.pairings {
         dir: "{ENTRIES_ROOT}/{known.pair.entry}/"
-        if !known.path.starts_with(dir) || out.contains(known.pair.entry) -> next
+        if !known.path.starts_with(dir) || out.contains(known.pair.entry) -> skip
         if changed.any(fn(path) { path.starts_with(dir) || path == known.pair.twin }) {
             out.push(known.pair.entry.copy())
         }
@@ -550,9 +550,9 @@ judge_refusals: fn(repo: String, names: [String]) -[Env, Exec, Time.Wait]> [Stri
         command: "{JUDGE} --entry {name}"
         receipt: process.cmd([String]{jet.copy(), files.join(repo, JUDGE), "--repo", repo.copy(), "--entry", name.copy()}).cwd(repo).output_limit(268435456).run() ?? {
             out.push("tool entry `{ENTRIES_ROOT}/{name}` switches to its Jet twin, but `{command}` cannot start: {err}")
-            next
+            skip
         }
-        if receipt.code == 0 && receipt.signal == None -> next
+        if receipt.code == 0 && receipt.signal == None -> skip
         ^lost: [String]{}
         loop line in receipt.output.lines() {
             cells: line.split("\t").to_list()
@@ -578,7 +578,7 @@ checkout_files: fn(repo: String, scope: GitScope) -[Exec, Time.Wait]> [String] P
 census_rows: fn(repo: String, paths: [String], entries: Entries) -[FS]> [String] Never! {
     ^rows: [String]{}
     loop path in paths {
-        if !files.is_file(files.join(repo, path)) -> next
+        if !files.is_file(files.join(repo, path)) -> skip
         class: class_of(repo, path)
         if class == {
             .OutOfScope -> { rows.push("{path}\tout of scope\t") }
@@ -591,11 +591,11 @@ census_rows: fn(repo: String, paths: [String], entries: Entries) -[FS]> [String]
                         else -> "{path}\tunpaired\t"
                     }
                     rows.push(row)
-                    next
+                    skip
                 }
                 rows.push("{path}\tpaired\t{pair.entry} {pair.twin}")
             }
-            .Jet | .Other -> next
+            .Jet | .Other -> skip
         }
     }
     rows

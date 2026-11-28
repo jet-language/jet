@@ -20,7 +20,7 @@ ParsedSource: struct {
 pkg_parse_sources: fn(source_files: [CheckedFile]) -> [ParsedSource]? Never! {
     ^out: [ParsedSource]{}
     loop file in source_files {
-        if pkg_path_file_name(file.relative) == PACKAGE_FILE -> next
+        if pkg_path_file_name(file.relative) == PACKAGE_FILE -> skip
         text: file.text() ?? return None
         masked: pkg_mask_inline_package_source(text) ?? return None
         lexed: lex(masked.source.bytes())
@@ -37,7 +37,7 @@ pkg_unique_top_level_function: fn(program: Program, wanted: String) -> Func? Nev
     ^found: Func?{None}
     loop item in program.items {
         if item == .Func(function) {
-            if function.name != wanted -> next
+            if function.name != wanted -> skip
             if found != None -> return None
             found = Val(function)
         }
@@ -87,10 +87,10 @@ pkg_normalize_discovery_path: fn(path: String) -> String Never! {
     absolute: path.starts_with("/")
     ^parts: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             if parts.len() > 0 -> parts = parts[0..<parts.len() - 1]
-            next
+            skip
         }
         parts.push(part)
     }
@@ -107,7 +107,7 @@ pkg_normalize_safe_import_path: fn(root: String, path: String) -> String? Never!
     relative: if path == base -> "" else -> path.removeprefix(prefix)
     ^normalized: base
     loop part in relative.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part.contains("..") -> return None
         normalized = pkg_path_join(normalized, part)
     }
@@ -148,7 +148,7 @@ pkg_path_without_extension: fn(path: String) -> String Never! {
 pkg_resolved_import_targets: fn(root: String, source: ParsedSource, kind: ImportKind, sources: [ParsedSource]) -> [String] Never! {
     ^out: [String]{}
     loop candidate in pkg_import_target_paths(root, source.path, kind) {
-        safe: pkg_normalize_safe_import_path(root, candidate) ?? next
+        safe: pkg_normalize_safe_import_path(root, candidate) ?? skip
         loop other in sources {
             if pkg_normalize_discovery_path(other.path) == safe {
                 out.push(other.path)
@@ -172,11 +172,11 @@ pkg_reachable_import_module_targets: fn(root: String, wanted: String, sources: [
         path: pending[pending.len() - 1].copy()
         pending = pending[0..<pending.len() - 1]
         normalized: pkg_normalize_discovery_path(path)
-        if visited.contains(normalized) -> next
+        if visited.contains(normalized) -> skip
         visited.push(normalized)
-        source: pkg_find_parsed_source(sources, path) ?? next
+        source: pkg_find_parsed_source(sources, path) ?? skip
         loop import in source.program.imports {
-            if pkg_import_is_unqualified(import) -> next
+            if pkg_import_is_unqualified(import) -> skip
             resolved: pkg_resolved_import_targets(root, source, import.kind, sources)
             if pkg_import_alias(import) == wanted {
                 loop target in resolved -> targets.push(target)
@@ -207,11 +207,11 @@ pkg_imported_source_paths: fn(root: String, source: ParsedSource, sources: [Pars
         path: pending[pending.len() - 1].copy()
         pending = pending[0..<pending.len() - 1]
         normalized: pkg_normalize_discovery_path(path)
-        if visited.contains(normalized) -> next
+        if visited.contains(normalized) -> skip
         visited.push(normalized)
-        current: pkg_find_parsed_source(sources, path) ?? next
+        current: pkg_find_parsed_source(sources, path) ?? skip
         loop import in current.program.imports {
-            if pkg_import_is_unqualified(import) -> next
+            if pkg_import_is_unqualified(import) -> skip
             loop target in pkg_resolved_import_targets(root, current, import.kind, sources) {
                 key: pkg_normalize_discovery_path(target)
                 if !imported.contains(key) {
@@ -252,7 +252,7 @@ pkg_top_level_function_lines: fn(source: String, wanted: String) -> [Int] Never!
                 line_comment = false
                 line += 1
             }
-            next
+            skip
         }
         if block_comment {
             if previous == 47 && code == 42 -> previous = -1 else if previous == 42 && code == 47 {
@@ -260,7 +260,7 @@ pkg_top_level_function_lines: fn(source: String, wanted: String) -> [Int] Never!
                 previous = -1
             } else { previous = code }
             if code == 10 -> line += 1
-            next
+            skip
         }
         if in_string {
             if {
@@ -270,23 +270,23 @@ pkg_top_level_function_lines: fn(source: String, wanted: String) -> [Int] Never!
                 else -> {}
             }
             if code == 10 -> line += 1
-            next
+            skip
         }
         if previous == 47 && code == 47 {
             line_comment = true
             previous = -1
-            next
+            skip
         }
         if previous == 47 && code == 42 {
             block_comment = true
             previous = -1
-            next
+            skip
         }
         if code == 34 {
             in_string = true
             token_start = -1
             previous = -1
-            next
+            skip
         }
         if code == 123 -> depth += 1 else if code == 125 -> depth -= 1
         if pkg_bytes_is_word(code) {
@@ -294,7 +294,7 @@ pkg_top_level_function_lines: fn(source: String, wanted: String) -> [Int] Never!
                 token_start = current
                 token_line = line
             }
-            next
+            skip
         }
         if token_start >= 0 {
             token: pkg_bytes_text(raw, token_start, current)

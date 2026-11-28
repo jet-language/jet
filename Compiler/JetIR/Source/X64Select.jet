@@ -599,10 +599,10 @@ ir_x64_keep_xmms: fn(e: ^IRX64Emitter, f: IRFunction, al: IRX64Allocation, out: 
     }
     ^seen: 0
     loop slot in al.xmm_slots {
-        if !ir_x64_keeps_xmm(f, al, at, slot) -> next
+        if !ir_x64_keeps_xmm(f, al, at, slot) -> skip
         reg: al.xmms[slot]
         bit: 1 << reg
-        if (seen & bit) != 0 -> next
+        if (seen & bit) != 0 -> skip
         seen = seen | bit
         if out -> x64_float_store(^e.code, false, X64_RBP, al.homes[slot], reg) else {
             x64_float_load(^e.code, false, reg, X64_RBP, al.homes[slot])
@@ -623,13 +623,13 @@ ir_x64_keep_routed: fn(e: ^IRX64Emitter, f: IRFunction, al: IRX64Allocation, out
     ^seen_r8: false
     ^seen_r9: false
     loop slot in al.routed {
-        if !ir_x64_keeps_xmm(f, al, at, slot) -> next
+        if !ir_x64_keeps_xmm(f, al, at, slot) -> skip
         reg: al.regs[slot]
         if reg == X64_R8 {
-            if seen_r8 -> next
+            if seen_r8 -> skip
             seen_r8 = true
         } else if reg == X64_R9 {
-            if seen_r9 -> next
+            if seen_r9 -> skip
             seen_r9 = true
         }
         if out -> x64_store(^e.code, X64_RBP, al.homes[slot], reg) else {
@@ -724,17 +724,17 @@ ir_x64_call: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
         class: ir_x64_slot_class(m, f, args[position])
         if class == .Empty {
             places.push(-2)
-            next
+            skip
         }
         if class == .Float && floats < 8 {
             places.push(16 + floats)
             floats += 1
-            next
+            skip
         }
         if class != .Float && general < IR_X64_ARGUMENT_REGISTERS.len() {
             places.push(IR_X64_ARGUMENT_REGISTERS[general])
             general += 1
-            next
+            skip
         }
         places.push(-1)
         stacked.push(position)
@@ -799,7 +799,7 @@ ir_x64_call: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
 ir_x64_kept_arguments: fn(al: IRX64Allocation, args: [Int], start: Int, places: [Int]) -> [X64CallArgument] Never! {
     ^kept: [X64CallArgument]{}
     loop (row, place) in places {
-        if place < 0 || place >= 16 -> next
+        if place < 0 || place >= 16 -> skip
         slot: args[start + row]
         if {
             al.consts[slot] -> {
@@ -857,7 +857,7 @@ ir_x64_tail_jump: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allo
         if !taken || aside >= 0 {
             staged.push(aside)
             sources.push(held)
-            next
+            skip
         }
         if staged.contains(X64_R11) {
             return ir_x64_fail(^e, f, at, "tail call with three sources in argument registers")
@@ -870,12 +870,12 @@ ir_x64_tail_jump: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allo
     loop position in f.b[at]..<(f.b[at] + f.c[at]) {
         slot: f.args[position]
         class: ir_x64_slot_class(m, f, slot)
-        if class == .Empty -> next
+        if class == .Empty -> skip
         if class == .Float {
             if floats >= 8 -> return ir_x64_fail(^e, f, at, "tail call with a stack argument")
             ir_x64_load_xmm(^e, m, f, al, slot, floats)
             floats += 1
-            next
+            skip
         }
         if general >= IR_X64_ARGUMENT_REGISTERS.len() {
             return ir_x64_fail(^e, f, at, "tail call with a stack argument")
@@ -1982,7 +1982,7 @@ ir_x64_zone_stub: fn(e: ^IRX64Emitter, start: Int, end: Int) Never! {
 // after the edges: one zone call, which has no stop edge of its own.
 ir_x64_zone_stubs: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, tables: IRX64FunctionTables, lines: ^[X64LineRow], poll: Int, trap: Int, turn: Int, from: Int) Never! {
     loop (nth, stub) in e.stubs {
-        if nth < from -> next
+        if nth < from -> skip
         ir_x64_land(^e, stub.site)
         e.open = stub.open
         e.heads = stub.heads
@@ -2008,7 +2008,7 @@ ir_x64_zone_stubs: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
             traps = e.colds.len()
             if end > at {
                 at = end + 1
-                next
+                skip
             }
             ir_x64_select_at(^e, m, f, al, tables, at)
             at += 1
@@ -2086,12 +2086,12 @@ ir_x64_zone_regions: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, poll_in
     ^first: -1
     ^last: -1
     loop at in 0..<f.op.len() {
-        if at <= last || !ir_x64_zone_call(m, f, at) -> next
+        if at <= last || !ir_x64_zone_call(m, f, at) -> skip
         region: ir_x64_zone_region(m, f, al, parents, points, at, last + 1)
         // A region right after the last one joins it; a bare call is left to
         // ir_x64_zone_site.
         joined: first >= 0 && region.start == last + 1
-        if !joined && region.end == region.start -> next
+        if !joined && region.end == region.start -> skip
         if !joined -> first = region.start
         sunk[first] = region.end
         last = region.end
@@ -2272,7 +2272,7 @@ ir_x64_zone_holds: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, points: [
     loop at in start..<(end + 1) {
         slot: if f.op[at] == .Drop -> f.a[at] else -> f.dst[at]
         if slot >= 0 && (al.starts[slot] < start || al.ends[slot] > end) -> return false
-        if f.op[at] != .Call -> next
+        if f.op[at] != .Call -> skip
         checked: ir_opt_polls_checked(m, f, points[0], points[1], points[2], at)
         if checked >= 0 && checked < start -> return false
     }
@@ -3426,11 +3426,11 @@ ir_x64_selectable: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int) 
     bit: ir_x64_bit_test(m, f, al, at)
     ^reads: [Int]{}
     loop k in test..<at {
-        if f.op[k] == .Nop || (f.op[k] == .Const && al.consts[f.dst[k]]) -> next
+        if f.op[k] == .Nop || (f.op[k] == .Const && al.consts[f.dst[k]]) -> skip
         if bit == 0 && ir_x64_same_place(al, f.dst[k], picked) -> return -1
         ir_x64_reads_into(f, k, ^reads)
         loop read in reads {
-            if read < 0 || al.consts[read] || (k > test && read == f.dst[test]) -> next
+            if read < 0 || al.consts[read] || (k > test && read == f.dst[test]) -> skip
             if al.regs[read] >= 0 && (1 << al.regs[read]) & IR_X64_PICK_SCRATCH != 0 -> return -1
             loop j in (at + 1)..<end {
                 written: ir_x64_write(f, j)
@@ -3442,7 +3442,7 @@ ir_x64_selectable: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int) 
     }
     loop k in (at + 1)..<otherwise {
         written: ir_x64_write(f, k)
-        if written < 0 || al.consts[written] -> next
+        if written < 0 || al.consts[written] -> skip
         loop j in (otherwise + 1)..<end {
             ir_x64_reads_into(f, j, ^reads)
             loop read in reads {
@@ -3479,7 +3479,7 @@ ir_x64_select_test: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int)
     }
     operands: [Int]{f.a[compare], f.b[compare]}
     loop operand in operands {
-        if al.consts[operand] || def < 0 || f.dst[def] != operand || f.op[def] == .Const -> next
+        if al.consts[operand] || def < 0 || f.dst[def] != operand || f.op[def] == .Const -> skip
         if f.slot_kind[operand] == .Temp && al.starts[operand] == def && al.ends[operand] == compare && ir_x64_select_safe(m, f, al, def) {
             first = def
         }
@@ -3520,7 +3520,7 @@ ir_x64_arm_result: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, from: Int
     ^result: -1
     ^count: 0
     loop k in from..<to {
-        if f.op[k] == .Nop -> next
+        if f.op[k] == .Nop -> skip
         if !ir_x64_select_safe(m, f, al, k) -> return -1
         if f.op[k] != .Const || !al.consts[f.dst[k]] -> count += 1
         result = f.dst[k]
@@ -3530,7 +3530,7 @@ ir_x64_arm_result: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, from: Int
     }
     loop k in from..<to {
         written: ir_x64_write(f, k)
-        if written < 0 || written == result || al.consts[written] -> next
+        if written < 0 || written == result || al.consts[written] -> skip
         if al.starts[written] < from || al.ends[written] >= to -> return -1
     }
     result
@@ -3587,7 +3587,7 @@ ir_x64_pick: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
         truth = if f.op[compare] == .Eq -> X64Cond.E else -> X64Cond.NE
     } else {
         loop k in first..<opener {
-            if f.op[k] == .Nop -> next
+            if f.op[k] == .Nop -> skip
             e.absorbed[k] = false
             ir_x64_select_at(^e, m, f, al, tables, k)
         }
@@ -4119,7 +4119,7 @@ ir_x64_mark_test: fn(e: ^IRX64Emitter, f: IRFunction, at: Int) Never! {
     opener: e.open[row]
     ^exits: 1
     loop k in (opener + 1)..<at {
-        if e.absorbed[k] -> next
+        if e.absorbed[k] -> skip
         if f.op[k] == {
             .Block | .Loop | .If | .Else | .End | .Br | .Return | .Unreachable | .Call | .CallRuntime | .CallIndirect | .StreamStore -> return
             .BrIf -> {
@@ -5004,7 +5004,7 @@ ir_x64_share_safe: fn(f: IRFunction, al: IRX64Allocation, pad: IRX64Pad, from: I
         written: ir_x64_write(f, at)
         if written >= 0 -> reads.push(written)
         loop slot in reads {
-            if slot < 0 || !ir_x64_pad_local(f, al, pad, slot) -> next
+            if slot < 0 || !ir_x64_pad_local(f, al, pad, slot) -> skip
             if al.regs[slot] >= 0 -> taken.push(al.regs[slot])
             if al.homes[slot] != 0 -> homes.push(al.homes[slot])
         }
@@ -5018,14 +5018,14 @@ ir_x64_share_safe: fn(f: IRFunction, al: IRX64Allocation, pad: IRX64Pad, from: I
     }
     loop slot in 0..<al.starts.len() {
         if al.ends[slot] < resume || al.starts[slot] > other.end || al.ends[slot] < other.at || ir_x64_pad_local(f, al, other, slot) {
-            next
+            skip
         }
         if al.routed.contains(slot) -> return false
         if al.xmms[slot] >= 0 && (al.starts[slot] >= from || al.ends[slot] < pad.end) {
             return false
         }
         loop held in kept {
-            if held == slot -> next
+            if held == slot -> skip
             if al.xmms[slot] >= 0 && al.xmms[held] == al.xmms[slot] -> return false
             if al.regs[slot] >= 0 && al.routed.contains(held) && al.regs[held] == al.regs[slot] {
                 return false
@@ -5230,7 +5230,7 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
         held: f.binds[bind + 1]
         bind += 2
         if named < 0 || named >= held_in.len() || held < 0 || held >= held_in.len() || al.starts[named] <= al.ends[named] {
-            next
+            skip
         }
         once: if held < f.param_count -> writes[held] == 0 else -> writes[held] == 1
         if once || f.slot_formal[named] -> held_in[named] = held
@@ -5251,7 +5251,7 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
     ^formals: [Int]{}
     loop slot in 0..<f.slot_type.len() {
         name: f.slot_name[slot]
-        if name < 0 || name >= m.names.len() -> next
+        if name < 0 || name >= m.names.len() -> skip
         ty: ir_x64_type(m, f, slot)
         variable: variables.len()
         indirect: m.types[f.slot_type[slot]].kind == .Aggregate
@@ -5263,7 +5263,7 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
             bounded.push(variable)
             formals.push(slot)
         }
-        if scattered[place] -> next
+        if scattered[place] -> skip
         entry: if slot < entries.len() -> entries[slot] else -> -1
         // From the body on: the frame-free prefix keeps its values in
         // registers of its own (ir_x64_wrap).
@@ -5275,13 +5275,13 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
             if end > start {
                 ranges.push(X64VariableRange{variable: variable, start: start, end: end, location: X64DebugLocation.Constant{value: al.values[place]}})
             }
-            next
+            skip
         }
         if al.starts[place] > al.ends[place] || ir_x64_class(ty) == .Empty || al.consts[place] {
             if entry >= 0 && end > body {
                 ranges.push(X64VariableRange{variable: variable, start: body, end: end, location: X64DebugLocation.EntryValue{reg: entry}})
             }
-            next
+            skip
         }
         stop: positions[al.ends[place] + 1]
         last_op: if al.ends[place] >= 0 && al.ends[place] < f.op.len() -> f.op[al.ends[place]] else -> IROp.Nop
@@ -5292,7 +5292,7 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
             if limit > start {
                 ranges.push(X64VariableRange{variable: variable, start: start, end: limit, location: X64DebugLocation.FrameAddress{offset: al.frames[place]}})
             }
-            next
+            skip
         }
         if al.regs[place] >= 0 || al.xmms[place] >= 0 {
             // An xmm register is 16 + n (x64_dwarf_register).
@@ -5321,15 +5321,15 @@ ir_x64_variables: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, positions:
         home: f.splits[pair + 1]
         pair += 2
         if split < 0 || split >= al.starts.len() || al.starts[split] < 0 || al.starts[split] > al.ends[split] {
-            next
+            skip
         }
         from: positions[al.starts[split] + 1]
         start: if from < body -> body else -> from
         stop: positions[al.ends[split] + 1]
-        if stop <= start -> next
+        if stop <= start -> skip
         location: if al.regs[split] >= 0 -> X64DebugLocation.Register{reg: al.regs[split]} else -> X64DebugLocation.Frame{offset: al.homes[split]}
         loop (k, place) in places {
-            if place != home || scattered[place] -> next
+            if place != home || scattered[place] -> skip
             ir_x64_cut_ranges(^ranges, first + k, start, stop)
             ranges.push(X64VariableRange{variable: first + k, start: start, end: stop, location: location})
         }
@@ -5403,7 +5403,7 @@ ir_x64_formal_runs: fn(f: IRFunction, formals: [Int], held_in: [Int], positions:
             site = if outer < site -> outer else -> 0
         }
         written: ir_x64_write(f, at)
-        if written < 0 -> next
+        if written < 0 -> skip
         ^k: held_first.get(written) ?? -1
         loop k >= 0 {
             if opened[k] >= 0 {
@@ -5436,7 +5436,7 @@ ir_x64_cut_ranges: fn(ranges: ^[X64VariableRange], variable: Int, start: Int, st
         range: ranges[k]
         if range.variable != variable || range.end <= start || range.start >= stop {
             k += 1
-            next
+            skip
         }
         if {
             range.start < start && range.end > stop -> {
@@ -5447,7 +5447,7 @@ ir_x64_cut_ranges: fn(ranges: ^[X64VariableRange], variable: Int, start: Int, st
             range.end > stop -> ranges[k].start = stop
             else -> {
                 ^_: ranges.remove(k, .Slot)
-                next
+                skip
             }
         }
         k += 1
@@ -5465,7 +5465,7 @@ ir_x64_entry_registers: fn(m: IRModule, f: IRFunction, al: IRX64Allocation) -> [
         class: ir_x64_slot_class(m, f, slot)
         if class != .General || general >= IR_X64_ARGUMENT_REGISTERS.len() {
             entries.push(-1)
-            next
+            skip
         }
         entries.push(IR_X64_ARGUMENT_REGISTERS[general])
         general += 1
@@ -5493,7 +5493,7 @@ ir_x64_inline_ranges: fn(f: IRFunction, positions: [Int]) -> [X64InlineRange] Ne
     loop at in 0..<f.op.len() {
         start: positions[at]
         end: positions[at + 1]
-        if end <= start || f.code_line[at] < 0 -> next
+        if end <= start || f.code_line[at] < 0 -> skip
         chain.clear()
         ^site: ir_code_line_site(f.code_line[at])
         loop site > 0 {
@@ -5898,7 +5898,7 @@ ir_x64_wrap: fn(e: IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation
     }
     ^general: 0
     loop slot in 0..<f.param_count {
-        if ir_x64_slot_class(m, f, slot) != .General -> next
+        if ir_x64_slot_class(m, f, slot) != .General -> skip
         if general >= 3 -> return 0
         reg: IR_X64_ARGUMENT_REGISTERS[general]
         regs[slot] = reg
@@ -6194,9 +6194,9 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     }
     if !fast_o0 {
         loop at in 0..<op_count {
-            if f.op[at] != .If -> next
+            if f.op[at] != .If -> skip
             e.picks[at] = ir_x64_selectable(m, f, al, at)
-            if e.picks[at] < 0 -> next
+            if e.picks[at] < 0 -> skip
             loop k in ir_x64_select_test(m, f, al, at)..<at -> e.absorbed[k] = f.op[k] != .Nop
         }
     }
@@ -6266,16 +6266,16 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     }
     loop slot in 0..<f.param_count {
         class: ir_x64_slot_class(m, f, slot)
-        if class == .Empty -> next
+        if class == .Empty -> skip
         if class == .Float && floats < 8 {
             ir_x64_import(^e, m, f, al, slot, 16 + floats)
             floats += 1
-            next
+            skip
         }
         if class != .Float && general < IR_X64_ARGUMENT_REGISTERS.len() {
             ir_x64_import(^e, m, f, al, slot, IR_X64_ARGUMENT_REGISTERS[general])
             general += 1
-            next
+            skip
         }
         x64_load(^e.code, X64_RAX, X64_RBP, 16 + 8 * stacked)
         stacked += 1
@@ -6314,21 +6314,21 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
             loop _ in (at + 1)..<(stubbed + 1) -> positions.push(e.code.bytes.len())
             traps = e.colds.len()
             at = stubbed + 1
-            next
+            skip
         }
         end: ir_x64_stop_point(^e, m, f, al, at, poll, trap, turn, traps)
         traps = e.colds.len()
         if end > at {
             loop _ in (at + 1)..<(end + 1) -> positions.push(e.code.bytes.len())
             at = end + 1
-            next
+            skip
         }
         cold_end: ir_x64_cold_if(^e, m, f, al, at, poll, trap, turn)
         if cold_end > at {
             traps = e.colds.len()
             loop _ in (at + 1)..<(cold_end + 1) -> positions.push(e.code.bytes.len())
             at = cold_end + 1
-            next
+            skip
         }
         ir_x64_select_at(^e, m, f, al, tables, at)
         at += 1
@@ -6410,7 +6410,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
                 merged.push(lines[next_row])
                 next_row += 1
             }
-            if call.line <= 0 -> next
+            if call.line <= 0 -> skip
             merged.push(X64LineRow{at: call.at, line: call.line, column: call.column, call: true})
             back: e.call_returns[k]
             resumed: (next_row < lines.len() && lines[next_row].at == back) || (k + 1 < e.call_rows.len() && e.call_rows[k + 1].at == back && e.call_rows[k + 1].line > 0)
@@ -6448,7 +6448,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
         ^heads: [Int]{}
         ^head_ends: [Int]{}
         loop (closed, head) in e.loops {
-            if head >= epilogue -> next
+            if head >= epilogue -> skip
             ^innermost: true
             loop inner in 0..<closed {
                 if head <= e.loops[inner] && e.loop_ends[inner] <= e.loop_ends[closed] {
@@ -7354,7 +7354,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int Never! {
         tables: ir_x64_tables(m)
         if !calls {
             assert_eq(tables.fma, -1)
-            next
+            skip
         }
         assert(tables.fma >= 0)
         assert_eq(tables.data[tables.fma].bytes, [U8]{U8{0}})
@@ -8248,7 +8248,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int Never! {
         assert_eq(compiled.errors.len(), 0)
         if !checked {
             assert_eq(compiled.debug.allocs.len(), 0)
-            next
+            skip
         }
         assert_eq(compiled.debug.allocs.len(), 1)
         site: compiled.debug.allocs[0]
@@ -8735,7 +8735,7 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int Never! {
         m.functions.push(f)
         compiled: ir_x64_compile_function(m, ir_x64_tables(m), m.functions.len() - 1)
         assert(compiled.errors.is_empty())
-        if !listed -> next
+        if !listed -> skip
         code: compiled.function.code
         assert_eq(compiled.function.zones.len(), 2)
         loop (nth, site) in compiled.function.zones {

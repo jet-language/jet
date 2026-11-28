@@ -427,13 +427,13 @@ typed_parse_error: fn(error: EncodingError, first_line: Int) -> [FieldError] Nev
     loop line in lines {
         number += 1
         if pending.is_empty() {
-            if line.trim().is_empty() -> next
+            if line.trim().is_empty() -> skip
             start = number
         }
         pending += line
         pending += "\n"
         depth += input_json_depth(line)
-        if depth > 0 -> next
+        if depth > 0 -> skip
         // `??` hands each decoded value over; a match would copy it out.
         value: decode_typed_from<Row>(pending, start) ?? {
             loop failure in err {
@@ -442,7 +442,7 @@ typed_parse_error: fn(error: EncodingError, first_line: Int) -> [FieldError] Nev
             }
             pending = ""
             depth = 0
-            next
+            skip
         }
         values.push(value)
         pending = ""
@@ -792,37 +792,37 @@ write_json_string: fn(out: ^[U8], text: String) Never! {
         n: b
         if n == 34 {
             write_ascii(^out, "\\\"")
-            next
+            skip
         }
         if n == 92 {
             write_ascii(^out, "\\\\")
-            next
+            skip
         }
         if n == 8 {
             write_ascii(^out, "\\b")
-            next
+            skip
         }
         if n == 12 {
             write_ascii(^out, "\\f")
-            next
+            skip
         }
         if n == 10 {
             write_ascii(^out, "\\n")
-            next
+            skip
         }
         if n == 13 {
             write_ascii(^out, "\\r")
-            next
+            skip
         }
         if n == 9 {
             write_ascii(^out, "\\t")
-            next
+            skip
         }
         if n < 32 {
             write_ascii(^out, "\\u00")
             out.push(nibble(Int{n} /% 16))
             out.push(nibble(Int{n} %% 16))
-            next
+            skip
         }
         out.push(b)
     }
@@ -842,12 +842,12 @@ pointer_escape: fn(segment: String) -> String Never! {
         if b == (U8{126}) {
             out.push(U8{126})
             out.push(U8{48})
-            next
+            skip
         }
         if b == (U8{47}) {
             out.push(U8{126})
             out.push(U8{49})
-            next
+            skip
         }
         out.push(b)
     }
@@ -877,7 +877,7 @@ pointer_segments: fn(path: String) -> [String] EncodingError! {
             segments.push(stream.text_from_bytes(current) ?? "")
             current = [U8]{}
             i += 1
-            next
+            skip
         }
         if b == (U8{126}) {
             ^escape: U8{0}
@@ -893,7 +893,7 @@ pointer_segments: fn(path: String) -> [String] EncodingError! {
                 current.push(U8{47})
             }
             i += 2
-            next
+            skip
         }
         current.push(b)
         i += 1
@@ -1100,13 +1100,13 @@ patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value: Dyn)
             loop pair in entries {
                 if pair.key != segment {
                     out.push({key: pair.key, value: pair.value})
-                    next
+                    skip
                 }
                 found = true
                 if !last {
                     child: patch_edit(pair.value, segments, depth + 1, kind, value)?
                     out.push({key: pair.key, value: child})
-                    next
+                    skip
                 }
                 if kind != PATCH_REMOVE -> out.push({key: pair.key, value: value})
             }
@@ -1133,17 +1133,17 @@ patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value: Dyn)
             loop i in 0..<items.len() {
                 if i != index {
                     out.push(items[i])
-                    next
+                    skip
                 }
                 if !last {
                     child: patch_edit(items[i], segments, depth + 1, kind, value)?
                     out.push(child)
-                    next
+                    skip
                 }
                 if kind == PATCH_ADD {
                     out.push(value.copy())
                     out.push(items[i])
-                    next
+                    skip
                 }
                 if kind == PATCH_REPLACE -> out.push(value.copy())
             }
@@ -1609,7 +1609,7 @@ priv merge_diff_step: fn(before: Dyn, after: Dyn, path: String) -> Dyn EncodingE
             // Shared key updates in `before` order.
             loop pair in b_entries {
                 if object_member(a_entries, pair.key) == .Val(a_val) {
-                    if dyn_exact_equal(pair.value, a_val) -> next
+                    if dyn_exact_equal(pair.value, a_val) -> skip
                     child_path: "{path}/{pointer_escape(pair.key)}"
                     if a_val == .Null {
                         return Err(value_error(EncodingErrorKind.Unsupported, child_path, "RFC 7386 merge patch cannot set member `{pair.key}` to null at `{child_path}`"))
@@ -1683,9 +1683,9 @@ priv select_project: fn(tree: Dyn, paths: [[String]], depth: Int, prefix: String
             }
             if select_whole {
                 out.push({key: pair.key.copy(), value: pair.value.copy()})
-                next
+                skip
             }
-            if child_paths.len() == 0 -> next
+            if child_paths.len() == 0 -> skip
             child_path: "{prefix}/{pointer_escape(pair.key)}"
             if pair.value == .Array(_) {
                 return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
@@ -1774,7 +1774,7 @@ priv to_string_excluding_dyn: fn(tree: Dyn, fields: [String]) -> String Encoding
         out.push(U8{123})
         ^emitted: 0
         loop pair in entries {
-            if is_excluded_key(pair.key, fields) -> next
+            if is_excluded_key(pair.key, fields) -> skip
             if emitted > 0 -> out.push(U8{44})
             write_json_string(^out, pair.key)
             out.push(U8{58})

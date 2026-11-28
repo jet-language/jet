@@ -178,7 +178,7 @@ commit_hygiene: fn(repo: String) -[Env, Exec, FS, IO, Time.Wait]> () {
     ^bad: [String]{}
     loop raw in process.combined_output(listed).split("\n") {
         path: raw.trim()
-        if path == "" -> next
+        if path == "" -> skip
         in_fixtures: path.contains("/Fixtures/")
         stray_root: path.starts_with("jet-") || path.starts_with("tmp-") || path.starts_with("tmp.")
         build_out: !in_fixtures && !path.starts_with("Tests/") && (path.starts_with(".jet/build/") || path.contains("/.jet/build/"))
@@ -538,7 +538,7 @@ compiler_check: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time, Time
     }
     ^held: [FileLock]{}
     loop slot in 1..<(if slots < 1 -> 2 else -> slots + 1) {
-        lock: files.try_lock("{lockdir}/{slot}") ?? next
+        lock: files.try_lock("{lockdir}/{slot}") ?? skip
         held.push(lock)
         break
     }
@@ -689,7 +689,7 @@ report: fn(text: String, code: Int) -> String Never! {
     lines: text.split("\n").to_list()
     ^found: [Located]{}
     loop index in 0..<lines.len() {
-        if !diagnostic_head(lines[index]) -> next
+        if !diagnostic_head(lines[index]) -> skip
         ^location: ""
         stop: if index + 6 < lines.len() -> index + 6 else -> lines.len()
         loop next_index in index + 1..<stop {
@@ -718,7 +718,7 @@ report: fn(text: String, code: Int) -> String Never! {
     loop key in order {
         out = "{out}\n{key}\n"
         loop index in 0..<found.len() {
-            if keys[index] != key -> next
+            if keys[index] != key -> skip
             entry: found[index]
             shown: if entry.location == "" -> entry.head.copy() else -> "{entry.location}: {entry.head}"
             out = "{out}  {shown}\n"
@@ -762,7 +762,7 @@ core_row: fn(structure: String, relative: String) -> CoreRow? Never! {
         return None
     }
     loop source in sources {
-        if json_text(source, "path") != relative -> next
+        if json_text(source, "path") != relative -> skip
         owner: json_text(source, "owner")
         runtime: (source.get("runtime") ?? Dyn.Null) == .Bool(true)
         return Val(CoreRow{probe_module: if owner != "" -> owner else -> json_text(source, "module"), runtime: runtime})
@@ -825,7 +825,7 @@ runtime_sources: fn(repo: String) -[FS]> {paths: [String], problem: String} Neve
     text: files.read("{repo}/{RUNTIME_SOURCES}") ?? return {paths: paths, problem: "cannot read {RUNTIME_SOURCES}: {err}"}
     loop raw in text.split("\n") {
         line: raw.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         owned: line.copy()
         if paths.contains(owned) {
             return {paths: [String]{}, problem: "{RUNTIME_SOURCES} lists {line} twice"}
@@ -918,13 +918,13 @@ unblock_uses: fn(text: String) -> String Never! {
                 open = true
                 lines[at] = " ".repeat(line.len())
             }
-            next
+            skip
         }
         closer: "{indent}}}"
         if depth == 0 && line.trim_end() == closer {
             open = false
             lines[at] = " ".repeat(line.len())
-            next
+            skip
         }
         row: "{indent}    "
         if depth == 0 && line.starts_with(row) {
@@ -970,15 +970,15 @@ runtime_manifest: fn(repo: String, manifest: String, lines: [UnitLine]) -[FS]> S
     ^seen: [String]{}
     ^source: ""
     loop origin in lines {
-        if origin.path == source -> next
+        if origin.path == source -> skip
         source = origin.path.copy()
         ^directory: source.rpartition("/").head
         loop directory != "" && !files.exists("{repo}/{directory}/package.jet") {
             directory = directory.rpartition("/").head
         }
-        if directory == "" || seen.contains(directory) -> next
+        if directory == "" || seen.contains(directory) -> skip
         seen.push(directory.copy())
-        text: files.read("{repo}/{directory}/package.jet") ?? next
+        text: files.read("{repo}/{directory}/package.jet") ?? skip
         loop entry in kernel_entries(text) -> kernel.push("{directory}/{entry}")
     }
     quoted: loop path in kernel -> "\"{path}\""
@@ -999,7 +999,7 @@ runtime_manifest: fn(repo: String, manifest: String, lines: [UnitLine]) -[FS]> S
 // without a leading `./` or a trailing `/`.
 kernel_entries: fn(text: String) -> [String] Never! {
     loop line in text.split("\n") {
-        if !line.trim_start().starts_with("memory:") || !line.contains(".Kernel(") -> next
+        if !line.trim_start().starts_with("memory:") || !line.contains(".Kernel(") -> skip
         parts: line.split("\"").to_list()
         entries: loop at in 0..<(parts.len() /% 2) -> parts[2 * at + 1].removeprefix("./").removesuffix("/")
         return entries
@@ -1018,12 +1018,12 @@ runtime_locations: fn(text: String, unit_path: String, lines: [UnitLine]) -> Str
         parts: location.head.split(":").to_list()
         if !trimmed.starts_with("-->") || file == location.head || (file != unit_path && !unit_path.ends_with("/{file}")) {
             out.push(line.copy())
-            next
+            skip
         }
         number: int_or(parts[parts.len() - 2], -1)
         if number < 1 || number > lines.len() || lines[number - 1].path == "" {
             out.push(line.copy())
-            next
+            skip
         }
         origin: lines[number - 1]
         tail: if location.sep == "" -> "" else -> " {location.tail}"
@@ -1083,7 +1083,7 @@ unescape_mount: fn(text: String) -> String Never! {
         if (Int{bytes[index]}) == 92 && octal3(bytes, index + 1) >= 0 {
             out.push(checked(U8{octal3(bytes, index + 1)}) ?? U8{63})
             index += 4
-            next
+            skip
         }
         out.push(bytes[index])
         index += 1
@@ -1107,7 +1107,7 @@ machine_mounts: fn() -[FS]> [String] Never! {
     text: files.read("/proc/mounts") ?? return out
     loop line in text.lines() {
         fields: line.split(" ").to_list()
-        if fields.len() < 2 -> next
+        if fields.len() < 2 -> skip
         mount: unescape_mount(fields[1])
         if (mount.starts_with("/mnt/") && mount.len() > 5) || (mount.starts_with("/media/") && mount.len() > 7) || (mount.starts_with("/run/media/") && mount.len() > 11) {
             out.push(mount)
@@ -1256,7 +1256,7 @@ personal_info_guard: fn(dir: String) -[Env, Exec, FS, IO, Time.Wait]> Int Never!
     ^found: [String]{}
     passes: [{flags: [String], args: [String]}]{{flags: [String]{"-l", "-a"}, args: path_args}, {flags: [String]{"-l", "-i", "-I"}, args: word_args}}
     loop pass in passes {
-        if pass.args.len() == 0 -> next
+        if pass.args.len() == 0 -> skip
         ^argv: [String]{"git", "grep", "--no-index", "--exclude-standard", "-P"}
         argv.extend(pass.flags)
         argv.extend(pass.args)

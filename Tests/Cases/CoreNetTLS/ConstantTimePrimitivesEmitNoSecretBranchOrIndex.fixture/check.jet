@@ -233,7 +233,7 @@ read_log: fn(c: ^Check, text: String) -> [String] Never! {
         line: raw.removesuffix("\r")
         if line.starts_with("x64 ") {
             file = line.removeprefix("x64 ")
-            next
+            skip
         }
         if line.starts_with("field ") {
             // field <struct> <offset> <size> <member> <type>, the type last
@@ -260,11 +260,11 @@ read_log: fn(c: ^Check, text: String) -> [String] Never! {
                     c.field_type[key.copy()] = ty.copy()
                 }
             }
-            next
+            skip
         }
         if line == "end" {
             current = -1
-            next
+            skip
         }
         if line.starts_with("fn ") {
             head: line.rpartition("] params=")
@@ -285,16 +285,16 @@ read_log: fn(c: ^Check, text: String) -> [String] Never! {
             c.fn_rows.push(0)
             c.fn_site.push(c.site_key.len())
             if c.by_base.get(base) == None -> c.by_base[base] = current
-            next
+            skip
         }
-        if current < 0 -> next
+        if current < 0 -> skip
         if line.starts_with("inline ") {
             // inline <site> <outer site> <function key>, sites from 1 in order.
             words: line.removeprefix("inline ").partition(" ")
             rest: words.tail.partition(" ")
             c.site_outer.push(number(rest.head))
             c.site_key.push(rest.tail)
-            next
+            skip
         }
         if line.starts_with("sites ") {
             words: line.removeprefix("sites ").split(" ").to_list()
@@ -302,13 +302,13 @@ read_log: fn(c: ^Check, text: String) -> [String] Never! {
                 k: c.fn_op[current] + at
                 if k < c.op_site.len() -> c.op_site[k] = number(words[at])
             }
-            next
+            skip
         }
         if line.starts_with("type s") {
             parts: line.removeprefix("type ").partition(" ")
             slot: c.fn_slot[current] + slot_ref(parts.head)
             if slot >= 0 && slot < c.slot_type.len() -> c.slot_type[slot] = parts.tail
-            next
+            skip
         }
         if line.starts_with("emit ") {
             parts: line.removeprefix("emit ").partition(" ")
@@ -318,10 +318,10 @@ read_log: fn(c: ^Check, text: String) -> [String] Never! {
             c.row_kind.push(kind)
             c.row_text.push(parts.tail)
             c.fn_rows[current] = c.fn_rows[current] + 1
-            next
+            skip
         }
         body: line.trim()
-        if body.starts_with("asm ") -> next
+        if body.starts_with("asm ") -> skip
         if body.starts_with("s") && line.starts_with("  s") {
             // `sN param|local|temp name: Kind/size`
             parts: body.partition(" ")
@@ -331,12 +331,12 @@ read_log: fn(c: ^Check, text: String) -> [String] Never! {
             c.slot_size.push(number(typed.tail.partition("/").tail))
             c.slot_name.push(typed.head)
             c.slot_type.push("")
-            next
+            skip
         }
         numbered: body.partition(": ")
         if numbered.sep == "" || number(numbered.head) < 0 {
             problems.push("unread line `{line}`")
-            next
+            skip
         }
         read_op(c, numbered.tail, body)
     }
@@ -450,11 +450,11 @@ declassify_inlined: fn(c: ^Check, spec: Spec) Never! {
         sites_at: c.fn_site[f]
         sites_end: if f + 1 < c.fn_site.len() -> c.fn_site[f + 1] else -> c.site_key.len()
         loop row in sites_at..<sites_end {
-            if spec.public.get(key_base(c.site_key[row])) == None -> next
+            if spec.public.get(key_base(c.site_key[row])) == None -> skip
             site: row - sites_at + 1
             ^read_outside: [Int:Bool]{}
             loop j in first..<last {
-                if in_site(c, sites_at, c.op_site[j], site) -> next
+                if in_site(c, sites_at, c.op_site[j], site) -> skip
                 loop slot in reads(c, j) -> read_outside[slot] = true
             }
             ^verdict: [Int:Bool]{}
@@ -544,13 +544,13 @@ find_addresses: fn(c: ^Check, spec: Spec) Never! {
     count: c.fn_op.len()
     ^called: loop _ in 0..<count -> false
     loop k in 0..<c.op_name.len() {
-        if c.op_name[k] != "call" -> next
+        if c.op_name[k] != "call" -> skip
         callee: c.by_key.get(c.op_callee[k]) ?? -1
         if callee >= 0 && c.fn_params[callee] == c.op_args[k].len() -> called[callee] = true
     }
     ^returns: loop _ in 0..<count -> false
     loop f in 0..<count {
-        if called[f] -> next
+        if called[f] -> skip
         loop p in 0..<c.fn_params[f] -> mark_address(c, c.fn_slot[f] + p)
     }
     loop {
@@ -688,10 +688,10 @@ find_elements: fn(c: ^Check, spec: Spec) Never! {
                     place_payload(c, into, glue_type(glue), 0)
                 }
             }
-            if c.op_dst[k] < 0 -> next
+            if c.op_dst[k] < 0 -> skip
             d: base + c.op_dst[k]
             c.slot_defs[d].push(k)
-            if c.op_name[k] != "offset" || c.op_a[k] < 0 || !is_struct(c.slot_type[d]) -> next
+            if c.op_name[k] != "offset" || c.op_a[k] < 0 || !is_struct(c.slot_type[d]) -> skip
             a: base + c.op_a[k]
             enum_ty: c.slot_type[a]
             if enum_ty == "Pointer" {
@@ -704,9 +704,9 @@ find_elements: fn(c: ^Check, spec: Spec) Never! {
                     known != c.slot_type[d] || pointed_at[a] != c.op_b[k] -> { pointed[a] = "?" }
                     else -> {}
                 }
-                next
+                skip
             }
-            if !is_struct(enum_ty) || c.members.get(key_base(enum_ty)) != None -> next
+            if !is_struct(enum_ty) || c.members.get(key_base(enum_ty)) != None -> skip
             place_payload(c, a, c.slot_type[d].copy(), c.op_b[k])
         }
         loop (slot, ty) in pointed {
@@ -723,7 +723,7 @@ find_elements: fn(c: ^Check, spec: Spec) Never! {
             last: if f + 1 < count -> c.fn_op[f + 1] else -> c.op_name.len()
             loop k in c.fn_op[f]..<last {
                 op: c.op_name[k]
-                if c.op_dst[k] < 0 || c.op_a[k] < 0 || op == "call_runtime" -> next
+                if c.op_dst[k] < 0 || c.op_a[k] < 0 || op == "call_runtime" -> skip
                 d: base + c.op_dst[k]
                 a: base + c.op_a[k]
                 ^elem: ""
@@ -747,7 +747,7 @@ find_elements: fn(c: ^Check, spec: Spec) Never! {
                     }
                     else -> {}
                 }
-                if elem == "" || c.slot_elem[d] == elem || c.slot_elem[d] == "?" -> next
+                if elem == "" || c.slot_elem[d] == elem || c.slot_elem[d] == "?" -> skip
                 c.slot_elem[d] = if c.slot_elem[d] == "" -> elem else -> "?"
                 changed = true
             }
@@ -871,9 +871,9 @@ public_field: fn(c: Check, spec: Spec, ty: String, offset: Int) -> Bool Never! {
     if spec.public_fields.len() == 0 -> return false
     base: key_base(ty)
     loop (key, _) in spec.public_fields {
-        if key.partition("/").head != base -> next
+        if key.partition("/").head != base -> skip
         start: c.field_offset.get(key) ?? -1
-        if start < 0 -> next
+        if start < 0 -> skip
         size: c.field_size.get(key) ?? 0
         if offset >= start && offset < start + size -> return true
     }
@@ -933,7 +933,7 @@ field_at: fn(c: Check, spec: Spec, ty: String, offset: Int) -> FieldAt Never! {
             keys: member_keys(c, at)
             loop key in keys {
                 from: c.field_offset.get(key) ?? -1
-                if from < 0 || off < from || off >= from + (c.field_size.get(key) ?? 0) -> next
+                if from < 0 || off < from || off >= from + (c.field_size.get(key) ?? 0) -> skip
                 inner = (c.field_type.get(key) ?? "").copy()
                 start = from
                 break
@@ -962,7 +962,7 @@ tuple_elements: fn(ty: String) -> [String] Never! {
         pending = if pending == "" -> piece.copy() else -> "{pending}, {piece}"
         open: occurrences(pending, "(") + occurrences(pending, "[") + occurrences(pending, "<")
         closed: occurrences(pending, ")") + occurrences(pending, "]") + occurrences(pending, ">")
-        if open != closed -> next
+        if open != closed -> skip
         named: pending.partition(": ")
         out.push(if named.sep != "" && !named.head.contains("<") && !named.head.contains("[") && !named.head.contains("(") -> named.tail.copy() else -> pending.copy())
         pending = ""
@@ -1236,7 +1236,7 @@ findings_of: fn(c: Check, spec: Spec, i: Int, seen: ^[String:Bool]) -> [String] 
     f: c.inst_fn[i]
     loop r in c.fn_row[f]..<(c.fn_row[f] + c.fn_rows[f]) {
         k: c.row_at[r]
-        if k < 0 -> next
+        if k < 0 -> skip
         ins: inputs(c, i, k)
         secret: any_value(c, ins)
         kind: c.row_kind[r]
@@ -1296,9 +1296,9 @@ findings_of: fn(c: Check, spec: Spec, i: Int, seen: ^[String:Bool]) -> [String] 
             }
             else -> {}
         }
-        if problem == "" -> next
+        if problem == "" -> skip
         line: "{c.fn_base[f]} at `{c.op_text[k]}`: {problem} ({c.row_text[r]})"
-        if seen.get(line) != None -> next
+        if seen.get(line) != None -> skip
         seen[line] = true
         out.push(marked(c, spec, f, k, "{line}, from {trail(c, ins)}"))
     }
@@ -1309,31 +1309,31 @@ findings_of: fn(c: Check, spec: Spec, i: Int, seen: ^[String:Bool]) -> [String] 
         if op == "store" || op == "stream_store" {
             a: slot_of(c, i, c.op_a[k])
             v: slot_of(c, i, c.op_c[k])
-            if a < 0 || v < 0 || !c.value[v] -> next
+            if a < 0 || v < 0 || !c.value[v] -> skip
             at: access(c, spec, c.state_static[a], c.op_b[k])
-            if !exact_member(c, spec, at, v) -> next
+            if !exact_member(c, spec, at, v) -> skip
             stored: "{c.fn_base[f]} at `{c.op_text[k]}`: a secret word stored into a public member of `{key_base(at.ty)}`"
-            if seen.get(stored) != None -> next
+            if seen.get(stored) != None -> skip
             seen[stored.copy()] = true
             out.push(marked(c, spec, f, k, "{stored}, from {trail(c, [v])}"))
-            next
+            skip
         }
-        if op != "call" && op != "call_runtime" && op != "call_indirect" -> next
+        if op != "call" && op != "call_runtime" && op != "call_indirect" -> skip
         ins: inputs(c, i, k)
-        if !(any_value(c, ins) || any_contents(c, ins)) -> next
+        if !(any_value(c, ins) || any_contents(c, ins)) -> skip
         // A cleared callee or routine takes secret memory, never a secret word.
         word: any_value(c, ins)
         ^line: ""
         if op == "call" {
             base: key_base(c.op_callee[k])
-            if c.by_key.get(c.op_callee[k]) != None -> next
-            if (spec.callees.get(base) != None || spec.runtime.get(base) != None) && !word -> next
+            if c.by_key.get(c.op_callee[k]) != None -> skip
+            if (spec.callees.get(base) != None || spec.runtime.get(base) != None) && !word -> skip
             line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches `{base}`, which the log does not hold"
         } else if op == "call_runtime" {
-            if spec.runtime.get(c.op_callee[k]) != None && !word -> next
+            if spec.runtime.get(c.op_callee[k]) != None && !word -> skip
             line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches the runtime routine `{c.op_callee[k]}`"
         } else { line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches an indirect call" }
-        if seen.get(line) != None -> next
+        if seen.get(line) != None -> skip
         seen[line.copy()] = true
         out.push(marked(c, spec, f, k, "{line}, from {trail(c, ins)}"))
     }
@@ -1361,13 +1361,13 @@ read_spec: fn(text: String, dropped: [String:Bool]) -> Spec Never! {
     ^seen: [String:Bool]{}
     loop raw in text.split("\n") {
         line: raw.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         if dropped.get(line) != None {
             seen[line.copy()] = true
-            next
+            skip
         }
         words: line.split(" ").to_list()
-        if words.len() < 2 -> next
+        if words.len() < 2 -> skip
         if words[0] == {
             "root" -> {
                 ^names: spec.roots.get(words[1]) ?? [String]{}
@@ -1429,7 +1429,7 @@ run: fn() {
         text: files.read(path) ?? {
             term.eprint("{path}: cannot read: {err}")
             failed += 1
-            next
+            skip
         }
         ^c: check_new()
         problems: read_log(c, text)
@@ -1454,12 +1454,12 @@ run: fn() {
             ^found: [String:Bool]{}
             ^matched: 0
             loop g in 0..<c.fn_base.len() {
-                if !root_matches(root, c.fn_base[g]) -> next
+                if !root_matches(root, c.fn_base[g]) -> skip
                 matched += 1
                 inst: instance(c, g, "root")
                 loop local in 0..<slot_count(c, g) {
                     name: c.slot_name[c.fn_slot[g] + local]
-                    if !names.contains(name) -> next
+                    if !names.contains(name) -> skip
                     found[name.copy()] = true
                     slot: c.inst_base[inst] + local
                     if holds_word(c, slot) -> c.value[slot] = true else -> c.contents[slot] = true
@@ -1468,7 +1468,7 @@ run: fn() {
             if matched == 0 {
                 print("{path}: root `{root}` is not in the log")
                 missing += 1
-                next
+                skip
             }
             loop name in names {
                 if found.get(name) == None {
@@ -1500,7 +1500,7 @@ run: fn() {
         ^seen: [String:Bool]{}
         loop inst in 0..<c.inst_fn.len() {
             f: c.inst_fn[inst]
-            if spec.checked.len() > 0 && !judged(spec, c.fn_file[f], c.fn_base[f]) -> next
+            if spec.checked.len() > 0 && !judged(spec, c.fn_file[f], c.fn_base[f]) -> skip
             reached[c.fn_key[f].copy()] = true
             loop line in findings_of(c, spec, inst, seen) {
                 print("{path}: {line}")

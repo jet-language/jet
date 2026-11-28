@@ -249,7 +249,7 @@ sema_state_check_function: fn(walk: ^SemaStateWalk, interner: Interner, function
     body_idx: sema_state_body_index(bodies, body_by_start, function.span)
     walk.typed = body_idx >= 0
     loop typed in function.state_types {
-        if typed.position < 0 || typed.position >= function.params.len() -> next
+        if typed.position < 0 || typed.position >= function.params.len() -> skip
         id: sema_state_local_id(^walk, function.params[typed.position].name)
         sema_state_put_known(^walk.flow.current, id, sema_state_set_value(typed.states))
     }
@@ -290,7 +290,7 @@ sema_state_table_add_typed: fn(table: ^SemaStateTable, key: String, function: Fu
     loop typed in function.state_types {
         if typed.position == -1 {
             table.results[id] = sema_state_set_value(typed.states)
-            next
+            skip
         }
         arg: if receiver -> typed.position - 1 else -> typed.position
         needs.push(SemaStateNeed{arg: arg, owner: typed.owner, states: sema_state_set_value(typed.states)})
@@ -362,7 +362,7 @@ sema_state_node_type: fn(walk: SemaStateWalk, interner: Interner, tree: BodyTree
     bytes: name.bytes()
     ^last: 0
     loop at in 0..<bytes.len() {
-        if (Int{bytes[at]}) != 46 -> next
+        if (Int{bytes[at]}) != 46 -> skip
         tail: foundation_byte_text(bytes, at + 1, bytes.len())
         if name_find(walk.table.owners, tail) == .Val(_) -> return Val(tail)
         last = at + 1
@@ -780,9 +780,9 @@ sema_state_check_needs: fn(walk: ^SemaStateWalk, interner: Interner, tree: BodyT
     loop need in needs {
         ^subject: receiver
         if need.arg >= 0 -> subject = if need.arg < args.len() -> Val(args[need.arg]) else -> None
-        value: subject ?? next
-        current: sema_state_arg_state(walk, interner, tree, value) ?? next
-        if sema_state_set_within(current, need.states) -> next
+        value: subject ?? skip
+        current: sema_state_arg_state(walk, interner, tree, value) ?? skip
+        if sema_state_set_within(current, need.states) -> skip
         span: if need.arg < 0 -> method_span else -> expr_span(value)
         required: sema_state_set_text(need.owner, need.states)
         found: sema_state_set_text(need.owner, current)
@@ -800,8 +800,8 @@ sema_state_moves_from: fn(walk: SemaStateWalk, owner: String, state: String) -> 
     ^moves: [String]{}
     loop key in keys {
         id: sema_state_table_find(walk.table, key)
-        result: sema_state_table_result(walk.table, id) ?? next
-        if result == state -> next
+        result: sema_state_table_result(walk.table, id) ?? skip
+        if result == state -> skip
         needs: walk.table.needs[id]
         loop need in needs {
             if need.arg == -1 && sema_state_set_within(state, need.states) {

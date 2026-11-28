@@ -446,7 +446,7 @@ lk_hosts: fn(look: I64, name: I64, rows: I64) -> I64 {
             }
             at = match + I64{1}
         }
-        if !found -> next
+        if !found -> skip
         ^end: I64{0}
         loop rt_text_byte(wrapping(line + end)) != (I64{0}) && !lk_space(rt_text_byte(wrapping(line + end))) {
             end += I64{1}
@@ -502,16 +502,16 @@ lk_resolv_conf: fn(look: I64) -> I64 {
                     c: lk_getc(look, reader)
                     if (c == I64{10} || c < I64{0}) { break }
                 }
-                next
+                skip
             }
             if (lk_prefix(line, rt_static_text("options")) && lk_space(rt_text_byte(wrapping(line + I64{7})))) {
                 lk_option(look, line, rt_static_text("ndots:"), LK_NDOTS, I64{15}, false)
                 lk_option(look, line, rt_static_text("attempts:"), LK_ATTEMPTS, I64{10}, false)
                 lk_option(look, line, rt_static_text("timeout:"), LK_TIMEOUT_S, I64{60}, true)
-                next
+                skip
             }
             if (lk_prefix(line, rt_static_text("nameserver")) && lk_space(rt_text_byte(wrapping(line + I64{10})))) {
-                if (count >= I64{3}) { next }
+                if (count >= I64{3}) { skip }
                 ^p: wrapping(line + I64{11})
                 loop lk_space(rt_text_byte(p)) -> p = wrapping(p + I64{1})
                 ^stop: p
@@ -522,16 +522,16 @@ lk_resolv_conf: fn(look: I64) -> I64 {
                 if (lk_ipliteral(look, p, wrapping(wrapping(look + LK_NS) + count * LK_ROW)) > I64{0}) {
                     count += I64{1}
                 }
-                next
+                skip
             }
             if (!lk_prefix(line, rt_static_text("domain")) && !lk_prefix(line, rt_static_text("search"))) {
-                next
+                skip
             }
-            if !lk_space(rt_text_byte(wrapping(line + I64{6}))) -> next
+            if !lk_space(rt_text_byte(wrapping(line + I64{6}))) -> skip
             ^p: wrapping(line + I64{7})
             loop lk_space(rt_text_byte(p)) -> p = wrapping(p + I64{1})
             length: lk_strlen(p)
-            if (length >= I64{256}) { next }
+            if (length >= I64{256}) { skip }
             rt_text_bytes_copy(search, p, length + I64{1})
         }
         lk_close(reader)
@@ -793,10 +793,10 @@ lk_tcp_receive: fn(look: I64, queries: I64, index: I64, stream: I64) -> Bool {
         }
         total: received + result
         dq_set(queries, DQ_RECEIVED, index, total)
-        if (total < I64{2}) { next }
+        if (total < I64{2}) { skip }
         length: rt_text_byte(prefix) * I64{256} + rt_text_byte(wrapping(prefix + I64{1}))
         if (length < I64{12}) { return lk_tcp_invalid(queries, index, stream) }
-        if (total < length + I64{2} && total < LK_ANSWER + I64{2}) { next }
+        if (total < length + I64{2} && total < LK_ANSWER + I64{2}) { skip }
         kept: if (length > LK_ANSWER) -> LK_ANSWER else -> length
         if !lk_reply_for(answer, kept, dq_query(queries, index), dq_get(queries, DQ_QLEN, index)) {
             return lk_tcp_invalid(queries, index, stream)
@@ -960,22 +960,22 @@ lk_msend: fn(look: I64, queries: I64, count: I64) -> I64 {
             loop server < nns && !lk_same_address(wrapping(servers + server * LK_ROW), from) {
                 server += I64{1}
             }
-            if (server == nns) { next }
+            if (server == nns) { skip }
             ^index: head
             loop index < count && !lk_reply_for(buffer, length, dq_query(queries, index), dq_get(queries, DQ_QLEN, index)) {
                 index += I64{1}
             }
-            if (index == count) { next }
-            if (dq_get(queries, DQ_ALEN, index) != I64{0}) { next }
+            if (index == count) { skip }
+            if (dq_get(queries, DQ_ALEN, index) != I64{0}) { skip }
             code: rt_text_byte(wrapping(buffer + I64{3})) & I64{15}
             if (code == I64{2}) {
                 if (servfail != I64{0}) {
                     servfail -= I64{1}
                     ^_: lk_send_to(socket, dq_query(queries, index), dq_get(queries, DQ_QLEN, index), wrapping(servers + server * LK_ROW), I64{16384})
                 }
-                next
+                skip
             }
-            if (code != I64{0} && code != I64{3}) { next }
+            if (code != I64{0} && code != I64{3}) { skip }
             dq_set(queries, DQ_ALEN, index, length)
             if (index == head) {
                 loop head < count && dq_get(queries, DQ_ALEN, head) != (I64{0}) -> head += I64{1}

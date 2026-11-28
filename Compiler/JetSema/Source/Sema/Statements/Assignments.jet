@@ -185,7 +185,7 @@ sema_stmt_transaction_rollback_methods: fn(ty: Type, check: SemaBodyCheck) -> Se
                 trait_matches = trait_value.name == "Rollback"
             }
             if !trait_matches || !(sema_type_graph_impl_matches_nominal(graph, graph.modules[graph_module_index].impls[implementation_index], nominal) ?? false) {
-                next
+                skip
             }
             trait_owner: sema_stmt_transaction_rollback_trait_symbol(graph, graph.modules[graph_module_index].impls[implementation_index])
             ^snapshot_method: TMethodRef?{None}
@@ -210,7 +210,7 @@ sema_stmt_transaction_rollback_methods: fn(ty: Type, check: SemaBodyCheck) -> Se
     // methods the nominal registers.
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.trait_name != "Rollback" -> next
+            if block.trait_name != "Rollback" -> skip
             resolved: sema_registration_lookup_name(graph, nominal.symbol.module_identity, "Rollback")
             ^trait_owner: SymbolID?{None}
             if resolved == .Val(found) && sema_resolved_kind(graph, found) == SymbolKind.Trait {
@@ -220,14 +220,14 @@ sema_stmt_transaction_rollback_methods: fn(ty: Type, check: SemaBodyCheck) -> Se
             ^restore_method: TMethodRef?{None}
             loop method in nominal.methods {
                 loop written in block.methods {
-                    if written.span != method.declaration.span -> next
+                    if written.span != method.declaration.span -> skip
                     method_ref: TMethodRef{symbol: method.symbol.id, name: method.symbol.name, mangled: false, trait_owner: trait_owner, operator_identity: None}
                     if method.symbol.name == "snapshot" -> snapshot_method = Val(method_ref)
                     if method.symbol.name == "restore" -> restore_method = Val(method_ref)
                 }
             }
-            snapshot: snapshot_method ?? next
-            restore: restore_method ?? next
+            snapshot: snapshot_method ?? skip
+            restore: restore_method ?? skip
             return Val(SemaStatementRollbackMethods{snapshot: snapshot, restore: restore})
         }
     }
@@ -238,12 +238,12 @@ sema_stmt_transaction_snapshots: fn(roots: [String], check: SemaBodyCheck) -> [T
     ^snapshots: [TTransactionSnapshot]{}
     loop name in roots {
         index: sema_scope_resolve_index(check.scopes, name)
-        if index == None -> next
+        if index == None -> skip
         binding: check.scopes.bindings[index]
         if binding.symbol.kind != SymbolKind.Local && binding.symbol.kind != SymbolKind.Parameter {
-            next
+            skip
         }
-        local_ty: binding.symbol.ty ?? next
+        local_ty: binding.symbol.ty ?? skip
         ^local: checked_symbol_local(name, binding.symbol.span, binding.symbol.id, local_ty)
         local.mutable = binding.mutable
         local.integer_bounds = binding.integer_bounds
@@ -800,7 +800,7 @@ sema_stmt_check_defer_close: fn(close: Expr, span: Span, check: ^SemaBodyCheck) 
 }
 
 // An exit statement in the `defer`, `#On(.Deep)`, `#Off` or `#run` body being
-// checked that leaves it: a `return`, or a `break` or `next` that steers a
+// checked that leaves it: a `return`, or a `break` or `skip` that steers a
 // loop outside the body. Reports it (E0509, E0515, E0519) and says whether it
 // did.
 sema_stmt_body_exit: fn(statement: Stmt, check: ^SemaBodyCheck) -> Bool Never! {
@@ -815,7 +815,7 @@ sema_stmt_body_exit: fn(statement: Stmt, check: ^SemaBodyCheck) -> Bool Never! {
         return sema_body_exit_leaves(check.context, check.scopes, "break", None, span, ^check.diagnostics)
     }
     if statement == .Continue(span) {
-        return sema_body_exit_leaves(check.context, check.scopes, "next", None, span, ^check.diagnostics)
+        return sema_body_exit_leaves(check.context, check.scopes, "skip", None, span, ^check.diagnostics)
     }
     if statement == .BreakLabel(name, span) {
         return sema_body_exit_leaves(check.context, check.scopes, "break", Val(name), span, ^check.diagnostics)
@@ -824,7 +824,7 @@ sema_stmt_body_exit: fn(statement: Stmt, check: ^SemaBodyCheck) -> Bool Never! {
         return sema_body_exit_leaves(check.context, check.scopes, "break", Val(name), span, ^check.diagnostics)
     }
     if statement == .ContinueLabel(name, span) {
-        return sema_body_exit_leaves(check.context, check.scopes, "next", Val(name), span, ^check.diagnostics)
+        return sema_body_exit_leaves(check.context, check.scopes, "skip", Val(name), span, ^check.diagnostics)
     }
     false
 }
@@ -834,16 +834,16 @@ sema_body_fallback_exit: fn(fallback: OrFallback, check: ^SemaBodyCheck) -> Bool
     if fallback == {
         .Return(_, span) -> return sema_body_exit_leaves(check.context, check.scopes, "return", None, span, ^check.diagnostics)
         .Break(span) -> return sema_body_exit_leaves(check.context, check.scopes, "break", None, span, ^check.diagnostics)
-        .Continue(span) -> return sema_body_exit_leaves(check.context, check.scopes, "next", None, span, ^check.diagnostics)
+        .Continue(span) -> return sema_body_exit_leaves(check.context, check.scopes, "skip", None, span, ^check.diagnostics)
         .BreakLabel(name, span) -> return sema_body_exit_leaves(check.context, check.scopes, "break", Val(name), span, ^check.diagnostics)
-        .ContinueLabel(name, span) -> return sema_body_exit_leaves(check.context, check.scopes, "next", Val(name), span, ^check.diagnostics)
+        .ContinueLabel(name, span) -> return sema_body_exit_leaves(check.context, check.scopes, "skip", Val(name), span, ^check.diagnostics)
         .Value(_) | .Block(_, _, _) | .Panic(_, _) -> return false
     }
 }
 
 // Whether exit `word` (to the loop named `label`, if any) leaves the
 // `#On(.Deep)` or `defer` body being checked; reports it when it does. A
-// `break` or `next` with no loop at all, or naming no loop, is left to its own
+// `break` or `skip` with no loop at all, or naming no loop, is left to its own
 // error.
 sema_body_exit_leaves: fn(context: SemaCheckContext, scopes: SemaScopeTable, word: String, label: String?, span: Span, diagnostics: ^[Diagnostic]) -> Bool Never! {
     if scopes.deep_check == .Val(deep) {
@@ -1039,11 +1039,11 @@ sema_stmt_check_scope_member: fn(name: String, args: [Expr], args_span: Span?, b
                     .TupleLit(fields, _, _, _) -> {
                         if message != None || fields.len() != 1 {
                             valid = false
-                            next
+                            skip
                         }
                         if fields[0].name != "message" {
                             valid = false
-                            next
+                            skip
                         }
                         if fields[0].value == {
                             .Str(parts, _, _) -> {

@@ -152,7 +152,7 @@ sema_eval_probe_without_self: fn(text: String) -> String {
         if sema_eval_probe_self_at(bytes, at) {
             out.extend(SEMA_EVAL_PROBE_SELF.bytes())
             at += 4
-            next
+            skip
         }
         out.push(bytes[at])
         at += 1
@@ -247,7 +247,7 @@ sema_eval_walk_for: fn(probes: SemaEvalProbes, module_identity: ModuleID, span: 
     ^rows: [Int]{}
     offsets: loop (row, probe) in probes.probes -> {
         if probe.module_identity != module_identity || probe.offset < span.start || probe.offset >= span.end {
-            next
+            skip
         }
         rows.push(row)
         probe.offset
@@ -289,7 +289,7 @@ sema_eval_walk_matches: fn(walk: SemaEvalWalk, program: SemaProgramTables, span:
         loop (local, offset) in walk.offsets {
             exact: span.start == offset
             if !exact && (!statement || walk.exact[local] || offset < span.start || offset >= span.end) {
-                next
+                skip
             }
             row: walk.rows[local]
             expressions: loop value in probes.probes[row].expressions -> value
@@ -370,7 +370,7 @@ sema_eval_probe_check: fn(value: Expr, probe: Int, expression: Int, exact: Bool,
     ^answer: SemaEvalProbeAnswer{probe: probe, expression: expression, function: check.context.eval_walk.function, exact: exact, span: span, complete: false, value_type: None, captures: [TCapture]{}, refusals: [Diagnostic]{}, effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}}, lent: lent}
     loop diagnostic in diagnostics.move() {
         if diagnostic.severity != DIAGNOSTIC_ERROR || (diagnostic.detail ?? "").starts_with(sema_failure_obligation_mark()) || (lent && diagnostic.code == "E0120") {
-            next
+            skip
         }
         answer.refusals.push(diagnostic)
     }
@@ -425,8 +425,8 @@ sema_eval_probe_effect_refusals: fn(answer: SemaEvalProbeAnswer, nodes: [SemaEff
     if answer.effects.maximal -> sema_effect_set_union(^own, authority_grantable_roots())
     sema_eval_probe_row_refusals(own, "this expression", answer.span, ^refusals)
     loop edge in answer.effects.call_edges {
-        if edge == "__jet_panic__" -> next
-        target: sema_effect_node_index(calls.node_by_key, edge) ?? next
+        if edge == "__jet_panic__" -> skip
+        target: sema_effect_node_index(calls.node_by_key, edge) ?? skip
         callee: "`{nodes[target].display_key}`"
         sema_eval_probe_row_refusals(solved[target], callee, answer.span, ^refusals)
         if target < solved_writes.len() {
@@ -513,11 +513,11 @@ sema_eval_held_effect_refusals: fn(function: FnBody, functions: [FnBody], by_key
     if function.effects.maximal -> sema_effect_set_union(^own, authority_grantable_roots())
     sema_eval_probe_row_refusals(own, "this expression", span, ^refusals)
     loop edge in function.effects.call_edges {
-        if edge == "__jet_panic__" -> next
-        target: sema_eval_held_row(by_key, edge) ?? next
+        if edge == "__jet_panic__" -> skip
+        target: sema_eval_held_row(by_key, edge) ?? skip
         callee: "`{functions[target].name}`"
         sema_eval_probe_row_refusals(functions[target].effects.solved, callee, span, ^refusals)
-        written: functions[target].effects.solved_module_write ?? next
+        written: functions[target].effects.solved_module_write ?? skip
         refusals.push(sema_eval_probe_writer_refusal(callee, written, span))
     }
     refusals

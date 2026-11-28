@@ -2348,7 +2348,7 @@ priv watch_tracked_read: fn<T>(reader: Shared<TrackedReader<T>>, steps: [WatchSt
     loop index in 0..<snapshot.rows.len() {
         ^keys: [String]{}
         kept: watch_place<T>(steps, snapshot.rows[index], ^keys) ?? return Err(err)
-        if !kept -> next
+        if !kept -> skip
         entries.push(WatchEntry<T>{order: snapshot.orders[index], keys: keys, value: snapshot.rows[index].copy()})
     }
     mode: if recomputed -> "recomputed" else -> "incremental"
@@ -2358,7 +2358,7 @@ priv watch_tracked_read: fn<T>(reader: Shared<TrackedReader<T>>, steps: [WatchSt
 priv watch_sort_limit: fn<T>(steps: [WatchStep<T>], rows: Int, limits: DataLimits) DataError! {
     if rows <= limits.max_sort_rows -> return Ok()
     loop step in steps {
-        _: step.key.copy() ?? next
+        _: step.key.copy() ?? skip
         return Err(data_error(DataErrorKind.Limit, "max_sort_rows {limits.max_sort_rows} exceeded", "query.sort_by"))
     }
     Ok()
@@ -2692,7 +2692,7 @@ priv watch_group_refresh: fn<T, K: Comparable, V>(plan: GroupWatchPlan<T, K, V>,
     ^touched: [K]{}
     loop change in delta.changes {
         group_watch_remove<K, V>(^groups, ^touched, change.order)
-        row: change.row.copy() ?? next
+        row: change.row.copy() ?? skip
         group_watch_add<T, K, V>(^groups, ^touched, plan, change.order, row, false) ?? return Err(err)
     }
     groups.revision = delta.revision
@@ -2965,11 +2965,11 @@ priv schema_unqualified: fn(name: String) -> String Never! {
     loop byte in name.bytes() {
         if schema_word_byte(byte) {
             word.push(byte)
-            next
+            skip
         }
         if byte == 46 && word.len() > 0 && !(word[0] >= 48 && word[0] <= 57) {
             word = [U8]{}
-            next
+            skip
         }
         loop kept in word -> out.push(kept)
         word = [U8]{}
@@ -3693,7 +3693,7 @@ priv inner_join_keyed: fn<T, U>(left: [T], right: [U], left_keys: [String], righ
     }
     ^out: [DataJoin<T, U>]{}
     loop left_index in 0..<left.len() {
-        position: right_index.positions.get(left_keys[left_index]) ?? next
+        position: right_index.positions.get(left_keys[left_index]) ?? skip
         loop right_index_at in right_index.rows[position] {
             out.push(DataJoin<T, U>{left: left[left_index], right: right[right_index_at]})
         }
@@ -3734,7 +3734,7 @@ priv left_join_keyed: fn<T, U>(left: [T], right: [U], left_keys: [String], right
         position: right_index.positions.get(left_keys[left_index]) ?? -1
         if position < 0 {
             out.push(DataJoin<T, U?>{left: left[left_index], right: None})
-            next
+            skip
         }
         loop right_index_at in right_index.rows[position] {
             out.push(DataJoin<T, U?>{left: left[left_index], right: Val(right[right_index_at])})
@@ -3798,7 +3798,7 @@ pivot_sum: fn<T, E>(rows: [T], row_key: fn(T) -> String E!, column_key: fn(T) ->
                 return Err(data_error(DataErrorKind.Limit, "max_groups exceeded", "pivot_sum"))
             }
             cells.push(DataPivotCell{row_key: row_name, column_key: column_name, count: 1, sum: amount.copy(), mean: amount})
-            next
+            skip
         }
         ^cell: cells[found]
         cell.count += 1
@@ -5167,7 +5167,7 @@ data_loader_jsonl_tree: fn(text: String, limits: DataLimits) -> Dyn DataError! {
     ^values: [Dyn]{}
     loop (index, raw_line) in text.split("\n").to_list() {
         line: trim(raw_line)
-        if line.len() == 0 -> next
+        if line.len() == 0 -> skip
         if values.len() >= limits.max_output_rows {
             return Err(data_loader_error(DataErrorKind.Limit, "data.loader.jsonl", "max_output_rows {limits.max_output_rows} exceeded"))
         }

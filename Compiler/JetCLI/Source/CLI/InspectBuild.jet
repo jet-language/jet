@@ -226,7 +226,7 @@ jet_cli_workspace_package_entry: fn(file: String, color: Bool) -[FS, Env]> Strin
     index: jet_cli_workspace_index_of(file, color) ?? return file.copy()
     if jet_cli_declares_build_entry(build_files.read(file) ?? "") -> return file.copy()
     loop relative in JET_CLI_STOCK_ENTRIES {
-        path: jet_cli_checked_file(index.root, relative) ?? next
+        path: jet_cli_checked_file(index.root, relative) ?? skip
         return path
     }
     ^sources: [JetDriverAuthorizedSourceFile]{}
@@ -333,7 +333,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
                     // alone; it is written and locked as the whole function the
                     // target compiles load.
                     loop index in 0..<generated.len() {
-                        if generated[index].rewrites == None -> next
+                        if generated[index].rewrites == None -> skip
                         loop module_row in target_generated {
                             if module_row.relative_path == generated[index].path {
                                 generated[index].source = module_row.source.copy()
@@ -493,7 +493,7 @@ jet_cli_build_missing_sources: fn(root: String, selected: BuildPlanSelection, ge
 
 jet_cli_build_missing_target_sources: fn(root: String, target: BuildPlanExecutable, generated: [BuildSessionGeneratedModule], produced: [String], missing: ^[String]) -[FS]> Never! {
     loop source in target.sources {
-        if produced.contains(source) || build_files.exists(jet_cli_entry_join(root, source)) -> next
+        if produced.contains(source) || build_files.exists(jet_cli_entry_join(root, source)) -> skip
         made: loop made_module in generated {
             if made_module.path == source {
                 break true
@@ -531,7 +531,7 @@ JetCLIActionOutput: struct {
 jet_cli_action_output_paths: fn(produced: [String]) -> [String] Never! {
     ^paths: [String]{}
     loop path in produced {
-        if path.starts_with(".jet/") || paths.contains(path) -> next
+        if path.starts_with(".jet/") || paths.contains(path) -> skip
         paths.push(path.copy())
     }
     paths
@@ -569,7 +569,7 @@ jet_cli_action_outputs_restore: fn(root: String, outputs: [JetCLIActionOutput]) 
 jet_cli_action_output_lock_rows: fn(root: String, produced: [String]) -[FS]> [ComptimeInput] Never! {
     ^rows: [ComptimeInput]{}
     loop path in jet_cli_action_output_paths(produced) {
-        bytes: build_files.read_bytes(jet_cli_entry_join(root, path)) ?? next
+        bytes: build_files.read_bytes(jet_cli_entry_join(root, path)) ?? skip
         rows.push(ComptimeInput{path: path, hash: "sha256:{pkg_sha256_hex(bytes)}"})
     }
     rows
@@ -604,17 +604,17 @@ jet_cli_generated_shadow: fn(file: String, root: String, generated: [BuildSessio
                 break true
             }
         } ?? false
-        if !linked && !build_files.exists(path) -> next
+        if !linked && !build_files.exists(path) -> skip
         if !linked && build_files.is_file(path) {
             on_disk: build_files.read(path) ?? ""
-            if on_disk == source_file.source -> next
+            if on_disk == source_file.source -> skip
             digest: "sha256:{pkg_sha256_hex(on_disk.bytes())}"
             managed: loop input in recorded {
                 if input.path == source_file.path && input.hash == digest {
                     break true
                 }
             } ?? false
-            if managed -> next
+            if managed -> skip
         }
         return Val(jet_cli_generated_report(file, source_file, "E3510", "`b.generate(\"{source_file.name}\")` would shadow the module at `{source_file.path}`", "generation is additive: what you wrote is always what compiles", "rename the generated module, or delete the hand-written one", color))
     }
@@ -631,7 +631,7 @@ jet_cli_generated_shadow: fn(file: String, root: String, generated: [BuildSessio
 jet_cli_generated_write: fn(file: String, root: String, generated: [BuildSessionGeneratedModule], graph: BuildPlanExecution, write_all: Bool, color: Bool) -[FS, IO]> JetDriverVerbOutput? Never! {
     ^written: [JetCLIActionOutput]{}
     loop source_file in generated {
-        if !write_all && !jet_cli_build_steps_read(graph, source_file.path) -> next
+        if !write_all && !jet_cli_build_steps_read(graph, source_file.path) -> skip
         path: jet_cli_entry_join(root, source_file.path)
         present: build_files.is_file(path)
         before: if present -> build_files.read_bytes(path) ?? [U8]{} else -> [U8]{}
@@ -704,14 +704,14 @@ jet_cli_build_workspace_members: fn(file: String, color: Bool, options: BuildOpt
             .Absent -> {}
         }
         loop notice in notices -> jet_cli_write_notice(notice)
-        found: entry ?? next
+        found: entry ?? skip
         if {
             jet_cli_package_declares_build_entry(found.path) -> {
                 built = jet_cli_build_package_as(found.path, color, options, [String]{}, threads, None, Val(member.name), locked, trace_sink)?
             }
             else -> {
-                source: build_files.read(found.path) ?? next
-                if jet_cli_top_level_function_lines(source, "run").len() == 0 -> next
+                source: build_files.read(found.path) ?? skip
+                if jet_cli_top_level_function_lines(source, "run").len() == 0 -> skip
                 built = jet_cli_compile_target(found.path, jet_cli_stem(found.path), source, [String]{}, [JetDriverGeneratedModule]{}, color, options, threads, None, trace_sink)?
             }
         }
@@ -754,7 +754,7 @@ jet_cli_workspace_build_order: fn(root: String, members: [JetCLIWorkspaceMember]
     loop progressed {
         progressed = false
         loop (index, member) in members {
-            if placed[index] -> next
+            if placed[index] -> skip
             ready: loop need in needs[index] {
                 if !placed[need] {
                     break false
@@ -780,7 +780,7 @@ jet_cli_workspace_member_needs: fn(directory: String, directories: [String]) -[F
     manifest: pkg_manifest_parse(manifest_path, build_files.read(manifest_path) ?? "") ?? return needs
     loop name in manifest.dependencies.keys() {
         if manifest.dependencies[name] == .Path(path) {
-            target: build_files.realpath(jet_cli_entry_join(directory, path)) ?? next
+            target: build_files.realpath(jet_cli_entry_join(directory, path)) ?? skip
             loop (index, candidate) in directories {
                 if candidate == target && candidate != directory -> needs.push(index)
             }
@@ -837,7 +837,7 @@ jet_cli_settings_package: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> Jet
     ^entry: JetCLISettingsPackage?{None}
     ^declared: false
     loop root in snapshot.roots {
-        facts: jet_cli_root_package_facts(root) ?? next
+        facts: jet_cli_root_package_facts(root) ?? skip
         if facts.settings.len() > 0 -> declared = true
         if root.identity == snapshot.entry_root_identity {
             entry = Val(JetCLISettingsPackage{root: root.canonical_path.copy(), name: facts.name.move()})
@@ -852,13 +852,13 @@ jet_cli_settings_package: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> Jet
 // compile reports it.
 jet_cli_root_package_facts: fn(root: JetDriverAuthorizedSourceRoot) -> PackageFacts? Never! {
     loop file in root.files {
-        if file.relative_path != "package.jet" -> next
+        if file.relative_path != "package.jet" -> skip
         facts: PackageFacts.parse_uncomposed(file.source, file.path) ?? return None
         return Val(facts)
     }
     loop relative in JET_CLI_STOCK_ENTRIES {
         loop file in root.files {
-            if file.relative_path != relative -> next
+            if file.relative_path != relative -> skip
             inline: if PackageFacts.parse_inline(file.source, file.path) == {
                 .Ok(value) -> value
                 .Err(_) -> {
@@ -1109,10 +1109,10 @@ jet_cli_comptime_lock_rows: fn(physical: String, read: [JetDriverComptimeInputRe
     loop input in read {
         if input.path.starts_with(JET_COMPTIME_TOOLCHAIN_PREFIX) {
             inputs.push(ComptimeInput{path: input.path.copy(), hash: "sha256:{input.sha256}"})
-            next
+            skip
         }
         file: build_files.realpath(input.file) ?? input.file.copy()
-        if !file.starts_with("{physical}/") -> next
+        if !file.starts_with("{physical}/") -> skip
         inputs.push(ComptimeInput{path: file.slice(physical.len() + 1..<file.len()), hash: "sha256:{input.sha256}"})
     }
     inputs

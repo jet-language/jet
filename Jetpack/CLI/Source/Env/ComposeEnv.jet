@@ -88,9 +88,9 @@ cli_seal_project_producer_records: fn(verification: StoreVerification, roots: Ha
     }
     references.sort()
     loop reference in references {
-        entry: store_find_by_reference_read_only(roots, reference) ?? next
+        entry: store_find_by_reference_read_only(roots, reference) ?? skip
         producer: ProducerRecord.decode(entry.producer_record) ?? return Err(CLIError.Other("could not decode `{reference}` producer record: {err.message()}"))
-        if producer.provider != "nix" && producer.provider != "jetpackage" -> next
+        if producer.provider != "nix" && producer.provider != "jetpackage" -> skip
         store_refresh_lock_digest(verification, roots, entry, lock_digest) ?? return Err(CLIError.Other("could not seal `{reference}` producer record: {err.message()}"))
     }
     // Checked listing completes any closure migration or compaction before
@@ -186,7 +186,7 @@ NativeEnvironmentProjection: struct {
         ^tzdir: LeaseText?{None}
         ^loader_paths: [LeaseText]{}
         loop fact in CLI_NATIVE_OUTPUT_FACTS {
-            path: cli_native_output_path(realized, fact) ?? next
+            path: cli_native_output_path(realized, fact) ?? skip
             if fact.variable == {
                 "TZDIR" -> {
                     if tzdir == None -> tzdir = Val(path)
@@ -239,7 +239,7 @@ cli_native_output_path: fn(realized: [{name: String, output: LeaseText}], fact: 
 cli_native_dev_tool_paths: fn(bound: [String:String]) -> [{command: String, binary: String}] Never! {
     ^tools: [{command: String, binary: String}]{}
     loop tool in CLI_NATIVE_DEV_TOOLS {
-        binary: bound.get(tool.variable) ?? next
+        binary: bound.get(tool.variable) ?? skip
         if binary != "" -> tools.push({command: tool.command, binary: binary})
     }
     tools
@@ -386,13 +386,13 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
                     live.clear()
                     theme.error_coded("E1335", "the realized package output could not be confined to its executable lease", "{err}", "re-realize the package so Jetpack can hand only its verified lease to the child")
                     failed = true
-                    next
+                    skip
                 }
                 ^invalid_metadata: String?{None}
                 loop meta in CLI_PROVIDER_METADATA_FILES {
-                    raw: lease.read_output(meta.file) ?? next
+                    raw: lease.read_output(meta.file) ?? skip
                     value: raw.trim()
-                    if value == "" -> next
+                    if value == "" -> skip
                     if cli_resolve_provider_paths(leased_output, meta.file, value.copy()) == {
                         .Val(resolved) -> {
                             ^values: provider_vars.get(meta.variable) ?? [LeaseText]{}
@@ -458,7 +458,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     ^missing_language_tools: [String]{}
     loop pack in plan.environment.language_packs {
         loop tool in pack.required_tools {
-            command: pack.commands.get(tool) ?? next
+            command: pack.commands.get(tool) ?? skip
             ^present: false
             loop dir in bin_dirs {
                 if files.is_file(files.join(dir, command)) -> present = true
@@ -516,8 +516,8 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     // the same name replaces them.
     ^lease_vars: [String:LeaseText]{}
     loop name in provider_var_order {
-        if composed_vars.has_key(name) -> next
-        values: provider_vars.get(name) ?? next
+        if composed_vars.has_key(name) -> skip
+        values: provider_vars.get(name) ?? skip
         lease_vars[name] = if name == {
             "LUA_PATH" | "LUA_CPATH" -> LeaseText.join(values, ";").append(";;")
             "GEM_HOME" -> values[0]
@@ -755,7 +755,7 @@ cli_read_dotenv: fn(bytes: [U8]) -> [String:String] CLIError! {
     loop index in 0..<lines.len() {
         // Line splitting drops a trailing `\r`; `trim` removes it too.
         line: lines[index].trim()
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         pair: line.split_once("=") ?? return Err(CLIError.InvalidData("line {index + 1} has no '='"))
         name: pair.before.trim()
         if !cli_dotenv_valid_name(name) {
@@ -792,7 +792,7 @@ cli_resolve_provider_paths: fn(entry_out: LeaseText, file: String, value: String
     loop path in value.split(separator) {
         if files.is_absolute(path) {
             resolved.push(LeaseText.plain(path))
-            next
+            skip
         }
         parts: path.split("/").to_list()
         ^components: 0

@@ -336,8 +336,8 @@ jet_cli_codemod_components: fn(raw: String) -> [String] Never! {
     loop part in raw.split("/") {
         current: index
         index += 1
-        if part == "" -> next
-        if part == "." && current > 0 -> next
+        if part == "" -> skip
+        if part == "." && current > 0 -> skip
         parts.push(part)
     }
     parts
@@ -595,11 +595,11 @@ jet_cli_codemod_lex_template: fn(source: String) -> [JetCLICodemodTemplateToken]
         byte: Int{bytes[at]}
         if byte == 32 || (byte >= 9 && byte <= 13) {
             at += 1
-            next
+            skip
         }
         if jet_cli_codemod_pair(bytes, at, 47, 47) {
             loop at < bytes.len() && (Int{bytes[at]}) != 10 -> at += 1
-            next
+            skip
         }
         if jet_cli_codemod_pair(bytes, at, 47, 42) {
             start: at
@@ -621,7 +621,7 @@ jet_cli_codemod_lex_template: fn(source: String) -> [JetCLICodemodTemplateToken]
             if depth > 0 {
                 return Err(jet_cli_codemod_error("unterminated comment at byte {start}"))
             }
-            next
+            skip
         }
         start: at
         if {
@@ -820,7 +820,7 @@ jet_cli_codemod_normalized: fn(source: String) -> [String] JetCLIReadError! {
     }
     ^out: [String]{}
     loop token in lexed.tokens {
-        if token.span.start >= token.span.end || token.span.end > bytes.len() -> next
+        if token.span.start >= token.span.end || token.span.end > bytes.len() -> skip
         out.push(foundation_byte_text(bytes, token.span.start, token.span.end))
     }
     Ok(out)
@@ -832,7 +832,7 @@ jet_cli_codemod_is_identifier_literal: fn(text: String) -> Bool Never! {
     if lexed.diagnostics.len() > 0 -> return false
     ^meaningful: 0
     loop token in lexed.tokens {
-        if token.span.start == token.span.end -> next
+        if token.span.start == token.span.end -> skip
         if token.kind != TOKEN_IDENT -> return false
         meaningful += 1
     }
@@ -961,7 +961,7 @@ jet_cli_codemod_parse_pattern: fn(atoms: [JetCLICodemodAtom], class: String) -> 
     ^width: -1
     loop position in 0..<index.nodes.len() {
         node: index.nodes[position]
-        if node.class != class || node.span.start > start || node.span.end < end -> next
+        if node.class != class || node.span.start > start || node.span.end < end -> skip
         size: node.span.end - node.span.start
         if root < 0 || size < width {
             root = position
@@ -1085,7 +1085,7 @@ jet_cli_codemod_find_matches: fn(atoms: [JetCLICodemodAtom], source: String, cla
     ^out: [JetCLICodemodFound]{}
     loop at in 0..<forest.trees.len() {
         tree: forest.trees[at]
-        if tree.class != class -> next
+        if tree.class != class -> skip
         ^captures: [JetCLICodemodCaptured]{}
         if jet_cli_codemod_match_tree(pattern, pattern.root, forest, at, source, ^captures) {
             out.push(JetCLICodemodFound{start: tree.span.start, end: tree.span.end, captures: captures})
@@ -1101,7 +1101,7 @@ jet_cli_codemod_semantic_candidate: fn(atoms: [JetCLICodemodAtom], found: JetCLI
     loop index in 0..<atoms.len() {
         if atoms[index] == .Literal(name) {
             if !jet_cli_codemod_is_identifier_literal(name) || jet_cli_codemod_is_builtin(name) || jet_cli_codemod_next_is_colon(atoms, index) {
-                next
+                skip
             }
             ^resolved: false
             loop reference in indexed.index.references {
@@ -1128,7 +1128,7 @@ jet_cli_codemod_validate_bindings: fn(id: String, pattern: [JetCLICodemodAtom], 
         loop index in 0..<atoms.len() {
             if atoms[index] == .Literal(name) {
                 if !jet_cli_codemod_is_identifier_literal(name) || captures.contains(name) || jet_cli_codemod_next_is_colon(atoms, index) {
-                    next
+                    skip
                 }
                 ^defs: 0
                 loop definition in indexed.index.definitions {
@@ -1182,10 +1182,10 @@ jet_cli_codemod_verify_inputs: fn(inputs: [String:String]) -[FS]> JetCLIReadErro
     paths.sort_by(fn(left: String, right: String) { jet_cli_import_path_order(left, right) })
     ^drift: [String]{}
     loop path in paths.move() {
-        expected: inputs.get(path) ?? next
+        expected: inputs.get(path) ?? skip
         now: cli_files.read_bytes(path) ?? {
             drift.push(path)
-            next
+            skip
         }
         if jet_cli_source_hash(now) != expected -> drift.push(path)
     }
@@ -1201,11 +1201,11 @@ jet_cli_codemod_overlays: fn(entry: String, files: JetCLICodemodFiles) -[FS]> [J
     ^overlays: [JetDriverSourceDocument]{}
     loop index in 0..<files.paths.len() {
         path: files.paths[index]
-        if !path.ends_with(".jet") -> next
+        if !path.ends_with(".jet") -> skip
         source: String.from_bytes(files.staged[index]) ?? return Err(jet_cli_codemod_error("Jet source is not UTF-8"))
         if path != entry {
             if !path.starts_with(prefix) || jet_cli_outside_walk(root, path.slice(prefix.len(), path.len())) {
-                next
+                skip
             }
         }
         overlays.push(JetDriverSourceDocument{path: path.copy(), source: source})
@@ -1446,7 +1446,7 @@ jet_cli_codemod_dedup_apply: fn(id: String, edits: JetCLICodemodEdits, files: ^J
             if unique.len() > 0 {
                 last: unique[unique.len() - 1]
                 if last.span.start == edit.span.start && last.span.end == edit.span.end && last.new_text == edit.new_text {
-                    next
+                    skip
                 }
             }
             unique.push(edit)
@@ -1483,7 +1483,7 @@ jet_cli_codemod_anchor_selected: fn(selected: [SemAnchor], candidate: SemAnchor)
         if anchor.semantic_identity == .Val(left) {
             if candidate.semantic_identity == .Val(right) {
                 if left == right -> return true
-                next
+                skip
             }
         }
         if anchor.module_path == candidate.module_path && anchor.kind == candidate.kind && anchor.def_span.start == candidate.def_span.start && anchor.def_span.end == candidate.def_span.end {
@@ -1503,10 +1503,10 @@ jet_cli_codemod_definition_fact: fn(index: SemIndex, def: SemDef) -> SemDefiniti
     ^found: Int?{None}
     loop (at, fact) in index.definition_facts {
         if fact.module_path != def.module_path || fact.span.start > def.def_span.start || def.def_span.end > fact.span.end {
-            next
+            skip
         }
         if found == .Val(best) && index.definition_facts[best].span.end - index.definition_facts[best].span.start <= fact.span.end - fact.span.start {
-            next
+            skip
         }
         found = Val(at)
     }
@@ -1532,11 +1532,11 @@ jet_cli_codemod_apply_rename: fn(rule: JetCLICodemodRule, units: [JetCLICodemodU
         loop definition in indexed.index.definitions {
             def: definition.def
             if def.name != rule.name || !jet_cli_codemod_kind_matches(def.kind, rule.symbol_kind) {
-                next
+                skip
             }
             if rule.defined_in == .Val(selected) {
                 if jet_cli_codemod_physical(indexed, def.module_path) != jet_cli_codemod_canonicalish(selected) {
-                    next
+                    skip
                 }
             }
             anchor: jet_cli_codemod_anchor(def)
@@ -1544,7 +1544,7 @@ jet_cli_codemod_apply_rename: fn(rule: JetCLICodemodRule, units: [JetCLICodemodU
             loop existing in anchors {
                 if jet_cli_codemod_same_anchor(existing, anchor) -> known = true
             }
-            if known -> next
+            if known -> skip
             anchors.push(anchor.move())
             if jet_cli_codemod_definition_fact(indexed.index, def) == .Val(fact) {
                 targets.push(jet_cli_codemod_target(fact, rule.to))
@@ -1558,15 +1558,15 @@ jet_cli_codemod_apply_rename: fn(rule: JetCLICodemodRule, units: [JetCLICodemodU
         loop definition in indexed.index.definitions {
             def: definition.def
             if def.name != rule.name || !jet_cli_codemod_kind_matches(def.kind, rule.symbol_kind) {
-                next
+                skip
             }
-            if !jet_cli_codemod_anchor_selected(anchors, jet_cli_codemod_anchor(def)) -> next
+            if !jet_cli_codemod_anchor_selected(anchors, jet_cli_codemod_anchor(def)) -> skip
             jet_cli_codemod_push_edit(^edits, jet_cli_codemod_physical(indexed, def.module_path), TextEdit{span: def.def_span, new_text: rule.to.copy()})
         }
         loop reference in indexed.index.references {
-            if reference.name != rule.name -> next
-            target: reference.target ?? next
-            if !jet_cli_codemod_anchor_selected(anchors, target) -> next
+            if reference.name != rule.name -> skip
+            target: reference.target ?? skip
+            if !jet_cli_codemod_anchor_selected(anchors, target) -> skip
             path: jet_cli_codemod_physical(indexed, reference.module_path)
             if jet_cli_codemod_file_index(plan.files, path) >= 0 {
                 jet_cli_codemod_push_edit(^edits, path, TextEdit{span: reference.span, new_text: rule.to.copy()})
@@ -1589,7 +1589,7 @@ jet_cli_codemod_apply_ast: fn(rule: JetCLICodemodRule, units: [JetCLICodemodUnit
         at: jet_cli_codemod_file_index(plan.files, unit.entry)
         source: String.from_bytes(plan.files.staged[at]) ?? return Err(jet_cli_codemod_error("`{unit.entry}` is not UTF-8"))
         loop found in jet_cli_codemod_find_matches(rule.pattern, source, rule.node, indexed, unit.entry)? {
-            if !jet_cli_codemod_semantic_candidate(rule.pattern, found, indexed, unit.entry) -> next
+            if !jet_cli_codemod_semantic_candidate(rule.pattern, found, indexed, unit.entry) -> skip
             jet_cli_codemod_push_edit(^edits, unit.entry, TextEdit{span: Span{start: found.start, end: found.end}, new_text: jet_cli_codemod_render(rule.replacement, found.captures)})
         }
     }
@@ -1739,7 +1739,7 @@ jet_cli_codemod_print_batch: fn(batch: JetCLICodemodBatch, plan: JetCLICodemodPl
     }
     loop validation in plan.validations -> jet_cli_codemod_print(^run, "  validation: {validation}")
     loop index in 0..<plan.files.paths.len() {
-        if plan.files.before[index] == plan.files.staged[index] -> next
+        if plan.files.before[index] == plan.files.staged[index] -> skip
         relative: jet_cli_codemod_project_rel(batch.project, plan.files.paths[index])
         jet_cli_codemod_print(^run, "--- {relative}\n+++ {relative}")
         jet_cli_codemod_print_diff(^run, plan.files.before[index], plan.files.staged[index])
@@ -1787,7 +1787,7 @@ jet_cli_codemod_run_v2: fn(batch: JetCLICodemodBatch, apply: Bool, yes: Bool, ru
     }
     ^changes: [JetCLISourceChange]{}
     loop index in 0..<plan.files.paths.len() {
-        if plan.files.before[index] == plan.files.staged[index] -> next
+        if plan.files.before[index] == plan.files.staged[index] -> skip
         changes.push(JetCLISourceChange{path: plan.files.paths[index].copy(), before: plan.files.before[index].copy(), after: plan.files.staged[index].copy()})
     }
     log_name: "{jet_cli_fix_name(batch.name)}.log.json"
@@ -1841,14 +1841,14 @@ jet_cli_codemod_run_v1: fn(codemod: JetCLICodemodV1, apply: Bool, run: ^JetCLICo
     ^edits: JetCLICodemodEdits{paths: [String]{}, edits: [[TextEdit]]{}}
     loop definition in indexed.index.definitions {
         def: definition.def
-        if def.name != codemod.from -> next
+        if def.name != codemod.from -> skip
         if jet_cli_codemod_definition_fact(indexed.index, def) == .Val(fact) {
             targets.push(jet_cli_codemod_target(fact, codemod.to))
         }
         jet_cli_codemod_push_edit(^edits, jet_cli_codemod_physical(indexed, def.module_path), TextEdit{span: def.def_span, new_text: codemod.to.copy()})
     }
     loop reference in indexed.index.references {
-        if reference.name != codemod.from -> next
+        if reference.name != codemod.from -> skip
         jet_cli_codemod_push_edit(^edits, jet_cli_codemod_physical(indexed, reference.module_path), TextEdit{span: reference.span, new_text: codemod.to.copy()})
     }
     if edits.paths.len() == 0 {

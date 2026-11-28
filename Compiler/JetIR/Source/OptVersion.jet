@@ -158,7 +158,7 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
         written: ir_x64_write(f, k)
         if written >= 0 -> reads.push(written)
         loop slot in reads {
-            if slot < 0 -> next
+            if slot < 0 -> skip
             if k < first[slot] -> first[slot] = k
             if k > latest[slot] -> latest[slot] = k
         }
@@ -186,17 +186,17 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
     // The End of the last loop met that an earlier versioning copied.
     ^versioned: -1
     loop at in 0..<f.op.len() {
-        if f.op[at] != .Loop -> next
+        if f.op[at] != .Loop -> skip
         // A loop inside one already copied goes with it.
-        if lasts.len() > 0 && at <= lasts[lasts.len() - 1] -> next
-        if at < versioned -> next
+        if lasts.len() > 0 && at <= lasts[lasts.len() - 1] -> skip
+        if at < versioned -> skip
         end: f.a[at]
         // A copy an earlier versioning made, the inlined body of a callee
         // versioned on its own: its guards already split it, and copying it
         // again behind the same guards only grows the code.
         if f.b[at] == IR_LOOP_VERSIONED {
             versioned = end
-            next
+            skip
         }
         // The Block a loop leaves by is copied with it.
         wrapped: at > 0 && f.op[at - 1] == .Block && f.a[at - 1] == end + 1
@@ -208,8 +208,8 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
         if bound < 0 && bool_row >= 0 {
             guards = ir_version_guarded(m, f, facts, first, start, at, end)
         }
-        if bound < 0 && guards.len() == 0 -> next
-        if size > body || size > budget -> next
+        if bound < 0 && guards.len() == 0 -> skip
+        if size > body || size > budget -> skip
         budget -= size
         // The Ints guarded once before the loop: those it never writes, and
         // an index it steps up by one of them.
@@ -264,7 +264,7 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
         if region >= starts.len() || at != starts[region] {
             ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
             at += 1
-            next
+            skip
         }
         ^pre: [Int]{}
         ^pre_bits: [Int]{}
@@ -273,7 +273,7 @@ ir_opt_version_loops: fn(m: IRModule, f: ^IRFunction, body: Int, report: ^IROptR
         ^limits: [Int]{}
         ^range_head: false
         loop k in 0..<guard_slot.len() {
-            if guard_region[k] != region -> next
+            if guard_region[k] != region -> skip
             if guard_head[k] -> head.push(guard_slot[k]) else -> pre.push(guard_slot[k])
             if !guard_head[k] -> pre_bits.push(guard_bits[k])
             if guard_step[k] >= 0 && !signs.contains(guard_step[k]) -> signs.push(guard_step[k])
@@ -366,17 +366,17 @@ ir_version_profitable: fn(m: IRModule, f: IRFunction, slots: Int) -> Bool Never!
     ^new_pairs: 0
     ^profitable: false
     loop fall in 0..<count {
-        if f.op[fall] != .Loop || f.b[fall] != IR_LOOP_VERSIONED -> next
+        if f.op[fall] != .Loop || f.b[fall] != IR_LOOP_VERSIONED -> skip
         fall_loop_end: f.a[fall]
-        if fall_loop_end <= fall || fall_loop_end >= count -> next
+        if fall_loop_end <= fall || fall_loop_end >= count -> skip
         wrapped: fall > 0 && f.op[fall - 1] == .Block && f.a[fall - 1] == fall_loop_end + 1
         fall_start: if wrapped -> fall - 1 else -> fall
         fall_end: if wrapped -> fall_loop_end + 1 else -> fall_loop_end
         ^outer_end: fall_end + 1
         loop outer_end < count && f.op[outer_end] == .Nop -> outer_end += 1
-        if outer_end >= count || f.op[outer_end] != .End -> next
+        if outer_end >= count || f.op[outer_end] != .End -> skip
         outer: f.a[outer_end]
-        if outer < 0 || outer >= fall_start || f.op[outer] != .Block -> next
+        if outer < 0 || outer >= fall_start || f.op[outer] != .Block -> skip
         ^fast: -1
         ^is_new: false
         loop k in (outer + 1)..<fall_start {
@@ -384,9 +384,9 @@ ir_version_profitable: fn(m: IRModule, f: IRFunction, slots: Int) -> Bool Never!
             if w >= slots -> is_new = true
             if fast < 0 && f.op[k] == .Loop && f.b[k] == IR_LOOP_VERSIONED -> fast = k
         }
-        if fast < 0 || !is_new -> next
+        if fast < 0 || !is_new -> skip
         fast_end: f.a[fast]
-        if fast_end <= fast || fast_end >= fall_start -> next
+        if fast_end <= fast || fast_end >= fall_start -> skip
         new_pairs += 1
         ^fast_traps: 0
         ^head_bigs: 0
@@ -478,7 +478,7 @@ ir_version_counted: fn(f: ^IRFunction, code: ^IROptCode, first: [Int], latest: [
         names.push(if own -> -2 else -> -1)
     }
     loop slot in 0..<names.len() {
-        if names[slot] != -2 -> next
+        if names[slot] != -2 -> skip
         names[slot] = ir_version_slot(^f, slot)
     }
     names[bound] = inline_bound
@@ -586,11 +586,11 @@ ir_version_entry: fn(m: IRModule, f: ^IRFunction, bool_row: Int) -> Int Never! {
     ^params: [Int]{}
     ^reads: [Int]{}
     loop k in 0..<count {
-        if !ir_version_gain(m, f, k) -> next
+        if !ir_version_gain(m, f, k) -> skip
         ir_x64_reads_into(f, k, ^reads)
         loop slot in reads {
             if slot < 0 || slot >= f.param_count || m.types[f.slot_type[slot]].kind != .Int || params.contains(slot) || params.len() >= IR_VERSION_GUARDS {
-                next
+                skip
             }
             params.push(slot)
         }
@@ -666,14 +666,14 @@ ir_version_guarded: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: [Int]
         ir_x64_reads_into(f, k, ^reads)
         gain: ir_version_gain(m, f, k)
         loop slot in reads {
-            if slot < 0 -> next
+            if slot < 0 -> skip
             if state[slot] == 0 -> state[slot] = 1
             if !gain || state[slot] != 1 || out.contains(slot) || out.len() >= IR_VERSION_GUARDS {
-                next
+                skip
             }
-            if slot >= f.param_count && first[slot] >= start -> next
+            if slot >= f.param_count && first[slot] >= start -> skip
             if m.types[f.slot_type[slot]].kind != .Int || ir_version_constant(f, facts, slot) {
-                next
+                skip
             }
             out.push(slot)
         }
@@ -712,7 +712,7 @@ ir_version_not_stepped: fn(reason: String) -> IRVersionStep Never! {
 ir_version_step: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end: Int, slot: Int, others: [Int]) -> IRVersionStep Never! {
     ^step: -1
     loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) != slot -> next
+        if ir_x64_write(f, k) != slot -> skip
         add: ir_version_step_add(f, facts, at, k, slot)
         if step >= 0 || add < 0 {
             return ir_version_not_stepped("the Loop writes the index other than by one add to it")
@@ -848,13 +848,13 @@ ir_version_narrow: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end:
     ^used: [Bool]{}
     ^carried: [Bool]{}
     loop k in (at + 1)..<end {
-        if f.op[k] != .Mul || !ir_version_gain(m, f, k) -> next
+        if f.op[k] != .Mul || !ir_version_gain(m, f, k) -> skip
         left: ir_version_factor(m, f, facts, at, end, f.a[k], guards, others, stepping)
         right: ir_version_factor(m, f, facts, at, end, f.b[k], guards, others, stepping)
         apply: !left.carried && !right.carried
         sides: [IRVersionFactor]{left, right}
         loop side in sides {
-            if !side.carried && side.limits.len() == 0 -> next
+            if !side.carried && side.limits.len() == 0 -> skip
             ^row: -1
             loop (r, slot) in seen {
                 if slot == side.slot -> row = r
@@ -865,7 +865,7 @@ ir_version_narrow: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end:
                 used.push(false)
                 carried.push(side.carried)
             }
-            if !apply -> next
+            if !apply -> skip
             used[row] = true
             loop limit in side.limits {
                 if !narrow.contains(limit) -> narrow.push(limit)
@@ -877,7 +877,7 @@ ir_version_narrow: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, end:
             report.factors_declined += 1
             why: if carried[r] -> "the Loop writes it other than as a stepped index" else -> "each product of it has a factor the Loop writes other than as a stepped index"
             report.steps.push("factor {f.name}: declined ({why})")
-            next
+            skip
         }
         report.factors += 1
         report.steps.push("factor {f.name}: guarded to {IR_VERSION_PRODUCT_BITS} bits before the Loop")
@@ -969,9 +969,9 @@ ir_version_accumulators: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: 
     if int_index < 0 && word_index < 0 -> return ir_version_accum_none()
     ^out: ir_version_accum_none()
     loop (k, slot) in guards {
-        if others.contains(slot) || stepping[k].step >= 0 -> next
+        if others.contains(slot) || stepping[k].step >= 0 -> skip
         max_delta: ir_version_accum_bound(m, f, facts, at, end, slot)
-        if max_delta <= 0 -> next
+        if max_delta <= 0 -> skip
         ^delta_bits: 0
         ^span: 1
         loop span < max_delta {
@@ -979,12 +979,12 @@ ir_version_accumulators: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: 
             delta_bits += 1
         }
         bound_bits: 59 - delta_bits
-        if bound_bits < 2 || bound_bits > IR_VERSION_GUARD_BITS -> next
+        if bound_bits < 2 || bound_bits > IR_VERSION_GUARD_BITS -> skip
         max_val: (1 << (bound_bits - 1)) - 1
         if int_index >= 0 {
             if ir_version_constant(f, facts, int_limit) {
                 v: f.a[facts.def_at[int_limit]]
-                if v < 0 - (1 << (bound_bits - 1)) || v > max_val -> next
+                if v < 0 - (1 << (bound_bits - 1)) || v > max_val -> skip
             } else {
                 out.narrow_slots.push(int_limit)
                 out.narrow_bits.push(bound_bits)
@@ -1038,7 +1038,7 @@ ir_version_word_counter: fn(m: IRModule, f: IRFunction, facts: OptFacts, first: 
     if idx >= f.param_count && first[idx] >= start -> return none
     ^step: -1
     loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) != idx -> next
+        if ir_x64_write(f, k) != idx -> skip
         if step >= 0 || f.op[k] != .Add -> return none
         s: if f.a[k] == idx -> f.b[k] else if f.b[k] == idx -> f.a[k] else -> -1
         if s < 0 || !ir_version_constant(f, facts, s) || f.a[facts.def_at[s]] < 1 -> return none
@@ -1056,7 +1056,7 @@ ir_version_accum_bound: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int,
     ^total: 0
     cap: 1 << 30
     loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) != slot -> next
+        if ir_x64_write(f, k) != slot -> skip
         op_at: ir_version_accum_op(f, facts, at, k, slot)
         if op_at < 0 -> return -1
         delta_slot: if f.op[op_at] == .Sub -> f.b[op_at] else if f.a[op_at] == slot -> f.b[op_at] else -> f.a[op_at]
@@ -1249,15 +1249,15 @@ ir_version_derives: fn(m: IRModule, f: IRFunction, facts: OptFacts, head: Int, e
     loop k in head..<end {
         op: f.op[k]
         dst: f.dst[k]
-        if dst < 0 || dst == index || facts.defs[dst] != 1 -> next
+        if dst < 0 || dst == index || facts.defs[dst] != 1 -> skip
         a: f.a[k]
         b: f.b[k]
         from_a: a >= 0 && derived.contains(a)
         if (op == .Copy || op == .Move) && from_a {
             derived.push(dst)
-            next
+            skip
         }
-        if f.c[k] != IR_OVERFLOW_TRAP || m.types[f.slot_type[dst]].kind != .Int -> next
+        if f.c[k] != IR_OVERFLOW_TRAP || m.types[f.slot_type[dst]].kind != .Int -> skip
         from_b: b >= 0 && derived.contains(b)
         division: op == .Div || op == .Rem || op == .FloorDiv || op == .Mod
         sum: op == .Add || op == .Sub
@@ -1425,7 +1425,7 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
         assert_eq(ir_opt_version_loops(m, ^versioned, IR_VERSION_BODY, ^notes), 1)
         ^loops: 0
         loop (at, op) in versioned.op {
-            if op != .Loop -> next
+            if op != .Loop -> skip
             assert_eq(versioned.b[at], IR_LOOP_VERSIONED)
             loops += 1
         }
@@ -1473,7 +1473,7 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
     loop at in 0..<f.op.len() {
         if f.op[at] == .IntBig -> guards += 1
         if f.op[at] == .Add && f.c[at] == IR_OVERFLOW_WRAP -> wrapped += 1
-        if f.op[at] != .Loop -> next
+        if f.op[at] != .Loop -> skip
         loop k in (at + 1)..<f.a[at] {
             if f.op[k] == .IntBig -> in_loops += 1
         }
@@ -1540,7 +1540,7 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
     loop at in 0..<f.op.len() {
         if f.op[at] == .Load && f.c[at] == IR_LOAD_LENGTH -> lengths += 1
         if f.op[at] == .Add && f.c[at] == IR_OVERFLOW_WRAP -> wrapped += 1
-        if f.op[at] != .Loop -> next
+        if f.op[at] != .Loop -> skip
         loop k in (at + 1)..<f.a[at] {
             if f.op[k] == .IntBig -> in_loops += 1
         }
@@ -1712,7 +1712,7 @@ ir_version_name: fn(names: [Int], slot: Int) -> Int Never! {
         if f.op[at] == .Add && f.c[at] == IR_OVERFLOW_WRAP && m.types[f.slot_type[f.dst[at]]].kind == .Int {
             wrapped_int_adds += 1
         }
-        if f.op[at] != .Loop -> next
+        if f.op[at] != .Loop -> skip
         loop k in (at + 1)..<f.a[at] {
             if f.op[k] == .IntBig -> in_loops += 1
         }

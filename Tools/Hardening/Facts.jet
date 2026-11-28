@@ -125,7 +125,7 @@ parse_core: fn(sources: [SourceFile]) -> ParsedCore Never! {
         }
         file: source ?? {
             out.errors.push("Core source `{row.path}` for `{row.module_name}` is missing")
-            next
+            skip
         }
         parse_into(^out, row.module_name, file)
     }
@@ -144,7 +144,7 @@ parse_into: fn(out: ^ParsedCore, module_name: String, file: SourceFile) Never! {
                 out.fns[key.copy()] = Declared{path: file.path.copy(), line: line_at(starts, f.span.start)}
                 if f.return_type == .Val(ty) -> out.returns[key] = ty.copy()
                 loop marker in f.markers {
-                    if marker.name != "Builtin.Role" || marker.args.len() != 1 -> next
+                    if marker.name != "Builtin.Role" || marker.args.len() != 1 -> skip
                     if marker.args[0] == .Expr(value) {
                         if value == .EnumLit(_, variant, _, _, _, _, _) {
                             out.roles["{variant}"] = key.copy()
@@ -288,7 +288,7 @@ file_line: fn(files: [SourceFile], path: String, needle: String) -> Int Never! {
 parse_special_routes: fn(text: String) -> [SpecialRoute] Err! {
     ^out: [SpecialRoute]{}
     loop (index, line) in text.split("\n").to_list() {
-        if line.trim() == "" || line.starts_with("#") -> next
+        if line.trim() == "" || line.starts_with("#") -> skip
         cells: line.split("\t").to_list()
         if cells.len() != 3 || cells[0].trim() == "" || cells[1].trim() == "" || cells[2].trim() == "" {
             return Err("{SPECIAL_ROUTES_PATH}:{index + 1}: a row needs key, path and needle separated by tabs")
@@ -306,18 +306,18 @@ surface: fn(core: ParsedCore, specials: [SpecialRoute], special_files: [SourceFi
     loop export in CORE_MODULE_EXPORTS -> modules[export.module_name.copy()] = true
     loop export in CORE_MODULE_EXPORTS {
         loop member in export.members {
-            if member.starts_with("__") || member == "" -> next
+            if member.starts_with("__") || member == "" -> skip
             first: member.bytes()[0]
-            if first >= 65 && first <= 90 -> next
-            if modules.get("{export.module_name}.{member}") != None -> next
+            if first >= 65 && first <= 90 -> skip
+            if modules.get("{export.module_name}.{member}") != None -> skip
             id: "module:{export.module_name}.{member}"
-            if seen.get(id) != None -> next
+            if seen.get(id) != None -> skip
             seen[id.copy()] = true
             rows.push(module_call_row(id, export.module_name, member, core, route_files))
         }
         loop name in export.type_exports {
             id: "type:{export.module_name}.{name}"
-            if seen.get(id) != None -> next
+            if seen.get(id) != None -> skip
             seen[id.copy()] = true
             rows.push(nominal_row(id, export.module_name, name, core, route_files))
         }
@@ -327,17 +327,17 @@ surface: fn(core: ParsedCore, specials: [SpecialRoute], special_files: [SourceFi
     // is outside the user-callable surface.
     loop (key, _) in core.methods {
         split: key.rpartition(".")
-        if split.head.starts_with("__") || split.tail.starts_with("__") -> next
+        if split.head.starts_with("__") || split.tail.starts_with("__") -> skip
         id: "receiver:{key}"
-        if seen.get(id) != None -> next
+        if seen.get(id) != None -> skip
         seen[id.copy()] = true
         rows.push(receiver_row(id, split.head, split.tail, "", "", core, route_files))
     }
     compiler_fields: ir_compiler_owned_core_fields()
     loop field in CORE_RECORD_FIELD_ROWS {
-        if field.core_only -> next
+        if field.core_only -> skip
         id: "field:{field.owner}.{field.field}"
-        if seen.get(id) != None -> next
+        if seen.get(id) != None -> skip
         seen[id.copy()] = true
         rows.push(field_row(id, field.owner, field.field, compiler_fields, core, route_files))
     }
@@ -433,7 +433,7 @@ field_dispatch: fn(owner: String, field: String, route_files: [SourceFile]) -> R
 // A record schema row lists its fields as `name=Kind,…` or bare `name,…`.
 schema_route: fn(schemas: [IRRecordSchema], path: String, owner: String, field: String, route_files: [SourceFile]) -> Route? Never! {
     loop schema in schemas {
-        if schema.jet_name != owner -> next
+        if schema.jet_name != owner -> skip
         loop part in schema.fields.split(",").to_list() {
             if part.partition("=").head == field {
                 return Val(Route{kind: "ir-record-schema", path: path.copy(), line: file_line(route_files, path, "jet_name: \"{owner}\""), symbol: "{owner}.{field}"})
@@ -469,7 +469,7 @@ apply_specials: fn(rows: ^[SurfaceRow], errors: ^[String], specials: [SpecialRou
         where: "{SPECIAL_ROUTES_PATH}:{special.row}"
         if keys.get(special.key) != None {
             errors.push("{where}: duplicate special route `{special.key}`")
-            next
+            skip
         }
         keys[special.key.copy()] = true
         ^text: String?{None}
@@ -478,12 +478,12 @@ apply_specials: fn(rows: ^[SurfaceRow], errors: ^[String], specials: [SpecialRou
         }
         body: text ?? {
             errors.push("{where}: `{special.path}` does not exist")
-            next
+            skip
         }
         line: line_of(body, special.needle)
         if line == 0 {
             errors.push("{where}: `{special.path}` does not contain `{special.needle}`")
-            next
+            skip
         }
         ^index: -1
         loop (at, row) in rows {
@@ -491,11 +491,11 @@ apply_specials: fn(rows: ^[SurfaceRow], errors: ^[String], specials: [SpecialRou
         }
         if index < 0 {
             errors.push("{where}: `{special.key}` is not a surface row")
-            next
+            skip
         }
         if rows[index].route != None {
             errors.push("{where}: `{special.key}` already routes through {route_text(rows[index].route)}; delete the special row")
-            next
+            skip
         }
         rows[index].route = Val(Route{kind: "special", path: special.path.copy(), line: line, symbol: special.needle.copy()})
         rows[index].problem = ""

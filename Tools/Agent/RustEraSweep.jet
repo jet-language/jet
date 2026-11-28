@@ -291,13 +291,13 @@ wrap: fn(text: String, width: Int) -> [String] Never! {
     ^words: [String]{}
     ^open: false
     loop piece in text.split(" ") {
-        if piece == "" && !open -> next
+        if piece == "" && !open -> skip
         ticks: piece.split("`").len() - 1
         if open {
             last: words.len() - 1
             words[last] = "{words[last]} {piece}"
             if ticks % 2 == 1 -> open = false
-            next
+            skip
         }
         words.push(piece.copy())
         if ticks % 2 == 1 -> open = true
@@ -307,7 +307,7 @@ wrap: fn(text: String, width: Int) -> [String] Never! {
     loop word in words {
         if line != "" && line.count_bytes() + 1 + word.count_bytes() <= width {
             line = "{line} {word}"
-            next
+            skip
         }
         if line != "" -> lines.push(line.copy())
         line = word.copy()
@@ -370,7 +370,7 @@ sweep_block: fn(path: String, lines: [String], at: Int, done: ^[Bool], swept: ^S
         text: if index <= last -> cut(lines[index], lead.count_bytes(), lines[index].count_bytes()) else -> ""
         if index <= last && text.trim() != "" {
             paragraph.push(text.copy())
-            next
+            skip
         }
         if paragraph.len() > 0 {
             if !sweep_paragraph(paragraph, lead, width, ^rewritten) {
@@ -392,7 +392,7 @@ sweep_block: fn(path: String, lines: [String], at: Int, done: ^[Bool], swept: ^S
     loop row in rewritten {
         empty: row.trim() == marker
         if empty && (collapsed.len() == 0 || collapsed[collapsed.len() - 1].trim() == marker) {
-            next
+            skip
         }
         collapsed.push(row.copy())
     }
@@ -438,11 +438,11 @@ sweep_file: fn(path: String, lines: [String], hits: [Int]) -> SweepFile Never! {
     loop _ in 0..<lines.len() -> done.push(false)
     loop hit in hits {
         at: hit - 1
-        if at >= lines.len() || done[at] -> next
+        if at >= lines.len() || done[at] -> skip
         cs: comment_start(lines[at])
         if cut(lines[at], 0, cs).trim() == "" {
             sweep_block(path, lines, at, ^done, ^swept)
-            next
+            skip
         }
         done[at] = true
         sweep_trailing(path, lines, at, ^swept)
@@ -477,10 +477,10 @@ naming_hits: fn() -[Exec, IO, Time.Wait]> [String:[Int]] SweepError! {
     loop row in git_lines(argv) ?? return Err(err) {
         location: row.partition(":")
         rest: location.tail.partition(":")
-        if !is_source(location.head) -> next
+        if !is_source(location.head) -> skip
         cs: comment_start(rest.tail)
-        if cs < 0 || !names_rust(location.head, cut(rest.tail, cs, rest.tail.count_bytes())) -> next
-        number: Int.parse(rest.head) ?? next
+        if cs < 0 || !names_rust(location.head, cut(rest.tail, cs, rest.tail.count_bytes())) -> skip
+        number: Int.parse(rest.head) ?? skip
         ^rows: hits.get(location.head) ?? [Int]{}
         rows.push(number)
         hits[location.head] = rows
@@ -504,7 +504,7 @@ sweep_main: fn(write: Bool) -[Exec, FS, IO, Time.Wait]> Int SweepError! {
             print("")
         }
         residue += swept.residue.len()
-        if swept.hunks.len() == 0 -> next
+        if swept.hunks.len() == 0 -> skip
         rewritten += swept.hunks.len()
         changed += 1
         if write {

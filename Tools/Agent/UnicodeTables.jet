@@ -220,9 +220,9 @@ prop_rows: fn(text: String) -> [PropRow] TableError! {
     ^rows: [PropRow]{}
     loop raw in text.split("\n") {
         line: raw.partition("#").head.trim()
-        if line == "" -> next
+        if line == "" -> skip
         parts: line.split(";").to_list()
-        if parts.len() < 2 -> next
+        if parts.len() < 2 -> skip
         span: parts[0].trim().partition("..")
         a: hex_value(span.head.trim())?
         b: if span.sep == "" -> a else -> hex_value(span.tail.trim())?
@@ -256,7 +256,7 @@ tag_index: fn(tags: [String], value: String) -> Int {
 tagged_rows: fn(rows: [PropRow], at: Int, tags: [String]) -> [Span] {
     ^out: [Span]{}
     loop row in rows {
-        if row.fields.len() <= at -> next
+        if row.fields.len() <= at -> skip
         found: tag_index(tags, row.fields[at])
         if found >= 0 -> out.push(Span{a: row.a, b: row.b, label: found})
     }
@@ -280,7 +280,7 @@ merge_tagged: fn(spans: [Span]) -> [Span] {
         n: out.len()
         if n > 0 && out[n - 1].b + 1 == span.a && out[n - 1].label == span.label {
             out[n - 1] = Span{a: out[n - 1].a, b: span.b, label: span.label}
-            next
+            skip
         }
         out.push(span.copy())
     }
@@ -294,7 +294,7 @@ merge_pairs: fn(spans: [Span]) -> [Span] {
         n: out.len()
         if n > 0 && out[n - 1].b + 1 == span.a {
             out[n - 1] = Span{a: out[n - 1].a, b: span.b, label: 0}
-            next
+            skip
         }
         out.push(Span{a: span.a, b: span.b, label: 0})
     }
@@ -333,9 +333,9 @@ parse_unicode_data: fn(text: String, ucd: ^Ucd) TableError! {
     ^pending: -1
     ^pending_gc: ""
     loop raw in text.split("\n") {
-        if raw == "" -> next
+        if raw == "" -> skip
         f: raw.split(";").to_list()
-        if f.len() < 14 -> next
+        if f.len() < 14 -> skip
         cp: hex_value(f[0])?
         name: f[1].copy()
         gc: f[2].copy()
@@ -348,7 +348,7 @@ parse_unicode_data: fn(text: String, ucd: ^Ucd) TableError! {
         if first {
             pending = cp
             pending_gc = gc.copy()
-            next
+            skip
         }
         start: if last -> pending else -> cp
         if last {
@@ -362,7 +362,7 @@ parse_unicode_data: fn(text: String, ucd: ^Ucd) TableError! {
         if gc == "Nd" || gc == "Nl" || gc == "No" {
             ucd.numerics.push(Span{a: start, b: cp, label: 0})
         }
-        if last -> next
+        if last -> skip
         ccc: decimal(f[3])
         if ccc != 0 -> ucd.ccc.push(Span{a: cp, b: cp, label: ccc})
         if f[12] != "" -> put(^ucd.upper, cp, [Int]{hex_value(f[12])?})
@@ -391,10 +391,10 @@ gc_tag: fn(gc: String) -> Int {
 parse_special_casing: fn(text: String, ucd: ^Ucd) TableError! {
     loop raw in text.split("\n") {
         line: raw.partition("#").head.trim()
-        if line == "" -> next
+        if line == "" -> skip
         ^f: [String]{}
         loop part in line.split(";") -> f.push(part.trim().copy())
-        if f.len() < 5 || f[4] != "" -> next
+        if f.len() < 5 || f[4] != "" -> skip
         cp: hex_value(f[0])?
         put(^ucd.lower, cp, hex_list(f[1])?)
         put(^ucd.title, cp, hex_list(f[2])?)
@@ -408,10 +408,10 @@ parse_special_casing: fn(text: String, ucd: ^Ucd) TableError! {
 parse_case_folding: fn(text: String, ucd: ^Ucd) TableError! {
     loop raw in text.split("\n") {
         line: raw.partition("#").head.trim()
-        if line == "" -> next
+        if line == "" -> skip
         ^f: [String]{}
         loop part in line.split(";") -> f.push(part.trim().copy())
-        if f.len() < 3 -> next
+        if f.len() < 3 -> skip
         cp: hex_value(f[0])?
         mapping: hex_list(f[2])?
         status: f[1].copy()
@@ -516,7 +516,7 @@ compose_pairs: fn(ucd: Ucd) -> [Int] {
     ^found: [Int]{}
     loop cp in ucd.canon.cps {
         seq: ucd.canon.seqs.get(cp) ?? [Int]{}
-        if seq.len() != 2 || excluded(ucd.exclusions, cp) -> next
+        if seq.len() != 2 || excluded(ucd.exclusions, cp) -> skip
         found.push(seq[0])
         found.push(seq[1])
         found.push(cp)
@@ -657,7 +657,7 @@ mapping_table: fn(mapping: Mapping) -> MappingTable TableError! {
         if entry.seq.len() > 1 {
             leaves.push(Leaf{lo: entry.cp, hi: entry.cp, value: POOL_FLAG + pool.len()})
             pool.push(packed)
-            next
+            skip
         }
         value: entry.seq[0] - entry.cp + DELTA_BIAS
         if value < 0 || value >= POOL_FLAG {
@@ -666,7 +666,7 @@ mapping_table: fn(mapping: Mapping) -> MappingTable TableError! {
         n: leaves.len()
         if n > 0 && leaves[n - 1].hi + 1 == entry.cp && leaves[n - 1].value == value {
             leaves[n - 1] = Leaf{lo: leaves[n - 1].lo, hi: entry.cp, value: value}
-            next
+            skip
         }
         leaves.push(Leaf{lo: entry.cp, hi: entry.cp, value: value})
     }
@@ -715,7 +715,7 @@ pascal: fn(name: String) -> String {
         code: Int{byte}
         if code == 95 {
             upper_next = true
-            next
+            skip
         }
         out.push(if upper_next && code >= 97 && code <= 122 -> U8{code - 32} else -> byte)
         upper_next = false
@@ -807,7 +807,7 @@ runtime_outputs: fn(ucd: Ucd, sums: String) -> [Output] TableError! {
         n: units.len()
         if n > 0 && byte_len(units[n - 1]) + 1 + byte_len(lookup) <= limit {
             units[n - 1] = [String]{units[n - 1], "\n", lookup}.join("")
-            next
+            skip
         }
         text: "{text_header}{lookup}"
         if byte_len(text) > limit {
@@ -1233,9 +1233,9 @@ tables_main: fn(args: [String]) -[FS]> String TableError! {
     ^stale: [String]{}
     loop output in outputs {
         current: files.read_bytes(output.path) ?? [U8]{}
-        if current == output.bytes -> next
+        if current == output.bytes -> skip
         stale.push(output.path.copy())
-        if check -> next
+        if check -> skip
         files.write_bytes(output.path, output.bytes) ?? return Err(fail("cannot write {output.path}: {err}"))
     }
     if check && stale.len() > 0 {

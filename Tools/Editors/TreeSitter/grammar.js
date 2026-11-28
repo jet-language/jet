@@ -14,7 +14,7 @@
 // parses every Examples/**/*.jet with it and fails on any ERROR or MISSING node.
 
 // BEGIN GENERATED JET SYNTAX HIGHLIGHTS
-const JET_HIGHLIGHT_KEYWORD_CONTROL = ["after", "break", "defer", "else", "if", "in", "loop", "next", "return", "task", "task.all", "task.any", "task.group", "task.race"];
+const JET_HIGHLIGHT_KEYWORD_CONTROL = ["after", "break", "defer", "else", "if", "in", "loop", "return", "skip", "task", "task.all", "task.any", "task.group", "task.race"];
 const JET_HIGHLIGHT_KEYWORD_DECLARATION = ["Context", "Impure", "Reactive", "Scrub", "State", "Test", "Todo", "Transact", "Unsafe", "add", "as", "change", "client", "distinct", "enum", "extern", "fn", "impl", "migration", "module", "policy", "priv", "protocol", "remove", "rename", "rust", "server", "state", "struct", "trait", "use", "validate", "via", "wrap"];
 const JET_HIGHLIGHT_KEYWORD_OWNERSHIP = ["uninit"];
 const JET_HIGHLIGHT_KEYWORD_OTHER = ["#build", "#caller", "#code", "#here", "#if", "#loop", "#package", "#phase", "#program", "#run", "@SOURCE", "@TYPES", "self"];
@@ -41,7 +41,7 @@ const JET_MARKER_INBODY_SEPARATOR = ":";
 // Word keywords are split by the D-HL1 registry rules above:
 // - lexer-reserved words named in the generated Zed query are anonymous
 //   tokens (`fn`, `if`, `struct`, `true`, `Int`, ...);
-// - the other reserved/statement words (`defer`, `next`, `task`, `as`, ...)
+// - the other reserved/statement words (`defer`, `skip`, `task`, `as`, ...)
 //   are the named `keyword` token, never anonymous, so the registry's
 //   anonymous-literal guard keeps holding;
 // - contextual declaration words (`state`, `protocol`, ...) stay
@@ -390,7 +390,7 @@ module.exports = grammar({
     // ── Words ────────────────────────────────────────────────────────────────
     // Reserved and statement words outside the generated anonymous set.
     control_keyword: (_) =>
-      token(prec(1, choice("defer", "next", "task", "yield", "after"))),
+      token(prec(1, choice("defer", "skip", "task", "yield", "after"))),
 
     keyword: (_) =>
       token(

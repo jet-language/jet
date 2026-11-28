@@ -140,10 +140,10 @@ SEMA_APP_SERVER_ONLY_MARKERS: [String]{SEMA_APP_JOB_MARKER, SEMA_APP_EVERY_MARKE
 // marker also marks, both written in module `module_identity`.
 sema_app_server_only_endpoint_check: fn(func: Func, graph: SemaRegistrationGraph, module_identity: ModuleID, diagnostics: ^[Diagnostic]) {
     loop marker in func.markers {
-        if !sema_app_endpoint_marker(marker, graph, module_identity) -> next
+        if !sema_app_endpoint_marker(marker, graph, module_identity) -> skip
         loop other in func.markers {
             loop name in SEMA_APP_SERVER_ONLY_MARKERS {
-                if !sema_app_marker_is(other, name, graph, module_identity) -> next
+                if !sema_app_marker_is(other, name, graph, module_identity) -> skip
                 entry: sema_diagnostic_row("E2819")
                 diagnostics.push(sema_error("E2819", marker.span, entry.what.replace("{{method}}", func.name).replace("{{marker}}", other.name).replace("{{endpoint}}", marker.name), entry.why, entry.fix.replace("{{method}}", func.name).replace("{{endpoint}}", marker.name)))
                 return
@@ -156,7 +156,7 @@ sema_app_server_only_endpoint_check: fn(func: Func, graph: SemaRegistrationGraph
 // of the unlabeled one at `position`.
 sema_app_marker_arg_at: fn(marker: Marker, label: String, position: Int) -> Int? {
     loop (index, argument) in marker.args {
-        if !(argument == .Expr(_)) -> next
+        if !(argument == .Expr(_)) -> skip
         ^chosen: index == position
         if index < marker.arg_labels.len() {
             if marker.arg_labels[index] == .Val(named) -> chosen = named.name == label
@@ -197,7 +197,7 @@ sema_app_marker_checked: fn(marker: Marker, at: Int, expected: Type, check: ^Sem
 sema_function_endpoint: fn(func: Func, graph: SemaRegistrationGraph, module_identity: ModuleID) -> String {
     loop marker in func.markers {
         if !sema_app_endpoint_marker(marker, graph, module_identity) && sema_http_route_marker_verb(marker, graph, module_identity) == None {
-            next
+            skip
         }
         return sema_marker_written(marker)
     }
@@ -270,7 +270,7 @@ sema_app_upload_params: fn(method: Func, graph: SemaRegistrationGraph, module_id
     ^found: [Int]{}
     loop index in 1..<method.params.len() {
         param: sema_type_resolve_declared(graph, method.params[index].ty, module_identity)
-        row: sema_type_resolve_nominal_row(graph, param, module_identity) ?? next
+        row: sema_type_resolve_nominal_row(graph, param, module_identity) ?? skip
         if graph.modules[row.module_index].module_name == SEMA_APP_MARKER_MODULE && graph.modules[row.module_index].nominals[row.row].symbol.name == SEMA_APP_UPLOAD {
             found.push(index)
         }
@@ -291,14 +291,14 @@ sema_call_app_remote_method: fn(receiver: Expr, service: Type, method: String, m
         service_module: graph.modules[row.module_index].module_identity
         if sema_http_route_find_struct(check, service, check.environment.module_identity) == .Val(definition) {
             loop declaration in definition.methods {
-                if declaration.name != method -> next
+                if declaration.name != method -> skip
                 declared = true
                 endpoint: loop marker in declaration.markers {
                     if sema_app_endpoint_marker(marker, graph, service_module) {
                         break true
                     }
                 } ?? false
-                if !endpoint -> next
+                if !endpoint -> skip
                 if owner_type_args.len() != 0 || type_args.len() != 0 {
                     check.diagnostics.push(sema_call_not_generic_diagnostic(method, method_span))
                     sema_data_check_discarded_arguments(args, ^check)
@@ -535,10 +535,10 @@ sema_web_param_marker: fn(graph: SemaRegistrationGraph, key: String, name: Strin
     if row == {
         .Function(module_index, index) -> {
             loop application in graph.modules[module_index].program.applied_rules {
-                if application.site != (Val(RuleSite.Parameter)) -> next
-                target: application.target ?? next
+                if application.site != (Val(RuleSite.Parameter)) -> skip
+                target: application.target ?? skip
                 if !sema_web_marker_is(application.marker, graph, graph.modules[module_index].module_identity, name) {
-                    next
+                    skip
                 }
                 if sema_web_param_at(graph.modules[module_index].functions[index].declaration, target) == .Val(param) {
                     return Val(param)
@@ -660,7 +660,7 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                 // whatever markers it carries; one that takes an `Upload`
                 // through an upload endpoint.
                 loop marker in method.markers {
-                    access: sema_app_endpoint_access(marker, graph, method_module) ?? next
+                    access: sema_app_endpoint_access(marker, graph, method_module) ?? skip
                     if uploads.len() > 0 && on_graph {
                         check.diagnostics.push(sema_app_graph_mount_refused(method.name, "an upload endpoint", marker.span))
                         break
@@ -684,7 +684,7 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                 // A webhook answers POST `{prefix}{path}` for its sender.
                 loop marker in method.markers {
                     if !sema_app_marker_is(marker, SEMA_APP_WEBHOOK_MARKER, graph, method_module) {
-                        next
+                        skip
                     }
                     if on_graph {
                         check.diagnostics.push(sema_app_graph_mount_refused(method.name, "a webhook", marker.span))
@@ -697,7 +697,7 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                 // A schedule runs on its cron line once the App serves.
                 loop marker in method.markers {
                     if !sema_app_marker_is(marker, SEMA_APP_EVERY_MARKER, graph, method_module) {
-                        next
+                        skip
                     }
                     if on_graph {
                         check.diagnostics.push(sema_app_graph_mount_refused(method.name, "a schedule", marker.span))
@@ -712,21 +712,21 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                 // A job's rows a store keeps run on a serving server.
                 loop marker in method.markers {
                     if !sema_app_marker_is(marker, SEMA_APP_JOB_MARKER, graph, method_module) {
-                        next
+                        skip
                     }
                     job: sema_app_mount_job(sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), value_name, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.name, method, method_module, marker, span, ^check)
                     if job == .Val(value) -> body.push(TStmt.ExprStmt{value: value, span: span})
                     break
                 }
                 loop marker in method.markers {
-                    verb: sema_http_route_marker_verb(marker, graph, method_module) ?? next
+                    verb: sema_http_route_marker_verb(marker, graph, method_module) ?? skip
                     if on_graph {
                         check.diagnostics.push(sema_app_graph_mount_refused(method.name, "an HTTP route", marker.span))
-                        next
+                        skip
                     }
                     if method.params.len() == 0 || method.params[0].name != "self" || method.params[0].convention != AccessConvention.Read || method.type_params.len() != 0 {
                         check.diagnostics.push(sema_error("E2805", marker.span, "HTTP route method `{method.name}` needs read-only self and a concrete signature", "mounted handlers retain shared state and are called on request workers", "write `{method.name}: fn(self, ...)` without method type parameters; use Shared<T> for mutable shared state"))
-                        next
+                        skip
                     }
                     // `#Custom` takes its method token before the path.
                     ^marked: [CallArg]{}
@@ -737,16 +737,16 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                     }
                     custom: verb == sema_http_route_custom_verb()
                     marked_count: if custom -> 2 else -> 1
-                    if marker.args.len() != marked_count || marked.len() != marked_count -> next
+                    if marker.args.len() != marked_count || marked.len() != marked_count -> skip
                     if custom && sema_http_route_constant_string(marked[0].expr, check) == None {
                         check.diagnostics.push(sema_error("E2808", marked[0].span, "`#Server.Custom` route method must be a static String", "a marked route is fully checked while building; only `app.custom` takes a run-time method, checked when it registers", "use a literal or compile-time String constant, or register the route with `app.custom`"))
-                        next
+                        skip
                     }
                     if prefix != "" {
                         path_at: marked_count - 1
                         path: sema_http_route_constant_string(marked[path_at].expr, check) ?? {
                             check.diagnostics.push(sema_error("E2805", marked[path_at].span, "a route marker under a mount prefix needs a static path", "the mounted route's address is the prefix and the marker's path, checked while building", "use a literal or compile-time String constant"))
-                            next
+                            skip
                         }
                         marked[path_at] = sema_http_mount_arg(Expr.Str{parts: [StrPart]{StrPart.Lit{text: "{prefix}{path}"}}, span: marked[path_at].span, id: AST_NODE_GENERATED}, marked[path_at].span)
                     }
@@ -774,14 +774,14 @@ sema_call_http_mount: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg],
                     ^hearing: SemaCallRuleHearing{from: check.context.comptime_body_sources.len()}
                     if stand_in_rules.len() > 0 {
                         hearing = sema_call_rules_hear(stand_in_rules, None, verb, marker.span, marked, [Type?]{}, [Type]{}, Val(receiver), Val(receiver_value.ty), None, receiver_value.span, None, "mount{span.start}", call_frame, ^check)
-                        if hearing.rejected -> next
+                        if hearing.rejected -> skip
                     }
                     ^held: [Diagnostic]{}
                     if hearing.staged -> sema_body_check_swap_diagnostics(^check, ^held)
                     registration: sema_call_try_http_router(receiver, sema_tree_node(receiver_value.ty, TExprKind.Local{local: mux_local}, span), verb, marked, marker.span, None, ^check)
                     if hearing.staged {
                         sema_body_check_swap_diagnostics(^check, ^held)
-                        if sema_call_rules_hold(hearing, held, ^check) -> next
+                        if sema_call_rules_hold(hearing, held, ^check) -> skip
                     }
                     if registration.value == .Val(value) {
                         body.push(TStmt.ExprStmt{value: value, span: marker.span})
@@ -945,7 +945,7 @@ sema_app_mount_concrete: fn(method: Func) -> Bool {
 // both.
 sema_app_signing_key_at: fn(methods: [Func], name: String, graph: SemaRegistrationGraph, module_identity: ModuleID) -> Int? {
     loop (index, candidate) in methods {
-        if candidate.name != name -> next
+        if candidate.name != name -> skip
         loop marker in candidate.markers {
             if sema_app_marker_is(marker, SEMA_APP_SIGNING_KEY_MARKER, graph, module_identity) {
                 return Val(index)
@@ -998,7 +998,7 @@ sema_app_mount_webhook: fn(mux: TExpr, value_name: String, service: String, meth
             path_params.push(index)
             if joined != "" -> joined = "{joined},"
             joined = "{joined}{name}"
-            next
+            skip
         }
         if index != method.params.len() - 1 {
             check.diagnostics.push(sema_error("E2805", method.params[index].name_span, "webhook parameter `{name}` names no parameter of `{address}`", "a webhook's parameters take its path's parameters by name, and only its last takes the delivery's body", "rename `{name}` for a parameter of the path, or make it the last parameter"))
@@ -1121,7 +1121,7 @@ sema_app_cron_field_valid: fn(text: String, low: Int, high: Int) -> Bool {
             step: sema_app_cron_number(stepped[1]) ?? return false
             if step < 1 -> return false
         }
-        if stepped[0] == "*" -> next
+        if stepped[0] == "*" -> skip
         bounds: stepped[0].split("-").to_list()
         if bounds.len() > 2 -> return false
         first: sema_app_cron_number(bounds[0]) ?? return false
@@ -1263,7 +1263,7 @@ sema_app_upload_check: fn(mux: TExpr, value_name: String, check_method: Func, me
         // The call's arguments skip the Upload.
         ^position: -1
         loop param_index in 1..<method.params.len() {
-            if param_index == upload_at || method.params[param_index].name != name -> next
+            if param_index == upload_at || method.params[param_index].name != name -> skip
             position = param_index - 1
             if param_index > upload_at -> position = param_index - 2
         }
@@ -1310,12 +1310,12 @@ sema_app_endpoint_limit: fn(marker: Marker, check: ^SemaBodyCheck) -> [TCallArg]
     ^calls: Expr.Int{value: 0, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
     ^window: Expr.Int{value: SEMA_APP_LIMIT_WINDOW_NS, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
     loop (index, argument) in marker.args {
-        written: if argument == .Expr(value) -> value.copy() else -> next
+        written: if argument == .Expr(value) -> value.copy() else -> skip
         // The first argument is `limit:` and the rest `per:` unless labeled.
         ^per: index != 0
         if index < marker.arg_labels.len() {
             if marker.arg_labels[index] == .Val(named) {
-                if named.name != "limit" && named.name != "per" -> next
+                if named.name != "limit" && named.name != "per" -> skip
                 per = named.name == "per"
             }
         }
@@ -1345,8 +1345,8 @@ sema_http_collect_mounted: fn(tree: BodyTree, expression: Int, graph: SemaRegist
     if node.kind == .InlineBlock(body) {
         loop statement in body {
             if tree.stmts[statement] == .Let(local, _, init, _, _, _) {
-                if !local.name.starts_with("__jet_http_mount_value_") -> next
-                row: sema_type_resolve_nominal_row(graph, body_type(graph.interner, tree, init), module_identity) ?? next
+                if !local.name.starts_with("__jet_http_mount_value_") -> skip
+                row: sema_type_resolve_nominal_row(graph, body_type(graph.interner, tree, init), module_identity) ?? skip
                 id: graph.modules[row.module_index].nominals[row.row].symbol.id.id
                 if !mounted.contains(id) -> mounted.push(id)
             }
@@ -1396,12 +1396,12 @@ sema_http_unmounted_warnings: fn(graph: SemaRegistrationGraph, modules: [SemaGra
         diagnostic_start: diagnostics.len()
         loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
             if mounted.contains(graph.modules[module_row_index].nominals[nominal_index].symbol.id.id) {
-                next
+                skip
             }
             loop method_index in 0..<graph.modules[module_row_index].nominals[nominal_index].methods.len() {
                 loop marker_index in 0..<graph.modules[module_row_index].nominals[nominal_index].methods[method_index].declaration.markers.len() {
                     if sema_http_route_marker_verb(graph.modules[module_row_index].nominals[nominal_index].methods[method_index].declaration.markers[marker_index], graph, graph.modules[module_row_index].module_identity) == None {
-                        next
+                        skip
                     }
                     diagnostics.push(
                         sema_lint(
@@ -1619,7 +1619,7 @@ sema_http_route_shape: fn(expression: Expr, check: SemaBodyCheck, request_ty: Ty
                     loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
                         loop method_index in 0..<graph.modules[module_row_index].nominals[nominal_index].methods.len() {
                             if graph.modules[module_row_index].nominals[nominal_index].methods[method_index].symbol.id != source_id {
-                                next
+                                skip
                             }
                             ^params: [SemaHTTPRouteParameter]{}
                             loop index in 1..<graph.modules[module_row_index].nominals[nominal_index].methods[method_index].declaration.params.len() {
@@ -1637,7 +1637,7 @@ sema_http_route_shape: fn(expression: Expr, check: SemaBodyCheck, request_ty: Ty
                 if parameter.ty == None && lambda.params.len() == 1 {
                     if request_ty == .Val(request) {
                         params.push(SemaHTTPRouteParameter{name: parameter.name, ty: request})
-                        next
+                        skip
                     }
                 }
                 declared: parameter.ty ?? return None
@@ -1706,7 +1706,7 @@ sema_http_route_constant_string: fn(expression: Expr, check: SemaBodyCheck) -> S
             loop module_row_index in 0..<graph.modules.len() {
                 loop constant_index in 0..<graph.modules[module_row_index].constants.len() {
                     if graph.modules[module_row_index].constants[constant_index].symbol.id != binding.symbol.id {
-                        next
+                        skip
                     }
                     return sema_http_route_module_constant(graph, module_row_index, constant_index, 0)
                 }
@@ -1784,7 +1784,7 @@ sema_http_route_static_segment_error: fn(segment: String) -> String? {
         if code != 37 {
             decoded.push(input[index])
             index += 1
-            next
+            skip
         }
         high: if index + 1 < input.len() -> sema_http_route_hex_value(Int{input[index + 1]}) else -> -1
         low: if index + 2 < input.len() -> sema_http_route_hex_value(Int{input[index + 2]}) else -> -1
@@ -1821,7 +1821,7 @@ sema_http_route_path_fields: fn(pattern: String) -> [SemaHTTPRoutePathField]? {
     loop index in 1..<segments.len() {
         segment: segments[index]
         if segment == "" {
-            if pattern == "/" && segments.len() == 2 -> next
+            if pattern == "/" && segments.len() == 2 -> skip
             return None
         }
         if segment.contains("{{") || segment.contains("}}") -> return None
@@ -1851,7 +1851,7 @@ sema_http_route_pattern_error: fn(pattern: String) -> String? {
     loop index in 1..<segments.len() {
         segment: segments[index]
         if segment == "" {
-            if pattern == "/" && segments.len() == 2 -> next
+            if pattern == "/" && segments.len() == 2 -> skip
             return Val("empty path segments are not allowed")
         }
         if segment.contains("{{") || segment.contains("}}") {
@@ -2005,7 +2005,7 @@ priv sema_http_route_schema_type_in: fn(ty: Type, check: SemaBodyCheck, module_i
             ^required: [String]{}
             ^failed: false
             loop field in nominal.fields {
-                if field.symbol.visibility != 2 -> next
+                if field.symbol.visibility != 2 -> skip
                 field_schema: sema_http_route_schema_type_in(field.ty, check, graph.modules[nominal_row.module_index].module_identity, ^active) ?? {
                     failed = true
                     break
@@ -2169,16 +2169,16 @@ sema_http_route_response_adapter_returns_response: fn(method: String, args: [Cal
     ^all_return_response: true
     loop candidate in candidates {
         if sema_call_bind_method(routed, candidate.signature, candidate.receiver_offset, ^updated_args, span, ^probe_diagnostics) == None {
-            next
+            skip
         }
         matched = true
         result_type: sema_call_signature_return(candidate.signature) ?? {
             all_return_response = false
-            next
+            skip
         }
         owner_module: sema_http_route_method_owner_module(graph, candidate.method.symbol) ?? {
             all_return_response = false
-            next
+            skip
         }
         resolved_result: sema_type_resolve_declared(graph, result_type, owner_module)
         result_row: sema_type_resolve_nominal_row(graph, resolved_result, owner_module)
@@ -2419,8 +2419,8 @@ sema_http_route_contract: fn(method: String, wire: String, pattern: String, path
     ^query_params: [String]{}
     if method == "get" || method == "head" || pattern == "" {
         loop parameter in shape.params {
-            if sema_call_http_nominal_leaf(parameter.ty) == "HTTPRequest" -> next
-            if path_names.contains(parameter.name) -> next
+            if sema_call_http_nominal_leaf(parameter.ty) == "HTTPRequest" -> skip
+            if path_names.contains(parameter.name) -> skip
             schema: sema_http_route_schema_type(parameter.ty, check, shape.module_identity, [SymbolID]{}) ?? return None
             required: !(parameter.ty == .Option(_))
             query_params.push("{{\"name\":{sema_http_route_json_quote(parameter.name)},\"in\":\"query\",\"required\":{required},\"catch_all\":false,\"schema\":{schema}}}")
@@ -2593,7 +2593,7 @@ sema_call_try_http_router: fn(receiver: Expr, receiver_value: TExpr, method: Str
         body_fields: sema_http_route_find_struct(check, body_model_type, handler_shape.module_identity)
         if body_fields == .Val(definition) {
             loop field in definition.fields {
-                if !field.is_pub || field.computed != None -> next
+                if !field.is_pub || field.computed != None -> skip
                 if path_names.contains(field.name) || query_names.contains(field.name) {
                     check.diagnostics.push(sema_error("E2805", updated_args[1].span, "HTTP route `{pattern}` binds body field `{field.name}` twice", "path, query, and body fields are distinct transport sources", "rename `{field.name}` in the body or remove the duplicate binding"))
                     return SemaMethodSpecialCheck{handled: true, value: None}

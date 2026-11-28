@@ -482,10 +482,10 @@ sema_call_c_callback_context_read: fn(argument: Expr, check: ^SemaBodyCheck) -> 
 
 sema_call_context_read_in_sites: fn(reads: [SemaCallContextReadSite], inner: [String], check: ^SemaBodyCheck) -> String? {
     loop read in reads {
-        if inner.contains(read.root) -> next
+        if inner.contains(read.root) -> skip
         if sema_scope_resolve_index(check.scopes, read.root) == .Val(found) {
-            if check.scopes.bindings[found].symbol.kind != SymbolKind.Import -> next
-            imported: sema_call_core_import_target(check.environment.*, check.program.*, read.root) ?? next
+            if check.scopes.bindings[found].symbol.kind != SymbolKind.Import -> skip
+            imported: sema_call_core_import_target(check.environment.*, check.program.*, read.root) ?? skip
             if imported.module_name == "core.context" -> return Val(read.member)
         } else if read.root == "context" && sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, read.root) == None {
             return Val(read.member)
@@ -496,10 +496,10 @@ sema_call_context_read_in_sites: fn(reads: [SemaCallContextReadSite], inner: [St
 
 sema_call_c_callback_context_in_callees: fn(callees: [String], visited: ^NameTable, check: ^SemaBodyCheck) -> String? {
     loop callee_name in callees {
-        if name_find(visited, callee_name) != None -> next
+        if name_find(visited, callee_name) != None -> skip
         ^_: name_intern(^visited, callee_name)
-        function: sema_http_route_find_function(check, callee_name) ?? next
-        tables: sema_scope_module_tables(check, function.symbol.module_identity) ?? next
+        function: sema_http_route_find_function(check, callee_name) ?? skip
+        tables: sema_scope_module_tables(check, function.symbol.module_identity) ?? skip
         ^inner: [String]{}
         loop parameter in function.declaration.params -> inner.push(parameter.name)
         ^reads: [SemaCallContextReadSite]{}
@@ -597,8 +597,8 @@ sema_call_note_ident_or_call: fn(tables: ASTTables, names: ^[String], callees: ^
 
 sema_call_storage_binding_in_names: fn(names: [String], inner: [String], check: ^SemaBodyCheck) -> String? {
     loop name in names {
-        if inner.contains(name) -> next
-        index: sema_scope_resolve_index(check.scopes, name) ?? next
+        if inner.contains(name) -> skip
+        index: sema_scope_resolve_index(check.scopes, name) ?? skip
         binding: check.scopes.bindings[index]
         if binding.symbol.kind == SymbolKind.Constant && sema_scope_module_storage_binding(check.environment.*, check.program.*, binding.symbol) != None {
             return Val(name)
@@ -609,10 +609,10 @@ sema_call_storage_binding_in_names: fn(names: [String], inner: [String], check: 
 
 sema_call_managed_callback_storage_in_callees: fn(callees: [String], visited: ^NameTable, check: ^SemaBodyCheck) -> String? {
     loop callee_name in callees {
-        if name_find(visited, callee_name) != None -> next
+        if name_find(visited, callee_name) != None -> skip
         ^_: name_intern(^visited, callee_name)
-        function: sema_http_route_find_function(check, callee_name) ?? next
-        tables: sema_scope_module_tables(check, function.symbol.module_identity) ?? next
+        function: sema_http_route_find_function(check, callee_name) ?? skip
+        tables: sema_scope_module_tables(check, function.symbol.module_identity) ?? skip
         ^inner: [String]{}
         loop parameter in function.declaration.params -> inner.push(parameter.name)
         ^names: [String]{}
@@ -666,8 +666,8 @@ sema_call_lambda_captures_local: fn(environment: SemaScopeEnvironment, program: 
         }
     }
     loop name in names {
-        if inner.contains(name) -> next
-        index: sema_scope_resolve_index(scopes, name) ?? next
+        if inner.contains(name) -> skip
+        index: sema_scope_resolve_index(scopes, name) ?? skip
         kind: scopes.bindings[index].symbol.kind
         if kind == SymbolKind.Local || kind == SymbolKind.Parameter -> return true
         if kind == SymbolKind.Constant && sema_scope_module_storage_binding(environment, program, scopes.bindings[index].symbol) != None {
@@ -785,7 +785,7 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
         if !is_default && parameter.default_ref == .Val(reference) && sema_call_run_default_refused(args[index].expr, reference, check) {
             check.diagnostics.push(sema_run_default_written(parameter.name, expr_span(args[index].expr)))
             complete = false
-            next
+            skip
         }
         if is_default {
             // A `#caller` default is the place of this call.
@@ -799,12 +799,12 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
                 if sema_scope_resolve_index_at(check.scopes, parameter.name, span) == None {
                     check.diagnostics.push(sema_script_unbound_variable(declared, parameter.name, span, check))
                     complete = false
-                    next
+                    skip
                 }
                 if check.context.taskgroups.in_spawn && parameter.convention == AccessConvention.Write {
                     check.diagnostics.push(sema_script_task_diagnostic(sema_call_reflection_leaf_name(callee), parameter.name, span))
                     complete = false
-                    next
+                    skip
                 }
                 args[index].expr = sema_script_variable_read(parameter.name, span)
             }
@@ -842,7 +842,7 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
         // take parameter takes its plain name.
         if !default_in_owner && (args[index].convention == AccessConvention.Move || decision == SemaCallConventionDecision.NeedsImplicitClone) && !sema_pin_check_move(^check, args[index].expr) {
             complete = false
-            next
+            skip
         }
         ^binder_keys: if has_binder_refs && !default_in_owner -> sema_call_enter_binder_refs(args[index].flags.binder_refs, args[index].flags.binder_site ?? span.start, check.environment.*, check.program.*, ^check.scopes, ^check.state, ^check.context, args[index].expr) else -> [SymbolID]{}
         // A self-typed numeric read widens into the parameter after it is
@@ -922,12 +922,12 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
                 }
             }
             complete = false
-            next
+            skip
         }
         if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && callable_abi.callback_transport == Val("managed") && sema_registration_callback_boundary_param(callable_abi, required_declared) {
             if !sema_ownership_check_managed_foreign_callback(checked_value, ^check) {
                 complete = false
-                next
+                skip
             }
             ^is_direct_callable: false
             if args[index].expr == .Lambda(_, _) {
@@ -938,18 +938,18 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
             if !is_direct_callable {
                 check.diagnostics.push(sema_error("E1102", checked_value.span, "this callback value cannot cross the foreign C callback boundary", "foreign C callbacks are retained by C and invoked on a thread C chooses, so the compiler must check a named function or inline lambda's captures and task-context reads", "pass a named function or an inline lambda with owned sendable captures"))
                 complete = false
-                next
+                skip
             }
         }
         // A write parameter edits its argument's storage and a marked take
         // gives it away; a computed field has none, so it is never lent.
         if parameter.convention == AccessConvention.Write && sema_expression_refuse_computed_place(checked_value, "lent for writing", ^check) {
             complete = false
-            next
+            skip
         }
         if args[index].convention == AccessConvention.Move && sema_expression_refuse_computed_place(checked_value, "taken", ^check) {
             complete = false
-            next
+            skip
         }
         // E0205: a write `SharedGuard` parameter edits through the guard, so
         // only a `guard_edit()` lease or the caller's own write binding may
@@ -957,7 +957,7 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
         if parameter.convention == AccessConvention.Write && sema_call_read_shared_guard_argument(^check, required, checked_value.ty, args[index].expr) {
             check.diagnostics.push(sema_error("E0205", expr_span(args[index].expr), "a read `SharedGuard` cannot enter a write helper", "the helper can edit through this parameter, so its caller must hold an exclusive Shared guard", "create the guard with `guard_edit()` before passing it to the helper"))
             complete = false
-            next
+            skip
         }
         // A module place lent for writing is written by the callee (E3401 in
         // a pure caller); a `^` parameter does not record its own writes.
@@ -1008,7 +1008,7 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
         if !compatible && sema_expr_unit_implicit_applies(required, value.ty, check) {
             converted: sema_expr_unit_implicit_conversion(value, required, ^check) ?? {
                 complete = false
-                next
+                skip
             }
             value = converted
             compatible = true
@@ -1032,7 +1032,7 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
                 arg_name: type_name(value.ty)
                 ^unmet: false
                 loop bound in bounds {
-                    if sema_call_variadic_bound_met(bound, value.ty, check) == (Val(true)) -> next
+                    if sema_call_variadic_bound_met(bound, value.ty, check) == (Val(true)) -> skip
                     check.diagnostics.push(sema_call_variadic_bound_unmet(arg_name, parameter.name, bound, callee, expr_span(args[index].expr)))
                     unmet = true
                 }
@@ -1040,7 +1040,7 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
             } else {
                 check.diagnostics.push(sema_call_argument_mismatch(callee, index, required, sema_call_alias_shown(required_declared, check.environment.*, check.program.*), sema_call_resolved_type(value.ty, check.environment.*, check.program.*), args[index].expr, expr_span(args[index].expr), check.program.*))
                 complete = false
-                next
+                skip
             }
         }
         // E3211: a written String literal with a NUL byte can never reach a
@@ -1072,7 +1072,7 @@ sema_call_typecheck_bound_arguments: fn(callee: String, params: [SemaCallParam],
             args[index].convention = AccessConvention.Move
             if !sema_pin_check_move(^check, args[index].expr) {
                 complete = false
-                next
+                skip
             }
         }
         // A name or field the call takes (convention `Move`, an implicit take
@@ -1169,15 +1169,15 @@ sema_call_note_route_implicit_takes: fn(params: [SemaCallParam], args: [CallArg]
     loop index in 0..<args.len() {
         if index >= params.len() || index >= values.len() -> break
         if sema_call_argument_convention(params[index], args[index]) != SemaCallConventionDecision.NeedsImplicitClone {
-            next
+            skip
         }
-        declared: params[index].ty ?? next
+        declared: params[index].ty ?? skip
         required: sema_call_resolved_type(declared, check.environment.*, check.program.*)
-        key: sema_ownership_note_implicit_take(^check.state, args[index].expr, values[index].ty, required, check.environment.*, check.program.*, check.context.generic_params, check.scopes) ?? next
+        key: sema_ownership_note_implicit_take(^check.state, args[index].expr, values[index].ty, required, check.environment.*, check.program.*, check.context.generic_params, check.scopes) ?? skip
         ^twice: false
         target: sema_symbol_lookup(check, key)
         loop reference in check.context.name_references {
-            if target != .Val(reference.symbol.id) -> next
+            if target != .Val(reference.symbol.id) -> skip
             loop other in index + 1..<args.len() {
                 other_span: expr_span(args[other].expr)
                 if reference.span.start >= other_span.start && reference.span.end <= other_span.end {
@@ -1319,9 +1319,9 @@ sema_call_crypto_misuse: fn(callee: String, params: [SemaCallParam], args: [Call
     ^memory_span: Span?{None}
     ^refused: false
     loop bound in bounds {
-        index: sema_crypto_argument_index(params, slots, bound.parameter) ?? next
+        index: sema_crypto_argument_index(params, slots, bound.parameter) ?? skip
         known: if bound.bytes -> sema_crypto_known_length(args[index].expr, values[index].ty) else -> sema_call_compute_literal_int(args[index].expr)
-        actual: known ?? next
+        actual: known ?? skip
         if bound.parameter == "memory_kib" {
             memory = Val(actual)
             memory_span = Val(expr_span(args[index].expr))
@@ -1329,9 +1329,9 @@ sema_call_crypto_misuse: fn(callee: String, params: [SemaCallParam], args: [Call
         if bound.parameter == "iterations" -> iterations = Val(actual)
         ^expected: "at least {bound.low}"
         if bound.high == .Val(high) {
-            if actual >= bound.low && actual <= high -> next
+            if actual >= bound.low && actual <= high -> skip
             expected = if bound.low == high -> "exactly {high}" else -> "{bound.low}..{high}"
-        } else if actual >= bound.low { next }
+        } else if actual >= bound.low { skip }
         check.diagnostics.push(sema_crypto_misuse(operation, bound, expected, actual, expr_span(args[index].expr)))
         refused = true
     }
@@ -1351,7 +1351,7 @@ sema_crypto_misused_call: fn(source: Expr?, diagnostics: [Diagnostic]) -> Bool N
     call: source ?? return false
     span: expr_span(call)
     loop diagnostic in diagnostics {
-        if diagnostic.code != "E2702" -> next
+        if diagnostic.code != "E2702" -> skip
         if diagnostic.span == .Val(at) {
             if at.start >= span.start && at.end <= span.end -> return true
         }
@@ -1558,7 +1558,7 @@ sema_call_run_default: fn(argument: CallArg, values: [TExpr], slots: [Int], bind
     loop (ref_index, reference) in argument.flags.binder_refs {
         if ref_index >= binder_keys.len() -> break
         loop value_index in 0..<values.len() {
-            if slots[value_index] != reference.slot -> next
+            if slots[value_index] != reference.slot -> skip
             known: sema_expr_comptime_value(values[value_index], check.context) ?? sema_fact_constant_path_value(values[value_index], check.context) ?? sema_call_run_default_function(values[value_index].ty, reference.slot, args, binding, ^check) ?? break
             loop binding_index in 0..<check.scopes.bindings.len() {
                 if check.scopes.bindings[binding_index].symbol.id == binder_keys[ref_index] {
@@ -1592,7 +1592,7 @@ sema_call_run_default: fn(argument: CallArg, values: [TExpr], slots: [Int], bind
 sema_call_run_default_function: fn(ty: Type, slot: Int, args: [CallArg], binding: SemaCallBinding, check: ^SemaBodyCheck) -> TComptimeValue? {
     if ty == .Fn(_, _, _, _, _, _) {
         loop index in 0..<args.len() {
-            if sema_call_bound_slot(binding, binding.sources[index], args[index]) != slot -> next
+            if sema_call_bound_slot(binding, binding.sources[index], args[index]) != slot -> skip
             function: sema_rule_function_of(args[index].expr, ty, args[index].span, ^check) ?? return None
             return Val(function.info)
         }
@@ -1826,7 +1826,7 @@ sema_call_lower_bound_arguments: fn(typed: ^SemaCallTypedArguments, params: [Sem
 sema_call_prepare_variadic_elements: fn(typed: SemaCallTypedArguments, params: [SemaCallParam], args: [CallArg], lowered: ^[TCallArg], check: ^SemaBodyCheck) -> Bool {
     loop index in 0..<lowered.len() {
         slot: typed.slots[index]
-        if !params[slot].variadic -> next
+        if !params[slot].variadic -> skip
         // copy: the variadic element value is rewrapped and written back into lowered[index] below.
         // Jet has no exchange on an element of the write-borrowed `lowered`.
         ^value: lowered[index].value.copy()
@@ -1843,7 +1843,7 @@ sema_call_prepare_variadic_elements: fn(typed: SemaCallTypedArguments, params: [
         } else if lowered[index].spread {
             // A lone spread is a direct List borrow; mixed spread cloning is
             // judged below on the canonical ListSpread, not on its List root.
-            next
+            skip
         } else if sema_ownership_binding_is_expiring_secret_loan(^check, args[index].expr) {
             // A rest slot owns its elements, so collecting an ExpiringSecret
             // loan moves it, which its callback refuses; nothing moves and
@@ -1888,7 +1888,7 @@ sema_call_pack_variadic_arguments: fn(typed: SemaCallTypedArguments, params: [Se
             loop index in 0..<lowered.len() {
                 if typed.slots[index] == slot -> packed.push(lowered[index])
             }
-            next
+            skip
         }
         declared: params[slot].ty ?? {
             check.context.incomplete_reasons.push("checked variadic parameter has no type")
@@ -1907,7 +1907,7 @@ sema_call_pack_variadic_arguments: fn(typed: SemaCallTypedArguments, params: [Se
             ^argument: tail[0]
             argument.spread = false
             packed.push(argument)
-            next
+            skip
         }
         has_spread: loop argument in tail {
             if argument.spread {
@@ -2031,7 +2031,7 @@ sema_call_note_possible_arg_writes: fn(args: [CallArg], check: ^SemaBodyCheck) {
 // callee makes names each function the value went through.
 sema_call_compiler_handoffs: fn(callee: String, args: ^[TCallArg], check: SemaBodyCheck, span: Span) Never! {
     loop index in 0..<args.len() {
-        if args[index].value.ty != (Type.Named{name: "Compiler"}) -> next
+        if args[index].value.ty != (Type.Named{name: "Compiler"}) -> skip
         location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)
         step: sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: "`{location.function}` handed it to `{callee}` at {location.file}:{location.line}"}}}, span)
         // copy: the handoff's receiver is the argument's checked value, which is written back as the
@@ -2057,7 +2057,7 @@ sema_call_diagnostic_argument: fn(diagnostic: Diagnostic, args: [CallArg]) -> In
 sema_call_only_argument_mismatches: fn(diagnostics: [Diagnostic], start: Int) -> Bool Never! {
     ^found: false
     loop index in start..<diagnostics.len() {
-        if diagnostics[index].severity != DIAGNOSTIC_ERROR -> next
+        if diagnostics[index].severity != DIAGNOSTIC_ERROR -> skip
         if diagnostics[index].code != "E0112" -> return false
         found = true
     }
@@ -2162,13 +2162,13 @@ sema_call_check_crossed_arguments: fn(callee: String, params: [SemaCallParam], b
     ^next_slot: (loop _ in 0..<param_count -> -1)
     loop slot in 0..<param_count {
         arg_index: slot_written_index[slot]
-        if arg_index < 0 -> next
-        arg_name: sema_call_crossed_arg_name(args[arg_index]) ?? next
+        if arg_index < 0 -> skip
+        arg_name: sema_call_crossed_arg_name(args[arg_index]) ?? skip
         bound_name: sema_call_crossed_param_name(params[slot])
-        if bound_name == "" || bound_name == arg_name -> next
+        if bound_name == "" || bound_name == arg_name -> skip
         loop other_slot in 0..<param_count {
-            if other_slot == slot -> next
-            if sema_call_crossed_param_name(params[other_slot]) != arg_name -> next
+            if other_slot == slot -> skip
+            if sema_call_crossed_param_name(params[other_slot]) != arg_name -> skip
             if sema_call_crossed_same_type(params, other_slot, slot_type_index, required_types, required_types[arg_index], check) {
                 next_slot[slot] = other_slot
                 break
@@ -2181,7 +2181,7 @@ sema_call_check_crossed_arguments: fn(callee: String, params: [SemaCallParam], b
     ^visit_state: (loop _ in 0..<param_count -> 0)
     shown_callee: if callee == "this function value" -> "this call" else -> "`{callee}`"
     loop start_slot in 0..<param_count {
-        if visit_state[start_slot] != 0 || next_slot[start_slot] < 0 -> next
+        if visit_state[start_slot] != 0 || next_slot[start_slot] < 0 -> skip
         ^walk: [Int]{}
         ^cursor: start_slot
         loop cursor >= 0 && visit_state[cursor] == 0 {

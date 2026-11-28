@@ -170,7 +170,7 @@ decimal_number_spelling: fn(text: String) -> String Never! {
     ^out: [U8]{}
     loop byte in text.bytes() {
         code: Int{byte}
-        if code == 95 -> next
+        if code == 95 -> skip
         out.push(if code == 69 -> U8{101} else -> byte)
     }
     String.from_bytes(out) ?? ""
@@ -384,7 +384,7 @@ group_has_ffi_marker: fn(source: [U8], facts: [Int], hash_index: Int, limit: Int
         // The prelude scan drops comments before reading marker names.
         if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
             cursor += 1
-            next
+            skip
         }
         if depth == 0 && segment_head && kind == TOKEN_IDENT && fact_text(source, facts, cursor) == "FFI" {
             return true
@@ -457,14 +457,14 @@ has_ffi_marker: fn(source: [U8], facts: [Int], function_index: Int) -> Bool Neve
         }
         if is_skipped {
             cursor -= 1
-            next
+            skip
         }
         if kind == TOKEN_IDENT {
             marker: previous_code_index(facts, cursor)
             if marker >= 0 && kind_at(facts, marker) == TOKEN_HASH {
                 if fact_text(source, facts, cursor) == "FFI" -> return true
                 cursor = marker - 1
-                next
+                skip
             }
         }
         if kind == TOKEN_RPAREN {
@@ -474,7 +474,7 @@ has_ffi_marker: fn(source: [U8], facts: [Int], function_index: Int) -> Bool Neve
             if marker >= 0 && hash >= 0 && kind_at(facts, marker) == TOKEN_IDENT && kind_at(facts, hash) == TOKEN_HASH {
                 if fact_text(source, facts, marker) == "FFI" -> return true
                 cursor = hash - 1
-                next
+                skip
             }
         }
         if kind == TOKEN_RBRACKET {
@@ -483,7 +483,7 @@ has_ffi_marker: fn(source: [U8], facts: [Int], function_index: Int) -> Bool Neve
             if hash >= 0 && kind_at(facts, hash) == TOKEN_HASH {
                 if group_has_ffi_marker(source, facts, hash, function_index) -> return true
                 cursor = hash - 1
-                next
+                skip
             }
         }
         break
@@ -570,7 +570,7 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
                 b: source[cursor]
                 if (b == U8{32} || (b >= U8{9} && b <= U8{13})) {
                     cursor += 1
-                    next
+                    skip
                 }
                 break
             }
@@ -609,7 +609,7 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
             b: source[cursor]
             if (b == U8{32} || (b >= U8{9} && b <= U8{13})) {
                 cursor += 1
-                next
+                skip
             }
             break
         }
@@ -642,13 +642,13 @@ lexer_report_bidi_controls: fn(source: [U8], from: Int, to: Int, diagnostics: ^[
     loop at < limit {
         if at + 8 <= limit && ((source[at] | source[at + 1] | source[at + 2] | source[at + 3] | source[at + 4] | source[at + 5] | source[at + 6] | source[at + 7]) & (U8{128})) == (U8{0}) {
             at += 8
-            next
+            skip
         }
         if (source[at] == U8{226}) && lexer_bidi_control_at(source, at) {
             row: diagnostic_registry_row_of("E0088")
             add_diagnostic(^diagnostics, row.code, at, at + 3, row.what.replace("{{character}}", codepoint_hex(scalar_codepoint(source, at, 3))), row.why, row.fix)
             at += 3
-            next
+            skip
         }
         at += 1
     }
@@ -704,7 +704,7 @@ interpolation_end: fn(source: [U8], start: Int, limit: Int) -> Int Never! {
             loop cursor < limit && byte_at(source, cursor) != 10 {
                 cursor += utf8_width(source, cursor)
             }
-            next
+            skip
         }
         if value == BLOCK_OPEN_FIRST && byte_at(source, cursor + 1) == BLOCK_OPEN_SECOND {
             cursor += 2
@@ -723,20 +723,20 @@ interpolation_end: fn(source: [U8], start: Int, limit: Int) -> Int Never! {
                 }
             }
             if comment_depth > 0 -> return -1
-            next
+            skip
         }
         if value == 34 {
             triple: byte_at(source, cursor + 1) == 34 && byte_at(source, cursor + 2) == 34
             nested: if triple -> scan_triple_string_end(source, cursor, false) else -> scan_plain_string_end(source, cursor, false)
             if nested < 0 || nested > limit -> return -1
             cursor = nested
-            next
+            skip
         }
         if value == 39 {
             nested: scan_char_end(source, cursor)
             if nested < 0 || nested > limit -> return -1
             cursor = nested
-            next
+            skip
         }
         if value == 96 {
             ^fence: 0
@@ -746,7 +746,7 @@ interpolation_end: fn(source: [U8], start: Int, limit: Int) -> Int Never! {
             loop fence_end < limit {
                 if byte_at(source, fence_end) != 96 {
                     fence_end += 1
-                    next
+                    skip
                 }
                 run_start: fence_end
                 loop fence_end < limit && byte_at(source, fence_end) == 96 -> fence_end += 1
@@ -757,7 +757,7 @@ interpolation_end: fn(source: [U8], start: Int, limit: Int) -> Int Never! {
             }
             if !closed -> return -1
             cursor = fence_end
-            next
+            skip
         }
         if value == 123 -> depth += 1
         if value == 125 {
@@ -819,14 +819,14 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
             literal.push(U8{value})
             decoded.push(U8{value})
             cursor += 1
-            next
+            skip
         }
         if value == 10 {
             literal.push(U8{10})
             decoded.push(U8{10})
             cursor += 1
             if triple -> at_line_start = true
-            next
+            skip
         }
         if value == 92 {
             // A typed head's body keeps each backslash as written. `\"` and
@@ -843,7 +843,7 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                     }
                     else -> { cursor += 1 }
                 }
-                next
+                skip
             }
             next_value: byte_at(source, cursor + 1)
             if byte_head && next_value == 120 {
@@ -865,11 +865,11 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                     )
                     cursor += 4
                     literal_start = cursor
-                    next
+                    skip
                 }
                 add_diagnostic(^diagnostics, "E0001", cursor, cursor + 4, "`\\x` needs two hexadecimal digits", "a byte escape writes one byte as `\\xNN`, where both digits are hexadecimal", "write two hexadecimal digits after `\\x`, for example `\\x00`")
                 cursor += 2
-                next
+                skip
             }
             if next_value == 117 {
                 // A byte literal holds bytes, so a scalar escape has no place
@@ -879,7 +879,7 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                     escape: read_scalar_escape(source, cursor, end, 0, ^skipped)
                     add_diagnostic(^diagnostics, "E0001", cursor, escape.end, "a byte literal has no `\\u{{…}}` escape", "a byte literal holds bytes, and `\\u{{H}}` names a Unicode scalar, which can take several bytes", "write each byte as `\\xNN`, or use a String")
                     cursor = escape.end
-                    next
+                    skip
                 }
                 escape: read_scalar_escape(source, cursor, end, 0, ^diagnostics)
                 if escape.scalar >= 0 {
@@ -887,7 +887,7 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                     push_scalar(^decoded, escape.scalar)
                 }
                 cursor = escape.end
-                next
+                skip
             }
             escaped: escape_value(next_value)
             escape_width: utf8_width(source, cursor + 1)
@@ -905,19 +905,19 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                 }
             }
             cursor = escape_end
-            next
+            skip
         }
         if value == 123 && byte_at(source, cursor + 1) == 123 {
             literal.push(U8{123})
             decoded.push(U8{123})
             cursor += 2
-            next
+            skip
         }
         if value == 125 && byte_at(source, cursor + 1) == 125 {
             literal.push(U8{125})
             decoded.push(U8{125})
             cursor += 2
-            next
+            skip
         }
         // A `\$` template payload (`\${…}`) is downstream text, copied byte
         // for byte.
@@ -934,12 +934,12 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                 if next_byte == 125 -> nesting -= 1
                 cursor += 1
             }
-            next
+            skip
         }
         if value == 125 {
             add_diagnostic(^diagnostics, "E0001", cursor, cursor + 1, "a lone `}}` inside quoted text", "inside quoted text, `{{` and `}}` mark an interpolated value, so a literal brace is doubled", "write `}}}}` to print a `}}`")
             cursor += 1
-            next
+            skip
         }
         if value == 123 {
             close: interpolation_end(source, cursor, end)
@@ -953,7 +953,7 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                 add_diagnostic(^diagnostics, "E0003", cursor, close + 1, "there's nothing inside this `{{ }}` to show", "interpolation puts a value into the text, so the braces need a value", "put a value inside, like `{{name}}`, or write `{{{{}}}}` for literal braces")
                 cursor = close + 1
                 literal_start = cursor
-                next
+                skip
             }
             if literal.len() > 0 {
                 append_text_part(^parts, literal_start, cursor, name_intern_bytes(^tables.names, literal, 0, literal.len()))
@@ -974,13 +974,13 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
             interpolations += 1
             cursor = close + 1
             literal_start = cursor
-            next
+            skip
         }
         if value >= 0 && value < 128 {
             literal.push(U8{value})
             decoded.push(U8{value})
             cursor += 1
-            next
+            skip
         }
         width: utf8_width(source, cursor)
         scalar: foundation_byte_text(source, cursor, cursor + width)
@@ -1243,7 +1243,7 @@ parse_integer_bytes: fn(source: [U8], start: Int, end: Int) -> Int? {
         b: Int{source[i]}
         if b == 95 {
             i += 1
-            next
+            skip
         }
         digit: digit_value(b)
         if digit < 0 || digit >= radix -> return None
@@ -1369,23 +1369,23 @@ gap_diagnostic: fn(source: [U8], facts: [Int], start: Int, end: Int, config_surf
         gap_byte: byte_at(source, cursor)
         if gap_byte == 32 || (gap_byte >= 9 && gap_byte <= 13) {
             cursor += 1
-            next
+            skip
         }
         if cursor == 0 && byte_at(source, 0) == 35 && byte_at(source, 1) == 33 && byte_at(source, 2) == 47 {
             loop cursor < end && byte_at(source, cursor) != 10 -> cursor += 1
             if cursor < end -> cursor += 1
-            next
+            skip
         }
         if is_whitespace_at(source, cursor) {
             cursor += utf8_width(source, cursor)
-            next
+            skip
         }
         value: byte_at(source, cursor)
         if value == 35 && byte_at(source, cursor + 1) == 33 && byte_at(source, cursor + 2) == 47 {
             add_diagnostic(^diagnostics, "E0042", cursor, cursor + 2, "a shebang line is only recognized at the very start of the file", "the operating system reads launch metadata only from byte 0; Jet does not treat another `#!` as a launch line", "move `#!...` to line 1, or delete it")
             loop cursor < end && byte_at(source, cursor) != 10 -> cursor += 1
             if cursor < end -> cursor += 1
-            next
+            skip
         }
         if value == 34 {
             index: fact_index_at(facts, cursor)
@@ -1414,7 +1414,7 @@ gap_diagnostic: fn(source: [U8], facts: [Int], start: Int, end: Int, config_surf
                 add_diagnostic(^diagnostics, "E0002", cursor, stop, "this text never gets a closing quote", "a piece of text must start and end with a `\"` on the same line", "add a closing `\"` before the end of the line")
             }
             cursor = stop
-            next
+            skip
         }
         if value == 96 {
             ^fence: 0

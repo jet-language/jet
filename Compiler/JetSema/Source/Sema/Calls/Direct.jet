@@ -253,7 +253,7 @@ sema_call_debug_site: fn(call: Call, check: SemaBodyCheck) -> String Never! {
 sema_call_debug_expression_text: fn(text: String) -> String Never! {
     lines: loop line in text.split("\n").to_list() -> {
         trimmed: line.trim()
-        if trimmed == "" -> next
+        if trimmed == "" -> skip
         trimmed
     }
     lines.join(" ")
@@ -714,11 +714,11 @@ sema_call_check_value_constructor: fn(call: Call, type_name_value: String, compo
         component: components[index]
         checked: sema_check_expression(call.args[index].expr, Val(component), ^check) ?? {
             complete = false
-            next
+            skip
         }
         coerced: sema_expr_expected(checked, Val(component), check.environment.*, check.program.*, ^check.diagnostics) ?? {
             complete = false
-            next
+            skip
         }
         values.push(coerced)
     }
@@ -805,12 +805,12 @@ sema_call_check_ambient_print: fn(call: Call, check: ^SemaBodyCheck) -> SemaDire
     loop argument_index in 0..<call.args.len() {
         checked: sema_check_expression(call.args[argument_index].expr, None, ^check) ?? {
             complete = false
-            next
+            skip
         }
         if !sema_call_ambient_printable(checked.ty, check.environment.*, check.program.*) {
             check.diagnostics.push(sema_call_ambient_print_refusal(checked.ty, expr_span(call.args[argument_index].expr)))
             complete = false
-            next
+            skip
         }
         formatted: if checked.ty == (Type.Apply{name: "Measurement", args: [Type]{Type.Float}}) -> {
             checked_span: checked.span
@@ -847,7 +847,7 @@ sema_call_check_ambient_print: fn(call: Call, check: ^SemaBodyCheck) -> SemaDire
 sema_eval_entry_show: fn(program: ^Program) {
     loop index in 0..<program.items.len() {
         if program.items[index] == .Func(function) {
-            if function.name != "run" -> next
+            if function.name != "run" -> skip
             ^changed: function.copy()
             count: changed.body.len()
             if count == 0 {
@@ -1121,12 +1121,12 @@ sema_call_check_ambient_panic: fn(call: Call, check: ^SemaBodyCheck) -> SemaDire
     loop argument_index in 0..<call.args.len() {
         checked: sema_check_expression(call.args[argument_index].expr, None, ^check) ?? {
             complete = false
-            next
+            skip
         }
         if checked.ty != Type.String {
             check.diagnostics.push(sema_error("E0112", expr_span(call.args[argument_index].expr), "`panic` needs text, but this is {sema_type_show(checked.ty)}", "the panic message is shown to the user as text", "put the message in quotes"))
             complete = false
-            next
+            skip
         }
         message = Val(checked)
     }
@@ -1722,7 +1722,7 @@ sema_call_collect_inference_facts: fn(params: [SemaCallParam], binding: SemaCall
                         }
                         if root_is_generic {
                             deferred_selectors.push(SemaCallDeferredSelector{index: index, required: required, ref_type: ref_type})
-                            next
+                            skip
                         }
                         ^probe_diagnostics: [Diagnostic]{}
                         found: sema_field_ref_probe(args[index].expr, ref_type, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^probe_diagnostics)
@@ -1733,7 +1733,7 @@ sema_call_collect_inference_facts: fn(params: [SemaCallParam], binding: SemaCall
                             failed = Val(index)
                             failed_expected = Val(ref_type)
                         }
-                        next
+                        skip
                     }
                 }
                 if !sema_call_inference_needs_context(args[index].expr) {
@@ -1754,7 +1754,7 @@ sema_call_collect_inference_facts: fn(params: [SemaCallParam], binding: SemaCall
                         if failed == None && sema_has_error_since(probe_diagnostics, 0) {
                             failed = Val(index)
                         }
-                        next
+                        skip
                     }
                     // `on_drop: fn(task: Task) { … }` for `fn(T)` settles T
                     // from the written parameter type.
@@ -1768,7 +1768,7 @@ sema_call_collect_inference_facts: fn(params: [SemaCallParam], binding: SemaCall
                             }
                         }
                     }
-                    fact: sema_call_lambda_return_fact(index, required, checked.ty) ?? next
+                    fact: sema_call_lambda_return_fact(index, required, checked.ty) ?? skip
                     lambda_returns.push(fact)
                 }
             }
@@ -1830,10 +1830,10 @@ sema_call_variadic_slot_bounds_met: fn(target: SemaCallDirectTarget, callee: Str
     if check.program.registration_graph.mode == .Snapshot -> return true
     loop index in 0..<args.len() {
         slot: if index < binding.slots.len() -> binding.slots[index] else -> -1
-        if slot < 0 || slot >= params.len() -> next
-        required: sema_call_argument_parameter_type(params[slot], args[index]) ?? next
+        if slot < 0 || slot >= params.len() -> skip
+        required: sema_call_argument_parameter_type(params[slot], args[index]) ?? skip
         if required == .Named(slot_type) {
-            parameter_name: sema_variadic_bound_slot_parameter(slot_type) ?? next
+            parameter_name: sema_variadic_bound_slot_parameter(slot_type) ?? skip
             ^param_index: -1
             loop (gp_index, parameter) in target.generic_params {
                 if parameter.name == slot_type {
@@ -1841,11 +1841,11 @@ sema_call_variadic_slot_bounds_met: fn(target: SemaCallDirectTarget, callee: Str
                     break
                 }
             }
-            if param_index < 0 -> next
+            if param_index < 0 -> skip
             ^probe_diagnostics: [Diagnostic]{}
-            checked: sema_probe_expression(args[index].expr, None, ^check, ^probe_diagnostics) ?? next
+            checked: sema_probe_expression(args[index].expr, None, ^check, ^probe_diagnostics) ?? skip
             loop bound in target.generic_params[param_index].bounds {
-                if sema_call_variadic_bound_met(bound, checked.ty, check) != (Val(false)) -> next
+                if sema_call_variadic_bound_met(bound, checked.ty, check) != (Val(false)) -> skip
                 check.diagnostics.push(sema_call_variadic_bound_unmet(type_name(checked.ty), parameter_name, bound, callee, expr_span(args[index].expr)))
                 return false
             }
@@ -1861,20 +1861,20 @@ sema_call_variadic_slot_bounds_met: fn(target: SemaCallDirectTarget, callee: Str
 sema_call_numeric_slot_arguments_met: fn(target: SemaCallDirectTarget, callee: String, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], check: ^SemaBodyCheck) -> Bool {
     loop index in 0..<args.len() {
         slot: if index < binding.slots.len() -> binding.slots[index] else -> -1
-        if slot < 0 || slot >= params.len() -> next
-        required: sema_call_argument_parameter_type(params[slot], args[index]) ?? next
+        if slot < 0 || slot >= params.len() -> skip
+        required: sema_call_argument_parameter_type(params[slot], args[index]) ?? skip
         if required == .Named(slot_type) {
             ^numeric: false
             loop parameter in target.generic_params {
-                if parameter.name != slot_type -> next
+                if parameter.name != slot_type -> skip
                 loop bound in parameter.bounds {
                     if bound == "Numeric" -> numeric = true
                 }
             }
-            if !numeric -> next
+            if !numeric -> skip
             ^probe_diagnostics: [Diagnostic]{}
-            checked: sema_probe_expression(args[index].expr, None, ^check, ^probe_diagnostics) ?? next
-            if !sema_type_never_numeric(checked.ty) -> next
+            checked: sema_probe_expression(args[index].expr, None, ^check, ^probe_diagnostics) ?? skip
+            if !sema_type_never_numeric(checked.ty) -> skip
             check.diagnostics.push(sema_error("E0112", expr_span(args[index].expr), "`{sema_call_reflection_leaf_name(callee)}` wants a number (a `Numeric` type such as Int) for argument {index + 1}, but this is {sema_type_show(checked.ty)}", "every argument must match its parameter's type", "use a number here, such as Int (a whole number)"))
             return false
         }
@@ -1936,12 +1936,12 @@ sema_call_lambda_return_conflicts: fn(target: SemaCallDirectTarget, rows: [SemaC
         if row.required == .Named(name) {
             loop substitution in target.generic_substitutions {
                 if substitution.name != name || type_identity_equal(substitution.ty, row.value) {
-                    next
+                    skip
                 }
                 ^source: "the other arguments"
                 loop index in 0..<binding.slots.len() {
                     slot: binding.slots[index]
-                    if index == row.argument || slot < 0 || slot >= params.len() -> next
+                    if index == row.argument || slot < 0 || slot >= params.len() -> skip
                     if sema_call_parameter_type(params[slot]) == (Val(Type.Named{name: name})) {
                         source = "argument {index + 1}"
                         break
@@ -2014,8 +2014,8 @@ sema_call_lint_shared_loop_arguments: fn(args: [CallArg], check: ^SemaBodyCheck)
     }
     loop argument in args {
         if argument.expr == .Ident(name, span, _) {
-            index: sema_scope_resolve_index_at(check.scopes, name, span) ?? next
-            ty: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? next
+            index: sema_scope_resolve_index_at(check.scopes, name, span) ?? skip
+            ty: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? skip
             if ty == .Shared(_) {
                 check.diagnostics.push(sema_lint("L0202", span, "Auto-cloned `{name}` inside a loop; consider hoisting or caching", "Shared handles are cloned when used across a loop boundary", "Hoist `{name}` before the loop, or clone once outside"))
             }
@@ -2092,7 +2092,7 @@ sema_call_direct_checked_from_target: fn(check: ^SemaBodyCheck, target: SemaCall
         if target.symbol.name == "json" && sema_call_core_module_is(check, "core.http.server", target.symbol.module_identity) {
             loop parameter in target.generic_params {
                 loop bound in parameter.bounds {
-                    if bound != "Encode" -> next
+                    if bound != "Encode" -> skip
                     loop index in 0..<inferred_facts.parameter_types.len() {
                         if inferred_facts.parameter_types[index] == (Type.Named{name: parameter.name}) {
                             body_type: inferred_facts.argument_types[index]
@@ -2289,11 +2289,11 @@ sema_call_direct_rejected_propagation: fn(candidate: SemaCallDirectTarget, call:
 sema_call_check_param_view_from: fn(callee: SemaContractCalleeFacts, slots: [Int], args: [CallArg], check: ^SemaBodyCheck) -> Bool {
     ^valid: true
     loop (index, required) in callee.param_view_from {
-        names: required ?? next
-        written: sema_call_written_arg_for_slot(slots, index) ?? next
+        names: required ?? skip
+        written: sema_call_written_arg_for_slot(slots, index) ?? skip
         argument_span: expr_span(args[written].expr)
         actual: sema_ownership_places_from_expr_in_state(args[written].expr, check.scopes, check.state)
-        if actual.len() == 0 -> next
+        if actual.len() == 0 -> skip
         ^allowed: [SemaOwnershipPlace]{}
         loop name in names {
             source_index: loop (position, param_name) in callee.param_names {
@@ -2304,14 +2304,14 @@ sema_call_check_param_view_from: fn(callee: SemaContractCalleeFacts, slots: [Int
             source: source_index ?? {
                 check.diagnostics.push(sema_error("E2305", argument_span, "`from {name}` does not name a parameter", "a parameter `from` clause names sibling parameters (or `self`) that own the view", "use a parameter name from this function's signature"))
                 valid = false
-                next
+                skip
             }
-            source_written: sema_call_written_arg_for_slot(slots, source) ?? next
+            source_written: sema_call_written_arg_for_slot(slots, source) ?? skip
             loop place in sema_ownership_places_from_expr_in_state(args[source_written].expr, check.scopes, check.state) {
                 allowed.push(place)
             }
         }
-        if allowed.len() == 0 -> next
+        if allowed.len() == 0 -> skip
         inside: loop place in actual {
             covered: loop owner in allowed {
                 if !symbol_is_none(place.root_id) && place.root_id == owner.root_id && sema_ownership_path_starts(place.projections, owner.projections) {

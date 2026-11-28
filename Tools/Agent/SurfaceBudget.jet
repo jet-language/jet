@@ -92,7 +92,7 @@ block_lines: fn(text: String, name: String) -> [String] Never! {
     loop line in text.lines() {
         if !inside {
             if line.starts_with("{name}: ") -> inside = true
-            next
+            skip
         }
         if line == "}}" || line == "}} }}" -> return out
         out.push(line)
@@ -156,8 +156,8 @@ surface_counts: fn(root: String) -[FS]> [Int] SurfaceBudgetError! {
 names_decision: fn(text: String) -> Bool Never! {
     bytes: text.bytes()
     loop at in 0..<bytes.len() {
-        if bytes[at] != 68 || at + 2 >= bytes.len() || bytes[at + 1] != 45 -> next
-        if at > 0 && word_byte(bytes[at - 1]) -> next
+        if bytes[at] != 68 || at + 2 >= bytes.len() || bytes[at + 1] != 45 -> skip
+        if at > 0 && word_byte(bytes[at - 1]) -> skip
         ^last: 0
         loop index in at + 2..<bytes.len() {
             n: bytes[index]
@@ -189,15 +189,15 @@ ceiling_rows: fn(text: String, problems: ^[String]) -> [CeilingRow] Never! {
     ^number: 0
     loop line in text.lines() {
         number += 1
-        if line.trim() == "" || line.starts_with("#") -> next
+        if line.trim() == "" || line.starts_with("#") -> skip
         cells: line.split("\t").to_list()
         if cells.len() != 3 {
             problems.push("{LEDGER}:{number}: expected `kind<TAB>ceiling<TAB>why`")
-            next
+            skip
         }
         ceiling: Int.parse(cells[1]) ?? {
             problems.push("{LEDGER}:{number}: the ceiling `{cells[1]}` is not a number")
-            next
+            skip
         }
         rows.push(CeilingRow{line: number, kind: cells[0].trim(), ceiling: ceiling, why: cells[2].trim()})
     }
@@ -223,7 +223,7 @@ budget_problems: fn(counts: [Int], ledger: String) -> [String] Never! {
         name: kind_name(kind)
         ^ceiling: Int?{None}
         loop row in rows {
-            if row.kind != name -> next
+            if row.kind != name -> skip
             // A kind's first row raises its ceiling from nothing.
             previous: ceiling ?? -1
             if row.ceiling == previous {
@@ -240,7 +240,7 @@ budget_problems: fn(counts: [Int], ledger: String) -> [String] Never! {
         count: counts[index]
         limit: ceiling ?? {
             problems.push("{name}: {LEDGER} has no ceiling row; its first row says what the owner allowed")
-            next
+            skip
         }
         if count > limit {
             problems.push("{name}: {count} counted in {kind_source(kind)}, over the ceiling {limit}: a new one needs an owner decision; once it is ratified, append `{name}<TAB>{count}<TAB><what the owner allowed>` to {LEDGER}")
@@ -268,9 +268,9 @@ public_functions: fn(text: String) -> Int Never! {
         declaration: line.removeprefix("pub ")
         bytes: declaration.bytes()
         first: if bytes.len() == 0 -> 0 else -> (Int{bytes[0]})
-        if first < 97 || first > 122 -> next
+        if first < 97 || first > 122 -> skip
         colon: declaration.find(": fn")
-        if colon < 0 -> next
+        if colon < 0 -> skip
         name: String.from_bytes_lossy(bytes[0..<colon])
         ^plain: true
         loop byte in name.bytes() {
@@ -291,7 +291,7 @@ core_functions: fn(root: String) -[FS]> [String:Int] SurfaceBudgetError! {
     ^modules: [String:Int]{}
     loop entry in files.walk_files(core, skip: CORE_SKIP) {
         found: entry ?? return Err(budget_fail("could not walk {core}: {err}"))
-        if !found.path.ends_with(".jet") -> next
+        if !found.path.ends_with(".jet") -> skip
         text: files.read(found.path) ?? return Err(budget_fail("could not read {found.path}: {err}"))
         owner: core_module(core, found.path)
         modules[owner] = (modules.get(owner) ?? 0) + public_functions(text)

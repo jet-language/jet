@@ -36,7 +36,7 @@ jet_cli_receipt_secret_name: fn(name: String) -> Bool Never! {
         if (!upper && !lower && !digit) || boundary {
             if jet_cli_receipt_secret_component(component) -> return true
             component = ""
-            if !upper && !lower && !digit -> next
+            if !upper && !lower && !digit -> skip
         }
         normalized: if upper -> (U8{Int{byte} + 32}) else -> byte
         component = "{component}{String.from_bytes([U8]{normalized}) ?? ""}"
@@ -60,13 +60,13 @@ jet_cli_receipt_argv_identity: fn(argv: [String]) -> [U8] Never! {
         if redact_next {
             jet_driver_run_receipt_frame(^out, "<redacted>".bytes())
             redact_next = false
-            next
+            skip
         }
         pieces: arg.split("=").to_list()
         if pieces.len() > 1 {
             value: if jet_cli_receipt_secret_name(pieces[0]) -> "{pieces[0]}=<redacted>" else -> arg
             jet_driver_run_receipt_frame(^out, value.bytes())
-            next
+            skip
         }
         jet_driver_run_receipt_frame(^out, arg.bytes())
         redact_next = jet_cli_receipt_secret_name(arg)
@@ -80,9 +80,9 @@ jet_cli_receipt_environment_identity: fn(names: [String]) -[Env]> [U8] Never! {
     ^out: [U8]{}
     loop name in sorted {
         if ([String]{"INVOCATION_ID", ENV_JET_RECEIPT_BYPASS, "NIX_BUILD_TOP", "TEMP", "TEMPDIR", "TMP", "TMPDIR"}).contains(name) {
-            next
+            skip
         }
-        value: cli_sys.get(name) ?? next
+        value: cli_sys.get(name) ?? skip
         jet_driver_run_receipt_frame(^out, name.bytes())
         jet_driver_run_receipt_frame(^out, (if jet_cli_receipt_secret_environment(name) -> "<redacted>" else -> value).bytes())
     }
@@ -128,7 +128,7 @@ jet_cli_receipt_context_identity: fn(verb: String, argv: [String], terminal: [U8
         jet_driver_run_receipt_frame(^tools, name.bytes())
         path: jet_cli_receipt_tool_path(name) ?? {
             jet_driver_run_receipt_frame(^tools, "missing".bytes())
-            next
+            skip
         }
         jet_driver_run_receipt_frame(^tools, path.bytes())
         digest: if {
@@ -205,7 +205,7 @@ jet_cli_receipt_generated_paths: fn(path: String, strict: Bool, paths: ^[String]
     entries: held.list() ?? return Err(err)
     loop entry in entries {
         if entry.is_dir && ([String]{".git", "target", "build"}).contains(entry.name) && !strict {
-            next
+            skip
         }
         jet_cli_receipt_generated_paths(jet_cli_rooted_join(path, entry.name), strict, ^paths)?
     }
@@ -249,7 +249,7 @@ jet_cli_receipt_claim_of: fn(verb: String, identity: [U8], inputs: [JetDriverRun
     ^previous: ""
     ^unique: [JetDriverRunReceiptInput]{}
     loop input in sorted {
-        if input.path == previous -> next
+        if input.path == previous -> skip
         previous = input.path
         jet_driver_run_receipt_frame(^framed, input.path.bytes())
         jet_driver_run_receipt_frame(^framed, input.digest.bytes())
@@ -264,8 +264,8 @@ jet_cli_receipt_secret_values: fn(argv: [String]) -[Env]> [String] Never! {
     ^values: [String]{}
     names: cli_sys.vars() ?? [String]{}
     loop name in names {
-        if !jet_cli_receipt_secret_environment(name) -> next
-        value: cli_sys.get(name) ?? next
+        if !jet_cli_receipt_secret_environment(name) -> skip
+        value: cli_sys.get(name) ?? skip
         if value != "" -> values.push(value)
     }
     loop (index, argument) in argv {
@@ -299,7 +299,7 @@ jet_cli_receipt_canonical_member: fn(input: JetDriverRunReceiptInput, cwd: Strin
         }
     }
     loop member in members {
-        if member.path != path -> next
+        if member.path != path -> skip
         if member.digest != input.digest {
             return Err(jet_cli_read_error("canonical target identity has conflicting digests for `{path}`"))
         }
@@ -360,13 +360,13 @@ jet_cli_receipt_target_identity: fn(cache: ^WorkspaceDeclarationCache, target: S
         loop name in ([String]{"package.jet", "pkg.jet", "workspace.jet", "build.jet", ".jet/lock"}) {
             path: jet_cli_rooted_join(root, name)
             info: cli_files.stat(path) ?? {
-                if jet_cli_rooted_missing(err) -> next
+                if jet_cli_rooted_missing(err) -> skip
                 return Err(jet_cli_read_error("couldn't inspect canonical authority input `{path}`: {jet_cli_io_error_text(err)}"))
             }
             if info.is_symlink {
                 return Err(jet_cli_read_error("canonical authority input `{path}` must not be a symlink"))
             }
-            if !info.is_file -> next
+            if !info.is_file -> skip
             observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: path, digest: ""})?
             jet_cli_receipt_canonical_member(observed, cwd, ^members)?
         }

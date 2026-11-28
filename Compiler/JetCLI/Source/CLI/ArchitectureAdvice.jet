@@ -55,21 +55,21 @@ jet_cli_architecture_calls: fn(index: SemIndex) -> [JetCLIArchitectureCall] Neve
                 break
             }
         }
-        from: caller ?? next
+        from: caller ?? skip
         ^reference: SemRef?{None}
         loop candidate in index.references {
             if candidate.module_path != edge.module_path || candidate.target == None || candidate.span.start > edge.span.end || edge.span.start > candidate.span.end {
-                next
+                skip
             }
             if reference == .Val(best) {
                 if candidate.span.end - candidate.span.start >= best.span.end - best.span.start {
-                    next
+                    skip
                 }
             }
             reference = Val(candidate)
         }
-        selected: reference ?? next
-        target: selected.target ?? next
+        selected: reference ?? skip
+        target: selected.target ?? skip
         ^callee: SemDef?{None}
         loop row in index.definitions {
             definition: row.def
@@ -78,8 +78,8 @@ jet_cli_architecture_calls: fn(index: SemIndex) -> [JetCLIArchitectureCall] Neve
                 break
             }
         }
-        to: callee ?? next
-        callable: semindex_callable(to) ?? next
+        to: callee ?? skip
+        callable: semindex_callable(to) ?? skip
         result: if callable.return_type == .Val(ty) -> Val(type_name(ty)) else -> String?{None}
         calls.push(JetCLIArchitectureCall{caller_key: jet_cli_architecture_key(from), caller_name: from.qualified_name, caller_module: from.module_path, caller_span: from.def_span, callee_key: jet_cli_architecture_key(to), callee_name: to.qualified_name, callee_module: to.module_path, callee_span: to.def_span, callee_return: result, call_span: edge.span})
     }
@@ -116,7 +116,7 @@ jet_cli_architecture_row: fn(index: SemIndex, kind: String, subject: String, cal
             }
         }
         loop effect_row in index.effects {
-            if effect_row.function != call.caller_name -> next
+            if effect_row.function != call.caller_name -> skip
             if effect_row.inferred.len() > 0 {
                 boundaries.push("effects {call.caller_name}: {effect_row.inferred.join(", ")}")
             }
@@ -144,14 +144,14 @@ jet_cli_architecture_rows: fn(index: SemIndex) -> [JetCLIArchitectureRow] Never!
         ^group: [JetCLIArchitectureCall]{}
         ^callers: [String]{}
         loop call in calls {
-            if call.callee_key != key -> next
+            if call.callee_key != key -> skip
             group.push(call.copy())
             if !callers.contains(call.caller_key) -> callers.push(call.caller_key)
         }
-        if callers.len() < 2 -> next
+        if callers.len() < 2 -> skip
         subject: group[0].callee_name
         identity: "shared-callee:{subject}"
-        if seen.contains(identity) -> next
+        if seen.contains(identity) -> skip
         seen.push(identity)
         rows.push(jet_cli_architecture_row(index, "shared-callee", subject, group, "one checked callable is consumed by multiple callers; review whether they must preserve one invariant"))
     }
@@ -160,17 +160,17 @@ jet_cli_architecture_rows: fn(index: SemIndex) -> [JetCLIArchitectureRow] Never!
         ^callees: [String]{}
         ^returns: [String]{}
         loop call in calls {
-            if call.caller_key != key -> next
+            if call.caller_key != key -> skip
             group.push(call.copy())
             if !callees.contains(call.callee_key) -> callees.push(call.callee_key)
             if call.callee_return == .Val(result) {
                 if !returns.contains(result) -> returns.push(result)
             }
         }
-        if callees.len() < 2 || returns.len() != 1 -> next
+        if callees.len() < 2 || returns.len() != 1 -> skip
         subject: group[0].caller_name
         identity: "consumer-agreement:{subject}"
-        if seen.contains(identity) -> next
+        if seen.contains(identity) -> skip
         seen.push(identity)
         rows.push(jet_cli_architecture_row(index, "consumer-agreement", subject, group, "one checked consumer joins multiple same-result call paths; review whether their results must agree"))
     }

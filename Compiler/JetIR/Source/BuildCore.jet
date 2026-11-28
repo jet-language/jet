@@ -170,7 +170,7 @@ ir_debug_cell_exports: fn(m: IRModule) -> [X64DataExport] Never! {
     ^counts: [Int]{0}
     loop cell in name_column_sorted(m.constant_rows_keys, m.constant_rows) {
         if cell.local < 0 || !ir_core_cell_key(cell.key) || m.core_cells.get(cell.local) != None {
-            next
+            skip
         }
         symbol: ir_core_symbol_in(IR_DEBUG_CELL_PREFIX, cell.key)
         id: name_index(name_intern(^symbols, symbol))
@@ -298,7 +298,7 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
     ^rooted: (loop _ in 0..<p.functions.len() -> false)
     loop row in 0..<p.functions.len() {
         function: p.functions[row]
-        if function.module_identity == entry_module -> next
+        if function.module_identity == entry_module -> skip
         first: ir_function_row(p, function.key) ?? row
         reason: if {
             lowered.contains(ir_core_package(function.module_name)) -> "lowered"
@@ -309,7 +309,7 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
         }
         if reason != "" {
             if first == row -> facts.push(ir_core_fact_line(function.key, reason))
-            next
+            skip
         }
         roots.push(IRWaveJob{key: function.key.copy(), row: row, args: [Type]{}, lambda: -1, part: -1, local: -1})
         keys.push(function.key.copy())
@@ -348,7 +348,7 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
     loop key in keys {
         id: name_column_get(m.function_rows_keys, m.function_rows, key) ?? {
             errors.push("Core function {key} was rooted but not built")
-            next
+            skip
         }
         reason: if {
             open[id] -> "open_dispatch"
@@ -357,14 +357,14 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
             else -> IR_CORE_SEALED
         }
         facts.push(ir_core_fact_line(key, reason))
-        if open[id] -> next
+        if open[id] -> skip
         symbol: ir_core_symbol(key)
         exports.push(IRLibraryExport{function: id, symbol: symbol, init_priority: -1, fini_priority: -1, guards: [Int]{}})
         rows.push(IRCoreExport{symbol: symbol, key: key, signature: ir_core_signature(m, id)})
     }
     ^data: [X64DataExport]{}
     loop cell in name_column_sorted(m.constant_rows_keys, m.constant_rows) {
-        if cell.local < 0 || !ir_core_cell_key(cell.key) -> next
+        if cell.local < 0 || !ir_core_cell_key(cell.key) -> skip
         symbol: ir_core_cell_symbol(cell.key)
         data.push(X64DataExport{data: cell.local, symbol: symbol})
         rows.push(IRCoreExport{symbol: symbol, key: cell.key, signature: IR_CORE_DATA})
@@ -381,7 +381,7 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
     ^unique: [String]{}
     loop facts.len() > 0 {
         line: facts.pop() ?? break
-        if unique.len() > 0 && unique[unique.len() - 1] == line -> next
+        if unique.len() > 0 && unique[unique.len() - 1] == line -> skip
         unique.push(line)
     }
     IRCoreLibrary{program: m, failures: [IRBuildFailure]{}, errors: errors, exports: exports, data: data, rows: rows, skipped: skipped.move(), facts: unique}
@@ -418,19 +418,19 @@ ir_core_facts_disagree: fn(facts: String, exports: String) -> [String] Never! {
     exported.sort()
     ^listed: [String]{}
     loop line in facts.split("\n") {
-        if line == "" -> next
+        if line == "" -> skip
         columns: line.split("\t").to_list()
         if columns.len() != 2 {
             problems.push("the Core facts row `{line}` is not `key<TAB>reason`")
-            next
+            skip
         }
         reason: columns[1]
         if reason != IR_CORE_SEALED {
             excluded: ir_core_exclusion(reason) ?? {
                 problems.push("the Core facts row of {columns[0]} names the unknown reason `{reason}`")
-                next
+                skip
             }
-            if !excluded.exported -> next
+            if !excluded.exported -> skip
         }
         listed.push(columns[0])
     }
@@ -441,12 +441,12 @@ ir_core_facts_disagree: fn(facts: String, exports: String) -> [String] Never! {
         if on >= listed.len() || (at < exported.len() && exported[at] < listed[on]) {
             problems.push("the Core export {exported[at]} has no facts row")
             at += 1
-            next
+            skip
         }
         if at >= exported.len() || listed[on] < exported[at] {
             problems.push("the Core facts row of {listed[on]} names a function the Core exports lack")
             on += 1
-            next
+            skip
         }
         at += 1
         on += 1
@@ -487,7 +487,7 @@ ir_core_spread: fn(callers: [[Int]], seeds: ^^[Bool]) -> [Bool] Never! {
         id: work[head]
         head += 1
         loop caller in callers[id] {
-            if reached[caller] -> next
+            if reached[caller] -> skip
             reached[caller] = true
             work.push(caller)
         }
@@ -672,9 +672,9 @@ ir_held_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args:
 ir_core_cells_bind: fn(m: ^IRModule, image: IRCoreImage) Never! {
     loop id in 0..<m.constant_rows.len() {
         local: m.constant_rows[id]
-        if local < 0 || !ir_core_cell_key(m.constant_rows_keys.texts[id]) -> next
+        if local < 0 || !ir_core_cell_key(m.constant_rows_keys.texts[id]) -> skip
         symbol: ir_core_cell_symbol(m.constant_rows_keys.texts[id])
-        found: ir_core_image_row(image.exports, symbol) ?? next
+        found: ir_core_image_row(image.exports, symbol) ?? skip
         if found.key == m.constant_rows_keys.texts[id] && found.signature == IR_CORE_DATA {
             m.core_cells[local] = symbol
         }

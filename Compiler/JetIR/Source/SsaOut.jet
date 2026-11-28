@@ -48,11 +48,11 @@ ir_ssa_edge_moves: fn(m: IRModule, f: IRFunction, s: IRSsa, live: [Bool], homes:
     join: s.edge_join[edge]
     k: ir_ssa_edge_index(s, edge)
     loop phi_value in s.join_phis[join] {
-        if s.repl[phi_value] != phi_value || !live[phi_value] -> next
+        if s.repl[phi_value] != phi_value || !live[phi_value] -> skip
         arg: ir_ssa_find(s, ir_ssa_phi_arg(s, s.val_at[phi_value], k))
-        if s.val_kind[arg] == .Undef -> next
-        if m.types[f.slot_type[s.val_slot[phi_value]]].kind == .Unit -> next
-        if homes[arg] == homes[phi_value] -> next
+        if s.val_kind[arg] == .Undef -> skip
+        if m.types[f.slot_type[s.val_slot[phi_value]]].kind == .Unit -> skip
+        if homes[arg] == homes[phi_value] -> skip
         dsts.push(homes[phi_value])
         srcs.push(homes[arg])
     }
@@ -93,7 +93,7 @@ ir_ssa_put_moves: fn(f: ^IRFunction, code: ^IRSsaCode, temps: ^[Int:Int], dsts: 
     loop left > 0 {
         ^found: -1
         loop i in 0..<dsts.len() {
-            if done[i] -> next
+            if done[i] -> skip
             ^blocked: false
             loop j in 0..<dsts.len() {
                 if j != i && !done[j] && srcs[j] == dsts[i] {
@@ -111,7 +111,7 @@ ir_ssa_put_moves: fn(f: ^IRFunction, code: ^IRSsaCode, temps: ^[Int:Int], dsts: 
             done[found] = true
             left -= 1
             moves += 1
-            next
+            skip
         }
         ^first: 0
         loop done[first] -> first += 1
@@ -195,7 +195,7 @@ ir_ssa_out: fn(m: IRModule, f: ^IRFunction, s: IRSsa, stress: Bool) -> IRSsaOutS
         if at >= 0 -> block = s.block[at] else if s.edge_kind[item_edge[k]] != .IfFalse {
             block = s.edge_block[item_edge[k]]
         }
-        if block < 0 -> next
+        if block < 0 -> skip
         if first[block] < 0 -> first[block] = k
         last[block] = k
     }
@@ -244,7 +244,7 @@ ir_ssa_out: fn(m: IRModule, f: ^IRFunction, s: IRSsa, stress: Bool) -> IRSsaOutS
         at: item_inst[k]
         if at >= 0 {
             block: s.block[at]
-            if block < 0 -> next
+            if block < 0 -> skip
             ir_ssa_use(s, ^use_head, ^use_next, ^use_block, ^use_pos, s.use_a[at], block, 4 * k)
             ir_ssa_use(s, ^use_head, ^use_next, ^use_block, ^use_pos, s.use_b[at], block, 4 * k)
             ir_ssa_use(s, ^use_head, ^use_next, ^use_block, ^use_pos, s.use_c[at], block, 4 * k)
@@ -254,16 +254,16 @@ ir_ssa_out: fn(m: IRModule, f: ^IRFunction, s: IRSsa, stress: Bool) -> IRSsaOutS
                     ir_ssa_use(s, ^use_head, ^use_next, ^use_block, ^use_pos, s.use_args[index], block, 4 * k)
                 }
             }
-            next
+            skip
         }
         edge: item_edge[k]
         index: ir_ssa_edge_index(s, edge)
         block: s.edge_block[edge]
         pos: if s.edge_kind[edge] == .IfFalse -> 4 * last[block] else -> 4 * k
         loop phi_value in s.join_phis[s.edge_join[edge]] {
-            if !needed[phi_value] -> next
+            if !needed[phi_value] -> skip
             arg: ir_ssa_find(s, ir_ssa_phi_arg(s, s.val_at[phi_value], index))
-            if s.val_kind[arg] == .Undef -> next
+            if s.val_kind[arg] == .Undef -> skip
             ir_ssa_use(s, ^use_head, ^use_next, ^use_block, ^use_pos, arg, block, pos)
             ranges[phi_value].push(4 * k + 1)
             ranges[phi_value].push(4 * k + 1)
@@ -278,7 +278,7 @@ ir_ssa_out: fn(m: IRModule, f: ^IRFunction, s: IRSsa, stress: Bool) -> IRSsaOutS
     }
     ^work: [Int]{}
     loop value in 0..<values {
-        if !needed[value] -> next
+        if !needed[value] -> skip
         ^node: use_head[value]
         loop node >= 0 {
             ir_ssa_walk(s, first, last, def_block[value], def_pos[value], value, use_block[node], use_pos[node], ^entered, ^left, ^work, ^ranges[value])
@@ -294,7 +294,7 @@ ir_ssa_out: fn(m: IRModule, f: ^IRFunction, s: IRSsa, stress: Bool) -> IRSsaOutS
     ^changed: false
     loop value in 0..<values {
         homes.push(-1)
-        if !needed[value] -> next
+        if !needed[value] -> skip
         slot: s.val_slot[value]
         own: ir_ssa_sorted(ranges[value])
         ^home: -1
@@ -364,13 +364,13 @@ ir_ssa_out: fn(m: IRModule, f: ^IRFunction, s: IRSsa, stress: Bool) -> IRSsaOutS
             if s.edge_kind[edge] == .BrIf {
                 pending_dsts = dsts.copy()
                 pending_srcs = srcs.copy()
-                next
+                skip
             }
-            if dsts.len() == 0 -> next
+            if dsts.len() == 0 -> skip
             line: f.code_line[s.edge_at[edge]]
             if s.edge_kind[edge] == .IfFalse -> ir_ssa_put(^code, .Else, -1, -1, -1, -1, line)
             moves += ir_ssa_put_moves(^f, ^code, ^temps, dsts, srcs, line)
-            next
+            skip
         }
         op: f.op[at]
         line: f.code_line[at]
@@ -382,7 +382,7 @@ ir_ssa_out: fn(m: IRModule, f: ^IRFunction, s: IRSsa, stress: Bool) -> IRSsaOutS
                 loop index in f.b[at]..<(f.b[at] + f.c[at]) -> code.args.push(f.args[index])
             }
             ir_ssa_put(^code, op, f.dst[at], f.a[at], b, f.c[at], line)
-            next
+            skip
         }
         a: ir_ssa_home(s, homes, s.use_a[at], f.a[at])
         if op == .BrIf && pending_dsts.len() > 0 {
@@ -392,7 +392,7 @@ ir_ssa_out: fn(m: IRModule, f: ^IRFunction, s: IRSsa, stress: Bool) -> IRSsaOutS
             ir_ssa_put(^code, .End, -1, -1, -1, -1, line)
             pending_dsts.clear()
             pending_srcs.clear()
-            next
+            skip
         }
         pending_dsts.clear()
         pending_srcs.clear()
@@ -467,9 +467,9 @@ ir_ssa_walk: fn(s: IRSsa, first: [Int], last: [Int], home: Int, start: Int, valu
                     ranges.push(start)
                     ranges.push(4 * last[p] + 2)
                 }
-                next
+                skip
             }
-            if entered[p] == value -> next
+            if entered[p] == value -> skip
             entered[p] = value
             if first[p] >= 0 {
                 ranges.push(4 * first[p])
@@ -496,7 +496,7 @@ ir_ssa_sorted: fn(ranges: [Int]) -> [Int] Never! {
         top: out.len() - 1
         if top > 0 && start <= out[top] {
             if end > out[top] -> out[top] = end
-            next
+            skip
         }
         out.push(start)
         out.push(end)
@@ -527,7 +527,7 @@ ir_ssa_union: fn(a: [Int], b: [Int]) -> [Int] Never! {
         top: out.len() - 1
         if top > 0 && start <= out[top] {
             if end > out[top] -> out[top] = end
-            next
+            skip
         }
         out.push(start)
         out.push(end)

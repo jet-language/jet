@@ -176,9 +176,9 @@ effect_vocabulary_enum_cases: fn(text: String, type_name_value: String) -> [Stri
         if inside {
             if line == "}}" || line.trim() == "" -> return Val(cases)
             loop word in effect_vocabulary_words(line) -> cases.push(word)
-            next
+            skip
         }
-        if !line.starts_with(head) -> next
+        if !line.starts_with(head) -> skip
         if line.ends_with("}}") && line != head {
             return Val(effect_vocabulary_words(line.removeprefix(head).removesuffix("}}")))
         }
@@ -205,12 +205,12 @@ effect_vocabulary_enum_case_heads: fn(text: String, type_name_value: String) -> 
         if inside {
             if line == "}}" || line.trim() == "" -> return Val(cases)
             trimmed: line.trim()
-            if trimmed.starts_with(COMMENT_PREFIX) -> next
+            if trimmed.starts_with(COMMENT_PREFIX) -> skip
             loop word in effect_vocabulary_words(trimmed.replace("(", " ").replace("{{", " ")) {
                 cases.push(word)
                 break
             }
-            next
+            skip
         }
         if line == head -> inside = true
     }
@@ -266,7 +266,7 @@ effect_vocabulary_list_strings: fn(file: String, text: String, name: String) -> 
     ^inside: false
     loop line in text.split("\n") {
         if !inside {
-            if !line.starts_with(head) -> next
+            if !line.starts_with(head) -> skip
             inside = true
         }
         ^quoted: false
@@ -345,7 +345,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
         offset += raw.bytes().len() + 1
         comment: raw.find(COMMENT_PREFIX)
         line: if comment < 0 -> raw.trim() else -> foundation_byte_text(raw.bytes(), 0, comment).trim()
-        if line == "" -> next
+        if line == "" -> skip
         fields: effect_vocabulary_words(line)
         place: "{path}:{index + 1}"
         if type_name_value == "" {
@@ -353,12 +353,12 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
                 if line == "#FX" && !listed {
                     kernel = [String]{}
                     listed = true
-                    next
+                    skip
                 }
                 if line.starts_with("#FX(") && line.ends_with(")") && !listed {
                     kernel = effect_vocabulary_kernel(line, known, place)
                     listed = true
-                    next
+                    skip
                 }
                 if !listed {
                     build_time_refused("{place}: expected the `#FX` or `#FX(…)` line above a Core effect")
@@ -390,7 +390,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
             root_action_text = None
             parent = None
             impl_seen = false
-            next
+            skip
         }
         if in_impl {
             if access_depth > 0 {
@@ -399,18 +399,18 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
                     if access_depth == 0 {
                         access_body = Val(access_lines.join("\n"))
                         access_lines = [String]{}
-                        next
+                        skip
                     }
                     access_lines.push(line)
-                    next
+                    skip
                 }
                 if line.ends_with("{{") -> access_depth += 1
                 access_lines.push(line)
-                next
+                skip
             }
             if line == "}}" {
                 in_impl = false
-                next
+                skip
             }
             if line.starts_with(parent_head) && parent == None && family && cases.len() > 0 && body == None && expert_body == None && access_body == None {
                 written: line.removeprefix(parent_head).removesuffix(",").trim()
@@ -421,36 +421,36 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
                     build_time_refused("{place}: `{written}` already has cases")
                 }
                 parent = Val(written)
-                next
+                skip
             }
             if line.starts_with(expert_head) && line.ends_with(" }}") && expert_body == None {
                 expert_body = Val(line.removeprefix(expert_head).removesuffix(" }}").trim())
-                next
+                skip
             }
             if line == access_open && access_body == None {
                 access_depth = 1
                 access_lines = [String]{}
-                next
+                skip
             }
             if line.starts_with(access_head) && line.ends_with(" }}") && access_body == None {
                 access_body = Val(line.removeprefix(access_head).removesuffix(" }}").trim())
-                next
+                skip
             }
             if body != None || !line.starts_with(impl_head) || !line.ends_with(" }}") {
                 build_time_refused("{place}: expected `parent: Root.Case`, `irreversible: fn(self) -> Bool {{ … }}`, `expert: fn(self) -> Bool {{ … }}`, or `access: fn(self) -> EffectAccess {{ … }}` in `impl Effect`")
             }
             body = Val(line.removeprefix(impl_head).removesuffix(" }}").trim())
-            next
+            skip
         }
         if line.starts_with(action_head) && line.ends_with(" }}") && action_body == None {
             action_body = Val(line.removeprefix(action_head).removesuffix(" }}").trim())
-            next
+            skip
         }
         if line.starts_with(root_action_head) && line.ends_with(" }}") && root_action_text == None {
             quoted: line.removeprefix(root_action_head).removesuffix(" }}").trim()
             parsed: effect_vocabulary_unquote(quoted) ?? build_time_refused("{place}: `root_action` must return a double-quoted string literal")
             root_action_text = Val(parsed)
-            next
+            skip
         }
         if line == "impl Effect {{}}" || line == "impl Effect {{" {
             if impl_seen {
@@ -458,7 +458,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
             }
             impl_seen = true
             in_impl = line == "impl Effect {{"
-            next
+            skip
         }
         if line == "}}" {
             if !impl_seen -> build_time_refused("{place}: `{type_name_value}` has no `impl Effect` block")
@@ -506,7 +506,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
             type_name_value = ""
             kernel = [String]{}
             listed = false
-            next
+            skip
         }
         if !family || fields.len() != 1 || impl_seen {
             build_time_refused("{place}: expected an effect family case name, `impl Effect` or `}}`")
@@ -587,7 +587,7 @@ effect_vocabulary_access_fact: fn(body: String?, cases: [String], member: String
         ^fallback: EffectAccess?{None}
         loop raw_arm in inner.split("\n") {
             arm: raw_arm.trim()
-            if arm == "" -> next
+            if arm == "" -> skip
             arrow: arm.find(" -> ")
             if arrow < 0 -> return None
             cond_text: foundation_byte_text(arm.bytes(), 0, arrow).trim()
@@ -595,7 +595,7 @@ effect_vocabulary_access_fact: fn(body: String?, cases: [String], member: String
             parsed: effect_access_parse(val_text) ?? return None
             if cond_text == "else" {
                 fallback = Val(parsed)
-                next
+                skip
             }
             cond: effect_vocabulary_fact(Val(cond_text), cases, member) ?? return None
             if matched == None && cond -> matched = Val(parsed)
@@ -619,7 +619,7 @@ effect_vocabulary_access_fact: fn(body: String?, cases: [String], member: String
             branch: effect_access_parse(branch_text) ?? return None
             if matched == None && cond -> matched = Val(branch)
             rest = foundation_byte_text(after_arrow.bytes(), else_if + 9, after_arrow.bytes().len()).trim()
-            next
+            skip
         }
         if else_at < 0 -> return None
         then_text: foundation_byte_text(after_arrow.bytes(), 0, else_at).trim()
@@ -660,7 +660,7 @@ effect_vocabulary_action_fact: fn(body: String?, cases: [String], member: String
             branch: effect_vocabulary_unquote(branch_text) ?? return None
             if matched == None && cond -> matched = Val(branch)
             rest = foundation_byte_text(after_arrow.bytes(), else_if + 9, after_arrow.bytes().len()).trim()
-            next
+            skip
         }
         if else_at < 0 -> return None
         then_text: foundation_byte_text(after_arrow.bytes(), 0, else_at).trim()

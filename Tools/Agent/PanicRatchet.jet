@@ -187,7 +187,7 @@ line_stops: fn(code: [U8], line: [U8]) -> [String] Never! {
     unreachable_word: "unreachable(".bytes()
     ^messages: [String]{}
     loop at in 0..<code.len() {
-        if name_byte(byte_at(code, at - 1)) -> next
+        if name_byte(byte_at(code, at - 1)) -> skip
         if spells_at(code, at, panic_word) {
             messages.push(stop_message(line, at + panic_word.len()))
         }
@@ -210,11 +210,11 @@ stop_messages: fn(source: String) -> [String] Never! {
         code: if index < codes.len() -> codes[index] else -> ""
         if in_test {
             if code.starts_with("}}") && code.trim() == "}}" -> in_test = false
-            next
+            skip
         }
         if code.starts_with("#Test(") {
             in_test = !code.trim().ends_with("}}")
-            next
+            skip
         }
         messages.extend(line_stops(code.bytes(), lines[index].bytes()))
     }
@@ -236,7 +236,7 @@ live_stops: fn() -[Exec, FS, IO, Time.Wait]> [String:[String]] RatchetError! {
 parse_baseline: fn(text: String) -> [String:Int] RatchetError! {
     ^rows: [String:Int]{}
     loop line in text.split("\n") {
-        if line.trim() == "" -> next
+        if line.trim() == "" -> skip
         cells: line.partition("\t")
         count: Int.parse(cells.tail) ?? return Err(RatchetError{message: "{BASELINE}: unparsed line `{line}`"})
         rows[cells.head] = count
@@ -257,11 +257,11 @@ render_baseline: fn(counts: [String:Int]) -> String Never! {
 parse_proven: fn(text: String, problems: ^[String]) -> [ProvenRow] Never! {
     ^rows: [ProvenRow]{}
     loop line in text.split("\n") {
-        if line.trim() == "" || line.starts_with("#") -> next
+        if line.trim() == "" || line.starts_with("#") -> skip
         cells: line.split("\t").to_list()
         if cells.len() != 4 || cells[3].trim() == "" {
             problems.push("{PROVEN}: `{line}` is no `path<TAB>message<TAB>file:symbol<TAB>reason` row")
-            next
+            skip
         }
         rows.push(ProvenRow{path: cells[0].copy(), message: cells[1].copy(), citation: cells[2].copy()})
     }
@@ -295,7 +295,7 @@ proven_problems: fn(rows: [ProvenRow], stops: [String:[String]], cited: [String:
         key: "{row.path}\t{row.message}"
         if seen.contains(key) {
             problems.push("{PROVEN}: `{row.message}` in {row.path} is listed twice")
-            next
+            skip
         }
         seen.push(key)
         named: stops_saying(stops, row.path, row.message)
@@ -308,11 +308,11 @@ proven_problems: fn(rows: [ProvenRow], stops: [String:[String]], cited: [String:
         target: row.citation.partition(":")
         if target.head == "" || target.tail == "" {
             problems.push("{PROVEN}: `{row.message}` in {row.path} cites `{row.citation}`, not the `file:symbol` of the check that rules it out")
-            next
+            skip
         }
         source: cited.get(target.head) ?? {
             problems.push("{PROVEN}: `{row.message}` in {row.path} cites {target.head}, which is gone")
-            next
+            skip
         }
         if !declares(source, target.tail) {
             problems.push("{PROVEN}: `{row.message}` in {row.path} cites {target.tail}, which {target.head} does not declare")
@@ -381,7 +381,7 @@ panic_ratchet_main: fn(write: Bool) -[Exec, FS, IO, Time.Wait]> Int RatchetError
     ^cited: [String:String]{}
     loop row in proven {
         file: row.citation.partition(":").head
-        if file == "" || cited.get(file) != None || !files.is_file(file) -> next
+        if file == "" || cited.get(file) != None || !files.is_file(file) -> skip
         cited[file] = files.read(file) ?? return Err(RatchetError{message: "cannot read {file}: {err}"})
     }
     problems.extend(proven_problems(proven, stops, cited))

@@ -345,7 +345,7 @@ usage: fn(message: String) -> Never {
 memory_bytes: fn(text: String) -> Int? {
     units: [String]{"K", "M", "G"}
     loop at in 0..<units.len() {
-        if !text.ends_with(units[at]) -> next
+        if !text.ends_with(units[at]) -> skip
         scale: 1 << (10 * (at + 1))
         n: Int.parse(text.remove_suffix(units[at])) ?? return None
         return Val(n * scale)
@@ -359,7 +359,7 @@ parse_cpus: fn(text: String) -> [Int] {
     ^cpus: [Int]{}
     loop part in text.split(",") {
         span: part.trim().partition("-")
-        first: Int.parse(span.head) ?? next
+        first: Int.parse(span.head) ?? skip
         last: if span.sep == "" -> first else -> Int.parse(span.tail) ?? first
         loop cpu in first..<(last + 1) -> cpus.push(cpu)
     }
@@ -471,8 +471,8 @@ trace_events: fn(text: String) -> [TraceEvent] {
     ^events: [TraceEvent]{}
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> next
-        event: json.decode<TraceEvent>(line) ?? next
+        if line == "" || line == "[" || line == "]" -> skip
+        event: json.decode<TraceEvent>(line) ?? skip
         events.push(event)
     }
     events
@@ -492,19 +492,19 @@ read_trace: fn(text: String) -> Trace {
             value: event.args?.value ?? 0
             if event.name == "parse.user_lines" -> trace.user_lines += value
             if event.name == "parse.core_lines" -> trace.core_lines += value
-            next
+            skip
         }
-        if event.ph != "B" && event.ph != "E" -> next
+        if event.ph != "B" && event.ph != "E" -> skip
         if lane < 0 -> lane = event.tid
-        if event.tid != lane -> next
-        ts: event.ts ?? next
+        if event.tid != lane -> skip
+        ts: event.ts ?? skip
         if event.ph == "B" {
             if trace.first_us < 0 -> trace.first_us = ts
             stack.push(OpenSpan{kind: event.cat ?? event.name, ts: ts})
-            next
+            skip
         }
-        open: stack.pop() ?? next
-        if stack.len() > 0 -> next
+        open: stack.pop() ?? skip
+        if stack.len() > 0 -> skip
         trace.last_us = ts
         index: at.get(open.kind) ?? {
             at[open.kind] = trace.phases.len()
@@ -637,7 +637,7 @@ copy_project: fn(options: Options, inputs: [String], project: String) -> String?
         }
     }
     loop input in inputs {
-        if input.starts_with("Core/") || input.starts_with("Compiler/") -> next
+        if input.starts_with("Core/") || input.starts_with("Compiler/") -> skip
         if copy_input(options.tree, project, input) == .Val(problem) -> return Val(problem)
     }
     None
@@ -835,18 +835,18 @@ report: fn(runs: [Run], modes: [String]) -> [String] {
     out.push("median by wall:")
     ^medians: [Run]{}
     loop mode in modes {
-        median: median_run(runs, mode) ?? next
+        median: median_run(runs, mode) ?? skip
         out.push(run_cells(median).map(fn(c) { c.pad_start(11, " ") }).join(" "))
         medians.push(median)
     }
     loop run in medians {
-        trace: run.trace ?? next
+        trace: run.trace ?? skip
         out.push("")
         out.push("{run.mode}.{run.repeat} (median): phase, wall s, process cpu s")
         ^phases: trace.phases.copy()
         phases.sort_by(fn(p) { -p.wall_ns })
         loop phase in phases {
-            if phase.wall_ns < 10000000 && phase.cpu_ns < 10000000 -> next
+            if phase.wall_ns < 10000000 && phase.cpu_ns < 10000000 -> skip
             out.push("  {phase.kind.pad_end(28, " ")} {seconds(phase.wall_ns):PadLeft(8)} {seconds(phase.cpu_ns):PadLeft(8)}")
         }
     }
@@ -1018,7 +1018,7 @@ round_run: fn(run: Run, mode: String, label: String) -> Bool {
 round_pairs: fn(runs: [Run], mode: String, base: String, candidate: String) -> [RoundPair] {
     ^pairs: [RoundPair]{}
     loop at in 0..<runs.len() {
-        if !round_run(runs[at], mode, base) -> next
+        if !round_run(runs[at], mode, base) -> skip
         loop other in 0..<runs.len() {
             if runs[other].repeat == runs[at].repeat && round_run(runs[other], mode, candidate) {
                 pairs.push(RoundPair{base: at, candidate: other})
@@ -1233,18 +1233,18 @@ build_phases: fn(text: String) -> [Phase] {
         }
         if event.ph == "M" && event.name == "process_name" {
             names[slot] = (event.args?.name ?? "").copy()
-            next
+            skip
         }
-        if event.ph != "B" && event.ph != "E" -> next
+        if event.ph != "B" && event.ph != "E" -> skip
         if lanes[slot] < 0 -> lanes[slot] = event.tid
-        if event.tid != lanes[slot] -> next
-        ts: event.ts ?? next
+        if event.tid != lanes[slot] -> skip
+        ts: event.ts ?? skip
         if event.ph == "B" {
             stacks[slot].push(OpenSpan{kind: event.cat ?? event.name, ts: ts})
-            next
+            skip
         }
-        open: stacks[slot].pop() ?? next
-        if stacks[slot].len() > 0 -> next
+        open: stacks[slot].pop() ?? skip
+        if stacks[slot].len() > 0 -> skip
         kind: if slot == 0 || names[slot] == "" -> open.kind.copy() else -> "{names[slot]}/{open.kind}"
         index: at.get(kind) ?? {
             at[kind.copy()] = phases.len()
@@ -1457,9 +1457,9 @@ batch_budgets: fn(options: Options, runs: [Run], lines: Int) -> {lines: [String]
     }
     current: runs.filter(fn(r) { r.compiler == "current" })
     loop mode in options.modes {
-        median: median_run(current, mode) ?? next
+        median: median_run(current, mode) ?? skip
         trace_file: files.join(slot_dir(options, "current", mode, median.repeat), "trace.jsonl")
-        text: files.read(trace_file) ?? next
+        text: files.read(trace_file) ?? skip
         checked: budget_lines(file, median, text, lines)
         out.extend(checked.lines)
         if checked.unowned -> unowned = true
@@ -1485,7 +1485,7 @@ run_batch: fn(options: Options) -> Int {
     print("")
     print("{"quantity".pad_end(48, " ")} {"previous":PadLeft(16)} {"current":PadLeft(16)} {"change":PadLeft(8)} verdict")
     loop row in rows {
-        if row.status == "below floor" -> next
+        if row.status == "below floor" -> skip
         cells: batch_cells(row)
         print("{cells[0].pad_end(48, " ")} {cells[1]:PadLeft(16)} {cells[2]:PadLeft(16)} {cells[3]:PadLeft(8)} {cells[4]}")
     }
@@ -1845,10 +1845,10 @@ read_cell_trace: fn(text: String) -> CellTrace {
     loop event in trace_events(text) {
         if event.name == "trace.start" {
             start_unix_ms = event.args?.unix_ms ?? -1
-            next
+            skip
         }
         if event.ph == "C" {
-            if !event.name.starts_with("counters.") -> next
+            if !event.name.starts_with("counters.") -> skip
             name: event.name.remove_prefix("counters.")
             at: counter_at.get(name) ?? {
                 counter_at[name] = counters.len()
@@ -1856,23 +1856,23 @@ read_cell_trace: fn(text: String) -> CellTrace {
                 counters.len() - 1
             }
             counters[at].value += event.args?.value ?? 0
-            next
+            skip
         }
-        if event.ph != "B" && event.ph != "E" -> next
-        kind: event.cat ?? next
-        if kind != event.name -> next
-        ts: event.ts ?? next
+        if event.ph != "B" && event.ph != "E" -> skip
+        kind: event.cat ?? skip
+        if kind != event.name -> skip
+        ts: event.ts ?? skip
         if event.ph == "B" {
             if first < 0 || ts < first -> first = ts
             open.push(OpenPhase{lane: event.tid, kind: kind.copy(), start_us: ts, closed: false})
-            next
+            skip
         }
         // The innermost open span of this kind on this lane.
         ^at: open.len() - 1
         loop at >= 0 && (open[at].closed || open[at].lane != event.tid || open[at].kind != kind) {
             at -= 1
         }
-        if at < 0 -> next
+        if at < 0 -> skip
         open[at].closed = true
         begun: open[at].start_us
         if !spans.has_key(kind) {
@@ -1905,7 +1905,7 @@ phase_row: fn(kind: String, spans: [SpanTime]) -> PhaseRow {
         if union_end >= 0 && span.start_us <= union_end {
             if span.end_us > union_end -> union_end = span.end_us
             if span.cpu_ns > union_cpu -> union_cpu = span.cpu_ns
-            next
+            skip
         }
         if union_end >= 0 {
             row.wall_ns += (union_end - union_start) * 1000
@@ -1947,7 +1947,7 @@ summarize: fn(samples: [Sample]) -> Summary {
         ^cpus: [Int]{}
         loop sample in samples {
             loop phase in sample.phases {
-                if phase.kind != kind -> next
+                if phase.kind != kind -> skip
                 walls.push(phase.wall_ns)
                 cpus.push(phase.cpu_ns)
             }
@@ -2170,18 +2170,18 @@ quick_compare: fn(baseline: Baseline?, machine: Machine, programs: [Program], bu
         id: program.id.copy()
         recorded: base.programs.find(fn(p) { p.program == id }) ?? {
             failures.push("baseline has no {program.id}")
-            next
+            skip
         }
         if recorded.source_sha256 != program.source.sha256 {
             failures.push("{program.id}: baseline source {recorded.source_sha256} differs from {program.source.sha256}")
-            next
+            skip
         }
         loop arm in program.arms {
-            summary: arm.summary ?? next
+            summary: arm.summary ?? skip
             arm_id: arm.id.copy()
             previous: recorded.arms.find(fn(a) { a.arm == arm_id }) ?? {
                 failures.push("baseline has no {program.id}/{arm.id}")
-                next
+                skip
             }
             compare(comparisons, failures, program.id, arm.id, "wall_ns", previous.wall_ns, summary.wall_ns.median, budgets.latency_regression_pct, QUICK_TIME_FLOOR_NS)
             compare(comparisons, failures, program.id, arm.id, "peak_rss_bytes", previous.peak_rss_bytes, summary.peak_rss_bytes.median, budgets.memory_regression_pct, QUICK_MEMORY_FLOOR_BYTES)
@@ -2200,7 +2200,7 @@ quick_baseline: fn(receipt: Receipt) -> Baseline {
     loop program in receipt.programs {
         ^arms: [BaselineArm]{}
         loop arm in program.arms {
-            summary: arm.summary ?? next
+            summary: arm.summary ?? skip
             arms.push(BaselineArm{arm: arm.id.copy(), wall_ns: summary.wall_ns.median, peak_rss_bytes: summary.peak_rss_bytes.median, phases: summary.phases.map(fn(p) { PhaseWall{kind: p.kind.copy(), wall_ns: p.wall_ns} })})
         }
         programs.push(BaselineProgram{program: program.id.copy(), source_sha256: program.source.sha256.copy(), arms: arms})
@@ -2256,9 +2256,9 @@ contention: fn() -> Contention {
     me: process.current_pid()
     entries: files.list_dir("/proc") ?? [files.DirEntry]{}
     loop entry in entries {
-        pid: Int.parse(entry.name) ?? next
-        if pid == me -> next
-        status: files.read("/proc/{pid}/status") ?? next
+        pid: Int.parse(entry.name) ?? skip
+        if pid == me -> skip
+        status: files.read("/proc/{pid}/status") ?? skip
         rss_kb: Int.parse(info_value(status, "VmRSS").remove_suffix(" kB").trim()) ?? 0
         if rss_kb * 1024 >= GIB {
             heavy.push(Heavy{pid: pid, name: info_value(status, "Name"), rss_bytes: rss_kb * 1024})
@@ -2342,8 +2342,8 @@ executables: fn(dir: String) -> [String] {
     ^found: [String]{}
     entries: files.list_dir(dir) ?? return found
     loop entry in entries {
-        if entry.is_dir -> next
-        info: files.stat(entry.path) ?? next
+        if entry.is_dir -> skip
+        info: files.stat(entry.path) ?? skip
         mode: info.mode
         if info.is_file && (mode % 2 == 1 || (mode /% 8) % 2 == 1 || (mode /% 64) % 2 == 1) {
             found.push(entry.path.copy())
@@ -2497,7 +2497,7 @@ run_lane: fn(options: Options, jet: String, identity: String) -> Int {
         receipt.failures.extend(prepared.failures)
         if prepared.failures.len() > 0 {
             receipt.programs.push(prepared.program.copy())
-            next
+            skip
         }
         project: files.join(program_dir, "project")
         loop arm_id in options.arms {
@@ -2553,12 +2553,12 @@ lane_report: fn(receipt: Receipt) -> [String] {
         loop arm in program.arms {
             summary: arm.summary ?? {
                 out.push("{program.id}/{arm.id}: incomplete")
-                next
+                skip
             }
             wall: summary.wall_ns
             out.push("{program.id}/{arm.id}: wall {seconds(wall.median)} s median ({seconds(wall.min)}..{seconds(wall.max)}), cpu {seconds(summary.cpu_user_ns.median + summary.cpu_sys_ns.median)} s, peak {summary.peak_rss_bytes.max /% 1048576} MiB, parallelism {summary.parallelism_pct.median}%, {rate(program.source.physical_lines, wall.median)} lines/s")
             loop phase in summary.phases {
-                if phase.wall_ns < 10000000 && phase.cpu_ns < 10000000 -> next
+                if phase.wall_ns < 10000000 && phase.cpu_ns < 10000000 -> skip
                 out.push("  {phase.kind.pad_end(28, " ")} {seconds(phase.wall_ns):PadLeft(8)} {seconds(phase.cpu_ns):PadLeft(8)}")
             }
         }

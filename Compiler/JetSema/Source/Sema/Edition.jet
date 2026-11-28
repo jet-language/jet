@@ -35,7 +35,7 @@ sema_lifecycle_marker_string: fn(marker: Marker, label: String, positional: Int)
 
 sema_lifecycle_marker: fn(markers: [Marker], name: String) -> CoreMarkerApplication? {
     loop marker in markers {
-        if marker.name != MARKER_DEPRECATED -> next
+        if marker.name != MARKER_DEPRECATED -> skip
         since: sema_lifecycle_marker_string(marker, "since", 0) ?? return None
         replacement: sema_lifecycle_marker_string(marker, "use", 1) ?? return None
         return Val(CoreMarkerApplication{member: name, since: since, replacement: replacement, removed_in: sema_lifecycle_marker_string(marker, "removed_in", 2)})
@@ -48,7 +48,7 @@ sema_lifecycle_marker: fn(markers: [Marker], name: String) -> CoreMarkerApplicat
 // (sema_lifecycle_inline_edit).
 sema_lifecycle_inline_requested: fn(markers: [Marker]) -> Bool Never! {
     loop marker in markers {
-        if marker.name != MARKER_DEPRECATED -> next
+        if marker.name != MARKER_DEPRECATED -> skip
         ^index: 3
         loop (slot, name) in marker.arg_labels {
             if name == .Val(named) && named.name == "inline" {
@@ -322,7 +322,7 @@ sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyChe
                     }
                     texts.push(sema_stmt_source_text(declared, expr_source_span(fallback)) ?? return None)
                     terms.push(true)
-                    next
+                    skip
                 }
                 argument: call.args[position]
                 if argument.spread || argument.mark != None -> return None
@@ -338,7 +338,7 @@ sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyChe
                 if !sema_lifecycle_inline_trivial(argument.expr) {
                     ^reads: 0
                     loop (order, read) in body.uses {
-                        if read.parameter != position -> next
+                        if read.parameter != position -> skip
                         reads += 1
                         if read.conditional || read.effects_before > 0 || order < last_read {
                             return None
@@ -372,7 +372,7 @@ sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyChe
 // marker writes `inline: true`.
 sema_lifecycle_functions: fn(functions: [SemaRegistrationFunction], payloads: ^[U32:CoreMarkerApplication], inlines: ^[U32:Bool]) Never! {
     loop function in functions {
-        payload: sema_lifecycle_marker(function.declaration.markers, function.symbol.name) ?? next
+        payload: sema_lifecycle_marker(function.declaration.markers, function.symbol.name) ?? skip
         payloads[function.symbol.id.id] = payload
         if sema_lifecycle_inline_requested(function.declaration.markers) {
             inlines[function.symbol.id.id] = true
@@ -420,7 +420,7 @@ sema_lifecycle_renames: fn(graph: SemaRegistrationGraph, payloads: [U32:CoreMark
     loop module_index in 0..<graph.modules.len() {
         loop function_index in 0..<graph.modules[module_index].functions.len() {
             old: graph.modules[module_index].functions[function_index]
-            payload: payloads.get(old.symbol.id.id) ?? next
+            payload: payloads.get(old.symbol.id.id) ?? skip
             parts: payload.replacement.split(".").to_list()
             leaf: parts[parts.len() - 1].trim()
             ^found: false
@@ -428,7 +428,7 @@ sema_lifecycle_renames: fn(graph: SemaRegistrationGraph, payloads: [U32:CoreMark
             loop other_index in 0..<graph.modules.len() {
                 loop candidate_index in 0..<graph.modules[other_index].functions.len() {
                     candidate: graph.modules[other_index].functions[candidate_index]
-                    if candidate.symbol.name != leaf -> next
+                    if candidate.symbol.name != leaf -> skip
                     found = true
                     if sema_lifecycle_same_call(old, candidate) -> plain = true
                 }
@@ -554,7 +554,7 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
                     .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                 }
             }
-            payload: sema_lifecycle_marker(markers, graph.modules[graph_module_index].nominals[nominal_index].symbol.name) ?? next
+            payload: sema_lifecycle_marker(markers, graph.modules[graph_module_index].nominals[nominal_index].symbol.name) ?? skip
             payloads[graph.modules[graph_module_index].nominals[nominal_index].symbol.id.id] = payload
         }
     }
@@ -569,9 +569,9 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
         // inside compiler-generated members have no source location.
         segments: graph_module.source_segments
         loop reference in checked.name_references {
-            payload: payloads.get(reference.symbol.id.id) ?? next
+            payload: payloads.get(reference.symbol.id.id) ?? skip
             if segments.len() > 0 && sema_source_location_at(segments, reference.span) == None {
-                next
+                skip
             }
             sema_lifecycle_record(payload, renames.get(reference.symbol.id.id), false, inlines.get(reference.symbol.id.id) != None, None, graph_module.source_file, reference.span, edition, ^result, ^seen)
         }
@@ -597,8 +597,8 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
                 rename = None
                 inlined = false
             }
-            payload: detail.lifecycle ?? declared ?? next
-            if segments.len() > 0 && sema_source_location_at(segments, call.span) == None -> next
+            payload: detail.lifecycle ?? declared ?? skip
+            if segments.len() > 0 && sema_source_location_at(segments, call.span) == None -> skip
             sema_lifecycle_record(payload, rename, detail.replacement_hidden, inlined, detail.lifecycle_inline, graph_module.source_file, call.span, edition, ^result, ^seen)
         }
         sema_attach_diagnostic_source_locations(^result.diagnostics, start, graph_module.source_segments)

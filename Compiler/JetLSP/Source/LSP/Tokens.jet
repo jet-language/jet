@@ -91,8 +91,8 @@ lsp_name_classes: fn(view: LSPView) -> [Int:LSPNameClass] Never! {
     index: view.checked.index ?? return classes
     module_path: view.module_path ?? return classes
     loop reference in index.references {
-        if reference.module_path != module_path -> next
-        anchor: reference.target ?? next
+        if reference.module_path != module_path -> skip
+        anchor: reference.target ?? skip
         if lsp_anchor_class(anchor.kind) == .Val(class) -> classes[reference.span.end] = class
     }
     loop definition in index.definitions {
@@ -105,7 +105,7 @@ lsp_name_classes: fn(view: LSPView) -> [Int:LSPNameClass] Never! {
     // parameter.
     tokens: view.lexed.tokens
     loop node in index.nodes {
-        if node.class != "type" || node.module_path != module_path -> next
+        if node.class != "type" || node.module_path != module_path -> skip
         ^at: lsp_first_token_from(tokens, node.span.start)
         loop at < tokens.len() && tokens[at].span.start < node.span.end {
             token: tokens[at]
@@ -120,8 +120,8 @@ lsp_name_classes: fn(view: LSPView) -> [Int:LSPNameClass] Never! {
     // An argument or receiver a call writes, so an editor can underline it. A
     // written name is a place, so one the index left unresolved is a variable.
     loop mark in lsp_call_marks(view, index) {
-        if mark.access != AccessConvention.Write -> next
-        place: mark.place ?? next
+        if mark.access != AccessConvention.Write -> skip
+        place: mark.place ?? skip
         class: classes.get(place.end) ?? LSPNameClass{kind: LSP_TOKEN_VARIABLE, modifiers: 0}
         classes[place.end] = LSPNameClass{kind: class.kind, modifiers: class.modifiers | LSP_MODIFIER_MODIFICATION}
     }
@@ -224,22 +224,22 @@ lsp_hash_forms: fn(view: LSPView, classes: [Int:LSPNameClass]) -> LSPHashForms N
         if paste || (token.kind == TOKEN_PREP && token.span.end - token.span.start > 1) {
             forms.spans.push(LSPClassedSpan{span: token.span, class: compiler})
             forms.covered[at] = true
-            next
+            skip
         }
-        if (token.kind != TOKEN_HASH && token.kind != TOKEN_PREP) || at + 1 >= tokens.len() -> next
+        if (token.kind != TOKEN_HASH && token.kind != TOKEN_PREP) || at + 1 >= tokens.len() -> skip
         word: tokens[at + 1]
-        if word.span.start != token.span.end -> next
+        if word.span.start != token.span.end -> skip
         // `#if` and `#loop` are a request `#` and its keyword; a fact root
         // ends at its word, so `.target.os` after `#build` stays fields.
         compiled: token.kind == TOKEN_PREP || (word.kind == TOKEN_IDENT && LSP_COMPILER_WORDS.contains(token_text(view.lexed.tables, word)))
         ^last: at + 1
         if !compiled {
-            if word.kind != TOKEN_IDENT -> next
+            if word.kind != TOKEN_IDENT -> skip
             loop last + 2 < tokens.len() && tokens[last + 1].kind == TOKEN_DOT && tokens[last + 2].kind == TOKEN_IDENT && tokens[last + 1].span.start == tokens[last].span.end && tokens[last + 2].span.start == tokens[last + 1].span.end {
                 last += 2
             }
             // Past the fact roots, a dotted `#` name is a package's marker.
-            if last == at + 1 && !lsp_hash_marker(view, classes, word) -> next
+            if last == at + 1 && !lsp_hash_marker(view, classes, word) -> skip
         }
         class: if compiled -> compiler else -> LSPNameClass{kind: LSP_TOKEN_DECORATOR, modifiers: 0}
         forms.spans.push(LSPClassedSpan{span: Span{start: token.span.start, end: tokens[last].span.end}, class: class})
@@ -332,16 +332,16 @@ lsp_semantic_token_data: fn(view: LSPView, range: Span, hooked: [JetDriverToolSt
     forms: lsp_hash_forms(view, classes)
     ^spans: [LSPClassedSpan]{}
     loop (at, token) in view.lexed.tokens {
-        if forms.covered[at] -> next
-        if lsp_span_in_dsl_foreign(dsl_regions, token.span) -> next
+        if forms.covered[at] -> skip
+        if lsp_span_in_dsl_foreign(dsl_regions, token.span) -> skip
         named: lsp_token_class(token, classes)
-        class: if named == .Val(found) -> found else -> lsp_dsl_hole_name_class(view.lexed.tokens, at, dsl_regions) ?? next
+        class: if named == .Val(found) -> found else -> lsp_dsl_hole_name_class(view.lexed.tokens, at, dsl_regions) ?? skip
         if !lsp_span_given(given, token.span) {
             spans.push(LSPClassedSpan{span: token.span, class: class})
         }
     }
     loop form in forms.spans {
-        if lsp_span_in_dsl_foreign(dsl_regions, form.span) -> next
+        if lsp_span_in_dsl_foreign(dsl_regions, form.span) -> skip
         if !lsp_span_given(given, form.span) -> spans.push(form)
     }
     loop other in given -> spans.push(other)
@@ -350,7 +350,7 @@ lsp_semantic_token_data: fn(view: LSPView, range: Span, hooked: [JetDriverToolSt
     ^previous_line: 0
     ^previous_start: 0
     loop entry in spans {
-        if entry.span.end <= range.start -> next
+        if entry.span.end <= range.start -> skip
         if entry.span.start >= range.end -> break
         class: entry.class
         first: lsp_byte_offset_in_table(bytes, table, entry.span.start)

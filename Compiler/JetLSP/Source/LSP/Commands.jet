@@ -133,9 +133,9 @@ lsp_reasoning_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     if view.checked.index == .Val(index) {
         current_obligations = Val(semindex_local_obligations_for_editor(true, Val(index.local_obligations), None, "", ""))
         loop record in index.derivations.records {
-            if selection != "" && record.subject != selection -> next
+            if selection != "" && record.subject != selection -> skip
             selected += 1
-            if !expanded && records.len() == LSP_REASONING_SUMMARY_RECORDS -> next
+            if !expanded && records.len() == LSP_REASONING_SUMMARY_RECORDS -> skip
             records.push(derivation_record_json(record))
             lens: lsp_reasoning_lens(record)
             ^rows: lens_rows.get(lens) ?? [String]{}
@@ -249,11 +249,11 @@ lsp_budget_report_entry_json: fn(report: CanonicalJSON) -> String? Never! {
     ^measurements: [String]{}
     if report == .Object(fields) {
         loop field in fields {
-            if field.key != "content" -> next
+            if field.key != "content" -> skip
             evidence_id = lsp_budget_json_text(field.value, "evidence_id") ?? return None
             if field.value == .Object(content_fields) {
                 loop content_field in content_fields {
-                    if content_field.key != "measurements" -> next
+                    if content_field.key != "measurements" -> skip
                     if content_field.value == .Array(items) {
                         loop item in items {
                             rendered: lsp_budget_measurement_json(item) ?? return None
@@ -287,31 +287,31 @@ lsp_budget_reports_response: fn(params: Dyn?, id: Dyn) -[FS.Read]> String Never!
         ^entries: lsp_command_files.list_dir(reports_dir) ?? [DirEntry]{}
         entries.sort_by(fn(left: DirEntry, right: DirEntry) { left.name <=> right.name })
         loop entry in entries {
-            if !entry.name.ends_with(".json") -> next
+            if !entry.name.ends_with(".json") -> skip
             full_path: lsp_command_files.join(reports_dir, entry.name)
             stat: lsp_command_files.stat(full_path) ?? {
                 rejected.push(foundation_json_quote("{entry.name}: unreadable"))
-                next
+                skip
             }
             if stat.is_symlink || !stat.is_file {
                 rejected.push(foundation_json_quote("{entry.name}: not a regular no-follow report"))
-                next
+                skip
             }
             if stat.size > LSP_BUDGET_REPORT_LIMIT {
                 rejected.push(foundation_json_quote("{entry.name}: report exceeds 16 MiB projection limit"))
-                next
+                skip
             }
             bytes: lsp_command_files.read_bytes(full_path) ?? {
                 rejected.push(foundation_json_quote("{entry.name}: unreadable"))
-                next
+                skip
             }
             verified: perf_verify_budget_report(bytes) ?? {
                 rejected.push(foundation_json_quote("{entry.name}: {err.message}"))
-                next
+                skip
             }
             projected: lsp_budget_report_entry_json(verified) ?? {
                 rejected.push(foundation_json_quote("{entry.name}: report projection fields are invalid"))
-                next
+                skip
             }
             reports.push(projected)
         }

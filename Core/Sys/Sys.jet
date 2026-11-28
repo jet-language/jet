@@ -104,8 +104,8 @@ vars: fn() -[Env]> [String] EnvError! { entry_names(__env_snapshot())? }
 environment: fn() -[Env]> [String:String] Never! {
     ^found: [String:String]{}
     loop entry in __env_snapshot() {
-        name: String.from_bytes(entry.name) ?? next
-        found[name] = String.from_bytes(entry.value) ?? next
+        name: String.from_bytes(entry.name) ?? skip
+        found[name] = String.from_bytes(entry.value) ?? skip
     }
     found
 }
@@ -132,8 +132,8 @@ priv context_dir_current: fn() -> String Never! {
 priv context_env_current: fn() -> [String:String] Never! {
     ^found: [String:String]{}
     loop entry in __env_snapshot() {
-        name: String.from_bytes(entry.name) ?? next
-        found[name] = String.from_bytes(entry.value) ?? next
+        name: String.from_bytes(entry.name) ?? skip
+        found[name] = String.from_bytes(entry.value) ?? skip
     }
     found
 }
@@ -495,7 +495,7 @@ expand: fn(value: String) -[Env]> String Never! {
             if after == (U8{36}) {
                 out.push(byte)
                 i += 2
-                next
+                skip
             }
             if after == (U8{123}) {
                 ^close: i + 2
@@ -504,7 +504,7 @@ expand: fn(value: String) -[Env]> String Never! {
                     replacement: get(slice_ascii(raw, i + 2, close)) ?? ""
                     loop item in replacement.bytes() -> out.push(item)
                     i = close + 1
-                    next
+                    skip
                 }
             }
             ^end: i + 1
@@ -513,7 +513,7 @@ expand: fn(value: String) -[Env]> String Never! {
                 replacement: get(slice_ascii(raw, i + 1, end)) ?? ""
                 loop item in replacement.bytes() -> out.push(item)
                 i = end
-                next
+                skip
             }
         }
         if byte == (U8{37}) {
@@ -524,7 +524,7 @@ expand: fn(value: String) -[Env]> String Never! {
                 if found != None {
                     loop item in found.bytes() -> out.push(item)
                     i = close + 1
-                    next
+                    skip
                 }
             }
         }
@@ -590,7 +590,7 @@ env_text: fn(text: String, vars: [String:String], source: String{"env text"}) ->
     loop raw in text.lines() {
         number += 1
         ^line: EnvLine{raw: raw.bytes(), at: 0}
-        reason: env_line(^line, ^scope) ?? next
+        reason: env_line(^line, ^scope) ?? skip
         return Err(
             IOError.InvalidInput(
                 IOContext{
@@ -675,7 +675,7 @@ env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
                 return Val("`{name}` is a command, which an env file does not run: quote a value that holds a space")
             }
             later.push({name: name, value: None})
-            next
+            skip
         }
         line.at += 1
         ^value: [U8]{}
@@ -687,7 +687,7 @@ env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
         text: String.from_bytes(value) ?? return Val("the value of {name} is not UTF-8")
         if keyword != "" {
             later.push({name: name, value: Val(text)})
-            next
+            skip
         }
         refused: env_assign(^scope, name, text)
         if refused != None -> return refused
@@ -720,8 +720,8 @@ env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
 env_keyword: fn(line: ^EnvLine) -> String Never! {
     loop keyword in ([String]{"export", "readonly"}) {
         end: line.at + keyword.len()
-        if end > line.raw.len() || slice_ascii(line.raw, line.at, end) != keyword -> next
-        if end < line.raw.len() && !env_blank(line.raw[end]) && line.raw[end] != (U8{59}) -> next
+        if end > line.raw.len() || slice_ascii(line.raw, line.at, end) != keyword -> skip
+        if end < line.raw.len() && !env_blank(line.raw[end]) && line.raw[end] != (U8{59}) -> skip
         line.at = end
         return keyword.copy()
     }
@@ -769,29 +769,29 @@ env_word: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool, braced: B
             if close >= line.raw.len() -> return Val("a `'` quote is not closed")
             loop index in line.at + 1..<close -> out.push(line.raw[index])
             line.at = close + 1
-            next
+            skip
         }
         if c == (U8{34}) {
             line.at += 1
             reason: env_double(^line, ^scope, ^out, live)
             if reason != None -> return reason
-            next
+            skip
         }
         if c == (U8{36}) {
             reason: env_dollar(^line, ^scope, ^out, live)
             if reason != None -> return reason
-            next
+            skip
         }
         if c == (U8{92}) {
             if line.at + 1 >= line.raw.len() -> return Val("a `\\` does not continue a line here")
             out.push(line.raw[line.at + 1])
             line.at += 2
-            next
+            skip
         }
         if c == (U8{126}) && (line.at == first || line.raw[line.at - 1] == (U8{58})) {
             reason: env_tilde(^line, ^scope, ^out, live, braced)
             if reason != None -> return reason
-            next
+            skip
         }
         if ([U8]{59, 38, 124, 60, 62, 40, 41, 96}).contains(c) {
             return Val("`{slice_ascii(line.raw, line.at, line.at + 1)}` is shell syntax an env file does not run")
@@ -851,7 +851,7 @@ env_double: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> Stri
         if c == (U8{36}) {
             reason: env_dollar(^line, ^scope, ^out, live)
             if reason != None -> return reason
-            next
+            skip
         }
         if c == (U8{96}) -> return Val("a backtick command is not run here")
         if c == (U8{92}) && line.at + 1 < line.raw.len() && ([U8]{34, 36, 92, 96}).contains(line.raw[line.at + 1]) {
@@ -1332,14 +1332,14 @@ tree_cpu_time: fn(pid: Int{0}) -[Env, FS.Read]> Duration IOError! {
         at += 1
         stat: files.read("/proc/{current}/stat") ?? {
             if current == root -> return Err(process_error(.Read, "tree_cpu_time", 3))
-            next
+            skip
         }
         total += tree_stat_ticks(stat)
-        threads: files.list_dir("/proc/{current}/task") ?? next
+        threads: files.list_dir("/proc/{current}/task") ?? skip
         loop thread in threads {
-            children: files.read(files.join(thread.path, "children")) ?? next
+            children: files.read(files.join(thread.path, "children")) ?? skip
             loop word in children.words() {
-                child: Int.parse(word) ?? next
+                child: Int.parse(word) ?? skip
                 queue.push(child)
             }
         }
@@ -1926,7 +1926,7 @@ Group: struct {
 users: fn() -[FS.Read]> [User] IOError! {
     ^out: [User]{}
     loop line in database_lines(files.read_bytes("/etc/passwd")?) {
-        out.push(passwd_entry(line) ?? next)
+        out.push(passwd_entry(line) ?? skip)
     }
     Ok(out)
 }
@@ -1934,7 +1934,7 @@ users: fn() -[FS.Read]> [User] IOError! {
 /// The first account in /etc/passwd named `name`, as `users` reads it.
 user: fn(name: String) -[FS.Read]> User? IOError! {
     loop line in database_lines(files.read_bytes("/etc/passwd")?) {
-        entry: passwd_entry(line) ?? next
+        entry: passwd_entry(line) ?? skip
         if entry.name == name -> return Ok(Val(entry))
     }
     Ok(None)
@@ -1943,7 +1943,7 @@ user: fn(name: String) -[FS.Read]> User? IOError! {
 /// The first account in /etc/passwd with user ID `uid`, as `users` reads it.
 user_by_id: fn(uid: Int) -[FS.Read]> User? IOError! {
     loop line in database_lines(files.read_bytes("/etc/passwd")?) {
-        entry: passwd_entry(line) ?? next
+        entry: passwd_entry(line) ?? skip
         if entry.uid == uid -> return Ok(Val(entry))
     }
     Ok(None)
@@ -1953,7 +1953,7 @@ user_by_id: fn(uid: Int) -[FS.Read]> User? IOError! {
 groups: fn() -[FS.Read]> [Group] IOError! {
     ^out: [Group]{}
     loop line in database_lines(files.read_bytes("/etc/group")?) {
-        out.push(group_entry(line) ?? next)
+        out.push(group_entry(line) ?? skip)
     }
     Ok(out)
 }
@@ -1961,7 +1961,7 @@ groups: fn() -[FS.Read]> [Group] IOError! {
 /// The first group in /etc/group named `name`, as `groups` reads it.
 group: fn(name: String) -[FS.Read]> Group? IOError! {
     loop line in database_lines(files.read_bytes("/etc/group")?) {
-        entry: group_entry(line) ?? next
+        entry: group_entry(line) ?? skip
         if entry.name == name -> return Ok(Val(entry))
     }
     Ok(None)
@@ -1970,7 +1970,7 @@ group: fn(name: String) -[FS.Read]> Group? IOError! {
 /// The first group in /etc/group with group ID `gid`, as `groups` reads it.
 group_by_id: fn(gid: Int) -[FS.Read]> Group? IOError! {
     loop line in database_lines(files.read_bytes("/etc/group")?) {
-        entry: group_entry(line) ?? next
+        entry: group_entry(line) ?? skip
         if entry.gid == gid -> return Ok(Val(entry))
     }
     Ok(None)
@@ -2021,7 +2021,7 @@ priv id_rows: module {
             loop end < raw.len() && raw[end] != (U8{10}) -> end += 1
             first: start
             start = end + 1
-            out.push(String.from_bytes(raw[first..<end]) ?? next)
+            out.push(String.from_bytes(raw[first..<end]) ?? skip)
         }
         out
     }
@@ -2538,8 +2538,8 @@ priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{e
     }
     ^process: [{name: String, value: String}]{}
     loop entry in __env_snapshot() {
-        name: String.from_bytes(entry.name) ?? next
-        value: String.from_bytes(entry.value) ?? next
+        name: String.from_bytes(entry.name) ?? skip
+        value: String.from_bytes(entry.value) ?? skip
         process.push({name: name, value: value})
     }
     values: config_entries(prefix, dotenv, allow, process) ?? return Err(err)

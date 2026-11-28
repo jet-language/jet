@@ -70,7 +70,7 @@ TransitionPlan: struct {
         loop change in self.changes {
             old: if self.reverse -> change.after else -> change.before
             new: if self.reverse -> change.before else -> change.after
-            if old == new -> next
+            if old == new -> skip
             action: if old == None -> ChangeAction.Create else if new == None -> ChangeAction.Remove else -> ChangeAction.Update
             changes.push(ChangeSummary{path: change.relative, action: action})
         }
@@ -151,7 +151,7 @@ TransitionPlan: struct {
             written: if self.reverse -> change.before else -> change.after
             if env_transition_read_state(snapshot.path) == {
                 .Ok(current) -> {
-                    if current == snapshot.state -> next
+                    if current == snapshot.state -> skip
                     if current == written {
                         if env_transition_apply_state(self.root, snapshot.path, snapshot.state) == {
                             .Err(rollback) -> {
@@ -159,7 +159,7 @@ TransitionPlan: struct {
                             }
                             .Ok(_) -> {}
                         }
-                        next
+                        skip
                     }
                     failures.push("{change.relative} changed during rollback; its newer bytes were preserved")
                 }
@@ -280,7 +280,7 @@ env_transition_fold_plan: fn(root: String, path: String) -[FS, Env]> TransitionP
     loop entry in entries {
         journal_path: files.join(journal_dir, entry.name)
         info: files.stat(journal_path) ?? return Err(env_transition_error("couldn't read transition journal: {err}"))
-        if info.is_symlink || !info.is_file -> next
+        if info.is_symlink || !info.is_file -> skip
         journal: env_transition_read_journal(journal_path)
         ^records_relative: false
         loop change in journal.changes {

@@ -552,7 +552,7 @@ ir_lint_static_rows: fn(m: IRModule, data_texts: ^[Int], name_decimals: ^[Int]) 
         code: if f.a.len() < f.op.len() -> f.a.len() else -> f.op.len()
         loop at in 0..<code {
             row: f.a[at]
-            if row < 0 -> next
+            if row < 0 -> skip
             if f.op[at] == .ConstText && row < data_texts.len() && data_texts[row] == IR_LINT_ROW_UNCHECKED {
                 state: if {
                     m.data_relocs.get(row) != None -> IR_LINT_ROW_OBJECT
@@ -577,7 +577,7 @@ ir_lint_utf8: fn(bytes: [U8]) -> Bool Never! {
         lead: Int{bytes[at]}
         if lead < 128 {
             at += 1
-            next
+            skip
         }
         width: if {
             lead >= 194 && lead <= 223 -> 2
@@ -642,7 +642,7 @@ ir_lint_modes: fn() -> [Int] Never! {
         c: ir_lint_slot_mode(row.c)
         if (row.dst != .Unused && dst < 1) || a < 0 || b < 0 || c < 0 {
             modes.push(-1)
-            next
+            skip
         }
         typed: if row.typing == .Control || row.typing == .Empty -> 0 else -> IR_LINT_TYPED
         modes.push(dst + (a << 2) + (b << 4) + (c << 6) + (row.dst_kinds << 8) + (row.a_kinds << 18) + typed)
@@ -920,7 +920,7 @@ ir_lint_instructions: fn(m: IRModule, context: IRLintContext, f: IRFunction, pas
             if typing == .Control -> ir_lint_control(f, at, pass, ^open, ^elses, ^out) else if sound {
                 ir_lint_typing(m, context, f, at, typing, pass, ^out)
             }
-            next
+            skip
         }
         dst: f.dst[at]
         a: f.a[at]
@@ -931,7 +931,7 @@ ir_lint_instructions: fn(m: IRModule, context: IRLintContext, f: IRFunction, pas
         // Slot: 0 <= value < slots; SlotOrNone: -1 <= value < slots.
         if (dst_mode != 0 && (dst < 1 - dst_mode || dst >= slots)) || (a_mode != 0 && (a < 1 - a_mode || a >= slots)) || (b_mode != 0 && (f.b[at] < 1 - b_mode || f.b[at] >= slots)) || (c_mode != 0 && (f.c[at] < 1 - c_mode || f.c[at] >= slots)) {
             ir_lint_role_rows(context, f, at, IR_LINT_OPS[code], pass, ^out)
-            next
+            skip
         }
         ^sound: true
         if dst >= 0 && dst_mode != 0 && (mode >> 8) & context.kind_bits[f.slot_type[dst]] == 0 {
@@ -1295,7 +1295,7 @@ ir_lint_call: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, pa
     } else {
         loop index in 0..<count {
             param: context.params[first + index]
-            if param < 0 || param >= m.types.len() -> next
+            if param < 0 || param >= m.types.len() -> skip
             row: f.slot_type[f.args[start + index]]
             if param != row && !ir_lint_same(m, param, row) {
                 out.push(ir_lint_at(f, at, pass, IR_LINT_CALL_ARG, "argument {index} s{f.args[start + index]} of {ir_lint_row_text(m, row)} for parameter {ir_lint_row_text(m, param)} of function {callee} {context.function_names[callee]}"))
@@ -1737,19 +1737,19 @@ ir_lint_route_gaps: fn(exports: [String]) -> [IRLintFinding] Never! {
     loop row in BUILTIN_STATIC_ROWS {
         if row.lowering == .PreludeStatic(rooted, path, _) {
             if rooted && path == "JetAtomic" && (row.method == "new" || row.method == "try_new") {
-                next
+                skip
             }
             symbol: if rooted && path == "JetAuthority" -> "jet_authority_{row.method}" else -> "{path}.{row.method}"
             name: ir_route_symbol(symbol)
             if ir_route_builder_lowered(name) || ir_environment_route(name) != None || ir_runtime_route(name) != None {
-                next
+                skip
             }
             out.push(IRLintFinding{function: "{row.owner}.{row.method}", key: "", pass: "core.statics", rule: IR_LINT_CORE_ROUTE, message: "{row.owner}.{row.method} names {name}, which no runtime route carries"})
         }
     }
     loop route in IR_RUNTIME_ROUTES {
         if ir_route_builder_lowered(route.symbol) || name_find(exported, route.export) != None {
-            next
+            skip
         }
         out.push(IRLintFinding{function: route.symbol.copy(), key: "", pass: "route.table", rule: IR_LINT_ROUTE_EXPORT, message: "route {route.symbol}: the runtime exports no `{route.export}`"})
     }
@@ -1760,7 +1760,7 @@ ir_lint_route_gaps: fn(exports: [String]) -> [IRLintFinding] Never! {
         loop (index, verb) in IR_LINT_HANDLE_VERBS {
             symbol: "jet_rt_handle_{verb}_{atom}"
             if !claims[index] || name_find(exported, symbol) != None || name_find(missing, symbol) != None {
-                next
+                skip
             }
             ^_: name_intern(^missing, symbol)
             out.push(IRLintFinding{function: handle.jet_name.copy(), key: "", pass: "route.table", rule: IR_LINT_ROUTE_EXPORT, message: "handle {handle.jet_name}: the runtime exports no `{symbol}`"})

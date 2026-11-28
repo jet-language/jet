@@ -304,7 +304,7 @@ snake_case: fn(part: String) -> String Never! {
         byte: Int{raw[at]}
         if byte < 65 || byte > 90 {
             out.push(raw[at])
-            next
+            skip
         }
         if at > 0 && is_lower_or_digit(Int{raw[at - 1]}) -> out.push(U8{95})
         out.push(checked(U8{byte + 32}) ?? U8{0})
@@ -436,15 +436,15 @@ lex_range: fn(source: [U8], start: Int, end: Int) -> [Token] Never! {
         c: byte_at(source, i, end)
         if is_space(c) {
             i += 1
-            next
+            skip
         }
         if c == SLASH && byte_at(source, i + 1, end) == SLASH {
             loop i < end && byte_at(source, i, end) != NEWLINE -> i += 1
-            next
+            skip
         }
         if c == SLASH && byte_at(source, i + 1, end) == STAR {
             i = block_comment_end(source, i + 2, end)
-            next
+            skip
         }
         if c == QUOTE || c == APOSTROPHE {
             i += 1
@@ -464,7 +464,7 @@ lex_range: fn(source: [U8], start: Int, end: Int) -> [Token] Never! {
                 }
             }
             i += 1
-            next
+            skip
         }
         width: token_width(source, i, end, c)
         tokens.push(Token{value: span(source, i, i + width), offset: i})
@@ -496,7 +496,7 @@ line_of: fn(lines: [Int], offset: Int) -> Int Never! {
         middle: (low + high) /% 2
         if lines[middle] < offset {
             low = middle + 1
-            next
+            skip
         }
         high = middle
     }
@@ -574,12 +574,12 @@ signature_text: fn(raw: [U8]) -> String Never! {
         b: Int{raw[at]}
         if b == SLASH && byte_at(raw, at + 1, raw.len()) == SLASH {
             loop at < raw.len() && (Int{raw[at]}) != NEWLINE -> at += 1
-            next
+            skip
         }
         if is_space(b) {
             pending = true
             at += 1
-            next
+            skip
         }
         if pending -> collapsed.push(U8{32})
         pending = false
@@ -592,7 +592,7 @@ signature_text: fn(raw: [U8]) -> String Never! {
         b: Int{collapsed[index]}
         if b == SPACE && index > 0 {
             before: Int{collapsed[index - 1]}
-            if before == OPEN_PAREN || before == LESS -> next
+            if before == OPEN_PAREN || before == LESS -> skip
         }
         opened.push(collapsed[index])
     }
@@ -791,17 +791,17 @@ public_functions_in: fn(unit: String, path: String, source_text: String) -> [Fun
         // `name: fn(…) {`: a dotted `Owner.name: fn` head, a parameter typed
         // `fn(…)` and a field or binding typed `fn(…)` (no body) are not declarations here.
         if value != "fn" || token(tokens, i - 1) != ":" || !is_identifier(token(tokens, i - 2)) || token(tokens, i - 3) == "." || parens != 0 {
-            next
+            skip
         }
         opener: token(tokens, i + 1)
-        if opener != "(" && opener != "<" -> next
-        if inside_private(scopes) -> next
+        if opener != "(" && opener != "<" -> skip
+        if inside_private(scopes) -> skip
         // A `priv` or `priv(scope)` declaration is no user-callable surface.
-        if declared_priv(tokens, i - 2) -> next
+        if declared_priv(tokens, i - 2) -> skip
         ^owner: ""
         if scopes.len() > 0 {
             scope: scopes[scopes.len() - 1]
-            if scope.kind == "" || scope.kind == "trait" -> next
+            if scope.kind == "" || scope.kind == "trait" -> skip
             owner = scope.name.copy()
         }
         name: tokens[i - 2].value
@@ -814,7 +814,7 @@ public_functions_in: fn(unit: String, path: String, source_text: String) -> [Fun
         }
         close: tokens[at - 1]
         body: body_kind(source, close.offset)
-        if body == "" -> next
+        if body == "" -> skip
         // The ratchet's signature: generics and parameters as written, comments
         // and layout removed, then the declared result type.
         parameters: signature_text(bytes_between(source, tokens[i + 1].offset, close.offset + close.value.bytes().len()))
@@ -824,7 +824,7 @@ public_functions_in: fn(unit: String, path: String, source_text: String) -> [Fun
         id: "{unit}.{qualified_name}"
         // Operator overloads (`impl Vec2.Mul` and `impl Vec2.Mul(Float)`) share one
         // callable name, and a call site cannot tell them apart: one row each.
-        if seen.has_key(id) -> next
+        if seen.has_key(id) -> skip
         seen[id.copy()] = true
         rows.push(
             Function{
@@ -874,7 +874,7 @@ lowered_builders: fn(excluded: [Function]) -> [String:Bool] Never! {
     loop row in excluded {
         split: row.id.rpartition(".")
         if !row.name.contains(".") || !split.tail.starts_with("__") || !row.signature.ends_with(" -> {split.head}") {
-            next
+            skip
         }
         found["{split.head}.{split.tail.remove_prefix("__")}"] = true
     }
@@ -889,18 +889,18 @@ lowered_builders: fn(excluded: [Function]) -> [String:Bool] Never! {
 with_family_sizes: fn(table: Table, prelude: String) -> Table Never! {
     ^families: [String:[String]]{}
     loop line in prelude.split("\n") {
-        if line.starts_with(" ") || !line.ends_with(">") -> next
+        if line.starts_with(" ") || !line.ends_with(">") -> skip
         name: line.partition(": ").head
         written: line.partition(": ").tail
         family: written.partition("<").head
         if name == line || family == written || !is_identifier(name) || !is_identifier(family) {
-            next
+            skip
         }
         ^numbers: true
         loop part in written.partition("<").tail.partition(">").head.split(", ") {
             if (Int.parse(part) ?? -1) < 0 -> numbers = false
         }
-        if !numbers -> next
+        if !numbers -> skip
         ^sizes: families.get(family) ?? [String]{}
         sizes.push(name.copy())
         families[family.copy()] = sizes
@@ -909,7 +909,7 @@ with_family_sizes: fn(table: Table, prelude: String) -> Table Never! {
     loop index in 0..<table.ids.len() {
         name: table.names[index]
         family: first_part(name)
-        if family == name || !families.has_key(family) -> next
+        if family == name || !families.has_key(family) -> skip
         method: name.partition(".").tail
         loop size in families[family] {
             owner: "{table.units[index]}.{size}"
@@ -932,7 +932,7 @@ with_scalar_owners: fn(table: Table) -> Table Never! {
     ^owners: [String:[String]]{}
     loop (owner, _) in table.types {
         scalar: owner.rpartition(".").tail
-        if !BUILTIN_SCALARS.contains(scalar) -> next
+        if !BUILTIN_SCALARS.contains(scalar) -> skip
         ^known: owners.get(scalar) ?? [String]{}
         known.push(owner.copy())
         owners[scalar.copy()] = known
@@ -941,7 +941,7 @@ with_scalar_owners: fn(table: Table) -> Table Never! {
     loop (id, index) in table.by_id {
         split: id.rpartition(".")
         known: owners.get(split.head.rpartition(".").tail) ?? [String]{}
-        if !known.contains(split.head) -> next
+        if !known.contains(split.head) -> skip
         loop owner in known {
             if !out.by_id.has_key("{owner}.{split.tail}") {
                 out.by_id["{owner}.{split.tail}"] = index
@@ -1050,7 +1050,7 @@ restore: fn(aliases: ^[String:String], receivers: ^[String:String], undo: ^[Undo
         entry: undo.pop() ?? break
         if entry.binding == .Receiver {
             receivers[entry.key.copy()] = entry.previous.copy()
-            next
+            skip
         }
         aliases[entry.key.copy()] = entry.previous.copy()
     }
@@ -1113,10 +1113,10 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
     ^results: [String:[String]]{}
     loop at in 0..<tokens.len() {
         if !is_identifier(tokens[at].value) || token(tokens, at + 1) != ":" || token(tokens, at + 2) != "fn" {
-            next
+            skip
         }
         open: after_generics(tokens, at + 3)
-        if token(tokens, open) != "(" -> next
+        if token(tokens, open) != "(" -> skip
         ^close: open + 1
         ^depth: 1
         loop close < tokens.len() && depth > 0 {
@@ -1133,16 +1133,16 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             "{{" -> {
                 marks.push(undo.len())
                 i += 1
-                next
+                skip
             }
             "}}" -> {
                 if marks.len() > 0 -> restore(^aliases, ^receivers, ^undo, marks.pop() ?? 0)
                 i += 1
-                next
+                skip
             }
             "use" -> {
                 i = read_use(tokens, i + 1, ^aliases, ^undo)
-                next
+                skip
             }
             else -> {}
         }
@@ -1153,7 +1153,7 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             row: if shown != "" && token(tokens, i - 2) != "." -> table.by_id.get("{shown}.display") ?? -1 else -> -1
             if row >= 0 -> calls.push(Call{index: row, offset: tokens[i - 1].offset})
             i += 1
-            next
+            skip
         }
         // Explicit parameter/local types and constructor/function initializers make
         // receiver calls attributable without guessing by the method's spelling.
@@ -1199,12 +1199,12 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
         previous: token(tokens, i - 1)
         if previous == "." || previous == "fn" {
             i += 1
-            next
+            skip
         }
         candidate: chain(tokens, i)
         if !candidate.found {
             i += 1
-            next
+            skip
         }
         // A typed literal (`Type{…}`) is a value of that type: a method called
         // on it is that type's.
@@ -1221,12 +1221,12 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             return_closes.push(close - 1)
             return_types.push(kind.copy())
             i = candidate.end
-            next
+            skip
         }
         at: after_generics(tokens, candidate.end)
         if token(tokens, at) != "(" {
             i += 1
-            next
+            skip
         }
         parts: candidate.parts
         receiver: receivers.get(parts[0]) ?? ""
@@ -1249,7 +1249,7 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             if slot >= 0 {
                 return_types[slot] = returned.copy()
                 i = candidate.end
-                next
+                skip
             }
             return_at[close - 1] = return_closes.len()
             return_closes.push(close - 1)
@@ -1263,7 +1263,7 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
         if token(tokens, close + 1) == INTERPOLATION_END {
             shown: table.by_id.get("{return_types[slot]}.display") ?? -1
             if shown >= 0 -> calls.push(Call{index: shown, offset: tokens[close].offset})
-            next
+            skip
         }
         // Each method chained on the result (`args.spec().flag(…).repeat(…)`)
         // is a method of the type the call before it returns; a builder a
@@ -1297,7 +1297,7 @@ fenced_programs: fn(block: String, programs: ^[String]) {
     loop at < raw.len() {
         if !starts_at(raw, at, raw.len(), "```") {
             at += 1
-            next
+            skip
         }
         ^body: at + 3
         if starts_at(raw, body, raw.len(), "jet") -> body += 3
@@ -1306,7 +1306,7 @@ fenced_programs: fn(block: String, programs: ^[String]) {
         }
         if byte_at(raw, body, raw.len()) != NEWLINE {
             at += 1
-            next
+            skip
         }
         close: find_at(raw, body + 1, raw.len(), "```")
         if close < 0 -> break
@@ -1327,7 +1327,7 @@ strip_stars: fn(raw: [U8]) -> String Never! {
                 after += 1
                 if byte_at(raw, after, raw.len()) == SPACE -> after += 1
                 at = after
-                next
+                skip
             }
         }
         out.push(raw[at])
@@ -1356,7 +1356,7 @@ doctest_programs: fn(source: String) -> [String] Never! {
             block = "{block}{content}\n"
             open = true
             gap = false
-            next
+            skip
         }
         if line.trim() != "" -> gap = true
     }
@@ -1385,7 +1385,7 @@ quoted_end: fn(raw: [U8], start: Int, quote: Int) -> Int Never! {
             escaped: byte_at(raw, at + 1, raw.len())
             if escaped < 0 || escaped == NEWLINE || escaped == CARRIAGE_RETURN -> return -1
             at += 2
-            next
+            skip
         }
         at += 1
     }
@@ -1404,13 +1404,13 @@ embedded_programs: fn(source: String) -> [String] Never! {
         b: Int{raw[at]}
         if b == SLASH && byte_at(raw, at + 1, raw.len()) == SLASH {
             loop at < raw.len() && (Int{raw[at]}) != NEWLINE -> at += 1
-            next
+            skip
         }
         if b == SLASH && byte_at(raw, at + 1, raw.len()) == STAR {
             close: find_at(raw, at + 2, raw.len(), "*/")
             if close >= 0 {
                 at = close + 2
-                next
+                skip
             }
         }
         if b == LOWER_R {
@@ -1423,7 +1423,7 @@ embedded_programs: fn(source: String) -> [String] Never! {
                 if close >= 0 {
                     candidate(span(raw, body, close), ^programs)
                     at = close + closer.bytes().len()
-                    next
+                    skip
                 }
             }
         }
@@ -1434,7 +1434,7 @@ embedded_programs: fn(source: String) -> [String] Never! {
                 parsed: json.parse(literal) ?? Dyn.Null
                 if parsed == .Text(decoded) -> candidate(decoded, ^programs)
                 at = end
-                next
+                skip
             }
         }
         if b == BACKTICK {
@@ -1442,7 +1442,7 @@ embedded_programs: fn(source: String) -> [String] Never! {
             if end >= 0 {
                 candidate(span(raw, at + 1, end - 1), ^programs)
                 at = end
-                next
+                skip
             }
         }
         at += 1
@@ -1461,15 +1461,15 @@ files_under: fn(root: String, path: String, found: ^[String]) -[FS]> CoverageErr
     ^names: [String]{}
     ^directories: [String:Bool]{}
     loop entry in listed {
-        if entry.name.starts_with(".") || SKIPPED_NAMES.contains(entry.name) -> next
+        if entry.name.starts_with(".") || SKIPPED_NAMES.contains(entry.name) -> skip
         names.push(entry.name.copy())
         directories[entry.name.copy()] = entry.is_dir
     }
     names.sort_by(fn(left: String, right: String) { text.collate(left, right) })
     loop name in names {
         child: "{path}/{name}"
-        meta: files.stat("{root}/{child}") ?? next
-        if meta.is_symlink -> next
+        meta: files.stat("{root}/{child}") ?? skip
+        if meta.is_symlink -> skip
         if {
             meta.is_dir || (directories.get(name) ?? false) -> {
                 files_under(root, child, ^found) ?? return Err(err)
@@ -1498,7 +1498,7 @@ part_paths: fn(root: String) -[FS]> [String:Bool] CoverageError! {
     source: read_source(root, PARTS) ?? return Err(err)
     ^paths: [String:Bool]{}
     loop line in source.split("\n") {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         ^columns: [String]{}
         loop column in line.split("\t") -> columns.push(column.copy())
         if columns.len() < 3 || columns[2] == "" {
@@ -1514,7 +1514,7 @@ record: fn(functions: ^[Function], seen: ^[String:Bool], table: Table, program: 
     loop call in call_sites(program, table, initial) {
         evidence: "{file}:{line_of(lines, call.offset)}"
         key: "{kind}\t{call.index}\t{evidence}"
-        if seen.has_key(key) -> next
+        if seen.has_key(key) -> skip
         seen[key.copy()] = true
         if kind == {
             DOCTESTS -> functions[call.index].doctests.push(evidence.copy())
@@ -1530,7 +1530,7 @@ routed: fn(root: String, functions: ^[Function], table: Table) -[FS]> CoverageEr
     if !files.exists("{root}/{ROUTES}") -> return Ok()
     source: read_source(root, ROUTES) ?? return Err(err)
     loop line in source.split("\n") {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         ^columns: [String]{}
         loop column in line.split("\t") -> columns.push(column.copy())
         if columns.len() != 3 || columns[1] == "" {
@@ -1557,13 +1557,13 @@ bare_spellings: fn(root: String) -[FS]> [Alias] Never! {
     loop line in source.split("\n") {
         if line.starts_with("CORE_BARE_SOURCE_MODULES:") {
             inside = true
-            next
+            skip
         }
-        if !inside -> next
+        if !inside -> skip
         if line.starts_with("}}") -> break
         ^pieces: [String]{}
         loop piece in line.split("\"") -> pieces.push(piece.copy())
-        if pieces.len() < 5 || !pieces[0].contains("name:") -> next
+        if pieces.len() < 5 || !pieces[0].contains("name:") -> skip
         declared: if pieces.len() >= 7 && pieces[4].contains("declared:") -> pieces[5] else -> pieces[1]
         found.push(Alias{name: pieces[1].copy(), target: "{pieces[3]}.{declared}"})
     }
@@ -1576,7 +1576,7 @@ source_modules: fn(root: String) -[FS]> [String:String] Never! {
     ^found: [String:String]{}
     source: files.read("{root}/{CORE_ROWS}") ?? return found
     loop line in source.split("\n") {
-        if !line.starts_with("source_module ") -> next
+        if !line.starts_with("source_module ") -> skip
         ^words: [String]{}
         loop word in line.split(" ") -> words.push(word.copy())
         if words.len() >= 4 && words[2] == "path" -> found[words[3].copy()] = words[1].copy()
@@ -1604,7 +1604,7 @@ census: fn(root: String) -[FS]> Report CoverageError! {
     ^functions: [Function]{}
     ^excluded: [Function]{}
     loop path in listed {
-        if !path.ends_with(".jet") -> next
+        if !path.ends_with(".jet") -> skip
         source: read_source(root, path) ?? return Err(err)
         part: parts.has_key(path)
         unit: named.get(path) ?? module_name(path)
@@ -1633,7 +1633,7 @@ census: fn(root: String) -[FS]> Report CoverageError! {
     ^seen: [String:Bool]{}
     loop index in 0..<paths.len() {
         programs: doctest_programs(sources[index])
-        if programs.len() == 0 -> next
+        if programs.len() == 0 -> skip
         initial: with_bare(initial_aliases(table, path_units[index]), bare)
         loop at in 0..<programs.len() {
             record(^functions, ^seen, table, programs[at], "{paths[index]}#doctest-{at + 1}", DOCTESTS, initial)
@@ -1650,18 +1650,18 @@ census: fn(root: String) -[FS]> Report CoverageError! {
             if suffix == ".case" {
                 case_source: read_source(root, path) ?? return Err(err)
                 loop template in case_templates(path, case_source) {
-                    if written.has_key(template) || !files.exists("{root}/{template}") -> next
+                    if written.has_key(template) || !files.exists("{root}/{template}") -> skip
                     written[template.copy()] = true
                     program: read_source(root, template) ?? return Err(err)
                     record(^functions, ^seen, table, program, template, kind, plain)
                 }
-                next
+                skip
             }
-            if suffix != ".jet" && !HOST_EXTENSIONS.contains(suffix) -> next
+            if suffix != ".jet" && !HOST_EXTENSIONS.contains(suffix) -> skip
             source: read_source(root, path) ?? return Err(err)
             if suffix == ".jet" {
                 record(^functions, ^seen, table, source, path, kind, plain)
-                next
+                skip
             }
             programs: embedded_programs(source)
             loop at in 0..<programs.len() {
@@ -1673,7 +1673,7 @@ census: fn(root: String) -[FS]> Report CoverageError! {
     ^units: [String]{}
     ^known: [String:Bool]{}
     loop row in functions {
-        if known.has_key(row.unit) -> next
+        if known.has_key(row.unit) -> skip
         known[row.unit.copy()] = true
         units.push(row.unit.copy())
     }
@@ -1711,7 +1711,7 @@ case_templates: fn(path: String, source: String) -> [String] Never! {
         if line.starts_with("fixture: ") {
             fixtures.push(line.remove_prefix("fixture: ").trim().copy())
         }
-        if !line.starts_with("write: ") -> next
+        if !line.starts_with("write: ") -> skip
         words: line.remove_prefix("write: ").trim().split(" ").to_list()
         if words.len() == 2 && words[0].ends_with(".jet") && words[1].ends_with(".template") {
             sources.push(words[1].copy())
@@ -1815,7 +1815,7 @@ ratchet_decision: fn(rows: [Untested], previous: Previous) -> Decision Never! {
     ^position: [String:Int]{}
     loop entry in previous.entries {
         own: "{entry.unit}\t{entry_key(entry.name, entry.signature)}"
-        if position.has_key(own) -> next
+        if position.has_key(own) -> skip
         position[own.copy()] = owns.len()
         owns.push(own.copy())
         keys.push(entry_key(entry.name, entry.signature))

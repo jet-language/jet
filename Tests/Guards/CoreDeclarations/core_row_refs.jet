@@ -126,13 +126,13 @@ crr_declared_names: fn(text: String) -> [String] Never! {
             line = line.slice(at + 1, line.len())
         }
         if line.starts_with("priv(") {
-            parts: line.split_once(") ") ?? next
+            parts: line.split_once(") ") ?? skip
             line = parts.after.copy()
         } else if line.starts_with("priv ") { line = line.slice("priv ".len(), line.len()) }
         bytes: line.bytes()
         ^end: 0
         loop end < bytes.len() && crr_name_byte(bytes[end]) -> end += 1
-        if end == 0 || end >= bytes.len() || (bytes[end] != 58 && bytes[end] != 60) -> next
+        if end == 0 || end >= bytes.len() || (bytes[end] != 58 && bytes[end] != 60) -> skip
         names.push(line.slice(0, end))
     }
     names
@@ -253,7 +253,7 @@ crr_aliases: fn(table: CRRTable, tables: TokenTables, tokens: [Token], declared:
     loop at < tokens.len() {
         if tokens[at].kind != TOKEN_KW_USE {
             at += 1
-            next
+            skip
         }
         start: at
         at += 1
@@ -282,7 +282,7 @@ crr_aliases: fn(table: CRRTable, tables: TokenTables, tokens: [Token], declared:
                 target: segments.join(".")
                 if table.modules.get(target) != None -> aliases[alias] = target
                 at = cursor
-                next
+                skip
             }
             at += 1
         }
@@ -328,10 +328,10 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] Never
                     cursor += 1
                 }
             }
-            next
+            skip
         }
         if kind != TOKEN_IDENT || declared[at] || at + 1 >= tokens.len() || (at > 0 && tokens[at - 1].kind == TOKEN_DOT) {
-            next
+            skip
         }
         after: tokens[at + 1].kind
         opened: at > 1 && tokens[at - 1].kind == TOKEN_LPAREN && after == TOKEN_RPAREN
@@ -344,17 +344,17 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] Never
     }
     loop at in 0..<tokens.len() {
         if marked[at] || tokens[at].kind != TOKEN_IDENT || (at > 0 && tokens[at - 1].kind == TOKEN_DOT) {
-            next
+            skip
         }
         head: token_decoded(tables, tokens[at])
         ^base: [String]{}
         if CRR_ROOTS.contains(head) {
-            if bound.get(head) != None -> next
+            if bound.get(head) != None -> skip
             base.push(head.copy())
         } else if aliases.get(head) == Val(target) {
-            if bound.get(head) != None -> next
+            if bound.get(head) != None -> skip
             loop segment in target.split(".") -> base.push(segment.copy())
-        } else { next }
+        } else { skip }
         ^rest: [String]{}
         ^cursor: at + 1
         loop cursor + 1 < tokens.len() && tokens[cursor].kind == TOKEN_DOT && tokens[cursor + 1].kind == TOKEN_IDENT {
@@ -383,9 +383,9 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] Never
                 } else if kind != TOKEN_IDENT && kind != TOKEN_DOT { item = [String]{} }
                 inner += 1
             }
-            next
+            skip
         }
-        if rest.len() == 0 && !CRR_ROOTS.contains(head) -> next
+        if rest.len() == 0 && !CRR_ROOTS.contains(head) -> skip
         ^segments: base.copy()
         loop segment in rest -> segments.push(segment.copy())
         if crr_resolve(table, path, text, tokens[at].span.start, segments, spelled) == Val(finding) {
@@ -427,12 +427,12 @@ crr_tracked_sources: fn() -> [String] {
     ^findings: [String]{}
     loop path in paths {
         text: crr_files.read(path) ?? panic("{path} did not read")
-        if !text.contains("core") && !text.contains("jet_builtins") -> next
+        if !text.contains("core") && !text.contains("jet_builtins") -> skip
         loop miss in crr_findings(table, path, text) {
             key: crr_miss_key(miss)
             if path.starts_with("Tests/") && CRR_TEST_REFUSED.contains(key) {
                 refused[key] = true
-                next
+                skip
             }
             ^fixture: false
             loop prefix in CRR_REFUSED_FIXTURES {

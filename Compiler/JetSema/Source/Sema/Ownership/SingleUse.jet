@@ -176,7 +176,7 @@ sema_single_use_duty_fields: fn(ty: Type, check: SemaBodyCheck) -> [String] {
             if nominal.kind != SemaRegistrationNominalKind.Struct -> return fields
             bindings: sema_copy_generic_bindings(nominal, ty).bindings
             loop field in nominal.fields {
-                if field.computed -> next
+                if field.computed -> skip
                 ^seen: [String]{}
                 if sema_copy_holds_declared(sema_inference_substitute_type_bindings(sema_type_resolve_member_type(graph, nominal, field.ty), bindings), graph, caller, ^seen, MarkerHook.SingleUse) {
                     fields.push(field.symbol.name)
@@ -262,7 +262,7 @@ sema_single_use_moved_in: fn(moved: [SemaOwnershipMovedPlace], fact: SemaOwnersh
 // Whether `field` of the binding `id` was moved out whole.
 sema_single_use_field_moved: fn(moved: [SemaOwnershipMovedPlace], id: SymbolID, field: String) -> Bool Never! {
     loop entry in moved {
-        if entry.place.root_id != id || entry.place.typed_projections.len() != 1 -> next
+        if entry.place.root_id != id || entry.place.typed_projections.len() != 1 -> skip
         if entry.place.typed_projections[0] == .Field(name, _) && name == field -> return true
     }
     false
@@ -281,7 +281,7 @@ sema_single_use_check_scope_end: fn(state: SemaOwnershipState, diagnostics: ^[Di
 
 // E0140 at an exit edge: a `return` (a statement or a `?? return` route)
 // hands control back from the function (or lambda) whose own frame is at
-// scope depth `frame_depth`, and a `break` or `next` leaves every scope of its
+// scope depth `frame_depth`, and a `break` or `skip` leaves every scope of its
 // loop's body (sema_single_use_check_loop_exit). Each binding at that depth or
 // deeper that still owes its job leaves with it undone; an enclosing
 // function's bindings, seen from a lambda, are not this exit's. A reported
@@ -289,16 +289,16 @@ sema_single_use_check_scope_end: fn(state: SemaOwnershipState, diagnostics: ^[Di
 sema_single_use_check_exit: fn(state: ^SemaOwnershipState, frame_depth: Int, exit: String, span: Span, diagnostics: ^[Diagnostic]) {
     loop row in sema_ownership_single_use_rows(state) {
         if !state.declarations[row].active || state.declarations[row].scope_depth < frame_depth {
-            next
+            skip
         }
-        if sema_single_use_moved(state, state.declarations[row]) -> next
+        if sema_single_use_moved(state, state.declarations[row]) -> skip
         diagnostics.push(sema_single_use_diag_exit(state.declarations[row].name, state.declarations[row].duty_methods, exit, span))
         sema_ownership_note_undo(^state, row)
         state.declarations[row].single_use = false
     }
 }
 
-// E0140 at a `break` or `next` (`exit`, at `span`) to the loop frame
+// E0140 at a `break` or `skip` (`exit`, at `span`) to the loop frame
 // `frame_index`: it leaves the bindings of that loop's body, the scopes
 // deeper than the loop's entry.
 sema_single_use_check_loop_exit: fn(check: ^SemaBodyCheck, frame_index: Int, exit: String, span: Span) {
@@ -420,8 +420,8 @@ sema_single_use_path_moves: fn(before: SemaOwnershipState, path: SemaOwnershipPa
 sema_single_use_check_paths: fn(check: ^SemaBodyCheck, paths: [[Bool]]) {
     loop (index, row) in sema_ownership_single_use_rows(check.state) {
         fact: check.state.declarations[row]
-        if !fact.active || fact.scope_depth != check.state.scope_depth -> next
-        if sema_single_use_moved(check.state, fact) -> next
+        if !fact.active || fact.scope_depth != check.state.scope_depth -> skip
+        if sema_single_use_moved(check.state, fact) -> skip
         ^consumed: false
         ^kept: false
         loop moves in paths {
@@ -473,7 +473,7 @@ sema_single_use_diag_discarded: fn(methods: [String], how: String, span: Span) -
     sema_error("E0140", span, "this value still owes {sema_single_use_job(methods)}", "this value's type is `#SingleUse`, so it carries a job that has to be done — {how} skips that job before it's done", "bind it to a name, then consume it exactly once — or write `#Unsafe(\"reason\") {{ consume(...) }}` to discard it deliberately")
 }
 
-// A `return` hands control back from the function; a `break` or `next`
+// A `return` hands control back from the function; a `break` or `skip`
 // leaves the loop body the value was bound in.
 sema_single_use_diag_exit: fn(name: String, methods: [String], exit: String, span: Span) -> Diagnostic {
     if exit == "return" {

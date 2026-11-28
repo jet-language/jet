@@ -420,12 +420,12 @@ is_generated_head: fn(text: String) -> Bool Never! {
 case_fixtures: fn(path: String, text: String) -> [String] Never! {
     ^found: [String]{}
     loop line in text.lines() {
-        if !line.starts_with("fixture:") -> next
+        if !line.starts_with("fixture:") -> skip
         value: line.remove_prefix("fixture:").trim()
-        if value == "" -> next
+        if value == "" -> skip
         if value.starts_with("{{root}}/") {
             found.push(join("", value.remove_prefix("{{root}}/")))
-            next
+            skip
         }
         found.push(join(parent(path), value))
     }
@@ -436,7 +436,7 @@ case_fixtures: fn(path: String, text: String) -> [String] Never! {
 // `jet fix`, `jet inspect codemod` or a migration (MIGRATION_RUNNER).
 rewrites_sources: fn(text: String) -> Bool Never! {
     loop line in text.lines() {
-        if !line.starts_with("step:") -> next
+        if !line.starts_with("step:") -> skip
         if line.contains("jet fmt") || line.contains("jet fix") || line.contains("jet inspect codemod") || line.contains(MIGRATION_RUNNER) {
             return true
         }
@@ -470,7 +470,7 @@ parse_diagnostic_types: fn(rows: String) -> [String] Never! {
     loop line in rows.lines() {
         if !line.starts_with(" ") && line.ends_with(": struct {{") {
             name = line.removesuffix(": struct {{")
-            next
+            skip
         }
         if name != "" && line.trim().starts_with("stage: [") && (line.contains(".Parse") || line.contains(".Lex")) {
             found.push(name.copy())
@@ -529,7 +529,7 @@ case_steps: fn(text: String) -> [CaseStep] Never! {
                 if word.ends_with(".jet") -> runs.push(clean_name(word))
             }
             steps.push(CaseStep{at: start, runs: runs, from: "", to: ""})
-            next
+            skip
         }
         parts: words(rest)
         if {
@@ -637,7 +637,7 @@ exclusions: fn(root: String) -[Exec, FS.Read, Time.Wait]> Exclusions CorpusError
             note_parse_lesson(path, ^out)
         }
         loop path in grep_roots(root, [String]{}, case_lesson_grep(types)) ?? return Err(err) {
-            if !path.ends_with(".case") -> next
+            if !path.ends_with(".case") -> skip
             text: read_tracked(root, path) ?? return Err(err)
             loop fixture in case_fixtures(path, text) -> note(^out.trees, fixture, RULE_PARSE_LESSON)
         }
@@ -650,17 +650,17 @@ exclusions: fn(root: String) -[Exec, FS.Read, Time.Wait]> Exclusions CorpusError
 pin_sites: fn(root: String, tracked: Sources, out: ^Exclusions) -[Exec, FS.Read, Time.Wait]> [PinSite] CorpusError! {
     ^sites: [PinSite]{}
     loop path in grep_roots(root, [String]{}, PIN_GREP) ?? return Err(err) {
-        if !is_pin_site(path) -> next
+        if !is_pin_site(path) -> skip
         text: if path.ends_with(".case") || path.starts_with(EVIDENCE_TREE) -> read_tracked(root, path) ?? return Err(err) else -> ""
         site: if path.ends_with(".case") -> case_site(path, text, tracked) else -> expectation_site(path, tracked)
         if path.starts_with(EVIDENCE_TREE) {
             loop spot in pin_spots(text) {
-                if spot.name == "" -> next
+                if spot.name == "" -> skip
                 loop target in pin_targets(site, spot, tracked) {
                     note(^out.exact, target, RULE_EVIDENCE)
                 }
             }
-            next
+            skip
         }
         sites.push(site)
     }
@@ -688,7 +688,7 @@ corpus: fn(root: String, prefixes: [String]) -[Exec, FS.Read, Time.Wait]> Corpus
     ^paths: [String]{}
     ^tracked: Sources{known: [String:Bool]{}, folder_at: [String:Int]{}, beneath: [[String]]{}}
     loop path in git_lines(root, argv, [Int]{0}) ?? return Err(err) {
-        if !path.ends_with(".jet") || !selected(path, prefixes) -> next
+        if !path.ends_with(".jet") || !selected(path, prefixes) -> skip
         paths.push(path.copy())
         add_source(^tracked, path)
     }
@@ -810,7 +810,7 @@ named_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
     loop at < bytes.len() {
         if !number_follows(bytes, at, marker) {
             at += 1
-            next
+            skip
         }
         ^start: at
         loop start > 0 && is_name_byte(Int{bytes[start - 1]}) -> start -= 1
@@ -821,7 +821,7 @@ named_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
             last: written(bytes, first.end + 2)
             if named -> spots.push(offset_spot(name, first, Val(last)))
             at = last.end
-            next
+            skip
         }
         column: if colon_follows(bytes, first.end) -> Val(written(bytes, first.end + 1)) else -> None
         at = if column == .Val(found) -> found.end else -> first.end
@@ -843,9 +843,9 @@ span_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
     marker: "span=".bytes()
     named: spots.len()
     loop at in 0..<bytes.len() {
-        if !number_follows(bytes, at, marker) -> next
+        if !number_follows(bytes, at, marker) -> skip
         first: written(bytes, at + marker.len())
-        if !range_follows(bytes, first.end) -> next
+        if !range_follows(bytes, first.end) -> skip
         last: written(bytes, first.end + 2)
         ^name: ""
         loop index in 0..<named {
@@ -862,7 +862,7 @@ span_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
 source_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
     marker: "<source>:".bytes()
     loop at in 0..<bytes.len() {
-        if !number_follows(bytes, at, marker) -> next
+        if !number_follows(bytes, at, marker) -> skip
         line: written(bytes, at + marker.len())
         column: if colon_follows(bytes, line.end) -> Val(written(bytes, line.end + 1)) else -> None
         if line.value > 0 -> spots.push(place_spot("", line, column))
@@ -961,9 +961,9 @@ member_number: fn(bytes: [U8], object: ByteSpan, key: [U8]) -> Written? Never! {
 member_name: fn(bytes: [U8], object: ByteSpan) -> String Never! {
     loop key in SOURCE_KEYS {
         ^value: member_value(bytes, object, key.bytes())
-        if value < 0 -> next
+        if value < 0 -> skip
         if byte_at(bytes, value) == 92 -> value += 1
-        if byte_at(bytes, value) != 34 -> next
+        if byte_at(bytes, value) != 34 -> skip
         ^end: value + 1
         loop is_name_byte(byte_at(bytes, end)) -> end += 1
         name: text_between(bytes, value + 1, end)
@@ -1004,7 +1004,7 @@ json_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
     start_key: "start".bytes()
     end_key: "end".bytes()
     loop at in 0..<bytes.len() {
-        if byte_at(bytes, at) != 34 -> next
+        if byte_at(bytes, at) != 34 -> skip
         if keyed_number(bytes, at, line_key) == .Val(line) {
             if object_around(bytes, at) == .Val(object) {
                 name: object_name(bytes, object)
@@ -1012,7 +1012,7 @@ json_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
                     spots.push(place_spot(name, line, member_number(bytes, object, column_key)))
                 }
             }
-            next
+            skip
         }
         if keyed_number(bytes, at, start_key) == .Val(start) {
             if object_around(bytes, at) == .Val(object) {
@@ -1042,9 +1042,9 @@ json_path_before: fn(bytes: [U8], at: Int) -> String Never! {
 json_path_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
     marker: ".line = ".bytes()
     loop at in 0..<bytes.len() {
-        if !number_follows(bytes, at, marker) -> next
+        if !number_follows(bytes, at, marker) -> skip
         line: written(bytes, at + marker.len())
-        if line.value == 0 -> next
+        if line.value == 0 -> skip
         path: json_path_before(bytes, at)
         ^column: Written?{None}
         if path != "" {
@@ -1067,7 +1067,7 @@ clean_name: fn(name: String) -> String Never! {
     loop part in name.split("/") {
         if part == "" || part == "." || part == ".." || part.contains("{{") || part.contains("}}") {
             kept = [String]{}
-            next
+            skip
         }
         kept.push(part.copy())
     }
@@ -1108,7 +1108,7 @@ run_sources: fn(site: PinSite, name: String, tracked: Sources) -> [String] Never
     ^found: [String]{}
     loop folder in site.run {
         slot: tracked.folder_at.get(folder) ?? -1
-        if slot < 0 -> next
+        if slot < 0 -> skip
         prefix: "{folder}/"
         loop source in tracked.beneath[slot] {
             if tail_matches(source.removeprefix(prefix), name) && !found.contains(source) {
@@ -1125,7 +1125,7 @@ narrowed: fn(site: PinSite, at: Int, found: [String]) -> [String] Never! {
     ^kept: [String]{}
     loop index in 0..<site.steps.len() {
         step: site.steps[site.steps.len() - 1 - index]
-        if step.at >= at || step.to != "" -> next
+        if step.at >= at || step.to != "" -> skip
         loop source in found {
             relative: run_relative(site, source)
             loop ran in step.runs {
@@ -1168,7 +1168,7 @@ through_copies: fn(site: PinSite, at: Int, found: [String], tracked: Sources) ->
         replacing: copy_before(site, at, run_relative(site, source))
         if replacing < 0 {
             if !out.contains(source) -> out.push(source.copy())
-            next
+            skip
         }
         loop from in copied(site, replacing, tracked) {
             if !out.contains(from) -> out.push(from)
@@ -1263,7 +1263,7 @@ ink_map: fn(before: [U8], after: [U8]) -> [Int]? Never! {
             map.push(j)
             i += 1
             j += 1
-            next
+            skip
         }
         ^skip_old: -1
         ^skip_new: -1
@@ -1271,10 +1271,10 @@ ink_map: fn(before: [U8], after: [U8]) -> [Int]? Never! {
             loop dropped in 0..<reach + 1 {
                 added: reach - dropped
                 if dropped > ALIGN_REACH || added > ALIGN_REACH || i + dropped > old.len() || j + added > new.len() {
-                    next
+                    skip
                 }
                 at_end: i + dropped == old.len() && j + added == new.len()
-                if at_end && (dropped > ALIGN_WINDOW || added > ALIGN_WINDOW) -> next
+                if at_end && (dropped > ALIGN_WINDOW || added > ALIGN_WINDOW) -> skip
                 if agrees(old, i + dropped, new, j + added) {
                     skip_old = dropped
                     skip_new = added
@@ -1305,7 +1305,7 @@ ink_before: fn(bytes: [U8], at: Position) -> Int Never! {
         if code == 10 {
             line += 1
             column = 1
-            next
+            skip
         }
         if !is_blank(code) -> count += 1
         if lead -> column += 1
@@ -1323,7 +1323,7 @@ ink_position: fn(bytes: [U8], index: Int) -> Position? Never! {
         if code == 10 {
             line += 1
             column = 1
-            next
+            skip
         }
         if !is_blank(code) {
             if count == index -> return Val(Position{line: line, column: column})
@@ -1378,7 +1378,7 @@ remap_end: fn(before: [U8], after: [U8], map: [Int], offset: Int) -> Int? Never!
 ink_offset: fn(bytes: [U8], index: Int) -> Int? Never! {
     ^count: 0
     loop (at, byte) in bytes {
-        if is_blank(Int{byte}) -> next
+        if is_blank(Int{byte}) -> skip
         if count == index -> return Val(at)
         count += 1
     }
@@ -1434,7 +1434,7 @@ digest_spans: fn(bytes: [U8]) -> [ByteSpan] Never! {
     loop at < bytes.len() {
         if !is_word_byte(byte_at(bytes, at)) {
             at += 1
-            next
+            skip
         }
         ^end: at
         ^hex: true
@@ -1460,7 +1460,7 @@ apply_edits: fn(text: String, edits: [TextEdit]) -> String Never! {
         if by_start.get(at) == .Val(index) {
             loop byte in edits[index].text.bytes() -> out.push(byte)
             at = edits[index].end
-            next
+            skip
         }
         out.push(bytes[at])
         at += 1
@@ -1515,7 +1515,7 @@ move_digests: fn(root: String, site: PinSite, bytes: [U8], before: [String:Strin
     ^digests: [String:String]{}
     ^formatted: [String]{}
     loop source in site.own {
-        if !before.has_key(source) -> next
+        if !before.has_key(source) -> skip
         _: formatted_map(root, source, before, ^after, ^maps) ?? return Err(err)
         old: crypto.sha256(before.get(source) ?? "").hex()
         digests[old] = crypto.sha256(after.get(source) ?? "").hex()
@@ -1530,7 +1530,7 @@ move_digests: fn(root: String, site: PinSite, bytes: [U8], before: [String:Strin
                 edits.push(TextEdit{start: span.start, end: span.end, text: new.copy()})
                 moved += 1
             }
-            next
+            skip
         }
         if site.path.ends_with(".case") {
             problems.push("{site.path}: digest `{digest}` stays: it is no source's digest, while {formatted.join(", ")} changed (it may hash one with more)")
@@ -1556,13 +1556,13 @@ move_pins: fn(root: String, found: Corpus, before: [String:String]) -[FS]> PinRe
             loop target in targets {
                 if before.has_key(target) -> formatted = true
             }
-            if !formatted -> next
+            if !formatted -> skip
             ^moves: [[Int]]{}
             ^problem: ""
             loop target in targets {
                 if !before.has_key(target) {
                     moves.push(spot.numbers.copy())
-                    next
+                    skip
                 }
                 if !(formatted_map(root, target, before, ^after, ^maps) ?? return Err(err)) {
                     problem = "`jet fmt` changed {target} beyond blank space and canonical spellings"
@@ -1579,11 +1579,11 @@ move_pins: fn(root: String, found: Corpus, before: [String:String]) -[FS]> PinRe
             }
             if problem != "" {
                 report.problems.push("{site.path}: pin `{pin_label(spot)}` stays: {problem}")
-                next
+                skip
             }
             ^moved: false
             loop (index, number) in moves[0] {
-                if number == spot.numbers[index] || spot.ends[index] == spot.starts[index] -> next
+                if number == spot.numbers[index] || spot.ends[index] == spot.starts[index] -> skip
                 edits.push(TextEdit{start: spot.starts[index], end: spot.ends[index], text: "{number}"})
                 moved = true
             }
@@ -1603,7 +1603,7 @@ move_pins: fn(root: String, found: Corpus, before: [String:String]) -[FS]> PinRe
 fmt_refused_source: fn(errors: String) -> String? Never! {
     loop line in errors.lines() {
         rest: line.trim_start()
-        if !rest.starts_with("--> ") -> next
+        if !rest.starts_with("--> ") -> skip
         location: rest.remove_prefix("--> ").trim()
         column: location.rpartition(":")
         row: column.head.rpartition(":")
@@ -1900,7 +1900,7 @@ frame_diff: fn(root: String, rev: String) -[Exec, FS.Read, IO, Time.Wait]> Int C
     ^beyond: 0
     ^checked: 0
     loop path in changed {
-        if path.ends_with(".jet") -> next
+        if path.ends_with(".jet") -> skip
         checked += 1
         old: git_show(root, rev, path)
         exists: files.exists("{root}/{path}")
@@ -1912,7 +1912,7 @@ frame_diff: fn(root: String, rev: String) -[Exec, FS.Read, IO, Time.Wait]> Int C
         }
     }
     loop path in added {
-        if path.ends_with(".jet") -> next
+        if path.ends_with(".jet") -> skip
         print("{path} (new)")
         checked += 1
         beyond += 1

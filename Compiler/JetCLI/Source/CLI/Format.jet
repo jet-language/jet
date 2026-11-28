@@ -71,7 +71,7 @@ jet_cli_format_run: fn(request: JetCLIFmtRequest, json: Bool) -> JetDriverVerbOu
     loop path in files {
         source: cli_files.read(path) ?? {
             results.push(JetCLIFmtFile{path: path, original: "", formatted: "", changed: false, io_error: Val("can't read `{path}`: {jet_cli_io_error_text(err)}"), diagnostics: [Diagnostic]{}, report: None})
-            next
+            skip
         }
         results.push(jet_cli_fmt_one(path, source, request, ^hooks, ^checks)?)
     }
@@ -88,7 +88,7 @@ jet_cli_format_run: fn(request: JetCLIFmtRequest, json: Bool) -> JetDriverVerbOu
     loop result in results {
         if {
             result.io_error != None || result.report != None -> failed = true
-            result.diagnostics.len() == 0 -> next
+            result.diagnostics.len() == 0 -> skip
             request.check && !request.changed && !request.paths.contains(result.path) -> {
                 skipped = "{skipped}{jet_cli_format_refusal(result, json)}"
             }
@@ -182,7 +182,7 @@ jet_cli_format_run: fn(request: JetCLIFmtRequest, json: Bool) -> JetDriverVerbOu
     }
     stderr: skipped
     loop result in results {
-        if !result.changed -> next
+        if !result.changed -> skip
         cli_files.write(result.path, result.formatted) ?? return JetDriverVerbOutput{stdout: "", stderr: "{stderr}{jet_cli_report("E2105", "couldn't write `{result.path}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", color)}", exit_code: JET_DRIVER_EXIT_USAGE}
     }
     // Write mode emits no success status, including --json. A refused
@@ -196,9 +196,9 @@ jet_cli_format_run: fn(request: JetCLIFmtRequest, json: Bool) -> JetDriverVerbOu
 jet_cli_fmt_changed_lines: fn(path: String, diff: String) -> String Never! {
     ^out: ""
     loop line in diff.split("\n") {
-        if !line.starts_with("@@ -") -> next
+        if !line.starts_with("@@ -") -> skip
         parts: line.slice(4..<line.len()).before(" ").split(",").to_list()
-        if parts.len() != 2 -> next
+        if parts.len() != 2 -> skip
         first: Int.parse(parts[0]) ?? 0
         count: Int.parse(parts[1]) ?? 0
         span: if count <= 1 -> "{first}" else -> "{first}-{first + count - 1}"

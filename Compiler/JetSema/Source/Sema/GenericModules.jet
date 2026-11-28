@@ -177,9 +177,9 @@ sema_genmod_check_module: fn(graph: SemaRegistrationGraph, module_row: SemaRegis
     ^denied: name_table_sized(2)
     loop import_index in 0..<module_row.imports.len() {
         if module_row.imports[import_index].declaration.kind == .Unqualified(_, _, imported, _, _) {
-            target_index: sema_registration_module_index(graph, module_row.imports[import_index].target_module_identity) ?? next
+            target_index: sema_registration_module_index(graph, module_row.imports[import_index].target_module_identity) ?? skip
             loop entry in imported {
-                source: sema_genmod_find_template(templates_by_module[target_index], entry.original) ?? next
+                source: sema_genmod_find_template(templates_by_module[target_index], entry.original) ?? skip
                 ^bound_local: String?{None}
                 loop binding in module_row.imports[import_index].bindings {
                     if binding.original == entry.original -> bound_local = Val(binding.local)
@@ -285,7 +285,7 @@ sema_genmod_const_values: fn(items: [Item], inherited: SemaInlineTypes, enums: S
     ^values: inherited
     loop item in items {
         if item == .Const(definition) {
-            value_type: sema_genmod_value_type(definition.value, values, enums) ?? next
+            value_type: sema_genmod_value_type(definition.value, values, enums) ?? skip
             sema_inline_type_put(^values, definition.name, value_type)
         }
     }
@@ -580,24 +580,24 @@ sema_genmod_by_depth: fn(aliases: [ModuleAliasDef]) -> [ModuleAliasDef] {
 sema_genmod_check_aliases: fn(graph: SemaRegistrationGraph, aliases: [ModuleAliasDef], templates: [SemaGenericModuleTemplate], values: SemaInlineTypes, enums: SemaGenericModuleEnums, denied: NameTable, file_scope: Bool, check: ^SemaGenericModuleCheck) {
     ^invalid: name_table_sized(2)
     loop alias in sema_genmod_by_depth(aliases) {
-        if sema_genmod_chain_contains(alias, aliases, invalid) -> next
+        if sema_genmod_chain_contains(alias, aliases, invalid) -> skip
         resolved: sema_genmod_resolve_local(alias, aliases, ^check) ?? {
             ^_: name_intern(^invalid, alias.name)
-            next
+            skip
         }
         if name_find(denied, resolved.target) != None {
             ^_: name_intern(^invalid, alias.name)
-            next
+            skip
         }
-        if file_scope && sema_genmod_find_alias(aliases, alias.target) != None -> next
+        if file_scope && sema_genmod_find_alias(aliases, alias.target) != None -> skip
         template: sema_genmod_find_template(templates, resolved.target) ?? {
             sema_genmod_push(^check, sema_error("E0850", resolved.target_span, "generic module `{resolved.target}` not found in this scope", "check the module template name and make sure it is defined in the same file", "example: `{alias.name}: MyTemplate<String>`"))
             ^_: name_intern(^invalid, alias.name)
-            next
+            skip
         }
         args: sema_genmod_resolve_args(graph, resolved, template, values, enums, ^check) ?? {
             ^_: name_intern(^invalid, alias.name)
-            next
+            skip
         }
         if !sema_genmod_instantiate(graph, resolved, template, args, enums, ^check) {
             ^_: name_intern(^invalid, alias.name)
@@ -701,9 +701,9 @@ sema_genmod_instantiate: fn(graph: SemaRegistrationGraph, alias: ModuleAliasDef,
         }
     }
     loop nested_alias in sema_genmod_by_depth(nested_aliases) {
-        resolved: sema_genmod_resolve_local(nested_alias, nested_aliases, ^check) ?? next
-        nested_template: sema_genmod_find_template(nested_templates, resolved.target) ?? next
-        nested_args: sema_genmod_resolve_args(graph, resolved, nested_template, values, nested_enums, ^check) ?? next
+        resolved: sema_genmod_resolve_local(nested_alias, nested_aliases, ^check) ?? skip
+        nested_template: sema_genmod_find_template(nested_templates, resolved.target) ?? skip
+        nested_args: sema_genmod_resolve_args(graph, resolved, nested_template, values, nested_enums, ^check) ?? skip
         ^_: sema_genmod_instantiate(graph, resolved, nested_template, nested_args, nested_enums, ^check)
     }
     true
@@ -836,7 +836,7 @@ sema_genmod_visit: fn(node_index: Int, nodes: [SemaGenericModuleNode], state_key
     name_column_set(^state_keys, ^state, nodes[node_index].name, 1)
     stack.push(node_index)
     loop edge in nodes[node_index].edges {
-        target_index: sema_genmod_node_index(nodes, edge.target) ?? next
+        target_index: sema_genmod_node_index(nodes, edge.target) ?? skip
         visited: name_column_get(state_keys, state, edge.target) ?? 0
         if visited == 0 {
             sema_genmod_visit(target_index, nodes, ^state_keys, ^state, ^stack, ^reported, ^check)
@@ -950,7 +950,7 @@ sema_generic_modules_imported: fn(inputs: [SemaRegistrationModuleInput], edges: 
     loop edge_row in index.edge_rows[edge_slot] {
         edge: edges[edge_row]
         if edge.declaration.kind == .Unqualified(_, _, imported, _, _) {
-            template_slot: index.template_slots.get(edge.target_module_identity) ?? next
+            template_slot: index.template_slots.get(edge.target_module_identity) ?? skip
             loop input_row in index.template_rows[template_slot] {
                 input: inputs[input_row]
                 items: input.program.items
@@ -1111,30 +1111,30 @@ sema_genmod_expand_items: fn(items: ^[Item], nesting: SemaGenericModuleNesting, 
     ^expanded_names: [String]{}
     ^declarations: [Item]{}
     loop alias in sema_genmod_by_depth(aliases) {
-        if sema_genmod_chain_contains(alias, aliases, invalid) -> next
+        if sema_genmod_chain_contains(alias, aliases, invalid) -> skip
         resolved: sema_genmod_resolve_local(alias, aliases, ^silent) ?? {
             ^_: name_intern(^invalid, alias.name)
-            next
+            skip
         }
         // A forward alias projects the instance its chain ends at.
         if sema_genmod_find_alias(aliases, alias.target) != None {
             sema_inline_alias_put(^projections, alias.name, alias.target)
             projected_names.push(alias.name)
-            next
+            skip
         }
         source: sema_genmod_find_source(sources, resolved.target) ?? {
             ^_: name_intern(^invalid, alias.name)
-            next
+            skip
         }
         binding: sema_genmod_bind(resolved, source, values, enums) ?? {
             ^_: name_intern(^invalid, alias.name)
-            next
+            skip
         }
         // An equal application reuses the first instance.
         if sema_inline_alias_of(instance_keys, binding.key) == .Val(canonical) {
             sema_inline_alias_put(^projections, alias.name, canonical)
             projected_names.push(alias.name)
-            next
+            skip
         }
         expansion: sema_genmod_expand_alias(resolved, source, binding, enums, nesting)
         sema_inline_alias_put(^instance_keys, binding.key, alias.name)
@@ -1155,7 +1155,7 @@ sema_genmod_expand_items: fn(items: ^[Item], nesting: SemaGenericModuleNesting, 
     }
     // Collapse projection chains onto their canonical instance.
     loop name in projected_names {
-        ^canonical: sema_inline_alias_of(projections, name) ?? next
+        ^canonical: sema_inline_alias_of(projections, name) ?? skip
         ^steps: 0
         loop steps <= aliases.len() {
             following: sema_inline_alias_of(projections, canonical) ?? break
@@ -1166,7 +1166,7 @@ sema_genmod_expand_items: fn(items: ^[Item], nesting: SemaGenericModuleNesting, 
     }
     ^canonical_names: SemaInlineAliases{}
     loop name in projected_names {
-        target: sema_inline_alias_of(projections, name) ?? next
+        target: sema_inline_alias_of(projections, name) ?? skip
         if name_column_get(instances.aliases, instances.rows, target) != None {
             sema_inline_alias_put(^canonical_names, name, target)
         }
@@ -1176,7 +1176,7 @@ sema_genmod_expand_items: fn(items: ^[Item], nesting: SemaGenericModuleNesting, 
     ^projection: sema_inline_rewrite_empty()
     loop name in expanded_names -> sema_genmod_project_types(^projection, name, name, instances)
     loop name in projected_names {
-        canonical: sema_inline_alias_of(projections, name) ?? next
+        canonical: sema_inline_alias_of(projections, name) ?? skip
         sema_genmod_project_types(^projection, name, canonical, instances)
     }
     ^module_map: [Int:CodeModule]{}
@@ -1190,7 +1190,7 @@ sema_genmod_expand_items: fn(items: ^[Item], nesting: SemaGenericModuleNesting, 
             if name_column_get(instances.aliases, instances.rows, alias.name) == .Val(row) {
                 if module_map.remove(row) == .Val(expanded_module) {
                     items[index] = Item.CodeModule{value: expanded_module}
-                    next
+                    skip
                 }
             }
         }
@@ -1217,7 +1217,7 @@ sema_genmod_with_applications: fn(instance: ^CodeModule, aliases: [ModuleAliasDe
         ^applications: [ModuleInstanceApplication]{ModuleInstanceApplication{name: sema_genmod_application_name(nesting.path, instance.name), source_module: nesting.module_text, semantic_identity: semantic, span: instance.name_span}}
         loop alias in aliases {
             if alias.name == instance.name || sema_inline_alias_of(canonical, alias.name) != Val(instance.name) {
-                next
+                skip
             }
             applications.push(ModuleInstanceApplication{name: sema_genmod_application_name(nesting.path, alias.name), source_module: nesting.module_text, semantic_identity: semantic.copy(), span: alias.name_span})
         }
@@ -1239,8 +1239,8 @@ sema_genmod_project_types: fn(rewrite: ^SemaInlineRewrite, alias: String, canoni
     prefix: sema_inline_type_prefix(canonical)
     row: name_column_get(instances.aliases, instances.rows, canonical) ?? return
     loop generated in instances.nominals[row] {
-        if !generated.starts_with(prefix) -> next
-        suffix: String.from_bytes(generated.bytes()[prefix.bytes().len()..<generated.bytes().len()]) ?? next
+        if !generated.starts_with(prefix) -> skip
+        suffix: String.from_bytes(generated.bytes()[prefix.bytes().len()..<generated.bytes().len()]) ?? skip
         sema_inline_type_put(^rewrite.types, "{alias}.{suffix}", Type.Named{name: generated})
         sema_inline_type_put(^rewrite.types, sema_inline_type_name(alias, suffix), Type.Named{name: generated})
     }
@@ -1258,7 +1258,7 @@ sema_genmod_project_item: fn(item: Item, projections: SemaInlineAliases, project
     }
     ^updated: item
     loop name in projected_names {
-        canonical: sema_inline_alias_of(projections, name) ?? next
+        canonical: sema_inline_alias_of(projections, name) ?? skip
         ^calls: sema_inline_rewrite_empty()
         sema_inline_alias_put(^calls.aliases, name, canonical)
         if sema_genmod_rewrite_item(^calls, updated) == .Val(rewritten) -> updated = rewritten
@@ -1462,7 +1462,7 @@ sema_genmod_expand_alias: fn(alias: ModuleAliasDef, source: SemaGenericModuleSou
             }
         }
         loop item in inner.move() {
-            if item == .GenericModule(_) || item == .ModuleAlias(_) -> next
+            if item == .GenericModule(_) || item == .ModuleAlias(_) -> skip
             declarations.push(item)
         }
     }
@@ -1699,7 +1699,7 @@ sema_genmod_specialize_nested: fn(rewrite: ^SemaInlineRewrite, body: [Item], mod
     if sema_genmod_expand_items(^mapped, nesting, [SemaGenericModuleSource]{}, values, enums) == None -> return mapped
     // The templates and aliases have served; only instances remain.
     kept: loop item in mapped.move() -> {
-        if item == .GenericModule(_) || item == .ModuleAlias(_) -> next
+        if item == .GenericModule(_) || item == .ModuleAlias(_) -> skip
         item
     }
     kept
@@ -1732,7 +1732,7 @@ sema_genmod_folded_consts: fn(items: [Item], inherited: SemaInlineValues, enums:
     ^values: inherited
     loop item in items {
         if item == .Const(definition) {
-            folded: sema_genmod_fold(definition.value, values, enums) ?? next
+            folded: sema_genmod_fold(definition.value, values, enums) ?? skip
             sema_inline_value_put(^values, definition.name, folded)
         }
     }
@@ -1746,7 +1746,7 @@ sema_genmod_folded_consts: fn(items: [Item], inherited: SemaInlineValues, enums:
 sema_genmod_setting_literals: fn(settings: [SemaBuildSetting], enums: SemaGenericModuleEnums) -> SemaInlineValues {
     ^values: SemaInlineValues{}
     loop setting in settings {
-        literal: sema_genmod_setting_literal(setting, enums) ?? next
+        literal: sema_genmod_setting_literal(setting, enums) ?? skip
         sema_inline_value_put(^values, "#build.settings.{setting.name}", literal)
     }
     values
@@ -1756,8 +1756,8 @@ sema_genmod_setting_literals: fn(settings: [SemaBuildSetting], enums: SemaGeneri
 sema_genmod_setting_types: fn(settings: [SemaBuildSetting], enums: SemaGenericModuleEnums) -> SemaInlineTypes {
     ^values: SemaInlineTypes{}
     loop setting in settings {
-        literal: sema_genmod_setting_literal(setting, enums) ?? next
-        value_type: sema_genmod_value_type(literal, SemaInlineTypes{}, enums) ?? next
+        literal: sema_genmod_setting_literal(setting, enums) ?? skip
+        value_type: sema_genmod_value_type(literal, SemaInlineTypes{}, enums) ?? skip
         sema_inline_type_put(^values, "#build.settings.{setting.name}", value_type)
     }
     values

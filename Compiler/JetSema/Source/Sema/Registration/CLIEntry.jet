@@ -78,7 +78,7 @@ sema_cli_roles_called: fn(source: String) -> [SemaCLIRole] Never! {
     ^called: [SemaCLIRole]{}
     pieces: source.split("sema_cli_call(\"").to_list()
     loop index in 1..<pieces.len() {
-        role: pieces[index].split_once("\"") ?? next
+        role: pieces[index].split_once("\"") ?? skip
         if sema_cli_role_row(called, role.before) == None {
             called.push(SemaCLIRole{role: role.before, filler: ""})
         }
@@ -99,10 +99,10 @@ sema_cli_role_row: fn(roles: [SemaCLIRole], role: String) -> Int? Never! {
 sema_cli_role_fillers: fn(source: String, roles: ^[SemaCLIRole]) Never! {
     marker: "#Builtin.Role(."
     loop line in source.split("\n") {
-        if !line.starts_with(marker) -> next
-        marked: line.slice(marker.len(), line.len()).split_once(") ") ?? next
-        declared: sema_name_strip_prefix(marked.after, "priv ").split_once(": fn") ?? next
-        at: sema_cli_role_row(roles, marked.before) ?? next
+        if !line.starts_with(marker) -> skip
+        marked: line.slice(marker.len(), line.len()).split_once(") ") ?? skip
+        declared: sema_name_strip_prefix(marked.after, "priv ").split_once(": fn") ?? skip
+        at: sema_cli_role_row(roles, marked.before) ?? skip
         roles[at].filler = declared.before
     }
 }
@@ -112,7 +112,7 @@ sema_cli_role_fillers: fn(source: String, roles: ^[SemaCLIRole]) Never! {
 sema_cli_roles_missing: fn(roles: [SemaCLIRole]) -> String Never! {
     ^missing: ""
     loop entry in roles {
-        if entry.filler != "" -> next
+        if entry.filler != "" -> skip
         missing = if missing == "" -> "{entry.role}" else -> "{missing}, {entry.role}"
     }
     missing
@@ -150,15 +150,15 @@ sema_cli_entry_expand: fn(program: ^Program) {
     loop target in targets {
         if target.module_alias != None {
             later = true
-            next
+            skip
         }
-        ty: sema_cli_entry_param(program.items, target.function) ?? next
-        type_name: sema_registration_cli_named_leaf(ty) ?? next
+        ty: sema_cli_entry_param(program.items, target.function) ?? skip
+        type_name: sema_registration_cli_named_leaf(ty) ?? skip
         definition: sema_cli_entry_struct(program.items, type_name) ?? {
             later = true
-            next
+            skip
         }
-        entry: sema_cli_entry_source(definition, program.items, type_name, target) ?? next
+        entry: sema_cli_entry_source(definition, program.items, type_name, target) ?? skip
         entries.push(entry)
     }
     if entries.len() == 0 && !later {
@@ -177,7 +177,7 @@ sema_cli_entry_expand: fn(program: ^Program) {
             ^projection: function.copy()
             projection.compiler_generated = true
             program.items.push(Item.Func{value: projection})
-            next
+            skip
         }
         if item == .Impl(implementation) {
             ^generated_impl: implementation
@@ -189,7 +189,7 @@ sema_cli_entry_expand: fn(program: ^Program) {
             }
             generated_impl.methods = generated_methods
             program.items.push(Item.Impl{value: generated_impl})
-            next
+            skip
         }
         program.items.push(item)
     }
@@ -210,15 +210,15 @@ sema_cli_entry_expand_imported: fn(program: ^Program, imported: [Item]) {
         ^qualifier: ""
         ^type_name: ""
         if target.module_alias == .Val(alias) {
-            ty: sema_cli_entry_param(imported, target.function) ?? next
+            ty: sema_cli_entry_param(imported, target.function) ?? skip
             if ty == .Named(name) {
-                if name.contains(".") -> next
+                if name.contains(".") -> skip
                 type_name = name
-            } else { next }
+            } else { skip }
             qualifier = "{alias}."
         } else {
-            ty: sema_cli_entry_param(program.items, target.function) ?? next
-            type_name = sema_registration_cli_named_leaf(ty) ?? next
+            ty: sema_cli_entry_param(program.items, target.function) ?? skip
+            type_name = sema_registration_cli_named_leaf(ty) ?? skip
             // The wrapper names `T` as the entry wrote it (`cli.RunArgs`), so
             // a same-named type of another import cannot capture it.
             if ty == .Named(written) && written.contains(".") {
@@ -226,12 +226,12 @@ sema_cli_entry_expand_imported: fn(program: ^Program, imported: [Item]) {
                 qualifier = "{parts.slice(0, parts.len() - 1).join(".")}."
             }
         }
-        definition: sema_cli_entry_struct(imported, type_name) ?? next
+        definition: sema_cli_entry_struct(imported, type_name) ?? skip
         ^bindings: imported.copy()
         loop item in program.items -> bindings.push(item.copy())
-        entry: sema_cli_entry_source(definition, bindings, "{qualifier}{type_name}", target) ?? next
+        entry: sema_cli_entry_source(definition, bindings, "{qualifier}{type_name}", target) ?? skip
         parsed: parse_generated_source(entry.bytes())
-        if parsed.diagnostics.len() > 0 -> next
+        if parsed.diagnostics.len() > 0 -> skip
         loop item in parsed.program.items -> program.items.push(item)
     }
 }
@@ -246,12 +246,12 @@ sema_cli_entry_pending: fn(items: [Item]) -> [SemaCLIEntryTarget] {
     }
     loop item in items {
         if item == .Const(definition) {
-            if definition.ty != (Val(Type.Named{name: "Output"})) -> next
+            if definition.ty != (Val(Type.Named{name: "Output"})) -> skip
             if definition.value == .EnumLit(_, variant, _, args, _, _, _) {
-                if variant != "Executable" -> next
+                if variant != "Executable" -> skip
                 loop arg in args {
                     if arg == .Named(label, value) {
-                        if label != "entry" -> next
+                        if label != "entry" -> skip
                         wrapper: sema_cli_entry_output_wrapper(definition.name)
                         if value == .Ident(name, _, _) {
                             if sema_cli_entry_param(items, name) != None {
@@ -268,7 +268,7 @@ sema_cli_entry_pending: fn(items: [Item]) -> [SemaCLIEntryTarget] {
         }
     }
     pending: loop target in targets -> {
-        if sema_cli_entry_declared(items, target.wrapper) -> next
+        if sema_cli_entry_declared(items, target.wrapper) -> skip
         target
     }
     pending
@@ -393,7 +393,7 @@ sema_cli_entry_spec: fn(definition: StructDef, items: [Item], type_ref: String) 
     ^assigned: [String]{}
     ^inputs: [{field: String, explicit: String}]{}
     loop field in definition.fields {
-        if field.computed != None -> next
+        if field.computed != None -> skip
         kind: sema_registration_cli_field_kind(field) ?? return None
         flag: sema_checked_field_shape_names(definition, field).args
         name: sema_cli_entry_text(flag)
@@ -433,7 +433,7 @@ sema_cli_entry_spec: fn(definition: StructDef, items: [Item], type_ref: String) 
     ^declared: [SemaCLICommand]{}
     ^commands: [SemaCLIArm]{}
     loop function in definition.methods {
-        if sema_computed_field_getter_function(function) -> next
+        if sema_computed_field_getter_function(function) -> skip
         has_self: loop param in function.params {
             if param.name == "self" {
                 if param.convention != AccessConvention.Read -> return None
@@ -546,7 +546,7 @@ sema_cli_entry_help: fn(description: String?, local: [SemaCLIInput], commands: [
     loop input in local {
         if input.flag {
             s = "{s}  {sema_cli_entry_pad(sema_cli_entry_label(input), 24)} {input.help}\n"
-            next
+            skip
         }
         ^suffix: ""
         if input.required -> suffix = "{suffix} (required)"
@@ -658,7 +658,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
     lines.push("    break")
     lines.push("    }}")
     // `--help`, `--version`, `--name=value`, `--flag` and `--name value`.
-    // Every table arm ends in `next` or a refusal, and each table refuses an
+    // Every table arm ends in `skip` or a refusal, and each table refuses an
     // unknown word in its `else` (generated code is held to the L0507 and
     // L0514 branch style like user code).
     lines.push("    if {sema_cli_call("CLILong")}(__a) {{")
@@ -672,7 +672,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
     loop (slot, input) in root {
         if input.flag {
             flags.push(sema_cli_entry_text(input.name))
-            next
+            skip
         }
         ^body: [String]{}
         sema_cli_entry_store(^body, input, slot, "__w", projection, marks)
@@ -697,14 +697,14 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
         long.push(SemaCLIArm{patterns: ["\"version\""], body: version})
     }
     loop (slot, input) in root {
-        if !input.flag -> next
+        if !input.flag -> skip
         ^body: [String]{"    __f{slot} = true"}
         if marks -> body.push("    __x{slot} = true")
         sema_cli_entry_next(^body)
         long.push(SemaCLIArm{patterns: [sema_cli_entry_text(input.name)], body: body})
     }
     loop (slot, input) in root {
-        if input.flag -> next
+        if input.flag -> skip
         ^body: [String]{"    __i += 1"}
         sema_cli_entry_fail(^body, "__i >= __argv.len()", sema_cli_entry_usage(sema_cli_entry_text("`--{input.name}` requires a value")), projection)
         body.push("    __w: __argv[__i].copy()")
@@ -726,7 +726,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
         lines.push("    __s: {sema_cli_call("CLISlice")}(__r, __k, __k + 1)")
         ^clustered: [SemaCLIArm]{}
         loop (slot, input) in root {
-            if input.short.bytes().len() == 0 -> next
+            if input.short.bytes().len() == 0 -> skip
             ^body: [String]{}
             if input.flag {
                 body.push("    __f{slot} = true")
@@ -767,7 +767,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
     }
     if missable -> lines.push("    ^__missing: [String]{{}}")
     loop (slot, input) in root {
-        if !input.positional -> next
+        if !input.positional -> skip
         lines.push("    if __v{slot} != None {{")
         lines.push("    if __bare < __pos.len() -> __bare += 1")
         lines.push("    }}")
@@ -781,8 +781,8 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
     }
     sema_cli_entry_fail(^lines, "{bare} < __pos.len()", sema_cli_entry_usage("{sema_cli_call("CLISurplus")}(__pos, {bare})"), projection)
     loop (slot, input) in root {
-        if input.flag || input.positional -> next
-        fallback: sema_cli_entry_fallback(input, slot) ?? next
+        if input.flag || input.positional -> skip
+        fallback: sema_cli_entry_fallback(input, slot) ?? skip
         lines.push("    if __v{slot} == None -> __v{slot} = {fallback}")
     }
     // Missing required non-flag inputs ask the active `Interaction` provider
@@ -791,7 +791,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
     // inspects explicit argv and never prompts.
     if !marks {
         loop (slot, input) in root {
-            if !input.required || input.flag -> next
+            if !input.required || input.flag -> skip
             ^choice_items: [String]{}
             loop choice in input.choices -> choice_items.push(sema_cli_entry_text(choice))
             choices_expr: "[String]{{{choice_items.join(", ")}}}"
@@ -802,7 +802,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
     }
     if missable {
         loop (slot, input) in root {
-            if !input.positional || input.default != None -> next
+            if !input.positional || input.default != None -> skip
             lines.push("    if __v{slot} == None -> __missing.push({sema_cli_entry_text(input.name)})")
         }
         sema_cli_entry_fail(^lines, "__missing.len() > 0 && !__asked", sema_cli_entry_usage("{sema_cli_call("CLIMissing")}(__missing)"), projection)
@@ -825,7 +825,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
     // Environment, default, and guided-prompt values decode like argv values;
     // argv values of an Int or Float input were checked as they were read.
     loop (slot, input) in root {
-        if input.flag -> next
+        if input.flag -> skip
         fallback: input.default != None || input.env.bytes().len() > 0 || (input.required && !marks)
         test: if {
             input.kind == 1 && fallback -> sema_cli_call("CLIIsInt")
@@ -833,7 +833,7 @@ sema_cli_entry_direct: fn(lines: ^[String], spec: SemaCLIEntrySpec, help_end: St
             input.kind == 4 -> sema_cli_call("CLIIsBool")
             else -> ""
         }
-        if test.bytes().len() == 0 -> next
+        if test.bytes().len() == 0 -> skip
         reason: if {
             input.kind == 1 -> "is not a whole number"
             input.kind == 2 -> "is not a number"
@@ -878,13 +878,13 @@ sema_cli_entry_table: fn(lines: ^[String], subject: String, arms: ^^[SemaCLIArm]
         arm: remaining.pop() ?? break
         ^joined: ""
         loop pattern in arm.patterns {
-            if seen.contains(pattern) -> next
+            if seen.contains(pattern) -> skip
             seen.push(pattern.copy())
             if joined.bytes().len() > 0 -> joined = "{joined} | {pattern}" else {
                 joined = "{pattern}"
             }
         }
-        if joined.bytes().len() == 0 -> next
+        if joined.bytes().len() == 0 -> skip
         table.push("    {joined} -> {{")
         table.extend(arm.body.move())
         table.push("    }}")
@@ -999,9 +999,9 @@ sema_cli_entry_projections: fn(items: [Item]) -> [String] {
                     break true
                 }
             } ?? false
-            if !cli || definition.type_params.len() > 0 -> next
-            if sema_cli_entry_member_declared(items, definition, SEMA_CLI_DECODE_METHOD) -> next
-            spec: sema_cli_entry_spec(definition, items, definition.name) ?? next
+            if !cli || definition.type_params.len() > 0 -> skip
+            if sema_cli_entry_member_declared(items, definition, SEMA_CLI_DECODE_METHOD) -> skip
+            spec: sema_cli_entry_spec(definition, items, definition.name) ?? skip
             name: definition.name
             ^decode: [String]{}
             sema_cli_entry_parse(^decode, spec, "__jet_cli_process.exit(0)", true, false, false)
@@ -1009,7 +1009,7 @@ sema_cli_entry_projections: fn(items: [Item]) -> [String] {
             decode.push("    Val(__args)")
             sources.push(sema_cli_entry_decode_impl(name))
             parsers.push("{name}.{SEMA_CLI_DECODE_METHOD}_raw: fn(__refusal: ^String) -> {name}? {{\n{decode.join("\n")}\n}}\n")
-            if sema_cli_entry_member_declared(items, definition, "merge") -> next
+            if sema_cli_entry_member_declared(items, definition, "merge") -> skip
             ^merge: [String]{}
             sema_cli_entry_parse(^merge, spec, "__jet_cli_process.exit(0)", true, true, false)
             fields: loop input in spec.inputs -> "{input.field}: if {input.explicit} -> args.{input.field} else -> settings.{input.field}"
@@ -1063,11 +1063,11 @@ sema_cli_entry_command: fn(command: String, description: String?, params: [Param
     ^inputs: [SemaCLIInput]{}
     ^arguments: [String]{}
     loop (index, param) in params {
-        if param.name == "self" -> next
+        if param.name == "self" -> skip
         leaf: sema_registration_cli_named_leaf(param.ty) ?? ""
         if shared_type.bytes().len() > 0 && index == 0 && leaf == shared_type {
             arguments.push("__args")
-            next
+            skip
         }
         ^label: param.name
         ^labeled: false

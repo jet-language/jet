@@ -57,35 +57,35 @@ pkg_mask_manifest_blocks: fn(bytes: [U8], masked: ^[U8]) Never! {
                 else -> {}
             }
             i += 1
-            next
+            skip
         }
         if code == 34 {
             in_string = true
             i += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i += 2
             loop i < bytes.len() && (Int{bytes[i]}) != 10 -> i += 1
-            next
+            skip
         }
         if brace_depth == 0 && bracket_depth == 0 && paren_depth == 0 {
             if pkg_manifest_block_start(bytes, i) == .Val(block) {
                 if pkg_balanced_block_end(bytes, block.end) == .Val(end) {
                     pkg_blank_range(^masked, block.start, end)
                     i = end
-                    next
+                    skip
                 }
             }
             if pkg_manifest_scalar_start(bytes, i) == .Val(scalar) {
                 pkg_blank_range(^masked, scalar.start, scalar.end)
                 i = scalar.end
-                next
+                skip
             }
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
         if code == {
             123 -> brace_depth += 1
@@ -129,9 +129,9 @@ pkg_key_at: fn(bytes: [U8], at: Int, key: String) -> Int? Never! {
 // `key:` (optionally `.`) followed by `{`: the key start and the brace.
 pkg_manifest_block_start: fn(bytes: [U8], at: Int) -> EditSpan? Never! {
     loop key in PKG_MANIFEST_BLOCKS {
-        end: pkg_key_at(bytes, at, key) ?? next
+        end: pkg_key_at(bytes, at, key) ?? skip
         ^cursor: pkg_skip_ascii_space(bytes, end)
-        if pkg_bytes_code(bytes, cursor) != 58 -> next
+        if pkg_bytes_code(bytes, cursor) != 58 -> skip
         cursor = pkg_skip_ascii_space(bytes, cursor + 1)
         if pkg_bytes_code(bytes, cursor) == 46 -> cursor = pkg_skip_ascii_space(bytes, cursor + 1)
         if pkg_bytes_code(bytes, cursor) == 123 -> return Val(EditSpan{start: at, end: cursor})
@@ -142,14 +142,14 @@ pkg_manifest_block_start: fn(bytes: [U8], at: Int) -> EditSpan? Never! {
 // A bare `field: value` entry: its start and the next top-level `,`/newline.
 pkg_manifest_scalar_start: fn(bytes: [U8], at: Int) -> EditSpan? Never! {
     loop key in PKG_MANIFEST_SCALAR_FIELDS {
-        end: pkg_key_at(bytes, at, key) ?? next
+        end: pkg_key_at(bytes, at, key) ?? skip
         cursor: pkg_skip_ascii_space(bytes, end)
-        if pkg_bytes_code(bytes, cursor) != 58 -> next
+        if pkg_bytes_code(bytes, cursor) != 58 -> skip
         value_start: pkg_skip_ascii_space(bytes, cursor + 1)
         peek: pkg_bytes_code(bytes, value_start)
-        if peek == 123 -> next
+        if peek == 123 -> skip
         if peek == 46 && pkg_bytes_code(bytes, pkg_skip_ascii_space(bytes, value_start + 1)) == 123 {
-            next
+            skip
         }
         ^i: value_start
         ^depth: 0
@@ -165,7 +165,7 @@ pkg_manifest_scalar_start: fn(bytes: [U8], at: Int) -> EditSpan? Never! {
                     else -> {}
                 }
                 i += 1
-                next
+                skip
             }
             if code == {
                 34 -> quoted = true
@@ -195,18 +195,18 @@ pkg_balanced_block_end: fn(bytes: [U8], open: Int) -> Int? Never! {
         if quote >= 0 {
             if code == 92 {
                 i += 2
-                next
+                skip
             }
             if triple {
                 if pkg_bytes_starts_with(bytes, i, "\"\"\"".bytes()) {
                     quote = -1
                     triple = false
                     i += 3
-                    next
+                    skip
                 }
             } else if code == quote { quote = -1 }
             i += 1
-            next
+            skip
         }
         if code == 34 {
             quote = 34
@@ -214,21 +214,21 @@ pkg_balanced_block_end: fn(bytes: [U8], open: Int) -> Int? Never! {
                 triple = true
                 i += 3
             } else { i += 1 }
-            next
+            skip
         }
         if code == 39 {
             quote = 39
             i += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i += 2
             loop i < bytes.len() && (Int{bytes[i]}) != 10 -> i += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
         if code == 123 -> depth += 1 else if code == 125 {
             if depth == 0 -> return None
@@ -264,21 +264,21 @@ pkg_has_top_level_build_function: fn(bytes: [U8]) -> Bool Never! {
                 else -> {}
             }
             i += 1
-            next
+            skip
         }
         if code == 34 {
             in_string = true
             i += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i += 2
             loop i < bytes.len() && (Int{bytes[i]}) != 10 -> i += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
         if depth == 0 && pkg_key_at(bytes, i, "fn") != None {
             cursor: pkg_skip_ascii_space(bytes, i + 2)
@@ -451,15 +451,15 @@ pkg_find_top_level_inline_package: fn(bytes: [U8], from: Int) -> EditSpan? Never
         code: Int{bytes[i]}
         if code == 34 || code == 39 {
             i = pkg_skip_inline_string(bytes, i)
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i = pkg_skip_inline_line_comment(bytes, i)
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
         top: braces == 0 && brackets == 0 && parens == 0
         if top && item_position {
@@ -505,18 +505,18 @@ pkg_skip_inline_trivia: fn(bytes: [U8], from: Int) -> Int Never! {
     loop {
         if at == 0 && pkg_bytes_starts_with(bytes, 0, "#!/".bytes()) {
             at = pkg_skip_inline_line_comment(bytes, at)
-            next
+            skip
         }
         at = pkg_skip_ascii_space(bytes, at)
         if pkg_bytes_starts_with(bytes, at, COMMENT_PREFIX.bytes()) {
             at = pkg_skip_inline_line_comment(bytes, at)
-            next
+            skip
         }
         if pkg_bytes_starts_with(bytes, at, BLOCK_COMMENT_OPEN.bytes()) {
             following: pkg_skip_block_comment(bytes, at)
             if following == at -> return at
             at = following
-            next
+            skip
         }
         return at
     }
@@ -538,12 +538,12 @@ pkg_skip_inline_string: fn(bytes: [U8], start: Int) -> Int Never! {
         if escaped {
             escaped = false
             i += 1
-            next
+            skip
         }
         if code == 92 {
             escaped = true
             i += 1
-            next
+            skip
         }
         if triple {
             if pkg_bytes_starts_with(bytes, i, "\"\"\"".bytes()) -> return i + 3
@@ -602,15 +602,15 @@ pkg_package_marker_args_end: fn(bytes: [U8], open: Int) -> Int? Never! {
         code: Int{bytes[i]}
         if code == 34 || code == 39 {
             i = pkg_skip_inline_string(bytes, i)
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i = pkg_skip_inline_line_comment(bytes, i)
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
         if code == 40 || code == 91 || code == 123 -> depth += 1
         if code == 41 || code == 93 || code == 125 {

@@ -909,7 +909,7 @@ SemaFailureRepair: struct {
 }
 
 // A `defer` body's frame: the loop depth and loop label count outside it, so
-// a `break` or `next` that steers one of those loops leaves the body.
+// a `break` or `skip` that steers one of those loops leaves the body.
 SemaDeferFrame: struct {
     loop_depth: Int,
     labels: Int,
@@ -2742,9 +2742,9 @@ sema_scope_module_policy: fn(table: ^SemaScopeTable, graph: SemaRegistrationGrap
         package_identity: graph.modules[module_index].package_identity
         loop declaration_index in 0..<graph.modules[module_index].program.policy_declarations.len() {
             if graph.modules[module_index].program.policy_declarations[declaration_index].key != PolicyKey.ExplicitUnits || graph.modules[module_index].program.policy_declarations[declaration_index].scope != PolicyScope.Function {
-                next
+                skip
             }
-            target: graph.modules[module_index].program.policy_declarations[declaration_index].target ?? next
+            target: graph.modules[module_index].program.policy_declarations[declaration_index].target ?? skip
             ^slot: policy.function_unit_starts.get(target.start) ?? -1
             if slot < 0 {
                 slot = policy.function_unit_ends.len()
@@ -2754,10 +2754,10 @@ sema_scope_module_policy: fn(table: ^SemaScopeTable, graph: SemaRegistrationGrap
             policy.function_unit_ends[slot].add(target.end, true).drop("function unit policy membership")
         }
         loop declaration_index in 0..<graph.modules.len() {
-            if graph.modules[declaration_index].package_identity != package_identity -> next
+            if graph.modules[declaration_index].package_identity != package_identity -> skip
             loop declaration in graph.modules[declaration_index].program.policy_declarations {
                 if declaration.scope != PolicyScope.Package && !(declaration.scope == PolicyScope.Module && graph.modules[declaration_index].module_identity == module_identity) {
-                    next
+                    skip
                 }
                 if declaration.key == PolicyKey.ExplicitUnits -> policy.unit_explicit_units = true
                 if sema_string_view_copies_declaration(declaration) -> policy.copies_explicit = true
@@ -3076,21 +3076,21 @@ sema_scope_near_visible_names: fn(table: SemaScopeTable, name: String) -> [Strin
     loop frame >= 0 {
         loop index in 0..<table.bindings.len() {
             if table.bindings[index].frame != frame || table.bindings[index].compiler_builtin {
-                next
+                skip
             }
             max_dist: if found.len() == 3 -> distances[2] - 1 else -> limit
             if max_dist < 1 -> return found
             candidate: table.bindings[index].symbol.name
             diff: candidate.count_bytes() - name_len
-            if diff > max_dist || diff < -max_dist -> next
+            if diff > max_dist || diff < -max_dist -> skip
             if candidate == name || candidate.starts_with("__") || candidate.starts_with("@") || candidate.starts_with("\u{0}") || found.contains(candidate) {
-                next
+                skip
             }
             distance: sema_taint_edit_distance(name, candidate)
-            if distance > max_dist -> next
+            if distance > max_dist -> skip
             ^at: found.len()
             loop at > 0 && distances[at - 1] > distance -> at -= 1
-            if at == 3 -> next
+            if at == 3 -> skip
             // copy: the name outlives the scope table it is read from.
             found.insert(at, candidate.copy())
             distances.insert(at, distance)
@@ -3508,7 +3508,7 @@ sema_scope_record_lent_write: fn(place: Expr, span: Span, check: ^SemaBodyCheck)
 sema_scope_module_storage_binding: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, symbol: Symbol) -> Bool? Never! {
     if symbol.module_identity == environment.module_identity {
         loop declaration_index in 0..<environment.declarations.len() {
-            if environment.declarations[declaration_index].symbol_id != symbol.id -> next
+            if environment.declarations[declaration_index].symbol_id != symbol.id -> skip
             if environment.declarations[declaration_index].item == .Const(definition) {
                 if definition.mutable && !definition.is_comptime -> return Val(definition.is_persist)
             }
@@ -3518,7 +3518,7 @@ sema_scope_module_storage_binding: fn(environment: SemaScopeEnvironment, program
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return None
     loop constant_index in 0..<graph.modules[module_index].constants.len() {
-        if graph.modules[module_index].constants[constant_index].symbol.id != symbol.id -> next
+        if graph.modules[module_index].constants[constant_index].symbol.id != symbol.id -> skip
         if graph.modules[module_index].constants[constant_index].declaration.mutable && !graph.modules[module_index].constants[constant_index].declaration.is_comptime {
             return Val(graph.modules[module_index].constants[constant_index].declaration.is_persist)
         }

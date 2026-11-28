@@ -616,22 +616,22 @@ priv sql_scan_string_holes: fn(parts: [String]) -> SQLStringScan Never! {
             if in_line {
                 if b == 10 || b == 13 -> in_line = false
                 i += 1
-                next
+                skip
             }
             if in_block {
                 if b == 42 && i + 1 < n && (Int{bytes[i + 1]}) == 47 {
                     in_block = false
                     i += 2
-                    next
+                    skip
                 }
                 i += 1
-                next
+                skip
             }
             if in_sq {
                 if b == 39 {
                     if i + 1 < n && (Int{bytes[i + 1]}) == 39 {
                         i += 2
-                        next
+                        skip
                     }
                     // Closing quote of single-quoted string.
                     in_sq = false
@@ -644,69 +644,69 @@ priv sql_scan_string_holes: fn(parts: [String]) -> SQLStringScan Never! {
                     sq_open_part = -1
                     sq_open_offset = -1
                     i += 1
-                    next
+                    skip
                 }
                 i += 1
-                next
+                skip
             }
             if in_dq {
                 if b == 34 {
                     if i + 1 < n && (Int{bytes[i + 1]}) == 34 {
                         i += 2
-                        next
+                        skip
                     }
                     in_dq = false
                 }
                 i += 1
-                next
+                skip
             }
             if in_bq {
                 if b == 96 {
                     if i + 1 < n && (Int{bytes[i + 1]}) == 96 {
                         i += 2
-                        next
+                        skip
                     }
                     in_bq = false
                 }
                 i += 1
-                next
+                skip
             }
             if in_br {
                 if b == 93 -> in_br = false
                 i += 1
-                next
+                skip
             }
             if b == 45 && i + 1 < n && (Int{bytes[i + 1]}) == 45 {
                 in_line = true
                 i += 2
-                next
+                skip
             }
             if b == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 42 {
                 in_block = true
                 i += 2
-                next
+                skip
             }
             if b == 39 {
                 in_sq = true
                 sq_open_part = p
                 sq_open_offset = i
                 i += 1
-                next
+                skip
             }
             if b == 34 {
                 in_dq = true
                 i += 1
-                next
+                skip
             }
             if b == 96 {
                 in_bq = true
                 i += 1
-                next
+                skip
             }
             if b == 91 {
                 in_br = true
                 i += 1
-                next
+                skip
             }
             i += 1
         }
@@ -715,7 +715,7 @@ priv sql_scan_string_holes: fn(parts: [String]) -> SQLStringScan Never! {
     loop p in 0..<parts.len() {
         if mid_replace[p] {
             sanitized[p] = " + "
-            next
+            skip
         }
         bytes: parts[p].bytes()
         head: if cut_head_at[p] >= 0 -> cut_head_at[p] else -> 0
@@ -827,7 +827,7 @@ sql_check_parts: fn(parts: [String]) -> [Int] SQLSyntaxError! {
     loop i in 0..<checked.slots.len() {
         if i < scan.in_string.len() && scan.in_string[i] {
             out.push(SQL_SLOT_IN_STRING)
-            next
+            skip
         }
         if checked.slots[i] == .Name -> out.push(SQL_SLOT_NAME) else -> out.push(SQL_SLOT_OPERAND)
     }
@@ -888,18 +888,18 @@ priv sql_scan_tokens: fn(text: String) -> [SQLScanToken] Never! {
         b: sql_byte_at(bytes, i)
         if b <= 32 {
             i += 1
-            next
+            skip
         }
         if b == 45 && i + 1 < n && sql_byte_at(bytes, i + 1) == 45 {
             i += 2
             loop i < n && sql_byte_at(bytes, i) != 10 -> i += 1
-            next
+            skip
         }
         if b == 47 && i + 1 < n && sql_byte_at(bytes, i + 1) == 42 {
             i += 2
             loop i + 1 < n && !(sql_byte_at(bytes, i) == 42 && sql_byte_at(bytes, i + 1) == 47) -> i += 1
             if i + 1 < n -> i += 2 else -> i = n
-            next
+            skip
         }
         if b == 39 || b == 34 || b == 96 {
             quote: b
@@ -908,7 +908,7 @@ priv sql_scan_tokens: fn(text: String) -> [SQLScanToken] Never! {
                 if sql_byte_at(bytes, i) == quote {
                     if i + 1 < n && sql_byte_at(bytes, i + 1) == quote {
                         i += 2
-                        next
+                        skip
                     }
                     i += 1
                     break
@@ -916,47 +916,47 @@ priv sql_scan_tokens: fn(text: String) -> [SQLScanToken] Never! {
                 i += 1
             }
             out.push(SQLScanToken{word: "__LIT", depth: depth})
-            next
+            skip
         }
         if b == 91 {
             i += 1
             loop i < n && sql_byte_at(bytes, i) != 93 -> i += 1
             if i < n -> i += 1
             out.push(SQLScanToken{word: "__LIT", depth: depth})
-            next
+            skip
         }
         if b == 40 {
             out.push(SQLScanToken{word: "(", depth: depth})
             depth += 1
             i += 1
-            next
+            skip
         }
         if b == 41 {
             if depth > 0 -> depth -= 1
             out.push(SQLScanToken{word: ")", depth: depth})
             i += 1
-            next
+            skip
         }
         if b == 59 {
             out.push(SQLScanToken{word: ";", depth: depth})
             i += 1
-            next
+            skip
         }
         if b == 61 {
             out.push(SQLScanToken{word: "=", depth: depth})
             i += 1
-            next
+            skip
         }
         if b == 44 {
             out.push(SQLScanToken{word: ",", depth: depth})
             i += 1
-            next
+            skip
         }
         if sql_scan_is_ident_byte(b) {
             start: i
             loop i < n && sql_scan_is_ident_byte(sql_byte_at(bytes, i)) -> i += 1
             out.push(SQLScanToken{word: sql_slice_str(bytes, start, i).upper(), depth: depth})
-            next
+            skip
         }
         i += 1
     }
@@ -1086,21 +1086,21 @@ sql_has_purge_comment: fn(text: String) -> Bool Never! {
                 if sql_byte_at(bytes, i) == quote {
                     if i + 1 < n && sql_byte_at(bytes, i + 1) == quote {
                         i += 2
-                        next
+                        skip
                     }
                     i += 1
                     break
                 }
                 i += 1
             }
-            next
+            skip
         }
         if b == 45 && i + 1 < n && sql_byte_at(bytes, i + 1) == 45 {
             start: i + 2
             i += 2
             loop i < n && sql_byte_at(bytes, i) != 10 -> i += 1
             if sql_slice_str(bytes, start, i).lower().contains("@purge") -> return true
-            next
+            skip
         }
         if b == 47 && i + 1 < n && sql_byte_at(bytes, i + 1) == 42 {
             start: i + 2
@@ -1108,7 +1108,7 @@ sql_has_purge_comment: fn(text: String) -> Bool Never! {
             loop i + 1 < n && !(sql_byte_at(bytes, i) == 42 && sql_byte_at(bytes, i + 1) == 47) -> i += 1
             if sql_slice_str(bytes, start, i).lower().contains("@purge") -> return true
             if i + 1 < n -> i += 2 else -> i = n
-            next
+            skip
         }
         i += 1
     }

@@ -750,17 +750,17 @@ policy_text_has_quoted_key: fn(text: String) -> Bool {
     space: U8{32}
     colon: U8{58}
     loop i in 0..<bytes.len() {
-        if bytes[i] != quote -> next
-        if !policy_json_member_start(bytes, i) -> next
+        if bytes[i] != quote -> skip
+        if !policy_json_member_start(bytes, i) -> skip
         ^j: i + 1
         ^key_len: 0
         loop j < bytes.len() && policy_json_key_byte(bytes[j]) {
             j += 1
             key_len += 1
         }
-        if key_len == 0 -> next
+        if key_len == 0 -> skip
         if j < bytes.len() && bytes[j] == backslash -> j += 1
-        if j >= bytes.len() || bytes[j] != quote -> next
+        if j >= bytes.len() || bytes[j] != quote -> skip
         j += 1
         loop j < bytes.len() && bytes[j] == space -> j += 1
         if j < bytes.len() && bytes[j] == colon -> return true
@@ -816,9 +816,9 @@ policy_url_receivers: fn(expressions: [Expr]) -> [String] {
     ^names: [String]{}
     loop expression in expressions {
         if policy_without_parens(expression) == .MethodCall(receiver, method, _, _, _, args, _) {
-            if method != "starts_with" || args.len() == 0 -> next
+            if method != "starts_with" || args.len() == 0 -> skip
             if policy_without_parens(args[0].expr) == .Str(parts, _, _) {
-                if parts.len() != 1 -> next
+                if parts.len() != 1 -> skip
                 if parts[0] == .Lit(text) && text.contains("://") && policy_without_parens(receiver) == .Ident(name, _, _) {
                     if !names.contains(name) -> names.push(name.copy())
                 }
@@ -1019,9 +1019,9 @@ policy_dyn_violations: fn(path: String, program: Program) -> [PolicyOccurrence] 
     ^violations: [PolicyOccurrence]{}
     loop item in program.items {
         if item == .Func(function) {
-            if policy_named_tower_truthiness(path, function.name) -> next
-            result: function.return_type ?? next
-            if !policy_named_type(result, "Bool") -> next
+            if policy_named_tower_truthiness(path, function.name) -> skip
+            result: function.return_type ?? skip
+            if !policy_named_type(result, "Bool") -> skip
             pair: function.params.len() == 2 && policy_dyn_type(function.params[0].ty) && policy_dyn_type(function.params[1].ty)
             constant: policy_constant_bool_body(function.body)
             if (pair && (constant || policy_compares_parameter_pair(function))) || (function.params.len() == 1 && policy_named_type(function.params[0].ty, "Dyn") && constant) {
@@ -1082,7 +1082,7 @@ policy_evaluate_generated: fn(manifest: PolicyManifest, producer: String, source
     ^first: Func?{None}
     loop item in program.items {
         if item == .Func(function) {
-            if !policy_response_decoder(function) -> next
+            if !policy_response_decoder(function) -> skip
             count += 1
             if count == 1 -> first = Val(function) else {
                 violations.push(PolicyOccurrence{file: producer, rule: "bindgen-one-decoder", site: "producer:{producer}#response-decoder@{function.span.start}..{function.span.end}"})
@@ -1160,7 +1160,7 @@ policy_manual_counter_body: fn(counter: String, body: [Stmt]) -> Bool {
     loop index in 0..<body.len() {
         if policy_counter_increment(body[index], counter) {
             increments += 1
-            next
+            skip
         }
         policy_visit_body(body[index..index], fn(expression) {
             if policy_ident_is(expression, counter) -> used = true
@@ -1406,7 +1406,7 @@ policy_cli_default: fn(expression: Expr) -> Bool {
 
 policy_cli_function_inputs: fn(function: Func) -> Bool {
     loop parameter in function.params {
-        if parameter.name == "self" -> next
+        if parameter.name == "self" -> skip
         if parameter.ty == {
             .Bool -> {}
             .Option(inner) -> {
@@ -1432,10 +1432,10 @@ policy_direct_run: fn(program: Program) -> Bool {
     loop item in program.items {
         if item == .Func(function) {
             if function.name != "run" || function.params.len() == 0 || !policy_cli_function_inputs(function) {
-                next
+                skip
             }
             if function.params.len() == 1 && function.params[0].ty == .Named(name) {
-                if policy_local_struct(program, name) || name.contains(".") -> next
+                if policy_local_struct(program, name) || name.contains(".") -> skip
             }
             return true
         }
@@ -1533,10 +1533,10 @@ policy_validate_lint_allows: fn(path: String, row: PolicySourceRow, program: Pro
     if row.role != "canonical-teaching" && row.role != "expert-lesson" -> return Ok()
     loop application in program.rule_facts {
         marker: application.marker
-        if marker.name != "Allow" -> next
-        first: policy_marker_expression(marker, 0) ?? next
+        if marker.name != "Allow" -> skip
+        first: policy_marker_expression(marker, 0) ?? skip
         if policy_allow_lint(first) == .Val(rule) {
-            if !policy_guidance_lint(rule) -> next
+            if !policy_guidance_lint(rule) -> skip
             ^explained: false
             if policy_marker_expression(marker, 1) == .Val(reason) {
                 if reason == .Str(parts, _, _) && parts.len() > 0 {
@@ -1644,7 +1644,7 @@ policy_evaluate_program: fn(manifest: PolicyManifest, path: String, row: PolicyS
         if policy_is_process_input(expression, aliases) -> argv_sites.push(span.copy())
         loop index in 0..<rules.len() {
             rule: rules[index]
-            if !enabled[index] -> next
+            if !enabled[index] -> skip
             matches: if rule == {
                 "raw-cli-fixed-shape" -> policy_is_process_input(expression, aliases)
                 "duration-constant-safe" -> policy_is_constant_duration(expression, aliases)
@@ -1764,7 +1764,7 @@ policy_has_jet_run_command: fn(source: String) -> Bool {
         loop fence in policy_markdown_fences(source, language) {
             loop raw in fence.lines() {
                 line: raw.trim()
-                if line.is_empty() || line.starts_with("#") -> next
+                if line.is_empty() || line.starts_with("#") -> skip
                 words: policy_split_whitespace(line)
                 ^index: 0
                 loop index < words.len() && words[index] != "#" {
@@ -1888,13 +1888,13 @@ policy_check_cli_recipe_inventory: fn(manifest: PolicyManifest, root: String) Po
     ^errors: [String]{}
     ^checked: false
     loop entry in inventory.files {
-        row: policy_source_row(manifest, entry.path) ?? next
+        row: policy_source_row(manifest, entry.path) ?? skip
         profile: row.profile
         if profile != "typed-cli" && profile != "typed-cli-doc" && profile != "builder-cli" && profile != "raw-cli" {
-            next
+            skip
         }
         if (entry.path == "package.jet" || entry.path.ends_with("/package.jet")) && profile != "typed-cli-doc" {
-            next
+            skip
         }
         source: policy_read_source(root, entry.path)
         ^count: 0
@@ -1932,24 +1932,24 @@ policy_check_gate: fn(manifest: PolicyManifest, root: String, gate: String) Poli
     // as the first failure that hides every later file.
     ^rejected: [String]{}
     loop entry in inventory.files {
-        row: policy_source_row(manifest, entry.path) ?? next
+        row: policy_source_row(manifest, entry.path) ?? skip
         if row.role == "generated-output" || !policy_proof_matches(row.proof, gate) || !policy_semantic_role(row.role) {
-            next
+            skip
         }
-        if entry.path == "package.jet" || entry.path.ends_with("/package.jet") -> next
+        if entry.path == "package.jet" || entry.path.ends_with("/package.jet") -> skip
         source: policy_read_source(root, entry.path)
         found: policy_evaluate_source(manifest, entry.path, source) ?? {
             rejected.push(err.message)
-            next
+            skip
         }
         loop violation in found -> violations.push(violation)
     }
     if gate == "all" || gate == "bindgen" {
         loop artifact in manifest.artifacts {
-            if !artifact.selector.starts_with("path:") -> next
+            if !artifact.selector.starts_with("path:") -> skip
             path: policy_slice_bytes(artifact.selector, 5, artifact.selector.bytes().len())
             loop producer in manifest.producers {
-                if producer.selector != artifact.producer -> next
+                if producer.selector != artifact.producer -> skip
                 if producer.protocol == "no-response-protocol" || !path.ends_with(".jet") -> break
                 source: policy_ast_files.read(policy_join(root, path)) ?? return Err(PolicyError{message: "read generated artifact {path}: {err}"})
                 loop violation in policy_evaluate_generated(manifest, producer.selector, source) {
@@ -2101,7 +2101,7 @@ policy_ast_test_binding_renderers: fn() PolicyError! {
     ^count: 0
     loop producer in manifest.producers {
         if !producer.selector.contains("/Foreign/Binders/") || producer.protocol == "no-response-protocol" {
-            next
+            skip
         }
         count += 1
         violations: policy_evaluate_generated(manifest, producer.selector, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(Dyn.Null) }}")
@@ -2403,7 +2403,7 @@ policy_ast_test_core_reference: fn() {
     docs: policy_ast_files.read("Docs/Spec/Reference/core-library.md") ?? panic("core library reference must exist")
     ^missing: [String]{}
     loop module_entry in CORE_MODULE_EXPORTS {
-        if module_entry.module_name == "core" -> next
+        if module_entry.module_name == "core" -> skip
         if !docs.contains("`{module_entry.module_name}`") -> missing.push(module_entry.module_name)
     }
     assert(missing.is_empty(), "Docs/Spec/Reference/core-library.md must list every built Core module from KNOWN_CORE_MODULES: {missing}")
@@ -2519,7 +2519,7 @@ policy_ast_test_explicit_entry: fn() PolicyError! {
             violations: policy_evaluate_source(manifest, path, source)
             ^entries: 0
             loop violation in violations {
-                if violation.rule != "entry-explicit" -> next
+                if violation.rule != "entry-explicit" -> skip
                 entries += 1
                 assert(violation.site.starts_with("stmt:top-level@"), "loose execution site: {violation.site}")
             }
@@ -2591,10 +2591,10 @@ policy_redundant_grouping_sites: fn(root: String) -> [String] PolicyError! {
     ^sites: [String]{}
     loop item in policy_ast_files.walk_files(root) {
         entry: item ?? return Err(PolicyError{message: "walk {root}: {err}"})
-        if !entry.path.ends_with(".jet") -> next
+        if !entry.path.ends_with(".jet") -> skip
         source: policy_ast_files.read(entry.path) ?? return Err(PolicyError{message: "read {entry.path}: {err}"})
-        spans: jet_format_redundant_grouping(source) ?? next
-        if spans.len() == 0 -> next
+        spans: jet_format_redundant_grouping(source) ?? skip
+        if spans.len() == 0 -> skip
         bytes: source.bytes()
         ^line: 1
         ^at: 0
@@ -2625,7 +2625,7 @@ policy_core_api_names: fn(module_name: String, known: ^[String:[String]]) -> [St
     if known.get(module_name) == .Val(cached) -> return Ok(cached.copy())
     ^names: [String]{}
     loop row in CORE_SOURCE_OWNED_ROWS {
-        if row.module_name != module_name -> next
+        if row.module_name != module_name -> skip
         source: policy_ast_files.read(row.path) ?? return Err(PolicyError{message: "read {row.path}: {err}"})
         // Core spells its private names with the reserved `__` prefix, which
         // user-mode lexing reports; the declarations still parse.
@@ -2654,7 +2654,7 @@ policy_literal_words: fn(text: String) -> [String] {
     bytes: text.bytes()
     ^start: 0
     loop at in 0..<bytes.len() + 1 {
-        if at < bytes.len() && policy_word_byte(bytes[at]) -> next
+        if at < bytes.len() && policy_word_byte(bytes[at]) -> skip
         if at > start -> words.push(policy_slice_bytes(text, start, at))
         start = at + 1
     }
@@ -2697,9 +2697,9 @@ policy_api_name_only_sites: fn(path: String, source: String, known: ^[String:[St
                 printed = policy_plain_literal(call.args[0].expr)
             }
         }
-        text: printed ?? next
+        text: printed ?? skip
         // Prose that mentions an action is not a name list.
-        if policy_split_whitespace(text).len() > 1 -> next
+        if policy_split_whitespace(text).len() > 1 -> skip
         words: policy_literal_words(text)
         loop imported in modules {
             api: policy_core_api_names(imported, known) ?? return Err(err)
@@ -2723,7 +2723,7 @@ policy_api_name_only_corpus: fn(root: String) -> [String] PolicyError! {
     loop item in policy_ast_files.walk_files(root) {
         entry: item ?? return Err(PolicyError{message: "walk {root}: {err}"})
         if !entry.path.ends_with(".jet") || entry.path.ends_with("/package.jet") || entry.path.ends_with("/workspace.jet") {
-            next
+            skip
         }
         source: policy_ast_files.read(entry.path) ?? return Err(PolicyError{message: "read {entry.path}: {err}"})
         loop site in policy_api_name_only_sites(entry.path, source, known) ?? return Err(err) {

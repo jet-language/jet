@@ -138,7 +138,7 @@ sema_app_state: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: Modu
     }
     ^found: SemaAppState{key: nominal.identity_key.copy(), name: nominal.symbol.name.copy(), fields: [String]{}, types: [Type]{}, query: [String]{}, module_identity: module_row.module_identity}
     loop field in nominal.fields {
-        if field.computed -> next
+        if field.computed -> skip
         found.fields.push(field.symbol.name)
         found.types.push(field.ty)
     }
@@ -183,7 +183,7 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         if argument.label == .Val(label) {
             if label.name == "signed_in" && signed_in == None {
                 signed_in = Val(argument.expr.copy())  // copy: the caller's argument list keeps its expression
-                next
+                skip
             }
             check.diagnostics.push(sema_error("E0104", label.span, "`.screen` has no parameter `{label.name}`", "`.screen(path, view, signed_in:)` takes a path, a view and whether only a signed-in caller opens it", "remove the `{label.name}:` argument"))
             return rejected
@@ -213,7 +213,7 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         if !sema_app_is_remote(ty, check) {
             states.push(ty)
             services.push(None)
-            next
+            skip
         }
         service: sema_app_remote_service(graph, ty, view_module) ?? {
             check.diagnostics.push(sema_app_screen_error(path, "the parameter `{parameter.name}` of `{handler.name}` is the Remote of no service struct", positional[1].span))
@@ -231,7 +231,7 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
     }
     ^segments: [String]{}
     loop segment in path.split("/") {
-        if !segment.starts_with(":") -> next
+        if !segment.starts_with(":") -> skip
         name: segment.removeprefix(":")
         problem: if {
             !found.fields.contains(name) -> "the path's `:{name}` names no field of `{found.name}`"
@@ -591,7 +591,7 @@ sema_call_app_api: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], 
         if argument.label == .Val(label) {
             if label.name == "max_upload" && max_upload == None {
                 max_upload = Val(argument.expr.copy())  // copy: the caller's argument list keeps its expression
-                next
+                skip
             }
             check.diagnostics.push(sema_error("E0104", label.span, "`.api` has no parameter `{label.name}`", shape, "remove the `{label.name}:` argument"))
             return rejected
@@ -703,7 +703,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
                 view_span = name_span
             }
             locals[slot] = Val(value)
-            next
+            skip
         }
         local: "__jet_app_{span.start}_{params[slot]}"
         binding: ast_binding(local, args[index].span, false, value, None)
@@ -877,7 +877,7 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
     ^weights: [Int]{}
     ^work: 0
     loop module_index in 0..<modules.len() {
-        if module_is_core(modules[module_index].module_identity) -> next
+        if module_is_core(modules[module_index].module_identity) -> skip
         loop function_index in 0..<modules[module_index].functions.len() {
             places.push(SemaAppCallerPlace{module_index: module_index, function_index: function_index})
             weight: 1 + modules[module_index].functions[function_index].tree.nodes.len()
@@ -913,7 +913,7 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
     loop report in reports.move() {
         start: diagnostics.len()
         diagnostics.push(report.diagnostic)
-        registration: sema_registration_module_index(graph, modules[report.module_index].module_identity) ?? next
+        registration: sema_registration_module_index(graph, modules[report.module_index].module_identity) ?? skip
         sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[registration].source_segments)
     }
     diagnostics
@@ -947,10 +947,10 @@ sema_app_route_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleR
         place: places[index]
         function: modules[place.module_index].functions[place.function_index]
         loop node in function.tree.nodes {
-            callee: sema_app_caller_callee(graph, function, node.kind) ?? next
-            if callee != screen && !takes.contains(callee) -> next
-            ty: sema_app_route_state_type(node.kind) ?? next
-            found: sema_app_state(graph, ty, modules[place.module_index].module_identity) ?? next
+            callee: sema_app_caller_callee(graph, function, node.kind) ?? skip
+            if callee != screen && !takes.contains(callee) -> skip
+            ty: sema_app_route_state_type(node.kind) ?? skip
+            found: sema_app_state(graph, ty, modules[place.module_index].module_identity) ?? skip
             site: SemaAppRouteSite{key: found.key, name: found.name, span: node.span, module_index: place.module_index}
             if callee == screen -> scan.screens.push(site) else -> scan.addresses.push(site)
         }
@@ -976,7 +976,7 @@ sema_app_route_one_type: fn(type_args: [Type]) -> Type? Never! {
 // `module_row`.
 sema_app_graph_member: fn(module_row: SemaRegistrationModule, name: String) -> U32? Never! {
     loop nominal in module_row.nominals {
-        if nominal.symbol.name != SEMA_APP_GRAPH -> next
+        if nominal.symbol.name != SEMA_APP_GRAPH -> skip
         loop method in nominal.methods {
             if method.declaration.name == name -> return Val(method.symbol.id.id)
         }
@@ -1114,7 +1114,7 @@ sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expe
     ^descriptor_values: [TExpr]{}
     ^valid: true
     loop field in definition.fields {
-        if field.computed != None -> next
+        if field.computed != None -> skip
         ^value_variant: ""
         ^control_variant: ""
         field_type: sema_type_resolve_declared(graph, field.ty, model_module_identity)
@@ -1138,13 +1138,13 @@ sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expe
             else -> {
                 check.diagnostics.push(sema_error("E2474", field.name_span, "form field `{field.name}` on `{model_name}` has unsupported type `{type_name(field_type)}`", "web forms decode scalar controls into the declared model fields without a second coercion policy", "change `{field.name}` to `String`, `Int`, `Bool`, or `Float`"))
                 valid = false
-                next
+                skip
             }
         }
         descriptor: sema_call_http_core_form_descriptor(field, value_variant, control_variant)
         descriptor_value: sema_check_expression(descriptor, Val(Type.Named{name: "WebFormFieldSpec"}), ^check) ?? {
             valid = false
-            next
+            skip
         }
         descriptor_values.push(descriptor_value)
     }

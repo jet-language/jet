@@ -167,13 +167,13 @@ quoted_text: fn(value: String) -> String? Never! {
                 else -> return None
             }
             index += 2
-            next
+            skip
         }
         if byte == 123 || byte == 125 {
             if next_byte != byte -> return None
             out.push(bytes[index])
             index += 2
-            next
+            skip
         }
         if byte == 34 -> return None
         out.push(bytes[index])
@@ -203,7 +203,7 @@ table_rows: fn(body: String, source: String, row_openers: [String]) -> [CommandR
         opener: byte_slice(body, spans[index].start, spans[index].end)
         if !row_openers.contains(opener) || index + 1 >= spans.len() {
             index += 1
-            next
+            skip
         }
         ^closing: -1
         loop candidate in index + 1..<spans.len() {
@@ -215,7 +215,7 @@ table_rows: fn(body: String, source: String, row_openers: [String]) -> [CommandR
         }
         if closing < 0 {
             index += 1
-            next
+            skip
         }
         ^name: String?{None}
         ^rank: Int?{None}
@@ -261,11 +261,11 @@ rank_problems: fn(rows: [CommandRow], path: String) -> [String] Never! {
     loop row in rows {
         if row.rank < 1 || row.rank > rows.len() {
             problems.push("census: {row.name} has frequency_rank {row.rank} in {path}; the {rows.len()} commands take ranks 1 to {rows.len()}")
-            next
+            skip
         }
         if holder.get(row.rank) == .Val(other) {
             problems.push("census: {row.name} and {other} share frequency_rank {row.rank} in {path}")
-            next
+            skip
         }
         holder[row.rank] = row.name.copy()
     }
@@ -294,7 +294,7 @@ unbuilt_forms: fn(source: String) -> [String] Never! {
     ^forms: [String]{}
     loop span in line_spans(source) {
         line: byte_slice(source, span.start, span.end).trim()
-        if !line.starts_with(prefix) || !line.contains("ported: false") -> next
+        if !line.starts_with(prefix) || !line.contains("ported: false") -> skip
         rest: byte_slice(line, byte_len(prefix), byte_len(line))
         close: rest.find("\"")
         if close > 0 -> forms.push(byte_slice(rest, 0, close))
@@ -315,7 +315,7 @@ index_lines: fn(rows: [CommandRow], unbuilt: [String]) -> [String] Never! {
     ordered.sort_by(fn(left: CommandRow, right: CommandRow) { (left.rank <=> right.rank).then(left.name <=> right.name) })
     ^lines: [String]{}
     loop row in ordered {
-        if unbuilt.contains(row.name) -> next
+        if unbuilt.contains(row.name) -> skip
         shape: row.usage ?? (if row.group -> "{row.name} <command>" else -> "{row.name} [args]")
         lines.push("{padded("jet {shape}", USAGE_WIDTH)} {row.summary}")
     }
@@ -341,7 +341,7 @@ census_main: fn(args: [String]) -[FS, IO]> Int CensusError! {
     loop arg in args {
         if (arg == "--check" || arg == "--write") && mode == "" {
             mode = arg.copy()
-            next
+            skip
         }
         return Err(CensusError{message: "census: unexpected argument {arg}; usage: Census.jet [--check|--write]", code: 64})
     }

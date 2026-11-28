@@ -45,9 +45,9 @@ jet_cli_inspect_claims_grade: fn(file: String, floor: ClaimsGrade?) -[FS, Env, T
     index: jet_cli_record_index_load(project) ?? return view
     ^newest: JetCLIRecordIndexEntry?{None}
     loop entry in jet_cli_record_index_query_kind(index, "evidence", true) {
-        if entry.identity.target_inputs_sha256 != revision -> next
+        if entry.identity.target_inputs_sha256 != revision -> skip
         if newest == .Val(found) {
-            if found.recorded_sequence >= entry.recorded_sequence -> next
+            if found.recorded_sequence >= entry.recorded_sequence -> skip
         }
         newest = Val(entry.copy())
     }
@@ -125,7 +125,7 @@ jet_cli_claim_canonical: fn(value: JetCLIStatusValue, root: Bool) -> String JetC
             names.sort()
             ^rendered: [String]{}
             loop name in names {
-                if root && name == "content_digest" -> next
+                if root && name == "content_digest" -> skip
                 child: jet_cli_status_get(value, name) ?? JetCLIStatusValue.Null
                 rendered.push("{jet_cli_json_string(name)}:{jet_cli_claim_canonical(child, false)?}")
             }
@@ -204,11 +204,11 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
     loop identity in identities {
         id: jet_cli_status_string(jet_cli_status_get(identity, "capability_id")) ?? {
             errors.push("identity capability_id is missing")
-            next
+            skip
         }
         if id.trim() == "" {
             errors.push("identity capability_id is empty")
-            next
+            skip
         }
         ^old_index: Int?{None}
         loop (index, old) in identity_names {
@@ -223,7 +223,7 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
         loop value in modes {
             mode: jet_cli_status_string(Val(value)) ?? {
                 errors.push("identity mode is malformed: {id}")
-                next
+                skip
             }
             if mode.trim() == "" || mode_set.contains(mode) {
                 errors.push("identity mode is empty or duplicated: {id}")
@@ -248,7 +248,7 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
     loop (index, row) in rows {
         id: jet_cli_status_string(jet_cli_status_get(row, "row_id")) ?? {
             errors.push("row#{index} row_id is missing")
-            next
+            skip
         }
         if id.trim() == "" || row_ids.contains(id) -> errors.push("duplicate or empty row_id: {id}")
         if !row_ids.contains(id) -> row_ids.push(id.copy())
@@ -261,7 +261,7 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
                 }
                 ^found: false
                 loop (identity_index, identity_name) in identity_names {
-                    if identity_name != capability_name -> next
+                    if identity_name != capability_name -> skip
                     found = true
                     if !identity_modes[identity_index].contains(mode_name) {
                         errors.push("row has an inapplicable mode: {id}")
@@ -338,7 +338,7 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
     sorted_names.sort()
     loop identity_name in sorted_names {
         loop (index, name) in identity_names {
-            if name != identity_name -> next
+            if name != identity_name -> skip
             // copy: `identity_modes[index]` stays in its list (owner: `identity_modes`; no move out
             // of an element, E0225) and the binding `modes` owns its own.
             ^modes: identity_modes[index].copy()
@@ -414,7 +414,7 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
     loop consumer in ([String]{"inspect", "hardening", "release"}) {
         value: jet_cli_status_nested(relation, "consumers", consumer) ?? {
             errors.push("consumer metadata is missing: {consumer}")
-            next
+            skip
         }
         if jet_cli_status_string(jet_cli_status_get(value, "relation")) != Val(JET_CLI_RELEASE_CLAIM_SOURCE) {
             errors.push("consumer relation is not canonical: {consumer}")
@@ -461,7 +461,7 @@ jet_cli_capability_relation: fn(root: String) -[FS]> JetCLIStatusValue JetCLIRea
     ^projection: [JetCLIStatusField]{}
     if relation == .Object(fields) {
         loop field in fields {
-            if field.name == "status" || field.name == "relation" || field.name == "path" -> next
+            if field.name == "status" || field.name == "relation" || field.name == "path" -> skip
             projection.push(field)
         }
     }
@@ -475,10 +475,10 @@ jet_cli_claim_rows: fn(relation: JetCLIStatusValue) -> [JetCLIStatusValue] Never
     rows: jet_cli_status_list(jet_cli_status_get(relation, "rows")) ?? return [JetCLIStatusValue]{}
     ^claims: [JetCLIStatusValue]{}
     loop row in rows {
-        id: jet_cli_status_string(jet_cli_status_get(row, "row_id")) ?? next
-        capability: jet_cli_status_string(jet_cli_status_get(row, "capability_id")) ?? next
-        mode: jet_cli_status_string(jet_cli_status_get(row, "mode")) ?? next
-        disposition: jet_cli_status_string(jet_cli_status_get(row, "disposition")) ?? next
+        id: jet_cli_status_string(jet_cli_status_get(row, "row_id")) ?? skip
+        capability: jet_cli_status_string(jet_cli_status_get(row, "capability_id")) ?? skip
+        mode: jet_cli_status_string(jet_cli_status_get(row, "mode")) ?? skip
+        disposition: jet_cli_status_string(jet_cli_status_get(row, "disposition")) ?? skip
         claims.push(
             jet_cli_status_object(
                 [JetCLIStatusField]{
@@ -503,7 +503,7 @@ jet_cli_claim_candidate_evidence: fn(relation: JetCLIStatusValue) -> Bool Never!
     loop row in rows {
         if jet_cli_status_boolean(jet_cli_status_get(row, "counted")) != Val(true) -> return false
         disposition: jet_cli_status_string(jet_cli_status_get(row, "disposition")) ?? return false
-        if disposition == "owner-ratified-not-applicable" -> next
+        if disposition == "owner-ratified-not-applicable" -> skip
         if disposition != "passed" -> return false
         if jet_cli_status_string(jet_cli_status_nested(row, "evidence", "status")) != Val("passed") || jet_cli_status_string(jet_cli_status_nested(row, "candidate_identity", "status")) != Val("available") {
             return false

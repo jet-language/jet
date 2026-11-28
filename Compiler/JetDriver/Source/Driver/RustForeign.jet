@@ -149,13 +149,13 @@ jet_driver_rust_foreign_dependencies: fn(entries: [JetDriverRustForeignEntry]) -
     ^versions: [String:String]{}
     ^names: [String]{}
     loop entry in entries {
-        if entry.crate_spec == "std" -> next
+        if entry.crate_spec == "std" -> skip
         parts: entry.crate_spec.split("@").to_list()
         // Missing pins have already failed Sema. Match parse_crate_spec's
         // first-`@` split and omission of empty components exactly.
-        if parts.len() < 2 || parts[0] == "" -> next
+        if parts.len() < 2 || parts[0] == "" -> skip
         version: entry.crate_spec.removeprefix("{parts[0]}@")
-        if version == "" -> next
+        if version == "" -> skip
         if versions.get(parts[0]) == None -> names.push(parts[0])
         versions[parts[0]] = version
     }
@@ -255,7 +255,7 @@ jet_driver_rust_foreign_collect_items: fn(items: [Item], owner: String, module_i
                     .Val(.C) | .Val(.CAligned(_, _)) -> true
                     .Val(_) | .None -> false
                 }
-                if !is_c -> next
+                if !is_c -> skip
                 key: if owner == "" -> definition.name else -> "{owner}::{definition.name}"
                 rust_name: "__JetCRecord_{jet_driver_rust_foreign_mangle(key)}"
                 records.names[key] = rust_name.copy()
@@ -369,7 +369,7 @@ jet_driver_rust_foreign_facts: fn(graph: SemaRegistrationGraph) -> JetDriverRust
     loop {
         ^dropped: false
         loop (index, record) in records.records {
-            if !keep_value[index] -> next
+            if !keep_value[index] -> skip
             ^ok: true
             loop field in record.fields {
                 if jet_driver_rust_foreign_record_type(field.ty, records, [String]{}) == None {
@@ -391,7 +391,7 @@ jet_driver_rust_foreign_facts: fn(graph: SemaRegistrationGraph) -> JetDriverRust
     }
     ^source: [String]{}
     loop (index, record) in records.records {
-        if !keep_value[index] -> next
+        if !keep_value[index] -> skip
         repr: if record.alignment == .Val(alignment) -> "#[repr(C, align({alignment}))]" else -> "#[repr(C)]"
         source.push("{repr}\nstruct {record.rust_name} {{\n")
         loop field in record.fields {
@@ -403,7 +403,7 @@ jet_driver_rust_foreign_facts: fn(graph: SemaRegistrationGraph) -> JetDriverRust
     }
     // Alias record names use the same checked representation, not opaque handles.
     loop (name, _) in records.aliases {
-        ty: jet_driver_rust_foreign_record_type(Type.Named{name: name}, records, [String]{}) ?? next
+        ty: jet_driver_rust_foreign_record_type(Type.Named{name: name}, records, [String]{}) ?? skip
         if ty.starts_with("__JetCRecord_") -> records.names[name] = ty
     }
     JetDriverRustForeignFacts{entries: entries, record_source: source.join(""), record_names: records.names}

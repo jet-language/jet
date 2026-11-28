@@ -21,7 +21,7 @@ impl ProviderFactReport {
         loop index in 1..<entries.len() {
             other: pkg_json_object(entries[index]) ?? {
                 report.losses.push("Nix provider metadata entry {index + 1} is not a JSON object")
-                next
+                skip
             }
             if {
                 provider_nix_identity_key(other) != first_key -> {
@@ -114,7 +114,7 @@ impl ProviderFactReport {
             .Val(output) -> {
                 hash_keys: [String]{"narHash", "outputHash", "hash", "sha256"}
                 loop key in hash_keys {
-                    found: provider_nix_string_field(output, key, "outputs.out.{key}", losses) ?? next
+                    found: provider_nix_string_field(output, key, "outputs.out.{key}", losses) ?? skip
                     output_hash = Val(found)
                     break
                 }
@@ -150,12 +150,12 @@ impl ProviderFactReport {
                             facts.add_typed_json("provider.nix.lock.node.{node_name}", nodes[node_name])
                             node: pkg_json_object(nodes[node_name]) ?? {
                                 losses.push("Nix flake lock node `{node_name}` must be a JSON object")
-                                next
+                                skip
                             }
-                            raw_locked: node.get("locked") ?? next
+                            raw_locked: node.get("locked") ?? skip
                             node_locked: pkg_json_object(raw_locked) ?? {
                                 losses.push("Nix flake lock node `{node_name}` `locked` facts must be a JSON object")
-                                next
+                                skip
                             }
                             if provider_nix_locked_source_identity(node_locked) == None {
                                 losses.push("Nix flake lock node `{node_name}` has no complete immutable owner/revision identity")
@@ -182,17 +182,17 @@ impl ProviderFactReport {
                             if pkg_json_text(entry) == {
                                 .Val(entry_name) -> {
                                     facts.dependencies.push(entry_name)
-                                    next
+                                    skip
                                 }
                                 .None -> {}
                             }
                             fields: pkg_json_object(entry) ?? {
                                 losses.push("Nix package entries must be strings or JSON objects")
-                                next
+                                skip
                             }
                             entry_name: provider_graph_json_string(fields, "name") ?? {
                                 losses.push("Nix package entry has no exact package name")
-                                next
+                                skip
                             }
                             facts.dependencies.push(entry_name.copy())
                             facts.add_typed_json("provider.nix.package.{entry_name}", fields.get("version") ?? raw_packages)
@@ -252,12 +252,12 @@ provider_nix_conflicting_values: fn(conflicts: ^[String], message: String, value
     ^selected_value: ""
     ^has_selected: false
     loop entry in values {
-        value: entry.value ?? next
+        value: entry.value ?? skip
         if !has_selected {
             selected_label = entry.label
             selected_value = value
             has_selected = true
-            next
+            skip
         }
         if selected_value != value {
             conflicts.push("{message}: {selected_label}={selected_value} disagrees with {entry.label}={value}")
@@ -280,7 +280,7 @@ provider_nix_output_path: fn(object: [String:Dyn], losses: ^[String]) -> String?
 provider_nix_hash_field: fn(object: [String:Dyn], losses: ^[String]) -> String? Never! {
     keys: [String]{"narHash", "outputHash", "hash", "sha256", "contentHash"}
     loop key in keys {
-        if !object.has_key(key) -> next
+        if !object.has_key(key) -> skip
         hash: provider_nix_string_field(object, key, key, losses)
         if hash == {
             .Val(digest) -> {
@@ -302,7 +302,7 @@ provider_nix_path_identity: fn(path: String) -> NixPathIdentity? Never! {
     payload: halves.after.removesuffix("-bin")
     bytes: payload.bytes()
     loop index in 0..<bytes.len() {
-        if (Int{bytes[index]}) != 45 -> next
+        if (Int{bytes[index]}) != 45 -> skip
         next_code: pkg_bytes_code(bytes, index + 1)
         if next_code >= 48 && next_code <= 57 {
             return Val(NixPathIdentity{name: pkg_bytes_text(bytes, 0, index), version: pkg_bytes_text(bytes, index + 1, bytes.len())})
@@ -334,17 +334,17 @@ provider_nix_dependency_values: fn(value: Dyn, losses: ^[String], label: String)
                 if pkg_json_text(item) == {
                     .Val(text) -> {
                         out.push(text)
-                        next
+                        skip
                     }
                     .None -> {}
                 }
                 fields: pkg_json_object(item) ?? {
                     losses.push("Nix `{label}` entries must be strings or objects")
-                    next
+                    skip
                 }
                 name: provider_graph_json_first_string(fields, [String]{"name", "drvPath"}) ?? {
                     losses.push("Nix `{label}` contains an object without a name or drvPath")
-                    next
+                    skip
                 }
                 out.push(name)
             }
@@ -369,7 +369,7 @@ provider_nix_dependency_values: fn(value: Dyn, losses: ^[String], label: String)
 
 provider_nix_dependencies: fn(facts: ^MetadataFacts, object: [String:Dyn], losses: ^[String], fields: [{field: String, kind: String}]) Never! {
     loop entry in fields {
-        value: object.get(entry.field) ?? next
+        value: object.get(entry.field) ?? skip
         facts.add_typed_json("provider.nix.dependency.{entry.kind}", value)
         values: provider_nix_dependency_values(value, losses, entry.field)
         loop item in values {
@@ -388,7 +388,7 @@ provider_nix_dependencies: fn(facts: ^MetadataFacts, object: [String:Dyn], losse
 provider_nix_hooks: fn(facts: ^MetadataFacts, object: [String:Dyn], losses: ^[String]) Never! {
     keys: [String]{"builder", "args", "buildCommand", "shellHook", "setupHook", "hooks", "configurePhase", "buildPhase", "checkPhase", "installPhase", "postInstall"}
     loop key in keys {
-        value: object.get(key) ?? next
+        value: object.get(key) ?? skip
         facts.add_typed_json("provider.nix.hook.{key}", value)
         valid: if key == {
             "args" -> provider_graph_is_text(value) || provider_graph_is_string_array(value)
@@ -404,7 +404,7 @@ provider_nix_hooks: fn(facts: ^MetadataFacts, object: [String:Dyn], losses: ^[St
 provider_nix_variants: fn(facts: ^MetadataFacts, object: [String:Dyn], meta: [String:Dyn]?, losses: ^[String]) Never! {
     keys: [String]{"system", "platform", "hostPlatform", "buildPlatform", "targetPlatform", "crossSystem", "features", "platforms", "outputs", "variants"}
     loop key in keys {
-        value: object.get(key) ?? next
+        value: object.get(key) ?? skip
         facts.add_typed_json("provider.nix.variant.{key}", value)
         loop platform in provider_nix_string_list_value(value, key, losses) {
             facts.platforms.push(platform)
@@ -479,7 +479,7 @@ provider_nix_license: fn(facts: ^MetadataFacts, object: [String:Dyn], meta: [Str
 provider_nix_signatures: fn(facts: ^MetadataFacts, object: [String:Dyn], losses: ^[String]) Never! {
     keys: [String]{"signature", "signatures", "publicKey", "public_key", "signingKey", "signedBy", "trustedKeys"}
     loop key in keys {
-        value: object.get(key) ?? next
+        value: object.get(key) ?? skip
         facts.add_typed_json("provider.nix.signature.{key}", value)
         loop root in provider_nix_string_list_value(value, key, losses) {
             facts.trust_roots.push(root)
@@ -491,7 +491,7 @@ provider_nix_signatures: fn(facts: ^MetadataFacts, object: [String:Dyn], losses:
 provider_nix_advisories: fn(facts: ^MetadataFacts, object: [String:Dyn], meta: [String:Dyn]?, losses: ^[String]) Never! {
     flags: [String]{"yanked", "broken", "insecure", "unfree", "available"}
     loop key in flags {
-        value: provider_nix_field(object, meta, key) ?? next
+        value: provider_nix_field(object, meta, key) ?? skip
         facts.add_typed_json("provider.nix.advisory.{key}", value)
         if !provider_graph_is_bool(value) {
             losses.push("Nix `{key}` advisory flag must be a boolean")
@@ -499,7 +499,7 @@ provider_nix_advisories: fn(facts: ^MetadataFacts, object: [String:Dyn], meta: [
     }
     advisories: [String]{"advisories", "knownVulnerabilities", "vulnerabilities"}
     loop key in advisories {
-        value: provider_nix_field(object, meta, key) ?? next
+        value: provider_nix_field(object, meta, key) ?? skip
         facts.add_typed_json("provider.nix.advisory.{key}", value)
         if !provider_graph_is_text(value) && pkg_json_array(value) == None {
             losses.push("Nix `{key}` advisories must be a string or array")
@@ -516,14 +516,14 @@ provider_nix_advisories: fn(facts: ^MetadataFacts, object: [String:Dyn], meta: [
 provider_nix_sources: fn(facts: ^MetadataFacts, object: [String:Dyn], locked: [String:Dyn]?, drv_path: String?) Never! {
     keys: [String]{"source", "sourceInfo", "sourceProvenance", "origin", "owner", "repository", "repo", "url", "homepage", "downloadPage"}
     loop key in keys {
-        value: object.get(key) ?? next
+        value: object.get(key) ?? skip
         facts.add_typed_json("provider.nix.source.{key}", value)
     }
     if locked == {
         .Val(fields) -> {
             locked_keys: [String]{"type", "owner", "repo", "rev", "narHash", "lastModified"}
             loop key in locked_keys {
-                value: fields.get(key) ?? next
+                value: fields.get(key) ?? skip
                 facts.add_typed_json("provider.nix.source.locked.{key}", value)
             }
         }
@@ -540,7 +540,7 @@ provider_nix_sources: fn(facts: ^MetadataFacts, object: [String:Dyn], locked: [S
 provider_nix_source_identity: fn(object: [String:Dyn], locked: [String:Dyn]?, drv_path: String?) -> String? Never! {
     keys: [String]{"sourceIdentity", "immutableSource", "sourcePath", "flake"}
     loop key in keys {
-        text: pkg_json_text(object.get(key) ?? Dyn.Null) ?? next
+        text: pkg_json_text(object.get(key) ?? Dyn.Null) ?? skip
         if text.trim() != "" -> return Val(text)
     }
     if locked == {

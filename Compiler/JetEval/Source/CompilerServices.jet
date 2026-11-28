@@ -718,7 +718,7 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
     if checked_module == .Val(checked) {
         if function_key == .Val(key) {
             loop checked_function in checked.functions {
-                if checked_function.key != key -> next
+                if checked_function.key != key -> skip
                 solved_effects = Val(checked_function.effects.solved)
                 loop effect_name in checked_function.effects.solved {
                     if effect_name == "Panic" -> reaches_panic = true
@@ -777,7 +777,7 @@ jet_eval_compiler_services_foreign_info: fn(function: SemaCheckedForeignFunction
     ^verified: false
     if function.owner == SemaCheckedForeignOwner.CModule {
         loop provider in providers {
-            if provider.module_identity != function.module_identity -> next
+            if provider.module_identity != function.module_identity -> skip
             library = provider.library.copy()  // copy: the checked graph keeps its providers
             if provider.boundary == .Val(boundary) {
                 target = boundary.target.copy()  // copy: the checked graph keeps its providers
@@ -862,7 +862,7 @@ jet_eval_compiler_services_module_is_supplied: fn(module_row: SemaRegistrationMo
 // loader holds it under the query's own name, which no caller wrote.
 jet_eval_compiler_services_name_entry: fn(registration: ^SemaRegistrationGraph, file: String) Never! {
     loop index in 0..<registration.modules.len() {
-        if registration.modules[index].module_identity != registration.entry_module_identity -> next
+        if registration.modules[index].module_identity != registration.entry_module_identity -> skip
         staged: "{registration.modules[index].source_file}"
         registration.modules[index].source_file = "{file}"
         loop segment_index in 0..<registration.modules[index].source_segments.len() {
@@ -893,7 +893,7 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
     ^reflected: [InternerDelta]{}
     package_registry: sema_comptime_reflection_package_registry(registration, catalog)
     loop (module_index, registration_module) in registration.modules {
-        if jet_eval_compiler_services_module_is_supplied(registration_module) -> next
+        if jet_eval_compiler_services_module_is_supplied(registration_module) -> skip
         module_text_value: sema_comptime_reflection_doc_source(registration_module.source, registration_module.source_file)
         ^checked_module: SemaGraphModuleResult?{None}
         loop candidate in input.graph.modules {
@@ -904,7 +904,7 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
         ^registry: SemaScopeMembersMarkerRegistry?{None}
         loop item in registration_module.program.items {
             if item == .Func(function) {
-                if function.name == "build" -> next
+                if function.name == "build" -> skip
                 function_key: jet_eval_compiler_services_function_key(registration, function, registration_module)
                 // A failed check leaves the registration incomplete, with no
                 // marker registry; like the failed-check FunctionInfo
@@ -1021,7 +1021,7 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
     // The header markers of the package record that its functions inherit.
     package_registry: sema_comptime_reflection_package_registry(registration, catalog)
     loop (module_index, module_row) in registration.modules {
-        if jet_eval_compiler_services_module_is_supplied(module_row) -> next
+        if jet_eval_compiler_services_module_is_supplied(module_row) -> skip
         // Lexed whole: the ModuleInfo lists every comment, and each
         // FunctionInfo its documentation.
         doc_text: sema_comptime_reflection_source(module_row.source, module_row.source_file)
@@ -1046,7 +1046,7 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
                         if jet_eval_compiler_services_function_key(registration, function, module_row) == .Val(key) {
                             build_keys.push(key)
                         }
-                        next
+                        skip
                     }
                     key: jet_eval_compiler_services_function_key(registration, function, module_row) ?? return .Missing{fact: "function `{module_row.module_name}.{function.name}` is not registered"}
                     ^markers: sema_comptime_reflection_written_markers(registration, ^reflected, module_row.module_identity, module_row.program, catalog, function.markers, ^registry) ?? return .Missing{fact: "module `{module_row.module_name}` has no marker registry"}
@@ -1160,18 +1160,18 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
 jet_eval_compiler_services_root_calls: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, build_keys: [String]) -> [TComptimeValue] {
     ^calls: [TComptimeValue]{}
     loop module_row in registration.modules {
-        if module_row.package_identity != registration.package_identity -> next
+        if module_row.package_identity != registration.package_identity -> skip
         loop checked in graph.modules {
-            if checked.module_identity != module_row.module_identity -> next
+            if checked.module_identity != module_row.module_identity -> skip
             loop call in checked.call_facts {
-                if build_keys.contains(call.caller_key) -> next
+                if build_keys.contains(call.caller_key) -> skip
                 ^callee: sema_call_site_detail(call).intrinsic_api.copy()  // copy: the checked graph keeps its call facts
                 if call.callee == .Val(id) {
                     if !symbol_is_local(id) {
                         callee = Val(symbol_table_key(registration.symbols, id))
                     }
                 }
-                name: callee ?? next
+                name: callee ?? skip
                 calls.push(sema_compiler_call_heard(sema_compiler_identity(registration, call.caller_key), sema_compiler_identity(registration, name), module_row.module_name, call.span, module_row.source_file))
             }
         }
@@ -1242,11 +1242,11 @@ jet_eval_compiler_services_type_table: fn(registration: SemaRegistrationGraph, f
             }
             if module_index == root || (namespace != "" && module_row.namespace == namespace) {
                 jet_eval_compiler_services_type_scope(registration, ^table, module_index, name)
-                next
+                skip
             }
             // The prelude's bare names, read from no module's scope.
-            bare: sema_type_graph_lookup_symbol_at(registration, -1, name) ?? next
-            found: sema_type_lookup_nominal_row(registration, Val(bare), name, -1) ?? next
+            bare: sema_type_graph_lookup_symbol_at(registration, -1, name) ?? skip
+            found: sema_type_lookup_nominal_row(registration, Val(bare), name, -1) ?? skip
             if found.module_index == module_index && found.row == row {
                 jet_eval_compiler_services_type_scope(registration, ^table, module_index, name)
             }
@@ -1369,11 +1369,11 @@ jet_eval_compiler_services_source_map: fn(rust_source: String) -> JetCompilerSer
             source: trimmed.slice(source_marker.len()..<trimmed.len())
             current = Val(source)
             if !sources.contains(source) -> sources.push(source)
-            next
+            skip
         }
         line_marker: "// jet:line "
         if trimmed.starts_with(line_marker) {
-            number: jet_eval_compiler_services_count(trimmed.slice(line_marker.len()..<trimmed.len()).trim()) ?? next
+            number: jet_eval_compiler_services_count(trimmed.slice(line_marker.len()..<trimmed.len()).trim()) ?? skip
             lines.push(JetCompilerServicesGeneratedLine{generated_line: index + 1, source: current.copy(), source_line: number})
         }
     }

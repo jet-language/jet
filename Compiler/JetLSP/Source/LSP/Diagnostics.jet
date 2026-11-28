@@ -39,7 +39,7 @@ lsp_dirty_documents: fn(state: ^LSPDiagnosticState) -> [String] Never! {
     dirty.sort()
     ^dependents: [String]{}
     loop root in state.checked_modules.keys() {
-        if dirty_set.has_key(root) || !state.docs.has_key(root) -> next
+        if dirty_set.has_key(root) || !state.docs.has_key(root) -> skip
         if state.checked_modules.get(root) == .Val(modules) && lsp_reads_any(modules, changed) -> dependents.push(root)
     }
     dependents.sort()
@@ -82,7 +82,7 @@ lsp_diagnostic_groups: fn(state: LSPDiagnosticState, uri: String, checked: LSPCh
     if state.diagnostic_targets.get(uri) == .Val(previous) {
         read: lsp_checked_module_paths(checked)
         loop (target, _) in previous {
-            if groups.has_key(target) -> next
+            if groups.has_key(target) -> skip
             still_checked: lsp_reads_any(read, [String]{lsp_uri_to_path(target)})
             if still_checked || !lsp_target_retained_elsewhere(state, uri, target) {
                 groups[target] = [Int]{}
@@ -199,8 +199,8 @@ lsp_related_information_json: fn(diagnostic: Diagnostic, uri: String, src: Strin
     ^related: [String]{}
     loop identity in diagnostic.cause {
         loop cause in diagnostics {
-            if !diagnostic_cause_matches(identity, cause) -> next
-            span: cause.span ?? next
+            if !diagnostic_cause_matches(identity, cause) -> skip
+            span: cause.span ?? skip
             if cause.origin == {
                 .Val(origin) -> {
                     related.push(lsp_related_location_json(lsp_path_to_uri(origin.path), origin.source, span, cause.what))
@@ -349,14 +349,14 @@ lsp_document_diagnostic_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -
 lsp_workspace_diagnostic_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     ^previous: [String:String]{}
     loop row in lsp_member_rows(params ?? Dyn.Null, "previousResultIds") {
-        uri: lsp_text_member(row, "uri") ?? next
-        previous[uri] = lsp_text_member(row, "value") ?? next
+        uri: lsp_text_member(row, "uri") ?? skip
+        previous[uri] = lsp_text_member(row, "value") ?? skip
     }
     ^uris: server.diagnostic_state.docs.keys().to_list()
     uris.sort()
     ^reports: [String]{}
     loop uri in uris {
-        doc: server.diagnostic_state.docs.get(uri) ?? next
+        doc: server.diagnostic_state.docs.get(uri) ?? skip
         reports.push("{{\"uri\":{foundation_json_quote(uri)},\"version\":{doc.version},{lsp_pull_report(server, uri, previous.get(uri))}}}")
     }
     lsp_response(id, "{{\"items\":[{reports.join(",")}]}}")
@@ -376,7 +376,7 @@ lsp_close_document_state: fn(state: ^LSPDiagnosticState, uri: String, stdout: ^l
     if state.docs.remove(uri) == .Val(doc) {
         closed: [String]{doc.path}
         loop (root, modules) in state.checked_modules {
-            if root == uri || !state.docs.has_key(root) -> next
+            if root == uri || !state.docs.has_key(root) -> skip
             if lsp_reads_any(modules, closed) -> state.dirty[root] = true
         }
     }
@@ -384,7 +384,7 @@ lsp_close_document_state: fn(state: ^LSPDiagnosticState, uri: String, stdout: ^l
     ^_: state.dirty.remove(uri)
     targets: state.diagnostic_targets.remove(uri) ?? return
     loop (target, _) in targets {
-        if lsp_target_retained_elsewhere(state, uri, target) -> next
+        if lsp_target_retained_elsewhere(state, uri, target) -> skip
         lsp_write_message(^stdout, lsp_publish_diagnostics(target, None, "[]")) ?? return Err(err)
     }
 }

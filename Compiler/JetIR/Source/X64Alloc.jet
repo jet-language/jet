@@ -454,7 +454,7 @@ ir_x64_cold_arms: fn(f: IRFunction, arm_starts: ^[Int], arm_ends: ^[Int], arm_es
             open_is_loop.push(op_at == .Loop)
             open_end.push(f.a[at])
             at += 1
-            next
+            skip
         }
         if op_at == .End {
             if open_is_loop.len() > 0 {
@@ -462,7 +462,7 @@ ir_x64_cold_arms: fn(f: IRFunction, arm_starts: ^[Int], arm_ends: ^[Int], arm_es
                 ^_: open_end.pop()
             }
             at += 1
-            next
+            skip
         }
         if op_at != .If || f.b[at] >= 0 {
             if op_at == .If {
@@ -470,14 +470,14 @@ ir_x64_cold_arms: fn(f: IRFunction, arm_starts: ^[Int], arm_ends: ^[Int], arm_es
                 open_end.push(f.c[at])
             }
             at += 1
-            next
+            skip
         }
         end: f.c[at]
         if end <= at + 1 || end >= count || f.op[end - 1] != .Unreachable {
             open_is_loop.push(false)
             open_end.push(end)
             at += 1
-            next
+            skip
         }
         ^depth: 0
         ^ok: true
@@ -512,7 +512,7 @@ ir_x64_cold_arms: fn(f: IRFunction, arm_starts: ^[Int], arm_ends: ^[Int], arm_es
             open_is_loop.push(false)
             open_end.push(end)
             at += 1
-            next
+            skip
         }
         id: arm_starts.len()
         arm_starts.push(at)
@@ -552,7 +552,7 @@ ir_x64_silent_slots: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int
 
     ^reads: [Int]{}
     loop id in 0..<arm_starts.len() {
-        if !arm_noisy[id] -> next
+        if !arm_noisy[id] -> skip
         if_at: arm_starts[id]
         if_end: arm_ends[id]
         escape: arm_escapes[id]
@@ -631,7 +631,7 @@ ir_x64_silent_both: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int]
     loop id in 0..<arm_count {
         np: arm_noisy_plain[id]
         nr: arm_noisy_routes[id]
-        if !np && !nr -> next
+        if !np && !nr -> skip
         if_at: arm_starts[id]
         if_end: arm_ends[id]
         escape: arm_escapes[id]
@@ -688,7 +688,7 @@ ir_x64_leaf_scratch: fn(f: IRFunction, masks: [Int], general: [Bool], starts: [I
     span: f.op.len() + 1
     ^held: loop _ in 0..<span -> 0
     loop slot in 0..<count {
-        if regs[slot] < 0 || starts[slot] > ends[slot] -> next
+        if regs[slot] < 0 || starts[slot] > ends[slot] -> skip
         loop at in (starts[slot] + 1)..<(ends[slot] + 2) -> held[at] = held[at] | 1 << regs[slot]
     }
     ^work: IR_X64_FILL_WORK * (span + count)
@@ -700,14 +700,14 @@ ir_x64_leaf_scratch: fn(f: IRFunction, masks: [Int], general: [Bool], starts: [I
         ^members: [Int]{}
         ^movable: true
         loop slot in 0..<count {
-            if regs[slot] != reg || starts[slot] > ends[slot] -> next
+            if regs[slot] != reg || starts[slot] > ends[slot] -> skip
             if !general[slot] || slot < f.param_count || starts[slot] < 0 {
                 movable = false
-                next
+                skip
             }
             members.push(slot)
         }
-        if !movable && reg >= 0 -> next
+        if !movable && reg >= 0 -> skip
         ^batches: [[Int]]{}
         if reg >= 0 -> batches.push(members.move()) else {
             loop member in members -> batches.push([Int]{member})
@@ -727,7 +727,7 @@ ir_x64_leaf_scratch: fn(f: IRFunction, masks: [Int], general: [Bool], starts: [I
             loop candidate in IR_X64_LEAF_SCRATCH {
                 if target < 0 && barred & 1 << candidate == 0 -> target = candidate
             }
-            if target < 0 -> next
+            if target < 0 -> skip
             loop slot in batch {
                 regs[slot] = target
                 loop at in (starts[slot] + 1)..<(ends[slot] + 2) {
@@ -813,7 +813,7 @@ ir_x64_scratches: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int]) 
     loop at in 0..<f.op.len() {
         otherwise: f.b[at]
         if f.op[at] != .If || otherwise <= at || f.c[at] <= otherwise || f.c[at] >= f.op.len() {
-            next
+            skip
         }
         ^armed: true
         ^k: at + 1
@@ -821,7 +821,7 @@ ir_x64_scratches: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int]) 
             if k != otherwise -> armed = ir_x64_arm_op(f.op[k])
             k += 1
         }
-        if !armed -> next
+        if !armed -> skip
         masks[at] = masks[at] | 0x800
         loop j in (at + 1)..<otherwise -> masks[j] = masks[j] | 0x800
         masks[otherwise] = 0xc00
@@ -946,7 +946,7 @@ ir_x64_one_shot: fn(f: IRFunction, depths: [Int], around: [Int], bases: ^[Int], 
     ^outer: 0
     loop at in lo..<(hi + 1) {
         op: f.op[at]
-        if op != .Br && op != .BrIf -> next
+        if op != .Br && op != .BrIf -> skip
         hops: if op == .Br -> f.a[at] else -> f.b[at]
         ^place: around[at]
         loop _ in 0..<hops {
@@ -957,7 +957,7 @@ ir_x64_one_shot: fn(f: IRFunction, depths: [Int], around: [Int], bases: ^[Int], 
             if place == head {
                 return
             }
-            next
+            skip
         }
         // Past a Block's or an If's End the loops around it go on; a Loop
         // runs its body again.
@@ -1197,19 +1197,19 @@ ir_x64_allocate_fast_o0: fn(m: IRModule, f: IRFunction) -> IRX64Allocation Never
             loop slot in 0..<count {
                 at: last_write[slot]
                 if roots[slot] >= 0 || at < 0 || slot < f.param_count || writes[slot] != 1 || classes[slot] != .General {
-                    next
+                    skip
                 }
                 op: f.op[at]
-                if op != .Copy && op != .Move && op != .Offset -> next
+                if op != .Copy && op != .Move && op != .Offset -> skip
                 source: f.a[at]
-                if source < 0 || source >= count || roots[source] < 0 -> next
+                if source < 0 || source >= count || roots[source] < 0 -> skip
                 type_row: f.slot_type[source]
                 if op == .Copy && m.types[type_row].drop != "" && m.types[type_row].kind != .Aggregate {
-                    next
+                    skip
                 }
                 root: roots[source]
                 shift: shifts[source] + (if op == .Offset -> f.b[at] else -> 0)
-                if shift < 0 || shift >= ir_x64_storage_size(f, last_write[root]) -> next
+                if shift < 0 || shift >= ir_x64_storage_size(f, last_write[root]) -> skip
                 roots[slot] = root
                 shifts[slot] = shift
                 addressed[slot] = true
@@ -1240,7 +1240,7 @@ ir_x64_allocate_fast_o0: fn(m: IRModule, f: IRFunction) -> IRX64Allocation Never
             } else { heads.push(-1) }
         }
         loop slot in 0..<count {
-            if starts[slot] > ends[slot] || ends[slot] < 0 -> next
+            if starts[slot] > ends[slot] || ends[slot] < 0 -> skip
             ^changed: true
             loop changed {
                 changed = false
@@ -1284,7 +1284,7 @@ ir_x64_allocate_fast_o0: fn(m: IRModule, f: IRFunction) -> IRX64Allocation Never
         s: starts[slot]
         if consts[slot] || addressed[slot] || s > ends[slot] || classes[slot] == .Empty {
             homes.push(0)
-            next
+            skip
         }
         if f.slot_name[slot] < 0 {
             ^reused: 0
@@ -1297,7 +1297,7 @@ ir_x64_allocate_fast_o0: fn(m: IRModule, f: IRFunction) -> IRX64Allocation Never
             }
             if reused < 0 {
                 homes.push(reused)
-                next
+                skip
             }
             depth += 8
             disp: 0 - depth
@@ -1473,7 +1473,7 @@ ir_x64_allocate: fn(m: IRModule, f: IRFunction, fast_o0: Bool{false}) -> IRX64Al
         } else {
             ^bases: loop _ in 0..<op_count -> 0
             loop at in 0..<op_count {
-                if f.op[at] != .If || f.c[at] <= at || f.c[at] >= op_count -> next
+                if f.op[at] != .If || f.c[at] <= at || f.c[at] >= op_count -> skip
                 middle: if f.b[at] > at && f.b[at] < f.c[at] -> f.b[at] else -> f.c[at]
                 ir_x64_one_shot(f, depths, around, ^bases, at, at + 1, middle - 1)
                 if middle < f.c[at] {
@@ -1588,21 +1588,21 @@ ir_x64_allocate: fn(m: IRModule, f: IRFunction, fast_o0: Bool{false}) -> IRX64Al
             loop slot in 0..<count {
                 at: last_write[slot]
                 if roots[slot] >= 0 || at < 0 || slot < f.param_count || writes[slot] != 1 || classes[slot] != .General {
-                    next
+                    skip
                 }
                 op: f.op[at]
-                if op != .Copy && op != .Move && op != .Offset -> next
+                if op != .Copy && op != .Move && op != .Offset -> skip
                 source: f.a[at]
-                if source < 0 || source >= count || roots[source] < 0 -> next
+                if source < 0 || source >= count || roots[source] < 0 -> skip
                 // A Copy that clones (ir_x64_transfer) makes a value of its own.
                 type_row: f.slot_type[source]
                 if op == .Copy && m.types[type_row].drop != "" && m.types[type_row].kind != .Aggregate {
-                    next
+                    skip
                 }
                 root: roots[source]
                 shift: shifts[source] + (if op == .Offset -> f.b[at] else -> 0)
                 // Only inside the storage: a displacement of 0 would be no frame.
-                if shift < 0 || shift >= ir_x64_storage_size(f, last_write[root]) -> next
+                if shift < 0 || shift >= ir_x64_storage_size(f, last_write[root]) -> skip
                 roots[slot] = root
                 shifts[slot] = shift
                 addressed[slot] = true
@@ -1639,7 +1639,7 @@ ir_x64_allocate: fn(m: IRModule, f: IRFunction, fast_o0: Bool{false}) -> IRX64Al
             } else { heads.push(-1) }
         }
         loop slot in 0..<count {
-            if starts[slot] > ends[slot] || ends[slot] < 0 -> next
+            if starts[slot] > ends[slot] || ends[slot] < 0 -> skip
             ^changed: true
             loop changed {
                 changed = false
@@ -1789,8 +1789,8 @@ ir_x64_allocate: fn(m: IRModule, f: IRFunction, fast_o0: Bool{false}) -> IRX64Al
     if has_addressed {
         loop at in 0..<op_count {
             root: f.dst[at]
-            if f.op[at] != .StackAddress || root < 0 || root >= count || roots[root] != root -> next
-            if ir_x64_storage_size(f, at) != 8 || f.b[at] > 8 -> next
+            if f.op[at] != .StackAddress || root < 0 || root >= count || roots[root] != root -> skip
+            if ir_x64_storage_size(f, at) != 8 || f.b[at] > 8 -> skip
             words.push(at)
         }
     }
@@ -1922,22 +1922,22 @@ ir_x64_aliases: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_
         aliases.push(-1)
         at: last_write[slot]
         if slot < f.param_count || at < 0 || writes[slot] != 1 || starts[slot] != at || ends[slot] - at > IR_X64_ALIAS_SPAN {
-            next
+            skip
         }
         if (classes[slot] != .General && classes[slot] != .Float) || consts[slot] || addressed[slot] || m.types[f.slot_type[slot]].size != 8 {
-            next
+            skip
         }
         op: f.op[at]
-        if op != .Move && op != .Copy -> next
+        if op != .Move && op != .Copy -> skip
         source: f.a[at]
         if source < 0 || source >= count || source == slot || classes[source] != classes[slot] || consts[source] || addressed[source] {
-            next
+            skip
         }
         type_row: f.slot_type[source]
         if m.types[type_row].size != 8 || (op == .Copy && m.types[type_row].drop != "" && m.types[type_row].kind != .Aggregate && !ir_clone_shares(m.types[type_row].clone)) {
-            next
+            skip
         }
-        if starts[source] > at || ends[source] < ends[slot] -> next
+        if starts[source] > at || ends[source] < ends[slot] -> skip
         ^written: false
         loop k in (at + 1)..<(ends[slot] + 1) {
             if ir_x64_write(f, k) == source {
@@ -1968,35 +1968,35 @@ ir_x64_phis: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_wri
         phis.push(-1)
         at: starts[slot]
         if slot < f.param_count || at < 0 || writes[slot] != 2 || ir_x64_write(f, at) != slot || ends[slot] - at > IR_X64_ALIAS_SPAN {
-            next
+            skip
         }
         if (classes[slot] != .General && classes[slot] != .Float) || consts[slot] || addressed[slot] || m.types[f.slot_type[slot]].size != 8 {
-            next
+            skip
         }
         op: f.op[at]
-        if op != .Move && op != .Copy -> next
+        if op != .Move && op != .Copy -> skip
         source: f.a[at]
         if source < 0 || source >= count || source == slot || classes[source] != classes[slot] || consts[source] || addressed[source] {
-            next
+            skip
         }
         type_row: f.slot_type[source]
         if m.types[type_row].size != 8 || (op == .Copy && m.types[type_row].drop != "" && m.types[type_row].kind != .Aggregate && !ir_clone_shares(m.types[type_row].clone)) {
-            next
+            skip
         }
         branch: around[at]
-        if branch < 0 || f.op[branch] != .If -> next
+        if branch < 0 || f.op[branch] != .If -> skip
         middle: f.b[branch]
         end: f.c[branch]
-        if middle <= at || middle >= end || end >= f.op.len() -> next
+        if middle <= at || middle >= end || end >= f.op.len() -> skip
         other: last_write[slot]
-        if other <= middle || other >= end || ends[source] > other -> next
+        if other <= middle || other >= end || ends[source] > other -> skip
         ^safe: true
         loop k in (at + 1)..<(ends[slot] + 1) {
             if ir_x64_write(f, k) == source {
                 safe = false
                 break
             }
-            if k > other -> next
+            if k > other -> skip
             ir_x64_reads_into(f, k, ^reads)
             loop read in reads {
                 if (read == source && k < middle) || (read == slot && k > middle) -> safe = false
@@ -2022,7 +2022,7 @@ ir_x64_result_storage: fn(m: IRModule, f: IRFunction, last_write: [Int], writes:
     }
     ^found: -1
     loop at in 0..<f.op.len() {
-        if f.op[at] != .Return || f.a[at] < 0 -> next
+        if f.op[at] != .Return || f.a[at] < 0 -> skip
         if found >= 0 && f.a[at] != found -> return -1
         found = f.a[at]
     }
@@ -2101,7 +2101,7 @@ ir_x64_scan: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Bool], op
         if source >= 0 && regs[source] >= 0 {
             regs[slot] = regs[source]
             riders.push(slot)
-            next
+            skip
         }
         rows: if has_open && open[slot] -> pool_len else -> wide
         // A fresh range may also take a register whose range ends where it
@@ -2142,7 +2142,7 @@ ir_x64_scan: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Bool], op
         if free >= 0 {
             owners[free] = slot
             regs[slot] = pool[free]
-            next
+            skip
         }
         // A register holds its owner's spill weight plus that of the copies
         // riding on it that are still live: evicting the owner evicts them
@@ -2154,7 +2154,7 @@ ir_x64_scan: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Bool], op
         if riders.len() > 0 {
             ^live: [Int]{}
             loop rider in riders {
-                if ends[rider] < start -> next
+                if ends[rider] < start -> skip
                 live.push(rider)
                 rider_reg: regs[rider]
                 loop row in 0..<pool_len {
@@ -2181,7 +2181,7 @@ ir_x64_scan: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Bool], op
                 loop rider in riders {
                     if regs[rider] == victim_reg {
                         regs[rider] = -1
-                        next
+                        skip
                     }
                     kept.push(rider)
                 }
@@ -2216,7 +2216,7 @@ ir_x64_fill_homes: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Boo
     ^span: 0
     ^spilled: false
     loop slot in 0..<count {
-        if !eligible[slot] -> next
+        if !eligible[slot] -> skip
         if ends[slot] + 2 > span -> span = ends[slot] + 2
         if regs[slot] < 0 {
             spilled = true
@@ -2246,7 +2246,7 @@ ir_x64_fill_homes: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Boo
     // registers a range holds there, one bit each.
     ^held: loop _ in 0..<span -> I64{0}
     loop slot in 0..<count {
-        if !eligible[slot] || regs[slot] < 0 -> next
+        if !eligible[slot] || regs[slot] < 0 -> skip
         ^bit: I64{0}
         slot_reg: regs[slot]
         loop row in 0..<pool_len {
@@ -2273,7 +2273,7 @@ ir_x64_fill_homes: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Boo
             taken |= held[at]
             if (taken & allowed) == allowed -> break
         }
-        if (taken & allowed) == allowed -> next
+        if (taken & allowed) == allowed -> skip
         first: if open[slot] && leading[slot] && open_first < rows -> open_first else -> 0
         ^free: -1
         ^row: first
@@ -2285,7 +2285,7 @@ ir_x64_fill_homes: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Boo
             row += 1
             if row == rows -> row = 0
         }
-        if free < 0 -> next
+        if free < 0 -> skip
         regs[slot] = pool[free]
         mark: I64{1} << I64{free}
         loop at in lo..<(hi + 1) -> held[at] = held[at] | mark

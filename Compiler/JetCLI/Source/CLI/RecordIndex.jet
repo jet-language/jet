@@ -67,7 +67,7 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
     loop {
         ^total: U64{0}
         loop entry in entries {
-            if !jet_cli_record_entry_is_disposable(entry) -> next
+            if !jet_cli_record_entry_is_disposable(entry) -> skip
             if entry.size > U64.MAX - total {
                 return Err(jet_cli_read_error("record budget byte count overflows"))
             }
@@ -82,7 +82,7 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
         ^selected_sequence: U64.MAX
         ^selected_id: ""
         loop start in 0..<entries.len() {
-            if visited[start] || !jet_cli_record_entry_is_disposable(entries[start]) -> next
+            if visited[start] || !jet_cli_record_entry_is_disposable(entries[start]) -> skip
             ^group: [Bool]{}
             loop _ in 0..<entries.len() -> group.push(false)
             group[start] = true
@@ -91,10 +91,10 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
                 ^changed: false
                 loop candidate in 0..<entries.len() {
                     if group[candidate] || !jet_cli_record_entry_is_disposable(entries[candidate]) {
-                        next
+                        skip
                     }
                     loop member in 0..<entries.len() {
-                        if !group[member] -> next
+                        if !group[member] -> skip
                         if jet_cli_record_links_to(entries[member], entries[candidate]) || jet_cli_record_links_to(entries[candidate], entries[member]) {
                             group[candidate] = true
                             visited[candidate] = true
@@ -109,7 +109,7 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
             ^sequence: U64.MAX
             ^id: ""
             loop member in 0..<entries.len() {
-                if !group[member] -> next
+                if !group[member] -> skip
                 if entries[member].recorded_sequence < sequence || (entries[member].recorded_sequence == sequence && (id == "" || entries[member].artifact_id < id)) {
                     sequence = entries[member].recorded_sequence
                     id = entries[member].artifact_id
@@ -140,7 +140,7 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
 jet_cli_record_index_update: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordIndexEntry) JetCLIReadError! {
     row: jet_cli_record_entry_normalize(entry)?
     loop existing in index.entries {
-        if existing.kind != row.kind || existing.artifact_id != row.artifact_id -> next
+        if existing.kind != row.kind || existing.artifact_id != row.artifact_id -> skip
         if existing == row {
             return
         }
@@ -166,7 +166,7 @@ jet_cli_record_index_replace: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordI
     ^found: false
     loop position in 0..<candidate.len() {
         existing: candidate[position]
-        if existing.kind != row.kind || existing.artifact_id != row.artifact_id -> next
+        if existing.kind != row.kind || existing.artifact_id != row.artifact_id -> skip
         if existing.identity != row.identity {
             return Err(jet_cli_read_error("record `{row.kind}/{row.artifact_id}` conflicts with an existing identity"))
         }
@@ -251,7 +251,7 @@ jet_cli_record_index_decode: fn(raw: [U8], budget: U64) -> JetCLIRecordIndex Jet
 jet_cli_record_index_remove_disposable: fn(project_root: String, path: String) -[FS]> JetCLIReadError! {
     ^parts: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         parts.push(part)
     }
     if parts.len() == 0 -> return Err(jet_cli_read_error("disposable artifact has no file name"))
@@ -268,7 +268,7 @@ jet_cli_record_index_store_held: fn(index: JetCLIRecordIndex, held: JetCLIRooted
     bytes: jet_cli_record_index_to_bytes(index)?
     held.replace("index.jsonl", bytes, Val(0o600)) ?? return Err(err)
     loop entry in previous {
-        if !jet_cli_record_entry_is_disposable(entry) -> next
+        if !jet_cli_record_entry_is_disposable(entry) -> skip
         retained: loop current in index.entries {
             if current.path == entry.path {
                 break true

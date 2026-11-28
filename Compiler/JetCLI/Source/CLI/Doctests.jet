@@ -98,7 +98,7 @@ jet_cli_doctest_overlay: fn(snapshot: ^JetDriverAuthorizedSourceSnapshot, packag
     ^found: [JetCLIDoctestFile]{}
     if snapshot.roots.len() == 0 -> return found
     loop file in snapshot.roots[0].files {
-        if !package && file.path != snapshot.entry_path -> next
+        if !package && file.path != snapshot.entry_path -> skip
         doctests: jet_cli_doctest_file(file.path, file.relative_path, file.source)
         if doctests.tests.len() > 0 -> found.push(doctests)
     }
@@ -127,7 +127,7 @@ jet_cli_doctest_source: fn(doctests: JetCLIDoctestFile) -> String Never! {
         position += 1
         loop line in test.setup -> out = "{out}    {line}\n"
         loop expectation in test.expectations {
-            if expectation.expression == "" -> next
+            if expectation.expression == "" -> skip
             out = "{out}    print(\"\\tjet-doctest\\t{{{expectation.expression}}}\\tjet-doctest-end\\t\")\n"
         }
         out = "{out}}}\n"
@@ -187,7 +187,7 @@ jet_cli_doctest_settle: fn(wire: String, doctests: JetCLIDoctestFile, test: JetC
         if framed.len() < 2 {
             // A frame the claim stopped inside is its output, not a rendering.
             output = "{output}{JET_CLI_DOCTEST_OPEN}{pieces[index]}"
-            next
+            skip
         }
         actuals.push(framed[0])
         ^rest: framed[1]
@@ -198,15 +198,15 @@ jet_cli_doctest_settle: fn(wire: String, doctests: JetCLIDoctestFile, test: JetC
     ^diagnostics: [Diagnostic]{}
     ^position: 0
     loop expectation in test.expectations {
-        if expectation.expression == "" -> next
+        if expectation.expression == "" -> skip
         // A claim that stopped before this line already failed with its stop.
         if position >= actuals.len() -> break
         actual: actuals[position]
         position += 1
-        if actual == expectation.expected -> next
+        if actual == expectation.expected -> skip
         if update && !actual.contains("\n") {
             rewrites.push(JetCLIDocExpectation{expression: expectation.expression, expected: actual, line: expectation.line})
-            next
+            skip
         }
         message: "Doctest output mismatch. Expected: `{expectation.expected}` Got: `{actual}`"
         mismatches.push(JetCLITestStop{code: row.code.copy(), message: message.copy(), file: doctests.shown.copy(), line: checked(U32{expectation.line}) ?? U32{0}})
@@ -225,9 +225,9 @@ jet_cli_doctest_rewrite: fn(source: String, rewrites: [JetCLIDocExpectation]) ->
     ^lines: source.split("\n").to_list()
     loop rewrite in rewrites {
         index: rewrite.line - 1
-        if index < 0 || index >= lines.len() -> next
+        if index < 0 || index >= lines.len() -> skip
         raw: lines[index]
-        marker: jet_cli_doc_expect_marker(raw) ?? next
+        marker: jet_cli_doc_expect_marker(raw) ?? skip
         ending: if raw.ends_with("\r") -> "\r" else -> ""
         lines[index] = "{semindex_doc_text(raw.bytes(), 0, marker)}{JET_CLI_DOC_EXPECT_MARKER} {rewrite.expected}{ending}"
     }

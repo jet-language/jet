@@ -91,7 +91,7 @@ sema_call_source_import_target: fn(environment: SemaScopeEnvironment, program: S
     loop import_index in 0..<graph.modules[module_index].imports.len() {
         loop binding_index in 0..<graph.modules[module_index].imports[import_index].bindings.len() {
             if graph.modules[module_index].imports[import_index].bindings[binding_index].local != alias || graph.modules[module_index].imports[import_index].bindings[binding_index].symbol.kind != SymbolKind.Import || graph.modules[module_index].imports[import_index].bindings[binding_index].declaration_position != None {
-                next
+                skip
             }
             target_index: sema_registration_module_index(graph, graph.modules[module_index].imports[import_index].bindings[binding_index].target_module_identity) ?? return None
             module_name: graph.modules[target_index].module_name
@@ -161,14 +161,14 @@ sema_call_core_import_is_unshadowed: fn(environment: SemaScopeEnvironment, progr
         loop binding in import.bindings {
             // A Core submodule member (`use core.mem`) names its own target.
             if import.target_module_identity != target_identity && binding.target_module_identity != target_identity {
-                next
+                skip
             }
-            if binding.local != target.alias -> next
+            if binding.local != target.alias -> skip
             skip_binding: if target.item == {
                 .Val(item) -> binding.original != item
                 .None -> binding.symbol.kind != SymbolKind.Import
             }
-            if skip_binding -> next
+            if skip_binding -> skip
             if visible_symbol.id == binding.symbol.id -> return true
         }
     }
@@ -465,7 +465,7 @@ sema_call_module_member_is_module: fn(check: SemaBodyCheck, alias: String, name:
 sema_call_export_foreign_target: fn(graph: SemaRegistrationGraph, export: SemaRegistrationExport) -> SemaCallDirectTarget? {
     owner_index: sema_registration_module_index(graph, export.source_module_identity) ?? return None
     loop index in 0..<graph.modules[owner_index].foreign_functions.len() {
-        if graph.modules[owner_index].foreign_functions[index].symbol.id != export.symbol.id -> next
+        if graph.modules[owner_index].foreign_functions[index].symbol.id != export.symbol.id -> skip
         symbol: graph.modules[owner_index].foreign_functions[index].symbol
         signature: symbol.ty ?? return None
         return Val(SemaCallDirectTarget{symbol: symbol, signature: signature, type_args: [Type]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}})
@@ -488,7 +488,7 @@ sema_call_core_module_identity: fn(environment: SemaScopeEnvironment, program: S
     graph: program.registration_graph
     loop module_row_index in 0..<graph.modules.len() {
         if graph.modules[module_row_index].module_name != module_name || !module_is_core(graph.modules[module_row_index].module_identity) {
-            next
+            skip
         }
         loop owner in CORE_SOURCE_OWNED_ROWS {
             if owner.module_name == module_name && owner.alias == graph.modules[module_row_index].core_source_alias {
@@ -505,7 +505,7 @@ sema_call_core_module_identity: fn(environment: SemaScopeEnvironment, program: S
 sema_core_source_type_name: fn(program: SemaProgramTables, module_name: String, leaf: String) -> String Never! {
     graph: program.registration_graph
     loop module_row_index in 0..<graph.modules.len() {
-        if graph.modules[module_row_index].module_name != module_name -> next
+        if graph.modules[module_row_index].module_name != module_name -> skip
         loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
             if graph.modules[module_row_index].nominals[nominal_index].symbol.name == leaf {
                 if graph.modules[module_row_index].nominals[nominal_index].compiler_owned {
@@ -596,7 +596,7 @@ sema_call_core_submodule_path_hint: fn(module_name: String, member: String, span
     }
     prefix: "{module_name}."
     loop candidate in CORE_MODULE_EXPORTS {
-        if !candidate.module_name.starts_with(prefix) || !candidate.members.contains(member) -> next
+        if !candidate.module_name.starts_with(prefix) || !candidate.members.contains(member) -> skip
         return Val(sema_error("E1004", span, "`{module_name}` has no item `{member}`", why, "`{member}` lives in the submodule `{candidate.module_name}`, so write `{candidate.module_name}.{member}`"))
     }
     None
@@ -1387,7 +1387,7 @@ sema_call_core_shared_initializer_declared: fn(check: SemaBodyCheck, target: Sem
         }
     }
     loop declaration_index in 0..<check.environment.declarations.len() {
-        if check.environment.declarations[declaration_index].symbol_id != target.symbol.id -> next
+        if check.environment.declarations[declaration_index].symbol_id != target.symbol.id -> skip
         if check.environment.declarations[declaration_index].item == .Func(function) {
             return sema_call_core_shared_initializer_shape(function)
         }
@@ -1614,7 +1614,7 @@ sema_handle_checked_args: fn(callee: String, params: [SemaCallParam], args: [Cal
                 }
                 converted: sema_expr_numeric_conversion(checked, Type.Int, checked.span, sema_source_line_at(check.environment.source_segments, checked.span) ?? 0) ?? return None
                 values.push(converted)
-                next
+                skip
             }
         }
         ^compatible: sema_call_type_assignable(required_declared, checked.ty, check) ?? false
@@ -1631,7 +1631,7 @@ sema_handle_checked_args: fn(callee: String, params: [SemaCallParam], args: [Cal
             borrow_type: checked.ty
             borrow_span: checked.span
             values.push(sema_tree_node(borrow_type, TExprKind.Borrow{place: checked, access: AccessConvention.Write}, borrow_span))
-            next
+            skip
         }
         values.push(checked)
     }
@@ -1683,12 +1683,12 @@ sema_data_db_names: fn(target: Type, check: SemaBodyCheck, span: Span) -> Expr N
     definition: sema_http_route_find_struct(check, target, check.environment.module_identity) ?? return Expr.ListLit{elements: rows, span: span, id: AST_NODE_GENERATED}
     loop field in definition.fields {
         if field.computed != None || sema_serde_items_skips(field) || sema_checked_marker(field.serde_markers, "skip") != None {
-            next
+            skip
         }
         names: sema_checked_field_shape_names(definition, field)
         column: names.db ?? names.text
         key: names.format_key("json") ?? names.text
-        if column == key -> next
+        if column == key -> skip
         db_name: Expr.Str{parts: [StrPart]{StrPart.Lit{text: column}}, span: span, id: AST_NODE_GENERATED}
         key_text: Expr.Str{parts: [StrPart]{StrPart.Lit{text: key}}, span: span, id: AST_NODE_GENERATED}
         rows.push(Expr.TupleLit{fields: [TupleField]{TupleField{name: "db_name", value: db_name}, TupleField{name: "key", value: key_text}}, span: span, ty: Val(sema_data_db_names_row_type()), id: AST_NODE_GENERATED})

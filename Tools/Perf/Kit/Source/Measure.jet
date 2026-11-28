@@ -98,9 +98,9 @@ children: fn(pid: Int) -[FS]> [Int] Never! {
     ^result: [Int]{}
     tasks: files.list_dir("/proc/{pid}/task") ?? return result
     loop task in tasks {
-        text: files.read("/proc/{pid}/task/{task.name}/children") ?? next
+        text: files.read("/proc/{pid}/task/{task.name}/children") ?? skip
         loop child in text.trim().split(" ") {
-            if child != "" -> result.push(Int.parse(child) ?? next)
+            if child != "" -> result.push(Int.parse(child) ?? skip)
         }
     }
     result
@@ -115,9 +115,9 @@ sample_tree: fn(root: Int, host: Host) -[FS]> TreeSample Never! {
     ^processes: 0
     loop stack.len() > 0 {
         pid: stack.pop() ?? break
-        if seen.contains(pid) -> next
+        if seen.contains(pid) -> skip
         seen.push(pid)
-        stat: read_stat(pid, host) ?? next
+        stat: read_stat(pid, host) ?? skip
         processes += 1
         cpu_ticks += stat.cpu_ticks
         threads += stat.threads
@@ -353,13 +353,13 @@ read_trace: fn(file: String, completed: Completed?) -[FS]> [Dyn] MeasureError! {
     lines: text.split("\n").to_list()
     loop index in 0..<lines.len() {
         raw: lines[index]
-        if strict && (index == 0 || index == lines.len() - 1) -> next
+        if strict && (index == 0 || index == lines.len() - 1) -> skip
         if strict && (!raw.starts_with("{{") || !raw.ends_with("}},")) {
             return Err(measure_error("invalid or truncated completed trace event"))
         }
         trimmed: js_trim(raw)
         line: if trimmed.ends_with(",") -> trimmed.removesuffix(",") else -> trimmed
-        if !line.starts_with("{{") -> next
+        if !line.starts_with("{{") -> skip
         if json.parse(line) == {
             .Ok(event) -> { events.push(event) }
             .Err(_) -> {
@@ -405,7 +405,7 @@ check_completed: fn(events: [Dyn], run: Completed) MeasureError! {
         }
         // Producer metadata has no timestamp. Its unix_ms anchor and the
         // independently recorded process window have millisecond precision.
-        if ph == "M" && field(value, "ts") == None -> next
+        if ph == "M" && field(value, "ts") == None -> skip
         ts: safe_integer(field(value, "ts")) ?? return Err(measure_error("completed trace event is outside the recorded process window"))
         if ts < 0 || (checked(Int{math.floor(Float.from_int(anchor) + Float.from_int(ts) / Float{1000.0})}) ?? 0) > run.finished_unix_ms {
             return Err(measure_error("completed trace event is outside the recorded process window"))
@@ -417,7 +417,7 @@ check_completed: fn(events: [Dyn], run: Completed) MeasureError! {
             return Err(measure_error("invalid completed trace time order"))
         }
         last_time[thread] = ts
-        if ph != "B" && ph != "E" -> next
+        if ph != "B" && ph != "E" -> skip
         if (text_of(field(value, "cat")) ?? "") == "" {
             return Err(measure_error("invalid completed trace span category"))
         }
@@ -431,7 +431,7 @@ check_completed: fn(events: [Dyn], run: Completed) MeasureError! {
         }
         if ph == "B" {
             stacks[at].stack.push(event.copy())  // copy: the event list goes on
-            next
+            skip
         }
         begin: stacks[at].stack.pop() ?? return Err(measure_error("unbalanced completed trace spans"))
         if !same(field(Val(begin), "name"), field(value, "name")) || !same(field(Val(begin), "cat"), field(value, "cat")) {
@@ -507,7 +507,7 @@ phase_table: fn(events: [Dyn], samples: [Sample], offset_ns: Float) -> PhaseTabl
         value: Val(event)
         ph: field(value, "ph")
         cat: field(value, "cat")
-        if (!is_text(ph, "B") && !is_text(ph, "E")) || !same(field(value, "name"), cat) -> next
+        if (!is_text(ph, "B") && !is_text(ph, "E")) || !same(field(value, "name"), cat) -> skip
         tid: js_string(field(value, "tid"))
         cat_text: js_string(cat)
         t_ns: to_number(field(value, "ts")) * Float{1000.0} + offset_ns
@@ -527,10 +527,10 @@ phase_table: fn(events: [Dyn], samples: [Sample], offset_ns: Float) -> PhaseTabl
                 at = open.len() - 1
             }
             open[at].starts.push(t_ns)
-            next
+            skip
         }
-        if at < 0 -> next
-        begun: open[at].starts.pop() ?? next
+        if at < 0 -> skip
+        begun: open[at].starts.pop() ?? skip
         items_value: field(field(value, "args"), "items")
         items: if present(items_value) -> items_value else -> None
         key: map_key(cat, 0)
@@ -558,7 +558,7 @@ phase_table: fn(events: [Dyn], samples: [Sample], offset_ns: Float) -> PhaseTabl
             last: union.len() - 1
             if last >= 0 && span.start <= union[last].end {
                 union[last].end = js_max(union[last].end, span.end)
-                next
+                skip
             }
             union.push(SpanTime{start: span.start, end: span.end, items: None})
         }
@@ -678,7 +678,7 @@ parse_counters: fn(output: String) -> [Counter] MeasureError! {
             if line.starts_with("JET_PHASE_COUNTERS") {
                 return Err(measure_error("Malformed counter line: {line}"))
             }
-            next
+            skip
         }
         parsed: json.parse(body) ?? return Err(MeasureError{message: "{err}", syntax: true})
         entries: if parsed == .Object(members) -> ordered(members) else -> [{key: String, value: Dyn}]{}
@@ -687,7 +687,7 @@ parse_counters: fn(output: String) -> [Counter] MeasureError! {
         loop entry in entries {
             if entry.key == "phase" {
                 phase = Val(entry.value)
-                next
+                skip
             }
             values.push(entry)
         }

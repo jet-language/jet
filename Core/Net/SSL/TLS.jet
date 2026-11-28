@@ -2303,7 +2303,7 @@ ssl_tls12_get_preferred_hash_for_sig_alg: fn(ssl: ssldefs.SSLContext, sig_alg: I
     loop received in ssl.handshake.received_sig_algs {
         hash_alg: (received & 0xFF00) >> 8
         sig_alg_received: received & 0xFF
-        if ssl_md_alg_from_hash(hash_alg) == None -> next
+        if ssl_md_alg_from_hash(hash_alg) == None -> skip
         if sig_alg == sig_alg_received -> return hash_alg
     }
     ssldefs.SSL_HASH_NONE
@@ -2331,7 +2331,7 @@ ssl_write_sig_alg_ext: fn(ssl: ^ssldefs.SSLContext, p: Int, end: Int) -> Int ssl
     if sig_algs.len() == 0 -> return Err(.BadConfig)
     ^q: p + 6
     loop sig_alg in sig_algs {
-        if !ssl_sig_alg_is_supported(ssl, sig_alg) -> next
+        if !ssl_sig_alg_is_supported(ssl, sig_alg) -> skip
         ssl_chk_buf(q, end, 2) ?? return Err(err)
         ssldefs.ssl_put_u16(^ssl.out_buf, q, sig_alg)
         q += 2
@@ -2361,7 +2361,7 @@ ssl_parse_sig_alg_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) ssldefs.
         sig_alg: ssldefs.ssl_get_u16(ssl.in_buf, p)
         p += 2
         if ssl.tls_version == ssldefs.SSL_VERSION_TLS1_2 && !(ssl_sig_alg_is_supported(ssl, sig_alg) && ssl_sig_alg_is_offered(ssl, sig_alg)) {
-            next
+            skip
         }
         if ssl.handshake.received_sig_algs.len() + 1 < ssldefs.RECEIVED_SIG_ALGS_SIZE {
             ssl.handshake.received_sig_algs.push(sig_alg)
@@ -2877,12 +2877,12 @@ vec_nist: fn(file: String) -[FS.Read]> [VecRecord] {
     ^values: [String]{}
     loop raw in text.lines() {
         line: raw.trim()
-        if line.starts_with("#") -> next
+        if line.starts_with("#") -> skip
         if line.starts_with("[") {
             if !in_header -> section = ""
             in_header = true
             section = "{section}{line}"
-            next
+            skip
         }
         in_header = false
         if line.is_empty() {
@@ -2891,7 +2891,7 @@ vec_nist: fn(file: String) -[FS.Read]> [VecRecord] {
             }
             names = [String]{}
             values = [String]{}
-            next
+            skip
         }
         // `Name = value`, the value possibly empty.
         if line.split_once("=") == {
@@ -3166,7 +3166,7 @@ vec_ec_key: fn(id: ecp.GroupID) -> pk.PKContext {
         records: vec_nist(file)
         loop n in 0..<records.len() {
             r: records[n]
-            if !vec_has(r, "Key") -> next
+            if !vec_has(r, "Key") -> skip
             sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
             got: vec_gcm_seal(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), vec_bytes(r, "PT"))
             vec_check(t, vec_is(got, sealed), vec_label(file, r, n))
@@ -3178,7 +3178,7 @@ vec_ec_key: fn(id: ecp.GroupID) -> pk.PKContext {
         records: vec_nist(file)
         loop n in 0..<records.len() {
             r: records[n]
-            if !vec_has(r, "Key") -> next
+            if !vec_has(r, "Key") -> skip
             sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
             got: vec_gcm_open(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), sealed)
             ok: if vec_has(r, "FAIL") -> got == None else -> vec_is(got, vec_bytes(r, "PT"))
@@ -3194,7 +3194,7 @@ vec_ec_key: fn(id: ecp.GroupID) -> pk.PKContext {
     loop g in vec_items(vec_wycheproof(file), "testGroups") {
         key_size: vec_int(g, "keySize")
         if (key_size != 128 && key_size != 256) || vec_int(g, "ivSize") != 96 || vec_int(g, "tagSize") != 128 {
-            next
+            skip
         }
         loop c in vec_items(g, "tests") {
             key: vec_wy_hex(c, "key")
@@ -3217,7 +3217,7 @@ vec_ec_key: fn(id: ecp.GroupID) -> pk.PKContext {
     file: "chacha20_poly1305"
     ^t: vec_tally(file)
     loop g in vec_items(vec_wycheproof(file), "testGroups") {
-        if vec_int(g, "ivSize") != 96 || vec_int(g, "tagSize") != 128 -> next
+        if vec_int(g, "ivSize") != 96 || vec_int(g, "tagSize") != 128 -> skip
         loop c in vec_items(g, "tests") {
             key: vec_wy_hex(c, "key")
             iv: vec_wy_hex(c, "iv")
@@ -3275,7 +3275,7 @@ vec_scalar: fn(bytes: [U8], size: Int) -> [U8]? {
     records: vec_nist(file)
     loop n in 0..<records.len() {
         r: records[n]
-        if !vec_has(r, "dIUT") -> next
+        if !vec_has(r, "dIUT") -> skip
         id: if {
             r.section.contains("P-256") -> ecp.GroupID.Secp256r1
             r.section.contains("P-384") -> ecp.GroupID.Secp384r1
@@ -3294,7 +3294,7 @@ vec_scalar: fn(bytes: [U8], size: Int) -> [U8]? {
     file: "x25519"
     ^t: vec_tally(file)
     loop g in vec_items(vec_wycheproof(file), "testGroups") {
-        if vec_text(g, "curve") != "curve25519" -> next
+        if vec_text(g, "curve") != "curve25519" -> skip
         loop c in vec_items(g, "tests") {
             got: vec_ecdh(.Curve25519, vec_wy_hex(c, "private"), vec_wy_hex(c, "public"))
             // The all-zero secret of a low-order point is refused, as RFC
@@ -3336,7 +3336,7 @@ vec_scalar: fn(bytes: [U8], size: Int) -> [U8]? {
     records: vec_nist(file)
     loop n in 0..<records.len() {
         r: records[n]
-        if !vec_has(r, "Msg") -> next
+        if !vec_has(r, "Msg") -> skip
         p384: r.section == "[P-384,SHA-384]"
         if !p384 && r.section != "[P-256,SHA-256]" -> panic("{file}: section {r.section}")
         id: if p384 -> ecp.GroupID.Secp384r1 else -> ecp.GroupID.Secp256r1
@@ -3459,7 +3459,7 @@ vec_pk_signs: fn(der: [U8], md: hashes.Md, msg: [U8], want: [U8]) -> Bool {
         ^t: vec_tally(file)
         loop g in vec_items(vec_wycheproof(file), "testGroups") {
             // SHA-1 and SHA-224 are not among the signature schemes Core's TLS offers.
-            md: vec_md_named(vec_text(g, "sha")) ?? next
+            md: vec_md_named(vec_text(g, "sha")) ?? skip
             der: vec_wy_hex(g, "privateKeyPkcs8")
             loop c in vec_items(g, "tests") {
                 vec_wy_verdict(t, file, c, vec_pk_signs(der, md, vec_wy_hex(c, "msg"), vec_wy_hex(c, "sig")), false)
@@ -3505,8 +3505,8 @@ vec_rsa_verifies: fn(n: [U8], e: [U8], md: hashes.Md, hash: [U8], sig: [U8], pss
         r: gen_records[i]
         if vec_has(r, "n") -> n_hex = vec_field(r, "n")
         if vec_has(r, "e") -> e_hex = vec_field(r, "e")
-        if !vec_has(r, "SHAAlg") -> next
-        md: vec_md_named(vec_field(r, "SHAAlg")) ?? next
+        if !vec_has(r, "SHAAlg") -> skip
+        md: vec_md_named(vec_field(r, "SHAAlg")) ?? skip
         verified: vec_rsa_verifies(vec_hex(n_hex), vec_hex(e_hex), md, hashes.hash(md, vec_bytes(r, "Msg")), vec_bytes(r, "S"), None)
         vec_check(gen, verified, vec_label(gen_file, r, i))
     }
@@ -3521,8 +3521,8 @@ vec_rsa_verifies: fn(n: [U8], e: [U8], md: hashes.Md, hash: [U8], sig: [U8], pss
         loop i in 0..<records.len() {
             r: records[i]
             if vec_has(r, "n") -> n_hex = vec_field(r, "n")
-            if !vec_has(r, "SHAAlg") -> next
-            md: vec_md_named(vec_field(r, "SHAAlg")) ?? next
+            if !vec_has(r, "SHAAlg") -> skip
+            md: vec_md_named(vec_field(r, "SHAAlg")) ?? skip
             hash: hashes.hash(md, vec_bytes(r, "Msg"))
             sig: vec_bytes(r, "S")
             salt: if !pss -> None else if vec_field(r, "SaltVal") == "00" -> Val(0) else -> Val(vec_field(r, "SaltVal").len() >> 1)
@@ -3612,9 +3612,9 @@ vec_pbkdf2_public: fn(c: Dyn) -> Bool {
             r.section.starts_with("[TLS 1.2, SHA-256]") -> hashes.Md.SHA256
             r.section.starts_with("[TLS 1.2, SHA-384]") -> hashes.Md.SHA384
             // TLS 1.0/1.1 and the SHA-512 PRF are not enabled in Core's TLS.
-            else -> next
+            else -> skip
         }
-        if !vec_has(r, "pre_master_secret") -> next
+        if !vec_has(r, "pre_master_secret") -> skip
         want_master: vec_bytes(r, "master_secret")
         want_block: vec_bytes(r, "key_block")
         master: ssl_tls_prf_generic(md, vec_bytes(r, "pre_master_secret"), "master secret".bytes(), vec_concat(vec_bytes(r, "clientHello_random"), vec_bytes(r, "serverHello_random")), want_master.len())
@@ -3630,7 +3630,7 @@ vec_pbkdf2_public: fn(c: Dyn) -> Bool {
     records: vec_nist(file)
     loop n in 0..<records.len() {
         r: records[n]
-        if !vec_has(r, "EntropyInput") -> next
+        if !vec_has(r, "EntropyInput") -> skip
         ^g: drbg.hmac_drbg_new(.SHA256)
         ^seed: vec_concat(vec_bytes(r, "EntropyInput"), vec_bytes(r, "Nonce"))
         loop b in vec_bytes(r, "PersonalizationString") -> seed.push(b)
@@ -3693,7 +3693,7 @@ vec_expert_xchacha_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8
         records: vec_nist(file)
         loop n in 0..<records.len() {
             r: records[n]
-            if !vec_has(r, "Key") -> next
+            if !vec_has(r, "Key") -> skip
             sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
             got: vec_expert_gcm_seal(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), vec_bytes(r, "PT"))
             vec_check(t, vec_is(got, sealed), vec_label(file, r, n))
@@ -3704,7 +3704,7 @@ vec_expert_xchacha_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8
         opened: vec_nist(open_file)
         loop n in 0..<opened.len() {
             r: opened[n]
-            if !vec_has(r, "Key") -> next
+            if !vec_has(r, "Key") -> skip
             sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
             got: vec_expert_gcm_open(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), sealed)
             ok: if vec_has(r, "FAIL") -> got == None else -> vec_is(got, vec_bytes(r, "PT"))
@@ -3719,7 +3719,7 @@ vec_expert_xchacha_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8
     ^t: vec_tally("{file} (expert)")
     loop g in vec_items(vec_wycheproof(file), "testGroups") {
         if vec_int(g, "keySize") != 256 || vec_int(g, "ivSize") != 96 || vec_int(g, "tagSize") != 128 {
-            next
+            skip
         }
         loop c in vec_items(g, "tests") {
             key: vec_wy_hex(c, "key")
@@ -3744,7 +3744,7 @@ vec_expert_xchacha_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8
     file: "xchacha20_poly1305"
     ^t: vec_tally(file)
     loop g in vec_items(vec_wycheproof(file), "testGroups") {
-        if vec_int(g, "ivSize") != 192 || vec_int(g, "tagSize") != 128 -> next
+        if vec_int(g, "ivSize") != 192 || vec_int(g, "tagSize") != 128 -> skip
         loop c in vec_items(g, "tests") {
             key: vec_wy_hex(c, "key")
             iv: vec_wy_hex(c, "iv")
@@ -3787,7 +3787,7 @@ vec_expert_ed25519_verifies: fn(public: [U8], msg: [U8], sig: [U8]) -> Bool {
     file: "x25519"
     ^t: vec_tally("{file} (expert)")
     loop g in vec_items(vec_wycheproof(file), "testGroups") {
-        if vec_text(g, "curve") != "curve25519" -> next
+        if vec_text(g, "curve") != "curve25519" -> skip
         loop c in vec_items(g, "tests") {
             ^agreed: false
             #Unsafe("the record's private key is used for that record only") {
@@ -3872,7 +3872,7 @@ ct_welch: fn(times: [Int], random: [Bool], limit: Int) -> Float Never! {
     ^n: [Int]{0, 0}
     ^sum: [Float]{Float{0}, Float{0}}
     loop i in 0..<times.len() {
-        if times[i] > limit -> next
+        if times[i] > limit -> skip
         c: if random[i] -> 1 else -> 0
         n[c] = n[c] + 1
         sum[c] = sum[c] + Float{times[i]}
@@ -3881,7 +3881,7 @@ ct_welch: fn(times: [Int], random: [Bool], limit: Int) -> Float Never! {
     mean: [Float]{sum[0] / Float{n[0]}, sum[1] / Float{n[1]}}
     ^sq: [Float]{Float{0}, Float{0}}
     loop i in 0..<times.len() {
-        if times[i] > limit -> next
+        if times[i] > limit -> skip
         c: if random[i] -> 1 else -> 0
         d: Float{times[i]} - mean[c]
         sq[c] = sq[c] + d * d

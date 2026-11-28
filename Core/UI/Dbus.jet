@@ -242,7 +242,7 @@ session_path: fn(address: String, runtime: String) -> String DbusError! {
         return Ok("{runtime}/bus")
     }
     loop entry in address.split(";").to_list() {
-        if !entry.starts_with("unix:") -> next
+        if !entry.starts_with("unix:") -> skip
         loop pair in after(entry, 5).split(",").to_list() {
             if pair.starts_with("path=") {
                 path: unescape(after(pair, 5)) ?? return Err(DbusError.NoBus("the bus address {address} is malformed"))
@@ -331,7 +331,7 @@ call_until: fn(c: ^DbusConnection, destination: String, path: String, interface:
                 return Ok(m.copy())
             }
             set_aside(^c, m.copy()) ?? return Err(err)
-            next
+            skip
         }
         receive_some(^c, deadline, member) ?? return Err(err)
     }
@@ -375,7 +375,7 @@ gather: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> DbusError! {
         }
         if got == .Val(m) {
             set_aside(^c, m.copy()) ?? return Err(err)
-            next
+            skip
         }
         break
     }
@@ -1053,7 +1053,7 @@ valid_path: fn(text: String) -> Bool {
         b: Int{bytes[i]}
         if b == 47 {
             if (Int{bytes[i - 1]}) == 47 -> return false
-            next
+            skip
         }
         word_byte: (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
         if !word_byte -> return false
@@ -1093,7 +1093,7 @@ unescape: fn(text: String) -> String? {
         if (Int{bytes[i]}) != 37 {
             out.push(bytes[i])
             i += 1
-            next
+            skip
         }
         if i + 2 >= bytes.len() -> return None
         high: hex_digit(Int{bytes[i + 1]})
@@ -1413,10 +1413,10 @@ next_signal: fn(c: ^DbusConnection, interface: String, member: String, path: Str
     loop {
         got: signals(^c, wait) ?? return Err(err)
         loop i in 0..<got.len() {
-            if got[i].interface != interface || got[i].body.len() == 0 -> next
-            if member != "" && got[i].member != member -> next
-            if path != "" && got[i].path != path -> next
-            if got[i].body[0] != first -> next
+            if got[i].interface != interface || got[i].body.len() == 0 -> skip
+            if member != "" && got[i].member != member -> skip
+            if path != "" && got[i].path != path -> skip
+            if got[i].body[0] != first -> skip
             loop later in got[(i + 1)..<got.len()] -> c.queued.push(later.copy())
             return Ok(Val(got[i].copy()))
         }
@@ -1448,7 +1448,7 @@ option_value: fn(options: DbusValue, name: String) -> DbusValue? {
     if options == .Array(_, entries) {
         loop entry in entries {
             if entry == .Entry(key, value) {
-                if string_of(key) != name -> next
+                if string_of(key) != name -> skip
                 if value == .Variant(inner) -> return Val(inner.copy())
             }
         }
@@ -1523,7 +1523,7 @@ sensor_change: fn(c: ^DbusConnection, sensor: Sensor, timeout_ns: Int) -[Net, Ti
             .Ok(got) -> got
         }
         m: found ?? return Ok(None)
-        if m.body.len() < 2 -> next
+        if m.body.len() < 2 -> skip
         if option_value(m.body[1], site.reading) == .Val(value) -> return Ok(Val(value.copy()))
     }
     Ok(None)
@@ -1588,7 +1588,7 @@ reply: fn(c: ^DbusConnection, request: String, deadline: Int) -[Net, Time]> Port
             if code == NO_VALUE {
                 if others.len() >= QUEUE_MAX -> others = others[1..<others.len()].copy()
                 others.push(got[i].copy())
-                next
+                skip
             }
             loop later in got[(i + 1)..<got.len()] -> others.push(later.copy())
             c.queued = others.concat(c.queued)
@@ -1895,7 +1895,7 @@ prompted: fn(c: ^DbusConnection, prompt: String, member: String, deadline: Int) 
         got: signals(^c, wait) ?? return Err(err)
         loop i in 0..<got.len() {
             if got[i].interface != SECRET_PROMPT || got[i].member != "Completed" || got[i].path != prompt {
-                next
+                skip
             }
             loop later in got[(i + 1)..<got.len()] -> c.queued.push(later.copy())
             if got[i].body.len() > 0 && got[i].body[0] == DbusValue.Bool(false) -> return Ok()
@@ -2088,7 +2088,7 @@ menu_call: fn(c: ^DbusConnection, menu: ServedMenu, m: DbusMessage) -[Net, Time]
         }
         ^found: [DbusValue]{}
         loop id in ids {
-            if id < 0 || id > flat.len() -> next
+            if id < 0 || id > flat.len() -> skip
             found.push(DbusValue.Struct([DbusValue]{DbusValue.Int32(id), options_of(menu_item_props(flat, id))}))
         }
         answer(^c, m, [DbusValue]{DbusValue.Array{signature: "(ia{ascii(123)}sv{ascii(125)})", items: found}}) ?? return Err(err)

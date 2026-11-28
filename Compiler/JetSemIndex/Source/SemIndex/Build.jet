@@ -257,7 +257,7 @@ semindex_default_text: fn(parameter: Param, source: String, span: Span) -> Strin
 semindex_params: fn(tables: ASTTables, params: [Param], source: String, skip_self: Bool) -> [SemParam] {
     ^output: [SemParam]{}
     loop parameter in params {
-        if skip_self && parameter.name == "self" -> next
+        if skip_self && parameter.name == "self" -> skip
         ^default: SemDefault?{None}
         if parameter.default == .Val(value) {
             span: ast_expr_span(tables, value)
@@ -314,7 +314,7 @@ semindex_policy_argument: fn(tables: ASTTables, expr: ExprNode) -> String {
 semindex_callable_policies: fn(tables: ASTTables, markers: [Marker]) -> [CallablePolicy] {
     ^policies: [CallablePolicy]{}
     loop marker in markers {
-        if marker.name != "Policy" -> next
+        if marker.name != "Policy" -> skip
         loop argument in marker.args {
             if argument == .Expr(value) {
                 if ast_expr(tables, value) == .Call(call, _) {
@@ -407,7 +407,7 @@ semindex_fn_signature: fn(name: String, callable: SemCallable, view_provenance: 
     ^parts: semindex_parameter_parts(callable.params)
     ^parameter_index: 0
     loop part_index in 0..<parts.len() {
-        if parts[part_index] == "/" || parts[part_index] == "*" -> next
+        if parts[part_index] == "/" || parts[part_index] == "*" -> skip
         if parameter_index < callable.params.len() {
             if callable.params[parameter_index].default == .Val(default) {
                 parts[part_index] = "{parts[part_index]}{{"
@@ -539,8 +539,8 @@ semindex_declarations: fn(modules: [JetDriverDocModule]) -> SemDeclarations Neve
     loop (position, doc_module) in modules {
         ^declared: [String:SemAnchor]{}
         loop item in doc_module.items {
-            head: semindex_type_head(item) ?? next
-            if declared.has_key(head.name) -> next
+            head: semindex_type_head(item) ?? skip
+            if declared.has_key(head.name) -> skip
             semindex_group_add(^holders, head.name, position)
             declared[head.name] = SemAnchor{module_path: doc_module.path, kind: head.kind, def_span: head.span, semantic_identity: None}
         }
@@ -556,12 +556,12 @@ semindex_declaration_ref: fn(name: String, span: Span, db: SemDB, ctx: SemWalk, 
     group: semindex_group(db.declarations.holders, name)
     if group >= 0 {
         loop position in db.declarations.holders.groups[group] {
-            if modules[position].path != ctx.module_path -> next
+            if modules[position].path != ctx.module_path -> skip
             target = db.declarations.by_module[position].get(name)
         }
         if target == None {
             loop position in db.declarations.holders.groups[group] {
-                if modules[position].path == ctx.module_path -> next
+                if modules[position].path == ctx.module_path -> skip
                 target = db.declarations.by_module[position].get(name)
                 break
             }
@@ -617,7 +617,7 @@ semindex_type_refs: fn(db: ^SemDB, doc_module: JetDriverDocModule, modules: [Jet
     last: db.nodes.len()
     loop index in first..<last {
         node: db.nodes[index]
-        if node.class != "type" -> next
+        if node.class != "type" -> skip
         end: if node.span.end < bytes.len() -> node.span.end else -> bytes.len()
         ^at: node.span.start
         ^qualifier: ""
@@ -625,7 +625,7 @@ semindex_type_refs: fn(db: ^SemDB, doc_module: JetDriverDocModule, modules: [Jet
             if !semindex_type_name_byte(bytes[at]) {
                 if bytes[at] != (U8{46}) -> qualifier = ""
                 at += 1
-                next
+                skip
             }
             start: at
             loop at < end && semindex_type_name_byte(bytes[at]) -> at += 1
@@ -633,25 +633,25 @@ semindex_type_refs: fn(db: ^SemDB, doc_module: JetDriverDocModule, modules: [Jet
             name: foundation_byte_text(bytes, start, at)
             if following == (U8{46}) {
                 qualifier = name
-                next
+                skip
             }
             owner: qualifier
             qualifier = ""
             leading: bytes[start]
             if following == (U8{58}) || (leading >= (U8{48}) && leading <= (U8{57})) || taken.has_key(start) {
-                next
+                skip
             }
             ^target: SemAnchor?{None}
             group: semindex_group(db.declarations.holders, name)
-            if group < 0 -> next
+            if group < 0 -> skip
             loop position in db.declarations.holders.groups[group] {
                 other: modules[position]
                 visible: if owner == "" -> other.path == doc_module.path || same_namespace.has_key(position) || imported.has_key(name) else -> aliases.has_key(owner) && (other.alias == owner || semindex_module_alias(other) == owner)
-                if !visible -> next
+                if !visible -> skip
                 target = db.declarations.by_module[position].get(name)
                 if other.path == doc_module.path -> break
             }
-            if target == None -> next
+            if target == None -> skip
             taken[start] = true
             db.refs.push(SemRef{name: name, span: Span{start: start, end: at}, module_path: doc_module.path, scope_identity: Val(scope), target: target, fact: None})
         }
@@ -693,9 +693,9 @@ semindex_state_marker_refs_for_method: fn(method: Func, db: ^SemDB, ctx: SemWalk
             else -> [Int]{}
         }
         loop slot in slots {
-            expr: semindex_marker_expr(marker, slot) ?? next
-            path: semindex_state_marker_path(ctx.tables, expr) ?? next
-            if path.name == "Entry" -> next
+            expr: semindex_marker_expr(marker, slot) ?? skip
+            path: semindex_state_marker_path(ctx.tables, expr) ?? skip
+            if path.name == "Entry" -> skip
             parts: path.name.split(".").to_list()
             semindex_push_scoped_ref(parts[parts.len() - 1], path.span, ^db, ctx)
         }
@@ -772,7 +772,7 @@ semindex_slot_enter: fn(db: ^SemDB, ctx: ^SemWalk, name: String, kind: String) -
         loop index < ctx.block_spans.len() {
             if exact_parent_end && !(ctx.block_spans[index].end <= parent_end || parent_end <= ctx.block_spans[index].start) {
                 index = semindex_next_unclaimed(^ctx, index + 1)
-                next
+                skip
             }
             chosen = Val(index)
             break
@@ -871,7 +871,7 @@ semindex_written_returns: fn(doc_module: JetDriverDocModule) -> [Int:Span] Never
 semindex_local_types: fn(doc_module: JetDriverDocModule) -> [String:Type] Never! {
     ^types: [String:Type]{}
     loop function in doc_module.functions {
-        if function.synthetic -> next
+        if function.synthetic -> skip
         loop statement in function.tree.stmts {
             if statement == .Let(local, _, _, _, _, _) {
                 key: semindex_local_type_key(local.name, local.span)
@@ -992,7 +992,7 @@ semindex_record_call: fn(db: ^SemDB, ctx: SemWalk, callee: String, span: Span) N
 
 semindex_allow_markers: fn(markers: [Marker], site: String, db: ^SemDB, ctx: SemWalk) Never! {
     loop marker in markers {
-        if marker.name != "Allow" -> next
+        if marker.name != "Allow" -> skip
         loop argument in marker.args {
             if argument == .Expr(value) {
                 if ast_expr(ctx.tables, value) == .Field(base, member, _, _) {
@@ -1007,7 +1007,7 @@ semindex_allow_markers: fn(markers: [Marker], site: String, db: ^SemDB, ctx: Sem
 
 semindex_param_defs: fn(params: [Param], owner_identity: String, db: ^SemDB, ctx: SemWalk) Never! {
     loop parameter in params {
-        if parameter.name == "self" -> next
+        if parameter.name == "self" -> skip
         db.defs.push(semindex_def(ctx, semindex_local_identity(owner_identity, "param", parameter.name), parameter.name, parameter.name, parameter.name_span, SemKind.Param{ty: parameter.ty}))
     }
 }
@@ -1530,7 +1530,7 @@ semindex_binding: fn(binding: Binding, db: ^SemDB, ctx: ^SemWalk, modules: [JetD
 // shared sema scan the compiler semantic index and reflection also read.
 semindex_function_arithmetic: fn(function: Func, db: ^SemDB, ctx: SemWalk) {
     loop fact in sema_arithmetic_policy_facts(function) {
-        operation: semindex_arithmetic_operation(fact) ?? next
+        operation: semindex_arithmetic_operation(fact) ?? skip
         db.arithmetic.push(SemArithmetic{operation: operation, policy: overflow_mode_name(fact.mode), module_path: ctx.module_path, operation_span: fact.operation_span, scope_span: fact.scope_span})
     }
 }
@@ -1842,7 +1842,7 @@ semindex_import_alias_defs: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
             ^bound_elsewhere: false
             if import.kind == .Unqualified(_, _, _, _, _) {
                 loop other in doc_module.imports {
-                    if other.alias != alias_name -> next
+                    if other.alias != alias_name -> skip
                     if other.kind == {
                         .File(_, _) | .Module(_, _) -> { bound_elsewhere = true }
                         .Unqualified(_, _, _, _, _) -> {}
@@ -1856,7 +1856,7 @@ semindex_import_alias_defs: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
                 loop (index, imported) in items {
                     if index >= import.local_spans.len() -> break
                     span: import.local_spans[index]
-                    if span.start >= span.end -> next
+                    if span.start >= span.end -> skip
                     local: imported.alias ?? imported.original
                     found.push(SemDef{identity: "import:{doc_module.path}@{span.start}..{span.end}", name: local.copy(), qualified_name: local, def_span: span, module_path: doc_module.path, kind: SemKind.Module})
                 }
@@ -1964,13 +1964,13 @@ semindex_summaries: fn(modules: [JetDriverDocModule]) -> [SemSummary] {
     ^boundary_by_caller: [String:Int]{}
     ^boundary_groups: [[SemBoundaryCall]]{}
     loop doc_module in modules {
-        storage: doc_module.name_ledger ?? next
+        storage: doc_module.name_ledger ?? skip
         permit: storage.guard_read()
         loop fact in doc_module.call_facts {
-            target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? next
-            callee_key: semindex_function_key(target, module_aliases) ?? next
-            if module_aliases.get(callee_key.module_identity) != None -> next
-            row: fact.facts.effect_bound ?? next
+            target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? skip
+            callee_key: semindex_function_key(target, module_aliases) ?? skip
+            if module_aliases.get(callee_key.module_identity) != None -> skip
+            row: fact.facts.effect_bound ?? skip
             ^group: boundary_by_caller.get(fact.caller_key) ?? -1
             if group < 0 {
                 group = boundary_groups.len()
@@ -1983,8 +1983,8 @@ semindex_summaries: fn(modules: [JetDriverDocModule]) -> [SemSummary] {
     loop doc_module in modules {
         alias: semindex_module_alias(doc_module)
         loop function in doc_module.functions {
-            if function.synthetic -> next
-            local: (semindex_function_key(function.key, module_aliases) ?? next).local
+            if function.synthetic -> skip
+            local: (semindex_function_key(function.key, module_aliases) ?? skip).local
             direct: semindex_sorted_unique(function.effects.direct)
             ^spans: [Span]{}
             loop effect_name in direct {
@@ -2003,17 +2003,17 @@ semindex_summaries: fn(modules: [JetDriverDocModule]) -> [SemSummary] {
                 if edge == "__jet_panic__" {
                     edges.push("__jet_panic__")
                     edge_locals.push("")
-                    next
+                    skip
                 }
                 edge_key: semindex_function_key(edge, module_aliases) ?? {
                     edges.push(edge.copy())
                     edge_locals.push("")
-                    next
+                    skip
                 }
                 edge_locals.push(edge_key.local)
                 edge_alias: module_aliases.get(edge_key.module_identity) ?? {
                     edges.push(semindex_outside_edge(edge_key.move()))
-                    next
+                    skip
                 }
                 edges.push("{edge_alias}.{edge_key.local}")
             }
@@ -2162,13 +2162,13 @@ semindex_witnesses: fn(summaries: [SemSummary], modules: [JetDriverDocModule]) -
     loop (row, summary) in summaries {
         ^callees: [Int]{}
         loop callee in summary.edges {
-            callee_row: index.by_key.get(callee) ?? next
+            callee_row: index.by_key.get(callee) ?? skip
             callees.push(callee_row)
         }
         calls.push(callees)
         first: (index.by_key.get(summary.key) ?? -1) == row
         first_rows.push(first)
-        if !first -> next
+        if !first -> skip
         loop (position, effect_name) in summary.solved {
             ^graph: semindex_witness_graph(name_rows, name_positions, summaries, effect_name)
             if graph < 0 {
@@ -2228,7 +2228,7 @@ semindex_effect_witnesses: fn(effect_name: String, summaries: [SemSummary], call
     ^visits: 0
     ^stamp: 0
     loop root in 0..<count {
-        if !first_rows[root] || order[root] >= 0 -> next
+        if !first_rows[root] || order[root] >= 0 -> skip
         order[root] = visits
         low[root] = visits
         visits += 1
@@ -2243,7 +2243,7 @@ semindex_effect_witnesses: fn(effect_name: String, summaries: [SemSummary], call
             if position < calls[row].len() {
                 cursors[top] = position + 1
                 callee: calls[row][position]
-                if !eligible[callee] -> next
+                if !eligible[callee] -> skip
                 if order[callee] < 0 {
                     order[callee] = visits
                     low[callee] = visits
@@ -2252,15 +2252,15 @@ semindex_effect_witnesses: fn(effect_name: String, summaries: [SemSummary], call
                     on_stack[callee] = true
                     frames.push(callee)
                     cursors.push(0)
-                    next
+                    skip
                 }
                 if on_stack[callee] && order[callee] < low[row] -> low[row] = order[callee]
-                next
+                skip
             }
             ^_: frames.pop()
             ^_: cursors.pop()
             if top > 0 && low[row] < low[frames[top - 1]] -> low[frames[top - 1]] = low[row]
-            if low[row] != order[row] -> next
+            if low[row] != order[row] -> skip
             // `row` closes a component: the stack down to it.
             id: reaches.len()
             ^members: [Int]{}
@@ -2283,7 +2283,7 @@ semindex_effect_witnesses: fn(effect_name: String, summaries: [SemSummary], call
                 if good[member] -> reached = true
             }
             reaches.push(reached)
-            if !reached -> next
+            if !reached -> skip
             loop member in members {
                 chain_starts[member] = chain_items.len()
                 chain_items.push(member)
@@ -2297,13 +2297,13 @@ semindex_effect_witnesses: fn(effect_name: String, summaries: [SemSummary], call
                     }
                     ^step: -1
                     loop callee in calls[current] {
-                        if !eligible[callee] || on_path[callee] -> next
+                        if !eligible[callee] || on_path[callee] -> skip
                         if component[callee] != id {
                             if reaches[component[callee]] {
                                 end = callee
                                 break
                             }
-                            next
+                            skip
                         }
                         stamp += 1
                         if semindex_component_reaches(callee, calls, eligible, component, good, on_path, ^marks, stamp) {
@@ -2343,7 +2343,7 @@ semindex_component_reaches: fn(start: Int, calls: [[Int]], eligible: [Bool], com
         if good[row] -> return true
         loop callee in calls[row] {
             if !eligible[callee] || component[callee] != id || on_path[callee] || marks[callee] == stamp {
-                next
+                skip
             }
             marks[callee] = stamp
             work.push(callee)
@@ -2408,7 +2408,7 @@ semindex_effects: fn(summaries: [SemSummary], modules: [JetDriverDocModule]) -> 
         summary: summaries[row]
         ^provenance: [SemEffectProvenance]{}
         loop effect_name in summary.solved {
-            found: semindex_witness(witnesses, summaries, summary.key, effect_name) ?? next
+            found: semindex_witness(witnesses, summaries, summary.key, effect_name) ?? skip
             provenance.push(SemEffectProvenance{effect_name: effect_name, call_path: found.path, spans: found.spans})
         }
         output.push(SemEffect{function: summary.key, direct: summary.direct, callees: summary.edges, inferred: summary.solved, maximal: summary.maximal, provenance: provenance})
@@ -2432,10 +2432,10 @@ semindex_index: fn(summaries: [SemSummary], modules: [JetDriverDocModule]) -> Se
     ^by_caller: [String:Int]{}
     ^callers: [[SemCallTarget]]{}
     loop doc_module in modules {
-        storage: doc_module.name_ledger ?? next
+        storage: doc_module.name_ledger ?? skip
         permit: storage.guard_read()
         loop fact in doc_module.call_facts {
-            target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? next
+            target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? skip
             ^group: by_caller.get(fact.caller_key) ?? -1
             if group < 0 {
                 group = callers.len()
@@ -2487,7 +2487,7 @@ semindex_indexed_span: fn(summary: SemSummary, callee: String, index: SemEffectI
     ^raw_callee: ""
     loop (row, edge) in summary.raw_edges {
         local: summary.edge_locals[row]
-        if local == "" -> next
+        if local == "" -> skip
         if callee == local || callee.ends_with(".{local}") {
             raw_callee = edge
             break
@@ -2531,7 +2531,7 @@ semindex_apply_inferred_rows: fn(db: ^SemDB, doc_module: JetDriverDocModule, sum
     ^signatures: [String:String]{}
     ^inferred_any: false
     loop index in first..<db.defs.len() {
-        inferred: semindex_inferred_row(db.defs[index], doc_module, summaries, summary_rows, prefix, inline_keys, db.view_provenance) ?? next
+        inferred: semindex_inferred_row(db.defs[index], doc_module, summaries, summary_rows, prefix, inline_keys, db.view_provenance) ?? skip
         signatures[db.defs[index].identity] = inferred.signature
         inferred_any = true
         db.defs[index].kind = SemKind.Function{callable: inferred.callable}
@@ -2627,7 +2627,7 @@ semindex_align_reference_targets: fn(db: ^SemDB) {
         semindex_group_add(^sites, semindex_site_key(definition.module_path, definition.def_span), position)
     }
     loop index in 0..<db.refs.len() {
-        target: db.refs[index].target ?? next
+        target: db.refs[index].target ?? skip
         // copy: the reference's target (owner: db.refs[index], replaced below) and the aligned
         // anchor built from it (owner: `anchor`) are both live while db is read for its kind and
         // matches; an element field cannot be moved out (E0225).
@@ -2710,7 +2710,7 @@ semindex_call_lookup: fn(db: SemDB, modules: [JetDriverDocModule]) -> SemCallLoo
 semindex_call_targets: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
     lookup: semindex_call_lookup(db, modules)
     loop index in 0..<db.refs.len() {
-        if db.refs[index].target != None -> next
+        if db.refs[index].target != None -> skip
         ^target: SemAnchor?{None}
         site: semindex_site_key(db.refs[index].module_path, db.refs[index].span)
         group: semindex_group(lookup.facts, site)
@@ -2718,7 +2718,7 @@ semindex_call_targets: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
             target = semindex_free_call_anchor(db, lookup, db.refs[index].module_path, db.refs[index].name)
         }
         if group >= 0 {
-            position: lookup.ledgers.get(db.refs[index].module_path) ?? next
+            position: lookup.ledgers.get(db.refs[index].module_path) ?? skip
             if semindex_fact_callee(modules[position], lookup.facts.groups[group]) == .Val(callee) {
                 target = semindex_callee_anchor(db, lookup, modules, callee)
             }
@@ -2733,7 +2733,7 @@ semindex_fact_callee: fn(doc_module: JetDriverDocModule, facts: [Int]) -> String
     storage: doc_module.name_ledger ?? return None
     permit: storage.guard_read()
     loop row in facts {
-        callee: jet_driver_doc_callee_key(permit.value.symbols, doc_module.call_facts[row]) ?? next
+        callee: jet_driver_doc_callee_key(permit.value.symbols, doc_module.call_facts[row]) ?? skip
         return Val(callee)
     }
     None
@@ -2782,12 +2782,12 @@ semindex_function_anchor: fn(db: SemDB, lookup: SemCallLookup, module_path: Stri
     loop position in lookup.named.groups[group] {
         definition: db.defs[position]
         if semindex_definition_kind(definition.kind) != "function" || !definition.identity.starts_with("fn:") {
-            next
+            skip
         }
         if foreign {
             ^boundary: false
             if definition.kind == .Function(callable) -> boundary = callable.foreign_boundary
-            if !boundary -> next
+            if !boundary -> skip
         }
         if found != None -> return None
         found = Val(SemAnchor{module_path: definition.module_path.copy(), kind: "function", def_span: definition.def_span, semantic_identity: None})
@@ -2858,23 +2858,23 @@ semindex_normalize_definition: fn(source: String) -> String {
             if code == 92 && index + 1 < bytes.len() {
                 output.push(bytes[index + 1])
                 index += 2
-                next
+                skip
             }
             if code == 34 -> in_string = false
             index += 1
-            next
+            skip
         }
         if code == 34 {
             in_string = true
             output.push(bytes[index])
             index += 1
-            next
+            skip
         }
         if code == 47 && index + 1 < bytes.len() && (Int{bytes[index + 1]}) == 47 {
             index += 2
             loop index < bytes.len() && (Int{bytes[index]}) != 10 -> index += 1
             index += 1
-            next
+            skip
         }
         if code != 9 && code != 10 && code != 11 && code != 12 && code != 13 && code != 32 {
             output.push(bytes[index])
@@ -2903,7 +2903,7 @@ SemDeclarationAt: struct {
 // no text of its own.
 semindex_written_methods: fn(methods: [Func], output: ^[SemDeclarationAt]) Never! {
     loop method in methods {
-        if method.compiler_generated -> next
+        if method.compiler_generated -> skip
         output.push(SemDeclarationAt{span: method.span, kind: "function"})
     }
 }
@@ -2913,7 +2913,7 @@ semindex_written_methods: fn(methods: [Func], output: ^[SemDeclarationAt]) Never
 semindex_nominal_methods: fn(methods: [Func], blocks: [TraitImplBlock], output: ^[SemDeclarationAt]) Never! {
     semindex_written_methods(methods, ^output)
     loop block in blocks {
-        if block.compiler_generated -> next
+        if block.compiler_generated -> skip
         semindex_written_methods(block.methods, ^output)
     }
 }
@@ -2978,13 +2978,13 @@ semindex_declared_definition: fn(definitions: [SemDefinition], candidates: [SemD
         if candidates[at].module_path != module_path || candidates[at].start > declaration.span.end {
             break
         }
-        if candidates[at].end > declaration.span.end -> next
+        if candidates[at].end > declaration.span.end -> skip
         definition: definitions[candidates[at].index]
         if declaration.kind != "" && semindex_definition_kind(definition.def.kind) != declaration.kind {
-            next
+            skip
         }
         if catalog.any(fn(named) { named.name == definition.def.name && named.span.start == definition.def.def_span.start && named.span.end == definition.def.def_span.end }) {
-            next
+            skip
         }
         return Val(candidates[at].index)
     }
@@ -3001,7 +3001,7 @@ semindex_definition_facts: fn(definitions: [SemDefinition], modules: [JetDriverD
     ^candidates: [SemDefinitionAt]{}
     loop (index, definition) in definitions {
         if definition.def.kind == {
-            .Local(_, _) | .Param(_) | .Field(_, _) | .EnumVariant(_) -> next
+            .Local(_, _) | .Param(_) | .Field(_, _) | .EnumVariant(_) -> skip
             .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const -> {}
         }
         candidates.push(SemDefinitionAt{module_path: definition.def.module_path, start: definition.def.def_span.start, end: definition.def.def_span.end, index: index})
@@ -3010,7 +3010,7 @@ semindex_definition_facts: fn(definitions: [SemDefinition], modules: [JetDriverD
     ^walked: [String:Bool]{}
     ^credited: [Int:Bool]{}
     loop doc_module in modules {
-        if walked.has_key(doc_module.path) -> next
+        if walked.has_key(doc_module.path) -> skip
         walked[doc_module.path] = true
         source: doc_module.source.bytes()
         ^catalog: [NamedSpan]{}
@@ -3020,9 +3020,9 @@ semindex_definition_facts: fn(definitions: [SemDefinition], modules: [JetDriverD
             }
         }
         loop declaration in semindex_written_declarations(doc_module.items) {
-            if declaration.span.end > source.len() -> next
-            position: semindex_declared_definition(definitions, candidates, doc_module.path, declaration, catalog) ?? next
-            if credited.has_key(position) -> next
+            if declaration.span.end > source.len() -> skip
+            position: semindex_declared_definition(definitions, candidates, doc_module.path, declaration, catalog) ?? skip
+            if credited.has_key(position) -> skip
             credited[position] = true
             definition: definitions[position]
             kind: semindex_definition_kind(definition.def.kind)
@@ -3134,7 +3134,7 @@ semindex_outputs: fn(modules: [JetDriverDocModule]) -> [SemOutput] {
     loop doc_module in modules {
         loop item in doc_module.items {
             if item == .Const(value) {
-                resolved: value.resolved_output ?? next
+                resolved: value.resolved_output ?? skip
                 ^target_alias: semindex_module_alias(doc_module)
                 if resolved.module_id >= 0 && resolved.module_id < modules.len() {
                     target_alias = semindex_module_alias(modules[resolved.module_id])
@@ -3176,9 +3176,9 @@ semindex_state_graphs: fn(modules: [JetDriverDocModule]) -> [SemStateGraph] {
         facts: sema_state_graph_facts(doc_module.items)
         loop item in doc_module.items {
             if item == .Struct(definition) {
-                state: definition.state ?? next
+                state: definition.state ?? skip
                 loop fact in facts {
-                    if fact.type_name != definition.name -> next
+                    if fact.type_name != definition.name -> skip
                     ^states: [SemStateNode]{}
                     loop node in fact.states {
                         ^span: Span{start: 0, end: 0}
@@ -3225,8 +3225,8 @@ semindex_collect_trait_contracts: fn(items: [Item], owner: String, members: [Sem
         if item == {
             .Impl(implementation) -> {
                 parts: implementation.type_name.split(".").to_list()
-                if parts[parts.len() - 1] != owner -> next
-                trait_name: implementation.trait_name ?? next
+                if parts[parts.len() - 1] != owner -> skip
+                trait_name: implementation.trait_name ?? skip
                 associated: loop entry in implementation.assoc_type_impls -> SemAssociatedType{name: entry.name, ty: Val(type_name(entry.ty))}
                 methods: semindex_member_signatures(members, by_kind, owner, "trait_impl", trait_name)
                 contracts.push(SemTraitContract{trait_name: trait_name, associated_types: associated, methods: methods})
@@ -3385,7 +3385,7 @@ semindex_collect_instance_application_defs: fn(items: [Item], module_path: Strin
                 semantic: "instance:{identity.fingerprint}"
                 loop application in identity.applications {
                     if present.has_key(semindex_instance_key(semantic, module_path, application.span)) {
-                        next
+                        skip
                     }
                     present[semindex_instance_key(application.semantic_identity, module_path, application.span)] = true
                     defs.push(SemDef{identity: application.semantic_identity, name: application.name, qualified_name: application.name, def_span: application.span, module_path: module_path, kind: SemKind.Module})

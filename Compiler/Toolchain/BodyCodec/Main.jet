@@ -143,7 +143,7 @@ read_hand: fn(out: ^CodecOut, path: String, target: CodecTarget) -[FS]> BodyCode
     text: files.read(path) ?? return Err(codec_fail("cannot read {path}: {err}"))
     loop line in text.split("\n") {
         name: top_level_name(line)
-        if name == "" -> next
+        if name == "" -> skip
         if imported -> out.imported["{name}"] = true
         if name.starts_with(HAND_PUT) -> out.hand[name] = true
     }
@@ -213,7 +213,7 @@ add_struct: fn(out: ^CodecOut, def: ^^StructDef) Never! {
     ^shape: empty_shape()
     shape.generic = def.type_params.len() > 0
     loop field in def.fields.move() {
-        if field.computed != None -> next
+        if field.computed != None -> skip
         shape.fields.push(CodecField{name: field.name.move(), ty: field.ty.move()})
     }
     add_shape(^out, def.name.move(), shape.move())
@@ -407,9 +407,9 @@ settle: fn(out: ^CodecOut) BodyCodecError! {
                     changed = true
                 }
             }
-            if shape.ends -> next
+            if shape.ends -> skip
             fallback: shape_end(out, shape)
-            if fallback < 0 -> next
+            if fallback < 0 -> skip
             out.shapes[position].fallback = fallback
             out.shapes[position].ends = true
             changed = true
@@ -589,7 +589,7 @@ write_enum: fn(out: ^CodecOut, name: String, shape: CodecShape) Never! {
     loop (index, variant) in shape.variants {
         if variant.unit {
             lines.push("        .{variant.name} -> body_codec_put_tag(^out, {index})")
-            next
+            skip
         }
         binds: loop (field_index, _) in variant.fields -> "p{field_index}"
         lines.push("        .{variant.name}({binds.join(", ")}) -> {{")
@@ -617,7 +617,7 @@ write_enum: fn(out: ^CodecOut, name: String, shape: CodecShape) Never! {
     lines.push("    position: body_codec_get_tag(bytes, ^input, {shape.variants.len()}, {shape.fallback})")
     lines.push("    if position == {{")
     loop (index, variant) in shape.variants {
-        if index == shape.fallback -> next
+        if index == shape.fallback -> skip
         read: variant_read(name, variant, "        ")
         lines.push("        {index} -> {read[0]}")
         loop line_index in 1..<read.len() -> lines.push(read[line_index])
@@ -683,7 +683,7 @@ imports_of: fn(out: CodecOut, package: String, text: String, named: [String]) ->
             if word == "" -> after_dot = previous == "."
             word = "{word}{piece}"
             previous = piece
-            next
+            skip
         }
         if word != "" && !after_dot && is_imported(out, word) -> names[word] = true
         word = ""
@@ -715,7 +715,7 @@ body_codec_main: fn(args: [String]) -[FS]> String BodyCodecError! {
         current: if files.exists(target.output) -> files.read(target.output) ?? return Err(codec_fail("cannot read {target.output}: {err}")) else -> ""
         if current == generated {
             reports.push("body codec matches: {target.output}")
-            next
+            skip
         }
         if mode != "--write" {
             return Err(codec_fail("{target.output} differs from what the declarations generate; run {WRITE_COMMAND} from the checkout root"))

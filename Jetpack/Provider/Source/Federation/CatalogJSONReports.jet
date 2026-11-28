@@ -22,7 +22,7 @@ impl ProviderFactReport {
         version_fields: [String]{"version", "version-string", "version-semver", "version-date"}
         ^versions: [{key: String, version: String}]{}
         loop key in version_fields {
-            value: object.get(key) ?? next
+            value: object.get(key) ?? skip
             if pkg_json_text(value) == {
                 .Val(version) -> {
                     if version.trim() == "" -> losses.push("vcpkg `{key}` must not be empty") else {
@@ -61,7 +61,7 @@ impl ProviderFactReport {
         }
         projected_keys: [String]{"builtin-baseline", "overrides", "features"}
         loop key in projected_keys {
-            value: object.get(key) ?? next
+            value: object.get(key) ?? skip
             facts.add_typed_json("vcpkg.{key}", value)
         }
         if object.get("port-version") == {
@@ -103,13 +103,13 @@ impl ProviderFactReport {
                         loop index in 0..<overrides.len() {
                             override_value: pkg_json_object(overrides[index]) ?? {
                                 losses.push("vcpkg override {index} must be an object")
-                                next
+                                skip
                             }
                             if provider_graph_json_string(override_value, "name") == None {
                                 losses.push("vcpkg override {index} has no non-empty `name`")
                             }
                             loop key in version_fields {
-                                value: override_value.get(key) ?? next
+                                value: override_value.get(key) ?? skip
                                 if !provider_graph_is_non_blank_text(value) {
                                     losses.push("vcpkg override {index} field `{key}` must be a non-empty string")
                                 }
@@ -294,10 +294,10 @@ impl ProviderFactReport {
             {field: "target_dependencies", role: "target"},
         }
         loop entry in roles {
-            value: object.get(entry.field) ?? next
+            value: object.get(entry.field) ?? skip
             dependencies: pkg_json_object(value) ?? {
                 losses.push("registry `{entry.field}` dependencies must be an object")
-                next
+                skip
             }
             facts.add_typed_json("provider.registry.dependency-role.{entry.role}", value)
             loop name in dependencies.keys().to_list() {
@@ -362,7 +362,7 @@ impl ProviderFactReport {
             {field: "hooks", target: "provider.registry.hooks"},
         }
         loop projection in projections {
-            value: object.get(projection.field) ?? next
+            value: object.get(projection.field) ?? skip
             facts.add_typed_json(projection.target, value)
         }
         facts.source_identity = "jet-registry:{facts.name}@{facts.version}"
@@ -382,7 +382,7 @@ impl ProviderFactReport {
             line_number: index + 2
             other: provider_graph_json_root(duplicate_lines[index]) ?? {
                 report.losses.push("registry metadata line {line_number} is not a JSON object")
-                next
+                skip
             }
             same_identity: provider_graph_json_string(other, "name") == provider_graph_json_string(object, "name") && provider_graph_json_string(other, "version") == provider_graph_json_string(object, "version")
             if {
@@ -459,7 +459,7 @@ impl ProviderFactReport {
         facts.dev_dependencies = provider_graph_dependency_field(facts, object, "dev_dependencies", "dev", "github", losses)
         platform_keys: [String]{"platforms", "os", "architectures"}
         loop key in platform_keys {
-            value: object.get(key) ?? next
+            value: object.get(key) ?? skip
             if provider_graph_json_string_list(value) == {
                 .Val(values) -> {
                     loop item in values -> facts.platforms.push(item)
@@ -495,16 +495,16 @@ impl ProviderFactReport {
             {field: "variants", target: "provider.github.variants"},
         }
         loop projection in projections {
-            value: object.get(projection.field) ?? next
+            value: object.get(projection.field) ?? skip
             facts.add_typed_json(projection.target, value)
         }
         digest_keys: [String]{"sha256", "digest", "hash"}
         loop key in digest_keys {
-            value: object.get(key) ?? next
+            value: object.get(key) ?? skip
             facts.add_typed_json("provider.github.digest", value)
             digest: provider_graph_json_string(object, key) ?? {
                 losses.push("GitHub `{key}` must be a string")
-                next
+                skip
             }
             if {
                 !provider_graph_exact_digest(digest) -> {
@@ -543,14 +543,14 @@ impl ProviderFactReport {
         ^digests: [String]{}
         digest_keys: [String]{"hash", "sha256", "digest"}
         loop key in digest_keys {
-            value: object.get(key) ?? next
+            value: object.get(key) ?? skip
             digest: pkg_json_text(value) ?? {
                 losses.push("binary metadata `{key}` must be a string")
-                next
+                skip
             }
             if digest.trim() == "" {
                 losses.push("binary metadata `{key}` is empty")
-                next
+                skip
             }
             digests.push(digest.copy())
             facts.add_typed_text("provider.binary.identity.{key}", digest)
@@ -572,14 +572,14 @@ impl ProviderFactReport {
         ^platforms: [String]{}
         platform_keys: [String]{"platform", "target"}
         loop key in platform_keys {
-            value: object.get(key) ?? next
+            value: object.get(key) ?? skip
             platform: pkg_json_text(value) ?? {
                 losses.push("binary metadata `{key}` must be a string")
-                next
+                skip
             }
             if platform.trim() == "" {
                 losses.push("binary metadata `{key}` is empty")
-                next
+                skip
             }
             platforms.push(platform)
         }
@@ -625,7 +625,7 @@ impl ProviderFactReport {
             {field: "hooks", target: "provider.binary.hooks"},
         }
         loop projection in projections {
-            value: object.get(projection.field) ?? next
+            value: object.get(projection.field) ?? skip
             facts.add_typed_json(projection.target, value)
         }
         if object.get("artifacts") == {
@@ -680,18 +680,18 @@ provider_graph_dependency_field: fn(facts: ^MetadataFacts, object: [String:Dyn],
                 if name.trim() != "" {
                     dependencies.push(name.copy())
                     facts.add_conflicting_typed_json("provider.{namespace}.dependency.{kind}.{name}", item)
-                    next
+                    skip
                 }
             }
             .None -> {}
         }
         dependency: pkg_json_object(item) ?? {
             losses.push("{namespace} `{field}[{index}]` must be a dependency name or object")
-            next
+            skip
         }
         name: provider_graph_json_first_string(dependency, [String]{"name", "id"}) ?? {
             losses.push("{namespace} `{field}[{index}]` has no dependency name")
-            next
+            skip
         }
         requirement: provider_graph_json_first_string(dependency, [String]{"version", "version_requirement", "requirement"}) ?? ""
         dependencies.push(provider_format_dependency(name, requirement))
@@ -717,22 +717,22 @@ provider_vcpkg_dependencies: fn(object: [String:Dyn], facts: ^MetadataFacts, los
                 if name.trim() == "" -> losses.push("vcpkg dependency {index} has an empty name") else {
                     dependencies.push(name)
                 }
-                next
+                skip
             }
             .None -> {}
         }
         dependency: pkg_json_object(items[index]) ?? {
             losses.push("vcpkg dependency {index} must be a string or object")
-            next
+            skip
         }
         name: provider_graph_json_string(dependency, "name") ?? {
             losses.push("vcpkg dependency {index} has no non-empty `name`")
-            next
+            skip
         }
         version: provider_graph_json_first_string(dependency, version_keys) ?? ""
         dependencies.push(provider_format_dependency(name, version))
         loop key in fact_keys {
-            fact: dependency.get(key) ?? next
+            fact: dependency.get(key) ?? skip
             facts.add_conflicting_typed_json("vcpkg.dependency.{name}.{key}", fact)
             valid: if key == {
                 "features" -> provider_graph_is_string_array(fact)
@@ -742,7 +742,7 @@ provider_vcpkg_dependencies: fn(object: [String:Dyn], facts: ^MetadataFacts, los
             if !valid -> losses.push("vcpkg dependency `{name}` field `{key}` has an invalid shape")
         }
         loop key in version_keys {
-            declared: dependency.get(key) ?? next
+            declared: dependency.get(key) ?? skip
             if !provider_graph_is_text(declared) {
                 losses.push("vcpkg dependency `{name}` field `{key}` must be a string")
             }
@@ -778,7 +778,7 @@ provider_homebrew_named_facts: fn(facts: ^MetadataFacts, object: [String:Dyn]) N
         {field: "replacement", category: "advisory"},
     }
     loop entry in fields {
-        value: object.get(entry.field) ?? next
+        value: object.get(entry.field) ?? skip
         facts.add_typed_json("provider.homebrew.{entry.category}.{entry.field}", value)
     }
 }
@@ -803,12 +803,12 @@ provider_homebrew_bottle_facts: fn(facts: ^MetadataFacts, value: Dyn, losses: ^[
             if platform != "rebuild" {
                 losses.push("Homebrew bottle entry `{platform}` must be an object")
             }
-            next
+            skip
         }
         facts.add_typed_json("provider.homebrew.bottle.{platform}", Dyn.Object(artifact.copy()))
         hash: provider_graph_json_string(artifact, "sha256") ?? {
             losses.push("Homebrew bottle entry `{platform}` has no content hash")
-            next
+            skip
         }
         if !provider_graph_exact_digest(hash) {
             losses.push("Homebrew bottle entry `{platform}` has a non-exact digest")
@@ -914,11 +914,11 @@ provider_github_asset_facts: fn(facts: ^MetadataFacts, value: Dyn, losses: ^[Str
     loop index in 0..<assets.len() {
         asset: pkg_json_object(assets[index]) ?? {
             losses.push("GitHub asset {index} must be an object")
-            next
+            skip
         }
         name: provider_graph_json_string(asset, "name") ?? {
             losses.push("GitHub asset {index} has no name")
-            next
+            skip
         }
         facts.add_json_projection("provider.github.asset.{name}", asset)
         if provider_graph_json_string(asset, "platform") == {
@@ -927,11 +927,11 @@ provider_github_asset_facts: fn(facts: ^MetadataFacts, value: Dyn, losses: ^[Str
         }
         raw_digest: provider_graph_either(provider_graph_either(asset.get("digest"), asset.get("sha256")), asset.get("hash")) ?? {
             losses.push("GitHub asset `{name}` has no content digest")
-            next
+            skip
         }
         digest: pkg_json_text(raw_digest) ?? {
             losses.push("GitHub asset `{name}` digest must be a string")
-            next
+            skip
         }
         if !provider_graph_exact_digest(digest) {
             losses.push("GitHub asset `{name}` has a non-exact digest")
@@ -949,12 +949,12 @@ provider_binary_artifact_facts: fn(facts: ^MetadataFacts, value: Dyn, losses: ^[
         facts.platforms.push(platform.copy())
         artifact: pkg_json_object(artifacts[platform]) ?? {
             losses.push("binary artifact `{platform}` must be an object")
-            next
+            skip
         }
         facts.add_json_projection("provider.binary.artifact.{platform}", artifact)
         digest: provider_graph_json_first_string(artifact, [String]{"sha256", "hash", "digest"}) ?? {
             losses.push("binary artifact `{platform}` has no content hash")
-            next
+            skip
         }
         if !provider_graph_exact_digest(digest) {
             losses.push("binary artifact `{platform}` has a non-exact digest")

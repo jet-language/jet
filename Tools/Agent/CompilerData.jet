@@ -85,7 +85,7 @@ compiler_data_raw_end: fn(bytes: [U8], start: Int) -> Int {
     loop cursor < bytes.len() {
         if compiler_data_at(bytes, cursor) != 96 {
             cursor += 1
-            next
+            skip
         }
         run: cursor
         loop compiler_data_at(bytes, cursor) == 96 -> cursor += 1
@@ -103,11 +103,11 @@ compiler_data_interpolation_end: fn(bytes: [U8], open: Int) -> Int {
         value: compiler_data_at(bytes, cursor)
         if value == 34 {
             cursor = compiler_data_string_end(bytes, cursor)
-            next
+            skip
         }
         if value == 96 {
             cursor = compiler_data_raw_end(bytes, cursor)
-            next
+            skip
         }
         if value == 10 -> return cursor
         if value == 123 -> depth += 1
@@ -130,22 +130,22 @@ compiler_data_string_end: fn(bytes: [U8], start: Int) -> Int {
         value: compiler_data_at(bytes, cursor)
         if value == 92 {
             cursor += 2
-            next
+            skip
         }
         if triple {
             if value == 34 && compiler_data_at(bytes, cursor + 1) == 34 && compiler_data_at(bytes, cursor + 2) == 34 {
                 return cursor + 3
             }
             cursor += 1
-            next
+            skip
         }
         if value == 123 && compiler_data_at(bytes, cursor + 1) == 123 {
             cursor += 2
-            next
+            skip
         }
         if value == 123 {
             cursor = compiler_data_interpolation_end(bytes, cursor)
-            next
+            skip
         }
         if value == 34 -> return cursor + 1
         if value == 10 -> return cursor
@@ -163,7 +163,7 @@ compiler_data_char_end: fn(bytes: [U8], start: Int) -> Int {
         if value == 10 -> break
         if value == 92 {
             cursor += 2
-            next
+            skip
         }
         if value == 39 -> return cursor + 1
         cursor += 1
@@ -179,11 +179,11 @@ compiler_data_token: fn(bytes: [U8], from: Int) -> CompilerDataToken {
         value: compiler_data_at(bytes, cursor)
         if value == 32 || value == 9 || value == 10 || value == 13 {
             cursor += 1
-            next
+            skip
         }
         if value == 47 && compiler_data_at(bytes, cursor + 1) == 47 {
             loop cursor < bytes.len() && compiler_data_at(bytes, cursor) != 10 -> cursor += 1
-            next
+            skip
         }
         if value == 47 && compiler_data_at(bytes, cursor + 1) == 42 {
             cursor += 2
@@ -197,7 +197,7 @@ compiler_data_token: fn(bytes: [U8], from: Int) -> CompilerDataToken {
                     cursor += 2
                 } else { cursor += 1 }
             }
-            next
+            skip
         }
         if value == 34 {
             return CompilerDataToken{kind: COMPILER_DATA_OTHER, start: cursor, end: compiler_data_string_end(bytes, cursor)}
@@ -281,41 +281,41 @@ compiler_data_enum_body: fn(bytes: [U8], from: Int) -> {payload: Bool, end: Int}
                 hash = false
             }
             depth += 1
-            next
+            skip
         }
         if value == 125 || value == 41 || value == 93 {
             depth -= 1
             if depth == 0 -> return {payload: payload, end: cursor}
             if depth == 1 -> member = resume
-            next
+            skip
         }
-        if depth > 1 -> next
+        if depth > 1 -> skip
         if token.kind == COMPILER_DATA_WORD {
             if hash {
                 hash = false
-                next
+                skip
             }
             if member && compiler_data_is_upper_word(bytes, token) {
                 after: compiler_data_token(bytes, token.end)
                 if compiler_data_is_punct(bytes, after, 58) {
                     member = false
-                    next
+                    skip
                 }
                 if compiler_data_is_punct(bytes, after, 40) && after.start == token.end {
                     payload = true
                 }
-                next
+                skip
             }
             member = false
-            next
+            skip
         }
         if value == 44 {
             member = true
-            next
+            skip
         }
         if value == 35 && member {
             hash = true
-            next
+            skip
         }
         member = false
     }
@@ -340,9 +340,9 @@ compiler_data_payload_enums: fn(text: String) -> Int {
             if value == 123 || value == 40 || value == 91 -> depth += 1
             if (value == 125 || value == 41 || value == 93) && depth > 0 -> depth -= 1
             held = value == 46
-            next
+            skip
         }
-        if depth > 0 -> next
+        if depth > 0 -> skip
         word: token.kind == COMPILER_DATA_WORD
         if word && !held && compiler_data_is_upper_word(bytes, token) {
             ^colon: compiler_data_token(bytes, token.end)
@@ -356,7 +356,7 @@ compiler_data_payload_enums: fn(text: String) -> Int {
                 body: compiler_data_enum_body(bytes, open.end)
                 if body.payload -> count += 1
                 cursor = body.end
-                next
+                skip
             }
         }
         held = compiler_data_is_word(bytes, token, "priv") || compiler_data_is_word(bytes, token, "pub")
@@ -382,13 +382,13 @@ compiler_data_code_pieces: fn(text: String) -> [String] {
         after: compiler_data_at(bytes, cursor + 1)
         if value == 47 && (after == 47 || after == 42) {
             cursor = compiler_data_token(bytes, cursor).start
-            next
+            skip
         }
         if value == 34 || value == 96 || value == 39 {
             pieces.push(compiler_data_piece(bytes, start, cursor))
             cursor = if value == 34 -> compiler_data_string_end(bytes, cursor) else if value == 96 -> compiler_data_raw_end(bytes, cursor) else -> compiler_data_char_end(bytes, cursor)
             start = cursor
-            next
+            skip
         }
         cursor += 1
     }
@@ -418,7 +418,7 @@ compiler_data_scan: fn(path: String, found: ^[String:CompilerDataCounts]) -[FS]>
     if kind.is_symlink -> return Ok()
     if kind.is_dir {
         loop child in files.list_dir(path) ?? return Err(CompilerDataError{message: "cannot list {path}: {err}"}) {
-            if child.name.starts_with(".") -> next
+            if child.name.starts_with(".") -> skip
             compiler_data_scan("{path}/{child.name}", ^found) ?? return Err(err)
         }
         return Ok()
@@ -434,24 +434,24 @@ compiler_data_scan: fn(path: String, found: ^[String:CompilerDataCounts]) -[FS]>
 compiler_data_rows: fn(ledger: String, problems: ^[String]) -> [String:CompilerDataCounts] {
     ^rows: [String:CompilerDataCounts]{}
     loop line in ledger.lines() {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         cells: line.split("\t").to_list()
         if cells.len() != 4 {
             problems.push("malformed ledger row `{line}`: write the path and three counts, tab-separated")
-            next
+            skip
         }
         row: CompilerDataCounts{text_keys: Int.parse(cells[1]) ?? -1, shared: Int.parse(cells[2]) ?? -1, payload_enums: Int.parse(cells[3]) ?? -1}
         if row.text_keys < 0 || row.shared < 0 || row.payload_enums < 0 {
             problems.push("malformed ledger row `{line}`: write the path and three counts, tab-separated")
-            next
+            skip
         }
         if rows.get(cells[0]) != None {
             problems.push("{cells[0]}: the ledger names it twice")
-            next
+            skip
         }
         if compiler_data_empty(row) {
             problems.push("{cells[0]}: an all-zero row is no row; delete it")
-            next
+            skip
         }
         rows[cells[0]] = row
     }
@@ -501,7 +501,7 @@ compiler_data_ledger: fn(found: [String:CompilerDataCounts]) -> String {
     paths.sort()
     ^lines: [String]{COMPILER_DATA_HEADER}
     loop path in paths {
-        counts: found.get(path) ?? next
+        counts: found.get(path) ?? skip
         lines.push("{path}\t{counts.text_keys}\t{counts.shared}\t{counts.payload_enums}")
     }
     "{lines.join("\n")}\n"

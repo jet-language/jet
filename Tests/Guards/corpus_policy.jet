@@ -252,13 +252,13 @@ policy_parse_manifest: fn(text: String) -> PolicyManifest PolicyError! {
         ^end: bytes.len()
         loop end > 0 && bytes[end - 1] == carriage_return -> end -= 1
         line: policy_slice_bytes(raw, 0, end)
-        if line.is_empty() || line.starts_with("#") -> next
+        if line.is_empty() || line.starts_with("#") -> skip
         if line.starts_with("[") && line.ends_with("]") {
             section = policy_slice_bytes(line, 1, line.bytes().len() - 1)
             if section != "source" && section != "scope" && section != "producer" && section != "artifact" && section != "finding" && section != "exception" {
                 return Err(PolicyError{message: "manifest line {number}: unknown section [{section}]"})
             }
-            next
+            skip
         }
         fields: line.split("\t").to_list()
         expected: if section == "source" -> 8 else if section == "scope" -> 4 else if section == "producer" -> 6 else if section == "artifact" || section == "finding" -> 5 else if section == "exception" -> 7 else -> 0
@@ -588,7 +588,7 @@ policy_validate_occurrences: fn(manifest: PolicyManifest, selector: String, cand
         }
     }
     loop exception in manifest.exceptions {
-        if exception.selector != "file:{selector}" -> next
+        if exception.selector != "file:{selector}" -> skip
         ^count: 0
         loop candidate in candidates {
             if candidate.rule == exception.rule && candidate.site == exception.site -> count += 1
@@ -603,7 +603,7 @@ policy_validate_occurrences: fn(manifest: PolicyManifest, selector: String, cand
 policy_apply_exceptions: fn(manifest: PolicyManifest, path: String, candidates: [PolicyOccurrence]) -> [PolicyOccurrence] PolicyError! {
     ^errors: [String]{}
     loop exception in manifest.exceptions {
-        if exception.selector != "file:{path}" -> next
+        if exception.selector != "file:{path}" -> skip
         ^actual: 0
         loop candidate in candidates {
             if candidate.rule == exception.rule && candidate.site == exception.site -> actual += 1
@@ -875,7 +875,7 @@ policy_discover_manifest_files: fn(manifest: PolicyManifest, root: String) -> Po
             .Err(error) -> return Err(PolicyError{message: "stat {directory}: {error}"})
         }
         info: metadata ?? panic("stat succeeded")
-        if info.is_symlink -> next
+        if info.is_symlink -> skip
         ^entries: [policy_files.DirEntry]{}
         if policy_files.list_dir(directory) == {
             .Ok(found) -> entries = found
@@ -890,7 +890,7 @@ policy_discover_manifest_files: fn(manifest: PolicyManifest, root: String) -> Po
                 .Err(error) -> return Err(PolicyError{message: "stat {path}: {error}"})
             }
             kind: file_type ?? panic("entry stat succeeded")
-            if kind.is_symlink -> next
+            if kind.is_symlink -> skip
             if kind.is_dir {
                 // A directory beside a `package.jet` is a config candidate; the
                 // caller that owns the package parser decides whether the package
@@ -921,12 +921,12 @@ policy_inventory: fn(manifest: PolicyManifest, root: String, discovery: PolicyDi
         loop config in declared_configs {
             if path.starts_with("{config}/") -> excluded = true
         }
-        if excluded -> next
+        if excluded -> skip
         ^source: PolicySourceRow?{None}
         source = policy_source_row(manifest, path)
         if source == None {
             errors.push(policy_inventory_error("unclassified eligible source", path, "inventory:source"))
-            next
+            skip
         }
         row: source ?? panic("source classification is present")
         ^producer: String?{None}
@@ -942,16 +942,16 @@ policy_inventory: fn(manifest: PolicyManifest, root: String, discovery: PolicyDi
         entries.push(PolicyInventoryEntry{path: path, role: row.role, producer: producer})
     }
     loop artifact in manifest.artifacts {
-        if !artifact.selector.starts_with("path:") -> next
+        if !artifact.selector.starts_with("path:") -> skip
         path: policy_slice_bytes(artifact.selector, 5, artifact.selector.bytes().len())
         if !policy_files.is_file(policy_join(root, path)) {
             errors.push("manifest artifact is missing: {path}")
         }
     }
     loop artifact in manifest.artifacts {
-        if !artifact.selector.starts_with("path:") -> next
+        if !artifact.selector.starts_with("path:") -> skip
         path: policy_slice_bytes(artifact.selector, 5, artifact.selector.bytes().len())
-        if !path.ends_with(".jet") -> next
+        if !path.ends_with(".jet") -> skip
         source: policy_source_row(manifest, path)
         if source == {
             .Val(row) -> {

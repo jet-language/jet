@@ -147,7 +147,7 @@ native_fix_pack: fn(elf: ^^[U8]) -> NativeFixPack? Never! {
     }
     // Each RELA table, onto the section it relocates.
     loop k in 0..<count {
-        if pack.kinds[k] != NATIVE_FIX_PACK_RELA -> next
+        if pack.kinds[k] != NATIVE_FIX_PACK_RELA -> skip
         target: link_debug_le(elf, headers + k * size + 44, 4)
         if target <= 0 || target >= count || pack.offsets[k] < 0 || pack.sizes[k] < 0 || pack.offsets[k] + pack.sizes[k] > elf.len() {
             return None
@@ -193,9 +193,9 @@ native_fix_pack: fn(elf: ^^[U8]) -> NativeFixPack? Never! {
     loop k in 0..<count {
         loop row in 0..<pack.rela_rows[k] {
             symbol: link_debug_le(elf, pack.relas[k] + 24 * row + 12, 4)
-            if symbol < 0 || symbol >= rows -> next
+            if symbol < 0 || symbol >= rows -> skip
             target: pack.sections[symbol]
-            if target <= 0 || (pack.flags[target] & NATIVE_FIX_PACK_WRITE) == 0 -> next
+            if target <= 0 || (pack.flags[target] & NATIVE_FIX_PACK_WRITE) == 0 -> skip
             if pack.readers.get(target) == None -> pack.readers[target] = [Int]{}
             pack.readers[target].push(k)
             pack.readers[target].push(row)
@@ -230,13 +230,13 @@ native_fix_pack_held: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: N
     loop k in 0..<readers.len().div_euclid(2) {
         from: readers[2 * k]
         reader: pack.owners[from]
-        if reader < 0 || (pack.flags[from] & NATIVE_FIX_PACK_EXEC) == 0 -> next
-        found: native_fix_pack_image(symbols, pack.names[reader]) ?? next
+        if reader < 0 || (pack.flags[from] & NATIVE_FIX_PACK_EXEC) == 0 -> skip
+        found: native_fix_pack_image(symbols, pack.names[reader]) ?? skip
         at: pack.relas[from] + 24 * readers[2 * k + 1]
         kind: link_debug_le(pack.elf, at + 8, 4)
-        if kind != NATIVE_FIX_PACK_PC32 && kind != NATIVE_FIX_PACK_PLT32 -> next
+        if kind != NATIVE_FIX_PACK_PC32 && kind != NATIVE_FIX_PACK_PLT32 -> skip
         place: found - pack.values[reader] + link_debug_addr(pack.elf, at)
-        if place < code.address || place + 4 > code.address + code.bytes.len() -> next
+        if place < code.address || place + 4 > code.address + code.bytes.len() -> skip
         field: native_number(code.bytes, place - code.address, 4, X64DebugEncoding.Signed)
         symbol: link_debug_le(pack.elf, at + 12, 4)
         addend: native_number(pack.elf, at + 16, 8, X64DebugEncoding.Signed)
@@ -305,12 +305,12 @@ native_fix_pack_reach: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: 
     loop pending.len() > 0 {
         s: pending.pop() ?? -1
         if s <= 0 || s >= pack.kinds.len() -> return None
-        if seen.has_key(s) || rows.has_key(s) || held.has_key(s) -> next
+        if seen.has_key(s) || rows.has_key(s) || held.has_key(s) -> skip
         seen[s] = true
         afresh: fresh && (pack.flags[s] & NATIVE_FIX_PACK_EXEC) != 0
         if !afresh && native_fix_pack_held(pack, symbols, code, s) == .Val(address) {
             reach.held[s] = address
-            next
+            skip
         }
         if !native_fix_pack_placeable(pack, symbols, s) -> return None
         reach.placed.push(s)
@@ -323,12 +323,12 @@ native_fix_pack_reach: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: 
             symbol: link_debug_le(pack.elf, at + 12, 4)
             if symbol < 0 || symbol >= pack.sections.len() -> return None
             target: pack.sections[symbol]
-            if fresh && native_place_routed(native_fix_pack_named(pack, symbol, target)) -> next
+            if fresh && native_place_routed(native_fix_pack_named(pack, symbol, target)) -> skip
             if target == 0 {
                 if fresh || native_fix_pack_image(symbols, pack.names[symbol]) == None {
                     return None
                 }
-                next
+                skip
             }
             pending.push(target)
         }
@@ -352,11 +352,11 @@ native_fix_pack_place: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: 
     ^held: [Int:Int]{}
     loop place in 0..<wanted.len() {
         loop (symbol, at) in wanted {
-            if at != place -> next
-            root: pack.defined.get(symbol) ?? next
+            if at != place -> skip
+            root: pack.defined.get(symbol) ?? skip
             start: pack.sections[root]
-            reach: native_fix_pack_reach(pack, symbols, code, start, rows, held, purpose) ?? next
-            if !rows.has_key(start) && !reach.placed.contains(start) -> next
+            reach: native_fix_pack_reach(pack, symbols, code, start, rows, held, purpose) ?? skip
+            if !rows.has_key(start) && !reach.placed.contains(start) -> skip
             loop s in reach.placed {
                 align: if pack.aligns[s] > 0 -> pack.aligns[s] else -> 1
                 loads.end = (loads.end + align - 1).div_euclid(align) * align

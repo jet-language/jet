@@ -59,13 +59,13 @@ parser_parse_effect_impl: fn(state: ^JetParserState, type_name: String, repeated
         if parser_current_kind(^state) == TOKEN_RBRACE -> break
         token: parser_current(^state)
         if token.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON && !parser_method_starts_here(^state) {
-            written: parser_parse_effect_setting(^state) ?? next
+            written: parser_parse_effect_setting(^state) ?? skip
             if declared.parent != None {
                 parser_add_report(^state, parser_effect_parent_twice_report(written.span))
-                next
+                skip
             }
             declared.parent = Val(written)
-            next
+            skip
         }
         if !parser_method_starts_here(^state) {
             found: parser_describe_token(state, token)
@@ -230,7 +230,7 @@ parser_effect_type_decls: fn(type_name: String, name_span: Span, effect_impl: Ef
         if member.payload == .Unit -> unit = true
         if !unit {
             reports.push(diagnostic_from_registry("E0634", Val(member.name_span), "the effect family case `{type_name}.{member.name}` carries a payload", "an effect family's cases are effect names, which a row writes as `-[{prefix}.{member.name}]>`; a name carries no value", "remove the payload from `{member.name}`"))
-            next
+            skip
         }
         names.push(member.name)
     }
@@ -266,7 +266,7 @@ parser_effect_type_decls: fn(type_name: String, name_span: Span, effect_impl: Ef
     ^any: false
     ^root_access: EffectAccess.Reads
     loop member in cases {
-        if !names.contains(member.name) -> next
+        if !names.contains(member.name) -> skip
         irreversible: parser_effect_fact_value(body, Val(member.name))
         if irreversible -> any = true
         case_access: if access_body == None && declared.parent != None -> parent_access else -> parser_effect_access_value(access_body, Val(member.name))
@@ -363,7 +363,7 @@ parser_attach_effect_impls: fn(items: ^[Item], reports: ^[Diagnostic]) Never! {
             updated.body = Val(body)
             replaced = Val(Item.CodeModule{value: updated})
         }
-        item: replaced ?? next
+        item: replaced ?? skip
         if item == .Struct(_) || item == .Enum(_) -> joined.push(index)
         items[index] = item
     }
@@ -373,9 +373,9 @@ parser_attach_effect_impls: fn(items: ^[Item], reports: ^[Diagnostic]) Never! {
         index -= 1
         if pending.contains(index) {
             ^_: items.remove(index, .Slot)
-            next
+            skip
         }
-        if joined.len() == 0 || joined[joined.len() - 1] != index -> next
+        if joined.len() == 0 || joined[joined.len() - 1] != index -> skip
         ^_: joined.pop()
         ^group: groups.pop() ?? [Item]{}
         loop {
@@ -419,7 +419,7 @@ parser_joined_effect_impl: fn(type_name: String, name_span: Span, own: EffectImp
         if items[index] == .Impl(definition) && definition.type_name == type_name {
             if own != None || found != None {
                 reports.push(parser_effect_repeated_report(definition.trait_span ?? definition.type_span, type_name))
-                next
+                skip
             }
             found = Val(parser_effect_impl_from(definition, type_name, ^reports))
         }
@@ -440,16 +440,16 @@ parser_effect_impl_from: fn(definition: ImplDef, type_name: String, reports: ^[D
     loop constant in definition.constants {
         if constant.name != "parent" {
             reports.push(parser_effect_setting_report(constant.name_span, constant.name))
-            next
+            skip
         }
         value_span: expr_span(constant.value)
         if parent != None {
             reports.push(parser_effect_parent_twice_report(value_span))
-            next
+            skip
         }
         name: parser_effect_parent_name(constant.value) ?? {
             reports.push(diagnostic_from_registry("E0907", Val(value_span), "`parent` names no effect", "a package effect's `parent` is the effect it is a kind of, written as a name like `Log` or `Log.Audit`", "write `parent: Log` to make this effect a kind of `Log`"))
-            next
+            skip
         }
         parent = Val(NamedSpan{name: name, span: value_span})
     }

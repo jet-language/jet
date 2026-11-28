@@ -151,10 +151,10 @@ sema_name_lifted_type_paths: fn(items: [Item], scope: String, display: String, p
             .Distinct(definition) -> { name = definition.name }
             .TypeAlias(definition) -> name = definition.name
             .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
-                next
+                skip
             }
         }
-        spelled: sema_name_lifted_under(name, type_prefix, display) ?? next
+        spelled: sema_name_lifted_under(name, type_prefix, display) ?? skip
         paths[name] = spelled
     }
 }
@@ -209,10 +209,10 @@ sema_name_lifted_spelling: fn(items: [Item], name: String) -> String? Never! {
     loop item in items {
         if item == .CodeModule(code_module) {
             if code_module.instance_identity != None {
-                return sema_name_lifted_under(name, sema_inline_type_prefix(code_module.name), code_module.name) ?? next
+                return sema_name_lifted_under(name, sema_inline_type_prefix(code_module.name), code_module.name) ?? skip
             }
             if code_module.body != None {
-                return sema_name_plain_lifted(code_module, code_module.name, name) ?? next
+                return sema_name_plain_lifted(code_module, code_module.name, name) ?? skip
             }
         }
     }
@@ -280,7 +280,7 @@ sema_name_lifted_function_paths: fn(items: [Item], paths: ^[String:String]) Neve
     }
     loop item in items {
         if item == .Func(function) {
-            if !function.name.starts_with("__jet_") -> next
+            if !function.name.starts_with("__jet_") -> skip
             member: sema_inline_member_source_name(function.name)
             loop module_path in modules {
                 if sema_inline_member_name(module_path, member) == function.name {
@@ -314,7 +314,7 @@ sema_name_display_text: fn(text: String, paths: [String:String]) -> String Never
         code: Int{bytes[index]}
         if !sema_inline_is_alphanumeric(code) && code != 95 {
             index += 1
-            next
+            skip
         }
         start: index
         loop index < bytes.len() && (sema_inline_is_alphanumeric(Int{bytes[index]}) || Int{bytes[index]} == 95) {
@@ -323,10 +323,10 @@ sema_name_display_text: fn(text: String, paths: [String:String]) -> String Never
         generated: sema_name_generated_shape(bytes, start, index)
         // `__j`: only then can the word be a lifted member (`__jet_…`).
         lifted: !generated && index - start > 6 && Int{bytes[start]} == 95 && Int{bytes[start + 1]} == 95 && Int{bytes[start + 2]} == 106
-        if !generated && !lifted -> next
-        word: String.from_bytes(bytes[start..<index]) ?? next
+        if !generated && !lifted -> skip
+        word: String.from_bytes(bytes[start..<index]) ?? skip
         display: paths.get(word) ?? ""
-        if display == "" || display == word -> next
+        if display == "" || display == word -> skip
         out = "{out}{String.from_bytes(bytes[copied..<start]) ?? ""}{display}"
         copied = index
     }
@@ -355,7 +355,7 @@ sema_name_display_diagnostics: fn(graph: SemaRegistrationGraph, diagnostics: ^[D
             chain: loop step in diagnostics[index].call_chain -> sema_name_display_text(step, paths)
             diagnostics[index].call_chain = chain
         }
-        if diagnostics[index].labels.len() == 0 -> next
+        if diagnostics[index].labels.len() == 0 -> skip
         labels: loop label in diagnostics[index].labels -> DiagnosticLabel{span: label.span, message: sema_name_display_text(label.message, paths)}
         diagnostics[index].labels = labels
     }
@@ -386,7 +386,7 @@ sema_name_instance_item_span: fn(all: [Item], items: [Item], prefix: String, mem
                         first: sema_name_template_first_span(all, identity.definition_id) ?? child.span
                         return Val(SemaNameInstance{span: child.span, first: first.start == child.span.start && first.end == child.span.end})
                     }
-                    next
+                    skip
                 }
                 found: sema_name_instance_item_span(all, body, path, member, function)
                 if found != None -> return found
@@ -404,7 +404,7 @@ sema_name_template_first_span: fn(items: [Item], definition_id: String) -> Span?
             if child.body == .Val(body) {
                 if child.instance_identity == .Val(identity) {
                     if identity.definition_id == definition_id -> return Val(child.span)
-                    next
+                    skip
                 }
                 found: sema_name_template_first_span(body, definition_id)
                 if found != None -> return found

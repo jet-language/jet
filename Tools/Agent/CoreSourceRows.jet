@@ -274,7 +274,7 @@ render_operation_tables: fn(source: String) -> String CoreRowsError! {
     lines.push("| --- | --- | --- | --- | --- | --- |")
     loop row in operations {
         // Reserved embedded-Core seams are not public operations.
-        if row.name.starts_with("__") -> next
+        if row.name.starts_with("__") -> skip
         shown: loop (index, arg) in row.args -> if index < row.minimum -> arg_text(arg) else -> "[{arg_text(arg)}]"
         lines.push("| {receiver_text(row.receivers)} | `{row.name}({shown.join(", ")})` | {access_text(row.access)} | {row.law} | {row.empty} | {status_text(row.status)} |")
     }
@@ -327,7 +327,7 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
         raw: lines[index]
         comment: raw.find("//")
         line: (if comment < 0 -> raw else -> byte_slice(raw, 0, comment)).trim()
-        if line == "" -> next
+        if line == "" -> skip
         fields: line.words()
         place: "{path}:{index + 1}"
         if type_name == "" {
@@ -335,12 +335,12 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
                 if line == "#FX" && !listed {
                     kernel = [String]{}
                     listed = true
-                    next
+                    skip
                 }
                 if line.starts_with("#FX(") && line.ends_with(")") && !listed {
                     kernel = effect_kernel_list(line, known, place) ?? return Err(err)
                     listed = true
-                    next
+                    skip
                 }
                 if !listed {
                     return Err(rows_fail("{place}: expected the `#FX` or `#FX(…)` line above a Core effect"))
@@ -367,7 +367,7 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
             expert_body = None
             parent = None
             impl_seen = false
-            next
+            skip
         }
         if in_impl {
             if access_depth > 0 {
@@ -376,11 +376,11 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
                 } else if line.ends_with("{{") {
                     access_depth += 1
                 }
-                next
+                skip
             }
             if line == "}}" {
                 in_impl = false
-                next
+                skip
             }
             if line.starts_with("parent: ") && parent == None && family && cases.len() > 0 && body == None && expert_body == None {
                 written: byte_tail(line, "parent: ".len()).removesuffix(",").trim()
@@ -393,35 +393,35 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
                     return Err(rows_fail("{place}: `parent: {written}` names no `Root.Case` effect declared above it"))
                 }
                 parent = Val(written)
-                next
+                skip
             }
             if line.starts_with("expert: fn(self) -> Bool {{ ") && line.ends_with(" }}") && expert_body == None {
                 expert_body = Val(byte_slice(line, "expert: fn(self) -> Bool {{ ".len(), line.len() - 2).trim())
                 if effect_fact(expert_body, cases, if family -> Val(cases[0]) else -> None) == None {
                     return Err(rows_fail("{place}: `{type_name}`'s `expert` body is not `true`, `false`, `self == .Case` or an `||` of those"))
                 }
-                next
+                skip
             }
             if line == "access: fn(self) -> EffectAccess {{" {
                 access_depth = 1
-                next
+                skip
             }
-            if line.starts_with("access: fn(self) -> EffectAccess {{ ") && line.ends_with(" }}") -> next
+            if line.starts_with("access: fn(self) -> EffectAccess {{ ") && line.ends_with(" }}") -> skip
             if body != None || expert_body != None || !line.starts_with("irreversible: fn(self) -> Bool {{ ") || !line.ends_with(" }}") {
                 return Err(rows_fail("{place}: expected `parent: Root.Case`, `irreversible`, `expert`, or `access` in `impl Effect`"))
             }
             body = Val(byte_slice(line, "irreversible: fn(self) -> Bool {{ ".len(), line.len() - 2).trim())
-            next
+            skip
         }
-        if line.starts_with("action: fn(self) -> String {{ ") && line.ends_with(" }}") -> next
-        if line.starts_with("root_action: fn() -> String {{ ") && line.ends_with(" }}") -> next
+        if line.starts_with("action: fn(self) -> String {{ ") && line.ends_with(" }}") -> skip
+        if line.starts_with("root_action: fn() -> String {{ ") && line.ends_with(" }}") -> skip
         if line == "impl Effect {{}}" || line == "impl Effect {{" {
             if impl_seen {
                 return Err(rows_fail("{place}: `{type_name}` has a second `impl Effect` block"))
             }
             impl_seen = true
             in_impl = line == "impl Effect {{"
-            next
+            skip
         }
         if line == "}}" {
             if !impl_seen {
@@ -452,7 +452,7 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
             type_name = ""
             kernel = [String]{}
             listed = false
-            next
+            skip
         }
         if !family || fields.len() != 1 || impl_seen {
             return Err(rows_fail("{place}: expected an effect family case name, `impl Effect` or `}}`"))

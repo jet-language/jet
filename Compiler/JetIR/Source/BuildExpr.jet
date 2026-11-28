@@ -166,8 +166,8 @@ ir_cell_params: fn(m: ^IRModule, b: ^IRBuilder) Never! {
     }
     loop index in 0..<b.bindings.len() {
         binding: b.bindings[index]
-        if binding.indirect >= 0 || !b.cells.contains(binding.name) -> next
-        if ir_kind_of(m, b, binding.slot) == .Aggregate -> next
+        if binding.indirect >= 0 || !b.cells.contains(binding.name) -> skip
+        if ir_kind_of(m, b, binding.slot) == .Aggregate -> skip
         _: ir_cell_binding(^m, ^b, binding.name)
     }
 }
@@ -1581,7 +1581,7 @@ ir_field_destructure: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, init: Int, b
     loop binding in binds {
         member: ir_member_of(^m, p, b, subject, binding.field) ?? return ir_fail(^b, span, "destructure field {binding.field} of {ir_type_name(init_ty)}")
         ^value: ir_member_value(^m, ^b, subject, member)
-        if value < 0 -> next
+        if value < 0 -> skip
         if moving && !member.boxed && !taken.contains(member.offset) {
             taken.push(member.offset)
             if m.types[member.ty].kind == .Aggregate {
@@ -1615,12 +1615,12 @@ ir_drop_untaken: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, tak
     loop index > 0 {
         index -= 1
         member: members[index]
-        if taken.contains(member.offset) -> next
+        if taken.contains(member.offset) -> skip
         if member.boxed {
             ir_wrapper_drop(^m, ^b, subject, member)
-            next
+            skip
         }
-        if !ir_glue_drops(m, member.ty) -> next
+        if !ir_glue_drops(m, member.ty) -> skip
         value: ir_load_at(m, ^b, subject, member.offset, member.ty)
         ir_drop_part(^m, ^b, value)
     }
@@ -2473,7 +2473,7 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                     shared: ir_static_edge(^m, p, ^b, field.value, member.ty)
                     if shared >= 0 {
                         ir_emit(^b.f, IROp.Store, -1, storage, member.offset, shared, b.line)
-                        next
+                        skip
                     }
                 }
                 // A member of a field's structural union is boxed as that
@@ -4189,15 +4189,15 @@ ir_string_part: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, parts: [BodyStrPar
 ir_string_write: fn(m: ^IRModule, b: ^IRBuilder, sink: Int, pieces: [IRStringPiece], polled: Bool) Never! {
     loop piece in pieces {
         if piece.slot < 0 {
-            if piece.text == "" -> next
+            if piece.text == "" -> skip
             ^args: [Int]{sink}
             loop arg in ir_static_text(^m, ^b, piece.text) -> args.push(arg)
             ir_sink_call(^m, ^b, "jet_rt_string_builder_push_static", args, polled)
-            next
+            skip
         }
         if piece.route != "" {
             ir_push_scalar(^m, ^b, sink, piece.slot, piece.route, polled)
-            next
+            skip
         }
         ir_sink_call(^m, ^b, "jet_rt_string_builder_push", [Int]{sink, piece.slot}, polled)
     }
@@ -4637,12 +4637,12 @@ ir_call_row: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_args: 
                     bridges.push(IRWriteBack{cell: bridge, slot: address})
                     slots.push(bridge)
                     moves.push(false)
-                    next
+                    skip
                 }
             }
             slots.push(address)
             moves.push(false)
-            next
+            skip
         }
         param_ty: ir_callee_fact(p, b, row, type_args, params[index].ty, span)
         if ir_failed(b) -> return -1
@@ -5443,7 +5443,7 @@ ir_default_err_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, 
             if !ir_default_err_fresh_metadata(p, b, field.value) {
                 return ir_fail_slot(^b, span, "default Err metadata other than its declared default")
             }
-            next
+            skip
         }
         value: ir_expr(^m, p, ^b, field.value)
         if ir_failed(b) -> return -1
@@ -5863,7 +5863,7 @@ ir_list_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int
     data: ir_list_data(^m, ^b, subject)
     stride: ir_list_stride(m, element_row)
     loop (index, item) in items {
-        if item == .Wildcard -> next
+        if item == .Wildcard -> skip
         position: ir_word_const(^m, ^b, index)
         address: ir_element_address(^m, ^b, data, position, stride)
         if item == .Bind(name, _) {
@@ -5871,7 +5871,7 @@ ir_list_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int
                 slot: ir_new_slot(^b, element_row, IRSlotKind.Local, ir_intern_name(^m, name))
                 b.pending.push(IRPending{name: name, slot: slot, subject: address, offset: 0})
             }
-            next
+            skip
         }
         before: ir_own_states(b, b.bindings.len())
         ir_open_if(^b.f, result, b.line)
@@ -5982,7 +5982,7 @@ ir_map_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int,
                     ir_end_tested(^m, ^b, before)
                 }
             }
-            next
+            skip
         }
         ir_open_if(^b.f, result, b.line)
         ir_emit(^b.f, IROp.Copy, result, present, -1, -1, b.line)
@@ -6517,7 +6517,7 @@ ir_hold: fn(m: IRModule, b: ^IRBuilder, value: Int) Never! {
 ir_hide_condition_names: fn(b: ^IRBuilder, from: Int, to: Int) Never! {
     loop index in from..<to {
         binding: b.bindings[index]
-        if binding.name == "" -> next
+        if binding.name == "" -> skip
         b.bindings[index] = IRBinding{name: " condition", slot: binding.slot, indirect: binding.indirect, owned: binding.owned, write: binding.write, carrier: binding.carrier, live: binding.live}
     }
 }
@@ -7560,7 +7560,7 @@ ir_or_fallback: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: I
     // The fallback sees the failure's error under the ambient binding.
     mark: b.bindings.len()
     // An owned carrier the fallback discards ends where the fallback starts
-    // when the fallback leaves (`?? return`, `break`, `next`, `panic`): no
+    // when the fallback leaves (`?? return`, `break`, `skip`, `panic`): no
     // code after it runs to drop it. One whose error the fallback reads
     // under the ambient binding is held instead (ir_hold), so the exit's own
     // unwinding drops it after the error's name ends.
@@ -7883,7 +7883,7 @@ ir_loop_jump: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, exit
     ir_emit(^b.f, IROp.Br, -1, depth, -1, -1, b.line)
 }
 
-// A `break` or `next` statement: its line starts the unwinding and the jump,
+// A `break` or `skip` statement: its line starts the unwinding and the jump,
 // so a breakpoint on it binds there and stepping stops on it. The code after
 // it keeps the line it had.
 ir_loop_jump_stmt: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, exit: Bool, span: Span) Never! {
@@ -8236,7 +8236,7 @@ ir_slice_walk_window: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, ba
 // implicit fallible call's does (ir_try_slot), so no step calls it again. An
 // iterator that closes closes when the loop ends, by its end, `break`,
 // `return` or a failure, as a variable holding it would. The item a step
-// takes out of the Option belongs to that step: `break`, `next` and the end
+// takes out of the Option belongs to that step: `break`, `skip` and the end
 // of the body drop it unless the body moved it. A step runs the body on
 // every n-th item from the first; the others are taken and dropped.
 ir_iterable_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, variable: TLocal, collection: Int, step: Int?, iter_symbol: String, next_symbol: String, item_type: Type, failure: TTryConvert, body: [Int], span: Span) Never! {
@@ -9208,10 +9208,10 @@ ir_indirect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: Int, arg
                 bridge: ir_fixed_bridge(^m, p, ^b, address, row, span)
                 bridges.push(IRWriteBack{cell: bridge, slot: address})
                 slots.push(bridge)
-                next
+                skip
             }
             slots.push(address)
-            next
+            skip
         }
         slot: ir_value_as(^m, p, ^b, arg.value, row, span)
         if ir_failed(b) -> return -1
@@ -9337,7 +9337,7 @@ ir_function_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, key: 
         loop (index, param) in p.functions[function_row].params {
             if param.convention == .Write {
                 arguments.push(values[index])
-                next
+                skip
             }
             value: ir_adapt(^m, p, ^a, values[index], param_rows[index], span)
             arguments.push(if param.convention == .Move -> ir_own(^m, p, ^a, value) else -> value)
@@ -9591,7 +9591,7 @@ ir_comptime_decimal_handle: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Ty
 // as `Authority.from_rights([...])` builds one at run time.
 ir_comptime_authority_handle: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, fields: [TComptimeField], span: Span) -> Int Never! {
     loop field in fields {
-        if field.name != "rights" -> next
+        if field.name != "rights" -> skip
         slot: ir_comptime(^m, p, ^b, Type.List{element: Type.String}, field.value, span)
         if ir_failed(b) -> return -1
         return ir_route(^m, p, ^b, "jet_authority_from_rights", [Int]{slot}, [Bool]{true}, ty, span)
@@ -9844,7 +9844,7 @@ ir_comptime_enum: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, slot_t
             }
             .Named(fields) -> {
                 loop field in fields {
-                    if field.computed -> next
+                    if field.computed -> skip
                     names.push(field.name)
                     types.push(field.ty)
                 }
@@ -10044,7 +10044,7 @@ ir_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ordinal: Int, message: In
         ^shown: 0
         loop local in location.locals {
             binding: ir_lookup_binding(b, local.local.name) ?? {
-                next
+                skip
             }
             value: ir_read_binding(m, ^b, binding)
             value_ty: ir_row_ty(m, p, b.f.slot_type[value])
@@ -10095,18 +10095,18 @@ ir_frame_stop_locals: fn(m: IRModule, p: IRProgram, b: IRBuilder) -> [Int] Never
         row: index
         index -= 1
         name: b.bindings[row].name
-        if name == "" || name == "_" || name.starts_with("__") -> next
+        if name == "" || name == "_" || name.starts_with("__") -> skip
         at: ir_frame_name_at(b, rows, name)
         hidden_at: ir_frame_name_at(b, hidden, name)
-        if at < 0 || hidden_at < 0 -> next
+        if at < 0 || hidden_at < 0 -> skip
         // A binding with no slot (and no write address) holds no value to report.
-        if b.bindings[row].indirect < 0 && b.bindings[row].slot < 0 -> next
+        if b.bindings[row].indirect < 0 && b.bindings[row].slot < 0 -> skip
         // A write parameter's slot holds its address; `indirect` is the value's row.
         value_row: if b.bindings[row].indirect >= 0 -> b.bindings[row].indirect else -> b.f.slot_type[b.bindings[row].slot]
         ty: ir_row_ty(m, p, value_row)
         if ty != Type.Int && ty != Type.Float && ty != Type.Bool {
             hidden.insert(hidden_at, row)
-            next
+            skip
         }
         rows.insert(at, row)
     }

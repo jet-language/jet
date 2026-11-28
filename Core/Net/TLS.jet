@@ -906,10 +906,10 @@ priv ca_dir: fn(ca: ^[x509crt.X509Crt], path: String) -> Int Never! {
     ^count: 0
     loop row in rows {
         // The first byte is 1 for a directory; the name follows.
-        if row.len() < 2 || row[0] == (U8{1}) -> next
+        if row.len() < 2 || row[0] == (U8{1}) -> skip
         name: String.from_bytes(byte_range(row, 1, row.len())) ?? {
             count += 1
-            next
+            skip
         }
         status: ca_file(^ca, "{path}/{name}")
         if status < 0 -> count += 1 else -> count += status
@@ -1075,7 +1075,7 @@ priv pem_base64: fn(raw: [U8], start: Int, end: Int) -> Int TLSFailure! {
     loop at < end {
         byte: Int{raw[at]}
         at += 1
-        if pem_space(byte, false) -> next
+        if pem_space(byte, false) -> skip
         if padded -> return Err(fail("TLS custom CA PEM has data after base64 padding"))
         if {
             byte == 61 -> { pads += 1 }
@@ -1196,12 +1196,12 @@ priv send_queued: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net, Time
         if at == 0 {
             sent = tls.tcp.write_some(tls.ssl.bio.tx, deadline: slice) ?? {
                 if !timed_out(err) -> return Ok(socket_status(err, C_NET_SEND_FAILED))
-                next
+                skip
             }
         } else {
             sent = tls.tcp.write_some(byte_range(tls.ssl.bio.tx, at, total), deadline: slice) ?? {
                 if !timed_out(err) -> return Ok(socket_status(err, C_NET_SEND_FAILED))
-                next
+                skip
             }
         }
         if sent == 0 -> return Ok(C_NET_SEND_FAILED)
@@ -1284,10 +1284,10 @@ priv handshake_steps: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net
         sent: flush(^tls, end_ns, "tls handshake") ?? return Err(err)
         status = settle(status, sent)
         if status == 0 -> return Ok()
-        if status == C_NEW_SESSION_TICKET -> next
+        if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
             status = await(^tls, status, end_ns, "tls handshake") ?? return Err(err)
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(net_error("tls handshake", handshake_message(tls.ssl, server_name, status)))
     }
@@ -1360,10 +1360,10 @@ priv read_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Time.Wa
         }
         // mbedtls_ssl_read reports a transport EOF without close_notify as 0.
         if status == 0 -> return Err(io_error(.Read, C_TRUNCATION))
-        if status == C_NEW_SESSION_TICKET -> next
+        if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
             status = await(^tls, status, end_ns, "tls read") ?? return Err(net_to_io(err))
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(io_error(.Read, "TLS read failed: {mbedtls_text(status)}"))
     }
@@ -1392,10 +1392,10 @@ priv read_into_locked: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, end_ns: Int
         }
         // mbedtls_ssl_read reports a transport EOF without close_notify as 0.
         if status == 0 -> return Err(io_error(.Read, C_TRUNCATION))
-        if status == C_NEW_SESSION_TICKET -> next
+        if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
             status = await(^tls, status, end_ns, "tls read") ?? return Err(net_to_io(err))
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(io_error(.Read, "TLS read failed: {mbedtls_text(status)}"))
     }
@@ -1446,10 +1446,10 @@ priv read_into_waiting: fn(tls: ^TLSState, buffer: ^[U8], limit: Int, wait: Dura
         }
         // mbedtls_ssl_read reports a transport EOF without close_notify as 0.
         if status == 0 -> return Err(io_error(.Read, C_TRUNCATION))
-        if status == C_NEW_SESSION_TICKET -> next
+        if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
             status = await_each(^tls, status, wait) ?? return Err(net_to_io(err))
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(io_error(.Read, "TLS read failed: {mbedtls_text(status)}"))
     }
@@ -1761,12 +1761,12 @@ priv fill_pending: fn(tls: ^TLSState, operation: IOOperation, end_ns: Int, reada
             return Ok(true)
         }
         if status == 0 -> return Err(io_error(operation, C_TRUNCATION))
-        if status == C_NEW_SESSION_TICKET -> next
+        if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
             if status == C_WANT_WRITE || !socket -> return Ok(false)
             socket = false
             status = socket_take(^tls, end_ns)
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(io_error(operation, "TLS read readiness failed: {mbedtls_text(status)}"))
     }
@@ -1798,10 +1798,10 @@ priv write_chunk: fn(tls: ^TLSState, chunk: [U8], end_ns: Int) -[Net, Time.Wait]
         sent: flush(^tls, end_ns, "tls write") ?? return Err(net_to_io(err))
         status = settle(status, sent)
         if status >= 0 -> return Ok(status)
-        if status == C_NEW_SESSION_TICKET -> next
+        if status == C_NEW_SESSION_TICKET -> skip
         if status == C_WANT_READ || status == C_WANT_WRITE {
             status = await(^tls, status, end_ns, "tls write") ?? return Err(net_to_io(err))
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(io_error(.Write, "TLS write failed: {mbedtls_text(status)}"))
     }
@@ -1817,7 +1817,7 @@ priv send_close_notify: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net
         if status == 0 -> break
         if status == C_WANT_READ || status == C_WANT_WRITE {
             status = await(^tls, status, end_ns, operation) ?? return Err(net_to_io(err))
-            if status == 0 -> next
+            if status == 0 -> skip
         }
         return Err(io_error(.Close, "TLS close-notify flush failed: {mbedtls_text(status)}"))
     }
@@ -2051,7 +2051,7 @@ priv verified_peer_identity: fn(ssl: ssldefs.SSLContext, server_name: String) ->
 priv certificate: fn(crt: x509crt.X509Crt) -> TLSCertificate Never! {
     ^dns_names: [String]{}
     loop san in crt.subject_alt_names {
-        if x509crt.x509_crt_san_type(san) != x509.X509_SAN_DNS_NAME -> next
+        if x509crt.x509_crt_san_type(san) != x509.X509_SAN_DNS_NAME -> skip
         bytes: x509crt.x509_crt_san_bytes(crt, san)
         dns_names.push(String.from_bytes(bytes) ?? escaped(bytes))
     }

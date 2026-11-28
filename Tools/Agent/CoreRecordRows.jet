@@ -220,16 +220,16 @@ balanced_end: fn(bytes: [U8], open: Int) -> Int Never! {
 module_sources: fn(rows: String, parts: String) -> [String:[String]] Never! {
     ^sources: [String:[String]]{}
     loop line in rows.lines() {
-        if !line.starts_with("source_module ") -> next
+        if !line.starts_with("source_module ") -> skip
         words: line.split(" ").to_list()
-        if words.len() < 4 || words[2] != "path" -> next
+        if words.len() < 4 || words[2] != "path" -> skip
         if !sources.has_key(words[1]) -> sources[words[1]] = [String]{}
         sources[words[1]].push(words[3])
     }
     loop line in parts.lines() {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         columns: line.split("\t").to_list()
-        if columns.len() < 3 -> next
+        if columns.len() < 3 -> skip
         if !sources.has_key(columns[1]) -> sources[columns[1]] = [String]{}
         sources[columns[1]].push(columns[2])
     }
@@ -354,7 +354,7 @@ struct_fields: fn(bytes: [U8], open: Int) -> DeclaredStruct Never! {
             125 -> return DeclaredStruct{fields: fields, sealed: sealed, unsupported: ""}
             44 -> {
                 at += 1
-                next
+                skip
             }
             35 -> {
                 at += 1
@@ -362,7 +362,7 @@ struct_fields: fn(bytes: [U8], open: Int) -> DeclaredStruct Never! {
                     at += 1
                 }
                 if at < bytes.len() && code_at(bytes, at) == 40 -> at = balanced_end(bytes, at)
-                next
+                skip
             }
             else -> {}
         }
@@ -375,14 +375,14 @@ struct_fields: fn(bytes: [U8], open: Int) -> DeclaredStruct Never! {
         if word == "pub" || word == "priv" {
             private = word == "priv"
             at = word_end
-            next
+            skip
         }
         if word == "impl" {
             ^brace: word_end
             loop brace < bytes.len() && code_at(bytes, brace) != 123 -> brace += 1
             at = balanced_end(bytes, brace)
             private = false
-            next
+            skip
         }
         colon: skip_space(bytes, word_end)
         if colon >= bytes.len() || code_at(bytes, colon) != 58 {
@@ -392,7 +392,7 @@ struct_fields: fn(bytes: [U8], open: Int) -> DeclaredStruct Never! {
         if value + 2 <= bytes.len() && byte_text(bytes, value, value + 2) == "fn" && (value + 2 == bytes.len() || !word_byte(code_at(bytes, value + 2))) {
             at = member_end(bytes, value)
             private = false
-            next
+            skip
         }
         if upper_byte(code) -> return unsupported("its member {word} is not a field")
         ty: parse_type(bytes, value) ?? return unsupported("the rows cannot spell the type of its field {word}")
@@ -416,10 +416,10 @@ member_end: fn(bytes: [U8], start: Int) -> Int Never! {
         code: code_at(bytes, at)
         if code != 123 && code != 40 && code != 91 {
             at += 1
-            next
+            skip
         }
         at = balanced_end(bytes, at)
-        if code != 123 -> next
+        if code != 123 -> skip
         ^after: at
         loop after < bytes.len() && (code_at(bytes, after) == 32 || code_at(bytes, after) == 9) {
             after += 1
@@ -547,11 +547,11 @@ layout_text: fn(sites: [String:[StructSite]], texts: [String:String]) -> {text: 
         found: owner_declaration(carrier.core, sites, texts)
         if found.reason != "" {
             problems.push("{carrier.core}: {found.reason}")
-            next
+            skip
         }
         if found.sealed {
             problems.push("{carrier.core}: {found.path} declares `priv` storage, which no carrier word holds")
-            next
+            skip
         }
         blocks.push("// {carrier.core} ({found.path})\n{carrier_constants(carrier.prefix, found.fields).join("\n\n")}")
     }
@@ -576,14 +576,14 @@ record_rows: fn(records: String, sites: [String:[StructSite]], texts: [String:St
         owner: if {
             line.starts_with(FIELD_OPEN) -> row_owner(line, FIELD_OPEN)
             line.starts_with(LITERAL_OPEN) -> row_owner(line, LITERAL_OPEN)
-            else -> next
+            else -> skip
         }
-        if declared.has_key(owner) || left.has_key(owner) -> next
+        if declared.has_key(owner) || left.has_key(owner) -> skip
         found: owner_declaration(owner, sites, texts)
         if found.reason != "" {
             residue.push(ResidueRecord{owner: owner, reason: found.reason})
             left[owner] = true
-            next
+            skip
         }
         declared[owner] = {fields: found.fields, sealed: found.sealed, path: found.path}
         order.push(owner)
@@ -596,26 +596,26 @@ record_rows: fn(records: String, sites: [String:[StructSite]], texts: [String:St
         is_literal: line.starts_with(LITERAL_OPEN)
         if !is_field && !is_literal {
             out.push(line)
-            next
+            skip
         }
         owner: row_owner(line, if is_field -> FIELD_OPEN else -> LITERAL_OPEN)
         record: declared.get(owner) ?? {
             out.push(line)
-            next
+            skip
         }
         if !old.has_key(owner) -> old[owner] = [String]{}
         old[owner].push(line)
         if is_literal {
             if !record.sealed -> out.push(literal_row(owner, record.fields))
-            next
+            skip
         }
-        if emitted.has_key(owner) -> next
+        if emitted.has_key(owner) -> skip
         emitted[owner] = true
         loop row in field_rows(owner, record.fields) -> out.push(row)
     }
     ^stale: [StaleRecord]{}
     loop owner in order {
-        record: declared.get(owner) ?? next
+        record: declared.get(owner) ?? skip
         written_rows: old.get(owner) ?? [String]{}
         ^fresh: field_rows(owner, record.fields)
         loop line in written_rows {
@@ -644,7 +644,7 @@ core_record_rows_main: fn(args: [String]) -[FS]> String CoreRecordRowsError! {
     loop module_name in module_names {
         module_paths: sources.get(module_name) ?? [String]{}
         loop path in module_paths {
-            if texts.has_key(path) -> next
+            if texts.has_key(path) -> skip
             texts[path] = files.read(path) ?? return Err(records_fail("cannot read {path}, a source of {module_name}: {err}"))
             paths.push(path)
         }

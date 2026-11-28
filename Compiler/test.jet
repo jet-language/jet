@@ -302,7 +302,7 @@ test_names_by_run: fn(setup: SuiteSetup, sources: [TestSource]) -> [String:[Stri
     ^held: [String:[String]]{}
     loop source in sources {
         run: if source.script -> source.path.copy() else -> test_owner(setup.checkout, source.path)
-        if run == "" -> next
+        if run == "" -> skip
         ^names: held.get(run) ?? [String]{}
         loop name in source.names -> names.push(name.copy())
         held[run] = names.move()
@@ -338,7 +338,7 @@ engine_selected: fn(rows: TestRows, sources: [TestSource]) -> Bool {
     if rows.filter == "" -> return true
     sections: JETPACK_ENGINE_SECTIONS.split(",").to_list()
     loop source in sources {
-        if !source.path.starts_with("Jetpack/") -> next
+        if !source.path.starts_with("Jetpack/") -> skip
         loop name in source.names {
             if sections.any(fn(section) { rows.selects("Jetpack/{section}: {name}") }) {
                 return true
@@ -455,8 +455,8 @@ jetpack_engine_rows: fn(rows: TestRows, setup: SuiteSetup, prep: JetpackPrep, bu
     loop line in receipt.output.split("\n") {
         if line.contains(" passed, ") && line.contains(" failed") -> summary = true
         // A test name may hold any character, so the cut counts characters.
-        at: line.last_index_of(": ") ?? next
-        if at <= 0 -> next
+        at: line.last_index_of(": ") ?? skip
+        if at <= 0 -> skip
         results[line.slice(0, at)] = line.slice(at + 2, line.len()).trim()
     }
     if !summary {
@@ -581,7 +581,7 @@ package_dirs: fn(checkout: String, relative: String, members: [String], found: ^
     }
     listed: files.list_dir(directory) ?? return Err("couldn't list `{relative}`: {err}")
     loop entry in listed {
-        if !entry.is_dir || test_data_dir(entry.name) -> next
+        if !entry.is_dir || test_data_dir(entry.name) -> skip
         package_dirs(checkout, "{relative}/{entry.name}", members, ^found) ?? return Err(err.message)
     }
 }
@@ -607,8 +607,8 @@ package_rows: fn(rows: TestRows, package: String, receipt: ProcessReceipt) -> [S
     ^failed: false
     loop line in receipt.output.split("\n") {
         if line.contains(" passed, ") && line.contains(" failed, ") -> summary = true
-        at: line.last_index_of(": ") ?? next
-        if at <= 0 -> next
+        at: line.last_index_of(": ") ?? skip
+        if at <= 0 -> skip
         name: line.slice(0, at)
         verdict: line.slice(at + 2, line.len()).trim()
         id: "{package}: {name}"
@@ -619,7 +619,7 @@ package_rows: fn(rows: TestRows, package: String, receipt: ProcessReceipt) -> [S
                 rows.fail(id, verdict)
                 failed = true
             }
-            else -> next
+            else -> skip
         }
         names.push(name.copy())
     }
@@ -696,7 +696,7 @@ test_coverage_rows: fn(rows: TestRows, setup: SuiteSetup, members: [String], sou
     ^problems: [String]{}
     loop source in sources {
         owner: if source.script -> source.path.copy() else -> test_owner(setup.checkout, source.path)
-        if members.contains(owner) || runs.broke.contains(owner) -> next
+        if members.contains(owner) || runs.broke.contains(owner) -> skip
         in_unit: runs.unit.files.contains(source.path)
         ^reported: [String]{}
         ^known: false
@@ -714,7 +714,7 @@ test_coverage_rows: fn(rows: TestRows, setup: SuiteSetup, members: [String], sou
                     problems.push("{source.path}: in no package and not in the Jetpack engine unit")
                 }
             }
-            next
+            skip
         }
         ^where: "`{owner}`"
         if in_unit {
@@ -748,7 +748,7 @@ test_names: fn(text: String) -> [String] {
     ^names: [String]{}
     loop line in text.split("\n") {
         declaration: line.trim()
-        if !declaration.starts_with("#Test(\"") -> next
+        if !declaration.starts_with("#Test(\"") -> skip
         rest: declaration.slice(7, declaration.len())
         if rest.index_of("\"") == .Val(end) -> names.push(rest.slice(0, end).copy())
     }
@@ -780,10 +780,10 @@ core_rows: fn(rows: TestRows) {
     loop path in paths {
         text: files.read(files.join(setup.checkout, path)) ?? {
             rows.fail(path, "couldn't read `{path}`: {err}")
-            next
+            skip
         }
         declared: test_names(text)
-        if declared.len() == 0 -> next
+        if declared.len() == 0 -> skip
         tested.push(path.copy())
         names.push(declared)
     }
@@ -874,7 +874,7 @@ inline_census_rows: fn(rows: TestRows) {
     loop (index, path) in sources {
         text: files.read(files.join(setup.checkout, path)) ?? {
             rows.fail(path, "couldn't read `{path}`: {err}")
-            next
+            skip
         }
         if test_names(text).len() > 0 -> core.push(index)
     }
@@ -927,11 +927,11 @@ inline_census_rows: fn(rows: TestRows) {
         ^counted: 0
         ^left: [String]{}
         loop (index, run) in runs {
-            if run.row != row -> next
+            if run.row != row -> skip
             if results[index].receipt == {
                 .Val(receipt) -> {
                     loop line in receipt.errors.split("\n") {
-                        value: census_marked_calls(line) ?? next
+                        value: census_marked_calls(line) ?? skip
                         counted += 1
                         if value > 0 -> left.push("{run.args[run.file]}: {value}")
                     }
@@ -1055,7 +1055,7 @@ fuzz_rows: fn(rows: TestRows) {
         if program.checked {
             if failure == "" -> rows.pass(program.id) else -> rows.fail(program.id, failure)
         }
-        if failure != "" || !program.runs -> next
+        if failure != "" || !program.runs -> skip
         running.push(index)
         loop level in CORE_LEVELS {
             runs.push(fuzz_command(setup, program.cwd, [String]{"run", "-{level}", program.name}))
@@ -1085,7 +1085,7 @@ fuzz_rows: fn(rows: TestRows) {
         first: at * CORE_LEVELS.len()
         loop (offset, level) in CORE_LEVELS {
             id: "{program.id} [{level}]"
-            if !rows.selects(id) -> next
+            if !rows.selects(id) -> skip
             failure: fuzz_run_failure(program, outcomes[first], outcomes[first + offset], offset == 0)
             if failure == "" -> rows.pass(id) else -> rows.fail(id, failure)
         }
@@ -1121,16 +1121,16 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
             }
         }
         checked: rows.selects(id)
-        if !checked && !run_selected -> next
+        if !checked && !run_selected -> skip
         text: files.read(files.join(directory, name)) ?? {
             rows.fail(id, "couldn't read `{id}`: {err}")
-            next
+            skip
         }
         ^cwd: directory.copy()  // copy: every check and run of this file starts in this directory
         if text.contains("__NUL__") {
             files.write(files.join(scratch, name), text.replace("__NUL__", String.from_bytes([U8]{0}) ?? "")) ?? {
                 rows.fail(id, "couldn't write its scratch copy: {err}")
-                next
+                skip
             }
             cwd = scratch.copy()  // copy: the program holds its own directory
         }
@@ -1139,7 +1139,7 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
         if run_selected && pin != "" {
             pinned = files.read(files.join(directory, pin)) ?? {
                 rows.fail("{id} [{CORE_LEVELS[0]}]", "couldn't read `{relative}/{pin}`, the output {FUZZ_MANIFEST} pairs it with: {err}")
-                next
+                skip
             }
         }
         // copy: the program row outlives the loop's names and the manifest map
@@ -1153,7 +1153,7 @@ fuzz_pins: fn(directory: String) -> [String:String] {
     ^pins: [String:String]{}
     text: files.read(files.join(directory, FUZZ_MANIFEST)) ?? return pins
     loop line in text.split("\n") {
-        if line.starts_with("#") -> next
+        if line.starts_with("#") -> skip
         fields: line.split("\t").to_list()
         if fields.len() >= 3 && fields[2] == "exact-stdout" {
             pins[fields[0].copy()] = fields[1].copy()  // copy: the map outlives the manifest text
@@ -1239,7 +1239,7 @@ fuzz_reports: fn(output: String) -> [String] {
     ^reports: [String]{}
     if json_field(tree, "reports") == .Array(items) {
         loop item in items {
-            if json_field(item, "severity") != (Dyn.Text("error")) -> next
+            if json_field(item, "severity") != (Dyn.Text("error")) -> skip
             if json_field(item, "name") == .Text(name) {
                 if json_field(item, "message") == .Text(what) -> reports.push("{name}: {what}") else {
                     reports.push("{name}:")
@@ -1332,7 +1332,7 @@ stage_move: fn(output: String, directory: String, pack: String) Err! {
     files.create_dir_all(directory) ?? return Err("couldn't create `{directory}`: {err}")
     loop name in ([String]{"jet", "jet.o"}) {
         from: files.join(output, name)
-        if name == "jet.o" && !files.is_file(from) -> next
+        if name == "jet.o" && !files.is_file(from) -> skip
         files.rename(from, files.join(directory, name)) ?? return Err("couldn't move `{from}`: {err}")
     }
     files.copy_dir(pack, files.join(directory, "jet-runtime")) ?? return Err("couldn't copy the runtime pack `{pack}`: {err}")
@@ -1387,10 +1387,10 @@ perf_rows: fn(rows: TestRows) {
         loop cell in line.split("  ") {
             if cell.trim() != "" -> cells.push(cell.trim())
         }
-        if cells.len() < 3 -> next
+        if cells.len() < 3 -> skip
         if cells[0] == "row" {
             table = if cells[1] == "phase" -> "phase" else -> "unit"
-            next
+            skip
         }
         status: cells[cells.len() - 1]
         id: "{table} {cells[0]} {cells[1]}"
@@ -1398,7 +1398,7 @@ perf_rows: fn(rows: TestRows) {
             status == "ok" -> rows.pass(id)
             status == "OVER" -> rows.fail(id, "over the {PERF_COLUMN} budget: {cells.join(", ")}")
             status == "absent" -> rows.skip(id, "the trace has none of its spans")
-            else -> next
+            else -> skip
         }
         count += 1
     }

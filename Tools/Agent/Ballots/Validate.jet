@@ -172,7 +172,7 @@ word_count: fn(text: String) -> Int Never! {
     ^inside: false
     loop scalar in text.chars() {
         piece: "{scalar}"
-        if inside && (word_scalar(piece) || piece == "'" || piece == "’" || piece == "-") -> next
+        if inside && (word_scalar(piece) || piece == "'" || piece == "’" || piece == "-") -> skip
         inside = false
         if word_scalar(piece) {
             inside = true
@@ -204,7 +204,7 @@ sentence_list: fn(text: String) -> [String] Never! {
                 }
             }
             if !splitting -> current.push(piece)
-            next
+            skip
         }
         in_space = false
         current.push(piece.copy())
@@ -224,7 +224,7 @@ close_run: fn(out: ^[String], current: ^[String], run: ^[String]) Never! {
     ^first: -1
     ^last: -1
     loop index in 0..<run.len() {
-        if run[index] != "\n" -> next
+        if run[index] != "\n" -> skip
         if first < 0 -> first = index
         last = index
     }
@@ -251,7 +251,7 @@ paragraph_list: fn(text: String) -> [String] Never! {
         piece: "{scalar}"
         if piece.is_whitespace() {
             run.push(piece)
-            next
+            skip
         }
         if run.len() > 0 -> close_run(^out, ^current, ^run)
         current.push(piece)
@@ -280,16 +280,16 @@ fence_opener: fn(line: String) -> FenceOpener? Never! {
         if mark == "" {
             if piece == " " && spaces < 3 {
                 spaces += 1
-                next
+                skip
             }
             if piece != "`" && piece != "~" -> return None
             mark = piece
             count = 1
-            next
+            skip
         }
         if rest.len() == 0 && piece == mark {
             count += 1
-            next
+            skip
         }
         if piece == "\r" || unicode_line_break(piece) -> return None
         rest.push(piece)
@@ -316,13 +316,13 @@ prose_density_gaps: fn(label: String, value: Dyn) -> [String] Never! {
                 fence = ""
             }
             kept.push("")
-            next
+            skip
         }
         if opener == .Val(open) && !(open.marker.starts_with("`") && open.rest.contains("`")) {
             fence = open.marker.copy()
             fence_mark = open.mark.copy()
             kept.push("")
-            next
+            skip
         }
         kept.push(line.copy())
     }
@@ -436,7 +436,7 @@ line_markers: fn(text: String) -> [String] Never! {
     loop scalar in text.chars() -> scalars.push("{scalar}")
     ^found: [String]{}
     loop index in 0..<(scalars.len() + 1) {
-        if index > 0 && !line_terminator(scalars[index - 1]) -> next
+        if index > 0 && !line_terminator(scalars[index - 1]) -> skip
         marker: line_marker(scalars, index)
         if marker != "" && !found.contains(marker) -> found.push(marker)
     }
@@ -475,7 +475,7 @@ jargon_in: fn(text: String) -> String Never! {
                 }
             }
             if !matched || word_byte(lower, start - 1) || word_byte(lower, start + needle.len()) {
-                next
+                skip
             }
             best = start
             best_length = needle.len()
@@ -723,7 +723,7 @@ surface_gaps: fn(payload: Dyn, posting: Posting) -> [String] Never! {
                 if !is_object(entry) {
                     shown: string_value(entry).trim()
                     gaps.push("surface.{label}{if shown == "" -> "" else -> " \"{shown}\""} (must include mitigation)")
-                    next
+                    skip
                 }
                 gaps.extend(mitigation_gaps("surface.{label}", entry))
                 loss: string_value(field(entry, "loss")).trim()
@@ -750,7 +750,7 @@ surface_gaps: fn(payload: Dyn, posting: Posting) -> [String] Never! {
                         }
                     }
                 }
-                next
+                skip
             }
             need(^gaps, ^prose, label, entry, 0)
             count: word_count(string_value(entry).trim())
@@ -761,7 +761,7 @@ surface_gaps: fn(payload: Dyn, posting: Posting) -> [String] Never! {
     }
     why_not: items(field(recommendation, "whyNot"))
     loop key in keys {
-        if rec == .Text(chosen) && chosen == key -> next
+        if rec == .Text(chosen) && chosen == key -> skip
         reason: why_not_reason(why_not, key)
         if {
             reason == "" -> gaps.push("surface.recommendation.whyNot[{key}]")
@@ -906,7 +906,7 @@ ballot_gaps: fn(payload: Dyn, posting: Posting) -> [String] Never! {
         if !present(field(recommendation, "tradeoff")) -> gaps.push("recommendation.tradeoff")
         why_not: items(field(recommendation, "whyNot"))
         loop key in keys {
-            if rec == .Text(chosen) && chosen == key -> next
+            if rec == .Text(chosen) && chosen == key -> skip
             ^reason: ""
             loop item in why_not {
                 if field(item, "key") == .Text(found) && found == key {
@@ -921,7 +921,7 @@ ballot_gaps: fn(payload: Dyn, posting: Posting) -> [String] Never! {
             index += 1
             if !is_object(item) {
                 gaps.push("recommendation.losses[{index}] \"{js_text(item).trim()}\" (must include mitigation)")
-                next
+                skip
             }
             loss: string_value(field(item, "loss")).trim()
             gaps.extend(mitigation_gaps("recommendation.losses[{index}]", item))
@@ -1006,19 +1006,19 @@ run: fn() {
         text: files.read(path) ?? {
             term.eprint("{path}: cannot read: {err}")
             failed += 1
-            next
+            skip
         }
         payload: json.parse(text) ?? {
             term.eprint("{path}: not JSON: {err}")
             failed += 1
-            next
+            skip
         }
         gaps: payload_gaps(payload, posting)
         id: js_text(field(payload, "id"))
         shown: if id == "" -> path.copy() else -> "{path} ({id})"
         if gaps.len() == 0 {
             print("ok {shown}")
-            next
+            skip
         }
         failed += 1
         print("{shown}: {gaps.len()} {if gaps.len() == 1 -> "gap" else -> "gaps"}")

@@ -509,7 +509,7 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
             sizes.push(8)
             params.push([Int]{})
             names.push("")
-            next
+            skip
         }
         rows: loop slot in 0..<code.functions[id].param_count -> code.functions[id].slot_type[slot]
         result: code.functions[id].result
@@ -548,8 +548,8 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     // wrapper so none is dropped as unreachable.
     ^none: ir_function_new("{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "{JET_EVAL_NATIVE_PREFIX}none", "", 0)
     loop name in names {
-        if name == "" -> next
-        target: ir_keyed_function(code, name) ?? next
+        if name == "" -> skip
+        target: ir_keyed_function(code, name) ?? skip
         address: ir_slot(^none, pointer, IRSlotKind.Temp, -1, 0)
         ^_: ir_emit(^none, IROp.FunctionAddress, address, target, -1, -1, 0)
     }
@@ -634,7 +634,7 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
     }
     addresses: x64_comptime_symbols(x64_executable_header(bound.executable), bound.executable.tail, bound.executable.tail_at, JET_EVAL_NATIVE_PREFIX, false)
     loop (index, name) in names {
-        if name == "" -> next
+        if name == "" -> skip
         entries[index] = x64_comptime_symbol_address(addresses, name) ?? 0
         if entries[index] == 0 {
             program.failure = "the bound batch has no `{name}`"
@@ -712,7 +712,7 @@ jet_eval_native_wrapper: fn(code: ^IRModule, name: String, id: Int, params: [Int
                 else -> { ^_: ir_emit(^w, IROp.Load, address, listed, 8 * index, -1, 0) }
             }
             held.push(address)
-            next
+            skip
         }
         loaded: loads && !aggregate
         held.push(ir_slot(^w, if loaded -> pointer else -> row, IRSlotKind.Param, ir_intern_name(^code, "a{index}"), 0))
@@ -721,7 +721,7 @@ jet_eval_native_wrapper: fn(code: ^IRModule, name: String, id: Int, params: [Int
     loop (index, row) in params {
         if !loads || code.types[row].kind == .Aggregate {
             args.push(held[index])
-            next
+            skip
         }
         value: ir_slot(^w, row, IRSlotKind.Temp, -1, 0)
         ^_: ir_emit(^w, IROp.Load, value, held[index], 0, -1, 0)
@@ -765,9 +765,9 @@ jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
     ^asked_at: [Int:Int]{}
     loop id in 0..<code.functions.len() {
         loop at in 0..<code.functions[id].op.len() {
-            if code.functions[id].op[at] != .CallRuntime -> next
+            if code.functions[id].op[at] != .CallRuntime -> skip
             name: code.functions[id].a[at]
-            if name_find(own, code.names[name]) != None -> next
+            if name_find(own, code.names[name]) != None -> skip
             if asked_at.get(name) == None {
                 asked_at[name] = asked.len()
                 asked.push(name)
@@ -808,7 +808,7 @@ jet_eval_native_missing: fn(code: ^IRModule, session: JetEvalNativeSession) {
     ^sites: [Int]{}
     loop index in 0..<(calls.len() /% 2) {
         place: asked_at.get(code.functions[calls[2 * index]].a[calls[2 * index + 1]]) ?? -1
-        if place >= 0 && place < defined.len() && defined[place] -> next
+        if place >= 0 && place < defined.len() && defined[place] -> skip
         sites.push(calls[2 * index])
         sites.push(calls[2 * index + 1])
     }
@@ -1006,7 +1006,7 @@ jet_eval_native_serve: fn(s: ^JetEvalIRState) -> Bool {
         if kind == X64_COMPTIME_HOST {
             answer: jet_eval_native_host(^s, x64_comptime_word(reply, 8), x64_comptime_word(reply, 16), x64_comptime_word(reply, 24), x64_comptime_word(reply, 32))
             if answer == .Val(word) && !jet_eval_ir_failed(s) {
-                if jet_eval_native_command(^s, X64_COMPTIME_RETURN, [Int]{word}, [U8]{}) -> next
+                if jet_eval_native_command(^s, X64_COMPTIME_RETURN, [Int]{word}, [U8]{}) -> skip
                 jet_eval_native_ended(^s)
                 return false
             }
@@ -1162,7 +1162,7 @@ jet_eval_native_overflow_name: fn(s: ^JetEvalIRState, program: JetEvalNativeProg
 jet_eval_native_resolve_stop_frames: fn(addresses: [Int], functions: [X64ComptimeFunction], names: [String], files: [String], line_rows: [[X64LineRow]]) -> [JetEvalStopFrame] Never! {
     ^frames: [JetEvalStopFrame]{}
     loop address in addresses {
-        if address <= 0 -> next
+        if address <= 0 -> skip
         pc: address - 1
         ^matched: -1
         loop (index, entry) in functions {
@@ -1171,16 +1171,16 @@ jet_eval_native_resolve_stop_frames: fn(addresses: [Int], functions: [X64Comptim
                 break
             }
         }
-        if matched < 0 -> next
+        if matched < 0 -> skip
         entry: functions[matched]
         id: entry.name
-        if id < 0 || id >= names.len() || id >= files.len() -> next
+        if id < 0 || id >= names.len() || id >= files.len() -> skip
         name: names[id]
         file: files[id]
-        if name == "" || name.starts_with("__jet_") || name.contains(".__comptime_item.") || file == "" || file.starts_with("<corelib>/") -> next
+        if name == "" || name.starts_with("__jet_") || name.contains(".__comptime_item.") || file == "" || file.starts_with("<corelib>/") -> skip
         offset: pc - entry.start
         pos: if id < line_rows.len() -> jet_eval_native_line_lookup(line_rows[id], offset) else -> {line: 0, column: 0}
-        if pos.line <= 0 -> next
+        if pos.line <= 0 -> skip
         frames.push(JetEvalStopFrame{function: name, file: file, line: pos.line, column: pos.column})
     }
     frames

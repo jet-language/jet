@@ -160,7 +160,7 @@ jet_cli_build_run_graph: fn(graph: BuildPlanExecution, receipt: BuildGraph, made
     if !(cli_sys.is_linux() && cli_sys.arch() == "x86_64") {
         loop step in needs.steps {
             tool: graph.files[graph.actions[step].tool]
-            if tool.kind != "image" -> next
+            if tool.kind != "image" -> skip
             name: graph.targets[tool.target ?? panic("an image names its target")].name
             return jet_cli_build_execution_failed("E3502", "step `{graph.actions[step].name}` runs `b.image({name})`, a Linux x86-64 image, which a step's sandbox on this machine ({cli_sys.name()} {cli_sys.arch()}) can't run", None, "run this build on Linux x86-64", color)
         }
@@ -243,8 +243,8 @@ jet_cli_build_steps_granted: fn(plan: HermeticBuildPlan, graph: BuildPlanExecuti
     // to its `.jet/deps/<name>/` path, where a step's sandbox reads it; a
     // folder of one is bound there in the sandbox instead.
     loop file in graph.files {
-        if file.kind == "folder" -> next
-        from: file.from ?? next
+        if file.kind == "folder" -> skip
+        from: file.from ?? skip
         to: jet_cli_entry_join(root, file.path)
         folder: jet_cli_parent(to) ?? root
         cli_files.create_dir_all(folder) ?? return JetCLIBuildGranted.Refused{output: jet_cli_build_failed("couldn't create `{folder}` for the package files steps read: {err}", jet_cli_why("E2105"), "make `{folder}` writable", color)}
@@ -296,7 +296,7 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
             ^ready_steps: [Int]{}
             ^ready_targets: [Int]{}
             loop index in 0..<nodes.len() {
-                if states[index] != JET_CLI_BUILD_WAITING -> next
+                if states[index] != JET_CLI_BUILD_WAITING -> skip
                 ^blocked: false
                 ^waiting: false
                 loop need in nodes[index].needs {
@@ -309,9 +309,9 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
                 }
                 if blocked {
                     states[index] = JET_CLI_BUILD_NEVER_STARTED
-                    next
+                    skip
                 }
-                if waiting -> next
+                if waiting -> skip
                 if nodes[index].kind == .Step -> ready_steps.push(nodes[index].id) else {
                     ready_targets.push(index)
                 }
@@ -327,7 +327,7 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
             loop index in ready_targets {
                 if compiling >= JET_CLI_BUILD_TARGETS_AT_ONCE -> break
                 if running_steps.len() > 0 && !jet_cli_build_target_apart(nodes[index], graph, selected, root, running_steps) {
-                    next
+                    skip
                 }
                 states[index] = JET_CLI_BUILD_RUNNING
                 compiling += 1
@@ -451,7 +451,7 @@ jet_cli_build_running_steps: fn(nodes: [JetCLIBuildNode], states: [Int]) -> [Int
 // reads (jet_cli_build_target_apart), so they can run while it compiles.
 jet_cli_build_steps_apart: fn(nodes: [JetCLIBuildNode], states: [Int], graph: BuildPlanExecution, selected: BuildPlanSelection, root: String, steps: [Int]) -[FS, Env]> Bool Never! {
     loop index in 0..<nodes.len() {
-        if nodes[index].kind == .Step || states[index] != JET_CLI_BUILD_RUNNING -> next
+        if nodes[index].kind == .Step || states[index] != JET_CLI_BUILD_RUNNING -> skip
         if !jet_cli_build_target_apart(nodes[index], graph, selected, root, steps) -> return false
     }
     true
@@ -609,7 +609,7 @@ jet_cli_build_record: fn(root: String, receipt: BuildGraph, made: [BuildSessionG
     ^graph: receipt
     ^hits: [BuildGraphAction]{}
     loop index in 0..<graph.actions.len() {
-        hit: reused.get(graph.actions[index].id) ?? next
+        hit: reused.get(graph.actions[index].id) ?? skip
         graph.actions[index].cache_hit = Val(hit)
         if hit -> hits.push(graph.actions[index].copy())
     }
@@ -667,8 +667,8 @@ jet_cli_build_last: fn(root: String) -[FS]> JetCLIBuildLast Never! {
         }
         rows: jet_cli_status_list(jet_cli_status_get(receipt, "kept")) ?? [JetCLIStatusValue]{}
         loop row in rows {
-            path: jet_cli_status_string(jet_cli_status_get(row, "path")) ?? next
-            digest: jet_cli_status_string(jet_cli_status_get(row, "digest")) ?? next
+            path: jet_cli_status_string(jet_cli_status_get(row, "path")) ?? skip
+            digest: jet_cli_status_string(jet_cli_status_get(row, "digest")) ?? skip
             last.kept[path] = digest
         }
     }
@@ -686,9 +686,9 @@ jet_cli_build_overwrite: fn(root: String, graph: BuildPlanExecution, steps: [Int
         loop output in graph.actions[step].outputs {
             path: jet_cli_entry_join(root, output)
             if made.contains(output) || graph.actions[step].kept.contains(output) || !(cli_files.exists(path) || cli_files.is_symlink(path)) {
-                next
+                skip
             }
-            if jet_cli_build_tree_output(root, output) -> next
+            if jet_cli_build_tree_output(root, output) -> skip
             return Val("step `{graph.actions[step].name}` would overwrite `{output}`, a file no build made")
         }
     }
@@ -881,12 +881,12 @@ jet_cli_build_needs: fn(graph: BuildPlanExecution, plan: HermeticBuildPlan, sele
         step: pending.pop() ?? break
         ^more: prereqs.get(step) ?? [Int]{}
         loop target in jet_cli_build_step_targets(graph, graph.actions[step], "host") {
-            if host.contains(target) -> next
+            if host.contains(target) -> skip
             host.push(target)
             loop need in jet_cli_build_target_steps(graph, target) -> more.push(need)
         }
         loop target in jet_cli_build_step_targets(graph, graph.actions[step], "image") {
-            if images.contains(target) -> next
+            if images.contains(target) -> skip
             images.push(target)
             loop need in jet_cli_build_target_steps(graph, target) -> more.push(need)
         }
@@ -906,8 +906,8 @@ jet_cli_build_needs: fn(graph: BuildPlanExecution, plan: HermeticBuildPlan, sele
 jet_cli_build_step_targets: fn(graph: BuildPlanExecution, action: BuildSessionAction, kind: String) -> [Int] Never! {
     ^out: [Int]{}
     loop file in graph.files {
-        if file.kind != kind || !action.inputs.contains(file.path) -> next
-        target: file.target ?? next
+        if file.kind != kind || !action.inputs.contains(file.path) -> skip
+        target: file.target ?? skip
         if !out.contains(target) -> out.push(target)
     }
     out
@@ -920,7 +920,7 @@ jet_cli_build_target_steps: fn(graph: BuildPlanExecution, target: Int) -> [Int] 
     ^pending: [Int]{target}
     loop pending.len() > 0 {
         current: pending.pop() ?? break
-        if visited.contains(current) -> next
+        if visited.contains(current) -> skip
         visited.push(current)
         loop dep in graph.targets[current].deps -> pending.push(dep)
     }
@@ -931,7 +931,7 @@ jet_cli_build_target_steps: fn(graph: BuildPlanExecution, target: Int) -> [Int] 
             if !steps.contains(action) -> steps.push(action)
         }
         loop index in 0..<graph.actions.len() {
-            if steps.contains(index) -> next
+            if steps.contains(index) -> skip
             makes_source: loop output in graph.actions[index].outputs {
                 if row.sources.contains(output) {
                     break true
@@ -964,12 +964,12 @@ jet_cli_build_nodes: fn(graph: BuildPlanExecution, selected: BuildPlanSelection,
         nodes.push(JetCLIBuildNode{kind: .Library, id: index, name: library.name.copy(), needs: jet_cli_build_step_nodes(step_nodes, jet_cli_build_target_steps(graph, library.target))})
     }
     loop target in needs.images {
-        if target_nodes.get(target) != None -> next
+        if target_nodes.get(target) != None -> skip
         target_nodes[target] = nodes.len()
         nodes.push(JetCLIBuildNode{kind: .Image, id: target, name: graph.targets[target].name.copy(), needs: jet_cli_build_step_nodes(step_nodes, jet_cli_build_target_steps(graph, target))})
     }
     loop target in needs.host {
-        if target_nodes.get(target) != None -> next
+        if target_nodes.get(target) != None -> skip
         target_nodes[target] = nodes.len()
         nodes.push(JetCLIBuildNode{kind: .Host, id: target, name: graph.targets[target].name.copy(), needs: jet_cli_build_step_nodes(step_nodes, jet_cli_build_target_steps(graph, target))})
     }
@@ -992,7 +992,7 @@ jet_cli_build_nodes: fn(graph: BuildPlanExecution, selected: BuildPlanSelection,
 jet_cli_build_step_nodes: fn(step_nodes: [Int:Int], steps: [Int]) -> [Int] Never! {
     ^out: [Int]{}
     loop step in steps {
-        node: step_nodes.get(step) ?? next
+        node: step_nodes.get(step) ?? skip
         if !out.contains(node) -> out.push(node)
     }
     out
@@ -1006,7 +1006,7 @@ jet_cli_build_cycle: fn(nodes: [JetCLIBuildNode]) -> [String] Never! {
     loop progressed {
         progressed = false
         loop index in 0..<nodes.len() {
-            if done[index] -> next
+            if done[index] -> skip
             ready: loop need in nodes[index].needs {
                 if !done[need] {
                     break false

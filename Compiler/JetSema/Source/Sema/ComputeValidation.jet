@@ -158,16 +158,16 @@ sema_compute_panic_sites_are_compute_failures: fn(function_key: String, modules:
     visiting.push(position)
     if safe {
         loop edge in modules[module_index].functions[row_index].effects.call_edges {
-            if edge == "__jet_panic__" -> next
-            target_position: sema_compute_function_position(index, edge, ^work) ?? next
+            if edge == "__jet_panic__" -> skip
+            target_position: sema_compute_function_position(index, edge, ^work) ?? skip
             // A core.compute operation is the compute capability itself (see
             // sema_compute_autodiff_reach): its own index and invariant stops
             // are not the differentiated function's panic sites.
             if modules[target_position.module_index].functions[target_position.row_index].module_name == "core.compute" {
-                next
+                skip
             }
             if !sema_compute_effects_have_root(modules[target_position.module_index].functions[target_position.row_index].effects.solved, "Panic") {
-                next
+                skip
             }
             if !sema_compute_panic_sites_are_compute_failures(edge, modules, index, ^visiting, ^memo, ^work) {
                 safe = false
@@ -208,12 +208,12 @@ sema_compute_autodiff_reach: fn(index: SemaComputeIndex, modules: [SemaGraphModu
     }
     loop pending.len() > 0 {
         position: pending.pop() ?? break
-        if visited.contains(position) -> next
+        if visited.contains(position) -> skip
         module_index: position.module_index
         row_index: position.row_index
         visited.push(position)
         function: modules[module_index].functions[row_index]
-        if function.module_name == "core.compute" -> next
+        if function.module_name == "core.compute" -> skip
         effects: if function.effects.maximal -> function.effects.solved else -> function.effects.direct
         loop effect_name in effects {
             loop solved_index in 0..<solved.len() {
@@ -223,9 +223,9 @@ sema_compute_autodiff_reach: fn(index: SemaComputeIndex, modules: [SemaGraphModu
         loop edge in function.effects.call_edges {
             if edge == "__jet_panic__" {
                 panics = true
-                next
+                skip
             }
-            target_position: sema_compute_function_position(index, edge, ^work) ?? next
+            target_position: sema_compute_function_position(index, edge, ^work) ?? skip
             if !visited.contains(target_position) -> pending.push(target_position)
         }
     }
@@ -268,7 +268,7 @@ sema_compute_validate_autodiff_purity: fn(modules: [SemaGraphModuleResult], work
     loop module_row in modules {
         loop function_facts in module_row.compute_facts {
             loop obligation in function_facts.autodiff_obligations {
-                target_position: sema_compute_function_position(index, obligation.target, ^work) ?? next
+                target_position: sema_compute_function_position(index, obligation.target, ^work) ?? skip
                 target: modules[target_position.module_index].functions[target_position.row_index]
                 ^forbidden: sema_compute_forbidden_effects(sema_compute_autodiff_reach(index, modules, obligation.target, target.effects.solved, ^work))
                 panic_only: sema_compute_panic_only(forbidden)
@@ -283,7 +283,7 @@ sema_compute_validate_autodiff_purity: fn(modules: [SemaGraphModuleResult], work
                     target_facts: sema_compute_function_facts_position(index, obligation.target, ^work)
                     if target_facts == .Val(row) {
                         loop call in modules[row.module_index].compute_facts[row.row_index].compute_calls {
-                            if !sema_compute_trace_forbidden(call.method) -> next
+                            if !sema_compute_trace_forbidden(call.method) -> skip
                             diagnostics.push(
                                 sema_error(
                                     "E0112",
@@ -295,7 +295,7 @@ sema_compute_validate_autodiff_purity: fn(modules: [SemaGraphModuleResult], work
                             )
                         }
                     }
-                    next
+                    skip
                 }
                 // The effect graph's display spelling (Effects/Checks.jet
                 // `display_key`), not the internal symbol key.

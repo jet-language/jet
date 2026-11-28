@@ -230,13 +230,13 @@ jet_cli_perf_syscalls_follow: fn(trace: X64Trace, run: ^JetCLIPerfTracedRun) -[F
                 run.counted.cpu_ns = step.cpu_ns
                 run.counted.peak_rss_bytes = step.peak_rss_bytes
                 loop index in 0..<tracees.len() {
-                    if tracees[index].gone || tracees[index].leaving -> next
+                    if tracees[index].gone || tracees[index].leaving -> skip
                     tracees[index].leaving = true
                     ^_: x64_trace_stop(x64_trace_of(trace, tracees[index].pid), tracees[index].tid)
                 }
             }
             if ended && live == 0 -> break
-            next
+            skip
         }
         if at < 0 {
             pid: jet_cli_perf_thread_process(thread)
@@ -251,7 +251,7 @@ jet_cli_perf_syscalls_follow: fn(trace: X64Trace, run: ^JetCLIPerfTracedRun) -[F
         if stop == X64_TRACE_SYSCALL_STOP {
             jet_cli_perf_syscall_stop(trace, tracees, at, step.registers, ^open_calls, ^run.calls)
             resume = thread
-            next
+            skip
         }
         if event != 0 {
             if event == X64_TRACE_EVENT_EXEC {
@@ -267,7 +267,7 @@ jet_cli_perf_syscalls_follow: fn(trace: X64Trace, run: ^JetCLIPerfTracedRun) -[F
                 }
             }
             resume = thread
-            next
+            skip
         }
         if stop == JET_CLI_PERF_SIGSTOP && (!tracees[at].started || tracees[at].leaving) {
             if tracees[at].leaving {
@@ -276,11 +276,11 @@ jet_cli_perf_syscalls_follow: fn(trace: X64Trace, run: ^JetCLIPerfTracedRun) -[F
                 tracees[at].gone = true
                 live -= 1
                 if ended && live == 0 -> break
-                next
+                skip
             }
             tracees[at].started = true
             resume = thread
-            next
+            skip
         }
         tracees[at].started = true
         resume = thread
@@ -341,7 +341,7 @@ jet_cli_perf_call_entry: fn(view: X64Trace, number: Int, args: [Int]) -[FFI.Asm]
     loop (index, kind) in kinds {
         if index >= args.len() || jet_cli_perf_call_exit_kind(kind) {
             shown.push("")
-            next
+            skip
         }
         after: if index + 1 < args.len() -> args[index + 1] else -> 0
         shown.push(jet_cli_perf_call_arg(view, kind, args[index], after))
@@ -380,15 +380,15 @@ jet_cli_perf_call_finish: fn(trace: X64Trace, tracee: JetCLIPerfTracee, entry: ^
         arg: args[index]
         // An open's mode counts only when it creates a file.
         if kind == "mode" && index > 0 && kinds[index - 1] == "oflags" && args[index - 1] & 0x400040 == 0 {
-            next
+            skip
         }
         if !jet_cli_perf_call_exit_kind(kind) {
             parts.push(shown)
-            next
+            skip
         }
         if result == None || failed {
             parts.push(jet_cli_perf_call_hex(arg))
-            next
+            skip
         }
         parts.push(jet_cli_perf_call_arg(view, kind, arg, value))
     }
@@ -449,7 +449,7 @@ jet_cli_perf_call_hex: fn(value: Int) -> String Never! {
     ^out: [U8]{}
     loop k in 0..<16 {
         nibble: (value >> (60 - 4 * k)) & 15
-        if out.len() == 0 && nibble == 0 && k < 15 -> next
+        if out.len() == 0 && nibble == 0 && k < 15 -> skip
         out.push(digits[nibble])
     }
     "0x{String.from_bytes(out) ?? ""}"
@@ -655,11 +655,11 @@ jet_cli_perf_call_quoted: fn(bytes: [U8], more: Bool) -> String Never! {
         }
         if escape != "" {
             loop piece in escape.bytes() -> out.push(piece)
-            next
+            skip
         }
         if code >= 32 && code < 127 {
             out.push(byte)
-            next
+            skip
         }
         // A digit after the escape would read as part of it: three digits.
         after: if index + 1 < bytes.len() -> Int{bytes[index + 1]} else -> 0

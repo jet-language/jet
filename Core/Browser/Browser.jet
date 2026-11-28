@@ -289,7 +289,7 @@ Browser: struct {
         started: time.instant()
         loop {
             value: browser_recv_json(self, started, timeout.milliseconds)?
-            if browser_late_reply(value, browser_peek_id(self)) -> next
+            if browser_late_reply(value, browser_peek_id(self)) -> skip
             if !browser_capture_event(self, value)? -> return Err(BrowserError{kind: "protocol"})
             event: browser_pop_event(self) ?? return Err(BrowserError{kind: "protocol"})
             return Ok(event)
@@ -772,7 +772,7 @@ BrowserProtocol: struct {
         started: time.instant()
         loop {
             value: browser_recv_json(self.__browser, started, timeout.milliseconds)?
-            if browser_late_reply(value, browser_peek_id(self.__browser)) -> next
+            if browser_late_reply(value, browser_peek_id(self.__browser)) -> skip
             if !browser_capture_event(self.__browser, value)? {
                 return Err(BrowserError{kind: "protocol"})
             }
@@ -1385,8 +1385,8 @@ browser_command_with_timeout: fn(browser: Browser, method: String, params: ^^Dyn
     browser_ws_send(browser, wire)?
     loop {
         response: browser_recv_json(browser, started, timeout_ms)?
-        if browser_capture_event(browser, response)? -> next
-        if browser_late_reply(response, id) -> next
+        if browser_capture_event(browser, response)? -> skip
+        if browser_late_reply(response, id) -> skip
         if browser_id(response) != Val(id) -> return Err(BrowserError{kind: "protocol"})
         response_type: browser_string(response, "type")?
         if response_type == "error" || browser_get(response, "error") != None {
@@ -1660,11 +1660,11 @@ trace_redacted: fn(entries: [String]) -> Bool Never! {
     loop entry in entries -> total += entry.len()
     if total > C_TRACE_LIMIT_BYTES -> return false
     loop entry in entries {
-        if entry == "connect" -> next
+        if entry == "connect" -> skip
         parts: parse.split(entry, ":")
-        if parts.len() == 2 && parts[0] == "event" && hex_text(parts[1], 16) -> next
+        if parts.len() == 2 && parts[0] == "event" && hex_text(parts[1], 16) -> skip
         if parts.len() == 3 && (parts[0] == "send" || parts[0] == "recv" || parts[0] == "error") && digit_text(parts[1]) && hex_text(parts[2], 16) {
-            next
+            skip
         }
         return false
     }
@@ -2092,8 +2092,8 @@ priv trace_actions: fn(trace: [String]) -> [BrowserTestAction] Never! {
     ^actions: [BrowserTestAction]{}
     loop entry in trace {
         parts: parse.split(entry, ":")
-        if parts.len() != 3 || parts[0] != "send" -> next
-        sequence: parse.parse_int(parts[1]) ?? next
+        if parts.len() != 3 || parts[0] != "send" -> skip
+        sequence: parse.parse_int(parts[1]) ?? skip
         ^fact: "sent"
         loop reply in trace {
             if reply == "recv:{parts[1]}:{parts[2]}" -> fact = "ok" else if reply == "error:{parts[1]}:{parts[2]}" {
@@ -2188,10 +2188,10 @@ report_summary: fn(report: BrowserTestReport) -> String Never! {
 report_failures: fn(report: BrowserTestReport) -> [String] Never! {
     ^lines: [String]{}
     loop case in report.cases {
-        if !case.selected -> next
+        if !case.selected -> skip
         if case.attempts.len() == 0 {
             lines.push("`{case.name}` ran no attempt")
-            next
+            skip
         }
         loop failed in engine_failures(case) {
             tries: if failed.attempt == 0 -> "1 attempt" else -> "{failed.attempt + 1} attempts"
@@ -2288,7 +2288,7 @@ report_text: fn(report: BrowserTestReport) -> String Never! {
     loop case in report.cases {
         if !case.selected {
             lines.push("SKIP {case.name}\n")
-            next
+            skip
         }
         loop attempt in case.attempts {
             status: if attempt.passed -> "PASS" else -> "FAIL"
@@ -2751,11 +2751,11 @@ test_engines: fn(raw: String) -> [String] BrowserError! {
         separator: i == bytes.len() || bytes[i] == (U8{44}) || ascii_space(bytes[i])
         if !separator {
             token.push(bytes[i])
-            next
+            skip
         }
         value: parse.lower(text.trim(String.from_bytes(token) ?? ""))
         token = [U8]{}
-        if value == "" -> next
+        if value == "" -> skip
         if value != "chromium" && value != "firefox" && value != "webkit" {
             return Err(BrowserError{kind: "unknown engine"})
         }
@@ -2841,16 +2841,16 @@ parse_locked: fn(raw: String, engine: String) -> BrowserLocked BrowserError! {
     loop raw_line in parse.split(raw, "\n") {
         line: text.trim(raw_line)
         bytes: line.bytes()
-        if bytes.len() == 0 || bytes[0] == (U8{35}) -> next
+        if bytes.len() == 0 || bytes[0] == (U8{35}) -> skip
         if bytes[0] == (U8{91}) {
             if in_browser && current.engine == engine -> found = Val(current)
             in_browser = line == "[[browser]]"
             current = BrowserLocked{engine: "", version: "", binary: "", protocol: "", size: 0, output_hash: "", driver: "", driver_size: 0}
-            next
+            skip
         }
-        if !in_browser -> next
+        if !in_browser -> skip
         pair: parse.split_once(line, "=")
-        if !pair.found -> next
+        if !pair.found -> skip
         key: text.trim(pair.head)
         value: strip_quotes(text.trim(pair.tail))
         if key == {

@@ -37,12 +37,12 @@ effect_name_declared: fn(text: String, out: ^[String]) {
             word: line.trim()
             if word == "" || word.starts_with("impl ") || line == "}}" {
                 family = ""
-                next
+                skip
             }
             if !word.starts_with("//") -> out.push("{family}.{word.removesuffix(",")}")
-            next
+            skip
         }
-        if line.starts_with(" ") || !line.ends_with(" {{") -> next
+        if line.starts_with(" ") || !line.ends_with(" {{") -> skip
         head: line.removesuffix(" {{")
         if head.ends_with(": struct") -> out.push(head.removesuffix(": struct"))
         if head.ends_with(": trait") -> out.push(head.removesuffix(": trait"))
@@ -118,13 +118,13 @@ effect_name_lists_in: fn(path: String, text: String, vocabulary: [String], out: 
     ^line: 1
     loop index in 0..<bytes.len() {
         if bytes[index] == 10 -> line += 1
-        if bytes[index] != 91 && bytes[index] != 123 -> next
+        if bytes[index] != 91 && bytes[index] != 123 -> skip
         ^first: index + 1
         loop {
             if first >= bytes.len() || (bytes[first] != 32 && bytes[first] != 10) -> break
             first += 1
         }
-        members: effect_name_list_at(text, first) ?? next
+        members: effect_name_list_at(text, first) ?? skip
         ^declared: 0
         ^shaped: true
         loop member in members {
@@ -145,7 +145,7 @@ effect_name_scan: fn(path: String, vocabulary: [String], out: ^[EffectNameList])
     if kind.is_dir {
         loop child in (effect_name_files.list_dir(path) ?? panic("list {path}: {err}")) {
             if child.name.starts_with(".") || child.name == "node_modules" || child.name == "target" || child.name == "Vendor" {
-                next
+                skip
             }
             effect_name_scan("{path}/{child.name}", vocabulary, ^out)
         }
@@ -166,11 +166,11 @@ effect_name_strays: fn(lists: [EffectNameList], vocabulary: [String], not_effect
     ^seen: [String]{}
     loop list in lists {
         loop member in list.members {
-            if vocabulary.contains(member) -> next
+            if vocabulary.contains(member) -> skip
             key: "{list.path}: {member}"
             if not_effects.contains(key) {
                 seen.push(key)
-                next
+                skip
             }
             strays.push("{list.path}:{list.line}: {member}")
         }
@@ -230,11 +230,11 @@ effect_name_roots: fn(text: String, out: ^[String]) -[]> {
     ^kind: false
     loop line in text.lines() {
         if name == "" {
-            if line.starts_with(" ") -> next
+            if line.starts_with(" ") -> skip
             if line.ends_with(": struct {{") -> name = line.removesuffix(": struct {{")
             if line.ends_with(": enum {{") -> name = line.removesuffix(": enum {{")
             kind = false
-            next
+            skip
         }
         if line.trim().starts_with("parent:") -> kind = true
         if line == "}}" {
@@ -252,14 +252,14 @@ effect_list_rows: fn(text: String) -[]> [EffectListRow] {
     loop line in text.lines() {
         if !inside {
             if line == EFFECT_LIST_HEADER -> inside = true
-            next
+            skip
         }
         if !line.starts_with("|") -> break
-        if line.starts_with("| ---") -> next
+        if line.starts_with("| ---") -> skip
         cells: line.removeprefix("| `").partition("` | ")
         if !line.starts_with("| `") || cells.sep == "" {
             rows.push(EffectListRow{root: "", covers: line.copy()})
-            next
+            skip
         }
         rows.push(EffectListRow{root: cells.head.copy(), covers: cells.tail.removesuffix("|").trim().copy()})
     }
@@ -275,7 +275,7 @@ effect_list_problems: fn(roots: [String], rows: [EffectListRow]) -[]> [String] {
     loop row in rows {
         if row.root == "" {
             problems.push("a row names no root: {row.covers}")
-            next
+            skip
         }
         if !roots.contains(row.root) {
             problems.push("`{row.root}` is no root an effect source declares")

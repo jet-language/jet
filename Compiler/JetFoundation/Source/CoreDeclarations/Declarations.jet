@@ -208,11 +208,11 @@ core_decl_jet_string_text: fn(content: String, context: String) -> String CoreDe
             }
             out.push(bytes[index])
             index += 1
-            next
+            skip
         }
         if code != 92 {
             out.push(bytes[index - 1])
-            next
+            skip
         }
         escape: if index < bytes.len() -> (Int{bytes[index]}) else -> -1
         index += 1
@@ -239,17 +239,17 @@ core_decl_syntax_constants: fn(syntax: [CoreDeclarationFile]) -> CoreDeclTexts C
         loop line in file.text.split("\n") {
             bytes: line.bytes()
             colon: line.find(": ")
-            if colon <= 0 || !core_decl_is_constant(foundation_byte_text(bytes, 0, colon)) -> next
+            if colon <= 0 || !core_decl_is_constant(foundation_byte_text(bytes, 0, colon)) -> skip
             name: foundation_byte_text(bytes, 0, colon)
             open: colon + 2
             if open < bytes.len() && (Int{bytes[open]}) == 34 {
                 close: core_decl_quote_end(bytes, open)
-                if close < 0 -> next
+                if close < 0 -> skip
                 core_decl_text_put(^constants, name, core_decl_jet_string_text(foundation_byte_text(bytes, open + 1, close), "{file.path} {name}") ?? return Err(err))
-                next
+                skip
             }
             rest: core_decl_tail(line, open)
-            if !rest.starts_with("String.from_bytes([U8]{{") || !rest.ends_with("}})") -> next
+            if !rest.starts_with("String.from_bytes([U8]{{") || !rest.ends_with("}})") -> skip
             items: foundation_byte_text(rest.bytes(), core_decl_len("String.from_bytes([U8]{{"), core_decl_len(rest) - 2)
             ^text_bytes: [U8]{}
             ^listed: true
@@ -275,7 +275,7 @@ core_decl_syntax_constants: fn(syntax: [CoreDeclarationFile]) -> CoreDeclTexts C
                 if !listed -> break
                 text_bytes.push(U8{num})
             }
-            if !listed -> next
+            if !listed -> skip
             core_decl_text_put(^constants, name, String.from_bytes(text_bytes) ?? return Err(core_decl_fail("{file.path}: a String.from_bytes constant is not UTF-8")))
         }
     }
@@ -515,10 +515,10 @@ core_decl_resolve_type: fn(modules: [CoreDeclarationModule], module_name: String
     key: "{module_name}.{leaf.name}"
     if visiting.contains(key) -> return Err(core_decl_fail("cyclic Core type reference `{key}`"))
     loop owner in modules {
-        if owner.name != leaf.from_module -> next
+        if owner.name != leaf.from_module -> skip
         if !owner.members.contains(leaf.name) -> break
         loop target in owner.types {
-            if target.name != leaf.name -> next
+            if target.name != leaf.name -> skip
             visiting.push(key)
             ^resolved: core_decl_resolve_type(modules, owner.name, target, ^visiting) ?? {
                 ^_: visiting.pop()
@@ -610,7 +610,7 @@ core_decl_effect_roots_problem: fn(rows: [EffectVocabularyRow]) -> String Never!
     ^roots: [String]{}
     ^irreversible: [String]{}
     loop row in rows {
-        if row.name.contains(".") -> next
+        if row.name.contains(".") -> skip
         roots.push(row.name)
         if row.irreversible -> irreversible.push(row.name)
     }
@@ -652,7 +652,7 @@ core_decl_names_problem: fn(declared: CoreDeclarations) -> String Never! {
 core_decl_lang_type_problem: fn(declared: CoreDeclarations, type_name_value: String, cases: [String], what: String) -> String Never! {
     owner: core_declarations_module(declared.modules, "core.compiler.lang") ?? return "{CORE_DECLARATIONS_CORE_PATH} declares no `core.compiler.lang` module"
     loop leaf in owner.types {
-        if leaf.name != type_name_value -> next
+        if leaf.name != type_name_value -> skip
         if leaf.variants.join("|") == cases.join("|") -> return ""
         return "{CORE_DECLARATIONS_CORE_PATH}:{owner.line}: the `core.compiler.lang` type `{type_name_value}:plain({leaf.variants.join("|")})` differs from {what}; write `{type_name_value}:plain({cases.join("|")})`"
     }
@@ -689,7 +689,7 @@ core_decl_list_body: fn(source: String, anchor: String, path: String) -> String 
                 code == 34 -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if code == {
             34 -> quoted = true
@@ -713,7 +713,7 @@ core_decl_resolve_items: fn(body: String, constants: CoreDeclTexts) -> [String] 
     loop at < bytes.len() {
         if (Int{bytes[at]}) != 34 {
             at += 1
-            next
+            skip
         }
         close: core_decl_quote_end(bytes, at)
         if close < 0 -> break
@@ -726,12 +726,12 @@ core_decl_resolve_items: fn(body: String, constants: CoreDeclTexts) -> [String] 
         word: index < bytes.len() && core_decl_word(Int{bytes[index]})
         if word {
             if start < 0 -> start = index
-            next
+            skip
         }
-        if start < 0 -> next
+        if start < 0 -> skip
         name: foundation_byte_text(bytes, start, index)
         start = -1
-        if !core_decl_is_constant(name) -> next
+        if !core_decl_is_constant(name) -> skip
         if core_decl_text_of(constants, name) == .Val(value) && !out.contains(value) {
             out.push(value)
         }
@@ -779,17 +779,17 @@ core_decl_mem_tier_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarat
     // attribute list spells the marker `Unsafe("…")` inside `#[ … ]`.
     ^attributes: ""
     loop line in text.split("\n") {
-        if line.starts_with(" ") || line.starts_with("\t") -> next
+        if line.starts_with(" ") || line.starts_with("\t") -> skip
         name: core_decl_member_fn_name(line)
         if name == "" {
             attributes = if line.starts_with("#") -> "{attributes}{line}" else -> ""
-            next
+            skip
         }
         written: "{attributes}{foundation_byte_text(line.bytes(), 0, core_decl_attributes_end(line))}"
         attributes = ""
         // A reserved `__` function is Core's own, never a core.mem item, so
         // it takes no tier; the checker still asks for `#Unsafe` at its calls.
-        if name.starts_with("__") -> next
+        if name.starts_with("__") -> skip
         if written.find("#Unsafe(\"") >= 0 || (written.find("#[") >= 0 && written.find("Unsafe(\"") >= 0) {
             marked.push(name)
         }
@@ -809,7 +809,7 @@ core_decl_parts: fn(source: String) -> [CoreDeclarationSource] CoreDeclarationEr
     lines: source.split("\n").to_list()
     loop index in 0..<lines.len() {
         line: lines[index]
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") -> skip
         fields: line.split("\t").to_list()
         if fields.len() != 6 || fields[0] == "" || fields[1] == "" || fields[2] == "" || fields[3] == "" {
             return Err(core_decl_fail("{CORE_DECLARATIONS_PARTS_PATH}:{index + 1}: expected module, owner, path, alias, owns, impls"))
@@ -835,7 +835,7 @@ core_decl_snake_segment: fn(segment: String) -> String Never! {
     ^start: 0
     loop index in 1..<bytes.len() {
         code: Int{bytes[index]}
-        if !core_decl_upper(code) -> next
+        if !core_decl_upper(code) -> skip
         previous: Int{bytes[index - 1]}
         acronym_end: core_decl_upper(previous) && index + 1 < bytes.len() && core_decl_lower(Int{bytes[index + 1]})
         if acronym_end || core_decl_lower(previous) || core_decl_digit(previous) {
@@ -861,7 +861,7 @@ core_decl_unit_segment: fn(segment: String) -> Bool Never! {
 core_decl_port_pending: fn(source: String) -> Bool Never! {
     marker: "// PORT-PENDING"
     loop line in source.split("\n") {
-        if !line.starts_with(marker) -> next
+        if !line.starts_with(marker) -> skip
         if core_decl_len(line) == core_decl_len(marker) -> return true
         if !core_decl_word(Int{line.bytes()[core_decl_len(marker)]}) -> return true
     }
@@ -887,7 +887,7 @@ core_decl_runtime_units: fn(found: [CoreDeclarationFile]) -> [CoreDeclarationSou
     ^rows: [CoreDeclarationSource]{}
     loop file_index in order {
         file: found[file_index]
-        if core_decl_port_pending(file.text) -> next
+        if core_decl_port_pending(file.text) -> skip
         segments: file.path.split("/").to_list()
         module_segments: loop index in 1..<segments.len() -> core_decl_snake_segment(if index + 1 == segments.len() -> segments[index].removesuffix(".jet") else -> segments[index])
         loop segment in module_segments {
@@ -922,7 +922,7 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
     lines: core.split("\n").to_list()
     loop index in 0..<lines.len() {
         line: core_decl_line(lines[index])
-        if line == "" -> next
+        if line == "" -> skip
         number: index + 1
         context: "Core.rows line {number}"
         bytes: line.bytes()

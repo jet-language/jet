@@ -86,7 +86,7 @@ jet_cli_elf_string: fn(bytes: [U8], at: Int) -> String? Never! {
 jet_cli_elf_offset: fn(bytes: [U8], phoff: Int, phentsize: Int, phnum: Int, address: Int) -> Int? Never! {
     loop index in 0..<phnum {
         header: phoff + index * phentsize
-        if (jet_cli_elf_field(bytes, header, 4) ?? return None) != JET_CLI_ELF_PT_LOAD -> next
+        if (jet_cli_elf_field(bytes, header, 4) ?? return None) != JET_CLI_ELF_PT_LOAD -> skip
         offset: jet_cli_elf_field(bytes, header + 8, 8) ?? return None
         vaddr: jet_cli_elf_field(bytes, header + 16, 8) ?? return None
         filesz: jet_cli_elf_field(bytes, header + 32, 8) ?? return None
@@ -116,13 +116,13 @@ jet_cli_elf_loader: fn(bytes: [U8]) -> JetCLIElfLoader JetCLIElfError! {
         kind: jet_cli_elf_field(bytes, header, 4) ?? return Err(jet_cli_elf_error("the ELF program headers are truncated"))
         offset: jet_cli_elf_field(bytes, header + 8, 8) ?? return Err(jet_cli_elf_error("the ELF program headers are truncated"))
         filesz: jet_cli_elf_field(bytes, header + 32, 8) ?? return Err(jet_cli_elf_error("the ELF program headers are truncated"))
-        if kind != JET_CLI_ELF_PT_INTERP && kind != JET_CLI_ELF_PT_DYNAMIC -> next
+        if kind != JET_CLI_ELF_PT_INTERP && kind != JET_CLI_ELF_PT_DYNAMIC -> skip
         if offset + filesz > bytes.len() {
             return Err(jet_cli_elf_error("ELF segment {index} lies outside the image"))
         }
         if kind == JET_CLI_ELF_PT_INTERP {
             loader.interpreter = Val(jet_cli_elf_string(bytes, offset) ?? return Err(jet_cli_elf_error("the PT_INTERP interpreter path is not UTF-8")))
-            next
+            skip
         }
         loader.dynamic = true
         // DT_NEEDED values index the DT_STRTAB string table, in any order.
@@ -137,7 +137,7 @@ jet_cli_elf_loader: fn(bytes: [U8]) -> JetCLIElfLoader JetCLIElfError! {
             if kind_at == JET_CLI_ELF_DT_NEEDED -> names.push(value)
             at += 16
         }
-        if names.len() == 0 -> next
+        if names.len() == 0 -> skip
         address: strtab ?? return Err(jet_cli_elf_error("the PT_DYNAMIC table names libraries without a DT_STRTAB"))
         table: jet_cli_elf_offset(bytes, phoff, phentsize, phnum, address) ?? return Err(jet_cli_elf_error("the DT_STRTAB address lies outside every PT_LOAD segment"))
         loop name in names {
@@ -154,7 +154,7 @@ jet_cli_foreign_audit: fn(facts: JetDriverForeignLinkFacts, effects: [String], l
     ^host: [String]{}
     loop row in effects {
         if {
-            ffi.contains(row) || host.contains(row) -> next
+            ffi.contains(row) || host.contains(row) -> skip
             row == "FFI" || row.starts_with("FFI.") -> ffi.push(row.copy())
             else -> host.push(row.copy())
         }

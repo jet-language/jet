@@ -64,7 +64,7 @@ sema_trait_constants_check_trait: fn(graph: SemaRegistrationGraph, module_identi
                 break
             }
         }
-        value: constant.default ?? next
+        value: constant.default ?? skip
         ty: sema_checked_qualify_type(graph, constant.ty, module_identity)
         sema_trait_constant_report(sema_trait_constant_eval(graph, value, ty, module_identity, module_identity), constant.name, constant.ty, definition.name, expr_span(value), ^diagnostics)
     }
@@ -124,11 +124,11 @@ sema_trait_constants_check_impl: fn(graph: SemaRegistrationGraph, module_identit
             } else {
                 sema_trait_constant_report(result, declaration.name, declaration.ty, name, expr_span(constants[given].value), ^diagnostics)
             }
-            next
+            skip
         }
         default_value: declaration.default ?? {
             diagnostics.push(sema_error("E0933", type_span, "`{owner}` implements `{name}` without its constant `{declaration.name}`", "`{name}` declares `{declaration.name}: {type_name(declaration.ty)}` with no default, so each implementation gives its value", "add `{declaration.name}: value` to the impl"))
-            next
+            skip
         }
         // A default that is not a value of its type is reported on the trait.
         if sema_trait_constant_eval(graph, default_value, ty, trait_module, trait_module) == .Value(value) {
@@ -389,7 +389,7 @@ priv sema_trait_constant_eval_record_fields: fn(graph: SemaRegistrationGraph, wr
     }
     ^values: [TComptimeField]{}
     loop declared in record.definition.fields {
-        if declared.computed != None -> next
+        if declared.computed != None -> skip
         field_type: sema_checked_qualify_type(graph, declared.ty, record.module_identity)
         ^given: Expr?{None}
         loop field in written {
@@ -533,10 +533,10 @@ sema_expression_trait_constant_in: fn(graph: SemaRegistrationGraph, type_name_va
     ^found: [SemaTraitConstantFound]{}
     ^generic: false
     loop parameter in check.environment.generic_params {
-        if parameter.name != type_name_value -> next
+        if parameter.name != type_name_value -> skip
         generic = true
         loop bound in parameter.bounds {
-            row: graph.nominal_symbol_rows.get(bound.id) ?? next
+            row: graph.nominal_symbol_rows.get(bound.id) ?? skip
             sema_trait_constant_collect(graph, row, graph.modules[row.module_index].module_identity, Val(member), None, ^found)
         }
     }
@@ -616,14 +616,14 @@ sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: S
     leaf: sema_trait_constant_leaf(owner)
     loop module_index in 0..<graph.modules.len() {
         loop implementation in graph.modules[module_index].impls {
-            trait_name: implementation.trait_name ?? next
+            trait_name: implementation.trait_name ?? skip
             // Only an impl whose written type ends in the owner's name is
             // resolved to compare it.
-            written: sema_trait_constant_head(implementation.target_type) ?? next
-            if sema_trait_constant_leaf(written) != leaf -> next
-            target: sema_trait_constant_head(sema_checked_qualify_type(graph, implementation.target_type, graph.modules[module_index].module_identity)) ?? next
-            if target != owner -> next
-            row: sema_checked_trait_nominal_row(graph, graph.modules[module_index].module_identity, trait_name) ?? next
+            written: sema_trait_constant_head(implementation.target_type) ?? skip
+            if sema_trait_constant_leaf(written) != leaf -> skip
+            target: sema_trait_constant_head(sema_checked_qualify_type(graph, implementation.target_type, graph.modules[module_index].module_identity)) ?? skip
+            if target != owner -> skip
+            row: sema_checked_trait_nominal_row(graph, graph.modules[module_index].module_identity, trait_name) ?? skip
             sema_trait_constant_collect(graph, row, graph.modules[module_index].module_identity, member, Val(implementation.declaration.constants), ^found)
         }
     }
@@ -633,7 +633,7 @@ sema_trait_constant_collect_impls: fn(graph: SemaRegistrationGraph, owner_row: S
 // whose trait declares constant `member` (any constant when None).
 sema_trait_constant_collect_blocks: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, blocks: [TraitImplBlock], member: String?, found: ^[SemaTraitConstantFound]) Never! {
     loop block in blocks {
-        row: sema_checked_trait_nominal_row(graph, module_identity, block.trait_name) ?? next
+        row: sema_checked_trait_nominal_row(graph, module_identity, block.trait_name) ?? skip
         sema_trait_constant_collect(graph, row, module_identity, member, Val(block.constants), ^found)
     }
 }
@@ -646,7 +646,7 @@ sema_trait_constant_collect: fn(graph: SemaRegistrationGraph, row: SemaRegistrat
     trait_module: graph.modules[row.module_index].module_identity
     trait_name: graph.modules[row.module_index].nominals[row.row].symbol.name
     loop declaration in sema_trait_constants_declared(graph, row) {
-        if member == .Val(wanted) && declaration.name != wanted -> next
+        if member == .Val(wanted) && declaration.name != wanted -> skip
         ty: sema_checked_qualify_type(graph, declaration.ty, trait_module)
         ^value: TComptimeValue?{None}
         if constants == .Val(written) {

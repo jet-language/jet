@@ -73,13 +73,13 @@ jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: 
     ^any_recovered: false
     loop mod_idx in 0..<load.modules.len() {
         unit_idx: load.modules[mod_idx].source_unit_index
-        if unit_idx < 0 || unit_idx >= load.source_units.len() -> next
+        if unit_idx < 0 || unit_idx >= load.source_units.len() -> skip
         unit: load.source_units[unit_idx]
-        if jet_driver_unit_is_core(unit) || jet_driver_unit_is_compiler_prelude(unit) -> next
+        if jet_driver_unit_is_core(unit) || jet_driver_unit_is_compiler_prelude(unit) -> skip
         source: jet_driver_source_text_at(load.source_files, source_positions, unit.path)
-        if source.count_bytes() == 0 -> next
+        if source.count_bytes() == 0 -> skip
         first_err: jet_driver_dsl_first_error_offset(load.diagnostics, unit.path)
-        if first_err < 0 -> next
+        if first_err < 0 -> skip
         ^overrides: [Int:Int]{}
         ^current_diags: jet_driver_dsl_unit_diagnostics(load.diagnostics, unit.path)
         ^current_program: load.modules[mod_idx].program.copy()
@@ -94,7 +94,7 @@ jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: 
             ^found_override: false
             loop cand in candidates {
                 info: jet_driver_dsl_head_info(load, cand.head)
-                if !info.is_dsl -> next
+                if !info.is_dsl -> skip
                 if info.has_scan_end || info.has_grammar {
                     scanned: jet_driver_dsl_eval_scan_end(request, load, mod_idx, cand.head, info.has_scan_end, source, cand.open_brace + 1, current_first_err)?
                     if scanned == .Val(end_pos) && end_pos > cand.open_brace && end_pos < source.count_bytes() && (Int{source.bytes()[end_pos]}) == 125 {
@@ -169,8 +169,8 @@ jet_driver_dsl_override_spans: fn(overrides: [Int:Int]) -> [Span] Never! {
 jet_driver_dsl_first_error_offset: fn(diagnostics: [Diagnostic], path: String) -> Int Never! {
     ^best: -1
     loop d in diagnostics {
-        if d.source_path != path -> next
-        if d.severity != 1 -> next
+        if d.source_path != path -> skip
+        if d.severity != 1 -> skip
         if d.span == .Val(sp) {
             if best < 0 || sp.start < best -> best = sp.start
         }
@@ -233,14 +233,14 @@ jet_driver_dsl_find_candidates: fn(bytes: [U8], err_offset: Int, overrides: [Int
         // Skip comments and normal strings while locating candidate heads.
         if b == 47 && i + 1 < limit && (Int{bytes[i + 1]}) == 47 {
             loop i < limit && (Int{bytes[i]}) != 10 -> i += 1
-            next
+            skip
         }
         if b == 34 {
             i += 1
             loop i < limit {
                 if (Int{bytes[i]}) == 92 && i + 1 < limit {
                     i += 2
-                    next
+                    skip
                 }
                 if (Int{bytes[i]}) == 34 {
                     i += 1
@@ -248,7 +248,7 @@ jet_driver_dsl_find_candidates: fn(bytes: [U8], err_offset: Int, overrides: [Int
                 }
                 i += 1
             }
-            next
+            skip
         }
         if jet_driver_dsl_is_upper(b) && (i == 0 || !jet_driver_dsl_is_ident(Int{bytes[i - 1]})) {
             start: i
@@ -257,7 +257,7 @@ jet_driver_dsl_find_candidates: fn(bytes: [U8], err_offset: Int, overrides: [Int
                 open_pos: i
                 if overrides.get(open_pos) == .Val(skip_end) {
                     i = skip_end + 1
-                    next
+                    skip
                 }
                 head: foundation_byte_text(bytes, start, open_pos)
                 // Find Stage-1 balanced close brace from `open_pos + 1`.
@@ -275,7 +275,7 @@ jet_driver_dsl_find_candidates: fn(bytes: [U8], err_offset: Int, overrides: [Int
                     all.push(JetDriverDSLCandidate{head: head, head_start: start, open_brace: open_pos, early_close: early_close})
                 }
             }
-            next
+            skip
         }
         i += 1
     }
@@ -295,19 +295,19 @@ jet_driver_dsl_head_info: fn(load: JetDriverLoadResult, head: String) -> JetDriv
     loop loaded in load.modules {
         loop item in loaded.program.items {
             if item == .Impl(imp) {
-                trait_name: imp.trait_name ?? next
-                if trait_name != "DSL" && trait_name != "core.prelude.DSL" -> next
+                trait_name: imp.trait_name ?? skip
+                if trait_name != "DSL" && trait_name != "core.prelude.DSL" -> skip
                 target_name: imp.type_name
-                if target_name != head && !target_name.ends_with(".{head}") -> next
+                if target_name != head && !target_name.ends_with(".{head}") -> skip
                 is_dsl = true
                 loop m in imp.methods {
                     if m.name == "scan_end" -> has_scan_end = true
                     if m.name == "grammar" -> has_grammar = true
                 }
             } else if item == .Struct(s) {
-                if s.name != head -> next
+                if s.name != head -> skip
                 loop block in s.trait_impls {
-                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" -> next
+                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" -> skip
                     is_dsl = true
                     loop m in block.methods {
                         if m.name == "scan_end" -> has_scan_end = true
@@ -315,9 +315,9 @@ jet_driver_dsl_head_info: fn(load: JetDriverLoadResult, head: String) -> JetDriv
                     }
                 }
             } else if item == .Enum(e) {
-                if e.name != head -> next
+                if e.name != head -> skip
                 loop block in e.trait_impls {
-                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" -> next
+                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" -> skip
                     is_dsl = true
                     loop m in block.methods {
                         if m.name == "scan_end" -> has_scan_end = true
@@ -416,7 +416,7 @@ jet_driver_dsl_eval_scan_end: fn(
     // module while keeping all types, impls, imports, and clean helpers intact.
     ^kept_items: [Item]{}
     loop item in probe_load.modules[failing_mod_idx].program.items {
-        if item == .Func(f) && (f.name == "run" || (f.span.start <= err_offset && err_offset <= f.span.end + 1024)) -> next
+        if item == .Func(f) && (f.name == "run" || (f.span.start <= err_offset && err_offset <= f.span.end + 1024)) -> skip
         kept_items.push(item)
     }
     kept_items.push(probe_const)

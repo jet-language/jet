@@ -272,63 +272,63 @@ ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, texts:
     loop at in 0..<f.op.len() {
         op: f.op[at]
         if op == .If || op == .BrIf {
-            value: ir_opt_const_at(f, facts, f.a[at], at) ?? next
+            value: ir_opt_const_at(f, facts, f.a[at], at) ?? skip
             if op == .If && nesting.end.len() == 0 -> nesting = ir_opt_nesting(f)
             ir_opt_fold_branch(^f, nesting, at, value != 0)
             report.branches_folded += 1
             changed += 1
-            next
+            skip
         }
         if op == .Not {
             ty: ir_opt_type(m, f, f.a[at])
-            if ty.kind != .Bool -> next
-            value: ir_opt_const_at(f, facts, f.a[at], at) ?? next
+            if ty.kind != .Bool -> skip
+            value: ir_opt_const_at(f, facts, f.a[at], at) ?? skip
             ir_opt_set_const(^f, at, if value != 0 -> 0 else -> 1)
             report.folded += 1
             changed += 1
-            next
+            skip
         }
         if op == .Neg {
             ty: ir_opt_type(m, f, f.a[at])
-            value: ir_opt_const_at(f, facts, f.a[at], at) ?? next
+            value: ir_opt_const_at(f, facts, f.a[at], at) ?? skip
             ^folded: Int?{None}
             if ty.kind == .Int && ir_int_inline(0 - value) -> folded = Val(0 - value)
             if ty.kind == .Word && ty.signed {
                 folded = ir_opt_word(ty, 0 - value, f.c[at] != IR_OVERFLOW_WRAP)
             }
-            result: folded ?? next
+            result: folded ?? skip
             ir_opt_set_const(^f, at, result)
             report.folded += 1
             changed += 1
-            next
+            skip
         }
         if op == .CallRuntime {
             if ir_opt_fold_text(m, ^f, facts, texts, at, ^report) {
                 report.folded += 1
                 changed += 1
-                next
+                skip
             }
-            if f.a[at] != fixed || f.c[at] != 5 || f.dst[at] < 0 -> next
+            if f.a[at] != fixed || f.c[at] != 5 || f.dst[at] < 0 -> skip
             value: f.args[f.b[at]]
-            if ir_opt_type(m, f, value).kind != .Int -> next
-            mask: ir_opt_masked_at(f, facts, value, at) ?? next
-            kind: ir_opt_const_at(f, facts, f.args[f.b[at] + 1], at) ?? next
-            if mask > ir_opt_fixed_high(kind) -> next
+            if ir_opt_type(m, f, value).kind != .Int -> skip
+            mask: ir_opt_masked_at(f, facts, value, at) ?? skip
+            kind: ir_opt_const_at(f, facts, f.args[f.b[at] + 1], at) ?? skip
+            if mask > ir_opt_fixed_high(kind) -> skip
             f.op[at] = .Move
             f.a[at] = value
             f.b[at] = -1
             f.c[at] = -1
             report.folded += 1
             changed += 1
-            next
+            skip
         }
         arithmetic: op == .Add || op == .Sub || op == .Mul
         bitwise: op == .BitAnd || op == .BitOr || op == .BitXor
         // Shifts and division only through their identities (x<<0, x>>0, x/1).
         identity_only: op == .Shl || op == .Shr || op == .Div
-        if !arithmetic && !bitwise && !identity_only && !ir_opt_is_compare(op) -> next
+        if !arithmetic && !bitwise && !identity_only && !ir_opt_is_compare(op) -> skip
         ty: ir_opt_type(m, f, f.a[at])
-        if ty.kind != .Int && ty.kind != .Word && ty.kind != .Bool && ty.kind != .Char -> next
+        if ty.kind != .Int && ty.kind != .Word && ty.kind != .Bool && ty.kind != .Char -> skip
         left_slot: f.a[at]
         right_slot: f.b[at]
         if ir_opt_is_compare(op) && left_slot == right_slot {
@@ -336,7 +336,7 @@ ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, texts:
             ir_opt_set_const(^f, at, if op == .Eq || op == .Le || op == .Ge -> 1 else -> 0)
             report.folded += 1
             changed += 1
-            next
+            skip
         }
         left: ir_opt_const_at(f, facts, left_slot, at)
         right: ir_opt_const_at(f, facts, right_slot, at)
@@ -345,18 +345,18 @@ ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, texts:
         l: left ?? 0
         r: right ?? 0
         if has_l && has_r && !bitwise && !identity_only {
-            value: ir_opt_fold_value(ty, op, l, r, !ir_overflow_wraps(f.c[at])) ?? next
+            value: ir_opt_fold_value(ty, op, l, r, !ir_overflow_wraps(f.c[at])) ?? skip
             ir_opt_set_const(^f, at, value)
             report.folded += 1
             changed += 1
-            next
+            skip
         }
         if op == .Mul && ir_opt_floor_multiple(^f, facts, at, ty) {
             report.folded += 1
             changed += 1
-            next
+            skip
         }
-        if ir_opt_is_compare(op) || (ty.kind != .Int && ty.kind != .Word) -> next
+        if ir_opt_is_compare(op) || (ty.kind != .Int && ty.kind != .Word) -> skip
         // Identities: the other operand's value (a copy), or zero. `& -1`
         // only where -1 is every bit (Int, signed words).
         all_ones: ty.kind == .Int || ty.signed
@@ -378,7 +378,7 @@ ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, texts:
             ir_opt_set_copy(^f, at, left_slot)
         } else if op == .BitAnd && all_ones && has_l && l == -1 {
             ir_opt_set_copy(^f, at, right_slot)
-        } else { next }
+        } else { skip }
         report.folded += 1
         changed += 1
     }
@@ -398,13 +398,13 @@ ir_opt_floor_multiple: fn(f: ^IRFunction, facts: OptFacts, at: Int, ty: IRX64Sha
     loop side in 0..<2 {
         quotient: if side == 0 -> f.a[at] else -> f.b[at]
         factor: if side == 0 -> f.b[at] else -> f.a[at]
-        k: ir_opt_const_at(f, facts, factor, at) ?? next
-        if k < 2 || k & k - 1 != 0 || facts.uses[factor] != 1 -> next
+        k: ir_opt_const_at(f, facts, factor, at) ?? skip
+        if k < 2 || k & k - 1 != 0 || facts.uses[factor] != 1 -> skip
         def: ir_opt_reaching_def(f, facts, quotient, at)
-        if def < 0 || f.op[def] != .FloorDiv -> next
-        divisor: ir_opt_const_at(f, facts, f.b[def], def) ?? next
+        if def < 0 || f.op[def] != .FloorDiv -> skip
+        divisor: ir_opt_const_at(f, facts, f.b[def], def) ?? skip
         x: f.a[def]
-        if divisor != k || x == quotient || !ir_opt_unchanged(f, facts, x, def, at) -> next
+        if divisor != k || x == quotient || !ir_opt_unchanged(f, facts, x, def, at) -> skip
         f.a[facts.def_at[factor]] = 0 - k
         f.op[at] = .BitAnd
         f.a[at] = x
@@ -496,13 +496,13 @@ ir_opt_unreachable: fn(f: ^IRFunction, report: ^IROptReport) -> Int Never! {
     loop at < f.op.len() {
         op: f.op[at]
         at += 1
-        if op != .Br && op != .Return && op != .Unreachable -> next
+        if op != .Br && op != .Return && op != .Unreachable -> skip
         ^depth: 0
         loop at < f.op.len() {
             next_op: f.op[at]
             if next_op == .Nop {
                 at += 1
-                next
+                skip
             }
             if (next_op == .Else || next_op == .End) && depth == 0 -> break
             if next_op == .Block || next_op == .Loop || next_op == .If -> depth += 1
@@ -537,15 +537,15 @@ ir_opt_fuse_compares: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^
         }
     }
     loop at in 1..<f.op.len() {
-        if f.op[at] != .Not -> next
+        if f.op[at] != .Not -> skip
         tested: f.a[at]
         if tested < f.param_count || facts.defs[tested] != pairs[tested] || facts.uses[tested] != pairs[tested] {
-            next
+            skip
         }
         def: ir_opt_fused_def(f, at)
-        if def < 0 -> next
+        if def < 0 -> skip
         kind: ir_opt_type(m, f, f.a[def]).kind
-        if kind == .Float || kind == .Float32 -> next
+        if kind == .Float || kind == .Float32 -> skip
         f.op[at] = ir_opt_inverse(f.op[def])
         f.a[at] = f.a[def]
         f.b[at] = f.b[def]
@@ -656,7 +656,7 @@ ir_opt_short_pass: fn(f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport, ex
     loop at in 1..<count {
         if f.op[at] == .If && ir_opt_short_circuit_at(f, facts, nesting, at) {
             end: nesting.end[at]
-            if !first && (f.op[end + 1] != .Not || !wanted[f.dst[end + 1]]) -> next
+            if !first && (f.op[end + 1] != .Not || !wanted[f.dst[end + 1]]) -> skip
             seeds[ir_opt_short_circuit_copy(f, at)] = at
             found += 1
             last: end - 1
@@ -797,7 +797,7 @@ ir_opt_short_moved: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, level
         at: plan.seeds[k]
         if at >= 0 {
             k = ir_opt_short_circuit_rewrite(^rows, ^f, plan, ^levels, at)
-            next
+            skip
         }
         op: f.op[k]
         ^a: f.a[k]
@@ -971,16 +971,16 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
     ^any: false
     loop at in 0..<f.op.len() {
         op: f.op[at]
-        if op != .Move && op != .Copy -> next
+        if op != .Move && op != .Copy -> skip
         x: f.dst[at]
         y: f.a[at]
-        if x == y || x < f.param_count || facts.defs[x] != 1 -> next
-        if f.slot_type[x] != f.slot_type[y] -> next
-        if op == .Copy && m.types[f.slot_type[y]].drop != "" -> next
+        if x == y || x < f.param_count || facts.defs[x] != 1 -> skip
+        if f.slot_type[x] != f.slot_type[y] -> skip
+        if op == .Copy && m.types[f.slot_type[y]].drop != "" -> skip
         // y keeps the value it had at the Move for as long as x is read.
         if !ir_opt_propagate_adjacent(m, f, facts, at, x, y) {
-            if y >= f.param_count && ir_opt_reaching_def(f, facts, y, at) < 0 -> next
-            if y < f.param_count && facts.defs[y] != 1 -> next
+            if y >= f.param_count && ir_opt_reaching_def(f, facts, y, at) < 0 -> skip
+            if y < f.param_count && facts.defs[y] != 1 -> skip
         }
         replace[x] = y
         killed[at] = true
@@ -992,7 +992,7 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
     loop at in 0..<f.op.len() {
         ir_x64_reads_into(f, at, ^reads)
         loop slot in reads {
-            if slot < 0 || replace[slot] < 0 -> next
+            if slot < 0 || replace[slot] < 0 -> skip
             if ir_opt_reaching_def(f, facts, slot, at) < 0 {
                 killed[facts.def_at[slot]] = false
                 replace[slot] = -1
@@ -1015,7 +1015,7 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
         if killed[at] {
             ir_opt_kill(^f, at)
             changed += 1
-            next
+            skip
         }
         ir_opt_rename_reads(^f, at, replace)
     }
@@ -1046,12 +1046,12 @@ ir_opt_propagate_binds: fn(f: ^IRFunction, facts: OptFacts, replace: [Int]) Neve
         held: f.binds[pair + 1]
         pair += 2
         moved: ir_opt_renamed(replace, held)
-        if moved != held && facts.defs[moved] != 1 -> next
+        if moved != held && facts.defs[moved] != 1 -> skip
         kept.push(named)
         kept.push(moved)
     }
     loop (slot, source) in replace {
-        if source < 0 || f.slot_name[slot] < 0 || facts.defs[source] != 1 -> next
+        if source < 0 || f.slot_name[slot] < 0 || facts.defs[source] != 1 -> skip
         kept.push(slot)
         kept.push(source)
     }
@@ -1122,16 +1122,16 @@ ir_opt_common: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never! {
     ^changed: 0
     loop at in 0..<f.op.len() {
         key: ir_opt_common_key(m, f, facts, at)
-        if key < 0 -> next
+        if key < 0 -> skip
         twin: seen.get(key) ?? -1
         seen[key] = at
-        if twin < 0 -> next
+        if twin < 0 -> skip
         x: f.dst[at]
         y: f.dst[twin]
-        if f.slot_type[x] != f.slot_type[y] || ir_opt_reaching_def(f, facts, y, at) != twin -> next
-        if !ir_opt_holds(f, facts, f.a[at], twin, at) -> next
+        if f.slot_type[x] != f.slot_type[y] || ir_opt_reaching_def(f, facts, y, at) != twin -> skip
+        if !ir_opt_holds(f, facts, f.a[at], twin, at) -> skip
         if ir_x64_read_form(f.op[at]) == IR_X64_READS_AB && !ir_opt_holds(f, facts, f.b[at], twin, at) {
-            next
+            skip
         }
         f.op[at] = IROp.Move
         f.a[at] = y
@@ -1201,7 +1201,7 @@ ir_opt_addresses: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never!
         op: f.op[at]
         if op == .Offset || op == .Load || op == .Store || op == .StreamStore {
             def: ir_opt_address_def(f, facts, f.a[at], at)
-            if def < 0 -> next
+            if def < 0 -> skip
             if op == .Load && ir_range_length_load(m, f, at) -> f.c[at] = IR_LOAD_LENGTH
             f.b[at] = f.b[at] + f.b[def]
             f.a[at] = f.a[def]
@@ -1243,13 +1243,13 @@ ir_opt_coalesce: fn(f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> In
     ^reads: [Int]{}
     loop at in 0..<f.op.len() {
         op: f.op[at]
-        if op != .Move && op != .Copy -> next
+        if op != .Move && op != .Copy -> skip
         t: f.a[at]
         x: f.dst[at]
-        if t == x || t < f.param_count || f.slot_kind[t] != .Temp -> next
-        if facts.defs[t] != 1 || facts.uses[t] != 1 || f.slot_type[t] != f.slot_type[x] -> next
+        if t == x || t < f.param_count || f.slot_kind[t] != .Temp -> skip
+        if facts.defs[t] != 1 || facts.uses[t] != 1 || f.slot_type[t] != f.slot_type[x] -> skip
         def: facts.def_at[t]
-        if def < 0 || def >= at || f.dst[def] != t -> next
+        if def < 0 || def >= at || f.dst[def] != t -> skip
         ^clean: true
         loop k in (def + 1)..<at {
             if ir_opt_structural(f.op[k]) || ir_x64_write(f, k) == x {
@@ -1262,7 +1262,7 @@ ir_opt_coalesce: fn(f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> In
             }
             if !clean -> break
         }
-        if !clean -> next
+        if !clean -> skip
         f.dst[def] = x
         ir_opt_rebind(^f, t, x)
         ir_opt_kill(^f, at)
@@ -1473,7 +1473,7 @@ ir_opt_dead_sweep: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never
                 ir_opt_kill(^f, at)
                 removed += 1
             }
-            next
+            skip
         }
         if op == .CallRuntime && f.a[at] == leave && f.c[at] == 1 {
             opened: ir_opt_empty_cleanup(f, facts, at, enter)
@@ -1482,11 +1482,11 @@ ir_opt_dead_sweep: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never
                 ir_opt_kill(^f, at)
                 removed += 2
             }
-            next
+            skip
         }
         dst: f.dst[at]
-        if dst < 0 || facts.uses[dst] != 0 -> next
-        if !ir_opt_removable(m, f, at) && !ir_opt_quiet_division(m, f, facts, at) -> next
+        if dst < 0 || facts.uses[dst] != 0 -> skip
+        if !ir_opt_removable(m, f, at) && !ir_opt_quiet_division(m, f, facts, at) -> skip
         ir_opt_kill(^f, at)
         removed += 1
     }
@@ -1544,7 +1544,7 @@ ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int Never! {
                     ir_opt_kill(^f, after)
                     changed += 1
                     at = after + 1
-                    next
+                    skip
                 }
                 if op == .If && after < f.op.len() && f.op[after] == .Else {
                     closing: ir_opt_next_live(f, after + 1)
@@ -1554,7 +1554,7 @@ ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int Never! {
                         ir_opt_kill(^f, closing)
                         changed += 1
                         at = closing + 1
-                        next
+                        skip
                     }
                 }
                 open.push(at)
@@ -1593,7 +1593,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int Never! {
     nesting: ir_opt_nesting(f)
     ^changed: 0
     loop at in 0..<f.op.len() {
-        if f.op[at] != .Block -> next
+        if f.op[at] != .Block -> skip
         end: nesting.end[at]
         ^targeted: false
         ^depth: 0
@@ -1605,7 +1605,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int Never! {
             if op == .Block || op == .Loop || op == .If -> depth += 1
             if targeted -> break
         }
-        if targeted -> next
+        if targeted -> skip
         depth = 0
         loop k in (at + 1)..<end {
             op: f.op[k]

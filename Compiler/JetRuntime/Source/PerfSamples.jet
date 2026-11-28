@@ -1261,7 +1261,7 @@ perf_own_write: fn(fd: I64, bytes: I64, length: I64) -> I64 {
     ^at: I64{0}
     loop at < length {
         count: observe_syscall(I64{1}, fd, wrapping(bytes + at), wrapping(length - at), I64{0})
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count < I64{0}) { return count }
         if (count == I64{0}) { return HOST_WRITE_ZERO }
         at = wrapping(at + count)
@@ -3343,7 +3343,7 @@ perf_zone_ring_drain: fn(buffer: I64, ring: I64, scale: I64) {
         kind: shape >> I64{32}
         if (kind == PERF_ZONE_RING_SKIP) {
             tail = wrapping(tail + room)
-            next
+            skip
         }
         length: shape & I64{4294967295}
         start: perf_zone_ns(rt_text_word(record), scale)
@@ -6286,7 +6286,7 @@ perf_flight_drain: fn(state: I64) {
     loop {
         ^count: I64{0}
         count = os_read_i64(read, buffer, PERF_FLIGHT_RECEIVE)
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             return
         }
@@ -6876,19 +6876,19 @@ perf_live_slot_drain: fn(buffer: I64, line: I64, records: I64, scratch: I64, sca
         tail: sync_load(wrapping(line + PERF_LIVE_LINE_TAIL))
         if (at < tail) {
             at = tail
-            next
+            skip
         }
         offset: at & PERF_LIVE_ZONES_MASK
         room: wrapping(PERF_LIVE_ZONES - offset)
         if (room < I64{32}) {
             at = wrapping(at + room)
-            next
+            skip
         }
         shape: sync_load(wrapping(wrapping(records + offset) + I64{24}))
         kind: shape >> I64{32}
         if (kind == PERF_ZONE_RING_SKIP) {
             at = wrapping(at + room)
-            next
+            skip
         }
         length: shape & I64{4294967295}
         size: wrapping(PERF_LIVE_RECORD + (wrapping(length + I64{7}) & I64{-8}))
@@ -6898,7 +6898,7 @@ perf_live_slot_drain: fn(buffer: I64, line: I64, records: I64, scratch: I64, sca
         }
         rt_text_bytes_copy(scratch, wrapping(records + offset), size)
         // Overwritten while it was copied: the tail moved past it.
-        if (sync_load(wrapping(line + PERF_LIVE_LINE_TAIL)) > at) { next }
+        if (sync_load(wrapping(line + PERF_LIVE_LINE_TAIL)) > at) { skip }
         sequence: rt_text_word(wrapping(scratch + I64{32}))
         if (sequence > expected) { lost = wrapping(lost + wrapping(sequence - expected)) }
         expected = wrapping(sequence + I64{1})
@@ -7219,7 +7219,7 @@ perf_flight_pwrite: fn(fd: I64, bytes: I64, length: I64, offset: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
         count: observe_syscall(I64{18}, fd, wrapping(bytes + at), wrapping(length - at), wrapping(offset + at))
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count <= I64{0}) { return false }
         at = wrapping(at + count)
     }
@@ -7572,11 +7572,11 @@ perf_flight_tasks: fn(fd: I64, state: I64, words: I64, zeros: I64) -> Bool {
             // A fiber's row is [tcb, tcb].
             if (tid == tcb) {
                 perf_flight_fiber(state, tcb)
-                next
+                skip
             }
-            if (tid == me) { next }
+            if (tid == me) { skip }
             if (status == I64{1}) { status = perf_samples_handle(PERF_FLIGHT_CAPTURE_SIGNAL) }
-            if (status < I64{0}) { next }
+            if (status < I64{0}) { skip }
             // tgkill of a live registered thread of this process.
             if (perf_flight_syscall(I64{234}, process_value, tid, PERF_FLIGHT_CAPTURE_SIGNAL) == I64{0}) {
                 sent = wrapping(sent + I64{1})
@@ -7737,7 +7737,7 @@ perf_flight_bytes: fn(fd: I64, zeros: I64, address: I64, length: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
         count: perf_flight_syscall(I64{1}, fd, wrapping(address + at), wrapping(length - at))
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count == I64{-14}) {
             // EFAULT: zeros up to the next PERF_FLIGHT_ZEROS boundary.
             offset: wrapping(address + at) & wrapping(PERF_FLIGHT_ZEROS - I64{1})
@@ -7745,7 +7745,7 @@ perf_flight_bytes: fn(fd: I64, zeros: I64, address: I64, length: I64) -> Bool {
             if (gap > wrapping(length - at)) { gap = wrapping(length - at) }
             if (perf_flight_syscall(I64{1}, fd, zeros, gap) != gap) { return false }
             at = wrapping(at + gap)
-            next
+            skip
         }
         if (count <= I64{0}) { return false }
         at = wrapping(at + count)
@@ -7812,10 +7812,10 @@ perf_flight_read: fn(state: I64, into: I64, address: I64, length: I64) {
         rt_text_store(wrapping(vectors + I64{16}), wrapping(address + at))
         rt_text_store(wrapping(vectors + I64{24}), wrapping(length - at))
         count: perf_flight_readv(process_value, vectors)
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count > I64{0}) {
             at = wrapping(at + count)
-            next
+            skip
         }
         ^gap: wrapping(I64{4096} - (wrapping(address + at) & I64{4095}))
         if (gap > wrapping(length - at)) { gap = wrapping(length - at) }
@@ -7929,7 +7929,7 @@ perf_flight_spans: fn(state: I64, words: I64) {
     ^length: I64{0}
     loop length < PERF_FLIGHT_COPY {
         count: perf_flight_syscall(I64{0}, maps, wrapping(text + length), wrapping(PERF_FLIGHT_COPY - length))
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count <= I64{0}) { break }
         length = wrapping(length + count)
     }
@@ -7969,11 +7969,11 @@ perf_flight_span: fn(state: I64, address: I64) -> I64 {
         row: wrapping(spans + wrapping(middle * I64{16}))
         if (address < rt_text_word(row)) {
             high = middle
-            next
+            skip
         }
         if (address >= rt_text_word(wrapping(row + I64{8}))) {
             low = wrapping(middle + I64{1})
-            next
+            skip
         }
         return middle
     }
@@ -8133,7 +8133,7 @@ perf_flight_take: fn(state: I64, start: I64, end: I64) {
             rt_text_store(wrapping(entry + I64{8}), wrapping(run - at))
             rt_text_store(wrapping(walk + I64{16}), wrapping(tail + I64{1}))
             at = run
-            next
+            skip
         }
         seen: perf_flight_seen(state, at & PERF_FLIGHT_PAGE_MASK)
         // A page cut off already was cut with the rest of its range.
@@ -8143,7 +8143,7 @@ perf_flight_take: fn(state: I64, start: I64, end: I64) {
         if (seen == I64{1}) {
             next_page: wrapping((at & PERF_FLIGHT_PAGE_MASK) + I64{4096})
             at = if (next_page < end) -> next_page else -> end
-            next
+            skip
         }
         perf_flight_cut(state, at, end)
         return
@@ -9413,10 +9413,10 @@ perf_causal_schedstat: fn(state: I64, out: I64) {
         entry: wrapping(wrapping(state + PERF_CAUSAL_THREAD_AT) + wrapping(index * PERF_CAUSAL_THREAD_BYTES))
         index = wrapping(index + I64{1})
         tid: sync_load(entry)
-        if (tid == I64{0}) { next }
+        if (tid == I64{0}) { skip }
         scheduler_task_path(tid, rt_static_text("schedstat"), buffer)
         got: perf_own_read_path(buffer)
-        if (got <= I64{0}) { next }
+        if (got <= I64{0}) { skip }
         ran: perf_causal_field(buffer, got, I64{0})
         waited: perf_causal_field(buffer, got, I64{1})
         last_run: wrapping(entry + PERF_CAUSAL_THREAD_RUN)
@@ -9597,7 +9597,7 @@ perf_causal_ranges: fn(state: I64, rows: I64, rows_end: I64, low: I64, high: I64
         if (call) { at = trace_leb_end(at) }
         current = wrapping(current + trace_sleb(at))
         at = trace_leb_end(at)
-        if (call) { next }
+        if (call) { skip }
         if (previous >= I64{0} && previous_line == line && address > previous && count < PERF_CAUSAL_RANGES) {
             perf_causal_range(state, count, previous, address)
             count = wrapping(count + I64{1})

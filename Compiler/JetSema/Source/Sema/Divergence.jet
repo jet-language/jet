@@ -77,7 +77,7 @@ sema_divergence_solve: fn(graph: ^^SemaRegistrationGraph, threads: CompilerThrea
     ^rows: [SemaDivergenceRow]{}
     ^weights: [Int]{}
     loop module_index in 0..<owned.modules.len() {
-        if module_is_core(owned.modules[module_index].module_identity) -> next
+        if module_is_core(owned.modules[module_index].module_identity) -> skip
         loop row in 0..<owned.modules[module_index].functions.len() {
             rows.push(SemaDivergenceRow{module_index: module_index, row: row})
             span: owned.modules[module_index].functions[row].declaration.span
@@ -115,30 +115,30 @@ sema_divergence_solve: fn(graph: ^^SemaRegistrationGraph, threads: CompilerThrea
         // any function of the wave joins, so a callee joining in the same
         // wave still wakes it.
         loop (position, walked) in walks {
-            if walked.diverges -> next
+            if walked.diverges -> skip
             slot: wave[position]
             loop callee in walked.consulted {
                 if waiting_by_callee.get(callee) == None {
                     waiting_by_callee[callee] = waiting.len()
                     waiting.push([Int]{})
                 }
-                group: waiting_by_callee.get(callee) ?? next
+                group: waiting_by_callee.get(callee) ?? skip
                 // A body that calls one function twice waits on it once.
                 if waiting[group].len() > 0 && waiting[group][waiting[group].len() - 1] == slot {
-                    next
+                    skip
                 }
                 waiting[group].push(slot)
             }
         }
         ^next_wave: [Int]{}
         loop (position, walked) in walks {
-            if !walked.diverges -> next
+            if !walked.diverges -> skip
             module_index: rows[wave[position]].module_index
             row: rows[wave[position]].row
             sema_divergence_mark(^owned, module_index, row)
-            group: waiting_by_callee.get(owned.modules[module_index].functions[row].symbol.id.id) ?? next
+            group: waiting_by_callee.get(owned.modules[module_index].functions[row].symbol.id.id) ?? skip
             loop caller in waiting[group] {
-                if queued[caller] -> next
+                if queued[caller] -> skip
                 queued[caller] = true
                 next_wave.push(caller)
             }
@@ -219,7 +219,7 @@ sema_divergence_union: fn(left: SemaDivergenceFlow, right: SemaDivergenceFlow) -
     SemaDivergenceFlow{normal: left.normal || right.normal, returned: left.returned || right.returned, diverged: left.diverged || right.diverged, broke: left.broke || right.broke, continued: left.continued || right.continued}
 }
 
-// `next` after every path of `first` that still reaches a statement; a
+// `skip` after every path of `first` that still reaches a statement; a
 // path that already ended never reaches `next`.
 sema_divergence_then: fn(first: ^^SemaDivergenceFlow, next: SemaDivergenceFlow) -> SemaDivergenceFlow Never! {
     if !first.normal -> return first.move()
@@ -250,7 +250,7 @@ sema_divergence_finite_loop: fn(body: SemaDivergenceFlow) -> SemaDivergenceFlow 
     SemaDivergenceFlow{normal: true, returned: body.returned, diverged: body.diverged, broke: false, continued: false}
 }
 
-// `loop { … }` and `loop true { … }`: a normal or `next` path starts another
+// `loop { … }` and `loop true { … }`: a normal or `skip` path starts another
 // iteration, so only a `break` leaves the loop normally.
 sema_divergence_infinite_loop: fn(body: SemaDivergenceFlow) -> SemaDivergenceFlow Never! {
     SemaDivergenceFlow{normal: body.broke, returned: body.returned, diverged: body.diverged || body.normal || body.continued, broke: false, continued: false}

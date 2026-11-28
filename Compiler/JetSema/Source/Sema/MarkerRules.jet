@@ -218,7 +218,7 @@ sema_marker_rules_metadata_expr: fn(declaration: MarkerDecl, name: String) -> Ex
 sema_marker_rules_bool_fact: fn(declaration: MarkerDecl, name: String) -> Bool? {
     ^found: false
     loop parameter_index in 0..<declaration.params.len() {
-        if declaration.params[parameter_index].name != name -> next
+        if declaration.params[parameter_index].name != name -> skip
         found = true
         value: declaration.params[parameter_index].value ?? return None
         if value == .Bool(result, _, _) -> return Val(result)
@@ -231,7 +231,7 @@ sema_marker_rules_bool_fact: fn(declaration: MarkerDecl, name: String) -> Bool? 
 sema_marker_rules_metadata_names: fn(declaration: MarkerDecl, name: String, sites: Bool) -> [String]? {
     ^found: false
     loop parameter_index in 0..<declaration.params.len() {
-        if declaration.params[parameter_index].name != name -> next
+        if declaration.params[parameter_index].name != name -> skip
         found = true
         value: declaration.params[parameter_index].value ?? return None
         if value == .ListLit(values, _, _) {
@@ -311,14 +311,14 @@ sema_marker_rules_applied_row: fn(declaration: MarkerDecl, source: String) -> TA
     ^variadic_source_type: String?{None}
     ^variadic_name: String?{None}
     loop parameter_index in 0..<declaration.params.len() {
-        if declaration.params[parameter_index].name.starts_with("$") -> next
+        if declaration.params[parameter_index].name.starts_with("$") -> skip
         ty: declaration.params[parameter_index].ty ?? return None
         if declaration.params[parameter_index].variadic {
             if variadic != None -> return None
             variadic = Val(sema_marker_rules_type_kind(ty))
             variadic_source_type = Val(type_name(ty))
             variadic_name = Val(declaration.params[parameter_index].name)
-            next
+            skip
         }
         applied_parameter: sema_marker_rules_applied_parameter(declaration.params[parameter_index], source) ?? return None
         params.push(applied_parameter)
@@ -521,7 +521,7 @@ sema_marker_rules_marker_signature_bindings: fn(marker: Marker, signature: TAppl
                     if formats == .Val(names) && !names.contains(name) -> return None
                     format_labels.push(name)
                     bindings.push(SemaMarkerRuleArgumentBinding{source_index: source_index, parameter_index: None, kind: TAppliedRuleArgKind.String})
-                    next
+                    skip
                 }
                 index: selected ?? return None
                 if supplied[index] && !meta -> return None
@@ -965,7 +965,7 @@ sema_marker_rules_validate_argument_signature: fn(marker: Marker, signature: TAp
         if expression == None {
             if sema_marker_is_hook(marker, MarkerHook.Interrupt) && binding.source_index == 1 {
                 pending_facts.push(SemaMarkerRuleArgumentFact{marker_span: marker.name_span, source_index: binding.source_index, parameter_index: binding.parameter_index, kind: binding.kind, ty: None, constant: None, checked: false, comptime_requests: [SemaComptimeRequest]{}})
-                next
+                skip
             }
             check.diagnostics.push(sema_marker_rules_signature_error(marker, signature, declared))
             return false
@@ -1097,7 +1097,7 @@ sema_marker_rules_check_rule_signature: fn(marker: Marker, check: ^SemaBodyCheck
 sema_marker_rules_line_needs_bool: fn(marker: Marker, signature: TAppliedRuleSignature) -> Bool Never! {
     if !marker.inside || marker.negated || marker.args.len() != 0 -> return false
     loop parameter in signature.params {
-        if parameter.default_source != None -> next
+        if parameter.default_source != None -> skip
         return parameter.kind == TAppliedRuleArgKind.Bool || parameter.source_type == "Bool"
     }
     false
@@ -1199,11 +1199,11 @@ sema_marker_rules_unqualified_type: fn(text: String) -> String Never! {
         code: Int{byte}
         if code == 46 {
             word = [U8]{}
-            next
+            skip
         }
         if (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 95 {
             word.push(byte)
-            next
+            skip
         }
         loop kept in word -> out.push(kept)
         word = [U8]{}
@@ -1231,16 +1231,16 @@ sema_marker_rules_check_statement_facts: fn(target: Span, check: ^SemaBodyCheck)
             // The statement walk asks once per statement, over every
             // application of the module, so the target compares field by
             // field rather than through a `Val(target)` built each pass.
-            fact_target: graph.modules[row].program.rule_facts[index].target ?? next
-            if fact_target.start != target.start || fact_target.end != target.end -> next
+            fact_target: graph.modules[row].program.rule_facts[index].target ?? skip
+            if fact_target.start != target.start || fact_target.end != target.end -> skip
             if graph.modules[row].program.rule_facts[index].site != (Val(RuleSite.Block)) && graph.modules[row].program.rule_facts[index].site != (Val(RuleSite.Statement)) {
-                next
+                skip
             }
             if sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Meta) || sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Context) || sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Deadline) {
-                next
+                skip
             }
             if graph.modules[row].program.rule_facts[index].site == (Val(RuleSite.Block)) && sema_marker_rules_block_form_is_bare(registry, graph.modules[row].program.rule_facts[index].marker) {
-                next
+                skip
             }
             ^_: sema_marker_rules_check_rule_signature(graph.modules[row].program.rule_facts[index].marker, ^check)
         }
@@ -1267,7 +1267,7 @@ sema_marker_rules_check_context_fact: fn(span: Span, check: ^SemaBodyCheck) -> B
     loop index in 0..<graph.modules[row].program.rule_facts.len() {
         deadline: sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Deadline)
         if (!deadline && !sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Context)) || graph.modules[row].program.rule_facts[index].target != (Val(span)) {
-            next
+            skip
         }
         if deadline {
             return sema_marker_rules_check_rule_signature(graph.modules[row].program.rule_facts[index].marker, ^check)
@@ -1291,7 +1291,7 @@ sema_marker_rules_check_static_sites: fn(environment: SemaScopeEnvironment, prog
     sema_body_check_swap_scopes(^check, ^scopes)
     loop index in 0..<graph.modules[module_index].program.rule_facts.len() {
         if graph.modules[module_index].program.rule_facts[index].site != (Val(RuleSite.File)) {
-            next
+            skip
         }
         ^_: sema_marker_rules_check_rule_signature(graph.modules[module_index].program.rule_facts[index].marker, ^check)
     }
@@ -1358,7 +1358,7 @@ sema_marker_rules_check_static_item: fn(item: Item, check: ^SemaBodyCheck) {
 sema_marker_rules_check_local_meta: fn(marker: Marker, diagnostics: ^[Diagnostic]) {
     ^seen: name_table_sized(2)
     loop index in 0..<marker.args.len() {
-        expression: sema_marker_rules_marker_expression(marker, index) ?? next
+        expression: sema_marker_rules_marker_expression(marker, index) ?? skip
         value_span: expr_span(expression)
         ^name: ""
         ^field_span: value_span
@@ -1366,8 +1366,8 @@ sema_marker_rules_check_local_meta: fn(marker: Marker, diagnostics: ^[Diagnostic
             name = label.name
             field_span = Span{start: label.span.start, end: value_span.end}
         } else if expression == .Ident(word, _, _) && word == "tunable" { name = word }
-        if name != "category" && name != "tunable" && name != "maturity" -> next
-        if name == "tunable" && expression == .Bool(flag, _, _) && !flag -> next
+        if name != "category" && name != "tunable" && name != "maturity" -> skip
+        if name == "tunable" && expression == .Bool(flag, _, _) && !flag -> skip
         category: if name == "category" -> sema_marker_rules_meta_literal_text(expression) else -> None
         sema_marker_rules_note_meta_field(name, expression, field_span, category, expression == .Str(_, _, _), ^seen, ^diagnostics)
     }
@@ -1424,7 +1424,7 @@ sema_marker_rules_declared_signature: fn(rule: SemaScopeMembersMarkerRule) -> {s
     ^variadic_source_type: String?{None}
     ^variadic_expected_type: Type?{None}
     loop parameter in rule.params {
-        if parameter.name.starts_with("$") -> next
+        if parameter.name.starts_with("$") -> skip
         source_type: sema_marker_rules_type_name_for_parameter(parameter) ?? "Value"
         kind: sema_marker_rules_parameter_kind(parameter)
         default_source: if parameter.value != None -> Val("…") else -> None
@@ -1432,7 +1432,7 @@ sema_marker_rules_declared_signature: fn(rule: SemaScopeMembersMarkerRule) -> {s
             variadic = Val(kind)
             variadic_source_type = Val(source_type)
             variadic_expected_type = parameter.ty
-            next
+            skip
         }
         params.push(TAppliedRuleParameter{name: parameter.name, kind: kind, source_type: source_type, default_source: default_source})
         expected_types.push(parameter.ty)
@@ -1527,7 +1527,7 @@ sema_marker_rules_function_applications: fn(function: Func, site: RuleSite, appl
 // `#Target(OS.…)` on an impl as its OS gate.
 priv sema_marker_rules_attach_impl_markers: fn(markers: [Marker], os_target: String?, target: Span, site: RuleSite, applications: ^[AppliedRuleApplication]) Never! {
     loop marker in markers {
-        if sema_marker_is_hook(marker, MarkerHook.Target) && os_target != None -> next
+        if sema_marker_is_hook(marker, MarkerHook.Target) && os_target != None -> skip
         applications.push(AppliedRuleApplication{marker: marker, target: Val(target), site: Val(site)})
     }
 }
@@ -1536,7 +1536,7 @@ priv sema_marker_rules_attach_impl_markers: fn(markers: [Marker], os_target: Str
 // effect cap, so it is no rule application there.
 priv sema_marker_rules_attach_without_cap: fn(markers: [Marker], target: Span, site: RuleSite, applications: ^[AppliedRuleApplication]) Never! {
     loop marker in markers {
-        if sema_marker_is_hook(marker, MarkerHook.FX) -> next
+        if sema_marker_is_hook(marker, MarkerHook.FX) -> skip
         applications.push(AppliedRuleApplication{marker: marker, target: Val(target), site: Val(site)})
     }
 }
@@ -1653,7 +1653,7 @@ sema_marker_rules_owned_applications: fn(program: Program) -> SemaOwnedRuleAppli
     }
     loop application in applications -> ^_: sema_marker_rules_first_application(^keys, application)
     loop application in program.applied_rules {
-        if !sema_marker_rules_first_application(^keys, application) -> next
+        if !sema_marker_rules_first_application(^keys, application) -> skip
         applications.push(application.copy())
         owners.push(0)
     }
@@ -1783,7 +1783,7 @@ sema_marker_rules_unknown_error: fn(registry: SemaScopeMembersMarkerRegistry, ma
     ^ambiguous: false
     loop candidate in names {
         distance: sema_marker_rules_edit_distance(marker.name, candidate)
-        if distance == 0 || distance > 2 -> next
+        if distance == 0 || distance > 2 -> skip
         if {
             distance < nearest_distance -> {
                 nearest = candidate
@@ -1872,7 +1872,7 @@ sema_marker_rules_collect_program: fn(program: Program) -> [Marker] Never! {
     ^keys: SemaKeyRows{}
     loop existing in markers -> ^_: sema_marker_rules_first_occurrence(^keys, existing)
     loop application in sema_marker_rules_applications(program) {
-        if application.target == None -> next
+        if application.target == None -> skip
         if sema_marker_rules_first_occurrence(^keys, application.marker) {
             markers.push(application.marker)
         }
@@ -1892,11 +1892,11 @@ sema_marker_rules_validate_vocabulary: fn(registry: SemaScopeMembersMarkerRegist
     applications: sema_marker_rules_applications(program)
     ^application_rows: sema_marker_rules_application_rows(applications)
     loop marker in markers {
-        if !sema_marker_rules_first_occurrence(^seen, marker) -> next
+        if !sema_marker_rules_first_occurrence(^seen, marker) -> skip
         row_key: sema_marker_rules_application_row_key(^application_rows.keys, marker)
         application_row: application_rows.rows.get(row_key) ?? -1
         site: if application_row >= 0 -> applications[application_row].site else -> None
-        if sema_marker_rules_is_guest_marker(marker, site) -> next
+        if sema_marker_rules_is_guest_marker(marker, site) -> skip
         if sema_marker_rules_builtin_index(registry, marker) == None && !sema_marker_rules_marker_is_known(registry, marker) {
             diagnostics.push(sema_marker_rules_unknown_error(registry, marker))
         }
@@ -1942,16 +1942,16 @@ sema_marker_rules_validate_sites: fn(registry: SemaScopeMembersMarkerRegistry, p
     applications: sema_marker_rules_applications(program)
     loop application in applications {
         sema_marker_rules_allow_checks(application.marker, ^diagnostics)
-        site: application.site ?? next
+        site: application.site ?? skip
         builtin_index: sema_marker_rules_builtin_index(registry, application.marker)
         if builtin_index != None {
             rule: registry.applied_rules[builtin_index]
             if !sema_marker_rules_fact_allows(rule, application, applications) {
                 diagnostics.push(sema_marker_rules_applied_site_error(application.marker, rule, site))
             }
-            next
+            skip
         }
-        diagnostic: sema_marker_rules_user_site_error(registry, application, site) ?? next
+        diagnostic: sema_marker_rules_user_site_error(registry, application, site) ?? skip
         diagnostics.push(diagnostic)
     }
 }
@@ -1971,12 +1971,12 @@ sema_marker_rules_user_site_error: fn(registry: SemaScopeMembersMarkerRegistry, 
 // `program`.
 sema_marker_rules_validate_user_sites: fn(registry: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
     loop application in sema_marker_rules_applications(program) {
-        if sema_marker_rules_builtin_index(registry, application.marker) != None -> next
+        if sema_marker_rules_builtin_index(registry, application.marker) != None -> skip
         if sema_marker_rules_user_argument_error(registry, application.marker) == .Val(error) {
             diagnostics.push(error)
         }
-        site: application.site ?? next
-        diagnostic: sema_marker_rules_user_site_error(registry, application, site) ?? next
+        site: application.site ?? skip
+        diagnostic: sema_marker_rules_user_site_error(registry, application, site) ?? skip
         diagnostics.push(diagnostic)
     }
 }
@@ -1996,8 +1996,8 @@ sema_marker_rules_user_argument_error: fn(registry: SemaScopeMembersMarkerRegist
     bindings: sema_marker_rules_marker_signature_bindings(marker, declared.signature, Val(registry.format_names)) ?? return Val(sema_marker_rules_signature_error(marker, declared.signature, true))
     loop binding in bindings {
         argument: sema_marker_rules_marker_expression(marker, binding.source_index) ?? return Val(sema_marker_rules_signature_error(marker, declared.signature, true))
-        actual: sema_marker_rules_literal_kind(argument) ?? next
-        wanted: (if binding.parameter_index == .Val(index) -> if index < declared.expected_types.len() -> sema_marker_rules_declared_kind(declared.expected_types[index]) else -> None else -> sema_marker_rules_declared_kind(declared.variadic_expected_type)) ?? next
+        actual: sema_marker_rules_literal_kind(argument) ?? skip
+        wanted: (if binding.parameter_index == .Val(index) -> if index < declared.expected_types.len() -> sema_marker_rules_declared_kind(declared.expected_types[index]) else -> None else -> sema_marker_rules_declared_kind(declared.variadic_expected_type)) ?? skip
         if actual != wanted {
             return Val(sema_marker_rules_signature_error(marker, declared.signature, true))
         }
@@ -2056,17 +2056,17 @@ sema_marker_rules_validate_repeatability: fn(registry: SemaScopeMembersMarkerReg
                         user_index: user_index_option
                         repeatable = registry.marker_rules[user_index].repeatable
                     }
-                    else -> { next }
+                    else -> { skip }
                 }
             }
         }
-        if repeatable -> next
+        if repeatable -> skip
         // Same declaration on the same target: the same site, owning item and
         // span. An application with no target span, such as a marked block,
         // has no identity to repeat on. Two generated items (such as a grammar
         // literal's `<Name>Rule` and `<Name>Token` enums, both `#Layout(U32)`)
         // share the literal's span but have distinct owners.
-        if application.target == None -> next
+        if application.target == None -> skip
         site: if application.site == .Val(value) -> sema_marker_rules_site_name(value) else -> ""
         declaration: sema_marker_rules_declaration_key(^keys, application.marker)
         site_id: sema_key_text(^keys, site)
@@ -2076,7 +2076,7 @@ sema_marker_rules_validate_repeatability: fn(registry: SemaScopeMembersMarkerReg
         key: sema_key_pair(^keys, declared_at, target)
         if firsts.get(key) == .Val(first) {
             diagnostics.push(sema_marker_rules_repeated_error(application.marker, seen_markers[first], application.site))
-            next
+            skip
         }
         firsts[key] = seen_markers.len()
         seen_markers.push(application.marker)
@@ -2086,7 +2086,7 @@ sema_marker_rules_validate_repeatability: fn(registry: SemaScopeMembersMarkerReg
 sema_marker_rules_validate_arguments: fn(registry: SemaScopeMembersMarkerRegistry, source_program: Program, markers: [Marker], check: ^SemaBodyCheck, values: [SemaComptimeItemValue], result: ^SemaMarkerRulesCheckResult) {
     ^seen: SemaKeyRows{}
     loop marker in markers {
-        if !sema_marker_rules_first_occurrence(^seen, marker) -> next
+        if !sema_marker_rules_first_occurrence(^seen, marker) -> skip
         builtin_index: sema_marker_rules_builtin_index(registry, marker)
         if builtin_index != None {
             rule: registry.applied_rules[builtin_index]
@@ -2484,10 +2484,10 @@ sema_inline_always_check_calls: fn(graph: SemaRegistrationGraph, modules: [SemaG
     ^found: false
     ^edges: [SemaInlineAlwaysEdge]{}
     loop (module_index, module_result) in modules {
-        segments_index: sema_registration_module_index(graph, module_result.module_identity) ?? next
+        segments_index: sema_registration_module_index(graph, module_result.module_identity) ?? skip
         start: diagnostics.len()
         loop fact in module_result.call_facts {
-            caller: name_column_get(marked_names, marked_rows, fact.caller_key) ?? next
+            caller: name_column_get(marked_names, marked_rows, fact.caller_key) ?? skip
             name: modules[marked_modules[caller]].functions[marked_functions[caller]].name
             if fact.detail == .Val(detail) {
                 if detail.intrinsic_api == .Val(api) {
@@ -2496,8 +2496,8 @@ sema_inline_always_check_calls: fn(graph: SemaRegistrationGraph, modules: [SemaG
                     }
                 }
             }
-            callee_id: fact.callee ?? next
-            callee: name_column_get(marked_names, marked_rows, symbol_table_key(graph.symbols, callee_id)) ?? next
+            callee_id: fact.callee ?? skip
+            callee: name_column_get(marked_names, marked_rows, symbol_table_key(graph.symbols, callee_id)) ?? skip
             // A direct call of itself is the local half's E0917.
             if callee != caller {
                 edges.push(SemaInlineAlwaysEdge{caller: caller, callee: callee, module: module_index, span: fact.span})
@@ -2519,7 +2519,7 @@ sema_inline_always_check_calls: fn(graph: SemaRegistrationGraph, modules: [SemaG
         edge: edges[index]
         caller: modules[marked_modules[edge.caller]].functions[marked_functions[edge.caller]].name
         callee: modules[marked_modules[edge.callee]].functions[marked_functions[edge.callee]].name
-        segments_index: sema_registration_module_index(graph, modules[edge.module].module_identity) ?? next
+        segments_index: sema_registration_module_index(graph, modules[edge.module].module_identity) ?? skip
         start: diagnostics.len()
         diagnostics.push(sema_error("E0917", edge.span, "`{caller}` calls `{callee}`, whose calls lead back to `{caller}`, so `#Inline(Always)` cannot expand them", sema_inline_always_why("each inlined copy would hold the next one, so expanding the cycle would never end."), "drop `#Inline(Always)` from one function of the cycle (use `#Inline` as a hint), or break the cycle."))
         sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[segments_index].source_segments)
@@ -2566,7 +2566,7 @@ sema_marker_rules_check_inline_always: fn(graph: SemaRegistrationGraph, modules:
                 sema_inline_always_check_function(function, imports, ^diagnostics, method: false)
                 if function.is_inline_always {
                     key: symbol_key_text(SymbolKind.Function, module_text(graph.module_table, graph.modules[source_module_index].module_identity), "", function.name)
-                    id: symbol_find(graph.symbols, key) ?? next
+                    id: symbol_find(graph.symbols, key) ?? skip
                     if address_taken.get(id.id) != None {
                         name: function.name
                         diagnostics.push(sema_error("E0918", function.inline_span ?? function.name_span, "`{name}` cannot be inlined: its address is taken", sema_inline_always_why("`{name}` is also used as a plain value somewhere (stored, returned, or passed as a callback), and a value needs a real function to point at."), "drop `#Inline(Always)`, or call `{name}` directly instead of through a value."))
@@ -2642,7 +2642,7 @@ sema_check_memoized_function: fn(func: Func, environment: SemaScopeEnvironment, 
                 diagnostics.push(sema_error("E0939", marker.span, "`#Memo` field reads `{func.params[parameter_index].name}`, which has no equality", "a kept field answer is reused while every field its formula reads is equal to its value at the first read, so each one must compare by value", "read only fields that compare by value, or drop `#Memo`"))
                 return
             }
-            next
+            skip
         }
         if ty == .List(_) || !sema_type_hashable(environment, program, ty) {
             diagnostics.push(sema_error("E0939", marker.span, "`#Memo` parameter `{func.params[parameter_index].name}` is not hashable", "memoization keys are the function's argument tuple, so every argument must pass the existing hashability rule", "use an Int, Bool, Char, String, or named hashable value as the argument"))

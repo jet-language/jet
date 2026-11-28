@@ -427,7 +427,7 @@ check_slot: fn(state: String) -> [FileLock] {
     ^held: [FileLock]{}
     loop held.len() == 0 {
         loop slot in 1..<slots + 1 {
-            lock: files.try_lock("{state}/slots/check-{slot}") ?? next
+            lock: files.try_lock("{state}/slots/check-{slot}") ?? skip
             held.push(lock)
             break
         }
@@ -646,10 +646,10 @@ locate_check: fn(map: Dyn, log: String) -> String {
     lines: log.split("\n").to_list()
     ^found: [Located]{}
     loop index in 0..<lines.len() {
-        error: head.match(lines[index]) ?? next
+        error: head.match(lines[index]) ?? skip
         stop: if index + 4 < lines.len() -> index + 4 else -> lines.len()
         loop following in index + 1..<stop {
-            at: arrow.match(lines[following]) ?? next
+            at: arrow.match(lines[following]) ?? skip
             path: at.group(1) ?? ""
             line: int_or(at.group(2) ?? "", 0)
             column: int_or(at.group(3) ?? "", 0)
@@ -671,13 +671,13 @@ locate_syntax: fn(map: Dyn, parsed: Dyn, known: [String:String]) -> String {
     diagnostics: field(field(field(parsed, "compiler"), "value"), "diagnostics")
     if diagnostics == .Array(rows) {
         loop row in rows {
-            if field(row, "severity") != .Text("error") -> next
-            start: dyn_int(field(field(row, "span"), "start")) ?? next
+            if field(row, "severity") != .Text("error") -> skip
+            start: dyn_int(field(field(row, "span"), "start")) ?? skip
             place: from_byte(segments, start) ?? Place{path: "(generated)", line: 0, column: 0}
             key: "{place.path}:{place.line}"
             if known.get(key) == .Val(card) {
                 hits.push("{key} {card}")
-                next
+                skip
             }
             code: if field(row, "code") == .Text(text) -> text.copy() else -> ""  // copy: the row is borrowed
             message: if field(row, "message") == .Text(text) -> text.copy() else -> ""  // copy: the row is borrowed
@@ -734,7 +734,7 @@ known_defects: fn(text: String) -> [String:String] {
     entry: regex.compile("^(\\S+:\\d+)\\s+(#\\d+)") ?? panic("defect pattern: {err}")
     ^known: [String:String]{}
     loop raw in text.split("\n") {
-        found: entry.match(raw.trim()) ?? next
+        found: entry.match(raw.trim()) ?? skip
         known[found.group(1) ?? ""] = found.group(2) ?? ""
     }
     known
@@ -743,7 +743,7 @@ known_defects: fn(text: String) -> [String:String] {
 // The source file and line of the unit's generated `line`.
 from_line: fn(spans: [FileSpan], line: Int, column: Int) -> Place? {
     loop span in spans {
-        if line < span.start || line > span.end -> next
+        if line < span.start || line > span.end -> skip
         return Val(Place{path: span.path.copy(), line: line - span.start + 1, column: column})  // copy: the spans stay whole
     }
     None
@@ -752,7 +752,7 @@ from_line: fn(spans: [FileSpan], line: Int, column: Int) -> Place? {
 // The source file, line and column of the unit's generated `byte`.
 from_byte: fn(segments: [Segment], byte: Int) -> Place? {
     loop segment in segments {
-        if byte < segment.start || byte >= segment.end || segment.line_starts.len() == 0 -> next
+        if byte < segment.start || byte >= segment.end || segment.line_starts.len() == 0 -> skip
         local: byte - segment.start
         ^line: 0
         loop line + 1 < segment.line_starts.len() && segment.line_starts[line + 1] <= local {
@@ -920,10 +920,10 @@ resolve_path: fn(base: String, path: String) -> String {
     whole: if path.starts_with("/") -> path else -> "{base}/{path}"
     ^parts: [String]{}
     loop part in whole.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." -> skip
         if part == ".." {
             if parts.len() > 0 -> ^_: parts.pop()
-            next
+            skip
         }
         parts.push(part.copy())  // copy: the path text is dropped
     }

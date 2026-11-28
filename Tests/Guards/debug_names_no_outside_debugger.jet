@@ -31,7 +31,7 @@ dn_spelling: fn(text: String) -[]> String? {
 dn_interop_case: fn(path: String, text: String) -[]> Bool {
     if !path.ends_with(".case") -> return false
     loop line in text.lines() {
-        if !line.starts_with("requires:") -> next
+        if !line.starts_with("requires:") -> skip
         loop tool in DN_INTEROP_TOOLS {
             if line.contains(tool) -> return true
         }
@@ -48,7 +48,7 @@ dn_lines: fn(path: String, out: ^[String]) -[FS]> {
     }
     if dn_files.is_dir(path) {
         loop child in (dn_files.list_dir(path) ?? panic("list {path}: {err}")) {
-            if child.name.starts_with(".") || DN_SKIPPED.contains(child.name) -> next
+            if child.name.starts_with(".") || DN_SKIPPED.contains(child.name) -> skip
             dn_lines(child.path, ^out)
         }
         return
@@ -61,7 +61,7 @@ dn_lines: fn(path: String, out: ^[String]) -[FS]> {
         return
     }
     loop (index, line) in text.lines() {
-        spelling: dn_spelling(line) ?? next
+        spelling: dn_spelling(line) ?? skip
         out.push("{path}:{index + 1}: {spelling}")
     }
 }
@@ -160,10 +160,10 @@ dn_command_tool: fn(command: String) -[]> String? {
     loop word in command.split(" ").to_list() {
         bare: word.trim()
         if bare == "" || DN_RUN_WRAPPERS.contains(bare) || bare.starts_with("-") || bare.contains("=") {
-            next
+            skip
         }
         first: Int{bare.bytes()[0]}
-        if first >= 48 && first <= 57 -> next
+        if first >= 48 && first <= 57 -> skip
         return dn_run_tool(bare.removeprefix("$"))
     }
     None
@@ -225,7 +225,7 @@ dn_literal_tool: fn(line: String) -[]> String? {
         if quote != 34 && quote != 39 && quote != 96 {
             if quote != 32 -> before = quote
             at += 1
-            next
+            skip
         }
         start: at + 1
         at = start
@@ -325,7 +325,7 @@ dn_text_runs: fn(path: String, text: String, out: ^[String]) -[]> {
     loop (index, line) in text.lines() {
         if kind == "markdown" && line.trim().starts_with("```") {
             fenced = !fenced
-            next
+            skip
         }
         if dn_line_tool(kind, line, fenced) == .Val(tool) -> out.push("{path}:{index + 1}: {tool}")
     }
@@ -341,7 +341,7 @@ dn_runs_under: fn(base: String, rel: String, tests_only: Bool, out: ^[String]) -
     }
     if dn_files.is_dir(path) {
         loop child in (dn_files.list_dir(path) ?? panic("list {path}: {err}")) {
-            if child.name.starts_with(".") || DN_SKIPPED.contains(child.name) -> next
+            if child.name.starts_with(".") || DN_SKIPPED.contains(child.name) -> skip
             dn_runs_under(base, "{rel}/{child.name}", tests_only, ^out)
         }
         return
@@ -359,7 +359,7 @@ dn_runs: fn(base: String) -[FS]> [String] {
     ^found: [String]{}
     loop root in DN_RUN_ROOTS {
         path: if base == "" -> root.copy() else -> "{base}/{root}"
-        if !dn_files.exists(path) -> next
+        if !dn_files.exists(path) -> skip
         dn_runs_under(base, root, DN_RUN_TESTS_ONLY.contains(root), ^found)
     }
     found
