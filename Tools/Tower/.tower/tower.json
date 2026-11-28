@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115562,
+    "rev": 115563,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -64578,7 +64578,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:05.024Z",
-      "updated": "2026-11-28T11:34:04.114Z",
+      "updated": "2026-11-28T17:16:12.023Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 4
     },
@@ -123592,113 +123592,134 @@
       "id": "D-DOT-STATIC1",
       "cardId": "c000ls9h",
       "group": "syntax",
-      "title": "A leading-dot call infers its type for any static method that returns the expected type",
-      "situation": "A leading dot can omit a type already fixed by a call's argument slot. Jet gives this convenience to enum cases and `.new`, but rejects other static method names in that position. We recommend extending it to static methods returning the expected type, without guessing among several types. This removes the special method name while retaining ordinary callable shorthand in callable argument slots.",
-      "gist": "Should `.name(…)` infer its type from context for any static method returning that type, not only for `new`?",
-      "lesson": "Today `.new(…)` alone may leave out its type when the expected type is known, as in `draw(.new(1, 2))`. That rule is keyed on one method name. Extending it to any static method that returns the expected type makes it general, as Swift does. Deleting it means writing the type every time.",
-      "explainer": "",
-      "story": "Eli calls `draw(.new(1, 2))` and it works, then writes `draw(.origin())` and it fails. He cannot see why one static method differs from another.",
-      "inWild": "// documented Swift example:\nvar x = MyEnumeration.someValue\nx = .anotherValue",
-      "detail": "Compiler/JetSema/Source/Sema/Expressions.jet, sema_expr_is_inferred_constructor:8501-8506, exempts only new from bare-member-as-value rejection. sema_expr_check_bare_member_chain:8563-8588 first interprets a member chain as unary callable shorthand when a function type is expected. A must preserve that priority; it must not silently turn `.name()` into a static call in a callable slot.\n\nBaseline probes used a Point with explicit Never! constructors to isolate receiver inference. The first unannotated constructor probe was stopped by the older baseline's failure-mark rule, not receiver lookup. A separate `.origin()` probe failed Jet.MemberShorthandAsValue. These observations concern the older a0.0.46-dev executable only; the cited dev branch establishes the current name-keyed check.\n\nA requires one fully known nominal expected type before lookup. No context means write the type. Optional expectations may unwrap one known payload type; unrelated unions cannot trigger a search. A method must be static, visible, and return the expected type; wrong result types and instance methods are errors. Generic methods infer only their own arguments after the receiver is fixed. Enum case lookup remains unchanged, and collisions must be diagnosed rather than guessed. Fixes for B need checked receiver facts, never textual name guesses.",
+      "title": "A leading-dot call takes its type from the slot for any static method, so no method name is special",
+      "situation": "In a slot whose type is known, `draw(.new(1, 2))` leaves out `Point`, but `draw(.origin())` is refused because the compiler grants this only to the name `new`. Planned work asks that `new` carry no compiler meaning, and a ratified, unbuilt ruling lets a static `new` return any type. We recommend one rule for every static method: in a value slot with one known owner, `.name(…)` calls that owner's static method, checked like any call. Other leading-dot meanings keep their slots.",
+      "gist": "Should `.name(…)` take its type from the slot for any static method, not only for `new`?",
+      "lesson": "Today `draw(.new(1, 2))` works but `draw(.origin())` is refused: the compiler grants the leading-dot call to the name `new` alone. Planned work removes compiler rules keyed on that name. A gives the shorthand to every static method, checked against the slot like any call. Other leading-dot meanings keep their slots.",
+      "explainer": "A leading dot drops a type the slot already names: `paint(.Green)` means `Color.Green`. Where a function is expected, `.name` instead means a method on the function's argument. Where a field selector is expected, it names a field.",
+      "story": "Eli calls `draw(.new(1, 2))` and it works. Then he writes `draw(.origin())`, and it is refused. He cannot see why one static method differs from another.",
+      "inWild": "Swift lets `.origin()` call a static method when context fixes the type, and looks through optionals.\nDart's dot shorthands cover `.new`, named constructors and static members by context type.\nRust has no leading-dot call and writes `Point::origin()`; C# infers only constructors with `new(…)`.",
+      "detail": "Today. On jet a0.0.46-dev (sha256 68ae0126b192), a `Point` has static `new` and `origin`, and `draw: fn(p: Point) Never!` takes one. `draw(.new(1, 2))` prints `1,2` (probe ds1). `draw(.origin())` stops with Jet.MemberShorthandAsValue (ds2). A returned `.new(7, 8)`, a list literal `[Point]{.new(1, 1)}` and an enum case `paint(.Green)` all run (ds4). A `Point?` parameter refuses `.new(9, 9)` with Jet.UninferableNewReceiver (ds5).\n\nWhere the name is tested. `sema_expr_is_inferred_constructor` checks `method == \"new\"` (Compiler/JetSema/Source/Sema/Expressions/BareMembers.jet:35-41). `sema_expr_check_bare_member_chain` (:98-124) then decides in order. A bindingless loop's item comes first (:102-104), then function-slot shorthand (:108-114), then the `.new` exemption (:119). Anything else reports E-SUBJECT-CALL, shown as Jet.MemberShorthandAsValue.\n\nThe lookup is already general. Receiver lookup never tests the name: it substitutes the owner from `sema_expr_inferred_new_owner` (Compiler/JetSema/Source/Sema/Expressions/MethodCalls.jet:34-53). Docs/Spec/spec.md:1086-1087 permits `.new(…)` when a binding, return, field or argument fixes one receiver.\n\nOwners today. `sema_expr_inferred_new_owner` (MethodRoutes.jet:279-293) takes named types, generic applications, lists, maps and `Shared`. It also takes the scalars `Int`, `Float`, `Bool`, `String`, `Char`, sized integers and `F32`, and a tagged type whose inner type is named or generic. It gives none for optionals, `Result`, functions, trait objects, tuples, fixed lists, ranges, unions and quantities.\n\nPlanned work. Card c000ls9h criterion 3 asks to \"verify .new carries zero compiler magic\". Audit section 2.4 lists five name-keyed `new` items; item 2 is this shorthand, offered as two ballots: make it uniform or delete it (Docs/Audits/2026-11-27-tier1-policy-roles-ast-review.md:354-382). The audit's proof of done is no `\"new\"` string literal in Compiler/JetSema/Source (:380-382).\n\nThe result check, ratified but not built. D-NEW-RETURN1=A retires E0181, so a static `new` may return any type, and each use of inferred `.new` must check its own result. It names this ballot for that. Today E0181 still stands (Compiler/JetSema/Source/Sema/Registration/Checked.jet:2633-2664): a review probe of `Gate.new() -> Int` stops with Jet.ConstructorReturnsOtherType.\n\nA's reach. A removes this shorthand's name test, one of the five items. The audit's other name-keyed `new` checks, E0181 and the call-as-constructor rewrite among them, are separate work. A alone does not make the zero-magic proof pass.\n\nA, proposed: the rule. In a value slot whose expected type has one owner in today's list, a lower-case `.name(…)` looks up a static method `name` on that owner. So `Int`, `String` and the other scalars stay eligible, as tagged types do through their inner type. The call's value is then checked against the slot like any call, so `.new` and `.origin` follow one law. No method name is tested.\n\nA, what it never does. It never searches several types and never looks into unions, `Result`, functions or the other excluded shapes. When no owner is known, the error says so and suggests `Type.name(…)`. An instance method named there is refused with the same suggestion. A wrong result is the ordinary type mismatch, naming the method's result type. Generic methods infer only their own arguments, after the receiver is fixed. An upper-case `.Case` keeps its enum meaning.\n\nA, optional slots. Where `T?` is expected, A looks the name up on `T`, as Swift does. The method may return `T`, which becomes present, or `T?`. Today that slot refuses `.new(9, 9)` (ds5); under A, `maybe(.new(9, 9))` and `maybe(.origin())` both work. This is the only unwrapping A adds.\n\nSlot priority stays. Function slots keep their shorthand. In ds3, `apply(.new(5, 6))` with `apply: fn(f: fn(Point) -> Point Never!)` reports Jet.UnknownMethod, because `.new` is read as a method on the argument. Field-selector and key-path slots keep their fields, where calls report E0302 (Docs/Spec/spec.md:4554-4583). In a bindingless loop, bare members read the item first (BareMembers.jet:102-104). Naming the loop's binding restores the static call.\n\nA's costs. More calls hide their type, as `draw(.origin())` does. The callee's declared parameter type still names it, the shorthand fires only when the slot has one owner, and `Point.origin()` stays valid. A lower-case leading dot already means different things in four kinds of slot. A widens the value meaning from one name to every static method, and each refusal names the slot it saw.\n\nB, proposed. Delete inferred `.new(…)`. `jet fix` writes the receiver the compiler resolved, with its generic arguments, as in `Point.new(1, 2)`. The edit preserves behavior: the written receiver selects the same static method the inferred one did. B keeps enum-case shorthand.\n\nB's gains. Every static call names its receiver where it is written, so a reader never consults the slot. The owner inference, the optional unwrapping A adds and the static-call place in the slot order all go. The leading dot then means an enum case, a field selector, the loop item or function shorthand, never a static call.\n\nC, proposed. Keep the `.new`-only rule, with each use checking its result as D-NEW-RETURN1=A requires. C keeps a `\"new\"` literal in Sema, so it explicitly amends card c000ls9h criterion 3 to exempt this shorthand. That amendment travels with ratification. C# 9's target-typed `new(…)` is its precedent: constructors only.\n\nSources. Swift implicit member expressions: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/expressions/#Implicit-Member-Expression and SE-0287 member chains: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0287-implicit-member-chains.md. Dart dot shorthands: https://dart.dev/language/dot-shorthands. Rust associated functions: https://doc.rust-lang.org/book/ch05-03-method-syntax.html and `Default`: https://doc.rust-lang.org/std/default/trait.Default.html. C# target-typed new: https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/new-operator.",
       "options": [
         {
           "key": "A",
-          "name": "Any static method",
-          "detail": "When the expected type is known, `.name(…)` looks up a static method `name` on that type, and accepts it if it returns that type.",
-          "code": "draw(.new(1, 2))\ndraw(.origin())"
+          "name": "Any static method returning the slot's type",
+          "detail": "In a value slot with one known owner, scalars included, `.name(…)` calls that owner's static method, and its value is checked against the slot like any call. Optional slots look on the wrapped type.",
+          "technical": "Delete the name test in bare-member checking; keep today's owner list and slot order. Optional slots unwrap one level.",
+          "code": "// proposed\ndraw(.new(1, 2))\ndraw(.origin())\nmaybe(.origin())   // Point? slot"
         },
         {
           "key": "B",
-          "name": "Delete the shorthand",
-          "detail": "Remove inferred `.new(…)`. A migration may insert a type only when the receiver has been uniquely resolved and the edit preserves lookup; otherwise report manual guidance.",
-          "code": "draw(Point.new(1, 2))\ndraw(Point.origin())"
+          "name": "Write the type on every static call",
+          "detail": "Delete inferred `.new(…)`. Every static call names its receiver where written, so owner inference and its slot-order place go. `jet fix` writes the resolved receiver. Enum cases keep their shorthand.",
+          "technical": "Remove the `.new` exemption; the shorthand error suggests `Type.name(…)`. The fix uses the resolved owner, never a text guess.",
+          "code": "// proposed; jet fix inserts Point\ndraw(Point.new(1, 2))\ndraw(Point.origin())"
         },
         {
           "key": "C",
-          "name": "Keep new-only",
-          "detail": "Keep today's rule.",
-          "code": "draw(.new(1, 2))"
+          "name": "Keep the shorthand for new only",
+          "detail": "Keep today's rule, with each use checking its result. This keeps one name-keyed rule and amends the planned work's zero-magic criterion.",
+          "technical": "Keep the `\"new\"` test in bare-member checking and amend card criterion 3 to exempt it.",
+          "code": "draw(.new(1, 2))\ndraw(.origin())   // still refused"
         }
       ],
       "comparisons": [
         {
           "lang": "Swift",
-          "note": "Swift's reference defines implicit member expressions for enum cases or type methods when inference determines the implied type. It does not promise every static call resolves without context. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/expressions/#Implicit-Member-Expression",
-          "code": "// documented Swift example:\nvar x = MyEnumeration.someValue\nx = .anotherValue"
+          "note": "Implicit member expressions reach static members, including methods, when context fixes the type. In an optional context they also reach the wrapped type's members. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/expressions/#Implicit-Member-Expression",
+          "code": "struct Point { static func origin() -> Point { Point() } }\nfunc draw(_ p: Point) {}\ndraw(.origin())"
+        },
+        {
+          "lang": "Dart",
+          "note": "Dot shorthands (Dart 3.10) cover enum values, `.new`, named constructors and static members, chosen by the context type. https://dart.dev/language/dot-shorthands",
+          "code": "Point p = .new(1, 2);\nPoint q = .origin();"
+        },
+        {
+          "lang": "Rust",
+          "note": "Rust has no leading-dot call: a static call names its type. Trait calls such as `Default::default()` do take `Self` from context. https://doc.rust-lang.org/book/ch05-03-method-syntax.html",
+          "code": "draw(Point::origin());"
+        },
+        {
+          "lang": "C#",
+          "note": "C# 9 target-typed `new(…)` infers the type only for constructors. https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/new-operator",
+          "code": "Point p = new(1, 2);"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Leading-dot enum cases already take their type from context. Applying the same rule to static methods that return the type removes the name-keyed case and gives one rule to learn.",
+        "why": "Enum cases and `.new` already take their type from the slot, and the lookup never tests the name. A makes that one rule for every static method, with nothing searched.",
         "gains": [
-          "One leading-dot rule.",
-          "No special method name."
+          "No method name is special in this shorthand.",
+          "`.origin()` works wherever `.new(…)` does, including optional slots."
         ],
         "losses": [
           {
-            "loss": "Calls hide their type in more places.",
-            "mitigation": "Hover shows the resolved type, and the rule only fires when the method returns the expected type."
+            "loss": "More calls hide their type name.",
+            "mitigation": "It fires only when the slot names one type; `Point.origin()` stays valid."
+          },
+          {
+            "loss": "A lower-case leading dot gains wider use in value slots.",
+            "mitigation": "Function, field and loop slots keep priority; each refusal names the slot it saw."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B lengthens every construction call to remove one special case."
+            "reason": "B makes every receiver local and drops owner inference, but at every call site, while enum cases keep their shorthand. A keeps one rule for both."
           },
           {
             "key": "C",
-            "reason": "C keeps the name-keyed rule the card asks to remove."
+            "reason": "C keeps the name-keyed rule the planned work removes, amends its criterion, and still refuses `.origin()`."
           }
         ],
-        "tradeoff": "A wider shorthand buys one leading-dot rule."
+        "tradeoff": "A wider shorthand buys one rule with no special method name."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: BallotReview3. Verified new-name lookup and callable priority in dev source, executed new/origin probes, and checked Swift's primary reference. A remains recommended only with one known expected receiver and checked ambiguity handling."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotReview2. I agree with A's receiver-first, name-independent rule after the domain, status and comparison repairs. This is ready to post as proposed work, with the other zero-magic changes still separately required."
       },
       "checkInstructions": null,
       "surface": {
-        "gist": "Should `.name(…)` infer its type from context for any static method returning that type, not only for `new`?",
-        "lesson": "Today `.new(…)` alone may leave out its type when the expected type is known, as in `draw(.new(1, 2))`. That rule is keyed on one method name. Extending it to any static method that returns the expected type makes it general, as Swift does. Deleting it means writing the type every time.",
+        "gist": "Should `.name(…)` take its type from the slot for any static method, not only for `new`?",
+        "lesson": "Today `draw(.new(1, 2))` works but `draw(.origin())` is refused: the compiler grants the leading-dot call to the name `new` alone. Planned work removes rules keyed on that name. A gives the shorthand to every static method, checked against the slot like any call.",
         "trio": {
           "current": {
-            "note": "Today only `new` gets the expected-type receiver.",
-            "code": "draw(.new(1, 2))    // receiver inferred\ndraw(.origin())     // only new is inferred"
+            "note": "Today only `new` takes its type from the slot.",
+            "code": "draw(.new(1, 2))   // prints 1,2\ndraw(.origin())    // refused"
           },
           "wild": {
             "lang": "Swift",
-            "note": "Swift documents implicit member expressions when context determines the type, including type methods; this is not unrestricted overload search.",
-            "code": "// documented Swift example:\nvar x = MyEnumeration.someValue\nx = .anotherValue"
+            "note": "A static method takes its type from context.",
+            "code": "draw(.origin())"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Any static method",
-            "gist": "A leading-dot call resolves on the expected type when that static method returns it.",
+            "name": "Any static method returning the slot's type",
+            "gist": "In a value slot with one known owner, `.name(…)` calls that owner's static method.",
             "gains": [
-              "One rule for enum cases and static methods.",
-              "No method name is special."
+              "One rule; no special method name."
             ],
             "losses": [
-              "A reader must know the expected type to find the method."
+              "More calls hide their type name."
             ],
             "proposed": {
-              "code": "draw(.new(1, 2))\ndraw(.origin())"
+              "code": "draw(.origin())\nmaybe(.origin())   // Point? slot"
             }
           },
           {
             "key": "B",
-            "name": "Delete the shorthand",
-            "gist": "Every static call writes its type, including `new`.",
+            "name": "Write the type on every static call",
+            "gist": "Delete the `.new` shorthand; `jet fix` writes the resolved type.",
             "gains": [
-              "Every call names its type."
+              "Every receiver is written locally; no owner inference."
             ],
             "losses": [
-              "Longer calls wherever `.new` was used."
+              "Longer calls; enum cases still use the shorthand."
             ],
             "proposed": {
               "code": "draw(Point.new(1, 2))\ndraw(Point.origin())"
@@ -123706,50 +123727,53 @@
           },
           {
             "key": "C",
-            "name": "Keep new-only",
-            "gist": "Only `.new(…)` infers its type, as today.",
+            "name": "Keep the shorthand for new only",
+            "gist": "Keep today's rule and amend the zero-magic criterion to exempt it.",
             "gains": [
-              "No change."
+              "No wider shorthand."
             ],
             "losses": [
-              "One method name stays special."
+              "One method name stays special; `.origin()` is refused."
             ],
             "proposed": {
-              "code": "draw(.new(1, 2))"
+              "code": "draw(.new(1, 2))\ndraw(.origin())   // still refused"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "Leading-dot enum cases already take their type from context. Applying the same rule to static methods that return the type removes the name-keyed case and gives one rule to learn.",
+          "why": "Enum cases and `.new` already take their type from the slot. A makes that one rule for every static method, with nothing searched.",
           "gains": [
-            "One leading-dot rule.",
             "No special method name."
           ],
           "losses": [
             {
-              "loss": "Calls hide their type in more places.",
-              "mitigation": "Hover shows the resolved type, and the rule only fires when the method returns the expected type."
+              "loss": "More calls hide their type name.",
+              "mitigation": "Only when the slot has one owner; writing the type stays valid."
+            },
+            {
+              "loss": "Leading dots gain wider use.",
+              "mitigation": "Function, field and loop slots keep priority."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B lengthens every construction call to remove one special case."
+              "reason": "B makes receivers local, but at every call, while enum cases keep the shorthand."
             },
             {
               "key": "C",
-              "reason": "C keeps the name-keyed rule the card asks to remove."
+              "reason": "C keeps the name rule and amends the criterion."
             }
           ],
-          "tradeoff": "A wider shorthand buys one leading-dot rule."
+          "tradeoff": "A wider shorthand buys one rule.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Tier 1 policy, roles and AST pre-build review",
           "path": "Docs/Audits/2026-11-27-tier1-policy-roles-ast-review.md",
-          "note": "Section 2.4 item 2."
+          "note": "Section 2.4, item 2 and the zero-magic proof."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -134231,6 +134255,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T17:16:12.023Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-DOT-STATIC1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T17:08:28.350Z",
       "by": "Orchestrator",
