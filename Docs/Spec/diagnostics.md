@@ -117,13 +117,14 @@ list every tidy error of the checked package and fail. Like a warning, a tidy
 error is reported only once the errors are fixed: a check or build with errors
 lists only its errors. `jet check --deny-warnings` and `jet build
 --deny-warnings` also fail, with the summary "N warnings denied by
-`--deny-warnings`", when the check has no errors but shows a warning, and
-every `jet build --release` fails the same way ("denied by `--release`"), so
-CI and release gates refuse every warning while local runs keep them
-advisory. An unused import (L0103) and an unused private function (L0104)
+`--deny-warnings`", when the check has no errors but shows a warning, so CI
+gates refuse every warning by passing the flag while every other run,
+`jet build --release` included, keeps them advisory. Warnings and errors stay
+separate: no profile turns a warning into a failure on its own. An unused
+import (L0103) and an unused private function (L0104)
 are warnings, not tidy errors: `jet check` reports them and succeeds, `jet
 build` succeeds, `jet run`, `jet dev` and `jet test` show them only under
-`--verbose`, `--deny-warnings` and `--release` refuse them, and `jet fix`
+`--verbose`, `--deny-warnings` refuses them, and `jet fix`
 prunes them: it deletes the unused import row (`use` included when the row
 stands alone; a member of a `.[…]` list naming several members is renamed
 `_name` when aliased and otherwise left to the author) and a removable unused

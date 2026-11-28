@@ -4797,7 +4797,7 @@ and integrity failures remain **E1204**. Lints warn by default, while
 (an unused local, an unreachable arm) never stops `jet run`, `jet dev` or
 `jet test`, and fails `jet check` and `jet build`. An unused import (L0103)
 and an unused private function (L0104) are warnings that `jet fix` prunes and
-that `--deny-warnings` and `jet build --release` refuse. Host policy
+that `--deny-warnings` refuses; a `--release` build keeps them advisory. Host policy
 can narrow but not widen that rule
 (I1, I8, D-BOUND-PROV1, D-LINTPOLICY1=A, D-NO-WARNINGS1=A, D-JPK-POLICYSURFACE1).
 
