@@ -666,8 +666,29 @@ parser_colon_declarations_local: fn(tokens: ^[Token], tables: TokenTables) -> Pa
     ^head_end: -1
     // The open delimiter index of the group closed last.
     ^closed: -1
+    // I47: the openers never closed before the end of the chunk, read once
+    // and only when a declaration head turns up inside an open delimiter.
+    ^never_closed: [Int]?{None}
     count: tokens.len()
     loop index < count {
+        // A `name: fn` / `struct` / `enum` / `trait` / `module` head inside
+        // delimiters that are all never closed is the next file-scope
+        // declaration: the unclosed ones end before it, so it and every
+        // declaration after it read as they would in a well-formed file.
+        if tokens[index].kind == TOKEN_IDENT && saved.len() > 0 && parser_colon_unclosed_head_at(tokens, index) {
+            if never_closed == None -> never_closed = Val(parser_colon_never_closed(tokens))
+            if parser_colon_all_never_closed(saved, never_closed ?? [Int]{}) {
+                loop saved.len() > 0 -> ^_: saved.pop()
+                frame = PARSER_COLON_FRAME_MODULE
+                marker_body = false
+                head_kind = -1
+                head_marker = PARSER_COLON_MARKER_NONE
+                opened = false
+                angles = 0
+                at_start = true
+                closed = -1
+            }
+        }
         current: tokens[index].kind
         if parser_colon_is_trivia(current) {
             index += 1
@@ -810,6 +831,52 @@ parser_colon_declarations_local: fn(tokens: ^[Token], tables: TokenTables) -> Pa
         index += 1
     }
     ParserColonLocal{candidates: candidates.move(), declared_modules: declared_modules.move(), declared_others: declared_others.move(), clean: saved.len() == 0 && frame == PARSER_COLON_FRAME_MODULE}
+}
+
+// `name: kw` with `kw` a declaration keyword, at `index`.
+parser_colon_unclosed_head_at: fn(tokens: [Token], index: Int) -> Bool Never! {
+    colon: parser_colon_code_at(tokens, index + 1)
+    if colon >= tokens.len() || tokens[colon].kind != TOKEN_COLON -> return false
+    keyword: parser_colon_code_at(tokens, colon + 1)
+    keyword < tokens.len() && parser_colon_head_keyword(tokens[keyword].kind)
+}
+
+// The indexes of the `(`, `[` and `{` no closer of their own kind matches.
+parser_colon_never_closed: fn(tokens: [Token]) -> [Int] Never! {
+    ^parens: [Int]{}
+    ^brackets: [Int]{}
+    ^braces: [Int]{}
+    loop index in 0..<tokens.len() {
+        kind: tokens[index].kind
+        if {
+            kind == TOKEN_LPAREN -> parens.push(index)
+            kind == TOKEN_LBRACKET -> brackets.push(index)
+            kind == TOKEN_LBRACE -> braces.push(index)
+            kind == TOKEN_RPAREN -> { ^_: parens.pop() }
+            kind == TOKEN_RBRACKET -> { ^_: brackets.pop() }
+            kind == TOKEN_RBRACE -> { ^_: braces.pop() }
+            else -> {}
+        }
+    }
+    ^all: [Int]{}
+    loop index in parens -> all.push(index)
+    loop index in brackets -> all.push(index)
+    loop index in braces -> all.push(index)
+    all
+}
+
+parser_colon_all_never_closed: fn(saved: [ParserColonSaved], never_closed: [Int]) -> Bool Never! {
+    loop frame in saved {
+        ^found: false
+        loop open in never_closed {
+            if open == frame.open {
+                found = true
+                break
+            }
+        }
+        if !found -> return false
+    }
+    true
 }
 
 // `tables` spells the tokens' names.

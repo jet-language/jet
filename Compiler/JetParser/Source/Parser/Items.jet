@@ -948,7 +948,10 @@ parser_parse_type_params: fn(state: ^JetParserState) -> [TypeParam] {
 // label-only zone; each appears at most once, `/` before `*`, and neither
 // may mark an empty zone (E0763).
 parser_parse_param_list: fn(state: ^JetParserState) -> [Param] {
-    parser_expect(^state, TOKEN_LPAREN, "`(` before function parameters")
+    open: parser_expect(^state, TOKEN_LPAREN, "`(` before function parameters")
+    // I47: a list cut off by its header's `->` or body `{` reports its
+    // unclosed `(` and keeps the declaration, so its uses never cascade.
+    ^unclosed: false
     ^params: [Param]{}
     ^zone: ParamZone.Either
     ^slash: Span?{None}
@@ -995,6 +998,12 @@ parser_parse_param_list: fn(state: ^JetParserState) -> [Param] {
             if parser_current_kind(^state) == TOKEN_RPAREN -> break
             if parser_current_kind(^state) != TOKEN_COMMA {
                 current: parser_current(^state)
+                if (current.kind == TOKEN_UNIFIED_ARROW || current.kind == TOKEN_LBRACE) && !parser_aborting(^state) {
+                    cutoff: "`{parser_text(state, current)}`"
+                    parser_report_unclosed(^state, open, cutoff, "parameter list")
+                    unclosed = true
+                    break
+                }
                 found: parser_describe_token(state, current)
                 parser_add_error_here(^state, "expected `,` between parameters, found {found}", "the structure here isn't what the compiler expected", "use `,` between parameters")
                 break
@@ -1003,7 +1012,7 @@ parser_parse_param_list: fn(state: ^JetParserState) -> [Param] {
             if parser_current_kind(^state) == TOKEN_RPAREN -> break
         }
     }
-    parser_expect(^state, TOKEN_RPAREN, "`)` after function parameters")
+    if !unclosed -> parser_expect(^state, TOKEN_RPAREN, "`)` after function parameters")
     if star == Val(star_span) {
         ^label_only: false
         loop param in params {
@@ -1129,8 +1138,10 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
         declared_footprint = Val(fields)
     }
     ^public_label: CallLabel?{None}
+    ^label_token: Token?{None}
     if name.kind == TOKEN_IDENT && parser_current_kind(^state) == TOKEN_IDENT {
         public_label = Val(CallLabel{name: parser_value(state, name), span: name.span})
+        label_token = Val(name)
         name = parser_bump(^state)
     }
     ^ty: Type.Named{name: ""}
@@ -1141,7 +1152,17 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
         name.kind == TOKEN_SELF && parser_current_kind(^state) != TOKEN_COLON -> {}
         // Sema supplies the receiver type from its owning declaration.
         else -> {
-            if parser_current_kind(^state) == TOKEN_COLON -> parser_bump(^state) else {
+            if parser_current_kind(^state) == TOKEN_COLON -> parser_bump(^state) else if label_token == .Val(label) && name.kind == TOKEN_IDENT {
+                // I47: `h Int` is the parameter `h` missing its `:` before the
+                // type `Int`; reading it so keeps the header whole, and the
+                // one report stands in for every use's cascade.
+                type_text: parser_text(state, name)
+                label_text: parser_text(state, label)
+                parser_add_error_code(^state, "E0003", name.span, "expected `:` between the parameter `{label_text}` and its type `{type_text}`", "every parameter except `self` needs `:` between its name and its type", "write `{label_text}: {type_text}`")
+                state.position -= 1
+                name = label
+                public_label = None
+            } else {
                 param_name: parser_text(state, name)
                 ^why: "every parameter except `self` needs a type after its name"
                 ^fix: "write `{param_name}: Type`"
@@ -2457,7 +2478,17 @@ parser_parse_struct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) 
                 field_pub: member_modifiers.is_pub
                 field_package_pub: member_modifiers.is_package_pub
                 field_name: parser_field_name(^state, "in a struct field")
-                parser_expect(^state, TOKEN_COLON, "`:` after a struct field name")
+                if parser_current_kind(^state) == TOKEN_IDENT {
+                    // I47: `x Int` is the field `x` missing its `:`; reading
+                    // the type keeps the struct whole, so its uses never
+                    // cascade into an unknown type.
+                    type_token: parser_current(^state)
+                    type_text: parser_text(state, type_token)
+                    field_text: parser_text(state, field_name)
+                    parser_add_error_code(^state, "E0003", type_token.span, "expected `:` between the struct field `{field_text}` and its type `{type_text}`", "a struct field is written `name: Type`", "write `{field_text}: {type_text}`")
+                } else {
+                    parser_expect(^state, TOKEN_COLON, "`:` after a struct field name")
+                }
                 field_type: parser_parse_type(^state, 0)
                 ^computed: Expr?{None}
                 ^default: Expr?{None}

@@ -69,6 +69,7 @@ use {
         TOKEN_KW_IF,
         TOKEN_KW_IN,
         TOKEN_KW_LOOP,
+        TOKEN_KW_MODULE,
         TOKEN_KW_MOVE,
         TOKEN_KW_MUTATE,
         TOKEN_LBRACE,
@@ -344,10 +345,19 @@ parser_parse_body_block: fn(state: ^JetParserState, value_tail: Bool) -> ParsedB
 }
 
 parser_parse_body_lines: fn(state: ^JetParserState, value_tail: Bool) -> ParsedBlock {
+    open_index: state.position
     open: parser_expect(^state, TOKEN_LBRACE, "`{{` to begin the block")
     ^statements: [Stmt]{}
     parser_skip_semicolons(^state)
+    // I47: a block never closed before the end of the file ends at the next
+    // top-level declaration, so that declaration and its own errors still
+    // parse and report instead of being swallowed into this body.
+    ^cut_short: false
     loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
+        if parser_rotated_declaration_head(^state) && parser_brace_never_closed(state, open_index) {
+            cut_short = true
+            break
+        }
         // An abort still pending here was raised by an enclosing construct;
         // its recovery rescans from the error, so reading on is wasted work.
         if parser_aborting(^state) {
@@ -376,12 +386,15 @@ parser_parse_body_lines: fn(state: ^JetParserState, value_tail: Bool) -> ParsedB
             parser_bump(^state)
         }
     }
-    if parser_current_kind(^state) == TOKEN_EOF {
+    if cut_short || parser_current_kind(^state) == TOKEN_EOF {
         // E0083: a block cut off by the end of the file names its opener,
         // or the inner `{` its indentation shows a `}` closed early.
+        resume: state.position
+        if cut_short -> state.position = state.tokens.len() - 1
         if !parser_report_unclosed_by_indent(^state, open) {
             parser_report_unclosed(^state, open, "the end of the file", "block")
         }
+        state.position = resume
         end: parser_current(^state).span.start
         state.block_spans.push(Span{start: open.span.end, end: end})
         return ParsedBlock{span: Span{start: open.span.start, end: end}, statements: statements, tail: None}
@@ -390,6 +403,34 @@ parser_parse_body_lines: fn(state: ^JetParserState, value_tail: Bool) -> ParsedB
     inner: Span{start: open.span.end, end: close.span.start}
     state.block_spans.push(inner)
     ParsedBlock{span: parser_cover(open.span, close.span), statements: statements, tail: None}
+}
+
+// A file-scope declaration head the colon pre-pass rotated at this line
+// (`name: fn` read as `fn name`, its keyword zero-width at the name): inside
+// a never-closed block, the pre-pass ended the block before it
+// (parser_colon_declarations_local), so the block ends there too.
+parser_rotated_declaration_head: fn(state: ^JetParserState) -> Bool Never! {
+    token: parser_current(^state)
+    if !parser_size_declaring(token.kind) && token.kind != TOKEN_KW_MODULE -> return false
+    if token.span.start != token.span.end || parser_kind_at(^state, 1) != TOKEN_IDENT -> return false
+    parser_lookahead(^state, 1).span.start == token.span.start
+}
+
+// Whether the `{` at token index `open_index` has no matching `}` before the
+// end of the file. Read only at a column-0 declaration head, so a well-formed
+// file never pays for the scan.
+parser_brace_never_closed: fn(state: JetParserState, open_index: Int) -> Bool Never! {
+    if open_index >= state.tokens.len() || state.tokens[open_index].kind != TOKEN_LBRACE -> return false
+    ^depth: 0
+    loop index in open_index..<state.tokens.len() {
+        kind: state.tokens[index].kind
+        if kind == TOKEN_LBRACE -> depth += 1
+        if kind == TOKEN_RBRACE {
+            depth -= 1
+            if depth == 0 -> return false
+        }
+    }
+    true
 }
 
 // The final line of a value body: a collecting loop that ends the block is
