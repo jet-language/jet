@@ -168,7 +168,7 @@ impl Path {
     write_atomic: fn(self, bytes: [U8]) -[FS.Write]> IOError! { write_atomic(self, bytes)? }
 }
 
-path_component_encode: fn(component: String) -> String Never! {
+priv path_component_encode: fn(component: String) -> String Never! {
     hex: "0123456789ABCDEF".bytes()
     dots: component == "." || component == ".."
     ^out: [U8]{}
@@ -203,7 +203,7 @@ DirectoryEntry: struct {
 
 /// The shown form of a name that is not valid UTF-8: ASCII bytes stay, every
 /// other byte becomes U+FFFD.
-replacement_name: fn(raw: [U8]) -> String Never! {
+priv replacement_name: fn(raw: [U8]) -> String Never! {
     ^shown: [U8]{}
     loop byte in raw {
         if byte < (U8{128}) -> shown.push(byte) else {
@@ -215,9 +215,9 @@ replacement_name: fn(raw: [U8]) -> String Never! {
     String.from_bytes(shown) ?? ""
 }
 
-unicode_basename: fn(raw: [U8]) -> String? Never! { Val(String.from_bytes(raw) ?? return None) }
+priv unicode_basename: fn(raw: [U8]) -> String? Never! { Val(String.from_bytes(raw) ?? return None) }
 
-raw_name_order: fn(left: [U8], right: [U8]) -> Ordering Never! {
+priv raw_name_order: fn(left: [U8], right: [U8]) -> Ordering Never! {
     ^i: 0
     loop i < left.len() && i < right.len() {
         if left[i] < right[i] -> return .Less
@@ -478,7 +478,7 @@ priv LockFd: struct {
 // The FileLock becomes the descriptor's one owner: the caller's guard is
 // disarmed in place (-1 closes nothing), so its scope-end Close never closes
 // the descriptor the FileLock now holds.
-lock_owner: fn(path: ^^String, fd: ^LockFd) -> FileLock Never! {
+priv lock_owner: fn(path: ^^String, fd: ^LockFd) -> FileLock Never! {
     value: fd.fd
     fd.fd = -1
     rt.lock_owner(path, value)
@@ -688,24 +688,24 @@ append: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[
 
 /// Path parameters take text or a `Path`, the same shape as every other
 /// `core.files` path operation.
-path_text: fn(path: Path | String) -> String Never! {
+priv path_text: fn(path: Path | String) -> String Never! {
     if path == {
         .String(text) -> text.copy()
         .Path(held) -> held.to_string()
     }
 }
 
-link_code: fn(links: LinkPolicy) -> Int Never! {
+priv link_code: fn(links: LinkPolicy) -> Int Never! {
     if links == .Refuse -> return 1
     0
 }
 
-create_code: fn(if_exists: CreateIfExists) -> Int Never! {
+priv create_code: fn(if_exists: CreateIfExists) -> Int Never! {
     if if_exists == .Refuse -> return 1
     0
 }
 
-rename_code: fn(if_exists: RenameIfExists) -> Int Never! {
+priv rename_code: fn(if_exists: RenameIfExists) -> Int Never! {
     if if_exists == .Refuse -> return 1
     if if_exists == .Swap -> return 2
     0
@@ -904,7 +904,7 @@ compiler_with_process_directory: fn(spec: ProcessSpec, directory: Directory, chi
 // Duplicate the held directory into `spec` at `child_fd`, optionally as the
 // child's working directory. The Directory is borrowed through the
 // duplication, so a later rename or close here never changes the child's view.
-process_directory: fn(spec: ProcessSpec, directory: Directory, child_fd: Int, as_cwd: Bool) -[FS, Exec, Env]> ProcessSpec IOError! {
+priv process_directory: fn(spec: ProcessSpec, directory: Directory, child_fd: Int, as_cwd: Bool) -[FS, Exec, Env]> ProcessSpec IOError! {
     context: IOContext{operation: .Resolve, resource: Val(directory.stored_path), os_code: None, cause: None}
     if child_fd < 3 || child_fd > 2147483646 {
         return Err(
@@ -1071,7 +1071,7 @@ open_directory: fn(path: String) -[FS.Read]> Directory IOError! {
     Ok(Directory{stored_path: path.copy(), handle: key})
 }
 
-held_name_error: fn(shown: String, write: Bool, why: String) -> IOError Never! {
+priv held_name_error: fn(shown: String, write: Bool, why: String) -> IOError Never! {
     if write {
         return IOError.InvalidInput(
             IOContext{
@@ -1093,7 +1093,7 @@ held_name_error: fn(shown: String, write: Bool, why: String) -> IOError Never! {
 }
 
 // A held-directory name is plain parts separated by `/`.
-held_name: fn(base: String, name: String, write: Bool) IOError! {
+priv held_name: fn(base: String, name: String, write: Bool) IOError! {
     shown: join(base.copy(), name.copy())
     raw: (name.copy()).bytes()
     if raw.len() == 0 {
@@ -1140,7 +1140,7 @@ priv raw_names: module {
     }
 }
 
-stat_kind: fn(code: Int) -> String Never! {
+priv stat_kind: fn(code: Int) -> String Never! {
     if code == 0 -> return "file"
     if code == 1 -> return "dir"
     if code == 2 -> return "symlink"
@@ -1150,7 +1150,7 @@ stat_kind: fn(code: Int) -> String Never! {
 // The provider row order: kind, size, mode, readonly, device, inode, links,
 // owner (-1: none), size_on_disk, modified_ns, changed_ns, created present,
 // created_ns.
-stat_from_row: fn(row: [Int]) -> Stat Never! {
+priv stat_from_row: fn(row: [Int]) -> Stat Never! {
     kind_code: row[0]
     ^owner: Int?{None}
     if row[7] >= 0 -> owner = Val(row[7])
@@ -1194,7 +1194,7 @@ set_extended_attribute: fn(path: String, name: String, value: [U8]) -[FS.Write]>
     rt.xattr_set(path, name, value)?
 }
 
-io_err: fn(operation: String, path: String, message: String) -> IOError Never! {
+priv io_err: fn(operation: String, path: String, message: String) -> IOError Never! {
     if operation == "write" || operation == "mkdir" || operation == "truncate" {
         return IOError.InvalidInput(
             IOContext{
@@ -1226,7 +1226,7 @@ io_err: fn(operation: String, path: String, message: String) -> IOError Never! {
 }
 
 // Public checkpoints precede OS work exactly once, not once per raw leaf.
-file_fault: fn(operation_path: String, operation: IOOperation, path: String) IOError! {
+priv file_fault: fn(operation_path: String, operation: IOOperation, path: String) IOError! {
     if rt.fault_should_fail(operation_path) {
         return Err(
             IOError.Other(
@@ -1244,9 +1244,9 @@ file_fault: fn(operation_path: String, operation: IOOperation, path: String) IOE
 
 // Boolean metadata probes answer `false` for any failed probe, so an injected
 // FS.Read fault (the same checkpoint `stat` takes) answers `false` too.
-read_probe_fault: fn() -> Bool Never! { rt.fault_should_fail("FS.Read") }
+priv read_probe_fault: fn() -> Bool Never! { rt.fault_should_fail("FS.Read") }
 
-file_writer_refusal: fn(path: String) -[FS.Write]> IOError! {
+priv file_writer_refusal: fn(path: String) -[FS.Write]> IOError! {
     if rt.writer_refusal(path) == {
         .None -> {}
         .Val(error) -> return Err(error)
@@ -1444,7 +1444,7 @@ priv access_codes: module {
 }
 
 // A final link is followed, so a broken link does not exist; `lexists` sees the link itself.
-exists_impl: fn(path: String) -> Bool Never! {
+priv exists_impl: fn(path: String) -> Bool Never! {
     row: rt.stat_at(-1, path, true) ?? return false
     row[0] >= 0
 }
@@ -1530,26 +1530,26 @@ is_fifo: fn(path: Path | String) -[FS.Read]> Bool IOError! {
     Ok((mode & 61440) == 4096)
 }
 
-files8_u32: fn(value: Int) -> Bool Never! { value >= 0 && value <= 4294967295 }
+priv files8_u32: fn(value: Int) -> Bool Never! { value >= 0 && value <= 4294967295 }
 
-files8_other: fn(operation: IOOperation, resource: String?, cause: String) -> IOError Never! {
+priv files8_other: fn(operation: IOOperation, resource: String?, cause: String) -> IOError Never! {
     IOError.Other(IOContext{operation: operation, resource: resource, os_code: None, cause: Val(cause)})
 }
 
-files8_preflight: fn(probe: String, operation: IOOperation, path: String) IOError! {
+priv files8_preflight: fn(probe: String, operation: IOOperation, path: String) IOError! {
     if rt.fault_should_fail(probe) {
         return Err(files8_other(operation, Val(path), "fault injected: {probe}"))
     }
     Ok()
 }
 
-anchor_for_parts: fn(drive: String, absolute: Bool) -> String Never! {
+priv anchor_for_parts: fn(drive: String, absolute: Bool) -> String Never! {
     if drive.bytes().len() > 0 -> return drive.copy()
     if absolute -> return "/"
     ""
 }
 
-join_parts: fn(parts: [String]) -> String Never! {
+priv join_parts: fn(parts: [String]) -> String Never! {
     ^s: ""
     ^first: true
     loop p in parts {
@@ -1562,7 +1562,7 @@ join_parts: fn(parts: [String]) -> String Never! {
     s
 }
 
-compose: fn(anchor: String, parts: [String]) -> String Never! {
+priv compose: fn(anchor: String, parts: [String]) -> String Never! {
     s: join_parts(parts)
     if anchor == "/" {
         if s.bytes().len() == 0 -> return "/"
@@ -1576,12 +1576,12 @@ compose: fn(anchor: String, parts: [String]) -> String Never! {
     s
 }
 
-is_letter: fn(b: U8) -> Bool Never! {
+priv is_letter: fn(b: U8) -> Bool Never! {
     n: b
     (n >= 65 && n <= 90) || (n >= 97 && n <= 122)
 }
 
-is_abs_impl: fn(path: String) -> Bool Never! {
+priv is_abs_impl: fn(path: String) -> Bool Never! {
     raw: path.bytes()
     if raw.len() == 0 -> return false
     if raw[0] == (U8{47}) || raw[0] == (U8{92}) -> return true
@@ -1590,9 +1590,9 @@ is_abs_impl: fn(path: String) -> Bool Never! {
 
 is_abs: fn(path: String) -> Bool Never! { is_abs_impl(path) }
 
-is_separator: fn(b: U8) -> Bool Never! { b == (U8{47}) || b == (U8{92}) }
+priv is_separator: fn(b: U8) -> Bool Never! { b == (U8{47}) || b == (U8{92}) }
 
-slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
+priv slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
     ^out: [U8]{}
     ^i: start
     loop {
@@ -1602,7 +1602,7 @@ slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
     }
 }
 
-split_slash_impl: fn(path: String) -> [String] Never! {
+priv split_slash_impl: fn(path: String) -> [String] Never! {
     raw: path.bytes()
     ^out: [String]{}
     ^start: 0
@@ -1621,7 +1621,7 @@ split_slash_impl: fn(path: String) -> [String] Never! {
 
 split_slash: fn(path: String) -> [String] Never! { split_slash_impl(path) }
 
-collapse_impl: fn(path: String) -> String Never! {
+priv collapse_impl: fn(path: String) -> String Never! {
     raw: path.bytes()
     if raw.len() == 0 -> return "."
     absolute: is_abs_impl(path)
@@ -1657,14 +1657,14 @@ collapse_impl: fn(path: String) -> String Never! {
 
 collapse: fn(path: String) -> String Never! { collapse_impl(path) }
 
-strip_leading_separators: fn(path: String) -> String Never! {
+priv strip_leading_separators: fn(path: String) -> String Never! {
     raw: path.bytes()
     ^i: 0
     loop i < raw.len() && is_separator(raw[i]) -> i += 1
     slice(raw, i, raw.len())
 }
 
-join_impl: fn(a: String, b: String) -> String Never! {
+priv join_impl: fn(a: String, b: String) -> String Never! {
     if b.bytes().len() == 0 -> return a.copy()
     if is_abs_impl(b) -> return b.copy()
     if a.bytes().len() == 0 -> return b.copy()
@@ -1730,7 +1730,7 @@ absolute: fn(path: Path | String) -[FS, Env]> String IOError! {
     Ok(rt.host_path_join(cwd, text))
 }
 
-temp_prefix: fn(prefix: String) -> String Never! {
+priv temp_prefix: fn(prefix: String) -> String Never! {
     ^out: [U8]{}
     loop byte in prefix.bytes() {
         // Continuation bytes belong to the scalar whose lead byte emitted `_`.
@@ -1793,7 +1793,7 @@ list_dir_or: fn(path: Path | String, fallback: [DirEntry], matching: String?{Non
     list_dir(path, matching: matching) ?? fallback
 }
 
-dirname_impl: fn(path: String) -> String Never! {
+priv dirname_impl: fn(path: String) -> String Never! {
     raw: path.bytes()
     if raw.len() == 0 -> return ""
     ^end: raw.len()
@@ -1849,7 +1849,7 @@ copy: fn(from: Path | String, to: Path | String) -[FS]> IOError! {
     rt.copy_raw(source, target)?
 }
 
-copy_file_impl: fn(from: String, to: String) -[FS]> IOError! {
+priv copy_file_impl: fn(from: String, to: String) -[FS]> IOError! {
     bytes: read_bytes(from)?
     parent: dirname_impl(to)
     if parent.bytes().len() > 0 -> create_dir_all(parent)?
@@ -1866,7 +1866,7 @@ copy_dir: fn(from: Path | String, to: Path | String) -[FS]> IOError! {
     entries_copy_tree(context, 0, source)?
 }
 
-entries_copy_tree: fn(context: Int, directory: Int, resource: String) -[FS]> IOError! {
+priv entries_copy_tree: fn(context: Int, directory: Int, resource: String) -[FS]> IOError! {
     created: rt.entries_mkdir(context, directory)
     if created.status_reason != None {
         return Err(walk_error(.Write, created.status, created.status_code, created.status_reason, resource))
@@ -2012,7 +2012,7 @@ read_link: fn(path: Path | String) -[FS.Read]> String IOError! {
     rt.read_link_os(source)?
 }
 
-split_lines: fn(text: String) -> [String] Never! {
+priv split_lines: fn(text: String) -> [String] Never! {
     raw: text.bytes()
     ^out: [String]{}
     ^start: 0
@@ -2032,7 +2032,7 @@ split_lines: fn(text: String) -> [String] Never! {
     out
 }
 
-trim: fn(text: String) -> String Never! {
+priv trim: fn(text: String) -> String Never! {
     raw: text.bytes()
     ^a: 0
     ^b: raw.len()
@@ -2047,7 +2047,7 @@ trim: fn(text: String) -> String Never! {
     slice(raw, a, b)
 }
 
-glob_bytes: fn(pat: [U8], pi: Int, name: [U8], ni: Int) -> Bool Never! {
+priv glob_bytes: fn(pat: [U8], pi: Int, name: [U8], ni: Int) -> Bool Never! {
     if pi >= pat.len() -> return ni >= name.len()
     if pat[pi] == (U8{42}) {
         if glob_bytes(pat, pi + 1, name, ni) -> return true
@@ -2087,11 +2087,11 @@ glob_bytes: fn(pat: [U8], pi: Int, name: [U8], ni: Int) -> Bool Never! {
     false
 }
 
-glob_seg: fn(pat: String, name: String) -> Bool Never! {
+priv glob_seg: fn(pat: String, name: String) -> Bool Never! {
     glob_bytes(pat.bytes(), 0, name.bytes(), 0)
 }
 
-glob_parts: fn(pat: [String], pi: Int, tgt: [String], ti: Int) -> Bool Never! {
+priv glob_parts: fn(pat: [String], pi: Int, tgt: [String], ti: Int) -> Bool Never! {
     if pi >= pat.len() -> return ti >= tgt.len()
     if pat[pi] == "**" {
         if glob_parts(pat, pi + 1, tgt, ti) -> return true
@@ -2103,7 +2103,7 @@ glob_parts: fn(pat: [String], pi: Int, tgt: [String], ti: Int) -> Bool Never! {
     glob_parts(pat, pi + 1, tgt, ti + 1)
 }
 
-glob_parts_for: fn(path: String) -> [String] Never! {
+priv glob_parts_for: fn(path: String) -> [String] Never! {
     raw: path.bytes()
     ^out: [String]{}
     ^drive: ""
@@ -2125,7 +2125,7 @@ glob_parts_for: fn(path: String) -> [String] Never! {
     out
 }
 
-glob_match_impl: fn(pattern: String, path: String) -> Bool Never! {
+priv glob_match_impl: fn(pattern: String, path: String) -> Bool Never! {
     pp: glob_parts_for(pattern)
     tt: glob_parts_for(path)
     glob_parts(pp, 0, tt, 0)
@@ -2133,21 +2133,21 @@ glob_match_impl: fn(pattern: String, path: String) -> Bool Never! {
 
 glob_match: fn(pattern: String, path: String) -> Bool Never! { glob_match_impl(pattern, path) }
 
-has_separator: fn(path: String) -> Bool Never! {
+priv has_separator: fn(path: String) -> Bool Never! {
     loop b in path.bytes() {
         if is_separator(b) -> return true
     }
     false
 }
 
-anchor_of: fn(path: String) -> String Never! {
+priv anchor_of: fn(path: String) -> String Never! {
     raw: path.bytes()
     if raw.len() >= 2 && is_letter(raw[0]) && raw[1] == (U8{58}) -> return slice(raw, 0, 2)
     if raw.len() > 0 && is_separator(raw[0]) -> return "/"
     ""
 }
 
-path_parts: fn(path: String) -> [String] Never! {
+priv path_parts: fn(path: String) -> [String] Never! {
     raw: path.bytes()
     ^start: 0
     if raw.len() >= 2 && is_letter(raw[0]) && raw[1] == (U8{58}) {
@@ -2164,7 +2164,7 @@ path_parts: fn(path: String) -> [String] Never! {
     out
 }
 
-relative_impl: fn(path: String, start: String) -> String Never! {
+priv relative_impl: fn(path: String, start: String) -> String Never! {
     a: collapse_impl(path)
     b: collapse_impl(start)
     if anchor_of(a) != anchor_of(b) -> return a
@@ -2192,7 +2192,7 @@ relative_impl: fn(path: String, start: String) -> String Never! {
 
 relative: fn(path: String, start: String) -> String Never! { relative_impl(path, start) }
 
-walk_error: fn(operation: IOOperation, kind: Int, code: Int?, cause: String?, resource: String) -> IOError Never! {
+priv walk_error: fn(operation: IOOperation, kind: Int, code: Int?, cause: String?, resource: String) -> IOError Never! {
     context: IOContext{operation: operation, resource: Val(resource), os_code: code, cause: cause}
     if kind == {
         1 -> IOError.InvalidInput(context)
@@ -2208,7 +2208,7 @@ walk_error: fn(operation: IOOperation, kind: Int, code: Int?, cause: String?, re
 
 // The directory and every ancestor must be a real directory, not a symlink.
 // The ancestor slots this pushes are released before it returns.
-walk_validate: fn(context: Int, directory: Int, root: String) -[FS]> IOError! {
+priv walk_validate: fn(context: Int, directory: Int, root: String) -[FS]> IOError! {
     source: rt.walk_validation_path(context, directory)
     ^failure: IOError?{None}
     loop ancestor in rt.walk_ancestors(context, source) {
@@ -2460,7 +2460,7 @@ walk_files: fn(root: Path | String, ignore: String?{None}, skip: [String]{[Strin
 
 // Match the native byte grammar: '*' crosses separators, '?' is one byte,
 // brackets have no special meaning. Backtracking retains byte indexes only.
-entries_glob_match: fn(pattern: [U8], path: [U8]) -> Bool Never! {
+priv entries_glob_match: fn(pattern: [U8], path: [U8]) -> Bool Never! {
     ^p: 0
     ^t: 0
     ^star: -1
@@ -2483,7 +2483,7 @@ entries_glob_match: fn(pattern: [U8], path: [U8]) -> Bool Never! {
     p == pattern.len()
 }
 
-entries_glob_root: fn(pattern: String, separator: U8) -> String Never! {
+priv entries_glob_root: fn(pattern: String, separator: U8) -> String Never! {
     bytes: pattern.bytes()
     ^last: -1
     loop index in 0..<bytes.len() {
@@ -2493,7 +2493,7 @@ entries_glob_root: fn(pattern: String, separator: U8) -> String Never! {
     if last <= 0 -> "." else -> slice(bytes, 0, last)
 }
 
-entries_glob_tree: fn(context: Int, directory: Int, resource: String, output: ^[String]) -[FS]> IOError! {
+priv entries_glob_tree: fn(context: Int, directory: Int, resource: String, output: ^[String]) -[FS]> IOError! {
     opened: rt.entries_read_dir(context, directory)
     if opened.status_reason != None {
         return Err(walk_error(.Read, opened.status, opened.status_code, opened.status_reason, resource))
@@ -2555,7 +2555,7 @@ mkdtemp: fn(prefix: String) -[FS]> String IOError! {
     rt.mkdtemp_raw(path)?
 }
 
-files_temp_path: fn(prefix: String) -[FS]> String Never! {
+priv files_temp_path: fn(prefix: String) -[FS]> String Never! {
     clean: temp_prefix(prefix)
     clock: rt.temp_clock_raw()
     nanos: if clock.clock_available -> clock.nanos else -> "0"
@@ -2610,11 +2610,11 @@ try_lock: fn(path: Path | String) -[FS, Env]> FileLock? IOError! {
     }
 }
 
-lock_context: fn(path: String, code: Int?, cause: String) -> IOContext Never! {
+priv lock_context: fn(path: String, code: Int?, cause: String) -> IOContext Never! {
     IOContext{operation: .Write, resource: Val(path), os_code: code, cause: Val(cause)}
 }
 
-lock_path: fn(path: String) IOError! {
+priv lock_path: fn(path: String) IOError! {
     loop byte in path.bytes() {
         if byte == (U8{0}) {
             return Err(IOError.InvalidInput(lock_context(path, None, "the lock path contains NUL; pass a filesystem path without NUL")))
@@ -2622,13 +2622,13 @@ lock_path: fn(path: String) IOError! {
     }
 }
 
-lock_timeout: fn(path: String) -> IOError Never! {
+priv lock_timeout: fn(path: String) -> IOError Never! {
     IOError.TimedOut(lock_context(path, None, "timed out waiting for an exclusive file lock; retry or allow a longer timeout"))
 }
 
 // Contention: Linux EWOULDBLOCK=EAGAIN(11), macOS EWOULDBLOCK=EAGAIN(35),
 // Windows ERROR_LOCK_VIOLATION(33).
-lock_contended: fn(code: Int, platform: Int) -> Bool Never! {
+priv lock_contended: fn(code: Int, platform: Int) -> Bool Never! {
     (platform == 1 && code == 11) || (platform == 2 && code == 35) || (platform == 3 && code == 33)
 }
 
@@ -2636,7 +2636,7 @@ lock_contended: fn(code: Int, platform: Int) -> Bool Never! {
 // std::io::ErrorKind. Unknown kinds stay Other. In particular
 // EBADF/ERROR_INVALID_HANDLE are NOT Closed: the shared mapper reserves Closed
 // for NotConnected/BrokenPipe.
-lock_errno: fn(path: String, code: Int, platform: Int) -> IOError Never! {
+priv lock_errno: fn(path: String, code: Int, platform: Int) -> IOError Never! {
     if platform == 0 {
         return IOError.Unsupported(lock_context(path, None, "file locking is unavailable on this operating system"))
     }
@@ -2683,7 +2683,7 @@ lock_errno: fn(path: String, code: Int, platform: Int) -> IOError Never! {
     IOError.Other(context)
 }
 
-lock_open: fn(path: String) -[FS, Env]> LockFd IOError! {
+priv lock_open: fn(path: String) -[FS, Env]> LockFd IOError! {
     opened: rt.lock_open(path)
     if opened.value < 0 -> return Err(lock_errno(path, opened.errno, opened.platform))
     fd: LockFd{fd: opened.value}
@@ -2695,7 +2695,7 @@ lock_open: fn(path: String) -[FS, Env]> LockFd IOError! {
     Ok(fd)
 }
 
-lock_current: fn(path: String, fd: Int) -[FS, Env]> Bool IOError! {
+priv lock_current: fn(path: String, fd: Int) -[FS, Env]> Bool IOError! {
     held: rt.lock_fd_identity(fd)
     if held.errno != 0 -> return Err(lock_errno(path, held.errno, held.platform))
     current: rt.lock_path_identity(path)
@@ -2761,7 +2761,7 @@ is_absolute: fn(path: String) -> Bool Never! { is_abs(path) }
 // Like `is_dir` and a shell's `test -f`, a final link is followed: a link to a
 // file is a file. A PATH search relies on this, since package managers install
 // tools as links.
-is_file_impl: fn(path: String) -> Bool Never! {
+priv is_file_impl: fn(path: String) -> Bool Never! {
     row: rt.stat_at(-1, path, true) ?? return false
     row[0] == 0
 }
@@ -2871,7 +2871,7 @@ commonpath: fn(paths: [String]) -> String Never! {
 
 fnmatch: fn(name: String, pattern: String) -> Bool Never! { glob_match(pattern, name) }
 
-split_path_env: fn(text: String) -> [String] Never! {
+priv split_path_env: fn(text: String) -> [String] Never! {
     raw: text.bytes()
     ^out: [String]{}
     ^start: 0
@@ -2910,7 +2910,7 @@ which: fn(name: String) -[FS, Env]> String? Never! {
     None
 }
 
-slice_path: fn(text: String, start: Int, end: Int) -> String Never! {
+priv slice_path: fn(text: String, start: Int, end: Int) -> String Never! {
     raw: text.bytes()
     ^out: [U8]{}
     ^i: start
@@ -3037,7 +3037,7 @@ is_mount: fn(path: String) -[FS]> Bool Never! {
 
 ensure_parent: fn(path: String) -[FS]> IOError! { create_dir_all(dirname_impl(path))? }
 
-slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
+priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
     ^out: [U8]{}
     ^i: start
     loop {
@@ -3110,11 +3110,11 @@ topath: fn(path: String) -[FS, Env]> String IOError! { core.files.canonicalize(p
     remove_all(root) ?? panic("cleanup whole-file source policy")
 }
 
-file_path_platform: fn() -> host_path.PathPlatform Never! {
+priv file_path_platform: fn() -> host_path.PathPlatform Never! {
     if rt.path_windows() -> .Windows else -> .Unix
 }
 
-scope_denied: fn(path: String) -> IOError Never! {
+priv scope_denied: fn(path: String) -> IOError Never! {
     IOError.PermissionDenied(
         IOContext{
             operation: .Read,
@@ -3125,7 +3125,7 @@ scope_denied: fn(path: String) -> IOError Never! {
     )
 }
 
-scope_relative: fn(path: host_path.OSPath, requested: String) -> String IOError! {
+priv scope_relative: fn(path: host_path.OSPath, requested: String) -> String IOError! {
     ^cursor: host_path.components(path)
     ^normalized: [U8]{}
     loop {
@@ -3142,7 +3142,7 @@ scope_relative: fn(path: host_path.OSPath, requested: String) -> String IOError!
 
 // One read root of a file scope. Only an `FS.Read("<path>")` right names one,
 // so a bare `FS.Read` never becomes an ambient file-system handle.
-ScopeRoot: struct {
+priv ScopeRoot: struct {
     encoded: [U8],
     absolute: Bool,
 }
@@ -3306,7 +3306,7 @@ scoped_read: fn(scope: FileScope, path: String) -[FS.Read]> String IOError! {
 
 // std::str::Utf8Error's exact Display text; scoped reads used from_utf8,
 // unlike whole-file reads, whose read_to_string error has a fixed cause.
-file_utf8_error: fn(bytes: [U8]) -> String Never! {
+priv file_utf8_error: fn(bytes: [U8]) -> String Never! {
     ^at: 0
     loop at < bytes.len() {
         lead: Int{bytes[at]}
@@ -3408,14 +3408,14 @@ priv __reader_read_line: fn(reader: ^FileReader) -[FS.Read]> String? IOError! {
     remove_all(root) ?? ()
 }
 
-raw_leaf_line: fn(reader: ^FileReader) -[FS.Read]> String Never! {
+priv raw_leaf_line: fn(reader: ^FileReader) -[FS.Read]> String Never! {
     if reader.read_line() == {
         .Ok(line) -> line ?? "<end>"
         .Err(error) -> "error: {error}"
     }
 }
 
-trim_file_line: fn(bytes: ^[U8]) Never! {
+priv trim_file_line: fn(bytes: ^[U8]) Never! {
     loop bytes.len() > 0 {
         last: bytes[bytes.len() - 1]
         if last != (U8{10}) && last != (U8{13}) -> break
@@ -3629,7 +3629,7 @@ trim_file_line: fn(bytes: ^[U8]) Never! {
 // only FS.Write, so each schedule selects exactly the probe under test; the
 // injected branch prints a marker a captured `jet test` run can find. The
 // fixture returns its TempDir so the directory outlives the fixture call.
-metadata_fault_fixture: fn(prefix: String) -[FS]> {root: TempDir, dir: String, file: String, link: String}? Never! {
+priv metadata_fault_fixture: fn(prefix: String) -[FS]> {root: TempDir, dir: String, file: String, link: String}? Never! {
     root: temp_dir(prefix) ?? return None
     file: join(root.path, "file")
     write(file, "x") ?? return None
@@ -3639,7 +3639,7 @@ metadata_fault_fixture: fn(prefix: String) -[FS]> {root: TempDir, dir: String, f
     Val({root: root, dir: dir, file: file, link: link})
 }
 
-metadata_fault_seen: fn(probe: String, error: IOError) {
+priv metadata_fault_seen: fn(probe: String, error: IOError) {
     if error == {
         .Other(context) -> assert_eq(context.cause, Val("fault injected: FS.Read"))
         .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> {

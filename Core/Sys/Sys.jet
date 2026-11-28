@@ -47,16 +47,16 @@ EnvError: enum {
 
 // Reused from Foundation CLISchema/TargetWidth (a736ba79d). This pointer
 // record measures the selected build target, never the compiler host.
-#Layout(c) SysTargetPointer: struct {
+#Layout(c) priv SysTargetPointer: struct {
     pointer: *Int,
 }
 
 // Layout facts must be evaluated inside the selected-target comptime boundary,
 // not through an ordinary function checked outside compile-time context.
 // Each prepared binding has one final expression.
-SYS_TARGET_POINTER_BYTES: #run { SysTargetPointer.reflect().layout.size ?? panic("selected target has no concrete pointer layout") }
+priv SYS_TARGET_POINTER_BYTES: #run { SysTargetPointer.reflect().layout.size ?? panic("selected target has no concrete pointer layout") }
 
-SYS_TARGET_USIZE_MAX: #run { if {
+priv SYS_TARGET_USIZE_MAX: #run { if {
     SYS_TARGET_POINTER_BYTES <= 0 || SYS_TARGET_POINTER_BYTES > 8 -> panic("selected target pointer width does not fit the U64 carrier")
     SYS_TARGET_POINTER_BYTES == 8 -> U64{0xffffffffffffffff}
     else -> (U64{1} << (8 * SYS_TARGET_POINTER_BYTES)) - U64{1}
@@ -140,7 +140,7 @@ priv context_env_current: fn() -> [String:String] Never! {
 
 priv __env_present: fn(name: String) -[Env]> Bool Never! { sys_rt.env_value(name) != None }
 
-env_columns: fn(columns: [[U8]]) -> [{name: [U8], value: [U8]}] Never! {
+priv env_columns: fn(columns: [[U8]]) -> [{name: [U8], value: [U8]}] Never! {
     ^entries: [{name: [U8], value: [U8]}]{}
     ^index: 0
     loop index < columns.len() {
@@ -182,7 +182,7 @@ priv __env_compose: fn(
     Ok(entries)
 }
 
-env_process_error: fn(name: String, error: EnvError) -> IOError Never! {
+priv env_process_error: fn(name: String, error: EnvError) -> IOError Never! {
     IOError.InvalidInput(
         IOContext{
             operation: .Resolve,
@@ -193,7 +193,7 @@ env_process_error: fn(name: String, error: EnvError) -> IOError Never! {
     )
 }
 
-remove_process_entries: fn(entries: ^[{name: [U8], value: [U8]}], name: [U8]) Never! {
+priv remove_process_entries: fn(entries: ^[{name: [U8], value: [U8]}], name: [U8]) Never! {
     loop {
         if !remove_entry(^entries, name) {
             return
@@ -201,7 +201,7 @@ remove_process_entries: fn(entries: ^[{name: [U8], value: [U8]}], name: [U8]) Ne
     }
 }
 
-validate_env_name: fn(name: String) EnvError! {
+priv validate_env_name: fn(name: String) EnvError! {
     if name.bytes().len() == 0 || has_nul(name) -> return Err(EnvError.InvalidName)
     loop byte in name.bytes() {
         if byte == (U8{61}) -> return Err(EnvError.InvalidName)
@@ -209,34 +209,34 @@ validate_env_name: fn(name: String) EnvError! {
     Ok()
 }
 
-env_key_compare: fn(left: [U8], right: [U8]) -> Int Never! { sys_rt.env_key_compare(left, right) }
+priv env_key_compare: fn(left: [U8], right: [U8]) -> Int Never! { sys_rt.env_key_compare(left, right) }
 
-entry_index: fn(entries: [{name: [U8], value: [U8]}], key: [U8]) -> Int Never! {
+priv entry_index: fn(entries: [{name: [U8], value: [U8]}], key: [U8]) -> Int Never! {
     loop index in 0..<entries.len() {
         if env_key_compare(entries[index].name, key) == 0 -> return index
     }
     -1
 }
 
-read_entry: fn(entries: [{name: [U8], value: [U8]}], key: [U8]) -> String? Never! {
+priv read_entry: fn(entries: [{name: [U8], value: [U8]}], key: [U8]) -> String? Never! {
     index: entry_index(entries, key)
     if index < 0 -> return None
     Val(String.from_bytes(entries[index].value) ?? return None)
 }
 
-remove_entry: fn(entries: ^[{name: [U8], value: [U8]}], key: [U8]) -> Bool Never! {
+priv remove_entry: fn(entries: ^[{name: [U8], value: [U8]}], key: [U8]) -> Bool Never! {
     index: entry_index(entries, key)
     if index < 0 -> return false
     _: entries.remove(index, .Slot)
     true
 }
 
-replace_entry: fn(entries: ^[{name: [U8], value: [U8]}], key: [U8], value: [U8]) Never! {
+priv replace_entry: fn(entries: ^[{name: [U8], value: [U8]}], key: [U8], value: [U8]) Never! {
     _: remove_entry(^entries, key)
     entries.push({name: key, value: value})
 }
 
-entry_names: fn(entries: [{name: [U8], value: [U8]}]) -> [String] EnvError! {
+priv entry_names: fn(entries: [{name: [U8], value: [U8]}]) -> [String] EnvError! {
     ^raw: [[U8]]{}
     ^names: [String]{}
     loop entry in entries {
@@ -252,7 +252,7 @@ entry_names: fn(entries: [{name: [U8], value: [U8]}]) -> [String] EnvError! {
 
 // The indexes of `keys` in env_key_compare order, equal keys in their
 // given order: a bottom-up merge sort, n log n host compares.
-env_key_order: fn(keys: [[U8]]) -> [Int] Never! {
+priv env_key_order: fn(keys: [[U8]]) -> [Int] Never! {
     count: keys.len()
     ^order: [Int]{}
     loop index in 0..<count -> order.push(index)
@@ -393,7 +393,7 @@ config_dir: fn() -[Env, FS.Read]> String? Never! { base_dir("XDG_CONFIG_HOME", "
 /// home: get("HOME") ?? account_home() ?? ""
 /// home == "" || base_dir("JET_DOCTEST_BASE_EMPTY", ".cache") == Val(files.join_all([String]{home, ".cache"})) // => true
 /// ```
-base_dir: fn(variable: String, under: String) -[Env, FS.Read]> String? Never! {
+priv base_dir: fn(variable: String, under: String) -[Env, FS.Read]> String? Never! {
     chosen: get(variable) ?? ""
     if chosen != "" -> return Val(chosen)
     under_home(under)
@@ -413,7 +413,7 @@ priv under_home: fn(under: String) -[Env, FS.Read]> String? Never! {
 /// home: account_home() ?? ""
 /// home == "" || home.starts_with("/") || family() == "windows" // => true
 /// ```
-account_home: fn() -[Env, FS.Read]> String? Never! {
+priv account_home: fn() -[Env, FS.Read]> String? Never! {
     if family() == "windows" -> return get("USERPROFILE")
     Val((user_by_id(getuid()) ?? return None).home)
 }
@@ -606,14 +606,14 @@ env_text: fn(text: String, vars: [String:String], source: String{"env text"}) ->
 }
 
 /// An env file line being read: its bytes and the index of the next one.
-EnvLine: struct {
+priv EnvLine: struct {
     raw: [U8],
     at: Int,
 }
 
 /// What an env file is read against: the values from outside it (`vars`),
 /// what it has assigned so far, and the names it has made read-only.
-EnvScope: struct {
+priv EnvScope: struct {
     vars: [String:String],
     assigned: [String:String],
     readonly: [String],
@@ -629,7 +629,7 @@ EnvScope: struct {
 /// ^bad: EnvLine{raw: "1X=y".bytes(), at: 0}
 /// env_line(bad, scope) != None // => true
 /// ```
-env_line: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
+priv env_line: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
     loop {
         env_blanks(^line)
         if line.at >= line.raw.len() || line.raw[line.at] == (U8{35}) -> return None
@@ -652,7 +652,7 @@ env_line: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
 /// ^command: EnvLine{raw: "A=1 echo".bytes(), at: 0}
 /// env_command(command, scope) != None // => true
 /// ```
-env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
+priv env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
     keyword: env_keyword(^line)
     ^later: [{name: String, value: String?}]{}
     ^count: 0
@@ -717,7 +717,7 @@ env_command: fn(line: ^EnvLine, scope: ^EnvScope) -> String? Never! {
 /// ^assignment: EnvLine{raw: "export=1".bytes(), at: 0}
 /// env_keyword(assignment) == "" && assignment.at == 0 // => true
 /// ```
-env_keyword: fn(line: ^EnvLine) -> String Never! {
+priv env_keyword: fn(line: ^EnvLine) -> String Never! {
     loop keyword in ([String]{"export", "readonly"}) {
         end: line.at + keyword.len()
         if end > line.raw.len() || slice_ascii(line.raw, line.at, end) != keyword -> skip
@@ -736,7 +736,7 @@ env_keyword: fn(line: ^EnvLine) -> String Never! {
 /// env_assign(scope, "A", "1") == None && scope.assigned.get("A") == Val("1") // => true
 /// env_assign(scope, "R", "1") == Val("R: readonly variable") // => true
 /// ```
-env_assign: fn(scope: ^EnvScope, name: String, value: String) -> String? Never! {
+priv env_assign: fn(scope: ^EnvScope, name: String, value: String) -> String? Never! {
     if scope.readonly.contains(name) -> return Val("{name}: readonly variable")
     scope.assigned[name] = value
     None
@@ -757,7 +757,7 @@ env_assign: fn(scope: ^EnvScope, name: String, value: String) -> String? Never! 
 /// ^joined: [U8]{}
 /// env_word(paths, scope, joined, true, false) == None && String.from_bytes_lossy(joined) == "/h/a:/h/b" && paths.at == 7 // => true
 /// ```
-env_word: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool, braced: Bool) -> String? Never! {
+priv env_word: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool, braced: Bool) -> String? Never! {
     first: line.at
     loop line.at < line.raw.len() {
         c: line.raw[line.at]
@@ -815,7 +815,7 @@ env_word: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool, braced: B
 /// ^user: EnvLine{raw: "~ada/x".bytes(), at: 0}
 /// env_tilde(user, scope, out, true, false) != None // => true
 /// ```
-env_tilde: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool, braced: Bool) -> String? Never! {
+priv env_tilde: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool, braced: Bool) -> String? Never! {
     line.at += 1
     if line.at < line.raw.len() {
         c: line.raw[line.at]
@@ -841,7 +841,7 @@ env_tilde: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool, braced: 
 /// ^open: EnvLine{raw: "no end".bytes(), at: 0}
 /// env_double(open, scope, out, true) != None // => true
 /// ```
-env_double: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> String? Never! {
+priv env_double: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> String? Never! {
     loop line.at < line.raw.len() {
         c: line.raw[line.at]
         if c == (U8{34}) {
@@ -877,7 +877,7 @@ env_double: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> Stri
 /// ^command: EnvLine{raw: "$(date)".bytes(), at: 0}
 /// env_dollar(command, scope, out, true) != None // => true
 /// ```
-env_dollar: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> String? Never! {
+priv env_dollar: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> String? Never! {
     after: if line.at + 1 < line.raw.len() -> line.raw[line.at + 1] else -> U8{32}
     if after == (U8{123}) {
         line.at += 2
@@ -923,7 +923,7 @@ env_dollar: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> Stri
 /// ^required: EnvLine{raw: "MISSING?is required}}".bytes(), at: 0}
 /// env_braced(required, scope, out, true) == Val("MISSING: is required") // => true
 /// ```
-env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> String? Never! {
+priv env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> String? Never! {
     forms: "only `${{NAME}}` and `${{NAME` with `:-`, `-`, `:=`, `=`, `:+`, `+`, `:?` or `?` and a word expand here"
     start: line.at
     argument: line.at < line.raw.len() && env_digit(line.raw[line.at])
@@ -980,7 +980,7 @@ env_braced: fn(line: ^EnvLine, scope: ^EnvScope, out: ^[U8], live: Bool) -> Stri
 /// ^scope: EnvScope{vars: [String: String]{"A": "env", "B": "env"}, assigned: [String: String]{"A": "file"}, readonly: [String]{}}
 /// env_lookup("A", scope) == Val("file") && env_lookup("B", scope) == Val("env") && env_lookup("C", scope) == None // => true
 /// ```
-env_lookup: fn(name: String, scope: EnvScope) -> String? Never! {
+priv env_lookup: fn(name: String, scope: EnvScope) -> String? Never! {
     if scope.assigned.get(name) == .Val(value) -> return Val(value.copy())
     if scope.vars.get(name) == .Val(value) -> return Val(value.copy())
     None
@@ -993,7 +993,7 @@ env_lookup: fn(name: String, scope: EnvScope) -> String? Never! {
 /// env_blanks(line)
 /// line.at // => 3
 /// ```
-env_blanks: fn(line: ^EnvLine) Never! {
+priv env_blanks: fn(line: ^EnvLine) Never! {
     loop line.at < line.raw.len() && env_blank(line.raw[line.at]) -> line.at += 1
 }
 
@@ -1002,14 +1002,14 @@ env_blanks: fn(line: ^EnvLine) Never! {
 /// ```jet
 /// env_blank(U8{9}) && env_blank(U8{32}) && !env_blank(U8{10}) // => true
 /// ```
-env_blank: fn(byte: U8) -> Bool { byte == (U8{32}) || byte == (U8{9}) || byte == (U8{13}) }
+priv env_blank: fn(byte: U8) -> Bool { byte == (U8{32}) || byte == (U8{9}) || byte == (U8{13}) }
 
 /// Whether `byte` is an ASCII digit.
 ///
 /// ```jet
 /// env_digit(U8{48}) && env_digit(U8{57}) && !env_digit(U8{97}) // => true
 /// ```
-env_digit: fn(byte: U8) -> Bool { byte >= (U8{48}) && byte <= (U8{57}) }
+priv env_digit: fn(byte: U8) -> Bool { byte >= (U8{48}) && byte <= (U8{57}) }
 
 pid: fn() -[Env]> Int Never! { getpid() }
 
@@ -1113,15 +1113,15 @@ ResourceUsage: struct {
 
 // Linux RLIMIT_* numbers of the five limits core.sys reads and sets.
 // memory is the address-space limit, the one ProcessSpec.memory_limit sets.
-SYS_LIMIT_CPU: 0
+priv SYS_LIMIT_CPU: 0
 
-SYS_LIMIT_STACK: 3
+priv SYS_LIMIT_STACK: 3
 
-SYS_LIMIT_CORE: 4
+priv SYS_LIMIT_CORE: 4
 
-SYS_LIMIT_NOFILE: 7
+priv SYS_LIMIT_NOFILE: 7
 
-SYS_LIMIT_AS: 9
+priv SYS_LIMIT_AS: 9
 
 /// This program's CPU-time limit; None is unlimited. The kernel counts whole
 /// seconds, so a fractional Duration rounds up when set.
@@ -1414,14 +1414,14 @@ priv process_errors: module {
     }
 }
 
-limit_read: fn(resource: Int, operation: String) -[Env]> {soft: Int?, hard: Int?} IOError! {
+priv limit_read: fn(resource: Int, operation: String) -[Env]> {soft: Int?, hard: Int?} IOError! {
     row: sys_rt.rlimit(resource)
     if !row.available -> return Err(unsupported(operation))
     if row.errno != 0 -> return Err(limit_error(.Read, operation, row.errno))
     Ok({soft: limit_value(row.soft), hard: limit_value(row.hard)})
 }
 
-limit_write: fn(resource: Int, soft: Int?, hard: Int?, operation: String) IOError! {
+priv limit_write: fn(resource: Int, soft: Int?, hard: Int?, operation: String) IOError! {
     if (soft ?? 0) < 0 || (hard ?? 0) < 0 {
         return Err(
             IOError.InvalidInput(
@@ -1441,10 +1441,10 @@ limit_write: fn(resource: Int, soft: Int?, hard: Int?, operation: String) IOErro
 }
 
 // The route reads RLIM_INFINITY as -1.
-limit_value: fn(raw: Int) -> Int? { if raw < 0 -> None else -> Val(raw) }
+priv limit_value: fn(raw: Int) -> Int? { if raw < 0 -> None else -> Val(raw) }
 
 // A CPU limit past Duration's range (about 292 years) is unlimited in effect.
-limit_duration: fn(raw: Int?) -> Duration? {
+priv limit_duration: fn(raw: Int?) -> Duration? {
     seconds: raw ?? return None
     if Duration.seconds(seconds) == {
         .Ok(span) -> Val(span)
@@ -1452,7 +1452,7 @@ limit_duration: fn(raw: Int?) -> Duration? {
     }
 }
 
-limit_seconds: fn(value: Duration?, operation: String) -> Int? IOError! {
+priv limit_seconds: fn(value: Duration?, operation: String) -> Int? IOError! {
     span: value ?? return Ok(None)
     if span.ns < 0 {
         return Err(
@@ -1474,7 +1474,7 @@ limit_seconds: fn(value: Duration?, operation: String) -> Int? IOError! {
 
 // EPERM (raising a hard limit without privilege) and EINVAL (soft above
 // hard) get their own IOError kinds; the rest keep the errno text.
-limit_error: fn(kind: IOOperation, operation: String, errno: Int) -> IOError {
+priv limit_error: fn(kind: IOOperation, operation: String, errno: Int) -> IOError {
     context: IOContext{operation: kind, resource: Val(operation), os_code: Val(errno), cause: Val(sys_rt.errno_text(errno))}
     if errno == 1 -> return IOError.PermissionDenied(context)
     if errno == 22 -> return IOError.InvalidInput(context)
@@ -1745,9 +1745,9 @@ SharedMemory: struct {
     descriptor: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)?}) }
 }
 
-FD_READ_MAX: 16777216
+priv FD_READ_MAX: 16777216
 
-SHARED_MEMORY_MAX: 1073741824
+priv SHARED_MEMORY_MAX: 1073741824
 
 // `size` zeroed bytes of shared memory, 1 B to 1 GiB.
 shared_memory: fn(size: Int(1..1073741824)) -[Env]> SharedMemory IOError! {
@@ -2158,7 +2158,7 @@ linesep: fn() -[Env]> String Never! {
     "\n"
 }
 
-is_env_ident: fn(byte: U8) -> Bool {
+priv is_env_ident: fn(byte: U8) -> Bool {
     n: byte
     if n >= 65 && n <= 90 -> return true
     if n >= 97 && n <= 122 -> return true
@@ -2166,7 +2166,7 @@ is_env_ident: fn(byte: U8) -> Bool {
     n == 95
 }
 
-slice_ascii: fn(raw: [U8], start: Int, end: Int) -> String {
+priv slice_ascii: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
@@ -2176,7 +2176,7 @@ slice_ascii: fn(raw: [U8], start: Int, end: Int) -> String {
     }
 }
 
-ascii_lower: fn(text: String) -> String {
+priv ascii_lower: fn(text: String) -> String {
     ^out: [U8]{}
     loop byte in text.bytes() {
         n: byte
@@ -2187,7 +2187,7 @@ ascii_lower: fn(text: String) -> String {
 
 // A platform with no POSIX identity syscall keeps the public zero fact.
 // The provider reports availability, never supplies this fallback.
-posix_identity: fn(value: Int?) -> Int Never! { value ?? 0 }
+priv posix_identity: fn(value: Int?) -> Int Never! { value ?? 0 }
 
 #Test("POSIX identity policy keeps the public zero fact") {
     assert(posix_identity(None) == 0)
@@ -2296,9 +2296,9 @@ posix_identity: fn(value: Int?) -> Int Never! { value ?? 0 }
     assert(environment().get("JET_ENVIRONMENT_PROBE") == None)
 }
 
-host_env: fn(name: String) -[Env]> String? Never! { decode_host_env(sys_rt.host_env(name)) }
+priv host_env: fn(name: String) -[Env]> String? Never! { decode_host_env(sys_rt.host_env(name)) }
 
-decode_host_env: fn(raw: [U8]?) -> String? Never! {
+priv decode_host_env: fn(raw: [U8]?) -> String? Never! {
     bytes: raw ?? return None
     Val(String.from_bytes(bytes) ?? return None)
 }
@@ -2314,7 +2314,7 @@ decode_host_env: fn(raw: [U8]?) -> String? Never! {
 
 // os-release keeps the first matching field, including an explicitly empty
 // value. Only surrounding double quotes are stripped; this is not a shell parser.
-release_field: fn(config: String, key: String) -> String? Never! {
+priv release_field: fn(config: String, key: String) -> String? Never! {
     raw: config.bytes()
     wanted: key.bytes()
     ^start: 0
@@ -2342,7 +2342,7 @@ release_field: fn(config: String, key: String) -> String? Never! {
     None
 }
 
-command_fact: fn(argv: [String]) -[Exec, Time.Wait]> String Never! {
+priv command_fact: fn(argv: [String]) -[Exec, Time.Wait]> String Never! {
     receipt: process_api.cmd(argv).run() ?? return ""
     receipt.output.trim().copy()
 }
@@ -2357,33 +2357,33 @@ command_fact: fn(argv: [String]) -[Exec, Time.Wait]> String Never! {
     assert_eq(release_field("VERSION_ID=6.1{carriage}", "VERSION_ID="), Val("6.1{carriage}"))
 }
 
-call_value: fn(row: {available: Bool, value: Int, errno: Int}, operation: String, kind: IOOperation, resource: String?) -> Int IOError! {
+priv call_value: fn(row: {available: Bool, value: Int, errno: Int}, operation: String, kind: IOOperation, resource: String?) -> Int IOError! {
     if !row.available -> return Err(unsupported(operation))
     if row.value < 0 -> return Err(syscall_error(kind, resource, row.errno))
     Ok(row.value)
 }
 
-call_unit: fn(row: {available: Bool, value: Int, errno: Int}, operation: String, kind: IOOperation, resource: String?) IOError! {
+priv call_unit: fn(row: {available: Bool, value: Int, errno: Int}, operation: String, kind: IOOperation, resource: String?) IOError! {
     if !row.available -> return Err(unsupported(operation))
     if row.value != 0 -> return Err(syscall_error(kind, resource, row.errno))
     Ok()
 }
 
-unsupported: fn(operation: String) -> IOError {
+priv unsupported: fn(operation: String) -> IOError {
     syscall_input(.Resolve, None, "{operation} is POSIX-only")
 }
 
-syscall_error: fn(operation: IOOperation, resource: String?, errno: Int) -> IOError {
+priv syscall_error: fn(operation: IOOperation, resource: String?, errno: Int) -> IOError {
     syscall_input(operation, resource, sys_rt.errno_text(errno))
 }
 
-syscall_input: fn(operation: IOOperation, resource: String?, cause: String) -> IOError {
+priv syscall_input: fn(operation: IOOperation, resource: String?, cause: String) -> IOError {
     // Preserve the existing Other context: the host's cause string includes
     // errno, while the public os_code field was historically absent.
     IOError.Other(IOContext{operation: operation, resource: resource, os_code: None, cause: Val(cause)})
 }
 
-has_nul: fn(value: String) -> Bool {
+priv has_nul: fn(value: String) -> Bool {
     loop byte in value.bytes() {
         if byte == (U8{0}) -> return true
     }
@@ -2620,28 +2620,28 @@ priv decode_variable: fn(path: String, prefix: String, names: [{env_name: String
     Val("{prefix}{ascii_upper(segments.join("__"))}")
 }
 
-config_error: fn(reason: String) -> [FieldError] Never! {
+priv config_error: fn(reason: String) -> [FieldError] Never! {
     [FieldError]{FieldError{path: "", reason: reason}}
 }
 
-ConfigEntry: struct {
+priv ConfigEntry: struct {
     name: String,
     value: String,
     segments: [String],
 }
 
-ConfigValue: struct {
+priv ConfigValue: struct {
     folded: String,
     name: String,
     value: String,
 }
 
-ConfigTree: enum {
+priv ConfigTree: enum {
     Text(String),
     Object([{key: String, value: ConfigTree}]),
 }
 
-ascii_upper: fn(value: String) -> String Never! {
+priv ascii_upper: fn(value: String) -> String Never! {
     ^out: [U8]{}
     loop byte in value.bytes() {
         if byte >= (U8{97}) && byte <= (U8{122}) -> out.push(U8{Int{byte} - 32}) else {
@@ -2651,7 +2651,7 @@ ascii_upper: fn(value: String) -> String Never! {
     String.from_bytes(out) ?? panic("ASCII fold preserves UTF-8")
 }
 
-config_allowed: fn(name: String, allow: [String]) -> Bool Never! {
+priv config_allowed: fn(name: String, allow: [String]) -> Bool Never! {
     if name.len() == 0 -> return false
     loop byte in name.bytes() {
         if byte == (U8{61}) || byte == (U8{0}) -> return false
@@ -2664,7 +2664,7 @@ config_allowed: fn(name: String, allow: [String]) -> Bool Never! {
     false
 }
 
-config_put: fn(values: ^[ConfigValue], name: String, value: String) Never! {
+priv config_put: fn(values: ^[ConfigValue], name: String, value: String) Never! {
     folded: ascii_upper(name)
     loop index in 0..<values.len() {
         if values[index].folded == folded {
@@ -2675,7 +2675,7 @@ config_put: fn(values: ^[ConfigValue], name: String, value: String) Never! {
     values.push(ConfigValue{folded: folded, name: name, value: value})
 }
 
-config_find: fn(raw: [U8], needle: [U8]) -> Int? Never! {
+priv config_find: fn(raw: [U8], needle: [U8]) -> Int? Never! {
     if needle.len() > raw.len() -> return None
     loop at in 0..<raw.len() - needle.len() + 1 {
         ^matched: true
@@ -2687,7 +2687,7 @@ config_find: fn(raw: [U8], needle: [U8]) -> Int? Never! {
     None
 }
 
-config_dotenv_value: fn(value: String) -> String Never! {
+priv config_dotenv_value: fn(value: String) -> String Never! {
     trimmed: value.trim().copy()
     raw: trimmed.bytes()
     if raw.len() >= 2 {
@@ -2701,7 +2701,7 @@ config_dotenv_value: fn(value: String) -> String Never! {
 
 // Dotenv syntax joins the same typed FieldError domain as Decode failures.
 
-config_entries: fn(prefix: String, dotenv: String?, allow: [String], process: [{name: String, value: String}]) -> [ConfigEntry] [FieldError]! {
+priv config_entries: fn(prefix: String, dotenv: String?, allow: [String], process: [{name: String, value: String}]) -> [ConfigEntry] [FieldError]! {
     ^values: [ConfigValue]{}
     if dotenv == .Val(contents) {
         raw: contents.bytes()
@@ -2767,7 +2767,7 @@ config_entries: fn(prefix: String, dotenv: String?, allow: [String], process: [{
     Ok(out)
 }
 
-config_insert: fn(tree: ^^ConfigTree, segments: [String], at: Int, value: String) -> ConfigTree Never! {
+priv config_insert: fn(tree: ^^ConfigTree, segments: [String], at: Int, value: String) -> ConfigTree Never! {
     owned: tree.move()
     if owned.move() == {
         .Object(pairs) -> {
@@ -2795,7 +2795,7 @@ config_insert: fn(tree: ^^ConfigTree, segments: [String], at: Int, value: String
     }
 }
 
-config_tree: fn(tree: ^^ConfigTree) -> Dyn Never! {
+priv config_tree: fn(tree: ^^ConfigTree) -> Dyn Never! {
     owned: tree.move()
     if owned.move() == {
         .Text(text) -> Dyn.Text(text)

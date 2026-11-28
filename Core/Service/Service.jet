@@ -157,7 +157,7 @@ DeliveryReceipt: struct {
     }
 }
 
-delivery_receipt_show: fn(receipt: DeliveryReceipt) -> String Never! {
+priv delivery_receipt_show: fn(receipt: DeliveryReceipt) -> String Never! {
     state: delivery_state_show(receipt.state)
     "DeliveryReceipt(id={receipt.id}, state={state}, attempts={receipt.attempts}, retention_until={receipt.retention_until}, deadline={receipt.deadline}, key={receipt.idempotency_key}, duplicate={receipt.duplicate}, authority={receipt.authority}, generation={receipt.generation}, signature={receipt.signature})"
 }
@@ -189,7 +189,7 @@ TaskOutcome: enum {
     }
 }
 
-task_outcome_show: fn(outcome: TaskOutcome) -> String Never! {
+priv task_outcome_show: fn(outcome: TaskOutcome) -> String Never! {
     if outcome == {
         .Finished -> "Finished"
         .Failed(.Panicked(reason)) -> "Panicked({reason})"
@@ -223,7 +223,7 @@ priv __authority_signing_key: fn(authority: String) -> [U8] ServiceError! {
     key
 }
 
-authority_hex_digit: fn(value: Int) -> Int? Never! {
+priv authority_hex_digit: fn(value: Int) -> Int? Never! {
     if value >= 48 && value <= 57 -> return Val(value - 48)
     if value >= 65 && value <= 70 -> return Val(value - 65 + 10)
     if value >= 97 && value <= 102 -> return Val(value - 97 + 10)
@@ -233,7 +233,7 @@ authority_hex_digit: fn(value: Int) -> Int? Never! {
 // Exact policy order from ServiceAuthority::jet_services_authority_validate:
 // missing-key identity fallback, newer unpartitioned fallback; for an exact
 // row, tree/worker mismatch, partition, generation, then stopped/newer-started.
-authority_validate_snapshot: fn(identity: ServiceEndpoint, exact: EndpointState?, candidates: [EndpointState]) ServiceError! {
+priv authority_validate_snapshot: fn(identity: ServiceEndpoint, exact: EndpointState?, candidates: [EndpointState]) ServiceError! {
     if exact == {
         .None -> {
             loop candidate in candidates {
@@ -274,7 +274,7 @@ authority_validate_snapshot: fn(identity: ServiceEndpoint, exact: EndpointState?
     }
 }
 
-endpoint_state_fixture: fn(authority: String, tree: String, worker: String, generation: Int, started: Bool, partitioned: Bool) -> EndpointState Never! {
+priv endpoint_state_fixture: fn(authority: String, tree: String, worker: String, generation: Int, started: Bool, partitioned: Bool) -> EndpointState Never! {
     EndpointState{tree: tree, worker: worker, authority: authority, generation: generation, started: started, draining: false, partitioned: partitioned, store: None, store_generation: 0, channel: None}
 }
 
@@ -346,7 +346,7 @@ endpoint_state_fixture: fn(authority: String, tree: String, worker: String, gene
     )
 }
 
-validate_endpoint_identity: fn(authority: String, tree: String, worker: String, generation: Int) ServiceError! {
+priv validate_endpoint_identity: fn(authority: String, tree: String, worker: String, generation: Int) ServiceError! {
     if !valid_service_text(tree, 256) {
         return Err(ServiceError.Policy("service tree is empty, too long, or contains control characters"))
     }
@@ -365,7 +365,7 @@ validate_endpoint_identity: fn(authority: String, tree: String, worker: String, 
     }
 }
 
-valid_authority_token: fn(authority: String) -> Bool Never! {
+priv valid_authority_token: fn(authority: String) -> Bool Never! {
     raw: authority.bytes()
     if raw.len() != 67 || !authority.starts_with("sa-") -> return false
     loop i in 3..<67 {
@@ -475,7 +475,7 @@ priv set_state_event_log: fn(tree: ^ServiceTree, store: ServiceStateStore, schem
     select_state_adapter(^tree, store, schema, version, migration, true)?
 }
 
-select_state_adapter: fn(tree: ^ServiceTree, store: ServiceStateStore, schema: String, version: Int, migration: String, event_log: Bool) ServiceError! {
+priv select_state_adapter: fn(tree: ^ServiceTree, store: ServiceStateStore, schema: String, version: Int, migration: String, event_log: Bool) ServiceError! {
     if tree.started -> return Err(ServiceError.Policy("cannot change state adapter after start"))
     if tree.snapshot != None || tree.event_log.len() != 0 {
         return Err(ServiceError.Policy("cannot replace a state adapter after it has records"))
@@ -497,7 +497,7 @@ select_state_adapter: fn(tree: ^ServiceTree, store: ServiceStateStore, schema: S
     tree.state_authority = Val(TreeStateAuthority{store: store.path, schema: schema, version: version, migration: migration, adapter: adapter})
 }
 
-valid_service_text: fn(text: String, limit: Int) -> Bool Never! {
+priv valid_service_text: fn(text: String, limit: Int) -> Bool Never! {
     raw: text.bytes()
     if raw.len() == 0 || raw.len() > limit -> return false
     loop i in 0..<raw.len() {
@@ -532,7 +532,7 @@ priv replay_events: fn(tree: ServiceTree) -> String Never! {
     events.join("|")
 }
 
-read_state_record: fn(prefix: String, record: String) -> String ServiceError! {
+priv read_state_record: fn(prefix: String, record: String) -> String ServiceError! {
     if !record.starts_with(prefix) {
         return Err(ServiceError.Policy("state record schema is incompatible"))
     }
@@ -1216,12 +1216,12 @@ priv ChannelReceive: enum {
     Closed,
 }
 
-channel_new: fn(capacity: Int, values: [String]) -> Shared<ServiceChannel>? Never! {
+priv channel_new: fn(capacity: Int, values: [String]) -> Shared<ServiceChannel>? Never! {
     if capacity < 1 || values.len() > capacity -> return None
     Val(Shared{ServiceChannel{capacity: capacity, values: values, head: 0, closed: false}})
 }
 
-channel_try_send: fn(channel: Shared<ServiceChannel>, value: String) -> ChannelSend Never! {
+priv channel_try_send: fn(channel: Shared<ServiceChannel>, value: String) -> ChannelSend Never! {
     ^guard: channel.guard_edit()
     if guard.value.closed -> return ChannelSend.Closed
     if guard.value.values.len() - guard.value.head >= guard.value.capacity {
@@ -1231,7 +1231,7 @@ channel_try_send: fn(channel: Shared<ServiceChannel>, value: String) -> ChannelS
     ChannelSend.Sent
 }
 
-channel_try_receive: fn(channel: Shared<ServiceChannel>) -> ChannelReceive Never! {
+priv channel_try_receive: fn(channel: Shared<ServiceChannel>) -> ChannelReceive Never! {
     ^guard: channel.guard_edit()
     head: guard.value.head
     if head < guard.value.values.len() {
@@ -1250,23 +1250,23 @@ channel_try_receive: fn(channel: Shared<ServiceChannel>) -> ChannelReceive Never
     ChannelReceive.Empty
 }
 
-channel_snapshot: fn(channel: Shared<ServiceChannel>) -> [String] Never! {
+priv channel_snapshot: fn(channel: Shared<ServiceChannel>) -> [String] Never! {
     guard: channel.guard_read()
     guard.value.values.slice(guard.value.head, guard.value.values.len())
 }
 
-channel_depth: fn(channel: Shared<ServiceChannel>) -> Int Never! {
+priv channel_depth: fn(channel: Shared<ServiceChannel>) -> Int Never! {
     guard: channel.guard_read()
     guard.value.values.len() - guard.value.head
 }
 
-channel_clear: fn(channel: Shared<ServiceChannel>) Never! {
+priv channel_clear: fn(channel: Shared<ServiceChannel>) Never! {
     ^guard: channel.guard_edit()
     guard.value.values.clear()
     guard.value.head = 0
 }
 
-channel_close: fn(channel: Shared<ServiceChannel>) Never! {
+priv channel_close: fn(channel: Shared<ServiceChannel>) Never! {
     ^guard: channel.guard_edit()
     guard.value.closed = true
 }
@@ -1287,7 +1287,7 @@ channel_close: fn(channel: Shared<ServiceChannel>) Never! {
 }
 
 // Host leaves. Each is one existing runtime primitive with no service policy.
-service_now: fn() -> Int Never! {
+priv service_now: fn() -> Int Never! {
     sample: service_time_rt.wall_sample()
     if sample.pre_epoch -> return 9223372036854775807
     millis: sample.fraction_ns /% 1000000
@@ -1295,7 +1295,7 @@ service_now: fn() -> Int Never! {
     sample.epoch_seconds * 1000 + millis
 }
 
-service_issue_authority: fn() -> String ServiceError! {
+priv service_issue_authority: fn() -> String ServiceError! {
     bytes: service_sys_rt.service_entropy(32) ?? return Err(ServiceError.Policy("service authority cannot obtain cryptographic entropy"))
     if bytes.len() != 32 {
         return Err(ServiceError.Policy("service authority cannot obtain cryptographic entropy"))
@@ -1303,23 +1303,23 @@ service_issue_authority: fn() -> String ServiceError! {
     Ok("sa-{service_encoding.bytes_to_hex(bytes)}")
 }
 
-service_sleep_ms: fn(millis: Int) Never! { service_time_rt.sleep_ns(millis * 1000000) }
+priv service_sleep_ms: fn(millis: Int) Never! { service_time_rt.sleep_ns(millis * 1000000) }
 
 // symlink_metadata kind: 0 file, 1 directory, 2 symlink, otherwise other.
-service_path_kind: fn(path: String) -> Int IOError! { service_files_rt.path_kind(path)? }
+priv service_path_kind: fn(path: String) -> Int IOError! { service_files_rt.path_kind(path)? }
 
 // The stat row of `path` itself (links not followed); see core.files.stat.
-service_stat: fn(path: String) -> [Int] IOError! { service_files_rt.stat_at(-1, path, false)? }
+priv service_stat: fn(path: String) -> [Int] IOError! { service_files_rt.stat_at(-1, path, false)? }
 
-service_read_bytes: fn(path: String) -> [U8] IOError! { service_files_rt.read_bytes_os(path)? }
+priv service_read_bytes: fn(path: String) -> [U8] IOError! { service_files_rt.read_bytes_os(path)? }
 
-service_remove: fn(path: String) IOError! { service_files_rt.remove_raw(path)? }
+priv service_remove: fn(path: String) IOError! { service_files_rt.remove_raw(path)? }
 
-service_create_dirs: fn(path: String) IOError! { service_files_rt.create_dirs_os(path)? }
+priv service_create_dirs: fn(path: String) IOError! { service_files_rt.create_dirs_os(path)? }
 
 // Create `path` exclusively with mode 0600 and write `bytes` durably. An
 // existing name is AlreadyExists, the one kind lock acquisition retries.
-service_create_private: fn(path: String, bytes: [U8]) IOError! {
+priv service_create_private: fn(path: String, bytes: [U8]) IOError! {
     handle: service_files_rt.atomic_reserve(path, path)?
     if service_files_rt.set_mode_raw(path, 384) == {
         .Err(error) -> {
@@ -1336,7 +1336,7 @@ service_create_private: fn(path: String, bytes: [U8]) IOError! {
 
 // Replace `path` atomically with a private (0600) file holding `bytes`:
 // exclusive temporary, durable write, rename, then parent directory sync.
-service_replace_private: fn(path: String, temporary: String, bytes: [U8]) IOError! {
+priv service_replace_private: fn(path: String, temporary: String, bytes: [U8]) IOError! {
     if service_create_private(temporary, bytes) == {
         .Err(error) -> {
             service_files_rt.remove_raw(temporary).drop("the temporary is removed best-effort")
@@ -1356,7 +1356,7 @@ service_replace_private: fn(path: String, temporary: String, bytes: [U8]) IOErro
 }
 
 // Append `bytes` to `path`, creating it private (0600) first, then fsync.
-service_append_private: fn(path: String, bytes: [U8]) IOError! {
+priv service_append_private: fn(path: String, bytes: [U8]) IOError! {
     if service_create_private(path, [U8]{}) == {
         .Err(.AlreadyExists(_)) -> {}
         .Err(error) -> return Err(error)
@@ -1366,9 +1366,9 @@ service_append_private: fn(path: String, bytes: [U8]) IOError! {
     service_files_rt.fsync_raw(path)?
 }
 
-service_pid: fn() -> Int Never! { service_files_rt.atomic_pid() }
+priv service_pid: fn() -> Int Never! { service_files_rt.atomic_pid() }
 
-service_current_dir: fn() -> String? Never! {
+priv service_current_dir: fn() -> String? Never! {
     if service_sys_rt.service_current_dir() == {
         .Ok(value) -> Val(value)
         .Err(_) -> None
@@ -1411,7 +1411,7 @@ service_current_dir: fn() -> String? Never! {
 }
 
 // Absolute, lexically normalized store path: `.` dropped, `..` pops.
-authority_store_identity: fn(store: String) -> String Never! {
+priv authority_store_identity: fn(store: String) -> String Never! {
     ^absolute: store.copy()  // copy: the caller keeps its store text
     if !store.starts_with("/") {
         if service_current_dir() == {
@@ -1435,7 +1435,7 @@ authority_store_identity: fn(store: String) -> String Never! {
     joined
 }
 
-authority_validate_text: fn(value: String, label: String, limit: Int, allow_empty: Bool) ServiceError! {
+priv authority_validate_text: fn(value: String, label: String, limit: Int, allow_empty: Bool) ServiceError! {
     if value == "" {
         if allow_empty -> return Ok()
         return Err(ServiceError.Policy("{label} is empty, too long, or contains control characters"))
@@ -1445,7 +1445,7 @@ authority_validate_text: fn(value: String, label: String, limit: Int, allow_empt
     }
 }
 
-authority_validate_store_path: fn(store: String) ServiceError! {
+priv authority_validate_store_path: fn(store: String) ServiceError! {
     if service_path_kind(store) == {
         .Ok(kind) -> {
             if kind != 0 {
@@ -1473,7 +1473,7 @@ authority_validate_store_path: fn(store: String) ServiceError! {
     }
 }
 
-authority_validate_runtime: fn(runtime: ServiceRuntime) ServiceError! {
+priv authority_validate_runtime: fn(runtime: ServiceRuntime) ServiceError! {
     authority_validate_text(runtime.store, "service store", 4096, false)?
     if runtime.retention_ms < 0 {
         return Err(ServiceError.Policy("service retention must be zero or positive"))
@@ -1498,7 +1498,7 @@ priv ServiceFileLock: struct {
     }
 }
 
-authority_file_lock: fn(store: String, suffix: String) -> ServiceFileLock ServiceError! {
+priv authority_file_lock: fn(store: String, suffix: String) -> ServiceFileLock ServiceError! {
     authority_validate_store_path(store)?
     path: "{store}.{suffix}.lock"
     if state_parent_lex(path, false) == {
@@ -1533,18 +1533,18 @@ authority_file_lock: fn(store: String, suffix: String) -> ServiceFileLock Servic
 }
 
 // Lock age is measured from the lock file's modification time.
-authority_lock_stale: fn(path: String, now: Int) -> Bool Never! {
+priv authority_lock_stale: fn(path: String, now: Int) -> Bool Never! {
     row: service_stat(path) ?? return false
     modified_ms: row[9] /% 1000000
     now - modified_ms >= 120000
 }
 
-authority_operation_lock: fn(runtime: ServiceRuntime, operation: String) -> ServiceFileLock ServiceError! {
+priv authority_operation_lock: fn(runtime: ServiceRuntime, operation: String) -> ServiceFileLock ServiceError! {
     digest: service_crypto.sha256(delivery_signature_payload([String]{authority_store_identity(runtime.store), operation})).bytes
     authority_file_lock(runtime.store, "op-{service_encoding.bytes_to_hex(digest)}")?
 }
 
-authority_retention_deadline: fn(now: Int, retention_ms: Int) -> Int Never! {
+priv authority_retention_deadline: fn(now: Int, retention_ms: Int) -> Int Never! {
     if retention_ms == 0 -> return 9223372036854775807
     if now > 9223372036854775807 - retention_ms -> return 9223372036854775807
     now + retention_ms
@@ -1593,29 +1593,29 @@ priv AuthorityGate: struct {
     entered: Int,
 }
 
-init_service_registry: fn() -> Shared<ServiceRegistry> Never! {
+priv init_service_registry: fn() -> Shared<ServiceRegistry> Never! {
     Shared{ServiceRegistry{endpoints: [EndpointState]{}}}
 }
 
-init_pending_registry: fn() -> Shared<PendingRegistry> Never! {
+priv init_pending_registry: fn() -> Shared<PendingRegistry> Never! {
     Shared{PendingRegistry{queues: [PendingQueue]{}}}
 }
 
-init_authority_gate: fn() -> Shared<AuthorityGate> Never! { Shared{AuthorityGate{entered: 0}} }
+priv init_authority_gate: fn() -> Shared<AuthorityGate> Never! { Shared{AuthorityGate{entered: 0}} }
 
-service_registry: fn() -> Shared<ServiceRegistry> Never! {
+priv service_registry: fn() -> Shared<ServiceRegistry> Never! {
     core.mem.__world_shared(init_service_registry)
 }
 
-pending_registry: fn() -> Shared<PendingRegistry> Never! {
+priv pending_registry: fn() -> Shared<PendingRegistry> Never! {
     core.mem.__world_shared(init_pending_registry)
 }
 
-authority_gate: fn() -> Shared<AuthorityGate> Never! {
+priv authority_gate: fn() -> Shared<AuthorityGate> Never! {
     core.mem.__world_shared(init_authority_gate)
 }
 
-registry_index: fn(endpoints: [EndpointState], authority: String, worker: String, generation: Int) -> Int Never! {
+priv registry_index: fn(endpoints: [EndpointState], authority: String, worker: String, generation: Int) -> Int Never! {
     loop index in 0..<endpoints.len() {
         state: endpoints[index]
         if state.authority == authority && state.worker == worker && state.generation == generation {
@@ -1625,12 +1625,12 @@ registry_index: fn(endpoints: [EndpointState], authority: String, worker: String
     -1
 }
 
-endpoint_new: fn(tree: String, worker: String, generation: Int, authority: String) -> ServiceEndpoint ServiceError! {
+priv endpoint_new: fn(tree: String, worker: String, generation: Int, authority: String) -> ServiceEndpoint ServiceError! {
     validate_endpoint_identity(authority, tree, worker, generation)?
     Ok(ServiceEndpoint{tree: tree, worker: worker, generation: generation, authority: authority})
 }
 
-authority_register: fn(endpoint: ServiceEndpoint, started: Bool, channel: Shared<ServiceChannel>?) ServiceError! {
+priv authority_register: fn(endpoint: ServiceEndpoint, started: Bool, channel: Shared<ServiceChannel>?) ServiceError! {
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)?
     ^registry: service_registry().guard_edit()
     index: registry_index(registry.value.endpoints, endpoint.authority, endpoint.worker, endpoint.generation)
@@ -1666,7 +1666,7 @@ authority_register: fn(endpoint: ServiceEndpoint, started: Bool, channel: Shared
     registry_write_generation(^registry.value.endpoints[index], endpoint.generation, started, channel)
 }
 
-registry_write_generation: fn(state: ^EndpointState, generation: Int, started: Bool, channel: Shared<ServiceChannel>?) Never! {
+priv registry_write_generation: fn(state: ^EndpointState, generation: Int, started: Bool, channel: Shared<ServiceChannel>?) Never! {
     if state.generation != generation {
         state.store = None
         state.draining = false
@@ -1678,7 +1678,7 @@ registry_write_generation: fn(state: ^EndpointState, generation: Int, started: B
 
 // Locate the registered row for `endpoint`; missing is Partitioned and a
 // tree/worker mismatch is Revoked, as every registry mutation requires.
-registry_row: fn(endpoints: [EndpointState], endpoint: ServiceEndpoint) -> Int ServiceError! {
+priv registry_row: fn(endpoints: [EndpointState], endpoint: ServiceEndpoint) -> Int ServiceError! {
     index: registry_index(endpoints, endpoint.authority, endpoint.worker, endpoint.generation)
     if index < 0 {
         return Err(ServiceError.Partitioned("service endpoint authority is not registered"))
@@ -1690,7 +1690,7 @@ registry_row: fn(endpoints: [EndpointState], endpoint: ServiceEndpoint) -> Int S
     Ok(index)
 }
 
-authority_update: fn(endpoint: ServiceEndpoint, started: Bool, channel: Shared<ServiceChannel>?) ServiceError! {
+priv authority_update: fn(endpoint: ServiceEndpoint, started: Bool, channel: Shared<ServiceChannel>?) ServiceError! {
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)?
     ^registry: service_registry().guard_edit()
     index: registry_row(registry.value.endpoints, endpoint)?
@@ -1751,7 +1751,7 @@ priv feed_current: fn(endpoint: ServiceEndpoint) -> ServiceEndpoint? Never! {
     None
 }
 
-authority_update_partitioned: fn(endpoint: ServiceEndpoint, partitioned: Bool) ServiceError! {
+priv authority_update_partitioned: fn(endpoint: ServiceEndpoint, partitioned: Bool) ServiceError! {
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)?
     ^registry: service_registry().guard_edit()
     index: registry_row(registry.value.endpoints, endpoint)?
@@ -1759,7 +1759,7 @@ authority_update_partitioned: fn(endpoint: ServiceEndpoint, partitioned: Bool) S
     if partitioned -> registry.value.endpoints[index].started = false
 }
 
-authority_update_draining: fn(endpoint: ServiceEndpoint, draining: Bool) ServiceError! {
+priv authority_update_draining: fn(endpoint: ServiceEndpoint, draining: Bool) ServiceError! {
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)?
     ^registry: service_registry().guard_edit()
     index: registry_row(registry.value.endpoints, endpoint)?
@@ -1767,7 +1767,7 @@ authority_update_draining: fn(endpoint: ServiceEndpoint, draining: Bool) Service
 }
 
 // Issuance is recorded only by the endpoint registry.
-authority_require_issued: fn(authority: String) ServiceError! {
+priv authority_require_issued: fn(authority: String) ServiceError! {
     registry: service_registry().guard_read()
     loop state in registry.value.endpoints {
         if state.authority == authority -> return Ok()
@@ -1777,7 +1777,7 @@ authority_require_issued: fn(authority: String) ServiceError! {
 
 // A serialized endpoint never creates authority: only an endpoint already
 // issued into this registry can be rehydrated or validate a directory proof.
-authority_require_registered: fn(endpoint: ServiceEndpoint) ServiceError! {
+priv authority_require_registered: fn(endpoint: ServiceEndpoint) ServiceError! {
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)?
     registry: service_registry().guard_read()
     index: registry_index(registry.value.endpoints, endpoint.authority, endpoint.worker, endpoint.generation)
@@ -1805,7 +1805,7 @@ priv EndpointRoute: struct {
     channel: Shared<ServiceChannel>,
 }
 
-authority_channel: fn(endpoint: ServiceEndpoint) -> EndpointRoute ServiceError! {
+priv authority_channel: fn(endpoint: ServiceEndpoint) -> EndpointRoute ServiceError! {
     __authority_validate(endpoint)?
     registry: service_registry().guard_read()
     index: registry_row(registry.value.endpoints, endpoint)?
@@ -1820,7 +1820,7 @@ authority_channel: fn(endpoint: ServiceEndpoint) -> EndpointRoute ServiceError! 
 // The registry guard is the one linearization point for drain, partition,
 // handoff and endpoint send: a send enters the mailbox before the gate
 // changes, or is rejected after it.
-authority_try_send: fn(endpoint: ServiceEndpoint, message: String) ServiceError! {
+priv authority_try_send: fn(endpoint: ServiceEndpoint, message: String) ServiceError! {
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)?
     if message.bytes().len() > 1048576 || (message != "" && !valid_service_text(message, 1048576)) {
         return Err(ServiceError.Policy("service message exceeds the 1 MiB limit"))
@@ -1895,7 +1895,7 @@ priv __active_endpoint: fn(secret_path: String) -[Env, FS, Rand]> ServiceEndpoin
     Ok(endpoint)
 }
 
-package_authority: fn(path: String) -[Env, FS, Rand]> String ServiceError! {
+priv package_authority: fn(path: String) -[Env, FS, Rand]> String ServiceError! {
     if service_files.exists(path) == false {
         issued: service_issue_authority() ?? return Err(err)
         nonce: service_issue_authority() ?? return Err(err)
@@ -1921,13 +1921,13 @@ package_authority: fn(path: String) -[Env, FS, Rand]> String ServiceError! {
     package_authority_read(path)?
 }
 
-package_authority_write: fn(path: String, authority: String) -[FS]> IOError! {
+priv package_authority_write: fn(path: String, authority: String) -[FS]> IOError! {
     ^writer: service_files.create(path, if_exists: .Refuse, mode: Val(0o600), links: .Refuse) ?? return Err(err)
     writer.write_bytes(authority.bytes()) ?? return Err(err)
     writer.fsync()?
 }
 
-package_authority_read: fn(path: String) -[Env, FS]> String ServiceError! {
+priv package_authority_read: fn(path: String) -[Env, FS]> String ServiceError! {
     info: service_files.stat(path, links: .Refuse) ?? return Err(package_authority_io(path, err))
     if !info.is_file {
         return Err(ServiceError.Policy("job queue authority `{path}` is not a regular file; remove it so the next run can create a private one"))
@@ -1946,7 +1946,7 @@ package_authority_read: fn(path: String) -[Env, FS]> String ServiceError! {
     Ok(authority)
 }
 
-package_authority_io: fn(path: String, error: IOError) -> ServiceError Never! {
+priv package_authority_io: fn(path: String, error: IOError) -> ServiceError Never! {
     ServiceError.Unavailable("job queue authority `{path}` cannot be read or created: {error}")
 }
 
@@ -1956,13 +1956,13 @@ priv __endpoint_authority: fn(endpoint: ServiceEndpoint) -> String Never! {
     endpoint.authority.copy()  // copy: the caller keeps the token past the borrowed endpoint
 }
 
-authority_bound_store: fn(endpoint: ServiceEndpoint) -> String? ServiceError! {
+priv authority_bound_store: fn(endpoint: ServiceEndpoint) -> String? ServiceError! {
     __authority_validate(endpoint)?
     registry_store(endpoint)?
 }
 
 // The store bound to the endpoint's own generation, if any.
-registry_store: fn(endpoint: ServiceEndpoint) -> String? ServiceError! {
+priv registry_store: fn(endpoint: ServiceEndpoint) -> String? ServiceError! {
     registry: service_registry().guard_read()
     index: registry_row(registry.value.endpoints, endpoint)?
     state: registry.value.endpoints[index]
@@ -1970,7 +1970,7 @@ registry_store: fn(endpoint: ServiceEndpoint) -> String? ServiceError! {
     Ok(state.store)
 }
 
-authority_bind_store: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint) -> String ServiceError! {
+priv authority_bind_store: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint) -> String ServiceError! {
     authority_validate_runtime(runtime)?
     __authority_validate(endpoint)?
     store: authority_store_identity(runtime.store)
@@ -1994,7 +1994,7 @@ authority_bind_store: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint) -> 
 
 // A durable receipt keeps its original authority; a restarted provider
 // adopts it as an alias of the live endpoint without a second mailbox.
-authority_adopt_alias: fn(source: ServiceEndpoint, authority: String) -> ServiceEndpoint ServiceError! {
+priv authority_adopt_alias: fn(source: ServiceEndpoint, authority: String) -> ServiceEndpoint ServiceError! {
     __authority_validate(source)?
     alias: endpoint_new(source.tree, source.worker, source.generation, authority)?
     ^registry: service_registry().guard_edit()
@@ -2027,7 +2027,7 @@ authority_adopt_alias: fn(source: ServiceEndpoint, authority: String) -> Service
 // caller observes the old endpoint or the new one, never both live. The old
 // row stays registered but stopped, so a stale endpoint fails closed. The
 // new row takes `channel`, or the old row's channel when none is given.
-authority_rotate: fn(old: ServiceEndpoint, next: ServiceEndpoint, started: Bool, draining: Bool, channel: Shared<ServiceChannel>?) ServiceError! {
+priv authority_rotate: fn(old: ServiceEndpoint, next: ServiceEndpoint, started: Bool, draining: Bool, channel: Shared<ServiceChannel>?) ServiceError! {
     validate_endpoint_identity(old.authority, old.tree, old.worker, old.generation)?
     validate_endpoint_identity(next.authority, next.tree, next.worker, next.generation)?
     if old.tree != next.tree || old.worker != next.worker || old.authority != next.authority || old.generation == next.generation {
@@ -2082,7 +2082,7 @@ authority_rotate: fn(old: ServiceEndpoint, next: ServiceEndpoint, started: Bool,
 // Whether a live durable receipt still routes to this exact shard. A queued
 // receipt counts too: rotating it away would strand it between the old
 // pending queue and the new endpoint.
-authority_has_uncommitted: fn(endpoint: ServiceEndpoint) -> Bool ServiceError! {
+priv authority_has_uncommitted: fn(endpoint: ServiceEndpoint) -> Bool ServiceError! {
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)?
     bound: registry_store(endpoint)?
     store: bound ?? return Ok(false)
@@ -2150,7 +2150,7 @@ state_store: fn(path: String) -[FS.Read]> ServiceStateStore ServiceError! {
 
 // Metadata-only raw read: Windows identity acquisition would add failures that
 // the constructor's native symlink_metadata contract never had.
-state_path_kind: fn(path: String) -[FS.Read]> Int IOError! { service_files_rt.path_kind(path)? }
+priv state_path_kind: fn(path: String) -[FS.Read]> Int IOError! { service_files_rt.path_kind(path)? }
 
 restart_one_for_one: fn() -> ServiceRestart Never! { ServiceRestart.OneForOne }
 
@@ -2180,7 +2180,7 @@ priv dead_letter_count: fn(tree: ServiceTree) -> Int Never! { tree.dead_letters.
     assert(value.retention_ms == 1234)
 }
 
-valid_store_text: fn(text: String) -> Bool Never! {
+priv valid_store_text: fn(text: String) -> Bool Never! {
     raw: text.bytes()
     if raw.len() == 0 || raw.len() > 4096 -> return false
     loop i in 0..<raw.len() {
@@ -2195,11 +2195,11 @@ valid_store_text: fn(text: String) -> Bool Never! {
     true
 }
 
-state_error: fn(message: String) -> ServiceError Never! {
+priv state_error: fn(message: String) -> ServiceError Never! {
     ServiceError.Policy("{message}; repair or replace the state store before retrying")
 }
 
-stat_cause: fn(error: IOError) -> String Never! {
+priv stat_cause: fn(error: IOError) -> String Never! {
     context: if error == {
         .InvalidInput(value) -> Val(value)
         .NotFound(value) -> Val(value)
@@ -2219,9 +2219,9 @@ stat_cause: fn(error: IOError) -> String Never! {
 // The path grammar of the machine running the call: a state path names a
 // file on the disk this call reads, so a call made while building follows the
 // machine running the build, never the build's target.
-state_path_windows: fn() -> Bool Never! { service_files_rt.path_windows() }
+priv state_path_windows: fn() -> Bool Never! { service_files_rt.path_windows() }
 
-StatePathPrefix: struct {
+priv StatePathPrefix: struct {
     length: Int,
     verbatim: Bool,
     implicit_root: Bool,
@@ -2230,7 +2230,7 @@ StatePathPrefix: struct {
 // Match Path::components().next_back()/as_path(): retain lexical `..` and
 // interior separators, but skip empty/dot suffix components. dirname's
 // normalization would miss a symlink ancestor in paths such as link/../store.
-state_parent_lex: fn(path: String, windows: Bool) -> String? Never! {
+priv state_parent_lex: fn(path: String, windows: Bool) -> String? Never! {
     raw: path.bytes()
     prefix: state_prefix(raw, windows)
     physical_root: prefix.length < raw.len() && state_separator(raw[prefix.length], windows, false)
@@ -2250,18 +2250,18 @@ state_parent_lex: fn(path: String, windows: Bool) -> String? Never! {
     Val(state_path_slice(raw, state_trim_suffix(raw, remaining, floor, windows, prefix.verbatim)))
 }
 
-state_separator: fn(value: U8, windows: Bool, verbatim: Bool) -> Bool Never! {
+priv state_separator: fn(value: U8, windows: Bool, verbatim: Bool) -> Bool Never! {
     if windows && verbatim -> return value == (U8{92})
     value == (U8{47}) || (windows && value == (U8{92}))
 }
 
-state_component_begin: fn(raw: [U8], end: Int, floor: Int, windows: Bool, verbatim: Bool) -> Int Never! {
+priv state_component_begin: fn(raw: [U8], end: Int, floor: Int, windows: Bool, verbatim: Bool) -> Int Never! {
     ^start: end
     loop start > floor && !state_separator(raw[start - 1], windows, verbatim) -> start -= 1
     start
 }
 
-state_trim_suffix: fn(raw: [U8], limit: Int, floor: Int, windows: Bool, verbatim: Bool) -> Int Never! {
+priv state_trim_suffix: fn(raw: [U8], limit: Int, floor: Int, windows: Bool, verbatim: Bool) -> Int Never! {
     ^end: limit
     loop end > floor {
         begin: state_component_begin(raw, end, floor, windows, verbatim)
@@ -2273,25 +2273,25 @@ state_trim_suffix: fn(raw: [U8], limit: Int, floor: Int, windows: Bool, verbatim
     end
 }
 
-state_path_slice: fn(raw: [U8], end: Int) -> String Never! {
+priv state_path_slice: fn(raw: [U8], end: Int) -> String Never! {
     ^bytes: [U8]{}
     loop i in 0..<end -> bytes.push(raw[i])
     String.from_bytes(bytes) ?? panic("path component boundary is not UTF-8")
 }
 
-state_next_separator: fn(raw: [U8], start: Int, verbatim: Bool) -> Int Never! {
+priv state_next_separator: fn(raw: [U8], start: Int, verbatim: Bool) -> Int Never! {
     ^i: start
     loop i < raw.len() && !state_separator(raw[i], true, verbatim) -> i += 1
     i
 }
 
-state_drive: fn(raw: [U8], start: Int) -> Bool Never! {
+priv state_drive: fn(raw: [U8], start: Int) -> Bool Never! {
     if start + 1 >= raw.len() || raw[start + 1] != (U8{58}) -> return false
     value: Int{raw[start]}
     (value >= 65 && value <= 90) || (value >= 97 && value <= 122)
 }
 
-state_prefix: fn(raw: [U8], windows: Bool) -> StatePathPrefix Never! {
+priv state_prefix: fn(raw: [U8], windows: Bool) -> StatePathPrefix Never! {
     if !windows -> return StatePathPrefix{length: 0, verbatim: false, implicit_root: false}
     if raw.len() >= 2 && state_separator(raw[0], true, false) && state_separator(raw[1], true, false) {
         if raw.len() >= 4 && raw[0] == (U8{92}) && raw[1] == (U8{92}) && raw[2] == (U8{63}) && raw[3] == (U8{92}) {
@@ -2353,7 +2353,7 @@ state_prefix: fn(raw: [U8], windows: Bool) -> StatePathPrefix Never! {
 }
 
 // Durable state store: a versioned header, then length-framed records.
-state_adapter_name: fn(adapter: TreeStateAdapter) -> String Never! {
+priv state_adapter_name: fn(adapter: TreeStateAdapter) -> String Never! {
     if adapter == {
         .Empty -> "empty"
         .Snapshot -> "snapshot"
@@ -2361,16 +2361,16 @@ state_adapter_name: fn(adapter: TreeStateAdapter) -> String Never! {
     }
 }
 
-state_record: fn(prefix: String, payload: String) -> String Never! {
+priv state_record: fn(prefix: String, payload: String) -> String Never! {
     "{prefix}{workflow_frame(payload)}"
 }
 
 // The first line of a service state store. Version 2 spells a workflow's
 // canceled sleep and canceled outcome `canceled` and `Canceled`; version 1
 // used the British spelling, which the american-tokens1 migration converts.
-SERVICE_STATE_MAGIC: "JET-SERVICE-STATE/2"
+priv SERVICE_STATE_MAGIC: "JET-SERVICE-STATE/2"
 
-state_encode: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, records: [String]) -> [U8] ServiceError! {
+priv state_encode: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, records: [String]) -> [U8] ServiceError! {
     if records.len() > 100000 || (adapter == TreeStateAdapter.Snapshot && records.len() > 1) {
         return Err(ServiceError.Policy("service state record limit exceeded"))
     }
@@ -2399,12 +2399,12 @@ priv StateCursor: struct {
 }
 
 // Optional `+`, decimal digits only.
-service_parse_count: fn(text: String) -> Int? Never! {
+priv service_parse_count: fn(text: String) -> Int? Never! {
     if text.starts_with("-") -> return None
     workflow_i64(text)
 }
 
-state_read_line: fn(cursor: ^StateCursor, label: String) -> String ServiceError! {
+priv state_read_line: fn(cursor: ^StateCursor, label: String) -> String ServiceError! {
     if cursor.offset > cursor.bytes.len() -> return Err(state_error("{label} is truncated"))
     ^end: cursor.offset
     loop end < cursor.bytes.len() && cursor.bytes[end] != (U8{10}) -> end += 1
@@ -2414,7 +2414,7 @@ state_read_line: fn(cursor: ^StateCursor, label: String) -> String ServiceError!
     Ok(line)
 }
 
-state_read_frame: fn(cursor: ^StateCursor, label: String) -> String ServiceError! {
+priv state_read_frame: fn(cursor: ^StateCursor, label: String) -> String ServiceError! {
     start: cursor.offset
     if start > cursor.bytes.len() -> return Err(state_error("{label} is truncated"))
     ^colon: start
@@ -2430,7 +2430,7 @@ state_read_frame: fn(cursor: ^StateCursor, label: String) -> String ServiceError
     Ok(value)
 }
 
-state_decode: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, bytes: [U8]) -> [String] ServiceError! {
+priv state_decode: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, bytes: [U8]) -> [String] ServiceError! {
     if bytes.len() > 134217728 {
         return Err(state_error("service state store exceeds its byte limit"))
     }
@@ -2491,7 +2491,7 @@ state_decode: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, bytes
 
 // Rejects a symlinked or non-regular store and any symlinked or non-directory
 // ancestor; missing components are allowed.
-state_validate_path: fn(path: String) ServiceError! {
+priv state_validate_path: fn(path: String) ServiceError! {
     if service_path_kind(path) == {
         .Ok(kind) -> {
             if kind == 2 -> return Err(state_error("service state store must not be a symlink"))
@@ -2520,7 +2520,7 @@ state_validate_path: fn(path: String) ServiceError! {
     }
 }
 
-state_read_unlocked: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter) -> [String] ServiceError! {
+priv state_read_unlocked: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter) -> [String] ServiceError! {
     state_validate_path(authority.store)?
     ^row: [Int]{}
     if service_stat(authority.store) == {
@@ -2533,7 +2533,7 @@ state_read_unlocked: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter
     state_decode(authority, adapter, bytes)?
 }
 
-state_load: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter) -> [String] ServiceError! {
+priv state_load: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter) -> [String] ServiceError! {
     _gate: authority_gate().guard_edit()
     lock: authority_file_lock(authority.store, "state")?
     state_read_unlocked(authority, adapter)?
@@ -2543,16 +2543,16 @@ priv StateSequence: struct {
     next: Int,
 }
 
-init_state_sequence: fn() -> Shared<StateSequence> Never! { Shared{StateSequence{next: 0}} }
+priv init_state_sequence: fn() -> Shared<StateSequence> Never! { Shared{StateSequence{next: 0}} }
 
-state_temp_sequence: fn() -> Int Never! {
+priv state_temp_sequence: fn() -> Int Never! {
     ^sequence: core.mem.__world_shared(init_state_sequence).guard_edit()
     value: sequence.value.next
     sequence.value.next = value + 1
     value
 }
 
-state_write_unlocked: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, records: [String]) ServiceError! {
+priv state_write_unlocked: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, records: [String]) ServiceError! {
     bytes: state_encode(authority, adapter, records)?
     state_validate_path(authority.store)?
     state_create_parent(authority.store, "state")?
@@ -2561,7 +2561,7 @@ state_write_unlocked: fn(authority: TreeStateAuthority, adapter: TreeStateAdapte
     state_publish(authority.store, "{authority.store}.jet-state-{service_pid()}-{service_now()}-{state_temp_sequence()}", bytes, "state store")?
 }
 
-state_create_parent: fn(path: String, label: String) ServiceError! {
+priv state_create_parent: fn(path: String, label: String) ServiceError! {
     parent: state_parent_lex(path, state_path_windows()) ?? return Ok()
     if parent == "" -> return Ok()
     if service_create_dirs(parent) == {
@@ -2572,7 +2572,7 @@ state_create_parent: fn(path: String, label: String) ServiceError! {
 
 // Write `bytes` to a private exclusive temporary, then rename it over `path`;
 // a failed step removes the temporary.
-state_publish: fn(path: String, temporary: String, bytes: [U8], label: String) ServiceError! {
+priv state_publish: fn(path: String, temporary: String, bytes: [U8], label: String) ServiceError! {
     if service_create_private(temporary, bytes) == {
         .Err(error) -> {
             service_remove(temporary).drop("the temporary is removed best-effort")
@@ -2589,12 +2589,12 @@ state_publish: fn(path: String, temporary: String, bytes: [U8], label: String) S
     }
 }
 
-state_write: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, records: [String]) ServiceError! {
+priv state_write: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, records: [String]) ServiceError! {
     lock: authority_file_lock(authority.store, "state")?
     state_write_unlocked(authority, adapter, records)?
 }
 
-state_append: fn(authority: TreeStateAuthority, record: String) ServiceError! {
+priv state_append: fn(authority: TreeStateAuthority, record: String) ServiceError! {
     _gate: authority_gate().guard_edit()
     lock: authority_file_lock(authority.store, "state")?
     records: state_read_unlocked(authority, TreeStateAdapter.EventLog)?
@@ -2643,7 +2643,7 @@ priv RolloutState: struct {
     directory: [RolloutDirectory],
 }
 
-rollout_snapshot: fn(tree: ServiceTree) -> RolloutState Never! {
+priv rollout_snapshot: fn(tree: ServiceTree) -> RolloutState Never! {
     ^workers: [RolloutWorker]{}
     loop worker in tree.workers {
         workers.push(RolloutWorker{name: worker.name, generation: worker.endpoint.generation})
@@ -2655,18 +2655,18 @@ rollout_snapshot: fn(tree: ServiceTree) -> RolloutState Never! {
     RolloutState{generation: tree.generation, previous_generation: tree.previous_generation, last_upgrade: tree.last_upgrade, workers: workers, draining: tree.draining, partitioned: tree.partitioned, directory: directory}
 }
 
-rollout_scalar: fn(lines: ^[String], label: String, value: String) Never! {
+priv rollout_scalar: fn(lines: ^[String], label: String, value: String) Never! {
     lines.push("{label}:{value}\n")
 }
 
-rollout_frame: fn(lines: ^[String], label: String, value: String) ServiceError! {
+priv rollout_frame: fn(lines: ^[String], label: String, value: String) ServiceError! {
     if !workflow_visible(value, 1048576) {
         return Err(state_error("rollout journal {label} contains invalid text"))
     }
     lines.push("{label}:{workflow_frame(value)}\n")
 }
 
-rollout_encode: fn(tree_name: String, state: RolloutState) -> [U8] ServiceError! {
+priv rollout_encode: fn(tree_name: String, state: RolloutState) -> [U8] ServiceError! {
     ^lines: [String]{"JET-SERVICE-ROLLOUT/1\n"}
     rollout_frame(^lines, "tree", tree_name)?
     rollout_scalar(^lines, "generation", "{state.generation}")
@@ -2712,7 +2712,7 @@ priv RolloutLines: struct {
     next: Int,
 }
 
-rollout_read_line: fn(lines: ^RolloutLines, label: String) -> String ServiceError! {
+priv rollout_read_line: fn(lines: ^RolloutLines, label: String) -> String ServiceError! {
     if lines.next >= lines.lines.len() {
         return Err(state_error("rollout journal {label} is truncated"))
     }
@@ -2723,26 +2723,26 @@ rollout_read_line: fn(lines: ^RolloutLines, label: String) -> String ServiceErro
     Ok(line.removeprefix(prefix))
 }
 
-rollout_read_scalar: fn(lines: ^RolloutLines, label: String) -> Int ServiceError! {
+priv rollout_read_scalar: fn(lines: ^RolloutLines, label: String) -> Int ServiceError! {
     text: rollout_read_line(^lines, label)?
     workflow_i64(text) ?? return Err(state_error("rollout journal {label} is invalid"))
 }
 
-rollout_read_count: fn(lines: ^RolloutLines, label: String) -> Int ServiceError! {
+priv rollout_read_count: fn(lines: ^RolloutLines, label: String) -> Int ServiceError! {
     text: rollout_read_line(^lines, label)?
     count: service_parse_count(text) ?? return Err(state_error("rollout journal {label} is invalid"))
     if count > 4096 -> return Err(state_error("rollout journal {label} exceeds the worker limit"))
     Ok(count)
 }
 
-rollout_read_bool: fn(lines: ^RolloutLines, label: String) -> Bool ServiceError! {
+priv rollout_read_bool: fn(lines: ^RolloutLines, label: String) -> Bool ServiceError! {
     text: rollout_read_line(^lines, label)?
     if text == "0" -> return Ok(false)
     if text == "1" -> return Ok(true)
     Err(state_error("rollout journal {label} is invalid"))
 }
 
-rollout_read_frame: fn(lines: ^RolloutLines, label: String) -> String ServiceError! {
+priv rollout_read_frame: fn(lines: ^RolloutLines, label: String) -> String ServiceError! {
     value: rollout_read_line(^lines, label)?
     parts: value.split_once(":") ?? return Err(state_error("rollout journal {label} length is missing"))
     length: service_parse_count(parts.before) ?? return Err(state_error("rollout journal {label} length is invalid"))
@@ -2752,14 +2752,14 @@ rollout_read_frame: fn(lines: ^RolloutLines, label: String) -> String ServiceErr
     Ok(parts.after)
 }
 
-rollout_name: fn(value: String, label: String) ServiceError! {
+priv rollout_name: fn(value: String, label: String) ServiceError! {
     if value.trim() == "" || !valid_service_text(value, 256) {
         return Err(state_error("rollout journal {label} is not a valid service name"))
     }
 }
 
 // The start of the last `\nchecksum:` in `bytes`.
-rollout_checksum_marker: fn(bytes: [U8]) -> Int? Never! {
+priv rollout_checksum_marker: fn(bytes: [U8]) -> Int? Never! {
     marker: "\nchecksum:".bytes()
     ^start: bytes.len() - marker.len()
     loop start >= 0 {
@@ -2776,11 +2776,11 @@ rollout_checksum_marker: fn(bytes: [U8]) -> Int? Never! {
     None
 }
 
-rollout_names_contain: fn(names: [String], name: String) -> Bool Never! {
+priv rollout_names_contain: fn(names: [String], name: String) -> Bool Never! {
     worker_contains(names, name)
 }
 
-rollout_decode: fn(tree_name: String, bytes: [U8]) -> RolloutState ServiceError! {
+priv rollout_decode: fn(tree_name: String, bytes: [U8]) -> RolloutState ServiceError! {
     if bytes.len() > 4194304 || bytes.len() == 0 || bytes[bytes.len() - 1] != (U8{10}) {
         return Err(state_error("rollout journal exceeds its byte limit or is not newline terminated"))
     }
@@ -2915,31 +2915,31 @@ rollout_decode: fn(tree_name: String, bytes: [U8]) -> RolloutState ServiceError!
     Ok(RolloutState{generation: generation, previous_generation: previous, last_upgrade: last_upgrade, workers: workers, draining: draining, partitioned: partitioned, directory: directory})
 }
 
-rollout_path: fn(authority: TreeStateAuthority) -> String ServiceError! {
+priv rollout_path: fn(authority: TreeStateAuthority) -> String ServiceError! {
     path: "{authority.store}.rollout"
     authority_validate_text(path, "service rollout journal", 4096, false)?
     state_validate_path(path)?
     Ok(path)
 }
 
-rollback_store_path: fn(authority: TreeStateAuthority, generation: Int) -> String ServiceError! {
+priv rollback_store_path: fn(authority: TreeStateAuthority, generation: Int) -> String ServiceError! {
     path: "{authority.store}.rollback-g{generation}"
     authority_validate_text(path, "service rollback store", 4096, false)?
     Ok(path)
 }
 
 // The state authority with its store moved to `store`.
-state_authority_at: fn(authority: TreeStateAuthority, store: String) -> TreeStateAuthority Never! {
+priv state_authority_at: fn(authority: TreeStateAuthority, store: String) -> TreeStateAuthority Never! {
     TreeStateAuthority{store: store, schema: authority.schema, version: authority.version, migration: authority.migration, adapter: authority.adapter}
 }
 
 // Serializes lifecycle operations across controllers of one state store.
-rollout_operation_lock: fn(tree: ServiceTree) -> ServiceFileLock ServiceError! {
+priv rollout_operation_lock: fn(tree: ServiceTree) -> ServiceFileLock ServiceError! {
     authority: tree.state_authority ?? return Ok(ServiceFileLock{path: ""})
     authority_file_lock(authority.store, "rollout-operation")?
 }
 
-rollout_store_load: fn(tree: ServiceTree) -> RolloutState? ServiceError! {
+priv rollout_store_load: fn(tree: ServiceTree) -> RolloutState? ServiceError! {
     authority: tree.state_authority ?? return Ok(None)
     path: rollout_path(authority)?
     _gate: authority_gate().guard_edit()
@@ -2954,7 +2954,7 @@ rollout_store_load: fn(tree: ServiceTree) -> RolloutState? ServiceError! {
     Ok(Val(rollout_decode(tree.name, bytes)?))
 }
 
-rollout_store_write: fn(tree: ServiceTree) ServiceError! {
+priv rollout_store_write: fn(tree: ServiceTree) ServiceError! {
     authority: tree.state_authority ?? return Ok()
     path: rollout_path(authority)?
     bytes: rollout_encode(tree.name, rollout_snapshot(tree))?
@@ -2965,7 +2965,7 @@ rollout_store_write: fn(tree: ServiceTree) ServiceError! {
     state_publish(path, "{path}.jet-rollout-{service_pid()}-{service_now()}-{state_temp_sequence()}", bytes, "rollout journal")?
 }
 
-rollout_store_assert_current: fn(tree: ServiceTree) ServiceError! {
+priv rollout_store_assert_current: fn(tree: ServiceTree) ServiceError! {
     loaded: rollout_store_load(tree)?
     persisted: loaded ?? return Ok()
     if persisted != rollout_snapshot(tree) {
@@ -2973,7 +2973,7 @@ rollout_store_assert_current: fn(tree: ServiceTree) ServiceError! {
     }
 }
 
-service_is_file: fn(path: String) -> Bool Never! {
+priv service_is_file: fn(path: String) -> Bool Never! {
     if service_path_kind(path) == {
         .Ok(kind) -> kind == 0
         .Err(_) -> false
@@ -2982,7 +2982,7 @@ service_is_file: fn(path: String) -> Bool Never! {
 
 // Re-apply a persisted rollout to a freshly declared tree before start: the
 // journal wins over the declaration's default generation and route state.
-restore_rollout_state: fn(tree: ^ServiceTree) ServiceError! {
+priv restore_rollout_state: fn(tree: ^ServiceTree) ServiceError! {
     loaded: rollout_store_load(tree)?
     state: loaded ?? return Ok()
     if state.workers.len() != tree.workers.len() {
@@ -3094,21 +3094,21 @@ ServiceWorkflow: struct {
 }
 
 // Workflow tree methods take a run as its id or its handle.
-workflow_run_id: fn(run: Int | ServiceWorkflow) -> Int Never! {
+priv workflow_run_id: fn(run: Int | ServiceWorkflow) -> Int Never! {
     if run == {
         .Int(id) -> id
         .ServiceWorkflow(workflow) -> workflow.run_id
     }
 }
 
-workflow_authority: fn(tree: ServiceTree) -> TreeStateAuthority ServiceError! {
+priv workflow_authority: fn(tree: ServiceTree) -> TreeStateAuthority ServiceError! {
     authority: tree.state_authority ?? return Err(ServiceError.Policy("durable workflow history needs the injected service state authority"))
     store: "{authority.store}.workflows"
     authority_validate_text(store, "service workflow store", 4096, false)?
     Ok(TreeStateAuthority{store: store, schema: authority.schema, version: authority.version, migration: authority.migration, adapter: TreeStateAdapter.EventLog})
 }
 
-workflow_handle: fn(tree: ServiceTree, run_id: Int) -> ServiceWorkflow ServiceError! {
+priv workflow_handle: fn(tree: ServiceTree, run_id: Int) -> ServiceWorkflow ServiceError! {
     authority: workflow_authority(tree)?
     loop workflow in tree.workflows {
         if workflow.run_id == run_id {
@@ -3134,7 +3134,7 @@ workflow_handle: fn(tree: ServiceTree, run_id: Int) -> ServiceWorkflow ServiceEr
     Err(ServiceError.Unknown("workflow run {run_id} not found"))
 }
 
-workflow_replay_authority: fn(authority: TreeStateAuthority) -> [TreeWorkflowState] ServiceError! {
+priv workflow_replay_authority: fn(authority: TreeStateAuthority) -> [TreeWorkflowState] ServiceError! {
     records: state_load(authority, TreeStateAdapter.EventLog)?
     prefix: "v{authority.version}:"
     ^workflows: [TreeWorkflowState]{}
@@ -3143,12 +3143,12 @@ workflow_replay_authority: fn(authority: TreeStateAuthority) -> [TreeWorkflowSta
     Ok(workflows)
 }
 
-workflow_replay: fn(tree: ServiceTree) -> [TreeWorkflowState] ServiceError! {
+priv workflow_replay: fn(tree: ServiceTree) -> [TreeWorkflowState] ServiceError! {
     workflow_replay_authority(workflow_authority(tree)?)?
 }
 
 // Reload from the durable log, keeping each run's in-memory replay cursor.
-workflow_sync_tree: fn(tree: ^ServiceTree) ServiceError! {
+priv workflow_sync_tree: fn(tree: ^ServiceTree) ServiceError! {
     ^workflows: workflow_replay(tree)?
     loop index in 0..<workflows.len() {
         workflows[index].replay_cursor = workflow_cursor(tree.workflows, workflows[index].run_id)
@@ -3156,7 +3156,7 @@ workflow_sync_tree: fn(tree: ^ServiceTree) ServiceError! {
     tree.workflows = workflows
 }
 
-workflow_cursor: fn(workflows: [TreeWorkflowState], run_id: Int) -> Int Never! {
+priv workflow_cursor: fn(workflows: [TreeWorkflowState], run_id: Int) -> Int Never! {
     loop workflow in workflows {
         if workflow.run_id == run_id -> return workflow.replay_cursor
     }
@@ -3164,7 +3164,7 @@ workflow_cursor: fn(workflows: [TreeWorkflowState], run_id: Int) -> Int Never! {
 }
 
 // `{length}:{value}` where the value is the entire remainder.
-workflow_field: fn(input: String, label: String) -> String ServiceError! {
+priv workflow_field: fn(input: String, label: String) -> String ServiceError! {
     parts: input.split_once(":") ?? return Err(state_error("workflow {label} length is missing"))
     length: service_parse_count(parts.before) ?? return Err(state_error("workflow {label} length is invalid"))
     if length != parts.after.bytes().len() || !workflow_visible(parts.after, 9223372036854775807) {
@@ -3180,7 +3180,7 @@ priv WorkflowField: struct {
 
 // `{length}:{value}{rest}`; the length is in bytes and must end on a
 // character boundary.
-workflow_take_field: fn(input: String, label: String) -> WorkflowField ServiceError! {
+priv workflow_take_field: fn(input: String, label: String) -> WorkflowField ServiceError! {
     parts: input.split_once(":") ?? return Err(state_error("workflow {label} length is missing"))
     length: service_parse_count(parts.before) ?? return Err(state_error("workflow {label} length is invalid"))
     raw: parts.after.bytes()
@@ -3195,11 +3195,11 @@ workflow_take_field: fn(input: String, label: String) -> WorkflowField ServiceEr
     Ok(WorkflowField{value: value, rest: rest})
 }
 
-workflow_token_valid: fn(text: String) -> Bool Never! {
+priv workflow_token_valid: fn(text: String) -> Bool Never! {
     text.trim() != "" && workflow_visible(text, 256) && !text.contains(":")
 }
 
-workflow_outcome_from_wire: fn(value: String) -> TaskOutcome ServiceError! {
+priv workflow_outcome_from_wire: fn(value: String) -> TaskOutcome ServiceError! {
     if value == "Finished" -> return Ok(TaskOutcome.Finished)
     if value == "Canceled" -> return Ok(TaskOutcome.Failed(.Canceled))
     if value == "DeadlineBlown" -> return Ok(TaskOutcome.Failed(.DeadlineBlown))
@@ -3209,7 +3209,7 @@ workflow_outcome_from_wire: fn(value: String) -> TaskOutcome ServiceError! {
     Ok(outcome)
 }
 
-workflow_step_valid: fn(step: String) -> Bool Never! {
+priv workflow_step_valid: fn(step: String) -> Bool Never! {
     if step.trim() == "" || !workflow_visible(step, 1048576) -> return false
     markers: [String]{"time.", "random", "rand.", "io.", "channel", "spawn", "service.connect"}
     loop marker in markers {
@@ -3218,16 +3218,16 @@ workflow_step_valid: fn(step: String) -> Bool Never! {
     true
 }
 
-workflow_split: fn(text: String, label: String) -> WorkflowField ServiceError! {
+priv workflow_split: fn(text: String, label: String) -> WorkflowField ServiceError! {
     parts: text.split_once(":") ?? return Err(state_error("workflow {label} is missing"))
     Ok(WorkflowField{value: parts.before, rest: parts.after})
 }
 
-workflow_parse_int: fn(text: String, label: String) -> Int ServiceError! {
+priv workflow_parse_int: fn(text: String, label: String) -> Int ServiceError! {
     workflow_i64(text) ?? return Err(state_error("workflow {label} is invalid"))
 }
 
-workflow_index_of: fn(workflows: [TreeWorkflowState], run_id: Int, label: String) -> Int ServiceError! {
+priv workflow_index_of: fn(workflows: [TreeWorkflowState], run_id: Int, label: String) -> Int ServiceError! {
     loop index in 0..<workflows.len() {
         if workflows[index].run_id == run_id -> return Ok(index)
     }
@@ -3236,7 +3236,7 @@ workflow_index_of: fn(workflows: [TreeWorkflowState], run_id: Int, label: String
 
 // After every activity has completed, the first failed activity outcome is
 // the run's outcome, otherwise Finished.
-workflow_refresh_outcome: fn(workflow: ^TreeWorkflowState) Never! {
+priv workflow_refresh_outcome: fn(workflow: ^TreeWorkflowState) Never! {
     ^keys: 0
     loop step in workflow.steps {
         definition: workflow_activity_parts(step) ?? skip
@@ -3261,7 +3261,7 @@ workflow_refresh_outcome: fn(workflow: ^TreeWorkflowState) Never! {
 
 // The one reader of a workflow record. Writers reach the in-memory history
 // only through it, so a record that cannot be replayed is never written.
-workflow_apply: fn(workflows: ^[TreeWorkflowState], payload: String) ServiceError! {
+priv workflow_apply: fn(workflows: ^[TreeWorkflowState], payload: String) ServiceError! {
     if payload.starts_with("workflow-start:") {
         run: workflow_split(payload.removeprefix("workflow-start:"), "start run id")?
         run_id: workflow_parse_int(run.value, "start run id")?
@@ -3438,14 +3438,14 @@ workflow_apply: fn(workflows: ^[TreeWorkflowState], payload: String) ServiceErro
     }
 }
 
-workflow_last_is_sleep: fn(history: [String]) -> Bool Never! {
+priv workflow_last_is_sleep: fn(history: [String]) -> Bool Never! {
     history.len() > 0 && history[history.len() - 1].starts_with("sleep:")
 }
 
 // Append one record after replaying it onto the durable log, so a record the
 // reader would reject never reaches the store and drifted history is
 // reported instead of extended. The workflow file lock orders writers.
-workflow_append: fn(tree: ^ServiceTree, payload: String) ServiceError! {
+priv workflow_append: fn(tree: ^ServiceTree, payload: String) ServiceError! {
     authority: workflow_authority(tree)?
     lock: authority_file_lock(authority.store, "workflow")?
     ^applied: workflow_replay_authority(authority)?
@@ -3522,7 +3522,7 @@ priv workflow_step: fn(tree: ^ServiceTree, run: Int | ServiceWorkflow, step: Str
 
 // Wait points on a detached handle. Replay consumes the recorded decision;
 // a live wait records itself before it waits.
-workflow_handle_replay: fn(workflow: ServiceWorkflow, expected: String) -> Bool ServiceError! {
+priv workflow_handle_replay: fn(workflow: ServiceWorkflow, expected: String) -> Bool ServiceError! {
     ^state: workflow.state.guard_edit()
     cursor: state.value.replay_cursor
     if cursor == 0 {
@@ -3540,7 +3540,7 @@ workflow_handle_replay: fn(workflow: ServiceWorkflow, expected: String) -> Bool 
 
 // Append through the durable log, as `workflow_append` does for a tree: the
 // handle's history must still match the log it extends.
-workflow_append_handle: fn(workflow: ServiceWorkflow, payload: String) ServiceError! {
+priv workflow_append_handle: fn(workflow: ServiceWorkflow, payload: String) ServiceError! {
     lock: authority_file_lock(workflow.authority.store, "workflow")?
     ^applied: workflow_replay_authority(workflow.authority)?
     ^state: workflow.state.guard_edit()
@@ -3556,7 +3556,7 @@ workflow_append_handle: fn(workflow: ServiceWorkflow, payload: String) ServiceEr
     state.value.replay_cursor = state.value.history.len()
 }
 
-workflow_find_run: fn(workflows: [TreeWorkflowState], run_id: Int) -> Int? Never! {
+priv workflow_find_run: fn(workflows: [TreeWorkflowState], run_id: Int) -> Int? Never! {
     loop index in 0..<workflows.len() {
         if workflows[index].run_id == run_id -> return Val(index)
     }
@@ -3739,40 +3739,40 @@ priv workflow_activity_complete: fn(tree: ^ServiceTree, run: Int | ServiceWorkfl
     Ok(outcome)
 }
 
-workflow_prepare: fn(tree: ^ServiceTree) ServiceError! {
+priv workflow_prepare: fn(tree: ^ServiceTree) ServiceError! {
     if !tree.started -> return Err(ServiceError.NotStarted("service tree is not started"))
     workflow_sync_tree(^tree)?
 }
 
-workflow_find: fn(tree: ServiceTree, run_id: Int) -> Int? Never! {
+priv workflow_find: fn(tree: ServiceTree, run_id: Int) -> Int? Never! {
     loop index in 0..<tree.workflows.len() {
         if tree.workflows[index].run_id == run_id -> return Val(index)
     }
     None
 }
 
-workflow_visible: fn(text: String, limit: Int) -> Bool Never! {
+priv workflow_visible: fn(text: String, limit: Int) -> Bool Never! {
     // Empty payloads are valid; control characters include C0, DEL and C1.
     if text == "" -> return true
     valid_service_text(text, limit)
 }
 
-workflow_token: fn(text: String, label: String) ServiceError! {
+priv workflow_token: fn(text: String, label: String) ServiceError! {
     if !workflow_token_valid(text) {
         return Err(ServiceError.Policy("workflow {label} must be non-empty, visible, bounded, and contain no `:`"))
     }
 }
 
-workflow_frame: fn(text: String) -> String Never! { "{text.bytes().len()}:{text}" }
+priv workflow_frame: fn(text: String) -> String Never! { "{text.bytes().len()}:{text}" }
 
-workflow_valid_outcome: fn(outcome: TaskOutcome) -> Bool Never! {
+priv workflow_valid_outcome: fn(outcome: TaskOutcome) -> Bool Never! {
     if outcome == {
         .Failed(.Panicked(reason)) -> reason.trim() != "" && workflow_visible(reason, 1048576)
         .Finished | .Failed(.Canceled) | .Failed(.DeadlineBlown) -> true
     }
 }
 
-workflow_outcome_wire: fn(outcome: TaskOutcome) -> String Never! {
+priv workflow_outcome_wire: fn(outcome: TaskOutcome) -> String Never! {
     if outcome == {
         .Failed(.Panicked(reason)) -> "Panicked:{workflow_frame(reason)}"
         .Finished | .Failed(.Canceled) | .Failed(.DeadlineBlown) -> task_outcome_show(outcome)
@@ -3781,7 +3781,7 @@ workflow_outcome_wire: fn(outcome: TaskOutcome) -> String Never! {
 
 // Consume one recorded decision. A mismatch is a safety error, never a new
 // history entry.
-workflow_replay_decision: fn(tree: ^ServiceTree, index: Int, expected: String) -> Bool ServiceError! {
+priv workflow_replay_decision: fn(tree: ^ServiceTree, index: Int, expected: String) -> Bool ServiceError! {
     cursor: tree.workflows[index].replay_cursor
     if cursor == 0 || cursor >= tree.workflows[index].history.len() -> return Ok(false)
     actual: tree.workflows[index].history[cursor]
@@ -3792,11 +3792,11 @@ workflow_replay_decision: fn(tree: ^ServiceTree, index: Int, expected: String) -
     Ok(true)
 }
 
-workflow_advance: fn(tree: ^ServiceTree, index: Int, replaying: Bool, amount: Int) Never! {
+priv workflow_advance: fn(tree: ^ServiceTree, index: Int, replaying: Bool, amount: Int) Never! {
     tree.workflows[index].replay_cursor = if replaying -> tree.workflows[index].replay_cursor + amount else -> tree.workflows[index].history.len()
 }
 
-WorkflowActivityDefinition: struct {
+priv WorkflowActivityDefinition: struct {
     index: Int,
     activity: String,
     key: String,
@@ -3805,7 +3805,7 @@ WorkflowActivityDefinition: struct {
 }
 
 // `activity:{activity}:{key}:{attempt}:{max_attempts}`
-workflow_activity_parts: fn(step: String) -> WorkflowActivityDefinition? Never! {
+priv workflow_activity_parts: fn(step: String) -> WorkflowActivityDefinition? Never! {
     fields: step.split(":").to_list()
     if fields.len() != 5 || fields[0] != "activity" -> return None
     attempt: workflow_i64(fields[3]) ?? return None
@@ -3813,7 +3813,7 @@ workflow_activity_parts: fn(step: String) -> WorkflowActivityDefinition? Never! 
     Val(WorkflowActivityDefinition{index: 0, activity: fields[1], key: fields[2], attempt: attempt, max_attempts: maximum})
 }
 
-workflow_activity_definition: fn(workflow: TreeWorkflowState, key: String) -> WorkflowActivityDefinition? Never! {
+priv workflow_activity_definition: fn(workflow: TreeWorkflowState, key: String) -> WorkflowActivityDefinition? Never! {
     loop step_index in 0..<workflow.steps.len() {
         ^definition: workflow_activity_parts(workflow.steps[step_index]) ?? skip
         if definition.key == key {
@@ -3824,14 +3824,14 @@ workflow_activity_definition: fn(workflow: TreeWorkflowState, key: String) -> Wo
     None
 }
 
-workflow_activity_outcome: fn(outcomes: [ActivityOutcome], key: String) -> TaskOutcome? Never! {
+priv workflow_activity_outcome: fn(outcomes: [ActivityOutcome], key: String) -> TaskOutcome? Never! {
     loop pair in outcomes {
         if pair.key == key -> return Val(pair.outcome)
     }
     None
 }
 
-workflow_i64: fn(text: String) -> Int? Never! {
+priv workflow_i64: fn(text: String) -> Int? Never! {
     raw: text.bytes()
     if raw.len() == 0 -> return None
     ^start: 0
@@ -3854,7 +3854,7 @@ workflow_i64: fn(text: String) -> Int? Never! {
 
 // Retry records carry the attempt assigned by the durable log; replay
 // consumes that number instead of deriving another from replayed state.
-workflow_replay_retry: fn(tree: ^ServiceTree, index: Int, key: String, maximum: Int, outcome: TaskOutcome) -> Bool ServiceError! {
+priv workflow_replay_retry: fn(tree: ^ServiceTree, index: Int, key: String, maximum: Int, outcome: TaskOutcome) -> Bool ServiceError! {
     cursor: tree.workflows[index].replay_cursor
     if cursor == 0 || cursor >= tree.workflows[index].history.len() -> return Ok(false)
     actual: tree.workflows[index].history[cursor]
@@ -3898,7 +3898,7 @@ priv group: fn(tree: ^ServiceTree, name: String, workers: [String]) ServiceError
     tree.groups.push(TreeGroup{name: name, restart: tree.restart, budget_max: tree.budget_max, budget_per_ms: tree.budget_per_ms, budget_backoff_ms: tree.budget_backoff_ms, workers: workers})
 }
 
-validate_group: fn(name: String, workers: [String], known: [String], groups: [{name: String, workers: [String]}]) ServiceError! {
+priv validate_group: fn(name: String, workers: [String], known: [String], groups: [{name: String, workers: [String]}]) ServiceError! {
     if name.trim().len() == 0 || !valid_service_text(name, 256) || workers.len() == 0 || workers.len() > 4096 {
         return Err(ServiceError.Policy("service group needs a visible name and at least one worker"))
     }
@@ -3984,7 +3984,7 @@ priv commit_snapshot: fn(tree: ^ServiceTree, payload: String) ServiceError! {
     tree.snapshot = Val(record)
 }
 
-valid_record_payload: fn(text: String) -> Bool Never! {
+priv valid_record_payload: fn(text: String) -> Bool Never! {
     // Empty messages/records are allowed but every Unicode Cc scalar is rejected.
     text.len() == 0 || valid_service_text(text, 1048576)
 }
@@ -4065,7 +4065,7 @@ valid_record_payload: fn(text: String) -> Bool Never! {
 }
 
 // Identity and pinned-generation checks precede authority validation.
-validate_tree_endpoint: fn(tree: ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
+priv validate_tree_endpoint: fn(tree: ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
     if endpoint.authority != tree.authority || endpoint.tree != tree.name {
         return Err(ServiceError.Revoked("service endpoint {endpoint.tree}/{endpoint.worker} is not issued by this authority"))
     }
@@ -4075,7 +4075,7 @@ validate_tree_endpoint: fn(tree: ServiceTree, endpoint: ServiceEndpoint) Service
     __authority_validate(endpoint)?
 }
 
-route_generation_allowed: fn(generation: Int, upgrade: ServiceUpgradeReceipt?, worker: String, endpoint_generation: Int) -> Bool Never! {
+priv route_generation_allowed: fn(generation: Int, upgrade: ServiceUpgradeReceipt?, worker: String, endpoint_generation: Int) -> Bool Never! {
     if endpoint_generation == generation -> return true
     if upgrade == {
         .Val(receipt) -> {
@@ -4092,7 +4092,7 @@ route_generation_allowed: fn(generation: Int, upgrade: ServiceUpgradeReceipt?, w
 }
 
 // The worker slot whose endpoint is exactly `endpoint`.
-worker_slot: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? Never! {
+priv worker_slot: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? Never! {
     loop index in 0..<tree.workers.len() {
         current: tree.workers[index].endpoint
         if tree.workers[index].name == endpoint.worker && current.tree == endpoint.tree && current.authority == endpoint.authority && current.generation == endpoint.generation {
@@ -4102,13 +4102,13 @@ worker_slot: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? Never! {
     None
 }
 
-directory_payload: fn(authority: String, tree_name: String, name: String, endpoint: ServiceEndpoint) -> [U8] Never! {
+priv directory_payload: fn(authority: String, tree_name: String, name: String, endpoint: ServiceEndpoint) -> [U8] Never! {
     delivery_signature_payload([String]{"jet-service-directory-v2", authority, tree_name, name, endpoint.tree, endpoint.worker, "{endpoint.generation}"})
 }
 
 // Directory entries are signed with the provider-issued tree authority; they
 // do not form a second rights table.
-directory_sign: fn(authority: String, tree_name: String, name: String, endpoint: ServiceEndpoint) -> String ServiceError! {
+priv directory_sign: fn(authority: String, tree_name: String, name: String, endpoint: ServiceEndpoint) -> String ServiceError! {
     authority_require_issued(authority)?
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)?
     if endpoint.authority != authority || endpoint.tree != tree_name {
@@ -4118,7 +4118,7 @@ directory_sign: fn(authority: String, tree_name: String, name: String, endpoint:
     Ok(service_encoding.bytes_to_hex(service_crypto.hmac_sha256(key, directory_payload(authority, tree_name, name, endpoint))))
 }
 
-directory_validate: fn(authority: String, tree_name: String, name: String, endpoint: ServiceEndpoint, signature: String) ServiceError! {
+priv directory_validate: fn(authority: String, tree_name: String, name: String, endpoint: ServiceEndpoint, signature: String) ServiceError! {
     authority_require_issued(authority)?
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)?
     if endpoint.authority != authority || endpoint.tree != tree_name {
@@ -4189,7 +4189,7 @@ priv send: fn(tree: ServiceTree, endpoint: ServiceEndpoint, message: String) Ser
     }
 }
 
-service_saturating_add: fn(left: Int, right: Int) -> Int Never! {
+priv service_saturating_add: fn(left: Int, right: Int) -> Int Never! {
     if left > 9223372036854775807 - right -> return 9223372036854775807
     left + right
 }
@@ -4203,11 +4203,11 @@ service_saturating_add: fn(left: Int, right: Int) -> Int Never! {
     assert(!route_generation_allowed(3, receipt, "w", 1))
 }
 
-stale_tree_endpoint: fn(tree: String, worker: String, generation: Int, current: Int) -> ServiceError Never! {
+priv stale_tree_endpoint: fn(tree: String, worker: String, generation: Int, current: Int) -> ServiceError Never! {
     ServiceError.Stale("service endpoint {tree}/{worker}@g{generation} is stale (current generation {current})")
 }
 
-full_tree_mailbox: fn(worker: String, capacity: Int) -> ServiceError Never! {
+priv full_tree_mailbox: fn(worker: String, capacity: Int) -> ServiceError Never! {
     ServiceError.Full("mailbox for `{worker}` is full (capacity {capacity})")
 }
 
@@ -4260,9 +4260,9 @@ DeliveryEvent: struct {
     signature: String,
 }
 
-authority_error: fn(message: String) -> ServiceError Never! { ServiceError.Unavailable(message) }
+priv authority_error: fn(message: String) -> ServiceError Never! { ServiceError.Unavailable(message) }
 
-authority_record: fn(op: String, fields: [String]) -> String Never! {
+priv authority_record: fn(op: String, fields: [String]) -> String Never! {
     ^parts: [String]{op}
     loop field in fields {
         parts.push("|{field.bytes().len()}:{service_encoding.bytes_to_hex(field.bytes())}")
@@ -4272,7 +4272,7 @@ authority_record: fn(op: String, fields: [String]) -> String Never! {
 }
 
 // Even-length hexadecimal in either case.
-authority_unhex: fn(text: String) -> [U8]? Never! {
+priv authority_unhex: fn(text: String) -> [U8]? Never! {
     raw: text.bytes()
     count: raw.len() /% 2
     if count * 2 != raw.len() -> return None
@@ -4285,7 +4285,7 @@ authority_unhex: fn(text: String) -> [U8]? Never! {
     Val(bytes)
 }
 
-authority_parse_record: fn(line: String) -> DeliveryRecord ServiceError! {
+priv authority_parse_record: fn(line: String) -> DeliveryRecord ServiceError! {
     if record_syntax.parse_record(line) == .Val(rec) {
         head: rec.op.bytes()
         op: String.from_bytes(head.slice(0, 1)) ?? "?"
@@ -4333,7 +4333,7 @@ authority_parse_record: fn(line: String) -> DeliveryRecord ServiceError! {
 
 // One line without its terminator; a trailing carriage return is not part
 // of the record.
-authority_parse_line: fn(raw: [U8]) -> DeliveryRecord ServiceError! {
+priv authority_parse_line: fn(raw: [U8]) -> DeliveryRecord ServiceError! {
     ^end: raw.len()
     if end > 0 && raw[end - 1] == (U8{13}) -> end -= 1
     line: String.from_bytes(raw.slice(0, end)) ?? return Err(authority_error("service authority field is not UTF-8"))
@@ -4341,7 +4341,7 @@ authority_parse_line: fn(raw: [U8]) -> DeliveryRecord ServiceError! {
 }
 
 // Offset just past the last newline, or 0.
-authority_complete_end: fn(bytes: [U8]) -> Int Never! {
+priv authority_complete_end: fn(bytes: [U8]) -> Int Never! {
     ^index: bytes.len()
     loop index > 0 {
         if bytes[index - 1] == (U8{10}) -> return index
@@ -4350,14 +4350,14 @@ authority_complete_end: fn(bytes: [U8]) -> Int Never! {
     0
 }
 
-service_utf8: fn(bytes: [U8]) -> Bool Never! {
+priv service_utf8: fn(bytes: [U8]) -> Bool Never! {
     _: String.from_bytes(bytes) ?? return false
     true
 }
 
 // A crash can leave an incomplete tail after the last newline. A tail that
 // still parses as a whole record is a truncated record and fails closed.
-authority_tail_is_record: fn(bytes: [U8], complete_end: Int) -> Bool Never! {
+priv authority_tail_is_record: fn(bytes: [U8], complete_end: Int) -> Bool Never! {
     if complete_end == bytes.len() -> return false
     tail: String.from_bytes(bytes.slice(complete_end, bytes.len())) ?? return false
     if authority_parse_record(tail) == {
@@ -4366,7 +4366,7 @@ authority_tail_is_record: fn(bytes: [U8], complete_end: Int) -> Bool Never! {
     }
 }
 
-authority_read: fn(runtime: ServiceRuntime) -> [DeliveryRecord] ServiceError! {
+priv authority_read: fn(runtime: ServiceRuntime) -> [DeliveryRecord] ServiceError! {
     authority_validate_store_path(runtime.store)?
     lock: authority_file_lock(runtime.store, "store")?
     ^row: [Int]{}
@@ -4408,7 +4408,7 @@ authority_read: fn(runtime: ServiceRuntime) -> [DeliveryRecord] ServiceError! {
     Ok(records)
 }
 
-authority_append: fn(runtime: ServiceRuntime, op: String, fields: [String]) ServiceError! {
+priv authority_append: fn(runtime: ServiceRuntime, op: String, fields: [String]) ServiceError! {
     authority_validate_store_path(runtime.store)?
     lock: authority_file_lock(runtime.store, "store")?
     record: authority_record(op, fields).bytes()
@@ -4458,12 +4458,12 @@ authority_append: fn(runtime: ServiceRuntime, op: String, fields: [String]) Serv
 
 // Receipt ids name the logical operation: store, tree, worker, message and
 // key, never the generation-scoped authority token.
-authority_delivery_id: fn(store: String, tree: String, worker: String, message: String, key: String) -> String Never! {
+priv authority_delivery_id: fn(store: String, tree: String, worker: String, message: String, key: String) -> String Never! {
     digest: service_crypto.sha256(delivery_signature_payload([String]{authority_store_identity(store), tree, worker, message, key})).bytes
     "svc-{service_encoding.bytes_to_hex(digest)}"
 }
 
-delivery_transition_allowed: fn(entry: DeliveryEntry, state: DeliveryState, attempts: Int) ServiceError! {
+priv delivery_transition_allowed: fn(entry: DeliveryEntry, state: DeliveryState, attempts: Int) ServiceError! {
     if attempts < entry.attempts {
         return Err(authority_error("delivery event attempts move backwards"))
     }
@@ -4479,26 +4479,26 @@ delivery_transition_allowed: fn(entry: DeliveryEntry, state: DeliveryState, atte
     }
 }
 
-delivery_acceptance_signature: fn(authority: String, generation: Int, id: String, key: String, tree: String, worker: String, message: String, created: Int, expires: Int) -> [U8] ServiceError! {
+priv delivery_acceptance_signature: fn(authority: String, generation: Int, id: String, key: String, tree: String, worker: String, message: String, created: Int, expires: Int) -> [U8] ServiceError! {
     signing_key: delivery_generation_key(authority, generation)?
     fields: [String]{"jet-service-delivery-acceptance-v2", id, key, authority, tree, worker, "{generation}", message, "{created}", "{expires}"}
     Ok(service_crypto.hmac_sha256(signing_key, delivery_signature_payload(fields)))
 }
 
-delivery_retention_signature: fn(entry: DeliveryEntry, retained_until: Int) -> [U8] ServiceError! {
+priv delivery_retention_signature: fn(entry: DeliveryEntry, retained_until: Int) -> [U8] ServiceError! {
     signing_key: delivery_generation_key(entry.authority, entry.generation)?
     fields: [String]{"jet-service-delivery-retention-v1", entry.id, "{retained_until}"}
     Ok(service_crypto.hmac_sha256(signing_key, delivery_signature_payload(fields)))
 }
 
-delivery_signature_matches: fn(expected: [U8], supplied: String, malformed: String, invalid: String) ServiceError! {
+priv delivery_signature_matches: fn(expected: [U8], supplied: String, malformed: String, invalid: String) ServiceError! {
     bytes: authority_unhex(supplied) ?? return Err(authority_error(malformed))
     if !service_crypto.constant_time_equal_bytes(expected, bytes) {
         return Err(authority_error(invalid))
     }
 }
 
-delivery_entry_index: fn(entries: [DeliveryEntry], id: String) -> Int? Never! {
+priv delivery_entry_index: fn(entries: [DeliveryEntry], id: String) -> Int? Never! {
     loop index in 0..<entries.len() {
         if entries[index].id == id -> return Val(index)
     }
@@ -4507,7 +4507,7 @@ delivery_entry_index: fn(entries: [DeliveryEntry], id: String) -> Int? Never! {
 
 // Replay the log: acceptances, retention extensions and signed lifecycle
 // events, each validated before it changes an entry.
-authority_entries: fn(runtime: ServiceRuntime, records: [DeliveryRecord]) -> [DeliveryEntry] ServiceError! {
+priv authority_entries: fn(runtime: ServiceRuntime, records: [DeliveryRecord]) -> [DeliveryEntry] ServiceError! {
     ^entries: [DeliveryEntry]{}
     loop record in records {
         fields: record.fields
@@ -4563,7 +4563,7 @@ authority_entries: fn(runtime: ServiceRuntime, records: [DeliveryRecord]) -> [De
     Ok(entries)
 }
 
-delivery_entry_expired: fn(entry: DeliveryEntry, now: Int) -> Bool Never! {
+priv delivery_entry_expired: fn(entry: DeliveryEntry, now: Int) -> Bool Never! {
     if entry.state == DeliveryState.DeadLettered || entry.state == DeliveryState.Canceled {
         return false
     }
@@ -4573,11 +4573,11 @@ delivery_entry_expired: fn(entry: DeliveryEntry, now: Int) -> Bool Never! {
     }
 }
 
-delivery_for_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry, duplicate: Bool) -> Delivery Never! {
+priv delivery_for_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry, duplicate: Bool) -> Delivery Never! {
     Delivery{id: entry.id, store: authority_store_identity(runtime.store), duplicate: duplicate, authority: entry.authority, generation: entry.generation}
 }
 
-authority_append_event: fn(runtime: ServiceRuntime, entry: DeliveryEntry, state: DeliveryState, attempts: Int, timestamp: Int) ServiceError! {
+priv authority_append_event: fn(runtime: ServiceRuntime, entry: DeliveryEntry, state: DeliveryState, attempts: Int, timestamp: Int) ServiceError! {
     delivery_transition_allowed(entry, state, attempts)?
     sequence: service_saturating_add(entry.event_sequence, 1)
     signature: delivery_event_signature(entry.authority, entry.generation, entry.id, sequence, state, attempts, timestamp)?
@@ -4585,7 +4585,7 @@ authority_append_event: fn(runtime: ServiceRuntime, entry: DeliveryEntry, state:
 }
 
 // Pending delivery queues: one per (store, authority, worker, generation).
-pending_queue_slot: fn(pending: ^PendingRegistry, store: String, endpoint: ServiceEndpoint) -> Int Never! {
+priv pending_queue_slot: fn(pending: ^PendingRegistry, store: String, endpoint: ServiceEndpoint) -> Int Never! {
     identity: authority_store_identity(store)
     loop index in 0..<pending.queues.len() {
         queue: pending.queues[index]
@@ -4597,7 +4597,7 @@ pending_queue_slot: fn(pending: ^PendingRegistry, store: String, endpoint: Servi
     pending.queues.len() - 1
 }
 
-pending_remove: fn(store: String, id: String) Never! {
+priv pending_remove: fn(store: String, id: String) Never! {
     identity: authority_store_identity(store)
     ^pending: pending_registry().guard_edit()
     loop slot in 0..<pending.value.queues.len() {
@@ -4611,14 +4611,14 @@ pending_remove: fn(store: String, id: String) Never! {
     }
 }
 
-pending_remove_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry) Never! {
+priv pending_remove_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry) Never! {
     if entry.authority == "" {
         return
     }
     pending_remove(runtime.store, entry.id)
 }
 
-pending_contains: fn(entries: [PendingEntry], candidate: PendingEntry) -> Bool Never! {
+priv pending_contains: fn(entries: [PendingEntry], candidate: PendingEntry) -> Bool Never! {
     loop entry in entries {
         if entry.id == candidate.id && entry.message == candidate.message && entry.store == candidate.store {
             return true
@@ -4627,7 +4627,7 @@ pending_contains: fn(entries: [PendingEntry], candidate: PendingEntry) -> Bool N
     false
 }
 
-authority_cleanup_expired: fn(runtime: ServiceRuntime, entries: [DeliveryEntry], now: Int) -> Bool ServiceError! {
+priv authority_cleanup_expired: fn(runtime: ServiceRuntime, entries: [DeliveryEntry], now: Int) -> Bool ServiceError! {
     ^cleaned: false
     loop entry in entries {
         if delivery_entry_expired(entry, now) {
@@ -4640,7 +4640,7 @@ authority_cleanup_expired: fn(runtime: ServiceRuntime, entries: [DeliveryEntry],
 }
 
 // Read and replay the log; an expiry sweep that appended events reads again.
-authority_load: fn(runtime: ServiceRuntime) -> [DeliveryEntry] ServiceError! {
+priv authority_load: fn(runtime: ServiceRuntime) -> [DeliveryEntry] ServiceError! {
     entries: authority_entries(runtime, authority_read(runtime)?)?
     if authority_cleanup_expired(runtime, entries, service_now())? {
         return authority_entries(runtime, authority_read(runtime)?)?
@@ -4648,7 +4648,7 @@ authority_load: fn(runtime: ServiceRuntime) -> [DeliveryEntry] ServiceError! {
     Ok(entries)
 }
 
-authority_enqueue: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, id: String, message: String) ServiceError! {
+priv authority_enqueue: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, id: String, message: String) ServiceError! {
     authority_validate_runtime(runtime)?
     __authority_validate(endpoint)?
     store: authority_bind_store(runtime, endpoint)?
@@ -4683,7 +4683,7 @@ priv RouteScan: struct {
 
 // Registry rows that can carry a receipt for `entry`'s tree and worker.
 // A stopped replacement never revokes a running source generation.
-authority_route_scan: fn(entry: DeliveryEntry) -> RouteScan Never! {
+priv authority_route_scan: fn(entry: DeliveryEntry) -> RouteScan Never! {
     registry: service_registry().guard_read()
     ^scan: RouteScan{exact: None, newer_exact: None, candidates: [RouteCandidate]{}, exact_stopped: false, newer_generation: false}
     loop state in registry.value.endpoints {
@@ -4708,7 +4708,7 @@ authority_route_scan: fn(entry: DeliveryEntry) -> RouteScan Never! {
     scan
 }
 
-authority_route_select: fn(scan: RouteScan, store: String, entry: DeliveryEntry) -> RouteCandidate ServiceError! {
+priv authority_route_select: fn(scan: RouteScan, store: String, entry: DeliveryEntry) -> RouteCandidate ServiceError! {
     if scan.exact == {
         .Val(exact) -> return Ok(exact)
         .None -> {}
@@ -4745,7 +4745,7 @@ authority_route_select: fn(scan: RouteScan, store: String, entry: DeliveryEntry)
 
 // The live endpoint for a durable receipt. A restarted provider holds a new
 // authority for the same shard; the receipt's authority becomes its alias.
-authority_current_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry) -> ServiceEndpoint ServiceError! {
+priv authority_current_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry) -> ServiceEndpoint ServiceError! {
     selected: authority_route_select(authority_route_scan(entry), authority_store_identity(runtime.store), entry)?
     endpoint: endpoint_new(selected.tree, selected.worker, selected.generation, selected.authority)?
     _: authority_bind_store(runtime, endpoint)?
@@ -4755,7 +4755,7 @@ authority_current_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry) ->
     Ok(alias)
 }
 
-delivery_routes_to_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry, endpoint: ServiceEndpoint) -> Bool Never! {
+priv delivery_routes_to_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry, endpoint: ServiceEndpoint) -> Bool Never! {
     if entry.tree != endpoint.tree || entry.worker != endpoint.worker -> return false
     if entry.authority == endpoint.authority && entry.generation == endpoint.generation {
         return true
@@ -4766,7 +4766,7 @@ delivery_routes_to_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry, e
     }
 }
 
-authority_enqueue_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry) ServiceError! {
+priv authority_enqueue_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry) ServiceError! {
     endpoint: authority_current_endpoint(runtime, entry)?
     if endpoint.tree != entry.tree || endpoint.worker != entry.worker {
         return Err(ServiceError.Revoked("service receipt endpoint no longer names its worker"))
@@ -4774,7 +4774,7 @@ authority_enqueue_entry: fn(runtime: ServiceRuntime, entry: DeliveryEntry) Servi
     authority_enqueue(runtime, endpoint, entry.id, entry.message)?
 }
 
-pending_skipped: fn(skip_ids: [String], id: String) -> Bool Never! {
+priv pending_skipped: fn(skip_ids: [String], id: String) -> Bool Never! {
     loop skip in skip_ids {
         if skip == id -> return true
     }
@@ -4783,7 +4783,7 @@ pending_skipped: fn(skip_ids: [String], id: String) -> Bool Never! {
 
 // Up to `capacity` pending receipts for `endpoint`, after queueing every
 // eligible log entry not yet queued.
-authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_ids: [String]) -> [PendingEntry] ServiceError! {
+priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_ids: [String]) -> [PendingEntry] ServiceError! {
     __authority_validate(endpoint)?
     if capacity <= 0 -> return Ok([PendingEntry]{})
     bound: authority_bound_store(endpoint)?
@@ -4832,7 +4832,7 @@ authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_ids: [
 
 // Put undelivered receipts back at the head of the queue after a mailbox
 // boundary rejected a batch.
-authority_requeue_pending: fn(endpoint: ServiceEndpoint, entries: [PendingEntry]) ServiceError! {
+priv authority_requeue_pending: fn(endpoint: ServiceEndpoint, entries: [PendingEntry]) ServiceError! {
     __authority_validate(endpoint)?
     if entries.len() == 0 -> return Ok()
     bound: authority_bound_store(endpoint)?
@@ -4882,7 +4882,7 @@ authority_requeue_pending: fn(endpoint: ServiceEndpoint, entries: [PendingEntry]
 
 // Record that a pending receipt reached the worker mailbox, separately from
 // commit: a crash after this marker and before commit stays retryable.
-authority_mark_delivered: fn(store: String, id: String) ServiceError! {
+priv authority_mark_delivered: fn(store: String, id: String) ServiceError! {
     authority_validate_text(id, "service id", 1024, false)?
     runtime: ServiceRuntime{store: store, retention_ms: 0}
     authority_validate_runtime(runtime)?
@@ -4913,7 +4913,7 @@ priv DeliveryRead: struct {
 }
 
 // The receipt behind a delivery handle, checked against the handle.
-delivery_entry: fn(delivery: Delivery) -> DeliveryRead ServiceError! {
+priv delivery_entry: fn(delivery: Delivery) -> DeliveryRead ServiceError! {
     authority_validate_text(delivery.id, "delivery id", 1024, false)?
     runtime: ServiceRuntime{store: delivery.store, retention_ms: 0}
     authority_validate_runtime(runtime)?
@@ -4936,7 +4936,7 @@ delivery_entry: fn(delivery: Delivery) -> DeliveryRead ServiceError! {
     Ok(DeliveryRead{entry: entry, records: records})
 }
 
-delivery_validate_runtime: fn(runtime: ServiceRuntime, delivery: Delivery) ServiceError! {
+priv delivery_validate_runtime: fn(runtime: ServiceRuntime, delivery: Delivery) ServiceError! {
     if authority_store_identity(runtime.store) != delivery.store {
         return Err(ServiceError.Revoked("delivery handle belongs to another authority store"))
     }
@@ -5178,13 +5178,13 @@ priv authority_commit: fn(runtime: ServiceRuntime, id: String) ServiceError! {
     pending_remove_entry(runtime, entry)
 }
 
-delivery_receipt_signature: fn(entry: DeliveryEntry, duplicate: Bool) -> String ServiceError! {
+priv delivery_receipt_signature: fn(entry: DeliveryEntry, duplicate: Bool) -> String ServiceError! {
     key: delivery_generation_key(entry.authority, entry.generation)?
     fields: [String]{"jet-service-delivery-receipt-v2", entry.id, entry.key, "{duplicate}", entry.tree, entry.worker, entry.message, delivery_state_show(entry.state), "{entry.attempts}", "{entry.expires}", "{entry.retained_until ?? -1}", "{entry.generation}"}
     Ok(service_encoding.bytes_to_hex(service_crypto.hmac_sha256(key, delivery_signature_payload(fields))))
 }
 
-delivery_event_signature: fn(authority: String, generation: Int, id: String, sequence: Int, state: DeliveryState, attempts: Int, timestamp: Int) -> [U8] ServiceError! {
+priv delivery_event_signature: fn(authority: String, generation: Int, id: String, sequence: Int, state: DeliveryState, attempts: Int, timestamp: Int) -> [U8] ServiceError! {
     key: if delivery_generation_key(authority, generation) == {
         .Ok(value) -> value
         .Err(error) -> {
@@ -5195,7 +5195,7 @@ delivery_event_signature: fn(authority: String, generation: Int, id: String, seq
     Ok(service_crypto.hmac_sha256(key, delivery_signature_payload(fields)))
 }
 
-delivery_generation_key: fn(authority: String, generation: Int) -> [U8] ServiceError! {
+priv delivery_generation_key: fn(authority: String, generation: Int) -> [U8] ServiceError! {
     key: if __authority_signing_key(authority) == {
         .Ok(value) -> value
         .Err(error) -> {
@@ -5206,7 +5206,7 @@ delivery_generation_key: fn(authority: String, generation: Int) -> [U8] ServiceE
     Ok(service_crypto.hmac_sha256(key, delivery_signature_payload(fields)))
 }
 
-delivery_signature_payload: fn(fields: [String]) -> [U8] Never! {
+priv delivery_signature_payload: fn(fields: [String]) -> [U8] Never! {
     ^payload: [U8]{}
     loop field in fields {
         bytes: field.bytes()
@@ -5217,7 +5217,7 @@ delivery_signature_payload: fn(fields: [String]) -> [U8] Never! {
     payload
 }
 
-delivery_parse_state: fn(text: String) -> DeliveryState? Never! {
+priv delivery_parse_state: fn(text: String) -> DeliveryState? Never! {
     if text == "Pending" -> return Val(DeliveryState.Pending)
     if text == "Accepted" -> return Val(DeliveryState.Accepted)
     if text == "Delivering" -> return Val(DeliveryState.Delivering)
@@ -5256,13 +5256,13 @@ delivery_parse_state: fn(text: String) -> DeliveryState? Never! {
 }
 
 // The validated worker slot for `endpoint`.
-find_worker: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int ServiceError! {
+priv find_worker: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int ServiceError! {
     validate_tree_endpoint(tree, endpoint)?
     index: worker_slot(tree, endpoint) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
     Ok(index)
 }
 
-worker_named: fn(tree: ServiceTree, name: String) -> Int? Never! {
+priv worker_named: fn(tree: ServiceTree, name: String) -> Int? Never! {
     loop index in 0..<tree.workers.len() {
         if tree.workers[index].name == name -> return Val(index)
     }
@@ -5270,11 +5270,11 @@ worker_named: fn(tree: ServiceTree, name: String) -> Int? Never! {
 }
 
 // The durable delivery log lives beside the state store with its own framing.
-delivery_store: fn(store: String) -> String Never! { "{store}.delivery" }
+priv delivery_store: fn(store: String) -> String Never! { "{store}.delivery" }
 
 // Replace a worker's channel with one holding `messages` and publish it to
 // the endpoint registry, so routing never targets the closed channel.
-worker_restore_mailbox: fn(tree: ^ServiceTree, index: Int, messages: [String], draining: Bool) ServiceError! {
+priv worker_restore_mailbox: fn(tree: ^ServiceTree, index: Int, messages: [String], draining: Bool) ServiceError! {
     channel_close(tree.workers[index].channel)
     if messages.len() > tree.workers[index].capacity {
         return Err(ServiceError.Policy("mailbox messages exceed the bounded channel capacity"))
@@ -5285,7 +5285,7 @@ worker_restore_mailbox: fn(tree: ^ServiceTree, index: Int, messages: [String], d
 }
 
 // Ids of durable receipts this tree already queued locally for `endpoint`.
-local_delivery_ids: fn(tree: ServiceTree, endpoint: ServiceEndpoint, store: String) -> [String] Never! {
+priv local_delivery_ids: fn(tree: ServiceTree, endpoint: ServiceEndpoint, store: String) -> [String] Never! {
     index: worker_slot(tree, endpoint) ?? return [String]{}
     messages: channel_snapshot(tree.workers[index].channel)
     ^ids: [String]{}
@@ -5438,7 +5438,7 @@ priv receive: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) -> String Servic
 }
 
 // The worker whose endpoint equals `endpoint` in every identity field.
-worker_exact: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? Never! {
+priv worker_exact: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? Never! {
     loop index in 0..<tree.workers.len() {
         if tree.workers[index].endpoint == endpoint -> return Val(index)
     }
@@ -5447,7 +5447,7 @@ worker_exact: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? Never! {
 
 // Requeue the undelivered suffix, then restore the mailbox; each runs once
 // even when the other fails.
-pending_delivery_rollback: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint, index: Int, remaining: [PendingEntry], before: [String], draining: Bool, error: ServiceError) -> ServiceError Never! {
+priv pending_delivery_rollback: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint, index: Int, remaining: [PendingEntry], before: [String], draining: Bool, error: ServiceError) -> ServiceError Never! {
     ^authority_error: ServiceError?{None}
     if authority_requeue_pending(endpoint, remaining) == {
         .Err(failure) -> { authority_error = Val(failure) }
@@ -5461,7 +5461,7 @@ pending_delivery_rollback: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint, ind
     pending_rollback_error(error, authority_error, mailbox_error)
 }
 
-pending_rollback_error: fn(error: ServiceError, authority_error: ServiceError?, mailbox_error: ServiceError?) -> ServiceError Never! {
+priv pending_rollback_error: fn(error: ServiceError, authority_error: ServiceError?, mailbox_error: ServiceError?) -> ServiceError Never! {
     if authority_error == {
         .Val(rollback) -> {
             if mailbox_error == {
@@ -6325,48 +6325,48 @@ priv delivery_settle: fn(delivery: Delivery) -> DeliveryState ServiceError! {
     stop(services) ?? panic("stop")
 }
 
-worker_contains: fn(names: [String], name: String) -> Bool Never! {
+priv worker_contains: fn(names: [String], name: String) -> Bool Never! {
     loop existing in names {
         if existing == name -> return true
     }
     false
 }
 
-index_listed: fn(values: [Int], value: Int) -> Bool Never! {
+priv index_listed: fn(values: [Int], value: Int) -> Bool Never! {
     loop existing in values {
         if existing == value -> return true
     }
     false
 }
 
-worker_index: fn(names: [String], name: String) -> Int? Never! {
+priv worker_index: fn(names: [String], name: String) -> Int? Never! {
     loop i in 0..<names.len() {
         if names[i] == name -> return Val(i)
     }
     None
 }
 
-worker_names: fn(tree: ServiceTree) -> [String] Never! {
+priv worker_names: fn(tree: ServiceTree) -> [String] Never! {
     ^names: [String]{}
     loop worker in tree.workers -> names.push(worker.name)
     names
 }
 
-group_members: fn(tree: ServiceTree) -> [[String]] Never! {
+priv group_members: fn(tree: ServiceTree) -> [[String]] Never! {
     ^members: [[String]]{}
     loop group in tree.groups -> members.push(group.workers)
     members
 }
 
 // The group supervising `worker`, or the root (`groups.len()`).
-worker_supervisor: fn(groups: [[String]], worker: String) -> Int Never! {
+priv worker_supervisor: fn(groups: [[String]], worker: String) -> Int Never! {
     loop i in 0..<groups.len() {
         if worker_contains(groups[i], worker) -> return i
     }
     groups.len()
 }
 
-worker_scope: fn(names: [String], groups: [[String]], worker: String) -> {supervisor: Int, scope: [Int]} Never! {
+priv worker_scope: fn(names: [String], groups: [[String]], worker: String) -> {supervisor: Int, scope: [Int]} Never! {
     supervisor: worker_supervisor(groups, worker)
     if supervisor < groups.len() {
         ^scope: [Int]{}
@@ -6389,7 +6389,7 @@ worker_scope: fn(names: [String], groups: [[String]], worker: String) -> {superv
     {supervisor: groups.len(), scope: scope}
 }
 
-worker_targets: fn(restart: ServiceRestart, scope: [Int], failed: Int) -> [Int] Never! {
+priv worker_targets: fn(restart: ServiceRestart, scope: [Int], failed: Int) -> [Int] Never! {
     if restart == ServiceRestart.OneForOne -> return [Int]{failed}
     ^begin: 0
     if restart == ServiceRestart.RestForOne {
@@ -6407,7 +6407,7 @@ worker_targets: fn(restart: ServiceRestart, scope: [Int], failed: Int) -> [Int] 
 
 // Restart instants are signed 64-bit milliseconds; the window start
 // saturates at the 64-bit bounds.
-worker_window_start: fn(now: Int, per: Int) -> Int Never! {
+priv worker_window_start: fn(now: Int, per: Int) -> Int Never! {
     if per > 0 {
         if now < -9223372036854775808 + per -> return -9223372036854775808
     }
@@ -6417,7 +6417,7 @@ worker_window_start: fn(now: Int, per: Int) -> Int Never! {
     now - per
 }
 
-worker_spent: fn(restarts: [Int], now: Int, per: Int) -> Int Never! {
+priv worker_spent: fn(restarts: [Int], now: Int, per: Int) -> Int Never! {
     start: worker_window_start(now, per)
     ^spent: 0
     loop at in restarts {
@@ -6427,7 +6427,7 @@ worker_spent: fn(restarts: [Int], now: Int, per: Int) -> Int Never! {
 }
 
 // Record a restart at `now`, keeping only the instants the budget counts.
-worker_pruned: fn(restarts: [Int], now: Int, per: Int) -> [Int] Never! {
+priv worker_pruned: fn(restarts: [Int], now: Int, per: Int) -> [Int] Never! {
     start: worker_window_start(now, per)
     ^out: [Int]{}
     loop at in restarts {
@@ -6547,29 +6547,29 @@ priv mailbox_depth: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int Serv
 // (and their recovery branches) have nothing to act on here.
 
 // A worker still routed at `generation` after a handoff pinned its shard.
-generation_is_pinned: fn(tree: ServiceTree, worker: String, generation: Int) -> Bool Never! {
+priv generation_is_pinned: fn(tree: ServiceTree, worker: String, generation: Int) -> Bool Never! {
     receipt: tree.last_upgrade ?? return false
     receipt.to_generation == tree.generation && receipt.from_generation == generation && worker_contains(receipt.pinned_shards, worker)
 }
 
 // Durable delivery binds every running endpoint to the tree's delivery store.
-bind_delivery_endpoint: fn(tree: ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
+priv bind_delivery_endpoint: fn(tree: ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
     if tree.delivery != ServiceDelivery.DurableAtLeastOnce -> return Ok()
     authority: tree.state_authority ?? return Err(ServiceError.Policy("durable service delivery needs its injected authority"))
     _: authority_bind_store(ServiceRuntime{store: delivery_store(authority.store), retention_ms: 0}, endpoint)?
 }
 
 // `error`, or a Policy that also names the failed recovery `step`.
-recovery_error: fn(error: ^^ServiceError, recovery: ServiceError?, step: String) -> ServiceError Never! {
+priv recovery_error: fn(error: ^^ServiceError, recovery: ServiceError?, step: String) -> ServiceError Never! {
     failure: recovery ?? return error
     ServiceError.Policy("{error.detail()}; {step} failed: {failure.detail()}")
 }
 
-names_remove: fn(names: ^[String], name: String) Never! {
+priv names_remove: fn(names: ^[String], name: String) Never! {
     if worker_index(names, name) == .Val(at) -> _: names.remove(at, .Slot)
 }
 
-receipt_unpinned: fn(receipt: ServiceUpgradeReceipt?, name: String) -> ServiceUpgradeReceipt? Never! {
+priv receipt_unpinned: fn(receipt: ServiceUpgradeReceipt?, name: String) -> ServiceUpgradeReceipt? Never! {
     ^current: receipt ?? return None
     names_remove(^current.pinned_shards, name)
     Val(current)
@@ -6577,7 +6577,7 @@ receipt_unpinned: fn(receipt: ServiceUpgradeReceipt?, name: String) -> ServiceUp
 
 // A draining worker's mailbox just emptied: a pinned old-generation shard is
 // promoted to the active generation; any other drained worker stops.
-finish_drain: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
+priv finish_drain: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
     lock: rollout_operation_lock(tree)?
     validate_tree_endpoint(tree, endpoint)?
     index: worker_slot(tree, endpoint) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
@@ -6593,7 +6593,7 @@ finish_drain: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
 
 // Move a pinned shard to the active generation once no durable receipt still
 // routes to its old endpoint; false leaves it pinned.
-promote_worker_generation: fn(tree: ^ServiceTree, name: String) -> Bool ServiceError! {
+priv promote_worker_generation: fn(tree: ^ServiceTree, name: String) -> Bool ServiceError! {
     index: worker_named(tree, name) ?? return Err(ServiceError.Unknown("worker `{name}` disappeared"))
     old: tree.workers[index].endpoint
     next: endpoint_new(old.tree, old.worker, tree.generation, old.authority)?
@@ -6634,7 +6634,7 @@ promote_worker_generation: fn(tree: ^ServiceTree, name: String) -> Bool ServiceE
 }
 
 // The durable records a restart resumes from, when the tree has an authority.
-start_load_state: fn(tree: ^ServiceTree) ServiceError! {
+priv start_load_state: fn(tree: ^ServiceTree) ServiceError! {
     authority: tree.state_authority ?? return Ok()
     records: state_load(authority, tree.state_adapter)?
     if tree.state_adapter == TreeStateAdapter.Snapshot {
@@ -6651,7 +6651,7 @@ start_load_state: fn(tree: ^ServiceTree) ServiceError! {
 }
 
 // Publish one worker's route and, when it runs, bind its durable delivery.
-start_activate: fn(tree: ServiceTree, index: Int, published: Bool, running: Bool) ServiceError! {
+priv start_activate: fn(tree: ServiceTree, index: Int, published: Bool, running: Bool) ServiceError! {
     endpoint: tree.workers[index].endpoint
     if authority_update(endpoint, published, Val(tree.workers[index].channel)) == {
         .Err(.Partitioned(_)) -> authority_register(endpoint, published, Val(tree.workers[index].channel))?
@@ -6806,7 +6806,7 @@ priv directory_register: fn(tree: ^ServiceTree, name: String, endpoint: ServiceE
 }
 
 // Reopen the route of a drained worker whose drain could not be journaled.
-drain_reopen: fn(endpoint: ServiceEndpoint) ServiceError! {
+priv drain_reopen: fn(endpoint: ServiceEndpoint) ServiceError! {
     authority_update(endpoint, true, None)?
     authority_update_draining(endpoint, false)?
 }
@@ -6848,7 +6848,7 @@ priv drain_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceErro
 }
 
 // Reopen the route of a partitioned worker whose partition could not be journaled.
-partition_reopen: fn(endpoint: ServiceEndpoint, was_running: Bool) ServiceError! {
+priv partition_reopen: fn(endpoint: ServiceEndpoint, was_running: Bool) ServiceError! {
     authority_update_partitioned(endpoint, false)?
     if was_running -> authority_update(endpoint, true, None)?
 }
@@ -6893,7 +6893,7 @@ priv partition_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) Service
 
 // Rejoin a reconciled worker: an old-generation shard is promoted, a current
 // one simply reopens its route.
-reconcile_rejoin: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint, generation: Int) ServiceError! {
+priv reconcile_rejoin: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint, generation: Int) ServiceError! {
     if generation != tree.generation {
         if !promote_worker_generation(^tree, endpoint.worker)? {
             return Err(ServiceError.Unavailable("partitioned worker has uncommitted durable delivery"))
@@ -6937,7 +6937,7 @@ priv RollbackPlan: struct {
     migration: String,
 }
 
-prepare_rollback: fn(tree: ServiceTree) -> RollbackPlan ServiceError! {
+priv prepare_rollback: fn(tree: ServiceTree) -> RollbackPlan ServiceError! {
     authority: tree.state_authority ?? return Ok(RollbackPlan{store: "", available: false, migration: "none"})
     if authority.migration == "forward_only" {
         return Ok(RollbackPlan{store: "", available: false, migration: authority.migration})
@@ -6948,7 +6948,7 @@ prepare_rollback: fn(tree: ServiceTree) -> RollbackPlan ServiceError! {
     Ok(RollbackPlan{store: store, available: true, migration: authority.migration})
 }
 
-discard_rollback_store: fn(path: String) -> ServiceError? Never! {
+priv discard_rollback_store: fn(path: String) -> ServiceError? Never! {
     if path == "" -> return None
     if service_remove(path) == {
         .Err(.NotFound(_)) -> None
@@ -6957,7 +6957,7 @@ discard_rollback_store: fn(path: String) -> ServiceError? Never! {
     }
 }
 
-rollout_failure: fn(primary: ^^ServiceError, authority: ServiceError?, cleanup: ServiceError?) -> ServiceError Never! {
+priv rollout_failure: fn(primary: ^^ServiceError, authority: ServiceError?, cleanup: ServiceError?) -> ServiceError Never! {
     ^failures: [String]{}
     if authority == .Val(error) {
         failures.push("authority rollback failed: {error.detail()}")
@@ -6971,14 +6971,14 @@ rollout_failure: fn(primary: ^^ServiceError, authority: ServiceError?, cleanup: 
 }
 
 // Re-register a worker's pre-rollout route after a failed rollout.
-restore_route: fn(tree: ServiceTree, index: Int, running: Bool) ServiceError! {
+priv restore_route: fn(tree: ServiceTree, index: Int, running: Bool) ServiceError! {
     endpoint: tree.workers[index].endpoint
     authority_register(endpoint, running, Val(tree.workers[index].channel))?
     authority_update_draining(endpoint, worker_contains(tree.draining, endpoint.worker))?
     if running -> bind_delivery_endpoint(tree, endpoint)?
 }
 
-restore_handoff_authority: fn(tree: ServiceTree, next_endpoints: [ServiceEndpoint], running: [Bool], pinned: [String]) -> ServiceError? Never! {
+priv restore_handoff_authority: fn(tree: ServiceTree, next_endpoints: [ServiceEndpoint], running: [Bool], pinned: [String]) -> ServiceError? Never! {
     ^first: ServiceError?{None}
     loop index in 0..<tree.workers.len() {
         if worker_contains(pinned, tree.workers[index].name) -> skip
@@ -6993,7 +6993,7 @@ restore_handoff_authority: fn(tree: ServiceTree, next_endpoints: [ServiceEndpoin
     first
 }
 
-handoff_rotate: fn(tree: ServiceTree, index: Int, next: ServiceEndpoint, running: Bool) ServiceError! {
+priv handoff_rotate: fn(tree: ServiceTree, index: Int, next: ServiceEndpoint, running: Bool) ServiceError! {
     authority_rotate(tree.workers[index].endpoint, next, running, false, Val(tree.workers[index].channel))?
     if running -> bind_delivery_endpoint(tree, next)?
 }
@@ -7088,7 +7088,7 @@ priv handoff_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
     Ok(tree.generation)
 }
 
-restore_rollback_authority: fn(tree: ServiceTree, rollback_endpoints: [ServiceEndpoint], running: [Bool]) -> ServiceError? Never! {
+priv restore_rollback_authority: fn(tree: ServiceTree, rollback_endpoints: [ServiceEndpoint], running: [Bool]) -> ServiceError? Never! {
     loop endpoint in rollback_endpoints {
         authority_update(endpoint, false, None).drop("the restored current route supersedes the rollback one")
     }
@@ -7104,7 +7104,7 @@ restore_rollback_authority: fn(tree: ServiceTree, rollback_endpoints: [ServiceEn
     first
 }
 
-rollback_rotate: fn(tree: ServiceTree, index: Int, endpoint: ServiceEndpoint, running: Bool) ServiceError! {
+priv rollback_rotate: fn(tree: ServiceTree, index: Int, endpoint: ServiceEndpoint, running: Bool) ServiceError! {
     if tree.workers[index].endpoint.generation != endpoint.generation {
         authority_rotate(tree.workers[index].endpoint, endpoint, running, worker_contains(tree.draining, endpoint.worker), Val(tree.workers[index].channel))?
     }
@@ -7112,7 +7112,7 @@ rollback_rotate: fn(tree: ServiceTree, index: Int, endpoint: ServiceEndpoint, ru
 }
 
 // Put the pre-handoff state copy back in the live store and retire it.
-restore_rollback: fn(tree: ^ServiceTree, from: Int, plan: RollbackPlan) ServiceError! {
+priv restore_rollback: fn(tree: ^ServiceTree, from: Int, plan: RollbackPlan) ServiceError! {
     if !plan.available -> return Ok()
     authority: tree.state_authority ?? return Err(ServiceError.Policy("upgrade receipt requires a state authority"))
     if plan.store != rollback_store_path(authority, from)? {

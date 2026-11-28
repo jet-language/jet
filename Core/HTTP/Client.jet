@@ -18,28 +18,28 @@ use {
     h2: __core_http_h2
 }
 
-C_MAX_BODY_BYTES: 1048576
+priv C_MAX_BODY_BYTES: 1048576
 
-C_MAX_URL_BYTES: 8192
+priv C_MAX_URL_BYTES: 8192
 
-C_MAX_REDIRECTS: 10
+priv C_MAX_REDIRECTS: 10
 
-C_MAX_RETRIES: 1
+priv C_MAX_RETRIES: 1
 
 // `jet prove --capture-sensitive` and `--replay` (core.net.tls prove_net_mode).
-C_CLIENT_PROVE_CAPTURE: 1
+priv C_CLIENT_PROVE_CAPTURE: 1
 
-C_CLIENT_PROVE_REPLAY: 2
+priv C_CLIENT_PROVE_REPLAY: 2
 
 // How far a hop got before it ended: resolving, connecting, the TLS
 // handshake (after any proxy tunnel), or the exchange itself.
-C_CLIENT_STAGE_RESOLVE: 0
+priv C_CLIENT_STAGE_RESOLVE: 0
 
-C_CLIENT_STAGE_CONNECT: 1
+priv C_CLIENT_STAGE_CONNECT: 1
 
-C_CLIENT_STAGE_HANDSHAKE: 2
+priv C_CLIENT_STAGE_HANDSHAKE: 2
 
-C_CLIENT_STAGE_EXCHANGE: 3
+priv C_CLIENT_STAGE_EXCHANGE: 3
 
 /// A configured HTTP client: its request headers, redirect limit and proxy,
 /// and the policies `Client.new()` starts from and its methods set. An unset
@@ -360,7 +360,7 @@ session_request: fn(s: Session, method: String, url: String, body: String) -[Net
     session_follow(s, method, url, body, h, resp)?
 }
 
-session_follow: fn(s: Session, method: String, url: String, body: String, h: [String], first: HTTPResponse) -[Net, Time.Wait]> HTTPResponse HTTPError! {
+priv session_follow: fn(s: Session, method: String, url: String, body: String, h: [String], first: HTTPResponse) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     ^hops: 0
     ^resp: first
     ^current_method: method
@@ -391,7 +391,7 @@ session_follow: fn(s: Session, method: String, url: String, body: String, h: [St
     }
 }
 
-request_with_retries: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time.Wait]> HTTPResponse HTTPError! {
+priv request_with_retries: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     ^attempts: 0
     loop {
         if request_once(s, method, url, body, headers) == {
@@ -406,12 +406,12 @@ request_with_retries: fn(s: Session, method: String, url: String, body: String, 
     }
 }
 
-retryable_method: fn(method: String) -> Bool Never! {
+priv retryable_method: fn(method: String) -> Bool Never! {
     u: ascii_upper(method)
     u == "GET" || u == "HEAD" || u == "OPTIONS" || u == "TRACE" || u == "PUT" || u == "DELETE"
 }
 
-retryable_error: fn(error: HTTPError) -> Bool Never! {
+priv retryable_error: fn(error: HTTPError) -> Bool Never! {
     if error == {
         .IO(_) -> true
         .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Timeout(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) -> false
@@ -465,7 +465,7 @@ session_form: fn(s: Session, url: String, body: String) -[Net, Time.Wait]> HTTPR
     session_post(h, url, body)?
 }
 
-request_once: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time.Wait]> HTTPResponse HTTPError! {
+priv request_once: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     ^req: provider.request(method, url)
     req = req.redirects(0)
     if s.proxy.bytes().len() > 0 -> req = req.proxy(s.proxy)
@@ -493,7 +493,7 @@ content_type: fn(client: Client, mime: String) -> Client Never! {
     set_header(client, "Content-Type", mime)
 }
 
-session_headers: fn(s: Session) -> [String] Never! {
+priv session_headers: fn(s: Session) -> [String] Never! {
     ^h: s.headers.copy()
     if s.user.bytes().len() > 0 {
         h = set_header_line(h, "Authorization", http.basic_auth(s.user, s.password))
@@ -503,7 +503,7 @@ session_headers: fn(s: Session) -> [String] Never! {
     h
 }
 
-header_name: fn(line: String) -> String? {
+priv header_name: fn(line: String) -> String? {
     raw: line.bytes()
     col: index_byte(raw, 58)
     if col <= 0 -> return None
@@ -512,7 +512,7 @@ header_name: fn(line: String) -> String? {
     Val(name)
 }
 
-header_value: fn(line: String) -> String? {
+priv header_value: fn(line: String) -> String? {
     raw: line.bytes()
     col: index_byte(raw, 58)
     if col <= 0 -> return None
@@ -521,13 +521,13 @@ header_value: fn(line: String) -> String? {
     Val(trim(value))
 }
 
-append_header: fn(headers: [String], line: String) -> [String] {
+priv append_header: fn(headers: [String], line: String) -> [String] {
     ^out: headers.copy()
     out.push(line.copy())
     out
 }
 
-set_header_line: fn(headers: [String], name: String, value: String) -> [String] Never! {
+priv set_header_line: fn(headers: [String], name: String, value: String) -> [String] Never! {
     if !valid_header_name(name) || has_ctl(value.bytes()) -> return headers.copy()
     ^out: [String]{}
     want: ascii_lower(name)
@@ -545,7 +545,7 @@ set_header_line: fn(headers: [String], name: String, value: String) -> [String] 
     out
 }
 
-redirect_headers: fn(headers: [String], strip_credentials: Bool) -> [String] Never! {
+priv redirect_headers: fn(headers: [String], strip_credentials: Bool) -> [String] Never! {
     ^out: [String]{}
     loop line in headers {
         name: header_name(line) ?? skip
@@ -557,7 +557,7 @@ redirect_headers: fn(headers: [String], strip_credentials: Bool) -> [String] Nev
     out
 }
 
-valid_cookie_pair: fn(cookie: String) -> Bool Never! {
+priv valid_cookie_pair: fn(cookie: String) -> Bool Never! {
     eq: index_byte(cookie.bytes(), 61)
     if eq <= 0 -> return false
     name: slice_text(cookie, 0, eq)
@@ -565,13 +565,13 @@ valid_cookie_pair: fn(cookie: String) -> Bool Never! {
     valid_cookie_token(name) && valid_cookie_value(value)
 }
 
-cookie_name: fn(cookie: String) -> String? {
+priv cookie_name: fn(cookie: String) -> String? {
     eq: index_byte(cookie.bytes(), 61)
     if eq <= 0 -> return None
     Val(slice_text(cookie, 0, eq))
 }
 
-valid_cookie_token: fn(name: String) -> Bool Never! {
+priv valid_cookie_token: fn(name: String) -> Bool Never! {
     raw: name.bytes()
     if raw.len() == 0 -> return false
     loop b in raw {
@@ -583,7 +583,7 @@ valid_cookie_token: fn(name: String) -> Bool Never! {
     true
 }
 
-valid_cookie_value: fn(value: String) -> Bool Never! {
+priv valid_cookie_value: fn(value: String) -> Bool Never! {
     loop b in value.bytes() {
         n: Int{b}
         if n <= 32 || n >= 127 || n == 34 || n == 44 || n == 59 || n == 92 -> return false
@@ -591,7 +591,7 @@ valid_cookie_value: fn(value: String) -> Bool Never! {
     true
 }
 
-resolve_location: fn(base: String, location: String) -> String? {
+priv resolve_location: fn(base: String, location: String) -> String? {
     if location.bytes().len() == 0 -> return None
     joined: http_url.urljoin(base, location) ?? return None
     hash: index_byte(joined.bytes(), 35)
@@ -600,19 +600,19 @@ resolve_location: fn(base: String, location: String) -> String? {
     Val(clean)
 }
 
-is_https_downgrade: fn(base: String, next: String) -> Bool Never! {
+priv is_https_downgrade: fn(base: String, next: String) -> Bool Never! {
     from: http_url.parse(base) ?? return false
     to: http_url.parse(next) ?? return false
     from.scheme() == "https" && to.scheme() == "http"
 }
 
-same_origin: fn(left: String, right: String) -> Bool Never! {
+priv same_origin: fn(left: String, right: String) -> Bool Never! {
     a: http_url.parse(left) ?? return false
     b: http_url.parse(right) ?? return false
     a.scheme() == b.scheme() && a.host() == b.host() && (a.port() ?? (a.default_port() ?? -1)) == (b.port() ?? (b.default_port() ?? -1))
 }
 
-slice_text: fn(text: String, start: Int, end: Int) -> String Never! {
+priv slice_text: fn(text: String, start: Int, end: Int) -> String Never! {
     raw: text.bytes()
     ^out: [U8]{}
     ^i: start
@@ -623,7 +623,7 @@ slice_text: fn(text: String, start: Int, end: Int) -> String Never! {
     }
 }
 
-ascii_upper: fn(text: String) -> String Never! {
+priv ascii_upper: fn(text: String) -> String Never! {
     ^out: [U8]{}
     loop b in text.bytes() {
         n: Int{b}
@@ -632,7 +632,7 @@ ascii_upper: fn(text: String) -> String Never! {
     String.from_bytes(out) ?? text
 }
 
-ascii_lower: fn(text: String) -> String Never! {
+priv ascii_lower: fn(text: String) -> String Never! {
     ^out: [U8]{}
     loop b in text.bytes() {
         n: Int{b}
@@ -641,7 +641,7 @@ ascii_lower: fn(text: String) -> String Never! {
     String.from_bytes(out) ?? text
 }
 
-trim: fn(text: String) -> String Never! {
+priv trim: fn(text: String) -> String Never! {
     raw: text.bytes()
     ^start: 0
     ^end: raw.len()
@@ -657,14 +657,14 @@ trim: fn(text: String) -> String Never! {
     slice_text(text, start, end)
 }
 
-index_byte: fn(raw: [U8], target: Int) -> Int Never! {
+priv index_byte: fn(raw: [U8], target: Int) -> Int Never! {
     loop i in 0..<raw.len() {
         if (Int{raw[i]}) == target -> return i
     }
     -1
 }
 
-valid_header_name: fn(name: String) -> Bool Never! {
+priv valid_header_name: fn(name: String) -> Bool Never! {
     raw: name.bytes()
     if raw.len() == 0 -> return false
     loop b in raw {
@@ -673,11 +673,11 @@ valid_header_name: fn(name: String) -> Bool Never! {
     true
 }
 
-token_char: fn(n: Int) -> Bool Never! {
+priv token_char: fn(n: Int) -> Bool Never! {
     (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n == 33 || n == 35 || n == 36 || n == 37 || n == 38 || n == 39 || n == 42 || n == 43 || n == 45 || n == 46 || n == 94 || n == 95 || n == 96 || n == 124 || n == 126
 }
 
-valid_method: fn(method: String) -> Bool Never! {
+priv valid_method: fn(method: String) -> Bool Never! {
     raw: method.bytes()
     if raw.len() == 0 -> return false
     loop b in raw {
@@ -686,7 +686,7 @@ valid_method: fn(method: String) -> Bool Never! {
     true
 }
 
-has_ctl: fn(raw: [U8]) -> Bool Never! {
+priv has_ctl: fn(raw: [U8]) -> Bool Never! {
     loop b in raw {
         n: Int{b}
         if (n < 32 && n != 9) || n == 127 -> return true
@@ -694,7 +694,7 @@ has_ctl: fn(raw: [U8]) -> Bool Never! {
     false
 }
 
-valid_url: fn(url: String) -> Bool Never! {
+priv valid_url: fn(url: String) -> Bool Never! {
     raw: url.bytes()
     if raw.len() < 8 || raw.len() > C_MAX_URL_BYTES || has_url_ctl(raw) -> return false
     parsed: http_url.parse(url) ?? return false
@@ -714,7 +714,7 @@ valid_url: fn(url: String) -> Bool Never! {
     end > start
 }
 
-has_url_ctl: fn(raw: [U8]) -> Bool Never! {
+priv has_url_ctl: fn(raw: [U8]) -> Bool Never! {
     loop b in raw {
         n: Int{b}
         if n < 32 || n == 127 -> return true
@@ -732,9 +732,9 @@ has_url_ctl: fn(raw: [U8]) -> Bool Never! {
 // the Driver sees the overflow. The rows are the header lines, the body and the
 // status, in that order. One monotonic deadline covers the whole fetch.
 
-C_BUILD_INT_MAX: 9223372036854775807
+priv C_BUILD_INT_MAX: 9223372036854775807
 
-C_BUILD_READ_BYTES: 8192
+priv C_BUILD_READ_BYTES: 8192
 
 #Error
 priv __BuildHTTPFailure: struct {
@@ -1278,23 +1278,23 @@ priv build_parse_message: fn(state: Int) -> String Never! {
 // gzip bodies, and the per-phase timeouts. Each send dials its own
 // connection and closes it, so `reused_connection()` is always false.
 
-C_CLIENT_TIMEOUT_MS: 30000
+priv C_CLIENT_TIMEOUT_MS: 30000
 
-C_CLIENT_REDIRECTS: 10
+priv C_CLIENT_REDIRECTS: 10
 
-C_CLIENT_HEAD_BYTES: 65536
+priv C_CLIENT_HEAD_BYTES: 65536
 
-C_CLIENT_BODY_BYTES: 67108864
+priv C_CLIENT_BODY_BYTES: 67108864
 
-C_CLIENT_UPLOAD_BYTES: 8388608
+priv C_CLIENT_UPLOAD_BYTES: 8388608
 
-C_CLIENT_GZIP_BYTES: 8388608
+priv C_CLIENT_GZIP_BYTES: 8388608
 
-C_CLIENT_POOL_MAX: 32
+priv C_CLIENT_POOL_MAX: 32
 
-C_CLIENT_INTERIM: 16
+priv C_CLIENT_INTERIM: 16
 
-C_CLIENT_BOUNDARY: "jet-http-boundary-"
+priv C_CLIENT_BOUNDARY: "jet-http-boundary-"
 
 priv ClientURL: struct {
     scheme: String,
@@ -1801,13 +1801,13 @@ priv client_response_keep_alive: fn(response_headers: http.Headers, request_fiel
     client_header_has_token(response_headers.fields, "connection", "keep-alive")
 }
 
-C_LIVE_LENGTH: 0
+priv C_LIVE_LENGTH: 0
 
-C_LIVE_CHUNKED: 1
+priv C_LIVE_CHUNKED: 1
 
-C_LIVE_EOF: 2
+priv C_LIVE_EOF: 2
 
-C_LIVE_LINE_BYTES: 8192
+priv C_LIVE_LINE_BYTES: 8192
 
 // A final response body still on its connection, `tcp` or `tls`, read as
 // the program asks for it. `buffer[at..]` holds bytes already read past the

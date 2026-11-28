@@ -217,7 +217,7 @@ priv QueueJob: struct {
     }
 }
 
-QueueData: struct {
+priv QueueData: struct {
     driver: db.DBDriver,
 }
 
@@ -399,7 +399,7 @@ JobQueue: struct {
 
 // Only the immutable startup snapshot is read: logical Env overlays do not
 // redirect this named configuration exception.
-queue_default_path: fn() -> String Never! {
+priv queue_default_path: fn() -> String Never! {
     loop entry in core.sys.__startup_env() {
         if entry.name == "JET_JOB_QUEUE_DB".bytes() {
             value: String.from_bytes(entry.value) ?? return ".jet/state/jobs.db"
@@ -412,7 +412,7 @@ queue_default_path: fn() -> String Never! {
 
 // The old public Int-to-usize bridge rejected negative limits before the
 // endpoint and queue-specific policy checks.
-queue_validate_nonnegative_limit: fn(limit: Int, label: String) ServiceError! {
+priv queue_validate_nonnegative_limit: fn(limit: Int, label: String) ServiceError! {
     if limit < 0 -> return Err(queue_unavailable("queue {label} is outside the supported range"))
     Ok()
 }
@@ -430,7 +430,7 @@ queue_validate_nonnegative_limit: fn(limit: Int, label: String) ServiceError! {
     }
 }
 
-queue_mkdir_error: fn(error: IOError) -> ServiceError Never! {
+priv queue_mkdir_error: fn(error: IOError) -> ServiceError Never! {
     cause: if error == {
         .InvalidInput(context) -> context.cause ?? "{error}"
         .NotFound(context) -> context.cause ?? "{error}"
@@ -461,7 +461,7 @@ queue_mkdir_error: fn(error: IOError) -> ServiceError Never! {
 
 // Duration_since(UNIX_EPOCH).ok(), bounded signed-i64 milliseconds, otherwise
 // MAX. Controlled time is not consulted.
-queue_now: fn() -[Time]> Int Never! {
+priv queue_now: fn() -[Time]> Int Never! {
     sample: rt.wall_sample()
     if sample.pre_epoch -> return 9223372036854775807
     millis: sample.epoch_seconds * 1000 + sample.fraction_ns /% 1000000
@@ -469,7 +469,7 @@ queue_now: fn() -[Time]> Int Never! {
     millis
 }
 
-queue_begin: fn(driver: ^db.DBDriver) -[DB]> ServiceError! {
+priv queue_begin: fn(driver: ^db.DBDriver) -[DB]> ServiceError! {
     if !db.__driver_begin(^driver) {
         return Err(queue_sql_error("begin", queue_unavailable("queue SQLite begin failed")))
     }
@@ -478,13 +478,13 @@ queue_begin: fn(driver: ^db.DBDriver) -[DB]> ServiceError! {
 
 // Operations unwrap inside the guarded transaction and roll back there on
 // failure. Only a successful value reaches commit; failed commits roll back.
-queue_finish: fn<T>(driver: ^db.DBDriver, value: ^^T) -[DB]> T ServiceError! {
+priv queue_finish: fn<T>(driver: ^db.DBDriver, value: ^^T) -[DB]> T ServiceError! {
     if db.__driver_commit(^driver) -> return Ok(value)
     _: db.__driver_rollback(^driver)
     Err(queue_sql_error("commit", queue_unavailable("queue SQLite commit failed")))
 }
 
-queue_encoded_payload: fn<T: Encode>(job_type: String, payload: T) -> JobPayload ServiceError! {
+priv queue_encoded_payload: fn<T: Encode>(job_type: String, payload: T) -> JobPayload ServiceError! {
     if core.encoding.cbor.to_bytes_canonical<T>(payload) == {
         .Ok(bytes) -> Ok(JobPayload{type_id: job_type, bytes: bytes, publish: false})
         .Err(error) -> {
@@ -494,7 +494,7 @@ queue_encoded_payload: fn<T: Encode>(job_type: String, payload: T) -> JobPayload
     }
 }
 
-queue_enqueue_request: fn(queue: JobQueue, request: EnqueueRequest) -[DB, Time]> JobQueueReceipt ServiceError! {
+priv queue_enqueue_request: fn(queue: JobQueue, request: EnqueueRequest) -[DB, Time]> JobQueueReceipt ServiceError! {
     requests: [EnqueueRequest]{request}
     queue_validate_bulk(requests) ?? return Err(err)
     now: queue_now()
@@ -507,7 +507,7 @@ queue_enqueue_request: fn(queue: JobQueue, request: EnqueueRequest) -[DB, Time]>
     Ok(committed.receipts[0])
 }
 
-queue_set_paused: fn(queue: JobQueue, paused: Bool) -[DB, Time]> JobQueueStatus ServiceError! {
+priv queue_set_paused: fn(queue: JobQueue, paused: Bool) -[DB, Time]> JobQueueStatus ServiceError! {
     now: queue_now()
     service.__authority_validate(queue.endpoint) ?? return Err(err)
     queue_pause_transaction(queue, paused, now) ?? return Err(err)
@@ -516,7 +516,7 @@ queue_set_paused: fn(queue: JobQueue, paused: Bool) -[DB, Time]> JobQueueStatus 
 
 // Returning from these helpers releases the lexical SharedGuard before any
 // publication or subsequent acquisition of the same queue lock.
-queue_enqueue_transaction: fn(queue: JobQueue, requests: [EnqueueRequest], now: Int) -[DB]> {receipts: [JobQueueReceipt], observations: [QueueTransition]} ServiceError! {
+priv queue_enqueue_transaction: fn(queue: JobQueue, requests: [EnqueueRequest], now: Int) -[DB]> {receipts: [JobQueueReceipt], observations: [QueueTransition]} ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_begin(^guard.value.driver) ?? return Err(err)
     result: queue_enqueue_on_driver(^guard.value.driver, queue.authority, queue.name, 1024, false, requests, now) ?? {
@@ -526,7 +526,7 @@ queue_enqueue_transaction: fn(queue: JobQueue, requests: [EnqueueRequest], now: 
     queue_finish(^guard.value.driver, result)?
 }
 
-queue_claim_transaction: fn(queue: JobQueue, worker: String, limit: Int) -[DB, Rand, Time]> {claims: [JobQueueClaim], observations: [QueueTransition]} ServiceError! {
+priv queue_claim_transaction: fn(queue: JobQueue, worker: String, limit: Int) -[DB, Rand, Time]> {claims: [JobQueueClaim], observations: [QueueTransition]} ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_begin(^guard.value.driver) ?? return Err(err)
     result: queue_claim_on_driver(^guard.value.driver, queue.authority, queue.name, worker, limit, 3, 30000, queue_now()) ?? {
@@ -536,7 +536,7 @@ queue_claim_transaction: fn(queue: JobQueue, worker: String, limit: Int) -[DB, R
     queue_finish(^guard.value.driver, result)?
 }
 
-queue_heartbeat_transaction: fn(queue: JobQueue, claim: JobQueueClaim) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_heartbeat_transaction: fn(queue: JobQueue, claim: JobQueueClaim) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_begin(^guard.value.driver) ?? return Err(err)
     result: queue_heartbeat_on_driver(^guard.value.driver, queue.authority, queue.name, 30000, claim) ?? {
@@ -546,7 +546,7 @@ queue_heartbeat_transaction: fn(queue: JobQueue, claim: JobQueueClaim) -[DB, Tim
     queue_finish(^guard.value.driver, result)?
 }
 
-queue_acknowledge_transaction: fn(queue: JobQueue, claim: JobQueueClaim, result: JobResult) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_acknowledge_transaction: fn(queue: JobQueue, claim: JobQueueClaim, result: JobResult) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_begin(^guard.value.driver) ?? return Err(err)
     outcome: queue_acknowledge_on_driver(^guard.value.driver, queue.authority, queue.name, claim, result) ?? {
@@ -556,7 +556,7 @@ queue_acknowledge_transaction: fn(queue: JobQueue, claim: JobQueueClaim, result:
     queue_finish(^guard.value.driver, outcome)?
 }
 
-queue_fail_transaction: fn(queue: JobQueue, claim: JobQueueClaim, failure: JobError) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_fail_transaction: fn(queue: JobQueue, claim: JobQueueClaim, failure: JobError) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_begin(^guard.value.driver) ?? return Err(err)
     result: queue_fail_on_driver(^guard.value.driver, queue.authority, queue.name, 3, 1000, 60000, claim, failure) ?? {
@@ -566,7 +566,7 @@ queue_fail_transaction: fn(queue: JobQueue, claim: JobQueueClaim, failure: JobEr
     queue_finish(^guard.value.driver, result)?
 }
 
-queue_cancel_transaction: fn(queue: JobQueue, id: String, reason: String, lease_token: String?) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_cancel_transaction: fn(queue: JobQueue, id: String, reason: String, lease_token: String?) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_begin(^guard.value.driver) ?? return Err(err)
     result: queue_cancel_on_driver(^guard.value.driver, queue.authority, queue.name, id, reason, lease_token) ?? {
@@ -576,7 +576,7 @@ queue_cancel_transaction: fn(queue: JobQueue, id: String, reason: String, lease_
     queue_finish(^guard.value.driver, result)?
 }
 
-queue_dead_letter_transaction: fn(queue: JobQueue, id: String, reason: String, lease_token: String?) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_dead_letter_transaction: fn(queue: JobQueue, id: String, reason: String, lease_token: String?) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_begin(^guard.value.driver) ?? return Err(err)
     result: queue_dead_letter_on_driver(^guard.value.driver, queue.authority, queue.name, id, reason, lease_token) ?? {
@@ -586,7 +586,7 @@ queue_dead_letter_transaction: fn(queue: JobQueue, id: String, reason: String, l
     queue_finish(^guard.value.driver, result)?
 }
 
-queue_recover_transaction: fn(queue: JobQueue) -[DB, Time]> [QueueTransition] ServiceError! {
+priv queue_recover_transaction: fn(queue: JobQueue) -[DB, Time]> [QueueTransition] ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_begin(^guard.value.driver) ?? return Err(err)
     result: queue_recover_on_driver(^guard.value.driver, queue.authority, queue.name, 3, queue_now()) ?? {
@@ -596,12 +596,12 @@ queue_recover_transaction: fn(queue: JobQueue) -[DB, Time]> [QueueTransition] Se
     queue_finish(^guard.value.driver, result)?
 }
 
-queue_read_status: fn(queue: JobQueue) -[DB, Time]> JobQueueStatus ServiceError! {
+priv queue_read_status: fn(queue: JobQueue) -[DB, Time]> JobQueueStatus ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_status_on_driver(^guard.value.driver, queue.authority, queue.name)?
 }
 
-queue_pause_transaction: fn(queue: JobQueue, paused: Bool, now: Int) -[DB]> ServiceError! {
+priv queue_pause_transaction: fn(queue: JobQueue, paused: Bool, now: Int) -[DB]> ServiceError! {
     ^guard: queue.data.guard_edit()
     queue_begin(^guard.value.driver) ?? return Err(err)
     result: queue_pause_on_driver(^guard.value.driver, queue.authority, queue.name, paused, now) ?? {
@@ -611,7 +611,7 @@ queue_pause_transaction: fn(queue: JobQueue, paused: Bool, now: Int) -[DB]> Serv
     queue_finish(^guard.value.driver, result)?
 }
 
-queue_json_text: fn(value: String) -> String Never! {
+priv queue_json_text: fn(value: String) -> String Never! {
     raw: value.bytes()
     alphabet: "0123456789abcdef".bytes()
     ^output: [U8]{34}
@@ -654,12 +654,12 @@ queue_json_text: fn(value: String) -> String Never! {
     String.from_bytes(output) ?? panic("queue JSON text preserves valid UTF-8")
 }
 
-queue_json_optional: fn(value: String?) -> String Never! {
+priv queue_json_optional: fn(value: String?) -> String Never! {
     if value == .Val(text) -> return queue_json_text(text)
     "null"
 }
 
-queue_transition_fields: fn(observation: QueueTransition) -> String Never! {
+priv queue_transition_fields: fn(observation: QueueTransition) -> String Never! {
     state: if observation.state == {
         .Queued -> "enqueued"
         .Running -> "started"
@@ -680,7 +680,7 @@ queue_transition_fields: fn(observation: QueueTransition) -> String Never! {
     fields
 }
 
-queue_publish_transition: fn(observation: QueueTransition) Never! {
+priv queue_publish_transition: fn(observation: QueueTransition) Never! {
     fields: queue_transition_fields(observation)
     timestamp: if observation.timestamp_ms < 0 -> 0 else -> observation.timestamp_ms
     #Unsafe("publish already committed queue observations through the existing validated Devtools event/sink boundary") {
@@ -688,15 +688,15 @@ queue_publish_transition: fn(observation: QueueTransition) Never! {
     }
 }
 
-queue_publish_transitions: fn(observations: [QueueTransition]) Never! {
+priv queue_publish_transitions: fn(observations: [QueueTransition]) Never! {
     loop observation in observations -> queue_publish_transition(observation)
 }
 
-queue_publish_optional_transition: fn(observation: QueueTransition?) Never! {
+priv queue_publish_optional_transition: fn(observation: QueueTransition?) Never! {
     if observation == .Val(value) -> queue_publish_transition(value)
 }
 
-queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> Never! {
+priv queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> Never! {
     entity: "{status.authority}:{status.queue}"
     fields: "{{\"event\":\"status\",\"state\":\"status\",\"job_id\":{queue_json_text(entity)},\"name\":{queue_json_text(status.queue)},\"queue\":{queue_json_text(status.queue)},\"attempts\":0,\"duration_ms\":null,\"worker\":null,\"request_id\":null,\"failure\":null,\"reason\":null,\"sequence\":0,\"authority\":{queue_json_text(status.authority)},\"queued\":{status.queued},\"running\":{status.running},\"retrying\":{status.retrying},\"completed\":{status.completed},\"failed\":{status.failed},\"dead_lettered\":{status.dead_lettered},\"canceled\":{status.canceled},\"depth\":{status.depth},\"wait_ms\":{status.wait_ms},\"throughput\":{status.throughput},\"capacity\":{status.capacity},\"paused\":{status.paused},\"freshness_ms\":{status.freshness_ms},\"labels\":{{}}}}"
     now: queue_now()
@@ -744,7 +744,7 @@ is_canceled: fn(state: JobQueueState) -> Bool Never! { state == JobQueueState.Ca
 
 // The durable queue keeps its SQLite bindings and row projections in this
 // module. No queue value is serialized through a second provider carrier.
-StoredJob: struct {
+priv StoredJob: struct {
     id: String,
     authority: String,
     queue: String,
@@ -776,16 +776,16 @@ StoredJob: struct {
     event_sequence: Int,
 }
 
-queue_unavailable: fn(message: String) -> ServiceError Never! { ServiceError.Unavailable(message) }
+priv queue_unavailable: fn(message: String) -> ServiceError Never! { ServiceError.Unavailable(message) }
 
-queue_validate_text: fn(value: String, label: String, maximum: Int, allow_empty: Bool) ServiceError! {
+priv queue_validate_text: fn(value: String, label: String, maximum: Int, allow_empty: Bool) ServiceError! {
     if (!allow_empty && value.len() == 0) || text.byte_count(value) > maximum || text.has_control(value) {
         return Err(ServiceError.Policy("{label} is empty, too long, or contains control characters"))
     }
     Ok()
 }
 
-queue_validate_payload: fn(value: JobPayload) ServiceError! {
+priv queue_validate_payload: fn(value: JobPayload) ServiceError! {
     queue_validate_text(value.type_id, "job payload type", 256, false) ?? return Err(err)
     if value.bytes.len() > 4194304 {
         return Err(ServiceError.Policy("job payload exceeds the bounded queue payload limit"))
@@ -793,7 +793,7 @@ queue_validate_payload: fn(value: JobPayload) ServiceError! {
     Ok()
 }
 
-queue_validate_result: fn(value: JobResult) ServiceError! {
+priv queue_validate_result: fn(value: JobResult) ServiceError! {
     queue_validate_text(value.type_id, "job result type", 256, false) ?? return Err(err)
     if value.bytes.len() > 4194304 {
         return Err(ServiceError.Policy("job result exceeds the bounded queue result limit"))
@@ -801,7 +801,7 @@ queue_validate_result: fn(value: JobResult) ServiceError! {
     Ok()
 }
 
-queue_validate_error: fn(value: JobError) ServiceError! {
+priv queue_validate_error: fn(value: JobError) ServiceError! {
     queue_validate_text(value.type_id, "job error type", 256, false) ?? return Err(err)
     queue_validate_text(value.reason, "job error reason", 1024, false) ?? return Err(err)
     if value.detail == .Val(detail) {
@@ -810,7 +810,7 @@ queue_validate_error: fn(value: JobError) ServiceError! {
     Ok()
 }
 
-queue_state_text: fn(state: JobQueueState) -> String Never! {
+priv queue_state_text: fn(state: JobQueueState) -> String Never! {
     if state == {
         .Queued -> "queued"
         .Running -> "running"
@@ -822,7 +822,7 @@ queue_state_text: fn(state: JobQueueState) -> String Never! {
     }
 }
 
-queue_state_parse: fn(value: String) -> JobQueueState ServiceError! {
+priv queue_state_parse: fn(value: String) -> JobQueueState ServiceError! {
     if value == {
         "queued" -> Ok(JobQueueState.Queued)
         "running" -> Ok(JobQueueState.Running)
@@ -835,29 +835,29 @@ queue_state_parse: fn(value: String) -> JobQueueState ServiceError! {
     }
 }
 
-queue_row_value: fn(row: [String:DBValue], name: String) -> DBValue ServiceError! {
+priv queue_row_value: fn(row: [String:DBValue], name: String) -> DBValue ServiceError! {
     Ok(row.get(name) ?? return Err(queue_unavailable("queue row has no `{name}` column")))
 }
 
-queue_row_text: fn(row: [String:DBValue], name: String) -> String ServiceError! {
+priv queue_row_text: fn(row: [String:DBValue], name: String) -> String ServiceError! {
     value: queue_row_value(row, name) ?? return Err(err)
     if value == .Text(found) -> return Ok(found)
     Err(queue_unavailable("queue column `{name}` is not text"))
 }
 
-queue_row_int: fn(row: [String:DBValue], name: String) -> Int ServiceError! {
+priv queue_row_int: fn(row: [String:DBValue], name: String) -> Int ServiceError! {
     value: queue_row_value(row, name) ?? return Err(err)
     if value == .Int(found) -> return Ok(found)
     Err(queue_unavailable("queue column `{name}` is not an integer"))
 }
 
-queue_row_blob: fn(row: [String:DBValue], name: String) -> [U8] ServiceError! {
+priv queue_row_blob: fn(row: [String:DBValue], name: String) -> [U8] ServiceError! {
     value: queue_row_value(row, name) ?? return Err(err)
     if value == .Blob(found) -> return Ok(found)
     Err(queue_unavailable("queue column `{name}` is not a blob"))
 }
 
-queue_row_optional_text: fn(row: [String:DBValue], name: String) -> String? ServiceError! {
+priv queue_row_optional_text: fn(row: [String:DBValue], name: String) -> String? ServiceError! {
     value: queue_row_value(row, name) ?? return Err(err)
     if value == {
         .Null -> Ok(None)
@@ -866,7 +866,7 @@ queue_row_optional_text: fn(row: [String:DBValue], name: String) -> String? Serv
     }
 }
 
-queue_row_optional_int: fn(row: [String:DBValue], name: String) -> Int? ServiceError! {
+priv queue_row_optional_int: fn(row: [String:DBValue], name: String) -> Int? ServiceError! {
     value: queue_row_value(row, name) ?? return Err(err)
     if value == {
         .Null -> Ok(None)
@@ -875,7 +875,7 @@ queue_row_optional_int: fn(row: [String:DBValue], name: String) -> Int? ServiceE
     }
 }
 
-queue_row_optional_blob: fn(row: [String:DBValue], name: String) -> [U8]? ServiceError! {
+priv queue_row_optional_blob: fn(row: [String:DBValue], name: String) -> [U8]? ServiceError! {
     value: queue_row_value(row, name) ?? return Err(err)
     if value == {
         .Null -> Ok(None)
@@ -884,28 +884,28 @@ queue_row_optional_blob: fn(row: [String:DBValue], name: String) -> [U8]? Servic
     }
 }
 
-queue_row_bool: fn(row: [String:DBValue], name: String) -> Bool ServiceError! {
+priv queue_row_bool: fn(row: [String:DBValue], name: String) -> Bool ServiceError! {
     value: queue_row_int(row, name) ?? return Err(err)
     if value == 0 -> return Ok(false)
     if value == 1 -> return Ok(true)
     Err(queue_unavailable("queue column `{name}` is not a boolean integer"))
 }
 
-queue_u32: fn(value: Int, label: String) -> Int ServiceError! {
+priv queue_u32: fn(value: Int, label: String) -> Int ServiceError! {
     if value < 0 || value > 4294967295 {
         return Err(queue_unavailable("queue {label} is outside the supported range"))
     }
     Ok(value)
 }
 
-queue_u64: fn(value: Int, label: String) -> Int ServiceError! {
+priv queue_u64: fn(value: Int, label: String) -> Int ServiceError! {
     if value < 0 || value > 18446744073709551615 {
         return Err(queue_unavailable("queue {label} is outside the supported range"))
     }
     Ok(value)
 }
 
-queue_stored: fn(row: [String:DBValue]) -> StoredJob ServiceError! {
+priv queue_stored: fn(row: [String:DBValue]) -> StoredJob ServiceError! {
     id: queue_row_text(row, "id") ?? return Err(err)
     authority: queue_row_text(row, "authority") ?? return Err(err)
     queue: queue_row_text(row, "queue") ?? return Err(err)
@@ -1050,18 +1050,18 @@ queue_stored: fn(row: [String:DBValue]) -> StoredJob ServiceError! {
     )
 }
 
-queue_saturating_add: fn(left: Int, right: Int) -> Int Never! {
+priv queue_saturating_add: fn(left: Int, right: Int) -> Int Never! {
     sum: left + right
     if sum > 9223372036854775807 -> return 9223372036854775807
     if sum < -9223372036854775808 -> return -9223372036854775808
     sum
 }
 
-queue_saturating_sub: fn(left: Int, right: Int) -> Int Never! {
+priv queue_saturating_sub: fn(left: Int, right: Int) -> Int Never! {
     queue_saturating_add(left, 0 - right)
 }
 
-queue_receipt: fn(record: StoredJob, duplicate: Bool) -> JobQueueReceipt Never! {
+priv queue_receipt: fn(record: StoredJob, duplicate: Bool) -> JobQueueReceipt Never! {
     ^duration: Int?{None}
     if record.started_at_ms == .Val(started) {
         if record.finished_at_ms == .Val(finished) {
@@ -1089,7 +1089,7 @@ queue_receipt: fn(record: StoredJob, duplicate: Bool) -> JobQueueReceipt Never! 
     }
 }
 
-queue_record: fn(record: StoredJob, include_payload: Bool) -> JobQueueRecord Never! {
+priv queue_record: fn(record: StoredJob, include_payload: Bool) -> JobQueueRecord Never! {
     ^payload: JobPayload?{None}
     ^result: JobResult?{None}
     ^error: JobError?{None}
@@ -1118,12 +1118,12 @@ queue_record: fn(record: StoredJob, include_payload: Bool) -> JobQueueRecord Nev
     }
 }
 
-queue_frame: fn(input: ^[U8], field: [U8]) Never! {
+priv queue_frame: fn(input: ^[U8], field: [U8]) Never! {
     loop index in 0..<8 -> input.push(U8{(field.len() >> ((7 - index) * 8)) & 255})
     loop byte in field -> input.push(byte)
 }
 
-queue_id: fn(authority: String, name: String, sequence: Int, job_type: String, payload: [U8]) -> String Never! {
+priv queue_id: fn(authority: String, name: String, sequence: Int, job_type: String, payload: [U8]) -> String Never! {
     ^input: [U8]{}
     queue_frame(^input, "jet-job-id-v1".bytes())
     queue_frame(^input, authority.bytes())
@@ -1134,7 +1134,7 @@ queue_id: fn(authority: String, name: String, sequence: Int, job_type: String, p
     "jq-{crypto.sha256(input).hex()}"
 }
 
-queue_signature: fn(key: [U8], authority: String, id: String, name: String, job_type: String, sequence: Int, due: Int, payload: [U8]) -> String Never! {
+priv queue_signature: fn(key: [U8], authority: String, id: String, name: String, job_type: String, sequence: Int, due: Int, payload: [U8]) -> String Never! {
     ^input: [U8]{}
     queue_frame(^input, "jet-job-queue-v1".bytes())
     queue_frame(^input, authority.bytes())
@@ -1154,7 +1154,7 @@ queue_signature: fn(key: [U8], authority: String, id: String, name: String, job_
     String.from_bytes(out) ?? panic("queue hexadecimal signature must be UTF-8")
 }
 
-queue_sql_error: fn(operation: String, detail: ServiceError) -> ServiceError Never! {
+priv queue_sql_error: fn(operation: String, detail: ServiceError) -> ServiceError Never! {
     if detail == {
         .Unavailable(message) -> ServiceError.Unavailable("queue {operation}: {message}")
         .Policy(message) -> ServiceError.Policy("queue {operation}: {message}")
@@ -1164,38 +1164,38 @@ queue_sql_error: fn(operation: String, detail: ServiceError) -> ServiceError Nev
     }
 }
 
-queue_execute: fn(driver: ^db.DBDriver, sql: String, bindings: [DBValue], operation: String) -[DB]> Int ServiceError! {
+priv queue_execute: fn(driver: ^db.DBDriver, sql: String, bindings: [DBValue], operation: String) -[DB]> Int ServiceError! {
     if db.__driver_execute(^driver, sql, bindings) == {
         .Ok(count) -> Ok(count)
         .Err(error) -> Err(queue_sql_error(operation, queue_unavailable("queue SQLite execute failed: {error.message()}")))
     }
 }
 
-queue_query: fn(driver: ^db.DBDriver, sql: String, bindings: [DBValue], operation: String) -[DB]> [[String:DBValue]] ServiceError! {
+priv queue_query: fn(driver: ^db.DBDriver, sql: String, bindings: [DBValue], operation: String) -[DB]> [[String:DBValue]] ServiceError! {
     if db.__driver_query(^driver, sql, bindings) == {
         .Ok(rows) -> Ok(rows)
         .Err(error) -> Err(queue_sql_error(operation, queue_unavailable("queue SQLite query failed: {error.message()}")))
     }
 }
 
-QUEUE_SELECT: "SELECT id, authority, queue, job_type, payload_type, payload, payload_public, idempotency_key, request_id, sequence, state, due_at_ms, accepted_at_ms, started_at_ms, finished_at_ms, attempts, lease_owner, lease_token, lease_until_ms, result_type, result, result_public, error_type, error_reason, error_detail, retry_at_ms, updated_at_ms, signature, event_sequence FROM jet_job_queue_jobs"
+priv QUEUE_SELECT: "SELECT id, authority, queue, job_type, payload_type, payload, payload_public, idempotency_key, request_id, sequence, state, due_at_ms, accepted_at_ms, started_at_ms, finished_at_ms, attempts, lease_owner, lease_token, lease_until_ms, result_type, result, result_public, error_type, error_reason, error_detail, retry_at_ms, updated_at_ms, signature, event_sequence FROM jet_job_queue_jobs"
 
-QUEUE_CREATE_META: "CREATE TABLE IF NOT EXISTS jet_job_queue_meta (authority TEXT NOT NULL, queue TEXT NOT NULL, capacity INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (authority, queue))"
+priv QUEUE_CREATE_META: "CREATE TABLE IF NOT EXISTS jet_job_queue_meta (authority TEXT NOT NULL, queue TEXT NOT NULL, capacity INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (authority, queue))"
 
-QUEUE_CREATE_JOBS: "CREATE TABLE IF NOT EXISTS jet_job_queue_jobs (id TEXT PRIMARY KEY, authority TEXT NOT NULL, queue TEXT NOT NULL, job_type TEXT NOT NULL, payload_type TEXT NOT NULL, payload BLOB NOT NULL, payload_public INTEGER NOT NULL, idempotency_key TEXT, request_id TEXT, sequence INTEGER NOT NULL, state TEXT NOT NULL, due_at_ms INTEGER NOT NULL, accepted_at_ms INTEGER NOT NULL, started_at_ms INTEGER, finished_at_ms INTEGER, attempts INTEGER NOT NULL, lease_owner TEXT, lease_token TEXT, lease_until_ms INTEGER, result_type TEXT, result BLOB, result_public INTEGER NOT NULL DEFAULT 0, error_type TEXT, error_reason TEXT, error_detail TEXT, retry_at_ms INTEGER, updated_at_ms INTEGER NOT NULL, signature TEXT NOT NULL, event_sequence INTEGER NOT NULL, UNIQUE(authority, queue, idempotency_key))"
+priv QUEUE_CREATE_JOBS: "CREATE TABLE IF NOT EXISTS jet_job_queue_jobs (id TEXT PRIMARY KEY, authority TEXT NOT NULL, queue TEXT NOT NULL, job_type TEXT NOT NULL, payload_type TEXT NOT NULL, payload BLOB NOT NULL, payload_public INTEGER NOT NULL, idempotency_key TEXT, request_id TEXT, sequence INTEGER NOT NULL, state TEXT NOT NULL, due_at_ms INTEGER NOT NULL, accepted_at_ms INTEGER NOT NULL, started_at_ms INTEGER, finished_at_ms INTEGER, attempts INTEGER NOT NULL, lease_owner TEXT, lease_token TEXT, lease_until_ms INTEGER, result_type TEXT, result BLOB, result_public INTEGER NOT NULL DEFAULT 0, error_type TEXT, error_reason TEXT, error_detail TEXT, retry_at_ms INTEGER, updated_at_ms INTEGER NOT NULL, signature TEXT NOT NULL, event_sequence INTEGER NOT NULL, UNIQUE(authority, queue, idempotency_key))"
 
-QUEUE_CREATE_EVENTS: "CREATE TABLE IF NOT EXISTS jet_job_queue_events (authority TEXT NOT NULL, queue TEXT NOT NULL, job_id TEXT NOT NULL, event_sequence INTEGER NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL, reason TEXT, duration_ms INTEGER, worker TEXT, PRIMARY KEY (authority, queue, job_id, event_sequence))"
+priv QUEUE_CREATE_EVENTS: "CREATE TABLE IF NOT EXISTS jet_job_queue_events (authority TEXT NOT NULL, queue TEXT NOT NULL, job_id TEXT NOT NULL, event_sequence INTEGER NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL, reason TEXT, duration_ms INTEGER, worker TEXT, PRIMARY KEY (authority, queue, job_id, event_sequence))"
 
-QUEUE_CREATE_DUE_INDEX: "CREATE INDEX IF NOT EXISTS jet_job_queue_due ON jet_job_queue_jobs (authority, queue, state, due_at_ms, sequence)"
+priv QUEUE_CREATE_DUE_INDEX: "CREATE INDEX IF NOT EXISTS jet_job_queue_due ON jet_job_queue_jobs (authority, queue, state, due_at_ms, sequence)"
 
-QUEUE_CREATE_EVENT_INDEX: "CREATE INDEX IF NOT EXISTS jet_job_queue_events_time ON jet_job_queue_events (authority, queue, state, timestamp_ms)"
+priv QUEUE_CREATE_EVENT_INDEX: "CREATE INDEX IF NOT EXISTS jet_job_queue_events_time ON jet_job_queue_events (authority, queue, state, timestamp_ms)"
 
 // The queue database's format version. Version 2 records a canceled job's
 // state as `canceled`; version 1 spelled it the British way and had no
 // format table. The american-tokens1 migration converts a version 1 database.
-QUEUE_FORMAT: 2
+priv QUEUE_FORMAT: 2
 
-QUEUE_CREATE_FORMAT: "CREATE TABLE jet_job_queue_format (version INTEGER NOT NULL)"
+priv QUEUE_CREATE_FORMAT: "CREATE TABLE jet_job_queue_format (version INTEGER NOT NULL)"
 
 // The format version of the queue a database holds: its format table's, 1
 // for queue tables without one, or 0 when the database holds no queue yet.
@@ -1214,17 +1214,17 @@ priv queue_format_version: fn(driver: ^db.DBDriver) -[DB]> Int ServiceError! {
     queue_row_int(rows[0], "version")?
 }
 
-queue_text_binding: fn(value: String?) -> DBValue Never! {
+priv queue_text_binding: fn(value: String?) -> DBValue Never! {
     if value == .Val(found) -> return DBValue.Text(found)
     DBValue.Null
 }
 
-queue_int_binding: fn(value: Int?) -> DBValue Never! {
+priv queue_int_binding: fn(value: Int?) -> DBValue Never! {
     if value == .Val(found) -> return DBValue.Int(found)
     DBValue.Null
 }
 
-queue_initialize_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, capacity: Int) -[DB, Time]> ServiceError! {
+priv queue_initialize_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, capacity: Int) -[DB, Time]> ServiceError! {
     version: queue_format_version(^driver) ?? return Err(err)
     if {
         version == 0 -> {
@@ -1255,7 +1255,7 @@ queue_initialize_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     Ok()
 }
 
-queue_insert_event: fn(driver: ^db.DBDriver, record: StoredJob, state: JobQueueState, attempts: Int, now: Int, reason: String?, duration: Int?, worker: String?) -[DB]> ServiceError! {
+priv queue_insert_event: fn(driver: ^db.DBDriver, record: StoredJob, state: JobQueueState, attempts: Int, now: Int, reason: String?, duration: Int?, worker: String?) -[DB]> ServiceError! {
     _: queue_execute(
         ^driver,
         "INSERT INTO jet_job_queue_events (authority, queue, job_id, event_sequence, state, attempts, timestamp_ms, reason, duration_ms, worker) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1276,7 +1276,7 @@ queue_insert_event: fn(driver: ^db.DBDriver, record: StoredJob, state: JobQueueS
     Ok()
 }
 
-queue_update_event: fn(driver: ^db.DBDriver, record: StoredJob, state: JobQueueState, attempts: Int, now: Int, reason: String?, duration: Int?, worker: String?, extra: [{column: String, value: DBValue}]) -[DB]> ServiceError! {
+priv queue_update_event: fn(driver: ^db.DBDriver, record: StoredJob, state: JobQueueState, attempts: Int, now: Int, reason: String?, duration: Int?, worker: String?, extra: [{column: String, value: DBValue}]) -[DB]> ServiceError! {
     ^assignments: "state = ?, attempts = ?, event_sequence = ?, updated_at_ms = ?"
     ^bindings: [DBValue]{
         .Text(queue_state_text(state)),
@@ -1303,7 +1303,7 @@ queue_update_event: fn(driver: ^db.DBDriver, record: StoredJob, state: JobQueueS
     queue_insert_event(^driver, record, state, attempts, now, reason, duration, worker)?
 }
 
-queue_find: fn(driver: ^db.DBDriver, authority: String, name: String, id: String) -[DB]> StoredJob ServiceError! {
+priv queue_find: fn(driver: ^db.DBDriver, authority: String, name: String, id: String) -[DB]> StoredJob ServiceError! {
     rows: queue_query(
         ^driver,
         "{QUEUE_SELECT} WHERE authority = ? AND queue = ? AND id = ? LIMIT 1",
@@ -1314,7 +1314,7 @@ queue_find: fn(driver: ^db.DBDriver, authority: String, name: String, id: String
     queue_stored(rows[0])?
 }
 
-queue_find_by_key: fn(driver: ^db.DBDriver, authority: String, name: String, key: String) -[DB]> StoredJob? ServiceError! {
+priv queue_find_by_key: fn(driver: ^db.DBDriver, authority: String, name: String, key: String) -[DB]> StoredJob? ServiceError! {
     rows: queue_query(
         ^driver,
         "{QUEUE_SELECT} WHERE authority = ? AND queue = ? AND idempotency_key = ? LIMIT 1",
@@ -1326,7 +1326,7 @@ queue_find_by_key: fn(driver: ^db.DBDriver, authority: String, name: String, key
     Ok(Val(found))
 }
 
-queue_next_sequence: fn(driver: ^db.DBDriver, authority: String, name: String) -[DB]> Int ServiceError! {
+priv queue_next_sequence: fn(driver: ^db.DBDriver, authority: String, name: String) -[DB]> Int ServiceError! {
     rows: queue_query(
         ^driver,
         "SELECT COALESCE(MAX(sequence), 0) AS sequence FROM jet_job_queue_jobs WHERE authority = ? AND queue = ?",
@@ -1339,7 +1339,7 @@ queue_next_sequence: fn(driver: ^db.DBDriver, authority: String, name: String) -
     Ok(last + 1)
 }
 
-queue_require_claim: fn(record: StoredJob, claim: JobQueueClaim) ServiceError! {
+priv queue_require_claim: fn(record: StoredJob, claim: JobQueueClaim) ServiceError! {
     if record.id != claim.receipt.id || record.authority != claim.receipt.authority || record.queue != claim.receipt.queue {
         return Err(ServiceError.Revoked("queue lease belongs to another job authority"))
     }
@@ -1352,7 +1352,7 @@ queue_require_claim: fn(record: StoredJob, claim: JobQueueClaim) ServiceError! {
     Ok()
 }
 
-EnqueueRequest: struct {
+priv EnqueueRequest: struct {
     job_type: String,
     payload: JobPayload,
     idempotency_key: String?,
@@ -1360,7 +1360,7 @@ EnqueueRequest: struct {
     delay_ms: Int,
 }
 
-QueueTransition: struct {
+priv QueueTransition: struct {
     event: String,
     authority: String,
     queue: String,
@@ -1376,7 +1376,7 @@ QueueTransition: struct {
     request_id: String?,
 }
 
-queue_transition: fn(record: StoredJob, state: JobQueueState, attempts: Int, now: Int, reason: String?, duration: Int?, worker: String?) -> QueueTransition Never! {
+priv queue_transition: fn(record: StoredJob, state: JobQueueState, attempts: Int, now: Int, reason: String?, duration: Int?, worker: String?) -> QueueTransition Never! {
     event: if state == {
         .Queued -> "enqueue"
         .Running -> "start"
@@ -1401,7 +1401,7 @@ queue_transition: fn(record: StoredJob, state: JobQueueState, attempts: Int, now
     }
 }
 
-queue_validate_enqueue: fn(request: EnqueueRequest) ServiceError! {
+priv queue_validate_enqueue: fn(request: EnqueueRequest) ServiceError! {
     queue_validate_text(request.job_type, "job type", 256, false) ?? return Err(err)
     queue_validate_payload(request.payload) ?? return Err(err)
     if request.delay_ms < 0 || request.delay_ms > 31536000000 {
@@ -1416,7 +1416,7 @@ queue_validate_enqueue: fn(request: EnqueueRequest) ServiceError! {
     Ok()
 }
 
-queue_validate_bulk: fn(requests: [EnqueueRequest]) ServiceError! {
+priv queue_validate_bulk: fn(requests: [EnqueueRequest]) ServiceError! {
     if requests.len() == 0 {
         return Err(ServiceError.Policy("queue bulk enqueue requires at least one job"))
     }
@@ -1434,7 +1434,7 @@ queue_validate_bulk: fn(requests: [EnqueueRequest]) ServiceError! {
 
 // The caller owns the exclusive Shared guard and the SQLite transaction;
 // observations leave that transaction only after its successful commit.
-queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, capacity: Int, publish_payload: Bool, requests: [EnqueueRequest], now: Int) -[DB]> {receipts: [JobQueueReceipt], observations: [QueueTransition]} ServiceError! {
+priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, capacity: Int, publish_payload: Bool, requests: [EnqueueRequest], now: Int) -[DB]> {receipts: [JobQueueReceipt], observations: [QueueTransition]} ServiceError! {
     ^next_sequence: queue_next_sequence(^driver, authority, name) ?? return Err(err)
     ^receipts: [JobQueueReceipt]{}
     ^observations: [QueueTransition]{}
@@ -1583,12 +1583,12 @@ queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: Strin
     assert_eq(framed, [U8]{0, 0, 0, 0, 0, 0, 0, 2, 0, 255})
 }
 
-queue_duration: fn(record: StoredJob, now: Int) -> Int? Never! {
+priv queue_duration: fn(record: StoredJob, now: Int) -> Int? Never! {
     if record.started_at_ms == .Val(started) -> return Val(queue_saturating_sub(now, started))
     None
 }
 
-queue_heartbeat_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, lease_ms: Int, claim: JobQueueClaim) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_heartbeat_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, lease_ms: Int, claim: JobQueueClaim) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^record: queue_find(^driver, authority, name, claim.receipt.id) ?? return Err(err)
     if record.state == .Completed {
         return Ok({receipt: queue_receipt(record, false), observation: None})
@@ -1615,7 +1615,7 @@ queue_heartbeat_on_driver: fn(driver: ^db.DBDriver, authority: String, name: Str
     Ok({receipt: queue_receipt(record, false), observation: Val(observation)})
 }
 
-queue_acknowledge_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, claim: JobQueueClaim, result: JobResult) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_acknowledge_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, claim: JobQueueClaim, result: JobResult) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^record: queue_find(^driver, authority, name, claim.receipt.id) ?? return Err(err)
     if record.state == .Completed {
         return Ok({receipt: queue_receipt(record, false), observation: None})
@@ -1666,7 +1666,7 @@ queue_acknowledge_on_driver: fn(driver: ^db.DBDriver, authority: String, name: S
 
 // Match the durable provider's attempts.saturating_sub(1).min(20),
 // signed-i64 saturating multiplication, then the configured delay ceiling.
-queue_backoff: fn(retry_delay_ms: Int, max_retry_delay_ms: Int, attempts: Int) -> Int Never! {
+priv queue_backoff: fn(retry_delay_ms: Int, max_retry_delay_ms: Int, attempts: Int) -> Int Never! {
     ^exponent: attempts - 1
     if exponent < 0 -> exponent = 0
     if exponent > 20 -> exponent = 20
@@ -1686,7 +1686,7 @@ queue_backoff: fn(retry_delay_ms: Int, max_retry_delay_ms: Int, attempts: Int) -
     assert_eq(queue_backoff(9223372036854775807, 9223372036854775807, 2), 9223372036854775807)
 }
 
-queue_fail_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, max_attempts: Int, retry_delay_ms: Int, max_retry_delay_ms: Int, claim: JobQueueClaim, failure: JobError) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_fail_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, max_attempts: Int, retry_delay_ms: Int, max_retry_delay_ms: Int, claim: JobQueueClaim, failure: JobError) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^record: queue_find(^driver, authority, name, claim.receipt.id) ?? return Err(err)
     if record.state == .DeadLettered || record.state == .Failed {
         return Ok({receipt: queue_receipt(record, false), observation: None})
@@ -1741,7 +1741,7 @@ queue_fail_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, 
     Ok({receipt: queue_receipt(record, false), observation: Val(observation)})
 }
 
-queue_cancel_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, id: String, reason: String, lease_token: String?) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_cancel_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, id: String, reason: String, lease_token: String?) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^record: queue_find(^driver, authority, name, id) ?? return Err(err)
     if record.state == .Canceled || record.state == .Completed || record.state == .DeadLettered {
         return Ok({receipt: queue_receipt(record, false), observation: None})
@@ -1786,7 +1786,7 @@ queue_cancel_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String
     Ok({receipt: queue_receipt(record, false), observation: Val(observation)})
 }
 
-queue_dead_letter_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, id: String, reason: String, lease_token: String?) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
+priv queue_dead_letter_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, id: String, reason: String, lease_token: String?) -[DB, Time]> {receipt: JobQueueReceipt, observation: QueueTransition?} ServiceError! {
     ^record: queue_find(^driver, authority, name, id) ?? return Err(err)
     if record.state == .DeadLettered {
         return Ok({receipt: queue_receipt(record, false), observation: None})
@@ -1834,7 +1834,7 @@ queue_dead_letter_on_driver: fn(driver: ^db.DBDriver, authority: String, name: S
     Ok({receipt: queue_receipt(record, false), observation: Val(observation)})
 }
 
-queue_recover_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, max_attempts: Int, now: Int) -[DB]> [QueueTransition] ServiceError! {
+priv queue_recover_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, max_attempts: Int, now: Int) -[DB]> [QueueTransition] ServiceError! {
     rows: queue_query(
         ^driver,
         "{QUEUE_SELECT} WHERE authority = ? AND queue = ? AND state = 'running' AND lease_until_ms IS NOT NULL AND lease_until_ms <= ? ORDER BY sequence",
@@ -1874,12 +1874,12 @@ queue_recover_on_driver: fn(driver: ^db.DBDriver, authority: String, name: Strin
     Ok(observations)
 }
 
-queue_count: fn(value: Int, label: String) -> Int ServiceError! {
+priv queue_count: fn(value: Int, label: String) -> Int ServiceError! {
     if value < 0 -> return Err(queue_unavailable("queue {label} is outside the supported range"))
     Ok(value)
 }
 
-queue_age: fn(value: Int?, now: Int) -> Int Never! {
+priv queue_age: fn(value: Int?, now: Int) -> Int Never! {
     if value == .Val(before) {
         age: queue_saturating_sub(now, before)
         if age > 0 -> return age
@@ -1887,7 +1887,7 @@ queue_age: fn(value: Int?, now: Int) -> Int Never! {
     0
 }
 
-queue_status_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String) -[DB, Time]> JobQueueStatus ServiceError! {
+priv queue_status_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String) -[DB, Time]> JobQueueStatus ServiceError! {
     bindings: [DBValue]{.Text(authority), .Text(name)}
     rows: queue_query(
         ^driver,
@@ -1961,7 +1961,7 @@ queue_status_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String
     )
 }
 
-queue_pause_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, paused: Bool, now: Int) -[DB]> ServiceError! {
+priv queue_pause_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, paused: Bool, now: Int) -[DB]> ServiceError! {
     changed: queue_execute(
         ^driver,
         "UPDATE jet_job_queue_meta SET paused = ?, updated_at_ms = ? WHERE authority = ? AND queue = ?",
@@ -1972,7 +1972,7 @@ queue_pause_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String,
     Ok()
 }
 
-queue_prune_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, retention_ms: Int, now: Int) -[DB]> Int ServiceError! {
+priv queue_prune_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, retention_ms: Int, now: Int) -[DB]> Int ServiceError! {
     cutoff: queue_saturating_sub(now, retention_ms)
     events: queue_execute(
         ^driver,
@@ -1989,7 +1989,7 @@ queue_prune_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String,
     queue_count(queue_saturating_add(events, jobs), "pruned records")?
 }
 
-queue_inspect_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, limit: Int, include_payload: Bool) -[DB]> [JobQueueRecord] ServiceError! {
+priv queue_inspect_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, limit: Int, include_payload: Bool) -[DB]> [JobQueueRecord] ServiceError! {
     rows: queue_query(
         ^driver,
         "{QUEUE_SELECT} WHERE authority = ? AND queue = ? ORDER BY sequence LIMIT ?",
@@ -2003,7 +2003,7 @@ queue_inspect_on_driver: fn(driver: ^db.DBDriver, authority: String, name: Strin
     Ok(records)
 }
 
-queue_events_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, id: String) -[DB]> [JobQueueEvent] ServiceError! {
+priv queue_events_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, id: String) -[DB]> [JobQueueEvent] ServiceError! {
     record: queue_find(^driver, authority, name, id) ?? return Err(err)
     rows: queue_query(
         ^driver,
@@ -2046,7 +2046,7 @@ queue_events_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String
     Ok(events)
 }
 
-queue_lease_token: fn(id: String, worker: String) -[Rand, Time]> String ServiceError! {
+priv queue_lease_token: fn(id: String, worker: String) -[Rand, Time]> String ServiceError! {
     entropy: core.crypto.random.bytes(24) ?? return Err(ServiceError.Policy("queue lease token could not obtain cryptographic entropy"))
     ^input: [U8]{}
     queue_frame(^input, id.bytes())
@@ -2057,7 +2057,7 @@ queue_lease_token: fn(id: String, worker: String) -[Rand, Time]> String ServiceE
     "lease-{crypto.sha256(input).hex()}"
 }
 
-queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, worker: String, limit: Int, max_attempts: Int, lease_ms: Int, now: Int) -[DB, Rand, Time]> {claims: [JobQueueClaim], observations: [QueueTransition]} ServiceError! {
+priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: String, worker: String, limit: Int, max_attempts: Int, lease_ms: Int, now: Int) -[DB, Rand, Time]> {claims: [JobQueueClaim], observations: [QueueTransition]} ServiceError! {
     rows: queue_query(
         ^driver,
         "SELECT paused FROM jet_job_queue_meta WHERE authority = ? AND queue = ?",

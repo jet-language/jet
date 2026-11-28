@@ -73,13 +73,13 @@ ComputeError: enum {
     }
 }
 
-MAX_ELEMENTS: 16777216
+priv MAX_ELEMENTS: 16777216
 
-INT_MAX: 9223372036854775807
+priv INT_MAX: 9223372036854775807
 
-PROFILE_F64: "F64Strict+Reproducible"
+priv PROFILE_F64: "F64Strict+Reproducible"
 
-PROFILE_F32: "F32Strict+Reproducible"
+priv PROFILE_F32: "F32Strict+Reproducible"
 
 zeros: fn(shape: [Int]) -> Tensor ComputeError! { filled(shape, 0.0, "Auto")? }
 
@@ -154,7 +154,7 @@ to_list: fn(tensor: Tensor) -> [Float] Never! { tensor.data.copy() }
 }
 
 // The element count of one first-axis slab: the product of the inner axes.
-window_slab: fn(shape: [Int]) -> Int Never! {
+priv window_slab: fn(shape: [Int]) -> Int Never! {
     ^slab: 1
     loop index in 1..<shape.len() -> slab *= shape[index]
     slab
@@ -347,7 +347,7 @@ matmul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
 // partial sum is ComputeError.Arithmetic. The result is a fresh CPU tensor
 // under the F32 profile; an F32 CPU tensor's placement reports this tile's
 // dispatch.
-TILE: 8
+priv TILE: 8
 
 matmul_f32_tile: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if a.shape.len() != 2 || b.shape.len() != 2 -> return Err(ComputeError.RankMismatch)
@@ -394,7 +394,7 @@ matmul_f32_tile: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
 // `r`: `lanes` sums each take every lanes-th product, the sums add in lane
 // order, then the remaining products add one at a time. One lane is the
 // scalar fold.
-dot_f32: fn(left: [Float], l: Int, right: [Float], r: Int, count: Int, lanes: Int) -> Float ComputeError! {
+priv dot_f32: fn(left: [Float], l: Int, right: [Float], r: Int, count: Int, lanes: Int) -> Float ComputeError! {
     ^acc: [Float]{}
     loop _ in 0..<lanes -> acc.push(0.0)
     limit: count /% lanes * lanes
@@ -416,15 +416,15 @@ dot_f32: fn(left: [Float], l: Int, right: [Float], r: Int, count: Int, lanes: In
 
 // The f32 lanes the host executes (core-library.md:4289-4291): 8 is avx2, 4 is
 // sse2 and 1 the scalar loop, decided by the runtime from cpuid.
-simd_lanes: fn() -> Int Never! { rt.simd_lanes() }
+priv simd_lanes: fn() -> Int Never! { rt.simd_lanes() }
 
-simd_name: fn(lanes: Int) -> String Never! {
+priv simd_name: fn(lanes: Int) -> String Never! {
     if lanes == 8 -> return "avx2"
     if lanes == 4 -> return "sse2"
     "scalar"
 }
 
-tile_receipt: fn(lanes: Int) -> String Never! {
+priv tile_receipt: fn(lanes: Int) -> String Never! {
     "algorithm=blocked-matmul; tile={TILE}; arithmetic=f32; reduction=ordered; dispatch={simd_name(lanes)}; vector_width={lanes}; tail=scalar"
 }
 
@@ -585,7 +585,7 @@ priv kernel_reference: fn(kernel: String, operands: [Tensor]) -> Tensor ComputeE
 }
 
 // The device a request for `target` selects.
-select: fn(target: ComputeDevice) -> String ComputeError! {
+priv select: fn(target: ComputeDevice) -> String ComputeError! {
     if target.name == "Auto" || target.name == "CPU" -> return Ok("CPU")
     Err(ComputeError.Device)
 }
@@ -685,7 +685,7 @@ deserialize: fn(payload: String) -> Tensor ComputeError! {
 }
 
 // The FNV-1a 64 hash of `body`'s bytes as 16 lowercase hex digits.
-wire_checksum: fn(body: String) -> String Never! {
+priv wire_checksum: fn(body: String) -> String Never! {
     ^hash: U64{14695981039346656037}
     loop byte in body.bytes() -> hash = wrapping((hash ~ U64{byte}) * U64{1099511628211})
     digits: "0123456789abcdef".bytes()
@@ -765,7 +765,7 @@ sparse_mv: fn(sparse: SparseTensor, vector: Tensor) -> Tensor ComputeError! {
 // Linear algebra and the spectrum run on the CPU oracle in f64; eye, inv and
 // solve build a fresh CPU tensor, fft keeps its input's placement. A pivot
 // below PIVOT_EPSILON makes det 0 and inv/solve ComputeError.Singular.
-PIVOT_EPSILON: Float{0.000000000000001}
+priv PIVOT_EPSILON: Float{0.000000000000001}
 
 eye: fn(n: Int) -> Tensor ComputeError! {
     if n < 0 -> return Err(ComputeError.Shape)
@@ -962,18 +962,18 @@ fft: fn(tensor: Tensor) -> Tensor ComputeError! {
     Ok(out)
 }
 
-Spectrum: struct {
+priv Spectrum: struct {
     real: [Float],
     imaginary: [Float],
 }
 
-power_of_two: fn(n: Int) -> Bool Never! {
+priv power_of_two: fn(n: Int) -> Bool Never! {
     ^p: 1
     loop p < n -> p *= 2
     p == n
 }
 
-Butterfly: struct {
+priv Butterfly: struct {
     even_real: Float,
     even_imaginary: Float,
     odd_real: Float,
@@ -982,7 +982,7 @@ Butterfly: struct {
 
 // One radix-2 butterfly under the F32 profile: every product, sum and
 // difference is rounded to F32 (narrow).
-butterfly_f32: fn(cosine: Float, sine: Float, even_real: Float, even_imaginary: Float, odd_real: Float, odd_imaginary: Float) -> Butterfly ComputeError! {
+priv butterfly_f32: fn(cosine: Float, sine: Float, even_real: Float, even_imaginary: Float, odd_real: Float, odd_imaginary: Float) -> Butterfly ComputeError! {
     product_real: narrow(narrow(cosine * odd_real, true)? - narrow(sine * odd_imaginary, true)?, true)?
     product_imaginary: narrow(narrow(cosine * odd_imaginary, true)? + narrow(sine * odd_real, true)?, true)?
     Ok(
@@ -997,7 +997,7 @@ butterfly_f32: fn(cosine: Float, sine: Float, even_real: Float, even_imaginary: 
 
 // In-order iterative radix-2 transform of a power-of-two length; `inverse`
 // turns the twiddles and scales by 1/n.
-radix2: fn(real_in: ^^[Float], imaginary_in: ^^[Float], inverse: Bool, f32: Bool) -> Spectrum ComputeError! {
+priv radix2: fn(real_in: ^^[Float], imaginary_in: ^^[Float], inverse: Bool, f32: Bool) -> Spectrum ComputeError! {
     ^real: real_in
     ^imaginary: imaginary_in
     n: real.len()
@@ -1086,7 +1086,7 @@ radix2: fn(real_in: ^^[Float], imaginary_in: ^^[Float], inverse: Bool, f32: Bool
 
 // Bluestein: chirp-modulate, convolve with the chirp over a padded power of
 // two, then demodulate the first n outputs.
-bluestein: fn(values: [Float], f32: Bool) -> Spectrum ComputeError! {
+priv bluestein: fn(values: [Float], f32: Bool) -> Spectrum ComputeError! {
     n: values.len()
     ^padded: 1
     loop padded < 2 * n - 1 -> padded *= 2
@@ -1145,7 +1145,7 @@ bluestein: fn(values: [Float], f32: Bool) -> Spectrum ComputeError! {
     Ok(Spectrum{real: out_real, imaginary: out_imaginary})
 }
 
-filled: fn(shape: [Int], value: Float, requested: String) -> Tensor ComputeError! {
+priv filled: fn(shape: [Int], value: Float, requested: String) -> Tensor ComputeError! {
     if !math.is_finite(value) -> return Err(ComputeError.Arithmetic)
     n: storage_len(shape)?
     ^data: [Float]{}
@@ -1155,13 +1155,13 @@ filled: fn(shape: [Int], value: Float, requested: String) -> Tensor ComputeError
 
 // A result tensor of `shape` and `data` with `source`'s placement and no
 // transfer receipt.
-like: fn(source: Tensor, shape: ^^[Int], data: ^^[Float]) -> Tensor Never! {
+priv like: fn(source: Tensor, shape: ^^[Int], data: ^^[Float]) -> Tensor Never! {
     Tensor{shape: shape, data: data, device: source.device.copy(), numeric_profile: source.numeric_profile.copy(), requested: source.requested.copy(), reason: source.reason.copy(), transfer: "", node: -1}
 }
 
 // The row-major storage length of `shape`: at least one axis, no negative
 // axis, every stride an Int, at most MAX_ELEMENTS elements.
-storage_len: fn(shape: [Int]) -> Int ComputeError! {
+priv storage_len: fn(shape: [Int]) -> Int ComputeError! {
     if shape.len() == 0 -> return Err(ComputeError.Shape)
     loop dim in shape {
         if dim < 0 || dim > MAX_ELEMENTS -> return Err(ComputeError.Shape)
@@ -1181,7 +1181,7 @@ storage_len: fn(shape: [Int]) -> Int ComputeError! {
 // Auto or CPU, a known profile, storage matching the shape, finite values
 // the profile holds. Only the CPU oracle owns storage here, so any other
 // device or request is rejected.
-checked: fn(tensor: Tensor) -> Int ComputeError! {
+priv checked: fn(tensor: Tensor) -> Int ComputeError! {
     if tensor.numeric_profile != PROFILE_F64 && tensor.numeric_profile != PROFILE_F32 {
         return Err(ComputeError.Device)
     }
@@ -1201,20 +1201,20 @@ checked: fn(tensor: Tensor) -> Int ComputeError! {
 // Whether every value in `values` is finite: value * 0.0 is 0.0 for a finite
 // value and NaN for any other, and a NaN stays NaN through every later sum,
 // so one test after the loop does.
-all_finite: fn(values: [Float]) -> Bool Never! {
+priv all_finite: fn(values: [Float]) -> Bool Never! {
     ^poison: Float{0.0}
     loop value in values -> poison += value * Float{0.0}
     math.is_finite(poison)
 }
 
-same_contract: fn(a: Tensor, b: Tensor) ComputeError! {
+priv same_contract: fn(a: Tensor, b: Tensor) ComputeError! {
     if a.device != b.device -> return Err(ComputeError.Device)
     if a.numeric_profile != b.numeric_profile -> return Err(ComputeError.Device)
     return
 }
 
 // The flat row-major offset of `index`, one in-range coordinate per axis.
-offset: fn(tensor: Tensor, index: [Int]) -> Int ComputeError! {
+priv offset: fn(tensor: Tensor, index: [Int]) -> Int ComputeError! {
     if index.len() != tensor.shape.len() -> return Err(ComputeError.RankMismatch)
     ^at: 0
     loop (axis, coordinate) in index {
@@ -1227,7 +1227,7 @@ offset: fn(tensor: Tensor, index: [Int]) -> Int ComputeError! {
 
 // The shape two operands broadcast to: aligned from the last axis, equal
 // extents stay and a 1 expands to the other extent.
-broadcast_shape: fn(a: [Int], b: [Int]) -> [Int] ComputeError! {
+priv broadcast_shape: fn(a: [Int], b: [Int]) -> [Int] ComputeError! {
     if a.len() == 0 || b.len() == 0 -> return Err(ComputeError.Shape)
     loop dim in a {
         if dim < 0 -> return Err(ComputeError.Shape)
@@ -1253,7 +1253,7 @@ broadcast_shape: fn(a: [Int], b: [Int]) -> [Int] ComputeError! {
 // whole instead of being re-indexed element by element. Otherwise the source
 // offset is walked like an odometer over the target axes: the last axis steps
 // by its stride, and a carry rewinds that axis and steps the next one.
-expand: fn(tensor: Tensor, target: [Int]) -> [Float] ComputeError! {
+priv expand: fn(tensor: Tensor, target: [Int]) -> [Float] ComputeError! {
     source_rank: tensor.shape.len()
     rank: target.len()
     if source_rank == 0 || source_rank > rank -> return Err(ComputeError.RankMismatch)
@@ -1291,7 +1291,7 @@ expand: fn(tensor: Tensor, target: [Int]) -> [Float] ComputeError! {
 
 // `a` and `b` combined element by element by the operator `code`: 0 add,
 // 1 sub, 2 mul, 3 div, 4 maximum, 5 minimum.
-binary: fn(code: Int, a: Tensor, b: Tensor) -> Tensor ComputeError! {
+priv binary: fn(code: Int, a: Tensor, b: Tensor) -> Tensor ComputeError! {
     ^_: checked(a)?
     ^_: checked(b)?
     same_contract(a, b)?
@@ -1320,7 +1320,7 @@ binary: fn(code: Int, a: Tensor, b: Tensor) -> Tensor ComputeError! {
     Ok(like(a, shape.copy(), data))
 }
 
-unary: fn(op: String, tensor: Tensor) -> Tensor ComputeError! {
+priv unary: fn(op: String, tensor: Tensor) -> Tensor ComputeError! {
     ^_: checked(tensor)?
     f32: tensor.numeric_profile == PROFILE_F32
     ^data: [Float]{}
@@ -1341,7 +1341,7 @@ unary: fn(op: String, tensor: Tensor) -> Tensor ComputeError! {
 
 // `value` as the profile stores it: finite, and rounded to the nearest F32
 // under the F32 profile.
-narrow: fn(value: Float, f32: Bool) -> Float ComputeError! {
+priv narrow: fn(value: Float, f32: Bool) -> Float ComputeError! {
     if !math.is_finite(value) -> return Err(ComputeError.Arithmetic)
     if !f32 -> return value
     single: F32.from_float(value) ?? return Err(ComputeError.Arithmetic)
@@ -1350,12 +1350,12 @@ narrow: fn(value: Float, f32: Bool) -> Float ComputeError! {
     rounded
 }
 
-f32_exact: fn(value: Float) -> Bool Never! {
+priv f32_exact: fn(value: Float) -> Bool Never! {
     single: F32.from_float(value) ?? return false
     Float.from_f32(single) == value
 }
 
-device_key: fn(device: String) -> String Never! {
+priv device_key: fn(device: String) -> String Never! {
     if device == {
         "CPU" | "Auto" -> "cpu"
         "Metal" -> "metal"
@@ -1367,7 +1367,7 @@ device_key: fn(device: String) -> String Never! {
 }
 
 // The registered abilities of the backend serving `profile`.
-abilities: fn(accelerator: Bool, profile: String) -> [String] Never! {
+priv abilities: fn(accelerator: Bool, profile: String) -> [String] Never! {
     if accelerator {
         return [String]{"ranked-storage", "strided-view", "checked-bounds", "f32-arithmetic", "reproducible-reduction", "elementwise", "matmul", "device-buffer", "stream", "differential-oracle"}
     }
@@ -1381,7 +1381,7 @@ abilities: fn(accelerator: Bool, profile: String) -> [String] Never! {
 }
 
 // `["a", "b"]`: each name in double quotes.
-quoted: fn(names: [String]) -> String Never! {
+priv quoted: fn(names: [String]) -> String Never! {
     parts: loop name in names -> "\"{name}\""
     "[{parts.join(", ")}]"
 }

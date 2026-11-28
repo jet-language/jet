@@ -131,9 +131,20 @@ still needs a contract, an error meaning, and evidence appropriate to its role.
 
 ## Source authority and generated projections
 
-`Core.rows` is the authority for Core's bootstrap dependencies, module rows,
-exports, root types, namespace-only declarations, format rows, and explicit
-native-dispatch metadata. A `source_module` row names the canonical Jet source
+`Core.rows` is the compiler's registry of Core's bootstrap dependencies, module
+rows, exports, root types, namespace-only declarations, format rows, and explicit
+native-dispatch metadata. It is generated: `Tools/Agent/CoreRows.jet --write`
+derives every module's exports, types, owned functions, `depends_on` and
+`error_types` from the declarations of `Core/**/*.jet` (a `priv` declaration is
+not exported), and its `--check` fails any hand edit. Only the facts no Core
+declaration carries are authored: `Compiler/Prelude/CoreUnits.rows` (module
+order, source paths and aliases, bootstrap order, root types, format rows and
+the compiler-tier types of a `source_module`) and
+`Compiler/Prelude/Intrinsics.rows` (the compiler's own carriers, the names
+the compiler provides, the Core declarations the checker types itself, and
+the Core types it keys atomic, precise-number and bare-word facts by; the
+generator fails when one of those types is no longer a declared Core type). A
+`source_module` row names the canonical Jet source
 path and the members that it owns. The corresponding `Core/**/*.jet` file owns
 public algorithms, validation, defaults, policy, effects, authority, typed
 errors, and composition.

@@ -403,6 +403,98 @@ core_bare_source_declared: fn(name: String) -> String? Never! {
     None
 }
 
+// The Core facts no Core declaration carries (Tools/Agent/CoreRows.jet reads
+// its module lines into Core.rows); the compiler reads its name lists.
+INTRINSICS_PATH: "Compiler/Prelude/Intrinsics.rows"
+
+// The language carriers the checker types itself (`intrinsic_types { … }`):
+// no Core module export row and no Core declaration a bare spelling finds.
+INTRINSIC_TYPES: #run intrinsic_row_names(embed_file("toolchain:{INTRINSICS_PATH}"), "intrinsic_types")
+
+// The builtin carriers whose value crosses tasks as an atomic cell when its
+// argument is an atomic scalar (`atomic_carriers { … }`).
+ATOMIC_CARRIERS: #run intrinsic_row_names(embed_file("toolchain:{INTRINSICS_PATH}"), "atomic_carriers")
+
+// The core.math exact numbers the checker builds precise operations for
+// (`precise_types { … }`).
+PRECISE_TYPES: #run intrinsic_row_names(embed_file("toolchain:{INTRINSICS_PATH}"), "precise_types")
+
+// The core.math types whose checked operations run the core.math function
+// filling their role: the exact numbers, then `precise_role_types { … }`.
+PRECISE_ROLE_TYPES: #run intrinsic_precise_role_types(embed_file("toolchain:{INTRINSICS_PATH}"))
+
+intrinsic_precise_role_types: fn(text: String) -> [String] Never! {
+    ^names: intrinsic_row_names(text, "precise_types")
+    loop name in intrinsic_row_names(text, "precise_role_types") -> names.push(name.copy())
+    names
+}
+
+// The names of the `key { A, B }` line of `text`, in order; empty without one.
+intrinsic_row_names: fn(text: String, key: String) -> [String] Never! {
+    ^names: [String]{}
+    loop line in text.split("\n").to_list() {
+        if !line.starts_with("{key} {{") -> skip
+        body: line.partition("{{").tail.partition("}}").head
+        loop entry in body.split(",").to_list() {
+            name: entry.trim()
+            if name != "" -> names.push(name.copy())
+        }
+    }
+    names
+}
+
+// Whether `name` is a language carrier the checker types itself.
+intrinsic_type_named: fn(name: String) -> Bool Never! { INTRINSIC_TYPES.contains(name) }
+
+// Whether type head `name`, bare or module-qualified (`mem.Atomic`), is a
+// carrier whose value crosses tasks as an atomic cell.
+atomic_carrier_named: fn(name: String) -> Bool Never! { ATOMIC_CARRIERS.contains(name.rpartition(".").tail) }
+
+// Whether `leaf` is a core.math exact number (`Decimal`).
+intrinsic_precise_type_named: fn(leaf: String) -> Bool Never! { PRECISE_TYPES.contains(leaf) }
+
+// Per bare Core type, the words besides its name whose spelling loads the
+// module declaring it (`bare_words TYPE { … }`), in Intrinsics.rows order.
+IntrinsicBareWords: struct {
+    name: String,
+    words: [String],
+}
+
+INTRINSIC_BARE_WORDS: #run intrinsic_bare_word_rows(embed_file("toolchain:{INTRINSICS_PATH}"))
+
+intrinsic_bare_word_rows: fn(text: String) -> [IntrinsicBareWords] Never! {
+    ^rows: [IntrinsicBareWords]{}
+    loop line in text.split("\n").to_list() {
+        if !line.starts_with("bare_words ") -> skip
+        name: line.removeprefix("bare_words ").partition(" ").head
+        rows.push(IntrinsicBareWords{name: name.copy(), words: intrinsic_row_names(line, "bare_words {name}")})
+    }
+    rows
+}
+
+// The words whose spelling loads the module declaring bare Core type `name`.
+intrinsic_bare_words: fn(name: String) -> [String] Never! {
+    loop row in INTRINSIC_BARE_WORDS {
+        if row.name == name -> return row.words
+    }
+    [String]{}
+}
+
+#Test("Intrinsics.rows gives the intrinsic types, the atomic carriers, the precise types and the bare words") {
+    assert_eq(intrinsic_row_names("// note\nintrinsic_types {{ Unit, Never }}\natomic_carriers {{ Atomic }}\n", "intrinsic_types"), [String]{"Unit", "Never"})
+    assert(intrinsic_row_names("module core {{ }}\n", "atomic_carriers").len() == 0)
+    assert(intrinsic_type_named("Unit") && intrinsic_type_named("Bytes") && !intrinsic_type_named("Atomic"))
+    assert(atomic_carrier_named("Atomic") && atomic_carrier_named("mem.Atomic") && !atomic_carrier_named("Task") && !atomic_carrier_named("Atomics"))
+    assert_eq(intrinsic_precise_role_types("precise_types {{ Decimal, Fraction }}\nprecise_role_types {{ F16 }}\n"), [String]{"Decimal", "Fraction", "F16"})
+    assert(intrinsic_precise_type_named("Decimal") && intrinsic_precise_type_named("Quaternion") && !intrinsic_precise_type_named("F16"))
+    assert(PRECISE_ROLE_TYPES.contains("F16") && PRECISE_ROLE_TYPES.contains("Complex"))
+    words: intrinsic_bare_word_rows("bare_words URL {{ url }}\nbare_words SourceLocation {{ here, reflect }}\n")
+    assert(words.len() == 2 && words[1].name == "SourceLocation")
+    assert_eq(words[1].words, [String]{"here", "reflect"})
+    assert_eq(intrinsic_bare_words("URL"), [String]{"url"})
+    assert(intrinsic_bare_words("Path").len() == 0)
+}
+
 // The Core module an unknown module-style name most likely meant to import:
 // one whose last segment is the name (`mem`, `archive`), or the conventional
 // short alias of a module (`fs`, `ar`, `gz`, `re`).

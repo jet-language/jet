@@ -106,15 +106,15 @@ lu: fn(a: Tensor) -> LinearSolver ComputeError! {
     Ok(LinearSolver{kind: "lu", dimension: n, factors: factors.factors, pivots: factors.pivots, device: device})
 }
 
-Factorization: struct {
+priv Factorization: struct {
     factors: [Float],
     pivots: [Int],
     pivot_threshold: Float,
 }
 
-C_MAX_ELEMENTS: 16777216
+priv C_MAX_ELEMENTS: 16777216
 
-validate_matrix: fn(shape: [Int], data: [Float], profile: String) ComputeError! {
+priv validate_matrix: fn(shape: [Int], data: [Float], profile: String) ComputeError! {
     if shape.len() != 2 -> return Err(ComputeError.RankMismatch)
     if shape[0] != shape[1] -> return Err(ComputeError.Shape)
     if shape[0] < 0 || shape[1] < 0 -> return Err(ComputeError.Shape)
@@ -133,7 +133,7 @@ validate_matrix: fn(shape: [Int], data: [Float], profile: String) ComputeError! 
     return
 }
 
-validate_rhs: fn(shape: [Int], data: [Float], profile: String) ComputeError! {
+priv validate_rhs: fn(shape: [Int], data: [Float], profile: String) ComputeError! {
     if shape.len() != 1 && shape.len() != 2 -> return Err(ComputeError.RankMismatch)
     expected: checked_numel(shape)?
     if expected != data.len() -> return Err(ComputeError.Shape)
@@ -150,7 +150,7 @@ validate_rhs: fn(shape: [Int], data: [Float], profile: String) ComputeError! {
     return
 }
 
-checked_numel: fn(shape: [Int]) -> Int ComputeError! {
+priv checked_numel: fn(shape: [Int]) -> Int ComputeError! {
     if shape.len() == 0 -> return Err(ComputeError.Shape)
     ^n: 1
     loop dim in shape {
@@ -165,7 +165,7 @@ checked_numel: fn(shape: [Int]) -> Int ComputeError! {
     Ok(n)
 }
 
-factorize: fn(input: ^^[Float], n: Int, profile: String) -> Factorization ComputeError! {
+priv factorize: fn(input: ^^[Float], n: Int, profile: String) -> Factorization ComputeError! {
     ^factors: input
     ^pivots: [Int]{}
     ^matrix_scale: Float{0.0}
@@ -208,7 +208,7 @@ factorize: fn(input: ^^[Float], n: Int, profile: String) -> Factorization Comput
 
 // Apply the factorization's row swaps to the right-hand side, solve L*y = P*b
 // with L's unit diagonal, then U*x = y.
-solve_factors: fn(factors: Factorization, n: Int, rhs: [Float], rhs_cols: Int, profile: String) -> [Float] ComputeError! {
+priv solve_factors: fn(factors: Factorization, n: Int, rhs: [Float], rhs_cols: Int, profile: String) -> [Float] ComputeError! {
     ^work: rhs.copy()
     loop k in 0..<factors.pivots.len() {
         pivot: factors.pivots[k]
@@ -246,14 +246,14 @@ solve_factors: fn(factors: Factorization, n: Int, rhs: [Float], rhs_cols: Int, p
     work
 }
 
-tensor_profile: fn(tensor: Tensor) -> String ComputeError! {
+priv tensor_profile: fn(tensor: Tensor) -> String ComputeError! {
     receipt: compute.placement(tensor)
     if receipt.contains("profile=F32Strict+Reproducible,") -> return "F32Strict+Reproducible"
     if receipt.contains("profile=F64Strict+Reproducible,") -> return "F64Strict+Reproducible"
     Err(ComputeError.Serialization)
 }
 
-f32_round_value: fn(value: Float) -> Float ComputeError! {
+priv f32_round_value: fn(value: Float) -> Float ComputeError! {
     if value == (Float{0.0}) -> return value
     negative: value < Float{0.0}
     ^magnitude: value
@@ -277,27 +277,27 @@ f32_round_value: fn(value: Float) -> Float ComputeError! {
     result
 }
 
-f32_range_ok: fn(value: Float) -> Bool Never! {
+priv f32_range_ok: fn(value: Float) -> Bool Never! {
     if !math_is_finite(value) -> return false
     abs_f(value) <= 3.4028234663852886e38
 }
 
-f32_representable: fn(value: Float) -> Bool ComputeError! {
+priv f32_representable: fn(value: Float) -> Bool ComputeError! {
     if !f32_range_ok(value) -> return false
     rounded: f32_round_value(value)?
     rounded == value
 }
 
-abs_f: fn(value: Float) -> Float Never! {
+priv abs_f: fn(value: Float) -> Float Never! {
     if value < 0.0 -> return 0.0 - value
     value
 }
 
-math_is_finite: fn(value: Float) -> Bool Never! {
+priv math_is_finite: fn(value: Float) -> Bool Never! {
     core.math.isfinite(value) ?? panic("finite check failed")
 }
 
-profile_round: fn(value: Float, profile: String) -> Float ComputeError! {
+priv profile_round: fn(value: Float, profile: String) -> Float ComputeError! {
     if !math_is_finite(value) -> return Err(ComputeError.Arithmetic)
     if profile == "F32Strict+Reproducible" {
         if !f32_range_ok(value) -> return Err(ComputeError.Arithmetic)

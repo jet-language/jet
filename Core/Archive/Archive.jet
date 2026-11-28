@@ -54,11 +54,11 @@ gzip: module
 
 zstd: module
 
-C_MAX_OUTPUT: 67108864
+priv C_MAX_OUTPUT: 67108864
 
-C_MAX_ENTRIES: 4096
+priv C_MAX_ENTRIES: 4096
 
-C_MAX_JSON: 67108864
+priv C_MAX_JSON: 67108864
 
 /// ISO 3309 CRC-32, reflected polynomial `0xEDB88320`.
 crc32: fn(data: [U8]) -> Int Never! { zlib.crc32(data) }
@@ -376,27 +376,27 @@ tar_names_json: fn(archive: [U8]) -> String ArchiveError! {
 
 // The names JSON grows in one byte buffer: rebuilding a String per name made
 // listing an archive quadratic in the JSON size, minutes near C_MAX_JSON.
-names_json_push: fn(out: ^[U8], escaped: String, first: Bool) Never! {
+priv names_json_push: fn(out: ^[U8], escaped: String, first: Bool) Never! {
     if !first -> out.push(U8{44})
     out.push(U8{34})
     loop b in escaped.bytes() -> out.push(b)
     out.push(U8{34})
 }
 
-names_json_finish: fn(out: [U8]) -> String ArchiveError! {
+priv names_json_finish: fn(out: [U8]) -> String ArchiveError! {
     ^done: out
     done.push(U8{93})
     String.from_bytes(done) ?? return Err(ArchiveError.Malformed)
 }
 
-ZipFile: struct {
+priv ZipFile: struct {
     name: String,
     data: [U8],
 }
 
 /// Encode stored ZIP entries. More than `C_MAX_ENTRIES` entries, or any size
 /// above the 64 MiB budget, is `Unsupported`; an unsafe name is `Malformed`.
-zip_from_files: fn(files: [ZipFile]) -> [U8] ArchiveError! {
+priv zip_from_files: fn(files: [ZipFile]) -> [U8] ArchiveError! {
     if files.len() > C_MAX_ENTRIES -> return Err(ArchiveError.Unsupported)
     ^materialized: 0
     ^encoded_size: 22
@@ -469,7 +469,7 @@ zip_from_files: fn(files: [ZipFile]) -> [U8] ArchiveError! {
     Ok(out)
 }
 
-zip_files: fn(archive: [U8]) -> [ZipFile] ArchiveError! {
+priv zip_files: fn(archive: [U8]) -> [ZipFile] ArchiveError! {
     if archive.len() == 0 -> return Err(ArchiveError.Malformed)
     ^files: [ZipFile]{}
     ^offsets: [Int]{}
@@ -556,19 +556,19 @@ zip_files: fn(archive: [U8]) -> [ZipFile] ArchiveError! {
     Ok(files)
 }
 
-zip_list: fn(archive: [U8]) -> [String] ArchiveError! {
+priv zip_list: fn(archive: [U8]) -> [String] ArchiveError! {
     ^names: [String]{}
     files: zip_files(archive)?
     loop f in files -> names.push(f.name)
     Ok(names)
 }
 
-zip_parse_writer: fn(writer: [U8]) -> [ZipFile] ArchiveError! {
+priv zip_parse_writer: fn(writer: [U8]) -> [ZipFile] ArchiveError! {
     if writer.len() == 0 -> return Ok([ZipFile]{})
     zip_files(writer)?
 }
 
-zip_central_valid: fn(data: [U8], start: Int, files: [ZipFile], offsets: [Int], flags_list: [Int], methods: [Int], crcs: [Int], compressed_sizes: [Int], uncompressed_sizes: [Int]) -> Bool Never! {
+priv zip_central_valid: fn(data: [U8], start: Int, files: [ZipFile], offsets: [Int], flags_list: [Int], methods: [Int], crcs: [Int], compressed_sizes: [Int], uncompressed_sizes: [Int]) -> Bool Never! {
     ^i: start
     ^index: 0
     loop {
@@ -603,25 +603,25 @@ zip_central_valid: fn(data: [U8], start: Int, files: [ZipFile], offsets: [Int], 
     }
 }
 
-put16: fn(out: ^[U8], n: Int) Never! {
+priv put16: fn(out: ^[U8], n: Int) Never! {
     out.push(wrapping(U8{n}))
     out.push(wrapping(U8{n >> 8}))
 }
 
-put32: fn(out: ^[U8], n: Int) Never! {
+priv put32: fn(out: ^[U8], n: Int) Never! {
     out.push(wrapping(U8{n}))
     out.push(wrapping(U8{n >> 8}))
     out.push(wrapping(U8{n >> 16}))
     out.push(wrapping(U8{n >> 24}))
 }
 
-u16: fn(data: [U8], i: Int) -> Int Never! { (u8_int(data[i])) | (u8_int(data[i + 1]) << 8) }
+priv u16: fn(data: [U8], i: Int) -> Int Never! { (u8_int(data[i])) | (u8_int(data[i + 1]) << 8) }
 
-u32: fn(data: [U8], i: Int) -> Int Never! {
+priv u32: fn(data: [U8], i: Int) -> Int Never! {
     (((u8_int(data[i])) | (u8_int(data[i + 1]) << 8)) | (u8_int(data[i + 2]) << 16)) | (u8_int(data[i + 3]) << 24)
 }
 
-cut: fn(data: [U8], a: Int, b: Int) -> [U8] Never! {
+priv cut: fn(data: [U8], a: Int, b: Int) -> [U8] Never! {
     ^out: [U8]{}
     ^i: a
     loop {
@@ -632,7 +632,7 @@ cut: fn(data: [U8], a: Int, b: Int) -> [U8] Never! {
     out
 }
 
-tar_header_kind: fn(name: String, size: Int, kind: Int) -> [U8] Never! {
+priv tar_header_kind: fn(name: String, size: Int, kind: Int) -> [U8] Never! {
     ^hdr: [U8]{}
     loop _ in 0..<512 -> hdr.push(U8{0})
     nb: name.bytes()
@@ -661,7 +661,7 @@ tar_header_kind: fn(name: String, size: Int, kind: Int) -> [U8] Never! {
     hdr
 }
 
-append_tar_record: fn(out: ^[U8], name: String, data: [U8], kind: Int) Never! {
+priv append_tar_record: fn(out: ^[U8], name: String, data: [U8], kind: Int) Never! {
     hdr: tar_header_kind(name, data.len(), kind)
     loop b in hdr -> out.push(b)
     loop b in data -> out.push(b)
@@ -670,17 +670,17 @@ append_tar_record: fn(out: ^[U8], name: String, data: [U8], kind: Int) Never! {
     }
 }
 
-append_tar_end: fn(out: ^[U8]) Never! {
+priv append_tar_end: fn(out: ^[U8]) Never! {
     loop _ in 0..<1024 -> out.push(U8{0})
 }
 
-tar_record_size: fn(size: Int) -> Int Never! {
+priv tar_record_size: fn(size: Int) -> Int Never! {
     ^padded: size
     if size % 512 != 0 -> padded += (512 - (size % 512))
     512 + padded
 }
 
-write_octal: fn(hdr: ^[U8], off: Int, width: Int, value: Int) Never! {
+priv write_octal: fn(hdr: ^[U8], off: Int, width: Int, value: Int) Never! {
     ^n: value
     ^i: off + width - 2
     hdr[off + width - 1] = (U8{0})
@@ -691,7 +691,7 @@ write_octal: fn(hdr: ^[U8], off: Int, width: Int, value: Int) Never! {
     }
 }
 
-archive_name_valid: fn(name: String) -> Bool Never! {
+priv archive_name_valid: fn(name: String) -> Bool Never! {
     raw: name.bytes()
     if raw.len() == 0 || raw[0] == (U8{47}) -> return false
     loop b in raw {
@@ -711,7 +711,7 @@ archive_name_valid: fn(name: String) -> Bool Never! {
     true
 }
 
-zip_name_valid: fn(name: String) -> Bool Never! {
+priv zip_name_valid: fn(name: String) -> Bool Never! {
     if !archive_name_valid(name) -> return false
     loop b in name.bytes() {
         if b == (U8{92}) -> return false
@@ -719,7 +719,7 @@ zip_name_valid: fn(name: String) -> Bool Never! {
     true
 }
 
-tar_name: fn(hdr: [U8]) -> String ArchiveError! {
+priv tar_name: fn(hdr: [U8]) -> String ArchiveError! {
     ^end: 0
     loop end < 100 {
         if hdr[end] == (U8{0}) -> break
@@ -729,7 +729,7 @@ tar_name: fn(hdr: [U8]) -> String ArchiveError! {
     Ok(name)
 }
 
-tar_long_name: fn(body: [U8]) -> String ArchiveError! {
+priv tar_long_name: fn(body: [U8]) -> String ArchiveError! {
     ^end: 0
     ^terminated: false
     loop end < body.len() {
@@ -747,7 +747,7 @@ tar_long_name: fn(body: [U8]) -> String ArchiveError! {
     Ok(name)
 }
 
-tar_pax_name: fn(body: [U8]) -> String ArchiveError! {
+priv tar_pax_name: fn(body: [U8]) -> String ArchiveError! {
     ^i: 0
     ^found: ""
     ^has_found: false
@@ -775,7 +775,7 @@ tar_pax_name: fn(body: [U8]) -> String ArchiveError! {
     if has_found -> Ok(found) else -> Ok("")
 }
 
-parse_decimal_limit: fn(data: [U8], start: Int, end: Int, limit: Int) -> Int? {
+priv parse_decimal_limit: fn(data: [U8], start: Int, end: Int, limit: Int) -> Int? {
     if start >= end -> return None
     ^n: 0
     ^i: start
@@ -790,11 +790,11 @@ parse_decimal_limit: fn(data: [U8], start: Int, end: Int, limit: Int) -> Int? {
     Val(n)
 }
 
-tar_size: fn(hdr: [U8]) -> Int ArchiveError! {
+priv tar_size: fn(hdr: [U8]) -> Int ArchiveError! {
     parse_octal(hdr, 124, 12, C_MAX_OUTPUT) ?? return Err(ArchiveError.Malformed)
 }
 
-parse_octal: fn(hdr: [U8], off: Int, width: Int, limit: Int) -> Int? {
+priv parse_octal: fn(hdr: [U8], off: Int, width: Int, limit: Int) -> Int? {
     ^n: 0
     ^seen: false
     ^ended: false
@@ -819,7 +819,7 @@ parse_octal: fn(hdr: [U8], off: Int, width: Int, limit: Int) -> Int? {
     Val(n)
 }
 
-tar_checksum_valid: fn(hdr: [U8]) -> Bool Never! {
+priv tar_checksum_valid: fn(hdr: [U8]) -> Bool Never! {
     stored: parse_octal(hdr, 148, 8, C_MAX_OUTPUT)
     if stored == {
         .None -> return false
@@ -834,14 +834,14 @@ tar_checksum_valid: fn(hdr: [U8]) -> Bool Never! {
     false
 }
 
-tar_empty: fn(hdr: [U8]) -> Bool Never! {
+priv tar_empty: fn(hdr: [U8]) -> Bool Never! {
     loop b in hdr {
         if b != (U8{0}) -> return false
     }
     true
 }
 
-tar_end_valid: fn(archive: [U8], start: Int) -> Bool Never! {
+priv tar_end_valid: fn(archive: [U8], start: Int) -> Bool Never! {
     if start > archive.len() || archive.len() - start < 1024 -> return false
     loop i in start..<archive.len() {
         if archive[i] != (U8{0}) -> return false
@@ -851,7 +851,7 @@ tar_end_valid: fn(archive: [U8], start: Int) -> Bool Never! {
 
 /// Escaping only replaces ASCII bytes with ASCII sequences, so UTF-8 input
 /// stays valid; a failed rebuild is reported as `Malformed`, never as "".
-json_escape: fn(value: String) -> String ArchiveError! {
+priv json_escape: fn(value: String) -> String ArchiveError! {
     raw: value.bytes()
     ^out: [U8]{}
     loop b in raw {
@@ -889,12 +889,12 @@ json_escape: fn(value: String) -> String ArchiveError! {
     String.from_bytes(out) ?? return Err(ArchiveError.Malformed)
 }
 
-hex_digit: fn(n: Int) -> U8 Never! {
+priv hex_digit: fn(n: Int) -> U8 Never! {
     if n < 10 -> return wrapping(U8{48 + n})
     wrapping(U8{87 + n})
 }
 
-u8_int: fn(b: U8) -> Int Never! { Int{b} }
+priv u8_int: fn(b: U8) -> Int Never! { Int{b} }
 
 /// Create a one-entry ZIP archive. An unsafe name is `ArchiveError.Malformed`;
 /// data above the 64 MiB budget is `ArchiveError.Unsupported`.

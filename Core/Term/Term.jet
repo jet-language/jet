@@ -529,7 +529,7 @@ WinSize: struct {
 
 progress: fn(label: String) -[IO, Time.Wait]> IOError! { context.interaction.progress(label)? }
 
-decode_key: fn(raw: [U8], platform: Int) -> Key Never! {
+priv decode_key: fn(raw: [U8], platform: Int) -> Key Never! {
     if platform == 0 || raw.len() == 0 -> return .Unknown
     if raw.len() == 1 {
         b: Int{raw[0]}
@@ -605,15 +605,15 @@ decode_key: fn(raw: [U8], platform: Int) -> Key Never! {
 
 // Raw leaves expose host operations only. Prompt fault probes must both run
 // before the first byte is written, and each caller owns its error projection.
-terminal_other: fn(operation: IOOperation, resource: String?, cause: String) -> IOError Never! {
+priv terminal_other: fn(operation: IOOperation, resource: String?, cause: String) -> IOError Never! {
     IOError.Other(IOContext{operation: operation, resource: resource, os_code: None, cause: Val(cause)})
 }
 
-terminal_invalid: fn(cause: String) -> IOError Never! {
+priv terminal_invalid: fn(cause: String) -> IOError Never! {
     IOError.InvalidInput(IOContext{operation: .Read, resource: Val("stdin"), os_code: None, cause: Val(cause)})
 }
 
-terminal_write_preflight: fn(resource: String) -[IO, Time.Wait]> IOError! {
+priv terminal_write_preflight: fn(resource: String) -[IO, Time.Wait]> IOError! {
     if rt.terminal8_fault("IO.Write") {
         return Err(terminal_other(.Write, Val(resource), "fault injected: IO.Write"))
     }
@@ -623,7 +623,7 @@ terminal_write_preflight: fn(resource: String) -[IO, Time.Wait]> IOError! {
     Ok()
 }
 
-terminal_prompt: fn(text: String, choose: Bool) -[IO, Time.Wait]> IOError! {
+priv terminal_prompt: fn(text: String, choose: Bool) -[IO, Time.Wait]> IOError! {
     terminal_write_preflight("stdout")?
     cause: rt.terminal8_write_stdout(text, true)
     if cause != None {
@@ -633,14 +633,14 @@ terminal_prompt: fn(text: String, choose: Bool) -[IO, Time.Wait]> IOError! {
     Ok()
 }
 
-terminal_read_preflight: fn() -[IO, Time.Wait]> IOError! {
+priv terminal_read_preflight: fn() -[IO, Time.Wait]> IOError! {
     if rt.terminal8_fault("IO.Read") {
         return Err(terminal_other(.Read, Val("stdin"), "fault injected: IO.Read"))
     }
     Ok()
 }
 
-terminal_line: fn() -[IO, Time.Wait]> String? IOError! {
+priv terminal_line: fn() -[IO, Time.Wait]> String? IOError! {
     if rt.terminal8_fault("IO.Read") {
         return Err(terminal_other(.Read, Val("stdin"), "fault injected: IO.Read"))
     }
@@ -652,13 +652,13 @@ terminal_line: fn() -[IO, Time.Wait]> String? IOError! {
     Ok(Val(chomp(result.line)))
 }
 
-terminal_secret_write: fn(text: String) -[IO, Time.Wait]> String? Never! {
+priv terminal_secret_write: fn(text: String) -[IO, Time.Wait]> String? Never! {
     if rt.terminal8_fault("IO.Write") -> return Val("fault injected: IO.Write")
     if rt.terminal8_fault("IO.Flush") -> return Val("fault injected: IO.Flush")
     rt.terminal8_write_stdout(text, true)
 }
 
-terminal_secret_read: fn() -[IO, Time.Wait]> {eof: Bool, line: String, cause: String?} Never! {
+priv terminal_secret_read: fn() -[IO, Time.Wait]> {eof: Bool, line: String, cause: String?} Never! {
     _guard: core.mem.scope.guard(fn() { rt.terminal8_mode_leave() })
     if rt.terminal8_fault("IO.Read") {
         return {eof: false, line: "", cause: Val("fault injected: IO.Read")}
@@ -667,13 +667,13 @@ terminal_secret_read: fn() -[IO, Time.Wait]> {eof: Bool, line: String, cause: St
     {eof: read.eof, line: read.line, cause: read.read_error}
 }
 
-choose_menu: fn(prompt: String, options: [String]) -> String Never! {
+priv choose_menu: fn(prompt: String, options: [String]) -> String Never! {
     ^menu: "{prompt}\n"
     loop i in 0..<options.len() -> menu = "{menu}  {i + 1}) {options[i]}\n"
     menu
 }
 
-choose_index: fn(answer: String) -> Int? Never! {
+priv choose_index: fn(answer: String) -> Int? Never! {
     raw: answer.trim().bytes()
     ^start: 0
     if raw.len() > 0 && raw[0] == (U8{43}) -> start = 1
@@ -689,7 +689,7 @@ choose_index: fn(answer: String) -> Int? Never! {
     Val(n)
 }
 
-positive_dimension: fn(value: String?) -> Int? Never! {
+priv positive_dimension: fn(value: String?) -> Int? Never! {
     text: value ?? return None
     n: choose_index(text) ?? return None
     // A leading + is allowed, but not surrounding whitespace.
@@ -697,7 +697,7 @@ positive_dimension: fn(value: String?) -> Int? Never! {
     Val(n)
 }
 
-terminal_style_enabled: fn() -[IO]> Bool Never! {
+priv terminal_style_enabled: fn() -[IO]> Bool Never! {
     mode: rt.terminal8_color_mode()
     if mode == 1 -> return true
     if mode == 2 -> return false
@@ -706,7 +706,7 @@ terminal_style_enabled: fn() -[IO]> Bool Never! {
     rt.terminal8_stdout_tty()
 }
 
-legacy_style_code: fn(style: String) -> String Never! {
+priv legacy_style_code: fn(style: String) -> String Never! {
     if style == {
         "black" -> "30"
         "red" -> "31"
@@ -742,12 +742,12 @@ legacy_style_code: fn(style: String) -> String Never! {
     assert_eq(legacy_style_code("31"), "")
 }
 
-confirm_answer: fn(answer: String) -> Bool Never! {
+priv confirm_answer: fn(answer: String) -> Bool Never! {
     normalized: ascii_lower(answer.trim())
     normalized == "y" || normalized == "yes"
 }
 
-sgr: fn(spec: String) -> String {
+priv sgr: fn(spec: String) -> String {
     ^parts: [String]{}
     ^cur: [U8]{}
     loop b in spec.bytes() {
@@ -769,7 +769,7 @@ sgr: fn(spec: String) -> String {
     out
 }
 
-token_code: fn(token: String) -> String {
+priv token_code: fn(token: String) -> String {
     numeric: parse_int(token) ?? -1
     if numeric >= 0 && numeric <= 109 -> return "{numeric}"
     if token == {
@@ -800,14 +800,14 @@ token_code: fn(token: String) -> String {
     }
 }
 
-chomp: fn(text: String) -> String {
+priv chomp: fn(text: String) -> String {
     raw: text.bytes()
     ^n: raw.len()
     loop n > 0 && (raw[n - 1] == (U8{10}) || raw[n - 1] == (U8{13})) -> n -= 1
     slice_bytes(raw, 0, n)
 }
 
-slice_bytes: fn(raw: [U8], start: Int, end: Int) -> String {
+priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
@@ -817,7 +817,7 @@ slice_bytes: fn(raw: [U8], start: Int, end: Int) -> String {
     }
 }
 
-ends_with_bytes: fn(hay: [U8], needle: [U8]) -> Bool {
+priv ends_with_bytes: fn(hay: [U8], needle: [U8]) -> Bool {
     if needle.len() > hay.len() -> return false
     off: hay.len() - needle.len()
     loop i in 0..<needle.len() {
@@ -826,7 +826,7 @@ ends_with_bytes: fn(hay: [U8], needle: [U8]) -> Bool {
     true
 }
 
-ascii_lower: fn(text: String) -> String {
+priv ascii_lower: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
         n: b
@@ -835,7 +835,7 @@ ascii_lower: fn(text: String) -> String {
     String.from_bytes(out) ?? text
 }
 
-parse_int: fn(text: String) -> Int? {
+priv parse_int: fn(text: String) -> Int? {
     ^n: 0
     ^any: false
     loop b in text.bytes() {
@@ -855,7 +855,7 @@ parse_int: fn(text: String) -> Int? {
     assert(stdin() != StdinHandle{fd: 9})
 }
 
-stdio_error: fn(operation: IOOperation, resource: String, cause: String) -> IOError Never! {
+priv stdio_error: fn(operation: IOOperation, resource: String, cause: String) -> IOError Never! {
     IOError.Other(
         IOContext{
             operation: operation.copy(),
@@ -866,14 +866,14 @@ stdio_error: fn(operation: IOOperation, resource: String, cause: String) -> IOEr
     )
 }
 
-stdio_checkpoint: fn(operation: IOOperation, resource: String, selector: String) IOError! {
+priv stdio_checkpoint: fn(operation: IOOperation, resource: String, selector: String) IOError! {
     if rt.stdio_fault(selector) {
         return Err(stdio_error(operation, resource, "fault injected: {selector}"))
     }
     Ok()
 }
 
-stdio_result: fn(cause: String?, operation: IOOperation, resource: String) IOError! {
+priv stdio_result: fn(cause: String?, operation: IOOperation, resource: String) IOError! {
     if cause == {
         .Val(text) -> { Err(stdio_error(operation, resource, text)) }
         .None -> Ok()
@@ -884,19 +884,19 @@ stdio_result: fn(cause: String?, operation: IOOperation, resource: String) IOErr
 // buffered bytes are written: at each LF on a terminal, else when the buffer
 // fills, at an explicit flush or at a named boundary. stderr is never held.
 // So a write never asks for a flush of its own.
-stdio_write: fn(text: String, newline: Bool, stderr: Bool) -[IO]> IOError! {
+priv stdio_write: fn(text: String, newline: Bool, stderr: Bool) -[IO]> IOError! {
     resource: if stderr -> "stderr" else -> "stdout"
     stdio_checkpoint(.Write, resource, "IO.Write")?
     stdio_result(rt.stdio_put_text(text, newline, stderr), .Write, resource)?
 }
 
-stdio_bytes: fn(bytes: [U8], stderr: Bool) -[IO]> IOError! {
+priv stdio_bytes: fn(bytes: [U8], stderr: Bool) -[IO]> IOError! {
     resource: if stderr -> "stderr" else -> "stdout"
     stdio_checkpoint(.Write, resource, "IO.Write")?
     stdio_result(rt.stdio_put_bytes(bytes, stderr), .Write, resource)?
 }
 
-stdio_flush: fn(stderr: Bool) -[IO]> IOError! {
+priv stdio_flush: fn(stderr: Bool) -[IO]> IOError! {
     resource: if stderr -> "stderr" else -> "stdout"
     stdio_checkpoint(.Flush, resource, "IO.Flush")?
     stdio_result(rt.stdio_flush(stderr), .Flush, resource)?

@@ -577,11 +577,13 @@ Repeatability is checked separately through the `#Repeatable` marker (`Compiler/
 Jet source packages under [`Core/`](../../../Core/) are compiled by the Jet
 compiler's normal frontend, like any other package.
 
-`Core.rows` is the declaration registry, `Core/**/*.jet` is the source for the
+`Core.rows` is the declaration registry, generated from `Core/**/*.jet` by
+`Tools/Agent/CoreRows.jet`; `Core/**/*.jet` is the source for the
 Jet-owned package surface, and provider code supplies operations that require
 an external runtime or operating-system capability. A change to an exported
-signature must update the source module, the registry, the relevant conformance
-corpus, and any examples that exercise the contract. The registry and loader
+signature must update the source module, regenerate the registry
+(`jet Tools/Agent/CoreRows.jet --write`), and update the relevant conformance
+corpus and any examples that exercise the contract. The registry and loader
 list are the executable authority; this reference explains the durable rules
 and points to those files instead of duplicating their generated details.
 The audited intrinsic/ABI kernel is the only provider seam; ordinary Core packages remain Jet source. Archive byte-format calls cross that seam only where the source implementation requires them.

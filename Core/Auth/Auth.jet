@@ -110,7 +110,7 @@ Session: struct {
 // as "", and providers are deduplicated, bounded and limited to
 // `[A-Za-z0-9_-]`.
 
-AUTH_MAX_PROVIDERS: 64
+priv AUTH_MAX_PROVIDERS: 64
 
 /// An app's auth configuration: its users table and OAuth providers.
 Auth: struct {
@@ -160,12 +160,12 @@ auth_show: fn(auth: Auth) -> String Never! {
     "Auth(users={table}, providers=[{providers.join(",")}])"
 }
 
-canonical_table: fn(value: String) -> String {
+priv canonical_table: fn(value: String) -> String {
     if valid_table(value) -> return value.copy()
     ""
 }
 
-canonical_providers: fn(values: [String]) -> [String] {
+priv canonical_providers: fn(values: [String]) -> [String] {
     ^providers: [String]{}
     loop provider in values {
         if valid_provider(provider) && !contains_string(providers, provider) && providers.len() < AUTH_MAX_PROVIDERS {
@@ -175,7 +175,7 @@ canonical_providers: fn(values: [String]) -> [String] {
     providers
 }
 
-valid_provider: fn(value: String) -> Bool {
+priv valid_provider: fn(value: String) -> Bool {
     if value == "" || value.len() > 64 -> return false
     loop byte in value.bytes() {
         n: Int{byte}
@@ -196,7 +196,7 @@ priv valid_table: fn(value: String) -> Bool {
     true
 }
 
-contains_string: fn(values: [String], value: String) -> Bool {
+priv contains_string: fn(values: [String], value: String) -> Bool {
     loop item in values {
         if item == value -> return true
     }
@@ -260,7 +260,7 @@ verify_paseto: fn(token: String, /, *, key: [U8], audience: String, issuer: Stri
 }
 
 /// Decode and check the claims object against `now_ns` (Unix nanoseconds).
-token_claims: fn(payload: [U8], audience: String, issuer: String?, skew_ns: Int, now_ns: Int) -> Claims AuthError! {
+priv token_claims: fn(payload: [U8], audience: String, issuer: String?, skew_ns: Int, now_ns: Int) -> Claims AuthError! {
     text: String.from_bytes(payload) ?? return Err(AuthError.MalformedToken("claims are not valid UTF-8"))
     fields: claims_object(text)?
     exp_claim: int_claim(fields, text, "exp")?
@@ -290,7 +290,7 @@ token_claims: fn(payload: [U8], audience: String, issuer: String?, skew_ns: Int,
 }
 
 /// True when `actual` is present and equal to `expected`.
-same_text: fn(actual: String?, expected: String) -> Bool Never! {
+priv same_text: fn(actual: String?, expected: String) -> Bool Never! {
     if actual == {
         .Val(text) -> text == expected
         .None -> false
@@ -298,31 +298,31 @@ same_text: fn(actual: String?, expected: String) -> Bool Never! {
 }
 
 /// The strict parse of a claims/header object; a parse failure keeps its reason.
-claims_object: fn(text: String) -> encoding.Dyn AuthError! {
+priv claims_object: fn(text: String) -> encoding.Dyn AuthError! {
     tree: json.parse(text) ?? return Err(AuthError.DecodeError(err.reason))
     if !is_object(tree) -> return Err(AuthError.MalformedToken("token JSON must be an object"))
     Ok(tree)
 }
 
-is_object: fn(tree: encoding.Dyn) -> Bool Never! {
+priv is_object: fn(tree: encoding.Dyn) -> Bool Never! {
     if tree == {
         .Object(_) -> true
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> false
     }
 }
 
-member: fn(tree: encoding.Dyn, name: String) -> encoding.Dyn? {
+priv member: fn(tree: encoding.Dyn, name: String) -> encoding.Dyn? {
     value: tree.field(name) ?? return None
     Val(value)
 }
 
-header_text_member: fn(tree: encoding.Dyn, name: String) -> String? {
+priv header_text_member: fn(tree: encoding.Dyn, name: String) -> String? {
     value: member(tree, name) ?? return None
     text: value.text() ?? return None
     Val(text)
 }
 
-text_claim: fn(fields: encoding.Dyn, name: String) -> String? AuthError! {
+priv text_claim: fn(fields: encoding.Dyn, name: String) -> String? AuthError! {
     value: member(fields, name) ?? return Ok(None)
     text: value.text() ?? return Err(AuthError.MalformedToken("claim `{name}` must be text"))
     Val(text)
@@ -331,7 +331,7 @@ text_claim: fn(fields: encoding.Dyn, name: String) -> String? AuthError! {
 /// A NumericDate claim. The value is read back from its source lexeme so `-0`
 /// and values outside the signed 64-bit range are rejected exactly; the
 /// strict parse keeps every number as its `Dyn.Number` lexeme (#4602).
-int_claim: fn(fields: encoding.Dyn, text: String, name: String) -> Int? AuthError! {
+priv int_claim: fn(fields: encoding.Dyn, text: String, name: String) -> Int? AuthError! {
     value: member(fields, name) ?? return Ok(None)
     if value == {
         .Int(_) | .Number(_) -> {
@@ -349,7 +349,7 @@ int_claim: fn(fields: encoding.Dyn, text: String, name: String) -> Int? AuthErro
 }
 
 /// `aud` is text or a non-empty text list that must contain `expected`.
-audience_claim: fn(fields: encoding.Dyn, expected: String) -> String AuthError! {
+priv audience_claim: fn(fields: encoding.Dyn, expected: String) -> String AuthError! {
     value: member(fields, "aud") ?? return Err(AuthError.MissingClaim("aud"))
     ^values: [String]{}
     if value == {
@@ -380,7 +380,7 @@ audience_claim: fn(fields: encoding.Dyn, expected: String) -> String AuthError! 
 
 /// The numeric token of top-level member `name` in an already validated JSON
 /// object, or `None` when that member is not a number.
-number_lexeme: fn(text: String, name: String) -> String? {
+priv number_lexeme: fn(text: String, name: String) -> String? {
     raw: text.bytes()
     ^pos: json_skip_ws(raw, 0)
     if pos >= raw.len() || raw[pos] != (U8{123}) -> return None
@@ -405,7 +405,7 @@ number_lexeme: fn(text: String, name: String) -> String? {
     }
 }
 
-paseto_pae: fn(message: [U8], footer: [U8], implicit: [U8]) -> [U8] Never! {
+priv paseto_pae: fn(message: [U8], footer: [U8], implicit: [U8]) -> [U8] Never! {
     ^out: [U8]{}
     pae_len(^out, 4)
     pae_part(^out, "v4.public.".bytes())
@@ -415,12 +415,12 @@ paseto_pae: fn(message: [U8], footer: [U8], implicit: [U8]) -> [U8] Never! {
     out
 }
 
-pae_part: fn(out: ^[U8], bytes: [U8]) Never! {
+priv pae_part: fn(out: ^[U8], bytes: [U8]) Never! {
     pae_len(^out, bytes.len())
     loop byte in bytes -> out.push(byte)
 }
 
-pae_len: fn(out: ^[U8], value: Int) Never! {
+priv pae_len: fn(out: ^[U8], value: Int) Never! {
     ^n: value
     loop _ in 0..<8 {
         out.push(wrapping(U8{n}))
@@ -430,7 +430,7 @@ pae_len: fn(out: ^[U8], value: Int) Never! {
 
 /// Unpadded RFC 4648 base64url with canonical trailing bits; a failure is the
 /// `DecodeError` naming the reason.
-b64url_decode: fn(text: String) -> [U8] AuthError! {
+priv b64url_decode: fn(text: String) -> [U8] AuthError! {
     raw: text.bytes()
     loop b in raw {
         if b64url_value(b) < 0 -> return Err(AuthError.DecodeError("invalid base64url character"))
@@ -453,7 +453,7 @@ b64url_decode: fn(text: String) -> [U8] AuthError! {
     Ok(out)
 }
 
-b64url_value: fn(b: U8) -> Int Never! {
+priv b64url_value: fn(b: U8) -> Int Never! {
     n: Int{b}
     if {
         n >= 65 && n <= 90 -> n - 65
@@ -475,11 +475,11 @@ b64url_value: fn(b: U8) -> Int Never! {
 // instead of losing an update. Inside a deterministic world the store is the
 // World's own cell instead, starting empty, so a world and its tasks never
 // read or change the process store.
-AuthStoreCell: struct {
+priv AuthStoreCell: struct {
     bytes: [U8],
 }
 
-AUTH_STORE: Shared{AuthStoreCell{bytes: [U8]{}}}
+priv AUTH_STORE: Shared{AuthStoreCell{bytes: [U8]{}}}
 
 priv store_load: fn() -[DB]> [U8] Never! {
     if rt.world_store_load("core.auth") == .Val(bytes) -> return bytes
@@ -776,7 +776,7 @@ priv without_device: fn(records: [AuthRecord], user_id: String, device: String) 
 /// n expiry ms), 3 = magic-link token (a token, b user, c delivery identity,
 /// n expiry ms), 4 = OAuth state (a state, b provider, c nonce, n expiry ms),
 /// 5 = refresh token (a token, b user, c device, n expiry ms).
-AuthRecord: struct {
+priv AuthRecord: struct {
     kind: Int,
     a: String,
     b: String,
@@ -784,47 +784,47 @@ AuthRecord: struct {
     n: Int,
 }
 
-OAuthConfig: struct {
+priv OAuthConfig: struct {
     secret: [U8],
     issuer: String,
     audience: String,
 }
 
 /// A fresh session: opaque `sess-<64 hex>` id and the one cookie shape.
-new_session: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[Rand]> Session {
+priv new_session: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[Rand]> Session {
     expires_at: expiry(now_ms, ttl_ms)?
     id: opaque_token("sess")?
     Ok(Session{id: id, user_id: user_id, cookie: session_cookie_mint(id), expires_at: expires_at})
 }
 
-session_record: fn(session: Session) -> AuthRecord Never! {
+priv session_record: fn(session: Session) -> AuthRecord Never! {
     AuthRecord{kind: 2, a: session.id, b: session.user_id, c: session.cookie, n: session.expires_at}
 }
 
 /// The session cookie's HttpOnly/Secure/SameSite/Path defaults are ONE fact:
 /// every flow that mints a session builds its cookie here.
-session_cookie_mint: fn(id: String) -> String Never! {
+priv session_cookie_mint: fn(id: String) -> String Never! {
     "jet_session={id}; HttpOnly; Secure; SameSite=Lax; Path=/"
 }
 
-opaque_token: fn(prefix: String) -[Rand]> String {
+priv opaque_token: fn(prefix: String) -[Rand]> String {
     hex: random.token_hex(32) ?? return Err("cryptographic entropy is unavailable")
     Ok("{prefix}-{hex}")
 }
 
 /// `now_ms + ttl_ms` in the signed 64-bit millisecond range; the lifetime
 /// must be positive.
-expiry: fn(now_ms: Int, ttl_ms: Int) -> Int {
+priv expiry: fn(now_ms: Int, ttl_ms: Int) -> Int {
     if ttl_ms <= 0 -> return Err("auth lifetime must be positive")
     checked_i64(now_ms + ttl_ms) ?? return Err("auth lifetime is out of range")
 }
 
-checked_i64: fn(value: Int) -> Int? {
+priv checked_i64: fn(value: Int) -> Int? {
     if value > 9223372036854775807 || value < -9223372036854775808 -> return None
     Val(value)
 }
 
-find_live: fn(records: [AuthRecord], kind: Int, token: String, now_ms: Int) -> Int Never! {
+priv find_live: fn(records: [AuthRecord], kind: Int, token: String, now_ms: Int) -> Int Never! {
     loop i in 0..<records.len() {
         if records[i].kind == kind && ct_text(records[i].a, token) && now_ms < records[i].n {
             return i
@@ -833,7 +833,7 @@ find_live: fn(records: [AuthRecord], kind: Int, token: String, now_ms: Int) -> I
     -1
 }
 
-without_index: fn(records: [AuthRecord], index: Int) -> [AuthRecord] Never! {
+priv without_index: fn(records: [AuthRecord], index: Int) -> [AuthRecord] Never! {
     ^out: [AuthRecord]{}
     loop i in 0..<records.len() {
         if i != index -> out.push(records[i])
@@ -841,11 +841,11 @@ without_index: fn(records: [AuthRecord], index: Int) -> [AuthRecord] Never! {
     out
 }
 
-ct_text: fn(left: String, right: String) -> Bool Never! {
+priv ct_text: fn(left: String, right: String) -> Bool Never! {
     crypto.constant_time_equal_bytes(left.bytes(), right.bytes())
 }
 
-encode_store: fn(records: [AuthRecord]) -> [U8] Never! {
+priv encode_store: fn(records: [AuthRecord]) -> [U8] Never! {
     ^out: [U8]{}
     loop record in records {
         out.push(wrapping(U8{record.kind}))
@@ -857,7 +857,7 @@ encode_store: fn(records: [AuthRecord]) -> [U8] Never! {
     out
 }
 
-put_field: fn(out: ^[U8], text: String) Never! {
+priv put_field: fn(out: ^[U8], text: String) Never! {
     raw: text.bytes()
     n: raw.len()
     out.push(wrapping(U8{n}))
@@ -867,7 +867,7 @@ put_field: fn(out: ^[U8], text: String) Never! {
     loop b in raw -> out.push(b)
 }
 
-decode_store: fn(raw: [U8]) -> [AuthRecord]? {
+priv decode_store: fn(raw: [U8]) -> [AuthRecord]? {
     ^out: [AuthRecord]{}
     ^pos: 0
     loop pos < raw.len() {
@@ -890,7 +890,7 @@ decode_store: fn(raw: [U8]) -> [AuthRecord]? {
 }
 
 /// Unicode control characters over UTF-8: C0, DEL and the C1 block U+0080..U+009F.
-has_unicode_control: fn(text: String) -> Bool Never! {
+priv has_unicode_control: fn(text: String) -> Bool Never! {
     raw: text.bytes()
     loop i in 0..<raw.len() {
         n: Int{raw[i]}
@@ -904,13 +904,13 @@ has_unicode_control: fn(text: String) -> Bool Never! {
 }
 
 /// A non-blank identifier of at most `max` bytes without control characters.
-valid_identifier: fn(value: String, max: Int) -> Bool Never! {
+priv valid_identifier: fn(value: String, max: Int) -> Bool Never! {
     value.trim().len() > 0 && value.bytes().len() <= max && !has_unicode_control(value)
 }
 
 // Whether `text` has a session id's shape, `sess-` and 64 lowercase hex
 // digits. It reads every byte, whichever one is wrong.
-valid_session_id: fn(text: String) -> Bool Never! {
+priv valid_session_id: fn(text: String) -> Bool Never! {
     raw: text.bytes()
     ^shaped: raw.len() == 69 && starts(text, "sess-")
     loop i in 0..<raw.len() {
@@ -923,7 +923,7 @@ valid_session_id: fn(text: String) -> Bool Never! {
 /// The delivery identity a magic link may be sent to: one `@`, a dot-atom
 /// local part of at most 64 bytes and a DNS domain of at most 253 bytes whose
 /// labels are 1..63 alphanumeric/hyphen bytes not starting or ending with `-`.
-delivery_capability: fn(value: String) -> String? {
+priv delivery_capability: fn(value: String) -> String? {
     raw: value.bytes()
     if raw.len() > 254 -> return None
     ^at: -1
@@ -957,14 +957,14 @@ delivery_capability: fn(value: String) -> String? {
     Val(value)
 }
 
-is_alnum: fn(n: Int) -> Bool Never! {
+priv is_alnum: fn(n: Int) -> Bool Never! {
     (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122)
 }
 
 /// Provider secret and expected issuer/audience from the environment:
 /// `JET_OAUTH_<PROVIDER>_SECRET` (at least 32 bytes) is required; issuer and
 /// audience default to the provider name.
-oauth_config: fn(provider: String) -[Env]> OAuthConfig {
+priv oauth_config: fn(provider: String) -[Env]> OAuthConfig {
     raw: provider.bytes()
     if raw.len() == 0 || raw.len() > 64 -> return Err("OAuth provider is invalid")
     ^upper: [U8]{}
@@ -986,7 +986,7 @@ oauth_config: fn(provider: String) -[Env]> OAuthConfig {
 
 /// Verify an HS256 provider assertion bound to the stored state nonce and
 /// return its subject.
-oauth_verify: fn(nonce: String, assertion: String, now_ms: Int, config: OAuthConfig) -> String {
+priv oauth_verify: fn(nonce: String, assertion: String, now_ms: Int, config: OAuthConfig) -> String {
     if assertion.bytes().len() > 65536 -> return Err("OAuth assertion is too large")
     parts: split_dot(assertion)
     if parts.len() != 3 || parts[0].len() == 0 || parts[1].len() == 0 || parts[2].len() == 0 {
@@ -1026,7 +1026,7 @@ oauth_verify: fn(nonce: String, assertion: String, now_ms: Int, config: OAuthCon
     Ok(subject)
 }
 
-oauth_b64: fn(text: String) -> [U8] {
+priv oauth_b64: fn(text: String) -> [U8] {
     raw: text.bytes()
     if raw.len() == 0 || raw.len() > 16384 || raw.len() %% 4 == 1 {
         return Err("OAuth assertion encoding is invalid")
@@ -1052,7 +1052,7 @@ oauth_b64: fn(text: String) -> [U8] {
 
 /// Claims an assertion header or payload may carry; a repeated claim is
 /// rejected.
-OAuthClaims: struct {
+priv OAuthClaims: struct {
     alg: String?,
     nonce: String?,
     iss: String?,
@@ -1062,12 +1062,12 @@ OAuthClaims: struct {
     iat: Int?,
 }
 
-JSONText: struct {
+priv JSONText: struct {
     text: String,
     next: Int,
 }
 
-oauth_claims: fn(text: String) -> OAuthClaims {
+priv oauth_claims: fn(text: String) -> OAuthClaims {
     raw: text.bytes()
     if raw.len() > 32768 -> return Err("OAuth assertion payload is too large")
     ^claims: OAuthClaims{alg: None, nonce: None, iss: None, aud: None, sub: None, exp: None, iat: None}
@@ -1144,19 +1144,19 @@ oauth_claims: fn(text: String) -> OAuthClaims {
     Ok(claims)
 }
 
-json_ws: fn(b: U8) -> Bool Never! {
+priv json_ws: fn(b: U8) -> Bool Never! {
     n: Int{b}
     n == 32 || n == 10 || n == 13 || n == 9
 }
 
-json_skip_ws: fn(raw: [U8], start: Int) -> Int Never! {
+priv json_skip_ws: fn(raw: [U8], start: Int) -> Int Never! {
     ^pos: start
     loop pos < raw.len() && json_ws(raw[pos]) -> pos += 1
     pos
 }
 
 /// End of a bare scalar: the first whitespace, `,`, `}` or `]`.
-json_scalar_end: fn(raw: [U8], start: Int) -> Int Never! {
+priv json_scalar_end: fn(raw: [U8], start: Int) -> Int Never! {
     ^pos: start
     loop pos < raw.len() {
         n: Int{raw[pos]}
@@ -1166,7 +1166,7 @@ json_scalar_end: fn(raw: [U8], start: Int) -> Int Never! {
     pos
 }
 
-json_hex4: fn(raw: [U8], start: Int) -> Int? {
+priv json_hex4: fn(raw: [U8], start: Int) -> Int? {
     if start + 4 > raw.len() -> return None
     ^value: 0
     loop i in start..<(start + 4) {
@@ -1183,7 +1183,7 @@ json_hex4: fn(raw: [U8], start: Int) -> Int? {
     Val(value)
 }
 
-push_scalar: fn(out: ^[U8], cp: Int) Never! {
+priv push_scalar: fn(out: ^[U8], cp: Int) Never! {
     if cp < 128 -> out.push(wrapping(U8{cp})) else if cp < 2048 {
         out.push(wrapping(U8{(192) | (cp >> 6)}))
         out.push(wrapping(U8{(128) | (cp & 63)}))
@@ -1201,7 +1201,7 @@ push_scalar: fn(out: ^[U8], cp: Int) Never! {
 
 /// A JSON string starting at `start` (which must be `"`), with standard
 /// escapes and paired surrogates; raw control bytes are rejected.
-json_string: fn(raw: [U8], start: Int) -> JSONText? {
+priv json_string: fn(raw: [U8], start: Int) -> JSONText? {
     if start >= raw.len() || raw[start] != (U8{34}) -> return None
     ^pos: start + 1
     ^out: [U8]{}
@@ -1249,7 +1249,7 @@ json_string: fn(raw: [U8], start: Int) -> JSONText? {
 
 /// Skip one claim value: a string, a bracket-balanced object/array (strings
 /// inside are validated) or a non-empty bare scalar.
-json_skip_value: fn(raw: [U8], start: Int) -> Int? {
+priv json_skip_value: fn(raw: [U8], start: Int) -> Int? {
     if start >= raw.len() -> return None
     first: Int{raw[start]}
     if first == 34 {
@@ -1283,7 +1283,7 @@ json_skip_value: fn(raw: [U8], start: Int) -> Int? {
 }
 
 /// A JSON integer within the signed 64-bit range; `-0` is rejected.
-json_i64: fn(text: String) -> Int? {
+priv json_i64: fn(text: String) -> Int? {
     raw: text.bytes()
     negative: raw.len() > 0 && raw[0] == (U8{45})
     start: if negative -> 1 else -> 0
@@ -1298,7 +1298,7 @@ json_i64: fn(text: String) -> Int? {
 }
 
 /// Split on `.` exactly: empty parts are kept.
-split_dot: fn(text: String) -> [String] Never! {
+priv split_dot: fn(text: String) -> [String] Never! {
     ^out: [String]{}
     raw: text.bytes()
     ^start: 0
@@ -1312,7 +1312,7 @@ split_dot: fn(text: String) -> [String] Never! {
     out
 }
 
-index_of: fn(text: String, needle: String) -> Int Never! {
+priv index_of: fn(text: String, needle: String) -> Int Never! {
     hay: text.bytes()
     nd: needle.bytes()
     if nd.len() == 0 -> return 0
@@ -1327,9 +1327,9 @@ index_of: fn(text: String, needle: String) -> Int Never! {
     -1
 }
 
-starts: fn(text: String, prefix: String) -> Bool Never! { index_of(text, prefix) == 0 }
+priv starts: fn(text: String, prefix: String) -> Bool Never! { index_of(text, prefix) == 0 }
 
-ends: fn(text: String, suffix: String) -> Bool Never! {
+priv ends: fn(text: String, suffix: String) -> Bool Never! {
     raw: text.bytes()
     tail: suffix.bytes()
     if tail.len() > raw.len() -> return false
@@ -1340,19 +1340,19 @@ ends: fn(text: String, suffix: String) -> Bool Never! {
     true
 }
 
-contains_byte: fn(values: [U8], value: U8) -> Bool Never! {
+priv contains_byte: fn(values: [U8], value: U8) -> Bool Never! {
     loop item in values {
         if item == value -> return true
     }
     false
 }
 
-slice_bytes: fn(raw: [U8], start: Int, end: Int) -> String? {
+priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> String? {
     if start < 0 || end < start || end > raw.len() -> return None
     Val(String.from_bytes(slice_u8(raw, start, end)) ?? return None)
 }
 
-slice_u8: fn(bytes: [U8], start: Int, end: Int) -> [U8] Never! {
+priv slice_u8: fn(bytes: [U8], start: Int, end: Int) -> [U8] Never! {
     ^out: [U8]{}
     ^i: start
     loop i < end && i < bytes.len() {
@@ -1362,7 +1362,7 @@ slice_u8: fn(bytes: [U8], start: Int, end: Int) -> [U8] Never! {
     out
 }
 
-b64url_for_test: fn(bytes: [U8]) -> String Never! {
+priv b64url_for_test: fn(bytes: [U8]) -> String Never! {
     alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".bytes()
     ^out: [U8]{}
     ^i: 0
@@ -1379,14 +1379,14 @@ b64url_for_test: fn(bytes: [U8]) -> String Never! {
     String.from_bytes(out) ?? ""
 }
 
-jwt_for_test: fn(key: [U8], header: String, payload: String) -> String Never! {
+priv jwt_for_test: fn(key: [U8], header: String, payload: String) -> String Never! {
     signing_input: "{b64url_for_test(header.bytes())}.{b64url_for_test(payload.bytes())}"
     "{signing_input}.{b64url_for_test(crypto.hmac_sha256(key, signing_input.bytes()))}"
 }
 
 // Test renderings: each fallible call becomes one comparable line, so every
 // variant, payload and message is asserted exactly.
-auth_error_text: fn(error: AuthError) -> String Never! {
+priv auth_error_text: fn(error: AuthError) -> String Never! {
     if error == {
         .MalformedToken(reason) -> "MalformedToken({reason})"
         .UnsupportedToken(reason) -> "UnsupportedToken({reason})"
@@ -1401,98 +1401,98 @@ auth_error_text: fn(error: AuthError) -> String Never! {
     }
 }
 
-jwt_outcome: fn(token: String, key: [U8], audience: String, issuer: String?{None}) -[Time]> String Never! {
+priv jwt_outcome: fn(token: String, key: [U8], audience: String, issuer: String?{None}) -[Time]> String Never! {
     if verify_jwt(token, key: key, audience: audience, issuer: issuer) == {
         .Ok(claims) -> "ok:{claims.audience}"
         .Err(error) -> auth_error_text(error)
     }
 }
 
-paseto_outcome: fn(token: String, key: [U8]) -[Time]> String Never! {
+priv paseto_outcome: fn(token: String, key: [U8]) -[Time]> String Never! {
     if verify_paseto(token, key: key, audience: "gateway") == {
         .Ok(claims) -> "ok:{claims.audience}"
         .Err(error) -> auth_error_text(error)
     }
 }
 
-claims_outcome: fn(text: String, skew_ns: Int, now_ns: Int) -> String Never! {
+priv claims_outcome: fn(text: String, skew_ns: Int, now_ns: Int) -> String Never! {
     if token_claims(text.bytes(), "gateway", None, skew_ns, now_ns) == {
         .Ok(claims) -> "ok:{claims.not_before ?? -1}"
         .Err(error) -> auth_error_text(error)
     }
 }
 
-b64url_outcome: fn(text: String) -> String Never! {
+priv b64url_outcome: fn(text: String) -> String Never! {
     if b64url_decode(text) == {
         .Ok(bytes) -> "ok:{bytes.len()}"
         .Err(error) -> auth_error_text(error)
     }
 }
 
-oauth_claims_outcome: fn(text: String) -> String Never! {
+priv oauth_claims_outcome: fn(text: String) -> String Never! {
     if oauth_claims(text) == {
         .Ok(claims) -> "ok:{claims.alg ?? ""}:{claims.exp ?? 0}:{claims.sub ?? ""}"
         .Err(error) -> "{error}"
     }
 }
 
-oauth_verify_outcome: fn(nonce: String, assertion: String, now_ms: Int, config: OAuthConfig) -> String Never! {
+priv oauth_verify_outcome: fn(nonce: String, assertion: String, now_ms: Int, config: OAuthConfig) -> String Never! {
     if oauth_verify(nonce, assertion, now_ms, config) == {
         .Ok(subject) -> "ok:{subject}"
         .Err(error) -> "{error}"
     }
 }
 
-register_outcome: fn(user_id: String, password_hash: String) -[DB]> String Never! {
+priv register_outcome: fn(user_id: String, password_hash: String) -[DB]> String Never! {
     if register_user(user_id, password_hash) == {
         .Ok(_) -> "ok"
         .Err(error) -> "{error}"
     }
 }
 
-login_outcome: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String Never! {
+priv login_outcome: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String Never! {
     if password_login(user_id, password_hash, now_ms, ttl_ms) == {
         .Ok(session) -> "ok:{session.user_id}"
         .Err(error) -> "{error}"
     }
 }
 
-validate_outcome: fn(session_id: String, now_ms: Int) -[DB]> String Never! {
+priv validate_outcome: fn(session_id: String, now_ms: Int) -[DB]> String Never! {
     if session_validate(session_id, now_ms) == {
         .Ok(session) -> "ok:{session.user_id}"
         .Err(error) -> "{error}"
     }
 }
 
-issue_outcome: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String Never! {
+priv issue_outcome: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String Never! {
     if magic_link_issue(user_id, now_ms, ttl_ms) == {
         .Ok(_) -> "ok"
         .Err(error) -> "{error}"
     }
 }
 
-consume_outcome: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String Never! {
+priv consume_outcome: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand]> String Never! {
     if magic_link_consume(token, now_ms, ttl_ms) == {
         .Ok(session) -> "ok:{session.user_id}"
         .Err(error) -> "{error}"
     }
 }
 
-oauth_begin_outcome: fn(provider: String) -[DB, Env, Time, Rand]> String Never! {
+priv oauth_begin_outcome: fn(provider: String) -[DB, Env, Time, Rand]> String Never! {
     if oauth_begin(provider) == {
         .Ok(_) -> "ok"
         .Err(error) -> "{error}"
     }
 }
 
-oauth_finish_outcome: fn(state: String, assertion: String, now_ms: Int, ttl_ms: Int) -[DB, Env, Rand]> String Never! {
+priv oauth_finish_outcome: fn(state: String, assertion: String, now_ms: Int, ttl_ms: Int) -[DB, Env, Rand]> String Never! {
     if oauth_finish(state, assertion, now_ms, ttl_ms) == {
         .Ok(session) -> "ok:{session.user_id}"
         .Err(error) -> "{error}"
     }
 }
 
-expiry_outcome: fn(now_ms: Int, ttl_ms: Int) -> String Never! {
+priv expiry_outcome: fn(now_ms: Int, ttl_ms: Int) -> String Never! {
     if expiry(now_ms, ttl_ms) == {
         .Ok(value) -> "ok:{value}"
         .Err(error) -> "{error}"

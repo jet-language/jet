@@ -60,7 +60,7 @@ csv_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO]> D
 
 // One pull of `csv_reader<T>`: the header on the first pull, then one data
 // record decoded to `T`; `None` at end of input.
-csv_reader_next: fn<T: Decode>(state: Shared<CSVRowSource>) -> T? DataError! {
+priv csv_reader_next: fn<T: Decode>(state: Shared<CSVRowSource>) -> T? DataError! {
     ^cell: state.guard_edit()
     if !cell.value.started {
         cell.value.started = true
@@ -87,7 +87,7 @@ csv_reader_next: fn<T: Decode>(state: Shared<CSVRowSource>) -> T? DataError! {
 
 // One data record as header-named Text cells. The cells decode as text, so a
 // `Float` field reads "10.0".
-csv_reader_row: fn<T: Decode>(header: [String], fields: [String], row: Int) -> T DataError! {
+priv csv_reader_row: fn<T: Decode>(header: [String], fields: [String], row: Int) -> T DataError! {
     if fields.len() != header.len() {
         ^error: core.data.data_error(DataErrorKind.Decode, "CSV row has {fields.len()} fields; expected {header.len()}", "csv_reader")
         error.row = Val(row)
@@ -114,7 +114,7 @@ csv_reader_row: fn<T: Decode>(header: [String], fields: [String], row: Int) -> T
 }
 
 // An encoding failure keeps its kind family, column and cause.
-data_from_encoding: fn(operation: String, row: Int?, cause: EncodingError) -> DataError Never! {
+priv data_from_encoding: fn(operation: String, row: Int?, cause: EncodingError) -> DataError Never! {
     kind: if cause.kind == {
         .Limit -> DataErrorKind.Limit
         .IO -> DataErrorKind.IO
@@ -137,7 +137,7 @@ json_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO]> 
 
 // One pull of `json_reader<T>`: the opening `[` on the first pull, then one
 // array element decoded to `T`; `None` at the closing `]` or end of input.
-json_reader_next: fn<T: Decode>(state: Shared<JSONRowSource>) -> T? DataError! {
+priv json_reader_next: fn<T: Decode>(state: Shared<JSONRowSource>) -> T? DataError! {
     ^cell: state.guard_edit()
     if cell.value.array_done -> return Ok(None)
     if !cell.value.array_started {
@@ -205,7 +205,7 @@ require_bridge: fn(provider: String) -[FS, Env]> DataError! {
     return Err(core.data.data_error(DataErrorKind.Bridge, "{step} unavailable (clone_value={facts.clone_value}, ownership={facts.ownership}, trust={facts.trust}, fallback={facts.fallback}, replacement={facts.replacement})", "require_bridge"))
 }
 
-bridge_provider: fn(provider: String) -> String? Never! {
+priv bridge_provider: fn(provider: String) -> String? Never! {
     ^name: core.data.trim(provider)
     loop name.ends_with(".") {
         name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 1]) ?? ""
@@ -222,7 +222,7 @@ bridge_provider: fn(provider: String) -> String? Never! {
     None
 }
 
-bridge_status: fn(step: String) -[FS, Env]> DataStatus Never! {
+priv bridge_status: fn(step: String) -[FS, Env]> DataStatus Never! {
     ^path: "unavailable"
     if step == "r.*" && bridge_tool_on_path("Rscript") {
         if sys.get("JET_DATA_R_BRIDGE") == .Val(enabled) {
@@ -238,7 +238,7 @@ bridge_status: fn(step: String) -[FS, Env]> DataStatus Never! {
     DataStatus{step: step, path: path, clone_value: "device-transfer", ownership: "device-buffer", trust: "untrusted-accelerator", fallback: "none", replacement: "core.data / Tensor native CPU path"}
 }
 
-bridge_tool_on_path: fn(tool: String) -[FS, Env]> Bool Never! {
+priv bridge_tool_on_path: fn(tool: String) -[FS, Env]> Bool Never! {
     // Keep opaque native path bytes: PATH need not be UTF-8.
     path: sys_rt.host_env("PATH") ?? return false
     windows: sys.is_windows()

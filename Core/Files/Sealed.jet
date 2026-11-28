@@ -33,7 +33,7 @@ use {
 
 // The descriptor seal reads and writes through jet.runtime.files' descriptor
 // operations and their jet_builtins records (`JetcRaw`, `JetcStat`).
-JetcFd: struct {
+priv JetcFd: struct {
     priv fd: Int,
 
     // Close reads the consumed receiver in place. Rebinding it (`owner: ^^self`)
@@ -46,7 +46,7 @@ JetcFd: struct {
 }
 
 // priv: a literal elsewhere could close any descriptor at scope end
-JetcTemp: struct {
+priv JetcTemp: struct {
     file: JetcFd,
     path: String?,
 
@@ -62,7 +62,7 @@ JetcTemp: struct {
 
 // Bytes read from a descriptor or opened from a record. Plaintext passes
 // through here, so the buffer is wiped when it closes.
-JetcBytes: struct {
+priv JetcBytes: struct {
     bytes: [U8],
 
     impl Close {
@@ -176,7 +176,7 @@ migrate_v1: fn(key: [U8], source: Path, recipients: [X25519PublicKey], destinati
     Ok(true)
 }
 
-JetcParent: struct {
+priv JetcParent: struct {
     directory: JetcFd,
     path: String,
     destination: String,
@@ -185,20 +185,20 @@ JetcParent: struct {
     linux: Bool,
 }
 
-jetc_min: fn(left: Int, right: Int) -> Int Never! { if left < right -> left else -> right }
+priv jetc_min: fn(left: Int, right: Int) -> Int Never! { if left < right -> left else -> right }
 
-jetc_fd: fn(raw: JetcRaw, error: FileCryptoError) -> JetcFd FileCryptoError! {
+priv jetc_fd: fn(raw: JetcRaw, error: FileCryptoError) -> JetcFd FileCryptoError! {
     if raw.value < 0 -> return Err(error)
     Ok(JetcFd{fd: raw.value})
 }
 
-jetc_stat: fn(file: JetcFd, error: FileCryptoError) -> JetcStat FileCryptoError! {
+priv jetc_stat: fn(file: JetcFd, error: FileCryptoError) -> JetcStat FileCryptoError! {
     result: rt.jetc_stat(file.fd)
     if result.status < 0 -> return Err(error)
     Ok(result)
 }
 
-jetc_walk_directory: fn(path: String) -> JetcFd FileCryptoError! {
+priv jetc_walk_directory: fn(path: String) -> JetcFd FileCryptoError! {
     ^current: jetc_fd(rt.jetc_open_directory(if path.starts_with("/") -> "/" else -> "."), .DestinationIO)?
     loop name in path.split("/") {
         if name == "" || name == "." -> skip
@@ -210,7 +210,7 @@ jetc_walk_directory: fn(path: String) -> JetcFd FileCryptoError! {
     Ok(current)
 }
 
-jetc_parent: fn(destination: String) -> JetcParent FileCryptoError! {
+priv jetc_parent: fn(destination: String) -> JetcParent FileCryptoError! {
     loop byte in destination.bytes() {
         if byte == (U8{0}) -> return Err(.DestinationIO)
     }
@@ -240,18 +240,18 @@ jetc_parent: fn(destination: String) -> JetcParent FileCryptoError! {
     )
 }
 
-jetc_source: fn(path: String, error: FileCryptoError) -> JetcFd FileCryptoError! {
+priv jetc_source: fn(path: String, error: FileCryptoError) -> JetcFd FileCryptoError! {
     file: jetc_fd(rt.jetc_open_source(path), error)?
     if !jetc_stat(file, error)?.is_file -> return Err(error)
     Ok(file)
 }
 
-jetc_same_source: fn(left: JetcStat, right: JetcStat) -> Bool Never! {
+priv jetc_same_source: fn(left: JetcStat, right: JetcStat) -> Bool Never! {
     identity: if rt.os_family() == "unix" -> left.dev == right.dev && left.ino == right.ino else -> true
     identity && left.len == right.len && left.mtime == right.mtime && left.mtime_ns == right.mtime_ns
 }
 
-jetc_temp: fn(parent: JetcParent, prefix: String) -> JetcTemp FileCryptoError! {
+priv jetc_temp: fn(parent: JetcParent, prefix: String) -> JetcTemp FileCryptoError! {
     if parent.linux {
         file: jetc_fd(rt.jetc_tmpfile(parent.directory.fd), .DestinationIO)?
         if jetc_stat(file, .DestinationIO)?.nlink != 0 -> return Err(.DestinationIO)
@@ -269,7 +269,7 @@ jetc_temp: fn(parent: JetcParent, prefix: String) -> JetcTemp FileCryptoError! {
     Err(.DestinationIO)
 }
 
-jetc_stage: fn(parent: JetcParent) -> JetcTemp FileCryptoError! {
+priv jetc_stage: fn(parent: JetcParent) -> JetcTemp FileCryptoError! {
     ^stage: jetc_temp(parent, "jetc-stage")?
     if stage.path == .Val(path) {
         rt.remove_raw(path) ?? return Err(.DestinationIO)
@@ -278,12 +278,12 @@ jetc_stage: fn(parent: JetcParent) -> JetcTemp FileCryptoError! {
     Ok(stage)
 }
 
-jetc_io_fault: fn(name: String, error: FileCryptoError) FileCryptoError! {
+priv jetc_io_fault: fn(name: String, error: FileCryptoError) FileCryptoError! {
     if rt.fault_should_fail(name) -> return Err(error)
     Ok()
 }
 
-jetc_read: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) -> JetcBytes FileCryptoError! {
+priv jetc_read: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) -> JetcBytes FileCryptoError! {
     loop {
         if rt.fault_should_fail("{name}.interrupted") -> skip
         jetc_io_fault(name, error)?
@@ -298,7 +298,7 @@ jetc_read: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) ->
     }
 }
 
-jetc_read_exact: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) -> JetcBytes FileCryptoError! {
+priv jetc_read_exact: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) -> JetcBytes FileCryptoError! {
     if count == 0 -> return Ok(JetcBytes{bytes: [U8]{}})
     ^out: jetc_read(file, jetc_min(count, jetc.CHUNK), name, error)?
     if out.bytes.len() == 0 -> return Err(error)
@@ -310,11 +310,11 @@ jetc_read_exact: fn(file: JetcFd, count: Int, name: String, error: FileCryptoErr
     Ok(out)
 }
 
-jetc_write: fn(file: JetcFd, bytes: [U8], name: String) FileCryptoError! {
+priv jetc_write: fn(file: JetcFd, bytes: [U8], name: String) FileCryptoError! {
     jetc_write_span(file, bytes, 0, bytes.len(), name)?
 }
 
-jetc_write_span: fn(file: JetcFd, bytes: [U8], start: Int, end: Int, name: String) FileCryptoError! {
+priv jetc_write_span: fn(file: JetcFd, bytes: [U8], start: Int, end: Int, name: String) FileCryptoError! {
     ^offset: start
     loop offset < end {
         if rt.fault_should_fail("{name}.interrupted") -> skip
@@ -332,18 +332,18 @@ jetc_write_span: fn(file: JetcFd, bytes: [U8], start: Int, end: Int, name: Strin
     Ok()
 }
 
-jetc_seek: fn(file: JetcFd, error: FileCryptoError) FileCryptoError! {
+priv jetc_seek: fn(file: JetcFd, error: FileCryptoError) FileCryptoError! {
     if rt.jetc_seek(file.fd, 0).value < 0 -> return Err(error)
     Ok()
 }
 
-jetc_sync: fn(file: JetcFd, name: String) FileCryptoError! {
+priv jetc_sync: fn(file: JetcFd, name: String) FileCryptoError! {
     jetc_io_fault(name, .DestinationIO)?
     if rt.jetc_fsync(file.fd).value < 0 -> return Err(.DestinationIO)
     Ok()
 }
 
-jetc_digest: fn(file: JetcFd, expected_length: Int, name: String) -> [U8] FileCryptoError! {
+priv jetc_digest: fn(file: JetcFd, expected_length: Int, name: String) -> [U8] FileCryptoError! {
     ^hash: hashes.hash_start_with(hashes.SHA256Hash{}, .SHA256)
     ^length: 0
     loop {
@@ -358,7 +358,7 @@ jetc_digest: fn(file: JetcFd, expected_length: Int, name: String) -> [U8] FileCr
     Ok(hashes.hash_finish_with(hashes.SHA256Hash{}, ^hash))
 }
 
-jetc_revalidate: fn(parent: JetcParent) FileCryptoError! {
+priv jetc_revalidate: fn(parent: JetcParent) FileCryptoError! {
     current: if parent.linux -> jetc_walk_directory(parent.path)? else -> jetc_fd(rt.jetc_open_directory(parent.path), .DestinationIO)?
     before: if parent.linux -> jetc_stat(parent.directory, .DestinationIO)? else -> parent.metadata
     after: jetc_stat(current, .DestinationIO)?
@@ -369,7 +369,7 @@ jetc_revalidate: fn(parent: JetcParent) FileCryptoError! {
 // Publishes through the caller's temporary, which stays its one owner: a
 // rebound `JetcTemp.move()` parameter became a second owner that closed the same
 // descriptor (and removed the same path) again at scope end.
-jetc_publish: fn(output: ^JetcTemp, parent: JetcParent, operation: String) FileCryptoError! {
+priv jetc_publish: fn(output: ^JetcTemp, parent: JetcParent, operation: String) FileCryptoError! {
     jetc_cancel_checkpoint()?
     if parent.linux {
         jetc_sync(output.file, "{operation}-output-fsync")?
@@ -401,7 +401,7 @@ jetc_publish: fn(output: ^JetcTemp, parent: JetcParent, operation: String) FileC
     Ok()
 }
 
-jetc_seal_stage: fn(
+priv jetc_seal_stage: fn(
     recipients: [jetc.Recipient],
     parent: JetcParent,
     stage: JetcTemp,
@@ -458,24 +458,24 @@ jetc_seal_stage: fn(
     Ok()
 }
 
-jetc_random: fn(length: Int) -[Rand]> [U8] FileCryptoError! {
+priv jetc_random: fn(length: Int) -[Rand]> [U8] FileCryptoError! {
     if random.bytes(length) == {
         .Ok(bytes) -> Ok(bytes)
         .Err(_) -> Err(.SealFailed)
     }
 }
 
-jetc_exists_errno: fn(errno: Int) -> Bool Never! {
+priv jetc_exists_errno: fn(errno: Int) -> Bool Never! {
     errno == 17 || (rt.path_windows() && (errno == 80 || errno == 183))
 }
 
-jetc_cancel_checkpoint: fn() FileCryptoError! {
+priv jetc_cancel_checkpoint: fn() FileCryptoError! {
     if tasks_rt.task_canceled() ?? false -> return Err(.SourceIO)
     Ok()
 }
 
 // Consumes the writer: its file key becomes the verifying reader's key.
-jetc_verify_output: fn(input: JetcFd, writer: ^^jetc.Writer, length: Int) FileCryptoError! {
+priv jetc_verify_output: fn(input: JetcFd, writer: ^^jetc.Writer, length: Int) FileCryptoError! {
     jetc_seek(input, .OpenFailed)?
     metadata: jetc_stat(input, .OpenFailed)?
     if metadata.len != writer.prefix.len() + (jetc.body_length(length) ?? return Err(.OpenFailed)) {

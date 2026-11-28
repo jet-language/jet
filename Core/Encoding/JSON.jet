@@ -40,7 +40,7 @@ use {
     json_syntax: __core_encoding_syntax_json
 }
 
-limit_error: fn(format: EncodingFormat, offset: Int, reason: String) -> EncodingError Never! {
+priv limit_error: fn(format: EncodingFormat, offset: Int, reason: String) -> EncodingError Never! {
     format: format,
     kind: EncodingErrorKind.Limit,
     byte_offset: offset,
@@ -51,7 +51,7 @@ limit_error: fn(format: EncodingFormat, offset: Int, reason: String) -> Encoding
     cause: None,
 }
 
-safe_limits: fn() -> EncodingLimits Never! {
+priv safe_limits: fn() -> EncodingLimits Never! {
     buffer_bytes: 65536,
     max_depth: 256,
     max_item_bytes: 16777216,
@@ -312,7 +312,7 @@ at: fn<T: Decode>(tree: Dyn, path: String) -> T [FieldError]! {
 /// at_path("tags", "[1]") == "tags[1]" && at_path("a", "b") == "a/b" // => true
 /// at_path("", "b") == "b" && at_path("a", "") == "a" // => true
 /// ```
-at_path: fn(path: String, inner: String) -> String Never! {
+priv at_path: fn(path: String, inner: String) -> String Never! {
     if inner == "" -> return path.copy()
     if path == "" -> return inner.copy()
     if inner.starts_with("[") -> return "{path}{inner}"
@@ -376,7 +376,7 @@ patch_with_limits: fn(doc: Dyn, ops: Dyn, limits: EncodingLimits) -> Dyn Encodin
 /// Convert a parsed tree to the canonical streaming event sequence.
 events: fn(value: Dyn) -> [DataEvent] Never! { append_events(value) }
 
-parse_json: fn(text: String, allow_duplicates: Bool, limits: EncodingLimits) -> Dyn EncodingError! {
+priv parse_json: fn(text: String, allow_duplicates: Bool, limits: EncodingLimits) -> Dyn EncodingError! {
     if text.bytes().len() > limits.max_item_bytes {
         return Err(limit_error(EncodingFormat.JSON, 0, "JSON input exceeds max_item_bytes ({limits.max_item_bytes})"))
     }
@@ -405,7 +405,7 @@ priv decode_typed_from: fn<Target: Decode>(text: String, first_line: Int) -> Tar
     Ok(value)
 }
 
-typed_parse_error: fn(error: EncodingError, first_line: Int) -> [FieldError] Never! {
+priv typed_parse_error: fn(error: EncodingError, first_line: Int) -> [FieldError] Never! {
     line: if error.line == .Val(at) -> at + first_line - 1 else -> 0
     [FieldError]{FieldError{path: "", reason: "invalid JSON (line {line}): {error.reason}"}}
 }
@@ -472,7 +472,7 @@ priv input_json_depth: fn(line: String) -> Int Never! {
     depth
 }
 
-append_events: fn(value: Dyn) -> [DataEvent] Never! {
+priv append_events: fn(value: Dyn) -> [DataEvent] Never! {
     ^out: [DataEvent]{}
     if value == {
         .Null -> { out.push(DataEvent.Null) }
@@ -515,14 +515,14 @@ append_events: fn(value: Dyn) -> [DataEvent] Never! {
     out
 }
 
-render_json: fn(value: Dyn, pretty: Bool) -> String EncodingError! {
+priv render_json: fn(value: Dyn, pretty: Bool) -> String EncodingError! {
     ^out: [U8]{}
     write_json(^out, value, pretty, 0) ?? return Err(err)
     text: stream.text_from_bytes(out) ?? return Err(value_error(EncodingErrorKind.State, "", "JSON renderer produced invalid UTF-8"))
     Ok(text)
 }
 
-value_error: fn(kind: EncodingErrorKind, path: String, reason: String) -> EncodingError Never! {
+priv value_error: fn(kind: EncodingErrorKind, path: String, reason: String) -> EncodingError Never! {
     format: EncodingFormat.JSON,
     kind: kind,
     byte_offset: 0,
@@ -533,7 +533,7 @@ value_error: fn(kind: EncodingErrorKind, path: String, reason: String) -> Encodi
     cause: None,
 }
 
-write_canonical: fn(out: ^[U8], value: Dyn, path: ^[String], depth: Int) -> Bool EncodingError! {
+priv write_canonical: fn(out: ^[U8], value: Dyn, path: ^[String], depth: Int) -> Bool EncodingError! {
     if depth > safe_limits().max_depth {
         return Err(value_error(EncodingErrorKind.Limit, pointer_text(path, path.len()), "max_depth {safe_limits().max_depth} exceeded"))
     }
@@ -611,7 +611,7 @@ write_canonical: fn(out: ^[U8], value: Dyn, path: ^[String], depth: Int) -> Bool
     true
 }
 
-write_json: fn(out: ^[U8], value: Dyn, pretty: Bool, indent: Int) EncodingError! {
+priv write_json: fn(out: ^[U8], value: Dyn, pretty: Bool, indent: Int) EncodingError! {
     if value == {
         .Null -> { write_ascii(^out, "null") }
         .Number(text) -> { write_ascii(^out, text) }
@@ -674,7 +674,7 @@ write_json: fn(out: ^[U8], value: Dyn, pretty: Bool, indent: Int) EncodingError!
     Ok()
 }
 
-write_json_float: fn(out: ^[U8], n: Float) EncodingError! {
+priv write_json_float: fn(out: ^[U8], n: Float) EncodingError! {
     if !math.is_finite(n) {
         return Err(value_error(EncodingErrorKind.Unsupported, "$", "JSON cannot encode a non-finite Float"))
     }
@@ -690,7 +690,7 @@ write_json_float: fn(out: ^[U8], n: Float) EncodingError! {
 /// write_stringify(out, Dyn.Array([Dyn]{Dyn.Bool(true), Dyn.Null, Dyn.Int(3)}), 0, 0)
 /// String.from_bytes_lossy(out) == "[true,null,3]" // => true
 /// ```
-write_stringify: fn(out: ^[U8], value: Dyn, step: Int, depth: Int) Never! {
+priv write_stringify: fn(out: ^[U8], value: Dyn, step: Int, depth: Int) Never! {
     if value == {
         .Null -> { write_ascii(^out, "null") }
         .Bool(v) -> { write_ascii(^out, if v -> "true" else -> "false") }
@@ -739,7 +739,7 @@ write_stringify: fn(out: ^[U8], value: Dyn, step: Int, depth: Int) Never! {
 /// write_stringify_number(out, math.NAN)
 /// String.from_bytes_lossy(out) == "1e+21null" // => true
 /// ```
-write_stringify_number: fn(out: ^[U8], n: Float) Never! {
+priv write_stringify_number: fn(out: ^[U8], n: Float) Never! {
     if math.is_finite(n) -> write_ascii(^out, stream.jcs_number(n)) else -> write_ascii(^out, "null")
 }
 
@@ -752,7 +752,7 @@ write_stringify_number: fn(out: ^[U8], n: Float) Never! {
 /// write_stringify_break(out, 0, 3)
 /// out.len() // => 5
 /// ```
-write_stringify_break: fn(out: ^[U8], step: Int, depth: Int) Never! {
+priv write_stringify_break: fn(out: ^[U8], step: Int, depth: Int) Never! {
     if step == 0 {
         return
     }
@@ -761,7 +761,7 @@ write_stringify_break: fn(out: ^[U8], step: Int, depth: Int) Never! {
 }
 
 // Bytes render as their byte values, `[1,255]`, the same text every tier writes.
-write_json_bytes: fn(out: ^[U8], bytes: [U8]) Never! {
+priv write_json_bytes: fn(out: ^[U8], bytes: [U8]) Never! {
     out.push(U8{91})
     loop i in 0..<bytes.len() {
         if i > 0 -> out.push(U8{44})
@@ -770,9 +770,9 @@ write_json_bytes: fn(out: ^[U8], bytes: [U8]) Never! {
     out.push(U8{93})
 }
 
-write_ascii: fn(out: ^[U8], text: String) Never! { out.extend(text.bytes()) }
+priv write_ascii: fn(out: ^[U8], text: String) Never! { out.extend(text.bytes()) }
 
-write_indent: fn(out: ^[U8], n: Int) Never! {
+priv write_indent: fn(out: ^[U8], n: Int) Never! {
     loop _ in 0..<n {
         out.push(U8{32})
         out.push(U8{32})
@@ -780,7 +780,7 @@ write_indent: fn(out: ^[U8], n: Int) Never! {
 }
 
 // A string with nothing to escape is appended whole; otherwise byte by byte.
-write_json_string: fn(out: ^[U8], text: String) Never! {
+priv write_json_string: fn(out: ^[U8], text: String) Never! {
     bytes: text.bytes()
     out.push(U8{34})
     if !bytes.any(fn(b) { b == (U8{34}) || b == (U8{92}) || b < (U8{32}) }) {
@@ -829,14 +829,14 @@ write_json_string: fn(out: ^[U8], text: String) Never! {
     out.push(U8{34})
 }
 
-nibble: fn(n: Int) -> U8 Never! {
+priv nibble: fn(n: Int) -> U8 Never! {
     if n < 10 -> return (U8{48 + n})
     (U8{87 + n})
 }
 
 // ---- RFC 6901 JSON Pointer ----
 
-pointer_escape: fn(segment: String) -> String Never! {
+priv pointer_escape: fn(segment: String) -> String Never! {
     ^out: [U8]{}
     loop b in segment.bytes() {
         if b == (U8{126}) {
@@ -855,14 +855,14 @@ pointer_escape: fn(segment: String) -> String Never! {
 }
 
 // Pointer text for the first `count` decoded steps.
-pointer_text: fn(segments: [String], count: Int) -> String Never! {
+priv pointer_text: fn(segments: [String], count: Int) -> String Never! {
     ^out: ""
     loop i in 0..<count -> out = "{out}/{pointer_escape(segments[i])}"
     out
 }
 
 // Decode pointer text into its unescaped steps. Patch paths reuse it.
-pointer_segments: fn(path: String) -> [String] EncodingError! {
+priv pointer_segments: fn(path: String) -> [String] EncodingError! {
     ^segments: [String]{}
     raw: path.bytes()
     if raw.len() == 0 -> return Ok(segments)
@@ -903,7 +903,7 @@ pointer_segments: fn(path: String) -> [String] EncodingError! {
 }
 
 // A canonical array index: `0` or a digit string without a leading zero.
-pointer_index: fn(segment: String) -> Int? {
+priv pointer_index: fn(segment: String) -> Int? {
     raw: segment.bytes()
     if raw.len() == 0 || raw.len() > 18 -> return None
     if raw.len() > 1 && raw[0] == (U8{48}) -> return None
@@ -917,7 +917,7 @@ pointer_index: fn(segment: String) -> Int? {
 }
 
 // Walk by borrowing each ancestor; only the final node is returned.
-pointer_select: fn(node: Dyn, segments: [String], depth: Int) -> Dyn EncodingError! {
+priv pointer_select: fn(node: Dyn, segments: [String], depth: Int) -> Dyn EncodingError! {
     if depth == segments.len() -> return Ok(node)
     segment: segments[depth]
     at: pointer_text(segments, depth + 1)
@@ -940,7 +940,7 @@ pointer_select: fn(node: Dyn, segments: [String], depth: Int) -> Dyn EncodingErr
     Err(value_error(EncodingErrorKind.Syntax, at, "cannot select `{segment}` inside a scalar value"))
 }
 
-pointer_is_proper_prefix: fn(prefix: [String], path: [String]) -> Bool Never! {
+priv pointer_is_proper_prefix: fn(prefix: [String], path: [String]) -> Bool Never! {
     if prefix.len() >= path.len() -> return false
     loop i in 0..<prefix.len() {
         if prefix[i] != path[i] -> return false
@@ -948,7 +948,7 @@ pointer_is_proper_prefix: fn(prefix: [String], path: [String]) -> Bool Never! {
     true
 }
 
-pointer_equal: fn(left: [String], right: [String]) -> Bool Never! {
+priv pointer_equal: fn(left: [String], right: [String]) -> Bool Never! {
     if left.len() != right.len() -> return false
     loop i in 0..<left.len() {
         if left[i] != right[i] -> return false
@@ -958,19 +958,19 @@ pointer_equal: fn(left: [String], right: [String]) -> Bool Never! {
 
 // ---- RFC 6902 JSON Patch ----
 
-PATCH_ADD: 0
+priv PATCH_ADD: 0
 
-PATCH_REMOVE: 1
+priv PATCH_REMOVE: 1
 
-PATCH_REPLACE: 2
+priv PATCH_REPLACE: 2
 
-PATCH_MOVE: 3
+priv PATCH_MOVE: 3
 
-PATCH_COPY: 4
+priv PATCH_COPY: 4
 
-PATCH_TEST: 5
+priv PATCH_TEST: 5
 
-PatchOp: struct {
+priv PatchOp: struct {
     kind: Int,
     name: String,
     path: [String],
@@ -979,19 +979,19 @@ PatchOp: struct {
 }
 
 // The first member named `name`, scanning the object's ordered pairs.
-object_member: fn(members: [{key: String, value: Dyn}], name: String) -> Dyn? {
+priv object_member: fn(members: [{key: String, value: Dyn}], name: String) -> Dyn? {
     loop pair in members {
         if pair.key == name -> return Val(pair.value)
     }
     None
 }
 
-patch_field: fn(members: [{key: String, value: Dyn}], index: Int, name: String) -> Dyn EncodingError! {
+priv patch_field: fn(members: [{key: String, value: Dyn}], index: Int, name: String) -> Dyn EncodingError! {
     value: object_member(members, name) ?? return Err(value_error(EncodingErrorKind.Syntax, "/{index}", "operation {index} needs a `{name}` member"))
     Ok(value)
 }
 
-patch_pointer_field: fn(members: [{key: String, value: Dyn}], index: Int, name: String, limits: EncodingLimits) -> [String] EncodingError! {
+priv patch_pointer_field: fn(members: [{key: String, value: Dyn}], index: Int, name: String, limits: EncodingLimits) -> [String] EncodingError! {
     raw: patch_field(members, index, name)?
     ^text: ""
     ^valid: false
@@ -1015,7 +1015,7 @@ patch_pointer_field: fn(members: [{key: String, value: Dyn}], index: Int, name: 
 }
 
 // Validate the whole operation array before any operation runs.
-patch_operations: fn(ops: Dyn, limits: EncodingLimits) -> [PatchOp] EncodingError! {
+priv patch_operations: fn(ops: Dyn, limits: EncodingLimits) -> [PatchOp] EncodingError! {
     ^items: [Dyn]{}
     ^is_array: false
     if ops == {
@@ -1083,7 +1083,7 @@ patch_operations: fn(ops: Dyn, limits: EncodingLimits) -> [PatchOp] EncodingErro
 
 // Return `node` rebuilt along `segments` with one add/remove/replace applied.
 // Siblings off the path are shared, not rewritten.
-patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value: Dyn) -> Dyn EncodingError! {
+priv patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value: Dyn) -> Dyn EncodingError! {
     if segments.len() == 0 {
         if kind == PATCH_REMOVE {
             return Err(value_error(EncodingErrorKind.Syntax, "", "cannot remove the document root"))
@@ -1159,7 +1159,7 @@ patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value: Dyn)
 
 // RFC 6902 `test` equality: numbers by value, arrays in order, objects by
 // member set regardless of order.
-json_equal: fn(left: Dyn, right: Dyn) -> Bool Never! {
+priv json_equal: fn(left: Dyn, right: Dyn) -> Bool Never! {
     if left == {
         .Null -> {
             if right == {
@@ -1239,7 +1239,7 @@ json_equal: fn(left: Dyn, right: Dyn) -> Bool Never! {
     false
 }
 
-tree_depth: fn(value: Dyn) -> Int Never! {
+priv tree_depth: fn(value: Dyn) -> Int Never! {
     ^deepest: 0
     if value == {
         .Array(items) -> {
@@ -1263,7 +1263,7 @@ tree_depth: fn(value: Dyn) -> Int Never! {
     0
 }
 
-patch_step: fn(doc: Dyn, op: PatchOp) -> Dyn EncodingError! {
+priv patch_step: fn(doc: Dyn, op: PatchOp) -> Dyn EncodingError! {
     if op.kind == PATCH_TEST {
         actual: pointer_select(doc, op.path, 0)?
         if !json_equal(actual, op.value) {
