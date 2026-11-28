@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7072,
-    "rev": 115622,
+    "rev": 115625,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -64623,7 +64623,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T20:04:52.447Z",
-      "updated": "2026-11-28T20:12:50.177Z",
+      "updated": "2026-11-28T21:47:54.957Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 12
     },
@@ -65099,7 +65099,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:08.583Z",
-      "updated": "2026-11-28T20:12:59.139Z",
+      "updated": "2026-11-28T21:47:56.431Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 10
     },
@@ -65280,7 +65280,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:10.503Z",
-      "updated": "2026-11-28T20:12:36.823Z",
+      "updated": "2026-11-28T21:47:53.822Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 5
     },
@@ -125487,109 +125487,119 @@
       "id": "D-FX-EMPTY1",
       "cardId": "c0mvk3ul",
       "group": "syntax",
-      "title": "An empty effect cap is written as the empty list #FX(), matching the empty arrow row -[]>",
-      "situation": "A function with no ordinary effects writes the empty arrow row `-[]>`, but blocks, types and modules have no arrow, so today they write a bare `#FX` to mean that nothing is allowed. A newcomer reads a bare `#FX` as 'effects happen here', the opposite of what it means. Today `#FX()` with empty parentheses is refused by the parser, whose fix deletes them. We recommend letting a marker whose only required argument is a list keep empty parentheses, so `#FX()` shows the empty list the way `-[]>` does.",
-      "gist": "Should a block, type or module with no ordinary effects write the empty list `#FX()`, matching `-[]>`, or keep the bare marker `#FX`?",
-      "lesson": "An effect list names what code may do. An empty list means it may do no ordinary effects. Functions show that as `-[]>`. Blocks, types and modules use the `#FX(...)` marker, so their empty list would be `#FX()`. Writing the parentheses keeps the list visible, so nobody mistakes a limited block for an effectful one.",
-      "explainer": "A ceiling is a written effect list that code must stay inside. Functions write it in the arrow, as in `-[IO]>`. Every other place writes the `#FX(...)` marker: above a module, struct, enum or trait, as an `#FX: (...)` line, or around a block as `#FX(...) { }`.\n\nA marker that takes no arguments is written without parentheses, such as `#Memo`. The `#FX` list is a case where the empty list is itself the meaning, so this ballot decides how to show it.",
-      "story": "Lin marks a pricing module with a bare `#FX` copied from an old example. A reviewer asks which effects the module uses, because `#FX` looks like a label for effects.\n\nUnder A, jet fix rewrites the line to `#FX()`. The reviewer sees an empty list, the same shape as the `-[]>` on the module's functions. When Lin later adds a `print` inside, the error says the module's list is empty and points at `#FX()`.",
-      "inWild": "Koka marks a function with no effects by the empty effect `total`: `fun sqr(x : int) : total int`.\nNim marks a procedure with an empty raises list: `proc f() {.raises: [].}`.\nRust has no effect lists; `const fn` is the nearest marker for code with restricted effects.",
-      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). `run: fn() { #FX() { print(1) } }` fails before effect checking with Jet.StackedRuleLines (E0999): `'#FX()' has empty parentheses`, fix `Write '#FX'` (probe fx2). `#Policy()` above `run` fails the same way (fx1). This is a grammar refusal, not an effect error.\n\nWhere it comes from. The parser calls parser_check_empty_marker_parens on every `#Name()` (Compiler/JetParser/Source/Parser/Items.jet:695-705). It refuses empty parentheses for any rule that accepts arguments, asking the registry (Compiler/JetFoundation/Source/Policy/MarkerSource.jet:488-491). The registry describes a last list field as the rule's variadic list (Compiler/JetFoundation/Source/Policy/AppliedRules.jet:21-27).\n\nLibrary markers today. The registry holds only prelude rules; markers declared in libraries are resolved later by sema (MarkerSource.jet:474-476). For a name the registry does not know, the parser skips the check (Items.jet:699-701), so `#LibMarker()` passes silently today, unlike a prelude marker.\n\nThe markers involved. Two prelude markers have a list as their only field: `Policy` with `settings: [PolicySetting]` and `FX` with `grant: [Effect]` (Compiler/Prelude/Markers.jet:30-31, 627-633). `Test` has a defaulted list, `faults: [Effect]{[]}`, and `Interrupt` also requires a `vector` (764-790).\n\nToday's meaning. sema_effect_cap_ceiling treats a cap with no entries as the empty ceiling, and a cap with only denials as no ceiling (Compiler/JetSema/Source/Sema/Effects/Checks.jet:3261-3272). The spec says a bare `#FX` is the empty ceiling (Docs/Spec/spec.md:3230, 3800-3801).\n\nThe audit finding. The effects and concurrency review (finding F1.2) shows the spelling cut removes bare `#FX` and points to `-[]>`. That covers only functions, so blocks, types and modules need a spelling. It requires `#FX()` to parse and keep its meaning everywhere.\n\nA in detail, the rule. `#Name()` is accepted and passes an empty list exactly when the marker has a variadic list and no required parameter. Every other `#Name()` gets E0999 and its fix.\n\nA in detail, where it is decided. The parser keeps a flag on each marker written with empty parentheses. For a prelude rule it decides at once, as today. For a library marker, sema decides when it resolves the declaration, with the same rule and fix. This closes today's silent pass for library markers.\n\nWho the rule touches. `#FX()` and `#Policy()` become legal; `#Test()` and `#Interrupt()` do not. `#Policy()` sets nothing, so it gets a no-effect warning with a fix that deletes it. A library marker whose only required field is a list behaves like `#Policy()`.\n\nA in detail, the cutover. Bare `#FX` becomes a teaching error whose fix writes `#FX()`, applied by jet fmt and jet fix. The cap reads an empty list exactly as it reads a bare cap now, so sema and generated code do not change. Formatting, hover, cap facts and snapshots move together.\n\nThe proof A owes. A refusal snapshot of `#FX() { print(1) }` and accepted pure forms: a block, an `#FX: ()` line, a struct, an enum, a trait and a module. Each runs on O0, O1 and O2, on the web target and in a compile-time block. A library marker case covers both outcomes.\n\nWhat empty means. Both options keep today's meaning, which is no ordinary effects. Deny-only cost effects such as allocation and panic stay outside the list (Compiler/JetSema/Source/Sema/Effects/PureRoot.jet:75-103). A denial such as `!Mem.Alloc` forbids them.\n\nB in detail. Bare `#FX` stays the empty list, which follows the rule that a marker with no arguments is written lone. It needs no grammar change. Its cost is the reading problem above: the one marker whose bare form means 'none' is the effect marker.\n\nWrong ways. Deleting the empty case leaves blocks, types and modules with no spelling. A separate `#Pure` marker gives one meaning two spellings beside `-[]>`. Allowing both `#FX` and `#FX()` keeps two forms.\n\nSources. Koka total effect: https://koka-lang.github.io/koka/doc/book.html#sec-effect-types. Nim raises lists: https://nim-lang.org/docs/manual.html#effect-system-exception-tracking.",
+      "title": "Choose the one spelling for an empty effect cap: #FX() or bare #FX",
+      "situation": "Today bare `#FX` means an empty ordinary-effect ceiling, while `#FX()` is rejected. Blocks and enclosing declarations cannot use a function's `-[]>` arrow. A makes their empty cap visible. B keeps the current shorthand. Both can use one declaration-driven marker rule; neither needs a special exception for FX.",
+      "gist": "Should an empty effect cap show an empty argument list, `#FX()`, or keep the shorter bare `#FX`?",
+      "lesson": "An empty ceiling allows no effects counted by that ceiling. It does not forbid every effect: today's deny-only effects remain separate. A writes the empty cap `#FX()`, resembling the empty arrow `-[]>`. B writes bare `#FX`. This is a choice about visible emptiness versus shorter source, not a repair to missing-argument checking.",
+      "explainer": "Functions write effect rows in their arrows. Other supported cap sites use the FX marker. A changes only its empty invocation, not its authority or effect rules. The proposed spelling collapse removes the separate in-body `#FX: (...)` form; A does not add an empty colon form.\n\nThe relevant marker field is a trailing, nondefaulted list. Jet lowers that field into a variadic tail. Zero arguments can therefore collect an empty tail without omitting a required fixed argument. An ordinary required list parameter is different.\n\nThis ballot does not change existing non-list marker binding, including accepted bare Transact. Check canonical spelling after existing argument and implicit-binding rules.",
+      "story": "Lin wants an empty cap on a pricing type. Today she writes bare `#FX`. Under A she writes `#FX()`; under B she keeps the shorter form. Both reject a later ordinary-effectful operation in a capped method.\n\nA project migration can update old source under A, but the resulting diff still needs review. Neither diagnostics nor a rewrite erase that cost.",
+      "inWild": "Koka documents `total`, also written `<>`, for absence of effects. Its total effect also excludes exceptions and divergence; Jet's empty ordinary ceiling is not that promise.\n\nNim documents `raises: []` for no tracked exceptions. This is not an empty general-effect row, and Defect exceptions are outside that tracker. These are documentation comparisons, not local execution results.",
+      "detail": "Current receipts. Own probes used jet a0.0.46-dev, sha256 1f35091349cc9a8dedb122513de2eb4d99aebacb9a160d835f1af459470b6f53, with the dev worktree as toolchain root and `jet run -O2`. Logs are in $TMPDIR/solrev/fx/. `fx1` and `fx2` reject empty Policy and FX parentheses with Jet.StackedRuleLines. `fx3` rejects printing inside bare FX with Jet.EffectWithoutAuthority. `fx9` runs the complete current surface program and prints 3.\n\nOther receipts. Bare Policy prints 1 (`fx4`); bare Target gets Jet.MarkerArgumentMismatch (`fx5`); bare Transact prints 1 (`fx5b`). A library trailing-list marker accepts both empty-parenthesis and bare forms (`fx7`, `fx7b`), and its nonempty form (`fx10`). These observations do not establish a universal required-argument rule. `fx8` rejects IO in the bare cap after a separate IO-cap block.\n\nThe actual list rule. Compiler/JetFoundation/Source/Policy/MarkerSource.jet:378-391 turns only a final list field without a default into a variadic tail. Other fields retain defaults and fixed-parameter status. Compiler/JetSema/Source/Sema/MarkerRules.jet:543-555 accepts an empty tail and checks missing fixed parameters. Thus bare FX is already defensible as a zero-element variadic invocation. B need not invent an omitted-required-list exception.\n\nCounterprobes. An ordinary function taking `items: [Int]` rejects an argumentless call (`required-list-function`). A library marker with required `items: [Int]` followed by a defaulted Bool also rejects `#Tag()` (`non-tail-empty`). A trailing defaulted list permits a bare marker (`default-list`). The distinction is variadic versus fixed, not merely list versus scalar.\n\nCurrent parser asymmetry. Compiler/JetParser/Source/Parser/Items.jet:718-723 asks the Prelude registry before rejecting empty parentheses. Compiler/JetFoundation/Source/Policy/MarkerSource.jet:474-490 says library declarations resolve later. A zero-field library marker accepts `#Tag()` (`zero-empty`), while `#Memo()` is rejected (`memo-empty`). Both options close unresolved-library aliases through one resolved-signature rule, not separate Prelude and library laws.\n\nA's proposed canonical rule. First bind arguments normally. For a valid invocation with zero written arguments, write `#Name()` exactly when the resolved signature has a variadic tail; otherwise write bare `#Name`. Nonempty invocations keep their ordinary parentheses. This changes spelling, not tail cardinality. A fixed argument followed by an empty variadic tail does not need an extra empty-list argument.\n\nA's boundary cases. FX, Policy and zero-argument library variadic markers use empty parentheses. Test's defaulted fields do not make it variadic; it stays bare. Interrupt still needs its vector, so empty parentheses cannot make that invocation valid. A defaulted list retains its declared default. A required nonfinal list still needs an actual argument. No new no-effect warning is proposed for empty Policy.\n\nImplementation shared by A and B. The parser preserves parenthesis presence and span, including when it creates a cap. Sema owns one canonical-form check over resolved marker signatures, for Prelude and libraries alike. Move the existing signature-dependent parser check there. Register the resulting diagnostic for its own meaning; do not borrow the stacked-rule diagnostic. Missing fixed arguments remain binding errors, not spelling errors.\n\nFiles and facts. Add source-form metadata to Compiler/JetFoundation/Source/AST/Statements.jet's Marker and Items.jet's cap representation. Update JetParser/Source/Parser/Items.jet and all copying and serialization sites. MarkerSource.jet and AppliedRules.jet already expose fixed defaults and variadic status. MarkerRules.jet supplies the shared check; Effects/Checks.jet applies it to caps before using the unchanged solved ceiling.\n\nFormatting and generation. JetParser/Source/Formatter/Items.jet:1670-1693 currently prints parentheses only when arguments exist. A must preserve valid empty parentheses. Without resolved facts, standalone formatting preserves the written form rather than guessing library signatures. Project migration uses resolved declarations. Generated marker text and serialized cap facts use the same canonical result. No runtime tag, check, allocation or changed effect lowering is needed by this design.\n\nCutover cost. A rewrites bare variadic-marker invocations, not every list field or every raw-text match. Both options remove noncanonical library aliases. Update Jet sources, generated output, examples and expected snapshots together. Do not rewrite strings, comments or intentional negative tests mechanically. A project migration helps, but textual churn and review remain OWNER CHOICE, not an eliminated loss. The old raw-match counts were not migration counts.\n\nCurrent ceiling meaning. Compiler/JetSema/Source/Sema/Effects/Checks.jet:3260-3275 distinguishes an empty ceiling from a denial-only cap. Authority.jet:33-42 classifies Panic, Mem, Time.Wait and Unsafe as deny-only. They are not forbidden just by empty FX; explicit denials still apply. `unsafe-empty-cap` reaches an Unsafe gate inside bare FX and prints 1 outside it. Empty FX is not a native-code sandbox or a no-allocation promise.\n\nRatified cohesion. Keep the same solved rows and callback obligations as nonempty caps. D-FNFIELD-ROW1 and D-DYN-CEILING1 retain their own-work rules. D-VIA-FATE1's deletion is not reversed. D-STATE-EFFECT1's grantless state effects remain row and ceiling facts, not automatically pure; those additions are ratified design, not claimed built here. This spelling choice does not change any of those decisions.\n\nI7 and I8. EffectsSurface.jet:16-26,87-93 registers arrows and FX; Spellings.jet:22-25 registers markers. Empty FX parentheses are a NEW accepted form under A, requiring this decision and registry updates. A deletes bare empty FX rather than keeping an alias. Policy follows the same variadic rule. B keeps bare zero-argument markers uniformly. Neither adds Pure, effect variables, a package mode or a second effect solver.\n\nB, strengthened. Every valid zero-written-argument marker invocation is bare, including an empty variadic pack. Reject empty-parenthesis aliases after declaration resolution. Nonempty FX caps remain unchanged. This is one ordinary variadic rule, not a missing-required-argument exception. B needs the shared library-alias cleanup but no empty-FX migration. It revises the F1.2 spelling plan while retaining one marker family.\n\nAcceptance proof owed by implementation. For A, test accepted pure and rejected IO-using empty caps at every retained site and applicable tier. Cover blocks, enclosing declarations, calls and callback paths. Cover fixed required arguments, optional prefixes, defaulted lists, required nonfinal lists, zero-field markers, qualified library names, generated code and formatter round trips. The removed colon form must not reappear. These are future acceptance requirements, not reported passing tests.\n\nTrade-space result. The fact belongs in the resolved marker signature; source-form metadata records how it was written. Resolution is module-local and compile-time, not whole-program or runtime inference. Libraries use the same rule as Prelude. A declared-empty-default hybrid would turn the tail into a fixed list under today's lowering and would need nonempty-call changes; it does not dominate B's existing variadic rule. Allow-both and a separate Pure marker fail the single-form goal.\n\nSource roots. File references above are relative to <dev-worktree>. The shared-unification audit's F1.1-F1.2 is at Docs/Audits/2026-11-27-effects-concurrency-shared-unification-review.md:47-75. Koka documentation: https://koka-lang.github.io/koka/doc/book.html#sec-effect-types. Nim documentation: https://nim-lang.org/docs/manual.html#effect-system-exception-tracking. Final live Tower read found this decision open with no exposed questions or comments.",
       "options": [
         {
           "key": "A",
-          "name": "The empty list #FX()",
-          "detail": "A block, type or module with no ordinary effects writes `#FX()`. A marker whose only required argument is a list keeps empty parentheses, so `#FX()` and `-[]>` both show an empty list. Bare `#FX` becomes a teaching error, and jet fmt and jet fix rewrite it.",
-          "technical": "The parser flags markers written with empty parentheses. It decides prelude rules at once, and sema decides library markers on resolution. One rule serves both: accept an empty list when the marker has a variadic list and no required parameter, else E0999. Bare `#FX` gets a teaching error with a formatting-safe fix, and `#Policy()` a no-effect warning. Cap facts are unchanged.",
-          "code": "#FX()\nPricing: struct { rate: Int, }\n\nrun: fn() {\n    #FX() { print(\"hi\") }    // error: this block's effect list is empty\n}"
+          "name": "Visible empty invocation: #FX()",
+          "detail": "NEW accepted empty form, replacing bare empty FX. Use empty parentheses for valid zero-argument marker invocations with a variadic tail; use bare markers otherwise. This makes the empty cap visible but adds a source-shape distinction and a migration.",
+          "technical": "Preserve the written delimiter span, bind normally, then classify the resolved signature in sema. Share this check across ordinary markers and FX caps. Defaulted lists remain fixed defaults. Required fixed arguments cannot disappear. Formatters preserve unresolved source forms; project migration uses resolved facts. Effect inference, authority and runtime lowering stay the same.",
+          "code": "// PROPOSED: #FX() is rejected today.\n#FX()\nPricing: struct { rate: Int, }\nrun: fn() {\n    #FX() { print(1) } // proposed effect error: IO exceeds the empty ceiling\n}"
         },
         {
           "key": "B",
-          "name": "Keep the bare marker #FX",
-          "detail": "A block, type or module with no ordinary effects keeps writing a bare `#FX`. It follows the rule that a marker with no arguments is written lone. Nonempty ceilings keep the list form.",
-          "technical": "No grammar change. The spelling cut counts bare `#FX` as the marker with an empty list, not as a separate spelling. Hover and the error text explain that a bare `#FX` allows no ordinary effects.",
-          "code": "#FX\nPricing: struct { rate: Int, }"
+          "name": "Uniform zero-argument shorthand: bare #FX",
+          "detail": "Keep bare FX for the empty cap. An empty variadic pack is valid under the same binding rule as other variadics. Every valid zero-written-argument marker is bare; resolved library markers follow that rule too. No required fixed argument is omitted.",
+          "technical": "Use the same delimiter-preserving parse and resolved-signature infrastructure as A, but canonicalize all valid zero-argument invocations to the bare form. Close today's library empty-parenthesis aliases. Keep current FX source and nonempty caps. This favors continuity and uniform zero-argument spelling over showing an empty pair of delimiters.",
+          "code": "#FX\nPricing: struct { rate: Int, }\nrun: fn() {\n    p: Pricing{rate: 3}\n    print(p.rate)\n}"
         }
       ],
       "comparisons": [
         {
           "lang": "Koka",
-          "note": "Koka names the empty effect `total`, written where an effect row goes. https://koka-lang.github.io/koka/doc/book.html#sec-effect-types",
-          "code": "fun sqr(x : int) : total int\n  x * x"
+          "note": "Exact documentation quotation, not executed here. total also excludes exceptions and divergence, unlike Jet's empty ordinary ceiling. Source: the Effect types section of https://koka-lang.github.io/koka/doc/book.html.",
+          "code": "fun square1( x : int ) : total int   { x*x }"
         },
         {
           "lang": "Nim",
-          "note": "Nim writes an empty list to say a procedure raises nothing. https://nim-lang.org/docs/manual.html#effect-system-exception-tracking",
-          "code": "proc sqr(x: int): int {.raises: [].} =\n  x * x"
+          "note": "Documentation notation, not a runnable program or local execution claim. Empty raises excludes tracked exceptions, not all effects; Defect is not tracked. https://nim-lang.org/docs/manual.html#effect-system-exception-tracking",
+          "code": "raises: []"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A shows 'nothing allowed' as an empty list in both places it appears, so the marker can't be misread as an effect label. The grammar rule comes from the marker registry, and a fix rewrites old code.",
+        "why": "Prefer visibly empty caps beside the visibly empty function arrow. This is a readability preference, not proof that users cannot misread A or that B breaks argument binding. B is coherent and cheaper to migrate.",
         "gains": [
-          "One look for 'no effects': an empty list.",
-          "Old bare markers are rewritten by jet fix."
+          "Empty caps have visible empty delimiters.",
+          "One resolved-signature rule covers Prelude and library markers."
         ],
         "losses": [
           {
-            "loss": "Two list markers keep empty parentheses that others drop.",
-            "mitigation": "The registry decides it, jet fmt applies it, and `#Policy()` warns as a no-op."
+            "loss": "Zero-argument variadic markers use parentheses while other zero-argument markers stay bare.",
+            "mitigation": "OWNER CHOICE: visible empty packs versus B's uniform bare zero-argument spelling. The distinction is real; calling a variadic tail a required fixed argument does not eliminate it."
+          },
+          {
+            "loss": "Existing source, generated text and examples change and need review.",
+            "mitigation": "OWNER CHOICE: A's visible emptiness versus B's continuity. A resolved project migration can perform mechanical edits, but it does not erase churn or review. No raw-text count is presented as the migration inventory."
+          },
+          {
+            "loss": "Prelude and library markers could disagree about the same empty invocation.",
+            "mitigation": "ELIMINATED: preserve source delimiters, then run one sema-owned classifier after signature resolution. Update AST/Statements.jet, AST/Items.jet, Parser/Items.jet, Sema/MarkerRules.jet, Sema/Effects/Checks.jet and Formatter/Items.jet. Canonical spelling does not alter typed binding or the solved ceiling."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B keeps the one marker whose bare form means 'nothing', which newcomers read as 'effects here'."
+            "reason": "B is sound and coherent. Prefer A only if visible empty caps are worth the extra source-shape distinction and migration; bare markers do not display the empty pack."
           }
         ],
-        "tradeoff": "Two parentheses buy a marker that reads like the empty arrow."
+        "tradeoff": "Visible empty caps versus shorter, more uniform zero-argument markers and less churn."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotReview. I checked marker signatures, parser/semantic boundaries, cap behavior and primary comparisons, and executed the current FX/Policy refusals. The rewrite repairs the inventory, caveats, examples and tier proof, explicitly designs library resolution, and makes A ready as proposed work."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. Repaired variadic-list claims, parser citations, colon resurrection, deny-only meaning, semantic ownership, migration dispositions, warning scope and samples; strengthened B and recorded shared signature-driven checking."
       },
       "checkInstructions": null,
       "surface": {
-        "gist": "Should a block, type or module with no ordinary effects write `#FX()`, matching `-[]>`, or keep bare `#FX`?",
-        "lesson": "An effect list names what code may do; an empty list means no ordinary effects. Functions show that as `-[]>`. Blocks, types and modules use `#FX(...)`, so their empty list would be `#FX()`.",
+        "gist": "Show an empty cap as #FX(), or keep bare #FX?",
+        "lesson": "A shows an empty invocation; B keeps the zero-argument shorthand. Neither changes which effects the ceiling counts.",
         "trio": {
           "current": {
-            "note": "Today the bare marker means 'nothing allowed', and `#FX()` is a parse error.",
-            "code": "#FX\nPricing: struct { rate: Int, }"
+            "note": "Current complete program, run as current-surface: prints 3. Bare FX is the empty ordinary ceiling; empty FX parentheses are rejected today.",
+            "code": "#FX\nPricing: struct { rate: Int, }\nrun: fn() {\n    p: Pricing{rate: 3}\n    print(p.rate)\n}"
           },
           "wild": {
             "lang": "Nim",
-            "note": "An empty list says 'raises nothing'.",
-            "code": "proc sqr(x: int): int {.raises: [].} = x * x"
+            "note": "Documentation notation only: no tracked exceptions, not no effects. Not executed here.",
+            "code": "raises: []"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Empty list",
-            "gist": "`#FX()` shows the empty list, like `-[]>`.",
+            "name": "Visible empty invocation",
+            "gist": "NEW accepted #FX(), replacing bare empty FX.",
             "gains": [
-              "Can't be read as 'effects here'."
+              "Visible empty delimiters."
             ],
             "losses": [
-              "Two markers keep empty parentheses."
+              "OWNER CHOICE: variadic zero-argument markers differ from other bare markers.",
+              "OWNER CHOICE: source migration and review."
             ],
             "proposed": {
-              "code": "#FX()\nPricing: struct { rate: Int, }"
+              "code": "// PROPOSED; rejected today.\n#FX()\nPricing: struct { rate: Int, }"
             }
           },
           {
             "key": "B",
-            "name": "Bare marker",
-            "gist": "Keep `#FX` for the empty list.",
+            "name": "Bare zero-argument marker",
+            "gist": "Keep bare FX under the ordinary empty-variadic-pack rule.",
             "gains": [
-              "No grammar change."
+              "Uniform bare zero-argument markers; no empty-FX migration."
             ],
             "losses": [
-              "Bare `#FX` reads as 'effects here'."
+              "OWNER CHOICE: the empty pack is not visibly delimited.",
+              "OWNER CHOICE: removing accepted library aliases still changes some source."
             ],
             "proposed": {
               "code": "#FX\nPricing: struct { rate: Int, }"
@@ -125597,23 +125607,23 @@
           }
         ],
         "recommendation": {
-          "why": "A shows 'nothing allowed' as an empty list everywhere, so the marker can't be misread.",
+          "why": "Prefer visible emptiness, without claiming B is inconsistent.",
           "gains": [
-            "One look for 'no effects'."
+            "Visible empty caps."
           ],
           "losses": [
             {
-              "loss": "Two list markers keep empty parentheses.",
-              "mitigation": "The registry decides it and jet fmt applies it."
+              "loss": "A adds a zero-argument shape distinction and migration.",
+              "mitigation": "OWNER CHOICE: visible emptiness versus uniform shorthand and continuity; rewrite tools do not erase those costs."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B's bare form reads as 'effects here'."
+              "reason": "B is coherent but leaves the empty pack implicit."
             }
           ],
-          "tradeoff": "Two parentheses buy a marker that reads like `-[]>`.",
+          "tradeoff": "Visibility versus shorthand and continuity.",
           "rec": "A"
         }
       },
@@ -125621,7 +125631,7 @@
         {
           "title": "Effects, concurrency and Shared unification pre-build review",
           "path": "Docs/Audits/2026-11-27-effects-concurrency-shared-unification-review.md",
-          "note": "Findings F1.1 and F1.2."
+          "note": "F1.1-F1.2 describe the proposed spelling collapse, including removal of the separate colon form. A supplies its missing empty marker form."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -126686,181 +126696,220 @@
       "id": "D-PYTHON-MODE1",
       "cardId": "c0im9zg7",
       "group": "ffi",
-      "title": "In-process Python reaches Unsafe like any package gate, so an Unsafe denial refuses it and the worker stays plain",
-      "situation": "",
-      "gist": "Once Python can run inside the Jet process, should those calls reach Unsafe so an Unsafe denial refuses them?",
-      "lesson": "Today each Python call runs in a separate Python process. A ratified opt-in will run Python inside the Jet process, where any imported native module or `ctypes` can touch Jet's memory. A lets that mode reach `Unsafe`, as any package's `#Unsafe` gate does. This amends the ratified promise that checked wrappers are safe; out-of-process calls stay plain.",
-      "explainer": "`#Unsafe(\"reason\") { }` marks code whose memory safety Jet cannot check. `Unsafe` is the fact that a function can reach such code; a policy can deny it, and it never needs granting. Out of process, Python runs in its own process: today one per call, later a supervised worker. Embedding loads the interpreter into the Jet process.",
-      "story": "Leo's web service calls a small Python scoring library. He accepts checked Python values, but loading native code into his server process must be a choice his policy can refuse. His request handlers already deny Unsafe.",
-      "inWild": "PostgreSQL offers PL/Python only as the untrusted language plpython3u, so only superusers create functions in it.\nRust's PyO3 wraps CPython's C API in safe functions; callers never see its unsafe code.\nDeno puts native libraries behind its own --allow-ffi permission and warns that they run outside its sandbox.",
-      "detail": "Today. The generated Python adapter starts a fresh `python3` process for every call and carries scalars only. Its C archive builds the command per function (Jetpack/PackageModel/Source/Foreign/Bridge/ScalarSidecar.jet:300-304) and runs it through `popen`/`pclose` (:268-275). Calls carry `-[FFI.Py]>`, and no CPython code runs inside the Jet process (Docs/Spec/spec.md:5906-5920).\n\nEnd to end. `jet inspect bind py` generates a binding today. A review run of Examples/Interop/Languages/Python/run.jet still fails, on the generated wrapper's syntax, a missing import edge and an unknown `ops` name. So only binding generation is claimed to work, not end-to-end calls.\n\nSettled, not built. D-FFI-PY1=A makes a supervised persistent worker the default and adds an opt-in in-process mode, spelled `py@embed` on the dependency or `#Embed` on the import. Neither is built. D-FFI-PY1=A and D-FFI-UNIFY1=A also promise that generated wrappers are safe by construction. D-FFI-FIRSTPARTY1=B and D-FFI-BINDER1=A make every language reader, Python's included, an ordinary package. The extraction audit's cutover item 23 plans embedding behind `#Unsafe` (Docs/Audits/2026-11-27-dsl-library-ffi-extraction-review.md:649-651).\n\nThe Unsafe rule today. `Unsafe` is the deny-only fact that a function reaches `#Unsafe` code (Docs/Spec/spec.md:3441-3451; Compiler/JetFoundation/Source/Policy/Authority.jet:36-43). A function outside Core that opens a gate records it, and its callers inherit it. Only Core's gates are sealed (Compiler/JetSema/Source/Sema/Effects/Checks.jet:3486-3492). `-[!Unsafe]>` and `authority: { deny: [Unsafe] }` refuse such paths, and naming Unsafe in a positive row grants nothing.\n\nReceipt. On jet a0.0.46-dev (sha256 68ae0126b192), probe pm1 has `gate` open `#Unsafe(\"in-process native code\") { … }`, and `safe_only: fn() -[!Unsafe]> Int Never!` calls it. `jet check` stops with Jet.ProhibitedEffectReached. It names the call chain `safe_only → gate` and the gate's line.\n\nWhy embedding has a gate. An embedded binding must hold borrowed and new object references and the interpreter's thread state. D-FFI-VOUCH1=A keeps such ownership-bearing foreign calls in an audited `#Unsafe` region, so the gate exists under today's rules. This ballot decides only whether callers see it. Embedding loads the interpreter and every module it imports, including `ctypes`, which reads and writes raw addresses from plain Python.\n\nThe same trust in C. A checked C header verifies ABI rows, not the library's memory safety. C code can also load more code, call arbitrary addresses and corrupt memory. So A does not claim Python is uniquely risky. It argues from the ownership gate embedding needs, and from a conservative policy: code that denies Unsafe should not silently host an interpreter.\n\nWorker separation. Out-of-process Python separates memory, so a crash or corruption stays in that process. It is not an OS sandbox: the Python code can still do whatever its user account can.\n\nObligations under every option. The binding must type borrowed and new references, hold the interpreter's thread state, and support free-threaded CPython builds, which have no GIL to rely on. No option, and no seal, relaxes these.\n\nA, proposed. The embedded binding's gate stays unsealed, as every non-Core gate is today. Each embedded library's calls reach `Unsafe`, so `-[!Unsafe]>` and `deny: [Unsafe]` refuse them. Calls stay plain: nobody writes `#Unsafe` at a call. Out-of-process bindings, today's adapter and the planned worker, open no gate because their scalar rows are checked. Their calls stay as today.\n\nA's amendment. A amends D-FFI-PY1=A and D-FFI-UNIFY1=A. Their promise that checked wrappers are safe no longer covers embedded bindings: code that denies Unsafe loses embedding. The amendment is limited to embedded Python bindings and travels with ratification.\n\nA, the refusal and its fix, proposed. When the gate sits in an embedded Python binding, the refusal names that dependency and offers the worker. Removing the embed flag moves the library to the worker with no call-site change, as D-FFI-PY1 promises. `jet audit` lists each embedded library once, as a gate with its reason. A project can deny Unsafe per function, for example on its request path, and embed in a batch job.\n\nA's cost. Code that denies Unsafe cannot use a sound embedded binding, and Unsafe cannot be allowed for one library alone. One request function cannot use embedded numpy while still denying every other Unsafe path. A offers only the worker, which copies values per call, or dropping that function's denial.\n\nThe seal, for B and C, proposed. Only the root application may seal, through a seal record in its `authority.trust`. That record names the reader package by its locked hash, as `jet trust` grants already record hashes (Docs/Spec/spec.md:4785-4793). A seal covers only the ownership gates in bindings that reader generates, never its other `#Unsafe` gates. A package cannot seal itself, a dependency's record lends nothing, and a new version needs a new record.\n\nB, proposed. The root seals the Python reader, so its embedded bindings never reach Unsafe, as Core's gates never do. Under B, code that denies Unsafe still hosts the interpreter and every module it imports, with no other refusal. PyO3 works this way in Rust: its safe API hides the C calls.\n\nC, proposed. B's seal, and the compiler records a Python embedding effect on every call into a dependency whose manifest entry selects embedding. The record comes from the manifest the compiler reads, not from the reader. It uses the ratified effect mechanism: under D-FFI-EFFECT-NAME1=B and D-EFFECT-PARAM1=A it would be spelled `py.FFI.Embed(\"numpy\")`. A policy then denies or grants embedding per library.\n\nC's winning case. A request function can allow `py.FFI.Embed(\"numpy\")` and still deny every other Unsafe path, keeping zero-copy speed. A cannot express that. C's cost is a new seal rule, letting the root vouch for a third-party reader's generated gates, plus a new effect identity. A is recommended because it needs no third-party sealing, not because it matches C's control.\n\nSources. PostgreSQL PL/Python: https://www.postgresql.org/docs/current/plpython.html. PyO3: https://pyo3.rs/v0.30.1/. Deno permissions: https://docs.deno.com/runtime/fundamentals/security/. Python ctypes: https://docs.python.org/3/library/ctypes.html.",
+      "title": "Embedded Python reaches Unsafe; an expert row may bound the origins of that Unsafe code",
+      "situation": "The draft recommended a scoped Unsafe bound as though module identity already provided complete per-library tracking. It does not: the checker finds one diagnostic path, common host gates have their own origins, and admitted native code can load more code outside Jet's graph. D now specifies complete origin propagation and its new contract, while presenting reviewed sealing and mode-specific effects fairly.",
+      "gist": "Should embedded Python reach Unsafe, with an optional bound on which recorded gate origins a function may reach?",
+      "lesson": "Python inside Jet's process can load native code that touches Jet's memory. D keeps that choice visible as Unsafe and lets an expert row name acceptable gate origins. This limits what Jet's checker admits; it does not sandbox Python or the native code it loads.",
+      "explainer": "Unsafe records reachability of a non-Core #Unsafe gate or opaque call. It is not a requested permission. A and D preserve that fact for embedding. D adds a proposed positive bound on recorded origins, not an exception to !Unsafe. B and C instead let the root seal designated audited ownership gates; sealing is a trust decision, not proof that Python is confined.",
+      "story": "Leo wants embedded numpy on one request path, but no unrelated Jet path into unchecked native code. D can bound the recorded gate origins on that path. He must still trust numpy's execution and any admitted interpreter host. A package-wide Unsafe denial continues to refuse all embedding.",
+      "inWild": "Deno documents --allow-ffi=./libfoo.so for library-path admission, but says loaded native code is outside its sandbox. PostgreSQL permits only superusers to create untrusted PL/Python functions. PyO3 documents a safe Rust embedding API over CPython; that does not prove arbitrary native Python modules safe.",
+      "detail": "Compiler: $JET_SCRATCH_ROOT$TMPDIR/orch/land-batch2/D/jet, a0.0.46-dev, SHA256 1f35091349cc9a8dedb122513de2eb4d99aebacb9a160d835f1af459470b6f53. Read-only source root: <dev-worktree>, assigned dev 926b5bf3451. Relative source references use that root. Full evidence and loss ledger accompany this JSON in D-PYTHON-MODE1.md.\n\nO2 receipts: $TMPDIR/solrev/python/. pm1 refuses !Unsafe reaching gate. h1 refuses another Bucket value; h3 refuses bare Bucket under valued denial. These test legacy struct effects, not the provider cutover. h2 prints raw/raw/2 under IO-only and IO+Unsafe ceilings. h4 rejects record-form Unsafe; h5 independently rejects the actual proposed Unsafe(\"py.numpy\") as UnknownType.\n\ninspect bind py on r2/ops.py generates two functions, but running its adapter fails with InvalidStatement and an unresolved import edge. Generated ops.jet:9,17 still emits Int !String. Unbound and repository-example runs also fail. Generation is not working Python integration.\n\nJetpack/PackageModel/Source/Foreign/Bridge/ScalarSidecar.jet:268-274 uses popen/pclose; :279-307 builds one runtime/worker command per call. Generated ops_worker.py:36-55 handles one call and exits. Its descriptor does not make this a persistent supervisor. Current wrappers say FFI.Py (Docs/Spec/spec.md:5906-5920), not the newer ratified provider spelling.\n\nD-FFI-PY1=A selects worker default, opt-in embedding and safe wrappers. D-FFI-UNIFY1=A promises checked safe surfaces. D-FFI-FIRSTPARTY1=B and BINDER1=A keep readers ordinary packages. VOUCH1=A concerns unchecked declarations, not universal caller-visible ownership gates. Audited CPython implementation and gate propagation are separate questions. A/D amend the embedded safe-wrapper promise; B/C add reviewed encapsulation. Checked foreign ABI rows do not prove native code memory-safe, in Python or C.\n\nCompiler/JetFoundation/Source/Policy/Authority.jet:33-42 makes Unsafe deny-only. Compiler/JetSema/Source/Sema/Effects/Checks.jet:3486-3492 seals Core and recognizes non-Core gates/maximal calls; :3498-3509 finds the FIRST path, not all origins. Docs/Spec/spec.md:3212-3223,3441-3451 gives precedence and propagation.\n\nD-MEMRAW-EFFECT1=A says Unsafe is never granted or listed, only forbidden. D changes positive listing, not just wording. Scoped positive entries narrow, never grant. Bare positive Unsafe and rows without a selector stay unbounded. This selective deny-only bound is NEW semantics requiring an explicit amendment.\n\nA propagates embedded gates; !Unsafe refuses them. Worker transport does not execute Python in Jet's address space, but is not an OS sandbox. Ordinary effects and real transport gates remain visible. Safe transport needs audited implementation, not automatic exemption. A worker suggestion changes isolation/performance; it does not eliminate an embedding loss.\n\nB adds root-only sealing of specified ownership gates. Validate generated identities, review actual host/binding/audited inputs, and pin that complete identity in existing audit/lock records. Changed inputs require approval. Readers cannot self-seal; dependencies cannot delegate root trust. Sealed gates must preserve other unsealed reachable gates. This is NEW trust semantics, not a reader-hash proof. Ordinary FFI policy still applies; B lacks separate host-mode control, not all foreign-call control.\n\nC adds proposed python.EmbedFFI(\"numpy\"), a subeffect of python.FFI. Resolve the embedding need from host/dependency facts, not optional reader annotation. D-FFI-EFFECT-NAME1=B and D-EFFECT-PARAM1=A supply grants, denials and constraints. The NEW identity separates embedded and worker calls to one library beneath !Unsafe, because designated ownership gates are sealed. It does not confine native execution.\n\nD records each gate's canonical resolved package-instance/module origin through calls, callbacks, generics, storage and dynamic dispatch. Resolve selectors through graph/lock identities; aliases and reader text cannot forge them. A NEW declared module-subtree schema uses normalized components, never textual starts-with. py.numpy_extra is not below py.numpy. Use D-EFFECT-PARAM1's single exact/path/product solver, not custom prefix logic.\n\nUnknown origins are top (bare Unsafe), outside finite bounds. Parent !Unsafe rejects all origins; scoped denials reject intersections. Inner rows cannot override outer restrictions. Core sealing is unchanged. Implement the UNION of all reached origins, not today's first allowed path. Extend semantic effect/callback/dynamic summaries, serialized provenance, effect-scope and bound checking. Existing module_identity fields do not remove that new tracking or other effect obligations.\n\nHost gates retain their actual origins. A py.numpy-only bound refuses a path also reaching py.host; admitting that host broadens trust. Context-specialized or parameterized host summaries could improve precision, but require provenance proofs. Do not relabel host gates or claim module origins always equal per-library precision.\n\nNative imports and raw operations are not individual Jet gates. Executed ctypes_raw.py reads 7, writes 9 through an address, then observes 9 in the original object. D does not mean only numpy native code executes. Finer entry-point facts, restricted runtimes and process/OS isolation are alternatives. Coarse native admission is OWNER CHOICE, not universally IMPOSSIBLE.\n\nOnly preserved denial precedence gives an impossibility: an outer !Unsafe and a reached unsealed gate cannot both be satisfied. Safe encapsulation is not intrinsically impossible. D adds provenance semantics, lock/source coupling and solver work. It does not dominate simpler A or equal C beneath fixed !Unsafe. Root gate admission and per-function reachability answer different questions. The old UNSAFE-DEPS1 record is archived/retired, not current syntax.\n\nWorker batching or ownership-safe shared transport may reduce copying; not every broker value must copy every call. Nor is every embedded value zero-copy. Buffer lifetime, shape, reference/thread-state and free-threaded CPython obligations remain. No unverified web embedding claim is made.\n\nI7/I8: current rows/#Unsafe cite Syntax/EffectsSurface.jet:16-26 and CoreSurface.jet:512-516. Unsafe(\"...\") is NEW and h5 rejects it. py@embed/#Embed are ratified proposal surface pending registry/implementation cutover. python.FFI is ratified replacement naming, not today's FFI.Py. C's python.EmbedFFI and B/C's seal are NEW. Use one constraint engine; no Python-only denial exception.\n\nPrimary PostgreSQL, PyO3 0.30.1 and Deno documentation was checked. Uncompiled Rust/SQL snippets are removed. Deno documents per-library-path --allow-ffi and warns loaded code is unsandboxed. Deno is absent locally: its command is documentation, not executed evidence. URLs are in comparisons.",
       "options": [
         {
           "key": "A",
-          "name": "Embedding reaches Unsafe",
-          "detail": "The embedded binding's ownership gate stays unsealed, like every non-Core gate, so its calls reach `Unsafe`. Amends the ratified safe-wrapper promise for embedded bindings only. Worker calls stay plain.",
-          "technical": "No seal for embedded Python bindings; callers inherit the Unsafe fact. Worker bindings open no gate. The refusal's fix names the embed flag and offers the worker.",
-          "code": "// proposed; the embed flag is ratified, not built\nscore: fn(a: Int, b: Int) -[!Unsafe]> Int Never! {\n    ops.add(a, b) ?? 0   // refused while ops is embedded\n}"
+          "name": "Embedding reaches bare Unsafe",
+          "detail": "Keep embedded gates visible to callers, so !Unsafe refuses them. No per-origin bound.",
+          "technical": "Amend the embedded safe-wrapper promise explicitly. Preserve ordinary foreign effects and real worker/host implementation gates; transport safety is not an automatic seal. Smallest checking change, least per-function precision.",
+          "code": "// PROPOSED; python.FFI is ratified replacement surface\nscore: fn(a: Int, b: Int) -[python.FFI(\"ops\"), !Unsafe]> Int Never! {\n    ops.add(a, b) !! 0 // refused when an unsealed embedded gate is reached\n}"
         },
         {
           "key": "B",
-          "name": "The root seals the reader",
-          "detail": "The root application seals the Python reader by its locked hash, so embedded calls never reach `Unsafe`, as Core's gates never do.",
-          "technical": "Add a root-only seal record in `authority.trust` covering only the reader's generated ownership gates; a package cannot seal itself. Embedded bindings carry only the Python foreign effect.",
-          "code": "// proposed\nscore: fn(a: Int, b: Int) -[!Unsafe]> Int Never! {\n    ops.add(a, b) ?? 0   // allowed, though ops runs in-process\n}"
+          "name": "Root seals audited ownership gates",
+          "detail": "The root approves designated generated/host ownership gates by reviewed identity. Those gates do not propagate Unsafe; ordinary foreign policy still applies.",
+          "technical": "NEW trust rule, not a claim that a reader hash proves memory safety. Reuse audit/lock provenance, pin all audited inputs, refuse reader self-sealing, and preserve other unsealed reachable gates. Existing language/library FFI control cannot separately distinguish worker and embedded calls.",
+          "code": "// PROPOSED; allowed only if all reached ownership gates are sealed\nscore: fn(a: Int, b: Int) -[python.FFI(\"ops\"), !Unsafe]> Int Never! {\n    ops.add(a, b) !! 0\n}"
         },
         {
           "key": "C",
-          "name": "Seal it and record an embed effect",
-          "detail": "B's seal, plus a library-keyed embedding effect the compiler records from the manifest. One function can allow embedded numpy while denying every other Unsafe path.",
-          "technical": "Add B's seal and an effect identity under the ratified effect mechanism, such as `py.FFI.Embed(\"numpy\")`, recorded for every call into a dependency whose manifest selects embedding.",
-          "code": "// proposed spelling\nscore: fn(a: Int, b: Int) -[py.FFI.Embed(\"numpy\"), !Unsafe]> Int Never! {\n    np.add(a, b) ?? 0   // allowed; other Unsafe paths refused\n}"
+          "name": "Seal, plus an embedding subeffect",
+          "detail": "B's reviewed seal, plus a library-keyed embedding effect. Separate worker from embedded use without exposing the sealed ownership gates as Unsafe.",
+          "technical": "NEW python.EmbedFFI provider subeffect of python.FFI, using the ratified call-form constraints. Record host mode from resolved dependency facts; no reader opt-out. Preserve root/language/library denial and grant laws.",
+          "code": "// PROPOSED NEW effect identity\nscore: fn(a: Int, b: Int) -[python.EmbedFFI(\"numpy\"), !Unsafe]> Int Never! {\n    np.add(a, b) !! 0\n}"
+        },
+        {
+          "key": "D",
+          "name": "A, plus a bound on gate origins",
+          "detail": "Keep Unsafe visible and optionally bound its recorded origins. This is provenance control, not a native-code sandbox.",
+          "technical": "NEW scoped positive Unsafe bound. Collect all canonical resolved gate origins, preserve unknown top, use normalized component constraints and existing denial intersection, and keep host gates at their actual origin. Do not infer a complete origin set from today's first diagnostic path. Explicitly amend D-MEMRAW-EFFECT1's deny-only positive-listing contract.",
+          "code": "// PROPOSED NEW origin bound; assumes all reached gates lie below py.numpy\nscore: fn(a: Int, b: Int) -[python.FFI(\"numpy\"), Unsafe(\"py.numpy\")]> Int Never! {\n    np.add(a, b) !! 0\n}\n// If py.host has a reached gate, that origin must be admitted too."
         }
       ],
       "comparisons": [
         {
-          "lang": "PostgreSQL",
-          "note": "PL/Python exists only as the untrusted language plpython3u, because nothing restricts what its code can do. https://www.postgresql.org/docs/current/plpython.html",
-          "code": "CREATE FUNCTION f() RETURNS int AS $$ return 1 $$ LANGUAGE plpython3u;  -- superuser only"
-        },
-        {
-          "lang": "Rust",
-          "note": "PyO3 wraps the CPython C API in safe functions, so callers never see its unsafe code. https://pyo3.rs/v0.30.1/",
-          "code": "fn load() -> PyResult<()> {\n    Python::attach(|py| { py.import(\"sys\")?; Ok(()) })\n}"
-        },
-        {
           "lang": "Deno",
-          "note": "Loading native libraries needs its own --allow-ffi permission; Deno warns they run outside its sandbox. https://docs.deno.com/runtime/fundamentals/security/",
-          "code": "deno run --allow-ffi main.ts"
+          "note": "The permissions reference explicitly supports file/directory-scoped --allow-ffi. Loaded native code is outside the sandbox. Documentation checked; command not executed here. https://docs.deno.com/runtime/reference/permissions/#ffi-foreign-function-interface",
+          "code": "deno run --allow-ffi=./libfoo.so main.ts"
+        },
+        {
+          "lang": "PostgreSQL",
+          "note": "Documentation restricts creation of untrusted plpython3u functions to superusers. This is policy precedent, not a Jet safety proof. https://www.postgresql.org/docs/current/plpython.html",
+          "code": ""
+        },
+        {
+          "lang": "Rust / PyO3",
+          "note": "The 0.30.1 guide documents safe embedding through Python::attach with auto-initialize. The uncompiled Rust example is stripped; no local PyO3 execution is claimed. https://pyo3.rs/v0.30.1/",
+          "code": ""
         }
       ],
-      "rec": "A",
+      "rec": "D",
       "recommendation": {
-        "why": "A applies today's rule: a gate outside Core reaches its callers. In-process Python can touch Jet's memory, so code that denies Unsafe should refuse it. The worker keeps the same calls.",
+        "why": "D preserves a meaningful Unsafe denial and adds expert control over recorded gate origins without sealing them. Prefer it for that precision, not as a sandbox or a cost-free superset of A.",
         "gains": [
-          "One rule for every package gate; nothing new to trust.",
-          "Worker calls and every call site are unchanged."
+          "Unsafe denials still refuse embedding.",
+          "A function can bound recorded origins without a third-party seal."
         ],
         "losses": [
           {
-            "loss": "Amends the safe-wrapper promise; Unsafe-denying code loses embedding.",
-            "mitigation": "Only embedded bindings change. The refusal names the embed flag, and the worker keeps every call unchanged."
+            "loss": "A package or run Unsafe denial still refuses all unsealed embedding.",
+            "mitigation": "IMPOSSIBLE while preserving the ratified denial-precedence law: an outer !Unsafe plus a reached unsealed gate cannot both be satisfied. B/C change which gates are sealed; they do not override a denial on a still-present fact."
           },
           {
-            "loss": "Unsafe cannot be allowed for one library alone.",
-            "mitigation": "Functions needing embedded numpy drop the denial or use the worker; every other function keeps it."
+            "loss": "An admitted interpreter/native module is not confined to its named origin.",
+            "mitigation": "OWNER CHOICE: arbitrary native ecosystem access versus a restricted runtime or process/OS isolation. The ctypes probe demonstrates raw address access, not that every finer-grained design is impossible."
+          },
+          {
+            "loss": "Shared host origins may need broader admission than one library's wrapper.",
+            "mitigation": "OWNER CHOICE: actual code provenance versus call-context/entry-point specialization and its proof/annotation cost. A module-only origin rule cannot claim perfect per-library precision."
+          },
+          {
+            "loss": "New origin bounds, full propagation and contract amendments add complexity.",
+            "mitigation": "OWNER CHOICE: per-function precision versus simpler A or C's explicit host-mode identity and trust rule. D changes deny-only positive listing and the embedded safe-wrapper promise; it is not merely existing syntax or a free metadata field."
           }
         ],
         "whyNot": [
           {
+            "key": "A",
+            "reason": "Simpler and coherent, but cannot bound this function's Unsafe to selected origins."
+          },
+          {
             "key": "B",
-            "reason": "B needs a new root-granted seal, and then nothing refuses in-process native code in Unsafe-denying code."
+            "reason": "Preserves encapsulated safe calls through reviewed trust, but does not separately control worker versus embedded use of one library."
           },
           {
             "key": "C",
-            "reason": "C gives finer control, but needs a new seal rule letting the root vouch for a third-party reader, plus a new effect identity."
+            "reason": "Strong mode-specific control, including beneath !Unsafe, but requires a seal and another effect identity."
           }
         ],
-        "tradeoff": "Embedding becomes refusable, at the cost of the safe-wrapper promise for embedded bindings."
+        "tradeoff": "Recorded-origin precision with unsealed gates, versus simpler denial or reviewed encapsulation and mode-specific effects."
       },
       "hybrid": null,
-      "ballotMode": "short",
+      "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
-      "reviewPasses": null,
-      "checkInstructions": null,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. Repaired provenance and denial overclaims, missing all-origin propagation, false impossibility and dominance proofs, ratified-contract and failure-rail conflicts, unsafe encapsulation framing, and unverified foreign snippets."
+      },
+      "checkInstructions": "Acceptance, not current results: prove worker and embedded binding generation end to end, the failure rail, ownership/reference/thread-state handling including free-threaded CPython, effects, and all applicable tiers.\n\nFor D collect every reached origin, not only the first diagnostic path. Test numpy plus an unlisted C gate in both traversal orders, opaque calls, aliases, shared host origins and module-boundary lookalikes. Use resolved graph/lock identities, not reader text.\n\nTest rung narrowing, parent denials, scoped-denial intersection, unchanged bare positive rows, Core sealing, callbacks/generics/dynamic calls, and all other effects. Do not claim native confinement or universal zero-copy.",
       "surface": {
-        "gist": "Once Python can run inside the Jet process, should those calls reach Unsafe so an Unsafe denial refuses them?",
-        "lesson": "Today each Python call runs in a separate process. A ratified opt-in will run Python inside the Jet process, where any imported native module can touch Jet's memory. A lets that mode reach `Unsafe`, as any package's gate does, amending the promise that checked wrappers are safe. Out-of-process calls stay plain.",
+        "gist": "Should embedding reach Unsafe, with an optional bound on its recorded gate origins?",
+        "lesson": "D lets a function bound which Jet gate origins it reaches. It neither overrides an Unsafe denial nor confines the Python/native code already admitted.",
         "trio": {
           "current": {
-            "note": "Today a package's `#Unsafe` gate reaches its callers, and a denial names the gate.",
-            "code": "gate: fn() -> Int Never! {\n    #Unsafe(\"in-process native code\") { print(\"raw\") }\n    1\n}\nsafe_only: fn() -[!Unsafe]> Int Never! { gate() }  // refused"
+            "note": "Complete O2 program prints raw, raw, 2: positive rows do not currently bound Unsafe. A separate !Unsafe probe is refused.",
+            "code": "gate: fn() -> Int Never! {\n    #Unsafe(\"in-process native code\") { print(\"raw\") }\n    1\n}\nbounded: fn() -[IO]> Int Never! { gate() }\nnamed: fn() -[IO, Unsafe]> Int Never! { gate() }\nrun: fn() { print(bounded() + named()) }"
           },
           "wild": {
-            "lang": "PostgreSQL",
-            "note": "In-process Python exists only as an untrusted language.",
-            "code": "CREATE FUNCTION f() RETURNS int AS $$ return 1 $$ LANGUAGE plpython3u;"
+            "lang": "Deno",
+            "note": "Documented per-library-path admission, not locally executed. The loaded code remains unsandboxed.",
+            "code": "deno run --allow-ffi=./libfoo.so main.ts"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Embedding reaches Unsafe",
-            "gist": "The embedded binding's gate stays unsealed, like every gate outside Core.",
+            "name": "Bare Unsafe",
+            "gist": "Embedded gates propagate; !Unsafe refuses them.",
             "gains": [
-              "An Unsafe denial refuses in-process Python."
+              "Smallest checking change."
             ],
             "losses": [
-              "Amends the safe-wrapper promise for embedding."
+              "OWNER CHOICE: no per-origin precision; amend embedded safe-wrapper promise."
             ],
             "proposed": {
-              "code": "// embed flag ratified, not built\nscore: fn(a: Int, b: Int) -[!Unsafe]> Int Never! {\n    ops.add(a, b) ?? 0   // refused while embedded\n}"
+              "code": "// PROPOSED: !Unsafe refuses an unsealed embedded gate\nops.add(a, b) !! 0"
             }
           },
           {
             "key": "B",
-            "name": "The root seals the reader",
-            "gist": "Only the root application may seal a reader, by its locked hash.",
+            "name": "Reviewed seal",
+            "gist": "Root seals designated ownership gates; foreign policy still applies.",
             "gains": [
-              "Embedded calls pass any Unsafe denial."
+              "Encapsulated calls can pass !Unsafe."
             ],
             "losses": [
-              "Nothing refuses in-process native code then."
+              "OWNER CHOICE: new trust rule; no separate host-mode control."
             ],
             "proposed": {
-              "code": "ops.add(a, b) ?? 0   // allowed under -[!Unsafe]>"
+              "code": "// PROPOSED: reviewed sealed ownership gates do not propagate Unsafe\nops.add(a, b) !! 0"
             }
           },
           {
             "key": "C",
-            "name": "Seal it and record an embed effect",
-            "gist": "The compiler records a per-library embedding effect from the manifest.",
+            "name": "Seal plus embed effect",
+            "gist": "Separate embedded and worker calls using a new subeffect.",
             "gains": [
-              "Deny or grant embedding per library."
+              "Mode-specific control beneath !Unsafe."
             ],
             "losses": [
-              "A new seal rule and effect identity."
+              "OWNER CHOICE: seal plus new effect identity."
             ],
             "proposed": {
-              "code": "score: fn(a: Int, b: Int) -[py.FFI.Embed(\"numpy\"), !Unsafe]> Int Never! {\n    np.add(a, b) ?? 0\n}"
+              "code": "// PROPOSED NEW effect\nscore: fn() -[python.EmbedFFI(\"numpy\"), !Unsafe]> Int Never! { np.add(1, 2) !! 0 }"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Bound recorded origins",
+            "gist": "Unsealed gates, with an expert origin bound.",
+            "gains": [
+              "Select recorded origins without a seal."
+            ],
+            "losses": [
+              "OWNER CHOICE: new bounds, host-origin breadth and amendments; no confinement."
+            ],
+            "proposed": {
+              "code": "// PROPOSED NEW origin constraint; host origins may also be needed\nscore: fn() -[python.FFI(\"numpy\"), Unsafe(\"py.numpy\")]> Int Never! { np.add(1, 2) !! 0 }"
             }
           }
         ],
         "recommendation": {
-          "why": "A applies today's rule: a gate outside Core reaches its callers. In-process Python can touch Jet's memory, so denying Unsafe should refuse it.",
+          "rec": "D",
+          "why": "Adds recorded-origin control while keeping Unsafe denials meaningful, without pretending native code is sandboxed.",
           "gains": [
-            "One rule for every gate; call sites unchanged."
+            "An expert origin bound, without sealing gates."
           ],
           "losses": [
             {
-              "loss": "Unsafe-denying code loses embedding.",
-              "mitigation": "The refusal names the embed flag; the worker needs no call changes."
+              "loss": "Outer Unsafe denial still refuses embedding.",
+              "mitigation": "IMPOSSIBLE under unchanged denial precedence: an unsealed reached gate violates that denial."
             },
             {
-              "loss": "Unsafe cannot be allowed per library.",
-              "mitigation": "Only functions needing embedding drop the denial or use the worker."
+              "loss": "New origin semantics and broader host trust; native execution remains unconfined.",
+              "mitigation": "OWNER CHOICE: origin precision versus simpler A, or C's mode-specific effect and seal. No fix-it or worker suggestion eliminates this trade-off."
             }
           ],
           "whyNot": [
             {
+              "key": "A",
+              "reason": "Simpler, less precise."
+            },
+            {
               "key": "B",
-              "reason": "B adds a seal, and nothing then refuses in-process native code."
+              "reason": "Reviewed trust, but no separate host-mode fact."
             },
             {
               "key": "C",
-              "reason": "C is finer, but needs third-party sealing and a new effect identity."
+              "reason": "Strong mode control, but needs a seal and effect identity."
             }
           ],
-          "tradeoff": "Embedding becomes refusable; embedded wrappers lose the safe promise.",
-          "rec": "A"
+          "tradeoff": "Origin bounds versus simpler denial or reviewed sealing."
         }
       },
       "reports": [
         {
           "title": "DSL, library and FFI extraction pre-build review",
           "path": "Docs/Audits/2026-11-27-dsl-library-ffi-extraction-review.md",
-          "note": "Section 1.4; section 4.2; section 4.3, attack 4; cutover item 23; section 6, B8 and B9."
+          "note": "Cutover item 23 proposes embedding behind Unsafe; it is not executable proof or authority to erase newer ratified safe-wrapper requirements."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -128230,141 +128279,155 @@
       "id": "D-ROW-CALLBACK1",
       "cardId": "c0fwmv7h",
       "group": "effects",
-      "title": "A helper's written row lists its own work; callbacks add theirs at the call, and the helper's restrictions still bind them",
-      "situation": "",
-      "gist": "Does a helper's written effect row list only its own work, or does it also cap the callbacks its callers pass?",
-      "lesson": "A helper like `twice(f)` runs code its caller chooses. Its written row can list only what the helper itself does, with each callback's effects added where the callback is chosen. Or the row can cap the callbacks too. Either way, a restriction the helper writes around a call, such as a `#FX(...)` block or a denial, must hold for the callback.",
-      "explainer": "A row such as `-[IO]>` lists the effects a function may have. A callback is a function value passed in. A restriction is a `#FX(...) { }` block inside a body, or a denial such as `!IO`, which forbids an effect. A pass-through parameter is one the helper only calls or hands on, never stores.",
-      "story": "Ravi writes `twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never!`, which logs once and calls `f` twice. Sam passes a pure lambda from a `-[IO]>` function. Lee passes a lambda that reads a file from a `-[FS, IO]>` function.\n\nUnder A both calls work, and each lambda is checked against the function that writes it. Under B, Lee's call is refused because `FS` is outside the helper's `-[IO]>`. Ravi can widen his row to `-[FS, IO]>`, but then Sam's pure caller can no longer promise to be pure-plus-logging.",
-      "inWild": "Koka writes one effect variable, `e`, on the callback and on the helper, so the helper's row is its own effects plus the callback's.\nSwift's `rethrows` lets a helper throw only what its closure argument throws.\nJava's functional interfaces fix one `throws` list, so a lambda that throws a checked exception cannot use them.",
-      "detail": "Today. With the dev compiler (jet a0.0.46-dev, sha256 68ae0126b192), a `-[]>` helper that calls a printing callback is accepted and prints (probe p1). A printing lambda is charged where it is written: a `-[]>` caller that passes one is refused with Jet.ImpureCallInPureContext (probe p2). The spec text still says a parameter's call reaches every effect (Docs/Spec/spec.md:3863-3865), so dev and spec disagree.\n\nThe holes. A `#FX(Time) { f(1) }` block inside a helper runs a printing callback (probe p5b), and so does a helper written `-[!IO]>` (probe p5c). A `-[]>` function also prints when it passes a rowless field value to a rowless helper (probe p10). Both options close all three.\n\nThe shared law. Code is charged where it is chosen. A parameter the body only calls or forwards is a pass-through position, decided by the existing escape facts. A value whose origin is unknown, such as a field, brings its written bound. Restrictions written in the helper bind chosen code, checked at the call that chooses it.\n\nWhat must be built. The per-instance reach record (Compiler/JetSema/Source/Sema/Effects/Checks.jet:505-512) holds only a label, a target, a span and a node for type-parameter instances. It does not hold a restriction or a parameter position today. Both options extend it with the helper's restriction and the pass-through position, so one report path serves callbacks and type parameters.\n\nA in detail. A helper's positive row lists its own work only. Hover reads `IO, plus what f does`. Ravi's `-[IO]>` stays true for both callers, and each lambda meets its own function's row. A `-[]>` helper means the helper itself does nothing. A helper that must keep callbacks pure writes the bound where it belongs, on the parameter: `f: fn(Int) -[]> Int`.\n\nB in detail. The helper's positive row also caps chosen code, checked at the call that passes it. Checks.jet:4769-4808 already checks arguments by subset, so both callbacks fit a wide enough row. The cost is precision: one broad row lets callers pass more, but tells them less.\n\nWith the via ballot. Under A, both via answers work. Deleting `via` infers pass-through. Keeping it marks pass-through positions beside the helper's own row, in the proposed form `-[IO, via f]>`. Under B, a row caps every callback, so `via` has nothing left to mark: choosing B here means deleting `via`.\n\nSources. Koka: https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects. Swift rethrows: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/declarations/#Rethrowing-Functions-and-Methods.",
+      "title": "A helper's row bounds its own work; chosen code is charged at its caller and still obeys lexical limits",
+      "situation": "Current callbacks are charged where chosen, but helper block limits and denials can be bypassed. The draft also claimed a wide helper row necessarily burdens every caller; an independent probe disproves that. A keeps own-work rows and repairs lexical restrictions, while strengthened B offers a total-cap contract with precise known charges and explicit field/trait amendments.",
+      "gist": "Does a helper's written row bound its own work, or also cap code its callers choose?",
+      "lesson": "A helper runs code chosen by its caller. A bounds the helper's own work and charges chosen code at the caller. A shared #FX block or a callback's written type can still cap that code. B instead treats the helper's written row as a total cap.",
+      "explainer": "A row is an upper bound, not necessarily the effects a known call actually reaches. A pass-through parameter is only called or handed on. Escaping callbacks need a written bound under ratified D-VIA-FATE1. Fields and trait values follow the same chosen-versus-stored rule under D-FNFIELD-ROW1 and D-DYN-CEILING1.",
+      "story": "Ravi's twice logs and calls f twice; its row is IO. Sam passes a pure lambda from an IO function. Lee passes a real file-reading lambda from an FS, IO function. Both run today: the independent O2 receipt prints twice/3/twice/9.\n\nA preserves both calls and makes Ravi's lexical restrictions bind f. B refuses Lee while Ravi keeps the total IO cap. B can widen the cap or omit it; that loses this assertion, not necessarily caller precision.",
+      "inWild": "Koka's documented map type shares an effect variable between the callback and the result. Swift documents rethrows for error pass-through only. These are documentation comparisons, not local compiler receipts.",
+      "detail": "Compiler: $JET_SCRATCH_ROOT$TMPDIR/orch/land-batch2/D/jet, a0.0.46-dev, SHA256 1f35091349cc9a8dedb122513de2eb4d99aebacb9a160d835f1af459470b6f53. Source root: <dev-worktree>, read-only. All relative source citations use that root. Independent O2 probes/logs are $TMPDIR/solrev/row/; the complete ledger accompanies this JSON.\n\np1 prints 1/2/3 through a -[]> helper. p2 and p8 refuse effectful callbacks at their pure chooser. p5b runs IO inside the helper's #FX(Time); p5c runs IO despite its !IO denial. trio, the complete current surface program, prints 1/1. cap rejects a printing lambda against an explicit -[]> parameter with CallbackEffectBoundExceeded. story2 runs IO helper plus pure lambda; story rejects its pure caller.\n\nLee is now executed, not inferred: lee.jet imports core.files and reads the four-byte n.txt through files.read with !! fallback. It prints twice/3/twice/9. Core/Files/Files.jet:1264-1267 declares the actual FS.Read operation. The invented count_lines helper is removed. All proposed fragments remain labelled proposed, including restrictions not enforced today.\n\nA key contrary receipt: broad.jet widens twice's declared row to FS, IO, but a caller limited to IO still runs and prints twice/3. A written ceiling is not automatically the entire direct-call charge. Thus B need not charge every caller its entire wide cap. Retain inferred own needs plus substituted callback needs for known calls under either option; stored/opaque values use their written bounds. Do not claim an unavoidable precision loss contradicted by this probe.\n\np10 prints 1/2/3 through a struct parameter that only forwards its function field. D-FNFIELD-ROW1=A ratifies that pass-through; it is not a stored-global counterexample. Preserve parameter-index plus field-path provenance. D-DYN-CEILING1=A similarly charges a known boxed implementation where chosen; storage uses method row, then trait cap. D-VIA-FATE1=A deletes via and requires written bounds on escaping callbacks. The old spelling still runs in p6; that is a pending cutover, not permission to recommend it.\n\nA makes an explicit function row the bound on its own work, including known named callees' applicable needs. Chosen code is substituted at the call. Written parameter rows constrain their arguments; ordinary lexical #FX caps and denials constrain every invocation inside them. A total limit need not be copied onto each parameter: one existing #FX(IO) block can enclose all callback calls. The required engineering is to propagate that single block's obligations across each pass-through path, not offer a diagnostic as the solution.\n\nFor every reachable invocation, retain the parameter/field/method path, invocation span, lexical limits and compile-time guards. Check those limits after substitution at the chooser, keeping all sites: one f called under IO and Time must meet both. two-sites.jet currently prints 1/2/2, confirming this missing multi-site obligation. Prune only guards proven inactive for that instance. A flat per-parameter row or only one recorded restriction is insufficient.\n\nCurrent Compiler/JetSema/Source/Sema/Effects/Checks.jet:505-512 records label, target, span and node in SemaEffectInstanceReach, not restriction/position/guard facts. Its :4744-4765 and :4769-4810 already collect/check written lambda and callback bounds; :6187-6192 builds E0747. Extend that instance/obligation machinery and forwarding summaries rather than inventing a callback-only effect solver. Docs/Spec/spec.md:3777-3780 requires lexical caps to include effects reached through calls.\n\nUse the same origin/need and restriction composition for callbacks, passed fields, trait values and generic instances. Preserve outer-rung restrictions and denials; a chooser's wider row cannot override the helper's narrower block. Unknown summaries fail closed under a limit; storage does not gain constructor precision across the ratified storage boundary. D-STATE-EFFECT1=A's leaves use this same machinery once implemented. Deny-only cost/Unsafe rules are unchanged, so 'total cap' does not mean a positive IO row forbids every deny-only fact.\n\nB is strengthened: a written row is a total ordinary-effect cap, but known calls still pay inferred own needs plus the chosen arguments. It does not inherently charge unused ceiling entries. Leaving a helper row unwritten permits inference; callers can still use its inferred own needs. B cannot give the same written row both an own-only assertion and a total cap. That is a contract/default choice, not a proof that the whole A program is inexpressible under B.\n\nB must be uniform. If its total cap binds callback parameters, it also binds chosen field/method/generic work, not just fn-typed parameters. That explicitly reopens the own-work/pass-through allowance in D-FNFIELD-ROW1 and D-DYN-CEILING1. Keep their chooser/storage provenance but add this extra constraint. Without that amendment B gives one row two meanings based on how chosen code is packaged, violating I8. A preserves the ratified shared rule without reopening those decisions.\n\nLocks: ratified D-VIA-FATE1 records pass-through positions and requires approval when a body starts storing a callback. Implement that contract; do not pretend it is already built. Jetpack/PackageModel/Source/Policy/EffectBudget.jet:491-502,561-570 currently records gained dependency effects, not pass-through positions. Contract-change rejection is a conservative policy choice already made by the owner, not a theorem that every store widens execution: a never-invoked stored callback is a counterexample. Relaxing approval requires a separate explicit amendment and semantic compatibility proof.\n\nI7/I8: existing row arrows and #FX cite Compiler/JetFoundation/Data/Syntax/EffectsSurface.jet:16-26,87-93. No new source spelling is proposed. via is ratified for deletion, not a recommended escape hatch; open effect variables are not revived after the companion decisions. A reuses lexical caps for a shared total restriction and parameter rows for selective restrictions. Both options require compiler/serialized-summary work, not runtime callback wrappers or allocation.\n\nWider space: a row-variable surface could express own-plus-callback effects, but adds an unnecessary mechanism beside ratified inferred pass-through. Whole-program body inspection is unsuitable as the only cross-package contract. A certified, serialized per-instance summary supplies precision without runtime effect checks. B can reuse it, which removes the author's claimed mandatory whole-row charge. No option dominates every contract choice: A keeps independent own bounds, while B makes the written row a one-place total cap at the cost of ratified amendments.\n\nPrimary docs checked: Koka book section 3.2.3 explicitly gives map's shared effect variable and union inference; Swift declarations' rethrows section limits throwing to throwing function parameters. Uncompiled invented comparison programs were removed; the wild pane quotes a documented type, not executed code. Final Tower decision read remained open with no exposed owner questions/comments.",
       "options": [
         {
           "key": "A",
-          "name": "The row lists the helper's own work",
-          "detail": "A written row bounds the helper's body and the functions it names. A callback the helper only calls or hands on adds its effects at the call that passes it. Restrictions the helper writes around the call, a `#FX(...)` block or a denial, still bind the callback there.",
-          "technical": "Split each function's facts into its own row and its pass-through positions, from existing escape facts. Charge each argument at the call: written lambda or named function by its row, an unknown value by its written bound. Extend SemaEffectInstanceReach with the helper restriction and parameter position, then check restrictions at the call. Record pass-through positions in the lock. UI cases for p1, p2, p5b, p5c and p10.",
-          "code": "twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never! {\n    print(\"twice\")\n    f(f(1))\n}\nshow: fn() -[FS, IO]> Never! { print(twice(fn(x) { x + count_lines(\"n.txt\") })) }"
+          "name": "Own-work row, shared lexical limits",
+          "detail": "The helper row bounds its own work. Chosen code is charged at its caller and must meet every applicable helper restriction. One #FX block can impose a total limit on several callbacks.",
+          "technical": "Extend Checks.jet instance reaches and callback obligations with guarded invocation sites and parameter/field/method paths. Propagate through forwarding and serialized summaries, compose lexical caps and denials after substitution, preserve stored bounds, and implement ratified pass-through lock facts. A parameter row remains available for a selective cap.",
+          "code": "// PROPOSED semantics: existing syntax, shared restriction fixed\ntwice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never! {\n    #FX(IO) {\n        print(\"twice\")\n        return f(f(1))\n    }\n}\n// Without the block, A permits an FS callback from a suitable chooser."
         },
         {
           "key": "B",
-          "name": "The row also caps callbacks",
-          "detail": "A written row bounds everything the helper runs, callbacks included. Each callback is checked against the helper's row at the call that passes it. A helper that wants any callback leaves its row unwritten, so its own work is inferred.",
-          "technical": "Same pass-through and restriction machinery as A, but the helper's positive row joins its restrictions in the instance check. The argument subset check at Checks.jet:4769-4808 reports the mismatch at the passed callback.",
-          "code": "twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never! { f(f(1)) }\nshow: fn() -[FS, IO]> Never! {\n    print(twice(fn(x) { x + count_lines(\"n.txt\") }))    // FS is outside twice's IO\n}"
+          "name": "Total row, precise instantiated charge",
+          "detail": "The written row also caps all chosen code. Keep inferred direct-call charges instead of charging unused entries in the cap. Omitting the row allows inference.",
+          "technical": "Use A's guarded obligations and summaries, additionally applying the written function ceiling to chosen code. Apply this uniformly to callbacks, fields, trait values and generic instances. Explicitly amend the own-work/pass-through allowance in D-FNFIELD-ROW1 and D-DYN-CEILING1; no fn-parameter-only exception. Preserve stored-value bounds and ratified denial/escape rules.",
+          "code": "// PROPOSED total-cap semantics, not today's callback checking\ntwice: fn(f: fn(Int) -> Int Never!) -[FS, IO]> Int Never! {\n    print(\"twice\")\n    f(f(1))\n}\n// Pure f: known call needs IO, not the unused FS ceiling entry.\n// FS f: known call needs FS and IO; f must still fit the total cap."
         }
       ],
       "comparisons": [
         {
           "lang": "Koka",
-          "note": "One effect variable covers the helper and its callback, so the row is open. https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects",
-          "code": "fun twice(f : (int) -> <console|e> int) : <console|e> int\n  println(\"twice\")\n  f(f(1))"
+          "note": "Documented type shares e between map and f; section 3.2.3 also explains union inference. Type quotation only, not locally compiled. https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects",
+          "code": "map : (xs : list<a>, f : (a) -> e b) -> e list<b>"
         },
         {
           "lang": "Swift",
-          "note": "A rethrowing helper throws only what its closure throws. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/declarations/#Rethrowing-Functions-and-Methods",
-          "code": "func twice(_ f: (Int) throws -> Int) rethrows -> Int {\n    try f(try f(1))\n}"
+          "note": "The declarations reference documents rethrows for throwing function parameters, not arbitrary effects. Uncompiled invented sample removed. https://docs.swift.org/latest/documentation/the-swift-programming-language/declarations/#Rethrowing-Functions-and-Methods",
+          "code": ""
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A keeps a helper's row true for every caller and checks each callback where it is chosen, as type parameters already are. The helper's restrictions still bind callbacks, so nothing escapes a written limit.",
+        "why": "A preserves the ratified chosen-code rule for callbacks, fields and trait values. It keeps independent own-work bounds, and one existing lexical block supplies a shared total limit when desired.",
         "gains": [
-          "One helper serves pure and effectful callers precisely.",
-          "Restrictions bind callbacks, closing three dev holes."
+          "Precise chosen-code charging without reopening field/trait decisions.",
+          "One shared lexical restriction can constrain several callbacks."
         ],
         "losses": [
           {
-            "loss": "A `-[]>` helper can run effects its caller passes in.",
-            "mitigation": "Hover reads 'pure, plus what f does'; a row on `f` or a denial caps callbacks."
+            "loss": "The function row alone is not a total bound on chosen code.",
+            "mitigation": "OWNER CHOICE: independent own-work assertion versus B's one-place total cap. Parameter types and lexical caps express constraints, but do not erase this difference in what a function row means."
+          },
+          {
+            "loss": "Previously accepted callbacks violating helper blocks or denials become errors.",
+            "mitigation": "IMPOSSIBLE to preserve those exact executions and the written restriction: p5b prints IO inside #FX(Time), contradicting spec.md:3777-3780. This is a shared sound restriction fix, not a fix-it mitigation."
+          },
+          {
+            "loss": "Changing pass-through to stored code requires contract review.",
+            "mitigation": "OWNER CHOICE, already ratified by D-VIA-FATE1: conservative lock review versus proving benign changes compatible. Storage need not execute anything, so universal execution-widening claims are false. This ballot implements the ratified review rule rather than silently relaxing it."
+          },
+          {
+            "loss": "Guarded provenance and restriction summaries need compiler/metadata work.",
+            "mitigation": "OWNER CHOICE: precise cross-package checking versus coarser written bounds. Reuse one solver and summary path; no runtime wrapper, allocation or new marker is required."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B makes a helper's row a cap on callers, so one wide row tells every caller less."
+            "reason": "Its inferred-charge version is a strong total-cap design, not intrinsically imprecise. But it couples callback capacity to the own-work row and must reopen field/trait pass-through allowances to remain uniform."
           }
         ],
-        "tradeoff": "Rows describe the helper itself; caps on callbacks are written where callbacks are typed."
+        "tradeoff": "Independent own bounds plus lexical total limits, versus one total function row and ratified amendments."
       },
       "hybrid": null,
-      "ballotMode": "short",
+      "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
-      "reviewPasses": null,
-      "checkInstructions": null,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. Executed Lee's real FS callback and contrary wide-row precision probe, replaced false elimination/impossibility and expressiveness proofs, strengthened B with inferred charges, and added shared guarded restrictions and explicit ratified-contract amendments."
+      },
+      "checkInstructions": "Acceptance: make p5b/p5c/two-sites reject at the supplied callback, without rejecting p10's ratified pass-through field. Preserve pure and FS-reading Lee calls, own-work checking, written parameter caps, and stored-value bounds.\n\nRecord each reachable invocation's restriction and guards, parameter index and field/method path. Test forwarding chains, two callbacks with different limits, one callback at multiple restricted sites, aliases/reassignment, escapes/tasks, generics, nested higher-order function values, dynamic calls and opaque metadata. Apply the same rule to all effects, including ratified State leaves and deny-only rules.\n\nPublish summaries across packages; verify locked contract changes and all semantic/index/tooling projections. Do not call the current effect-gain lock a pass-through-position implementation.",
       "surface": {
-        "gist": "Does a helper's effect row list only its own work, or also cap the callbacks callers pass?",
-        "lesson": "A helper like `twice(f)` runs code its caller chooses. Its row can list only its own work, with callbacks charged where chosen, or cap callbacks too. Either way, restrictions the helper writes must bind the callback.",
+        "gist": "Does a helper row bound its own work, or all chosen code too?",
+        "lesson": "A charges chosen code at its caller and keeps own-work rows. A shared #FX block can still limit all callback calls. B makes the function row a total cap, without necessarily charging unused entries.",
         "trio": {
           "current": {
-            "note": "Today a helper's block limit does not bind the callback: this prints.",
+            "note": "Complete O2 program prints 1, 1: the helper's block limit does not yet bind the supplied callback.",
             "code": "apply: fn(f: fn(Int) -> Int Never!) -> Int Never! {\n    #FX(Time) { return f(1) }\n}\nrun: fn() { print(apply(fn(n) { print(n); n })) }"
           },
           "wild": {
             "lang": "Koka",
-            "note": "The helper's row is its own effects plus the callback's.",
-            "code": "fun twice(f : (int) -> <console|e> int) : <console|e> int"
+            "note": "Documented shared-effect type; quotation only, not local execution.",
+            "code": "map : (xs : list<a>, f : (a) -> e b) -> e list<b>"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Own work",
-            "gist": "The row lists what the helper itself does.",
+            "name": "Own row plus lexical limits",
+            "gist": "Keep own-work assertions and charge chosen code at its caller.",
             "gains": [
-              "One helper fits every caller.",
-              "Restrictions still bind callbacks."
+              "Matches ratified fields and trait values.",
+              "One block can cap several callbacks."
             ],
             "losses": [
-              "`-[]>` can run passed-in effects."
+              "OWNER CHOICE: function row alone is not a total cap."
             ],
             "proposed": {
-              "code": "twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never!    // IO, plus what f does"
+              "code": "// PROPOSED checking of existing shared limit\napply: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never! {\n    #FX(IO) { return f(1) }\n}"
             }
           },
           {
             "key": "B",
-            "name": "Caps callbacks",
-            "gist": "The row bounds callbacks too.",
+            "name": "Total row, inferred charge",
+            "gist": "Cap all chosen code but charge only known needs.",
             "gains": [
-              "The row is a total limit."
+              "One written total cap.",
+              "Unused cap entries need not burden direct callers."
             ],
             "losses": [
-              "A wide row tells callers less.",
-              "Pairs only with deleting via."
+              "OWNER CHOICE: couples own/callback limits; amends ratified field/trait allowances."
             ],
             "proposed": {
-              "code": "twice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never!    // f must fit IO"
+              "code": "// PROPOSED total ceiling; known pure-f call needs only IO\ntwice: fn(f: fn(Int) -> Int Never!) -[FS, IO]> Int Never! {\n    print(\"twice\")\n    f(f(1))\n}"
             }
           }
         ],
         "recommendation": {
-          "why": "A keeps a helper's row true for every caller and checks each callback where it is chosen, while restrictions still bind callbacks.",
+          "rec": "A",
+          "why": "Preserve one chosen-code rule across callbacks, fields and trait values, while fixing shared lexical restrictions.",
           "gains": [
-            "One helper serves every caller precisely."
+            "Independent own-work bounds and precise chosen-code charging."
           ],
           "losses": [
             {
-              "loss": "A `-[]>` helper can run effects its caller passes in.",
-              "mitigation": "Hover says so; a row on `f` or a denial caps callbacks."
+              "loss": "A function row alone is not a total callback cap.",
+              "mitigation": "OWNER CHOICE: own-work contract versus total-row contract. Lexical and parameter constraints are expressive alternatives, not proof that the semantic difference disappears."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B makes one wide row tell every caller less."
+              "reason": "Strengthened B can remain precise, but a uniform total cap reopens ratified field/trait allowances."
             }
           ],
-          "tradeoff": "Rows describe the helper; callback caps go on the callback's type.",
-          "rec": "A"
+          "tradeoff": "Own bounds plus lexical limits, versus total rows."
         }
       },
       "reports": [
         {
           "title": "Large-scale effect ergonomics pre-build review",
           "path": "Docs/Audits/2026-11-27-large-scale-effect-ergonomics-review.md",
-          "note": "Declared rows with callbacks, caps above the helper, and `#FX` blocks inside it."
+          "note": "Declared rows with callbacks and restrictions inside helpers; source/probe receipts are listed independently above."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -135122,6 +135185,27 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T21:47:56.431Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-FX-EMPTY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T21:47:54.957Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-ROW-CALLBACK1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T21:47:53.822Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-PYTHON-MODE1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T21:20:13.886Z",
       "by": "Orchestrator",
