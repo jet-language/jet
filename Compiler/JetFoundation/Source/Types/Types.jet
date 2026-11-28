@@ -2199,19 +2199,24 @@ compute_shape_dimensions: fn(ty: Type) -> [Int]? {
     Val(dimensions)
 }
 
+// Core's Tensor head, checked while the compiler builds (core_type_head).
+COMPUTE_TENSOR_HEAD: #run core_type_head("Tensor")
+
 // The source-owned `core.compute` declaration is the one
 // Tensor owner, so its canonical nominal is the same family as `Tensor`.
 is_compute_tensor_family: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Tagged(_, inner) -> is_compute_tensor_family(inner)
-        .Named(name) -> type_nominal_heads_equal(name, "Tensor")
+        .Named(name) -> type_nominal_heads_equal(name, COMPUTE_TENSOR_HEAD)
         .Apply(name, args) -> is_compute_tensor_application(name, args)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
+// An applied Tensor (by its Core identity, as the bare `Tensor` and
+// `<corelib>/core.compute.Tensor` are one declaration) or a compute shape.
 is_compute_tensor_application: fn(name: String, args: [Type]) -> Bool Never! {
-    if name == "Tensor" -> return args.len() <= 1
+    if type_nominal_heads_equal(name, COMPUTE_TENSOR_HEAD) -> return args.len() <= 1
     expected: if name == {
         "Vec" -> 1
         "Matrix" -> 2
@@ -2432,7 +2437,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector Never! {
             }
         }
         .Named(name) -> {
-            if name == "Decimal" || name == "Fraction" {
+            if core_exact_number(name) {
                 entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness.Exact}})
             }
             lanes: type_simd_lane_arity(name)

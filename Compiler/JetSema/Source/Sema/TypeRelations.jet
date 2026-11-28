@@ -11,6 +11,9 @@ use jet_foundation.[
     MeasureRule,
     UnOp,
     build_time_refused,
+    core_exact_number,
+    core_precise_meets,
+    core_type_displays,
     measure_kind,
     measure_literal_value,
     EffectRowEntry,
@@ -2723,15 +2726,15 @@ sema_type_bound_satisfied_resolved: fn(graph: SemaRegistrationGraph, actual_reso
 
 // A built-in type (`Int`, `[Int]`) has no nominal row: it meets a trait
 // outside the builtin family only through an impl written for it (`impl
-// Int.Named`), so without one the bound is unmet, not unknown. An exact
-// number literal's type (`Decimal`, `Fraction`) has no row where core.math
-// is not imported and is judged the same way, and so is a function type,
-// which no impl can name. A builtin family bound keeps its own rules, and
-// any other type without a row stays unknown.
+// Int.Named`), so without one the bound is unmet, not unknown. A runtime
+// handle type, an exact number literal's (`Decimal`, `Fraction`) among them,
+// has no row where its module is not imported and is judged the same way, and
+// so is a function type, which no impl can name. A builtin family bound keeps
+// its own rules, and any other type without a row stays unknown.
 sema_type_bound_satisfied_builtin_target: fn(graph: SemaRegistrationGraph, actual_resolved: Type, bound_name: String, caller: Int) -> Bool? {
     builtin: if actual_resolved == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .List(_) | .Map(_, _, _) | .FixedList(_, _) | .Option(_) | .Tuple(_) | .Fn(_, _, _, _, _, _) -> true
-        .Named(name) -> name == "Decimal" || name == "Fraction" || ir_runtime_handle_row(name) != None
+        .Named(name) -> ir_runtime_handle_row(name) != None
         .Shared(_) | .Result(_, _) | .Apply(_, _) | .TraitObject(_) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !builtin || sema_type_builtin_trait_symbol(bound_name) != None -> return None
@@ -2919,7 +2922,7 @@ sema_type_builtin_bound_satisfied: fn(graph: SemaRegistrationGraph, actual_resol
         .Tagged(_, inner) -> return sema_type_bound_satisfied_at(graph, inner, bound_name, caller, generic_params)
         .Named(name) -> {
             if sema_type_name_is_generic(generic_params, name) -> return None
-            if (name == "Decimal" || name == "Fraction") && (owned_trait_implies("Numeric", bound_name) || bound_name == "Neg") {
+            if core_exact_number(name) && core_precise_meets(name, bound_name) {
                 return Val(true)
             }
             // `Duration` is the compiler-owned time carrier: its `==` and
@@ -3057,10 +3060,11 @@ sema_type_bound_satisfied_at: fn(graph: SemaRegistrationGraph, actual: Type, bou
     if bound_name.starts_with("Quantity<") {
         return Val(sema_registration_quantity_bound_satisfied(graph, actual_resolved, bound_name))
     }
-    // An exact number (a `3.5` literal is a Decimal) and the compiler-owned
-    // `Path` handle interpolate through their Core Display, so they meet
-    // Display and every trait Display requires even where no row resolves.
-    if owned_trait_implies("Display", bound_name) && actual_resolved == .Named(name) && (name == "Decimal" || name == "Fraction" || name == "Path") && sema_type_resolve_nominal_row_at(graph, actual_resolved, caller) == None {
+    // A runtime handle whose Core declaration implements Display (an exact
+    // number, as a `3.5` literal is a Decimal, and `Path`) interpolates
+    // through that Display, so it meets Display and every trait Display
+    // requires even where no row resolves.
+    if owned_trait_implies("Display", bound_name) && actual_resolved == .Named(name) && core_type_displays(name) && ir_runtime_handle_row(name) != None && sema_type_resolve_nominal_row_at(graph, actual_resolved, caller) == None {
         return Val(true)
     }
     // A pool `ID<T>` is a compiler-owned slot and generation whose built-in

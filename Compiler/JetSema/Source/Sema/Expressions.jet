@@ -87,6 +87,8 @@ use {
         compute_shape_type,
         core_module_export,
         core_identity_module,
+        core_precise_implements,
+        core_precise_yields,
         core_source_owns_type,
         core_source_receiver_method,
         core_source_receiver_method_routes,
@@ -1514,7 +1516,7 @@ sema_expr_precise_orders_by_compare: fn(op: BinOp, lhs: Type, rhs: Type) -> Bool
     }
     name: sema_expr_precise_name(lhs) ?? return false
     if sema_expr_precise_name(rhs) != (Val(name)) -> return false
-    name == "Decimal" || name == "Fraction"
+    core_precise_implements(name, "Comparable")
 }
 
 sema_expr_check_precise_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> TExpr? {
@@ -1587,12 +1589,13 @@ sema_expr_check_precise_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span
     if op == BinOp.Mul -> method = Val("mul")
     if op == BinOp.Div {
         method = Val("div")
-        // Decimal division is exact only as a Fraction (`__decimal_div`):
-        // a repeating quotient has no Decimal.
-        if precise_name == "Decimal" -> result_ty = Type.Named{name: "Fraction"}
+        // A precise quotient is the type its declared Div yields: Decimal's
+        // is a Fraction (`__decimal_div`), as a repeating quotient has no
+        // Decimal.
+        result_ty = Type.Named{name: core_precise_yields(precise_name, "Div")}
     }
     if op == BinOp.Eq || op == BinOp.Ne {
-        if precise_name == "Complex" {
+        if !core_precise_implements(precise_name, "Equatable") {
             sema_expr_precise_error(op, lhs.ty, rhs.ty, span, ^check.diagnostics)
             return None
         }

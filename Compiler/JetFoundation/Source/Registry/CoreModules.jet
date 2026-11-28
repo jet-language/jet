@@ -75,6 +75,29 @@ core_type_modules_in: fn(keys: [String], key_rows: [Int], modules: [[String]], l
     modules[row]
 }
 
+// The bare head of the type a Core module exports as `leaf` (`Tensor`), for
+// a compiler constant built while the compiler builds (`#run
+// core_type_head("Tensor")`): a leaf no Core module exports as a type stops
+// the build, so renaming or dropping the declaration cannot leave the
+// compiler naming a type that is gone. The bare head and the Core identity
+// (`<corelib>/core.compute.Tensor`) are one nominal (type_nominal_heads_equal).
+core_type_head: fn(leaf: String) -> String Never! {
+    if core_type_modules(leaf).len() == 0 {
+        build_time_refused("the compiler names the Core type `{leaf}`, which no Core module exports (Compiler/Prelude/Core.rows)")
+    }
+    leaf.copy()
+}
+
+// The nominal type a Core module exports as `leaf`, checked as
+// core_type_head checks it.
+core_type: fn(leaf: String) -> Type Never! { Type.Named{name: core_type_head(leaf)} }
+
+#Test("a compiler-named Core type is one a Core module exports") {
+    assert_eq(core_type_head("Tensor"), "Tensor")
+    assert(core_type("Fraction") == Type.Named{name: "Fraction"})
+    assert(core_type_modules("NoSuchCoreType").len() == 0)
+}
+
 // The case names of a Core enum leaf, in declaration order (CORE_ENUM_CASE_ROWS).
 // Payload shape stays with the checked source declaration.
 core_enum_cases: fn(name: String) -> [String]? {
@@ -446,12 +469,106 @@ intrinsic_row_names: fn(text: String, key: String) -> [String] Never! {
 // Whether `name` is a language carrier the checker types itself.
 intrinsic_type_named: fn(name: String) -> Bool Never! { INTRINSIC_TYPES.contains(name) }
 
-// Whether type head `name`, bare or module-qualified (`mem.Atomic`), is a
-// carrier whose value crosses tasks as an atomic cell.
-atomic_carrier_named: fn(name: String) -> Bool Never! { ATOMIC_CARRIERS.contains(name.rpartition(".").tail) }
+// Whether type head `name` is the declared Core carrier whose value crosses
+// tasks as an atomic cell: its bare export (`Atomic`) or its Core identity
+// (`<corelib>/core.mem.Atomic`), never another type with the same leaf (a
+// user `cells.Atomic`).
+atomic_carrier_named: fn(name: String) -> Bool Never! {
+    if ATOMIC_CARRIERS.contains(name) -> return true
+    if !name.starts_with(MODULE_CORE_PREFIX) -> return false
+    leaf: name.rpartition(".").tail
+    ATOMIC_CARRIERS.contains(leaf) && core_identity_names_bare_export(name, leaf)
+}
 
 // Whether `leaf` is a core.math exact number (`Decimal`).
 intrinsic_precise_type_named: fn(leaf: String) -> Bool Never! { PRECISE_TYPES.contains(leaf) }
+
+// The Core types whose values interpolation and `debug` show though their
+// declarations implement no Display (`shown_types { … }`).
+SHOWN_TYPES: #run intrinsic_row_names(embed_file("toolchain:{INTRINSICS_PATH}"), "shown_types")
+
+// The traits the Core declarations implement that the checker reads for a
+// Core type it handles without loading the module declaring it
+// (Tools/Agent/CoreRows.jet derives it from the Core sources).
+CORE_TRAITS_PATH: "Compiler/Prelude/CoreTraits.rows"
+
+// The Core types that implement Display (`display_types { … }`).
+CORE_DISPLAY_TYPES: #run intrinsic_row_names(embed_file("toolchain:{CORE_TRAITS_PATH}"), "display_types")
+
+// One `precise_type NAME exact|inexact { … }` line: a precise type, whether
+// every field it declares is an Int or a Bool, and the traits it implements
+// (`Div:Fraction` when the operation yields another precise type).
+CorePreciseTraits: struct {
+    name: String,
+    exact: Bool,
+    traits: [String],
+}
+
+CORE_PRECISE_TRAITS: #run core_precise_trait_rows(embed_file("toolchain:{CORE_TRAITS_PATH}"))
+
+core_precise_trait_rows: fn(text: String) -> [CorePreciseTraits] Never! {
+    ^rows: [CorePreciseTraits]{}
+    loop line in text.split("\n").to_list() {
+        if !line.starts_with("precise_type ") -> skip
+        words: line.split(" ").to_list()
+        if words.len() < 3 -> skip
+        rows.push(CorePreciseTraits{name: words[1].copy(), exact: words[2] == "exact", traits: intrinsic_row_names(line, "precise_type {words[1]} {words[2]}")})
+    }
+    rows
+}
+
+// Whether Core type `leaf` implements Display, or its values show without one.
+core_type_shown: fn(leaf: String) -> Bool Never! { CORE_DISPLAY_TYPES.contains(leaf) || SHOWN_TYPES.contains(leaf) }
+
+// Whether Core type `leaf` implements Display.
+core_type_displays: fn(leaf: String) -> Bool Never! { CORE_DISPLAY_TYPES.contains(leaf) }
+
+// The `trait_name` entry (`Div` or `Div:Fraction`) of precise type `leaf`'s
+// traits, or None when it does not implement the trait.
+core_precise_trait: fn(leaf: String, trait_name: String) -> String? Never! {
+    loop row in CORE_PRECISE_TRAITS {
+        if row.name != leaf -> skip
+        loop entry in row.traits {
+            if entry.partition(":").head == trait_name -> return Val(entry.copy())
+        }
+    }
+    None
+}
+
+// Whether precise type `leaf` implements `trait_name` (`Comparable`).
+core_precise_implements: fn(leaf: String, trait_name: String) -> Bool Never! { core_precise_trait(leaf, trait_name) != None }
+
+// Whether precise type `leaf` implements `trait_name`, or every trait the
+// owned trait `trait_name` requires (Decimal meets `Numeric`).
+core_precise_meets: fn(leaf: String, trait_name: String) -> Bool Never! {
+    if core_precise_implements(leaf, trait_name) -> return true
+    owned: owned_trait(trait_name) ?? return false
+    if owned.requires.len() == 0 -> return false
+    loop required in owned.requires {
+        if !core_precise_meets(leaf, required) -> return false
+    }
+    true
+}
+
+// The precise type precise type `leaf`'s `trait_name` operation yields:
+// `leaf` unless its traits name another (Decimal's `Div:Fraction`).
+core_precise_yields: fn(leaf: String, trait_name: String) -> String Never! {
+    entry: core_precise_trait(leaf, trait_name) ?? return leaf.copy()
+    split: entry.partition(":")
+    if split.sep == "" -> return leaf.copy()
+    split.tail.copy()
+}
+
+// Whether `leaf` is an exact core.math number a bare spelling names wherever
+// Core is loaded (Decimal, Fraction): a precise type every field of which is
+// an Int or a Bool, and a Core.rows root type.
+core_exact_number: fn(leaf: String) -> Bool Never! {
+    if !CORE_ROOT_TYPES.contains(leaf) -> return false
+    loop row in CORE_PRECISE_TRAITS {
+        if row.name == leaf -> return row.exact
+    }
+    false
+}
 
 // Per bare Core type, the words besides its name whose spelling loads the
 // module declaring it (`bare_words TYPE { … }`), in Intrinsics.rows order.
@@ -484,7 +601,8 @@ intrinsic_bare_words: fn(name: String) -> [String] Never! {
     assert_eq(intrinsic_row_names("// note\nintrinsic_types {{ Unit, Never }}\natomic_carriers {{ Atomic }}\n", "intrinsic_types"), [String]{"Unit", "Never"})
     assert(intrinsic_row_names("module core {{ }}\n", "atomic_carriers").len() == 0)
     assert(intrinsic_type_named("Unit") && intrinsic_type_named("Bytes") && !intrinsic_type_named("Atomic"))
-    assert(atomic_carrier_named("Atomic") && atomic_carrier_named("mem.Atomic") && !atomic_carrier_named("Task") && !atomic_carrier_named("Atomics"))
+    assert(atomic_carrier_named("Atomic") && atomic_carrier_named("<corelib>/core.mem.Atomic") && !atomic_carrier_named("Task") && !atomic_carrier_named("Atomics"))
+    assert(!atomic_carrier_named("mem.Atomic") && !atomic_carrier_named("module:3:app:src/cells.jet.Atomic") && !atomic_carrier_named("<corelib>/core.time.Atomic"))
     assert_eq(intrinsic_precise_role_types("precise_types {{ Decimal, Fraction }}\nprecise_role_types {{ F16 }}\n"), [String]{"Decimal", "Fraction", "F16"})
     assert(intrinsic_precise_type_named("Decimal") && intrinsic_precise_type_named("Quaternion") && !intrinsic_precise_type_named("F16"))
     assert(PRECISE_ROLE_TYPES.contains("F16") && PRECISE_ROLE_TYPES.contains("Complex"))
@@ -493,6 +611,19 @@ intrinsic_bare_words: fn(name: String) -> [String] Never! {
     assert_eq(words[1].words, [String]{"here", "reflect"})
     assert_eq(intrinsic_bare_words("URL"), [String]{"url"})
     assert(intrinsic_bare_words("Path").len() == 0)
+}
+
+#Test("CoreTraits.rows gives the Display types and each precise type's traits and exactness") {
+    assert(core_type_displays("Decimal") && core_type_displays("Path") && !core_type_displays("MIME"))
+    assert(core_type_shown("MIME") && core_type_shown("Duration") && core_type_shown("URL") && !core_type_shown("Atomic"))
+    assert(core_precise_implements("Decimal", "Comparable") && !core_precise_implements("Complex", "Equatable") && core_precise_implements("Quaternion", "Equatable"))
+    assert(core_precise_meets("Fraction", "Numeric") && core_precise_meets("Decimal", "Neg") && !core_precise_meets("Complex", "Numeric"))
+    assert_eq(core_precise_yields("Decimal", "Div"), "Fraction")
+    assert_eq(core_precise_yields("Fraction", "Div"), "Fraction")
+    assert(core_exact_number("Decimal") && core_exact_number("Fraction") && !core_exact_number("Complex") && !core_exact_number("Quaternion") && !core_exact_number("Duration"))
+    rows: core_precise_trait_rows("// note\nprecise_type Money exact {{ Add, Div:Ratio }}\nprecise_type Wave inexact {{ }}\n")
+    assert(rows.len() == 2 && rows[0].exact && !rows[1].exact)
+    assert_eq(rows[0].traits, [String]{"Add", "Div:Ratio"})
 }
 
 // The Core module an unknown module-style name most likely meant to import:

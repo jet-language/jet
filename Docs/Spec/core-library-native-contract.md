@@ -143,7 +143,12 @@ the compiler-tier types of a `source_module`) and
 `Compiler/Prelude/Intrinsics.rows` (the compiler's own carriers, the names
 the compiler provides, the Core declarations the checker types itself, and
 the Core types it keys atomic, precise-number and bare-word facts by; the
-generator fails when one of those types is no longer a declared Core type). A
+generator fails when one of those types is no longer a declared Core type). The
+same `--write` derives `Compiler/Prelude/CoreTraits.rows` from the Core impl
+blocks: the Core types that implement Display, and each precise type's
+traits, the type its `Div` yields, and whether it is exact. The checker keys
+precise ordering, equality, division and Display facts by those rows, never
+by a type's name, and needs no Core module loaded to read them. A
 `source_module` row names the canonical Jet source
 path and the members that it owns. The corresponding `Core/**/*.jet` file owns
 public algorithms, validation, defaults, policy, effects, authority, typed

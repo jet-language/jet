@@ -581,7 +581,8 @@ compiler's normal frontend, like any other package.
 `Tools/Agent/CoreRows.jet`; `Core/**/*.jet` is the source for the
 Jet-owned package surface, and provider code supplies operations that require
 an external runtime or operating-system capability. A change to an exported
-signature must update the source module, regenerate the registry
+signature or to a Core type's `impl` blocks must update the source module,
+regenerate the registry and `Compiler/Prelude/CoreTraits.rows`
 (`jet Tools/Agent/CoreRows.jet --write`), and update the relevant conformance
 corpus and any examples that exercise the contract. The registry and loader
 list are the executable authority; this reference explains the durable rules
