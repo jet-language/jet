@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115566,
+    "rev": 115568,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -63502,7 +63502,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T16:06:40.188Z",
-      "updated": "2026-11-28T19:06:53.011Z",
+      "updated": "2026-11-28T19:13:13.247Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 8
     },
@@ -132131,6 +132131,343 @@
       "outcome": "A",
       "comment": "Owner then approved the A5-2 proposal: arms keep ->, plain if inside the arm, no arm-guard syntax. Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
       "ratifiedAt": "2026-11-28"
+    },
+    {
+      "id": "D-LOOP-SELECTOR-MARK1",
+      "cardId": "c0o31o03",
+      "group": "language",
+      "title": "A failing loop is written `loop!`; a failing format selector keeps its sugar and is marked `{gauge:Hex(4)!}`",
+      "situation": "Jet marks a failure that passes up to the caller with `!` and keeps `?` for a missing value, yet two forms still use `?` for failure. Existing decisions settle the first: a loop whose next step can fail keeps one header mark, so `loop?` becomes `loop!`. The open choice is the format selector, the `:Hex(4)` in `\"{gauge:Hex(4)}\"`, whose method can fail for some types. We recommend keeping selectors and marking a failing one `{gauge:Hex(4)!}`, rather than requiring the method call `{gauge.hex(4)!}`.",
+      "gist": "Should a failing format selector keep its sugar with a `!` mark, or become a plain method call?",
+      "lesson": "A format selector such as `:Hex(4)` in `\"{gauge:Hex(4)}\"` calls a method, here `gauge.hex(4)`. For some types that method can fail. Failures are marked `!`, and `?` is only for a missing value. Whichever option wins, a loop whose next step can fail is written `loop! row in batch`, and `jet fix` rewrites old code.",
+      "explainer": "A format selector is the part after `:` inside a string's braces. It picks a text style and calls that style's method on the value: `{gauge:Hex(4)}` calls `gauge.hex(4)`. A type gets a style by implementing its trait, and that implementation may fail. A loop's next step can fail when its source reads a file or parses each item. A negated loop condition is the other loop that starts with `!`: `loop !done { … }` repeats while `done` is false.",
+      "story": "Priya maintains a meter library. Her `Gauge` type formats itself in hex, and its formatting can fail when memory runs out. Callers write `\"{gauge:Hex(4)}\"` and get an error asking for a failure mark.\n\nUnder A they add one character: `{gauge:Hex(4)!}`, the same mark as any failing call. Under B they must rewrite to `{gauge.hex(4)!}`. Built-in numbers keep `{255:Hex(4)}` in both options, because their formatting cannot fail.",
+      "inWild": "Rust keeps its format specs and marks a failing write once: `write!(out, \"{:04x}\", gauge)?;`. The `{:04x}` spec calls the type's `LowerHex` impl, which may return an error (https://doc.rust-lang.org/std/fmt/trait.LowerHex.html).\nPython keeps `f\"{gauge:x}\"`; the spec calls `__format__`, which may raise (https://docs.python.org/3/reference/datamodel.html#object.__format__).\nSwift marks a failing loop at its head: `for try await line in url.lines { … }` (SE-0298, https://github.com/swiftlang/swift-evolution/blob/main/proposals/0298-asyncsequence.md).",
+      "detail": "Receipts. Compiler: `jet a0.0.46-dev` at $JET_SCRATCH_ROOT/tmp/orch/land-suite2/B/jet, sha256 acbc9dadf77501131f8b3d8716b63e4d6745405f49bf6a12695d5bb54015589c. Its toolchain root is the dev worktree at 0325ceaab28. Author probes are in $JET_SCRATCH_ROOT/tmp/orch/ballots/probes/b7047/; reviewer probes are in $JET_SCRATCH_ROOT/tmp/orch/ballots/review/SolReview7047-probes/.\n\nWhat existing decisions settle. Card #7047 criteria 1, 2 and 4 reserve `?`, `?.` and `??` for Optional, with no failure `?` left behind. So keeping `?` in either form is not an option. D-ITERATOR-FAIL1=A propagates a failing `next` from the loop header, and D-FAIL-VISIBLE2=A requires a visible mark there. The loop therefore keeps one header mark, now `!`.\n\nWhy the selector is a real choice. D-FORMAT-TRAIT1=A maps each selector to an ordinary style trait whose contract permits failure, such as allocation failure under D-ALLOC-FAIL1. A type's impl may therefore fail, and its selector inherits that. A keeps the selector and marks it. B refuses a failing selector and requires the method call; a selector that cannot fail stays.\n\nThe I8 case for A. The selector is syntax for one trait call, not a second mechanism, and `!` is the one failure mark for any expression. B adds a rule that allows the selector only when the impl cannot fail. That is a special case where two features meet, which the pairwise orthogonality gate in I8 counts as a defect.\n\nB's further cost. Under B, making an impl fallible forces every caller to change spelling, not just add a mark. The same style then has two spellings, chosen by the type rather than by the writer.\n\nLoop receipts, `jet run`. l1_loopq.jet: `loop? n in Batch{items: items}` over a `next` returning `Int? ParseError!` prints `ok=12 err=-1`. Its collecting form prints `collect=2 collect_err=0`. Reviewer loop_forms.jet runs a bindingless collecting loop, a braced result loop with a `?? 0` exhaustion fallback, and a source built by a failing call. It prints `bindingless=[JET]` and `result=3 construct=3`.\n\nl3_bare.jet: an unmarked header is E0434 Jet.FailureMarkRequired; `jet fix` writes `loop?` at both sites. l2_loopbang.jet and l5_loopbang_space.jet: `loop! n in …` and `loop ! n in …` are parse errors today. The `!` starts a negated condition and `in` is then refused. w1_while_not.jet: `loop !done` and `loop !(a)` run as negated-condition loops and print `n=3 m=2`.\n\nw2_in_expr.jet: `b: 1 in xs` is a parse error, so `in` is not an expression operator. o1 and o2: an optional `[Int]?` is not a loop source with or without `?`, so `?` there has no Optional meaning. o3_loopq_infallible.jet: `jet run` succeeds, while `jet check` reports L0537 \"This `!` is unnecessary\" pointing at the `?`.\n\nSelector and rail receipts. s1_sel_q.jet: `{g:Hex(4)?}` prints `hex<00ff>`, and `{g.hex(2)!}` already works inside braces. s2_sel_bang.jet: `{g:Hex(4)!}` is refused today, \"Unexpected `!` inside this interpolated `{ }`\". s3_sel_bare.jet: an unmarked failing selector is E0434. Its `jet fix` edit lands before `(4)` and is rolled back.\n\ne1_wrong_rail.jet: `parse_positive(raw)?` is E0403 Jet.FailureDomainMismatch, \"`?` only works on an optional value\", and `jet fix` rewrites it to `!`. Formatter: f4.jet formats the statement form. f2.jet, with a collecting `loop? n in … -> …`, makes `jet fmt` exit 2 with \"would change the syntax tree\": it drops the mark.\n\nProposed loop grammar, statement form. After `loop`, `!` is the mark only when a source head follows: `name in`, `^name in`, `(name, name) in` (either name may carry `^`), or a pattern head `{…} in` or `Type{…} in`. The retired `name, name;` head takes no mark. Any other `!` starts a negated condition as today: `loop !done`, `loop !(a)`, `loop !ready(x)`.\n\nWhy no program changes meaning. No condition can start `!name in` or `!(…) in`, because `in` is not an operator (w2). Every such header is a parse error today (l2). A label sits before the keyword, so `outer: loop! row in batch { … }` reads the same. A stride stays after the source: `loop! n in xs, 2`.\n\nProposed loop grammar, value form. A value loop has no negated-condition form, because a condition-only header is already E0072. So `!` after `loop` there is always the mark. It covers bindingless collecting loops (`loop! rows if .ok -> .name`), heads with bindings (`loop! n in xs -> n * 2`), and braced result loops over a source (`loop! w in words { break w }`).\n\nMarks on loops without a source. Today a `?` before a sourceless braced loop or a state head is read and silently dropped (Loops.jet:369-378, 393-395). Proposed: `!` before a loop with no source is refused with a registered parse error. In statement form, `!` before `{` or `->` still starts a condition, as today.\n\nSeveral clauses. Today the mark attaches only to the first clause (Loops.jet:401-407). Proposed: one `!` covers every clause whose step can fail, so `loop! a in xs, b in ys -> …` needs one mark. L0537 reports it only when no clause can fail. A guard is an ordinary expression; a failing call inside it takes its own `!`.\n\nTwo failures, two marks. Building the source and taking each step fail separately: `loop! line in open(path)!.lines() { … }`. The call mark covers `open`, and the header mark covers each step. Reviewer loop_forms.jet shows the first alone running today. Whitespace never decides, per D-FAIL-INFER-MARK1: `loop ! n in xs` means `loop! n in xs`, and `jet fmt` writes `loop! n in xs` and `loop !done`.\n\nProposed selector grammar. Under A, the mark follows the selector and its arguments, just before `}`: `{x:Hex(4)!}`, `{x:Bin!}`. Only `}` follows a selector, so `!` there has no other meaning (s2). Under B, a failing selector is E0434 with a Safe edit to its method form, and a selector takes no mark.\n\nOld `?` in both places. A `?` after `loop` or after a selector becomes E0403, with a Safe edit to `!` under A. Under B, the selector `?` edit rewrites to the method form instead. This is the same rule and edit `call()?` already gets (e1).\n\nCutover inventory, proposed edits. Parser: the mark token and the head lookahead at Parser/Statements.jet:1612-1617 and 1641-1642, ExpressionForms/Loops.jet:366-378 and 401-407, and the selector at Parser/Expressions.jet:1569-1573. The AST keeps its `failure_mark` spans. Formatter: the `loop? ` strings at Formatter/Statements.jet:1330 and Formatter/Expressions.jet:2191, the selector at 3296 and 3318, and the f2 round trip.\n\nCutover inventory, continued. Sema: the E0434 and L0537 text and edits at Sema/FailureMarks.jet:192-240, with the selector edit placed after `)`. Registry: E0434 rows at DiagnosticRows.jet:6669-6685 and the generated Prelude/Diagnostics.jet:7611, the Spellings.jet `!` and `?` rows, and Data/Syntax/EffectsSurface.jet:178-180. Spec: spec.md:2263-2268.\n\nEditor tokens. The tree-sitter grammar and the TextMate grammar read `loop`, `!` and `?` as separate tokens, and an interpolation as a flat run of elements (grammar.js:498-503, jet.tmLanguage.json:229-245). Neither needs a rule change; regeneration belongs to #7047 criterion 4.\n\nMigration counts at 0325ceaab28. Executable sources needing edits are FailureMarks.jet:71 (one loop header) and LanguageFormTraits.jet:111-123 (ten selectors on five lines). `jet fix` rewrites those through E0403. Fixture strings at FailureMarksFixtures.jet:123 and 189, compiler strings, comments and the spec are edited by hand. The dated audit stays as history.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep selectors, mark with `!`",
+          "detail": "A failing selector is written `{gauge:Hex(4)!}`, and a loop whose next step can fail is written `loop! row in batch`. A selector that cannot fail, such as `{255:Hex(4)}`, takes no mark. An old `?` in either place is E0403 with a Safe edit to `!`.",
+          "technical": "Proposed edits, not yet made: the selector parser at Parser/Expressions.jet:1569-1573 would take `!` in place of `?` after the selector and its arguments. The formatter at Formatter/Expressions.jet:3296 and 3318 would print `!`. The selector E0434 edit would insert `!` after `)`. The loop edits in detail apply.",
+          "code": "show: fn(gauge: Gauge) -> String {\n    \"{gauge:Hex(4)!} {gauge:Bin!}\"\n}\nloop! row in batch -> total += row\nloop !done { step() }       // unchanged: a negated condition"
+        },
+        {
+          "key": "B",
+          "name": "Retire failing selectors",
+          "detail": "A selector whose method can fail is refused; the writer uses the method call `{gauge.hex(4)!}`. A selector that cannot fail stays. The loop is written `loop! row in batch`, as in A.",
+          "technical": "Proposed edit: the selector parser drops its mark slot, and E0434 for a failing selector becomes a refusal with a Safe edit to the method form. The edit takes the method name from the existing selector-to-trait registry. The loop edits in detail apply. Ten example selectors become method calls.",
+          "code": "show: fn(gauge: Gauge) -> String {\n    \"{gauge.hex(4)!} {gauge.bin()!}\"\n}\nlabel: \"{255:Hex(4)}\"     // cannot fail: selector stays\nloop! row in batch -> total += row"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "The format spec stays; the failing write is marked once. Source: https://doc.rust-lang.org/std/fmt/trait.LowerHex.html; the reviewer ran this with rustc 1.99.0.",
+          "code": "for line in reader.lines() {\n    let line = line?;\n}\nwrite!(f, \"{:x}\", v)?;"
+        },
+        {
+          "lang": "Python",
+          "note": "The format spec calls `__format__`, which may raise. Source only. https://docs.python.org/3/reference/datamodel.html#object.__format__",
+          "code": "label = f\"{gauge:x}\"   # may raise"
+        },
+        {
+          "lang": "Swift",
+          "note": "A failing loop is marked at its head (SE-0298). Source only; no Swift compiler was run.",
+          "code": "for try await line in url.lines {\n    print(line)\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Selectors are the ratified way to pick a style, and `!` already composes with any expression. Refusing a selector only when its method can fail adds a rule that depends on the type.",
+        "gains": [
+          "One selector spelling for every type, marked like any failing call.",
+          "Making an impl fallible adds marks, never rewrites."
+        ],
+        "losses": [
+          {
+            "loss": "The selector keeps a mark slot of its own.",
+            "mitigation": "It holds the same `!` a call takes; the error shows `:Hex(4)!`, and `jet fix` adds it."
+          },
+          {
+            "loss": "`loop! row in batch` resembles `loop !done`.",
+            "mitigation": "Only a source loop has `in`; the formatter writes `loop! row` and `loop !done` apart."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B makes a style's spelling depend on whether a type's method can fail."
+          }
+        ],
+        "tradeoff": "One more spot for the familiar `!` buys one selector spelling for every type."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolReview7047. I agree with A: preserve ordinary selector sugar and use the single failure mark, while retaining method-call-only formatting as a real alternative. The repaired full-profile draft removes the contradictory option, completes the proposed grammar and separates current receipts from future implementation."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should a failing format selector keep its sugar with a `!` mark, or become a plain method call?",
+        "lesson": "A selector like `:Hex(4)` in `\"{gauge:Hex(4)}\"` calls `gauge.hex(4)`, which can fail for some types. Failures are marked `!`; `?` means missing. Whichever wins, a loop whose next step can fail becomes `loop! row in batch`, and `jet fix` rewrites old code.",
+        "trio": {
+          "current": {
+            "note": "Both forms still mark failure with the missing-value mark.",
+            "code": "loop? row in batch { total += row }\nprint(\"{gauge:Hex(4)?}\")\nn: parse(raw)?\n// error: `?` only works on an optional value"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "The format spec stays; the failing write is marked once (run with rustc 1.99.0).",
+            "code": "// {:x} calls LowerHex::fmt, which can fail\nwrite!(f, \"{:x}\", v)?;"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Keep selectors, mark with `!`",
+            "gist": "A failing selector is written `{gauge:Hex(4)!}`, like any failing call.",
+            "gains": [
+              "One spelling per style for every type.",
+              "A newly failing impl only adds marks."
+            ],
+            "losses": [
+              "The selector keeps its own mark slot."
+            ],
+            "proposed": {
+              "code": "// Before\nprint(\"{gauge:Hex(4)?} {gauge:Bin?}\")\n// After\nprint(\"{gauge:Hex(4)!} {gauge:Bin!}\")\nloop! row in batch { total += row }"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Retire failing selectors",
+            "gist": "A selector that can fail is refused; write the method call.",
+            "gains": [
+              "No selector-specific mark slot."
+            ],
+            "losses": [
+              "A newly failing impl forces rewrites.",
+              "A style's spelling depends on the type."
+            ],
+            "proposed": {
+              "code": "// Before\nprint(\"{gauge:Hex(4)?} {gauge:Bin?}\")\n// After\nprint(\"{gauge.hex(4)!} {gauge.bin()!}\")\nprint(\"{255:Hex(4)}\")      // cannot fail: stays"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Selectors are the agreed way to pick a style, and `!` works after any expression. Refusing failing ones adds a rule that depends on the type.",
+          "gains": [
+            "Same selector for every type."
+          ],
+          "losses": [
+            {
+              "loss": "The selector keeps its own mark slot.",
+              "mitigation": "It holds a call's `!`; the error shows `:Hex(4)!`, and `jet fix` adds it."
+            },
+            {
+              "loss": "`loop! row in batch` resembles `loop !done`.",
+              "mitigation": "Only a source loop has `in`; the formatter spaces them apart."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B ties a style's spelling to whether a method can fail."
+            }
+          ],
+          "tradeoff": "One more spot for `!` buys one selector spelling."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "SolReview7047",
+      "draft": false,
+      "status": "open",
+      "created": "2026-11-28T19:13:11.469Z"
+    },
+    {
+      "id": "D-RECOVER-UNIT1",
+      "cardId": "c0o31o03",
+      "group": "language",
+      "title": "A `!!` or `??` recovery block has its ordinary type: a block ending in a statement, or an empty one, gives nothing, which fits a call that returns nothing",
+      "situation": "When a call can fail, `!!` handles the failure on the spot, and a block after it sees the failure as `err`. Today a block for a call that returns nothing is refused when it ends with `print(…)` or an assignment, yet accepted when it ends with your own function. Programmers coming from Go hit this with their first logging handler. We recommend the type rule every function body already uses: a block ending in a statement gives nothing, which is exactly what such a call owes.",
+      "gist": "When a failing call returns nothing, may its `!!` block end with `print(…)`, an assignment, or nothing?",
+      "lesson": "`!!` recovers a failure, and the block after it sees the failure as `err`. The block stands in for the call's result, or leaves with `return` or `skip`. A call that returns nothing owes nothing, yet today a block ending in `print` or an assignment is refused. Whichever option wins, `print` and your own functions are treated alike.",
+      "explainer": "A call that returns nothing has the result type `Unit`, whose one value is written `()`. A function body that ends in a statement, such as `count += 1`, gives `()`. The block after `!!` stands in for the call's result: for `save(path)` it owes `()`, and for `parse(text)` it owes an Int. `??` does the same job for a missing value.",
+      "story": "Sam ports a Go service. Go's `if err := save(path); err != nil { log.Print(err) }` becomes `save(path) !! { print(\"save failed: {err}\") }`. Jet refuses it: \"`print` doesn't hand back a value\". Ending the block with `failures += 1` gives a different error, and ending it with his own `log_failure()` works.\n\nUnder A every one of those blocks runs. A call with a result, such as `n: parse(text) !! { … }`, still needs its block to end with a number, `return` or `skip`.",
+      "inWild": "Zig: `save(path) catch |err| { std.debug.print(\"save failed: {}\\n\", .{err}); };` compiles when `save` returns nothing (`!void`), and `save(\"\") catch {};` drops a failure. The same block on a `!u32` call is an error. Tested on Zig 0.16.0. https://ziglang.org/documentation/master/#catch\nRust: on `Result<(), E>`, `failed.unwrap_or_else(|err| eprintln!(\"save failed: {err}\"))` and `unwrap_or_else(|_| {})` both compile; the reviewer ran them with rustc 1.99.0. https://doc.rust-lang.org/std/result/enum.Result.html#method.unwrap_or_else\nGo: `if err := save(path); err != nil { log.Print(err) }`.",
+      "detail": "Receipts. Compiler: `jet a0.0.46-dev` at $JET_SCRATCH_ROOT/tmp/orch/land-suite2/B/jet, sha256 acbc9dadf77501131f8b3d8716b63e4d6745405f49bf6a12695d5bb54015589c. Its toolchain root is the dev worktree at 0325ceaab28. Author probes are in $JET_SCRATCH_ROOT/tmp/orch/ballots/probes/b7047/; reviewer probes are in $JET_SCRATCH_ROOT/tmp/orch/ballots/review/SolReview7047-probes/. They use `save: fn(path: String) SaveError!` and `parse: fn(text: String) -> Int SaveError!`.\n\nRefused today, `jet run`. q1_unit_tail.jet: a block ending in `print(…)` is E0116 Jet.ValuelessCallUsedAsValue, \"`print` doesn't hand back a value\", with the fix \"End the block with `()` after the call\". This matches Tests/UI/qq_unit_call_tail.stderr. q3_stmt_tail.jet: a block ending in `failures += 1` is E0114 Jet.MissingBlockValue.\n\nq5_positions.jet: the print-ending block gives four E0116 reports at four sites: a function, a lambda, a task, and an `if` arm inside a loop. q5b_with_unit.jet adds a `()` line to each and prints four lines.\n\nAccepted today, `jet run`. q2_forms.jet prints five lines: the bare `save(\"\") !! print(…)`, a block ending in `()`, `n: parse(\"\") !! { print(…); 0 }`, and an `if` block ending in `print`. q6_user_unit_tail.jet: a block ending in the user function `log_failure(…)`, which returns nothing, runs and prints `logged: save failed`.\n\nq9a_unit_drop.jet: `save(\"\") !! ()` runs alone and prints `dropped on purpose`. q9_swallow.jet: `save(\"\") !! {}` is E0003, \"A `??` or `!!` fallback block needs a final value or exit\". Reviewer unit_accepted.jet runs `!! ()`, `!! {()}`, a bare `{err}` rendering, and shows no handler runs on success.\n\nThe builtin exception. E0116 targets only `print`, `assert`, `assert_eq`, `consume` and `close`, through `sema_fallback_unit_call_name` (Compiler/JetSema/Source/Sema/Expressions/Control.jet:1859-1873). It is called at Control.jet:1980 and Sema/Statements.jet:163, plus its own recursion, and listed in Compiler/JetCLI/hot-text.list:7728. Control.jet:1941-1962 requires a block without a final value line to end in an exit (E0003 when empty, E0114 for a statement).\n\nValued calls today. q4_value_mismatch.jet: `n: parse(\"\") !! { print(\"parse failed\") }` is E0116 under `jet check`. Its fix suggests appending `()`, which cannot supply an Int. q7_value_stmt.jet and q8_discard.jet under `jet check`: `parse(\"1\") !! 0` mid-body is accepted with its value unused. An Int-valued `!!` on the last line of `run` is ValueThrownAway, and so is a pure `square(3)` mid-body; `jet run` succeeds on both.\n\nZig and Rust receipts. zig_catch.zig prints `save failed: error.Denied`, `parse failed: error.Denied` and `n=0`. zig_catch_mismatch.zig fails with \"incompatible types: 'u32' and 'void'\". zig_catch_empty.zig prints `dropped`, and reviewer zig_empty.zig prints `empty handler recovered`. Reviewer rust_comparisons.rs compiles both `unwrap_or_else` handlers with rustc 1.99.0.\n\nThe owner gate. Docs/Spec/spec.md:2297-2302 says the right side must produce the success type. For a call that returns nothing, that type is Unit. A applies that contract with ordinary block typing, so today's E0116, E0114 and E0003 on Unit blocks are implementation rules stricter than the spec. B relaxes the contract where a result is unused, and C narrows it to blocks ending in an expression; each changes the spec text.\n\nA, the law. The block after `!!` or `??` is typed like any body. Its type is its last line's when that line is an expression. It is Unit when the block ends in a statement or is empty. That type must match the left side's success type, or every path must leave with `return`, `skip`, `break` or `panic`.\n\nA, the cases. A Unit success type accepts a `print` tail, a user Unit call, an assignment, `()` and `{}`. An Int success type accepts an Int tail or an exit. `??` on `Unit?` follows the same rule when the value is `None`. The rule reads only the left side's type, so a call and a named value behave alike.\n\nMixed values. On a `T? E!` value, `!!` handles only the failure, so its block owes `T?`. A `Unit? E!` call therefore owes `Unit?`, and a statement-only block does not fit it. Today `Int? E! !! 7` also replaces a missing value: reviewer mixed_recovery.jet prints `absent=7 failed=7 present=3` (Control.jet:1753-1756, 1825-1835). That is an existing defect, filed as #7047 criterion 8, not an option here.\n\nA, diagnostics. A non-Unit mismatch reports E0405 Jet.FallbackTypeMismatch with the payload in the message: \"This block gives nothing, but `parse` gives Int\". The fix suggests a value of that type, `return` or `skip`, never `()`. Builtin and user tails get the same message. The builtin-name predicate is deleted: its two call sites switch to ordinary typing and effect checks, and its hot-text entry goes. Fallback blocks no longer raise E0116, E0114 or E0003.\n\nA, tests owed. Extend Examples/ErrorsAndEffects/Errors/FallibleAndOptionalSplit.jet on O0, O1 and O2 with Unit blocks at the four q5 sites. Add UI cases for: an assignment tail, an empty block, a Unit expression, a wrong valued tail, a diverging block, a `Unit? E!` statement block, and a nested `!!` whose own `err` shadows the outer one. Turn qq_unit_call_tail into a passing case. The existing golden at lines 116-147 already covers valued and exiting blocks.\n\nB, the law. B is A, plus one rule for unused results. When a `!!` or `??` is a statement whose value is discarded, its block is checked as a Unit block, whatever the call returns. The success value is then discarded under the ordinary rules: a pure call raises ValueThrownAway, and a call with effects does not (q7, q8).\n\nB, where a value is used. The last line of a function with a declared non-Unit result is a value line. So is the last line of a lambda or task whose result is inferred, and of any block whose value is used. There the block owes the success type exactly as in A: `job: task { write(bytes) !! { print(\"x\") } }` infers Int and reports E0405.\n\nB, its cost. The same block is checked two ways, depending on whether its result is used. That is a second checking mode for one construct, which the I8 one-mechanism rule asks us to avoid. Its gain is real: a write whose byte count is ignored needs no default value.\n\nC, the law. Every recovery block must end with an expression line or an exit. Any expression counts, including builtin and user calls that return nothing. A block ending in an assignment, or an empty block, must add a `()` line. The expression's type must match the success type, with the E0405 message from A.\n\nC, its cost. C accepts everything today's code accepts, plus `print` tails, so nothing breaks. It keeps `()` after a final assignment, a line no function body needs, and keeps `{}` an error. `jet fix` can add the `()` line with a Safe edit.\n\nPhilosophy. Pillar 3 (friction inversely proportional to commonality): logging a failed save is the most common recovery. Pillar 8 (explicit where quality depends on it): `!!` already marks every recovery, and `!! ()` already drops a failure on purpose. I8: A has one typing rule shared with function bodies, with no name list and no position mode.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Ordinary block type",
+          "detail": "A recovery block is typed like a function body. It gives its last expression, or nothing when it ends in a statement or is empty. For a call that returns nothing, any ending fits, including `{}`. A call with a result needs a matching value or an exit, and the error names the type.",
+          "technical": "Proposed edits: type fallback blocks with the ordinary body rule in Control.jet:1941-2002, for `!!` and `??`. Delete `sema_fallback_unit_call_name`: its two call sites switch to ordinary typing and effect checks, and its hot-text entry goes. Report non-Unit mismatches as E0405 with the payload type and no `()` fix. Update spec.md:2297-2302 and the Spellings.jet `!!` and `??` rows. Tests as listed in detail.",
+          "code": "save(path) !! {\n    print(\"save failed: {err}\")\n    failures += 1\n}\nn: parse(text) !! { print(\"bad input\") }\n// error: this block gives nothing, but `parse` gives Int"
+        },
+        {
+          "key": "B",
+          "name": "Unused result owes nothing",
+          "detail": "Everything in A holds. In addition, a `!!` or `??` whose result is unused never owes a value from its block. On a value line, such as the last line of a task with an inferred result, the block owes the success type exactly as in A.",
+          "technical": "Proposed edits: A's edits, plus a discarded-result flag passed into the fallback check from statement position. Value lines follow the existing body-tail rules. The discarded success value goes through the existing ValueThrownAway check.",
+          "code": "write(bytes) !! {                  // byte count unused\n    print(\"write failed: {err}\")\n}\njob: task { write(bytes) !! { print(\"x\") } }\n// error: this block gives nothing, but `write` gives Int"
+        },
+        {
+          "key": "C",
+          "name": "Must end in an expression",
+          "detail": "Every recovery block ends with an expression or an exit. Builtin and user calls that return nothing both count. A block ending in an assignment, or an empty one, needs a `()` line, which `jet fix` adds.",
+          "technical": "Proposed edits: delete `sema_fallback_unit_call_name`, switch its two call sites to ordinary typing and effect checks, and drop its hot-text entry. Keep E0114 and E0003 for fallback blocks, with a Safe edit adding `()` when the success type is Unit. Report valued mismatches as E0405 with the payload type.",
+          "code": "save(path) !! { print(\"save failed: {err}\") }   // accepted\nsave(path) !! {\n    failures += 1\n    ()                    // needed after an assignment\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Zig",
+          "note": "A `catch` block for a call with no result may end with a statement or be empty; on a `u32` result it is an error. Tested on Zig 0.16.0. https://ziglang.org/documentation/master/#catch",
+          "code": "save(path) catch |err| {\n    std.debug.print(\"save failed: {}\\n\", .{err});\n};\nsave(path) catch {};"
+        },
+        {
+          "lang": "Rust",
+          "note": "On `Result<(), E>`, a handler ending in a statement or empty fits. Run by the reviewer with rustc 1.99.0.",
+          "code": "failed.unwrap_or_else(|err| eprintln!(\"save failed: {err}\"));\nfailed_empty.unwrap_or_else(|_| {});"
+        },
+        {
+          "lang": "Go",
+          "note": "The handler is an ordinary statement block. Source only.",
+          "code": "if err := save(path); err != nil {\n    log.Print(err)\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A uses the rule every function body uses: a block ending in a statement gives nothing, which is what a call returning nothing owes. Zig and Rust accept the same handlers.",
+        "gains": [
+          "One rule for `!!` and `??`, for builtins and your own functions.",
+          "A wrong ending on a valued call gets an error naming the type."
+        ],
+        "losses": [
+          {
+            "loss": "An empty `!! {}` drops a failure.",
+            "mitigation": "`!!` still marks the spot, exactly like today's accepted `!! ()`."
+          },
+          {
+            "loss": "A valued call used as a statement still owes a value.",
+            "mitigation": "The error names the missing type and suggests a value, `return` or `skip`."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B checks the same block two ways, depending on whether its result is used."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps a `()` line after a final assignment, which no function body needs."
+          }
+        ],
+        "tradeoff": "A valued call still owes a value, so one type rule covers every block."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "When a failing call returns nothing, may its `!!` block end with `print(…)`, an assignment, or nothing?",
+        "lesson": "`!!` recovers a failure; its block sees `err` and stands in for the call's result, or leaves. A call returning nothing owes nothing, yet today a `print` or assignment ending is refused. Whichever wins, `print` and your functions act alike.",
+        "trio": {
+          "current": {
+            "note": "Refused, though `save` returns nothing; your own function there passes.",
+            "code": "save(path) !! {\n    print(\"save failed: {err}\")\n}\n// error: `print` doesn't hand back a value\n// fix: add a `()` line"
+          },
+          "wild": {
+            "lang": "Zig",
+            "note": "Zig accepts a statement or empty handler for a call with no result (tested, 0.16.0).",
+            "code": "save(path) catch |err| {\n    std.debug.print(\"save failed: {}\\n\", .{err});\n};\nsave(path) catch {};   // empty also fits"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Ordinary block type",
+            "gist": "A block gives its last value or nothing, matching the call.",
+            "gains": [
+              "Go's `if err != nil { log }` becomes one block.",
+              "Builtins, your functions and assignments act alike."
+            ],
+            "losses": [
+              "An empty `!! {}` drops a failure."
+            ],
+            "proposed": {
+              "code": "save(path) !! {\n    print(\"save failed: {err}\")\n    failures += 1\n}\nn: parse(text) !! { print(\"bad\") }\n// error: block gives nothing, `parse` gives Int"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Unused result owes nothing",
+            "gist": "As A, and a `!!` whose result is unused never owes a value.",
+            "gains": [
+              "An ignored byte count needs no default."
+            ],
+            "losses": [
+              "One block is checked two ways, by use."
+            ],
+            "proposed": {
+              "code": "write(bytes) !! {            // count unused\n    print(\"write failed: {err}\")\n}\njob: task { write(bytes) !! { print(\"x\") } }\n// error: block gives nothing, `write` gives Int"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Must end in an expression",
+            "gist": "Blocks end with an expression or exit; `()` after assignments.",
+            "gains": [
+              "Every block's last line shows its result."
+            ],
+            "losses": [
+              "A `()` line after a final assignment.",
+              "An empty block stays an error."
+            ],
+            "proposed": {
+              "code": "save(path) !! { print(\"save failed: {err}\") }\nsave(path) !! {\n    failures += 1\n    ()               // needed after an assignment\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Function bodies already work this way: ending in a statement gives nothing, which such a call owes. Zig and Rust agree.",
+          "gains": [
+            "One rule for builtins and your functions."
+          ],
+          "losses": [
+            {
+              "loss": "An empty `!! {}` drops a failure.",
+              "mitigation": "`!!` still marks it, like today's accepted `!! ()`."
+            },
+            {
+              "loss": "A valued call still owes a value.",
+              "mitigation": "The error names the type and suggests a value, `return` or `skip`."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B checks one block two ways, by use."
+            },
+            {
+              "key": "C",
+              "reason": "C needs `()` after assignments; no function body does."
+            }
+          ],
+          "tradeoff": "A valued call still owes a value; one type rule covers every block."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "SolReview7047",
+      "draft": false,
+      "status": "open",
+      "created": "2026-11-28T19:13:13.246Z"
     }
   ],
   "questions": [
@@ -134282,6 +134619,20 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T19:13:13.247Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-RECOVER-UNIT1",
+      "note": "A `!!` or `??` recovery block has its ordinary type: a block ending in a statement, or an empty one, gives nothing, which fits a call that returns nothing"
+    },
+    {
+      "at": "2026-11-28T19:13:11.469Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-LOOP-SELECTOR-MARK1",
+      "note": "A failing loop is written `loop!`; a failing format selector keeps its sugar and is marked `{gauge:Hex(4)!}`"
+    },
     {
       "at": "2026-11-28T19:06:53.011Z",
       "by": "Orchestrator",
