@@ -120,7 +120,17 @@ lists only its errors. `jet check --deny-warnings` and `jet build
 `--deny-warnings`", when the check has no errors but shows a warning, and
 every `jet build --release` fails the same way ("denied by `--release`"), so
 CI and release gates refuse every warning while local runs keep them
-advisory. A dependency's lints are not reported. A binding whose
+advisory. An unused import (L0103) and an unused private function (L0104)
+are warnings, not tidy errors: `jet check` reports them and succeeds, `jet
+build` succeeds, `jet run`, `jet dev` and `jet test` show them only under
+`--verbose`, `--deny-warnings` and `--release` refuse them, and `jet fix`
+prunes them: it deletes the unused import row (`use` included when the row
+stands alone; a member of a `.[…]` list naming several members is renamed
+`_name` when aliased and otherwise left to the author) and a removable unused
+private function (one it cannot remove whole is renamed `_name`). `jet fmt`
+only lays out source and prunes nothing. Every correctness and safety
+diagnostic stays an error on every verb and profile.
+A dependency's lints are not reported. A binding whose
 value acts when it goes (a resource, a guard, a child process, a temporary
 directory, a task handle, the handle a scope head names) is used by being
 held, so it is no unused local (L0101); nor is a binding read only in a call

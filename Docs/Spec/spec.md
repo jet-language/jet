@@ -650,6 +650,10 @@ checker has a useful candidate. A dotted type path is E0119 unless it names a
 declaration through a module the file has in scope: `core.World` names
 nothing, and a file names a Core type through the module it imports
 (`use core.math`, then `math.Point2`; `core.math.Point2` is E0119 with that fix).
+`use core` binds the Core root itself, so a file can write a qualified path
+such as `core.text.trim(name)` or `core.files.read(path)` without a short
+alias; a parameter or local named `text` or `files` then shadows nothing, while
+a parameter that reuses an imported alias's name is still the tidy error L0538.
 Text and byte pattern holes follow the same rule in every expression position:
 `symbol == "{root}jet"` is refused if `root` already names a local, parameter,
 or module constant. Use `symbol == ("{root}jet")` for interpolated equality,
@@ -4769,8 +4773,10 @@ Lock-backed provenance reports integrity, transparency, publisher, and
 build-attestation facts; present evidence is labeled `verified` or `recorded`,
 and integrity failures remain **E1204**. Lints warn by default, while
 `package.jet` policy can deny named lints and produce **E1293**; a tidy error
-(an unused import or local, an unreachable arm) never stops `jet run`,
-`jet dev` or `jet test`, and fails `jet check` and `jet build`. Host policy
+(an unused local, an unreachable arm) never stops `jet run`, `jet dev` or
+`jet test`, and fails `jet check` and `jet build`. An unused import (L0103)
+and an unused private function (L0104) are warnings that `jet fix` prunes and
+that `--deny-warnings` and `jet build --release` refuse. Host policy
 can narrow but not widen that rule
 (I1, I8, D-BOUND-PROV1, D-LINTPOLICY1=A, D-NO-WARNINGS1=A, D-JPK-POLICYSURFACE1).
 

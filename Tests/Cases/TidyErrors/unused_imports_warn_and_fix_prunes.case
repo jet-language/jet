@@ -1,0 +1,39 @@
+# An unused import (L0103) is a warning: `jet check` reports it and
+# succeeds, `jet build` and `jet run` succeed without showing it, and
+# `--deny-warnings` and `jet build --release` refuse it. `jet fix` prunes
+# every unused row (a standalone `use` row with its `use`, a row of a
+# `use { … }` block alone) rather than renaming it `_name`, and the pruned
+# file checks clean.
+fixture: UnusedImportsWarnAndFixPrunes.fixture
+env: NO_COLOR=1
+env: JET_RECEIPT_BYPASS=1
+env: TERM=dumb
+step: jet check run.jet
+exit: 0
+stderr: ~ "Warning: Jet.UnusedImport: Import `files` is never used." # the aliased row warns
+stderr: ~ "Warning: Jet.UnusedImport: Import `encoding` is never used." # the dotted row warns
+stderr: ~ "Warning: Jet.UnusedImport: Import `time` is never used." # the block row warns
+stderr: !~ "Error: Jet.UnusedImport" # no longer a tidy error
+step: jet build run.jet
+exit: 0
+stderr: !~ "Error: Jet.UnusedImport" # a warning never fails a dev build
+step: jet run run.jet
+exit: 0
+stdout: = "kept\n" # a warning never stops a run
+step: jet check --deny-warnings run.jet
+exit: 1
+stderr: ~ "denied by `--deny-warnings`" # CI refuses the warning
+step: jet build --release run.jet
+exit: nonzero
+stderr: ~ "denied by `--release`" # a release refuses the warning
+step: jet fix run.jet
+exit: 0
+stderr: ~ "applied 3 fixes" # one prune per unused row
+file: run.jet !~ "files" # the aliased row is gone
+file: run.jet !~ "encoding" # the dotted row is gone, `use` included
+file: run.jet !~ "time" # the block row is gone
+file: run.jet !~ "_files" # pruned, not renamed
+file: run.jet ~ "    text: core.text" # the used row stays
+step: jet check --deny-warnings run.jet
+exit: 0
+stderr: !~ "Jet.UnusedImport" # the pruned file has no unused import

@@ -134,29 +134,30 @@ sema_liveness_member_owner: fn(program: Program, alias: String, skip_index: Int)
     false
 }
 
+// Each unused row's edit prunes it: `jet fix` (and an editor's quick fix)
+// deletes the whole row, its `use` included when the row stands alone, since
+// a row's span runs from `use` (or the row's first token in a `use { … }`
+// block) to its last token. Only a member of a `.[…]` list naming several
+// members keeps a narrower edit: an aliased member is renamed `_name` in
+// place, and an unaliased one carries no edit.
 sema_liveness_unused_imports: fn(program: Program, foreign_aliases: [String], source: String, verdicts: ^[SemaLivenessVerdict]) {
     loop (declaration_index, declaration) in program.imports {
         if declaration.is_pub || declaration.is_package_pub -> next
+        prune: TextEdit{span: declaration.span, new_text: ""}
         if declaration.kind == {
             .File(path, path_span) -> {
                 if path.ends_with(".h") -> next
-                // `use helper: "./helper"` renames the alias, written before
-                // the path; an unaliased file import is removed whole.
                 explicit_alias: declaration.alias_span.end <= path_span.start
                 span: if explicit_alias -> declaration.alias_span else -> declaration.span
-                edit: if explicit_alias -> TextEdit{span: span, new_text: "_{declaration.alias}"} else -> TextEdit{span: span, new_text: ""}
                 if !sema_liveness_member_owner(program, declaration.alias, declaration_index) {
-                    sema_liveness_note_import(program, foreign_aliases, declaration.alias, source, span, Val(edit), ^verdicts)
+                    sema_liveness_note_import(program, foreign_aliases, declaration.alias, source, span, Val(prune), ^verdicts)
                 }
             }
             .Module(_, path_span) -> {
-                // `use files: core.files` renames the alias, written before
-                // the path; an unaliased path import is removed whole.
                 explicit_alias: declaration.alias_span.end <= path_span.start
                 span: if explicit_alias -> declaration.alias_span else -> Span{start: path_span.end - declaration.alias.len(), end: path_span.end}
-                edit: if explicit_alias -> TextEdit{span: span, new_text: "_{declaration.alias}"} else -> TextEdit{span: declaration.span, new_text: ""}
                 if !sema_liveness_member_owner(program, declaration.alias, declaration_index) {
-                    sema_liveness_note_import(program, foreign_aliases, declaration.alias, source, span, Val(edit), ^verdicts)
+                    sema_liveness_note_import(program, foreign_aliases, declaration.alias, source, span, Val(prune), ^verdicts)
                 }
             }
             .Unqualified(module_alias, module_alias_span, items, _, _) -> {
@@ -173,18 +174,15 @@ sema_liveness_unused_imports: fn(program: Program, foreign_aliases: [String], so
                         }
                         index < declaration.item_spans.len() -> span = item_span
                     }
-                    // An alias written before the path (`biggest: numeric.max`)
-                    // is renamed in place; the dotted member row `owner.member`
-                    // becomes the alias row `_member: owner.member`. A member
-                    // of a `.[…]` list has no alias to rename, so the lint
-                    // carries no edit there.
+                    // A row of one member (`owner.member`, `alias:
+                    // owner.member`, `owner.[member]`) is pruned whole; an
+                    // aliased member of a longer `.[…]` list is renamed in
+                    // place, and an unaliased one carries no edit.
                     ^edit: TextEdit?{None}
                     if {
+                        items.len() == 1 -> edit = Val(prune)
                         item.alias != None || span.end <= module_alias_span.start -> {
                             edit = Val(TextEdit{span: span, new_text: "_{local}"})
-                        }
-                        items.len() == 1 && item_span.start == module_alias_span.end + 1 -> {
-                            edit = Val(TextEdit{span: Span{start: module_alias_span.start, end: item_span.end}, new_text: "_{local}: {module_alias}.{item.original}"})
                         }
                     }
                     sema_liveness_note_import(program, foreign_aliases, local, source, span, edit, ^verdicts)
@@ -204,7 +202,7 @@ sema_liveness_note_import: fn(program: Program, foreign_aliases: [String], name:
     if core_bare_source_module(name) == .Val(owner) && core_module_has_type(owner, name) {
         return
     }
-    ^diagnostic: sema_lint("L0103", span, "Import `{name}` is never used.", "An unused import adds a name and dependency to the file without contributing to checked code.", "Remove the import, or rename `{name}` to `_{name}` when the import is intentionally kept.")
+    ^diagnostic: sema_lint("L0103", span, "Import `{name}` is never used.", "An unused import adds a name and dependency to the file without contributing to checked code.", "Remove the import (`jet fix` removes it), or rename `{name}` to `_{name}` when the import is intentionally kept.")
     if edit == .Val(fix) -> diagnostic = diagnostic_with_edit(diagnostic, fix)
     sema_liveness_verdict("L0103", name, source, span, "import is never read", diagnostic, ^verdicts)
 }
