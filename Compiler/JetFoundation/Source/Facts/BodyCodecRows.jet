@@ -416,14 +416,25 @@ body_codec_get_typeid: fn(bytes: [U8], input: ^BodyCodecIn) -> TypeID Never! {
 // A compile-time value. A TypeId's handle names a row of the compile's
 // type table (comptime_type_id_row), so it is written as a type id
 // (body_codec_put_typeid), which a reader resolves to the same type's row in
-// the compile it reads into; every other value is written as it is, a
-// variant's position first.
+// the compile it reads into, and its `handle` field as 0: the row number is
+// the writer's own, set by the order its threads interned types, and the
+// reader replaces the field with the row it resolves. So the bytes of a
+// check are the same in every compile. Every other value is written as it
+// is, a variant's position first.
 body_codec_put_tcomptimevalue: fn(out: ^BodyCodecOut, value: TComptimeValue) Never! {
     if comptime_type_id_row(value) == .Val(row) && value == .Struct(type_name, fields) {
         body_codec_put_tag(^out, 15)
         body_codec_put_typeid(^out, row)
         body_codec_put_string(^out, type_name)
-        body_codec_put_list_tcomptimefield(^out, fields)
+        body_codec_put_count(^out, fields.len())
+        loop field in fields {
+            if field.name == "handle" {
+                body_codec_put_string(^out, field.name)
+                body_codec_put_tcomptimevalue(^out, TComptimeValue.Int{value: 0})
+            } else {
+                body_codec_put_tcomptimefield(^out, field)
+            }
+        }
         return
     }
     if value == {

@@ -861,10 +861,12 @@ ir_static_struct_at: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: I
 // each field position's member, declared type and value row for the next
 // value of the same type; a position naming another field is found again.
 // A member the compiler answers from (ir_comptime_answered_member) is a host
-// word only in code the compiler runs, so its struct is built in code.
+// word only in code the compiler runs, so there its struct is built in code;
+// in the running program it holds 0, the zero its object starts as.
 ir_static_struct: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: Type, members: [IRMember], plan: ^[IRStaticField], fields: [TComptimeField]) -> Bool Never! {
     loop (position, field) in fields {
-        if ir_comptime_answered_member(ty, field.name) -> return false
+        answered: ir_comptime_answered_member(ty, field.name)
+        if answered && (p.comptime_values || p.invocation) -> return false
         if position >= plan.len() || plan[position].name != field.name {
             ^found: -1
             loop (index, member) in members {
@@ -875,7 +877,7 @@ ir_static_struct: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int,
             known: IRStaticField{name: field.name.copy(), member: found, ty: field_ty, row: -1}
             if position < plan.len() -> plan[position] = known else -> plan.push(known)
         }
-        if field.value == .Unit -> skip
+        if field.value == .Unit || answered -> skip
         if plan[position].row < 0 {
             plan[position].row = ir_value_type(^m, p, plan[position].ty) ?? return false
         }

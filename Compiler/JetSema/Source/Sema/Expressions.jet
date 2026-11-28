@@ -754,7 +754,7 @@ sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs
     // hook (`impl Add(F32)` adding a `Complex32` calls `impl Add`).
     relational: op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge
     hook_method: sema_expr_operator_method(op) ?? ""
-    if (relational || op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && check.environment.function_name == hook_method {
+    if (relational || op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && (check.scopes.location_function ?? check.environment.function_name) == hook_method {
         self_index: sema_scope_resolve_index(check.scopes, "self")
         if self_index == .Val(index) {
             if check.scopes.bindings[index].symbol.ty == .Val(self_ty) {
@@ -5640,8 +5640,9 @@ sema_expr_check_ident_resolved: fn(name: String, span: Span, resolved_index: Int
     kind: scopes.bindings[index].symbol.kind
     // A constant read in a body is known while compiling; runtime code may
     // read it unless it holds a compiler value or a value of a `#run use`
-    // module's types.
-    if kind == SymbolKind.Constant && environment.function_name != "" {
+    // module's types. The body's function is `location_function` on a
+    // compiler thread, else the environment's `function_name`.
+    if kind == SymbolKind.Constant && (scopes.location_function ?? environment.function_name) != "" {
         if sema_compiler_host_value_held(ty) == .Val(held) {
             sema_compiler_host_value_runtime_read(name, held, span, scopes, environment, program, ^diagnostics)
         }
@@ -5747,7 +5748,7 @@ sema_expr_check_unary_neg_operator: fn(operand: Expr, value: TExpr, span: Span, 
     }
     if candidates.len() != 1 -> return None
     resolved: candidates[0]
-    if check.environment.function_name == "neg" {
+    if (check.scopes.location_function ?? check.environment.function_name) == "neg" {
         self_index: sema_scope_resolve_index(check.scopes, "self")
         if self_index == .Val(index) {
             if check.scopes.bindings[index].symbol.ty == .Val(self_ty) {
