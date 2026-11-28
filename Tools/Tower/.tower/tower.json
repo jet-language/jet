@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7071,
-    "rev": 115548,
+    "rev": 115550,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -64643,7 +64643,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:06.305Z",
-      "updated": "2026-11-28T16:10:26.461Z",
+      "updated": "2026-11-28T16:21:05.731Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 4
     },
@@ -128312,55 +128312,62 @@
       "id": "D-TAKE-AUTOCOPY1",
       "cardId": "c0l6uetj",
       "group": "memory",
-      "title": "A read value passed where ownership is taken is an error unless its type copies",
+      "title": "A read value passed where ownership is taken copies like any owning destination; the ratified hidden-copy lint and !Mem.Copy show or forbid it",
       "situation": "",
-      "gist": "When a read-only value goes where a function takes ownership, should Jet copy it silently or ask for `.copy()`?",
-      "lesson": "The baseline already refuses moving a bare read parameter into a take slot. It still accepts an indexed read place there, implicitly materializing a copy. A closes that remaining gap for non-Copy values. Structural Copy arguments remain valid, and explicit copies retain their real effects and costs.",
-      "explainer": "",
-      "story": "Ravi passes a list he only reads into a function that keeps it. He does not notice the list is copied on every call.",
-      "inWild": "fn show(names: &Vec<String>) {\n    remember(names.clone()); // written out\n}",
-      "detail": "Compiler/JetSema/Source/Sema/Ownership/CopySites.jet describes read-place materialization at owning destinations. Its sema_copy_site_refuse_in_place_copy grades safe edits only with complete facts. Compiler/JetSema/Source/Sema/Ownership/Checks.jet separately refuses moving a bare borrowed parameter. The baseline rejects remember(names), but accepts remember(rows[0]) from a read parameter and prints 1. The original blanket claim that bare read parameters silently copy was false.\n\nA closes remaining implicit non-Copy read-place materializations into take slots, rather than claiming to introduce the existing bare-parameter error. Structural Copy still copies, and truly owned arguments still move. Explicit .copy() retains allocation, custom-copy effects and failure behavior; it is not a bitwise assertion.\n\nAuto-edit only when the same checked materialization happens once with preserved evaluation order, effects and failures. Otherwise explain the ownership change. B preserves the remaining automatic materialization for indexed places and its convenience, but hides that operation at the call site. Dev source and the older executable are separate evidence.",
+      "gist": "When a read-only value fills a take parameter, field or return, should Jet copy it unwritten by default, or require `.copy()`?",
+      "lesson": "A function that keeps its input takes ownership of it. If you pass something you may only read, Jet copies it, as it already does when that value fills a field or is returned. A call follows the same rule as those places. The question is whether that one rule copies quietly by default, or always wants `.copy()` written.",
+      "explainer": "An owning destination is a place that keeps a value: a field, a list item, an enum payload, a return value or a take parameter `^^T`. A read value entering one is copied automatically. A bare binding such as `saved: rows[0]` is not one; it is a read window onto the place.\n\nThe ratified hidden-copy lint and the `!Mem.Copy(above: N)` denial make these copies visible or forbidden; neither is built yet.",
+      "story": "Kai's `show` reads a list of rows and calls `remember(rows[0])`, which keeps its input. Under A, Jet copies the row, exactly as `Memo{first: rows[0]}` or `return rows[0]` would.\n\nKai's team denies the hidden-copy lint, so for them all three are errors whose fix writes `rows[0].copy()`. Their frame loop also denies `!Mem.Copy(above: 0)`, so no implicit copy can hide on its call path.",
+      "inWild": "Rust copies `Copy` types implicitly, but a `Vec` is not `Copy`, so passing a borrowed one by value needs `.clone()`.\nSwift copies values into owning parameters automatically, with copy-on-write.\nC++ copies a named value into a by-value parameter; a temporary moves, and `std::move` lets a named value move.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). Probe ac1 passes `rows[0]` to `remember: fn(x: ^^[String]) Never!`, returns it from a `-> [String]` function, and stores it in `Memo{first: rows[0]}`. All three run and print `[x]`.\n\nThe explicit receipt. Probe ac2 adds today's `#Policy(copies: .Explicit)`. It refuses the return, the field and the call alike, each with Jet.ReadOnlyValueNotOwned and the fix `.copy()`. So today a take parameter already follows the one owning-destination rule.\n\nToday's rule. A cloneable read value entering an owning destination is materialized as though `.copy()` were written (Docs/Spec/spec.md:2476-2477, 2675-2680). A bare `:` binding of a place stays a read window (spec.md:2477-2478, 2688-2690). The gate is sema_copy_site_refuse_in_place_copy (Compiler/JetSema/Source/Sema/Ownership/CopySites.jet:484-501), which still reads the old `copies_explicit` setting.\n\nWhat is ratified but not built. The copies ruling removes the `copies` policy key; the hidden-copy check becomes a lint with a `.copy()` fix, deniable like any lint and off by default. The cost ruling adds `!Mem.Copy(above: N)`, which forbids implicit copies above N bytes on every reachable call. These are companion cutovers both options depend on, not tools that exist today.\n\nThe question left. The audit (gap B3) asks whether a call should copy unwritten. A call-only refusal would split one rule, so both options keep calls, fields and returns together. They differ in the default: A keeps the ratified quiet default, and B makes the copy written everywhere.\n\nA in detail. A take parameter is one more owning destination. When the source is an owned name at its last use there is no copy; it moves. Values that cannot copy, such as resource owners and `Unique` callbacks, still need `^^` or an owning contract (spec.md:2478-2480).\n\nWhat the cutover must share. One copy-site fact feeds four readers: the lint and its `.copy()` fix, the `!Mem.Copy` solver, hover ghost text and the lock's cost summary. Take parameters go through the same CopySites gate as fields and returns, as ac2 shows today.\n\nWhat each tool rejects. A package that writes `policy: { lints: { deny: [hidden_copy] } }` (proposed lint name) gets an error at every implicit materialization, calls included. `!Mem.Copy(above: N)` rejects only copies larger than N bytes on the reachable path; `above: 0` rejects all of them.\n\nUnknown sizes. A copy whose size is not known, in generic or dynamic code, is refused by `!Mem.Copy` unless a sealed target set or signed summary bounds it, as the cost ruling says. Today's gate skips type parameters (CopySites.jet:485); the lint cutover must report them.\n\nB in detail. The hidden-copy lint is denied by default, so every read value entering any owning destination needs a written `.copy()`, as ac2's policy does today. This amends the copies ruling's off-by-default choice. jet fix writes `.copy()` at every existing site, and a package may allow the lint to get today's quiet copies.\n\nB's cost. Every field fill, return and call from a read value gains `.copy()`, including small strings and lists in ordinary code. Swift and Jet's ratified default chose quiet copies for that reason. Rust writes `.clone()` only for non-Copy values such as `Vec`.\n\nSources. Rust Copy versus Clone: https://doc.rust-lang.org/std/marker/trait.Copy.html#whats-the-difference-between-copy-and-clone. Swift parameter ownership: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0377-parameter-ownership-modifiers.md.",
       "options": [
         {
           "key": "A",
-          "name": "Error with a copy fix",
-          "detail": "Refuse implicit non-Copy read-to-take materialization. Offer .copy() or an owning contract; auto-apply only a proved equivalent, single-evaluation copy edit.",
-          "code": "show: fn(rows: [[String]]) Never! { remember(rows[0].copy()) }"
+          "name": "Copy like any owning destination",
+          "detail": "A read value passed to a take parameter copies, as it does into a field or return. The ratified hidden-copy lint, when denied, makes it an error with a `.copy()` fix, and `!Mem.Copy(above: N)` forbids copies above N bytes.",
+          "technical": "No new rule. The lint and denial cutovers read one copy-site fact covering take parameters, fields and returns, plus type parameters. The fix applies only when the copy is evaluated once, in order.",
+          "code": "remember: fn(x: ^^[String]) Never! { print(x) }\nshow: fn(rows: [[String]]) Never! {\n    remember(rows[0])          // copies, as Memo{first: rows[0]} does\n}\n// hidden_copy denied (proposed name): fix remember(rows[0].copy())"
         },
         {
           "key": "B",
-          "name": "Keep the automatic copy",
-          "detail": "Keep today's rule.",
-          "code": "show: fn(rows: [[String]]) Never! { remember(rows[0]) }"
+          "name": "Written copies everywhere",
+          "detail": "The hidden-copy lint is denied by default. A read value filling a take parameter, field or return needs a written `.copy()`, with a fix. A package may allow the lint to get quiet copies back.",
+          "technical": "Amend the copies ruling's default: the lint row ships denied. Same copy-site fact and readers as A. jet fix writes `.copy()` at every existing site, calls, fields and returns alike.",
+          "code": "show: fn(rows: [[String]]) -> Memo Never! {\n    remember(rows[0])          // error: write rows[0].copy()\n    Memo{first: rows[0]}       // error: write rows[0].copy()\n}"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "Rust never clones implicitly; a borrowed value going to an owning parameter needs `.clone()`. See https://doc.rust-lang.org/std/clone/trait.Clone.html.",
-          "code": "fn show(names: &Vec<String>) {\n    remember(names.clone()); // written out\n}"
+          "note": "Copy types copy implicitly; a Vec is not Copy, so it needs clone. https://doc.rust-lang.org/std/marker/trait.Copy.html#whats-the-difference-between-copy-and-clone",
+          "code": "fn show(rows: &Vec<Vec<String>>) {\n    remember(rows[0].clone());\n}"
+        },
+        {
+          "lang": "Swift",
+          "note": "Values copy into owning parameters, with copy-on-write. https://github.com/swiftlang/swift-evolution/blob/main/proposals/0377-parameter-ownership-modifiers.md",
+          "code": "func show(_ rows: [[String]]) {\n    remember(rows[0])\n}"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A silent copy is a hidden cost in an ordinary-looking call. Asking for `.copy()` shows it where it happens, and `jet fix` writes it at every existing site.",
+        "why": "A keeps one rule for every owning destination, as the ratified lint ruling set. Teams that want copies written out deny the lint, and hot code bounds copy size with `!Mem.Copy`.",
         "gains": [
-          "No hidden copies at calls.",
-          "Same rule as non-cloneable values already follow."
+          "No `.copy()` noise in ordinary calls, fields and returns.",
+          "Opt-in strictness through the ratified lint and denial."
         ],
         "losses": [
           {
-            "loss": "Existing code gains `.copy()` calls.",
-            "mitigation": "`jet fix` inserts them, so programs behave the same after migration."
+            "loss": "By default a call can copy without a written `.copy()`.",
+            "mitigation": "Hover shows it; denying the lint makes every such copy an error with a fix."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B keeps a full copy hidden in an ordinary call."
+            "reason": "B adds `.copy()` to ordinary field fills, returns and calls, reversing the ratified quiet default."
           }
         ],
-        "tradeoff": "A few written `.copy()` calls make every copy visible."
+        "tradeoff": "Default convenience, with strictness one lint setting away."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -128369,77 +128376,76 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "When a read-only value goes where a function takes ownership, should Jet copy it silently or ask for `.copy()`?",
-        "lesson": "The baseline already refuses moving a bare read parameter into a take slot. It still accepts an indexed read place there, implicitly materializing a copy. A closes that remaining gap for non-Copy values. Structural Copy arguments remain valid, and explicit copies retain their real effects and costs.",
+        "gist": "When a read-only value fills a take parameter, field or return, should Jet copy it quietly, or require `.copy()`?",
+        "lesson": "A function that keeps its input takes ownership. Passing something you may only read makes Jet copy it, as filling a field or returning it already does. One rule covers all three; should it copy quietly or want `.copy()` written?",
         "trio": {
           "current": {
-            "note": "A bare read parameter is already refused; an indexed read place is still copied automatically.",
-            "code": "remember: fn(names: ^^[String]) Never! { print(names.len()) }\nshow: fn(rows: [[String]]) Never! { remember(rows[0]) }\n// baseline accepts the indexed read and prints 1"
+            "note": "Today a read value copies into a call, field or return alike.",
+            "code": "remember(rows[0])     // copies\nMemo{first: rows[0]}  // copies"
           },
           "wild": {
             "lang": "Rust",
-            "note": "Rust never clones implicitly; a borrowed value going to an owning parameter needs `.clone()`. See https://doc.rust-lang.org/std/clone/trait.Clone.html.",
-            "code": "fn show(names: &Vec<String>) {\n    remember(names.clone()); // written out\n}"
+            "note": "A non-Copy Vec needs an explicit clone.",
+            "code": "remember(rows[0].clone());"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Error with a copy fix",
-            "gist": "A read value into an owning slot is an error unless its type copies; the fix is `.copy()`.",
+            "name": "Copy like a field",
+            "gist": "Quiet copies everywhere; the ratified lint makes them strict.",
             "gains": [
-              "Every allocation at a call is visible.",
-              "One rule for all non-copy types."
+              "One copy rule.",
+              "Strictness is opt-in."
             ],
             "losses": [
-              "Existing calls gain `.copy()`."
+              "Default calls can copy unwritten."
             ],
             "proposed": {
-              "code": "show: fn(rows: [[String]]) Never! {\n    remember(rows[0].copy())\n}"
+              "code": "remember(rows[0])     // copies, like Memo{first: rows[0]}\n// lint denied: fix writes rows[0].copy()"
             }
           },
           {
             "key": "B",
-            "name": "Keep the automatic copy",
-            "gist": "Cloneable read values keep being copied silently into owning slots.",
+            "name": "Written copies",
+            "gist": "Every owning destination needs `.copy()` by default.",
             "gains": [
-              "No migration."
+              "Every copy is written."
             ],
             "losses": [
-              "A full copy hides in an ordinary call."
+              "`.copy()` in ordinary code."
             ],
             "proposed": {
-              "code": "show: fn(rows: [[String]]) Never! {\n    remember(rows[0])   // indexed read materializes\n}"
+              "code": "remember(rows[0])     // error: write .copy()\nMemo{first: rows[0]}  // error: write .copy()"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "A silent copy is a hidden cost in an ordinary-looking call. Asking for `.copy()` shows it where it happens, and `jet fix` writes it at every existing site.",
+          "why": "A keeps one quiet rule for every owning destination, as the lint ruling set. Teams that want written copies deny the lint.",
           "gains": [
-            "No hidden copies at calls.",
-            "Same rule as non-cloneable values already follow."
+            "No `.copy()` noise in ordinary code."
           ],
           "losses": [
             {
-              "loss": "Existing code gains `.copy()` calls.",
-              "mitigation": "`jet fix` inserts them, so programs behave the same after migration."
+              "loss": "By default a call can copy unwritten.",
+              "mitigation": "Hover shows it; denying the lint makes it an error."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B keeps a full copy hidden in an ordinary call."
+              "reason": "B puts `.copy()` in ordinary code, reversing the ratified default."
             }
           ],
-          "tradeoff": "A few written `.copy()` calls make every copy visible."
+          "tradeoff": "Default convenience, with strictness one lint setting away.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Marks, conversions and type unification pre-build review",
           "path": "Docs/Audits/2026-11-27-marks-conversions-type-unification-review.md",
-          "note": "Section 1.2 attack 2 and gaps ballot B3."
+          "note": "Section 1.2 attack 2 and gap B3."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -128596,65 +128602,72 @@
       "id": "D-CLOSURE-WRITE-ACCESS1",
       "cardId": "c0l6uetj",
       "group": "memory",
-      "title": "Calling a lambda that writes its captures needs ^ access; the hidden call lock goes",
+      "title": "A function value that writes its captures carries a write mark in its type and is called through ^ access; serial callbacks accept it, and the hidden call lock goes",
       "situation": "",
-      "gist": "Should calling a lambda that writes its captures need `^` access to it, replacing the hidden lock on every call?",
-      "lesson": "Reusable writing closures have invocation synchronization; task and Once bodies are excluded. A proposes exclusive call access instead, enforced through every direct, indirect and callback path. Serial adapters borrow the callback exclusively; parallel adapters need disjoint state or reject writing captures. This ownership rule is proposed, not demonstrated working syntax.",
-      "explainer": "",
-      "story": "Zoe counts items inside `xs.map`. She is surprised to learn that every call of her small lambda takes a lock.",
-      "inWild": "let mut count = 0;\nlet v: Vec<_> = xs.iter().map(|x| { count += 1; x * 2 }).collect();",
-      "detail": "Current law. Compiler/JetIR/Source/BuildExpr.jet, ir_lambda_locked (line 8992), locks a lambda whose capture facts need writing access; the lambda-entry path (line 9155) excludes task bodies and once bodies. The draft's every-call-except-task statement missed Once. Compiler/JetIR/Source/BuildCoreClosures.jet, IR_CLOSURE_LOCK (lines 131-138), stores the lock word every call holds. The source proves invocation synchronization, not that every implementation uses a contended operating-system mutex.\n\nA proposes exclusive call access for writing closures and removes their invocation lock only after ownership checks cover every call path. The `^` write convention on a function-typed parameter already exists. Compiler/JetSema/Source/Sema/Effects/Checks.jet lines 1567-1577 treat such a `^fn` parameter as one the body may swap. What A adds is the rule that a writing lambda fits only such a slot, not a new notation or effect.\n\nSerial map/filter/each accept exclusive callback access for iteration. Their callback must not escape or be invoked reentrantly; recursive and indirect calls retain exclusivity. Parallel adapters need disjoint callback state or reject writing captures. Task transfer, Once and ordinary reusable callbacks preserve their separate access laws.\n\nThe older executable did not run the illustrated writing-map case: it reported an internal compiler error for unlowered closure method MapMut. That baseline defect is not evidence against the proposed ownership law, nor proof that the newer dev compiler shares the defect. Migration needs checked call-site fixes and an API census; formatting alone cannot infer safe ownership. Rust FnMut invocation requires mutable access, while thread transfer separately depends on Send.",
+      "gist": "Should a lambda that writes captured state carry that fact in its type and need `^` access to call, so the hidden lock goes?",
+      "lesson": "A lambda that changes a captured variable, such as a counter, must not run twice at once. Today Jet guarantees that with a hidden lock taken on every call, even in single-threaded code. Jet's write mark `^` already means 'one user at a time'. Recording the write in the lambda's type lets the compiler prove the same safety, so no lock is needed.",
+      "explainer": "`^` before a parameter means the function gets exclusive write access for the call. A `^` parameter of function type may hold a lambda that changes its captures. To store or return such a lambda, its type says so with a mark, proposed as `#Mut fn(Int)`, beside the ratified `#Once fn`. A plain `fn(Int)` never writes its captures. `Shared` is Jet's visible shared state with its own guard.",
+      "story": "Mia counts items with `xs.each(fn(x) { count += x })`. Today each call quietly takes a lock. Under A her code does not change, because `each` calls its callback one at a time through `^` access. The lock is gone.\n\nLater she starts two group tasks that both call one counting lambda. Today the lock makes them take turns. Under A the compiler refuses the second and suggests keeping the count in `Shared`.",
+      "inWild": "Rust's `Iterator::map` takes `FnMut`, so a closure that changes captured state needs exclusive access, and `Fn` fits where `FnMut` is asked.\nSwift's `@Sendable` closures may copy a `var` in by value, but may not capture a changeable variable by reference.\nKotlin lambdas may change captured variables, with no compile-time protection across threads.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). Probe cw1 runs `xs.each(fn(x) { count += x })` and a stored `bump: fn() { hits += 1 }` called twice, printing 6 and 2. `jet emit --ir` shows both lambda bodies calling `jet_rt_memo_lock` before the write and `jet_rt_memo_unlock` after, in single-threaded code.\n\nA blocked case. A counting `xs.map(...)` fails today with an internal error, `ir.build unlowered ... closure method MapMut` (Compiler/JetIR/Source/BuildRoutes.jet:2998). Sema already picks a writing variant when the callback writes (Compiler/JetFoundation/Source/Collections.jet:1097-1124), but list lowering for MapMut is missing. A needs it built either way.\n\nThe lock today. A lambda whose captures need write access is locked (Compiler/JetIR/Source/BuildExpr.jet:9048, ir_lambda_locked), except task and once bodies. The lock word sits in its box (Compiler/JetIR/Source/BuildCoreClosures.jet:138). The spec says group children calling one function value take turns (Docs/Spec/spec.md:2097-2100).\n\nWhy deletion alone is unsound. The marks review (section 1.3) shows a writing lambda passed as a read `fn` can be called by two group children at once. The type hides the write, so the lock is the only guard. Its rules R1 to R5 replace the lock.\n\nA, the type. Writing captures is a capability of the function type, the proposed mark `#Mut fn(…)`. It joins the ratified callable family beside `#Once fn` and `Unique<fn>`, with the same law: assignment may add the mark, never remove it. A plain `fn` fits a `#Mut fn` slot; a `#Mut fn` never fits a plain `fn` slot, whatever the ownership mark.\n\nA, the spellings. A lent writer is `f: ^fn(Int)`: the `^` convention lends the holder exclusively, so it may hold a writer without the mark. An owned writer is `f: ^^#Mut fn(Int)`, a stored one a `#Mut fn()` field, a returned one `-> #Mut fn()`. A `#Once fn` takes its holder on the call, so it may always write.\n\nA, no laundering. `id: fn(f: ^^fn()) -> fn() { f }` is sound, because a plain `^^fn()` slot refuses writers. With `f: ^^#Mut fn()` the body is refused, since returning it as `fn()` drops the mark. A `^fn` parameter is a lend, so it can be forwarded only to another `^fn` parameter, never stored or returned.\n\nA, the calls (R1 to R3). Calling a possible writer is a write of its holder: an owned local, a `^` parameter, or a field through `^self`. Two group children cannot both hold that access (E0204). A call holds it for its duration, so passing the lambda into itself is a borrow conflict. Self-recursion through the binding stays E0804.\n\nA, the rest (R4, R5). State shared across tasks goes in `Shared`; the lambda then only reads the handle and stays a plain `fn`. A detached task takes the value (E0121). `Unique<#Mut fn()>` is a noncopyable writer; copying a `#Mut fn` copies its captures under the ratified copy rule.\n\nA, the census. Built-in serial methods, such as `each`, `map`, `filter`, `fold` and `sort_by`, take `^fn`. Lazy serial adapters that keep a callback store it in a `#Mut fn` field and advance through a `^self` method, so being kept alone never forces `Shared`. `para` adapters keep plain `fn`.\n\nA, the census rule. A Core callback called one at a time, during the call or from a `^self` method, moves to `^fn` or `#Mut fn`. The sort helpers' `^^fn` parameters (Core/Collections/Collections.jet:182-188) become `^^#Mut fn`. A callback that may run concurrently, such as a web handler, stays plain, and a writer gets a `Shared` fix. The full census is A's cutover (audit C1-4).\n\nWho pays under A. A struct that stores a writing callback declares the field `#Mut fn`, and a method calling it takes `^self`. A public API keeping plain `fn` refuses writing lambdas, with a fix naming `Shared` or the mark. The marker row, like `#Once`, is registered at function-type sites.\n\nEffects under A. A `^fn` parameter that is only called or forwarded is pass-through, under the shared chosen-code law for parameters never reassigned. Reassigning it, directly or through an alias, makes it reach every effect as today (Compiler/JetSema/Source/Sema/Effects/Checks.jet:1567-1579). An `#FX` block around the call inside the callee still bounds the chosen lambda.\n\nCost denial. The ratified `!Lock` denial is not built. Once it is, A's counting `each` has no lock to refuse; under C it does.\n\nB adds the same type rule and deletes the lock, but keeps every Core and built-in callback plain. A counting `each` or `map` is then refused, and counting moves to a `loop`. C keeps the lock.\n\nSources. Rust FnMut: https://doc.rust-lang.org/std/ops/trait.FnMut.html. Swift Sendable closures: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0302-concurrent-value-and-concurrent-closures.md.",
       "options": [
         {
           "key": "A",
-          "name": "^ access; serial callbacks take ^f",
-          "detail": "Apply R1 and delete the lock. Callbacks called one at a time, such as `map`, `filter` and `each`, take `^f`, so writing lambdas keep working there.",
-          "code": "// proposed Core signature: map takes f: ^fn(T) -> U\ndoubled: xs.map(fn(x) {\n    count += 1   // no lock\n    x * 2\n})"
+          "name": "Writers marked in the type; serial callbacks accept them",
+          "detail": "A lambda that writes captures is a writer: a `^` parameter may lend one, and an owned, stored or returned one has the proposed `#Mut fn` type. Calling it needs `^` access to its holder. Serial callbacks such as `each` accept writers. Plain `fn` fits a writer slot, never the reverse. The lock goes.",
+          "technical": "Register `#Mut` at function-type sites with the #Once assignability law, R1 to R5 and a diagnostic naming the written capture. Retype serial built-ins, lazy adapters and census Core callbacks; build MapMut list lowering. Delete IR_CLOSURE_LOCK, ir_lambda_locked and IRTxFrame.closure_lock. Goldens: group children sharing a writer are refused; the Shared version passes on O0, O1, O2 and web.",
+          "code": "^count: 0\nxs.each(fn(x) { count += x })       // no lock: each takes f: ^fn(Int)\nTicker: struct { on_tick: #Mut fn() } // proposed mark\ntick: fn(t: ^Ticker) { t.on_tick() }   // the call needs ^ access\nid: fn(f: ^^#Mut fn()) -> fn() { f }   // error: drops #Mut"
         },
         {
           "key": "B",
-          "name": "^ access; map keeps a read fn",
-          "detail": "Apply R1 and delete the lock, but leave Core callbacks as read `fn`. A writing lambda passed to them is a compile error naming the written capture.",
-          "code": "doubled: xs.map(fn(x) {\n    count += 1   // error: writes count\n    x * 2\n})"
+          "name": "Writers marked; callbacks stay plain fn",
+          "detail": "Same type rule and no lock, but Core and built-in callbacks keep plain `fn`. A writing lambda passed to `each` or `map` is refused, and counting moves to a loop or `Shared`.",
+          "technical": "The mark, R1 to R5 and the lock deletion, with no Core or built-in signature changes.",
+          "code": "^count: 0\nxs.each(fn(x) { count += x })      // error: each's callback can't write count\nloop x in xs -> count += x         // the rewrite"
         },
         {
           "key": "C",
           "name": "Keep the hidden lock",
-          "detail": "Keep today's run-time lock.",
-          "code": "doubled: xs.map(fn(x) {\n    count += 1   // each call locks\n    x * 2\n})"
+          "detail": "Keep today's lock on every call of a writing lambda.",
+          "technical": "No change.",
+          "code": "^count: 0\nxs.each(fn(x) { count += x })      // each call takes a lock"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "Rust FnMut requires mutable invocation access; thread transfer separately depends on Send. See https://doc.rust-lang.org/std/ops/trait.FnMut.html.",
-          "code": "let mut count = 0;\nlet v: Vec<_> = xs.iter().map(|x| { count += 1; x * 2 }).collect();"
+          "note": "FnMut needs exclusive access; Fn fits where FnMut is asked. https://doc.rust-lang.org/std/ops/trait.FnMut.html",
+          "code": "let mut count = 0;\nxs.iter().for_each(|x| count += x);"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "The lock is a hidden cost on every call, and `^` access proves the same safety at compile time. Letting serial callbacks take `^f` keeps everyday code like counting inside `map` working.",
+        "why": "A proves at compile time what the lock checked on every call, using Jet's write mark and the ratified callable-family law. Counting in `each` and `map` keeps working, and concurrent misuse becomes a compile error.",
         "gains": [
-          "No hidden lock.",
-          "Writing lambdas keep working in serial callbacks."
+          "No hidden lock on any call.",
+          "Counting inside serial callbacks keeps working."
         ],
         "losses": [
           {
-            "loss": "Core callback signatures need a one-time review.",
-            "mitigation": "The card records the census of affected signatures before the build, and `jet fmt` writes call marks."
+            "loss": "Two tasks can no longer share one writing lambda.",
+            "mitigation": "The error offers `Shared` for the state, which makes the guard visible."
+          },
+          {
+            "loss": "A stored writing callback needs a `#Mut fn` field and `^self`.",
+            "mitigation": "The error names the field and offers both edits; callbacks that only read are unchanged."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B refuses ordinary counting inside `map`, which Rust and today's Jet allow."
+            "reason": "B refuses ordinary counting inside `each` and `map`, which Rust and today's Jet allow."
           },
           {
             "key": "C",
-            "reason": "C keeps invocation synchronization on ordinary reusable writing closures."
+            "reason": "C keeps a lock on every call, even single-threaded ones."
           }
         ],
-        "tradeoff": "A one-time signature review buys lock-free closures."
+        "tradeoff": "Shared writing lambdas need `Shared` state; every other call loses its lock."
       },
       "hybrid": null,
       "ballotMode": "short",
@@ -128663,96 +128676,94 @@
       "reviewPasses": null,
       "checkInstructions": null,
       "surface": {
-        "gist": "Should calling a lambda that writes its captures need `^` access to it, replacing the hidden lock on every call?",
-        "lesson": "Ordinary reusable lambdas that write captures currently use an invocation lock. Task and once bodies have exceptions. A replaces that lock with exclusive call access, and serial Core callbacks accept it. Parallel callbacks must prove disjoint ownership rather than sharing mutable capture state.",
+        "gist": "Should a lambda that writes captured state carry that in its type and need `^` access to call, removing the hidden lock?",
+        "lesson": "A lambda that changes a captured counter must not run twice at once. Today a hidden lock guards every call. Jet's `^` already means 'one user at a time', so recording the write in the type proves it at compile time instead.",
         "trio": {
           "current": {
-            "note": "Ordinary reusable writing lambdas use an invocation lock; task and once bodies are exceptions.",
-            "code": "^count: 0\ndoubled: xs.map(fn(x) {\n    count += 1   // each call locks\n    x * 2\n})"
+            "note": "Today every call of a writing lambda takes a hidden lock.",
+            "code": "xs.each(fn(x) { count += x })      // locks each call"
           },
           "wild": {
             "lang": "Rust",
-            "note": "Rust FnMut requires mutable invocation access; thread transfer separately depends on Send. See https://doc.rust-lang.org/std/ops/trait.FnMut.html.",
-            "code": "let mut count = 0;\nlet v: Vec<_> = xs.iter().map(|x| { count += 1; x * 2 }).collect();"
+            "note": "A writing closure is FnMut; no lock.",
+            "code": "xs.iter().for_each(|x| count += x);"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "^ access; serial callbacks take ^f",
-            "gist": "A writing lambda fits only `^fn` slots; Core callbacks that run one at a time take `^f`.",
+            "name": "Marked writers, each accepts",
+            "gist": "No lock; counting in `each` still works.",
             "gains": [
-              "No lock on any call.",
-              "Races on captures become compile errors."
+              "No hidden lock.",
+              "Everyday counting unchanged."
             ],
             "losses": [
-              "Each Core callback signature must choose `fn` or `^fn`."
+              "Stored writers need `#Mut fn` fields."
             ],
             "proposed": {
-              "code": "// proposed Core signature: map takes f: ^fn(T) -> U\ndoubled: xs.map(fn(x) {\n    count += 1   // no lock\n    x * 2\n})"
+              "code": "xs.each(fn(x) { count += x })      // no lock"
             }
           },
           {
             "key": "B",
-            "name": "^ access; map keeps a read fn",
-            "gist": "Same rule, but `map` keeps a read `fn`, so writing lambdas are refused there.",
+            "name": "Marked writers, each refuses",
+            "gist": "No lock; counting in `each` is refused.",
             "gains": [
-              "Core signatures barely change."
+              "No Core signature changes."
             ],
             "losses": [
-              "Counting inside `map` stops compiling."
+              "Counting in callbacks breaks."
             ],
             "proposed": {
-              "code": "doubled: xs.map(fn(x) {\n    count += 1   // error: writes count\n    x * 2\n})"
+              "code": "xs.each(fn(x) { count += x })      // error"
             }
           },
           {
             "key": "C",
-            "name": "Keep the hidden lock",
-            "gist": "Writing lambdas keep a lock taken on every call.",
+            "name": "Keep the lock",
+            "gist": "Every writing-lambda call locks.",
             "gains": [
-              "No migration."
+              "No change."
             ],
             "losses": [
-              "Every call of a writing lambda pays for a lock.",
-              "The cost is invisible in the source."
+              "Hidden cost on every call."
             ],
             "proposed": {
-              "code": "doubled: xs.map(fn(x) {\n    count += 1   // each call locks\n    x * 2\n})"
+              "code": "xs.each(fn(x) { count += x })      // locks"
             }
           }
         ],
         "recommendation": {
-          "rec": "A",
-          "why": "The lock is a hidden cost on every call, and `^` access proves the same safety at compile time. Letting serial callbacks take `^f` keeps everyday code like counting inside `map` working.",
+          "why": "A proves at compile time what the lock checked on every call, and counting in serial callbacks keeps working.",
           "gains": [
-            "No hidden lock.",
-            "Writing lambdas keep working in serial callbacks."
+            "No hidden lock on any call."
           ],
           "losses": [
             {
-              "loss": "Core callback signatures need a one-time review.",
-              "mitigation": "The card records the census of affected signatures before the build, and `jet fmt` writes call marks."
+              "loss": "Two tasks can't share one writing lambda.",
+              "mitigation": "The error offers `Shared`, a visible guard."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B refuses ordinary counting inside `map`, which Rust and today's Jet allow."
+              "reason": "B refuses counting inside `each`."
             },
             {
               "key": "C",
-              "reason": "C keeps invocation synchronization on ordinary reusable writing closures."
+              "reason": "C keeps a lock on every call."
             }
           ],
-          "tradeoff": "A one-time signature review buys lock-free closures."
+          "tradeoff": "Shared writing lambdas need `Shared`; every other call loses its lock.",
+          "rec": "A"
         }
       },
       "reports": [
         {
           "title": "Marks, conversions and type unification pre-build review",
           "path": "Docs/Audits/2026-11-27-marks-conversions-type-unification-review.md",
-          "note": "Section 1.3 and gaps ballot B2."
+          "note": "Section 1.3, rules R1 to R5, census C1-4 and gap B2."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -133958,6 +133969,20 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-28T16:21:05.731Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-CLOSURE-WRITE-ACCESS1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-28T16:21:04.480Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-TAKE-AUTOCOPY1",
+      "note": ""
+    },
     {
       "at": "2026-11-28T16:11:32.091Z",
       "by": "Orchestrator",
