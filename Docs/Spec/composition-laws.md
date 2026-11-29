@@ -276,7 +276,7 @@ enclosing construct falls into one of three classes:
   group does to sibling tasks. Settled and live: failure cancels, ordinary exits
   wait. A failure (`return Err(…)`, `!` propagation) or a stop leaving a group
   cancels its unfinished children, joins them, then continues; a fallthrough,
-  `return`, `break` or `skip` (a labelled `break` across several groups too)
+  `return`, `break` or `skip` (a labeled `break` across several groups too)
   waits for them without canceling. A failure caught inside the group is an ok
   exit, a group inside `#Transact` left by `return` waits, a failure crossing
   nested groups cancels the inner group's children first, and `g.cancel()`

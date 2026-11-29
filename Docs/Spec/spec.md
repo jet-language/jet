@@ -5487,7 +5487,7 @@ deadline, or a cancel of the opener outside `#Shield`) cancels the
 unfinished children, joins them, and then continues the failure or the
 stop; a fallthrough, `return`, `break` or `skip` waits for them without
 canceling. A failure caught inside the block (`!!`) and an absent Optional
-leave the block ok, a labelled `break` across several groups leaves each
+leave the block ok, a labeled `break` across several groups leaves each
 of them ok, and a group inside `#Transact` left by `return` waits. A
 failure crossing nested groups cancels the inner group's children first,
 then the outer group's. A cancel of the task that opened a group reaches

@@ -19,7 +19,7 @@ strongest peers already ship. Neither needs a shim:
   arrow.
 - A task group reads the outcome of its own block exit. A failure or a stop
   cancels the unfinished children, joins them, then the exit goes on; a
-  fallthrough, `return`, `break` or `skip` joins them without cancelling.
+  fallthrough, `return`, `break` or `skip` joins them without canceling.
   `g.cancel()` cancels the children of a named group on purpose.
 
 ## 1. Sources read this session
@@ -47,13 +47,13 @@ strongest peers already ship. Neither needs a shim:
 
 | Peer | Body syntax | Group exit |
 |---|---|---|
-| Rust | `if`/`while`/`for` bodies are always braced blocks; there is no arrow body. Labelled blocks and `break 'label value`. | `tokio::task::JoinSet` aborts every task on drop, on every exit. |
+| Rust | `if`/`while`/`for` bodies are always braced blocks; there is no arrow body. Labeled blocks and `break 'label value`. | `tokio::task::JoinSet` aborts every task on drop, on every exit. |
 | Swift | `if`/`for` bodies are always braced. | `withThrowingTaskGroup`: a throw out of the body cancels the remaining children and awaits them; a normal return awaits them. `group.cancelAll()` cancels on purpose. |
 | Python | Comprehensions write the container around the loop: `[f(x) for x in xs]`, `{k: v for …}`. | `asyncio.TaskGroup`: an exception in the body or a child cancels the rest; a normal exit waits. |
 | Trio | — | A nursery cancels its children when an exception leaves it, waits on a normal exit, and `nursery.cancel_scope.cancel()` cancels on purpose. |
 | Kotlin | — | `coroutineScope`: a failure cancels the scope's children; a normal exit waits; `scope.cancel()` cancels on purpose. |
 | Go | `if`/`for` bodies are always braced. | `errgroup.WithContext` cancels the context on the first error; `Wait` waits. |
-| Zig | Braced bodies, labelled blocks. | `errdefer` runs only on an error return: cleanup reads the exit outcome. |
+| Zig | Braced bodies, labeled blocks. | `errdefer` runs only on an error return: cleanup reads the exit outcome. |
 
 Two lessons carry over. Every mainstream language with a C-family block syntax
 braces its conditional and loop bodies, and none needs a second body form. The
@@ -74,7 +74,7 @@ outlier, and it is the one Jet ratified against.
 - **A3: "A collecting loop needs a marker of its own."** The container wrapper
   says what is built (`[…]`, `Set{…}`, `[K: V]{…}`), as Python comprehensions
   do, so a loop body in statement position never yields by accident. A
-  labelled loop inside a wrapper keeps its label (`outer: loop`) and
+  labeled loop inside a wrapper keeps its label (`outer: loop`) and
   `break(outer)` stays distinct from `break (value)`.
 - **A4: "Migration is not mechanical."** The `brace-body1` migration plan
   rewrites every `->` body and every yielding loop through the parser, so
@@ -86,14 +86,14 @@ outlier, and it is the one Jet ratified against.
 - **B1: "Cancel on every exit, as JoinSet does."** An early `return` that
   already has its answer would throw away children whose effects the program
   relies on (writes, sends). The ratified law waits on ordinary exits. A
-  program that wants the JoinSet behaviour writes `g.cancel()` before the
+  program that wants the JoinSet behavior writes `g.cancel()` before the
   exit.
 - **B2: "Wait on every exit, as the old close did."** A failure leaving the
   group would then sit behind every sleeping child before it reaches its
   handler. Every structured-concurrency peer cancels here.
 - **B3: "Which outcome does a group read?"** Its own block exit, as cleanup
   does (`2026-11-27-unified-defer-marker-review.md` §5): a failure caught
-  inside the group (`!!`) is an ok exit; a labelled `break` across two groups
+  inside the group (`!!`) is an ok exit; a labeled `break` across two groups
   leaves each one ok; a group inside `#Transact` left by `return` waits even
   though the transaction rolls back.
 - **B4: "What is a failure exit?"** A `return` whose value is a failure on
@@ -138,7 +138,7 @@ outlier, and it is the one Jet ratified against.
     them failed before the drops run.
 11. Sema: `g.cancel()` is the only `Group` method; any other stays E0102.
 12. Goldens on O0/O1/O2 with a sleeping child: raised failure, propagated
-    failure, caught failure, early `return`, labelled `break` across two
+    failure, caught failure, early `return`, labeled `break` across two
     groups, nested failure order, `g.cancel()` with a helper child, `#Shield`.
 13. Spec: the group section states the exit law; composition-laws G8.2
     records it as live.
