@@ -43,7 +43,7 @@ Metrics: struct {
 
 error_response: fn(status: Int, message: String, metrics: Shared<Metrics>) -> HTTPResponse HTTPError! {
     metrics.guard_edit().value.errors += 1
-    return Ok(http_server.json(status, ErrorResponse{error: message, trace_id: "backend-probe"}))
+    return Ok(http_server.json(status, ErrorResponse{error: message, trace_id: "backend-probe"})!)
 }
 
 authorized: fn(req: HTTPRequest, session_id: String) -[DB, Time]> Bool {
@@ -57,19 +57,19 @@ authorized: fn(req: HTTPRequest, session_id: String) -[DB, Time]> Bool {
 
 health: fn(_req: HTTPRequest, metrics: Shared<Metrics>) -> HTTPResponse HTTPError! {
     metrics.guard_edit().value.requests += 1
-    return Ok(http_server.json(200, HealthResponse{status: "ok", trace_id: "backend-probe"}))
+    return Ok(http_server.json(200, HealthResponse{status: "ok", trace_id: "backend-probe"})!)
 }
 
 create_order: fn(req: HTTPRequest, session_id: String, metrics: Shared<Metrics>, queue: ServiceEndpoint) -> HTTPResponse HTTPError! {
     metrics.guard_edit().value.requests += 1
-    if !authorized(req, session_id) { return error_response(401, "unauthorized", metrics) }
-    body: req.json<OrderRequest>() !! return error_response(400, "malformed-json", metrics)
+    if !authorized(req, session_id) { return error_response(401, "unauthorized", metrics)! }
+    body: req.json<OrderRequest>() !! return error_response(400, "malformed-json", metrics)!
     order_id: metrics.guard_read().value.requests
     if queue.send("order:{order_id}") == {
         .Ok(_) -> {}
-        .Err(_) -> return error_response(503, "queue-full", metrics)
+        .Err(_) -> return error_response(503, "queue-full", metrics)!
     }
-    return Ok(http_server.json(202, OrderResponse{id: order_id, item: body.item, role: "writer", queued: true, trace_id: "backend-probe"}))
+    return Ok(http_server.json(202, OrderResponse{id: order_id, item: body.item, role: "writer", queued: true, trace_id: "backend-probe"})!)
 }
 
 openapi_document: fn() -[]> String {
@@ -106,7 +106,7 @@ load_user: fn(address: String, tx: Sender<Int>) {
 
 // One latency sample; a refused send means the load test stopped collecting.
 report_latency: fn(tx: Sender<Int>, latency: Int) Err! {
-    tx.send(latency)
+    tx.send(latency)!
 }
 
 load_test: fn(address: String) {
@@ -165,7 +165,7 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure | DBError)! {
     metrics: Shared{Metrics{requests: 0, errors: 0}}
     mux: web.app()
     mux.request_id()
-    mux.get("/health", fn(req: HTTPRequest) { health(req, metrics) })
+    mux.get("/health", fn(req: HTTPRequest) { health(req, metrics)! })
     mux.post("/orders", fn(req: HTTPRequest) { create_order(req, session_id, metrics, queue_endpoint) })
     server: mux.bind("127.0.0.1:0") !! panic("bind")
     address: server.local_addr() !! panic("address")

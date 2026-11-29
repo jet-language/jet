@@ -49,7 +49,7 @@ core_text_sink: fn(trace: ^^CoreTextTrace) -> CompilerTraceSink { trace.move() }
 
 // The counters named `prefix`… that a Check compile of `source` traces, one
 // `name = value` line each, under a per-function trace when `timed`.
-core_text_counters: fn(source: String, timed: Bool, prefix: String) -> [String] {
+core_text_counters: fn(source: String, timed: Bool, prefix: String) -> [String] Err! {
     path: text_files.join(text_sys.temp_dir(), "jet-core-text-{text_process.current_pid()}.trace")
     text_files.write(path, "") !! panic("cannot start the trace: {err}")
     snapshot: JetDriverAuthorizedSourceSnapshot{
@@ -70,7 +70,7 @@ core_text_counters: fn(source: String, timed: Bool, prefix: String) -> [String] 
     ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Check)
     request.trace_sink = Val(core_text_sink(CoreTextTrace{path: path, timed: timed}))
     request.host_facts.compiler_identity = Val("jet@{JET_VERSION}#core-text")
-    result: jet_driver_compile(request)
+    result: jet_driver_compile(request)!
     trace: text_files.read(path) !! panic("cannot read the trace: {err}")
     text_files.remove(path) !! panic("cannot remove the trace: {err}")
     ^problems: [String]{}
@@ -100,7 +100,7 @@ CORE_TEXT_KINDS: [String]{"demand", "generated", "generic", "impl", "prelude", "
 LCM_SOURCE: "use {{ text_math: core.math }}\n\nrun: fn() {{\n    print(text_math.lcm(4, 6))\n    print(max(1, 2))\n}}\n"
 
 #Test("a traced compile counts the Core bodies it checks from text, by kind") {
-    named: core_text_counters(LCM_SOURCE, false, "counters.core.bodies_from_text")
+    named: core_text_counters(LCM_SOURCE, false, "counters.core.bodies_from_text")!
     assert(named.len() == CORE_TEXT_KINDS.len() + 1, "one total and one count per kind:\n{named.join("\n")}")
     ^total: 0
     loop kind in CORE_TEXT_KINDS {
@@ -110,14 +110,14 @@ LCM_SOURCE: "use {{ text_math: core.math }}\n\nrun: fn() {{\n    print(text_math
     // `lcm` and the `gcd` it calls wait for demand; `max` is a Prelude body.
     assert(core_text_value(named, "counters.core.bodies_from_text.demand") >= 2, "`lcm` and `gcd` were not checked on demand:\n{named.join("\n")}")
     assert(core_text_value(named, "counters.core.bodies_from_text.prelude") >= 1, "`max` was not counted as a Prelude body:\n{named.join("\n")}")
-    plain: core_text_counters("run: fn() {{\n    print(\"hi\")\n}}\n", false, "counters.core.bodies_from_text")
+    plain: core_text_counters("run: fn() {{\n    print(\"hi\")\n}}\n", false, "counters.core.bodies_from_text")!
     assert(core_text_value(plain, "counters.core.bodies_from_text.demand") == 0, "a program that names no Core function demanded a Core body:\n{plain.join("\n")}")
 }
 
 #Test("a per-function trace counts the timed Core bodies by how each got its check") {
-    untimed: core_text_counters(LCM_SOURCE, false, "counters.core.timed.")
+    untimed: core_text_counters(LCM_SOURCE, false, "counters.core.timed.")!
     assert(untimed.len() == 0, "a trace that is not per function times no Core body:\n{untimed.join("\n")}")
-    timed: core_text_counters(LCM_SOURCE, true, "counters.core.timed.")
+    timed: core_text_counters(LCM_SOURCE, true, "counters.core.timed.")!
     assert(timed.len() == 4, "the loaded and the checked bodies, each with its time:\n{timed.join("\n")}")
     // This compile has no bodies file, so `lcm` and `gcd` are checked from text.
     assert(core_text_value(timed, "counters.core.timed.load_bodies") == 0, "a compile without a bodies file loaded a Core body:\n{timed.join("\n")}")

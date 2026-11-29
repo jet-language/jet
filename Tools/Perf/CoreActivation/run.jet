@@ -187,7 +187,7 @@ run: fn() -> Never Err! {
     if unknown == .Val(name) { return Err("unknown battery {name}") }
     jet: args["jet"]
     work: args["work"]
-    files.create_dir_all(work)
+    files.create_dir_all(work)!
     lib: build_alloc_counter(work, root)
     version: timed(process.cmd([jet, "--version"]))
     ^rows: [Row]{}
@@ -195,7 +195,7 @@ run: fn() -> Never Err! {
     loop name in names {
         ^arms: [Dyn]{}
         loop arm in ARMS {
-            row: measure_arm(jet, work, samples, name, table[name], arm, lib)
+            row: measure_arm(jet, work, samples, name, table[name], arm, lib)!
             term.eprint("{name}/{arm}: {row.status}")
             arms.push(row.encode())
             rows.push(row)
@@ -226,8 +226,8 @@ run: fn() -> Never Err! {
     report: Report{
         card: 3245,
         finding: "CORE-F018",
-        commit: git(root, [String]{"rev-parse", "HEAD"}).trim(),
-        dirty_tree: git(root, [String]{"status", "--porcelain"}).trim() != "",
+        commit: git(root, [String]{"rev-parse", "HEAD"})!.trim(),
+        dirty_tree: git(root, [String]{"status", "--porcelain"})!.trim() != "",
         jet: jet.copy(),  // copy: the report owns its text
         jet_version: if named != "" { named } else { version.stderr.trim() },
         host: host(),
@@ -236,7 +236,7 @@ run: fn() -> Never Err! {
         rows: rows,
         deltas: deltas,
     }
-    files.write(args["out"], json.stringify(report, 2))
+    files.write(args["out"], json.stringify(report, 2))!
     print(args["out"])
     process.exit(0)
 }
@@ -303,9 +303,9 @@ symbol_count: fn(jet: String, dir: String, stem: String) -> Dyn {
 
 reachable_core_modules: fn(rust_path: String) -> Dyn Err! {
     if !files.exists(rust_path) { return Ok("unavailable".encode()) }
-    ^modules: regex.matches(Regex{corelib_x3e_sCore_s([a-z0-9_]+?)_s}, files.read(rust_path)).map(fn(hit) { hit.groups[0].copy() }).to_set().to_list()  // copy: the match keeps its groups
+    ^modules: regex.matches(Regex{corelib_x3e_sCore_s([a-z0-9_]+?)_s}, files.read(rust_path)!).map(fn(hit) { hit.groups[0].copy() }).to_set().to_list()  // copy: the match keeps its groups
     modules.sort()
-    Ok(Reach{generated_rust_bytes: files.stat(rust_path).size, modules: modules}.encode())
+    Ok(Reach{generated_rust_bytes: files.stat(rust_path)!.size, modules: modules}.encode())
 }
 
 build_alloc_counter: fn(work: String, root: String) -> String {
@@ -336,7 +336,7 @@ allocations: fn(binary: String, lib: String, dir: String) -> Dyn Err! {
         return Ok(unavailable("exit {shown(ran.status)}"))
     }
     ^fields: [{key: String, value: Dyn}]{{key: "status", value: "measured".encode()}}
-    loop pair in files.read(out_file).trim().split(" ") {
+    loop pair in files.read(out_file)!.trim().split(" ") {
         parts: pair.split("=").to_list()
         fields.push({key: parts[0].copy(), value: number(parts.get(1))})  // copy: the split keeps its parts
     }
@@ -348,10 +348,10 @@ allocations: fn(binary: String, lib: String, dir: String) -> Dyn Err! {
 
 measure_arm: fn(jet: String, work: String, samples: Int, name: String, battery: Battery, arm: String, lib: String) -> Row Err! {
     dir: files.join_all([work, name, arm])
-    files.create_dir_all(dir)
-    files.write(files.join(dir, "package.jet"), PACKAGE)
+    files.create_dir_all(dir)!
+    files.write(files.join(dir, "package.jet"), PACKAGE)!
     stem: "{name}_{arm}"
-    files.write(files.join(dir, "{stem}.jet"), program(battery, arm))
+    files.write(files.join(dir, "{stem}.jet"), program(battery, arm))!
     check: timed(process.cmd([jet, "check", "{stem}.jet"]).cwd(dir))
     binary: files.join_all([dir, ".jet/build", stem])
     files.remove(binary).drop("rm -f: a first build has no binary")
@@ -376,9 +376,9 @@ measure_arm: fn(jet: String, work: String, samples: Int, name: String, battery: 
         row.reason = Val("AOT build failed")
         return Ok(row)
     }
-    bytes: files.read_bytes(binary)
+    bytes: files.read_bytes(binary)!
     row.binary = Val(Binary{bytes: bytes.len(), sha256: crypto.sha256(bytes).hex(), sections: sections(jet, dir, stem), defined_symbols: symbol_count(jet, dir, stem)})
-    row.reach = Val(reachable_core_modules("{binary}.rs"))
+    row.reach = Val(reachable_core_modules("{binary}.rs")!)
     ^walls: [Int]{}
     ^stdout: ""
     loop _ in 0..<samples {
@@ -393,7 +393,7 @@ measure_arm: fn(jet: String, work: String, samples: Int, name: String, battery: 
     if walls.len() == samples {
         row.startup = Val(Startup{status: "measured", reason: None, stderr: None, samples: Val(walls.copy()), median_ns: Val(median(walls)), stdout: Val(stdout)})  // copy: the median sorts its own
     }
-    row.alloc = Val(allocations(binary, lib, dir))
+    row.alloc = Val(allocations(binary, lib, dir)!)
     jit: timed(process.cmd([jet, "run", "{stem}.jet"]).cwd(dir))
     scalars: jit.stdout.chars()
     row.jit = Val(JITRun{exit: jit.status.encode(), wall_ns: jit.wall_ns, stdout: collections.slice_clamped(scalars, 0, 200).join("")})
@@ -411,7 +411,7 @@ delta: fn(a: Dyn, b: Dyn, path: String) -> Dyn {
 // `git` in the checkout: its output, or the run fails, as it does past a
 // MiB of output.
 git: fn(root: String, args: [String]) -> String Err! {
-    Ok(process.cmd(["git"].concat(args)).cwd(root).stderr(.Inherit).output_limit(1048576).run_checked().output)
+    Ok(process.cmd(["git"].concat(args)).cwd(root).stderr(.Inherit).output_limit(1048576).run_checked()!.output)
 }
 
 // The platform and architecture as Node names them.

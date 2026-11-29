@@ -3640,7 +3640,7 @@ sema_checked_validate_trait_contract: fn(graph: SemaRegistrationGraph, module_ro
         actual: methods[found]
         declared_signature: graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods[expected_index].signature
         expected_signature: sema_inference_substitute_type(declared_signature, associated_names, associated_types)
-        compatible: sema_type_assignable_in_graph(graph, expected_signature, sema_checked_impl_signature(expected_signature, actual.signature), module_row.module_identity)
+        compatible: sema_checked_impl_signature_assignable(graph, expected_signature, actual.signature, module_row.module_identity)
         signature_differs: if compatible == {
             .Val(value) -> !value
             .None -> graph.complete
@@ -3673,8 +3673,7 @@ sema_checked_validate_trait_contract: fn(graph: SemaRegistrationGraph, module_ro
 // or the implementing method (sema_type_func_header_names_nothing).
 sema_checked_contract_header_poisoned: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, trait_ref: SemaRegistrationRowRef, expected_index: Int, actual: Func, target_type: Type) -> Bool {
     trait_nominal: graph.modules[trait_ref.module_index].nominals[trait_ref.row]
-    trait_names: [loop param in trait_nominal.generic_params { param.name }]
-    if sema_checked_trait_method_names_nothing(graph, trait_ref.module_index, trait_nominal.trait_methods[expected_index].declaration, trait_names) {
+    if sema_checked_trait_method_names_nothing(graph, trait_ref.module_index, trait_nominal.trait_methods[expected_index].declaration, [loop param in trait_nominal.generic_params { param.name }]) {
         return true
     }
     impl_index: sema_registration_module_index(graph, module_row.module_identity) ?? return false
@@ -3696,8 +3695,8 @@ sema_checked_contract_header_poisoned: fn(graph: SemaRegistrationGraph, module_r
 // Whether trait method `method`, declared in module row `module_index` with
 // the trait's type parameters `generic_names`, writes a parameter or return
 // type that names nothing (sema_type_names_nothing).
-sema_checked_trait_method_names_nothing: fn(graph: SemaRegistrationGraph, module_index: Int, method: TraitMethodSig, generic_names: [String]) -> Bool {
-    ^names: generic_names.copy()
+sema_checked_trait_method_names_nothing: fn(graph: SemaRegistrationGraph, module_index: Int, method: TraitMethodSig, generic_names: ^^[String]) -> Bool {
+    ^names: generic_names
     loop param in method.type_params { names.push(param.name) }
     loop param in method.params {
         if sema_type_names_nothing(graph, module_index, param.ty, names) { return true }
@@ -3756,15 +3755,15 @@ sema_checked_trait_method_expected: fn(declaration: TraitMethodSig, names: [Stri
     rendered
 }
 
-// An impl method that writes no effect row keeps its inferred row, which the
-// trait bound checks (E0742); only its parameters and return must match here.
-sema_checked_impl_signature: fn(expected: Type, actual: Type) -> Type {
-    if actual == .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) {
-        if effect_bound == None && expected == .Fn(_, _, wanted, _, _, _) {
-            return Type.Fn{params: params, ret: ret, effect_bound: wanted, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance}
-        }
+// Whether an impl method's signature `actual` is assignable to the trait's
+// `expected` (sema_type_assignable_in_graph). An impl method that writes no
+// effect row keeps its inferred row, which the trait bound checks (E0742);
+// only its parameters and return must match here.
+sema_checked_impl_signature_assignable: fn(graph: SemaRegistrationGraph, expected: Type, actual: Type, module_identity: ModuleID) -> Bool? {
+    if actual == .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) && effect_bound == None && expected == .Fn(_, _, wanted, _, _, _) {
+        return sema_type_assignable_in_graph(graph, expected, Type.Fn{params: params, ret: ret, effect_bound: wanted, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance}, module_identity)
     }
-    actual.copy()
+    sema_type_assignable_in_graph(graph, expected, actual, module_identity)
 }
 
 // Whether the impl method takes `self` as the trait method declares it: both

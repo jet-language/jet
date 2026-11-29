@@ -164,7 +164,7 @@ fn run() {
     loop note in load(db)? {
         print("{note.id}: {note.body}")
     }
-    if db.exec("insert into nope values (1)") == .Err(e) -> print("error: {e}")
+    if db.exec("insert into nope values (1)") == .Err(e) { print("error: {e}") }
 }   // stmt closed at the end of load, db closed here
 ```
 
@@ -205,8 +205,8 @@ enum SqliteError {
 }
 
 fn status(code: I32, db: Database) SqliteError! {
-    if code == SQLITE_OK -> return Ok()
-    if code == SQLITE_BUSY -> return Err(SqliteError.Busy)
+    if code == SQLITE_OK { return Ok() }
+    if code == SQLITE_BUSY { return Err(SqliteError.Busy) }
     Err(SqliteError.Sql(code: code, message: errmsg(db)))
 }
 ```
@@ -422,9 +422,9 @@ fn run() {
     compares := 0
     libc.qsort(&rows, (a, b) -> {
         compares += 1
-        if descending -> b.score <=> a.score else -> a.score <=> b.score
+        if descending { b.score <=> a.score } else { a.score <=> b.score }
     })
-    loop r in rows -> print("{r.name} {r.score}")
+    loop r in rows { print("{r.name} {r.score}") }
     print("compares {compares}")
 }
 ```
@@ -477,7 +477,7 @@ fn run() {
     clock :: tk.start(interval_ms: 10)
     sub :: clock.on_tick((event) -> {
         seen += 1
-        if seen == 3 -> event.stop()
+        if seen == 3 { event.stop() }
     })
     clock.wait_stopped()
     print("ticks {seen}")
@@ -666,7 +666,7 @@ fn run() {
     &shelf.add(item: "nut", count: 5)?
     print("{shelf.owner()}: {shelf.names()}")
 
-    if &shelf.add(item: "gear", count: -1) == .Err(e) -> print("refused: {e}")
+    if &shelf.add(item: "gear", count: -1) == .Err(e) { print("refused: {e}") }
 
     print(inv.clamp_to<I32>(15, 0, 10))
     print(inv.clamp_to<F64>(-0.5, 0.0, 1.0))
@@ -753,7 +753,7 @@ fn run() {
         host :: m.get(2) ?? skip
         print("{user.as_str()} at {host.as_str()}")
     }
-    if re.Regex.new("(unclosed") == .Err(e) -> print("bad pattern: {e}")
+    if re.Regex.new("(unclosed") == .Err(e) { print("bad pattern: {e}") }
 }
 ```
 
@@ -822,7 +822,7 @@ fn run() {
     scaled :: (arr * 10.0).to_list<F64>()         // result comes back as a Jet list
     print(scaled[0..3])
 
-    if np.linalg.inv(np.zeros((2, 2))) == .Err(e) -> print("python said: {e}")
+    if np.linalg.inv(np.zeros((2, 2))) == .Err(e) { print("python said: {e}") }
 }
 ```
 
@@ -956,11 +956,11 @@ enum TallyError {
 }
 
 #Export(c) fn summarize(items: [Item]) -> Report TallyError! {
-    if items.len() == 0 -> return Err(TallyError.Empty)
+    if items.len() == 0 { return Err(TallyError.Empty) }
     total := I64{0}
     loop i := 0, i < items.len(), i + 1 {
         qty :: items[i].qty
-        if qty < 0 -> return Err(TallyError.Negative(index: i))
+        if qty < 0 { return Err(TallyError.Negative(index: i)) }
         total += qty                                  // I32 widens to I64 implicitly
     }
     Ok(Report{total: total, names: items.map((it) -> it.name)})
@@ -1337,7 +1337,7 @@ fn native_version(path: String) -> I32 ffi.FFIError! {
 
 fn run() {
     print(native_version("./plugins/libdemo.so") ?? -1)
-    if native_version("./plugins/libold.so") == .Err(e) -> print(e)
+    if native_version("./plugins/libold.so") == .Err(e) { print(e) }
 
     policy :: Authority.from_rights(["FS.Read:assets"])
     math :: plugin.load("plugins/mathkit.wasm", policy)     // typed by the plugin's frozen exports
@@ -1542,7 +1542,7 @@ to one `[U8]`, so the Jet row has only fixed-width types:
 use xx :: c.xxhash // xxhash's C source comes from Jetpack
 
 KEYWORD_HASHES :: comptime {
-    loop k in ["fn", "loop", "use", "struct"] -> xx.XXH64(k.bytes(), seed: 0)
+    loop k in ["fn", "loop", "use", "struct"] { xx.XXH64(k.bytes(), seed: 0) }
 }
 
 fn run() { print(KEYWORD_HASHES[0]) }
@@ -1602,13 +1602,13 @@ fn run() {
 
     loop !rl.WindowShouldClose() {
         dt :: rl.GetFrameTime()
-        if rl.IsKeyDown(.KEY_LEFT) -> player.x -= 300.0 * dt
-        if rl.IsKeyDown(.KEY_RIGHT) -> player.x += 300.0 * dt
+        if rl.IsKeyDown(.KEY_LEFT) { player.x -= 300.0 * dt }
+        if rl.IsKeyDown(.KEY_RIGHT) { player.x += 300.0 * dt }
         if rl.GetRandomValue(0, 20) == 0 {
             x :: F32.from_i32(rl.GetRandomValue(0, 800))          // destination-owned conversion
             &rocks.push(Rock{pos: rl.Vector2{x: x, y: -20.0}, speed: 200.0})
         }
-        loop r in &rocks -> r.pos.y += r.speed * dt
+        loop r in &rocks { r.pos.y += r.speed * dt }
         if rocks.any((r) -> rl.CheckCollisionCircles(r.pos, 12.0, player, 16.0)) {
             rl.PlaySound(boom)
             rocks = [Rock]{}
@@ -1619,7 +1619,7 @@ fn run() {
         frame :: rl.BeginDrawing()                    // Close: EndDrawing at scope end [pack]
         rl.ClearBackground(rl.RAYWHITE)
         rl.DrawTextureV(ship, player, rl.WHITE)
-        loop r in rocks -> rl.DrawCircleV(r.pos, 12.0, rl.DARKGRAY)
+        loop r in rocks { rl.DrawCircleV(r.pos, 12.0, rl.DARKGRAY) }
         rl.DrawText("score {score}", 10, 10, 20, rl.MAROON)
     }
 }
@@ -1734,7 +1734,7 @@ fn by_hand() -> I32 ffi.FFIError! {
 
 fn errno_example(path: String) -> Int ffi.FFIError! {
     fd :: libc.open(path, libc.O_RDONLY, capture: .Errno)          // (I32, errno) read on the same thread
-    if fd.value < 0 -> return Err(ffi.FFIError.Os(fd.errno))
+    if fd.value < 0 { return Err(ffi.FFIError.Os(fd.errno)) }
     Ok(fd.value)                                                    // I32 widens to Int
 }
 

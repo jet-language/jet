@@ -195,7 +195,7 @@ run: fn() -> Never Err! {
         }
         i += 1
     }
-    outcome: measure(Options{rounds: positive(values["--rounds"]), samples: positive(values["--samples"]), require_win: require_win})
+    outcome: measure(Options{rounds: positive(values["--rounds"]), samples: positive(values["--samples"]), require_win: require_win})!
     print(ascii(outcome.report))
     process.exit(outcome.code)
 }
@@ -254,7 +254,7 @@ built: fn(receipt: ProcessReceipt, artifact: String) -> Build {
 // artifact at `.jet/build/STEM` beside the entry.
 build_jet: fn(root: String, scratch: String, name: String) -> Build Err! {
     entry: files.join(scratch, "{name}.jet")
-    receipt: run_command(process.cmd([files.join(root, "target/debug/jet"), "build", entry, "--release"]).cwd(scratch).env("JET_ROOT", scratch).env("PWD", scratch))
+    receipt: run_command(process.cmd([files.join(root, "target/debug/jet"), "build", entry, "--release"]).cwd(scratch).env("JET_ROOT", scratch).env("PWD", scratch))!
     Ok(built(receipt, files.join_all([scratch, ".jet/build", name])))
 }
 
@@ -262,14 +262,14 @@ build_jet: fn(root: String, scratch: String, name: String) -> Build Err! {
 // nanoseconds; a failure or an output other than EXPECTED ends the run.
 run_binary: fn(root: String, binary: String) -> Int Err! {
     started: time.instant()
-    receipt: run_command(process.cmd([binary]).cwd(root))
+    receipt: run_command(process.cmd([binary]).cwd(root))!
     elapsed: started.elapsed().ns
     name: files.basename(binary)
     if !receipt.success {
         return Err("{name} failed with exit {built(receipt, binary).exit}\nstdout:\n{receipt.output}\nstderr:\n{receipt.errors}")
     }
     if receipt.output != EXPECTED {
-        return Err("{name} output mismatch: expected {json.dumps(EXPECTED.encode())}, got {json.dumps(receipt.output.encode())}")
+        return Err("{name} output mismatch: expected {json.dumps(EXPECTED.encode())!}, got {json.dumps(receipt.output.encode())!}")
     }
     Ok(elapsed)
 }
@@ -298,21 +298,21 @@ measure: fn(options: Options) -> {report: String, code: Int} Err! {
     samples: options.samples
     root: files.dirname(files.dirname(files.dirname(files.dirname(sys.executable()))))
     parent: files.join(roots.value("JET_STATE_ROOT"), "corelib-compare")
-    files.create_dir_all(parent)
+    files.create_dir_all(parent)!
     scratch: files.join(parent, ".corelib-compare-{sys.pid()}-{time.now().to_unix_ms()}")
-    files.create_dir_all(scratch)
+    files.create_dir_all(scratch)!
     _cleanup: scope.guard(fn() { files.remove_all(scratch) !! () })
-    files.write(files.join(scratch, "package.jet"), files.read(files.join(root, "Tools/Perf/package.jet")))
-    files.write(files.join(scratch, "source.jet"), "use builtin_b64: core.encoding.base64\nencode: fn(data: [U8]) -> String {{ builtin_b64.encode(data) }}\n")
+    files.write(files.join(scratch, "package.jet"), files.read(files.join(root, "Tools/Perf/package.jet"))!)!
+    files.write(files.join(scratch, "source.jet"), "use builtin_b64: core.encoding.base64\nencode: fn(data: [U8]) -> String {{ builtin_b64.encode(data) }}\n")!
     workload: JET_WORKLOAD.replace("{{rounds}}", "{rounds}")
-    files.write(files.join(scratch, "rust_builtin.jet"), "use b64: core.encoding.base64\n{workload}")
-    files.write(files.join(scratch, "jet_source.jet"), "use b64: source\n{workload}")
+    files.write(files.join(scratch, "rust_builtin.jet"), "use b64: core.encoding.base64\n{workload}")!
+    files.write(files.join(scratch, "jet_source.jet"), "use b64: source\n{workload}")!
     native_source: files.join(scratch, "rust_native.rs")
-    files.write(native_source, RUST_WORKLOAD.replace("{{rounds}}", "{rounds}"))
-    rust: build_jet(root, scratch, "rust_builtin")
-    source: build_jet(root, scratch, "jet_source")
+    files.write(native_source, RUST_WORKLOAD.replace("{{rounds}}", "{rounds}"))!
+    rust: build_jet(root, scratch, "rust_builtin")!
+    source: build_jet(root, scratch, "jet_source")!
     native_artifact: files.join(scratch, "rust_native")
-    native: run_command(process.cmd([files.join(root, "Tools/Agent/JetEnv.jet"), "rustc", "-O", native_source, "-o", native_artifact]).cwd(root))
+    native: run_command(process.cmd([files.join(root, "Tools/Agent/JetEnv.jet"), "rustc", "-O", native_source, "-o", native_artifact]).cwd(root))!
     builds: Builds{jet_source_aot: source, rust_core_aot: rust, rust_native: built(native, native_artifact)}
     // rust_native, rust_core_aot, jet_source_aot: the order every arm runs in.
     paths: [builds.rust_native.artifact, builds.rust_core_aot.artifact, builds.jet_source_aot.artifact]
@@ -321,13 +321,13 @@ measure: fn(options: Options) -> {report: String, code: Int} Err! {
     ^ready: paths.map(fn(path) { files.is_file(path) })
     ready.extend([rust.exit == 0, source.exit == 0])
     if ready.contains(false) {
-        return Ok({report: tight(json.to_string_pretty(Unbuilt{builds: builds, metric: "runtime_only_ns", passed: false})), code: 1})
+        return Ok({report: tight(json.to_string_pretty(Unbuilt{builds: builds, metric: "runtime_only_ns", passed: false})!), code: 1})
     }
     // The warm-up checks every output and is left out of the samples.
-    loop path in paths { run_binary(root, path) }
+    loop path in paths { run_binary(root, path)! }
     ^taken: [[Int]]{[], [], []}
     loop _ in 0..<samples {
-        loop index in 0..<paths.len() { taken[index].push(run_binary(root, paths[index])) }
+        loop index in 0..<paths.len() { taken[index].push(run_binary(root, paths[index])!) }
     }
     baseline: median(taken[0])
     arms: Arms{rust_native: arm(taken[0], baseline), rust_core_aot: arm(taken[1], baseline), jet_source_aot: arm(taken[2], baseline)}
@@ -344,7 +344,7 @@ measure: fn(options: Options) -> {report: String, code: Int} Err! {
         samples: samples,
         workload: "base64 encode, 257-byte payload",
     }
-    Ok({report: json.to_string_pretty(report), code: if passed || !options.require_win { 0 } else { 1 }})
+    Ok({report: json.to_string_pretty(report)!, code: if passed || !options.require_win { 0 } else { 1 }})
 }
 
 // Indented JSON on one line with json.dumps's `, ` and `: ` separators. A

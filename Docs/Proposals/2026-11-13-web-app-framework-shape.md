@@ -759,10 +759,10 @@ can_edit: fn(role: Role) -> Bool {
 }
 
 can_move: fn(role: Role, from: Status, to: Status) -> Bool {
-    if !can_edit(role) -> return false
-    if from == to -> return false
+    if !can_edit(role) { return false }
+    if from == to { return false }
     // Only an owner reopens finished work.
-    if from == Status.Done -> return role == Role.Owner
+    if from == Status.Done { return role == Role.Owner }
     true
 }
 
@@ -777,7 +777,7 @@ next_status: fn(status: Status) -> Status {
 column: fn(tasks: [Task], status: Status) -> [Task] {
     out := [Task]{}
     loop t in tasks {
-        if t.status == status -> out.push(t.copy())
+        if t.status == status { out.push(t.copy()) }
     }
     out
 }
@@ -786,16 +786,16 @@ column: fn(tasks: [Task], status: Status) -> [Task] {
 matching: fn(tasks: [Task], query: String) -> [Task] {
     words := [String]{}
     loop w in query.lower().split(" ") {
-        if w.len() > 0 -> words.push(w)
+        if w.len() > 0 { words.push(w) }
     }
     out := [Task]{}
     loop t in tasks {
         title: t.title.lower()
         hit := true
         loop w in words {
-            if !title.contains(w) -> hit = false
+            if !title.contains(w) { hit = false }
         }
-        if hit -> out.push(t.copy())
+        if hit { out.push(t.copy()) }
     }
     out
 }
@@ -923,7 +923,7 @@ attachment_policy: fn(row: Attachment, op: db.Op, who: db.Who, store: db.Store) 
 // update keeps `created_by`: the stored row is the one before this write.
 project_policy: fn(row: Project, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(true)
-    if op == db.Op.Insert -> return Ok(row.created_by == account)
+    if op == db.Op.Insert { return Ok(row.created_by == account) }
     role: role_of(store, row.id, account) ?? return Ok(false)
     if op == db.Op.Update {
         stored: projects_in(store).get(row.id) ?? return Ok(false)
@@ -956,7 +956,7 @@ member_policy: fn(row: Member, op: db.Op, who: db.Who, store: db.Store) -[DB.Rea
 // account reads its own and deletes it when it accepts; it cannot change it.
 invite_policy: fn(row: Invite, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(true)
-    if role_of(store, row.project, account) == Val(Role.Owner) -> return Ok(true)
+    if role_of(store, row.project, account) == Val(Role.Owner) { return Ok(true) }
     mine: auth.verified_email(account) == Val(row.email)
     Ok(mine && (op == db.Op.Read || op == db.Op.Delete))
 }
@@ -986,9 +986,9 @@ role_of: fn(store: db.Store, project: ProjectID, account: auth.AccountID) -[DB.R
 // policy sees it. No other account can claim a project whose members are
 // gone.
 first_owner: fn(store: db.Store, row: Member, account: auth.AccountID) -[DB.Read]> Bool db.DBError! {
-    if row.role != Role.Owner -> return Ok(false)
+    if row.role != Role.Owner { return Ok(false) }
     project: projects_in(store).get(row.project) ?? return Ok(false)
-    if project.created_by != account -> return Ok(false)
+    if project.created_by != account { return Ok(false) }
     Ok(members_in(store).query().filter(fn(m: Member) { m.project == row.project }).count() == 0)
 }
 
@@ -1265,7 +1265,7 @@ Crew: struct {
     #App.SignedIn
     update_task: fn(self, id: TaskID, version: Int, draft: TaskDraft) -[DB.Read, DB.Write]> Task TaskError! {
         task: self.tasks.get(id) ?? return Err(TaskError.NotFound)
-        if task.version != version -> return Err(TaskError.Conflict(task))
+        if task.version != version { return Err(TaskError.Conflict(task)) }
         self.check_assignee(task.project, draft)
         saved: self.tasks.put(Task{
             id: task.id,
@@ -1285,8 +1285,8 @@ Crew: struct {
     #App.SignedIn
     move_task: fn(self, id: TaskID, version: Int, to: Status) -[DB.Read, DB.Write]> Task TaskError! {
         task: self.tasks.get(id) ?? return Err(TaskError.NotFound)
-        if task.version != version -> return Err(TaskError.Conflict(task))
-        if !can_move(self.role_in(task.project), task.status, to) -> return Err(TaskError.NotAllowed)
+        if task.version != version { return Err(TaskError.Conflict(task)) }
+        if !can_move(self.role_in(task.project), task.status, to) { return Err(TaskError.NotAllowed) }
         Ok(self.tasks.put(Task{
             id: task.id,
             project: task.project,
@@ -1309,7 +1309,7 @@ Crew: struct {
     #[App.SignedIn, App.UploadCheck(method: "may_attach")]
     attach: fn(self, task: TaskID, file: app.Upload) -[DB.Read, DB.Write, FS.Write]> Attachment TaskError! {
         found: self.tasks.get(task) ?? return Err(TaskError.NotFound)
-        if !can_edit(self.role_in(found.project)) -> return Err(TaskError.NotAllowed)
+        if !can_edit(self.role_in(found.project)) { return Err(TaskError.NotAllowed) }
         blob: self.files.keep(file, allow: [app.Media]{app.Media.Image, app.Media.PDF})
         Ok(self.attachments.add(Attachment{
             blob: blob.id,
@@ -1326,7 +1326,7 @@ Crew: struct {
     // policy.
     may_attach: fn(self, task: TaskID) -[DB.Read]> TaskError! {
         found: self.tasks.get(task) ?? return Err(TaskError.NotFound)
-        if !can_edit(self.role_in(found.project)) -> return Err(TaskError.NotAllowed)
+        if !can_edit(self.role_in(found.project)) { return Err(TaskError.NotAllowed) }
         Ok()
     }
 
@@ -1390,7 +1390,7 @@ Crew: struct {
         email: auth.verified_email(app.caller()) ?? return Err(TaskError.NotAllowed)
         key: InviteKey{project: project, email: email}
         invite: self.invites.get(key) ?? return Err(TaskError.NotFound)
-        if invite.expires < time.today() -> return Err(TaskError.NotFound)
+        if invite.expires < time.today() { return Err(TaskError.NotFound) }
         self.members.add(Member{project: project, account: app.caller(), name: email, role: invite.role})
         self.invites.delete(key)
         Ok(ProjectCard{id: project, name: invite.project_name, open_tasks: 0})
@@ -1401,7 +1401,7 @@ Crew: struct {
     #App.SignedIn
     set_role: fn(self, project: ProjectID, account: auth.AccountID, role: Role) -[DB.Read, DB.Write]> Member TaskError! {
         found: self.members.get(MemberKey{project: project, account: account}) ?? return Err(TaskError.NotFound)
-        if found.role == Role.Owner && role != Role.Owner -> self.keep_an_owner(project)
+        if found.role == Role.Owner && role != Role.Owner { self.keep_an_owner(project) }
         Ok(self.members.put(Member{project: project, account: account, name: found.name, role: role}))
     }
 
@@ -1413,7 +1413,7 @@ Crew: struct {
     #App.SignedIn
     remove_member: fn(self, project: ProjectID, account: auth.AccountID) -[DB.Read, DB.Write]> Member TaskError! {
         found: self.members.get(MemberKey{project: project, account: account}) ?? return Err(TaskError.NotFound)
-        if found.role == Role.Owner -> self.keep_an_owner(project)
+        if found.role == Role.Owner { self.keep_an_owner(project) }
         self.members.delete(MemberKey{project: project, account: account})
         app.enqueue(fn() { self.unassign(project, account) })
         Ok(found)
@@ -1435,7 +1435,7 @@ Crew: struct {
     // task with the same title.
     #App.Webhook(path: "/hooks/github/:project", signature: app.Signature.GitHub, key: "webhook_secret")
     on_issue_event: fn(self, project: ProjectID, event: IssueEvent) -[DB.Read, DB.Write]> Int TaskError! {
-        if event.action != "closed" -> return Ok(0)
+        if event.action != "closed" { return Ok(0) }
         self.close_from_issue(project, event.issue.title)
     }
 
@@ -1471,7 +1471,7 @@ Crew: struct {
     tell_assignee: fn(self, id: TaskID) -[DB.Read, Net]> TaskError! {
         task: self.tasks.get(id) ?? return Ok()
         who: task.assignee ?? return Ok()
-        if !self.is_member(task.project, who) -> return Ok()
+        if !self.is_member(task.project, who) { return Ok() }
         app.notify(to: who, title: "Assigned to you", body: task.title, open: TaskView{id: task.id})
         Ok()
     }
@@ -1493,7 +1493,7 @@ Crew: struct {
         today: time.today()
         loop t in self.tasks.query().filter(fn(t: Task) { due_on(t, today) }).collect() {
             who: t.assignee ?? skip
-            if !self.is_member(t.project, who) -> skip
+            if !self.is_member(t.project, who) { skip }
             app.notify(to: who, title: "Due today", body: t.title, open: TaskView{id: t.id})
         }
         Ok()
@@ -1503,7 +1503,7 @@ Crew: struct {
     // the project again since.
     #App.Job(retries: 5)
     unassign: fn(self, project: ProjectID, account: auth.AccountID) -[DB.Read, DB.Write]> TaskError! {
-        if self.is_member(project, account) -> return Ok()
+        if self.is_member(project, account) { return Ok() }
         loop t in self.tasks.query().filter(fn(t: Task) { t.project == project && assigned_to(t, account) }).collect() {
             self.tasks.put(Task{
                 id: t.id,
@@ -1541,7 +1541,7 @@ Crew: struct {
     // one call of a job of this service: `task.id` is evaluated and encoded
     // here, and nothing else of `task` is kept.
     priv after_assign: fn(self, task: Task, before: auth.AccountID?) {
-        if task.assignee != before && task.assignee != None -> app.enqueue(fn() { self.tell_assignee(task.id) })
+        if task.assignee != before && task.assignee != None { app.enqueue(fn() { self.tell_assignee(task.id) }) }
     }
 
     priv queue_invite: fn(self, project: ProjectID, email: String) {
@@ -1551,7 +1551,7 @@ Crew: struct {
     // A project keeps at least one owner.
     priv keep_an_owner: fn(self, project: ProjectID) -[DB.Read]> TaskError! {
         owners: self.members.query().filter(fn(m: Member) { m.project == project && m.role == Role.Owner }).count()
-        if owners < 2 -> return Err(TaskError.LastOwner)
+        if owners < 2 { return Err(TaskError.LastOwner) }
         Ok()
     }
 
@@ -1601,7 +1601,7 @@ due_on: fn(task: Task, day: time.LocalDate) -> Bool {
 open_count: fn(tasks: [Task]) -> Int {
     count := 0
     loop t in tasks {
-        if t.status != Status.Done -> count += 1
+        if t.status != Status.Done { count += 1 }
     }
     count
 }
@@ -1978,7 +1978,7 @@ projects: fn(crew: app.Remote<logic.Crew>, view: logic.ProjectsView) -> ui.Node 
         .Loaded(cards) -> ui.column([
             kit.heading("Your projects"),
             invitations(crew),
-            if cards.len() == 0 -> kit.empty("No projects yet. Make one, or accept an invitation.") else -> kit.list(cards, key: fn(card: logic.ProjectCard) { card.id }, row: project_row),
+            if cards.len() == 0 { kit.empty("No projects yet. Make one, or accept an invitation.") } else { kit.list(cards, key: fn(card: logic.ProjectCard) { card.id }, row: project_row) },
             new_project(crew),
         ])
     }
@@ -2065,7 +2065,7 @@ board: fn(crew: app.Remote<logic.Crew>, view: logic.BoardView) -> ui.Node {
             ui.row([
                 kit.heading(ui.verbatim(data.project.name)),
                 kit.search_field(view.q, label: "Filter tasks", on_change: fn(q: String) { app.replace(logic.BoardView{project: view.project, q: q}) }),
-                if logic.can_edit(data.role) -> kit.link_button("New task", to: logic.NewTask{project: view.project}) else -> ui.empty(),
+                if logic.can_edit(data.role) { kit.link_button("New task", to: logic.NewTask{project: view.project}) } else { ui.empty() },
             ]),
             // Three columns side by side; one column with a picker when narrow.
             ui.by_width(
@@ -2073,7 +2073,7 @@ board: fn(crew: app.Remote<logic.Crew>, view: logic.BoardView) -> ui.Node {
                 regular: wide_board(crew, data, view.q),
             ),
             members_panel(crew, data),
-            if data.role == logic.Role.Owner -> ui.column([invite_form(crew, view.project), webhook_key(crew, view.project)]) else -> ui.empty(),
+            if data.role == logic.Role.Owner { ui.column([invite_form(crew, view.project), webhook_key(crew, view.project)]) } else { ui.empty() },
         ])
     }
 }
@@ -2109,14 +2109,14 @@ card: fn(crew: app.Remote<logic.Crew>, role: logic.Role, task: logic.Task) -> ui
     ui.column([
         kit.link(logic.TaskView{id: task.id}, ui.text(ui.verbatim(task.title))),
         due_line(task),
-        if logic.can_move(role, task.status, next) -> kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) else -> ui.empty(),
+        if logic.can_move(role, task.status, next) { kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) } else { ui.empty() },
     ], style: ui.style(card_style))
 }
 
 due_line: fn(task: logic.Task) -> ui.Node {
     if task.due == {
         .None -> ui.empty()
-        .Val(day) -> ui.text(ui.date(day, .Short), style: if day < ui.today() && task.status != logic.Status.Done -> ui.style(overdue_style) else -> ui.style(muted_style))
+        .Val(day) -> ui.text(ui.date(day, .Short), style: if day < ui.today() && task.status != logic.Status.Done { ui.style(overdue_style) } else { ui.style(muted_style) })
     }
 }
 ```
@@ -2153,12 +2153,12 @@ member_row: fn(crew: app.Remote<logic.Crew>, role: logic.Role, m: logic.Member) 
     ui.row([
         ui.text(ui.verbatim(m.name)),
         ui.text(role_label(m.role)),
-        if role == logic.Role.Owner -> owner_tools(crew, m) else -> ui.empty(),
+        if role == logic.Role.Owner { owner_tools(crew, m) } else { ui.empty() },
     ])
 }
 
 owner_tools: fn(crew: app.Remote<logic.Crew>, m: logic.Member) -> ui.Node {
-    next: if m.role == logic.Role.Owner -> logic.Role.Member else -> logic.Role.Owner
+    next: if m.role == logic.Role.Owner { logic.Role.Member } else { logic.Role.Owner }
     ui.row([
         kit.button("Make {role_label(next)}", on_click: fn() { _: crew.set_role(m.project, m.account, next) }),
         kit.button("Remove", on_click: fn() { _: crew.remove_member(m.project, m.account) }),
@@ -2194,7 +2194,7 @@ webhook_key: fn(crew: app.Remote<logic.Crew>, project: logic.ProjectID) -> ui.No
     text: shown.get()
     ui.column([
         kit.button("New webhook key", on_click: fn() { make_key(crew, project, shown) }),
-        if text == "" -> ui.empty() else -> ui.text(ui.verbatim(text)),
+        if text == "" { ui.empty() } else { ui.text(ui.verbatim(text)) },
     ])
 }
 
@@ -2239,7 +2239,7 @@ task_detail: fn(crew: app.Remote<logic.Crew>, view: logic.TaskView) -> ui.Node {
         .Idle | .Loading -> kit.spinner()
         .Failed(error) -> failed(error)
         .Loaded(page) -> ui.column([
-            if logic.can_edit(page.role) -> editor(crew, page) else -> read_only(page.task),
+            if logic.can_edit(page.role) { editor(crew, page) } else { read_only(page.task) },
             attachments(crew, page),
             viewing(crew, view.id),
         ])
@@ -2275,7 +2275,7 @@ editor: fn(crew: app.Remote<logic.Crew>, page: logic.TaskPage) -> ui.Node {
 attachments: fn(crew: app.Remote<logic.Crew>, page: logic.TaskPage) -> ui.Node {
     ui.column([
         kit.list(page.attachments, key: fn(a: logic.Attachment) { a.blob }, row: fn(a: logic.Attachment) { kit.download(app.blob_url(a.blob), label: a.name) }),
-        if logic.can_edit(page.role) -> attach_button(crew, page.task.id) else -> ui.empty(),
+        if logic.can_edit(page.role) { attach_button(crew, page.task.id) } else { ui.empty() },
     ])
 }
 
@@ -2287,7 +2287,7 @@ attach_button: fn(crew: app.Remote<logic.Crew>, id: logic.TaskID) -> ui.Node {
 // the line's place, quietly: the rest of the screen still works.
 viewing: fn(crew: app.Remote<logic.Crew>, id: logic.TaskID) -> ui.Node {
     if app.state(app.live(fn() { crew.viewers(id) })) == {
-        .Loaded(others) -> if others.len() > 1 -> ui.text("{others.len() - 1} others have this task open", one: "1 other has this task open", plural: others.len() - 1) else -> ui.empty()
+        .Loaded(others) -> if others.len() > 1 { ui.text("{others.len() - 1} others have this task open", one: "1 other has this task open", plural: others.len() - 1) } else { ui.empty() }
         .Failed(_) -> ui.text("Couldn't load who else is here.", style: ui.style(muted_style))
         .Idle | .Loading -> ui.empty()
     }
@@ -2351,7 +2351,7 @@ use {
 search: fn(crew: app.Remote<logic.Crew>, view: logic.SearchView) -> ui.Node {
     ui.column([
         kit.search_field(view.q, label: "Search tasks", debounce: 200ms, on_change: fn(q: String) { app.replace(logic.SearchView{q: q}) }),
-        if view.q.trim().len() < 2 -> kit.empty("Type at least two letters.") else -> results(crew, view.q),
+        if view.q.trim().len() < 2 { kit.empty("Type at least two letters.") } else { results(crew, view.q) },
     ])
 }
 
@@ -2359,7 +2359,7 @@ results: fn(crew: app.Remote<logic.Crew>, q: String) -> ui.Node {
     if app.state(app.live(fn() { crew.search(q) })) == {
         .Idle | .Loading -> kit.spinner()
         .Failed(error) -> failed(error)
-        .Loaded(found) -> if found.len() == 0 -> kit.empty("No tasks match.") else -> task_list(found)
+        .Loaded(found) -> if found.len() == 0 { kit.empty("No tasks match.") } else { task_list(found) }
     }
 }
 
@@ -2388,7 +2388,7 @@ mine: fn(crew: app.Remote<logic.Crew>, view: logic.MineView) -> ui.Node {
     if app.state(app.live(fn() { crew.mine() })) == {
         .Idle | .Loading -> kit.spinner()
         .Failed(error) -> failed(error)
-        .Loaded(tasks) -> if tasks.len() == 0 -> kit.empty("Nothing assigned to you.") else -> kit.list(tasks, key: fn(t: logic.Task) { t.id }, row: fn(t: logic.Task) { mine_row(crew, t) })
+        .Loaded(tasks) -> if tasks.len() == 0 { kit.empty("Nothing assigned to you.") } else { kit.list(tasks, key: fn(t: logic.Task) { t.id }, row: fn(t: logic.Task) { mine_row(crew, t) }) }
     }
 }
 
@@ -3371,7 +3371,7 @@ use {
 // app.pending() is always 0.
 waiting: fn() -> ui.Node {
     n: app.pending()
-    if n == 0 -> ui.empty() else -> ui.text("{n} changes waiting to send", one: "1 change waiting to send", plural: n)
+    if n == 0 { ui.empty() } else { ui.text("{n} changes waiting to send", one: "1 change waiting to send", plural: n) }
 }
 ```
 
@@ -3834,7 +3834,7 @@ import_file: fn(crew: app.Remote<logic.Crew>, project: logic.ProjectID, file: na
 // began with an apostrophe before one of those characters loses it.
 unescape: fn(cell: String) -> String {
     loop lead in ["'=", "'+", "'-", "'@", "'\t", "'\r"] {
-        if cell.starts_with(lead) -> return String.from_bytes(cell.bytes().slice(1, cell.bytes().len())) ?? cell.copy()
+        if cell.starts_with(lead) { return String.from_bytes(cell.bytes().slice(1, cell.bytes().len())) !! cell.copy() }
     }
     cell.copy()
 }
@@ -4397,7 +4397,7 @@ card_b: fn(crew: app.Remote<logic.Crew>, role: logic.Role, task: logic.Task) -> 
     ui.column([
         kit.link(logic.TaskView{id: task.id}, ui.text(ui.verbatim(task.title))),
         due_b(task, t),
-        if logic.can_move(role, task.status, next) -> kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) else -> ui.empty(),
+        if logic.can_move(role, task.status, next) { kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) } else { ui.empty() },
     ], gap: t.gap)
         .padding(t.gap)
         .background(t.card)
@@ -4412,7 +4412,7 @@ due_b: fn(task: logic.Task, t: screens.CrewTheme) -> ui.Node {
     late: day < ui.today() && task.status != logic.Status.Done
     ui.text(ui.date(day, .Short))
         .text_style(ui.TextStyle.Caption)
-        .foreground(if late -> t.danger else -> t.muted)
+        .foreground(if late { t.danger } else { t.muted })
 }
 ```
 
@@ -4481,7 +4481,7 @@ column_c: fn(crew: app.Remote<logic.Crew>, data: logic.Board, q: String, status:
         kit.heading(logic.status_label(status), level: 3),
         kit.list(tasks, key: fn(task: logic.Task) { task.id }, row: fn(task: logic.Task) { card_c(crew, data.role, task, sheet) }),
     ]).class(sheet.class("column"))
-    if status == shown -> node.class(sheet.class("shown")) else -> node
+    if status == shown { node.class(sheet.class("shown")) } else { node }
 }
 
 card_c: fn(crew: app.Remote<logic.Crew>, role: logic.Role, task: logic.Task, sheet: ui.Sheet) -> ui.Node {
@@ -4489,14 +4489,14 @@ card_c: fn(crew: app.Remote<logic.Crew>, role: logic.Role, task: logic.Task, she
     ui.column([
         kit.link(logic.TaskView{id: task.id}, ui.text(ui.verbatim(task.title))),
         due_c(task, sheet),
-        if logic.can_move(role, task.status, next) -> kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) else -> ui.empty(),
+        if logic.can_move(role, task.status, next) { kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) } else { ui.empty() },
     ]).class(sheet.class("card"))
 }
 
 due_c: fn(task: logic.Task, sheet: ui.Sheet) -> ui.Node {
     day: task.due ?? return ui.empty()
     late: day < ui.today() && task.status != logic.Status.Done
-    ui.text(ui.date(day, .Short)).class(sheet.class(if late -> "due-late" else -> "due"))
+    ui.text(ui.date(day, .Short)).class(sheet.class(if late { "due-late" } else { "due" }))
 }
 ```
 

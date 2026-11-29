@@ -35,7 +35,7 @@ use {
     ]
 }
 
-effect_access_test_compile: fn(source: String, extra_core: [JetDriverCoreSource]{[JetDriverCoreSource]{}}) -> JetDriverCompileResult {
+effect_access_test_compile: fn(source: String, extra_core: [JetDriverCoreSource]{[JetDriverCoreSource]{}}) -> JetDriverCompileResult Err! {
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
@@ -57,7 +57,7 @@ effect_access_test_compile: fn(source: String, extra_core: [JetDriverCoreSource]
         entry_path: "/effect-access-fixture/main.jet",
     }
     request: jet_cli_driver_request(snapshot, extra_core, Val(1), JetDriverCompileMode.Check)
-    jet_driver_compile(request)
+    jet_driver_compile(request)!
 }
 
 effect_access_test_has_code: fn(diagnostics: [Diagnostic], code: String) -> Bool {
@@ -93,7 +93,7 @@ main: fn() -[FS.Read, FS.Write]> {
     _: sync_state("a.txt")
 }
 `,
-    )
+    )!
     assert_eq(effect_access_test_error_codes(good.diagnostics), [String]{})
 
     bad: effect_access_test_compile(
@@ -108,7 +108,7 @@ main: fn() -[FS.Write]> {
     _: bad_sync("a.txt")
 }
 `,
-    )
+    )!
     assert(effect_access_test_has_code(bad.diagnostics, "E0778"), "expected E0778 for #Repeatable calling non-repeatable append_line, got: {effect_access_test_error_codes(bad.diagnostics)}")
 }
 
@@ -125,7 +125,7 @@ main: fn() -[Net]> {
     _: charge_once(42)
 }
 `,
-    )
+    )!
     assert_eq(effect_access_test_error_codes(stable.diagnostics), [String]{})
 
     bad_rand: effect_access_test_compile(
@@ -141,7 +141,7 @@ main: fn() -[Net]> {
     _: charge_unstable_rand(42)
 }
 `,
-    )
+    )!
     assert(effect_access_test_has_code(bad_rand.diagnostics, "E0779"), "expected E0779 for #Repeatable(key:) reaching Rand, got: {effect_access_test_error_codes(bad_rand.diagnostics)}")
 
     bad_time: effect_access_test_compile(
@@ -157,7 +157,7 @@ main: fn() -[Net]> {
     _: charge_unstable_time(42)
 }
 `,
-    )
+    )!
     assert(effect_access_test_has_code(bad_time.diagnostics, "E0779"), "expected E0779 for #Repeatable(key:) reaching Time, got: {effect_access_test_error_codes(bad_time.diagnostics)}")
 }
 
@@ -204,7 +204,7 @@ main: fn() -[Net]> {
 }
 `,
         [JetDriverCoreSource]{effect_access_test_app_stub()},
-    )
+    )!
     assert(effect_access_test_has_code(bad_job.diagnostics, "E0780"), "expected E0780 for retried #App.Job reaching unkeyed irreversible Net, got: {effect_access_test_error_codes(bad_job.diagnostics)}")
 
     safe_jobs: effect_access_test_compile(
@@ -250,7 +250,7 @@ main: fn() -[Net, DB.Write]> {
 }
 `,
         [JetDriverCoreSource]{effect_access_test_app_stub()},
-    )
+    )!
     assert_eq(effect_access_test_error_codes(safe_jobs.diagnostics), [String]{})
 }
 
@@ -295,17 +295,17 @@ marked_fn: fn() -[FS.Write]> Int Never! { 1 }
     assert(sema_comptime_reflection_func_repeatable(marked_fn, Val([String]{"FS.Write"})))
 }
 
-effect_access_check_real_file: fn(file: String) -> String {
+effect_access_check_real_file: fn(file: String) -> String Err! {
     source: test_files.read(file) !! panic("read {file}: {err}")
-    out: jet_cli_compile_check(file, source, false, false, Val(1), false, false, false, [BuildSettingOverride]{}, "", false, None, false)
+    out: jet_cli_compile_check(file, source, false, false, Val(1), false, false, false, [BuildSettingOverride]{}, "", false, None, false)!
     out.stderr
 }
 
-effect_access_check_real_source: fn(source: String) -> String {
+effect_access_check_real_source: fn(source: String) -> String Err! {
     dir: test_files.temp_dir("effect-access-real") !! panic("temp_dir: {err}")
     file: "{dir.path}/main.jet"
     test_files.write(file, source) !! panic("write: {err}")
-    effect_access_check_real_file(file)
+    effect_access_check_real_file(file)!
 }
 
 #Test("effect_access_get_route_enforces_handler_bound_and_refuses_mutations") {
@@ -329,7 +329,7 @@ run: fn() {
     })
 }
 `,
-    )
+    )!
     assert(bad_mux_get.contains("Jet.GetRouteReachesMutation"), "expected E0781 on mux.get reaching FS.Write, got:\n{bad_mux_get}")
 
     bad_mux_get_bound: effect_access_check_real_source(
@@ -352,7 +352,7 @@ run: fn() {
     })
 }
 `,
-    )
+    )!
     assert(bad_mux_get_bound.contains("Jet.CallbackEffectBoundExceeded"), "expected E0747 on mux.get reaching Rand outside handler bound, got:\n{bad_mux_get_bound}")
     assert(!bad_mux_get_bound.contains("Jet.GetRouteReachesMutation"), "Rand is Reads and must not trigger E0781, got:\n{bad_mux_get_bound}")
 
@@ -386,7 +386,7 @@ run: fn() {
     })
 }
 `,
-    )
+    )!
     assert(bad_custom_adds.contains("Jet.GetRouteReachesMutation"), "expected E0781 on HEAD route reaching Adds effect, got:\n{bad_custom_adds}")
 
     bad_router_get: effect_access_check_real_source(
@@ -409,7 +409,7 @@ run: fn() {
     })
 }
 `,
-    )
+    )!
     assert(bad_router_get.contains("Jet.CallbackEffectBoundExceeded"), "expected E0747 on http.router().get reaching FS.Read outside -[Net]>, got:\n{bad_router_get}")
     assert(!bad_router_get.contains("Jet.GetRouteReachesMutation"), "FS.Read must not trigger E0781, got:\n{bad_router_get}")
 
@@ -436,7 +436,7 @@ run: fn() {
     })
 }
 `,
-    )
+    )!
     assert(!good_routes.contains("Error:"), "expected good_routes to pass cleanly, got:\n{good_routes}")
 }
 
@@ -450,7 +450,7 @@ run: fn() {
     }
 }
 `,
-    )
+    )!
     assert(bad_tx.contains("Jet.IrreversibleEffectInTransaction"), "expected E0746 on #Transact reaching FS.Write, got:\n{bad_tx}")
 
     good_tx: effect_access_check_real_source(
@@ -462,6 +462,6 @@ run: fn() {
     }
 }
 `,
-    )
+    )!
     assert(!good_tx.contains("Error:"), "expected good_tx to pass cleanly, got:\n{good_tx}")
 }

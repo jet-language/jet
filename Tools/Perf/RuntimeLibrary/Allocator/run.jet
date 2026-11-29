@@ -176,14 +176,14 @@ run: fn() -> Never Err! {
     }
     source: files.dirname(files.dirname(sys.executable()))
     tree: files.normalize(files.join(source, "../../.."))
-    out: files.resolve(args[0])
-    o0: files.resolve(args[1])
-    o1: files.resolve(args[2])
-    remaining: files.resolve(args[3])
+    out: files.resolve(args[0])!
+    o0: files.resolve(args[1])!
+    o1: files.resolve(args[2])!
+    remaining: files.resolve(args[3])!
     if files.exists(files.join(out, "result.json")) || files.exists(files.join(out, "samples.jsonl")) {
         return Err("refusing to overwrite cell evidence")
     }
-    files.create_dir_all(out)
+    files.create_dir_all(out)!
     pins: Pins{
         cell: "runtime-allocator-64B",
         iterations: 1000000,
@@ -192,30 +192,30 @@ run: fn() -> Never Err! {
         cpu: cpu.copy(),  // copy: the pins own their text
         final_e2: process.env_get_or("FINAL_E2_SHA", ""),
         composed: process.env_get_or("COMPOSED_SHA", ""),
-        source_hashes: {driver: hash(files.join(source, "Allocator.c")), rust: hash(files.join(source, "Allocator.rs"))},
-        inputs: {o0: {file: o0.copy(), sha256: hash(o0)}, o1: {file: o1.copy(), sha256: hash(o1)}, remaining: {file: remaining.copy(), sha256: hash(remaining)}},  // copy: the pins own their text
+        source_hashes: {driver: hash(files.join(source, "Allocator.c"))!, rust: hash(files.join(source, "Allocator.rs"))!},
+        inputs: {o0: {file: o0.copy(), sha256: hash(o0)!}, o1: {file: o1.copy(), sha256: hash(o1)!}, remaining: {file: remaining.copy(), sha256: hash(remaining)!}},  // copy: the pins own their text
     }
     ^steps: [Step]{}
     driver: files.join(out, "allocator-driver.o")
     rust: files.join(out, "allocator-rust.a")
     // Every step runs, a failed one too, so build.json records them all.
     built: [Bool]{
-        step(steps, out, tree, "o0-exports", [JET_ENV, "jet", "run", "Tools/Packaging/CheckRuntimeExports.jet", "--", o0, remaining]),
-        step(steps, out, tree, "o1-exports", [JET_ENV, "jet", "run", "Tools/Packaging/CheckRuntimeExports.jet", "--", o1, remaining]),
-        step(steps, out, tree, "driver", ["cc", "-std=c11", "-O2", "-fno-lto", "-c", files.join(source, "Allocator.c"), "-o", driver]),
-        step(steps, out, tree, "rust", [JET_ENV, "rustc", "--edition=2024", "-C", "opt-level=3", "--crate-type=staticlib", files.join(source, "Allocator.rs"), "-o", rust]),
+        step(steps, out, tree, "o0-exports", [JET_ENV, "jet", "run", "Tools/Packaging/CheckRuntimeExports.jet", "--", o0, remaining])!,
+        step(steps, out, tree, "o1-exports", [JET_ENV, "jet", "run", "Tools/Packaging/CheckRuntimeExports.jet", "--", o1, remaining])!,
+        step(steps, out, tree, "driver", ["cc", "-std=c11", "-O2", "-fno-lto", "-c", files.join(source, "Allocator.c"), "-o", driver])!,
+        step(steps, out, tree, "rust", [JET_ENV, "rustc", "--edition=2024", "-C", "opt-level=3", "--crate-type=staticlib", files.join(source, "Allocator.rs"), "-o", rust])!,
     }
     ^linked: [Bool]{}
     if built.all(fn(ok) { ok }) {
         loop link in
             [{arm: "O0", libraries: [o0, remaining]}, {arm: "O1", libraries: [o1, remaining]}, {arm: "Rust", libraries: [rust]}] {
-            linked.push(step(steps, out, tree, "link-{link.arm}", ["cc", "-fno-lto", driver.copy()].concat(link.libraries).concat(["-lpthread", "-ldl", "-lm", "-o", files.join(out, link.arm)])))
+            linked.push(step(steps, out, tree, "link-{link.arm}", ["cc", "-fno-lto", driver.copy()].concat(link.libraries).concat(["-lpthread", "-ldl", "-lm", "-o", files.join(out, link.arm)]))!)
         }
     }
-    files.write(files.join(out, "build.json"), "{json.stringify(Build{pins: pins.copy(), steps: steps}, 2)}\n")  // copy: result.json repeats the pins
+    files.write(files.join(out, "build.json"), "{json.stringify(Build{pins: pins.copy(), steps: steps}, 2)}\n")!  // copy: result.json repeats the pins
     if !built.concat(linked).all(fn(ok) { ok }) { process.exit(1) }
     within: out.copy()  // copy: the arms' lambda takes its own
-    ^arms: ARMS.map(fn(name) { Arm{name: name, binary: files.join(within, name), sha256: hash(files.join(within, name)), verdict: "PASS", samples: [Float]{}} })
+    ^arms: ARMS.map(fn(name) { Arm{name: name, binary: files.join(within, name), sha256: hash(files.join(within, name))!, verdict: "PASS", samples: [Float]{}} })!
     samples: files.join(out, "samples.jsonl")
     loop round in 0..<ROUNDS {
         // Rotate the arm order so no one arm owns the startup and cache position.
@@ -225,7 +225,7 @@ run: fn() -> Never Err! {
             ended: spawn(process.cmd(["taskset", "-c", cpu.copy(), arms[k].binary]).output_limit(RUN_OUTPUT).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)), "taskset")
             elapsed: started.elapsed().ns
             ok: ended.rc == Val(0) && ended.output == EXPECTED && ended.errors == ""
-            files.append_all(samples, "{json.stringify(Sample{arm: arms[k].name.copy(), round: round + 1, cpu: cpu.copy(), wall_ns: "{elapsed}", rc: ended.rc.encode(), signal: ended.signal.encode(), stdout: ended.output.copy(), stderr: ended.errors.copy(), error: ended.error.copy(), verdict: if ok { "PASS" } else { "WRONG" }}, 0)}\n")  // copy: the arm and the run keep their text
+            files.append_all(samples, "{json.stringify(Sample{arm: arms[k].name.copy(), round: round + 1, cpu: cpu.copy(), wall_ns: "{elapsed}", rc: ended.rc.encode(), signal: ended.signal.encode(), stdout: ended.output.copy(), stderr: ended.errors.copy(), error: ended.error.copy(), verdict: if ok { "PASS" } else { "WRONG" }}, 0)}\n")!  // copy: the arm and the run keep their text
             if ok { arms[k].samples.push(Float.from_int(elapsed) / 1000000.0) } else {
                 arms[k].verdict = "WRONG"
             }
@@ -249,18 +249,18 @@ run: fn() -> Never Err! {
         verdict: if correct { "CORRECT" } else { "WRONG" },
     }
     text: json.stringify(result, 2)
-    files.write(files.join(out, "result.json"), "{text}\n")
+    files.write(files.join(out, "result.json"), "{text}\n")!
     print(text)
     process.exit(if correct { 0 } else { 1 })
 }
 
-hash: fn(path: String) -[FS]> String Err! { crypto.sha256(files.read_bytes(path)).hex() }
+hash: fn(path: String) -[FS]> String Err! { crypto.sha256(files.read_bytes(path)!).hex() }
 
 // One build step in the checkout: its output and errors go to OUT/NAME.log,
 // its ending to `steps`. True when it exited 0.
 step: fn(steps: ^[Step], out: String, tree: String, name: String, argv: [String]) -[Exec, FS, IO, Time.Wait]> Bool Err! {
     ended: spawn(process.cmd(argv).cwd(tree).output_limit(STEP_OUTPUT), argv[0])
-    files.write(files.join(out, "{name}.log"), "{ended.output}{ended.errors}")
+    files.write(files.join(out, "{name}.log"), "{ended.output}{ended.errors}")!
     steps.push(Step{name: name, rc: ended.rc.encode(), signal: ended.signal.encode(), error: ended.error})
     Ok(ended.rc == Val(0))
 }

@@ -204,9 +204,9 @@ run: fn() -> Never Err! {
     loop program in all_programs() {
         if args["programs"] != "" && !listed(args["programs"], program.name) { skip }
         dir: files.join(work, "programs/{program.name}")
-        files.create_dir_all(dir)
-        text: if program.copied == "" { program.text.copy() } else { files.read(files.join(root, program.copied)) }  // copy: the program keeps its text
-        files.write(files.join(dir, program.file), text)
+        files.create_dir_all(dir)!
+        text: if program.copied == "" { program.text.copy() } else { files.read(files.join(root, program.copied))! }  // copy: the program keeps its text
+        files.write(files.join(dir, program.file), text)!
         programs.push(program)
     }
     if programs.len() == 0 { return Err("--programs names no program") }
@@ -215,18 +215,18 @@ run: fn() -> Never Err! {
     if args["edited-tree"] != "" {
         arms.push(Arm{name: "edited tree", root: files.normalize(args["edited-tree"])})
     }
-    files.create_dir_all(out)
+    files.create_dir_all(out)!
     ^rows: [Row]{}
     loop arm in arms {
         loop program in programs {
             loop command in COMMANDS {
-                rows.push(measure_row(jets, args["time"], cpus, work, arm, program, command, runs, cold))
+                rows.push(measure_row(jets, args["time"], cpus, work, arm, program, command, runs, cold)!)
             }
         }
     }
     ^lines: [String]{"# Core interface step receipt", ""}
-    lines.extend(compiler_lines("Before", jets[0]))
-    lines.extend(compiler_lines("After", jets[1]))
+    lines.extend(compiler_lines("Before", jets[0])!)
+    lines.extend(compiler_lines("After", jets[1])!)
     pinned: if cpus.len() > 0 { " pinned to CPUs {args["cpus"]}," } else { "" }
     lines.push("Each row ran {runs} warm and {cold} cold runs per jet, the jets alternating run by run,{pinned} each with an empty JET_STORE_DIR and XDG_CACHE_HOME, no JET_SEED and NO_COLOR=1; each jet first ran once cold, unrecorded. Values are medians. User and sys are this program's RUSAGE_CHILDREN change across the run; peak and faults are GNU time's %M, %F and %R. A row is worse when its wall or user plus sys rises by more than 3% and 2 ms, or its peak by more than max(1 MB, 1%). Produced by `jet Tools/Perf/CoreInterface/run.jet`.")
     lines.extend(headline_lines(rows))
@@ -239,7 +239,7 @@ run: fn() -> Never Err! {
     }
     lines.extend(attribution_lines(rows, target_us))
     lines.extend(body_lines(rows))
-    files.write(files.join(out, "receipt.md"), "{lines.join("\n")}\n")
+    files.write(files.join(out, "receipt.md"), "{lines.join("\n")}\n")!
     print(files.join(out, "receipt.md"))
     process.exit(if worse { 1 } else { 0 })
 }
@@ -290,8 +290,8 @@ tenths_us: fn(text: String) -> Int? {
 // its `--version`.
 compiler_lines: fn(label: String, jet: String) -> [String] Err! {
     identity_file: files.join(files.dirname(jet), "IDENTITY")
-    identity: if files.exists(identity_file) { files.read(identity_file).trim() } else { "none (no IDENTITY file beside it)" }
-    version: process.cmd([jet, "--version"]).output_limit(1048576).run()
+    identity: if files.exists(identity_file) { files.read(identity_file)!.trim() } else { "none (no IDENTITY file beside it)" }
+    version: process.cmd([jet, "--version"]).output_limit(1048576).run()!
     named: if version.output.trim() != "" { version.output.trim() } else { version.errors.trim() }
     [String]{"{label}: identity `{identity}`, `jet --version`: `{named.partition("\n").head}`.", ""}
 }
@@ -302,32 +302,32 @@ measure_row: fn(jets: [String], gnu: String, cpus: [Int], work: String, arm: Arm
     stem: "{arm.name.replace(" ", "-")}.{program.name}.{command}"
     dir: files.join(work, "programs/{program.name}")
     loop side in 0..<2 {
-        evict(jets[side])
-        sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.first", "", "")
+        evict(jets[side])!
+        sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.first", "", "")!
     }
     loop round in 0..<runs {
         loop side in 0..<2 {
-            row.warm[side].push(sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.warm{round}", "", ""))
+            row.warm[side].push(sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.warm{round}", "", "")!)
         }
     }
     loop round in 0..<cold {
         loop side in 0..<2 {
-            evict(jets[side])
-            row.cold[side].push(sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.cold{round}", "", ""))
+            evict(jets[side])!
+            row.cold[side].push(sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.cold{round}", "", "")!)
         }
     }
     if arm.root == "" {
         loop round in 0..<cold {
             loop side in 0..<2 {
                 trace: files.join(work, "runs/{stem}.{side}.trace{round}.json")
-                sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.trace{round}", trace, "")
-                row.traced[side].push(phases(files.read(trace), dir))
+                sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.trace{round}", trace, "")!
+                row.traced[side].push(phases(files.read(trace)!, dir))
             }
         }
         loop side in 0..<2 {
             trace: files.join(work, "runs/{stem}.{side}.functions.json")
-            sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.functions", trace, "functions")
-            row.counters[side] = counters(files.read(trace))
+            sample(jets[side], gnu, cpus, work, dir, arm, program, command, "{stem}.{side}.functions", trace, "functions")!
+            row.counters[side] = counters(files.read(trace)!)
         }
     }
     term.eprint("{stem}: wall {pair(row.warm, fn(s) { s.wall_ns /% 100000 })} ms, peak {pair_mb(row.warm)} MB")
@@ -337,9 +337,9 @@ measure_row: fn(jets: [String], gnu: String, cpus: [Int], work: String, arm: Arm
 // Drops every regular file beside `jet` (the jet and its runtime image)
 // from the page cache.
 evict: fn(jet: String) Err! {
-    loop entry in files.list_dir(files.dirname(jet)) {
+    loop entry in files.list_dir(files.dirname(jet))! {
         if entry.is_dir { skip }
-        receipt: process.cmd([String]{"dd", "if={entry.path}", "iflag=nocache", "count=0", "status=none"}).output_limit(1048576).run()
+        receipt: process.cmd([String]{"dd", "if={entry.path}", "iflag=nocache", "count=0", "status=none"}).output_limit(1048576).run()!
         if receipt.code != 0 {
             return Err("could not drop {entry.path} from the page cache: {receipt.errors.trim()}")
         }
@@ -354,8 +354,8 @@ sample: fn(jet: String, gnu: String, cpus: [Int], work: String, dir: String, arm
     store: files.join(run_dir, "store")
     cache: files.join(run_dir, "cache")
     time_file: files.join(run_dir, "time")
-    files.create_dir_all(store)
-    files.create_dir_all(cache)
+    files.create_dir_all(store)!
+    files.create_dir_all(cache)!
     ^argv: [String]{gnu, "-f", "%M %F %R", "-o", time_file, jet, command}
     if trace != "" { argv.extend([String]{"--trace-file", trace.copy()}) }
     if detail != "" { argv.extend([String]{"--trace-detail", detail.copy()}) }
@@ -364,19 +364,19 @@ sample: fn(jet: String, gnu: String, cpus: [Int], work: String, dir: String, arm
     spec = if arm.root == "" { spec.env_remove("JET_TOOLCHAIN_ROOT") } else { spec.env("JET_TOOLCHAIN_ROOT", arm.root) }
     spec = spec.timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
     if cpus.len() > 0 { spec = spec.cpu_affinity(cpus.copy()) }  // copy: every run pins to the same CPUs
-    used: sys.usage(.Children)
+    used: sys.usage(.Children)!
     started: time.instant()
-    receipt: spec.run()
+    receipt: spec.run()!
     wall_ns: started.elapsed().ns
-    after: sys.usage(.Children)
-    files.write(files.join(run_dir, "stdout"), receipt.output)
-    files.write(files.join(run_dir, "stderr"), receipt.errors)
+    after: sys.usage(.Children)!
+    files.write(files.join(run_dir, "stdout"), receipt.output)!
+    files.write(files.join(run_dir, "stderr"), receipt.errors)!
     codes: if command == "run" { program.run_codes } else { [Int]{0} }
     if receipt.timed_out || receipt.signal != None || !codes.contains(receipt.code) {
         return Err("{label} failed (exit {receipt.code}, timed out {receipt.timed_out}); its output is in {run_dir}")
     }
     // GNU time's last line: a note can come before it.
-    timed: files.read(time_file).trim().split("\n").to_list()
+    timed: files.read(time_file)!.trim().split("\n").to_list()
     fields: timed[timed.len() - 1].trim().split(" ").to_list()
     if fields.len() != 3 { return Err("{label}: GNU time wrote no peak and faults") }
     files.remove_all(store) !! ()

@@ -53,8 +53,8 @@ run: fn() -> Never Err! {
         FB_MEM_GATE_GB=${{FB_MEM_GATE_GB:-30}}
         FB_LANE_MEM=${{FB_LANE_MEM:-8G}}
         """,
-        sys.env_file("{sys.config_dir() ?? ""}/jet/env"),
-    )
+        sys.env_file("{sys.config_dir() ?? ""}/jet/env")!,
+    )!
     ^options: [String:String]{"--jet": files.join(root, "target-rel4/release/jet"), "--runs": "7", "--cpu": "31", "--out": "{roots.value("JET_SCRATCH_ROOT")}/function-boundary", "--levels": "O1,O2"}
     ^cells: [String]{}
     ^at: 0
@@ -70,7 +70,7 @@ run: fn() -> Never Err! {
         }
         at += 1
     }
-    manifest: files.read(files.join(here, "cells.tsv")).lines().map(fn(line) { line.split("\t").to_list() })
+    manifest: files.read(files.join(here, "cells.tsv"))!.lines().map(fn(line) { line.split("\t").to_list() })
     if cells.len() == 0 {
         cells = manifest.map(fn(row) { row[0].copy() }).filter(fn(cell) { !regex.is_match(Regex{^(?:#|cell$|$)}, cell) })  // copy: the cell list owns its names
     }
@@ -88,7 +88,7 @@ run: fn() -> Never Err! {
     files.create_dir_all(plan.out).drop("mkdir -p reports and goes on")
     print("cell\tpair\timpl\tmedian_ms\tmin_ms\tmax_ms\tvs_rust\tvs_c")
     loop cell in cells {
-        build(plan, cell)
+        build(plan, cell)!
         wanted: cell.copy()  // copy: the row filter captures its own
         rows: manifest.filter(fn(row) { row[0] == wanted })
         n: field(rows, 2)
@@ -102,7 +102,7 @@ run: fn() -> Never Err! {
                 print("{cell}\t{pair}\t{shown}\tunavailable\t-\t-\t-\t-")
                 skip
             }
-            mem_gate(plan.gate)
+            mem_gate(plan.gate)!
             timing: measure(plan, exe, n, expected) !! {
                 print("{cell}\t{pair}\t{shown}\twrong-output\t-\t-\t-\t-")
                 skip
@@ -121,12 +121,12 @@ field: fn(rows: [[String]], k: Int) -> String {
 
 // Waits until MemAvailable reaches `gib` GiB.
 mem_gate: fn(gib: Int) Err! {
-    loop available_gib() < gib { time.sleep(time.duration_seconds(30)) }
+    loop available_gib()! < gib { time.sleep(time.duration_seconds(30)) }
 }
 
 // MemAvailable in whole GiB, as the script's awk reads it; 0 when it reads none.
 available_gib: fn() -> Int Err! {
-    Int.parse(Sh{awk {"/MemAvailable/ {{print int($2/1048576)}}"} /proc/meminfo}.text()) !! 0
+    Int.parse(Sh{awk {"/MemAvailable/ {{print int($2/1048576)}}"} /proc/meminfo}.text()!) !! 0
 }
 
 // Runs `argv` from the checkout in Jet's development environment, with the
@@ -139,7 +139,7 @@ env_run: fn(plan: Plan, argv: [String]) {
 // `exe` is not built yet.
 peer: fn(plan: Plan, source: String, exe: String, argv: [String]) Err! {
     if files.is_file(source) && !files.can_execute(exe) {
-        mem_gate(plan.gate)
+        mem_gate(plan.gate)!
         env_run(plan, argv)
     }
 }
@@ -152,8 +152,8 @@ build: fn(plan: Plan, cell: String) Err! {
     files.create_dir_all(bin).drop("mkdir -p reports and goes on")
     // The devshell's cc wrapper drops -march=native unless told otherwise; Jet
     // and the Rust peer both build for the host CPU, so C must too.
-    peer(plan, files.join(dir, "main.c"), "{bin}/{cell}.c", [String]{"env", "NIX_ENFORCE_NO_NATIVE=0", "clang", "-O2", "-march=native", "-o", "{bin}/{cell}.c", files.join(dir, "main.c")})
-    peer(plan, files.join(dir, "main.rs"), "{bin}/{cell}.rust", [String]{"rustc", "--edition", "2021", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "target-cpu=native", "-o", "{bin}/{cell}.rust", files.join(dir, "main.rs")})
+    peer(plan, files.join(dir, "main.c"), "{bin}/{cell}.c", [String]{"env", "NIX_ENFORCE_NO_NATIVE=0", "clang", "-O2", "-march=native", "-o", "{bin}/{cell}.c", files.join(dir, "main.c")})!
+    peer(plan, files.join(dir, "main.rs"), "{bin}/{cell}.rust", [String]{"rustc", "--edition", "2021", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "target-cpu=native", "-o", "{bin}/{cell}.rust", files.join(dir, "main.rs")})!
     if !files.is_file(files.join(dir, "main.jet")) { return Ok() }
     loop level in plan.levels {
         target: "{bin}/{cell}.jet-{level}"
@@ -162,15 +162,15 @@ build: fn(plan: Plan, cell: String) Err! {
         files.remove_all(work).drop("a first build has no directory to remove")
         files.create_dir_all(work).drop("mkdir -p reports and goes on")
         files.copy(files.join(dir, "main.jet"), files.join(work, "main.jet")).drop("a missing copy fails the build")
-        mem_gate(plan.gate)
+        mem_gate(plan.gate)!
         log: "{plan.out}/{cell}.{level}.build.log"
         release: if level == "O2" { ["--release"] } else { [String]{} }
         ran: process.cmd([plan.jet, "Tools/Agent/Cache/Lanes.jet", "small", "Tools/Agent/JetEnv.jet", plan.jet, "build", "--quiet"].concat(release).concat(["{work}/main.jet"])).cwd(plan.root).env("LANES_MEM", plan.lane).stderr(.Stdout).run() !! {
-            files.write(log, "{plan.jet}: {err}\n")
+            files.write(log, "{plan.jet}: {err}\n")!
             term.eprint("{cell} {level}: build failed, see {log}")
             skip
         }
-        files.write(log, ran.output)
+        files.write(log, ran.output)!
         if {
             files.can_execute("{work}/.jet/build/main") -> {
                 files.copy("{work}/.jet/build/main", target).drop("cp reports and goes on")

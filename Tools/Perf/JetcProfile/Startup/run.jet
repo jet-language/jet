@@ -86,7 +86,7 @@ read_text: fn(file: String) -[FS]> String MeasureError! {
 }
 
 read_json: fn(file: String) -[FS]> Dyn MeasureError! {
-    text: read_text(file)
+    text: read_text(file)!
     Ok(json.parse(text) !! return Err(MeasureError{message: "{err}", syntax: true}))
 }
 
@@ -135,7 +135,7 @@ walk_inputs: fn(root: String, relative: String, out: ^[String]) -[FS]> MeasureEr
         path: files.join(root, child)
         info: files.stat(path) !! return Err(measure_error("{err}"))
         if info.is_dir {
-            walk_inputs(root, child, out)
+            walk_inputs(root, child, out)!
             skip
         }
         if !info.is_file {
@@ -149,7 +149,7 @@ walk_inputs: fn(root: String, relative: String, out: ^[String]) -[FS]> MeasureEr
 
 startup_input_hash: fn(root: String) -[FS]> String MeasureError! {
     ^entries: [String]{}
-    walk_inputs(root, "", entries)
+    walk_inputs(root, "", entries)!
     if entries.len() == 0 { return Err(measure_error("startup input snapshot is empty")) }
     Ok(crypto.sha256("[{entries.join(",")}]").hex())
 }
@@ -236,8 +236,8 @@ compare_startup: fn(plain: [Trial], optimized: [Trial]) -> [{key: String, value:
             return Err(measure_error("missing or invalid startup timing"))
         }
     }
-    check_identity(plain)
-    check_identity(optimized)
+    check_identity(plain)!
+    check_identity(optimized)!
     ^metrics: [{key: String, value: Dyn}]{}
     ^wins: true
     loop name in METRICS {
@@ -269,16 +269,16 @@ trial_names: fn(root: String, arm: String) -[FS]> [String] MeasureError! {
 }
 
 read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env, FS]> Trial MeasureError! {
-    exit_code: js_trim(read_text(files.join(dir, "rc")))
+    exit_code: js_trim(read_text(files.join(dir, "rc"))!)
     if exit_code != "0" { return Err(measure_error("startup process failed")) }
-    invocation: read_json(files.join(dir, "invocation.json"))
+    invocation: read_json(files.join(dir, "invocation.json"))!
     // realpathSync(undefined) resolves the path "undefined".
     root_text: if invocation.get("source_root") == None { "undefined" } else { text_of(invocation.get("source_root")) ?? return Err(measure_error("The \"path\" argument must be of type string")) }
-    source_root: real_path(root_text)
+    source_root: real_path(root_text)!
     if source_root != input_root || !same(invocation.get("source_sha256"), pair.get("source_sha256")) || !same(invocation.get("entry"), pair.get("entry")) {
         return Err(measure_error("startup trial did not use the actual matched input snapshot and entry"))
     }
-    receipt: startup_receipt(read_text(files.join(dir, "receipt")))
+    receipt: startup_receipt(read_text(files.join(dir, "receipt"))!)!
     if !receipt.complete || receipt.report_count != Val(0) {
         return Err(measure_error("startup compile did not complete"))
     }
@@ -288,7 +288,7 @@ read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env,
         return Err(measure_error("startup trace differs from the recorded completed process"))
     }
     completed: completed_from(Val(0), invocation.get("process_pid"), invocation.get("process_started_unix_ms"), invocation.get("process_finished_unix_ms"))
-    events: read_trace(trace_file, Val(completed))
+    events: read_trace(trace_file, Val(completed))!
     artifact_file: files.join(dir, "out.rs")
     artifact: files.read_bytes(artifact_file) !! return Err(read_failure(artifact_file, err))
     Ok(
@@ -296,7 +296,7 @@ read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env,
             receipt: receipt,
             source_sha256: text_of(invocation.get("source_sha256")) ?? "",
             artifact_sha256: crypto.sha256(artifact).hex(),
-            timing: startup_timing(events, read_text(files.join(dir, "time.txt")), entry),
+            timing: startup_timing(events, read_text(files.join(dir, "time.txt"))!, entry)!,
         },
     )
 }
@@ -304,33 +304,33 @@ read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env,
 read_arm: fn(root: String, arm: String, trials: [String], pair: Dyn, input_root: String, entry: String) -[Env, FS]> [Trial] MeasureError! {
     ^out: [Trial]{}
     loop name in trials {
-        out.push(read_trial(files.join(files.join(root, arm), name), pair, input_root, entry))
+        out.push(read_trial(files.join(files.join(root, arm), name), pair, input_root, entry)!)
     }
     Ok(out)
 }
 
 // compareStartupDirectory.
 compare_directory: fn(root: String) -[Env, FS]> Compared MeasureError! {
-    pair: read_json(files.join(root, "pair.json"))
+    pair: read_json(files.join(root, "pair.json"))!
     if !is_text(pair.get("schema"), SCHEMA) || !HEX64.full_match(js_string(pair.get("source_sha256"))) || !truthy(pair.get("machine")) || !truthy(pair.get("build_profile")) {
         return Err(measure_error("startup pair must record shared source hash, machine, and build profile"))
     }
-    input_root: real_path(files.join(root, "inputs"))
-    if !is_text(pair.get("source_sha256"), startup_input_hash(input_root)) {
+    input_root: real_path(files.join(root, "inputs"))!
+    if !is_text(pair.get("source_sha256"), startup_input_hash(input_root)!) {
         return Err(measure_error("startup input snapshot differs from the paired source hash"))
     }
     pinned: measure_error("startup pair must pin its relative source entry")
     entry: text_of(pair.get("entry")) ?? return Err(pinned)
-    if files.is_absolute(entry) || files.relative(real_path(files.join(input_root, entry)), input_root) != entry || !files.is_file(files.join(input_root, entry)) {
+    if files.is_absolute(entry) || files.relative(real_path(files.join(input_root, entry))!, input_root) != entry || !files.is_file(files.join(input_root, entry)) {
         return Err(pinned)
     }
-    trials: trial_names(root, "plain")
-    if trials.join("\n") != trial_names(root, "optimized").join("\n") {
+    trials: trial_names(root, "plain")!
+    if trials.join("\n") != trial_names(root, "optimized")!.join("\n") {
         return Err(measure_error("unmatched startup trial directories"))
     }
-    plain: read_arm(root, "plain", trials, pair, input_root, entry)
-    optimized: read_arm(root, "optimized", trials, pair, input_root, entry)
-    ^out: compare_startup(plain, optimized)
+    plain: read_arm(root, "plain", trials, pair, input_root, entry)!
+    optimized: read_arm(root, "optimized", trials, pair, input_root, entry)!
+    ^out: compare_startup(plain, optimized)!
     wins: out[4].value == Dyn.Text("win")
     out.push({key: "pair", value: pair})
     out.push({key: "trial_directories", value: Dyn.Array(trials.map(fn(name) { Dyn.Text(name.copy()) }))})

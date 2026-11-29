@@ -139,7 +139,7 @@ fn run() {
     b := Node{val: 1, next: None}
     a := Node{val: 0, next: Val(b)}
     b.val = 5
-    if a.next == .Val(n) -> print("through a: {n.val}")
+    if a.next == .Val(n) { print("through a: {n.val}") }
     print("b: {b.val}")
 }
 ```

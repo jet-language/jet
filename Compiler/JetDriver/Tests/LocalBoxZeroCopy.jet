@@ -53,7 +53,7 @@ lzc_restore_env: fn(name: String, prev: String?) {
 
 // Compiles and optimizes `entry` at `tier_flag` with IR Lint verification and
 // `--opt-dump <fn_name>`, returning the `after fn <fn_name>` IR text block.
-lzc_inspect_after_ir: fn(entry: String, tier_flag: String, fn_name: String) -> String {
+lzc_inspect_after_ir: fn(entry: String, tier_flag: String, fn_name: String) -> String Err! {
     prev_verify: lzc_sys.get("JET_OPT_VERIFY")
     prev_dump: lzc_sys.get("JET_OPT_DUMP")
     lzc_sys.set("JET_OPT_VERIFY", "1")
@@ -66,7 +66,7 @@ lzc_inspect_after_ir: fn(entry: String, tier_flag: String, fn_name: String) -> S
             panic("bad options for {tier_flag}: {what}")
         }
     }
-    compiled: jet_cli_compile_executable_file(entry, None, false, None, build, None)
+    compiled: jet_cli_compile_executable_file(entry, None, false, None, build, None)!
     ^found_dump: ""
     if compiled.move() == {
         .Refused(refusal) -> {
@@ -122,9 +122,9 @@ lzc_loop_calls_between: fn(ir_text: String, route: String, after_marker: String,
     total
 }
 
-lzc_build_and_run: fn(work: String, entry: String, tier_flag: String, run_args: [String]) -> String {
+lzc_build_and_run: fn(work: String, entry: String, tier_flag: String, run_args: [String]) -> String Err! {
     ^discovery: WorkspaceDeclarationCache.new()
-    out: jet_cli_execute(jet_cli_front([String]{"build", tier_flag, entry}, discovery), finish: false)
+    out: jet_cli_execute(jet_cli_front([String]{"build", tier_flag, entry}, discovery), finish: false)!
     assert(out.exit_code == 0, "jet build {tier_flag} {entry} failed: stdout={out.stdout} stderr={out.stderr}")
     bin: "{work}/.jet/build/run"
     ^argv: [String]{bin}
@@ -146,19 +146,19 @@ lzc_build_and_run: fn(work: String, entry: String, tier_flag: String, run_args: 
     // At O1 `run` stays standalone; at O2 `run` is inlined into `__jet_cli_run`.
     // In both tiers, the record loop after `jet_reader_over` must have zero
     // `jet_rt_alloc` and zero `jet_rt_free` calls.
-    o1_ir: lzc_inspect_after_ir(entry, "-O1", "run")
+    o1_ir: lzc_inspect_after_ir(entry, "-O1", "run")!
     assert_eq(lzc_loop_calls_between(o1_ir, "jet_rt_free", "jet_reader_over", "jet_rt_string_builder"), 0)
     assert_eq(lzc_loop_calls_between(o1_ir, "jet_rt_alloc", "jet_reader_over", "jet_rt_string_builder"), 0)
-    o2_ir: lzc_inspect_after_ir(entry, "-O2", "__jet_cli_run")
+    o2_ir: lzc_inspect_after_ir(entry, "-O2", "__jet_cli_run")!
     assert_eq(lzc_loop_calls_between(o2_ir, "jet_rt_free", "jet_reader_over", "jet_rt_string_builder"), 0)
     assert_eq(lzc_loop_calls_between(o2_ir, "jet_rt_alloc", "jet_reader_over", "jet_rt_string_builder"), 0)
 
     if lzc_has_runtime() {
-        out_o0: lzc_build_and_run(work, entry, "-O0", [String]{records})
+        out_o0: lzc_build_and_run(work, entry, "-O0", [String]{records})!
         assert_eq(out_o0, expected)
-        out_o1: lzc_build_and_run(work, entry, "-O1", [String]{records})
+        out_o1: lzc_build_and_run(work, entry, "-O1", [String]{records})!
         assert_eq(out_o1, expected)
-        out_o2: lzc_build_and_run(work, entry, "-O2", [String]{records})
+        out_o2: lzc_build_and_run(work, entry, "-O2", [String]{records})!
         assert_eq(out_o2, expected)
     }
 }
@@ -238,17 +238,17 @@ lzc_build_and_run: fn(work: String, entry: String, tier_flag: String, run_args: 
     // and from the inlined nested-Option loops in `run`.
     tiers: [String]{"-O1", "-O2"}
     loop tier in tiers {
-        after_ir: lzc_inspect_after_ir(entry, tier, "parse_tlv")
+        after_ir: lzc_inspect_after_ir(entry, tier, "parse_tlv")!
         assert_eq(lzc_loop_calls_between(after_ir, "jet_rt_free", "jet_reader_over", "jet_rt_string_builder"), 0)
         assert_eq(lzc_loop_calls_between(after_ir, "jet_rt_alloc", "jet_reader_over", "jet_rt_string_builder"), 0)
-        run_ir: lzc_inspect_after_ir(entry, tier, "run")
+        run_ir: lzc_inspect_after_ir(entry, tier, "run")!
         assert_eq(lzc_loop_calls_between(run_ir, "jet_rt_alloc", "", "jet_rt_string_builder"), 0)
     }
 
     if lzc_has_runtime() {
-        out_o0: lzc_build_and_run(work, entry, "-O0", [String]{})
-        out_o1: lzc_build_and_run(work, entry, "-O1", [String]{})
-        out_o2: lzc_build_and_run(work, entry, "-O2", [String]{})
+        out_o0: lzc_build_and_run(work, entry, "-O0", [String]{})!
+        out_o1: lzc_build_and_run(work, entry, "-O1", [String]{})!
+        out_o2: lzc_build_and_run(work, entry, "-O2", [String]{})!
         assert_eq(out_o1, out_o0)
         assert_eq(out_o2, out_o0)
         assert(out_o2.contains("count=4 bytes=10"), "unexpected summary: {out_o2}")

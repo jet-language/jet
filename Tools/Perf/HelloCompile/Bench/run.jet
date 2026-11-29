@@ -78,7 +78,7 @@ run: fn() -> Never Err! {
         ONLY=${{ONLY-}}
         """,
         sys.environment(),
-    )
+    )!
     bench: vars["BENCH"]
     strip: process.which("strip") ?? STRIP_FALLBACK
     sources: [String:{file: String, text: String}]{
@@ -88,7 +88,7 @@ run: fn() -> Never Err! {
         "go": {file: "main.go", text: "package main\nimport \"fmt\"\nfunc main(){{fmt.Println(\"hello\")}}\n"},
         "odin": {file: "main.odin", text: "package main\nimport \"core:fmt\"\nmain :: proc() {{ fmt.println(\"hello\") }}\n"},
         "jet": {file: "main.jet", text: "run: fn() {{\n    print(\"hello\")\n}}\n"},
-        "asm": {file: "hello.S", text: files.read(files.join(files.dirname(files.dirname(sys.executable())), "hello.S"))},
+        "asm": {file: "hello.S", text: files.read(files.join(files.dirname(files.dirname(sys.executable())), "hello.S"))!},
     }
     ^results: [Row]{}
     loop toolchain in toolchains(vars["JET"]) {
@@ -98,21 +98,21 @@ run: fn() -> Never Err! {
         }
         dir: files.join(bench, regex.replace(Regex{[(),]}, toolchain.label.replace(" ", "_").replace("/", "_"), ""))
         files.remove_all(dir).drop("a first run has no directory to remove")
-        files.create_dir_all(dir)
+        files.create_dir_all(dir)!
         source: sources[toolchain.source]
-        files.write(files.join(dir, source.file), source.text)
-        cold: timed(toolchain.build(dir), dir)
+        files.write(files.join(dir, source.file), source.text)!
+        cold: timed(toolchain.build(dir), dir)!
         if toolchain.out == .Val(name) && files.exists(files.join(dir, name)) {
-            files.remove(files.join(dir, name))
+            files.remove(files.join(dir, name))!
         }
-        warm: timed(toolchain.build(dir), dir)
-        binary: if toolchain.out == .Val(name) { Val(files.join(dir, name)) } else { jet_binary(dir) }
-        sizes: size(binary, strip)
-        row: Row{toolchain: toolchain.label.copy(), cold: cold, warm: warm, binary: binary.encode(), size_bytes: sizes.built.encode(), stripped_bytes: sizes.stripped.encode(), run_ms: runtime(binary).encode()}  // copy: the row keeps the label
+        warm: timed(toolchain.build(dir), dir)!
+        binary: if toolchain.out == .Val(name) { Val(files.join(dir, name)) } else { jet_binary(dir)! }
+        sizes: size(binary, strip)!
+        row: Row{toolchain: toolchain.label.copy(), cold: cold, warm: warm, binary: binary.encode(), size_bytes: sizes.built.encode(), stripped_bytes: sizes.stripped.encode(), run_ms: (runtime(binary)!).encode()}  // copy: the row keeps the label
         print(json.stringify(row))
         results.push(row)
     }
-    files.write(files.join(bench, "results.json"), json.stringify(results, 1))
+    files.write(files.join(bench, "results.json"), json.stringify(results, 1))!
     process.exit(0)
 }
 
@@ -143,7 +143,7 @@ toolchains: fn(jet: String) -> [Toolchain] {
 // looked for every millisecond, so the wall time ends with the child.
 timed: fn(argv: [String], dir: String) -> Phase Err! {
     started: time.instant()
-    child: process.cmd(argv).cwd(dir).stdout(.Capture).stderr(.Stdout).spawn()
+    child: process.cmd(argv).cwd(dir).stdout(.Capture).stderr(.Stdout).spawn()!
     group: child.id()
     ^peak: 0
     ^sample_at: 0
@@ -155,7 +155,7 @@ timed: fn(argv: [String], dir: String) -> Phase Err! {
         if child.exited() !! true { break }
         time.sleep(time.duration_ms(1))
     }
-    receipt: child.wait()
+    receipt: child.wait()!
     wall: Float.from_int(started.elapsed().ns) / 1000000000.0
     scalars: receipt.output.chars()
     rc: if receipt.signal == .Val(signal) { -signal } else { receipt.code }
@@ -178,9 +178,9 @@ group_resident: fn(group: Int) -> Int {
 // 0. An entry that is not a process has no stat to read; `self` is this
 // benchmark, never in the build's group.
 resident: fn(pid: String, group: Int) -> Int Err! {
-    fields: files.read("/proc/{pid}/stat").rpartition(")").tail.split(" ").filter(fn(field) { field != "" }).to_list()
+    fields: files.read("/proc/{pid}/stat")!.rpartition(")").tail.split(" ").filter(fn(field) { field != "" }).to_list()
     if (Int.parse(fields[2]) !! -1) != group { return Ok(0) }
-    Ok((Int.parse(files.read("/proc/{pid}/statm").split(" ").to_list()[1]) !! 0) * 4096)
+    Ok((Int.parse(files.read("/proc/{pid}/statm")!.split(" ").to_list()[1]) !! 0) * 4096)
 }
 
 // The binary's size as built and after `strip` on a copy, or None when it is
@@ -189,9 +189,9 @@ size: fn(binary: String?, strip: String) -> {built: Int?, stripped: Int?} Err! {
     path: binary ?? return Ok({built: None, stripped: None})
     if !files.exists(path) { return Ok({built: None, stripped: None}) }
     target: "{path}.stripped"
-    files.copy(path, target)
-    _: process.cmd([strip, target]).run()
-    Ok({built: Val(files.stat(path).size), stripped: Val(files.stat(target).size)})
+    files.copy(path, target)!
+    _: process.cmd([strip, target]).run()!
+    Ok({built: Val(files.stat(path)!.size), stripped: Val(files.stat(target)!.size)})
 }
 
 // The binary's fastest run of five in milliseconds, or None when it is
@@ -202,7 +202,7 @@ runtime: fn(binary: String?) -> Float? Err! {
     ^best: 1000000000.0
     loop _ in 0..<5 {
         started: time.instant()
-        _: process.cmd([path.copy()]).run()
+        _: process.cmd([path.copy()]).run()!
         seconds: Float.from_int(started.elapsed().ns) / 1000000000.0
         if seconds < best { best = seconds }
     }
@@ -220,7 +220,7 @@ jet_binary: fn(dir: String) -> String? Err! {
             skip
         }
         stat: files.stat(path) !! skip
-        if !stat.is_file || files.read_at(path, 0, 4) != ELF_MAGIC { skip }
+        if !stat.is_file || files.read_at(path, 0, 4)! != ELF_MAGIC { skip }
         modified: stat.modified.to_unix_ns() !! 0
         if modified > newest {
             best = Val(path.copy())  // copy: the walk's entry goes with the loop

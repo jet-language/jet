@@ -185,8 +185,8 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Rand]> StageError! {
     ensure_descriptor_fs() !! return Err(err)
     options: parse_args(args) !! return Err(err)
     if options.mode == {
-        .Publish -> { publish(options) }
-        .Stage -> stage(options)
+        .Publish -> { publish(options)! }
+        .Stage -> stage(options)!
     }
 }
 
@@ -234,8 +234,8 @@ parse_args: fn(argv: [String]) -[Env, FS]> Options StageError! {
     channel: lookup(names, values, "--channel") ?? "nixpkgs-unstable"
     validate_channel(channel) !! return Err(err)
     if mode == {
-        .Publish -> parse_publish(names, values, channel)
-        .Stage -> parse_stage(names, values, channel)
+        .Publish -> parse_publish(names, values, channel)!
+        .Stage -> parse_stage(names, values, channel)!
     }
 }
 
@@ -339,7 +339,7 @@ absolute_directory: fn(value: String, label: String) -[Env, FS]> String StageErr
 
 absolute_file: fn(value: String, label: String) -[Env, FS]> String StageError! {
     if value == "" { return Err(failed("{label} is invalid")) }
-    resolve(value, label)
+    resolve(value, label)!
 }
 
 // Refuse `right` when it is `left` or lies inside it.
@@ -545,12 +545,12 @@ read_bounded: fn(reader: ^files.FileReader, limit: Int, label: String) -[FS]> [U
 
 read_regular_at: fn(parent: files.Directory, name: String, label: String, limit: Int) -[FS]> [U8] StageError! {
     ^reader: open_regular_at(parent, name, label, limit) !! return Err(err)
-    read_bounded(reader, limit, label)
+    read_bounded(reader, limit, label)!
 }
 
 read_regular_path: fn(path: String, label: String, limit: Int) -[FS]> [U8] StageError! {
     ^reader: open_regular_path(path, label, limit) !! return Err(err)
-    read_bounded(reader, limit, label)
+    read_bounded(reader, limit, label)!
 }
 
 // The next read size: what is left of `size`, at most one chunk.
@@ -597,7 +597,7 @@ compare_files: fn(source: ^files.FileReader, destination: ^files.FileReader, lim
 compare_named: fn(parent: files.Directory, left: String, right: String, limit: Int, label: String) -[FS]> StageError! {
     ^temporary: open_regular_at(parent, left, "{label} temporary file", limit) !! return Err(err)
     ^current: open_regular_at(parent, right, label, limit) !! return Err(err)
-    compare_files(temporary, current, limit, label)
+    compare_files(temporary, current, limit, label)!
 }
 
 temporary_name: fn(prefix: String) -[Env, Rand]> String StageError! {
@@ -679,12 +679,12 @@ copy_open_file: fn(source: ^files.FileReader, destination: files.Directory, name
         if found.is_symlink { return Err(failed("{label} destination must not be a symlink")) }
         check_regular(found, label, limit) !! return Err(err)
         ^current: open_regular_at(destination, name, label, limit) !! return Err(err)
-        return compare_files(source, current, limit, label)
+        return compare_files(source, current, limit, label)!
     }
     temporary: temporary_name(name) !! return Err(err)
     ^writer: destination.create(temporary, if_exists: .Refuse, mode: Val(0o644)) !! return Err(failed("{label} temporary file cannot be created: {err}"))
     if fill_from(source, writer, limit, label) == {
-        .Ok(identity) -> { place(destination, temporary, name, identity, limit, label) }
+        .Ok(identity) -> { place(destination, temporary, name, identity, limit, label)! }
         .Err(error) -> {
             remove_owned(destination, temporary, None)
             Err(error)
@@ -707,7 +707,7 @@ write_immutable_bytes: fn(destination: files.Directory, name: String, bytes: [U8
     temporary: temporary_name(name) !! return Err(err)
     ^writer: destination.create(temporary, if_exists: .Refuse, mode: Val(0o644)) !! return Err(failed("{label} temporary file cannot be created: {err}"))
     if fill_bytes(writer, bytes, label) == {
-        .Ok(identity) -> { place(destination, temporary, name, identity, limit, label) }
+        .Ok(identity) -> { place(destination, temporary, name, identity, limit, label)! }
         .Err(error) -> {
             remove_owned(destination, temporary, None)
             Err(error)
@@ -803,7 +803,7 @@ copy_index_tree: fn(source: files.Directory, destination: files.Directory, label
         }
     }
     if in_manifest && !has_manifest { return Err(failed("index manifest is missing")) }
-    unchanged(source, listing, "{label} changed during publication")
+    unchanged(source, listing, "{label} changed during publication")!
 }
 
 transient: fn(name: String) -> Bool { name.starts_with(".") || name.contains(".partial-") }
@@ -825,7 +825,7 @@ copy_cache_tree: fn(source: files.Directory, destination: files.Directory, label
             }
         }
     }
-    unchanged(source, listing, "{label} changed during publication")
+    unchanged(source, listing, "{label} changed during publication")!
 }
 
 validate_cache_tree: fn(source: files.Directory, label: String) -[FS]> StageError! {
@@ -844,7 +844,7 @@ validate_cache_tree: fn(source: files.Directory, label: String) -[FS]> StageErro
             }
         }
     }
-    unchanged(source, listing, "{label} changed while it was checked")
+    unchanged(source, listing, "{label} changed while it was checked")!
 }
 
 validate_index_target_tree: fn(source: files.Directory, label: String, relative: [String], channel: String?) -[FS]> StageError! {
@@ -886,7 +886,7 @@ validate_index_target_tree: fn(source: files.Directory, label: String, relative:
         }
     }
     if in_manifest && !has_manifest { return Err(failed("index manifest is missing")) }
-    unchanged(source, listing, "{label} changed while it was checked")
+    unchanged(source, listing, "{label} changed while it was checked")!
 }
 
 file_limit: fn(kind: Kind, name: String) -> Int {
@@ -931,7 +931,7 @@ compare_tree: fn(source: files.Directory, destination: files.Directory, kind: Ki
         ^destination_file: open_regular_at(destination, name, "{label}/{name} destination", limit) !! return Err(err)
         compare_files(source_file, destination_file, limit, "{label}/{name}") !! return Err(err)
     }
-    unchanged(source, source_listing, "{label} changed while it was checked")
+    unchanged(source, source_listing, "{label} changed while it was checked")!
 }
 
 // JSON.stringify's text for `value`: quotes, backslashes and control
@@ -1284,7 +1284,7 @@ validate_staged_index: fn(index_root: files.Directory, info: ManifestInfo, label
         return Err(failed("{label} manifest signature changed after it was read"))
     }
     targets: open_directory_at(index_root, "index-v1", "{label} target root", .Refuse) !! return Err(err)
-    validate_manifest_targets(targets, info.manifest)
+    validate_manifest_targets(targets, info.manifest)!
 }
 
 manifest_generation_id: fn(info: ManifestInfo) -> String {
@@ -1434,11 +1434,11 @@ verify_existing: fn(source: files.Directory, final: files.Directory, info: Manif
             if recheck == .Source {
                 validate_index_target_tree(source, "staged index", [String]{}, Val(info.manifest.channel)) !! return Err(err)
             }
-            compare_tree(source, final, .Index, "index immutable generation")
+            compare_tree(source, final, .Index, "index immutable generation")!
         }
         .Cache -> {
             if recheck == .Source { validate_cache_tree(source, "staged cache") !! return Err(err) }
-            compare_tree(source, final, .Cache, "cache immutable generation")
+            compare_tree(source, final, .Cache, "cache immutable generation")!
         }
     }
 }
@@ -1460,7 +1460,7 @@ publish_generation: fn(source: files.Directory, root: files.Directory, generatio
             publish_new_generation(source, generations, generation, info, kind) !! return Err(err)
         }
     }
-    advance_current(root, generations, generation.id, generation.generation)
+    advance_current(root, generations, generation.id, generation.generation)!
 }
 
 // Build the generation under a private name, then move it into place. A
@@ -1493,7 +1493,7 @@ publish_endpoint: fn(source: files.Directory, destination: String, generation: G
     root: open_directory_path(destination, "{kind_name(kind)} publication root", .Create) !! return Err(err)
     lock: acquire_lock(root) !! return Err(err)
     if publish_generation(source, root, generation, info, kind) == {
-        .Ok(_) -> { release_lock(root, lock) }
+        .Ok(_) -> { release_lock(root, lock)! }
         .Err(error) -> {
             release_lock(root, lock).drop("the publication failure is the one reported")
             Err(error)
@@ -1545,7 +1545,7 @@ stage_index: fn(producer: files.Directory, output: files.Directory, info: Manife
     channel_directory: open_directory_at(v1, channel, "index manifest channel destination", .Create) !! return Err(err)
     write_immutable_bytes(channel_directory, "manifest.json", info.bytes, MAX_MANIFEST_BYTES, "index manifest") !! return Err(err)
     write_immutable_bytes(channel_directory, "manifest.json.sig.json", info.signature, MAX_SIGNATURE_BYTES, "index manifest signature") !! return Err(err)
-    validate_staged_index(index, info, "staged index")
+    validate_staged_index(index, info, "staged index")!
 }
 
 // A fresh private directory in `parent`; its name.
@@ -1610,7 +1610,7 @@ stage_cache: fn(output: files.Directory, hangar: files.Directory, jetpack: files
     scratch: open_directory_at(parent, name, "cache stage scratch", .Refuse) !! return Err(err)
     identity: scratch.stat() !! return Err(failed("cache stage scratch cannot be inspected: {err}"))
     if fill_cache(cache, output, hangar, jetpack, scratch, parent, name, identity, options) == {
-        .Ok(_) -> { remove_private_directory(parent, name, identity) }
+        .Ok(_) -> { remove_private_directory(parent, name, identity)! }
         .Err(error) -> {
             remove_private_directory(parent, name, identity).drop("the staging failure is the one reported")
             Err(error)
@@ -1651,7 +1651,7 @@ fill_cache: fn(cache: files.Directory, output: files.Directory, hangar: files.Di
         return Err(failed("cache staging output ancestor changed"))
     }
     copy_cache_tree(scratch, cache, "cache stage output") !! return Err(err)
-    validate_cache_tree(cache, "cache source")
+    validate_cache_tree(cache, "cache source")!
 }
 
 #Test("JSON strings escape like JSON.stringify") {

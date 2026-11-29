@@ -149,8 +149,8 @@ run: fn() -> Never Err! {
     out: args["out"]
     tree: files.join(work, "tree")
     files.remove_all(work) !! ()
-    loop path in COPIED { copy_tree(files.join(root, path), files.join(tree, path)) }
-    files.create_dir_all(out)
+    loop path in COPIED { copy_tree(files.join(root, path), files.join(tree, path))! }
+    files.create_dir_all(out)!
     programs: [Program]{
         Program{name: "scaling-check", cwd: "Tools", args: [String]{"check", SCALING}, shown: "jet check {SCALING}", bodies_max_ms: 150, wall_max_ms: -1, peak_max_mb: -1},
         Program{name: "scaling-run", cwd: "Tools", args: [String]{SCALING, "--", "shapes"}, shown: "jet {SCALING} -- shapes", bodies_max_ms: -1, wall_max_ms: 500, peak_max_mb: 200},
@@ -160,13 +160,13 @@ run: fn() -> Never Err! {
     loop _ in programs { measured.push([Run]{}) }
     loop round in 1..<(runs + 1) {
         loop p in 0..<programs.len() {
-            ran: measure(jet, args["time"], cpus, work, tree, programs[p], round)
+            ran: measure(jet, args["time"], cpus, work, tree, programs[p], round)!
             term.eprint("{programs[p].name}.{round}: {ms(ran.wall_ns * 10 /% 1000000)} ms, {mb(ran.peak_kib)} MB")
             measured[p].push(ran)
         }
     }
     ^lines: [String]{"# Cold Core compile receipt", ""}
-    lines.extend(compiler_lines(jet))
+    lines.extend(compiler_lines(jet)!)
     pinned: if cpus.len() > 0 { " pinned to CPUs {args["cpus"]}," } else { "" }
     lines.push("Each program ran {runs} times cold and out of tree, in rounds of every program once,{pinned} each with an empty JET_STORE_DIR and XDG_CACHE_HOME, no JET_TOOLCHAIN_ROOT or JET_SEED, and its own trace (`--trace-file FILE`, the JET_TRACE_FILE spans), under GNU time. Wall is spawn to reap of GNU time; peak is GNU time's %M (the compiler's ru_maxrss). Each value is the median of the runs; MB is 10^6 bytes. Produced by `jet Tools/Perf/CoreCold/run.jet`.")
     lines.extend([String]{"", "| Program | Command | Wall ms (runs) | Wall ms | Peak MB (runs) | Peak MB | comptime.bodies ms | Limit | Verdict |", "|---|---|---|---:|---|---:|---:|---|---|"})
@@ -201,14 +201,14 @@ run: fn() -> Never Err! {
         program: programs[p]
         chosen: median_run(measured[p])
         saved: "{program.name}.trace.json"
-        files.copy(chosen.trace, files.join(out, saved))
-        summary: summarize(files.read(chosen.trace))
+        files.copy(chosen.trace, files.join(out, saved))!
+        summary: summarize(files.read(chosen.trace)!)
         lines.extend([String]{"", "## {program.name}", "", "The median run: wall {ms(chosen.wall_ns * 10 /% 1000000)} ms (the compile and the program's own run), traced {ms(summary.traced_us /% 100)} ms (first span start to last span end), peak {mb(chosen.peak_kib)} MB, trace `{saved}`.", "", "| Top-level span | ms |", "|---|---:|"})
         loop span in summary.top { lines.push("| {span.name} | {ms(span.value /% 100)} |") }
         lines.extend([String]{"", "| Counter | Value |", "|---|---:|"})
         loop counter in summary.counters { lines.push("| {counter.name} | {counter.value} |") }
     }
-    files.write(files.join(out, "receipt.md"), "{lines.join("\n")}\n")
+    files.write(files.join(out, "receipt.md"), "{lines.join("\n")}\n")!
     print(files.join(out, "receipt.md"))
     process.exit(if failed { 1 } else { 0 })
 }
@@ -237,15 +237,15 @@ parse_cpus: fn(text: String) -> [Int] {
 // copied as itself.
 copy_tree: fn(from: String, to: String) Err! {
     if !files.is_dir(from) {
-        files.create_dir_all(files.dirname(to))
-        files.copy(from, to)
+        files.create_dir_all(files.dirname(to))!
+        files.copy(from, to)!
         return
     }
     loop entry in files.walk_files(from, skip: [String]{".jet"}) {
         found: entry !! return Err("could not walk {from}: {err}")
         target: files.join(to, files.relative(found.path, from))
-        files.create_dir_all(files.dirname(target))
-        files.copy(found.path, target)
+        files.create_dir_all(files.dirname(target))!
+        files.copy(found.path, target)!
     }
 }
 
@@ -253,8 +253,8 @@ copy_tree: fn(from: String, to: String) Err! {
 // its `--version`.
 compiler_lines: fn(jet: String) -> [String] Err! {
     identity_file: files.join(files.dirname(jet), "IDENTITY")
-    identity: if files.exists(identity_file) { files.read(identity_file).trim() } else { "none (no IDENTITY file beside it)" }
-    version: process.cmd([jet, "--version"]).output_limit(1048576).run()
+    identity: if files.exists(identity_file) { files.read(identity_file)!.trim() } else { "none (no IDENTITY file beside it)" }
+    version: process.cmd([jet, "--version"]).output_limit(1048576).run()!
     named: if version.output.trim() != "" { version.output.trim() } else { version.errors.trim() }
     [String]{"Compiler: identity `{identity}`, `jet --version`: `{named.partition("\n").head}`.", ""}
 }
@@ -266,8 +266,8 @@ measure: fn(jet: String, gnu: String, cpus: [Int], work: String, tree: String, p
     cache: files.join(dir, "cache")
     trace: files.join(dir, "trace.json")
     time_file: files.join(dir, "time")
-    files.create_dir_all(store)
-    files.create_dir_all(cache)
+    files.create_dir_all(store)!
+    files.create_dir_all(cache)!
     // `--trace-file FILE` follows the verb (`check`), or comes first when the
     // program runs a file.
     at: if program.args[0] == "check" { 1 } else { 0 }
@@ -279,17 +279,17 @@ measure: fn(jet: String, gnu: String, cpus: [Int], work: String, tree: String, p
     spec = spec.timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
     if cpus.len() > 0 { spec = spec.cpu_affinity(cpus.copy()) }  // copy: every run pins to the same CPUs
     started: time.instant()
-    receipt: spec.run()
+    receipt: spec.run()!
     wall_ns: started.elapsed().ns
-    files.write(files.join(dir, "stdout"), receipt.output)
-    files.write(files.join(dir, "stderr"), receipt.errors)
+    files.write(files.join(dir, "stdout"), receipt.output)!
+    files.write(files.join(dir, "stderr"), receipt.errors)!
     if receipt.timed_out || receipt.signal != None || receipt.code != 0 {
         return Err("{program.name}.{round} failed (exit {receipt.code}, timed out {receipt.timed_out}); its output is in {dir}")
     }
     // GNU time's last line: a signal's note can come before it.
-    timed: files.read(time_file).trim().split("\n").to_list()
+    timed: files.read(time_file)!.trim().split("\n").to_list()
     peak: Int.parse(timed[timed.len() - 1].trim()) !! return Err("{program.name}.{round}: GNU time wrote no peak")
-    Ok(Run{wall_ns: wall_ns, peak_kib: peak, trace: trace.copy(), bodies_us: summarize(files.read(trace)).bodies_us})  // copy: the run keeps its trace's path
+    Ok(Run{wall_ns: wall_ns, peak_kib: peak, trace: trace.copy(), bodies_us: summarize(files.read(trace)!).bodies_us})  // copy: the run keeps its trace's path
 }
 
 // The run of median wall.

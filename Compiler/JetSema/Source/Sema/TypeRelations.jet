@@ -1839,6 +1839,8 @@ sema_type_func_header_names_nothing: fn(graph: SemaRegistrationGraph, caller: In
 // applied bound (`mem.Allocator`, `Quantity<Length>`) resolves through its
 // own route and is never judged here.
 sema_type_bound_names_nothing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, bound: String) -> Bool {
+    // Snapshot: a lone program's empty graph registers no declaration, so a
+    // bound there would always resolve to nothing; it is never judged.
     if graph.mode != .Program || module_is_core(module_identity) || !sema_registration_identity_settled(graph, module_identity) { return false }
     if bound.contains(".") || bound.contains("<") || bound.contains("(") || bound.contains(" ") { return false }
     if owned_trait(bound) != None || core_bare_source_module(bound) != None || sema_marker_rules_builtin_type(bound) != None {
@@ -1854,23 +1856,30 @@ sema_type_impl_names_nothing: fn(graph: SemaRegistrationGraph, ty: Type) -> Bool
     ^name: ""
     if ty == .Named(written) { name = type_unqualified_name(written) }
     if ty == .Apply(written, _) { name = type_unqualified_name(written) }
+    // Snapshot: a lone program's empty graph has no nominal or `impl` rows to
+    // read, so no block is found and the type is judged as before.
     if name == "" || graph.mode != .Program { return false }
     loop module_row in graph.modules {
         loop nominal in module_row.nominals {
             if nominal.symbol.name != name { skip }
             item: sema_registration_nominal_source_item(nominal.source) ?? skip
-            ^blocks: [TraitImplBlock]{}
-            if item == .Struct(definition) { blocks = definition.trait_impls.copy() }
-            if item == .Enum(definition) { blocks = definition.trait_impls.copy() }
-            loop block in blocks {
-                if !block.compiler_generated && sema_type_trait_name_nothing(graph, module_row.module_identity, block.trait_name) { return true }
-            }
+            if item == .Struct(definition) && sema_type_impl_blocks_name_nothing(graph, module_row.module_identity, definition.trait_impls) { return true }
+            if item == .Enum(definition) && sema_type_impl_blocks_name_nothing(graph, module_row.module_identity, definition.trait_impls) { return true }
         }
         loop implementation in module_row.impls {
             if implementation.target_type_name != name || implementation.trait_symbol != None { skip }
             trait_name: implementation.trait_name ?? skip
             if !implementation.compiler_generated && sema_type_trait_name_nothing(graph, implementation.source_module_identity, trait_name) { return true }
         }
+    }
+    false
+}
+
+// Whether one of a nominal's own `impl` blocks, none compiler-generated,
+// names a trait that resolves to nothing (sema_type_trait_name_nothing).
+sema_type_impl_blocks_name_nothing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, blocks: [TraitImplBlock]) -> Bool {
+    loop block in blocks {
+        if !block.compiler_generated && sema_type_trait_name_nothing(graph, module_identity, block.trait_name) { return true }
     }
     false
 }

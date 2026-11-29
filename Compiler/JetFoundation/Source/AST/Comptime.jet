@@ -127,6 +127,25 @@ failure_contract_of_function: fn(return_type: Type?, return_type_span: Span?) ->
     contract
 }
 
+// The contract a declaration named `name` shows tools (doc, signature):
+// failure_contract_of_function's, except a top-level `run`'s. Its `Err!`,
+// written or the default of a `run` that writes no return, is `Err` itself
+// for its body (sema_entry_run_default_contract), and it still shows as the
+// `Err!` it has, not as an explicit `Err`.
+failure_contract_of_declaration: fn(name: String, return_type: Type?, return_type_span: Span?) -> FailureContract {
+    contract: failure_contract_of_function(return_type, return_type_span)
+    if name == "run" && contract == .Explicit(success, error) && error == (Type.Named{name: "Err"}) {
+        return FailureContract.Default{success: success, error: Type.Named{name: "Err"}}
+    }
+    contract
+}
+
+#Test("a top-level run's Err contract shows as the Err! it has") {
+    entry: Val(Type.Result{ok: Type.Named{name: "Unit"}, err: Type.Named{name: "Err"}})
+    assert_eq(failure_contract_source(failure_contract_of_declaration("run", entry, None)), "inferred Err!")
+    assert_eq(failure_contract_source(failure_contract_of_declaration("helper", entry, None)), "explicit Err!")
+}
+
 // The failure route a callable exposes to its callers.
 failure_contract_effective_type: fn(contract: FailureContract) -> Type {
     if contract == {

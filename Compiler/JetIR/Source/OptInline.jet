@@ -7,8 +7,10 @@
 // within the level's cap, it never writes a parameter, it reveals no fixed
 // value (IRFunction.slot_fixed) to a call whose result is public, it is not
 // a last-owner routine (BuildOwn.jet IR_LAST_OWNER: one shared copy the drop
-// sites call), it doesn't read `context.trace` (the trace names the
-// reading function's own frame, on every tier), and its stops name the
+// sites call), the call is not a generated entry function's (its synthetic
+// frame would hide the entry's own from a backtrace), it doesn't read
+// `context.trace` (the trace names the reading function's own frame, on
+// every tier), and its stops name the
 // caller's source file (selection
 // reports a stop at the function's file, so a callee whose arithmetic can
 // stop is inlined only into its own file). At O2
@@ -203,6 +205,10 @@ ir_opt_inline_size: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction, 
     if callee.host_symbol != "" { return -1 }
     // A last-owner routine stays one shared copy (BuildOwn.jet IR_LAST_OWNER).
     if callee.name == IR_LAST_OWNER && callee.source_file == "" { return -1 }
+    // A generated entry function (Build.jet ir_entry_function) keeps its call
+    // of the entry: a stop's backtrace names the entry's own frame, which the
+    // generated function's synthetic `entry` frame would hide.
+    if ir_entry_wrapped_key(caller.key) != None && !callee.inline_always { return -1 }
     if caller.c[at] != callee.param_count { return -1 }
     if caller.dst[at] >= 0 && (callee.result < 0 || !ir_opt_inline_rows_fit(m, callee, caller.slot_type[caller.dst[at]], callee.result)) {
         return -1

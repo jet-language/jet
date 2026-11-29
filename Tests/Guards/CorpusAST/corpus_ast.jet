@@ -1075,7 +1075,7 @@ policy_evaluate_generated: fn(manifest: PolicyManifest, producer: String, source
         }
     }
     selected: protocol ?? return Err(PolicyError{message: policy_inventory_error("unclassified generated-source producer", producer, "inventory:producer")})
-    program: policy_parse_program(producer, source)
+    program: policy_parse_program(producer, source)!
     if selected == "no-response-protocol" { return Ok([PolicyOccurrence]{}) }
     ^violations: [PolicyOccurrence]{}
     ^count: 0
@@ -1794,8 +1794,8 @@ policy_evaluate_source: fn(manifest: PolicyManifest, path: String, source: Strin
     ^all: [PolicyOccurrence]{}
     ^typed: false
     loop program_source in policy_source_programs(path, source) {
-        program: policy_parse_program(path, program_source)
-        policy_validate_lint_allows(path, row, program)
+        program: policy_parse_program(path, program_source)!
+        policy_validate_lint_allows(path, row, program)!
         if policy_has_typed_cli_entry(program) { typed = true }
         loop violation in policy_evaluate_program(manifest, path, row, program) {
             all.push(violation)
@@ -1807,7 +1807,7 @@ policy_evaluate_source: fn(manifest: PolicyManifest, path: String, source: Strin
             all.push(policy_occurrence(path, "first-hour-doc-recipe", kind, Span{start: 0, end: 0}))
         }
     }
-    policy_apply_exceptions(manifest, path, all)
+    policy_apply_exceptions(manifest, path, all)!
 }
 
 policy_occurrence_messages: fn(violations: [PolicyOccurrence]) -> String {
@@ -1839,16 +1839,16 @@ policy_declared_config: fn(root: String, candidate: String) -> Bool {
 }
 
 policy_ast_inventory: fn(manifest: PolicyManifest, root: String) -> PolicyInventory PolicyError! {
-    discovery: policy_discover_manifest_files(manifest, root)
+    discovery: policy_discover_manifest_files(manifest, root)!
     ^declared: [String]{}
     loop candidate in discovery.config_candidates {
         if policy_declared_config(root, candidate) { declared.push(candidate) }
     }
-    policy_inventory(manifest, root, discovery, declared)
+    policy_inventory(manifest, root, discovery, declared)!
 }
 
 policy_check_fixture_inventory: fn(manifest: PolicyManifest, root: String) PolicyError! {
-    inventory: policy_ast_inventory(manifest, root)
+    inventory: policy_ast_inventory(manifest, root)!
     ^errors: [String]{}
     loop entry in inventory.files {
         expected: if {
@@ -1883,8 +1883,8 @@ policy_read_source: fn(root: String, path: String) -> String PolicyError! {
 }
 
 policy_check_cli_recipe_inventory: fn(manifest: PolicyManifest, root: String) PolicyError! {
-    policy_check_fixture_inventory(manifest, root)
-    inventory: policy_ast_inventory(manifest, root)
+    policy_check_fixture_inventory(manifest, root)!
+    inventory: policy_ast_inventory(manifest, root)!
     ^errors: [String]{}
     ^checked: false
     loop entry in inventory.files {
@@ -1896,13 +1896,13 @@ policy_check_cli_recipe_inventory: fn(manifest: PolicyManifest, root: String) Po
         if (entry.path == "package.jet" || entry.path.ends_with("/package.jet")) && profile != "typed-cli-doc" {
             skip
         }
-        source: policy_read_source(root, entry.path)
+        source: policy_read_source(root, entry.path)!
         ^count: 0
         ^typed_count: 0
         ^builder: false
         ^raw: false
         loop program_source in policy_source_programs(entry.path, source) {
-            program: policy_parse_program(entry.path, program_source)
+            program: policy_parse_program(entry.path, program_source)!
             count += 1
             if policy_has_typed_cli_entry(program) { typed_count += 1 }
             if policy_has_args_builder(program) { builder = true }
@@ -1925,8 +1925,8 @@ policy_check_cli_recipe_inventory: fn(manifest: PolicyManifest, root: String) Po
 }
 
 policy_check_gate: fn(manifest: PolicyManifest, root: String, gate: String) PolicyError! {
-    policy_check_cli_recipe_inventory(manifest, root)
-    inventory: policy_ast_inventory(manifest, root)
+    policy_check_cli_recipe_inventory(manifest, root)!
+    inventory: policy_ast_inventory(manifest, root)!
     ^violations: [PolicyOccurrence]{}
     // Collect-all: a source the parser rejects is reported with the rest, not
     // as the first failure that hides every later file.
@@ -1937,7 +1937,7 @@ policy_check_gate: fn(manifest: PolicyManifest, root: String, gate: String) Poli
             skip
         }
         if entry.path == "package.jet" || entry.path.ends_with("/package.jet") { skip }
-        source: policy_read_source(root, entry.path)
+        source: policy_read_source(root, entry.path)!
         found: policy_evaluate_source(manifest, entry.path, source) !! {
             rejected.push(err.message)
             skip
@@ -1952,7 +1952,7 @@ policy_check_gate: fn(manifest: PolicyManifest, root: String, gate: String) Poli
                 if producer.selector != artifact.producer { skip }
                 if producer.protocol == "no-response-protocol" || !path.ends_with(".jet") { break }
                 source: policy_ast_files.read(policy_join(root, path)) !! return Err(PolicyError{message: "read generated artifact {path}: {err}"})
-                loop violation in policy_evaluate_generated(manifest, producer.selector, source) {
+                loop violation in policy_evaluate_generated(manifest, producer.selector, source)! {
                     violations.push(violation)
                 }
                 break
@@ -2035,10 +2035,10 @@ policy_has_rule: fn(violations: [PolicyOccurrence], rule: String) -> Bool {
 policy_ast_test_semantic_shapes: fn() PolicyError! {
     manifest: policy_manifest()
     path: "Examples/Basics/FirstHour.jet"
-    positive: policy_evaluate_source(manifest, path, "run: fn() {{ args: process.args() }}")
+    positive: policy_evaluate_source(manifest, path, "run: fn() {{ args: process.args() }}")!
     assert(policy_has_rule(positive, "raw-cli-fixed-shape"))
     loop violation in positive { assert_eq(violation.file, path) }
-    literal: policy_evaluate_source(manifest, path, "run: fn() {{ print(\"process.args()\") }}")
+    literal: policy_evaluate_source(manifest, path, "run: fn() {{ print(\"process.args()\") }}")!
     assert(!policy_has_rule(literal, "raw-cli-fixed-shape"))
     Ok()
 }
@@ -2051,9 +2051,9 @@ policy_ast_test_semantic_shapes: fn() PolicyError! {
 policy_ast_test_cli_boundaries: fn() PolicyError! {
     manifest: policy_manifest()
     path: "Examples/Basics/FirstHour.jet"
-    repeated: policy_evaluate_source(manifest, path, "run: fn() {{\n    first: process.args()\n    second: process.args()\n}}")
+    repeated: policy_evaluate_source(manifest, path, "run: fn() {{\n    first: process.args()\n    second: process.args()\n}}")!
     assert(policy_has_rule(repeated, "raw-cli-process-boundary"))
-    single: policy_evaluate_source(manifest, path, "run: fn() {{ args: process.args() }}")
+    single: policy_evaluate_source(manifest, path, "run: fn() {{ args: process.args() }}")!
     assert(!policy_has_rule(single, "raw-cli-process-boundary"))
     Ok()
 }
@@ -2071,7 +2071,7 @@ policy_ast_test_allow_source_reason: fn() PolicyError! {
         .Ok(_) -> panic("maintained guidance allowance must explain itself")
     }
     assert(error.contains("reason at its source site"), error)
-    policy_evaluate_source(manifest, "Examples/Text/reviewed_allow.jet", "run: fn() {{ #Allow(Jet.UnitScalarRewrap, \"the example intentionally shows explicit conversion\") print(\"kept\") }}")
+    policy_evaluate_source(manifest, "Examples/Text/reviewed_allow.jet", "run: fn() {{ #Allow(Jet.UnitScalarRewrap, \"the example intentionally shows explicit conversion\") print(\"kept\") }}")!
     Ok()
 }
 
@@ -2082,11 +2082,11 @@ policy_ast_test_allow_source_reason: fn() PolicyError! {
 
 policy_ast_test_response_decoder: fn() PolicyError! {
     manifest: policy_manifest()
-    violations: policy_evaluate_generated(manifest, "producer:Jetpack/Integrations/Source/Foreign/Binders/Lua.jet#pkg_lua_render_jet", "run: fn() {{}}")
+    violations: policy_evaluate_generated(manifest, "producer:Jetpack/Integrations/Source/Foreign/Binders/Lua.jet#pkg_lua_render_jet", "run: fn() {{}}")!
     assert_eq(violations.len(), 1)
     assert_eq(violations[0].rule, "bindgen-one-decoder")
     assert(policy_occurrence_messages(violations).contains("replacement="))
-    no_response: policy_evaluate_generated(manifest, "producer:Jetpack/PackageModel/Source/Foreign/C/HeaderBinder.jet#pkg_cbind_generate", "run: fn() {{}}")
+    no_response: policy_evaluate_generated(manifest, "producer:Jetpack/PackageModel/Source/Foreign/C/HeaderBinder.jet#pkg_cbind_generate", "run: fn() {{}}")!
     assert(no_response.is_empty())
     Ok()
 }
@@ -2104,7 +2104,7 @@ policy_ast_test_binding_renderers: fn() PolicyError! {
             skip
         }
         count += 1
-        violations: policy_evaluate_generated(manifest, producer.selector, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(Dyn.Null) }}")
+        violations: policy_evaluate_generated(manifest, producer.selector, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(Dyn.Null) }}")!
         assert(violations.is_empty(), "{producer.selector} did not accept one shared response decoder: {policy_occurrence_messages(violations)}")
     }
     assert_eq(count, 7)
@@ -2117,7 +2117,7 @@ policy_ast_test_binding_renderers: fn() PolicyError! {
 }
 
 policy_ast_test_canonical_decoder_symbol: fn() PolicyError! {
-    violations: policy_evaluate_generated(policy_manifest(), "producer:Jetpack/Integrations/Source/Foreign/Binders/Lua.jet#pkg_lua_render_jet", "decode_other: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(Dyn.Null) }}")
+    violations: policy_evaluate_generated(policy_manifest(), "producer:Jetpack/Integrations/Source/Foreign/Binders/Lua.jet#pkg_lua_render_jet", "decode_other: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(Dyn.Null) }}")!
     assert_eq(violations.len(), 1)
     assert_eq(violations[0].rule, "bindgen-one-decoder")
     Ok()
@@ -2131,9 +2131,9 @@ policy_ast_test_canonical_decoder_symbol: fn() PolicyError! {
 policy_ast_test_protocol_override: fn() PolicyError! {
     manifest: policy_manifest()
     producer: "producer:Jetpack/Integrations/Source/Foreign/Binders/Lua.jet#pkg_lua_render_jet"
-    raw: policy_evaluate_generated(manifest, producer, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(json.parse(raw)) }}")
+    raw: policy_evaluate_generated(manifest, producer, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{ return Ok(json.parse(raw)) }}")!
     assert(raw.is_empty(), "raw JSON override is distinct: {policy_occurrence_messages(raw)}")
-    ordinary: policy_evaluate_generated(manifest, producer, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{\n    response: json.parse(raw)\n    ok: response.field(\"ok\")\n    return Ok(response)\n}}")
+    ordinary: policy_evaluate_generated(manifest, producer, "decode_response: fn(raw: String, code: Int) -> Dyn Err! {{\n    response: json.parse(raw)\n    ok: response.field(\"ok\")\n    return Ok(response)\n}}")!
     assert(policy_has_rule(ordinary, "generated-protocol-override"))
     Ok()
 }
@@ -2153,7 +2153,7 @@ PolicyShapeCase: struct {
 policy_check_shapes: fn(cases: [PolicyShapeCase]) PolicyError! {
     manifest: policy_manifest()
     loop example in cases {
-        violations: policy_evaluate_source(manifest, example.path, example.source)
+        violations: policy_evaluate_source(manifest, example.path, example.source)!
         assert(policy_has_rule(violations, example.rule) == example.present, "{example.path}: {example.rule}: {policy_occurrence_messages(violations)}")
     }
     Ok()
@@ -2176,7 +2176,7 @@ policy_ast_test_reintroduced_ceremony: fn() PolicyError! {
     }
     manifest: policy_manifest()
     loop example in cases {
-        violations: policy_evaluate_source(manifest, example.path, example.source)
+        violations: policy_evaluate_source(manifest, example.path, example.source)!
         ^rendered: ""
         loop violation in violations {
             if violation.rule == example.rule {
@@ -2206,7 +2206,7 @@ policy_ast_test_walk_shapes: fn() PolicyError! {
             PolicyShapeCase{path: "Jetpack/Store/Tests/StoreIngest.jet", source: "use fs: core.files\nwalk: fn() {{\n    entries: fs.walk(root)\n}}\nfilter: fn(entry: Entry) {{\n    if !entry.is_dir {{ print(entry.path) }}\n}}", rule: "walk-files-filter", present: false},
             PolicyShapeCase{path: "Jetpack/Store/Tests/StoreIngest.jet", source: "use fs: core.files\nrun: fn() {{\n    entries: fs.walk(root)\n    loop entry in entries {{\n        if entry.is_dir {{ print(entry.relative) }} else {{ print(entry.path) }}\n    }}\n}}", rule: "walk-files-filter", present: false},
         },
-    )
+    )!
     Ok()
 }
 
@@ -2222,7 +2222,7 @@ policy_ast_test_crypto_module: fn() PolicyError! {
             PolicyShapeCase{path: "Examples/Crypto/reintroduced.jet", source: "use crypto: core.crypto\nrun: fn() {{ crypto.sha256(\"abc\".bytes()).hex() }}", rule: "crypto-naming-fact", present: false},
             PolicyShapeCase{path: "Examples/Crypto/reintroduced.jet", source: "run: fn() {{ sha256_bytes(\"abc\".bytes()) }}", rule: "crypto-naming-fact", present: false},
         },
-    )
+    )!
     Ok()
 }
 
@@ -2253,9 +2253,9 @@ policy_ast_test_migration_shapes: fn() PolicyError! {
             PolicyShapeCase{path: "Tools/Gauntlet/Entries/Bulkrename/Jet/run.jet", source: "pattern: fn() {{ value: Regex{{\"^x$\"}} }}\nrun: fn(value: String) {{\n    matched: re.match(Regex{{\"x\"}}, value)\n    print(matched.group(1) ?? \"\")\n}}", rule: "regex-capture-recipe", present: true},
             PolicyShapeCase{path: "Docs/Spec/Guides/first-hour.md", source: "```jet\n#CLI\nArgs: struct {{ name: String }}\n```\n```bash\njet build\n```", rule: "first-hour-doc-recipe", present: true},
         },
-    )
+    )!
     lower: policy_planted_ascii_ladder()
-    violations: policy_evaluate_source(policy_manifest(), "Jetpack/PackageModel/Source/Envelope/PathLaw.jet", "run: fn() {{ value: {lower} }}")
+    violations: policy_evaluate_source(policy_manifest(), "Jetpack/PackageModel/Source/Envelope/PathLaw.jet", "run: fn() {{ value: {lower} }}")!
     assert(policy_has_rule(violations, "dogfood-ascii"))
     Ok()
 }
@@ -2305,7 +2305,7 @@ policy_ast_test_dogfood_and_workload_shapes: fn() PolicyError! {
             PolicyShapeCase{path: "Jetpack/CLI/Source/Realize/ProjectPlan.jet", source: "run: fn() {{ same_strings(left, right) }}", rule: "dogfood-list-equality", present: true},
             PolicyShapeCase{path: "Jetpack/CLI/Source/Realize/ProjectPlan.jet", source: "run: fn() {{ left == right }}", rule: "dogfood-list-equality", present: false},
         },
-    )
+    )!
     Ok()
 }
 
@@ -2316,10 +2316,10 @@ policy_ast_test_dogfood_and_workload_shapes: fn() PolicyError! {
 
 policy_ast_test_fixture_roles: fn() PolicyError! {
     manifest: policy_manifest()
-    policy_check_fixture_inventory(manifest, ".")
-    fixture: policy_evaluate_source(manifest, "Tests/UI/args_spec_bad_parse_arity.jet", "run: fn() {{ process.args() }}")
+    policy_check_fixture_inventory(manifest, ".")!
+    fixture: policy_evaluate_source(manifest, "Tests/UI/args_spec_bad_parse_arity.jet", "run: fn() {{ process.args() }}")!
     assert(fixture.is_empty(), "negative fixtures are role-gated")
-    builder: policy_evaluate_source(manifest, "Jetpack/CLI/Source/Entry/Main.jet", "run: fn() {{\n    args.spec()\n    process.args()\n}}")
+    builder: policy_evaluate_source(manifest, "Jetpack/CLI/Source/Entry/Main.jet", "run: fn() {{\n    args.spec()\n    process.args()\n}}")!
     loop violation in builder { assert(violation.rule != "raw-cli-fixed-shape") }
     Ok()
 }
@@ -2343,7 +2343,7 @@ policy_ast_test_engine_entry_protocol: fn() PolicyError! {
     }
     assert(found, "engine protocol source is inventoried")
     source: policy_ast_files.read("Jetpack/CLI/Source/Entry/Main.jet") !! panic("read the engine entry: {err}")
-    program: policy_parse_program("Jetpack/CLI/Source/Entry/Main.jet", source)
+    program: policy_parse_program("Jetpack/CLI/Source/Entry/Main.jet", source)!
     assert(!policy_has_typed_cli_entry(program), "the engine entry must not grow a typed CLI entry")
     symbols: [String]{"cli_jetpack_main", "ENGINE_PROTOCOL_FLAG", "JET_VERSION", "EXTENSION_HOST_SUBCOMMAND", "BUILD_PLUGIN_HOST_SUBCOMMAND", "cli_run"}
     loop symbol in symbols { assert(source.contains(symbol), "engine protocol lost {symbol}") }
@@ -2357,7 +2357,7 @@ policy_ast_test_engine_entry_protocol: fn() PolicyError! {
 
 policy_ast_test_cli_recipe_inventory: fn() PolicyError! {
     manifest: policy_manifest()
-    policy_check_cli_recipe_inventory(manifest, ".")
+    policy_check_cli_recipe_inventory(manifest, ".")!
     typed_selectors: [String]{"file:Tools/Adoption/Fixtures/CleanProject/run.jet", "file:Examples/Basics/FirstHour.jet", "file:Examples/Basics/Onboarding/run.jet", "file:Docs/Spec/Guides/first-hour.md", "root:Tools/Gauntlet/Entries", "root:Tests/AgentWorkloads/adapters", "root:Tests/CompiledWorkloads/Adapters/Jet"}
     loop selector in typed_selectors {
         ^found: false
@@ -2484,13 +2484,13 @@ policy_ast_test_planted_rule_pairs: fn() PolicyError! {
         // still require every original source/provenance/classification.
         path: if pair.rule == "first-hour-doc-recipe" { "Examples/Types/TypedLiteralForms.jet" } else { "planted/{pair.rule}.jet" }
         ^manifest: PolicyManifest{sources: [PolicySourceRow]{PolicySourceRow{selector: "file:{path}", role: "canonical-teaching", profile: "typed-cli", decision: "planted", proof: "planted", owner: "corpus-policy", reason: "planted AST pair"}}, scopes: [corpus_manifest.PolicyScopeRow]{corpus_manifest.PolicyScopeRow{rule: pair.rule, selector: "file:{path}", reason: "planted AST pair"}}, producers: [corpus_manifest.PolicyProducerRow]{}, artifacts: [corpus_manifest.PolicyArtifactRow]{}, findings: [corpus_manifest.PolicyFindingRow]{}, exceptions: [corpus_manifest.PolicyExceptionRow]{}}
-        bad: policy_evaluate_source(manifest, path, pair.rejected)
+        bad: policy_evaluate_source(manifest, path, pair.rejected)!
         assert(bad.len() == 1, "{pair.rule}: exactly one planted violation")
         assert_eq(bad[0].file, path)
         assert_eq(bad[0].rule, pair.rule)
         assert(bad[0].site.starts_with("{pair.kind}@"), "stable semantic site: {bad[0].site}")
         assert_eq(policy_occurrence_messages(bad), policy_violation(path, pair.rule, bad[0].site))
-        good: policy_evaluate_source(manifest, path, pair.clean)
+        good: policy_evaluate_source(manifest, path, pair.clean)!
         assert(good.len() == 0, "{pair.rule}: clean AST shape")
     }
     Ok()
@@ -2512,11 +2512,11 @@ policy_ast_test_explicit_entry: fn() PolicyError! {
     rejected: [String]{"print(\"hello\")", "print(\"before\")\nrun: fn() {{ print(\"inside\") }}\nprint(\"after\")"}
     loop path in paths {
         loop source in accepted {
-            violations: policy_evaluate_source(manifest, path, source)
+            violations: policy_evaluate_source(manifest, path, source)!
             assert(!policy_has_rule(violations, "entry-explicit"), "explicit execution and declaration-only files must be accepted: {path}: {policy_occurrence_messages(violations)}")
         }
         loop (index, source) in rejected {
-            violations: policy_evaluate_source(manifest, path, source)
+            violations: policy_evaluate_source(manifest, path, source)!
             ^entries: 0
             loop violation in violations {
                 if violation.rule != "entry-explicit" { skip }
@@ -2527,7 +2527,7 @@ policy_ast_test_explicit_entry: fn() PolicyError! {
         }
     }
     // The statement-file lesson runs its top-level lines.
-    lesson: policy_evaluate_source(manifest, "Examples/Basics/ScriptStatements.jet", "^total: 1\nprint(total)\n")
+    lesson: policy_evaluate_source(manifest, "Examples/Basics/ScriptStatements.jet", "^total: 1\nprint(total)\n")!
     assert(!policy_has_rule(lesson, "entry-explicit"), "a script-statements lesson is a program: {policy_occurrence_messages(lesson)}")
     loop exception in manifest.exceptions {
         assert(exception.rule != "entry-explicit", "entry-explicit has no occurrence exceptions")
@@ -2543,7 +2543,7 @@ policy_ast_test_explicit_entry: fn() PolicyError! {
 // corpus_policy.rs `inventory_is_manifest_scoped`; it lives with the package
 // parser because inventory needs the declared-config exclusion.
 policy_ast_test_manifest_scoped_inventory: fn() PolicyError! {
-    inventory: policy_ast_inventory(policy_manifest(), ".")
+    inventory: policy_ast_inventory(policy_manifest(), ".")!
     ^first_hour: false
     ^scratch: false
     loop entry in inventory.files {
@@ -2566,12 +2566,12 @@ policy_ast_test_manifest_scoped_inventory: fn() PolicyError! {
 policy_ast_test_declared_config_exclusion: fn() PolicyError! {
     manifest: policy_manifest()
     declared: "Examples/Metaprogramming/BuildTime/CompilerAPIPackage/Config"
-    discovery: policy_discover_manifest_files(manifest, ".")
+    discovery: policy_discover_manifest_files(manifest, ".")!
     assert(discovery.config_candidates.contains(declared), "the package config directory is a discovery candidate")
     assert(policy_declared_config(".", declared), "compiler_api_package declares configs: [\"Config/release.jet\"]")
     assert(!policy_declared_config(".", "Examples/Metaprogramming/BuildTime/CompilerAPIPackage/Packages"), "a directory its package.jet does not declare stays in the corpus")
     assert(!policy_declared_config(".", "Examples/Tooling/MissingPackage/Config"), "a config directory without a parsable package.jet stays in the corpus")
-    inventory: policy_ast_inventory(manifest, ".")
+    inventory: policy_ast_inventory(manifest, ".")!
     loop entry in inventory.files {
         assert(!entry.path.starts_with("{declared}/"), "declared package config left in the corpus: {entry.path}")
     }

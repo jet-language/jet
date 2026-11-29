@@ -64,7 +64,7 @@ run: fn() {
 }
 `
 
-data_query_roles_front_at: fn(path: String, source: String) -> JetDriverLoweringInputsResult {
+data_query_roles_front_at: fn(path: String, source: String) -> JetDriverLoweringInputsResult Err! {
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
@@ -82,11 +82,11 @@ data_query_roles_front_at: fn(path: String, source: String) -> JetDriverLowering
     core_rows.extend(jet_driver_runtime_interface_sources())
     ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Program)
     request.schema_snapshots = Val([String:SchemaSnapshot]{})
-    jet_driver_lowering_inputs(request, None)
+    jet_driver_lowering_inputs(request, None)!
 }
 
-data_query_roles_front: fn(source: String) -> JetDriverLoweringInputsResult {
-    data_query_roles_front_at("main.jet", source)
+data_query_roles_front: fn(source: String) -> JetDriverLoweringInputsResult Err! {
+    data_query_roles_front_at("main.jet", source)!
 }
 
 data_query_roles_findings: fn(front: JetDriverLoweringInputsResult) -> [String] {
@@ -108,28 +108,28 @@ data_query_roles_strip_footer: fn(rendered: String) -> String {
 }
 
 #Test("query stages, grouped reducers and event time run their Core role functions") {
-    front: data_query_roles_front(DATA_QUERY_ROLES_SOURCE)
+    front: data_query_roles_front(DATA_QUERY_ROLES_SOURCE)!
     assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "{front.compile.internal_problem:Debug} {data_query_roles_findings(front)}")
     assert(front.inputs != None, "the checked program reaches lowering")
 }
 
 #Test("a grouped sum over text keeps its Query checker finding") {
     source: DATA_QUERY_ROLES_SOURCE.replace("sum(fn(t) {{ t.seats }})", "sum(fn(t) {{ t.team }})")
-    front: data_query_roles_front(source)
+    front: data_query_roles_front(source)!
     findings: data_query_roles_findings(front)
     assert(findings.any(fn(row) { row.starts_with("E0112 `sum` wants an Int") }), "{findings}")
 }
 
 #Test("a replay-safe stage refuses an effectful named callback") {
     source: DATA_QUERY_ROLES_SOURCE.replace("run: fn() {{", "seats_of: fn(t: Ticket) -> Int {{\n    print(\"seat\")\n    t.seats\n}}\n\nrun: fn() {{").replace("map(fn(t) {{ t.seats }})", "map(seats_of)")
-    front: data_query_roles_front(source)
+    front: data_query_roles_front(source)!
     findings: data_query_roles_findings(front)
     assert(findings.any(fn(row) { row.starts_with("E2476 ") }), "{findings}")
 }
 
 #Test("a replay-safe stage holds an effectful lambda to its pure parameter") {
     source: DATA_QUERY_ROLES_SOURCE.replace("map(fn(t) {{ t.seats }})", "map(fn(t) {{\n        print(\"seat\")\n        t.seats\n    }})")
-    front: data_query_roles_front(source)
+    front: data_query_roles_front(source)!
     findings: data_query_roles_findings(front)
     assert(findings.any(fn(row) { row.starts_with("E0747 ") }), "{findings}")
 }
@@ -138,7 +138,7 @@ data_query_roles_strip_footer: fn(rendered: String) -> String {
     path: "Tests/UI/live_query_callback_lambda_effect.jet"
     source: dq_files.read(path) !! panic("cannot read {path}: {err}")
     expected: dq_files.read("Tests/UI/live_query_callback_lambda_effect.stderr") !! panic("cannot read stderr: {err}")
-    front: data_query_roles_front_at(path, source)
+    front: data_query_roles_front_at(path, source)!
     assert(jet_driver_has_errors(front.compile.diagnostics), "expected diagnostic for effectful map lambda")
     rendered: data_query_roles_strip_footer(jet_driver_report_problems(path, source, front.compile.diagnostics, false, false))
     assert_eq(rendered, expected)
@@ -147,6 +147,6 @@ data_query_roles_strip_footer: fn(rendered: String) -> String {
 #Test("stream query group_by mean collect infers key type cleanly") {
     path: "Tests/Cases/DataflowStream/DataStreamLimitsAndTypedErrors.fixture/run.jet"
     source: (dq_files.read(path) !! panic("cannot read {path}: {err}")).replace("{{work}}", "work")
-    front: data_query_roles_front_at(path, source)
+    front: data_query_roles_front_at(path, source)!
     assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "{front.compile.internal_problem:Debug} {data_query_roles_findings(front)}")
 }

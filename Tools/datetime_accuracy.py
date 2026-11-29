@@ -732,7 +732,7 @@ def compact_source(batch: str, rows: list[Vector]) -> str:
     if batch == "epoch_parse":
         text = """use time: core.time
 
-parse_status: fn(text: String) String -> {
+parse_status: fn(text: String) -> String {
     if time.parse_rfc3339(text) == {
         .Ok(value) -> { return "accepted|{value.format_rfc3339()}" }
         .Err(_) -> { return "rejected" }
@@ -740,20 +740,20 @@ parse_status: fn(text: String) String -> {
     return "rejected"
 }
 
-field: fn(meta: String, key: String) String -> {
+field: fn(meta: String, key: String) -> String {
     loop part in meta.split(";") {
-        pair: part.split_once("=") ?? next
+        pair: part.split_once("=") ?? skip
         if pair.before == key { return pair.after }
     }
     return ""
 }
 
-i: fn(meta: String, key: String) Int -> Int.parse(field(meta, key)) ?? panic(key)
+i: fn(meta: String, key: String) -> Int { Int.parse(field(meta, key)) !! panic(key) }
 
-shown: fn(op: String, meta: String) String -> {
-    if op == "parse_status" -> return parse_status(field(meta, "text"))
+shown: fn(op: String, meta: String) -> String {
+    if op == "parse_status" { return parse_status(field(meta, "text")) }
     ms: i(meta, "epoch_ms")
-    if op == "format" -> return time.from_unix_ms(ms).format_rfc3339()
+    if op == "format" { return time.from_unix_ms(ms).format_rfc3339() }
     if op == "to_timestamp" {
         value: time.from_unix_ms(ms).to_timestamp()
         return "{value}"
@@ -765,13 +765,13 @@ shown: fn(op: String, meta: String) String -> {
     }
     if op == "format_parse_format" {
         dt: time.from_unix_ms(ms)
-        parsed: time.parse_rfc3339(dt.format_rfc3339()) ?? panic("f5")
+        parsed: time.parse_rfc3339(dt.format_rfc3339()) !! panic("f5")
         return parsed.format_rfc3339()
     }
     if op == "parse_format_round_trip" {
         dt: time.from_unix_ms(ms)
         text: dt.format_rfc3339()
-        parsed: time.parse_rfc3339(text) ?? panic("parse")
+        parsed: time.parse_rfc3339(text) !! panic("parse")
         return "{parsed.format_rfc3339() == text}"
     }
     panic(op)
@@ -789,42 +789,40 @@ run: fn() {
     }
 }
 """
-        return text.replace("@@TABLE@@", table) + "\n"
+        return text.replace("@@TABLE@@", table)
     if batch == "civil_arithmetic":
         text = """use date: core.time
 
-field: fn(meta: String, key: String) String -> {
+field: fn(meta: String, key: String) -> String {
     loop part in meta.split(";") {
-        pair: part.split_once("=") ?? next
+        pair: part.split_once("=") ?? skip
         if pair.before == key { return pair.after }
     }
     return ""
 }
 
-i: fn(meta: String, key: String) Int -> Int.parse(field(meta, key)) ?? panic(key)
+i: fn(meta: String, key: String) -> Int { Int.parse(field(meta, key)) !! panic(key) }
 
-parse_date: fn(iso: String) LocalDate -> {
-    y: Int.parse(iso.before("-")) ?? panic("y")
+parse_date: fn(iso: String) -> LocalDate {
+    y: Int.parse(iso.before("-")) !! panic("y")
     rest: iso.after("-")
-    m: Int.parse(rest.before("-")) ?? panic("m")
-    d: Int.parse(rest.after("-")) ?? panic("d")
+    m: Int.parse(rest.before("-")) !! panic("m")
+    d: Int.parse(rest.after("-")) !! panic("d")
     return date.new(y, m, d)
 }
 
-civil_date: fn(meta: String) LocalDate -> {
+civil_date: fn(meta: String) -> LocalDate {
     y: field(meta, "year")
-    if y != "" -> return date.new(Int.parse(y) ?? panic("y"), i(meta, "month"), i(meta, "day"))
+    if y != "" { return date.new(Int.parse(y) !! panic("y"), i(meta, "month"), i(meta, "day")) }
     return parse_date(field(meta, "date"))
 }
 
-shown: fn(id: String, op: String, meta: String) String -> {
+shown: fn(id: String, op: String, meta: String) -> String {
     if op == "diff_days" {
         left: parse_date(field(meta, "a"))
         right: parse_date(field(meta, "b"))
-        if id.split_once("diff_b") == {
-            return "{left.diff_days(right)}"
-        }
-        return "{right.diff_days(left)}"
+        if id.contains("diff_b") { return "{right.diff_days(left)}" }
+        return "{left.diff_days(right)}"
     }
     if op == "diff_days_antisymmetry" {
         left: parse_date(field(meta, "a"))
@@ -843,15 +841,15 @@ shown: fn(id: String, op: String, meta: String) String -> {
         return "{got == want}"
     }
     d: civil_date(meta)
-    if op == "weekday" -> return "{d.weekday()}"
-    if op == "iso_weekday" -> return "{d.iso_weekday()}"
-    if op == "day_of_year" -> return "{d.day_of_year()}"
-    if op == "iso_week" -> return "{d.iso_week()}"
-    if op == "days_in_month" -> return "{d.days_in_month()}"
-    if op == "is_leap_year" -> return "{d.is_leap_year()}"
-    if op == "quarter" -> return "{d.quarter_of_year()}"
-    if op == "add_days" -> return d.add_days(i(meta, "days")).to_string()
-    if op == "add_months" -> return d.add_months(i(meta, "months")).to_string()
+    if op == "weekday" { return "{d.weekday()}" }
+    if op == "iso_weekday" { return "{d.iso_weekday()}" }
+    if op == "day_of_year" { return "{d.day_of_year()}" }
+    if op == "iso_week" { return "{d.iso_week()}" }
+    if op == "days_in_month" { return "{d.days_in_month()}" }
+    if op == "is_leap_year" { return "{d.is_leap_year()}" }
+    if op == "quarter" { return "{d.quarter_of_year()}" }
+    if op == "add_days" { return d.add_days(i(meta, "days")).to_string() }
+    if op == "add_months" { return d.add_months(i(meta, "months")).to_string() }
     if op == "path_vs_direct" {
         a: i(meta, "a")
         b: i(meta, "b")
@@ -872,50 +870,61 @@ run: fn() {
     }
 }
 """
-        return text.replace("@@TABLE@@", table) + "\n"
-    text = """use time: core.time
+        return text.replace("@@TABLE@@", table)
+    text = """package: {
+    name: "datetime_accuracy_zones"
+    authority: { allow: [Env, FS.Read, IO] }
+}
 
-field: fn(meta: String, key: String) String -> {
+use time: core.time
+
+field: fn(meta: String, key: String) -> String {
     loop part in meta.split(";") {
-        pair: part.split_once("=") ?? next
+        pair: part.split_once("=") ?? skip
         if pair.before == key { return pair.after }
     }
     return ""
 }
 
-i: fn(meta: String, key: String) Int -> Int.parse(field(meta, key)) ?? panic(key)
+i: fn(meta: String, key: String) -> Int { Int.parse(field(meta, key)) !! panic(key) }
 
-unix_ms: fn(meta: String) Int -> {
+unix_ms: fn(meta: String) -> Int {
     raw: field(meta, "utc_ms")
-    if raw != "" -> return Int.parse(raw) ?? panic("utc_ms")
+    if raw != "" { return Int.parse(raw) !! panic("utc_ms") }
     resolved: field(meta, "resolved_utc_ms")
-    if resolved != "" -> return Int.parse(resolved) ?? panic("resolved_utc_ms")
+    if resolved != "" { return Int.parse(resolved) !! panic("resolved_utc_ms") }
     sec: field(meta, "utc_seconds")
-    if sec != "" -> return (Int.parse(sec) ?? panic("sec")) * 1000
+    if sec != "" { return (Int.parse(sec) !! panic("sec")) * 1000 }
     return i(meta, "base_utc_ms")
 }
 
-shown: fn(op: String, meta: String) String -> {
-    zone: time.zone(field(meta, "zone")) ?? panic("zone")
+shown: fn(op: String, meta: String) -[Env, FS.Read]> String {
+    zone: time.zone(field(meta, "zone")) !! panic("zone")
     pattern: "%Y-%m-%d %H:%M:%S %Z %:z"
-    if op == "view_format" || op == "skipped_format" -> return time.zoned(time.from_unix_ms(unix_ms(meta)), zone).format(pattern)
-    if op == "view_offset" || op == "skipped_offset" -> return "{time.zoned(time.from_unix_ms(unix_ms(meta)), zone).offset_seconds()}"
-    if op == "view_dst" || op == "skipped_dst" -> return "{time.zoned(time.from_unix_ms(unix_ms(meta)), zone).is_dst()}"
+    if op == "view_format" || op == "skipped_format" {
+        return time.zoned(time.from_unix_ms(unix_ms(meta)), zone).format(pattern)
+    }
+    if op == "view_offset" || op == "skipped_offset" {
+        return "{time.zoned(time.from_unix_ms(unix_ms(meta)), zone).offset_seconds()}"
+    }
+    if op == "view_dst" || op == "skipped_dst" {
+        return "{time.zoned(time.from_unix_ms(unix_ms(meta)), zone).is_dst()}"
+    }
     if op == "duration_format" || op == "duration_offset" || op == "duration_dst" || op == "duration_utc_ms" {
         zoned: time.zoned(time.from_unix_ms(i(meta, "base_utc_ms")), zone)
-        value: zoned.add_duration(Duration.hours(24) ?? panic("duration"))
-        if op == "duration_format" -> return value.format(pattern)
-        if op == "duration_offset" -> return "{value.offset_seconds()}"
-        if op == "duration_dst" -> return "{value.is_dst()}"
+        value: zoned.add_duration(24hour)
+        if op == "duration_format" { return value.format(pattern) }
+        if op == "duration_offset" { return "{value.offset_seconds()}" }
+        if op == "duration_dst" { return "{value.is_dst()}" }
         return "{value.to_datetime().to_unix_ms()}"
     }
     if op == "period_format" || op == "period_offset" || op == "period_dst" || op == "period_utc_ms" || op == "period_candidate_valid" {
         zoned: time.zoned(time.from_unix_ms(i(meta, "base_utc_ms")), zone)
         value: zoned.add_period(time.period_days(1))
-        if op == "period_format" -> return value.format(pattern)
-        if op == "period_offset" -> return "{value.offset_seconds()}"
-        if op == "period_dst" -> return "{value.is_dst()}"
-        if op == "period_utc_ms" -> return "{value.to_datetime().to_unix_ms()}"
+        if op == "period_format" { return value.format(pattern) }
+        if op == "period_offset" { return "{value.offset_seconds()}" }
+        if op == "period_dst" { return "{value.is_dst()}" }
+        if op == "period_utc_ms" { return "{value.to_datetime().to_unix_ms()}" }
         ms: value.to_datetime().to_unix_ms()
         first: i(meta, "candidate_fold0_ms")
         second: i(meta, "candidate_fold1_ms")
@@ -936,7 +945,7 @@ run: fn() {
     }
 }
 """
-    return text.replace("@@TABLE@@", table) + "\n"
+    return text.replace("@@TABLE@@", table)
 
 
 
