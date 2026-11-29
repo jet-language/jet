@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7072,
-    "rev": 115744,
+    "rev": 115749,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -51,7 +51,7 @@
         "board-ideas"
       ]
     },
-    "completionCursor": "2026-11-29T00:53:58.985Z",
+    "completionCursor": "2026-11-29T17:21:45.023Z",
     "dayStart": {
       "date": "2026-11-29",
       "openCards": 310,
@@ -56088,7 +56088,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-16T12:27:38.913Z",
-      "updated": "2026-11-29T15:37:16.573Z",
+      "updated": "2026-11-29T17:25:26.106Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 13
     },
@@ -63991,7 +63991,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-28T01:52:46.426Z",
-      "updated": "2026-11-29T15:37:14.896Z",
+      "updated": "2026-11-29T17:25:23.864Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 7
     },
@@ -128462,212 +128462,6 @@
       "ratifiedAt": "2026-11-29"
     },
     {
-      "id": "D-PLACE-SYNTAX1",
-      "cardId": "c0py34oh",
-      "group": "syntax",
-      "title": "One allocator control, with explicit scope-stack limits",
-      "situation": "The registered #Context form is a scoped block. An arena allocator block compiled and ran with the admitted compiler. context.stack and context.heap were rejected as unknown fields; statement and expression sites were rejected. The default and return-placement decisions are ratified designs, not evidence that this syntax or all required lowering works today. The engineering draft cannot turn a scope-stack allocator into a portable zero-allocation call graph by reserving 1 GiB per thread or by treating every read parameter as nonescaping.",
-      "gist": "Recommend extending the existing allocator control uniformly. Keep default preference separate from an explicit strict scope-stack request. State backing and proof limits instead of hiding them.",
-      "lesson": "A scope stack is runtime-managed storage, not a native call frame. Its backing still needs memory. D-PLACE-DEFAULT1 requires default preference, safe fallback, per-growing-value lifetimes and pooled chunked task/web stacks acquired on first use. D-PLACE-RETURN1 separates actual result destination from allocator policy. Every option must obey these rules. Old storage retains its owner and allocator; explicit inner allocators remain explicit. A marker cannot reclaim foreign memory or retarget older containers. These origin boundaries are shared laws, but B's return-only promise is narrower than A/C.",
-      "explainer": "Choose both a carrier and its reach. A reuses the allocator field on blocks and proposes uniform statement/expression sites. C keeps the same allocator meaning but permits blocks only. B gives returned storage a separate policy while the allocator field continues to govern other allocations; it is not merely another spelling of A.\n\nA is convenient, C is the strongest simpler alternative, and B is useful when returned storage must differ from local scratch work. No candidate has established zero runtime backing allocations, complete compile-time escape knowledge or a performance win.",
-      "story": "A builder can return a list to its caller's scope stack under the ratified destination rule. A strict stack request must either prove that the governed storage fits that lifetime or reject it. It must not silently build the result on the heap. A borrowed input can still be copied into a longer-lived container. Thus a read parameter alone is not the proof, and an implementation change can affect placement without changing that parameter's spelling. Inspection must show which storage a request governs and why other storage is outside it.",
-      "inWild": "Odin documents a scoped context passed implicitly to ordinary Odin calls, with context.allocator used by memory-management procedures unless explicitly overridden. This is a routing precedent, not automatic lifetime enforcement. Zig FixedBufferAllocator allocates from a supplied buffer and refuses requests beyond it. The caller chooses where that buffer lives; the source does not establish a general compile-time escape proof. Primary documentation and Zig source were inspected. Neither compiler was run, and no peer timing is claimed.",
-      "detail": "Proposed A contract:\n\n1. Reuse #Context's allocator field and mem.Allocator meaning. Add proposed context.stack and context.heap allocator values. Do not add a placement field, #Stack marker or strict/default synonyms for the same storage choice. The ordinary ratified default is a preference and may fall back. Choosing context.stack is strict only for storage governed by that allocator request: it must use scope-stack storage or fail placement checking. It is not a zero-process-heap promise. Choosing context.heap requests heap allocation for governed storage.\n\n2. Extend the existing Context marker uniformly to Statement and Expression sites, including its other fields. This extends one registered mechanism rather than adding stack-only grammar. The currently registered form is a block; code examples below use only that registered grammar. The new sites are proposals, not examples of working Jet.\n\nTheir precedence, field validation, result binding lifetime and restoration on every exit must be specified and implemented before posting implementation claims. A result's owner determines lifetime; leaving a marker restores context, not the result's storage.\n\n3. Keep the actual result destination independent of allocator policy as ratified. Do not overwrite it with the task context, revive a global scratch-result channel or force ordinary callee locals into the caller's result slot. A strict request incompatible with the destination must diagnose rather than silently rehome the governed payload onto heap storage. Default preference may select the safe longer-lived destination. In comptime and every runtime tier, shared semantic facts must make the same placement decision.\n\n4. Define reach by allocation origin. New allocator-aware storage and builders receive the current request unless an explicit nearer allocator overrides it. Growth of an older container uses that container's allocator and lifetime. A direct named allocator call, explicit inner request or foreign-owned allocation is not silently redirected. Record every such boundary in placement inspection.\n\nWithin the governed set, currently heap-only constructors must be routed through the common allocator path or rejected by strict stack checking; do not silently exclude them. The current spec still says closures, trait objects, maps, sets, caches, Shared and channels use heap storage. A routing/lifetime census is therefore acceptance work, not an accomplished draft fix.\n\n5. Do not infer no-escape from read versus owned parameters alone. The admitted compiler rejects moving a borrowed list into an outer container. It accepts xs.copy() with the same read signature. The probe printed the original length 1 and retained element 9 after the scratch block. Explicit copies and destination lifetimes are part of the analysis. A take parameter can also drop its value locally; it does not itself prove escape.\n\nExtend the existing shared semantic placement facts with verified per-allocation destination, capture, copy, callback and callee summaries. Keep summaries in compiler/module metadata, invalidate them on implementation changes and check strict obligations when linking separately compiled code. No second user annotation is proposed. Unknown dynamic or foreign effects remain conservative.\n\nSummary checking reduces accidental regressions but cannot make every arbitrary program statically decidable. Moving failure to a runtime check would change the compile-time strict promise, not eliminate it. No checked jetpack guarantee-diff feature is assumed.\n\n6. Preserve the ratified chunked backing design. Replace the draft's unconditional 1 GiB reservation with reusable chunks acquired on first use. Co-locate chunk bookkeeping where practical instead of assuming the current Region path never calls the general allocator. Native backing may use direct anonymous mappings and return/recycle chunks. Web backing must reuse linear-memory ranges and grow only when needed.\n\nNeither mechanism makes acquiring new memory free or infallible. Native mapping consumes virtual space and page faults can fail. Wasm growth supplies zero bytes, may fail below the maximum, and offers no portable physical-commit guarantee. Current web unmap recycles ranges without shrinking linear memory. A finite preallocated pool can avoid later upstream requests only until it is exhausted; growing it or failing is a real choice. Do not replace ratified first-use task pooling with a per-task giant reservation.\n\nThe current Region implementation's lazy-pages comment is not a cross-target guarantee. reserve(65536) compiled and printed size and remaining as 65536 on both native and web. That verifies the API path, not lazy commitment or zero heap calls. The web host explicitly fills a reused range with zeroes. Native reservation metadata can call alloc_try_validated.\n\nAt 1 GiB per thread, 64 threads consume 64 GiB of address range before useful capacity is known. Even four such ranges fill a wasm32 address space before other program data. Equal semantics under I9 does not require identical OS backing operations or permit different fallback behavior.\n\nEvidence: Compiler/JetFoundation/Data/Syntax/CoreSurface.jet:901-913 registers scoped Context blocks. Docs/Spec/spec.md:2529-2541,5239-5274 describes ownership and allocator reach. Compiler/JetSema/Source/Sema/Calls/Checking.jet:734-741,972-980 and Calls/Collections.jet:374-406 show callback/ownership distinctions rather than a universal no-escape rule. Compiler/JetRuntime/Source/Alloc.jet:399-468,679-725 and Compiler/JetWeb/Source/Web/Host.jet:2026-2078,2311 cover backing.\n\nSource text is evidence about mechanisms; the small probes do not establish the proposed strict checker, last-use reclamation, zero heap calls or performance. jet inspect choices probes/sl1.jet reported Placement: none, not a completed placement audit.\n\nSource reads. Registered Context sites and allocator scope: Compiler/JetFoundation/Data/Syntax/CoreSurface.jet:901-913; Docs/Spec/spec.md:5239-5274. Only scoped blocks are registered. Current allocator routing does not cover every heap-only origin. Arena blocks ran; proposed stack/heap values and statement/expression sites failed as expected.\n\nOwnership is not a complete escape summary: Compiler/JetSema/Source/Sema/Calls/Checking.jet:734-741,972-980; Compiler/JetSema/Source/Sema/Calls/Collections.jet:374-406. A borrowed list cannot be moved into an outer list. Explicit xs.copy() can be retained under the same read signature; the executed probe printed 1 then 9.\n\nReservation and web backing: Core/Mem/Mem.jet:237-285; Compiler/JetRuntime/Source/Alloc.jet:399-468,679-725; Compiler/JetWeb/Source/Web/Host.jet:2026-2078,2311. Native metadata can allocate. Web mapping grows linear memory or zero-fills reuse; unmap recycles rather than shrinking. Native/web Region probes establish API operation, not physical lazy commitment.",
-      "options": [
-        {
-          "key": "A",
-          "name": "Existing allocator field; uniform Context sites",
-          "detail": "Use context.stack and context.heap as proposed allocator values. Keep the block form and extend the same Context marker to statements and expressions for all fields. Default remains a preference; explicit stack is strict for governed storage. This saves block scaffolding but adds site grammar that must be justified and tested.",
-          "technical": "One allocator request, separate actual result destination. Shared sema facts check allocator origin and lifetime; runtime backing stays pooled and chunked. Unknown strict obligations diagnose. Explicit origins and older storage retain their meaning. No zero-call-graph-heap claim, native-frame promise or new placement field.",
-          "code": "// Proposed allocator value; the scoped marker grammar is registered.\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    #Context(allocator: context.stack) {\n        values: two()\n        print(values.len())\n    }\n}"
-        },
-        {
-          "key": "B",
-          "name": "Separate return policy; allocator for other storage",
-          "detail": "Add a distinct Context field that governs only returned storage. Keep allocator routing for ordinary local and scratch allocations. This can request a stack result while a callee uses a heap or custom allocator for temporary work. It does not promise stack allocation for the entire call graph.",
-          "technical": "This is a distinct return-only meaning, so it is not automatically an I8 violation. Before adding a field, prove that the existing allocator request plus ratified destination carrier and a library scoped wrapper cannot express the useful separation safely and clearly. The draft supplies no such proof. If owner chooses B, specify precedence with explicit allocators and destination lifetime once, across all tiers. Do not conflate return policy with destination identity.",
-          "code": "// Registered allocator block: common ground, not B's proposed return field.\nuse core.mem\nrun: fn() {\n    arena: mem.Arena.new()\n    #Context(allocator: arena) { print(2) }\n}"
-        },
-        {
-          "key": "C",
-          "name": "Existing allocator field; blocks only",
-          "detail": "Offer the same strict stack and heap allocator values as A, only inside the registered Context block form. It has the same lifetime and allocation-origin rules. It avoids new statement/expression grammar at the cost of explicit block scaffolding for local requests.",
-          "technical": "Keep one allocator mechanism, ratified destination semantics and the same strict checker/backing requirements as A. C is not less safe and does not inherently prevent returned builders. Result owner lifetimes must still be defined correctly; block exit cannot reset storage while a permitted owner remains live. No unsupported block-result spelling is assumed.",
-          "code": "// Proposed allocator value; no new marker sites.\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    #Context(allocator: context.stack) {\n        values: two()\n        print(values.len())\n    }\n}"
-        }
-      ],
-      "comparisons": [
-        {
-          "lang": "Odin",
-          "note": "The documented implicit context is scoped and passed to ordinary Odin calls. Memory-management procedures use context.allocator unless overridden. This demonstrates routing, not Jet's proposed compile-time lifetime guarantee.",
-          "code": "context.allocator = my_custom_allocator()"
-        },
-        {
-          "lang": "Zig",
-          "note": "FixedBufferAllocator uses a supplied buffer, aligns the next allocation and returns null when the new end exceeds it. It does not obtain an automatically expanding buffer or prove arbitrary caller lifetimes. A finite buffer trades backing growth for possible exhaustion.",
-          "code": "if (new_end_index > self.buffer.len) return null;"
-        },
-        {
-          "lang": "WebAssembly",
-          "note": "Memory growth adds zero-initialized bytes in 64 KiB pages and can fail. It need not share Linux's demand-paging behavior. Jet's current host also zeroes reused mappings and keeps linear memory at its high-water size.",
-          "code": "memory.grow"
-        }
-      ],
-      "rec": "A",
-      "recommendation": {
-        "why": "One existing allocator control is clearer than a second return-policy surface unless B proves a distinct need. Uniform Context sites can make small requests readable, while strict checking and ratified destination semantics remain unchanged. C is a serious simpler choice; the convenience argument for A still needs the required prototype measurements.",
-        "gains": [
-          "One allocator mechanism for explicit storage choice; no stack-only marker or competing placement synonym.",
-          "Strict governed payload placement is distinguished from default preference and from runtime backing allocation.",
-          "Verified placement summaries can catch hidden copies and implementation changes instead of guessing from ownership spelling."
-        ],
-        "losses": [
-          {
-            "loss": "Scope-stack growth still acquires backing memory and can fail; A cannot promise portable allocation-free execution or zero heap activity throughout a call graph.",
-            "mitigation": "Use first-use pooled chunks, embedded bookkeeping where practical and reusable web ranges; report backing separately from governed payload placement. A finite preallocated budget avoids later backing requests only until full. For arbitrary runtime growth, one must acquire more memory or fail. B can govern fewer allocations, so do not claim identical total costs across options."
-          },
-          {
-            "loss": "A strict lifetime proof can remain unknown and reject safe programs, including after an implementation-only library change. A also adds statement/expression site rules that C avoids.",
-            "mitigation": "Use verified per-allocation summaries, dependency invalidation and precise diagnostics; default preference still falls back. Read/take signatures alone are insufficient. General static escape analysis cannot decide every arbitrary program, and accepting unknown escape would break strict safety. Runtime stopping changes the promise. C removes the added site grammar but not proof limits; choosing C is the genuine simpler alternative, not a free fix that preserves A's convenience."
-          }
-        ],
-        "whyNot": [
-          {
-            "key": "B",
-            "reason": "Return-only control is a real narrower alternative, not a whole-call-graph no-heap guarantee. Its extra field needs an I8 proof that existing allocator and destination mechanisms cannot express the useful separation. That proof is missing."
-          },
-          {
-            "key": "C",
-            "reason": "The strongest minimal-surface alternative: same allocation semantics, fewer sites. A favors local syntax convenience; C should win if that convenience fails the paired-program clarity/performance gate."
-          }
-        ],
-        "tradeoff": "A is recommended for one control with local convenience, not because all costs disappeared. Backing growth and conservative strict proofs remain. C removes A's grammar expansion by giving up its shorthand. Do not post an empty losses list or claim the prototype/perf gate has passed."
-      },
-      "hybrid": null,
-      "ballotMode": "full",
-      "shortAuthorizedBy": null,
-      "ballotProcessVersion": 5,
-      "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallots3. Checked ratified laws, allocator and ownership code, native/web probes, and Odin/Zig/WebAssembly sources; refuted giant reservations and signature-only escape proofs. Restored B's narrower meaning and C's simplicity; recommend A with visible losses and outstanding syntax, placement and peer-measurement gates."
-      },
-      "checkInstructions": "Posting gate: this revision is a design, not a passing implementation audit. Preserve the placement card's required prototype/measurement sequence and the ratified return carrier. Do not advertise cost-free strict stack placement.\n\nRegister proposed stack/heap allocator values. For A, register Context Statement and Expression sites uniformly for every field; specify precedence, result owner lifetime, nested restoration and every exit. For C, keep blocks only. For B, first supply the missing I8 necessity/composition proof. Do not put unregistered site spellings in working-code examples.\n\nImplement a shared sema allocation-origin and destination model on O0/O1/O2/comptime/web. Verify unknown strict requests diagnose while default preference remains nonblocking. Cover aggregate elements, views, read-input copies, takes that do not escape, captures, callbacks, trait/dynamic calls, separate compilation, implementation-only summary changes, foreign calls and send on only one branch. An explicit inner allocator and older-container growth must keep their owner; inspect reports must make those boundaries visible. Route every governed heap-only constructor or reject it. No silent exclusions.\n\nCheck returned builders, actual destinations distinct from allocator policy, ordinary callee locals, binding lifetimes and restoration on return, break, failure, cancellation and task exits. Poison reset scope-stack ranges; prove the last dependent view is dead. Do not free a result at marker exit while its permitted owner survives.\n\nMeasure the card's required allocation census and small/list/text workloads. Keep pooled chunked first-use tasks; measure at least 64 threads and 10000 empty and active tasks, recording VmSize, RSS, reservations, high-water web memory, backing growth and general-allocator calls separately. Exercise finite exhaustion, byte-size overflow, failed memory.grow and repeated reuse. A no-general-heap claim would require eliminating metadata allocation paths too; zero program allocations is not an accepted substitute for these measurements.\n\nUse at least two matched programs per proposed syntax change and the AGENTS strict peer wall-time/peak-memory floor. Compare A and C's grammar burden and identical semantic workloads; compare B only at its stated return-only reach. Record O0/O1/O2 and web outputs plus comptime placement facts. The small probes in this review do not satisfy these acceptance checks.",
-      "surface": {
-        "gist": "Should one allocator control gain local shorthand, despite backing costs, proof limits and added site rules?",
-        "lesson": "Scope-stack payload storage is not a native frame or zero-allocation process. The actual result destination remains separate from allocator policy.",
-        "trio": {
-          "current": {
-            "note": "Observed: this registered allocator block prints 2. That establishes accepted routing syntax, not a no-heap or lifetime measurement.",
-            "code": "use core.mem\nrun: fn() {\n    arena: mem.Arena.new()\n    #Context(allocator: arena) { print(2) }\n}"
-          },
-          "wild": {
-            "lang": "Odin",
-            "note": "A source-checked scoped allocator context. It is not Jet's proposed strict lifetime proof.",
-            "code": "context.allocator = my_custom_allocator()"
-          }
-        },
-        "options": [
-          {
-            "key": "A",
-            "name": "Allocator field; all Context sites",
-            "gist": "Extend one marker uniformly; proposed stack allocator is strict for governed storage.",
-            "gains": [
-              "One allocator control.",
-              "Local statement/expression convenience if the prototype justifies it."
-            ],
-            "losses": [
-              "Backing growth still acquires memory and can fail.",
-              "Unknown lifetimes can reject safe programs; more site grammar than C."
-            ],
-            "proposed": {
-              "code": "// Proposed allocator value; registered block grammar only.\n#Context(allocator: context.stack) {\n    values: two()\n    print(values.len())\n}"
-            }
-          },
-          {
-            "key": "B",
-            "name": "Separate return-only policy",
-            "gist": "Returned storage can have a different policy from local scratch work.",
-            "gains": [
-              "A narrower explicit promise with independently routed local allocations."
-            ],
-            "losses": [
-              "A second field needs the missing I8 necessity proof.",
-              "Return lifetimes still need proof; backing still needs memory."
-            ],
-            "proposed": {
-              "code": "// Existing allocator syntax only. B's extra return field is not registered.\n#Context(allocator: arena) { print(2) }"
-            }
-          },
-          {
-            "key": "C",
-            "name": "Allocator blocks only",
-            "gist": "The same storage semantics without new marker sites.",
-            "gains": [
-              "Smallest grammar change.",
-              "Same strict allocator and destination semantics as A."
-            ],
-            "losses": [
-              "Local requests require block scaffolding.",
-              "Backing growth and unknown-lifetime rejection remain."
-            ],
-            "proposed": {
-              "code": "// Proposed allocator value; blocks remain the only site.\n#Context(allocator: context.stack) {\n    values: two()\n    print(values.len())\n}"
-            }
-          }
-        ],
-        "recommendation": {
-          "rec": "A",
-          "why": "Reuse one allocator control, with uniform sites only if the required prototype justifies their convenience.",
-          "gains": [
-            "No competing stack marker or placement synonym.",
-            "Explicit governed-payload guarantee and inspectable boundaries."
-          ],
-          "losses": [
-            {
-              "loss": "Backing growth cannot be universally free or infallible.",
-              "mitigation": "Reuse first-use pooled chunks and web ranges; report backing separately from payload placement, and test exhaustion rather than promising zero allocations."
-            },
-            {
-              "loss": "Conservative proofs can reject safe code; A adds grammar C avoids.",
-              "mitigation": "Verify destination and callee summaries with precise diagnostics; choose C to avoid added site grammar, without removing strict proof limits."
-            }
-          ],
-          "whyNot": [
-            {
-              "key": "B",
-              "reason": "A real return-only alternative, but its extra surface lacks the I8 proof."
-            },
-            {
-              "key": "C",
-              "reason": "A strong simpler option; choose it if local shorthand fails the required gate."
-            }
-          ],
-          "tradeoff": "No honestly empty losses list was established. Recommendation is not permission to skip placement, syntax or peer measurements."
-        }
-      },
-      "reports": [
-        {
-          "title": "Odin implicit context",
-          "url": "https://odin-lang.org/docs/overview/#implicit-context-system",
-          "note": "Primary documentation checked; routing precedent only. No local Odin run."
-        },
-        {
-          "title": "Zig fixed buffer allocator",
-          "url": "https://raw.githubusercontent.com/ziglang/zig/master/lib/std/heap/FixedBufferAllocator.zig",
-          "note": "Primary source checked; supplied finite buffer and null on overflow. No local Zig run."
-        },
-        {
-          "title": "WebAssembly memory growth",
-          "url": "https://webassembly.github.io/spec/core/exec/instructions.html#memory-grow",
-          "note": "Growth may fail below maximum; module growth defines zero-filled bytes without a physical laziness promise. Node probe confirmed growth, zero initialization and configured-limit failure."
-        }
-      ],
-      "draftedBy": "Orchestrator",
-      "reviewedBy": "SolString2",
-      "draft": false,
-      "status": "open",
-      "created": "2026-11-29T06:27:28.940Z"
-    },
-    {
       "id": "D-POOL-CAPACITY1",
       "cardId": "c0tcufgj",
       "group": "library",
@@ -128910,10 +128704,216 @@
         }
       ],
       "draftedBy": "Orchestrator",
-      "reviewedBy": "SolPoolCapacity",
-      "draft": false,
+      "reviewedBy": null,
+      "draft": true,
       "status": "open",
-      "created": "2026-11-29T09:32:21.224Z"
+      "created": "2026-11-29T17:25:23.864Z"
+    },
+    {
+      "id": "D-PLACE-SYNTAX1",
+      "cardId": "c0py34oh",
+      "group": "syntax",
+      "title": "One allocator control, with explicit scope-stack limits",
+      "situation": "The registered #Context form is a scoped block. An arena allocator block compiled and ran with the admitted compiler. context.stack and context.heap were rejected as unknown fields; statement and expression sites were rejected. The default and return-placement decisions are ratified designs, not evidence that this syntax or all required lowering works today. The engineering draft cannot turn a scope-stack allocator into a portable zero-allocation call graph by reserving 1 GiB per thread or by treating every read parameter as nonescaping.",
+      "gist": "Recommend extending the existing allocator control uniformly. Keep default preference separate from an explicit strict scope-stack request. State backing and proof limits instead of hiding them.",
+      "lesson": "A scope stack is runtime-managed storage, not a native call frame. Its backing still needs memory. D-PLACE-DEFAULT1 requires default preference, safe fallback, per-growing-value lifetimes and pooled chunked task/web stacks acquired on first use. D-PLACE-RETURN1 separates actual result destination from allocator policy. Every option must obey these rules. Old storage retains its owner and allocator; explicit inner allocators remain explicit. A marker cannot reclaim foreign memory or retarget older containers. These origin boundaries are shared laws, but B's return-only promise is narrower than A/C.",
+      "explainer": "Choose both a carrier and its reach. A reuses the allocator field on blocks and proposes uniform statement/expression sites. C keeps the same allocator meaning but permits blocks only. B gives returned storage a separate policy while the allocator field continues to govern other allocations; it is not merely another spelling of A.\n\nA is convenient, C is the strongest simpler alternative, and B is useful when returned storage must differ from local scratch work. No candidate has established zero runtime backing allocations, complete compile-time escape knowledge or a performance win.",
+      "story": "A builder can return a list to its caller's scope stack under the ratified destination rule. A strict stack request must either prove that the governed storage fits that lifetime or reject it. It must not silently build the result on the heap. A borrowed input can still be copied into a longer-lived container. Thus a read parameter alone is not the proof, and an implementation change can affect placement without changing that parameter's spelling. Inspection must show which storage a request governs and why other storage is outside it.",
+      "inWild": "Odin documents a scoped context passed implicitly to ordinary Odin calls, with context.allocator used by memory-management procedures unless explicitly overridden. This is a routing precedent, not automatic lifetime enforcement. Zig FixedBufferAllocator allocates from a supplied buffer and refuses requests beyond it. The caller chooses where that buffer lives; the source does not establish a general compile-time escape proof. Primary documentation and Zig source were inspected. Neither compiler was run, and no peer timing is claimed.",
+      "detail": "Proposed A contract:\n\n1. Reuse #Context's allocator field and mem.Allocator meaning. Add proposed context.stack and context.heap allocator values. Do not add a placement field, #Stack marker or strict/default synonyms for the same storage choice. The ordinary ratified default is a preference and may fall back. Choosing context.stack is strict only for storage governed by that allocator request: it must use scope-stack storage or fail placement checking. It is not a zero-process-heap promise. Choosing context.heap requests heap allocation for governed storage.\n\n2. Extend the existing Context marker uniformly to Statement and Expression sites, including its other fields. This extends one registered mechanism rather than adding stack-only grammar. The currently registered form is a block; code examples below use only that registered grammar. The new sites are proposals, not examples of working Jet.\n\nTheir precedence, field validation, result binding lifetime and restoration on every exit must be specified and implemented before posting implementation claims. A result's owner determines lifetime; leaving a marker restores context, not the result's storage.\n\n3. Keep the actual result destination independent of allocator policy as ratified. Do not overwrite it with the task context, revive a global scratch-result channel or force ordinary callee locals into the caller's result slot. A strict request incompatible with the destination must diagnose rather than silently rehome the governed payload onto heap storage. Default preference may select the safe longer-lived destination. In comptime and every runtime tier, shared semantic facts must make the same placement decision.\n\n4. Define reach by allocation origin. New allocator-aware storage and builders receive the current request unless an explicit nearer allocator overrides it. Growth of an older container uses that container's allocator and lifetime. A direct named allocator call, explicit inner request or foreign-owned allocation is not silently redirected. Record every such boundary in placement inspection.\n\nWithin the governed set, currently heap-only constructors must be routed through the common allocator path or rejected by strict stack checking; do not silently exclude them. The current spec still says closures, trait objects, maps, sets, caches, Shared and channels use heap storage. A routing/lifetime census is therefore acceptance work, not an accomplished draft fix.\n\n5. Do not infer no-escape from read versus owned parameters alone. The admitted compiler rejects moving a borrowed list into an outer container. It accepts xs.copy() with the same read signature. The probe printed the original length 1 and retained element 9 after the scratch block. Explicit copies and destination lifetimes are part of the analysis. A take parameter can also drop its value locally; it does not itself prove escape.\n\nExtend the existing shared semantic placement facts with verified per-allocation destination, capture, copy, callback and callee summaries. Keep summaries in compiler/module metadata, invalidate them on implementation changes and check strict obligations when linking separately compiled code. No second user annotation is proposed. Unknown dynamic or foreign effects remain conservative.\n\nSummary checking reduces accidental regressions but cannot make every arbitrary program statically decidable. Moving failure to a runtime check would change the compile-time strict promise, not eliminate it. No checked jetpack guarantee-diff feature is assumed.\n\n6. Preserve the ratified chunked backing design. Replace the draft's unconditional 1 GiB reservation with reusable chunks acquired on first use. Co-locate chunk bookkeeping where practical instead of assuming the current Region path never calls the general allocator. Native backing may use direct anonymous mappings and return/recycle chunks. Web backing must reuse linear-memory ranges and grow only when needed.\n\nNeither mechanism makes acquiring new memory free or infallible. Native mapping consumes virtual space and page faults can fail. Wasm growth supplies zero bytes, may fail below the maximum, and offers no portable physical-commit guarantee. Current web unmap recycles ranges without shrinking linear memory. A finite preallocated pool can avoid later upstream requests only until it is exhausted; growing it or failing is a real choice. Do not replace ratified first-use task pooling with a per-task giant reservation.\n\nThe current Region implementation's lazy-pages comment is not a cross-target guarantee. reserve(65536) compiled and printed size and remaining as 65536 on both native and web. That verifies the API path, not lazy commitment or zero heap calls. The web host explicitly fills a reused range with zeroes. Native reservation metadata can call alloc_try_validated.\n\nAt 1 GiB per thread, 64 threads consume 64 GiB of address range before useful capacity is known. Even four such ranges fill a wasm32 address space before other program data. Equal semantics under I9 does not require identical OS backing operations or permit different fallback behavior.\n\nEvidence: Compiler/JetFoundation/Data/Syntax/CoreSurface.jet:901-913 registers scoped Context blocks. Docs/Spec/spec.md:2529-2541,5239-5274 describes ownership and allocator reach. Compiler/JetSema/Source/Sema/Calls/Checking.jet:734-741,972-980 and Calls/Collections.jet:374-406 show callback/ownership distinctions rather than a universal no-escape rule. Compiler/JetRuntime/Source/Alloc.jet:399-468,679-725 and Compiler/JetWeb/Source/Web/Host.jet:2026-2078,2311 cover backing.\n\nSource text is evidence about mechanisms; the small probes do not establish the proposed strict checker, last-use reclamation, zero heap calls or performance. jet inspect choices probes/sl1.jet reported Placement: none, not a completed placement audit.\n\nSource reads. Registered Context sites and allocator scope: Compiler/JetFoundation/Data/Syntax/CoreSurface.jet:901-913; Docs/Spec/spec.md:5239-5274. Only scoped blocks are registered. Current allocator routing does not cover every heap-only origin. Arena blocks ran; proposed stack/heap values and statement/expression sites failed as expected.\n\nOwnership is not a complete escape summary: Compiler/JetSema/Source/Sema/Calls/Checking.jet:734-741,972-980; Compiler/JetSema/Source/Sema/Calls/Collections.jet:374-406. A borrowed list cannot be moved into an outer list. Explicit xs.copy() can be retained under the same read signature; the executed probe printed 1 then 9.\n\nReservation and web backing: Core/Mem/Mem.jet:237-285; Compiler/JetRuntime/Source/Alloc.jet:399-468,679-725; Compiler/JetWeb/Source/Web/Host.jet:2026-2078,2311. Native metadata can allocate. Web mapping grows linear memory or zero-fills reuse; unmap recycles rather than shrinking. Native/web Region probes establish API operation, not physical lazy commitment.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Existing allocator field; uniform Context sites",
+          "detail": "Use context.stack and context.heap as proposed allocator values. Keep the block form and extend the same Context marker to statements and expressions for all fields. Default remains a preference; explicit stack is strict for governed storage. This saves block scaffolding but adds site grammar that must be justified and tested.",
+          "technical": "One allocator request, separate actual result destination. Shared sema facts check allocator origin and lifetime; runtime backing stays pooled and chunked. Unknown strict obligations diagnose. Explicit origins and older storage retain their meaning. No zero-call-graph-heap claim, native-frame promise or new placement field.",
+          "code": "// Proposed allocator value; the scoped marker grammar is registered.\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    #Context(allocator: context.stack) {\n        values: two()\n        print(values.len())\n    }\n}"
+        },
+        {
+          "key": "B",
+          "name": "Separate return policy; allocator for other storage",
+          "detail": "Add a distinct Context field that governs only returned storage. Keep allocator routing for ordinary local and scratch allocations. This can request a stack result while a callee uses a heap or custom allocator for temporary work. It does not promise stack allocation for the entire call graph.",
+          "technical": "This is a distinct return-only meaning, so it is not automatically an I8 violation. Before adding a field, prove that the existing allocator request plus ratified destination carrier and a library scoped wrapper cannot express the useful separation safely and clearly. The draft supplies no such proof. If owner chooses B, specify precedence with explicit allocators and destination lifetime once, across all tiers. Do not conflate return policy with destination identity.",
+          "code": "// Registered allocator block: common ground, not B's proposed return field.\nuse core.mem\nrun: fn() {\n    arena: mem.Arena.new()\n    #Context(allocator: arena) { print(2) }\n}"
+        },
+        {
+          "key": "C",
+          "name": "Existing allocator field; blocks only",
+          "detail": "Offer the same strict stack and heap allocator values as A, only inside the registered Context block form. It has the same lifetime and allocation-origin rules. It avoids new statement/expression grammar at the cost of explicit block scaffolding for local requests.",
+          "technical": "Keep one allocator mechanism, ratified destination semantics and the same strict checker/backing requirements as A. C is not less safe and does not inherently prevent returned builders. Result owner lifetimes must still be defined correctly; block exit cannot reset storage while a permitted owner remains live. No unsupported block-result spelling is assumed.",
+          "code": "// Proposed allocator value; no new marker sites.\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    #Context(allocator: context.stack) {\n        values: two()\n        print(values.len())\n    }\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Odin",
+          "note": "The documented implicit context is scoped and passed to ordinary Odin calls. Memory-management procedures use context.allocator unless overridden. This demonstrates routing, not Jet's proposed compile-time lifetime guarantee.",
+          "code": "context.allocator = my_custom_allocator()"
+        },
+        {
+          "lang": "Zig",
+          "note": "FixedBufferAllocator uses a supplied buffer, aligns the next allocation and returns null when the new end exceeds it. It does not obtain an automatically expanding buffer or prove arbitrary caller lifetimes. A finite buffer trades backing growth for possible exhaustion.",
+          "code": "if (new_end_index > self.buffer.len) return null;"
+        },
+        {
+          "lang": "WebAssembly",
+          "note": "Memory growth adds zero-initialized bytes in 64 KiB pages and can fail. It need not share Linux's demand-paging behavior. Jet's current host also zeroes reused mappings and keeps linear memory at its high-water size.",
+          "code": "memory.grow"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "One existing allocator control is clearer than a second return-policy surface unless B proves a distinct need. Uniform Context sites can make small requests readable, while strict checking and ratified destination semantics remain unchanged. C is a serious simpler choice; the convenience argument for A still needs the required prototype measurements.",
+        "gains": [
+          "One allocator mechanism for explicit storage choice; no stack-only marker or competing placement synonym.",
+          "Strict governed payload placement is distinguished from default preference and from runtime backing allocation.",
+          "Verified placement summaries can catch hidden copies and implementation changes instead of guessing from ownership spelling."
+        ],
+        "losses": [
+          {
+            "loss": "Scope-stack growth still acquires backing memory and can fail; A cannot promise portable allocation-free execution or zero heap activity throughout a call graph.",
+            "mitigation": "Use first-use pooled chunks, embedded bookkeeping where practical and reusable web ranges; report backing separately from governed payload placement. A finite preallocated budget avoids later backing requests only until full. For arbitrary runtime growth, one must acquire more memory or fail. B can govern fewer allocations, so do not claim identical total costs across options."
+          },
+          {
+            "loss": "A strict lifetime proof can remain unknown and reject safe programs, including after an implementation-only library change. A also adds statement/expression site rules that C avoids.",
+            "mitigation": "Use verified per-allocation summaries, dependency invalidation and precise diagnostics; default preference still falls back. Read/take signatures alone are insufficient. General static escape analysis cannot decide every arbitrary program, and accepting unknown escape would break strict safety. Runtime stopping changes the promise. C removes the added site grammar but not proof limits; choosing C is the genuine simpler alternative, not a free fix that preserves A's convenience."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Return-only control is a real narrower alternative, not a whole-call-graph no-heap guarantee. Its extra field needs an I8 proof that existing allocator and destination mechanisms cannot express the useful separation. That proof is missing."
+          },
+          {
+            "key": "C",
+            "reason": "The strongest minimal-surface alternative: same allocation semantics, fewer sites. A favors local syntax convenience; C should win if that convenience fails the paired-program clarity/performance gate."
+          }
+        ],
+        "tradeoff": "A is recommended for one control with local convenience, not because all costs disappeared. Backing growth and conservative strict proofs remain. C removes A's grammar expansion by giving up its shorthand. Do not post an empty losses list or claim the prototype/perf gate has passed."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallots3. Checked ratified laws, allocator and ownership code, native/web probes, and Odin/Zig/WebAssembly sources; refuted giant reservations and signature-only escape proofs. Restored B's narrower meaning and C's simplicity; recommend A with visible losses and outstanding syntax, placement and peer-measurement gates."
+      },
+      "checkInstructions": "Posting gate: this revision is a design, not a passing implementation audit. Preserve the placement card's required prototype/measurement sequence and the ratified return carrier. Do not advertise cost-free strict stack placement.\n\nRegister proposed stack/heap allocator values. For A, register Context Statement and Expression sites uniformly for every field; specify precedence, result owner lifetime, nested restoration and every exit. For C, keep blocks only. For B, first supply the missing I8 necessity/composition proof. Do not put unregistered site spellings in working-code examples.\n\nImplement a shared sema allocation-origin and destination model on O0/O1/O2/comptime/web. Verify unknown strict requests diagnose while default preference remains nonblocking. Cover aggregate elements, views, read-input copies, takes that do not escape, captures, callbacks, trait/dynamic calls, separate compilation, implementation-only summary changes, foreign calls and send on only one branch. An explicit inner allocator and older-container growth must keep their owner; inspect reports must make those boundaries visible. Route every governed heap-only constructor or reject it. No silent exclusions.\n\nCheck returned builders, actual destinations distinct from allocator policy, ordinary callee locals, binding lifetimes and restoration on return, break, failure, cancellation and task exits. Poison reset scope-stack ranges; prove the last dependent view is dead. Do not free a result at marker exit while its permitted owner survives.\n\nMeasure the card's required allocation census and small/list/text workloads. Keep pooled chunked first-use tasks; measure at least 64 threads and 10000 empty and active tasks, recording VmSize, RSS, reservations, high-water web memory, backing growth and general-allocator calls separately. Exercise finite exhaustion, byte-size overflow, failed memory.grow and repeated reuse. A no-general-heap claim would require eliminating metadata allocation paths too; zero program allocations is not an accepted substitute for these measurements.\n\nUse at least two matched programs per proposed syntax change and the AGENTS strict peer wall-time/peak-memory floor. Compare A and C's grammar burden and identical semantic workloads; compare B only at its stated return-only reach. Record O0/O1/O2 and web outputs plus comptime placement facts. The small probes in this review do not satisfy these acceptance checks.",
+      "surface": {
+        "gist": "Should one allocator control gain local shorthand, despite backing costs, proof limits and added site rules?",
+        "lesson": "Scope-stack payload storage is not a native frame or zero-allocation process. The actual result destination remains separate from allocator policy.",
+        "trio": {
+          "current": {
+            "note": "Observed: this registered allocator block prints 2. That establishes accepted routing syntax, not a no-heap or lifetime measurement.",
+            "code": "use core.mem\nrun: fn() {\n    arena: mem.Arena.new()\n    #Context(allocator: arena) { print(2) }\n}"
+          },
+          "wild": {
+            "lang": "Odin",
+            "note": "A source-checked scoped allocator context. It is not Jet's proposed strict lifetime proof.",
+            "code": "context.allocator = my_custom_allocator()"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Allocator field; all Context sites",
+            "gist": "Extend one marker uniformly; proposed stack allocator is strict for governed storage.",
+            "gains": [
+              "One allocator control.",
+              "Local statement/expression convenience if the prototype justifies it."
+            ],
+            "losses": [
+              "Backing growth still acquires memory and can fail.",
+              "Unknown lifetimes can reject safe programs; more site grammar than C."
+            ],
+            "proposed": {
+              "code": "// Proposed allocator value; registered block grammar only.\n#Context(allocator: context.stack) {\n    values: two()\n    print(values.len())\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Separate return-only policy",
+            "gist": "Returned storage can have a different policy from local scratch work.",
+            "gains": [
+              "A narrower explicit promise with independently routed local allocations."
+            ],
+            "losses": [
+              "A second field needs the missing I8 necessity proof.",
+              "Return lifetimes still need proof; backing still needs memory."
+            ],
+            "proposed": {
+              "code": "// Existing allocator syntax only. B's extra return field is not registered.\n#Context(allocator: arena) { print(2) }"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Allocator blocks only",
+            "gist": "The same storage semantics without new marker sites.",
+            "gains": [
+              "Smallest grammar change.",
+              "Same strict allocator and destination semantics as A."
+            ],
+            "losses": [
+              "Local requests require block scaffolding.",
+              "Backing growth and unknown-lifetime rejection remain."
+            ],
+            "proposed": {
+              "code": "// Proposed allocator value; blocks remain the only site.\n#Context(allocator: context.stack) {\n    values: two()\n    print(values.len())\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Reuse one allocator control, with uniform sites only if the required prototype justifies their convenience.",
+          "gains": [
+            "No competing stack marker or placement synonym.",
+            "Explicit governed-payload guarantee and inspectable boundaries."
+          ],
+          "losses": [
+            {
+              "loss": "Backing growth cannot be universally free or infallible.",
+              "mitigation": "Reuse first-use pooled chunks and web ranges; report backing separately from payload placement, and test exhaustion rather than promising zero allocations."
+            },
+            {
+              "loss": "Conservative proofs can reject safe code; A adds grammar C avoids.",
+              "mitigation": "Verify destination and callee summaries with precise diagnostics; choose C to avoid added site grammar, without removing strict proof limits."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "A real return-only alternative, but its extra surface lacks the I8 proof."
+            },
+            {
+              "key": "C",
+              "reason": "A strong simpler option; choose it if local shorthand fails the required gate."
+            }
+          ],
+          "tradeoff": "No honestly empty losses list was established. Recommendation is not permission to skip placement, syntax or peer measurements."
+        }
+      },
+      "reports": [
+        {
+          "title": "Odin implicit context",
+          "url": "https://odin-lang.org/docs/overview/#implicit-context-system",
+          "note": "Primary documentation checked; routing precedent only. No local Odin run."
+        },
+        {
+          "title": "Zig fixed buffer allocator",
+          "url": "https://raw.githubusercontent.com/ziglang/zig/master/lib/std/heap/FixedBufferAllocator.zig",
+          "note": "Primary source checked; supplied finite buffer and null on overflow. No local Zig run."
+        },
+        {
+          "title": "WebAssembly memory growth",
+          "url": "https://webassembly.github.io/spec/core/exec/instructions.html#memory-grow",
+          "note": "Growth may fail below maximum; module growth defines zero-filled bytes without a physical laziness promise. Node probe confirmed growth, zero initialization and configured-limit failure."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": null,
+      "draft": true,
+      "status": "open",
+      "created": "2026-11-29T17:25:26.106Z"
     }
   ],
   "questions": [
@@ -131256,6 +131256,41 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-29T17:25:26.106Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-PLACE-SYNTAX1",
+      "note": "One allocator control, with explicit scope-stack limits (draft)"
+    },
+    {
+      "at": "2026-11-29T17:25:24.728Z",
+      "by": "Orchestrator",
+      "action": "decision.delete",
+      "ref": "D-PLACE-SYNTAX1",
+      "note": "One allocator control, with explicit scope-stack limits"
+    },
+    {
+      "at": "2026-11-29T17:25:23.864Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-POOL-CAPACITY1",
+      "note": "Slots capacity: a constructor bound, with honest exhaustion and storage costs (draft)"
+    },
+    {
+      "at": "2026-11-29T17:25:22.997Z",
+      "by": "Orchestrator",
+      "action": "decision.delete",
+      "ref": "D-POOL-CAPACITY1",
+      "note": "Slots capacity: a constructor bound, with honest exhaustion and storage costs"
+    },
+    {
+      "at": "2026-11-29T17:21:45.023Z",
+      "by": "owner",
+      "action": "done.clear",
+      "ref": null,
+      "note": "2026-11-29T17:21:45.023Z"
+    },
     {
       "at": "2026-11-29T16:25:52.093Z",
       "by": "Orchestrator",
@@ -134728,713 +134763,6 @@
       "action": "decision.review",
       "ref": "D-POOL-STALE-GET1",
       "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:01:03.643Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-POOL-STALE-GET1",
-      "note": "pool[id] stops on a stale ID, and pool.get(id) is the optional form (draft)"
-    },
-    {
-      "at": "2026-11-28T04:01:02.662Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-POOL-CROSS-ID1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:01:01.656Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-POOL-CROSS-ID1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:01:00.726Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-POOL-CROSS-ID1",
-      "note": "Store provenance is checked independently of index width and removal generations (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:59.777Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-DISJOINT-EDIT1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:58.854Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-DISJOINT-EDIT1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:57.891Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-DISJOINT-EDIT1",
-      "note": "One method edits distinct entries of a list, map or pool at once (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:56.860Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-VALIDATE-NAME1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:55.909Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-VALIDATE-NAME1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:55.011Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-VALIDATE-NAME1",
-      "note": "The outside-context check builder becomes FieldErrors.collect so the trait can be Validate (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:54.140Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-STATE-TEACH1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:52.451Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-STATE-TEACH1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:51.412Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-STATE-TEACH1",
-      "note": "The retired #State marker keeps its teaching error E0175 (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:50.269Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-PYTHON-MODE1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:49.292Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-PYTHON-MODE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:48.347Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-PYTHON-MODE1",
-      "note": "Does opt-in in-process Python embedding count as Unsafe reachability? (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:47.479Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-INBODY-OPTOUT1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:46.455Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-INBODY-OPTOUT1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:45.562Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-INBODY-OPTOUT1",
-      "note": "Inside a body, #X: false stays as the line form of #!X (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:44.636Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-FREE-METHOD-DROP1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:43.674Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-FREE-METHOD-DROP1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:42.689Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-FREE-METHOD-DROP1",
-      "note": "Remove free Type.method declarations in favor of the existing owner placement rules (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:41.721Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-EUCLID-NAMES1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:40.316Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-EUCLID-NAMES1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:39.455Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-EUCLID-NAMES1",
-      "note": "Keep div_euclid and rem_euclid, or expand their names without changing arithmetic (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:38.518Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-DISPLAY-DERIVE1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:37.635Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-DISPLAY-DERIVE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:36.735Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-DISPLAY-DERIVE1",
-      "note": "Display takes Printable's structural derive contract during the cutover (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:35.791Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-DESCRIBE-KEEP1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:34.842Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-DESCRIBE-KEEP1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:33.845Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-DESCRIBE-KEEP1",
-      "note": "Describe stays as the one error trait with caller-safe and operator text (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:32.980Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-AUTODERIVE-POLICY1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:32.128Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-AUTODERIVE-POLICY1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:31.236Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-AUTODERIVE-POLICY1",
-      "note": "The package policy deny: [auto_derive] stays as the way to make derives opt-in (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:30.364Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-PAR-FOLD1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:29.457Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-PAR-FOLD1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:28.179Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-PAR-FOLD1",
-      "note": "xs.par() replaces para_*, and par().fold keeps its seed, step and merge arguments (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:27.298Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-FX-EMPTY1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:26.410Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-FX-EMPTY1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:25.522Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-FX-EMPTY1",
-      "note": "An empty list #FX() marks pure blocks, types and modules once bare #FX goes (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:24.631Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-FFI-EFFECT-NAME1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:23.781Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-FFI-EFFECT-NAME1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:22.937Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-FFI-EFFECT-NAME1",
-      "note": "Foreign-language effects are spelled FFI(\"c\"), with packages adding languages under the FFI root (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:22.051Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-EFFECT-PARAM1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:21.182Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-EFFECT-PARAM1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:20.345Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-EFFECT-PARAM1",
-      "note": "Effect constraints use call form and one decidable containment law (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:19.540Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-CELL-LOCAL1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:18.708Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-CELL-LOCAL1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:17.898Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-CELL-LOCAL1",
-      "note": "Cell remains the confined form of Shared, with one state-access API (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:17.067Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-AMBIENT-SET1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:16.262Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-AMBIENT-SET1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:15.456Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-AMBIENT-SET1",
-      "note": "Ambient names the full deny-only set, without changing authority (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:14.590Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-DEFER-TXSCOPE1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:13.764Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-DEFER-TXSCOPE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:12.936Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-DEFER-TXSCOPE1",
-      "note": "A #Defer names the enclosing transaction as scope: .Transact (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:12.102Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-DEFER-SPELL1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:11.253Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-DEFER-SPELL1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:10.412Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-DEFER-SPELL1",
-      "note": "#Defer takes a when case first and a scope: case from a fixed menu (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:09.588Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-CLOSE-MARKER1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:08.690Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-CLOSE-MARKER1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:07.765Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-CLOSE-MARKER1",
-      "note": "The #Close marker retires; binders emit impl Close on foreign handle types (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:06.329Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-FAIL-FN-ABI1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:05.140Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-FAIL-FN-ABI1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:03.853Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-FAIL-FN-ABI1",
-      "note": "Failing and non-failing functions share one calling convention, so lists of them widen freely (draft)"
-    },
-    {
-      "at": "2026-11-28T04:00:02.800Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-DOT-STATIC1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T04:00:01.859Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-DOT-STATIC1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T04:00:00.853Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-DOT-STATIC1",
-      "note": "A leading-dot call infers its type for any static method that returns the expected type (draft)"
-    },
-    {
-      "at": "2026-11-28T03:59:59.780Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-DYNDATA-ROLE1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T03:59:58.781Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-DYNDATA-ROLE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T03:59:57.844Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-DYNDATA-ROLE1",
-      "note": "Dynamic data uses existing capability traits, not a blanket DynamicData role (draft)"
-    },
-    {
-      "at": "2026-11-28T03:59:56.822Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-VIA-FATE1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T03:59:55.949Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-VIA-FATE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T03:59:55.082Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-VIA-FATE1",
-      "note": "-[via f]> leaves the language once callback pass-through is inferred (draft)"
-    },
-    {
-      "at": "2026-11-28T03:59:54.168Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-WEAK-STALE-WRITE1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T03:59:53.252Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-WEAK-STALE-WRITE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T03:59:52.345Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-WEAK-STALE-WRITE1",
-      "note": "A write through ?. on a freed weak handle is skipped silently, the same on every tier (draft)"
-    },
-    {
-      "at": "2026-11-28T03:59:51.472Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-STR-VIEW-RETIRE1",
-      "note": "reviewed by BallotReview3"
-    },
-    {
-      "at": "2026-11-28T03:59:50.598Z",
-      "by": "BallotReview3",
-      "action": "decision.review",
-      "ref": "D-STR-VIEW-RETIRE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T03:59:49.691Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-STR-VIEW-RETIRE1",
-      "note": "Strings return plain String slices; View<str> and string from clauses leave the language (draft)"
-    },
-    {
-      "at": "2026-11-28T03:50:56.108Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c03ewpy6",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T03:24:08.531Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0sitwb5",
-      "note": "#2 A golden example and a case pin the behaviour; or, if the #7"
-    },
-    {
-      "at": "2026-11-28T03:24:07.713Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0sitwb5",
-      "note": "#1 xs.map with a closure that writes a captured local lowers on"
-    },
-    {
-      "at": "2026-11-28T03:24:03.160Z",
-      "by": "Orchestrator",
-      "action": "card.add",
-      "ref": "c0sitwb5",
-      "note": "A closure that writes a captured local, passed to xs.map, is an internal compiler error (unlowered closure method MapMut)"
-    },
-    {
-      "at": "2026-11-28T03:10:04.524Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0im9zg7",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T03:07:34.865Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c00j49ue",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T02:55:19.577Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0nnf642",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T02:49:28.342Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c03ewpy6",
-      "note": "#2 A stress case runs 50 dev-profile Compiler builds (or 500 co"
-    },
-    {
-      "at": "2026-11-28T02:49:27.502Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c03ewpy6",
-      "note": "#1 Root cause named with a captured stack of both processes fro"
-    },
-    {
-      "at": "2026-11-28T02:49:22.814Z",
-      "by": "Orchestrator",
-      "action": "card.add",
-      "ref": "c03ewpy6",
-      "note": "Compiles deadlock intermittently with the comptime child: parent threads all in futex wait, child blocked reading its pipe"
-    },
-    {
-      "at": "2026-11-28T02:30:36.972Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0nnf642",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T02:14:52.149Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-LINT-TIERS1",
-      "note": "reviewed by BallotReview1"
-    },
-    {
-      "at": "2026-11-28T02:14:51.100Z",
-      "by": "BallotReview1",
-      "action": "decision.review",
-      "ref": "D-LINT-TIERS1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T02:14:50.144Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-CORE-ROOT-USE1",
-      "note": "reviewed by BallotReview1"
-    },
-    {
-      "at": "2026-11-28T02:14:49.210Z",
-      "by": "BallotReview1",
-      "action": "decision.review",
-      "ref": "D-CORE-ROOT-USE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T02:14:48.238Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-CLI-OPTVALUE-SPLIT1",
-      "note": "reviewed by BallotReview1"
-    },
-    {
-      "at": "2026-11-28T02:14:47.302Z",
-      "by": "BallotReview1",
-      "action": "decision.review",
-      "ref": "D-CLI-OPTVALUE-SPLIT1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T02:14:46.306Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-STRING-ONE1",
-      "note": "reviewed by BallotReview1"
-    },
-    {
-      "at": "2026-11-28T02:14:45.384Z",
-      "by": "BallotReview1",
-      "action": "decision.review",
-      "ref": "D-STRING-ONE1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T02:14:44.444Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-FN-TYPE-NOFAIL1",
-      "note": "reviewed by BallotReview1"
-    },
-    {
-      "at": "2026-11-28T02:14:43.601Z",
-      "by": "BallotReview1",
-      "action": "decision.review",
-      "ref": "D-FN-TYPE-NOFAIL1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T02:14:42.553Z",
-      "by": "Orchestrator",
-      "action": "decision.post",
-      "ref": "D-FAIL-INFER-MARK1",
-      "note": "reviewed by BallotReview1"
     }
   ],
   "nextNum": 368,
