@@ -74,7 +74,7 @@ sema_call_compute_window_copy: fn(value: TExpr, span: Span, expected: Type?, che
         if data.kind == .Field(tensor, field) && field.name == "data" && is_compute_tensor_family(tensor.ty) && window == .Val(flat) {
             if flat.kind == .Call(_, _, window_args) && window_args.len() == 2 {
                 window_copy: sema_call_compute_role_name("TensorWindowCopy", span, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
-                copied: sema_call_core_source("core.compute", window_copy, [TExpr]{tensor, window_args[1].value, value}, Type.Named{name: "Tensor"}, true, span, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
+                copied: sema_call_core_source("core.compute", window_copy, [TExpr]{tensor, window_args[1].value, value}, Type.Named{name: SEMA_CORE_TENSOR}, true, span, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
                 return SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected_owned(copied, expected, check.environment.*, check.program.*, ^check.diagnostics)}
             }
         }
@@ -117,13 +117,13 @@ sema_call_compute_tape_roles: fn(span: Span, check: ^SemaBodyCheck) -> SemaCompu
 }
 
 sema_call_compute_gradient_value_type: fn(output: Type) -> Type? {
-    if is_compute_tensor_family(output) { return Val(Type.Named{name: "Tensor"}) }
+    if is_compute_tensor_family(output) { return Val(Type.Named{name: SEMA_CORE_TENSOR}) }
     return if output == {
         .Tuple(fields) -> {
             loop field in fields {
                 if !is_compute_tensor_family(field.ty) { return None }
             }
-            Val(Type.Tuple{fields: [loop field in fields { TypeTupleField{name: field.name, ty: Type.Named{name: "Tensor"}} }]})
+            Val(Type.Tuple{fields: [loop field in fields { TypeTupleField{name: field.name, ty: Type.Named{name: SEMA_CORE_TENSOR}} }]})
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -148,7 +148,7 @@ sema_call_compute_literal_int: fn(expression: Expr) -> Int? {
 // The Tensor result type of `compute.vec` (member "vec") or `compute.matrix`
 // (any other member: sema_call_try_compute_alias admits only these two).
 sema_call_compute_alias_type: fn(member: String, args: [CallArg]) -> Type {
-    error: Type.Named{name: "ComputeError"}
+    error: Type.Named{name: SEMA_CORE_COMPUTE_ERROR}
     if member == "vec" {
         ^length: Int?{None}
         if args.len() > 0 { length = sema_call_compute_literal_int(args[0].expr) }
@@ -442,14 +442,14 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     }
     if !valid { return SemaComputeModelsSpecialCheck{handled: true, value: None} }
     gradient_names: ([loop index in selected { names[index] }])
-    gradient_value: gradient_value_type ?? Type.Named{name: "Tensor"}
+    gradient_value: gradient_value_type ?? Type.Named{name: SEMA_CORE_TENSOR}
     gradient_fields: [loop name in gradient_names { TypeTupleField{name: name, ty: gradient_value.copy()} }]
     // The members are in the order the expanded transforms' tuple literals
     // write them.
     gradient_type: Type.Tuple{fields: gradient_fields}
-    value_and_gradient_type: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "value", ty: Type.Named{name: "Tensor"}}, TypeTupleField{name: "gradients", ty: gradient_type}}}
-    jvp_type: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "value", ty: Type.Named{name: "Tensor"}}, TypeTupleField{name: "tangent", ty: Type.Named{name: "Tensor"}}}}
-    run_type: Type.Apply{name: "VJPRun", args: [Type]{gradient_type}}
+    value_and_gradient_type: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "value", ty: Type.Named{name: SEMA_CORE_TENSOR}}, TypeTupleField{name: "gradients", ty: gradient_type}}}
+    jvp_type: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "value", ty: Type.Named{name: SEMA_CORE_TENSOR}}, TypeTupleField{name: "tangent", ty: Type.Named{name: SEMA_CORE_TENSOR}}}}
+    run_type: Type.Apply{name: SEMA_CORE_VJP_RUN, args: [Type]{gradient_type}}
     direct_return: if {
         member == "gradient" -> gradient_type
         member == "value_and_gradient" -> value_and_gradient_type
@@ -647,7 +647,7 @@ sema_call_compute_tape_pull: fn(alias: String, helpers: SemaComputeTape, functio
     body.push(Stmt.Expr{expr: sema_call_compute_tape_member(alias, helpers.exit, [Expr]{}, span)})
     body.push(Stmt.Expr{expr: Expr.TupleLit{fields: gradients, span: span, ty: None, id: AST_NODE_GENERATED}})
     takes: ([loop index in every { NamedSpan{name: "__ad_k{index}", span: span} }])
-    seed: LambdaParam{name: "__ad_seed", name_span: span, ty: Val(Type.Named{name: "Tensor"}), ty_span: None, convention: AccessConvention.Read}
+    seed: LambdaParam{name: "__ad_seed", name_span: span, ty: Val(Type.Named{name: SEMA_CORE_TENSOR}), ty_span: None, convention: AccessConvention.Read}
     Expr.Lambda{lambda: Lambda{take_names: takes, params: [LambdaParam]{seed}, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}, id: AST_NODE_GENERATED}
 }
 

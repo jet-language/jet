@@ -35,7 +35,7 @@ RATCHET: "Tools/Agent/core-coverage-ratchet.json"
 
 PARTS: "Compiler/Prelude/CoreSourceParts.tsv"
 
-BARE_SPELLINGS: "Compiler/JetFoundation/Source/Registry/CoreModules.jet"
+BARE_SPELLINGS: "Compiler/Prelude/Intrinsics.rows"
 
 // The compiler's Core table: a `source_module NAME path PATH …` row names the
 // module a file declares, where it differs from the file's path
@@ -1546,26 +1546,23 @@ routed: fn(root: String, functions: ^[Function], table: Table) -[FS]> CoverageEr
     Ok()
 }
 
-// The bare spellings the compiler resolves in every program, by
-// CORE_BARE_SOURCE_MODULES in BARE_SPELLINGS: each bare name and the Core
-// declaration it stands for (`Path` is core.files.Path, `Date` is
-// core.time.LocalDate). A tree without that table (a fixture) has none.
+// The bare spellings the compiler resolves in every program, by the
+// `bare_names MODULE { … }` lines of BARE_SPELLINGS: each bare name and the
+// Core declaration it stands for (`Path` is core.files.Path, `Date:LocalDate`
+// is core.time.LocalDate). A tree without that file (a fixture) has none.
 bare_spellings: fn(root: String) -[FS]> [Alias] {
     ^found: [Alias]{}
     source: files.read("{root}/{BARE_SPELLINGS}") !! return found
-    ^inside: false
     loop line in source.split("\n") {
-        if line.starts_with("CORE_BARE_SOURCE_MODULES:") {
-            inside = true
-            skip
+        if !line.starts_with("bare_names ") { skip }
+        module_name: line.removeprefix("bare_names ").partition(" ").head
+        body: line.partition("{{").tail.partition("}}").head
+        loop entry in body.split(",") {
+            pair: entry.trim().partition(":")
+            if pair.head == "" { skip }
+            declared: if pair.sep != "" { pair.tail } else { pair.head }
+            found.push(Alias{name: pair.head.copy(), target: "{module_name}.{declared}"})
         }
-        if !inside { skip }
-        if line.starts_with("}}") { break }
-        ^pieces: [String]{}
-        loop piece in line.split("\"") { pieces.push(piece.copy()) }
-        if pieces.len() < 5 || !pieces[0].contains("name:") { skip }
-        declared: if pieces.len() >= 7 && pieces[4].contains("declared:") { pieces[5] } else { pieces[1] }
-        found.push(Alias{name: pieces[1].copy(), target: "{pieces[3]}.{declared}"})
     }
     found
 }
@@ -2370,7 +2367,7 @@ find_function: fn(report: Report, name: String) -> Function {
     put(root, "Core/Draw/Draw.jet", "impl Shape.Checked {{ check: fn(text: String) -> Bool {{ text != \"\" }} }}\nLocalDay: struct {{\n    today: fn() -> Int {{ 1 }}\n}}\n")
     // A same-named type in another module is not what the bare name binds.
     put(root, "Core/Other/Other.jet", "Shape: struct {{\n    check: fn(text: String) -> Bool {{ true }}\n}}\n")
-    put(root, BARE_SPELLINGS, "CoreBareSourceModule: struct {{}}\nCORE_BARE_SOURCE_MODULES: [CoreBareSourceModule]{{\n    {{name: \"Shape\", module_name: \"core.draw\"}},\n    {{name: \"Day\", module_name: \"core.draw\", declared: \"LocalDay\"}},\n}}\n")
+    put(root, BARE_SPELLINGS, "bare_words Shape {{ shape }}\nbare_names core.draw {{ Shape, Day:LocalDay }}\n")
     put(root, PARTS, "# module\towner\tpath\talias\towns\timpls\n")
     put(root, "Examples/Basics/none.jet", "run: fn() {{}}")
     put(root, "Tests/shape.jet", "run: fn() {{\n    print(Shape.check(\"a\"))\n    print(Day.today())\n}}\n")

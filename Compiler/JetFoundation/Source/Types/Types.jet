@@ -1992,21 +1992,49 @@ type_identity_equal: fn(left: Type, right: Type) -> Bool {
 // One nominal identity per Core declaration. A Core type reaches the checker
 // spelled by its module identity (`<corelib>/core.math.Complex`, how Core's own
 // sources resolve it) or by its bare export leaf (`Complex`, how the prelude and
-// compiler-built types spell it); both name the one declaration the Core
-// module exports, so they are one identity. A user identity (`module:…`) or a
-// written module path never matches a Core spelling. Equal text answers first,
-// so the common path stays allocation-free.
+// compiler-built types spell it). The bare leaf is the canonical identity of
+// the one declaration it names (core_export_is_bare_declaration), so every
+// spelling of that declaration, a re-exporting module's included, is one
+// nominal, and the type interner keys it the same way
+// (type_core_identity_bare_head). A leaf several Core modules declare
+// (`Codec`) names none of them bare, so each module's declaration stays its
+// own identity. A user identity (`module:…`) or a written module path never
+// matches a Core spelling. Equal text answers first, so the common path stays
+// allocation-free.
 type_nominal_heads_equal: fn(left: String, right: String) -> Bool {
     if left == right { return true }
     left_core: left.starts_with(MODULE_CORE_PREFIX)
-    if left_core == right.starts_with(MODULE_CORE_PREFIX) { return false }
+    right_core: right.starts_with(MODULE_CORE_PREFIX)
+    if left_core && right_core { return core_identities_name_one_declaration(left, right) }
     if left_core { return core_identity_names_bare_export(left, right) }
-    core_identity_names_bare_export(right, left)
+    if right_core { return core_identity_names_bare_export(right, left) }
+    false
+}
+
+// Whether two different Core declaration keys share their canonical bare
+// head: the same leaf, which each key's module exports as the declaration
+// the bare leaf names (`<corelib>/core.data.DataStream` and its re-export
+// `<corelib>/core.data.stream.DataStream`).
+core_identities_name_one_declaration: fn(left: String, right: String) -> Bool {
+    left_bytes: left.bytes()
+    right_bytes: right.bytes()
+    ^at: 1
+    loop {
+        if at > left_bytes.len() || at > right_bytes.len() { return false }
+        byte: left_bytes[left_bytes.len() - at]
+        if byte != right_bytes[right_bytes.len() - at] { return false }
+        if byte == (U8{46}) { break }
+        at += 1
+    }
+    if at == 1 { return false }
+    leaf: left.slice(left.len() - at + 1, left.len())
+    core_identity_names_bare_export(left, leaf) && core_identity_names_bare_export(right, leaf)
 }
 
 // Whether Core declaration key `identity` (`<corelib>/core.math.Complex`) and
 // the bare spelling `bare` (`Complex`) name one declaration: `bare` is the
-// key's leaf and the key's Core module exports it.
+// key's leaf and the key's Core module exports the declaration the bare leaf
+// names (core_export_is_bare_declaration).
 core_identity_names_bare_export: fn(identity: String, bare: String) -> Bool {
     if bare.len() == 0 || bare.contains(".") || bare.contains(":") || bare.starts_with("<") { return false }
     prefix: MODULE_CORE_PREFIX.len()
@@ -2014,7 +2042,7 @@ core_identity_names_bare_export: fn(identity: String, bare: String) -> Bool {
     dot: identity.len() - bare.len() - 1
     if identity.bytes()[dot] != (U8{46}) { return false }
     module_name: identity.slice(prefix, dot)
-    core_module_has_type(module_name, bare) || core_module_has_member(module_name, bare)
+    core_export_is_bare_declaration(module_name, bare)
 }
 
 #Test("a Core declaration spelled by its module identity and by its bare export is one nominal") {
@@ -2026,6 +2054,20 @@ core_identity_names_bare_export: fn(identity: String, bare: String) -> Bool {
     assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.Complex"}, Type.Named{name: "module:3:app:src/geo.jet.Complex"}))
     assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.Complex"}, Type.Named{name: "<corelib>/core.time.Complex"}))
     assert(!type_identity_equal(Type.Named{name: "<corelib>/core.math.NotAnExport"}, Type.Named{name: "NotAnExport"}))
+}
+
+#Test("a re-export is its declaration's nominal and same-leaf Core declarations stay apart") {
+    data: Type.Named{name: "<corelib>/core.data.DataStream"}
+    stream: Type.Named{name: "<corelib>/core.data.stream.DataStream"}
+    assert(type_identity_equal(data, stream) && type_identity_equal(stream, Type.Named{name: "DataStream"}))
+    json: Type.Named{name: "<corelib>/core.encoding.json.Codec"}
+    csv: Type.Named{name: "<corelib>/core.encoding.csv.Codec"}
+    assert(!type_identity_equal(json, csv))
+    assert(!type_identity_equal(json, Type.Named{name: "Codec"}) && !type_identity_equal(Type.Named{name: "Codec"}, csv))
+    time_clock: Type.Named{name: "<corelib>/core.time.Clock"}
+    assert(type_identity_equal(time_clock, Type.Named{name: "Clock"}))
+    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.effects.Clock"}, Type.Named{name: "Clock"}))
+    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.effects.Clock"}, time_clock))
 }
 
 tag_is_identity_bearing: fn(marker: TagMarker) -> Bool {

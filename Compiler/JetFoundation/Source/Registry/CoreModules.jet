@@ -2,6 +2,9 @@ CoreModuleExportNames: struct {
     module_name: String,
     members: [String],
     type_exports: [String],
+    // Per type export, the module whose source declares it: the module
+    // itself, or the end of its `from(core.x)` re-export chain.
+    type_declarers: [String],
 }
 
 CoreLeafKind: enum {
@@ -75,17 +78,35 @@ core_type_modules_in: fn(keys: [String], key_rows: [Int], modules: [[String]], l
     modules[row]
 }
 
-// The bare head of the type a Core module exports as `leaf` (`Tensor`), for
-// a compiler constant built while the compiler builds (`#run
-// core_type_head("Tensor")`): a leaf no Core module exports as a type stops
+// The canonical head of the type a Core module exports as `leaf`
+// (`Tensor`), for a compiler constant built while the compiler builds (`#run
+// core_type_head("Tensor")`): the bare leaf, which names one declaration
+// (core_export_is_bare_declaration). A leaf no Core module exports as a type,
+// or one several Core declarations share with no bare owner (`Codec`), stops
 // the build, so renaming or dropping the declaration cannot leave the
-// compiler naming a type that is gone. The bare head and the Core identity
-// (`<corelib>/core.compute.Tensor`) are one nominal (type_nominal_heads_equal).
+// compiler naming a type that is gone or one it cannot tell apart; such a
+// leaf is named with its module (core_module_type_head).
 core_type_head: fn(leaf: String) -> String {
-    if core_type_modules(leaf).len() == 0 {
+    modules: core_type_modules(leaf)
+    if modules.len() == 0 {
         build_time_refused("the compiler names the Core type `{leaf}`, which no Core module exports (Compiler/Prelude/Core.rows)")
     }
+    if !modules.any(fn(module_name) { core_export_is_bare_declaration(module_name, leaf) }) {
+        build_time_refused("the compiler names the Core type `{leaf}` bare, which several Core declarations share ({modules.join(", ")}); name it with core_module_type_head")
+    }
     leaf.copy()
+}
+
+// The canonical head of the type Core module `module_name` exports as
+// `leaf`: the bare leaf when it names that declaration, otherwise its Core
+// identity (`<corelib>/core.reactive.Effect`). A module that does not export
+// the type stops the build.
+core_module_type_head: fn(module_name: String, leaf: String) -> String {
+    if !core_module_has_type(module_name, leaf) {
+        build_time_refused("the compiler names the Core type `{module_name}.{leaf}`, which that module does not export (Compiler/Prelude/Core.rows)")
+    }
+    if core_export_is_bare_declaration(module_name, leaf) { return leaf.copy() }
+    "{MODULE_CORE_PREFIX}{module_name}.{leaf}"
 }
 
 // The nominal type a Core module exports as `leaf`, checked as
@@ -96,6 +117,8 @@ core_type: fn(leaf: String) -> Type { Type.Named{name: core_type_head(leaf)} }
     assert_eq(core_type_head("Tensor"), "Tensor")
     assert(core_type("Fraction") == Type.Named{name: "Fraction"})
     assert(core_type_modules("NoSuchCoreType").len() == 0)
+    assert_eq(core_module_type_head("core.time", "Clock"), "Clock")
+    assert_eq(core_module_type_head("core.encoding.json", "Codec"), "<corelib>/core.encoding.json.Codec")
 }
 
 // The case names of a Core enum leaf, in declaration order (CORE_ENUM_CASE_ROWS).
@@ -198,179 +221,42 @@ core_source_receiver_method: fn(identity: String, method: String, nargs: Int) ->
     method.copy()
 }
 
-// The Core module exports table: an established bare spelling's declaring
-// source owner, never a general public-alias re-export mechanism. `declared`
-// is set when the prelude renames the declaration (`Date` is
-// `Date: core.time.LocalDate`); otherwise the bare spelling is the declared
-// name.
+// One Core name a program spells bare: the module owning it, never a general
+// public-alias re-export mechanism. `declared` is set when the prelude
+// renames the declaration (`Date` is `Date: core.time.LocalDate`); otherwise
+// the bare spelling is the declared name.
 CoreBareSourceModule: struct {
     name: String,
     module_name: String,
     declared: String{""},
 }
 
-CORE_BARE_SOURCE_MODULES: [CoreBareSourceModule]{
-    {name: "URL", module_name: "core.net.url"},
-    {name: "Path", module_name: "core.files"},
-    {name: "HTML", module_name: "core.text.html"},
-    {name: "Sh", module_name: "core.process"},
-    {name: "ProcessChild", module_name: "core.process"},
-    {name: "ProcessStdin", module_name: "core.process"},
-    {name: "ProcessStdoutStream", module_name: "core.process"},
-    {name: "ProcessStderrStream", module_name: "core.process"},
-    {name: "TerminalSession", module_name: "core.process"},
-    {name: "SQL", module_name: "core.db"},
-    {name: "DBValue", module_name: "core.db"},
-    {name: "TLSStream", module_name: "core.net.tls"},
-    {name: "TLSVersion", module_name: "core.net.tls"},
-    {name: "TLSClientTrust", module_name: "core.net.tls"},
-    {name: "TLSPeerIdentity", module_name: "core.net.tls"},
-    {name: "TLSCertificate", module_name: "core.net.tls"},
-    {name: "DTLSClientConfig", module_name: "core.net.dtls"},
-    {name: "DTLSServerConfig", module_name: "core.net.dtls"},
-    {name: "DTLSSession", module_name: "core.net.dtls"},
-    {name: "DTLSListener", module_name: "core.net.dtls"},
-    {name: "HTTPRequest", module_name: "core.http"},
-    {name: "HTTPResponse", module_name: "core.http"},
-    {name: "HTTPBodyChunks", module_name: "core.http"},
-    {name: "HTTPMux", module_name: "core.http.server"},
-    {name: "HTTPHandler", module_name: "core.http.server"},
-    {name: "HTTPServer", module_name: "core.http.server"},
-    {name: "HTTPShutdownReport", module_name: "core.http.server"},
-    {name: "HTTPReadiness", module_name: "core.http.server"},
-    {name: "HTTPServerTLS", module_name: "core.http.server"},
-    {name: "HTTPCorsPolicy", module_name: "core.http.server"},
-    {name: "HTTPCorsOrigins", module_name: "core.http.server"},
-    {name: "Build", module_name: "core.build"},
-    {name: "BuildPlan", module_name: "core.build"},
-    {name: "BuildTarget", module_name: "core.build"},
-    {name: "BuildToolchain", module_name: "core.build"},
-    {name: "BuildProbe", module_name: "core.build"},
-    {name: "BuildSigningIdentity", module_name: "core.build"},
-    {name: "BuildStepHandle", module_name: "core.build"},
-    {name: "BuildFile", module_name: "core.build"},
-    {name: "Perf", module_name: "core.perf"},
-    {name: "RealtimeStream", module_name: "core.rt"},
-    {name: "RNG", module_name: "core.math.random"},
-    {name: "Vec2", module_name: "core.math"},
-    {name: "Vec3", module_name: "core.math"},
-    {name: "Vec4", module_name: "core.math"},
-    {name: "Mat2", module_name: "core.math"},
-    {name: "Mat3", module_name: "core.math"},
-    {name: "Mat4", module_name: "core.math"},
-    {name: "F64x4", module_name: "core.math"},
-    {name: "F32x4", module_name: "core.math"},
-    {name: "F64x2", module_name: "core.math"},
-    {name: "F32x8", module_name: "core.math"},
-    {name: "I8x16", module_name: "core.math"},
-    {name: "U8x16", module_name: "core.math"},
-    {name: "I16x8", module_name: "core.math"},
-    {name: "U16x8", module_name: "core.math"},
-    {name: "I32x4", module_name: "core.math"},
-    {name: "U32x4", module_name: "core.math"},
-    {name: "I64x2", module_name: "core.math"},
-    {name: "U64x2", module_name: "core.math"},
-    {name: "I8x32", module_name: "core.math"},
-    {name: "U8x32", module_name: "core.math"},
-    {name: "I16x16", module_name: "core.math"},
-    {name: "U16x16", module_name: "core.math"},
-    {name: "I32x8", module_name: "core.math"},
-    {name: "U32x8", module_name: "core.math"},
-    {name: "I64x4", module_name: "core.math"},
-    {name: "U64x4", module_name: "core.math"},
-    {name: "ScreenPoint", module_name: "core.math"},
-    {name: "ScreenDelta", module_name: "core.math"},
-    {name: "WorldPoint", module_name: "core.math"},
-    {name: "WorldDelta", module_name: "core.math"},
-    {name: "ViewPoint", module_name: "core.math"},
-    {name: "ViewDelta", module_name: "core.math"},
-    {name: "CameraPoint", module_name: "core.math"},
-    {name: "CameraDelta", module_name: "core.math"},
-    {name: "DevicePoint", module_name: "core.math"},
-    {name: "DeviceDelta", module_name: "core.math"},
-    {name: "Point2", module_name: "core.math"},
-    {name: "Delta2", module_name: "core.math"},
-    {name: "TransformError", module_name: "core.math"},
-    {name: "MatrixError", module_name: "core.math"},
-    {name: "Transform", module_name: "core.math"},
-    {name: "Transform2", module_name: "core.math"},
-    {name: "Ray2", module_name: "core.math"},
-    {name: "Fraction", module_name: "core.math"},
-    {name: "Decimal", module_name: "core.math"},
-    {name: "Complex", module_name: "core.math"},
-    {name: "Complex32", module_name: "core.math"},
-    {name: "Quaternion", module_name: "core.math"},
-    {name: "F16", module_name: "core.math"},
-    {name: "U16be", module_name: "core.math"},
-    {name: "U16le", module_name: "core.math"},
-    {name: "U32be", module_name: "core.math"},
-    {name: "U32le", module_name: "core.math"},
-    {name: "U64be", module_name: "core.math"},
-    {name: "U64le", module_name: "core.math"},
-    {name: "I16be", module_name: "core.math"},
-    {name: "I16le", module_name: "core.math"},
-    {name: "I32be", module_name: "core.math"},
-    {name: "I32le", module_name: "core.math"},
-    {name: "I64be", module_name: "core.math"},
-    {name: "I64le", module_name: "core.math"},
-    {name: "F32be", module_name: "core.math"},
-    {name: "F32le", module_name: "core.math"},
-    {name: "F64be", module_name: "core.math"},
-    {name: "F64le", module_name: "core.math"},
-    {name: "eprint", module_name: "core.term"},
-    {name: "debug", module_name: "core.term"},
-    {name: "input", module_name: "core.term"},
-    {name: "read_file", module_name: "core.files"},
-    {name: "write_file", module_name: "core.files"},
-    {name: "file_exists", module_name: "core.files"},
-    {name: "Date", module_name: "core.time", declared: "LocalDate"},
-    {name: "Clock", module_name: "core.time"},
-    {name: "DurationUnit", module_name: "core.time"},
-    {name: "TestRows", module_name: "core.testing"},
-    {name: "measurement", module_name: "core.units"},
-    {name: "keep", module_name: "core.prelude"},
-    {name: "min", module_name: "core.prelude"},
-    {name: "max", module_name: "core.prelude"},
-    {name: "clamp", module_name: "core.prelude"},
-    {name: "Diagnostic", module_name: "core.prelude"},
-    {name: "Severity", module_name: "core.prelude"},
-    {name: "DiagnosticStage", module_name: "core.prelude"},
-    {name: "DiagnosticMoment", module_name: "core.prelude"},
-    {name: "DiagnosticStatus", module_name: "core.prelude"},
-    {name: "DiagnosticEdit", module_name: "core.prelude"},
-    {name: "DiagnosticNoFix", module_name: "core.prelude"},
-    {name: "DiagnosticFixSafety", module_name: "core.prelude"},
-    {name: "DiagnosticSafetyClass", module_name: "core.prelude"},
-    {name: "Marker", module_name: "core.prelude"},
-    {name: "Fact", module_name: "core.prelude"},
-    {name: "FactTarget", module_name: "core.prelude"},
-    {name: "FactDirection", module_name: "core.prelude"},
-    {name: "Gate", module_name: "core.prelude"},
-    {name: "SourceLocation", module_name: "core.prelude"},
-    {name: "DebugView", module_name: "core.prelude"},
-    {name: "DebugItem", module_name: "core.prelude"},
-    {name: "Describe", module_name: "core.prelude"},
-    {name: "IOError", module_name: "core.prelude"},
-    {name: "RangeError", module_name: "core.prelude"},
-    {name: "TextError", module_name: "core.prelude"},
-    {name: "UTF8Error", module_name: "core.prelude"},
-    {name: "Language", module_name: "core.prelude"},
-    {name: "Type", module_name: "core.prelude"},
-    {name: "Phase", module_name: "core.prelude"},
-    {name: "CompilerEvent", module_name: "core.prelude"},
-    {name: "CheckedItem", module_name: "core.prelude"},
-    {name: "SendError", module_name: "core.prelude"},
-    {name: "SendRefused", module_name: "core.prelude"},
-    {name: "ParseError", module_name: "core.prelude"},
-    {name: "DSLSlot", module_name: "core.prelude"},
-    {name: "Validate", module_name: "core.encoding.validate"},
-    {name: "HexFormat", module_name: "core.text.fmt"},
-    {name: "BinFormat", module_name: "core.text.fmt"},
-    {name: "OctFormat", module_name: "core.text.fmt"},
-    {name: "FixedFormat", module_name: "core.text.fmt"},
-    {name: "GroupedFormat", module_name: "core.text.fmt"},
-    {name: "SciFormat", module_name: "core.text.fmt"},
-    {name: "PercentFormat", module_name: "core.text.fmt"},
+// The Core names a program spells bare, read from the Intrinsics.rows
+// `bare_names MODULE { … }` lines while the compiler builds, in line order.
+CORE_BARE_SOURCE_MODULES: #run intrinsic_bare_names(embed_file("toolchain:{INTRINSICS_PATH}"))
+
+// The rows of the `bare_names MODULE { Name, Name:Declared }` lines of `text`.
+intrinsic_bare_names: fn(text: String) -> [CoreBareSourceModule] {
+    ^rows: [CoreBareSourceModule]{}
+    loop line in text.split("\n").to_list() {
+        if !line.starts_with("bare_names ") { skip }
+        module_name: line.removeprefix("bare_names ").partition(" ").head
+        loop entry in intrinsic_row_names(line, "bare_names {module_name}") {
+            pair: entry.partition(":")
+            rows.push(CoreBareSourceModule{name: pair.head.copy(), module_name: module_name.copy(), declared: pair.tail.copy()})
+        }
+    }
+    rows
+}
+
+#Test("a bare_names line gives each name its module and a rename its declaration") {
+    rows: intrinsic_bare_names("bare_words URL {{ url }}\nbare_names core.time {{ Date:LocalDate, Clock }}\nbare_names core.term {{ eprint }}\n")
+    assert_eq(rows.len(), 3)
+    assert(rows[0].name == "Date" && rows[0].module_name == "core.time" && rows[0].declared == "LocalDate")
+    assert(rows[1].name == "Clock" && rows[1].declared == "")
+    assert(rows[2].name == "eprint" && rows[2].module_name == "core.term")
+    assert_eq(core_bare_source_module("Path") ?? "", "core.files")
+    assert_eq(core_bare_source_declared("Date") ?? "", "LocalDate")
 }
 
 core_bare_source_module: fn(name: String) -> String? {
@@ -1044,6 +930,10 @@ CORE_TYPE_EXPORT_KEY_ROWS: #run ir_key_index(CORE_TYPE_EXPORT_LEAVES)
 
 CORE_TYPE_EXPORT_KEYS: #run ir_key_index_keys(CORE_TYPE_EXPORT_LEAVES, CORE_TYPE_EXPORT_KEY_ROWS)
 
+// Per CORE_TYPE_EXPORT_LEAVES leaf, the module declaring the Core type a
+// bare spelling of it names, "" when it names no one declaration.
+CORE_TYPE_BARE_OWNERS: #run core_type_bare_owners(CORE_MODULE_EXPORTS, CORE_TYPE_EXPORT_LEAVES, CORE_BARE_SOURCE_MODULES)
+
 CORE_BARE_SOURCE_KEY_ROWS: #run ir_key_index(core_bare_source_names(CORE_BARE_SOURCE_MODULES))
 
 CORE_BARE_SOURCE_KEYS: #run ir_key_index_keys(core_bare_source_names(CORE_BARE_SOURCE_MODULES), CORE_BARE_SOURCE_KEY_ROWS)
@@ -1099,9 +989,102 @@ core_module_export_rows: fn(declared: CoreDeclarations) -> [CoreModuleExportName
     ^rows: [CoreModuleExportNames]{}
     loop entry in declared.modules {
         types: [loop leaf in entry.types { leaf.name }]
-        rows.push(CoreModuleExportNames{module_name: entry.name, members: entry.members, type_exports: types})
+        declarers: [loop leaf in entry.types { core_type_declarer(declared.modules, entry.name, leaf) }]
+        rows.push(CoreModuleExportNames{module_name: entry.name, members: entry.members, type_exports: types, type_declarers: declarers})
     }
     rows
+}
+
+// The module whose source declares the type `leaf` that Core module
+// `module_name` exports: `module_name` itself, or the module its
+// `from(core.x)` re-export chain ends at.
+core_type_declarer: fn(modules: [CoreDeclarationModule], module_name: String, leaf: CoreDeclarationType) -> String {
+    ^owner: module_name.copy()
+    ^from: leaf.from_module.copy()
+    loop from != "" {
+        owner = from.copy()
+        from = core_type_from_module(modules, owner, leaf.name)
+    }
+    owner
+}
+
+// The `from(core.x)` module of Core module `module_name`'s type export
+// `name`, or "" for a defining export.
+core_type_from_module: fn(modules: [CoreDeclarationModule], module_name: String, name: String) -> String {
+    loop entry in modules {
+        if entry.name != module_name { skip }
+        loop leaf in entry.types {
+            if leaf.name == name { return leaf.from_module.copy() }
+        }
+        return ""
+    }
+    ""
+}
+
+// Per leaf of `leaves`, the module declaring the Core type a bare spelling of
+// the leaf names (core_type_bare_owner).
+core_type_bare_owners: fn(rows: [CoreModuleExportNames], leaves: [String], bare: [CoreBareSourceModule]) -> [String] {
+    key_rows: ir_key_index(leaves)
+    keys: ir_key_index_keys(leaves, key_rows)
+    ^declarers: [[String]]{}
+    loop _ in 0..<leaves.len() { declarers.push([String]{}) }
+    loop row in rows {
+        loop at in 0..<row.type_exports.len() {
+            slot: ir_key_row(keys, key_rows, row.type_exports[at]) ?? skip
+            if !declarers[slot].contains(row.type_declarers[at]) { declarers[slot].push(row.type_declarers[at].copy()) }
+        }
+    }
+    ^owners: [String]{}
+    loop (slot, leaf) in leaves { owners.push(core_type_bare_owner(declarers[slot], leaf, bare)) }
+    owners
+}
+
+// The module declaring the Core type a bare spelling of `leaf` names, given
+// the distinct modules `declarers` that declare a type `leaf` some Core
+// module exports: the one declarer, or among several the one the leaf's
+// established bare spelling (CORE_BARE_SOURCE_MODULES) owns, its module
+// itself or else its one submodule declaring it (`Clock` is core.time's,
+// `Path` core.files.path's). "" when the bare leaf names no one declaration:
+// `Codec` is six encoding modules' type, and none of them is the bare `Codec`.
+core_type_bare_owner: fn(declarers: [String], leaf: String, bare: [CoreBareSourceModule]) -> String {
+    if declarers.len() == 1 { return declarers[0].copy() }
+    loop row in bare {
+        if row.name != leaf || row.declared != "" { skip }
+        if declarers.contains(row.module_name) { return row.module_name.copy() }
+        ^owner: ""
+        loop module_name in declarers {
+            if !module_name.starts_with("{row.module_name}.") { skip }
+            if owner != "" { return "" }
+            owner = module_name.copy()
+        }
+        return owner
+    }
+    ""
+}
+
+// Whether Core module `module_name`'s export `leaf` is the one declaration a
+// bare `leaf` names, so `<corelib>/{module_name}.{leaf}` and the bare `leaf`
+// are one nominal identity: the module exports the type `leaf` declared by
+// the leaf's bare owner (CORE_TYPE_BARE_OWNERS), itself or through a
+// re-export. A leaf no Core module exports as a type is one when the module
+// exports it as a name (`core.mem`'s `Ptr`).
+core_export_is_bare_declaration: fn(module_name: String, leaf: String) -> Bool {
+    slot: ir_key_row(CORE_TYPE_EXPORT_KEYS, CORE_TYPE_EXPORT_KEY_ROWS, leaf) ?? return core_module_has_member(module_name, leaf)
+    if CORE_TYPE_BARE_OWNERS[slot] == "" { return false }
+    row: core_module_export(module_name) ?? return false
+    loop at in 0..<row.type_exports.len() {
+        if row.type_exports[at] == leaf { return row.type_declarers[at] == CORE_TYPE_BARE_OWNERS[slot] }
+    }
+    false
+}
+
+#Test("a bare Core leaf names one declaration") {
+    assert(core_export_is_bare_declaration("core.math", "Decimal"))
+    assert(core_export_is_bare_declaration("core.data.stream", "DataStream") && core_export_is_bare_declaration("core.data", "DataStream"))
+    assert(core_export_is_bare_declaration("core.time", "Clock") && !core_export_is_bare_declaration("core.effects", "Clock") && !core_export_is_bare_declaration("core.testing", "Clock"))
+    assert(!core_export_is_bare_declaration("core.encoding.json", "Codec") && !core_export_is_bare_declaration("core.encoding.csv", "Codec"))
+    assert(core_export_is_bare_declaration("core.mem", "Ptr"))
+    assert(!core_export_is_bare_declaration("core.math", "NotAnExport"))
 }
 
 // Parameter arity and borrow mask for a source-owned Core role call.

@@ -141,9 +141,11 @@ declaration carries are authored: `Compiler/Prelude/CoreUnits.rows` (module
 order, source paths and aliases, bootstrap order, root types, format rows and
 the compiler-tier types of a `source_module`) and
 `Compiler/Prelude/Intrinsics.rows` (the compiler's own carriers, the names
-the compiler provides, the Core declarations the checker types itself, and
-the Core types it keys atomic, precise-number and bare-word facts by; the
-generator fails when one of those types is no longer a declared Core type). The
+the compiler provides, the Core declarations the checker types itself, the
+Core types it keys atomic, precise-number and bare-word facts by, and the
+Core names a program spells bare, each with the module that owns it; the
+generator fails when one of those types is no longer a declared Core type, a
+bare name's module does not exist, or a bare name is given two modules). The
 same `--write` derives `Compiler/Prelude/CoreTraits.rows` from the Core impl
 blocks: the Core types that implement Display, and each precise type's
 traits, the type its `Div` yields, and whether it is exact. The checker keys
@@ -155,6 +157,17 @@ public algorithms, validation, defaults, policy, effects, authority, typed
 errors, and composition.
 Native method-table inventories track only tables the compiler still ships;
 source-owned types must not keep obsolete native inventory entries after cutover.
+
+A Core type has one nominal identity: its declaration. `<corelib>/M.Name` and
+a re-export of it (`Name:from(core.x)`) are that declaration's type, and the
+bare `Name` is too when it names exactly one Core declaration: the only one
+declaring the leaf, or among several the one its bare spelling's module
+owns (`Clock` is `core.time.Clock`). Declarations that share a leaf with no
+bare owner stay distinct types (`core.encoding.json.Codec` is not
+`core.encoding.csv.Codec`), and a bare spelling of such a leaf names none of
+them. Type equality and the type interner both answer by that rule, and a
+compiler constant naming a Core type is checked against it while the
+compiler builds.
 
 Parsed Core declarations retain their original module and owner identity, ordered
 generic binders (including authoritative empty binders), logical fields,
