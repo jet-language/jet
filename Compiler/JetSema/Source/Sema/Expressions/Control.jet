@@ -1859,19 +1859,35 @@ sema_expression_or_fallback_checked: fn(owned: ^^TExpr, value: Expr, fallback: O
         .Option(inner) -> Val(inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
-    payload: payload_ty ?? {
+    ^payload: payload_ty ?? {
         operator: if fallible_spelled { "!!" } else { "??" }
         check.diagnostics.push(sema_or_fallback_on_plain(operator, subject.ty, span))
         return None
+    }
+    // `!!` on a `T? E!` value recovers its failure only: an absent success
+    // stays absent, so the recovery is the `T?` the value holds and a later
+    // `??` handles the absence. A `T? Never!` cannot fail and keeps the
+    // two-route handling below, as the `T?` it holds.
+    ^failure_only: false
+    if fallible_spelled && sema_expression_can_fail(subject.ty) && subject.ty == .Result(ok, _) && ok == .Option(_) {
+        failure_only = true
+        payload = ok.copy()
     }
     // `!!` recovers a `T E!` failure; a plain optional takes `??`.
     if fallible_spelled && subject.ty == .Option(_) {
         sema_expression_bang_on_optional("!!", subject.ty, span, value, sema_or_fallback_route_end(fallback, span), ^check)
         return None
     }
-    // `??` handles an absent optional; a `T E!` failure takes `!!`.
+    // `??` handles an absent optional; a `T E!` failure takes `!!`. A `T? E!`
+    // can be both, and its `!!` keeps the absent case, so swapping the mark
+    // would change what the line does: its report names both operators and
+    // carries no edit.
     if option_spelled && sema_expression_can_fail(subject.ty) {
-        sema_expression_question_on_fallible("??", "the fallible {sema_type_show(subject.ty)}", span, value, ^check)
+        if subject.ty == .Result(ok, _) && ok == .Option(_) {
+            check.diagnostics.push(sema_error("E0403", span, "`??` only works on an optional value, not the fallible {sema_type_show(subject.ty)}", "`??` handles an absent value and `!!` a failure; a `T? E!` can be either, and `!!` keeps the absent case", "recover the failure with `!!` and then the absent case with `??`: `(call() !! fallback) ?? fallback`"))
+        } else {
+            sema_expression_question_on_fallible("??", "the fallible {sema_type_show(subject.ty)}", span, value, ^check)
+        }
     }
     // The fallback route runs in its own frame on the live scope table and on
     // the live ownership state, both rolled back (sema_ownership_fork),
@@ -1928,11 +1944,12 @@ sema_expression_or_fallback_checked: fn(owned: ^^TExpr, value: Expr, fallback: O
         if sema_or_fallback_dropped(fallback, span, check) == .Val(dropped) { check.diagnostics.push(dropped) }
     }
     route_value: checked_route.value ?? TOrFallback.Value{value: sema_node(^check.context, checked_route.payload, NodeKind.Unit, span)}
-    // A mixed `T? E!` carrier has two failure routes, so `??` removes them one
-    // at a time: first its Result route (where `err` is bound and a value
-    // fallback is lifted to `Val(fallback)`), then the remaining Option route.
-    // Only one route runs, so the fallback is still evaluated at most once.
-    if subject.ty == .Result(ok, _) && ok == .Option(_) {
+    // A `T? Never!` carrier, or a `T? E!` one under the refused `??`, has two
+    // routes, so the recovery removes them one at a time: first its Result
+    // route (where `err` is bound and a value fallback is lifted to
+    // `Val(fallback)`), then the remaining Option route. Only one route runs,
+    // so the fallback is still evaluated at most once.
+    if !failure_only && subject.ty == .Result(ok, _) && ok == .Option(_) {
         failure_route: if route_value == {
             .Value(fallback_value) -> TOrFallback.Value{value: sema_tree_node(ok, TExprKind.Present{value: fallback_value}, fallback_value.span)}
             .Return(_) | .Panic(_, _) | .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> route_value
@@ -1940,6 +1957,14 @@ sema_expression_or_fallback_checked: fn(owned: ^^TExpr, value: Expr, fallback: O
         after_result: sema_tree_node(ok, TExprKind.OrFallback{value: subject, fallback: failure_route, ambient_err: checked_route.ambient_err}, span)
         mixed: sema_tree_node(checked_route.payload, TExprKind.OrFallback{value: after_result, fallback: route_value, ambient_err: None}, span)
         return sema_expr_expected_owned(mixed, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    }
+    // The absent success is still there after a failure-only recovery: where
+    // a plain `T` is wanted, say so instead of a bare type mismatch.
+    if failure_only && expected == .Val(wanted) && checked_route.payload == .Option(_) {
+        if !(sema_expr_expected_assignable(wanted, checked_route.payload, check.environment.*, check.program.*) ?? return None) {
+            check.diagnostics.push(sema_error("E0405", span, "`!!` recovers only the failure of {sema_type_show(subject.ty)}: the result is still {sema_type_show(checked_route.payload)}, but {sema_type_show(wanted)} is expected here", "on a `T? E!` value, `!!` handles the failed case and keeps the absent one, so the recovery can still be `None`", "add `?? fallback` for the absent case: `(call() !! fallback) ?? fallback`"))
+            return None
+        }
     }
     result: sema_tree_node(checked_route.payload, TExprKind.OrFallback{value: subject, fallback: route_value, ambient_err: checked_route.ambient_err}, span)
     sema_expr_expected(result, expected, check.environment.*, check.program.*, ^check.diagnostics)

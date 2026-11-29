@@ -3076,7 +3076,7 @@ priv db_job_keep: fn(state: Shared<DBState>, job: String, args: String, until: I
     _: __driver_execute(^guard.value.driver, "CREATE TABLE IF NOT EXISTS __jet_jobs (key TEXT PRIMARY KEY, job TEXT NOT NULL, args TEXT NOT NULL, runs INTEGER NOT NULL DEFAULT 0, error TEXT, due INTEGER NOT NULL)", [DBValue]{}) !! return ""
     _: __driver_execute(^guard.value.driver, "CREATE INDEX IF NOT EXISTS __jet_jobs_due ON __jet_jobs (due)", [DBValue]{}) !! return ""
     _: __driver_execute(^guard.value.driver, "INSERT INTO __jet_jobs (key, job, args, due) VALUES (lower(hex(randomblob(16))), ?, ?, ?)", [DBValue]{.Text(job.copy()), .Text(args.copy()), .Int(until)}) !! return ""
-    found: __driver_query_one(^guard.value.driver, "SELECT key FROM __jet_jobs WHERE rowid = last_insert_rowid()", [DBValue]{}) !! return ""
+    found: if __driver_query_one(^guard.value.driver, "SELECT key FROM __jet_jobs WHERE rowid = last_insert_rowid()", [DBValue]{}) == { .Val(found) -> found, .None -> return "", .Err(_) -> return "" }
     row_text(found, "key") !! ""
 }
 
@@ -3292,7 +3292,7 @@ priv call_counts: fn(store: Store) -> Table<Int, CallCount> {
 }
 
 priv call_count: fn(counts: Table<Int, CallCount>) -> Int {
-    row: counts.get(1) !! panic("row 1 reads")
+    row: if counts.get(1) == { .Val(row) -> row, .None -> panic("row 1 reads"), .Err(_) -> panic("row 1 reads") }
     row.count
 }
 
@@ -3486,7 +3486,7 @@ priv db_push_test_of: fn(devices: app.PushDevices, account: String) -> String {
 // How many replies the store keeps, fresh or stale.
 priv db_kept_count: fn(store: Store) -> Int {
     ^guard: store.state.guard_edit()
-    found: __driver_query_one(^guard.value.driver, "SELECT count(*) AS n FROM __jet_kept_replies", [DBValue]{}) !! panic("the kept replies read")
+    found: if __driver_query_one(^guard.value.driver, "SELECT count(*) AS n FROM __jet_kept_replies", [DBValue]{}) == { .Val(found) -> found, .None -> panic("the kept replies read"), .Err(_) -> panic("the kept replies read") }
     if found.get("n") == .Val(.Int(n)) { n } else { -1 }
 }
 
@@ -3535,7 +3535,7 @@ priv db_kept_stale: fn(store: Store, key: String) {
 priv db_jobs_kept: fn(store: Store) -> String {
     ^guard: store.state.guard_edit()
     guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! panic("the outbox waits for open calls")
-    found: __driver_query_one(^guard.value.driver, "SELECT count(*) AS n, group_concat(runs || ' ' || error) AS failed FROM __jet_jobs", [DBValue]{}) !! panic("the outbox reads")
+    found: if __driver_query_one(^guard.value.driver, "SELECT count(*) AS n, group_concat(runs || ' ' || error) AS failed FROM __jet_jobs", [DBValue]{}) == { .Val(found) -> found, .None -> panic("the outbox reads"), .Err(_) -> panic("the outbox reads") }
     kept: if found.get("n") == .Val(.Int(n)) { n } else { -1 }
     failed: if found.get("failed") == .Val(.Text(text)) { text } else { "" }
     "{kept}: {failed}"

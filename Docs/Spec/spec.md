@@ -2307,7 +2307,12 @@ element in a function that returns `T?` (which returns `None` early), or a
 `.Val`/`.None` pattern, and reading a field of it directly is
 E0310. When a call yields an optional value and can also fail (`T? E!`),
 `call()!?.member` passes the failure up and then chains the optional, and
-calling a returned function value wraps `(callee()!)(args)`.
+calling a returned function value wraps `(callee()!)(args)`. `call() !! fallback`
+on a `T? E!` recovers the failure only: the result is the `T?` itself, so an
+absent success stays `None` for a later `??`, `?.` or pattern (`(find(id) !! None)
+?? guest`). Where a plain `T` is expected, such a recovery is E0405, which names
+the `??` the absent case still needs. A `T? Never!` cannot fail, so its `!!`
+works on the `T?` it holds, as `??` does.
 
 The two rails never share a mark. `!` and `!!` belong to a fallible `T E!`
 value; `?`, `??` and `?.` belong to an optional `T?` value. `?` or `??` on a

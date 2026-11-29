@@ -266,7 +266,7 @@ drain: fn(l: Lander, stop: Shared<Interrupt>) Err! {
         return
     }
     loop job in batch {
-        paths: apply_job(l, stop.copy(), job.copy()) !! skip
+        paths: if apply_job(l, stop.copy(), job.copy()) == { .Val(paths) -> paths, .None -> skip, .Err(_) -> skip }
         alone: run_pre(l, stop.copy(), paths)!
         if alone.code == 0 {
             commit_job(l, stop.copy(), job)!
@@ -330,9 +330,16 @@ run: fn() {
 
     loop !files.exists("{job}/result") {
         // The lock is held until this round ends.
-        _held: files.try_lock(lock) !! {
-            time.sleep(5s)
-            skip
+        _held: if files.try_lock(lock) == {
+            .Val(held) -> held
+            .None -> {
+                time.sleep(5s)
+                skip
+            }
+            .Err(_) -> {
+                time.sleep(5s)
+                skip
+            }
         }
         drain_trapped(l)!
     }
