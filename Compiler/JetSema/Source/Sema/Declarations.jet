@@ -24,7 +24,6 @@ use jet_foundation.[
     failure_contract_from_return_type,
     failure_contract_source,
     owned_trait,
-    type_failure_inferred_mark,
     type_is_failure_inferred_mark,
     type_with_effective_parameter_fn_return,
     ViewProvenanceMap,
@@ -84,21 +83,34 @@ sema_return_writes_no_contract: fn(return_type: Type?) -> Bool {
     failure_contract_from_return_type(return_type) == .ProvenUnreachable(_)
 }
 
-// A top-level `run: fn` keeps `Err!` when it writes no return, the same
-// contract as `run: fn() Err!`: its body's errors are inferred, whether its
-// module is the program entry or a package a test imports. Every other
-// function that writes none permits no errors. A `run` that returns a value
-// misses the entry contract (E1321) as written.
+// A top-level `run: fn` that writes no return has `Err!`, the same contract
+// as `run: fn() Err!`, whether its module is the program entry or a package a
+// test imports. On `run` that contract is `Err` itself, not an inferred set:
+// each failure converts into `Err` at the `!` that passes it into `run`
+// (its declared `impl Err.From(…)` or the Prelude's), so the unhandled report
+// names the conversion. Every other function that writes none permits no
+// errors. A `run` that returns a value misses the entry contract (E1321) as
+// written.
 sema_entry_run_default_contract: fn(inputs: ^[SemaRegistrationModuleInput]) {
     loop index in 0..<inputs.len() {
         loop item_index in 0..<inputs[index].program.items.len() {
-            if inputs[index].program.items[item_index] == .Func(function) && function.name == "run" && function.external_type == None && function.return_type == None {
+            if inputs[index].program.items[item_index] == .Func(function) && function.name == "run" && function.external_type == None {
+                success: sema_entry_run_success(function.return_type) ?? skip
                 ^entry: function.copy()
-                entry.return_type = Val(Type.Result{ok: Type.Named{name: "Unit"}, err: type_failure_inferred_mark()})
+                entry.return_type = Val(Type.Result{ok: success, err: Type.Named{name: "Err"}})
                 inputs[index].program.items[item_index] = Item.Func{value: entry.move()}
             }
         }
     }
+}
+
+// The success of a top-level `run` whose contract is `Err!`: `Unit` when it
+// writes no return, its written success when it writes `Err!`; `None` when
+// it names its errors.
+sema_entry_run_success: fn(return_type: Type?) -> Type? {
+    written: return_type ?? return Val(Type.Named{name: "Unit"})
+    if written == .Result(ok, err) && type_is_failure_inferred_mark(err) { return Val(ok.copy()) }
+    None
 }
 
 // `export_signature`: failure inference's infallible rail is not a second

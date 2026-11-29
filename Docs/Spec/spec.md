@@ -2196,9 +2196,10 @@ the default: a top-level `run` keeps it, since the entry's `run` that writes
 none has `Err!`, and so does a lambda, whose errors are inferred when
 it writes none. A failure passing up out of a function that writes no
 contract is E2429, reported once per function at its first failure; its edit
-writes `Err!`. On a function with a Jet body, `Err!` asks for the failures the
-body lets escape to be inferred: the function fails with the typed set its
-body propagates, and an exhaustive match on the failure sees the precise set.
+writes `Err!`. On a function with a Jet body other than a top-level `run`,
+`Err!` asks for the failures the body lets escape to be inferred: the
+function fails with the typed set its body propagates, and an exhaustive
+match on the failure sees the precise set.
 The set passes as `Err` wherever `Err` is expected: a `!` into an `Err`
 contract, and a failure value (a handler's `err`, an `.Err(e)` binding) given
 as an `Err` argument, bound or returned as `Err`, compared with an `Err`, or
@@ -2216,7 +2217,11 @@ refuses them with an edit that writes `Err!`.
 Only the program entry and test bodies may fail without writing a contract:
 the entry module's `run: fn()` that writes none has `Err!`, the contract
 `run: fn() Err!` writes, so it may propagate a standard-library failure without
-a return annotation, and a `#Test` body has the `Result<(), Err>` carrier. A
+a return annotation, and a `#Test` body has the `Result<(), Err>` carrier. On
+a top-level `run` that `Err!` is `Err` itself, not an inferred set: each
+failure converts into `Err` at the `!` that passes it into `run`, so an
+unhandled failure's report names its conversion (`conversion: FindError ->
+Err`). A
 library function named `run` and the helpers of a test file follow the
 ordinary rule. Pin an entry to an application error
 with `run: fn() StoreError! { ... }` when that distinction is part of the
