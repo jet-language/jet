@@ -14,7 +14,7 @@ use {
 }
 
 // sqlite3VdbeSerialTypeLen: the byte length of a value of serial type `t`.
-serial_len: fn(t: Int) -> Int Never! {
+serial_len: fn(t: Int) -> Int {
     if t >= 12 { return (t - 12) >> 1 }
     if t <= 4 {
         if t == 0 { return 0 }
@@ -27,7 +27,7 @@ serial_len: fn(t: Int) -> Int Never! {
 
 // A big-endian two's-complement integer of `n` bytes (1..8): ONE_BYTE_INT
 // to FOUR_BYTE_INT and the 6- and 8-byte forms.
-get_signed: fn(buf: [U8], at: Int, n: Int) -> Int Never! {
+get_signed: fn(buf: [U8], at: Int, n: Int) -> Int {
     ^value: Int{buf[at]}
     if value >= 128 { value -= 256 }
     loop i in 1..<n { value = (value << 8) | Int{buf[at + i]} }
@@ -37,7 +37,7 @@ get_signed: fn(buf: [U8], at: Int, n: Int) -> Int Never! {
 // sqlite3VdbeSerialGet: the value of serial type `t` stored at `at`, its
 // text in encoding enc. A stored NaN reads as NULL; type 10 is the
 // internal no-change NULL and 11 is reserved and reads as NULL.
-serial_get: fn(buf: [U8], at: Int, t: Int, enc: Int) -> Mem Never! {
+serial_get: fn(buf: [U8], at: Int, t: Int, enc: Int) -> Mem {
     if t >= 12 {
         n: (t - 12) >> 1
         bytes: buf[at..<at + n].copy()
@@ -94,7 +94,7 @@ decode_record: fn(rec: [U8], enc: Int) -> [Mem] SQLError! {
 // format file_format; integers 0 and 1 take types 8 and 9 from format 4 on.
 // An IntReal needing 8 bytes is stored as the REAL it stands for, and m
 // becomes that REAL, as in C.
-serial_type: fn(m: ^Mem, file_format: Int) -> Int Never! {
+serial_type: fn(m: ^Mem, file_format: Int) -> Int {
     f: m.flags
     if f & MEM_NULL != 0 {
         if f & MEM_ZERO != 0 { return 10 }
@@ -125,14 +125,14 @@ serial_type: fn(m: ^Mem, file_format: Int) -> Int Never! {
 }
 
 // Append the `n`-byte big-endian two's-complement form of `value`.
-put_signed: fn(out: ^[U8], value: Int, n: Int) Never! {
+put_signed: fn(out: ^[U8], value: Int, n: Int) {
     v: if value < 0 { value + 18446744073709551616 } else { value }
     loop i in 0..<n { out.push(U8{(v >> (8 * (n - 1 - i))) & 255}) }
 }
 
 // sqlite3VdbeSerialPut: append the body bytes of m as serial type `t`; a
 // MEM_Zero blob or text is expanded with its zero bytes.
-serial_put: fn(out: ^[U8], m: Mem, t: Int) Never! {
+serial_put: fn(out: ^[U8], m: Mem, t: Int) {
     if t >= 1 && t <= 6 { put_signed(^out, m.i, serial_len(t)) } else if t == 7 {
         put_signed(^out, math.to_bits(m.r), 8)
     } else if t >= 12 {
@@ -145,7 +145,7 @@ serial_put: fn(out: ^[U8], m: Mem, t: Int) Never! {
 
 // The record OP_MakeRecord builds from `values` (fileformat2.html 2.1):
 // the header size varint, the serial types, then the bodies.
-make_record: fn(values: ^[Mem], file_format: Int) -> [U8] Never! {
+make_record: fn(values: ^[Mem], file_format: Int) -> [U8] {
     ^types: [Int]{}
     ^header_body: 0
     loop k in 0..<values.len() {
@@ -180,13 +180,13 @@ COLL_RTRIM: 2
 // The encoding a built-in collation compares in: openDatabase registers
 // BINARY for UTF-8, UTF-16LE and UTF-16BE, and NOCASE and RTRIM for UTF-8
 // only, so under another database encoding their texts convert to UTF-8.
-coll_enc: fn(coll: Int, enc: Int) -> Int Never! {
+coll_enc: fn(coll: Int, enc: Int) -> Int {
     if coll == COLL_BINARY { return enc }
     base.UTF8
 }
 
 // A collating function over two texts; negative, zero or positive.
-compare_text: fn(a: [U8], b: [U8], coll: Int) -> Int Never! {
+compare_text: fn(a: [U8], b: [U8], coll: Int) -> Int {
     ^na: a.len()
     ^nb: b.len()
     if coll == COLL_RTRIM {
@@ -208,14 +208,14 @@ compare_text: fn(a: [U8], b: [U8], coll: Int) -> Int Never! {
 
 // vdbeCompareMemString: two texts under collation coll, translated to the
 // collation's encoding first when the values are in another.
-compare_mem_string: fn(a: Mem, b: Mem, coll: Int) -> Int Never! {
+compare_mem_string: fn(a: Mem, b: Mem, coll: Int) -> Int {
     ce: coll_enc(coll, a.enc)
     if a.enc == ce { return compare_text(a.z, b.z, coll) }
     compare_text(util.translate(a.z, a.enc, ce), util.translate(b.z, b.enc, ce), coll)
 }
 
 // Whether every byte of z is 0x00 (isAllZero).
-all_zero: fn(z: [U8]) -> Bool Never! {
+all_zero: fn(z: [U8]) -> Bool {
     loop b in z {
         if b != (U8{0}) { return false }
     }
@@ -224,7 +224,7 @@ all_zero: fn(z: [U8]) -> Bool Never! {
 
 // sqlite3BlobCompare: memcmp, then the shorter first; a MEM_Zero blob
 // counts its zero bytes.
-blob_compare: fn(a: Mem, b: Mem) -> Int Never! {
+blob_compare: fn(a: Mem, b: Mem) -> Int {
     za: a.flags & MEM_ZERO != 0
     zb: b.flags & MEM_ZERO != 0
     if za && zb { return a.i - b.i }
@@ -249,7 +249,7 @@ blob_compare: fn(a: Mem, b: Mem) -> Int Never! {
 // converts the integer to long double, which holds every i64 exactly, and
 // compares; that is the exact comparison of the two numbers, done here in
 // Int. A NaN is NULL, below every integer.
-int_float_compare: fn(i: Int, r: Float) -> Int Never! {
+int_float_compare: fn(i: Int, r: Float) -> Int {
     if math.is_nan(r) { return 1 }
     if r == math.INFINITY { return -1 }
     if r == -math.INFINITY { return 1 }
@@ -269,7 +269,7 @@ int_float_compare: fn(i: Int, r: Float) -> Int Never! {
 
 // sqlite3MemCompare: NULLs first, then numbers numerically, then texts
 // under collation coll, then blobs by memcmp.
-mem_compare: fn(a: Mem, b: Mem, coll: Int) -> Int Never! {
+mem_compare: fn(a: Mem, b: Mem, coll: Int) -> Int {
     f1: a.flags
     f2: b.flags
     combined: f1 | f2
@@ -301,7 +301,7 @@ mem_compare: fn(a: Mem, b: Mem, coll: Int) -> Int Never! {
     blob_compare(a, b)
 }
 
-compare_ints: fn(x: Int, y: Int) -> Int Never! {
+compare_ints: fn(x: Int, y: Int) -> Int {
     if x < y { return -1 }
     if x > y { return 1 }
     0
@@ -341,7 +341,7 @@ UnpackedRecord: struct {
 }
 
 // sqlite3VdbeAllocUnpackedRecord: room for n_key_field + 1 values.
-unpacked_record_alloc: fn(info: KeyInfo) -> UnpackedRecord Never! {
+unpacked_record_alloc: fn(info: KeyInfo) -> UnpackedRecord {
     ^mem: [Mem]{}
     loop _ in 0..<info.n_key_field + 1 { mem.push(base.mem_null()) }
     UnpackedRecord{key_info: info, mem: mem, u_i: 0, u_z: [U8]{}, n_field: info.n_key_field + 1, default_rc: 0, err_code: 0, r1: 0, r2: 0, eq_seen: false}
@@ -349,13 +349,13 @@ unpacked_record_alloc: fn(info: KeyInfo) -> UnpackedRecord Never! {
 
 // buf[at], 0 past the end: C reads records in place, where the bytes
 // past a corrupt record's end are the page's or the buffer's padding.
-key_byte: fn(buf: [U8], at: Int) -> Int Never! {
+key_byte: fn(buf: [U8], at: Int) -> Int {
     if at < 0 || at >= buf.len() { return 0 }
     Int{buf[at]}
 }
 
 // getVarint32 at buf[at], reading zero bytes past the end.
-key_varint: fn(buf: [U8], at: Int) -> util.Varint Never! {
+key_varint: fn(buf: [U8], at: Int) -> util.Varint {
     if at + 9 <= buf.len() { return get_varint32(buf, at) }
     ^tail: [U8]{}
     loop i in 0..<9 { tail.push(U8{key_byte(buf, at + i)}) }
@@ -363,7 +363,7 @@ key_varint: fn(buf: [U8], at: Int) -> util.Varint Never! {
 }
 
 // The `n`-byte big-endian signed integer at buf[at].
-key_signed: fn(buf: [U8], at: Int, n: Int) -> Int Never! {
+key_signed: fn(buf: [U8], at: Int, n: Int) -> Int {
     ^value: key_byte(buf, at)
     if value >= 128 { value -= 256 }
     loop i in 1..<n { value = (value << 8) | key_byte(buf, at + i) }
@@ -371,7 +371,7 @@ key_signed: fn(buf: [U8], at: Int, n: Int) -> Int Never! {
 }
 
 // buf[at..<at + n], zero-padded past the end.
-key_slice: fn(buf: [U8], at: Int, n: Int) -> [U8] Never! {
+key_slice: fn(buf: [U8], at: Int, n: Int) -> [U8] {
     ^out: [U8]{}
     loop i in 0..<n { out.push(U8{key_byte(buf, at + i)}) }
     out
@@ -379,7 +379,7 @@ key_slice: fn(buf: [U8], at: Int, n: Int) -> [U8] Never! {
 
 // sqlite3VdbeRecordUnpack: the fields of the n_key-byte record `key` into
 // p.mem, at most p.n_field of them; n_field becomes the count read.
-record_unpack: fn(info: KeyInfo, n_key: Int, key: [U8], p: ^UnpackedRecord) Never! {
+record_unpack: fn(info: KeyInfo, n_key: Int, key: [U8], p: ^UnpackedRecord) {
     p.default_rc = 0
     hdr: key_varint(key, 0)
     sz_hdr: hdr.value
@@ -403,7 +403,7 @@ record_unpack: fn(info: KeyInfo, n_key: Int, key: [U8], p: ^UnpackedRecord) Neve
 
 // vdbeRecordDecodeInt: the integer of serial type t (1..6, 8 or 9) at
 // buf[at].
-decode_int: fn(t: Int, buf: [U8], at: Int) -> Int Never! {
+decode_int: fn(t: Int, buf: [U8], at: Int) -> Int {
     if t <= 1 { return key_signed(buf, at, 1) }
     if t <= 4 { return key_signed(buf, at, t) }
     if t == 5 { return key_signed(buf, at, 6) }
@@ -412,10 +412,10 @@ decode_int: fn(t: Int, buf: [U8], at: Int) -> Int Never! {
 }
 
 // The REAL of serial type 7 at buf[at].
-decode_real: fn(buf: [U8], at: Int) -> Float Never! { math.from_bits(key_signed(buf, at, 8)) }
+decode_real: fn(buf: [U8], at: Int) -> Float { math.from_bits(key_signed(buf, at, 8)) }
 
 // memcmp of buf[at..<at + n] with z[..<n].
-key_memcmp: fn(buf: [U8], at: Int, z: [U8], n: Int) -> Int Never! {
+key_memcmp: fn(buf: [U8], at: Int, z: [U8], n: Int) -> Int {
     loop i in 0..<n {
         x: key_byte(buf, at + i)
         y: Int{z[i]}
@@ -425,11 +425,11 @@ key_memcmp: fn(buf: [U8], at: Int, z: [U8], n: Int) -> Int Never! {
 }
 
 // The sort flags and collation of key column i.
-sort_flags_of: fn(info: KeyInfo, i: Int) -> Int Never! {
+sort_flags_of: fn(info: KeyInfo, i: Int) -> Int {
     if i < info.sort_flags.len() { info.sort_flags[i] } else { 0 }
 }
 
-coll_of: fn(info: KeyInfo, i: Int) -> Int Never! {
+coll_of: fn(info: KeyInfo, i: Int) -> Int {
     if i < info.colls.len() { info.colls[i] } else { COLL_NONE }
 }
 
@@ -437,7 +437,7 @@ coll_of: fn(info: KeyInfo, i: Int) -> Int Never! {
 // buf[at] with p, negative when the record sorts first; with skip the
 // first fields are known equal. A corrupt record sets p.err_code and
 // compares 0.
-record_compare_with_skip: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord, skip: Bool) -> Int Never! {
+record_compare_with_skip: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord, skip: Bool) -> Int {
     ^d1: 0
     ^i: 0
     ^sz_hdr1: 0
@@ -547,13 +547,13 @@ record_compare_with_skip: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord
 }
 
 // sqlite3VdbeRecordCompare.
-record_compare: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int Never! {
+record_compare: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int {
     record_compare_with_skip(n_key1, buf, at, ^p, false)
 }
 
 // vdbeRecordCompareInt: the first field of p is an integer and the
 // record's header size fits in one byte.
-record_compare_int: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int Never! {
+record_compare_int: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int {
     body: at + (key_byte(buf, at) & 63)
     serial_type: key_byte(buf, at + 1)
     if serial_type == 0 || serial_type == 7 || serial_type > 9 {
@@ -570,7 +570,7 @@ record_compare_int: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> I
 
 // vdbeRecordCompareString: the first field of p is a text compared BINARY
 // and the record's header size fits in one byte.
-record_compare_string: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int Never! {
+record_compare_string: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int {
     ^serial_type: key_byte(buf, at + 1)
     if serial_type >= 128 {
         // (signed char)aKey1[1] < 0: the serial type is a longer varint.
@@ -607,7 +607,7 @@ COMPARE_STRING: 2
 
 // sqlite3VdbeFindCompare: the comparison for p, setting r1, r2 and the
 // cached first value it uses.
-find_compare: fn(p: ^UnpackedRecord) -> Int Never! {
+find_compare: fn(p: ^UnpackedRecord) -> Int {
     if p.key_info.n_all_field <= 13 {
         flags: p.mem[0].flags
         sf: sort_flags_of(p.key_info, 0)
@@ -632,7 +632,7 @@ find_compare: fn(p: ^UnpackedRecord) -> Int Never! {
 }
 
 // Run the comparison `kind` find_compare chose.
-compare_by: fn(kind: Int, n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int Never! {
+compare_by: fn(kind: Int, n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int {
     if kind == COMPARE_INT { return record_compare_int(n_key1, buf, at, ^p) }
     if kind == COMPARE_STRING { return record_compare_string(n_key1, buf, at, ^p) }
     record_compare(n_key1, buf, at, ^p)

@@ -49,13 +49,13 @@ ExpiringSecret: struct<T> {
     deadline_ms: Int,
     observer: time.__ClockObserver,
 
-    new: fn<T>(value: ^^T, ttl: time.Duration, clock: time.Clock) -> ExpiringSecret<T> Never! {
+    new: fn<T>(value: ^^T, ttl: time.Duration, clock: time.Clock) -> ExpiringSecret<T> {
         observer: clock.__observer()
         deadline: time.__expiry_deadline(observer.now(), ttl)
         ExpiringSecret<T>{value: Shared{(T?{Val(value)})}, deadline_ms: deadline, observer: observer}
     }
 
-    expires_at_ms: fn(self) -> Int Never! { self.deadline_ms }
+    expires_at_ms: fn(self) -> Int { self.deadline_ms }
 
     with: fn<R, E>(self, callback: fn(T) -> R E!) -> R (E | Expired)! {
         if self.observer.now() > self.deadline_ms { take_expired<T>(self.value) }
@@ -70,7 +70,7 @@ ExpiringSecret: struct<T> {
 
 // A Shared provider only releases its storage handle. Source takes the live
 // credential first, so provider cleanup never needs a source Close callback.
-priv close_secret_storage: fn<T>(value: ^^Shared<T?>) Never! {
+priv close_secret_storage: fn<T>(value: ^^Shared<T?>) {
     owner: value.move()
     take_expired<T>(owner)
 }
@@ -79,7 +79,7 @@ priv close_secret_storage: fn<T>(value: ^^Shared<T?>) Never! {
 // guard parameter. Assigning `None` through the guard drops the stored
 // payload in place; a `.move()` cannot take it out of the guard (E0120, #6450).
 // The approved general mono-time Close drop glue (#4792) owns cleanup.
-priv take_expired: fn<T>(storage: Shared<T?>) Never! {
+priv take_expired: fn<T>(storage: Shared<T?>) {
     ^guard: storage.guard_edit()
     guard.value = None
 }
@@ -187,7 +187,7 @@ VaultError: enum {
     Internal(incident_id: String),
 
     impl Describe {
-        public: fn(self) -> String Never! {
+        public: fn(self) -> String {
             if self == {
                 .InvalidName -> "Invalid secret name."
                 .NotFound -> "Secret not found."
@@ -204,7 +204,7 @@ VaultError: enum {
             }
         }
 
-        detail: fn(self) -> String Never! {
+        detail: fn(self) -> String {
             if self == {
                 .Crypto(inner) -> "vault crypto error: {inner.detail()}"
                 .IO(operation, redacted_path) -> "vault io error during {operation} at {redacted_path}"
@@ -225,7 +225,7 @@ WrappedVaultKey: struct {
 
     from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! { __wrapped_from_bytes(bytes)! }
 
-    bytes: fn(self) -> [U8] Never! { __wrapped_bytes(self) }
+    bytes: fn(self) -> [U8] { __wrapped_bytes(self) }
 
     impl Display {
         display: fn(self) -> String {
@@ -254,7 +254,7 @@ priv __wrapped_from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! {
     )
 }
 
-priv __wrapped_bytes: fn(wrapped: WrappedVaultKey) -> [U8] Never! { wrapped.encoded.copy() }
+priv __wrapped_bytes: fn(wrapped: WrappedVaultKey) -> [U8] { wrapped.encoded.copy() }
 
 KeyUnlock: struct {
     kind: Int,
@@ -263,12 +263,12 @@ KeyUnlock: struct {
 
 // These retain a read borrow of the real owner's bytes, never a copied secret.
 #Unsafe("vault key import: the caller's unlock request borrows the private key's bytes for the unlock only")
-priv __key_unlock_recipient: fn(identity: X25519SecretKey) -> KeyUnlock Never! {
+priv __key_unlock_recipient: fn(identity: X25519SecretKey) -> KeyUnlock {
     KeyUnlock{kind: 1, secret: identity.bytes[0..<identity.bytes.len()]}
 }
 
 #Unsafe("vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only")
-priv __key_unlock_passphrase: fn(passphrase: Secret) -> KeyUnlock Never! {
+priv __key_unlock_passphrase: fn(passphrase: Secret) -> KeyUnlock {
     KeyUnlock{kind: 2, secret: passphrase.bytes[0..<passphrase.bytes.len()]}
 }
 
@@ -277,15 +277,15 @@ KeyWrapError: struct {
     reason: String,
 
     impl Describe {
-        public: fn(self) -> String Never! { "Key wrapping failed." }
+        public: fn(self) -> String { "Key wrapping failed." }
 
-        detail: fn(self) -> String Never! { "key wrap error: {self.reason}" }
+        detail: fn(self) -> String { "key wrap error: {self.reason}" }
     }
 }
 
 // `get` is the repository secret store, whose intentionally untyped optional
 // result is separate from typed vault key handles.
-get: fn(name: String) -[Secret]> String? Never! { crypto_rt.vault_get(name) }
+get: fn(name: String) -[Secret]> String? { crypto_rt.vault_get(name) }
 
 load: fn<T>(key: KeyRef<T>) -[Secret]> T VaultError! {
     #Unsafe("vault typed load provider boundary") { return vault.load<T>(key)! }
@@ -458,7 +458,7 @@ PlanBits: struct {
     payload: String,
 }
 
-priv same_text: fn(left: String, right: String) -> Bool Never! {
+priv same_text: fn(left: String, right: String) -> Bool {
     a: left.bytes()
     b: right.bytes()
     if a.len() != b.len() { return false }
@@ -521,7 +521,7 @@ priv WrappedMetadata: struct {
     header_len: Int,
 }
 
-priv wrap_error: fn(reason: String) -> KeyWrapError Never! { KeyWrapError{reason: reason} }
+priv wrap_error: fn(reason: String) -> KeyWrapError { KeyWrapError{reason: reason} }
 
 priv wrapped_take: fn(bytes: [U8], at: ^Int, count: Int) -> Int KeyWrapError! {
     if count < 0 || at < 0 || at > bytes.len() || count > bytes.len() - at {

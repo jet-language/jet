@@ -103,7 +103,7 @@ OwnedTraitRowsError: struct {
     message: String,
 }
 
-rows_fail: fn(message: String) -> OwnedTraitRowsError Never! {
+rows_fail: fn(message: String) -> OwnedTraitRowsError {
     OwnedTraitRowsError{message: "owned trait rows: {message}"}
 }
 
@@ -158,17 +158,17 @@ TextFile: struct {
     text: String,
 }
 
-fact: fn(source: TraitSource, name: String) -> String? Never! {
+fact: fn(source: TraitSource, name: String) -> String? {
     loop row in source.facts {
         if row.name == name { return Val(row.value.copy()) }
     }
     None
 }
 
-flag: fn(source: TraitSource, name: String) -> Bool Never! { fact(source, name) != None }
+flag: fn(source: TraitSource, name: String) -> Bool { fact(source, name) != None }
 
 // The space-separated words of a text fact, empty when the trait omits it.
-words: fn(source: TraitSource, name: String) -> [String] Never! {
+words: fn(source: TraitSource, name: String) -> [String] {
     value: fact(source, name) ?? return [String]{}
     ^out: [String]{}
     loop word in value.split(" ").to_list() {
@@ -177,11 +177,11 @@ words: fn(source: TraitSource, name: String) -> [String] Never! {
     out
 }
 
+// A requirement with no failure contract permits no errors: its row spells
+// that `Never!`.
 parse_method: fn(text: String, context: String) -> TraitMethod OwnedTraitRowsError! {
-    if !text.ends_with("!") {
-        return Err(rows_fail("{context}: a requirement ends `Never!` or `Error!`, found `{text}`"))
-    }
-    head: text.remove_suffix("!").partition(": fn(")
+    contracted: if text.ends_with("!") { text.copy() } else { "{text} Never!" }
+    head: contracted.remove_suffix("!").partition(": fn(")
     if head.sep == "" || METHOD_NAME.match(head.head) == None {
         return Err(rows_fail("{context}: expected `name: fn(…)`, found `{text}`"))
     }
@@ -365,7 +365,7 @@ read_traits: fn(source_text: String) -> [TraitSource] OwnedTraitRowsError! {
     Ok(traits)
 }
 
-fact_named: fn(facts: [TraitFact], name: String) -> Bool Never! {
+fact_named: fn(facts: [TraitFact], name: String) -> Bool {
     loop row in facts {
         if row.name == name { return true }
     }
@@ -443,7 +443,7 @@ render_method: fn(method: TraitMethod, any_receiver: Bool, context: String) -> S
 }
 
 // `text` as the inside of a Jet string literal.
-jet_text: fn(text: String) -> String Never! {
+jet_text: fn(text: String) -> String {
     text.replace("\\", "\\\\").replace("\"", "\\\"").replace("{{", "{{{{").replace("}}", "}}}}").replace("\n", "\\n")
 }
 
@@ -460,19 +460,19 @@ check_defaults: fn(source: TraitSource, context: String) OwnedTraitRowsError! {
     }
 }
 
-quoted: fn(names: [String]) -> String Never! {
+quoted: fn(names: [String]) -> String {
     ^parts: [String]{}
     loop name in names { parts.push("\"{name}\"") }
     "[String]{{{parts.join(", ")}}}"
 }
 
-optional_text: fn(source: TraitSource, name: String) -> String Never! {
+optional_text: fn(source: TraitSource, name: String) -> String {
     value: fact(source, name) ?? return "None"
     "Val(\"{value}\")"
 }
 
 // The contract kinds a trait's facts and placement select; a valid trait selects at most one.
-contract_kinds: fn(source: TraitSource) -> [String] Never! {
+contract_kinds: fn(source: TraitSource) -> [String] {
     ^kinds: [String]{}
     if flag(source, "codec") { kinds.push("codec") }
     if flag(source, "conversion") { kinds.push("conversion") }
@@ -611,7 +611,7 @@ render_row: fn(source: TraitSource, traits: [TraitSource], dsl_declared: Bool) -
     Ok("    OwnedTrait{{\n{expanded.join("")}    }},")
 }
 
-declared: fn(traits: [TraitSource], name: String) -> Bool Never! {
+declared: fn(traits: [TraitSource], name: String) -> Bool {
     loop source in traits {
         if source.name == name { return true }
     }
@@ -668,7 +668,7 @@ render_rows: fn(source_text: String, dsl_declared: Bool, homes: [TraitSource]) -
 }
 
 // The traits a marker covers, written for a reader: `Encode` and `Decode`.
-spelled: fn(names: [String]) -> String Never! {
+spelled: fn(names: [String]) -> String {
     ^parts: [String]{}
     loop name in names { parts.push("`{name}`") }
     if parts.len() == 2 { return "{parts[0]} and {parts[1]}" }
@@ -676,7 +676,7 @@ spelled: fn(names: [String]) -> String Never! {
 }
 
 // What `#{marker}` means, read from the table.
-marker_text: fn(marker: String, traits: [TraitSource]) -> String Never! {
+marker_text: fn(marker: String, traits: [TraitSource]) -> String {
     ^derives: [String]{}
     ^bundles: [String]{}
     loop source in traits {
@@ -731,7 +731,7 @@ read_text: fn(path: String) -[FS]> String OwnedTraitRowsError! {
 
 // The `Name: trait {` block of `source_text`, from its opening line through
 // the `}` that closes it, or "" when the source declares no such trait.
-trait_block: fn(source_text: String, name: String) -> String Never! {
+trait_block: fn(source_text: String, name: String) -> String {
     opening: "{name}: trait {{"
     ^block: [String]{}
     loop line in source_text.split("\n").to_list() {
@@ -745,18 +745,9 @@ trait_block: fn(source_text: String, name: String) -> String Never! {
     ""
 }
 
-// The trait `stub` as its Core module declares it in `block`, read from
-// `path`. A `raw_return` trait's declaration writes a requirement as its
-// impls do (`encode: fn(self) -> Dyn`), with no failure carrier, which a row
-// spells `Never!`.
-home_trait: fn(stub: TraitSource, block: String, path: String) -> TraitSource OwnedTraitRowsError! {
-    raw: flag(stub, "raw_return")
-    ^lines: [String]{}
-    loop line in block.split("\n").to_list() {
-        bare: raw && METHOD_OPEN.match(line.trim()) != None && line.ends_with(",") && !line.ends_with("!,")
-        lines.push(if bare { "{line.remove_suffix(",")} Never!," } else { line.copy() })
-    }
-    declared_traits: read_traits(lines.join("\n")) !! return Err(rows_fail("{path}: {err.message.remove_prefix("owned trait rows: ")}"))
+// The trait as its Core module declares it in `block`, read from `path`.
+home_trait: fn(block: String, path: String) -> TraitSource OwnedTraitRowsError! {
+    declared_traits: read_traits(block) !! return Err(rows_fail("{path}: {err.message.remove_prefix("owned trait rows: ")}"))
     Ok(declared_traits[0])
 }
 
@@ -784,7 +775,7 @@ home_traits: fn(source_text: String) -[FS]> [TraitSource] OwnedTraitRowsError! {
         if block == "" {
             return Err(rows_fail("trait {source.name}: {path} declares no `{source.name}: trait`"))
         }
-        homes.push(home_trait(source, block, path) !! return Err(err))
+        homes.push(home_trait(block, path) !! return Err(err))
     }
     Ok(homes)
 }
@@ -895,7 +886,7 @@ owned_trait_rows_main: fn(args: [String]) -[FS]> String OwnedTraitRowsError! {
 run: fn() { print(owned_trait_rows_main(process.args()) !! process.fail(1, err.message)) }
 
 // The error text render_rows reports for `source`, or "" when it accepts it.
-rows_error: fn(source: String, homes: [TraitSource]{[TraitSource]{}}) -> String Never! {
+rows_error: fn(source: String, homes: [TraitSource]{[TraitSource]{}}) -> String {
     if render_rows(source, true, homes) == {
         .Ok(_) -> ""
         .Err(error) -> error.message
@@ -949,13 +940,17 @@ HOME_SOURCE: "// A value read back.\nDecode: trait {{\n    decode: fn(tree: Dyn)
     assert(rows_error(HOMED_TRAIT, read_traits(block.replace("    decode", "    codec: Bool{{true}},\n    decode")) !! panic(err.message)).contains("facts stay in"))
     assert_eq(trait_block(HOME_SOURCE, "Encode"), "")
     assert_eq(core_source_path("module core.encoding exports {{ Dyn }}\nsource_module core.encoding path Core/Encoding/Encoding.jet alias core_encoding\n", "core.encoding") !! panic(err.message), "Core/Encoding/Encoding.jet")
-    stub: read_traits("Encode: trait {{\n    raw_return: Bool{{true}},\n    declared_in: String{{\"core.encoding\"}},\n}}\n") !! panic(err.message)
     encode_block: "Encode: trait {{\n    encode: fn(self) -> Dyn,\n}}\n"
-    encode: home_trait(stub[0], encode_block, "Encoding.jet") !! panic(err.message)
+    encode: home_trait(encode_block, "Encoding.jet") !! panic(err.message)
     assert_eq(encode.methods[0].returns, "Dyn")
     assert_eq(encode.methods[0].error, "Never")
-    refused: read_traits(HOMED_TRAIT) !! panic(err.message)
-    assert(home_trait(refused[0], encode_block, "Encoding.jet") == .Err(_))
+}
+
+#Test("a requirement with no failure contract renders as `Never!`") {
+    bare: render_rows(MINIMAL_TRAITS.replace(" -> Output Never!", " -> Output"), true, [TraitSource]{}) !! panic(err.message)
+    written: render_rows(MINIMAL_TRAITS, true, [TraitSource]{}) !! panic(err.message)
+    // The rows match; only the source digest in the header differs.
+    assert_eq(bare.partition("// This file is generated").tail, written.partition("// This file is generated").tail)
 }
 
 #Test("a declaration that breaks the source rules is refused") {
@@ -967,7 +962,6 @@ HOME_SOURCE: "// A value read back.\nDecode: trait {{\n    decode: fn(tree: Dyn)
     assert(rows_error(traits.replace("Add: trait", "// The sum.\nAdd: trait")).contains("stands above no trait"))
     assert(rows_error(traits.replace("Driver: trait", "Add: trait")).contains("declared twice"))
     assert(rows_error(traits.replace("(self, rhs: Rhs)", "(self, other: Int)")).contains("an operator hook is"))
-    assert(rows_error(traits.replace(" -> Output Never!", " -> Output")).contains("ends `Never!`"))
     assert(rows_error(traits.replace("String{{\"Bundle\"}}", "String{{\"Add\"}}")).contains("also a trait name"))
     assert(rows_error(traits.replace("    auto_derive: Bool{{true}},\n", "    requires: String{{\"Missing\"}},\n")).contains("not another trait here"))
     assert(rows_error(traits.replace("    auto_derive: Bool{{true}},\n", "    commutative: Bool{{true}},\n    auto_derive: Bool{{true}},\n")).contains("belongs to an operator trait"))

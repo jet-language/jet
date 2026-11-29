@@ -62,7 +62,7 @@ StdinHandle: struct {
     // Whether standard input is a terminal, mirroring
     // Stdout.is_tty and Stderr.is_tty. It reads no input and never fails; the read
     // receiver lets a temporary ask (`stdin().is_tty()`).
-    is_tty: fn(self) -[IO]> Bool Never! { rt.terminal8_stdin_tty() }
+    is_tty: fn(self) -[IO]> Bool { rt.terminal8_stdin_tty() }
 
     // As the Prelude `Reader`, standard input hands out up to `limit` bytes,
     // waiting until it has them or the input ends; an empty list is the end.
@@ -127,7 +127,7 @@ Stdout: struct {
     }
 
     // A pure query: the read receiver lets a temporary ask (`stdout().is_tty()`).
-    is_tty: fn(self) -[IO]> Bool Never! { rt.stdout_terminal() }
+    is_tty: fn(self) -[IO]> Bool { rt.stdout_terminal() }
 }
 
 // Standard error as the Prelude `Writer`, as Stdout is.
@@ -144,7 +144,7 @@ Stderr: struct {
         write_line: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, true, true)! }
     }
 
-    is_tty: fn(self) -[IO]> Bool Never! { rt.stderr_terminal() }
+    is_tty: fn(self) -[IO]> Bool { rt.stderr_terminal() }
 }
 
 // The one `Key` value, for `read_key()` and for native windows' key events
@@ -206,7 +206,7 @@ PrintStyle: struct {
 
 // The style `context.print` reads where no `#Context(print: …)` block set
 // one (sema ContextKeys.jet sema_context_field_key).
-#Builtin.Role(.ContextPrint) priv __print_style: fn() -> PrintStyle Never! { PrintStyle{} }
+#Builtin.Role(.ContextPrint) priv __print_style: fn() -> PrintStyle { PrintStyle{} }
 
 /// The interaction provider trait: handles interactive prompts and progress
 /// updates (`ask`, `choose`, `confirm`, `secret`, and `progress`).
@@ -219,7 +219,7 @@ PrintStyle: struct {
 Interaction: trait {
     ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError!,
     choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError!,
-    confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool Never!,
+    confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool,
     secret: fn(self, prompt: String) -[IO, Time.Wait]> String IOError!,
     progress: fn(self, label: String) -[IO, Time.Wait]> IOError!,
 }
@@ -252,7 +252,7 @@ TerminalInteraction: struct {
             Err(terminal_invalid("no valid choice after 10 retries"))
         }
 
-        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool Never! {
+        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool {
             terminal_prompt("{prompt} [y/N] ", false) !! return false
             answer: if terminal_line() == { .Val(answer) -> answer, .None -> "", .Err(_) -> "" }
             confirm_answer(answer)
@@ -302,11 +302,11 @@ TerminalInteraction: struct {
 
 // The provider `context.interaction` reads where no `#Context(interaction: …)`
 // block set one (sema ContextKeys.jet sema_context_field_key).
-#Builtin.Role(.ContextInteraction) priv __interaction_provider: fn() -> Interaction Never! {
+#Builtin.Role(.ContextInteraction) priv __interaction_provider: fn() -> Interaction {
     TerminalInteraction{}
 }
 
-print: fn(text: String) -[IO, Time.Wait]> Never! {
+print: fn(text: String) -[IO, Time.Wait]> {
     ^out: stdout()
     out.write_line(text).drop("stdout write")
 }
@@ -314,7 +314,7 @@ print: fn(text: String) -[IO, Time.Wait]> Never! {
 // The write's failure is discarded, so eprint skips stdio_write's IOError:
 // the same IO.Write checkpoint, then the same raw write, whose cause text is
 // dropped unread.
-eprint: fn(text: String) -[IO, Time.Wait]> Never! {
+eprint: fn(text: String) -[IO, Time.Wait]> {
     if rt.stdio_fault("IO.Write") {
         return
     }
@@ -417,17 +417,17 @@ binwrite: fn(path: String, bytes: [U8]) -[FS, IO, Time.Wait]> IOError! {
     core.files.write_bytes(path, bytes)!
 }
 
-confirm: fn(prompt: String) -[IO, Time.Wait]> Bool Never! { context.interaction.confirm(prompt) }
+confirm: fn(prompt: String) -[IO, Time.Wait]> Bool { context.interaction.confirm(prompt) }
 
 choose: fn(prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
     context.interaction.choose(prompt, options)!
 }
 
-stdin: fn() -> StdinHandle Never! { StdinHandle{fd: 0} }
+stdin: fn() -> StdinHandle { StdinHandle{fd: 0} }
 
 // What the ambient `input` reads (__InputLines): the program's arguments name
 // its files; none means standard input.
-#Builtin.Role(.InputLines) priv __input_lines: fn() -[Exec.Args]> __InputLines Never! {
+#Builtin.Role(.InputLines) priv __input_lines: fn() -[Exec.Args]> __InputLines {
     __InputLines{paths: core.process.args(), at: 0, open: [FileReader]{}}
 }
 
@@ -439,7 +439,7 @@ stdin: fn() -> StdinHandle Never! { StdinHandle{fd: 0} }
 // named, the lines of `lines` (standard input) are printed changed. A file
 // that cannot be read or replaced stops the edit with its IOError; the files
 // before it stay edited.
-#Builtin.Role(.InputEdit) priv __input_edit: fn(lines: ^^Iter<String>, change: fn(String) -> String Never!) -[IO, FS.Read, FS.Write, Exec.Args, Time.Wait]> IOError! {
+#Builtin.Role(.InputEdit) priv __input_edit: fn(lines: ^^Iter<String>, change: fn(String) -> String) -[IO, FS.Read, FS.Write, Exec.Args, Time.Wait]> IOError! {
     paths: core.process.args()
     if paths.len() == 0 {
         loop line in lines { print(change(line)) }
@@ -454,7 +454,7 @@ stdin: fn() -> StdinHandle Never! { StdinHandle{fd: 0} }
 }
 
 // `text` with each line replaced by `change(line)`; the line endings stay.
-priv input_edit_text: fn(text: String, change: fn(String) -> String Never!) -> String Never! {
+priv input_edit_text: fn(text: String, change: fn(String) -> String) -> String {
     ^edited: ""
     pieces: text.split("\n").to_list()
     loop at in 0..<pieces.len() {
@@ -471,13 +471,13 @@ priv input_edit_text: fn(text: String, change: fn(String) -> String Never!) -> S
     edited
 }
 
-stdout: fn() -> Stdout Never! { Stdout{fd: 1} }
+stdout: fn() -> Stdout { Stdout{fd: 1} }
 
-stderr: fn() -> Stderr Never! { Stderr{fd: 2} }
+stderr: fn() -> Stderr { Stderr{fd: 2} }
 
-buffered: fn() -> StdinHandle Never! { stdin() }
+buffered: fn() -> StdinHandle { stdin() }
 
-terminal_width: fn() -[IO]> Int Never! {
+terminal_width: fn() -[IO]> Int {
     from_env: positive_dimension(rt.terminal8_env("COLUMNS"))
     if from_env != None { return from_env }
     size: rt.terminal8_stty()
@@ -485,7 +485,7 @@ terminal_width: fn() -[IO]> Int Never! {
     80
 }
 
-terminal_height: fn() -[IO]> Int Never! {
+terminal_height: fn() -[IO]> Int {
     from_env: positive_dimension(rt.terminal8_env("LINES"))
     if from_env != None { return from_env }
     size: rt.terminal8_stty()
@@ -493,7 +493,7 @@ terminal_height: fn() -[IO]> Int Never! {
     24
 }
 
-style: fn(style: String, text: String) -[IO]> String Never! {
+style: fn(style: String, text: String) -[IO]> String {
     if !terminal_style_enabled() { return text.copy() }
     code: legacy_style_code(style)
     if code.is_empty() { return text.copy() }
@@ -501,14 +501,14 @@ style: fn(style: String, text: String) -[IO]> String Never! {
     "{esc}[{code}m{text}{esc}[0m"
 }
 
-style_force: fn(style: String, text: String) -> String Never! {
+style_force: fn(style: String, text: String) -> String {
     codes: sgr(style)
     if codes.len() == 0 { return text.copy() }
     esc: String.from_bytes([U8]{27}) !! ""
     return "{esc}[{codes}m{text}{esc}[0m"
 }
 
-read_key: fn() -[IO, Time.Wait]> Key Never! {
+read_key: fn() -[IO, Time.Wait]> Key {
     raw: rt.terminal8_key_bytes()
     decode_key(raw.bytes, raw.platform)
 }
@@ -523,13 +523,13 @@ WinSize: struct {
 // pulls them, each reported under the description in the template's shape.
 // The compiler lowers each call to the runtime's progress Iter
 // (InlineIterProgress); it takes the items over.
-#Builtin.Role(.InlineIterProgress) priv __progress_items: fn<T>(items: ^^Iter<T>, description: String, template: String) -[IO]> Iter<T> Never! {
+#Builtin.Role(.InlineIterProgress) priv __progress_items: fn<T>(items: ^^Iter<T>, description: String, template: String) -[IO]> Iter<T> {
     __progress_items<T>(items, description, template)
 }
 
 progress: fn(label: String) -[IO, Time.Wait]> IOError! { context.interaction.progress(label)! }
 
-priv decode_key: fn(raw: [U8], platform: Int) -> Key Never! {
+priv decode_key: fn(raw: [U8], platform: Int) -> Key {
     if platform == 0 || raw.len() == 0 { return .Unknown }
     if raw.len() == 1 {
         b: Int{raw[0]}
@@ -605,11 +605,11 @@ priv decode_key: fn(raw: [U8], platform: Int) -> Key Never! {
 
 // Raw leaves expose host operations only. Prompt fault probes must both run
 // before the first byte is written, and each caller owns its error projection.
-priv terminal_other: fn(operation: IOOperation, resource: String?, cause: String) -> IOError Never! {
+priv terminal_other: fn(operation: IOOperation, resource: String?, cause: String) -> IOError {
     IOError.Other(IOContext{operation: operation, resource: resource, os_code: None, cause: Val(cause)})
 }
 
-priv terminal_invalid: fn(cause: String) -> IOError Never! {
+priv terminal_invalid: fn(cause: String) -> IOError {
     IOError.InvalidInput(IOContext{operation: .Read, resource: Val("stdin"), os_code: None, cause: Val(cause)})
 }
 
@@ -652,13 +652,13 @@ priv terminal_line: fn() -[IO, Time.Wait]> String? IOError! {
     Ok(Val(chomp(result.line)))
 }
 
-priv terminal_secret_write: fn(text: String) -[IO, Time.Wait]> String? Never! {
+priv terminal_secret_write: fn(text: String) -[IO, Time.Wait]> String? {
     if rt.terminal8_fault("IO.Write") { return Val("fault injected: IO.Write") }
     if rt.terminal8_fault("IO.Flush") { return Val("fault injected: IO.Flush") }
     rt.terminal8_write_stdout(text, true)
 }
 
-priv terminal_secret_read: fn() -[IO, Time.Wait]> {eof: Bool, line: String, cause: String?} Never! {
+priv terminal_secret_read: fn() -[IO, Time.Wait]> {eof: Bool, line: String, cause: String?} {
     _guard: core.mem.scope.guard(fn() { rt.terminal8_mode_leave() })
     if rt.terminal8_fault("IO.Read") {
         return {eof: false, line: "", cause: Val("fault injected: IO.Read")}
@@ -667,13 +667,13 @@ priv terminal_secret_read: fn() -[IO, Time.Wait]> {eof: Bool, line: String, caus
     {eof: read.eof, line: read.line, cause: read.read_error}
 }
 
-priv choose_menu: fn(prompt: String, options: [String]) -> String Never! {
+priv choose_menu: fn(prompt: String, options: [String]) -> String {
     ^menu: "{prompt}\n"
     loop i in 0..<options.len() { menu = "{menu}  {i + 1}) {options[i]}\n" }
     menu
 }
 
-priv choose_index: fn(answer: String) -> Int? Never! {
+priv choose_index: fn(answer: String) -> Int? {
     raw: answer.trim().bytes()
     ^start: 0
     if raw.len() > 0 && raw[0] == (U8{43}) { start = 1 }
@@ -689,7 +689,7 @@ priv choose_index: fn(answer: String) -> Int? Never! {
     Val(n)
 }
 
-priv positive_dimension: fn(value: String?) -> Int? Never! {
+priv positive_dimension: fn(value: String?) -> Int? {
     text: value ?? return None
     n: choose_index(text) ?? return None
     // A leading + is allowed, but not surrounding whitespace.
@@ -697,7 +697,7 @@ priv positive_dimension: fn(value: String?) -> Int? Never! {
     Val(n)
 }
 
-priv terminal_style_enabled: fn() -[IO]> Bool Never! {
+priv terminal_style_enabled: fn() -[IO]> Bool {
     mode: rt.terminal8_color_mode()
     if mode == 1 { return true }
     if mode == 2 { return false }
@@ -706,7 +706,7 @@ priv terminal_style_enabled: fn() -[IO]> Bool Never! {
     rt.terminal8_stdout_tty()
 }
 
-priv legacy_style_code: fn(style: String) -> String Never! {
+priv legacy_style_code: fn(style: String) -> String {
     if style == {
         "black" -> "30"
         "red" -> "31"
@@ -742,7 +742,7 @@ priv legacy_style_code: fn(style: String) -> String Never! {
     assert_eq(legacy_style_code("31"), "")
 }
 
-priv confirm_answer: fn(answer: String) -> Bool Never! {
+priv confirm_answer: fn(answer: String) -> Bool {
     normalized: ascii_lower(answer.trim())
     normalized == "y" || normalized == "yes"
 }
@@ -855,7 +855,7 @@ priv parse_int: fn(text: String) -> Int? {
     assert(stdin() != StdinHandle{fd: 9})
 }
 
-priv stdio_error: fn(operation: IOOperation, resource: String, cause: String) -> IOError Never! {
+priv stdio_error: fn(operation: IOOperation, resource: String, cause: String) -> IOError {
     IOError.Other(
         IOContext{
             operation: operation.copy(),
@@ -975,7 +975,7 @@ priv TestScriptProvider: struct {
             Ok(reply)
         }
 
-        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool Never! {
+        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool {
             ^guard: self.state.guard_edit()
             guard.value.events.push("confirm:{prompt}")
             guard.value.confirm_result
@@ -1000,7 +1000,7 @@ priv TestScriptProvider: struct {
     }
 }
 
-priv test_json_escape: fn(text: String) -> String Never! {
+priv test_json_escape: fn(text: String) -> String {
     text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
 }
 
@@ -1027,7 +1027,7 @@ priv TestAgentProvider: struct {
             Ok((guard.value.responses.get(prompt) ?? options[0]).copy())
         }
 
-        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool Never! {
+        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool {
             ^guard: self.state.guard_edit()
             guard.value.calls.push("{{\"tool\":\"interaction.confirm\",\"prompt\":\"{test_json_escape(prompt)}\"}}")
             (guard.value.responses.get(prompt) ?? "false") == "true"

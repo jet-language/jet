@@ -22,7 +22,7 @@ PublicationBreakingChange: struct {
 
 // A registry snapshot's rows; publication_read_api_snapshot has checked every
 // line names its kind.
-publication_api_snapshot_items: fn(snapshot: PackageCapabilitySnapshot) -> [PublicAPIItem] Never! {
+publication_api_snapshot_items: fn(snapshot: PackageCapabilitySnapshot) -> [PublicAPIItem] {
     ^items: [PublicAPIItem]{}
     loop line in snapshot.signatures {
         if pkg_api_snapshot_line_name(line) == .Val(row) {
@@ -35,7 +35,7 @@ publication_api_snapshot_items: fn(snapshot: PackageCapabilitySnapshot) -> [Publ
 // The published entry a new release's API is compared with: the highest
 // version below it, yanked or not, so a backport to 1.4.x is held to 1.4's
 // API and not to a later 2.0.
-publication_api_baseline: fn(entries: [PublicationIndexEntry], version: PublicationSemVer) -> PublicationIndexEntry? Never! {
+publication_api_baseline: fn(entries: [PublicationIndexEntry], version: PublicationSemVer) -> PublicationIndexEntry? {
     ^best: PublicationIndexEntry?{None}
     ^best_version: publication_ver(0, 0, 0)
     loop entry in entries {
@@ -52,7 +52,7 @@ publication_api_baseline: fn(entries: [PublicationIndexEntry], version: Publicat
 
 // Match the first unused full triple before the first unused kind/name pair.
 // Duplicate legacy names therefore retain signature-multiset semantics.
-publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreakingChange] Never! {
+publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreakingChange] {
     ^changes: [PublicationBreakingChange]{}
     ^matched: ([loop _ in new { false }])
     loop old_item in old {
@@ -111,7 +111,7 @@ publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [
 }
 
 // The row of kind `kind` that `member` (`Owner.member`) belongs to.
-publication_api_owner: fn(items: [PublicAPIItem], kind: String, member: String) -> PublicAPIItem? Never! {
+publication_api_owner: fn(items: [PublicAPIItem], kind: String, member: String) -> PublicAPIItem? {
     loop item in items {
         if item.kind == kind && member.starts_with("{item.name}.") && !member.removeprefix("{item.name}.").contains(".") {
             return Val(item)
@@ -125,7 +125,7 @@ publication_api_owner: fn(items: [PublicAPIItem], kind: String, member: String) 
 // required member breaks every implementation, and a new field without a
 // default breaks every literal of a struct dependents can build. Members of a
 // new owner are new API.
-publication_api_addition_breaks: fn(old: [PublicAPIItem], new: [PublicAPIItem], item: PublicAPIItem) -> Bool Never! {
+publication_api_addition_breaks: fn(old: [PublicAPIItem], new: [PublicAPIItem], item: PublicAPIItem) -> Bool {
     if item.kind == {
         "variant" -> {
             owner: publication_api_owner(old, "enum", item.name) ?? return false
@@ -150,7 +150,7 @@ PublicationAPIEffects: struct {
 }
 
 // `f: fn(x: Int) -[IO, Net]> Int = _` as `f: fn(x: Int) Int = _` and [IO, Net].
-publication_api_effects: fn(signature: String) -> PublicationAPIEffects? Never! {
+publication_api_effects: fn(signature: String) -> PublicationAPIEffects? {
     parts: signature.split(" -[").to_list()
     if parts.len() < 2 { return None }
     tail: parts[parts.len() - 1].split_once("]>") ?? return None
@@ -161,7 +161,7 @@ publication_api_effects: fn(signature: String) -> PublicationAPIEffects? Never! 
 
 // A fn whose effect row only lost effects still runs in every caller's
 // context; a widened row (or a newly maximal `*` one) does not.
-publication_api_effects_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool Never! {
+publication_api_effects_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool {
     if old.kind != "fn" { return false }
     before: publication_api_effects(old.signature) ?? return false
     after: publication_api_effects(new.signature) ?? return false
@@ -180,7 +180,7 @@ PublicationAPICap: struct {
     denied: [String],
 }
 
-publication_api_cap: fn(signature: String) -> PublicationAPICap? Never! {
+publication_api_cap: fn(signature: String) -> PublicationAPICap? {
     parts: signature.split_once(" #FX(") ?? return None
     inner: parts.after.removesuffix(")")
     ^cap: PublicationAPICap{allowed: [String]{}, denied: [String]{}}
@@ -197,7 +197,7 @@ publication_api_cap: fn(signature: String) -> PublicationAPICap? Never! {
 // every dependent's assumption about the code under it. An empty ceiling
 // bounds nothing: giving it effects narrows the cap, and emptying a ceiling
 // widens it.
-publication_api_cap_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool Never! {
+publication_api_cap_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool {
     if old.kind != "cap" || new.kind != "cap" { return false }
     before: publication_api_cap(old.signature) ?? return false
     after: publication_api_cap(new.signature) ?? return false
@@ -212,7 +212,7 @@ publication_api_cap_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool
     true
 }
 
-publication_e2601: fn(version: String, bump_kind: PublicationBumpKind, change: PublicationBreakingChange, next_major: Int) -> Diagnostic Never! {
+publication_e2601: fn(version: String, bump_kind: PublicationBumpKind, change: PublicationBreakingChange, next_major: Int) -> Diagnostic {
     bump: if bump_kind == {
         .Minor -> "minor"
         .Patch -> "patch"
@@ -231,7 +231,7 @@ publication_e2601: fn(version: String, bump_kind: PublicationBumpKind, change: P
     )
 }
 
-publication_e1218: fn(old_version: String, new_version: String, bump: PublicationBumpKind, change: PublicationBreakingChange, next_major: Int) -> Diagnostic Never! {
+publication_e1218: fn(old_version: String, new_version: String, bump: PublicationBumpKind, change: PublicationBreakingChange, next_major: Int) -> Diagnostic {
     label: if bump == {
         .Minor -> "minor"
         .Patch -> "patch"
@@ -257,11 +257,11 @@ PublicationPrePublishGate: struct {
     bump_kind: PublicationBumpKind,
     next_major: Int,
 
-    is_blocked: fn(self) -> Bool Never! {
+    is_blocked: fn(self) -> Bool {
         !self.build_ok || !self.tests_ok || (self.breaking.len() != 0 && self.bump_kind != .Major)
     }
 
-    semver_errors: fn(self) -> [Diagnostic] Never! {
+    semver_errors: fn(self) -> [Diagnostic] {
         if self.bump_kind == .Major { return [Diagnostic]{} }
         [loop change in self.breaking { publication_e2601(self.version, self.bump_kind, change, self.next_major) }]
     }

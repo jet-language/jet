@@ -112,7 +112,7 @@ fn ffi_panic() -> ! {
 
 `` }
 
-pkg_ffi_emit_cargo_toml: fn(crate_name: String, deps: [String:String]) -> String Never! {
+pkg_ffi_emit_cargo_toml: fn(crate_name: String, deps: [String:String]) -> String {
     ^s: "[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[lib]\ncrate-type = [\"rlib\", \"cdylib\"]\n\n"
     if deps.len() == 0 { return s }
     s = "{s}[dependencies]\n"
@@ -121,7 +121,7 @@ pkg_ffi_emit_cargo_toml: fn(crate_name: String, deps: [String:String]) -> String
     s
 }
 
-pkg_ffi_emit_wrapper_lib_with_handles: fn(entries: [ExternEntry], handle_names: [String], record_defs: CRecordDefinitions) -> String Never! {
+pkg_ffi_emit_wrapper_lib_with_handles: fn(entries: [ExternEntry], handle_names: [String], record_defs: CRecordDefinitions) -> String {
     ^out: FFI_WRAPPER_PRELUDE
     out = "{out}#[repr(C)]\npub struct JetFfiSlot {{\npub value: u64,\npub ptr: *mut u8,\npub len: usize,\n}}\n\n"
     out = "{out}{record_defs.source}"
@@ -154,7 +154,7 @@ pkg_ffi_emit_wrapper_lib_with_handles: fn(entries: [ExternEntry], handle_names: 
 
 // The wrapper for one entry: inline glue, a C-ABI wrapper for value-shaped
 // C rows, or a Rust-ABI wrapper for `extern rust` rows.
-pkg_ffi_entry_wrapper: fn(entry: ExternEntry, names: [String], record_defs: CRecordDefinitions) -> String Never! {
+pkg_ffi_entry_wrapper: fn(entry: ExternEntry, names: [String], record_defs: CRecordDefinitions) -> String {
     if entry.inline == .Val(inline) { return pkg_ffi_emit_inline_wrapper_fn(entry, inline) }
     if entry.c_abi && !entry.has_list() && !entry.has_write() {
         return pkg_ffi_emit_c_wrapper_fn(entry, names, record_defs)
@@ -164,7 +164,7 @@ pkg_ffi_entry_wrapper: fn(entry: ExternEntry, names: [String], record_defs: CRec
 }
 
 // `FfiCallbackEvent<T>`'s payload type.
-pkg_ffi_callback_payload: fn(ty: Type) -> Type? Never! {
+pkg_ffi_callback_payload: fn(ty: Type) -> Type? {
     if ty == {
         .Apply(name, args) -> if name == "FfiCallbackEvent" && args.len() == 1 { Val(args[0]) } else { None }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
@@ -172,7 +172,7 @@ pkg_ffi_callback_payload: fn(ty: Type) -> Type? Never! {
 }
 
 // A generated `__jet_native_*` managed callback start row's payload type.
-pkg_ffi_managed_native_start: fn(entry: ExternEntry) -> Type? Never! {
+pkg_ffi_managed_native_start: fn(entry: ExternEntry) -> Type? {
     if !entry.generated || !entry.jet_name.starts_with("__jet_native_") || entry.params.len() != 1 {
         return None
     }
@@ -185,7 +185,7 @@ pkg_ffi_managed_native_start: fn(entry: ExternEntry) -> Type? Never! {
 // The C-ABI wrapper type of a C module parameter or result: checked C
 // records use their generated `#[repr(C)]` declaration, unclassified
 // nominal values keep the opaque-handle pointer ABI.
-pkg_ffi_c_bridge_type: fn(ty: Type, user_types: [String], record_defs: CRecordDefinitions) -> String Never! {
+pkg_ffi_c_bridge_type: fn(ty: Type, user_types: [String], record_defs: CRecordDefinitions) -> String {
     if ty == {
         .Named(_) | .Never -> record_defs.rust_type(ty) ?? "*mut std::os::raw::c_void"
         .Fn(params, ret, _, _, _, _) -> {
@@ -201,7 +201,7 @@ pkg_ffi_c_bridge_type: fn(ty: Type, user_types: [String], record_defs: CRecordDe
     }
 }
 
-pkg_ffi_c_raw_type: fn(ty: Type, user_types: [String], record_defs: CRecordDefinitions) -> String Never! {
+pkg_ffi_c_raw_type: fn(ty: Type, user_types: [String], record_defs: CRecordDefinitions) -> String {
     if ty == {
         .String -> "*const std::os::raw::c_char"
         .Char -> "u32"
@@ -209,7 +209,7 @@ pkg_ffi_c_raw_type: fn(ty: Type, user_types: [String], record_defs: CRecordDefin
     }
 }
 
-pkg_ffi_emit_c_wrapper_fn: fn(entry: ExternEntry, user_types: [String], record_defs: CRecordDefinitions) -> String Never! {
+pkg_ffi_emit_c_wrapper_fn: fn(entry: ExternEntry, user_types: [String], record_defs: CRecordDefinitions) -> String {
     if pkg_ffi_managed_native_start(entry) == .Val(payload) {
         if payload != Type.Int { return "" }
         native_ident: "{entry.wrapper_name}_native"
@@ -253,7 +253,7 @@ pkg_ffi_emit_c_wrapper_fn: fn(entry: ExternEntry, user_types: [String], record_d
     "unsafe extern \"C\" {{\n    #[link_name = {native_symbol}]\n    fn {native_ident}({raw_params.join(", ")}){raw_ret};\n}}\n\npub fn {entry.wrapper_name}({params.join(", ")}){ret} {{\n{body}\n}}\n"
 }
 
-pkg_ffi_c_wrapper_call: fn(return_type: Type?, raw_call: String) -> String Never! {
+pkg_ffi_c_wrapper_call: fn(return_type: Type?, raw_call: String) -> String {
     ty: return_type ?? return "    {raw_call};"
     if ty == {
         .String -> "    let ptr = {raw_call};\n    if ptr.is_null() {{ ffi_panic(); }}\n    unsafe {{ std::ffi::CStr::from_ptr(ptr) }}.to_str().unwrap_or_else(|_| ffi_panic()).to_owned()"
@@ -262,7 +262,7 @@ pkg_ffi_c_wrapper_call: fn(return_type: Type?, raw_call: String) -> String Never
     }
 }
 
-pkg_ffi_emit_inline_wrapper_fn: fn(entry: ExternEntry, inline: InlineEntry) -> String Never! {
+pkg_ffi_emit_inline_wrapper_fn: fn(entry: ExternEntry, inline: InlineEntry) -> String {
     if inline.lang == "asm" { return pkg_ffi_emit_asm_wrapper(entry, inline) }
     ^params: [String]{}
     ^abi_params: [String]{}
@@ -281,14 +281,14 @@ pkg_ffi_emit_inline_wrapper_fn: fn(entry: ExternEntry, inline: InlineEntry) -> S
     "extern \"C\" {{ #[link_name = \"{symbol}\"] fn {symbol}({abi_params.join(", ")}){ret_decl}; }}\npub fn {entry.wrapper_name}({params.join(", ")}){ret_decl} {{ unsafe {{ {symbol}({args.join(", ")}) }} }}\n"
 }
 
-pkg_ffi_inline_return_type: fn(return_type: Type?) -> String Never! {
+pkg_ffi_inline_return_type: fn(return_type: Type?) -> String {
     ty: return_type ?? return "()"
     pkg_ffi_inline_rust_type(ty)
 }
 
 // The assembly body's instruction lines: trimmed, non-empty, without the
 // clobber declaration and the `; -> return` anchor.
-pkg_ffi_asm_instructions: fn(source: String) -> [String] Never! {
+pkg_ffi_asm_instructions: fn(source: String) -> [String] {
     ^instructions: [String]{}
     lines: source.split("\n").to_list()
     loop raw in lines {
@@ -299,7 +299,7 @@ pkg_ffi_asm_instructions: fn(source: String) -> [String] Never! {
     instructions
 }
 
-pkg_ffi_asm_stack_inputs: fn(instructions: [String], names: [String]) -> Bool Never! {
+pkg_ffi_asm_stack_inputs: fn(instructions: [String], names: [String]) -> Bool {
     ^seen: [Bool]{}
     loop _ in names { seen.push(false) }
     ^prefix: true
@@ -324,12 +324,12 @@ pkg_ffi_asm_stack_inputs: fn(instructions: [String], names: [String]) -> Bool Ne
     true
 }
 
-pkg_ffi_asm_general_register: fn(register: String) -> Bool Never! {
+pkg_ffi_asm_general_register: fn(register: String) -> Bool {
     registers: [String]{"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"}
     registers.contains(register)
 }
 
-pkg_ffi_emit_asm_wrapper: fn(entry: ExternEntry, inline: InlineEntry) -> String Never! {
+pkg_ffi_emit_asm_wrapper: fn(entry: ExternEntry, inline: InlineEntry) -> String {
     contract: inline.asm_contract ?? return ""
     if inline.param_names != entry.param_names || inline.param_names.len() != entry.params.len() {
         return ""
@@ -427,11 +427,11 @@ pkg_ffi_emit_asm_wrapper: fn(entry: ExternEntry, inline: InlineEntry) -> String 
     "#[no_mangle]\npub unsafe extern \"C\" fn {symbol}({params.join(", ")}){ret_decl} {{\n{declarations}    unsafe {{ core::arch::asm!(\n            {all_args.join(",\n            ")}\n        ); }}\n    {result_expr}\n}}\npub fn {entry.wrapper_name}({params.join(", ")}){ret_decl} {{ unsafe {{ {symbol}({args.join(", ")}) }} }}\n"
 }
 
-pkg_ffi_rust_string: fn(value: String) -> String Never! {
+pkg_ffi_rust_string: fn(value: String) -> String {
     value.replace("\\", "\\\\").replace("\"", "\\\"")
 }
 
-pkg_ffi_inline_rust_type: fn(ty: Type) -> String Never! {
+pkg_ffi_inline_rust_type: fn(ty: Type) -> String {
     if ty == {
         .Int -> "i64"
         .Float -> "f64"
@@ -446,12 +446,12 @@ pkg_ffi_inline_rust_type: fn(ty: Type) -> String Never! {
 // Inline C/C++/asm wrappers keep the `extern rust` capability
 // shape; an exclusive lend is a pointer to the live Jet slot, never a
 // read-only reference or copied temporary. Move stays consuming.
-pkg_ffi_inline_rust_param_type: fn(convention: AccessConvention, ty: Type) -> String Never! {
+pkg_ffi_inline_rust_param_type: fn(convention: AccessConvention, ty: Type) -> String {
     base: pkg_ffi_inline_rust_type(ty)
     if convention == AccessConvention.Write { "&mut {base}" } else { base }
 }
 
-pkg_ffi_inline_c_type: fn(ty: Type, cpp: Bool) -> String Never! {
+pkg_ffi_inline_c_type: fn(ty: Type, cpp: Bool) -> String {
     if ty == {
         .Int -> "int64_t"
         .Float -> "double"
@@ -463,19 +463,19 @@ pkg_ffi_inline_c_type: fn(ty: Type, cpp: Bool) -> String Never! {
     }
 }
 
-pkg_ffi_inline_c_int_type: fn(signed: Bool, bits: Int) -> String Never! {
+pkg_ffi_inline_c_int_type: fn(signed: Bool, bits: Int) -> String {
     if bits == {
         8 | 16 | 32 | 64 -> if signed { "int{bits}_t" } else { "uint{bits}_t" }
         else -> "void"
     }
 }
 
-pkg_ffi_inline_c_param_type: fn(convention: AccessConvention, ty: Type, cpp: Bool) -> String Never! {
+pkg_ffi_inline_c_param_type: fn(convention: AccessConvention, ty: Type, cpp: Bool) -> String {
     base: pkg_ffi_inline_c_type(ty, cpp)
     if convention == AccessConvention.Write { "{base}*" } else { base }
 }
 
-pkg_ffi_emit_native_inline_source: fn(entry: ExternEntry, index: Int) -> String Never! {
+pkg_ffi_emit_native_inline_source: fn(entry: ExternEntry, index: Int) -> String {
     inline: entry.inline ?? panic("native inline entry")
     cpp: inline.lang == "cpp"
     ret: if entry.return_type == {
@@ -499,7 +499,7 @@ pkg_ffi_emit_native_inline_source: fn(entry: ExternEntry, index: Int) -> String 
     "/* Jet #FFI provenance: entry {index}, language {inline.lang}. */\n#include <stdint.h>\n#include <stdbool.h>\n{ret} {entry.jet_name}({declared});\n{inline.source}\n{linkage}{ret} {symbol}({defined}) {{ {call} }}\n"
 }
 
-pkg_ffi_emit_wrapper_fn: fn(entry: ExternEntry, user_types: [String]) -> String Never! {
+pkg_ffi_emit_wrapper_fn: fn(entry: ExternEntry, user_types: [String]) -> String {
     ^params: [String]{}
     ^call_args: [String]{}
     loop index in 0..<entry.params.len() {
@@ -519,14 +519,14 @@ pkg_ffi_emit_wrapper_fn: fn(entry: ExternEntry, user_types: [String]) -> String 
 // The Rust bridge preserves the declaration's ownership at its
 // safe wrapper edge. Read and move stay ordinary Rust values; `^` is the one
 // exclusive borrow lasting for this call only.
-pkg_ffi_foreign_rust_param_type: fn(convention: AccessConvention, ty: Type, user_types: [String]) -> String Never! {
+pkg_ffi_foreign_rust_param_type: fn(convention: AccessConvention, ty: Type, user_types: [String]) -> String {
     base: pkg_ffi_rust_type(ty, user_types)
     if convention == AccessConvention.Write { "&mut {base}" } else { base }
 }
 
 // Whether a type crosses the uniform trampoline as one scalar slot, and its
 // Rust spelling.
-pkg_ffi_cabi_scalar_type: fn(ty: Type) -> String? Never! {
+pkg_ffi_cabi_scalar_type: fn(ty: Type) -> String? {
     if ty == {
         .Int -> Val("i64")
         .IntN(signed, bits) -> if bits == 8 || bits == 16 || bits == 32 || bits == 64 { Val(pkg_ffi_int_rust_name(signed, bits)) } else { None }
@@ -541,20 +541,20 @@ pkg_ffi_cabi_scalar_type: fn(ty: Type) -> String? Never! {
     }
 }
 
-pkg_ffi_cabi_record_type: fn(ty: Type, handle_names: [String], record_defs: CRecordDefinitions) -> Bool Never! {
+pkg_ffi_cabi_record_type: fn(ty: Type, handle_names: [String], record_defs: CRecordDefinitions) -> Bool {
     name: pkg_ffi_named(ty) ?? return false
     !handle_names.contains(name) && record_defs.is_record_type(ty)
 }
 
 // `*mut T` for a present pointee spelling.
-pkg_ffi_mut_pointer: fn(pointee: String?) -> String? Never! {
+pkg_ffi_mut_pointer: fn(pointee: String?) -> String? {
     inner: pointee ?? return None
     Val("*mut {inner}")
 }
 
 // Native pointer representation is reserved for checked opaque-handle
 // facts; nominal records use their separate typed CModule path.
-pkg_ffi_cabi_native_type: fn(ty: Type, convention: AccessConvention, handle_names: [String], record_defs: CRecordDefinitions) -> String? Never! {
+pkg_ffi_cabi_native_type: fn(ty: Type, convention: AccessConvention, handle_names: [String], record_defs: CRecordDefinitions) -> String? {
     if convention != AccessConvention.Write {
         return pkg_ffi_cabi_return_native_type(ty, handle_names, record_defs)
     }
@@ -567,7 +567,7 @@ pkg_ffi_cabi_native_type: fn(ty: Type, convention: AccessConvention, handle_name
     }
 }
 
-pkg_ffi_cabi_return_native_type: fn(ty: Type, handle_names: [String], record_defs: CRecordDefinitions) -> String? Never! {
+pkg_ffi_cabi_return_native_type: fn(ty: Type, handle_names: [String], record_defs: CRecordDefinitions) -> String? {
     if ty == {
         .List(_) -> Val("*const std::os::raw::c_void")
         .String -> Val("*const std::os::raw::c_char")
@@ -577,7 +577,7 @@ pkg_ffi_cabi_return_native_type: fn(ty: Type, handle_names: [String], record_def
     }
 }
 
-pkg_ffi_cabi_integer: fn(ty: Type) -> Bool Never! {
+pkg_ffi_cabi_integer: fn(ty: Type) -> Bool {
     if ty == {
         .Int -> true
         .IntN(_, _) -> true
@@ -588,7 +588,7 @@ pkg_ffi_cabi_integer: fn(ty: Type) -> Bool Never! {
     }
 }
 
-pkg_ffi_cabi_signed_integer: fn(ty: Type) -> Bool Never! {
+pkg_ffi_cabi_signed_integer: fn(ty: Type) -> Bool {
     if ty == {
         .Int -> true
         .IntN(signed, _) -> signed
@@ -600,13 +600,13 @@ pkg_ffi_cabi_signed_integer: fn(ty: Type) -> Bool Never! {
 }
 
 // Whether a parameter or result has a checked trampoline representation.
-pkg_ffi_cabi_value_shaped: fn(ty: Type, handle_names: [String], record_defs: CRecordDefinitions) -> Bool Never! {
+pkg_ffi_cabi_value_shaped: fn(ty: Type, handle_names: [String], record_defs: CRecordDefinitions) -> Bool {
     pkg_ffi_cabi_scalar_type(ty) != None || ty == Type.String || pkg_ffi_is_handle(ty, handle_names) || pkg_ffi_cabi_record_type(ty, handle_names, record_defs)
 }
 
 // A non-read parameter the value-shaped trampoline cannot carry: only C
 // handles and records may be moved or lent through it.
-pkg_ffi_cabi_rejects_capability: fn(entry: ExternEntry, handle_names: [String], record_defs: CRecordDefinitions) -> Bool Never! {
+pkg_ffi_cabi_rejects_capability: fn(entry: ExternEntry, handle_names: [String], record_defs: CRecordDefinitions) -> Bool {
     loop param in entry.params {
         if pkg_ffi_is_list(param.ty) { return true }
         if param.convention == AccessConvention.Read { skip }
@@ -617,7 +617,7 @@ pkg_ffi_cabi_rejects_capability: fn(entry: ExternEntry, handle_names: [String], 
 }
 
 // The writable integer count slot of a returned list.
-pkg_ffi_cabi_return_count: fn(entry: ExternEntry) -> Int? Never! {
+pkg_ffi_cabi_return_count: fn(entry: ExternEntry) -> Int? {
     loop index in 0..<entry.params.len() {
         param: entry.params[index]
         if param.convention != AccessConvention.Write || !pkg_ffi_cabi_integer(param.ty) { skip }
@@ -632,7 +632,7 @@ pkg_ffi_cabi_return_count: fn(entry: ExternEntry) -> Int? Never! {
 // `JetFfiSlot` value word; `String` uses `(ptr, len)` in and heap buffers
 // out that the JIT frees via `jet_ffi_cabi_free`. Checked `#[repr(C)]`
 // records cross by pointer and come back as boxed bytes.
-pkg_ffi_emit_cabi_trampoline: fn(entry: ExternEntry, handle_names: [String], record_defs: CRecordDefinitions) -> String? Never! {
+pkg_ffi_emit_cabi_trampoline: fn(entry: ExternEntry, handle_names: [String], record_defs: CRecordDefinitions) -> String? {
     has_list: entry.has_list()
     has_write: entry.has_write()
     direct_native: (entry.c_abi && has_list) || (has_write && (entry.c_abi || entry.inline != None))
@@ -697,13 +697,13 @@ pkg_ffi_emit_cabi_trampoline: fn(entry: ExternEntry, handle_names: [String], rec
 }
 
 // `    let p0_ptr = args[0].ptr;\nif p0_ptr.is_null() { ffi_panic(); }`
-pkg_ffi_cabi_non_null_pointer: fn(index: Int) -> String Never! {
+pkg_ffi_cabi_non_null_pointer: fn(index: Int) -> String {
     "    let p{index}_ptr = args[{index}].ptr;\nif p{index}_ptr.is_null() {{ ffi_panic(); }}"
 }
 
 // One argument of a direct native call (C lists, and C or inline rows with
 // a written parameter): pointers go to the live slot.
-pkg_ffi_cabi_direct_arg: fn(index: Int, convention: AccessConvention, ty: Type, native_ty: String, handle_names: [String], record_defs: CRecordDefinitions, setup: ^[String]) -> String? Never! {
+pkg_ffi_cabi_direct_arg: fn(index: Int, convention: AccessConvention, ty: Type, native_ty: String, handle_names: [String], record_defs: CRecordDefinitions, setup: ^[String]) -> String? {
     written: convention == AccessConvention.Write
     if ty == {
         .String -> {
@@ -738,7 +738,7 @@ pkg_ffi_cabi_direct_arg: fn(index: Int, convention: AccessConvention, ty: Type, 
 }
 
 // A scalar slot decoded to its Rust value.
-pkg_ffi_cabi_scalar_arg: fn(index: Int, ty: Type, native_ty: String) -> String Never! {
+pkg_ffi_cabi_scalar_arg: fn(index: Int, ty: Type, native_ty: String) -> String {
     if ty == {
         .Float -> "f64::from_bits(args[{index}].value)"
         .Float32 -> "f32::from_bits(args[{index}].value as u32)"
@@ -749,7 +749,7 @@ pkg_ffi_cabi_scalar_arg: fn(index: Int, ty: Type, native_ty: String) -> String N
 }
 
 // One argument of a call through the safe wrapper.
-pkg_ffi_cabi_wrapper_arg: fn(index: Int, convention: AccessConvention, ty: Type, c_abi: Bool, handle_names: [String], record_defs: CRecordDefinitions, setup: ^[String]) -> String? Never! {
+pkg_ffi_cabi_wrapper_arg: fn(index: Int, convention: AccessConvention, ty: Type, c_abi: Bool, handle_names: [String], record_defs: CRecordDefinitions, setup: ^[String]) -> String? {
     expected: pkg_ffi_foreign_rust_param_type(convention, ty, handle_names)
     if ty == {
         .String -> {
@@ -776,7 +776,7 @@ pkg_ffi_cabi_wrapper_arg: fn(index: Int, convention: AccessConvention, ty: Type,
 }
 
 // The trampoline statements that store the call's result in `out`.
-pkg_ffi_cabi_result: fn(entry: ExternEntry, call: String, direct_native: Bool, return_count: Int?, handle_names: [String], record_defs: CRecordDefinitions) -> String? Never! {
+pkg_ffi_cabi_result: fn(entry: ExternEntry, call: String, direct_native: Bool, return_count: Int?, handle_names: [String], record_defs: CRecordDefinitions) -> String? {
     ret: entry.return_type ?? return Val("    let _ = {call};\n")
     if ret == {
         .List(_) -> {
@@ -813,14 +813,14 @@ pkg_ffi_cabi_result: fn(entry: ExternEntry, call: String, direct_native: Bool, r
     }
 }
 
-pkg_ffi_join_rust_types: fn(types: [Type], user_types: [String]) -> String Never! {
+pkg_ffi_join_rust_types: fn(types: [Type], user_types: [String]) -> String {
     ^rendered: [String]{}
     loop ty in types { rendered.push(pkg_ffi_rust_type(ty, user_types)) }
     rendered.join(", ")
 }
 
 // The Rust type a safe wrapper uses for a Jet type.
-pkg_ffi_rust_type: fn(ty: Type, user_types: [String]) -> String Never! {
+pkg_ffi_rust_type: fn(ty: Type, user_types: [String]) -> String {
     if ty == {
         .Int -> "i64"
         .Float -> "f64"
@@ -855,7 +855,7 @@ pkg_ffi_rust_type: fn(ty: Type, user_types: [String]) -> String Never! {
     }
 }
 
-pkg_ffi_named_rust_type: fn(name: String, user_types: [String]) -> String Never! {
+pkg_ffi_named_rust_type: fn(name: String, user_types: [String]) -> String {
     if name == "Error" { return "String" }
     if user_types.contains(name) { return pkg_ffi_mangle_path(name) }
     name.copy()

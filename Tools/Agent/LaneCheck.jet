@@ -343,7 +343,7 @@ usage: fn(text: String) -[Exec, IO]> Never { process.fail(64, "usage: {text}") }
 
 // The checkout holding this tool, else the nearest directory at or above the
 // working directory that holds it.
-repo_root: fn() -[Env, Exec, FS, IO]> String Never! {
+repo_root: fn() -[Env, Exec, FS, IO]> String {
     tool: "/Tools/Agent/LaneCheck.jet"
     script: sys.executable()
     if script.ends_with(tool) { return script.removesuffix(tool) }
@@ -358,7 +358,7 @@ repo_root: fn() -[Env, Exec, FS, IO]> String Never! {
     dir
 }
 
-user_cache: fn() -[Env]> String Never! {
+user_cache: fn() -[Env]> String {
     "{process.env_nonempty("XDG_CACHE_HOME") ?? "{process.env_nonempty("HOME") ?? ""}/.cache"}/jet"
 }
 
@@ -367,7 +367,7 @@ user_cache: fn() -[Env]> String Never! {
 // Runtime-only freshness gate (no compiler under test): the runtime's
 // generated tables against their sources. It runs with $JET, else the `jet`
 // on PATH.
-runtime_generators: fn(repo: String) -[Env, Exec, FS, IO, Time.Wait]> Int Never! {
+runtime_generators: fn(repo: String) -[Env, Exec, FS, IO, Time.Wait]> Int {
     jet: process.env_nonempty("JET") ?? (process.which("jet") ?? "jet")
     receipt: tool_cmd([String]{jet, "Tools/Agent/RuntimeGenerators.jet", "--check"}, repo).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! {
         print("CHECK FAILED — {jet} could not run Tools/Agent/RuntimeGenerators.jet: {err}")
@@ -397,7 +397,7 @@ CORE_DECLARATION_TABLES: "Compiler/JetFoundation/Source/Registry/CoreModules.jet
 
 // Whether `relative` is a Prelude source LaneCheck checks: a `.jet`, `.rows`
 // or `.tsv` file under Compiler/Prelude other than its package.jet.
-prelude_source: fn(relative: String) -> Bool Never! {
+prelude_source: fn(relative: String) -> Bool {
     if !relative.starts_with("{PRELUDE_TREE}/") || relative.removeprefix("{PRELUDE_TREE}/") == "package.jet" {
         return false
     }
@@ -409,7 +409,7 @@ prelude_source: fn(relative: String) -> Bool Never! {
 // when no generator reads the file. A Toolchain/ generator is a step of
 // `jet build Compiler` and runs from the Compiler package; the rest run from
 // the checkout.
-prelude_generator: fn(name: String, jet: String) -> [String] Never! {
+prelude_generator: fn(name: String, jet: String) -> [String] {
     if name == {
         "Core.rows" | "CoreSourceParts.tsv" -> [String]{jet, "check", CORE_DECLARATION_TABLES}
         "Effects.jet" -> [String]{jet, "Tools/Agent/CoreSourceRows.jet", "--check"}
@@ -422,7 +422,7 @@ prelude_generator: fn(name: String, jet: String) -> [String] Never! {
 
 // Whether `jet` has `jet check --prelude`: given no file, that mode alone
 // refuses with its own usage line.
-prelude_mode: fn(repo: String, jet: String) -[Exec, Time.Wait]> Bool Never! {
+prelude_mode: fn(repo: String, jet: String) -[Exec, Time.Wait]> Bool {
     receipt: process.cmd([String]{jet, "check", "--prelude"}).cwd(repo).env("NO_COLOR", "1").run() !! return false
     process.combined_output(receipt).contains("`jet check --prelude` checks one Compiler/Prelude")
 }
@@ -430,7 +430,7 @@ prelude_mode: fn(repo: String, jet: String) -[Exec, Time.Wait]> Bool Never! {
 // A Prelude source (`relative`, at `target`): its generator check, then, for
 // a Prelude Jet file the compiler embeds, `jet check --prelude`. None when
 // that file needs the mode and `jet` has none.
-prelude_check: fn(repo: String, jet: String, relative: String, target: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran? Never! {
+prelude_check: fn(repo: String, jet: String, relative: String, target: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran? {
     name: relative.removeprefix("{PRELUDE_TREE}/")
     generator: prelude_generator(name, jet)
     ^text: ""
@@ -456,7 +456,7 @@ prelude_check: fn(repo: String, jet: String, relative: String, target: String, s
 
 // `generator` (a `--check` command) run for `relative`: code 1 and a closing
 // error line when a compiler copy of it differs.
-generator_check: fn(repo: String, generator: [String], relative: String) -[Env, Exec]> Ran Never! {
+generator_check: fn(repo: String, generator: [String], relative: String) -[Env, Exec]> Ran {
     command: generator.join(" ")
     folder: if generator[1].starts_with("Toolchain/") { "{repo}/Compiler" } else { repo }
     receipt: process.cmd(generator).cwd(folder).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("JET_TOOLCHAIN_ROOT") ?? repo).output_limit(268435456).run() !! return Ran{code: 127, text: "error: {relative}: `{command}` could not start: {err}\n"}
@@ -484,13 +484,13 @@ LANG_SOURCE: "Core/Compiler/Lang.jet"
 // block, so it gets that check, then the Core check.
 ROLE_KIND_SOURCE: "Core/Builtins/Builtins.jet"
 
-core_effects_check: fn(repo: String, jet: String, relative: String, target: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Never! {
+core_effects_check: fn(repo: String, jet: String, relative: String, target: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran {
     generated: generator_check(repo, [String]{jet, "Tools/Agent/CoreSourceRows.jet", "--check"}, relative)
     checked: run_check(repo, jet, [String]{"check", target}, scratch)
     Ran{code: if generated.code != 0 { generated.code } else { checked.code }, text: "{generated.text}{checked.text}"}
 }
 
-core_generated_check: fn(repo: String, jet: String, relative: String, target: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Never! {
+core_generated_check: fn(repo: String, jet: String, relative: String, target: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran {
     generated: generator_check(repo, core_generator(relative, jet), relative)
     checked: core_check(repo, jet, relative, target, scratch)
     Ran{code: if generated.code != 0 { generated.code } else { checked.code }, text: "{generated.text}{checked.text}"}
@@ -498,7 +498,7 @@ core_generated_check: fn(repo: String, jet: String, relative: String, target: St
 
 // The command whose `--check` holds the generated block of Core source
 // `relative` equal to what its declarations give.
-core_generator: fn(relative: String, jet: String) -> [String] Never! {
+core_generator: fn(relative: String, jet: String) -> [String] {
     if relative == ROLE_KIND_SOURCE {
         return [String]{jet, "Tools/Agent/OwnedTraitRows.jet", "--check"}
     }
@@ -507,7 +507,7 @@ core_generator: fn(relative: String, jet: String) -> [String] Never! {
 
 // --- compiler check ---------------------------------------------------------
 
-compiler_check: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+compiler_check: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     jet: process.env_nonempty("JET") ?? ""
     if jet == "" || !files.is_file(jet) {
         term.eprint("lane-check: JET must name the admitted native jet compiler binary")
@@ -594,7 +594,7 @@ compiler_check: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time, Time
     ran.code
 }
 
-int_or: fn(text: String, fallback: Int) -> Int Never! {
+int_or: fn(text: String, fallback: Int) -> Int {
     if text == "" { return fallback }
     ^value: 0
     loop byte in text.bytes() {
@@ -610,7 +610,7 @@ Ran: struct {
     text: String,
 }
 
-mem_available_mb: fn() -[FS]> Int Never! {
+mem_available_mb: fn() -[FS]> Int {
     text: files.read("/proc/meminfo") !! return 0
     loop line in text.lines() {
         if line.starts_with("MemAvailable:") {
@@ -622,7 +622,7 @@ mem_available_mb: fn() -[FS]> Int Never! {
 
 // JET_CHECK_MEM's size (`20G`, `512M`, `4096K` or bare bytes) in bytes, or
 // -1 when it is not one.
-memory_bytes: fn(text: String) -> Int Never! {
+memory_bytes: fn(text: String) -> Int {
     ^scale: 1
     ^digits: text.copy()
     if text.ends_with("G") {
@@ -642,7 +642,7 @@ memory_bytes: fn(text: String) -> Int Never! {
 
 // `jet` with `command` (`check TARGET` or `check --prelude TARGET`), its
 // address space capped at JET_CHECK_MEM (default 20G; `off` for none).
-run_check: fn(repo: String, jet: String, command: [String], scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Never! {
+run_check: fn(repo: String, jet: String, command: [String], scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran {
     floor_mb: int_or(process.env_nonempty("JET_MIN_FREE_MB") ?? "8000", 8000)
     loop _ in 0..<90 {
         available: mem_available_mb()
@@ -674,7 +674,7 @@ run_check: fn(repo: String, jet: String, command: [String], scratch: String) -[E
 }
 
 // A compiler diagnostic's first line: `error[...]`, `error:` or `Error: Name: `.
-diagnostic_head: fn(line: String) -> Bool Never! {
+diagnostic_head: fn(line: String) -> Bool {
     line.starts_with("error[") || line.starts_with("error:") || line.starts_with("Error: ")
 }
 
@@ -685,7 +685,7 @@ Located: struct {
 
 // `CHECK OK`, or `CHECK FAILED` with every diagnostic grouped by file and then
 // the complete compiler output.
-report: fn(text: String, code: Int) -> String Never! {
+report: fn(text: String, code: Int) -> String {
     lines: text.split("\n").to_list()
     ^found: [Located]{}
     loop index in 0..<lines.len() {
@@ -728,7 +728,7 @@ report: fn(text: String, code: Int) -> String Never! {
 }
 
 // `path:line:col` without its `:line:col`.
-file_of: fn(location: String) -> String Never! {
+file_of: fn(location: String) -> String {
     parts: location.split(":").to_list()
     if parts.len() >= 3 && int_or(parts[parts.len() - 1], -1) >= 0 && int_or(parts[parts.len() - 2], -1) >= 0 {
         return parts[0..<parts.len() - 2].join(":")
@@ -746,7 +746,7 @@ CoreRow: struct {
 }
 
 // Text field `key` of a JSON object, or "" when it is absent or not text.
-json_text: fn(value: Dyn, key: String) -> String Never! {
+json_text: fn(value: Dyn, key: String) -> String {
     found: value.get(key) ?? return ""
     if found == .Text(content) { return content.copy() }
     ""
@@ -754,7 +754,7 @@ json_text: fn(value: Dyn, key: String) -> String Never! {
 
 // The row of the Core source at `relative` in `structure` (the output of
 // `jet inspect structure --core --json`), or None.
-core_row: fn(structure: String, relative: String) -> CoreRow? Never! {
+core_row: fn(structure: String, relative: String) -> CoreRow? {
     answer: json.parse(structure) !! return None
     core: answer.get("core") ?? return None
     listed: core.get("sources") ?? return None
@@ -771,7 +771,7 @@ core_row: fn(structure: String, relative: String) -> CoreRow? Never! {
 }
 
 // CoreModuleCheck.jet's one-import probe of Core module `name`.
-core_probe_source: fn(name: String) -> String Never! {
+core_probe_source: fn(name: String) -> String {
     "use {name}\n\nmain: fn() {{\n    print(\"ok\")\n}}\n"
 }
 
@@ -780,7 +780,7 @@ core_probe_source: fn(name: String) -> String Never! {
 // module or a private part checks as its module's one-import probe, which
 // checks the bodies a program importing it alone reaches, then as `jet check
 // Core`, which checks every Core body, called or not.
-core_check: fn(repo: String, jet: String, relative: String, target: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Never! {
+core_check: fn(repo: String, jet: String, relative: String, target: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran {
     asked: process.cmd([String]{jet, "inspect", "structure", "--core", "--json"}).env("NO_COLOR", "1").output_limit(268435456).run() !! return Ran{code: 1, text: "lane-check: `{jet} inspect structure --core --json` could not start: {err}\n"}
     if asked.code != 0 || asked.signal != None {
         return Ran{code: 1, text: "{process.combined_output(asked)}\nlane-check: `{jet} inspect structure --core --json` failed\n"}
@@ -820,7 +820,7 @@ RuntimeUnit: struct {
 
 // The runtime's explicit source manifest: every non-empty, non-comment line,
 // none twice.
-runtime_sources: fn(repo: String) -[FS]> {paths: [String], problem: String} Never! {
+runtime_sources: fn(repo: String) -[FS]> {paths: [String], problem: String} {
     ^paths: [String]{}
     text: files.read("{repo}/{RUNTIME_SOURCES}") !! return {paths: paths, problem: "cannot read {RUNTIME_SOURCES}: {err}"}
     loop raw in text.split("\n") {
@@ -836,7 +836,7 @@ runtime_sources: fn(repo: String) -[FS]> {paths: [String], problem: String} Neve
     {paths: paths, problem: ""}
 }
 
-runtime_unit: fn(repo: String) -[FS]> RuntimeUnit Never! {
+runtime_unit: fn(repo: String) -[FS]> RuntimeUnit {
     listed: runtime_sources(repo)
     if listed.problem != "" {
         return RuntimeUnit{text: "", lines: [UnitLine]{}, problem: listed.problem}
@@ -853,7 +853,7 @@ runtime_unit: fn(repo: String) -[FS]> RuntimeUnit Never! {
 // `use` lines (and a multi-line `use x.[` continuation) left empty behind a
 // `// [unit source: PATH]` line, after the distinct Core imports they named
 // and one blank line.
-assemble_runtime: fn(paths: [String], texts: [String]) -> RuntimeUnit Never! {
+assemble_runtime: fn(paths: [String], texts: [String]) -> RuntimeUnit {
     ^uses: [String]{}
     ^body: [String]{}
     ^origins: [UnitLine]{}
@@ -885,25 +885,25 @@ assemble_runtime: fn(paths: [String], texts: [String]) -> RuntimeUnit Never! {
 }
 
 // `use core.x` or `use alias: core.x`.
-core_use: fn(line: String) -> Bool Never! {
+core_use: fn(line: String) -> Bool {
     rest: line.removeprefix("use ")
     if rest.starts_with("core.") { return true }
     parts: rest.partition(": ")
     parts.sep != "" && parts.head != "" && parts.head.bytes().all(fn(b) { word_byte(b) }) && parts.tail.starts_with("core.")
 }
 
-word_byte: fn(b: U8) -> Bool Never! {
+word_byte: fn(b: U8) -> Bool {
     (b >= (U8{48}) && b <= (U8{57})) || (b >= (U8{65}) && b <= (U8{90})) || (b >= (U8{97}) && b <= (U8{122})) || b == (U8{95})
 }
 
-space_byte: fn(b: U8) -> Bool Never! {
+space_byte: fn(b: U8) -> Bool {
     b == (U8{32}) || b == (U8{9}) || b == (U8{10}) || b == (U8{13}) || b == (U8{11}) || b == (U8{12})
 }
 
 // A `use { … }` block rewritten as one `use` line per row, keeping every line:
 // `use {` and its `}` turn to spaces and each row's last four columns of
 // indentation become `use `.
-unblock_uses: fn(text: String) -> String Never! {
+unblock_uses: fn(text: String) -> String {
     ^lines: text.split("\n").to_list()
     ^indent: ""
     ^open: false
@@ -944,7 +944,7 @@ unblock_uses: fn(text: String) -> String Never! {
 
 // The assembled unit checked beside a copy of the runtime's package.jet, with
 // every location in the unit moved to the source line it came from.
-runtime_check: fn(repo: String, jet: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Never! {
+runtime_check: fn(repo: String, jet: String, scratch: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran {
     unit: runtime_unit(repo)
     if unit.problem != "" {
         return Ran{code: 1, text: "lane-check: the runtime unit cannot be assembled: {unit.problem}\n"}
@@ -965,7 +965,7 @@ runtime_check: fn(repo: String, jet: String, scratch: String) -[Env, Exec, FS, I
 // `policy.memory` naming, by checkout path, the kernel files of the package
 // nearest above each of the unit's sources, so its kernel rule reads each
 // source's own policy.
-runtime_manifest: fn(repo: String, manifest: String, lines: [UnitLine]) -[FS]> String Never! {
+runtime_manifest: fn(repo: String, manifest: String, lines: [UnitLine]) -[FS]> String {
     ^kernel: [String]{}
     ^seen: [String]{}
     ^source: ""
@@ -997,7 +997,7 @@ runtime_manifest: fn(repo: String, manifest: String, lines: [UnitLine]) -[FS]> S
 
 // The paths of a package.jet's one-line `memory: .Kernel([...])` field,
 // without a leading `./` or a trailing `/`.
-kernel_entries: fn(text: String) -> [String] Never! {
+kernel_entries: fn(text: String) -> [String] {
     loop line in text.split("\n") {
         if !line.trim_start().starts_with("memory:") || !line.contains(".Kernel(") { skip }
         parts: line.split("\"").to_list()
@@ -1009,7 +1009,7 @@ kernel_entries: fn(text: String) -> [String] Never! {
 
 // The compiler output with each `--> unit.jet:LINE:COL` naming the listed
 // source and line instead.
-runtime_locations: fn(text: String, unit_path: String, lines: [UnitLine]) -> String Never! {
+runtime_locations: fn(text: String, unit_path: String, lines: [UnitLine]) -> String {
     ^out: [String]{}
     loop line in text.split("\n") {
         trimmed: line.trim_start().copy()
@@ -1055,7 +1055,7 @@ Rule: struct {
 // Names too common to be personal; a machine using one is not flagged by it.
 GENERIC_NAMES: [String]{"admin", "arch", "build", "builder", "ci", "debian", "dev", "devhost", "fedora", "localhost", "nixos", "owner", "root", "runner", "test", "tester", "ubuntu", "user", "users"}
 
-escape_pcre: fn(text: String) -> String Never! {
+escape_pcre: fn(text: String) -> String {
     ^out: ""
     loop ch in text.chars() {
         if "\\^$.*+?()[]{{}}|/".contains("{ch}") { out = "{out}\\" }
@@ -1064,18 +1064,18 @@ escape_pcre: fn(text: String) -> String Never! {
     out
 }
 
-within: fn(path: String, root: String) -> Bool Never! {
+within: fn(path: String, root: String) -> Bool {
     path == root || path.starts_with("{root}/")
 }
 
-trim_slashes: fn(text: String) -> String Never! {
+trim_slashes: fn(text: String) -> String {
     ^out: text
     loop out.ends_with("/") { out = out.removesuffix("/") }
     out
 }
 
 // /proc/mounts escapes space, tab, newline and backslash as octal \NNN.
-unescape_mount: fn(text: String) -> String Never! {
+unescape_mount: fn(text: String) -> String {
     bytes: text.bytes()
     ^out: [U8]{}
     ^index: 0
@@ -1091,7 +1091,7 @@ unescape_mount: fn(text: String) -> String Never! {
     String.from_bytes_lossy(out)
 }
 
-octal3: fn(bytes: [U8], at: Int) -> Int Never! {
+octal3: fn(bytes: [U8], at: Int) -> Int {
     if at + 3 > bytes.len() { return -1 }
     ^value: 0
     loop index in at..<at + 3 {
@@ -1102,7 +1102,7 @@ octal3: fn(bytes: [U8], at: Int) -> Int Never! {
     value
 }
 
-machine_mounts: fn() -[FS]> [String] Never! {
+machine_mounts: fn() -[FS]> [String] {
     ^out: [String]{}
     text: files.read("/proc/mounts") !! return out
     loop line in text.lines() {
@@ -1116,7 +1116,7 @@ machine_mounts: fn() -[FS]> [String] Never! {
     out
 }
 
-git_config: fn(key: String, dir: String) -[Exec, Time.Wait]> String Never! {
+git_config: fn(key: String, dir: String) -[Exec, Time.Wait]> String {
     receipt: process.cmd([String]{"git", "config", "--get", key}).cwd(dir).run() !! return ""
     if receipt.code != 0 { return "" }
     receipt.output.trim()
@@ -1124,13 +1124,13 @@ git_config: fn(key: String, dir: String) -[Exec, Time.Wait]> String Never! {
 
 // The state root's default below $HOME, as roots.env beside this file spells
 // it with HOME empty and no XDG cache directory: cache-relative.
-home_state_root: fn() -[Env, FS]> String Never! {
+home_state_root: fn() -[Env, FS]> String {
     table: files.read(files.join(files.dirname(files.absolute(sys.executable()) !! sys.executable()), "roots.env")) !! ""
     vars: sys.env_text(table, [String:String]{"HOME": ""}) !! [String:String]{}
     (vars.get("JET_STATE_ROOT") ?? "").removeprefix("/")
 }
 
-machine_identity: fn(dir: String) -[Env, Exec, FS, Time.Wait]> Identity Never! {
+machine_identity: fn(dir: String) -[Env, Exec, FS, Time.Wait]> Identity {
     Identity{
         home: process.env_nonempty("HOME") ?? "",
         user: process.env_nonempty("USER") ?? (process.env_nonempty("LOGNAME") ?? ""),
@@ -1148,7 +1148,7 @@ RuleSet: struct {
     seen: [String],
 }
 
-add_path: fn(set: ^RuleSet, raw: String) Never! {
+add_path: fn(set: ^RuleSet, raw: String) {
     find: trim_slashes(raw)
     if find.len() < 2 || set.seen.contains(find) {
         return
@@ -1157,7 +1157,7 @@ add_path: fn(set: ^RuleSet, raw: String) Never! {
     set.rules.push(Rule{kind: "path", find: find.copy(), source: "{escape_pcre(find)}(?![\\w-])"})
 }
 
-add_word: fn(set: ^RuleSet, raw: String) Never! {
+add_word: fn(set: ^RuleSet, raw: String) {
     find: raw.trim()
     lower: find.lower()
     if find.len() < 3 || GENERIC_NAMES.contains(lower) || set.seen.contains(lower) {
@@ -1168,7 +1168,7 @@ add_word: fn(set: ^RuleSet, raw: String) Never! {
 }
 
 // The GitHub handle in a `<digits>+<handle>@users.noreply.github.com` address.
-noreply_handle: fn(email: String) -> String Never! {
+noreply_handle: fn(email: String) -> String {
     suffix: "@users.noreply.github.com"
     if !email.lower().ends_with(suffix) { return "" }
     local: email[0..<email.len() - suffix.len()]
@@ -1181,7 +1181,7 @@ noreply_handle: fn(email: String) -> String Never! {
 
 // Path rules match a literal path that does not continue into a longer name;
 // word rules match a whole word in any letter case.
-personal_info_rules: fn(identity: Identity) -> [Rule] Never! {
+personal_info_rules: fn(identity: Identity) -> [Rule] {
     ^set: RuleSet{rules: [Rule]{}, seen: [String]{}}
     home: identity.home
     login: if identity.user != "root" { identity.user } else { "" }
@@ -1227,7 +1227,7 @@ personal_info_rules: fn(identity: Identity) -> [Rule] Never! {
     set.rules
 }
 
-grep_args: fn(rules: [Rule], kind: String) -> [String] Never! {
+grep_args: fn(rules: [Rule], kind: String) -> [String] {
     ^out: [String]{}
     loop rule in rules {
         if rule.kind == kind { out.extend([String]{"-e", rule.source.copy()}) }
@@ -1241,7 +1241,7 @@ GREP_EXCLUDES: [String]{"--", ".", ":!.git", ":!.chain", ":!.chain-base", ":!.ch
 // path rules search binary files too, as text (a binary run record can carry
 // a machine path, #6726); the word rules, short enough to match noise in
 // compressed bytes, search text files only.
-personal_info_guard: fn(dir: String) -[Env, Exec, FS, IO, Time.Wait]> Int Never! {
+personal_info_guard: fn(dir: String) -[Env, Exec, FS, IO, Time.Wait]> Int {
     if !files.is_dir(dir) {
         term.eprint("personal-info-guard: {dir} is not a directory")
         return 64
@@ -1288,11 +1288,11 @@ personal_info_guard: fn(dir: String) -[Env, Exec, FS, IO, Time.Wait]> Int Never!
 }
 
 // A hit line as the guard shows it: its first 200 bytes.
-hit_text: fn(line: String) -> String Never! {
+hit_text: fn(line: String) -> String {
     if line.len() > 200 { line[0..<200] } else { line.copy() }
 }
 
-first_hit: fn(dir: String, file: String, args: [String], flags: [String]) -[Exec, Time.Wait]> String Never! {
+first_hit: fn(dir: String, file: String, args: [String], flags: [String]) -[Exec, Time.Wait]> String {
     if args.len() == 0 { return "" }
     ^argv: [String]{"git", "grep", "--no-index", "-P", "-n", "-m", "1"}
     argv.extend(flags.copy())

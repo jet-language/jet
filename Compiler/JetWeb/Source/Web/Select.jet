@@ -22,40 +22,40 @@ use {
 
 WEB_INT_MIN: #run { -9223372036854775807 - 1 }
 
-web_fail: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, message: String) Never! {
+web_fail: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, message: String) {
     st.errors.push("{f.name}: instruction {at} ({ir_op_name(f.op[at])}): {message}")
     web_op(^e, 0x00)
 }
 
-web_align_up: fn(value: Int, align: Int) -> Int Never! { ((value + align - 1) /% align) * align }
+web_align_up: fn(value: Int, align: Int) -> Int { ((value + align - 1) /% align) * align }
 
-web_clamp: fn(value: Int, low: Int, high: Int) -> Int Never! {
+web_clamp: fn(value: Int, low: Int, high: Int) -> Int {
     if value < low { return low }
     if value > high { return high }
     value
 }
 
 // The value type of signature letter `letter`, 0 for "" (none).
-web_result_type: fn(letter: String) -> Int Never! {
+web_result_type: fn(letter: String) -> Int {
     bytes: letter.bytes()
     if bytes.len() == 0 { return 0 }
     wasm_sig_type(Int{bytes[0]})
 }
 
 // The signature letter slot `slot` passes, "" for a Unit slot.
-web_slot_letter: fn(e: WebEmitter, slot: Int) -> String Never! {
+web_slot_letter: fn(e: WebEmitter, slot: Int) -> String {
     if e.locals[slot] < 0 { return "" }
     web_type_letter(e.local_types[e.locals[slot]])
 }
 
 // Whether function `id` is a stop poll, trap or turn.
-web_is_poll: fn(m: IRModule, id: Int) -> Bool Never! {
+web_is_poll: fn(m: IRModule, id: Int) -> Bool {
     if id < 0 || id >= m.functions.len() { return false }
     ir_stop_key(m.functions[id].key)
 }
 
 // Whether function `id` is a selected body, whose return sets WEB_GLOBAL_EDX.
-web_reports_stop: fn(m: IRModule, id: Int) -> Bool Never! {
+web_reports_stop: fn(m: IRModule, id: Int) -> Bool {
     if id < 0 || id >= m.functions.len() || m.functions[id].asm != None { return false }
     !web_is_poll(m, id)
 }
@@ -63,14 +63,14 @@ web_reports_stop: fn(m: IRModule, id: Int) -> Bool Never! {
 // Whether instruction `at` is a call whose callee sets WEB_GLOBAL_EDX: a
 // direct call of a selected body, or a call through a function value, whose
 // code is always a selected body (JetIR X64Select.jet ir_x64_call_reports).
-web_call_reports: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+web_call_reports: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if f.op[at] == .CallIndirect { return true }
     f.op[at] == .Call && web_reports_stop(m, f.a[at])
 }
 
 // Whether `at` starts a stop point: `^stopped: poll()` then `if stopped`
 // with no Else.
-web_is_stop_point: fn(st: WebState, f: IRFunction, at: Int) -> Bool Never! {
+web_is_stop_point: fn(st: WebState, f: IRFunction, at: Int) -> Bool {
     if at < 0 || at + 1 >= f.op.len() || f.op[at] != .Call || f.a[at] < 0 { return false }
     if f.a[at] != st.poll && f.a[at] != st.trap && f.a[at] != st.turn { return false }
     stopped: f.dst[at]
@@ -82,7 +82,7 @@ web_is_stop_point: fn(st: WebState, f: IRFunction, at: Int) -> Bool Never! {
 
 // Per instruction, the frame storage it owns: a StackAddress's area and an
 // Aggregate result's storage for a call.
-web_layout_frame: fn(e: ^WebEmitter, m: IRModule, f: IRFunction) Never! {
+web_layout_frame: fn(e: ^WebEmitter, m: IRModule, f: IRFunction) {
     ^size: 0
     loop at in 0..<f.op.len() {
         ^bytes: 0
@@ -110,7 +110,7 @@ web_layout_frame: fn(e: ^WebEmitter, m: IRModule, f: IRFunction) Never! {
 
 // Function row `row` of the module: a stop poll's body, an asm leaf's body,
 // or a selected body.
-web_select_function: fn(st: ^WebState, m: IRModule, tables: IRX64Tables, row: Int) -> WebBody Never! {
+web_select_function: fn(st: ^WebState, m: IRModule, tables: IRX64Tables, row: Int) -> WebBody {
     f: m.functions[row]
     if web_is_poll(m, row) { return web_poll_body(^st, m, f) }
     if f.asm != None { return web_leaf_body(^st, m, f) }
@@ -123,7 +123,7 @@ web_select_function: fn(st: ^WebState, m: IRModule, tables: IRX64Tables, row: In
 // (Timing.jet web_timing_check). A program's body records its line rows
 // (WebBody.lines): the function's line for the prologue, then each
 // instruction's.
-web_select_body: fn(st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables) -> WebBody Never! {
+web_select_body: fn(st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables) -> WebBody {
     ^e: web_emitter(m, f)
     web_layout_frame(^e, m, f)
     frame_size: e.frame_size
@@ -174,7 +174,7 @@ web_select_body: fn(st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tabl
 
 // The stop point at `at`, if it is one: its check and the opened edge.
 // Returns where selection resumes (-1: not a stop point).
-web_stop_point: fn(e: ^WebEmitter, st: WebState, m: IRModule, f: IRFunction, at: Int) -> Int Never! {
+web_stop_point: fn(e: ^WebEmitter, st: WebState, m: IRModule, f: IRFunction, at: Int) -> Int {
     if !web_is_stop_point(st, f, at) { return -1 }
     branch: at + 1
     stopped: f.dst[at]
@@ -242,7 +242,7 @@ web_stop_point: fn(e: ^WebEmitter, st: WebState, m: IRModule, f: IRFunction, at:
 }
 
 // Restores the stack pointer and sets the stop global (`stopped`).
-web_epilogue: fn(e: ^WebEmitter, st: WebState, stopped: Bool) Never! {
+web_epilogue: fn(e: ^WebEmitter, st: WebState, stopped: Bool) {
     frame_size: e.frame_size
     frame: e.frame
     if frame_size > 0 {
@@ -259,7 +259,7 @@ web_epilogue: fn(e: ^WebEmitter, st: WebState, stopped: Bool) Never! {
 
 // Returns slot `slot` (-1: none, the result's zero). A return inside a stop
 // edge is a stop return.
-web_return: fn(e: ^WebEmitter, st: WebState, m: IRModule, f: IRFunction, slot: Int) Never! {
+web_return: fn(e: ^WebEmitter, st: WebState, m: IRModule, f: IRFunction, slot: Int) {
     sret: e.sret
     if slot >= 0 && sret >= 0 {
         web_get(^e, sret)
@@ -283,7 +283,7 @@ web_return: fn(e: ^WebEmitter, st: WebState, m: IRModule, f: IRFunction, slot: I
 // After a slow path published a stop: the trap point after this instruction
 // takes it (`flag`), else the body leaves by its stop return. A module with no
 // stop points traps.
-web_stop_action: fn(e: ^WebEmitter, st: WebState) Never! {
+web_stop_action: fn(e: ^WebEmitter, st: WebState) {
     if !st.stop_points { return web_op(^e, 0x00) }
     if e.trap_next {
         web_i32(^e, 1)
@@ -302,7 +302,7 @@ web_stop_action: fn(e: ^WebEmitter, st: WebState) Never! {
 // Texts and runtime calls.
 
 // Pushes the address and byte length of selector text `text`.
-web_text: fn(e: ^WebEmitter, st: WebState, tables: IRX64Tables, text: String) Never! {
+web_text: fn(e: ^WebEmitter, st: WebState, tables: IRX64Tables, text: String) {
     row: ir_x64_text_rows_get(tables.texts, text)
     if row < 0 {
         web_i64(^e, 0)
@@ -315,7 +315,7 @@ web_text: fn(e: ^WebEmitter, st: WebState, tables: IRX64Tables, text: String) Ne
 
 // Calls runtime symbol `symbol` with the values already pushed (`letters`),
 // leaving its result as `want` ("" none).
-web_runtime: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, symbol: String, letters: String, want: String) Never! {
+web_runtime: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, symbol: String, letters: String, want: String) {
     resolved: web_symbol(^st, symbol, "{letters}:{want}")
     if web_sig_params(resolved.sig) != letters {
         return web_fail(^e, ^st, f, at, "`{symbol}` takes ({web_sig_params(resolved.sig)}), not ({letters})")
@@ -332,13 +332,13 @@ web_runtime: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, symbol: S
 
 // A numeric stop with `message` at instruction `at`, under the i32
 // condition on the stack.
-web_stop_if: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int, message: String) Never! {
+web_stop_if: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int, message: String) {
     web_if(^e)
     web_numeric_stop(^e, ^st, f, tables, at, message)
     web_end(^e)
 }
 
-web_numeric_stop: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int, message: String) Never! {
+web_numeric_stop: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int, message: String) {
     web_text(^e, st, tables, f.source_file)
     web_i64(^e, ir_code_line_source(f.code_line[at]))
     web_text(^e, st, tables, message)
@@ -349,7 +349,7 @@ web_numeric_stop: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64
 // The located route `symbol`(left, right, path, length, line) into `dst`;
 // in a module with stop points a published stop leaves (web_stop_action)
 // without the store.
-web_located: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int, symbol: String, left: Int, right: Int, dst: Int) Never! {
+web_located: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int, symbol: String, left: Int, right: Int, dst: Int) {
     web_get(^e, left)
     web_get(^e, right)
     web_text(^e, st, tables, f.source_file)
@@ -372,7 +372,7 @@ web_located: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Table
 // ---------------------------------------------------------------------------
 // One instruction.
 
-web_select: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int) Never! {
+web_select: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int) {
     op: f.op[at]
     dst: f.dst[at]
     if op == {
@@ -521,7 +521,7 @@ web_select: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables
     }
 }
 
-web_const: fn(e: ^WebEmitter, f: IRFunction, at: Int) Never! {
+web_const: fn(e: ^WebEmitter, f: IRFunction, at: Int) {
     dst: f.dst[at]
     local: e.locals[dst]
     if local < 0 {
@@ -547,7 +547,7 @@ web_const: fn(e: ^WebEmitter, f: IRFunction, at: Int) Never! {
 
 // Pushes a call's arguments (an Aggregate result's storage first); returns
 // their signature letters.
-web_push_args: fn(e: ^WebEmitter, m: IRModule, f: IRFunction, at: Int) -> String Never! {
+web_push_args: fn(e: ^WebEmitter, m: IRModule, f: IRFunction, at: Int) -> String {
     dst: f.dst[at]
     ^letters: ""
     if dst >= 0 && web_slot_kind(m, f, dst) == .Aggregate {
@@ -566,14 +566,14 @@ web_push_args: fn(e: ^WebEmitter, m: IRModule, f: IRFunction, at: Int) -> String
 }
 
 // The result letter a call site expects of its callee.
-web_site_result: fn(e: WebEmitter, m: IRModule, f: IRFunction, dst: Int) -> String Never! {
+web_site_result: fn(e: WebEmitter, m: IRModule, f: IRFunction, dst: Int) -> String {
     if dst < 0 || web_slot_kind(m, f, dst) == .Aggregate { return "" }
     web_slot_letter(e, dst)
 }
 
 // A call's result (letter `result`) into its dst: an Aggregate dst receives
 // its storage's address; a word is normalized to its carrier.
-web_call_result: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int, result: String) Never! {
+web_call_result: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int, result: String) {
     dst: f.dst[at]
     if dst >= 0 && web_slot_kind(m, f, dst) == .Aggregate {
         if result != "" { web_op(^e, 0x1a) }
@@ -598,7 +598,7 @@ web_call_result: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, a
     web_store(^e, dst)
 }
 
-web_direct_call: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) Never! {
+web_direct_call: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) {
     callee: f.a[at]
     if callee < 0 || callee >= m.functions.len() {
         return web_fail(^e, ^st, f, at, "function {callee} is not in the module")
@@ -647,7 +647,7 @@ web_direct_call: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, a
 }
 
 // Restores the stack pointer only (a tail call's callee sets the stop global).
-web_epilogue_frame: fn(e: ^WebEmitter) Never! {
+web_epilogue_frame: fn(e: ^WebEmitter) {
     frame_size: e.frame_size
     frame: e.frame
     if frame_size == 0 {
@@ -662,7 +662,7 @@ web_epilogue_frame: fn(e: ^WebEmitter) Never! {
 // ---------------------------------------------------------------------------
 // Ownership.
 
-web_transfer: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) Never! {
+web_transfer: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) {
     src: f.a[at]
     dst: f.dst[at]
     ty: m.types[f.slot_type[src]]
@@ -690,7 +690,7 @@ web_transfer: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: 
 
 // An exact Int `src`: itself while inline, else `symbol`(src); into `dst`
 // (-1: the result is dropped).
-web_int_route: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, symbol: String, src: Int, dst: Int) Never! {
+web_int_route: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, symbol: String, src: Int, dst: Int) {
     local: e.locals[src]
     web_inline_test(^e, local)
     web_if(^e)
@@ -705,7 +705,7 @@ web_int_route: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, symbol:
     web_end(^e)
 }
 
-web_drop: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) Never! {
+web_drop: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) {
     slot: f.a[at]
     if f.op[at] == .Close {
         if f.b[at] < 0 || f.b[at] >= m.names.len() {
@@ -737,7 +737,7 @@ web_drop: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int)
 // ---------------------------------------------------------------------------
 // Memory.
 
-web_load_op: fn(e: ^WebEmitter, m: IRModule, f: IRFunction, at: Int) Never! {
+web_load_op: fn(e: ^WebEmitter, m: IRModule, f: IRFunction, at: Int) {
     dst: f.dst[at]
     local: e.locals[dst]
     if local < 0 {
@@ -759,7 +759,7 @@ web_load_op: fn(e: ^WebEmitter, m: IRModule, f: IRFunction, at: Int) Never! {
     web_set(^e, local)
 }
 
-web_store_op: fn(e: ^WebEmitter, m: IRModule, f: IRFunction, at: Int) Never! {
+web_store_op: fn(e: ^WebEmitter, m: IRModule, f: IRFunction, at: Int) {
     value: f.c[at]
     local: e.locals[value]
     if local < 0 {
@@ -784,7 +784,7 @@ web_store_op: fn(e: ^WebEmitter, m: IRModule, f: IRFunction, at: Int) Never! {
 // ---------------------------------------------------------------------------
 // Arithmetic.
 
-web_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int) Never! {
+web_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int) {
     ty: m.types[f.slot_type[f.a[at]]]
     if ty.kind == {
         .Int -> {
@@ -807,12 +807,12 @@ web_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables
     }
 }
 
-web_is_compare: fn(op: IROp) -> Bool Never! {
+web_is_compare: fn(op: IROp) -> Bool {
     op == .Eq || op == .Ne || op == .Lt || op == .Le || op == .Gt || op == .Ge
 }
 
 // The i64 comparison opcode of `op`.
-web_compare_op: fn(op: IROp, unsigned: Bool) -> Int Never! {
+web_compare_op: fn(op: IROp, unsigned: Bool) -> Int {
     if op == {
         .Eq -> 0x51
         .Ne -> 0x52
@@ -824,13 +824,13 @@ web_compare_op: fn(op: IROp, unsigned: Bool) -> Int Never! {
 }
 
 // Stores the i32 truth on the stack into Bool slot `dst`.
-web_store_truth: fn(e: ^WebEmitter, dst: Int) Never! {
+web_store_truth: fn(e: ^WebEmitter, dst: Int) {
     web_op(^e, 0xad)
     web_store(^e, dst)
 }
 
 // The i32 test that both slots hold inline Ints.
-web_both_inline: fn(e: ^WebEmitter, left: Int, right: Int) Never! {
+web_both_inline: fn(e: ^WebEmitter, left: Int, right: Int) {
     web_inline_test(^e, left)
     web_inline_test(^e, right)
     web_op(^e, 0x71)
@@ -838,7 +838,7 @@ web_both_inline: fn(e: ^WebEmitter, left: Int, right: Int) Never! {
 
 // Exact Int: two inline operands take the native operation when its result
 // stays inline; any other pair takes the runtime's big-integer route.
-web_exact_binary: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int) Never! {
+web_exact_binary: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int) {
     op: f.op[at]
     left: e.locals[f.a[at]]
     right: e.locals[f.b[at]]
@@ -898,7 +898,7 @@ web_exact_binary: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64
 }
 
 // Exact `left op right` for Add, Sub, Mul (`left` -1: zero, for Neg).
-web_exact_arithmetic: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, op: IROp, left: Int, right: Int, dst: Int, symbol: String) Never! {
+web_exact_arithmetic: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, op: IROp, left: Int, right: Int, dst: Int, symbol: String) {
     t0: e.t0
     ok: e.ok
     target: e.locals[dst]
@@ -951,7 +951,7 @@ web_exact_arithmetic: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, 
 
 // Exact Shl / Shr: an inline word by a count in 0..<63 (Shl, whose result
 // must shift back and stay inline) or 0..<64 (Shr), else the located route.
-web_exact_shift: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int) Never! {
+web_exact_shift: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int) {
     left_shift: f.op[at] == .Shl
     left: e.locals[f.a[at]]
     right: e.locals[f.b[at]]
@@ -996,7 +996,7 @@ web_exact_shift: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64T
 
 // The truncated quotient (t0) and remainder (t1) of `left` by `right`
 // (neither 0 nor -1), rounded toward negative infinity for FloorDiv and Mod.
-web_divide: fn(e: ^WebEmitter, op: IROp, left: Int, right: Int) Never! {
+web_divide: fn(e: ^WebEmitter, op: IROp, left: Int, right: Int) {
     t0: e.t0
     t1: e.t1
     web_get(^e, left)
@@ -1031,7 +1031,7 @@ web_divide: fn(e: ^WebEmitter, op: IROp, left: Int, right: Int) Never! {
     web_end(^e)
 }
 
-web_division_symbol: fn(op: IROp) -> String Never! {
+web_division_symbol: fn(op: IROp) -> String {
     if op == {
         .Div -> "jet_int_div"
         .Rem -> "jet_int_rem"
@@ -1043,7 +1043,7 @@ web_division_symbol: fn(op: IROp) -> String Never! {
 // Exact Div, Rem, FloorDiv, Mod: two inline operands and a divisor other
 // than 0 and -1 divide natively; the located route keeps the zero stop and
 // the big quotient of the smallest inline word by -1.
-web_exact_division: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int) Never! {
+web_exact_division: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX64Tables, at: Int) {
     op: f.op[at]
     left: e.locals[f.a[at]]
     right: e.locals[f.b[at]]
@@ -1067,7 +1067,7 @@ web_exact_division: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, tables: IRX
 
 // The i32 test that the i64 on top differs from its own narrowing to `ty`;
 // the value stays in t0.
-web_out_of_range: fn(e: ^WebEmitter, ty: IRType) Never! {
+web_out_of_range: fn(e: ^WebEmitter, ty: IRType) {
     value: e.t0
     web_tee(^e, value)
     web_narrow(^e, ty.signed, web_bits(ty))
@@ -1077,7 +1077,7 @@ web_out_of_range: fn(e: ^WebEmitter, ty: IRType) Never! {
 
 // Fixed-width (and wrapping Int) operations: wrapping, or (trap) stopping
 // with the type's overflow text when the result leaves its range.
-web_word_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int, ty: IRType) Never! {
+web_word_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int, ty: IRType) {
     op: f.op[at]
     left: e.locals[f.a[at]]
     right: e.locals[f.b[at]]
@@ -1189,7 +1189,7 @@ web_word_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, t
 
 // The constant a slot holds when the instruction before `at` that last
 // wrote it, in straight-line code, is a Const.
-web_const_value: fn(f: IRFunction, at: Int, slot: Int) -> Int? Never! {
+web_const_value: fn(f: IRFunction, at: Int, slot: Int) -> Int? {
     ^index: at - 1
     loop index >= 0 {
         op: f.op[index]
@@ -1204,7 +1204,7 @@ web_const_value: fn(f: IRFunction, at: Int, slot: Int) -> Int? Never! {
 }
 
 // The i32 test that the 64-bit `op` result in t0 overflowed.
-web_word_overflow: fn(e: ^WebEmitter, op: IROp, unsigned: Bool, left: Int, right: Int) Never! {
+web_word_overflow: fn(e: ^WebEmitter, op: IROp, unsigned: Bool, left: Int, right: Int) {
     t0: e.t0
     if unsigned {
         if {
@@ -1283,7 +1283,7 @@ web_word_overflow: fn(e: ^WebEmitter, op: IROp, unsigned: Bool, left: Int, right
 }
 
 // The smallest value of a signed type of `bits`.
-web_signed_min: fn(bits: Int) -> Int Never! {
+web_signed_min: fn(bits: Int) -> Int {
     if bits >= 64 { return WEB_INT_MIN }
     0 - (1 << (bits - 1))
 }
@@ -1292,7 +1292,7 @@ web_signed_min: fn(bits: Int) -> Int Never! {
 // proven positive (OptRange) and needs no checks; any other stops on zero,
 // and a signed -1 divisor gives the negation (out of range at the minimum)
 // and remainder 0 without dividing.
-web_word_division: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int, ty: IRType) Never! {
+web_word_division: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int, ty: IRType) {
     op: f.op[at]
     left: e.locals[f.a[at]]
     right: e.locals[f.b[at]]
@@ -1355,7 +1355,7 @@ web_word_division: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction,
 // Float and Float32: Wasm's IEEE operations and comparisons (ordered, NaN
 // false except Ne); `%` is the C library's fmod, floor division the
 // quotient's floor.
-web_float_binary: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, ty: IRType) Never! {
+web_float_binary: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, ty: IRType) {
     op: f.op[at]
     single: ty.kind == .Float32
     dst: f.dst[at]
@@ -1390,7 +1390,7 @@ web_float_binary: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, ty: 
     web_store(^e, dst)
 }
 
-web_string_compare: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int) Never! {
+web_string_compare: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int) {
     op: f.op[at]
     web_load(^e, f.a[at])
     web_load(^e, f.b[at])
@@ -1411,7 +1411,7 @@ web_string_compare: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int) Ne
     web_store_truth(^e, f.dst[at])
 }
 
-web_neg: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int) Never! {
+web_neg: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables, at: Int) {
     ty: m.types[f.slot_type[f.a[at]]]
     dst: f.dst[at]
     value: e.locals[f.a[at]]
@@ -1466,7 +1466,7 @@ web_neg: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: I
 // negation of web_inline_test (the x64 selector's ir_x64_int_big). Of a
 // narrower width `bits` (b): whether the word shifted right by bits - 1,
 // plus 1, is not 0 or 1, which is so for every big integer as well.
-web_int_big: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) Never! {
+web_int_big: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) {
     kind: web_slot_kind(m, f, f.a[at])
     if kind != .Int { return web_fail(^e, ^st, f, at, "int_big of {ir_kind_name(kind)}") }
     bits: f.b[at]
@@ -1487,7 +1487,7 @@ web_int_big: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: I
     web_store_truth(^e, f.dst[at])
 }
 
-web_not: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) Never! {
+web_not: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) {
     ty: m.types[f.slot_type[f.a[at]]]
     dst: f.dst[at]
     value: e.locals[f.a[at]]
@@ -1531,7 +1531,7 @@ web_not: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) 
 // Convert by the slot types: a Float truncates into a Word (signed 64-bit;
 // NaN and out of range give the minimum, as cvttsd2si does), a Word read as
 // signed 64-bit rounds into a Float, and the Float widths convert.
-web_convert: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) Never! {
+web_convert: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) {
     from: m.types[f.slot_type[f.a[at]]]
     to: m.types[f.slot_type[f.dst[at]]]
     value: e.locals[f.a[at]]
@@ -1575,7 +1575,7 @@ web_convert: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: I
 // `spin`, a Loop whose iteration only checks for a stop, selected with the
 // runtime's armed word at `armed` (-1: none): the code before the poll's
 // call, through its `call` opcode.
-web_select_test_spin: fn(armed: Int) -> [U8] Never! {
+web_select_test_spin: fn(armed: Int) -> [U8] {
     ^m: ir_module_new()
     flag: ir_type_row(^m, Type.Bool) ?? panic("no Bool row")
     turn: ir_stop_poll(^m, IR_STOP_TURN_KEY)
@@ -1598,7 +1598,7 @@ web_select_test_spin: fn(armed: Int) -> [U8] Never! {
 // then its turn poll (an entry check folded into the call's poll), selected
 // with the runtime's armed word at `armed`: the code before the poll's
 // call, through its `call` opcode.
-web_select_test_turn_after_call: fn(armed: Int, indirect: Bool) -> [U8] Never! {
+web_select_test_turn_after_call: fn(armed: Int, indirect: Bool) -> [U8] {
     ^m: ir_module_new()
     int_row: ir_type_row(^m, Type.Int) ?? panic("no Int row")
     flag: ir_type_row(^m, Type.Bool) ?? panic("no Bool row")
@@ -1631,7 +1631,7 @@ web_select_test_turn_after_call: fn(armed: Int, indirect: Bool) -> [U8] Never! {
 // Function `row` of `m` selected with turn poll `turn` and the runtime's
 // armed word at `armed` (-1: none): the code before its first call of the
 // poll, through its `call` opcode.
-web_select_test_before_turn: fn(m: IRModule, row: Int, turn: Int, armed: Int) -> [U8] Never! {
+web_select_test_before_turn: fn(m: IRModule, row: Int, turn: Int, armed: Int) -> [U8] {
     ^st: WebState{
         app: true,
         stop_points: true,
@@ -1670,7 +1670,7 @@ web_select_test_before_turn: fn(m: IRModule, row: Int, turn: Int, armed: Int) ->
 }
 
 // Whether `code` ends with `tail`.
-web_test_ends_with: fn(code: [U8], tail: [U8]) -> Bool Never! {
+web_test_ends_with: fn(code: [U8], tail: [U8]) -> Bool {
     if code.len() < tail.len() { return false }
     loop k in 0..<tail.len() {
         if code[code.len() - tail.len() + k] != tail[k] { return false }

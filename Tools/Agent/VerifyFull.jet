@@ -199,10 +199,10 @@ run: fn() {
 abort: fn(text: String) -[Exec, IO]> Never { process.fail(1, text) }
 
 // The shared scratch root (Tools/Agent/roots.env).
-scratch_root: fn() -[Env, FS]> String Never! { roots.value("JET_SCRATCH_ROOT") }
+scratch_root: fn() -[Env, FS]> String { roots.value("JET_SCRATCH_ROOT") }
 
 // The checkout holding this script.
-repo_root: fn() -[Env, Exec, FS, IO]> String Never! {
+repo_root: fn() -[Env, Exec, FS, IO]> String {
     tool: "/Tools/Agent/VerifyFull.jet"
     script: sys.executable()
     if script.ends_with(tool) { return script.removesuffix(tool) }
@@ -219,7 +219,7 @@ repo_root: fn() -[Env, Exec, FS, IO]> String Never! {
 // The runner target Tools/Release/support-matrix.tsv names: node's
 // `${process.platform}-${process.arch}` spelling, which Tools/Release
 // `admit` records too (Seed.jet host_target).
-runner_target: fn() -[Env]> String Never! {
+runner_target: fn() -[Env]> String {
     name: sys.name()
     arch: sys.arch()
     platform: if name == "macos" { "darwin" } else if name == "windows" { "win32" } else { name }
@@ -227,15 +227,15 @@ runner_target: fn() -[Env]> String Never! {
     "{platform}-{machine}"
 }
 
-inside: fn(root: String, path: String) -> Bool Never! {
+inside: fn(root: String, path: String) -> Bool {
     path == root || path.starts_with("{root}/") || root == "/"
 }
 
-blocked_row: fn(scope: String, reason: String, log: String) -> Row Never! {
+blocked_row: fn(scope: String, reason: String, log: String) -> Row {
     Row{scope: scope.copy(), status: "BLOCKED", ran: false, code: None, signal: None, reason: Val(reason.copy()), log: log.copy(), total: None, passed: None}
 }
 
-all_pass: fn(rows: [Row]) -> Bool Never! {
+all_pass: fn(rows: [Row]) -> Bool {
     rows.len() > 0 && rows.all(fn(row) { row.status == "PASS" })
 }
 
@@ -252,7 +252,7 @@ spawn: fn(spec: ProcessSpec) -[Env, Exec, FS, IO, Time, Time.Wait]> ProcessRecei
 
 // Run one child in the pinned source with the verification environment. Once a
 // child has been unsafe, nothing else runs: the row is BLOCKED.
-run_child: fn(state: ^Verify, scope: String, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Never! {
+run_child: fn(state: ^Verify, scope: String, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran {
     log: "{state.evidence}/{scope}.log"
     if state.unsafe != "" { return Ran{row: blocked_row(scope, state.unsafe, log), output: ""} }
     ^spec: process.cmd(argv).cwd(state.repo).timeout(time.duration_ms(state.timeout_ms)).output_limit(134217728)
@@ -284,7 +284,7 @@ run_child: fn(state: ^Verify, scope: String, argv: [String]) -[Env, Exec, FS, IO
 
 // Pin the source: to the commit of an inherited ../source.manifest.json, or to
 // HEAD exported through ProofSource.jet, whose output becomes the source.
-pin_source: fn(state: ^Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> Bool Never! {
+pin_source: fn(state: ^Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> Bool {
     inherited: "{files.dirname(state.repo)}/source.manifest.json"
     if files.exists(inherited) {
         text: files.read(inherited) !! return abort("verify-full: `{inherited}` cannot be read: {err}")
@@ -308,7 +308,7 @@ pin_source: fn(state: ^Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> Bool Never
 // The suites of this shard, from Tools/CI/TestShards.jet, the one list of
 // native suites: `registries` runs Tools/Agent/CompilerRegistries.jet, and any
 // other suite is a Compiler test profile of that name.
-shard_suites: fn(state: Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> [String] Never! {
+shard_suites: fn(state: Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> [String] {
     ^spec: process.cmd([String]{state.binary, "{state.repo}/Tools/CI/TestShards.jet", state.shard_index, state.shard_count}).cwd(state.repo)
     loop setting in state.env { spec = spec.env(setting.name, setting.value) }
     receipt: spawn(spec) !! return abort("verify-full: native suite inventory failed: {err}")
@@ -327,7 +327,7 @@ shard_suites: fn(state: Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> [String] 
     suites
 }
 
-check_pin: fn(state: ^Verify, scope: String) -[FS, Exec, IO]> Bool Never! {
+check_pin: fn(state: ^Verify, scope: String) -[FS, Exec, IO]> Bool {
     log: "{state.evidence}/{scope}.log"
     pin: state.pin ?? ""
     problem: pinned_source_problem(state.repo, pin)
@@ -348,7 +348,7 @@ check_pin: fn(state: ^Verify, scope: String) -[FS, Exec, IO]> Bool Never! {
 // Why `source` is not the exact tree its sibling source.manifest.json pins to
 // `expected`: a tracked file's bytes, symlink target or executable bit
 // differs, or the manifest names another commit. None when it is.
-pinned_source_problem: fn(source: String, expected: String) -[FS]> String? Never! {
+pinned_source_problem: fn(source: String, expected: String) -[FS]> String? {
     manifest: "{files.dirname(source)}/source.manifest.json"
     text: files.read(manifest) !! return Val("proof source manifest `{manifest}` cannot be read: {err}")
     tree: json.parse(text) !! return Val("proof source manifest `{manifest}` is not JSON: {err}")
@@ -376,12 +376,12 @@ pinned_source_problem: fn(source: String, expected: String) -[FS]> String? Never
     None
 }
 
-executable: fn(mode: Int) -> Bool Never! {
+executable: fn(mode: Int) -> Bool {
     mode % 2 == 1 || (mode /% 8) % 2 == 1 || (mode /% 64) % 2 == 1
 }
 
 // Git's blob id: sha1 of `blob <length>\0<bytes>`.
-blob_hash: fn(bytes: [U8]) -> String Never! {
+blob_hash: fn(bytes: [U8]) -> String {
     ^framed: "blob {bytes.len()}".bytes()
     framed.push(U8{0})
     framed.extend(bytes.copy())
@@ -389,13 +389,13 @@ blob_hash: fn(bytes: [U8]) -> String Never! {
 }
 
 // A JSON evidence document, or None when it is missing or not JSON.
-read_document: fn(path: String) -[FS]> Dyn? Never! {
+read_document: fn(path: String) -[FS]> Dyn? {
     text: files.read(path) !! return None
     tree: json.parse(text) !! return None
     Val(tree)
 }
 
-fail_row: fn(row: ^Row, reason: String) Never! {
+fail_row: fn(row: ^Row, reason: String) {
     row.status = "FAIL"
     row.reason = Val(reason.copy())
 }
@@ -449,7 +449,7 @@ registry_verdict: fn(row: ^Row, manifest_path: String, receipt_path: String?, he
     row.passed = Val(count)
 }
 
-field: fn(tree: Dyn, name: String) -> Dyn Never! {
+field: fn(tree: Dyn, name: String) -> Dyn {
     if tree == .Object(entries) {
         loop entry in entries {
             if entry.key == name { return entry.value.copy() }
@@ -458,12 +458,12 @@ field: fn(tree: Dyn, name: String) -> Dyn Never! {
     Dyn.Null
 }
 
-text_field: fn(tree: Dyn, name: String) -> String Never! {
+text_field: fn(tree: Dyn, name: String) -> String {
     if field(tree, name) == .Text(value) { return value.copy() }
     ""
 }
 
-int_field: fn(tree: Dyn, name: String) -> Int? Never! {
+int_field: fn(tree: Dyn, name: String) -> Int? {
     if field(tree, name) == {
         .Int(value) -> Val(value)
         .Number(lexeme) -> Val(Int.parse(lexeme) !! return None)
@@ -471,17 +471,17 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
     }
 }
 
-array_field: fn(tree: Dyn, name: String) -> [Dyn] Never! {
+array_field: fn(tree: Dyn, name: String) -> [Dyn] {
     if field(tree, name) == .Array(items) { return items.copy() }
     [Dyn]{}
 }
 
-optional_int: fn(value: Int?) -> Dyn Never! {
+optional_int: fn(value: Int?) -> Dyn {
     if value == .Val(number) { return Dyn.Int(number) }
     Dyn.Null
 }
 
-row_tree: fn(row: Row) -> Dyn Never! {
+row_tree: fn(row: Row) -> Dyn {
     ^entries: [String:Dyn]{"scope": Dyn.Text(row.scope.copy()), "status": Dyn.Text(row.status.copy())}
     if row.ran {
         entries["code"] = optional_int(row.code)
@@ -559,7 +559,7 @@ fixture_tree: fn(tree: String, runner: String, export: String) -[FS]> [String] {
     paths
 }
 
-fixture_row: fn(rows: [Dyn], scope: String) -> Dyn Never! {
+fixture_row: fn(rows: [Dyn], scope: String) -> Dyn {
     loop row in rows {
         if text_field(row, "scope") == scope { return row.copy() }
     }

@@ -675,13 +675,13 @@ AST: struct {
     ctx: SQLStmtCtx,
 }
 
-new_ctx: fn(sql: [U8]) -> SQLStmtCtx Never! {
+new_ctx: fn(sql: [U8]) -> SQLStmtCtx {
     ^n: 0
     loop n < sql.len() && sql[n] != (U8{0}) { n += 1 }
     SQLStmtCtx{sql: sql[0..<n].copy(), nested: 0, parse_mode: PARSE_MODE_NORMAL, nerr: 0, rc: base.OK, errmsg: None, nvar: 0, vlist: [SQLVar]{}, nselect: 0, cur_with: -1, explain: 0, reprepare: false, constraint_name: SQLTok{z: -1, n: 0}, has_compound: false, last_token: SQLTok{z: -1, n: 0}, tail: 0}
 }
 
-new_ast: fn() -> AST Never! {
+new_ast: fn() -> AST {
     AST{
         exprs: [SQLExpr]{},
         lists: [SQLExprList]{},
@@ -706,50 +706,50 @@ new_ast: fn() -> AST Never! {
 }
 
 // Begin a statement over `sql`: a fresh Parse.
-begin_statement: fn(a: ^AST, sql: [U8]) Never! { a.ctx = new_ctx(sql) }
+begin_statement: fn(a: ^AST, sql: [U8]) { a.ctx = new_ctx(sql) }
 
 // IN_RENAME_OBJECT (sqliteInt.h).
-in_rename: fn(a: AST) -> Bool Never! { a.ctx.parse_mode >= PARSE_MODE_RENAME }
+in_rename: fn(a: AST) -> Bool { a.ctx.parse_mode >= PARSE_MODE_RENAME }
 
 // ---------------------------------------------------------------------------
 // Text helpers (malloc.c, printf.c, build.c).
 
 // The bytes of a token.
-tok_bytes: fn(a: AST, t: SQLTok) -> [U8] Never! {
+tok_bytes: fn(a: AST, t: SQLTok) -> [U8] {
     if t.z < 0 { return [U8]{} }
     a.ctx.sql[t.z..<t.z + t.n].copy()
 }
 
 // A token as a C token pointer: None for a NULL Token.z.
-tok_opt: fn(a: AST, t: SQLTok) -> [U8]? Never! {
+tok_opt: fn(a: AST, t: SQLTok) -> [U8]? {
     if t.z < 0 { return None }
     Val(tok_bytes(a, t))
 }
 
 // The text printf's %T writes for a token (printf.c etTOKEN).
-tok_text: fn(a: AST, t: SQLTok) -> String Never! {
+tok_text: fn(a: AST, t: SQLTok) -> String {
     if t.n <= 0 || t.z < 0 { return "" }
     text(tok_bytes(a, t))
 }
 
 // The error offset printf's %T records for a token, -1 when it records none
 // (printf.c sqlite3RecordErrorByteOffset: tokens inside Parse.zTail only).
-tok_offset: fn(a: AST, t: SQLTok) -> Int Never! {
+tok_offset: fn(a: AST, t: SQLTok) -> Int {
     if t.n <= 0 || t.z < 0 || t.z >= a.ctx.sql.len() { return -1 }
     t.z
 }
 
-text: fn(b: [U8]) -> String Never! { String.from_bytes(b) !! "" }
+text: fn(b: [U8]) -> String { String.from_bytes(b) !! "" }
 
 // sqlite3NameFromToken (build.c): the dequoted token, None for NULL.
-name_from: fn(raw: [U8]?) -> [U8]? Never! {
+name_from: fn(raw: [U8]?) -> [U8]? {
     if raw == .Val(b) { return Val(dequote(b)) }
     None
 }
 
 // The bytes from `start` to `end` of the statement text with surrounding
 // whitespace trimmed (malloc.c sqlite3DbSpanDup).
-span_dup: fn(a: AST, start: Int, end: Int) -> [U8] Never! {
+span_dup: fn(a: AST, start: Int, end: Int) -> [U8] {
     ^s: start
     loop s < end && is_space(sql_byte(a.ctx.sql, s)) { s += 1 }
     ^e: end
@@ -762,7 +762,7 @@ span_dup: fn(a: AST, start: Int, end: Int) -> [U8] Never! {
 
 // sqlite3ErrorMsg: record an error against the statement. `offset` is the
 // byte offset the message's %T or %#T argument records, else -1.
-error_at: fn(a: ^AST, msg: String, offset: Int) Never! {
+error_at: fn(a: ^AST, msg: String, offset: Int) {
     a.err_offset = offset
     if a.suppress_err {
         return
@@ -773,12 +773,12 @@ error_at: fn(a: ^AST, msg: String, offset: Int) Never! {
     a.ctx.cur_with = -1
 }
 
-error: fn(a: ^AST, msg: String) Never! { error_at(^a, msg, -1) }
+error: fn(a: ^AST, msg: String) { error_at(^a, msg, -1) }
 
 // The offset sqlite3RecordErrorOffsetOfExpr (printf.c) records for an
 // expression, -1 when none: the first of it and its left descendants that
 // is not part of an ON clause and has a positive offset.
-expr_offset: fn(a: AST, e0: Int) -> Int Never! {
+expr_offset: fn(a: AST, e0: Int) -> Int {
     ^e: e0
     loop e >= 0 && (has(a, e, EP_OUTER_ON | EP_INNER_ON) || a.exprs[e].w <= 0) {
         e = a.exprs[e].left
@@ -788,13 +788,13 @@ expr_offset: fn(a: AST, e0: Int) -> Int Never! {
 }
 
 // The text printf's %#T writes for an expression: its token.
-expr_text: fn(a: AST, e: Int) -> String Never! {
+expr_text: fn(a: AST, e: Int) -> String {
     if e < 0 || has(a, e, EP_INT_VALUE) { return "" }
     text(a.exprs[e].token ?? [U8]{})
 }
 
 // sqlite3ExprSetErrorOffset (expr.c).
-expr_set_error_offset: fn(a: ^AST, e: Int, offset: Int) Never! {
+expr_set_error_offset: fn(a: ^AST, e: Int, offset: Int) {
     if e < 0 {
         return
     }
@@ -807,35 +807,35 @@ expr_set_error_offset: fn(a: ^AST, e: Int, offset: Int) Never! {
 // ---------------------------------------------------------------------------
 // Expressions (expr.c).
 
-has: fn(a: AST, e: Int, f: Int) -> Bool Never! { a.exprs[e].flags & f != 0 }
+has: fn(a: AST, e: Int, f: Int) -> Bool { a.exprs[e].flags & f != 0 }
 
-set_flags: fn(a: ^AST, e: Int, f: Int) Never! { a.exprs[e].flags = a.exprs[e].flags | f }
+set_flags: fn(a: ^AST, e: Int, f: Int) { a.exprs[e].flags = a.exprs[e].flags | f }
 
-clear_flags: fn(a: ^AST, e: Int, f: Int) Never! {
+clear_flags: fn(a: ^AST, e: Int, f: Int) {
     a.exprs[e].flags = clear_bits(a.exprs[e].flags, f)
 }
 
-zero_expr: fn(op: Int) -> SQLExpr Never! {
+zero_expr: fn(op: Int) -> SQLExpr {
     SQLExpr{op: op, aff: 0, op2: 0, flags: 0, token: None, ivalue: 0, left: -1, right: -1, x: -1, height: 0, itable: 0, icolumn: 0, iagg: -1, w: 0, agg_info: -1, y: -1, y_reg: 0}
 }
 
-push_expr: fn(a: ^AST, e: SQLExpr) -> Int Never! {
+push_expr: fn(a: ^AST, e: SQLExpr) -> Int {
     a.exprs.push(e.copy())
     a.exprs.len() - 1
 }
 
-list_len: fn(a: AST, l: Int) -> Int Never! {
+list_len: fn(a: AST, l: Int) -> Int {
     if l < 0 { return 0 }
     a.lists[l].items.len()
 }
 
-list_expr: fn(a: AST, l: Int, i: Int) -> Int Never! { a.lists[l].items[i].expr }
+list_expr: fn(a: AST, l: Int, i: Int) -> Int { a.lists[l].items[i].expr }
 
 // sqlite3ExprAlloc: a leaf node. `tok` is the token (None for a NULL
 // Token); a TK_INTEGER token that sqlite3GetInt32 reads becomes an
 // EP_INT_VALUE node, any other token is copied and, when `dequote`, a quoted
 // one is dequoted (sqlite3DequoteExpr).
-expr_alloc: fn(a: ^AST, op: Int, tok: [U8]?, dequote_it: Bool) -> Int Never! {
+expr_alloc: fn(a: ^AST, op: Int, tok: [U8]?, dequote_it: Bool) -> Int {
     ^e: zero_expr(op)
     if tok == .Val(t) {
         iv: if op == tk.TK_INTEGER { get_int32(t) } else { None }
@@ -852,10 +852,10 @@ expr_alloc: fn(a: ^AST, op: Int, tok: [U8]?, dequote_it: Bool) -> Int Never! {
 }
 
 // sqlite3Expr: a leaf node with the token text `z`.
-expr: fn(a: ^AST, op: Int, z: [U8]) -> Int Never! { expr_alloc(^a, op, Val(z), false) }
+expr: fn(a: ^AST, op: Int, z: [U8]) -> Int { expr_alloc(^a, op, Val(z), false) }
 
 // sqlite3ExprAttachSubtrees.
-attach_subtrees: fn(a: ^AST, root: Int, left: Int, right: Int) Never! {
+attach_subtrees: fn(a: ^AST, root: Int, left: Int, right: Int) {
     if root < 0 {
         expr_delete(^a, left)
         expr_delete(^a, right)
@@ -878,7 +878,7 @@ attach_subtrees: fn(a: ^AST, root: Int, left: Int, right: Int) Never! {
 }
 
 // sqlite3ExprCheckHeight.
-check_height: fn(a: ^AST, height: Int) -> Int Never! {
+check_height: fn(a: ^AST, height: Int) -> Int {
     mx: a.limits[LIMIT_EXPR_DEPTH]
     if height > mx {
         error(^a, "Expression tree is too large (maximum depth {mx})")
@@ -887,18 +887,18 @@ check_height: fn(a: ^AST, height: Int) -> Int Never! {
     base.OK
 }
 
-height_of_expr: fn(a: AST, e: Int, h: Int) -> Int Never! {
+height_of_expr: fn(a: AST, e: Int, h: Int) -> Int {
     if e >= 0 && a.exprs[e].height > h { return a.exprs[e].height }
     h
 }
 
-height_of_list: fn(a: AST, l: Int, h0: Int) -> Int Never! {
+height_of_list: fn(a: AST, l: Int, h0: Int) -> Int {
     ^h: h0
     loop i in 0..<list_len(a, l) { h = height_of_expr(a, list_expr(a, l, i), h) }
     h
 }
 
-height_of_select: fn(a: AST, s0: Int, h0: Int) -> Int Never! {
+height_of_select: fn(a: AST, s0: Int, h0: Int) -> Int {
     ^h: h0
     ^s: s0
     loop s >= 0 {
@@ -914,7 +914,7 @@ height_of_select: fn(a: AST, s0: Int, h0: Int) -> Int Never! {
 }
 
 // exprSetHeight.
-expr_set_height: fn(a: ^AST, e: Int) Never! {
+expr_set_height: fn(a: ^AST, e: Int) {
     ^h: if a.exprs[e].left >= 0 { a.exprs[a.exprs[e].left].height } else { 0 }
     r: a.exprs[e].right
     if r >= 0 && a.exprs[r].height > h { h = a.exprs[r].height }
@@ -927,7 +927,7 @@ expr_set_height: fn(a: ^AST, e: Int) Never! {
 }
 
 // sqlite3ExprSetHeightAndFlags.
-set_height_and_flags: fn(a: ^AST, e: Int) Never! {
+set_height_and_flags: fn(a: ^AST, e: Int) {
     if a.ctx.nerr > 0 {
         return
     }
@@ -936,7 +936,7 @@ set_height_and_flags: fn(a: ^AST, e: Int) Never! {
 }
 
 // sqlite3PExpr: an interior node over two subtrees.
-pexpr: fn(a: ^AST, op: Int, left: Int, right: Int) -> Int Never! {
+pexpr: fn(a: ^AST, op: Int, left: Int, right: Int) -> Int {
     e: push_expr(^a, zero_expr(op & 255))
     attach_subtrees(^a, e, left, right)
     ^_: check_height(^a, a.exprs[e].height)
@@ -944,7 +944,7 @@ pexpr: fn(a: ^AST, op: Int, left: Int, right: Int) -> Int Never! {
 }
 
 // sqlite3PExprAddSelect.
-pexpr_add_select: fn(a: ^AST, e: Int, sel: Int) Never! {
+pexpr_add_select: fn(a: ^AST, e: Int, sel: Int) {
     if e < 0 {
         select_delete(^a, sel)
         return
@@ -956,7 +956,7 @@ pexpr_add_select: fn(a: ^AST, e: Int, sel: Int) Never! {
 
 // sqlite3ExprListToValues: the VALUES compound a list of vectors stands for
 // on the right of IN.
-expr_list_to_values: fn(a: ^AST, nelem: Int, list: Int) -> Int Never! {
+expr_list_to_values: fn(a: ^AST, nelem: Int, list: Int) -> Int {
     ^ret: -1
     loop ii in 0..<list_len(a, list) {
         e: list_expr(a, list, ii)
@@ -983,7 +983,7 @@ expr_list_to_values: fn(a: ^AST, nelem: Int, list: Int) -> Int Never! {
 
 // sqlite3ExprAnd: AND two expressions; a side known false (outside an ON
 // clause) makes the whole the constant 0.
-expr_and: fn(a: ^AST, left: Int, right: Int) -> Int Never! {
+expr_and: fn(a: ^AST, left: Int, right: Int) -> Int {
     if left < 0 { return right }
     if right < 0 { return left }
     f: a.exprs[left].flags | a.exprs[right].flags
@@ -995,7 +995,7 @@ expr_and: fn(a: ^AST, left: Int, right: Int) -> Int Never! {
 }
 
 // sqlite3ExprFunction: a function call node named by `name`.
-expr_function: fn(a: ^AST, list: Int, name: SQLTok, distinct: Int) -> Int Never! {
+expr_function: fn(a: ^AST, list: Int, name: SQLTok, distinct: Int) -> Int {
     name_bytes: tok_bytes(a, name)
     e: expr_alloc(^a, tk.TK_FUNCTION, Val(name_bytes), true)
     a.exprs[e].w = name.z
@@ -1012,12 +1012,12 @@ expr_function: fn(a: ^AST, list: Int, name: SQLTok, distinct: Int) -> Int Never!
 }
 
 // IsWindowFunc (sqliteInt.h).
-is_window_func: fn(a: AST, e: Int) -> Bool Never! {
+is_window_func: fn(a: AST, e: Int) -> Bool {
     has(a, e, EP_WIN_FUNC) && a.windows[a.exprs[e].y].frm_type != tk.TK_FILTER
 }
 
 // sqlite3ExprOrderByAggregateError.
-order_by_aggregate_error: fn(a: ^AST, e: Int) Never! {
+order_by_aggregate_error: fn(a: ^AST, e: Int) {
     t: expr_text(a, e)
     off: expr_offset(a, e)
     error_at(^a, "ORDER BY may not be used with non-aggregate {t}()", off)
@@ -1025,7 +1025,7 @@ order_by_aggregate_error: fn(a: ^AST, e: Int) Never! {
 
 // sqlite3ExprAddFunctionOrderBy: attach an aggregate's ORDER BY clause as a
 // TK_ORDER node on the function's left.
-expr_add_function_order_by: fn(a: ^AST, e: Int, order_by: Int) Never! {
+expr_add_function_order_by: fn(a: ^AST, e: Int, order_by: Int) {
     if order_by < 0 {
         return
     }
@@ -1049,16 +1049,16 @@ expr_add_function_order_by: fn(a: ^AST, e: Int, order_by: Int) Never! {
 }
 
 // The value of a ynVar (an i16 when SQLITE_MAX_VARIABLE_NUMBER <= 32767).
-to_i16: fn(v: Int) -> Int Never! { ((v + 32768) & 65535) - 32768 }
+to_i16: fn(v: Int) -> Int { ((v + 32768) & 65535) - 32768 }
 
-vlist_num_to_name: fn(a: AST, num: Int) -> [U8]? Never! {
+vlist_num_to_name: fn(a: AST, num: Int) -> [U8]? {
     loop v in a.ctx.vlist {
         if v.num == num { return Val(v.name) }
     }
     None
 }
 
-vlist_name_to_num: fn(a: AST, name: [U8]) -> Int Never! {
+vlist_name_to_num: fn(a: AST, name: [U8]) -> Int {
     loop v in a.ctx.vlist {
         if v.name == name { return v.num }
     }
@@ -1067,7 +1067,7 @@ vlist_name_to_num: fn(a: AST, name: [U8]) -> Int Never! {
 
 // sqlite3ExprAssignVarNumber: number a bound parameter "?", "?NNN",
 // ":AAA", "@AAA" or "$AAA".
-expr_assign_var_number: fn(a: ^AST, e: Int, n: Int) Never! {
+expr_assign_var_number: fn(a: ^AST, e: Int, n: Int) {
     if e < 0 {
         return
     }
@@ -1110,7 +1110,7 @@ expr_assign_var_number: fn(a: ^AST, e: Int, n: Int) Never! {
 }
 
 // sqlite3ExprDelete: the side effects of deleting a tree.
-expr_delete: fn(a: ^AST, e: Int) Never! {
+expr_delete: fn(a: ^AST, e: Int) {
     if e < 0 {
         return
     }
@@ -1129,22 +1129,22 @@ expr_delete: fn(a: ^AST, e: Int) Never! {
 }
 
 // sqlite3ExprUnmapAndDelete.
-expr_unmap_and_delete: fn(a: ^AST, e: Int) Never! { expr_delete(^a, e) }
+expr_unmap_and_delete: fn(a: ^AST, e: Int) { expr_delete(^a, e) }
 
 // sqlite3ClearOnOrUsing.
-clear_on_or_using: fn(a: ^AST, on: Int, using: Int) Never! {
+clear_on_or_using: fn(a: ^AST, on: Int, using: Int) {
     if on >= 0 { expr_delete(^a, on) }
 }
 
 // ---------------------------------------------------------------------------
 // Expression lists (expr.c).
 
-zero_item: fn(e: Int) -> SQLExprItem Never! {
+zero_item: fn(e: Int) -> SQLExprItem {
     SQLExprItem{expr: e, ename: None, sort_flags: 0, eename: ENAME_NAME, done: false, reusable: false, sorter_ref: false, nulls: false, used: false, using_term: false, no_expand: false, order_by_col: 0, alias: 0, const_reg: 0}
 }
 
 // sqlite3ExprListAppend.
-expr_list_append: fn(a: ^AST, list: Int, e: Int) -> Int Never! {
+expr_list_append: fn(a: ^AST, list: Int, e: Int) -> Int {
     if list < 0 {
         a.lists.push(SQLExprList{items: [SQLExprItem]{zero_item(e)}})
         return a.lists.len() - 1
@@ -1154,7 +1154,7 @@ expr_list_append: fn(a: ^AST, list: Int, e: Int) -> Int Never! {
 }
 
 // sqlite3ExprVectorSize.
-vector_size: fn(a: AST, e: Int) -> Int Never! {
+vector_size: fn(a: AST, e: Int) -> Int {
     ^op: a.exprs[e].op
     if op == tk.TK_REGISTER { op = a.exprs[e].op2 }
     if op == tk.TK_VECTOR { return list_len(a, a.exprs[e].x) }
@@ -1163,10 +1163,10 @@ vector_size: fn(a: AST, e: Int) -> Int Never! {
 }
 
 // sqlite3ExprIsVector.
-is_vector: fn(a: AST, e: Int) -> Bool Never! { vector_size(a, e) > 1 }
+is_vector: fn(a: AST, e: Int) -> Bool { vector_size(a, e) > 1 }
 
 // sqlite3VectorFieldSubexpr.
-vector_field_subexpr: fn(a: AST, v: Int, i: Int) -> Int Never! {
+vector_field_subexpr: fn(a: AST, v: Int, i: Int) -> Int {
     if is_vector(a, v) {
         if a.exprs[v].op == tk.TK_SELECT || a.exprs[v].op2 == tk.TK_SELECT {
             return list_expr(a, a.selects[a.exprs[v].x].elist, i)
@@ -1177,7 +1177,7 @@ vector_field_subexpr: fn(a: AST, v: Int, i: Int) -> Int Never! {
 }
 
 // sqlite3ExprForVectorField: a new expression for field `i` of a vector.
-expr_for_vector_field: fn(a: ^AST, v: Int, i: Int, n: Int) -> Int Never! {
+expr_for_vector_field: fn(a: ^AST, v: Int, i: Int, n: Int) -> Int {
     if a.exprs[v].op == tk.TK_SELECT {
         r: pexpr(^a, tk.TK_SELECT_COLUMN, -1, -1)
         set_flags(^a, r, EP_FULL_SIZE)
@@ -1200,7 +1200,7 @@ expr_for_vector_field: fn(a: ^AST, v: Int, i: Int, n: Int) -> Int Never! {
 
 // sqlite3ExprListAppendVector: the terms of "(a,b,c) = vector" in an UPDATE
 // SET clause.
-expr_list_append_vector: fn(a: ^AST, list0: Int, cols: Int, e0: Int) -> Int Never! {
+expr_list_append_vector: fn(a: ^AST, list0: Int, cols: Int, e0: Int) -> Int {
     ^list: list0
     ^e: e0
     first: if list >= 0 { list_len(a, list) } else { 0 }
@@ -1236,7 +1236,7 @@ expr_list_append_vector: fn(a: ^AST, list0: Int, cols: Int, e0: Int) -> Int Neve
 
 // sqlite3ExprListSetSortOrder: the ASC/DESC and NULLS FIRST/LAST of the
 // last item.
-expr_list_set_sort_order: fn(a: ^AST, list: Int, order0: Int, nulls: Int) Never! {
+expr_list_set_sort_order: fn(a: ^AST, list: Int, order0: Int, nulls: Int) {
     if list < 0 {
         return
     }
@@ -1251,7 +1251,7 @@ expr_list_set_sort_order: fn(a: ^AST, list: Int, order0: Int, nulls: Int) Never!
 
 // sqlite3ExprListSetName: name the last item `name`, dequoted when
 // `dequote_it`.
-expr_list_set_name: fn(a: ^AST, list: Int, name: [U8], dequote_it: Bool) Never! {
+expr_list_set_name: fn(a: ^AST, list: Int, name: [U8], dequote_it: Bool) {
     if list < 0 {
         return
     }
@@ -1261,7 +1261,7 @@ expr_list_set_name: fn(a: ^AST, list: Int, name: [U8], dequote_it: Bool) Never! 
 
 // sqlite3ExprListSetSpan: give the last item, unless named, the text from
 // `start` to `end` as its span.
-expr_list_set_span: fn(a: ^AST, list: Int, start: Int, end: Int) Never! {
+expr_list_set_span: fn(a: ^AST, list: Int, start: Int, end: Int) {
     if list < 0 {
         return
     }
@@ -1273,14 +1273,14 @@ expr_list_set_span: fn(a: ^AST, list: Int, start: Int, end: Int) Never! {
 }
 
 // sqlite3ExprListCheckLength.
-expr_list_check_length: fn(a: ^AST, list: Int, what: String) Never! {
+expr_list_check_length: fn(a: ^AST, list: Int, what: String) {
     if list >= 0 && list_len(a, list) > a.limits[LIMIT_COLUMN] {
         error(^a, "too many columns in {what}")
     }
 }
 
 // sqlite3ExprListDelete.
-expr_list_delete: fn(a: ^AST, list: Int) Never! {
+expr_list_delete: fn(a: ^AST, list: Int) {
     loop i in 0..<list_len(a, list) {
         e: list_expr(a, list, i)
         expr_delete(^a, e)
@@ -1288,7 +1288,7 @@ expr_list_delete: fn(a: ^AST, list: Int) Never! {
 }
 
 // sqlite3ExprListFlags.
-expr_list_flags: fn(a: AST, list: Int) -> Int Never! {
+expr_list_flags: fn(a: AST, list: Int) -> Int {
     ^m: 0
     loop i in 0..<list_len(a, list) { m |= a.exprs[list_expr(a, list, i)].flags }
     m
@@ -1296,7 +1296,7 @@ expr_list_flags: fn(a: AST, list: Int) -> Int Never! {
 
 // sqlite3ExprAddCollateToken: wrap an expression in COLLATE `name` unless
 // the name is empty.
-expr_add_collate_token: fn(a: ^AST, e: Int, name: [U8], dequote_it: Bool) -> Int Never! {
+expr_add_collate_token: fn(a: ^AST, e: Int, name: [U8], dequote_it: Bool) -> Int {
     if name.len() == 0 { return e }
     c: expr_alloc(^a, tk.TK_COLLATE, Val(name), dequote_it)
     a.exprs[c].left = e
@@ -1305,19 +1305,19 @@ expr_add_collate_token: fn(a: ^AST, e: Int, name: [U8], dequote_it: Bool) -> Int
 }
 
 // sqlite3ExprAddCollateString.
-expr_add_collate_string: fn(a: ^AST, e: Int, name: [U8]) -> Int Never! {
+expr_add_collate_string: fn(a: ^AST, e: Int, name: [U8]) -> Int {
     expr_add_collate_token(^a, e, name, false)
 }
 
 // sqlite3ExprSkipCollate.
-skip_collate: fn(a: AST, e0: Int) -> Int Never! {
+skip_collate: fn(a: AST, e0: Int) -> Int {
     ^e: e0
     loop e >= 0 && has(a, e, EP_SKIP) { e = a.exprs[e].left }
     e
 }
 
 // sqlite3ExprSkipCollateAndLikely.
-skip_collate_and_likely: fn(a: AST, e0: Int) -> Int Never! {
+skip_collate_and_likely: fn(a: AST, e0: Int) -> Int {
     ^e: e0
     loop e >= 0 && has(a, e, EP_SKIP | EP_UNLIKELY) {
         if has(a, e, EP_UNLIKELY) { e = list_expr(a, a.exprs[e].x, 0) } else { e = a.exprs[e].left }
@@ -1326,7 +1326,7 @@ skip_collate_and_likely: fn(a: AST, e0: Int) -> Int Never! {
 }
 
 // sqlite3IsTrueOrFalse.
-is_true_or_false: fn(z: [U8]) -> Int Never! {
+is_true_or_false: fn(z: [U8]) -> Int {
     if str_icmp(z, "true".bytes()) == 0 { return EP_IS_TRUE }
     if str_icmp(z, "false".bytes()) == 0 { return EP_IS_FALSE }
     0
@@ -1334,7 +1334,7 @@ is_true_or_false: fn(z: [U8]) -> Int Never! {
 
 // sqlite3ExprIdToTrueFalse: turn an unquoted TRUE or FALSE identifier into
 // a TK_TRUEFALSE node.
-expr_id_to_true_false: fn(a: ^AST, e: Int) -> Bool Never! {
+expr_id_to_true_false: fn(a: ^AST, e: Int) -> Bool {
     if has(a, e, EP_QUOTED | EP_INT_VALUE) { return false }
     v: is_true_or_false(a.exprs[e].token ?? [U8]{})
     if v == 0 { return false }
@@ -1344,22 +1344,22 @@ expr_id_to_true_false: fn(a: ^AST, e: Int) -> Bool Never! {
 }
 
 // sqlite3ExprTruthValue: whether a TK_TRUEFALSE node is TRUE.
-expr_truth_value: fn(a: AST, e0: Int) -> Bool Never! {
+expr_truth_value: fn(a: AST, e0: Int) -> Bool {
     e: skip_collate_and_likely(a, e0)
     (a.exprs[e].token ?? [U8]{}).len() == 4
 }
 
 // ExprAlwaysTrue / ExprAlwaysFalse (sqliteInt.h).
-always_true: fn(a: AST, e: Int) -> Bool Never! {
+always_true: fn(a: AST, e: Int) -> Bool {
     a.exprs[e].flags & (EP_OUTER_ON | EP_IS_TRUE) == EP_IS_TRUE
 }
 
-always_false: fn(a: AST, e: Int) -> Bool Never! {
+always_false: fn(a: AST, e: Int) -> Bool {
     a.exprs[e].flags & (EP_OUTER_ON | EP_IS_FALSE) == EP_IS_FALSE
 }
 
 // sqlite3ExprSimplifiedAndOr.
-expr_simplified_and_or: fn(a: AST, e: Int) -> Int Never! {
+expr_simplified_and_or: fn(a: AST, e: Int) -> Int {
     op: a.exprs[e].op
     if op != tk.TK_AND && op != tk.TK_OR { return e }
     r: expr_simplified_and_or(a, a.exprs[e].right)
@@ -1371,7 +1371,7 @@ expr_simplified_and_or: fn(a: AST, e: Int) -> Int Never! {
 
 // sqlite3ExprIsInteger: the value of an integer literal that fits 32 bits,
 // possibly under unary plus or minus.
-expr_is_integer: fn(a: AST, e: Int) -> Int? Never! {
+expr_is_integer: fn(a: AST, e: Int) -> Int? {
     if e < 0 { return None }
     if has(a, e, EP_INT_VALUE) { return Val(a.exprs[e].ivalue) }
     op: a.exprs[e].op
@@ -1387,21 +1387,21 @@ expr_is_integer: fn(a: AST, e: Int) -> Int? Never! {
 // Copies (expr.c sqlite3ExprDup and friends, window.c, upsert.c).
 
 // exprStructSize.
-expr_struct_size: fn(a: AST, e: Int) -> Int Never! {
+expr_struct_size: fn(a: AST, e: Int) -> Int {
     if has(a, e, EP_TOKEN_ONLY) { return SIZE_TOKEN_ONLY }
     if has(a, e, EP_REDUCED) { return SIZE_REDUCED }
     SIZE_FULL
 }
 
 // dupedExprStructSize: the size a copy takes.
-duped_struct_size: fn(a: AST, e: Int, flags: Int) -> Int Never! {
+duped_struct_size: fn(a: AST, e: Int, flags: Int) -> Int {
     if flags == 0 || has(a, e, EP_FULL_SIZE) { return SIZE_FULL }
     if a.exprs[e].left >= 0 || a.exprs[e].x >= 0 { return SIZE_REDUCED }
     SIZE_TOKEN_ONLY
 }
 
 // The fields a node of `size` lacks hold their zero values.
-cut_to_size: fn(n: ^SQLExpr, size: Int) Never! {
+cut_to_size: fn(n: ^SQLExpr, size: Int) {
     if size == SIZE_TOKEN_ONLY {
         n.left = -1
         n.right = -1
@@ -1422,7 +1422,7 @@ cut_to_size: fn(n: ^SQLExpr, size: Int) Never! {
 // exprDup: copy node `p` and its subtrees. `in_buf` is true for the
 // descendants of a reduced copy, which C places in their root's allocation
 // (EP_Static).
-expr_dup_node: fn(a: ^AST, p: Int, flags: Int, in_buf: Bool) -> Int Never! {
+expr_dup_node: fn(a: ^AST, p: Int, flags: Int, in_buf: Bool) -> Int {
     src: a.exprs[p].copy()
     size: duped_struct_size(a, p, flags)
     ^n: src.copy()
@@ -1454,13 +1454,13 @@ expr_dup_node: fn(a: ^AST, p: Int, flags: Int, in_buf: Bool) -> Int Never! {
 
 // sqlite3ExprDup: a deep copy; EXPRDUP_REDUCE gives the reduced copy the
 // schema keeps.
-expr_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
+expr_dup: fn(a: ^AST, p: Int, flags: Int) -> Int {
     if p < 0 { return -1 }
     expr_dup_node(^a, p, flags, false)
 }
 
 // sqlite3WithDup.
-with_dup: fn(a: ^AST, w: Int) -> Int Never! {
+with_dup: fn(a: ^AST, w: Int) -> Int {
     if w < 0 { return -1 }
     ^ids: [Int]{}
     loop c in a.withs[w].ctes.copy() {
@@ -1479,35 +1479,35 @@ SQLWindowGatherer: struct {
     sel: Int,
 
     impl SQLWalker {
-        walk_expr_cb: fn(^self, a: ^AST, e: Int) -> Int Never! {
+        walk_expr_cb: fn(^self, a: ^AST, e: Int) -> Int {
             if a.exprs[e].op == tk.TK_FUNCTION && has(a, e, EP_WIN_FUNC) {
                 window_link(^a, self.sel, a.exprs[e].y)
             }
             WRC_CONTINUE
         }
 
-        walk_has_select_cb: fn(^self) -> Bool Never! { true }
+        walk_has_select_cb: fn(^self) -> Bool { true }
 
-        walk_select_cb: fn(^self, a: ^AST, s: Int) -> Int Never! {
+        walk_select_cb: fn(^self, a: ^AST, s: Int) -> Int {
             if s == self.sel { WRC_CONTINUE } else { WRC_PRUNE }
         }
 
-        walk_has_select_cb2: fn(^self) -> Bool Never! { false }
+        walk_has_select_cb2: fn(^self) -> Bool { false }
 
-        walk_select_cb2: fn(^self, a: ^AST, s: Int) Never! {}
+        walk_select_cb2: fn(^self, a: ^AST, s: Int) {}
 
-        walk_win_defn: fn(^self, a: ^AST) -> Bool Never! { false }
+        walk_win_defn: fn(^self, a: ^AST) -> Bool { false }
     }
 }
 
-gather_select_windows: fn(a: ^AST, s: Int) Never! {
+gather_select_windows: fn(a: ^AST, s: Int) {
     ^g: SQLWindowGatherer{sel: s}
     ^_: walk_select<SQLWindowGatherer>(^g, ^a, s)
 }
 
 // sqlite3ExprListDup. A run of TK_SELECT_COLUMN items over one vector keeps
 // sharing one copy of it.
-expr_list_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
+expr_list_dup: fn(a: ^AST, p: Int, flags: Int) -> Int {
     if p < 0 { return -1 }
     old: a.lists[p].items.copy()
     ^items: [SQLExprItem]{}
@@ -1540,7 +1540,7 @@ expr_list_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
 }
 
 // sqlite3SrcListDup.
-src_list_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
+src_list_dup: fn(a: ^AST, p: Int, flags: Int) -> Int {
     if p < 0 { return -1 }
     ^ids: [Int]{}
     loop old in a.srclists[p].items.copy() {
@@ -1564,14 +1564,14 @@ src_list_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
 }
 
 // sqlite3IdListDup.
-id_list_dup: fn(a: ^AST, p: Int) -> Int Never! {
+id_list_dup: fn(a: ^AST, p: Int) -> Int {
     if p < 0 { return -1 }
     a.idlists.push(a.idlists[p].copy())
     a.idlists.len() - 1
 }
 
 // sqlite3SelectDup: a copy of a SELECT and the compound chain before it.
-select_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
+select_dup: fn(a: ^AST, p: Int, flags: Int) -> Int {
     ^ret: -1
     ^last: -1
     ^cur: p
@@ -1603,7 +1603,7 @@ select_dup: fn(a: ^AST, p: Int, flags: Int) -> Int Never! {
 }
 
 // sqlite3WindowDup.
-window_dup: fn(a: ^AST, owner: Int, p: Int) -> Int Never! {
+window_dup: fn(a: ^AST, owner: Int, p: Int) -> Int {
     if p < 0 { return -1 }
     w: a.windows[p].copy()
     ^n: new_window()
@@ -1632,7 +1632,7 @@ window_dup: fn(a: ^AST, owner: Int, p: Int) -> Int Never! {
 }
 
 // sqlite3WindowListDup.
-window_list_dup: fn(a: ^AST, p: Int) -> Int Never! {
+window_list_dup: fn(a: ^AST, p: Int) -> Int {
     ^ret: -1
     ^last: -1
     ^w: p
@@ -1646,7 +1646,7 @@ window_list_dup: fn(a: ^AST, p: Int) -> Int Never! {
 }
 
 // sqlite3UpsertDup.
-upsert_dup: fn(a: ^AST, p: Int) -> Int Never! {
+upsert_dup: fn(a: ^AST, p: Int) -> Int {
     if p < 0 { return -1 }
     u: a.upserts[p].copy()
     target: expr_list_dup(^a, u.target, 0)
@@ -1658,10 +1658,10 @@ upsert_dup: fn(a: ^AST, p: Int) -> Int Never! {
 }
 
 // A FROM item takes a reference on its table (Table.nTabRef++).
-tab_ref: fn(a: ^AST, tab: Int) Never! { a.tab_refs[tab] = (a.tab_refs.get(tab) ?? 0) + 1 }
+tab_ref: fn(a: ^AST, tab: Int) { a.tab_refs[tab] = (a.tab_refs.get(tab) ?? 0) + 1 }
 
 // sqlite3DeleteTable drops a FROM item's table reference.
-tab_unref: fn(a: ^AST, tab: Int) Never! { a.tab_refs[tab] = (a.tab_refs.get(tab) ?? 0) - 1 }
+tab_unref: fn(a: ^AST, tab: Int) { a.tab_refs[tab] = (a.tab_refs.get(tab) ?? 0) - 1 }
 
 // ---------------------------------------------------------------------------
 // Comparison (expr.c sqlite3ExprCompare, window.c sqlite3WindowCompare).
@@ -1670,19 +1670,19 @@ tab_unref: fn(a: ^AST, tab: Int) Never! { a.tab_refs[tab] = (a.tab_refs.get(tab)
 // parameter `var` matches literal `e` under the bindings of the statement
 // being reprepared (expr.c exprCompareVariable).
 SQLVarMatch: trait {
-    var_match: fn(^self, a: ^AST, var: Int, e: Int) -> Bool Never!,
+    var_match: fn(^self, a: ^AST, var: Int, e: Int) -> Bool,
 }
 
 // A NULL Parse: no parameter matches a literal.
 SQLNoParse: struct {
     impl SQLVarMatch {
-        var_match: fn(^self, a: ^AST, var: Int, e: Int) -> Bool Never! { false }
+        var_match: fn(^self, a: ^AST, var: Int, e: Int) -> Bool { false }
     }
 }
 
 // sqlite3ExprCompare: 0 when two trees are the same, 1 when they differ only
 // by a top-level COLLATE, 2 otherwise (or when it cannot tell).
-expr_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, pa: Int, pb: Int, itab: Int) -> Int Never! {
+expr_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, pa: Int, pb: Int, itab: Int) -> Int {
     if pa < 0 || pb < 0 { return if pa == pb { 0 } else { 2 } }
     if a.exprs[pa].op == tk.TK_VARIABLE && m.var_match(^a, pa, pb) { return 0 }
     fa: a.exprs[pa].flags
@@ -1740,13 +1740,13 @@ expr_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, pa: Int, pb: Int, itab: In
 }
 
 // sqlite3ExprCompare with a NULL Parse.
-expr_compare: fn(a: ^AST, pa: Int, pb: Int, itab: Int) -> Int Never! {
+expr_compare: fn(a: ^AST, pa: Int, pb: Int, itab: Int) -> Int {
     ^np: SQLNoParse{}
     expr_compare_with<SQLNoParse>(^np, ^a, pa, pb, itab)
 }
 
 // sqlite3ExprListCompare: 0 identical, 1 different, 2 undetermined.
-expr_list_compare: fn(a: ^AST, la: Int, lb: Int, itab: Int) -> Int Never! {
+expr_list_compare: fn(a: ^AST, la: Int, lb: Int, itab: Int) -> Int {
     if la < 0 && lb < 0 { return 0 }
     if la < 0 || lb < 0 { return 1 }
     n: list_len(a, la)
@@ -1762,14 +1762,14 @@ expr_list_compare: fn(a: ^AST, la: Int, lb: Int, itab: Int) -> Int Never! {
 }
 
 // sqlite3ExprCompareSkip.
-expr_compare_skip: fn(a: ^AST, pa: Int, pb: Int, itab: Int) -> Int Never! {
+expr_compare_skip: fn(a: ^AST, pa: Int, pb: Int, itab: Int) -> Int {
     sa: skip_collate(a, pa)
     sb: skip_collate(a, pb)
     expr_compare(^a, sa, sb, itab)
 }
 
 // sqlite3WindowCompare: 0 when two windows can share one scan.
-window_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, w1: Int, w2: Int, filter: Bool) -> Int Never! {
+window_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, w1: Int, w2: Int, filter: Bool) -> Int {
     if w1 < 0 || w2 < 0 { return 1 }
     if a.windows[w1].frm_type != a.windows[w2].frm_type { return 1 }
     if a.windows[w1].start_type != a.windows[w2].start_type { return 1 }
@@ -1792,7 +1792,7 @@ window_compare_with: fn<M: SQLVarMatch>(m: ^M, a: ^AST, w1: Int, w2: Int, filter
     0
 }
 
-window_compare: fn(a: ^AST, w1: Int, w2: Int, filter: Bool) -> Int Never! {
+window_compare: fn(a: ^AST, w1: Int, w2: Int, filter: Bool) -> Int {
     ^np: SQLNoParse{}
     window_compare_with<SQLNoParse>(^np, ^a, w1, w2, filter)
 }
@@ -1805,16 +1805,16 @@ window_compare: fn(a: ^AST, w1: Int, w2: Int, filter: Bool) -> Int Never! {
 // xSelectCallback2 is sqlite3WalkWinDefnDummyCallback or
 // sqlite3SelectPopWith, or the walker's Parse is renaming).
 SQLWalker: trait {
-    walk_expr_cb: fn(^self, a: ^AST, e: Int) -> Int Never!,
-    walk_has_select_cb: fn(^self) -> Bool Never!,
-    walk_select_cb: fn(^self, a: ^AST, s: Int) -> Int Never!,
-    walk_has_select_cb2: fn(^self) -> Bool Never!,
-    walk_select_cb2: fn(^self, a: ^AST, s: Int) Never!,
-    walk_win_defn: fn(^self, a: ^AST) -> Bool Never!,
+    walk_expr_cb: fn(^self, a: ^AST, e: Int) -> Int,
+    walk_has_select_cb: fn(^self) -> Bool,
+    walk_select_cb: fn(^self, a: ^AST, s: Int) -> Int,
+    walk_has_select_cb2: fn(^self) -> Bool,
+    walk_select_cb2: fn(^self, a: ^AST, s: Int),
+    walk_win_defn: fn(^self, a: ^AST) -> Bool,
 }
 
 // walkWindowList.
-walk_window_list: fn<W: SQLWalker>(w: ^W, a: ^AST, list: Int, one_only: Bool) -> Int Never! {
+walk_window_list: fn<W: SQLWalker>(w: ^W, a: ^AST, list: Int, one_only: Bool) -> Int {
     ^win: list
     loop win >= 0 {
         if walk_expr_list<W>(^w, ^a, a.windows[win].order_by) != 0 { return WRC_ABORT }
@@ -1830,7 +1830,7 @@ walk_window_list: fn<W: SQLWalker>(w: ^W, a: ^AST, list: Int, one_only: Bool) ->
 
 // sqlite3WalkExpr: call the expression callback on each node, parents
 // before children.
-walk_expr: fn<W: SQLWalker>(w: ^W, a: ^AST, e0: Int) -> Int Never! {
+walk_expr: fn<W: SQLWalker>(w: ^W, a: ^AST, e0: Int) -> Int {
     if e0 < 0 { return WRC_CONTINUE }
     ^e: e0
     loop {
@@ -1858,7 +1858,7 @@ walk_expr: fn<W: SQLWalker>(w: ^W, a: ^AST, e0: Int) -> Int Never! {
 }
 
 // sqlite3WalkExprList.
-walk_expr_list: fn<W: SQLWalker>(w: ^W, a: ^AST, list: Int) -> Int Never! {
+walk_expr_list: fn<W: SQLWalker>(w: ^W, a: ^AST, list: Int) -> Int {
     loop i in 0..<list_len(a, list) {
         e: list_expr(a, list, i)
         if walk_expr<W>(^w, ^a, e) != 0 { return WRC_ABORT }
@@ -1867,7 +1867,7 @@ walk_expr_list: fn<W: SQLWalker>(w: ^W, a: ^AST, list: Int) -> Int Never! {
 }
 
 // sqlite3WalkSelectExpr: the expressions of one SELECT.
-walk_select_expr: fn<W: SQLWalker>(w: ^W, a: ^AST, s: Int) -> Int Never! {
+walk_select_expr: fn<W: SQLWalker>(w: ^W, a: ^AST, s: Int) -> Int {
     if walk_expr_list<W>(^w, ^a, a.selects[s].elist) != 0 { return WRC_ABORT }
     if walk_expr<W>(^w, ^a, a.selects[s].where_expr) != 0 { return WRC_ABORT }
     if walk_expr_list<W>(^w, ^a, a.selects[s].group_by) != 0 { return WRC_ABORT }
@@ -1882,7 +1882,7 @@ walk_select_expr: fn<W: SQLWalker>(w: ^W, a: ^AST, s: Int) -> Int Never! {
 
 // sqlite3WalkSelectFrom: the subqueries and table-function arguments of a
 // FROM clause.
-walk_select_from: fn<W: SQLWalker>(w: ^W, a: ^AST, s: Int) -> Int Never! {
+walk_select_from: fn<W: SQLWalker>(w: ^W, a: ^AST, s: Int) -> Int {
     src: a.selects[s].src
     if src < 0 { return WRC_CONTINUE }
     loop i in 0..<a.srclists[src].items.len() {
@@ -1899,7 +1899,7 @@ walk_select_from: fn<W: SQLWalker>(w: ^W, a: ^AST, s: Int) -> Int Never! {
 
 // sqlite3WalkSelect: a SELECT and the compound chain before it; a no-op
 // for a walker without a SELECT callback.
-walk_select: fn<W: SQLWalker>(w: ^W, a: ^AST, s0: Int) -> Int Never! {
+walk_select: fn<W: SQLWalker>(w: ^W, a: ^AST, s0: Int) -> Int {
     if s0 < 0 { return WRC_CONTINUE }
     if !w.walk_has_select_cb() { return WRC_CONTINUE }
     ^s: s0
@@ -1925,7 +1925,7 @@ SQLConstWalker: struct {
     cur: Int,
 
     impl SQLWalker {
-        walk_expr_cb: fn(^self, a: ^AST, e: Int) -> Int Never! {
+        walk_expr_cb: fn(^self, a: ^AST, e: Int) -> Int {
             if self.code == 2 && has(a, e, EP_OUTER_ON) {
                 self.code = 0
                 return WRC_ABORT
@@ -1960,54 +1960,54 @@ SQLConstWalker: struct {
         }
 
         // sqlite3SelectWalkFail.
-        walk_has_select_cb: fn(^self) -> Bool Never! { true }
+        walk_has_select_cb: fn(^self) -> Bool { true }
 
-        walk_select_cb: fn(^self, a: ^AST, s: Int) -> Int Never! {
+        walk_select_cb: fn(^self, a: ^AST, s: Int) -> Int {
             self.code = 0
             WRC_ABORT
         }
 
-        walk_has_select_cb2: fn(^self) -> Bool Never! { false }
+        walk_has_select_cb2: fn(^self) -> Bool { false }
 
-        walk_select_cb2: fn(^self, a: ^AST, s: Int) Never! {}
+        walk_select_cb2: fn(^self, a: ^AST, s: Int) {}
 
-        walk_win_defn: fn(^self, a: ^AST) -> Bool Never! { false }
+        walk_win_defn: fn(^self, a: ^AST) -> Bool { false }
     }
 }
 
-expr_is_const: fn(a: ^AST, e: Int, init: Int, cur: Int) -> Int Never! {
+expr_is_const: fn(a: ^AST, e: Int, init: Int, cur: Int) -> Int {
     ^w: SQLConstWalker{code: init, cur: cur}
     ^_: walk_expr<SQLConstWalker>(^w, ^a, e)
     w.code
 }
 
 // sqlite3ExprIsConstant.
-expr_is_constant: fn(a: ^AST, e: Int) -> Bool Never! { expr_is_const(^a, e, 1, 0) != 0 }
+expr_is_constant: fn(a: ^AST, e: Int) -> Bool { expr_is_const(^a, e, 1, 0) != 0 }
 
 // sqlite3ExprIsConstantNotJoin.
-expr_is_constant_not_join: fn(a: ^AST, e: Int) -> Bool Never! { expr_is_const(^a, e, 2, 0) != 0 }
+expr_is_constant_not_join: fn(a: ^AST, e: Int) -> Bool { expr_is_const(^a, e, 2, 0) != 0 }
 
 // sqlite3ExprIsTableConstant.
-expr_is_table_constant: fn(a: ^AST, e: Int, cur: Int) -> Bool Never! {
+expr_is_table_constant: fn(a: ^AST, e: Int, cur: Int) -> Bool {
     expr_is_const(^a, e, 3, cur) != 0
 }
 
 // sqlite3ExprIsConstantOrFunction.
-expr_is_constant_or_function: fn(a: ^AST, e: Int, is_init: Bool) -> Bool Never! {
+expr_is_constant_or_function: fn(a: ^AST, e: Int, is_init: Bool) -> Bool {
     expr_is_const(^a, e, if is_init { 5 } else { 4 }, 0) != 0
 }
 
 // ---------------------------------------------------------------------------
 // SELECT (select.c).
 
-new_select: fn(a: ^AST) -> Int Never! {
+new_select: fn(a: ^AST) -> Int {
     a.selects.push(SQLSelect{op: tk.TK_SELECT, nselect_row: 0, sel_flags: 0, ilimit: 0, ioffset: 0, sel_id: 0, addr_open_ephm0: -1, addr_open_ephm1: -1, elist: -1, src: -1, where_expr: -1, group_by: -1, having: -1, order_by: -1, prior: -1, next_sel: -1, limit: -1, with_clause: -1, win: -1, win_defn: -1})
     a.selects.len() - 1
 }
 
 // sqlite3SelectNew: a SELECT; no result list means "*", no FROM clause an
 // empty one.
-select_new: fn(a: ^AST, elist0: Int, src0: Int, where_expr: Int, group_by: Int, having: Int, order_by: Int, flags: Int, limit: Int) -> Int Never! {
+select_new: fn(a: ^AST, elist0: Int, src0: Int, where_expr: Int, group_by: Int, having: Int, order_by: Int, flags: Int, limit: Int) -> Int {
     ^elist: elist0
     if elist < 0 {
         star: expr(^a, tk.TK_ASTERISK, [U8]{})
@@ -2030,7 +2030,7 @@ select_new: fn(a: ^AST, elist0: Int, src0: Int, where_expr: Int, group_by: Int, 
 }
 
 // clearSelect: the side effects of deleting a SELECT and its compound chain.
-select_delete: fn(a: ^AST, s0: Int) Never! {
+select_delete: fn(a: ^AST, s0: Int) {
     ^s: s0
     loop s >= 0 {
         expr_list_delete(^a, a.selects[s].elist)
@@ -2048,7 +2048,7 @@ select_delete: fn(a: ^AST, s0: Int) Never! {
 }
 
 // sqlite3SelectOpName.
-select_op_name: fn(op: Int) -> String Never! {
+select_op_name: fn(op: Int) -> String {
     if op == tk.TK_ALL { return "UNION ALL" }
     if op == tk.TK_INTERSECT { return "INTERSECT" }
     if op == tk.TK_EXCEPT { return "EXCEPT" }
@@ -2056,7 +2056,7 @@ select_op_name: fn(op: Int) -> String Never! {
 }
 
 // Whether a token spells keyword `kw` in any letter case.
-tok_is: fn(a: AST, t: SQLTok, kw: [U8]) -> Bool Never! {
+tok_is: fn(a: AST, t: SQLTok, kw: [U8]) -> Bool {
     if t.n != kw.len() { return false }
     loop i in 0..<t.n {
         if lower_byte(sql_byte(a.ctx.sql, t.z + i)) != (Int{kw[i]}) { return false }
@@ -2066,7 +2066,7 @@ tok_is: fn(a: AST, t: SQLTok, kw: [U8]) -> Bool Never! {
 
 // sqlite3JoinType: the JT_* mask of the one to three words before JOIN;
 // `pb` and `pc` have z -1 when absent.
-join_type: fn(a: ^AST, pa: SQLTok, pb: SQLTok, pc: SQLTok) -> Int Never! {
+join_type: fn(a: ^AST, pa: SQLTok, pb: SQLTok, pc: SQLTok) -> Int {
     words: [String]{"natural", "left", "outer", "right", "full", "inner", "cross"}
     codes: [Int]{JT_NATURAL, JT_LEFT | JT_OUTER, JT_OUTER, JT_RIGHT | JT_OUTER, JT_LEFT | JT_RIGHT | JT_OUTER, JT_INNER, JT_INNER | JT_CROSS}
     all: [SQLTok]{pa, pb, pc}
@@ -2104,25 +2104,25 @@ join_type: fn(a: ^AST, pa: SQLTok, pb: SQLTok, pc: SQLTok) -> Int Never! {
 // ---------------------------------------------------------------------------
 // FROM clauses and identifier lists (build.c).
 
-new_src_item: fn() -> SQLSrcItem Never! {
+new_src_item: fn() -> SQLSrcItem {
     SQLSrcItem{schema: -1, database: None, name: None, alias: None, tab: -1, select: -1, addr_fill_sub: 0, reg_return: 0, reg_result: 0, jointype: 0, not_indexed: false, is_indexed_by: false, is_tab_func: false, is_correlated: false, is_materialized: false, via_coroutine: false, is_recursive: false, from_ddl: false, is_cte: false, not_cte: false, is_using: false, is_on: false, is_synth_using: false, is_nested_from: false, cursor: -1, u3: -1, col_used: 0, indexed_by: None, func_arg: -1, u2: -1}
 }
 
-new_src_list: fn(a: ^AST) -> Int Never! {
+new_src_list: fn(a: ^AST) -> Int {
     a.srclists.push(SQLSrcList{items: [Int]{}, nalloc: 0})
     a.srclists.len() - 1
 }
 
-src_len: fn(a: AST, s: Int) -> Int Never! {
+src_len: fn(a: AST, s: Int) -> Int {
     if s < 0 { return 0 }
     a.srclists[s].items.len()
 }
 
-src_item: fn(a: AST, s: Int, i: Int) -> Int Never! { a.srclists[s].items[i] }
+src_item: fn(a: AST, s: Int, i: Int) -> Int { a.srclists[s].items[i] }
 
 // sqlite3SrcListEnlarge: insert `nextra` empty items at `istart`; false,
 // with the error, once the list would reach SQLITE_MAX_SRCLIST.
-src_list_enlarge: fn(a: ^AST, s: Int, nextra: Int, istart: Int) -> Bool Never! {
+src_list_enlarge: fn(a: ^AST, s: Int, nextra: Int, istart: Int) -> Bool {
     n: a.srclists[s].items.len()
     if n + nextra > a.srclists[s].nalloc {
         if n + nextra >= MAX_SRCLIST {
@@ -2148,7 +2148,7 @@ src_list_enlarge: fn(a: ^AST, s: Int, nextra: Int, istart: Int) -> Bool Never! {
 // sqlite3SrcListAppend: append a table named by the tokens `table` and
 // `database` (C token pointers; a database with a NULL z counts as none).
 // -1 when the list cannot grow.
-src_list_append: fn(a: ^AST, list: Int, table: [U8]?, database: [U8]?) -> Int Never! {
+src_list_append: fn(a: ^AST, list: Int, table: [U8]?, database: [U8]?) -> Int {
     ^s: list
     if s < 0 {
         s = new_src_list(^a)
@@ -2172,7 +2172,7 @@ src_list_append: fn(a: ^AST, list: Int, table: [U8]?, database: [U8]?) -> Int Ne
 
 // sqlite3SrcListAssignCursors: number the cursors of a FROM clause and of
 // its subqueries' (`ntab` is Parse.nTab; returns the new value).
-src_list_assign_cursors: fn(a: ^AST, s: Int, ntab0: Int) -> Int Never! {
+src_list_assign_cursors: fn(a: ^AST, s: Int, ntab0: Int) -> Int {
     ^ntab: ntab0
     loop i in 0..<src_len(a, s) {
         si: src_item(a, s, i)
@@ -2187,7 +2187,7 @@ src_list_assign_cursors: fn(a: ^AST, s: Int, ntab0: Int) -> Int Never! {
 }
 
 // sqlite3SrcListDelete.
-src_list_delete: fn(a: ^AST, s: Int) Never! {
+src_list_delete: fn(a: ^AST, s: Int) {
     loop i in 0..<src_len(a, s) {
         si: src_item(a, s, i)
         if a.items[si].is_tab_func { expr_list_delete(^a, a.items[si].func_arg) }
@@ -2200,7 +2200,7 @@ src_list_delete: fn(a: ^AST, s: Int) Never! {
 // sqlite3SrcListAppendFromTerm: append a FROM term. `alias` is the AS
 // token's bytes (empty for none); `on` and `using` are its ON expression or
 // USING list, -1 when absent.
-src_list_append_from_term: fn(a: ^AST, p: Int, table: [U8]?, database: [U8]?, alias: [U8], sub: Int, on: Int, using: Int) -> Int Never! {
+src_list_append_from_term: fn(a: ^AST, p: Int, table: [U8]?, database: [U8]?, alias: [U8], sub: Int, on: Int, using: Int) -> Int {
     if p < 0 && (on >= 0 || using >= 0) {
         what: if on >= 0 { "ON" } else { "USING" }
         error(^a, "a JOIN clause is required before {what}")
@@ -2229,7 +2229,7 @@ src_list_append_from_term: fn(a: ^AST, p: Int, table: [U8]?, database: [U8]?, al
 
 // sqlite3SrcListIndexedBy: the INDEXED BY name or NOT INDEXED of the last
 // item.
-src_list_indexed_by: fn(a: ^AST, s: Int, t: SQLTok) Never! {
+src_list_indexed_by: fn(a: ^AST, s: Int, t: SQLTok) {
     if s < 0 || t.n <= 0 {
         return
     }
@@ -2242,7 +2242,7 @@ src_list_indexed_by: fn(a: ^AST, s: Int, t: SQLTok) Never! {
 
 // sqlite3SrcListAppendList: append FROM list `p2` after the single item of
 // `p1`.
-src_list_append_list: fn(a: ^AST, p1: Int, p2: Int) -> Int Never! {
+src_list_append_list: fn(a: ^AST, p1: Int, p2: Int) -> Int {
     if p2 < 0 { return p1 }
     n2: a.srclists[p2].items.len()
     if !src_list_enlarge(^a, p1, n2, 1) {
@@ -2257,7 +2257,7 @@ src_list_append_list: fn(a: ^AST, p1: Int, p2: Int) -> Int Never! {
 }
 
 // sqlite3SrcListFuncArgs: the arguments of a table-valued function.
-src_list_func_args: fn(a: ^AST, s: Int, list: Int) Never! {
+src_list_func_args: fn(a: ^AST, s: Int, list: Int) {
     if s < 0 {
         expr_list_delete(^a, list)
         return
@@ -2270,7 +2270,7 @@ src_list_func_args: fn(a: ^AST, s: Int, list: Int) Never! {
 // sqlite3SrcListShiftJoinType: move each join operator from its left
 // operand to its right one, and tag every table left of the last RIGHT JOIN
 // with JT_LTORJ.
-src_list_shift_join_type: fn(a: ^AST, s: Int) Never! {
+src_list_shift_join_type: fn(a: ^AST, s: Int) {
     n: src_len(a, s)
     if n <= 1 {
         return
@@ -2296,13 +2296,13 @@ src_list_shift_join_type: fn(a: ^AST, s: Int) Never! {
     }
 }
 
-new_id_list: fn(a: ^AST) -> Int Never! {
+new_id_list: fn(a: ^AST) -> Int {
     a.idlists.push(SQLIDList{items: [SQLIDItem]{}, eu4: EU4_NONE})
     a.idlists.len() - 1
 }
 
 // sqlite3IdListAppend: append the name a token (a C token pointer) spells.
-id_list_append: fn(a: ^AST, list: Int, name: [U8]?) -> Int Never! {
+id_list_append: fn(a: ^AST, list: Int, name: [U8]?) -> Int {
     ^l: list
     if l < 0 { l = new_id_list(^a) }
     a.idlists[l].items.push(SQLIDItem{name: name_from(name), u4: 0})
@@ -2310,7 +2310,7 @@ id_list_append: fn(a: ^AST, list: Int, name: [U8]?) -> Int Never! {
 }
 
 // sqlite3IdListIndex: the position of `name` in the list, -1 if absent.
-id_list_index: fn(a: AST, list: Int, name: [U8]) -> Int Never! {
+id_list_index: fn(a: AST, list: Int, name: [U8]) -> Int {
     loop i in 0..<a.idlists[list].items.len() {
         if str_icmp(a.idlists[list].items[i].name ?? [U8]{}, name) == 0 { return i }
     }
@@ -2319,7 +2319,7 @@ id_list_index: fn(a: AST, list: Int, name: [U8]) -> Int Never! {
 
 // sqlite3HasExplicitNulls: an error, and true, when a list item has NULLS
 // FIRST or LAST.
-has_explicit_nulls: fn(a: ^AST, list: Int) -> Bool Never! {
+has_explicit_nulls: fn(a: ^AST, list: Int) -> Bool {
     loop i in 0..<list_len(a, list) {
         if a.lists[list].items[i].nulls {
             sf: a.lists[list].items[i].sort_flags
@@ -2335,14 +2335,14 @@ has_explicit_nulls: fn(a: ^AST, list: Int) -> Bool Never! {
 // Common table expressions (build.c).
 
 // sqlite3CteNew.
-cte_new: fn(a: ^AST, name: [U8]?, cols: Int, sel: Int, m10d: Int) -> Int Never! {
+cte_new: fn(a: ^AST, name: [U8]?, cols: Int, sel: Int, m10d: Int) -> Int {
     a.ctes.push(SQLCte{name: name_from(name), cols: cols, select: sel, cte_err: None, cte_use: -1, m10d: m10d})
     a.ctes.len() - 1
 }
 
 // sqlite3WithAdd: add a CTE to a WITH clause, which is created if `w` is -1;
 // a name already in the clause is an error.
-with_add: fn(a: ^AST, w: Int, cte: Int) -> Int Never! {
+with_add: fn(a: ^AST, w: Int, cte: Int) -> Int {
     if cte < 0 { return w }
     if a.ctes[cte].name == .Val(name) && w >= 0 {
         loop c in a.withs[w].ctes.copy() {
@@ -2361,7 +2361,7 @@ with_add: fn(a: ^AST, w: Int, cte: Int) -> Int Never! {
 }
 
 // sqlite3WithDelete.
-with_delete: fn(a: ^AST, w: Int) Never! {
+with_delete: fn(a: ^AST, w: Int) {
     if w < 0 {
         return
     }
@@ -2374,7 +2374,7 @@ with_delete: fn(a: ^AST, w: Int) Never! {
 // sqlite3WithPush (select.c): make WITH clause `w` the innermost in scope,
 // unless the statement already has an error. (bFree's cleanup registration
 // has nothing to do here: the arena owns every object.)
-with_push: fn(a: ^AST, w: Int) Never! {
+with_push: fn(a: ^AST, w: Int) {
     if w < 0 || a.ctx.nerr > 0 {
         return
     }
@@ -2385,12 +2385,12 @@ with_push: fn(a: ^AST, w: Int) Never! {
 // ---------------------------------------------------------------------------
 // Windows (window.c).
 
-new_window: fn() -> SQLWindow Never! {
+new_window: fn() -> SQLWindow {
     SQLWindow{name: None, base: None, partition: -1, order_by: -1, frm_type: 0, start_type: 0, end_type: 0, implicit_frame: false, exclude: 0, start_expr: -1, end_expr: -1, this_kind: THIS_NONE, this_ref: -1, next_win: -1, filter: -1, wfunc: -1, eph_csr: 0, reg_accum: 0, reg_result: 0, csr_app: 0, reg_app: 0, reg_part: 0, owner: -1, nbuffer_col: 0, iarg_col: 0, reg_one: 0, reg_start_rowid: 0, reg_end_rowid: 0, expr_args: false}
 }
 
 // sqlite3WindowUnlinkFromSelect.
-window_unlink_from_select: fn(a: ^AST, w: Int) Never! {
+window_unlink_from_select: fn(a: ^AST, w: Int) {
     kind: a.windows[w].this_kind
     if kind == THIS_NONE {
         return
@@ -2408,7 +2408,7 @@ window_unlink_from_select: fn(a: ^AST, w: Int) Never! {
 }
 
 // sqlite3WindowDelete.
-window_delete: fn(a: ^AST, w: Int) Never! {
+window_delete: fn(a: ^AST, w: Int) {
     if w < 0 {
         return
     }
@@ -2421,7 +2421,7 @@ window_delete: fn(a: ^AST, w: Int) Never! {
 }
 
 // sqlite3WindowListDelete.
-window_list_delete: fn(a: ^AST, w0: Int) Never! {
+window_list_delete: fn(a: ^AST, w0: Int) {
     ^w: w0
     loop w >= 0 {
         nxt: a.windows[w].next_win
@@ -2432,7 +2432,7 @@ window_list_delete: fn(a: ^AST, w0: Int) Never! {
 
 // sqlite3WindowOffsetExpr: a PRECEDING or FOLLOWING offset that is not
 // constant becomes NULL.
-window_offset_expr: fn(a: ^AST, e: Int) -> Int Never! {
+window_offset_expr: fn(a: ^AST, e: Int) -> Int {
     if expr_is_constant(^a, e) { return e }
     expr_delete(^a, e)
     expr_alloc(^a, tk.TK_NULL, None, false)
@@ -2440,7 +2440,7 @@ window_offset_expr: fn(a: ^AST, e: Int) -> Int Never! {
 
 // sqlite3WindowAlloc: a window frame. `frm_type` 0 is the implicit RANGE
 // frame; -1 on an unsupported frame.
-window_alloc: fn(a: ^AST, frm_type: Int, start_type: Int, start_expr: Int, end_type: Int, end_expr: Int, exclude0: Int) -> Int Never! {
+window_alloc: fn(a: ^AST, frm_type: Int, start_type: Int, start_expr: Int, end_type: Int, end_expr: Int, exclude0: Int) -> Int {
     implicit: frm_type == 0
     ft: if implicit { tk.TK_RANGE } else { frm_type }
     if (start_type == tk.TK_CURRENT && end_type == tk.TK_PRECEDING) || (start_type == tk.TK_FOLLOWING && (end_type == tk.TK_PRECEDING || end_type == tk.TK_CURRENT)) {
@@ -2466,7 +2466,7 @@ window_alloc: fn(a: ^AST, frm_type: Int, start_type: Int, start_expr: Int, end_t
 
 // sqlite3WindowAssemble: attach PARTITION BY and ORDER BY, and the name of
 // the base window (copied as written).
-window_assemble: fn(a: ^AST, w: Int, partition: Int, order_by: Int, base_name: [U8]?) -> Int Never! {
+window_assemble: fn(a: ^AST, w: Int, partition: Int, order_by: Int, base_name: [U8]?) -> Int {
     if w < 0 {
         expr_list_delete(^a, partition)
         expr_list_delete(^a, order_by)
@@ -2479,7 +2479,7 @@ window_assemble: fn(a: ^AST, w: Int, partition: Int, order_by: Int, base_name: [
 }
 
 // windowFind: the window named `name` in a WINDOW list, else an error and -1.
-window_find: fn(a: ^AST, list: Int, name: [U8]) -> Int Never! {
+window_find: fn(a: ^AST, list: Int, name: [U8]) -> Int {
     ^w: list
     loop w >= 0 {
         if str_icmp(a.windows[w].name ?? [U8]{}, name) == 0 { return w }
@@ -2492,7 +2492,7 @@ window_find: fn(a: ^AST, list: Int, name: [U8]) -> Int Never! {
 
 // sqlite3WindowChain: complete a WINDOW-clause window from the earlier one
 // it names as its base.
-window_chain: fn(a: ^AST, w: Int, list: Int) Never! {
+window_chain: fn(a: ^AST, w: Int, list: Int) {
     base_name: a.windows[w].base ?? return
     ex: window_find(^a, list, base_name)
     if ex < 0 {
@@ -2515,7 +2515,7 @@ window_chain: fn(a: ^AST, w: Int, list: Int) Never! {
 }
 
 // sqlite3WindowAttach: make window `w` the OVER clause of function `e`.
-window_attach: fn(a: ^AST, e: Int, w: Int) Never! {
+window_attach: fn(a: ^AST, e: Int, w: Int) {
     if e < 0 {
         window_delete(^a, w)
         return
@@ -2531,7 +2531,7 @@ window_attach: fn(a: ^AST, e: Int, w: Int) Never! {
 // sqlite3WindowLink: add a window to the SELECT's list when the list is
 // empty or its windows share this one's frame; otherwise note that the
 // SELECT partitions more than one way.
-window_link: fn(a: ^AST, sel: Int, w: Int) Never! {
+window_link: fn(a: ^AST, sel: Int, w: Int) {
     if sel < 0 {
         return
     }
@@ -2554,13 +2554,13 @@ window_link: fn(a: ^AST, sel: Int, w: Int) Never! {
 // Upserts (upsert.c) and trigger steps (trigger.c).
 
 // sqlite3UpsertNew.
-upsert_new: fn(a: ^AST, target: Int, target_where: Int, set: Int, where_expr: Int, next_upsert: Int) -> Int Never! {
+upsert_new: fn(a: ^AST, target: Int, target_where: Int, set: Int, where_expr: Int, next_upsert: Int) -> Int {
     a.upserts.push(SQLUpsert{target: target, target_where: target_where, set: set, where_expr: where_expr, next_upsert: next_upsert, do_update: set >= 0, is_dup: false, idx: -1, src: -1, reg_data: 0, data_cur: 0, idx_cur: 0})
     a.upserts.len() - 1
 }
 
 // sqlite3UpsertDelete.
-upsert_delete: fn(a: ^AST, u0: Int) Never! {
+upsert_delete: fn(a: ^AST, u0: Int) {
     ^u: u0
     loop u >= 0 {
         expr_list_delete(^a, a.upserts[u].target)
@@ -2572,7 +2572,7 @@ upsert_delete: fn(a: ^AST, u0: Int) Never! {
 }
 
 // triggerSpanDup: the step's text with every whitespace byte a space.
-trigger_span_dup: fn(a: AST, start: Int, end: Int) -> [U8] Never! {
+trigger_span_dup: fn(a: AST, start: Int, end: Int) -> [U8] {
     ^z: span_dup(a, start, end)
     loop i in 0..<z.len() {
         if is_space(Int{z[i]}) { z[i] = (U8{32}) }
@@ -2580,12 +2580,12 @@ trigger_span_dup: fn(a: AST, start: Int, end: Int) -> [U8] Never! {
     z
 }
 
-new_step: fn(op: Int) -> SQLTriggerStep Never! {
+new_step: fn(op: Int) -> SQLTriggerStep {
     SQLTriggerStep{op: op, orconf: 0, trig: -1, select: -1, target: None, from: -1, where_expr: -1, elist: -1, idlist: -1, upsert: -1, span: None, next_step: -1, last_step: -1}
 }
 
 // sqlite3TriggerSelectStep.
-trigger_select_step: fn(a: ^AST, sel: Int, start: Int, end: Int) -> Int Never! {
+trigger_select_step: fn(a: ^AST, sel: Int, start: Int, end: Int) -> Int {
     ^s: new_step(tk.TK_SELECT)
     s.select = sel
     s.orconf = OE_DEFAULT
@@ -2595,7 +2595,7 @@ trigger_select_step: fn(a: ^AST, sel: Int, start: Int, end: Int) -> Int Never! {
 }
 
 // triggerStepAllocate: -1 once the statement has an error.
-trigger_step_allocate: fn(a: ^AST, op: Int, name: [U8], start: Int, end: Int) -> Int Never! {
+trigger_step_allocate: fn(a: ^AST, op: Int, name: [U8], start: Int, end: Int) -> Int {
     if a.ctx.nerr > 0 { return -1 }
     ^s: new_step(op)
     s.target = Val(dequote(name))
@@ -2605,7 +2605,7 @@ trigger_step_allocate: fn(a: ^AST, op: Int, name: [U8], start: Int, end: Int) ->
 }
 
 // sqlite3TriggerInsertStep.
-trigger_insert_step: fn(a: ^AST, name: [U8], cols: Int, sel0: Int, orconf: Int, upsert: Int, start: Int, end: Int) -> Int Never! {
+trigger_insert_step: fn(a: ^AST, name: [U8], cols: Int, sel0: Int, orconf: Int, upsert: Int, start: Int, end: Int) -> Int {
     ^sel: sel0
     s: trigger_step_allocate(^a, tk.TK_INSERT, name, start, end)
     if s >= 0 {
@@ -2623,7 +2623,7 @@ trigger_insert_step: fn(a: ^AST, name: [U8], cols: Int, sel0: Int, orconf: Int, 
 }
 
 // sqlite3TriggerUpdateStep.
-trigger_update_step: fn(a: ^AST, name: [U8], from0: Int, elist0: Int, where0: Int, orconf: Int, start: Int, end: Int) -> Int Never! {
+trigger_update_step: fn(a: ^AST, name: [U8], from0: Int, elist0: Int, where0: Int, orconf: Int, start: Int, end: Int) -> Int {
     ^from: from0
     ^elist: elist0
     ^where_expr: where0
@@ -2650,7 +2650,7 @@ trigger_update_step: fn(a: ^AST, name: [U8], from0: Int, elist0: Int, where0: In
 }
 
 // sqlite3TriggerDeleteStep.
-trigger_delete_step: fn(a: ^AST, name: [U8], where0: Int, start: Int, end: Int) -> Int Never! {
+trigger_delete_step: fn(a: ^AST, name: [U8], where0: Int, start: Int, end: Int) -> Int {
     ^where_expr: where0
     s: trigger_step_allocate(^a, tk.TK_DELETE, name, start, end)
     if s >= 0 {
@@ -2666,13 +2666,13 @@ trigger_delete_step: fn(a: ^AST, name: [U8], where0: Int, start: Int, end: Int) 
 
 // ---------------------------------------------------------------------------
 
-stmt_ast: fn(sql: String) -> AST Never! {
+stmt_ast: fn(sql: String) -> AST {
     ^a: new_ast()
     begin_statement(^a, sql.bytes())
     a
 }
 
-tok_of: fn(a: AST, word: String) -> SQLTok Never! {
+tok_of: fn(a: AST, word: String) -> SQLTok {
     w: word.bytes()
     loop i in 0..<a.ctx.sql.len() - w.len() + 1 {
         if a.ctx.sql[i..<i + w.len()].copy() == w { return SQLTok{z: i, n: w.len()} }

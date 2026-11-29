@@ -17,20 +17,20 @@ EnvReadyStats: struct {
     cache_hits: Int,
     realized: [EnvironmentSelection],
 
-    empty: fn() -> EnvReadyStats Never! {
+    empty: fn() -> EnvReadyStats {
         EnvReadyStats{total: 0, cache_hits: 0, realized: [EnvironmentSelection]{}}
     }
 
     // A local reuse and a verified binary-cache substitution both avoid
     // fresh work for the user entering the environment.
-    record: fn(^self, entry: StoreEntry, state: SourceState) Never! {
+    record: fn(^self, entry: StoreEntry, state: SourceState) {
         self.total += 1
         if state == SourceState.Cached || state == SourceState.Substituted { self.cache_hits += 1 }
         self.realized.push(store_environment_entry_selection(entry))
     }
 
     // Refresh each selection to the most recently used matching entry.
-    canonicalize: fn(^self, roots: HangarRoots) -[FS, Env]> Never! {
+    canonicalize: fn(^self, roots: HangarRoots) -[FS, Env]> {
         if self.realized.len() == 0 {
             return
         }
@@ -50,13 +50,13 @@ EnvReadyStats: struct {
         }
     }
 
-    cache_hit_percent: fn(self) -> Int Never! {
+    cache_hit_percent: fn(self) -> Int {
         if self.total == 0 { return 100 }
         self.cache_hits * 100 /% self.total
     }
 
     // The distinct realized `(name, version)` pairs in order.
-    realized_set: fn(self) -> [{name: String, version: String}] Never! {
+    realized_set: fn(self) -> [{name: String, version: String}] {
         ^pairs: [{name: String, version: String}]{}
         loop selection in self.realized {
             version: if selection.version == "" { cli_version_from_out(selection.name, selection.output_hash) ?? "" } else { selection.version }
@@ -67,7 +67,7 @@ EnvReadyStats: struct {
         pairs
     }
 
-    realized_entries: fn(self) -> [EnvironmentSelection] Never! {
+    realized_entries: fn(self) -> [EnvironmentSelection] {
         ^entries: self.realized
         entries.sort_by(fn(left: EnvironmentSelection, right: EnvironmentSelection) { left.key() <=> right.key() })
         entries
@@ -100,7 +100,7 @@ cli_seal_project_producer_records: fn(verification: StoreVerification, roots: Ha
 
 // Warm verified realizations by their original reference, taken over from
 // the receipt's list.
-cli_index_warm_realizations: fn(warm: ^^[VerifiedRealization]) -> [String:[VerifiedRealization]] Never! {
+cli_index_warm_realizations: fn(warm: ^^[VerifiedRealization]) -> [String:[VerifiedRealization]] {
     ^indexed: [String:[VerifiedRealization]]{}
     loop realized in warm.move() {
         reference: realized.original_reference()
@@ -112,7 +112,7 @@ cli_index_warm_realizations: fn(warm: ^^[VerifiedRealization]) -> [String:[Verif
 }
 
 // Take the last warm realization recorded for `reference`.
-cli_take_warm_realization: fn(warm: ^[String:[VerifiedRealization]], reference: String) -> VerifiedRealization? Never! {
+cli_take_warm_realization: fn(warm: ^[String:[VerifiedRealization]], reference: String) -> VerifiedRealization? {
     ^bucket: warm.remove(reference) ?? return None
     realized: bucket.pop() ?? return None
     if bucket.len() > 0 { warm[reference] = bucket }
@@ -132,7 +132,7 @@ NativeOutputPlatform: enum {
     Any,
     Linux,
 
-    applies: fn(self) -[Env]> Bool Never! {
+    applies: fn(self) -[Env]> Bool {
         if self == {
             .Any -> true
             .Linux -> sys.name() == "linux"
@@ -177,7 +177,7 @@ NativeEnvironmentProjection: struct {
     loader_paths: [LeaseText],
     activation: NativeActivation,
 
-    from_realized: fn(project_root: String, realized: [{name: String, output: LeaseText}], dev_tools: [{command: String, binary: String}], inherited_loader_path: String?) -[Env]> NativeEnvironmentProjection Never! {
+    from_realized: fn(project_root: String, realized: [{name: String, output: LeaseText}], dev_tools: [{command: String, binary: String}], inherited_loader_path: String?) -[Env]> NativeEnvironmentProjection {
         ^native_bin_dirs: [String]{}
         loop tool in dev_tools {
             directory: files.dirname(tool.binary)
@@ -204,9 +204,9 @@ NativeEnvironmentProjection: struct {
         NativeEnvironmentProjection{project_root: project_root, native_bin_dirs: native_bin_dirs, tzdir: tzdir, loader_paths: loader_paths, activation: NativeActivation.Disabled}
     }
 
-    bin_dirs: fn(self) -> [String] Never! { self.native_bin_dirs }
+    bin_dirs: fn(self) -> [String] { self.native_bin_dirs }
 
-    env_vars: fn(self) -[Env]> [String:String] Never! {
+    env_vars: fn(self) -[Env]> [String:String] {
         ^vars: [String:String]{}
         vars[ENV_JET_ROOT] = self.project_root
         if self.activation == {
@@ -216,7 +216,7 @@ NativeEnvironmentProjection: struct {
     }
 
     // The variables naming paths inside realized outputs.
-    lease_vars: fn(self) -[Env]> [String:LeaseText] Never! {
+    lease_vars: fn(self) -[Env]> [String:LeaseText] {
         ^vars: [String:LeaseText]{}
         if self.tzdir == .Val(tzdir) { vars["TZDIR"] = tzdir }
         if sys.name() == "linux" && self.loader_paths.len() > 0 {
@@ -226,7 +226,7 @@ NativeEnvironmentProjection: struct {
     }
 }
 
-cli_native_output_path: fn(realized: [{name: String, output: LeaseText}], fact: NativeOutputFact) -[Env]> LeaseText? Never! {
+cli_native_output_path: fn(realized: [{name: String, output: LeaseText}], fact: NativeOutputFact) -[Env]> LeaseText? {
     if !fact.platform.applies() { return None }
     loop pair in realized {
         if pair.name == fact.package { return Val(pair.output.child(fact.relative)) }
@@ -236,7 +236,7 @@ cli_native_output_path: fn(realized: [{name: String, output: LeaseText}], fact: 
 
 // The admitted dev tool binaries among `bound` (variable -> binary); an unset
 // or empty variable projects nothing.
-cli_native_dev_tool_paths: fn(bound: [String:String]) -> [{command: String, binary: String}] Never! {
+cli_native_dev_tool_paths: fn(bound: [String:String]) -> [{command: String, binary: String}] {
     ^tools: [{command: String, binary: String}]{}
     loop tool in CLI_NATIVE_DEV_TOOLS {
         binary: bound.get(tool.variable) ?? skip
@@ -246,7 +246,7 @@ cli_native_dev_tool_paths: fn(bound: [String:String]) -> [{command: String, bina
 }
 
 // The dev tool variables as the host binds them.
-cli_native_dev_tool_bindings: fn() -[Env]> [String:String] Never! {
+cli_native_dev_tool_bindings: fn() -[Env]> [String:String] {
     ^bound: [String:String]{}
     loop tool in CLI_NATIVE_DEV_TOOLS {
         if sys.get(tool.variable) == .Val(binary) { bound[tool.variable] = binary }
@@ -256,7 +256,7 @@ cli_native_dev_tool_bindings: fn() -[Env]> [String:String] Never! {
 
 // Native projection for the repository dev-shell contract, derived from
 // the project root, the admitted dev tools, and realized package outputs.
-cli_native_environment_projection: fn(project_root: String, realized: [{name: String, output: LeaseText}], dev_tools: [{command: String, binary: String}], inherited_loader_path: String?) -[Env]> NativeEnvironmentProjection Never! {
+cli_native_environment_projection: fn(project_root: String, realized: [{name: String, output: LeaseText}], dev_tools: [{command: String, binary: String}], inherited_loader_path: String?) -[Env]> NativeEnvironmentProjection {
     NativeEnvironmentProjection.from_realized(project_root, realized, dev_tools, inherited_loader_path)
 }
 
@@ -278,7 +278,7 @@ cli_compose_env_scoped_with_stats: fn(verification: StoreVerification, theme: Th
 }
 
 // Whether the warm realizations cover every ref and adapter of the plan.
-cli_warm_complete: fn(warm: [String:[VerifiedRealization]], plan: RunPlan) -> Bool Never! {
+cli_warm_complete: fn(warm: [String:[VerifiedRealization]], plan: RunPlan) -> Bool {
     ^required: [String:Int]{}
     loop spec in plan.refs { required[spec.raw] = (required.get(spec.raw) ?? 0) + 1 }
     loop adapter in plan.adapters {
@@ -626,7 +626,7 @@ cli_reject_unprompted_acquisition: fn(verification: StoreVerification, theme: Th
 // An adapter's download-plan row. A local-source adapter whose fresh identity
 // matches its recorded Hangar entry is cached. A remote source is never
 // fetched before the confirmation gate, so it stays new.
-cli_adapter_plan_item: fn(roots: HangarRoots, ctx: ProviderCtx, adapter: AdapterPlan, table: SourceTable) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> PlanItem Never! {
+cli_adapter_plan_item: fn(roots: HangarRoots, ctx: ProviderCtx, adapter: AdapterPlan, table: SourceTable) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> PlanItem {
     new: PlanItem{package: adapter.name, state: PlanState.New, download_bytes: None, disk_bytes: None}
     source: ProviderRef.classify(adapter.source) !! return new
     if source.provider == {
@@ -771,7 +771,7 @@ cli_read_dotenv: fn(bytes: [U8]) -> [String:String] CLIError! {
 }
 
 // `[A-Za-z_][A-Za-z0-9_]*`.
-cli_dotenv_valid_name: fn(name: String) -> Bool Never! {
+cli_dotenv_valid_name: fn(name: String) -> Bool {
     raw: name.bytes()
     if raw.len() == 0 { return false }
     loop index in 0..<raw.len() {
@@ -785,7 +785,7 @@ cli_dotenv_valid_name: fn(name: String) -> Bool Never! {
 
 // Relative provider metadata paths resolve inside the realized output;
 // absolute legacy paths stay as written, and a parent escape is refused.
-cli_resolve_provider_paths: fn(entry_out: LeaseText, file: String, value: String) -[Env]> LeaseText? Never! {
+cli_resolve_provider_paths: fn(entry_out: LeaseText, file: String, value: String) -[Env]> LeaseText? {
     if !cli_is_provider_metadata_file(file) { return Val(LeaseText.plain(value)) }
     separator: if file == "lua-path" || file == "lua-cpath" { ";" } else { pkg_path_separator_for_os(sys.name()) }
     ^resolved: [LeaseText]{}
@@ -806,7 +806,7 @@ cli_resolve_provider_paths: fn(entry_out: LeaseText, file: String, value: String
     Val(LeaseText.join(resolved, separator))
 }
 
-cli_is_provider_metadata_file: fn(file: String) -> Bool Never! {
+cli_is_provider_metadata_file: fn(file: String) -> Bool {
     loop meta in CLI_PROVIDER_METADATA_FILES {
         if meta.file == file { return true }
     }
@@ -815,7 +815,7 @@ cli_is_provider_metadata_file: fn(file: String) -> Bool Never! {
 
 // The ledger's name-column width (at least 8, so one short name does not
 // collapse the table).
-cli_name_column_width: fn(refs: [RefSpec]) -> Int Never! {
+cli_name_column_width: fn(refs: [RefSpec]) -> Int {
     ^width: 8
     loop spec in refs {
         if spec.package.len() > width { width = spec.package.len() }

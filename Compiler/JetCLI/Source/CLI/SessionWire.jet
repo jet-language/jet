@@ -39,7 +39,7 @@ JET_SESSION_CHUNK_BYTES: 65536
 JET_SESSION_READ_BUF: 8192
 
 // The toolchain identity advertised in `hello` messages.
-jet_cli_session_toolchain: fn() -> String Never! {
+jet_cli_session_toolchain: fn() -> String {
     jet_cli_compiler_identity() ?? "jet@{JET_VERSION}"
 }
 
@@ -59,13 +59,13 @@ JetSessionReader: struct {
     eof: Bool,
 }
 
-jet_cli_session_reader: fn(fd: Int) -> JetSessionReader Never! {
+jet_cli_session_reader: fn(fd: Int) -> JetSessionReader {
     JetSessionReader{fd: fd, pending: [U8]{}, offset: 0, eof: false}
 }
 
 // Fill the reader's internal buffer with one read(2) call. Returns true if
 // bytes were added, false on EOF or read error (returned via `error`).
-jet_cli_session_fill: fn(reader: ^JetSessionReader, error: ^String) -> Bool Never! {
+jet_cli_session_fill: fn(reader: ^JetSessionReader, error: ^String) -> Bool {
     if reader.eof { return false }
     buf: os_map(JET_SESSION_READ_BUF, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) {
@@ -111,7 +111,7 @@ jet_cli_session_fill: fn(reader: ^JetSessionReader, error: ^String) -> Bool Neve
 // Read the next newline-delimited line from `reader`, enforcing `max_bytes`.
 // If a line exceeds `max_bytes`, drains bytes up to the next newline in O(1)
 // memory and returns `JetSessionLine.TooLong`.
-jet_cli_session_read_line: fn(reader: ^JetSessionReader, max_bytes: Int{JET_SESSION_MAX_LINE_BYTES}) -> JetSessionLine Never! {
+jet_cli_session_read_line: fn(reader: ^JetSessionReader, max_bytes: Int{JET_SESSION_MAX_LINE_BYTES}) -> JetSessionLine {
     ^line: [U8]{}
     ^oversized: false
     ^total_bytes: 0
@@ -152,7 +152,7 @@ jet_cli_session_read_line: fn(reader: ^JetSessionReader, max_bytes: Int{JET_SESS
 }
 
 // Pure line-limit check over an in-memory line payload (excluding `\n`) for tests.
-jet_cli_session_check_line_bytes: fn(payload: [U8], max_bytes: Int{JET_SESSION_MAX_LINE_BYTES}) -> JetSessionLine Never! {
+jet_cli_session_check_line_bytes: fn(payload: [U8], max_bytes: Int{JET_SESSION_MAX_LINE_BYTES}) -> JetSessionLine {
     if payload.len() > max_bytes { return JetSessionLine.TooLong{bytes: payload.len()} }
     ^end: payload.len()
     if end > 0 && payload[end - 1] == (U8{13}) { end -= 1 }
@@ -161,7 +161,7 @@ jet_cli_session_check_line_bytes: fn(payload: [U8], max_bytes: Int{JET_SESSION_M
 }
 
 // Write every byte of `text` to `fd`, retrying short writes and EINTR.
-jet_cli_session_write_all: fn(fd: Int, text: String) -> Bool Never! {
+jet_cli_session_write_all: fn(fd: Int, text: String) -> Bool {
     bytes: text.bytes()
     if bytes.len() == 0 { return true }
     chunk_cap: 8192
@@ -193,12 +193,12 @@ jet_cli_session_write_all: fn(fd: Int, text: String) -> Bool Never! {
 }
 
 // Write one NDJSON line (appending `\n`).
-jet_cli_session_send_line: fn(fd: Int, json_line: String) -> Bool Never! {
+jet_cli_session_send_line: fn(fd: Int, json_line: String) -> Bool {
     jet_cli_session_write_all(fd, "{json_line}\n")
 }
 
 // Constant-time string comparison for session nonces.
-jet_cli_session_const_time_eq: fn(left: String, right: String) -> Bool Never! {
+jet_cli_session_const_time_eq: fn(left: String, right: String) -> Bool {
     a: left.bytes()
     b: right.bytes()
     ^diff: a.len() ~ b.len()
@@ -210,14 +210,14 @@ jet_cli_session_const_time_eq: fn(left: String, right: String) -> Bool Never! {
 }
 
 // JSON array of strings.
-jet_cli_session_string_array_json: fn(values: [String]) -> String Never! {
+jet_cli_session_string_array_json: fn(values: [String]) -> String {
     ^parts: [String]{}
     loop value in values { parts.push(jet_cli_json_control_quote(value)) }
     "[{parts.join(",")}]"
 }
 
 // JSON object mapping env var names to values.
-jet_cli_session_env_json: fn(entries: [JetCLIEnvVar]) -> String Never! {
+jet_cli_session_env_json: fn(entries: [JetCLIEnvVar]) -> String {
     ^parts: [String]{}
     loop entry in entries {
         parts.push("{jet_cli_json_control_quote(entry.name)}:{jet_cli_json_control_quote(entry.value)}")
@@ -226,7 +226,7 @@ jet_cli_session_env_json: fn(entries: [JetCLIEnvVar]) -> String Never! {
 }
 
 // Build a `hello` NDJSON line.
-jet_cli_session_hello_line: fn(toolchain: String, verb: String, attached: Bool, ok: Bool, error: String, session_id: String, pid: Int, owner_pid: Int, request_id: Int?{None}) -> String Never! {
+jet_cli_session_hello_line: fn(toolchain: String, verb: String, attached: Bool, ok: Bool, error: String, session_id: String, pid: Int, owner_pid: Int, request_id: Int?{None}) -> String {
     ^fields: [String]{
         "\"schema\":{jet_cli_json_control_quote(JET_SESSION_SCHEMA)}",
         "\"kind\":\"hello\"",
@@ -244,17 +244,17 @@ jet_cli_session_hello_line: fn(toolchain: String, verb: String, attached: Bool, 
 }
 
 // Build a client `hello` handshake line carrying workspace nonce + toolchain.
-jet_cli_session_client_hello_line: fn(toolchain: String, nonce: String, pid: Int) -> String Never! {
+jet_cli_session_client_hello_line: fn(toolchain: String, nonce: String, pid: Int) -> String {
     "{{\"schema\":{jet_cli_json_control_quote(JET_SESSION_SCHEMA)},\"kind\":\"hello\",\"toolchain\":{jet_cli_json_control_quote(toolchain)},\"nonce\":{jet_cli_json_control_quote(nonce)},\"pid\":{pid}}}"
 }
 
 // Build an `event` NDJSON line.
-jet_cli_session_event_line: fn(request_id: Int, seq: Int, event: String, data_json: String{"{{}}"}) -> String Never! {
+jet_cli_session_event_line: fn(request_id: Int, seq: Int, event: String, data_json: String{"{{}}"}) -> String {
     "{{\"schema\":{jet_cli_json_control_quote(JET_SESSION_SCHEMA)},\"kind\":\"event\",\"request\":{request_id},\"seq\":{seq},\"event\":{jet_cli_json_control_quote(event)},\"data\":{data_json}}}"
 }
 
 // Build a `response` NDJSON line.
-jet_cli_session_response_line: fn(request_id: Int?, status: String, exit_code: Int, code: String{""}, message: String{""}, extra_json: String{""}) -> String Never! {
+jet_cli_session_response_line: fn(request_id: Int?, status: String, exit_code: Int, code: String{""}, message: String{""}, extra_json: String{""}) -> String {
     ^fields: [String]{
         "\"schema\":{jet_cli_json_control_quote(JET_SESSION_SCHEMA)}",
         "\"kind\":\"response\"",
@@ -269,14 +269,14 @@ jet_cli_session_response_line: fn(request_id: Int?, status: String, exit_code: I
 }
 
 // Build a `jet.report/v4` single-line JSON report for a protocol/CLI diagnostic.
-jet_cli_session_report_line: fn(code: String, what: String, why: String, fix: String) -> String Never! {
+jet_cli_session_report_line: fn(code: String, what: String, why: String, fix: String) -> String {
     diag: diagnostic_from_registry(code, None, what, why, fix)
     jet_cli_report_json(diag, None, "", "", 0)
 }
 
 // Stream `text` as one or more bounded output events (`invoke.output`, `run.output`,
 // `test.output`) so no line ever approaches the 1 MiB cap.
-jet_cli_session_stream_output: fn(fd: Int, request_id: Int, seq: ^Int, event_name: String, stream: String, text: String) -> Bool Never! {
+jet_cli_session_stream_output: fn(fd: Int, request_id: Int, seq: ^Int, event_name: String, stream: String, text: String) -> Bool {
     bytes: text.bytes()
     if bytes.len() == 0 { return true }
     ^pos: 0
@@ -300,7 +300,7 @@ jet_cli_session_stream_output: fn(fd: Int, request_id: Int, seq: ^Int, event_nam
 }
 
 // Extract a `[String]` field from a parsed protocol JSON object.
-jet_cli_session_read_string_array: fn(obj: Dyn, name: String) -> [String] Never! {
+jet_cli_session_read_string_array: fn(obj: Dyn, name: String) -> [String] {
     ^out: [String]{}
     items: compiler_service_array(obj, name) ?? return out
     loop item in items {
@@ -310,7 +310,7 @@ jet_cli_session_read_string_array: fn(obj: Dyn, name: String) -> [String] Never!
 }
 
 // Extract an env object `{ "KEY": "VAL", ... }` from a parsed protocol JSON object.
-jet_cli_session_read_env_map: fn(obj: Dyn, name: String) -> [JetCLIEnvVar] Never! {
+jet_cli_session_read_env_map: fn(obj: Dyn, name: String) -> [JetCLIEnvVar] {
     ^out: [JetCLIEnvVar]{}
     field: compiler_service_get(obj, name) ?? return out
     if field == .Object(entries) {
@@ -324,14 +324,14 @@ jet_cli_session_read_env_map: fn(obj: Dyn, name: String) -> [JetCLIEnvVar] Never
 }
 
 // Extract an optional Bool field from a parsed protocol JSON object.
-jet_cli_session_read_bool: fn(obj: Dyn, name: String) -> Bool? Never! {
+jet_cli_session_read_bool: fn(obj: Dyn, name: String) -> Bool? {
     field: compiler_service_get(obj, name) ?? return None
     if field == .Bool(flag) { return Val(flag) }
     None
 }
 
 // Parse one JSON object line; None if malformed or not a JSON object.
-jet_cli_session_parse_object: fn(line: String) -> Dyn? Never! {
+jet_cli_session_parse_object: fn(line: String) -> Dyn? {
     parsed: foundation_parse_protocol_json(line) ?? return None
     if parsed == .Object(_) { return Val(parsed) }
     None

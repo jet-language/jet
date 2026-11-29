@@ -26,31 +26,31 @@ Stopwatch: struct {
     start_ns: Int,
 
     /// Whole milliseconds since `start()`.
-    elapsed_millis: fn(self) -[Time]> Int Never! { duration_as_ms(elapsed(self)) }
+    elapsed_millis: fn(self) -[Time]> Int { duration_as_ms(elapsed(self)) }
 }
 
 /// The offset of `zone` from UTC in seconds at the Unix epoch. Numeric and UTC
 /// zones have exactly one offset.
-utcoffset: fn(zone: Zone) -> Int Never! { zoned(from_unix_seconds(0), zone).offset_seconds() }
+utcoffset: fn(zone: Zone) -> Int { zoned(from_unix_seconds(0), zone).offset_seconds() }
 
-gmtime: fn(seconds: Int) -> DateTime Never! { from_unix_seconds(seconds) }
+gmtime: fn(seconds: Int) -> DateTime { from_unix_seconds(seconds) }
 
-ctime: fn(seconds: Int) -> String Never! { asctime(gmtime(seconds)) }
+ctime: fn(seconds: Int) -> String { asctime(gmtime(seconds)) }
 
-asctime: fn(dt: DateTime) -> String Never! {
+asctime: fn(dt: DateTime) -> String {
     days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     date: dt.date()
     "{days[date.weekday()]} {months[date.month() - 1]} {pad2(date.day(), 2)} {pad2(dt.hour(), 2)}:{pad2(dt.minute(), 2)}:{pad2(dt.second(), 2)} {date.year()}"
 }
 
-start: fn() -[Time]> Stopwatch Never! {
+start: fn() -[Time]> Stopwatch {
     rt.reject_uncontrolled("clock")
     Stopwatch{start_ns: rt.host_monotonic_ns()}
 }
 
 // Waiting is the `Time.Wait` leaf, so sleeping needs no clock grant.
-sleep: fn(duration: Duration) -[Time.Wait]> Never! {
+sleep: fn(duration: Duration) -[Time.Wait]> {
     // Even a zero or negative delay is a deadline/cancellation wait boundary.
     // The shared scheduler clamps the delay and owns pre/post wait checks.
     rt.sleep_ns(duration.ns)
@@ -59,13 +59,13 @@ sleep: fn(duration: Duration) -[Time.Wait]> Never! {
 // `task.timeout(duration)` (Sema TaskGroups.jet, through the TaskTimeout
 // role): moves the task deadline to the earlier of the installed one and now
 // plus `duration`.
-#Builtin.Role(.TaskTimeout) priv __task_timeout: fn(duration: Duration) -[Time]> Never! {
+#Builtin.Role(.TaskTimeout) priv __task_timeout: fn(duration: Duration) -[Time]> {
     rt.task_timeout(duration.ns)
 }
 
 /// Wall-clock time as Unix nanoseconds. `time.instant()` is the monotonic
 /// point for measuring; this is the timestamp for stamps, nonces, and expiry.
-unix_ns: fn() -[Time]> Int Never! {
+unix_ns: fn() -[Time]> Int {
     now_utc().to_unix_ns() !! panic("the wall clock is outside the Unix nanosecond range")
 }
 
@@ -81,18 +81,18 @@ priv ClockState: enum {
 Clock: struct {
     state: Shared<ClockState>,
 
-    new: fn(seed: Int) -> Clock Never! { Clock{state: Shared{ClockState.Manual(seed)}} }
+    new: fn(seed: Int) -> Clock { Clock{state: Shared{ClockState.Manual(seed)}} }
 
-    system: fn() -[Time]> Clock Never! {
+    system: fn() -[Time]> Clock {
         Clock{state: Shared{ClockState.System{started_ns: rt.clock_mono_ns(), offset_ms: 0}}}
     }
 
-    now: fn(self) -> Int Never! {
+    now: fn(self) -> Int {
         guard: self.state.guard_read()
         clock_state_now(guard.value)
     }
 
-    set: fn(^self, value: Int) Never! {
+    set: fn(^self, value: Int) {
         ^guard: self.state.guard_edit()
         if guard.value == {
             .Manual(_) -> { guard.value = ClockState.Manual(value) }
@@ -105,28 +105,28 @@ Clock: struct {
         }
     }
 
-    tick: fn(^self, millis: Int) -> Int Never! {
+    tick: fn(^self, millis: Int) -> Int {
         next: saturating_add_ns(self.now(), millis)
         self.set(next)
         self.now()
     }
 
-    advance: fn(^self, to_ms: Int) -> Int Never! {
+    advance: fn(^self, to_ms: Int) -> Int {
         self.set(to_ms)
         self.now()
     }
 
-    wait: fn(^self, duration: Duration) -> Int Never! {
+    wait: fn(^self, duration: Duration) -> Int {
         next: saturating_add_ns(self.now(), duration_whole_ms(duration))
         self.set(next)
         self.now()
     }
 
-    __observer: fn(self) -> __ClockObserver Never! { __ClockObserver{state: self.state.copy()} }
+    __observer: fn(self) -> __ClockObserver { __ClockObserver{state: self.state.copy()} }
 
     // Borrow, do not semantically copy, the input to its own copy route.
     // System rebase order is fresh start then original-state snapshot.
-    __fork: fn(self) -> Clock Never! {
+    __fork: fn(self) -> Clock {
         guard: self.state.guard_read()
         if guard.value == {
             .Manual(now) -> Clock.new(now)
@@ -138,7 +138,7 @@ Clock: struct {
         }
     }
 
-    __show: fn(self) -> String Never! { "Clock {{ now: {self.now()} }}" }
+    __show: fn(self) -> String { "Clock {{ now: {self.now()} }}" }
 
     impl Equatable {
         // Equality compares stored timelines, never an effectful host sample.
@@ -171,13 +171,13 @@ Clock: struct {
 priv __ClockObserver: struct {
     state: Shared<ClockState>,
 
-    now: fn(self) -> Int Never! {
+    now: fn(self) -> Int {
         guard: self.state.guard_read()
         clock_state_now(guard.value)
     }
 }
 
-priv clock_state_now: fn(state: ClockState) -> Int Never! {
+priv clock_state_now: fn(state: ClockState) -> Int {
     if state == {
         .Manual(value) -> value
         .System(started_ns, offset_ms) -> {
@@ -224,7 +224,7 @@ ExpiringValue: struct<T> {
     value: T,
     deadline_ms: Int,
 
-    new: fn<T>(value: T, ttl: Duration, clock: Clock) -> ExpiringValue<T> Never! {
+    new: fn<T>(value: T, ttl: Duration, clock: Clock) -> ExpiringValue<T> {
         ExpiringValue<T>{value: value, deadline_ms: __expiry_deadline(clock.now(), ttl)}
     }
 
@@ -233,11 +233,11 @@ ExpiringValue: struct<T> {
         Ok(self.value.copy())
     }
 
-    is_valid: fn(self, clock: Clock) -> Bool Never! { clock.now() <= self.deadline_ms }
+    is_valid: fn(self, clock: Clock) -> Bool { clock.now() <= self.deadline_ms }
 
-    expires_at_ms: fn(self) -> Int Never! { self.deadline_ms }
+    expires_at_ms: fn(self) -> Int { self.deadline_ms }
 
-    __show: fn(self) -> String Never! { "Expiring(deadline={self.deadline_ms})" }
+    __show: fn(self) -> String { "Expiring(deadline={self.deadline_ms})" }
 
     // An ExpiringValue shows its deadline, never its payload.
     impl Display {
@@ -246,12 +246,12 @@ ExpiringValue: struct<T> {
 }
 
 // The two expiry wrappers share the same saturating millisecond policy.
-priv __expiry_deadline: fn(now_ms: Int, ttl: Duration) -> Int Never! {
+priv __expiry_deadline: fn(now_ms: Int, ttl: Duration) -> Int {
     saturating_add_ns(now_ms, duration_whole_ms(ttl))
 }
 
 // Whole milliseconds of `duration`, truncated toward zero (`/%` floors).
-priv duration_whole_ms: fn(duration: Duration) -> Int Never! {
+priv duration_whole_ms: fn(duration: Duration) -> Int {
     millis: duration.ns /% 1000000
     if duration.ns < 0 && duration.ns %% 1000000 != 0 { return millis + 1 }
     millis
@@ -332,32 +332,32 @@ priv duration_whole_ms: fn(duration: Duration) -> Int Never! {
     assert_eq(value.debug(), "Clock {{ now: 5 }}")
 }
 
-priv time_int_min: fn() -> Int Never! { -9223372036854775808 }
+priv time_int_min: fn() -> Int { -9223372036854775808 }
 
-priv time_int_max: fn() -> Int Never! { 9223372036854775807 }
+priv time_int_max: fn() -> Int { 9223372036854775807 }
 
 // Whether `value` is inside (-10^18, 10^18): an inline Int, so comparing
 // it there skips the boxed Int64 bounds. Two such values add or subtract
 // to less than 2 * 10^18 in magnitude, well inside Int64.
-priv time_int_near: fn(value: Int) -> Bool Never! {
+priv time_int_near: fn(value: Int) -> Bool {
     value > -1000000000000000000 && value < 1000000000000000000
 }
 
-priv saturating_add_ns: fn(a: Int, b: Int) -> Int Never! {
+priv saturating_add_ns: fn(a: Int, b: Int) -> Int {
     if time_int_near(a) && time_int_near(b) { return a + b }
     if b > 0 && a > time_int_max() - b { return time_int_max() }
     if b < 0 && a < time_int_min() - b { return time_int_min() }
     a + b
 }
 
-priv saturating_sub_ns: fn(a: Int, b: Int) -> Int Never! {
+priv saturating_sub_ns: fn(a: Int, b: Int) -> Int {
     if time_int_near(a) && time_int_near(b) { return a - b }
     if b > 0 && a < time_int_min() + b { return time_int_min() }
     if b < 0 && a > time_int_max() + b { return time_int_max() }
     a - b
 }
 
-priv saturating_scale_ns: fn(value: Int, scale: Int) -> Int Never! {
+priv saturating_scale_ns: fn(value: Int, scale: Int) -> Int {
     if value == 0 { return 0 }
     if value > 0 && value > time_int_max() /% scale { return time_int_max() }
     if value < 0 && value < time_int_min() /% scale { return time_int_min() }
@@ -365,13 +365,13 @@ priv saturating_scale_ns: fn(value: Int, scale: Int) -> Int Never! {
 }
 
 /// Gregorian leap years, including year zero and negative years.
-is_leap_year: fn(year: Int) -> Bool Never! {
+is_leap_year: fn(year: Int) -> Bool {
     (year %% 4 == 0 && year %% 100 != 0) || year %% 400 == 0
 }
 
 /// Number of days in a Gregorian month. Unrecognized months retain the
 /// civil carrier's 30-day result; constructors constrain months separately.
-days_in_month: fn(year: Int, month: Int) -> Int Never! {
+days_in_month: fn(year: Int, month: Int) -> Int {
     if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
         return 31
     }
@@ -383,65 +383,65 @@ days_in_month: fn(year: Int, month: Int) -> Int Never! {
 }
 
 /// Weekday index with Sunday as 0.
-weekday: fn(date: LocalDate) -> Int Never! { date.weekday() }
+weekday: fn(date: LocalDate) -> Int { date.weekday() }
 
-isoformat_date: fn(date: LocalDate) -> String Never! {
+isoformat_date: fn(date: LocalDate) -> String {
     "{pad2(date.year(), 4)}-{pad2(date.month(), 2)}-{pad2(date.day(), 2)}"
 }
 
-isoformat_time: fn(t: LocalTime) -> String Never! {
+isoformat_time: fn(t: LocalTime) -> String {
     base: "{pad2(t.hour(), 2)}:{pad2(t.minute(), 2)}:{pad2(t.second(), 2)}"
     if t.nanosecond() == 0 { return base }
     "{base}.{pad2(t.nanosecond(), 9)}"
 }
 
-isoformat: fn(dt: DateTime) -> String Never! {
+isoformat: fn(dt: DateTime) -> String {
     "{isoformat_date(dt.date())}T{isoformat_time(dt.time())}"
 }
 
 // Format a UTC DateTime through the canonical single-pass percent-code engine
 // shared by strftime, Date/LocalTime/DateTime/ZonedDateTime.format,
 // format_checked, and parse_format.
-strftime: fn(format: String, dt: DateTime) -> String Never! {
+strftime: fn(format: String, dt: DateTime) -> String {
     civil_format_canonical(format, Val(dt.date()), Val(dt.time()), Val({name: "UTC", offset: 0}))
 }
 
-unix_seconds: fn(dt: DateTime) -> Int Never! { dt.to_timestamp() }
+unix_seconds: fn(dt: DateTime) -> Int { dt.to_timestamp() }
 
-unix_ms: fn(dt: DateTime) -> Int Never! { dt.to_unix_ms() }
+unix_ms: fn(dt: DateTime) -> Int { dt.to_unix_ms() }
 
-add_days: fn(date: LocalDate, days: Int) -> LocalDate Never! { date.add_days(days) }
+add_days: fn(date: LocalDate, days: Int) -> LocalDate { date.add_days(days) }
 
-add_duration: fn(dt: DateTime, duration: Duration) -> DateTime Never! { dt.plus_duration(duration) }
+add_duration: fn(dt: DateTime, duration: Duration) -> DateTime { dt.plus_duration(duration) }
 
-since: fn(later: DateTime, earlier: DateTime) -> Duration Never! { later.difference(earlier) }
+since: fn(later: DateTime, earlier: DateTime) -> Duration { later.difference(earlier) }
 
-duration_seconds: fn(seconds: Int) -> Duration Never! {
+duration_seconds: fn(seconds: Int) -> Duration {
     duration_ns(saturating_scale_ns(seconds, 1000000000))
 }
 
-duration_ms: fn(ms: Int) -> Duration Never! { duration_ns(saturating_scale_ns(ms, 1000000)) }
+duration_ms: fn(ms: Int) -> Duration { duration_ns(saturating_scale_ns(ms, 1000000)) }
 
 /// `Duration` is the compiler-owned nanosecond quantity, so it is built
 /// through its checked constructor; every Int is a valid nanosecond count.
-duration_ns: fn(ns: Int) -> Duration Never! {
+duration_ns: fn(ns: Int) -> Duration {
     Duration.nanoseconds(ns) !! panic("every Int is a nanosecond Duration")
 }
 
-duration_as_seconds: fn(d: Duration) -> Int Never! { d.ns /% 1000000000 }
+duration_as_seconds: fn(d: Duration) -> Int { d.ns /% 1000000000 }
 
-elapsed: fn(watch: Stopwatch) -[Time]> Duration Never! {
+elapsed: fn(watch: Stopwatch) -[Time]> Duration {
     duration_ns(saturating_sub_ns(rt.host_monotonic_ns(), watch.start_ns))
 }
 
-compare_date: fn(a: LocalDate, b: LocalDate) -> Int Never! {
+compare_date: fn(a: LocalDate, b: LocalDate) -> Int {
     days: a.diff_days(b)
     if days < 0 { return -1 }
     if days > 0 { return 1 }
     0
 }
 
-date_equals: fn(a: LocalDate, b: LocalDate) -> Bool Never! { a == b }
+date_equals: fn(a: LocalDate, b: LocalDate) -> Bool { a == b }
 
 priv pad2: fn(n: Int, width: Int) -> String {
     ^s: "{n}"
@@ -449,83 +449,83 @@ priv pad2: fn(n: Int, width: Int) -> String {
     s
 }
 
-combine: fn(date: LocalDate, t: LocalTime) -> DateTime Never! {
+combine: fn(date: LocalDate, t: LocalTime) -> DateTime {
     datetime(date.year(), date.month(), date.day(), t.hour(), t.minute(), t.second()).add_nanoseconds(t.nanosecond())
 }
 
-date_of: fn(dt: DateTime) -> LocalDate Never! { dt.date() }
+date_of: fn(dt: DateTime) -> LocalDate { dt.date() }
 
-time_of: fn(dt: DateTime) -> LocalTime Never! { dt.time() }
+time_of: fn(dt: DateTime) -> LocalTime { dt.time() }
 
-replace_date: fn(dt: DateTime, date: LocalDate) -> DateTime Never! { combine(date, dt.time()) }
+replace_date: fn(dt: DateTime, date: LocalDate) -> DateTime { combine(date, dt.time()) }
 
-replace_time: fn(dt: DateTime, t: LocalTime) -> DateTime Never! { combine(dt.date(), t) }
+replace_time: fn(dt: DateTime, t: LocalTime) -> DateTime { combine(dt.date(), t) }
 
-isoweekday: fn(date: LocalDate) -> Int Never! { date.iso_weekday() }
+isoweekday: fn(date: LocalDate) -> Int { date.iso_weekday() }
 
-weekday_sun0: fn(date: LocalDate) -> Int Never! { date.weekday() }
+weekday_sun0: fn(date: LocalDate) -> Int { date.weekday() }
 
-duration_minutes: fn(minutes: Int) -> Duration Never! {
+duration_minutes: fn(minutes: Int) -> Duration {
     duration_ns(saturating_scale_ns(minutes, 60000000000))
 }
 
-duration_hours: fn(hours: Int) -> Duration Never! {
+duration_hours: fn(hours: Int) -> Duration {
     duration_ns(saturating_scale_ns(hours, 3600000000000))
 }
 
-duration_days: fn(days: Int) -> Duration Never! {
+duration_days: fn(days: Int) -> Duration {
     duration_ns(saturating_scale_ns(days, 86400000000000))
 }
 
-duration_as_ms: fn(d: Duration) -> Int Never! { d.ns /% 1000000 }
+duration_as_ms: fn(d: Duration) -> Int { d.ns /% 1000000 }
 
-duration_as_minutes: fn(d: Duration) -> Int Never! { d.ns /% 60000000000 }
+duration_as_minutes: fn(d: Duration) -> Int { d.ns /% 60000000000 }
 
-duration_as_hours: fn(d: Duration) -> Int Never! { d.ns /% 3600000000000 }
+duration_as_hours: fn(d: Duration) -> Int { d.ns /% 3600000000000 }
 
-add_seconds: fn(dt: DateTime, seconds: Int) -> DateTime Never! {
+add_seconds: fn(dt: DateTime, seconds: Int) -> DateTime {
     add_duration(dt, duration_seconds(seconds))
 }
 
-add_minutes: fn(dt: DateTime, minutes: Int) -> DateTime Never! {
+add_minutes: fn(dt: DateTime, minutes: Int) -> DateTime {
     add_duration(dt, duration_minutes(minutes))
 }
 
-add_hours: fn(dt: DateTime, hours: Int) -> DateTime Never! {
+add_hours: fn(dt: DateTime, hours: Int) -> DateTime {
     add_duration(dt, duration_hours(hours))
 }
 
-start_of_day: fn(date: LocalDate) -> DateTime Never! {
+start_of_day: fn(date: LocalDate) -> DateTime {
     datetime(date.year(), date.month(), date.day(), 0, 0, 0)
 }
 
-end_of_day: fn(date: LocalDate) -> DateTime Never! {
+end_of_day: fn(date: LocalDate) -> DateTime {
     datetime(date.year(), date.month(), date.day(), 23, 59, 59).add_nanoseconds(999999999)
 }
 
-date_before: fn(a: LocalDate, b: LocalDate) -> Bool Never! { a < b }
+date_before: fn(a: LocalDate, b: LocalDate) -> Bool { a < b }
 
-date_after: fn(a: LocalDate, b: LocalDate) -> Bool Never! { a > b }
+date_after: fn(a: LocalDate, b: LocalDate) -> Bool { a > b }
 
-between: fn(dt: DateTime, start: DateTime, end: DateTime) -> Bool Never! {
+between: fn(dt: DateTime, start: DateTime, end: DateTime) -> Bool {
     dt >= start && dt <= end
 }
 
-duration_zero: fn() -> Duration Never! { duration_ns(0) }
+duration_zero: fn() -> Duration { duration_ns(0) }
 
-duration_is_zero: fn(d: Duration) -> Bool Never! { d.ns == 0 }
+duration_is_zero: fn(d: Duration) -> Bool { d.ns == 0 }
 
-duration_abs: fn(d: Duration) -> Duration Never! {
+duration_abs: fn(d: Duration) -> Duration {
     if d.ns == time_int_min() { return duration_ns(time_int_max()) }
     if d.ns < 0 { return duration_ns(0 - d.ns) }
     d.copy()
 }
 
-duration_add: fn(a: Duration, b: Duration) -> Duration Never! {
+duration_add: fn(a: Duration, b: Duration) -> Duration {
     duration_ns(saturating_add_ns(a.ns, b.ns))
 }
 
-duration_sub: fn(a: Duration, b: Duration) -> Duration Never! {
+duration_sub: fn(a: Duration, b: Duration) -> Duration {
     duration_ns(saturating_sub_ns(a.ns, b.ns))
 }
 
@@ -539,7 +539,7 @@ DurationUnit: enum {
     Hours,
 }
 
-priv duration_unit_ns: fn(unit: DurationUnit) -> Int Never! {
+priv duration_unit_ns: fn(unit: DurationUnit) -> Int {
     if unit == {
         .Nanoseconds -> 1
         .Microseconds -> 1000
@@ -556,40 +556,40 @@ priv duration_unit_ns: fn(unit: DurationUnit) -> Int Never! {
 // multiple of `scale` toward zero.
 
 // The whole `unit`s in the span, truncated toward zero.
-#Builtin.Role(.DurationIn) priv __duration_in: fn(d: Duration, unit: DurationUnit) -> Int Never! {
+#Builtin.Role(.DurationIn) priv __duration_in: fn(d: Duration, unit: DurationUnit) -> Int {
     scale: duration_unit_ns(unit)
     (d.ns - d.ns %% scale) /% scale
 }
 
-#Builtin.Role(.DurationIsZero) priv __duration_is_zero: fn(d: Duration) -> Bool Never! {
+#Builtin.Role(.DurationIsZero) priv __duration_is_zero: fn(d: Duration) -> Bool {
     duration_is_zero(d)
 }
 
 // The whole seconds in the span, truncated toward zero.
-#Builtin.Role(.DurationTotalSeconds) priv __duration_total_seconds: fn(d: Duration) -> Int Never! {
+#Builtin.Role(.DurationTotalSeconds) priv __duration_total_seconds: fn(d: Duration) -> Int {
     (d.ns - d.ns %% 1000000000) /% 1000000000
 }
 
-#Builtin.Role(.DurationDifference) priv __duration_difference: fn(d: Duration, other: Duration) -> Duration Never! {
+#Builtin.Role(.DurationDifference) priv __duration_difference: fn(d: Duration, other: Duration) -> Duration {
     duration_sub(d, other)
 }
 
-#Builtin.Role(.DurationAbs) priv __duration_abs: fn(d: Duration) -> Duration Never! {
+#Builtin.Role(.DurationAbs) priv __duration_abs: fn(d: Duration) -> Duration {
     duration_abs(d)
 }
 
-#Builtin.Role(.DurationNegated) priv __duration_negated: fn(d: Duration) -> Duration Never! {
+#Builtin.Role(.DurationNegated) priv __duration_negated: fn(d: Duration) -> Duration {
     if d.ns == time_int_min() { return duration_ns(time_int_max()) }
     duration_ns(0 - d.ns)
 }
 
-#Builtin.Role(.DurationSign) priv __duration_sign: fn(d: Duration) -> Int Never! {
+#Builtin.Role(.DurationSign) priv __duration_sign: fn(d: Duration) -> Int {
     civil_sign(d.ns)
 }
 
 // The span in `unit` (a civil_unit_ns name) as a Float; 0.0 for a unit
 // with no such name.
-#Builtin.Role(.DurationTotalIn) priv __duration_total_in: fn(d: Duration, unit: String) -> Float Never! {
+#Builtin.Role(.DurationTotalIn) priv __duration_total_in: fn(d: Duration, unit: String) -> Float {
     scale: civil_unit_ns(unit) ?? return 0.0
     Float{d.ns} / Float{scale}
 }
@@ -597,7 +597,7 @@ priv duration_unit_ns: fn(unit: DurationUnit) -> Int Never! {
 // The span rounded to `increment` `unit`s (civil_round); an unknown unit or
 // mode, an increment below 1, or a result outside the i64 nanosecond range
 // keeps the span.
-#Builtin.Role(.DurationRound) priv __duration_round: fn(d: Duration, unit: String, increment: Int{1}, rounding_mode: String{"half_expand"}) -> Duration Never! {
+#Builtin.Role(.DurationRound) priv __duration_round: fn(d: Duration, unit: String, increment: Int{1}, rounding_mode: String{"half_expand"}) -> Duration {
     rounded: civil_round(d.ns, unit, increment, rounding_mode)
     if rounded < time_int_min() || rounded > time_int_max() { return d.copy() }
     duration_ns(rounded)
@@ -623,30 +623,30 @@ priv duration_unit_ns: fn(unit: DurationUnit) -> Int Never! {
     assert_eq(__duration_round(duration_ns(time_int_max()), "week", 1, "expand").ns, time_int_max())
 }
 
-min_date: fn(a: LocalDate, b: LocalDate) -> LocalDate Never! {
+min_date: fn(a: LocalDate, b: LocalDate) -> LocalDate {
     if a <= b { return a.copy() }
     b.copy()
 }
 
-max_date: fn(a: LocalDate, b: LocalDate) -> LocalDate Never! {
+max_date: fn(a: LocalDate, b: LocalDate) -> LocalDate {
     if a >= b { return a.copy() }
     b.copy()
 }
 
-days_between: fn(a: LocalDate, b: LocalDate) -> Int Never! { b.diff_days(a) }
+days_between: fn(a: LocalDate, b: LocalDate) -> Int { b.diff_days(a) }
 
 // Compatibility spellings shared by Python-style date/time surfaces.
-fromhours: fn(hours: Int) -> Duration Never! { duration_hours(hours) }
+fromhours: fn(hours: Int) -> Duration { duration_hours(hours) }
 
-before: fn(a: LocalDate, b: LocalDate) -> Bool Never! { date_before(a, b) }
+before: fn(a: LocalDate, b: LocalDate) -> Bool { date_before(a, b) }
 
-after: fn(a: LocalDate, b: LocalDate) -> Bool Never! { date_after(a, b) }
+after: fn(a: LocalDate, b: LocalDate) -> Bool { date_after(a, b) }
 
-dayofweek: fn(date: LocalDate) -> Int Never! { weekday(date) }
+dayofweek: fn(date: LocalDate) -> Int { weekday(date) }
 
-todate: fn(dt: DateTime) -> LocalDate Never! { date_of(dt) }
+todate: fn(dt: DateTime) -> LocalDate { date_of(dt) }
 
-totime: fn(dt: DateTime) -> LocalTime Never! { time_of(dt) }
+totime: fn(dt: DateTime) -> LocalTime { time_of(dt) }
 
 #Test("Gregorian predicates preserve signed years and month defaults") {
     assert(is_leap_year(-400))
@@ -665,12 +665,12 @@ totime: fn(dt: DateTime) -> LocalTime Never! { time_of(dt) }
 TimeError: struct {
     reason: String,
 
-    new: fn(reason: String) -> TimeError Never! { TimeError{reason: reason} }
+    new: fn(reason: String) -> TimeError { TimeError{reason: reason} }
 
     impl Describe {
-        public: fn(self) -> String Never! { "Invalid date or time value." }
+        public: fn(self) -> String { "Invalid date or time value." }
 
-        detail: fn(self) -> String Never! { self.reason.copy() }
+        detail: fn(self) -> String { self.reason.copy() }
     }
 }
 
@@ -679,57 +679,57 @@ LocalDate: struct {
     date_m: Int,
     date_d: Int,
 
-    year: fn(self) -> Int Never! { self.date_y }
+    year: fn(self) -> Int { self.date_y }
 
-    month: fn(self) -> Int Never! { self.date_m }
+    month: fn(self) -> Int { self.date_m }
 
-    day: fn(self) -> Int Never! { self.date_d }
+    day: fn(self) -> Int { self.date_d }
 
-    to_string: fn(self) -> String Never! {
+    to_string: fn(self) -> String {
         "{civil_year(self.date_y)}-{pad2(self.date_m, 2)}-{pad2(self.date_d, 2)}"
     }
 
-    weekday: fn(self) -> Int Never! { civil_mod(civil_day(self) + 1, 7) }
+    weekday: fn(self) -> Int { civil_mod(civil_day(self) + 1, 7) }
 
-    iso_weekday: fn(self) -> Int Never! { civil_mod(civil_day(self), 7) + 1 }
+    iso_weekday: fn(self) -> Int { civil_mod(civil_day(self), 7) + 1 }
 
-    day_of_year: fn(self) -> Int Never! { civil_day(self) - civil_day(new(self.date_y, 1, 1)) + 1 }
+    day_of_year: fn(self) -> Int { civil_day(self) - civil_day(new(self.date_y, 1, 1)) + 1 }
 
-    quarter_of_year: fn(self) -> Int Never! { (self.date_m - 1) /% 3 + 1 }
+    quarter_of_year: fn(self) -> Int { (self.date_m - 1) /% 3 + 1 }
 
-    days_in_month: fn(self) -> Int Never! { days_in_month(self.date_y, self.date_m) }
+    days_in_month: fn(self) -> Int { days_in_month(self.date_y, self.date_m) }
 
-    is_leap_year: fn(self) -> Bool Never! { is_leap_year(self.date_y) }
+    is_leap_year: fn(self) -> Bool { is_leap_year(self.date_y) }
 
-    replace: fn(self, year: Int, month: Int, day: Int) -> LocalDate Never! { new(year, month, day) }
+    replace: fn(self, year: Int, month: Int, day: Int) -> LocalDate { new(year, month, day) }
 
-    add_days: fn(self, days: Int) -> LocalDate Never! { civil_from_day(civil_day(self) + days) }
+    add_days: fn(self, days: Int) -> LocalDate { civil_from_day(civil_day(self) + days) }
 
-    add_months: fn(self, months: Int) -> LocalDate Never! {
+    add_months: fn(self, months: Int) -> LocalDate {
         total: self.date_m - 1 + months
         new(self.date_y + civil_floor(total, 12), civil_mod(total, 12) + 1, self.date_d)
     }
 
-    diff_days: fn(self, other: LocalDate) -> Int Never! { civil_day(self) - civil_day(other) }
+    diff_days: fn(self, other: LocalDate) -> Int { civil_day(self) - civil_day(other) }
 
-    add_period: fn(self, value: Period) -> LocalDate Never! {
+    add_period: fn(self, value: Period) -> LocalDate {
         self.add_months(saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)).add_days(value.days_value)
     }
 
-    subtract_period: fn(self, value: Period) -> LocalDate Never! {
+    subtract_period: fn(self, value: Period) -> LocalDate {
         self.add_period(value.negated())
     }
 
-    iso_week_year: fn(self) -> Int Never! { self.add_days(4 - self.iso_weekday()).date_y }
+    iso_week_year: fn(self) -> Int { self.add_days(4 - self.iso_weekday()).date_y }
 
-    iso_week: fn(self) -> Int Never! {
+    iso_week: fn(self) -> Int {
         thursday: self.add_days(4 - self.iso_weekday())
         january: new(thursday.date_y, 1, 4)
         first: january.add_days(1 - january.iso_weekday())
         civil_floor(thursday.add_days(1 - thursday.iso_weekday()).diff_days(first), 7) + 1
     }
 
-    truncate: fn(self, unit: String) -> LocalDate Never! {
+    truncate: fn(self, unit: String) -> LocalDate {
         if unit == "year" { return new(self.date_y, 1, 1) }
         if unit == "month" { return new(self.date_y, self.date_m, 1) }
         self.copy()
@@ -746,15 +746,15 @@ LocalDate: struct {
         Err(TimeError.new("invalid overflow policy: {overflow}"))
     }
 
-    until: fn(self, other: LocalDate, largest_unit: String{"day"}, smallest_unit: String{"day"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration Never! {
+    until: fn(self, other: LocalDate, largest_unit: String{"day"}, smallest_unit: String{"day"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         duration_ns(civil_i64(civil_round(other.diff_days(self) * 86400000000000, smallest_unit, increment, rounding_mode)))
     }
 
-    since: fn(self, other: LocalDate, largest_unit: String{"day"}, smallest_unit: String{"day"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration Never! {
+    since: fn(self, other: LocalDate, largest_unit: String{"day"}, smallest_unit: String{"day"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         other.until(self, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
-    format: fn(self, pattern: String) -> String Never! {
+    format: fn(self, pattern: String) -> String {
         civil_format_canonical(pattern, Val(self), None, None)
     }
 
@@ -786,7 +786,7 @@ LocalDate: struct {
         debug: fn(^^self) -> String { self.to_string() }
     }
 
-    period_total: fn(self, value: Period, unit: String) -> Float Never! {
+    period_total: fn(self, value: Period, unit: String) -> Float {
         end: self.add_period(value)
         months: saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)
         anchor: self.add_months(months)
@@ -819,7 +819,7 @@ LocalDate: struct {
         }
     }
 
-    today: fn() -[Time]> LocalDate Never! { today() }
+    today: fn() -[Time]> LocalDate { today() }
 }
 
 LocalTime: struct {
@@ -828,53 +828,53 @@ LocalTime: struct {
     second_value: Int,
     nanos: Int,
 
-    hour: fn(self) -> Int Never! { self.hour_value }
+    hour: fn(self) -> Int { self.hour_value }
 
-    minute: fn(self) -> Int Never! { self.minute_value }
+    minute: fn(self) -> Int { self.minute_value }
 
-    second: fn(self) -> Int Never! { self.second_value }
+    second: fn(self) -> Int { self.second_value }
 
-    millisecond: fn(self) -> Int Never! { self.nanos /% 1000000 }
+    millisecond: fn(self) -> Int { self.nanos /% 1000000 }
 
-    microsecond: fn(self) -> Int Never! { self.nanos /% 1000 }
+    microsecond: fn(self) -> Int { self.nanos /% 1000 }
 
-    nanosecond: fn(self) -> Int Never! { self.nanos }
+    nanosecond: fn(self) -> Int { self.nanos }
 
-    to_string: fn(self) -> String Never! { isoformat_time(self) }
+    to_string: fn(self) -> String { isoformat_time(self) }
 
-    add_duration: fn(self, value: Duration) -> LocalTime Never! {
+    add_duration: fn(self, value: Duration) -> LocalTime {
         civil_time_from_ns(civil_time_ns(self) + value.ns)
     }
 
-    subtract_duration: fn(self, value: Duration) -> LocalTime Never! {
+    subtract_duration: fn(self, value: Duration) -> LocalTime {
         civil_time_from_ns(civil_time_ns(self) + civil_negated(value.ns))
     }
 
-    round: fn(self, unit: String, increment: Int{1}, rounding_mode: String{"half_expand"}) -> LocalTime Never! {
+    round: fn(self, unit: String, increment: Int{1}, rounding_mode: String{"half_expand"}) -> LocalTime {
         civil_time_from_ns(civil_round(civil_time_ns(self), unit, increment, rounding_mode))
     }
 
-    truncate: fn(self, unit: String, increment: Int{1}) -> LocalTime Never! {
+    truncate: fn(self, unit: String, increment: Int{1}) -> LocalTime {
         self.round(unit, increment, "trunc")
     }
 
-    floor: fn(self, unit: String, increment: Int{1}) -> LocalTime Never! {
+    floor: fn(self, unit: String, increment: Int{1}) -> LocalTime {
         self.round(unit, increment, "floor")
     }
 
-    ceil: fn(self, unit: String, increment: Int{1}) -> LocalTime Never! {
+    ceil: fn(self, unit: String, increment: Int{1}) -> LocalTime {
         self.round(unit, increment, "ceil")
     }
 
-    until: fn(self, other: LocalTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration Never! {
+    until: fn(self, other: LocalTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         duration_ns(civil_i64(civil_round(civil_time_ns(other) - civil_time_ns(self), smallest_unit, increment, rounding_mode)))
     }
 
-    since: fn(self, other: LocalTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration Never! {
+    since: fn(self, other: LocalTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         other.until(self, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
-    format: fn(self, pattern: String) -> String Never! {
+    format: fn(self, pattern: String) -> String {
         civil_format_canonical(pattern, None, Val(self), None)
     }
 
@@ -931,48 +931,48 @@ DateTime: struct {
     nanos: Int,
     leap_second: Bool,
 
-    date: fn(self) -> LocalDate Never! { civil_from_day(719162 + civil_floor(self.secs, 86400)) }
+    date: fn(self) -> LocalDate { civil_from_day(719162 + civil_floor(self.secs, 86400)) }
 
-    year: fn(self) -> Int Never! { self.date().date_y }
+    year: fn(self) -> Int { self.date().date_y }
 
-    month: fn(self) -> Int Never! { self.date().date_m }
+    month: fn(self) -> Int { self.date().date_m }
 
-    day: fn(self) -> Int Never! { self.date().date_d }
+    day: fn(self) -> Int { self.date().date_d }
 
-    weekday: fn(self) -> Int Never! { self.date().weekday() }
+    weekday: fn(self) -> Int { self.date().weekday() }
 
-    time: fn(self) -> LocalTime Never! {
+    time: fn(self) -> LocalTime {
         seconds: civil_mod(self.secs, 86400)
         ^t: civil_time(seconds /% 3600, (seconds /% 60) %% 60, seconds %% 60, self.nanos)
         if self.leap_second { t.second_value = 60 }
         t
     }
 
-    hour: fn(self) -> Int Never! { civil_mod(self.secs, 86400) /% 3600 }
+    hour: fn(self) -> Int { civil_mod(self.secs, 86400) /% 3600 }
 
-    minute: fn(self) -> Int Never! { civil_mod(civil_floor(self.secs, 60), 60) }
+    minute: fn(self) -> Int { civil_mod(civil_floor(self.secs, 60), 60) }
 
-    second: fn(self) -> Int Never! {
+    second: fn(self) -> Int {
         if self.leap_second { return 60 }
         civil_mod(self.secs, 60)
     }
 
-    millisecond: fn(self) -> Int Never! { self.nanos /% 1000000 }
+    millisecond: fn(self) -> Int { self.nanos /% 1000000 }
 
-    microsecond: fn(self) -> Int Never! { self.nanos /% 1000 }
+    microsecond: fn(self) -> Int { self.nanos /% 1000 }
 
-    nanosecond: fn(self) -> Int Never! { self.nanos }
+    nanosecond: fn(self) -> Int { self.nanos }
 
-    to_timestamp: fn(self) -> Int Never! {
+    to_timestamp: fn(self) -> Int {
         if self.leap_second { return civil_i64(self.secs + 1) }
         self.secs
     }
 
-    to_unix_s: fn(self) -> Int Never! {
+    to_unix_s: fn(self) -> Int {
         civil_i64(civil_floor(civil_datetime_ns(self), 1000000000))
     }
 
-    to_unix_ms: fn(self) -> Int Never! { civil_i64(civil_floor(civil_datetime_ns(self), 1000000)) }
+    to_unix_ms: fn(self) -> Int { civil_i64(civil_floor(civil_datetime_ns(self), 1000000)) }
 
     to_unix_us: fn(self) -> Int RangeError! {
         civil_checked_epoch(civil_floor(civil_datetime_ns(self), 1000), "microseconds")!
@@ -982,15 +982,15 @@ DateTime: struct {
         civil_checked_epoch(civil_datetime_ns(self), "nanoseconds")!
     }
 
-    to_string: fn(self) -> String Never! {
+    to_string: fn(self) -> String {
         "{self.date().to_string()} {pad2(self.hour(), 2)}:{pad2(self.minute(), 2)}:{pad2(self.second(), 2)} UTC"
     }
 
-    format_rfc3339: fn(self) -> String Never! {
+    format_rfc3339: fn(self) -> String {
         "{self.date().to_string()}T{self.time().to_string()}Z"
     }
 
-    format: fn(self, pattern: String) -> String Never! {
+    format: fn(self, pattern: String) -> String {
         civil_format_canonical(pattern, Val(self.date()), Val(self.time()), Val({name: "UTC", offset: 0}))
     }
 
@@ -1002,54 +1002,54 @@ DateTime: struct {
         civil_parse_datetime_format(text, pattern)!
     }
 
-    add_nanoseconds: fn(self, value: Int) -> DateTime Never! {
+    add_nanoseconds: fn(self, value: Int) -> DateTime {
         if value == 0 { return self.copy() }
         civil_datetime_from_ns(civil_datetime_ns(self) + value)
     }
 
-    plus_duration: fn(self, value: Duration) -> DateTime Never! { self.add_nanoseconds(value.ns) }
+    plus_duration: fn(self, value: Duration) -> DateTime { self.add_nanoseconds(value.ns) }
 
-    subtract_duration: fn(self, value: Duration) -> DateTime Never! {
+    subtract_duration: fn(self, value: Duration) -> DateTime {
         self.add_nanoseconds(civil_negated(value.ns))
     }
 
-    difference: fn(self, other: DateTime) -> Duration Never! {
+    difference: fn(self, other: DateTime) -> Duration {
         duration_ns(civil_i64(civil_datetime_ns(self) - civil_datetime_ns(other)))
     }
 
-    add_period: fn(self, value: Period) -> DateTime Never! {
+    add_period: fn(self, value: Period) -> DateTime {
         d: self.date().add_period(value)
         __datetime_literal(d.date_y, d.date_m, d.date_d, self.hour(), self.minute(), self.second(), self.nanos)
     }
 
-    subtract_period: fn(self, value: Period) -> DateTime Never! { self.add_period(value.negated()) }
+    subtract_period: fn(self, value: Period) -> DateTime { self.add_period(value.negated()) }
 
-    round: fn(self, unit: String, increment: Int{1}, rounding_mode: String{"half_expand"}) -> DateTime Never! {
+    round: fn(self, unit: String, increment: Int{1}, rounding_mode: String{"half_expand"}) -> DateTime {
         total: civil_round_instant(civil_datetime_ns(self), unit, increment, rounding_mode)
         civil_timestamp(civil_i64(civil_floor(total, 1000000000)), civil_mod(total, 1000000000), false)
     }
 
-    truncate: fn(self, unit: String, increment: Int{1}) -> DateTime Never! {
+    truncate: fn(self, unit: String, increment: Int{1}) -> DateTime {
         self.round(unit, increment, "trunc")
     }
 
-    floor: fn(self, unit: String, increment: Int{1}) -> DateTime Never! {
+    floor: fn(self, unit: String, increment: Int{1}) -> DateTime {
         self.round(unit, increment, "floor")
     }
 
-    ceil: fn(self, unit: String, increment: Int{1}) -> DateTime Never! {
+    ceil: fn(self, unit: String, increment: Int{1}) -> DateTime {
         self.round(unit, increment, "ceil")
     }
 
-    until: fn(self, other: DateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration Never! {
+    until: fn(self, other: DateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         duration_ns(civil_i64(civil_round(civil_datetime_ns(other) - civil_datetime_ns(self), smallest_unit, increment, rounding_mode)))
     }
 
-    since: fn(self, other: DateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration Never! {
+    since: fn(self, other: DateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         other.until(self, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
-    replace: fn(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> DateTime Never! {
+    replace: fn(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> DateTime {
         __datetime_literal(year, month, day, hour, minute, second, self.nanos)
     }
 
@@ -1062,13 +1062,13 @@ DateTime: struct {
         Ok(__datetime_literal(date.date_y, date.date_m, date.date_d, hour, minute, second, self.nanos))
     }
 
-    in_zone: fn(self, value: Zone) -> ZonedDateTime Never! {
+    in_zone: fn(self, value: Zone) -> ZonedDateTime {
         ZonedDateTime{instant: self, zone_value: value}
     }
 
     // This instant in the host's zone (`host_zone`), as a clock on the wall
     // shows it: JavaScript's `toLocaleTimeString`, Go's `time.Now()`.
-    in_host_zone: fn(self) -[Env, FS.Read]> ZonedDateTime Never! { self.in_zone(host_zone()) }
+    in_host_zone: fn(self) -[Env, FS.Read]> ZonedDateTime { self.in_zone(host_zone()) }
 
     impl Equatable {
         equal: fn(self, rhs: DateTime) -> Bool {
@@ -1095,7 +1095,7 @@ DateTime: struct {
         debug: fn(^^self) -> String { self.to_string() }
     }
 
-    period_total: fn(self, value: Period, unit: String) -> Float Never! {
+    period_total: fn(self, value: Period, unit: String) -> Float {
         end: self.add_period(value)
         months: saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)
         date: self.date().add_months(months)
@@ -1193,7 +1193,7 @@ impl DateTime.DSL {
     }
 }
 
-priv datetime_dsl_tokens: fn(raw: String) -[]> [DSLToken] Never! {
+priv datetime_dsl_tokens: fn(raw: String) -[]> [DSLToken] {
     bytes: raw.bytes()
     n: bytes.len()
     ^tokens: [DSLToken]{}
@@ -1226,41 +1226,41 @@ Period: struct {
     months_value: Int,
     days_value: Int,
 
-    years: fn(self) -> Int Never! { self.years_value }
+    years: fn(self) -> Int { self.years_value }
 
-    months: fn(self) -> Int Never! { self.months_value }
+    months: fn(self) -> Int { self.months_value }
 
-    days: fn(self) -> Int Never! { self.days_value }
+    days: fn(self) -> Int { self.days_value }
 
-    to_string: fn(self) -> String Never! {
+    to_string: fn(self) -> String {
         "P{self.years_value}Y{self.months_value}M{self.days_value}D"
     }
 
-    sign: fn(self) -> Int Never! {
+    sign: fn(self) -> Int {
         if self.years_value != 0 { return civil_sign(self.years_value) }
         if self.months_value != 0 { return civil_sign(self.months_value) }
         civil_sign(self.days_value)
     }
 
-    is_zero: fn(self) -> Bool Never! {
+    is_zero: fn(self) -> Bool {
         self.years_value == 0 && self.months_value == 0 && self.days_value == 0
     }
 
-    abs: fn(self) -> Period Never! {
+    abs: fn(self) -> Period {
         period(civil_abs(self.years_value), civil_abs(self.months_value), civil_abs(self.days_value))
     }
 
-    negated: fn(self) -> Period Never! {
+    negated: fn(self) -> Period {
         period(civil_negated(self.years_value), civil_negated(self.months_value), civil_negated(self.days_value))
     }
 
-    add: fn(self, other: Period) -> Period Never! {
+    add: fn(self, other: Period) -> Period {
         period(saturating_add_ns(self.years_value, other.years_value), saturating_add_ns(self.months_value, other.months_value), saturating_add_ns(self.days_value, other.days_value))
     }
 
-    sub: fn(self, other: Period) -> Period Never! { self.add(other.negated()) }
+    sub: fn(self, other: Period) -> Period { self.add(other.negated()) }
 
-    total_in: fn(self, unit: String, anchor: DateTime | LocalDate) -> Float Never! {
+    total_in: fn(self, unit: String, anchor: DateTime | LocalDate) -> Float {
         if anchor == {
             .LocalDate(date) -> date.period_total(self, unit)
             .DateTime(datetime) -> datetime.period_total(self, unit)
@@ -1343,11 +1343,11 @@ Zone: struct {
     name_value: String,
     data: ZoneData,
 
-    name: fn(self) -> String Never! { self.name_value.copy() }
+    name: fn(self) -> String { self.name_value.copy() }
 
-    to_string: fn(self) -> String Never! { self.name() }
+    to_string: fn(self) -> String { self.name() }
 
-    next_transition: fn(self, utc_seconds: Int) -> Int? Never! {
+    next_transition: fn(self, utc_seconds: Int) -> Int? {
         loop transition in self.data.transitions {
             if transition.at > utc_seconds { return Val(transition.at) }
         }
@@ -1365,7 +1365,7 @@ Zone: struct {
         soonest
     }
 
-    previous_transition: fn(self, utc_seconds: Int) -> Int? Never! {
+    previous_transition: fn(self, utc_seconds: Int) -> Int? {
         if self.data.rule == .Val(rule) {
             year: civil_rule_year(utc_seconds, rule.standard.offset)
             ^latest: Int?{None}
@@ -1386,11 +1386,11 @@ Zone: struct {
         None
     }
 
-    start_of_day: fn(self, date: LocalDate) -> ZonedDateTime Never! {
+    start_of_day: fn(self, date: LocalDate) -> ZonedDateTime {
         zoned(from_timestamp(civil_local_compatible(self, date, local_time(0, 0, 0))), self)
     }
 
-    hours_in_day: fn(self, date: LocalDate) -> Int Never! {
+    hours_in_day: fn(self, date: LocalDate) -> Int {
         first: civil_local_compatible(self, date, local_time(0, 0, 0))
         last: civil_local_compatible(self, date.add_days(1), local_time(0, 0, 0))
         saturating_sub_ns(last, first) /% 3600
@@ -1409,35 +1409,35 @@ ZonedDateTime: struct {
     instant: DateTime,
     zone_value: Zone,
 
-    date: fn(self) -> LocalDate Never! { civil_zoned_parts(self).date }
+    date: fn(self) -> LocalDate { civil_zoned_parts(self).date }
 
-    time: fn(self) -> LocalTime Never! { civil_zoned_parts(self).time }
+    time: fn(self) -> LocalTime { civil_zoned_parts(self).time }
 
-    offset_seconds: fn(self) -> Int Never! { civil_zoned_parts(self).offset }
+    offset_seconds: fn(self) -> Int { civil_zoned_parts(self).offset }
 
-    is_dst: fn(self) -> Bool Never! {
+    is_dst: fn(self) -> Bool {
         civil_zone_info(self.zone_value, self.instant.to_timestamp()).is_dst
     }
 
-    to_datetime: fn(self) -> DateTime Never! { self.instant }
+    to_datetime: fn(self) -> DateTime { self.instant }
 
-    zone: fn(self) -> Zone Never! { self.zone_value }
+    zone: fn(self) -> Zone { self.zone_value }
 
-    add_duration: fn(self, value: Duration) -> ZonedDateTime Never! {
+    add_duration: fn(self, value: Duration) -> ZonedDateTime {
         zoned(self.instant.plus_duration(value), self.zone_value)
     }
 
-    subtract_duration: fn(self, value: Duration) -> ZonedDateTime Never! {
+    subtract_duration: fn(self, value: Duration) -> ZonedDateTime {
         zoned(self.instant.subtract_duration(value), self.zone_value)
     }
 
-    add_period: fn(self, value: Period) -> ZonedDateTime Never! {
+    add_period: fn(self, value: Period) -> ZonedDateTime {
         date: self.date().add_period(value)
         t: self.time()
         zoned_local(date, t, self.zone_value, "compatible") !! zoned(from_timestamp(civil_local_compatible(self.zone_value, date, t)), self.zone_value)
     }
 
-    subtract_period: fn(self, value: Period) -> ZonedDateTime Never! {
+    subtract_period: fn(self, value: Period) -> ZonedDateTime {
         self.add_period(value.negated())
     }
 
@@ -1445,29 +1445,29 @@ ZonedDateTime: struct {
         zoned_local(self.date(), t, self.zone_value, disambiguation)!
     }
 
-    with_zone: fn(self, zone: Zone) -> ZonedDateTime Never! { zoned(self.instant, zone) }
+    with_zone: fn(self, zone: Zone) -> ZonedDateTime { zoned(self.instant, zone) }
 
-    until: fn(self, other: ZonedDateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration Never! {
+    until: fn(self, other: ZonedDateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         self.instant.until(other.instant, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
-    since: fn(self, other: ZonedDateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration Never! {
+    since: fn(self, other: ZonedDateTime, largest_unit: String{"second"}, smallest_unit: String{"nanosecond"}, rounding_mode: String{"trunc"}, increment: Int{1}) -> Duration {
         other.until(self, largest_unit, smallest_unit, rounding_mode, increment)
     }
 
-    next_transition: fn(self) -> Int? Never! {
+    next_transition: fn(self) -> Int? {
         self.zone_value.next_transition(self.instant.to_timestamp())
     }
 
-    previous_transition: fn(self) -> Int? Never! {
+    previous_transition: fn(self) -> Int? {
         self.zone_value.previous_transition(self.instant.to_timestamp())
     }
 
-    start_of_day: fn(self) -> ZonedDateTime Never! { self.zone_value.start_of_day(self.date()) }
+    start_of_day: fn(self) -> ZonedDateTime { self.zone_value.start_of_day(self.date()) }
 
-    hours_in_day: fn(self) -> Int Never! { self.zone_value.hours_in_day(self.date()) }
+    hours_in_day: fn(self) -> Int { self.zone_value.hours_in_day(self.date()) }
 
-    format: fn(self, pattern: String) -> String Never! {
+    format: fn(self, pattern: String) -> String {
         civil_format_canonical(pattern, Val(self.date()), Val(self.time()), Val({name: self.zone_value.name(), offset: self.offset_seconds()}))
     }
 
@@ -1479,11 +1479,11 @@ ZonedDateTime: struct {
         civil_parse_zoned_format(text, pattern)!
     }
 
-    to_string: fn(self) -> String Never! {
+    to_string: fn(self) -> String {
         "{self.date().to_string()} {self.time().to_string()} {self.zone_value.name()} ({civil_offset(self.offset_seconds())})"
     }
 
-    format_rfc9557: fn(self) -> String Never! {
+    format_rfc9557: fn(self) -> String {
         parts: civil_zoned_parts(self)
         ^fraction: ""
         if self.instant.nanos != 0 { fraction = ".{pad2(self.instant.nanos, 9)}" }
@@ -1532,7 +1532,7 @@ ZonedDateTime: struct {
     }
 }
 
-priv time_dyn_kind: fn(tree: Dyn) -> String Never! {
+priv time_dyn_kind: fn(tree: Dyn) -> String {
     if tree == {
         .Null -> "Null"
         .Bool(_) -> "Bool"
@@ -1550,25 +1550,25 @@ priv time_dyn_kind: fn(tree: Dyn) -> String Never! {
 Instant: struct {
     start_ns: Int,
 
-    elapsed: fn(self) -[Time]> Duration Never! {
+    elapsed: fn(self) -[Time]> Duration {
         duration_ns(saturating_sub_ns(civil_monotonic_ns(), self.start_ns))
     }
 
-    elapsed_millis: fn(self) -[Time]> Int Never! { self.elapsed().ns /% 1000000 }
+    elapsed_millis: fn(self) -[Time]> Int { self.elapsed().ns /% 1000000 }
 
-    plus_duration: fn(self, value: Duration) -> Instant Never! {
+    plus_duration: fn(self, value: Duration) -> Instant {
         Instant{start_ns: saturating_add_ns(self.start_ns, value.ns)}
     }
 
-    minus_duration: fn(self, value: Duration) -> Instant Never! {
+    minus_duration: fn(self, value: Duration) -> Instant {
         Instant{start_ns: saturating_sub_ns(self.start_ns, value.ns)}
     }
 
-    difference: fn(self, other: Instant) -> Duration Never! {
+    difference: fn(self, other: Instant) -> Duration {
         duration_ns(saturating_sub_ns(self.start_ns, other.start_ns))
     }
 
-    to_string: fn(self) -> String Never! { "Instant" }
+    to_string: fn(self) -> String { "Instant" }
 
     impl Equatable {
         equal: fn(self, rhs: Instant) -> Bool { self.start_ns == rhs.start_ns }
@@ -1586,18 +1586,18 @@ Instant: struct {
         debug: fn(^^self) -> String { self.to_string() }
     }
 
-    __now: fn() -[Time]> Instant Never! { instant() }
+    __now: fn() -[Time]> Instant { instant() }
 
-    __add: fn(left: Instant, right: Duration) -> Instant Never! { left.plus_duration(right) }
+    __add: fn(left: Instant, right: Duration) -> Instant { left.plus_duration(right) }
 
-    __delta_add: fn(left: Duration, right: Instant) -> Instant Never! { right.plus_duration(left) }
+    __delta_add: fn(left: Duration, right: Instant) -> Instant { right.plus_duration(left) }
 
-    __subtract: fn(left: Instant, right: Duration) -> Instant Never! { left.minus_duration(right) }
+    __subtract: fn(left: Instant, right: Duration) -> Instant { left.minus_duration(right) }
 
-    __difference: fn(left: Instant, right: Instant) -> Duration Never! { left.difference(right) }
+    __difference: fn(left: Instant, right: Instant) -> Duration { left.difference(right) }
 }
 
-priv civil_clamp: fn(value: Int, low: Int, high: Int) -> Int Never! {
+priv civil_clamp: fn(value: Int, low: Int, high: Int) -> Int {
     if value < low { return low }
     if value > high { return high }
     value
@@ -1605,67 +1605,67 @@ priv civil_clamp: fn(value: Int, low: Int, high: Int) -> Int Never! {
 
 // Int64 saturation. The Int64 bounds are boxed Ints, so a value well inside
 // them (every timestamp near now) returns without comparing against them.
-priv civil_i64: fn(value: Int) -> Int Never! {
+priv civil_i64: fn(value: Int) -> Int {
     if time_int_near(value) { return value }
     civil_clamp(value, time_int_min(), time_int_max())
 }
 
-priv civil_mod: fn(value: Int, divisor: Int) -> Int Never! {
+priv civil_mod: fn(value: Int, divisor: Int) -> Int {
     remainder: value %% divisor
     if remainder < 0 { return remainder + divisor }
     remainder
 }
 
 // `/%` already rounds toward negative infinity.
-priv civil_floor: fn(value: Int, divisor: Int) -> Int Never! { value /% divisor }
+priv civil_floor: fn(value: Int, divisor: Int) -> Int { value /% divisor }
 
-priv civil_negated: fn(value: Int) -> Int Never! { civil_i64(-value) }
+priv civil_negated: fn(value: Int) -> Int { civil_i64(-value) }
 
-priv civil_abs: fn(value: Int) -> Int Never! {
+priv civil_abs: fn(value: Int) -> Int {
     if value < 0 { return civil_negated(value) }
     value
 }
 
-priv civil_sign: fn(value: Int) -> Int Never! {
+priv civil_sign: fn(value: Int) -> Int {
     if value < 0 { return -1 }
     if value > 0 { return 1 }
     0
 }
 
-priv civil_order: fn(left: Int, right: Int) -> Ordering Never! {
+priv civil_order: fn(left: Int, right: Int) -> Ordering {
     if left < right { return Ordering.Less }
     if left > right { return Ordering.Greater }
     Ordering.Equal
 }
 
-priv civil_year: fn(year: Int) -> String Never! {
+priv civil_year: fn(year: Int) -> String {
     if year < 0 { return "-{pad2(civil_abs(year), 4)}" }
     pad2(year, 4)
 }
 
-priv civil_signed_pad: fn(value: Int, width: Int) -> String Never! {
+priv civil_signed_pad: fn(value: Int, width: Int) -> String {
     if value < 0 { return "-{pad2(-value, width - 1)}" }
     pad2(value, width)
 }
 
-new: fn(year: Int, month: Int, day: Int) -> LocalDate Never! {
+new: fn(year: Int, month: Int, day: Int) -> LocalDate {
     m: civil_clamp(month, 1, 12)
     LocalDate{date_y: year, date_m: m, date_d: civil_clamp(day, 1, days_in_month(year, m))}
 }
 
-priv civil_month_offset: fn(year: Int, month: Int) -> Int Never! {
+priv civil_month_offset: fn(year: Int, month: Int) -> Int {
     offset: (367 * month - 362) /% 12
     if month <= 2 { return offset }
     if is_leap_year(year) { return offset - 1 }
     offset - 2
 }
 
-priv civil_day: fn(date: LocalDate) -> Int Never! {
+priv civil_day: fn(date: LocalDate) -> Int {
     y: date.date_y - 1
     365 * y + civil_floor(y, 4) - civil_floor(y, 100) + civil_floor(y, 400) + civil_month_offset(date.date_y, date.date_m) + date.date_d - 1
 }
 
-priv civil_from_day: fn(day: Int) -> LocalDate Never! {
+priv civil_from_day: fn(day: Int) -> LocalDate {
     era: civil_floor(day, 146097)
     ^year: era * 400 + 1 + civil_mod(day, 146097) /% 365
     loop civil_day(new(year, 1, 1)) > day { year -= 1 }
@@ -1679,39 +1679,39 @@ priv civil_from_day: fn(day: Int) -> LocalDate Never! {
     new(year, month, remaining + 1)
 }
 
-local_time: fn(hour: Int, minute: Int, second: Int) -> LocalTime Never! {
+local_time: fn(hour: Int, minute: Int, second: Int) -> LocalTime {
     civil_time(hour, minute, second, 0)
 }
 
-time: fn(hour: Int, minute: Int, second: Int) -> LocalTime Never! {
+time: fn(hour: Int, minute: Int, second: Int) -> LocalTime {
     local_time(hour, minute, second)
 }
 
-priv civil_time: fn(hour: Int, minute: Int, second: Int, nanos: Int) -> LocalTime Never! {
+priv civil_time: fn(hour: Int, minute: Int, second: Int, nanos: Int) -> LocalTime {
     LocalTime{hour_value: civil_clamp(hour, 0, 23), minute_value: civil_clamp(minute, 0, 59), second_value: civil_clamp(second, 0, 59), nanos: civil_clamp(nanos, 0, 999999999)}
 }
 
-priv civil_time_ns: fn(value: LocalTime) -> Int Never! {
+priv civil_time_ns: fn(value: LocalTime) -> Int {
     (value.hour_value * 3600 + value.minute_value * 60 + value.second_value) * 1000000000 + value.nanos
 }
 
-priv civil_time_from_ns: fn(value: Int) -> LocalTime Never! {
+priv civil_time_from_ns: fn(value: Int) -> LocalTime {
     total: civil_mod(value, 86400000000000)
     seconds: total /% 1000000000
     civil_time(seconds /% 3600, (seconds /% 60) %% 60, seconds %% 60, total %% 1000000000)
 }
 
-period: fn(years: Int, months: Int, days: Int) -> Period Never! {
+period: fn(years: Int, months: Int, days: Int) -> Period {
     Period{years_value: years, months_value: months, days_value: days}
 }
 
-period_days: fn(days: Int) -> Period Never! { period(0, 0, days) }
+period_days: fn(days: Int) -> Period { period(0, 0, days) }
 
-period_months: fn(months: Int) -> Period Never! { period(0, months, 0) }
+period_months: fn(months: Int) -> Period { period(0, months, 0) }
 
-period_years: fn(years: Int) -> Period Never! { period(years, 0, 0) }
+period_years: fn(years: Int) -> Period { period(years, 0, 0) }
 
-priv civil_unit_ns: fn(unit: String) -> Int? Never! {
+priv civil_unit_ns: fn(unit: String) -> Int? {
     if unit == "nanosecond" || unit == "nanoseconds" || unit == "ns" { return Val(1) }
     if unit == "microsecond" || unit == "microseconds" || unit == "us" || unit == "µs" {
         return Val(1000)
@@ -1728,7 +1728,7 @@ priv civil_unit_ns: fn(unit: String) -> Int? Never! {
 // Signed rounding of a span: `trunc` goes toward zero and `floor` toward
 // negative infinity, so a negative span rounds as the mirror of its positive
 // one. `%%` keeps the dividend's sign, so `trunc` is the quotient toward zero.
-priv civil_round: fn(value: Int, unit: String, increment: Int, mode: String) -> Int Never! {
+priv civil_round: fn(value: Int, unit: String, increment: Int, mode: String) -> Int {
     if increment <= 0 { return value }
     size: civil_unit_ns(unit) ?? return value
     quantum: size * increment
@@ -1763,7 +1763,7 @@ priv civil_round: fn(value: Int, unit: String, increment: Int, mode: String) -> 
 // does after, so `trunc` drops the smaller fields (23:59:59 truncates to
 // 23:59:00) and the half modes pick the nearer boundary. The offset into the
 // quantum is never negative, so the signed rounding sees a positive value.
-priv civil_round_instant: fn(value: Int, unit: String, increment: Int, mode: String) -> Int Never! {
+priv civil_round_instant: fn(value: Int, unit: String, increment: Int, mode: String) -> Int {
     if increment <= 0 { return value }
     size: civil_unit_ns(unit) ?? return value
     quantum: size * increment
@@ -1771,27 +1771,27 @@ priv civil_round_instant: fn(value: Int, unit: String, increment: Int, mode: Str
     base + civil_round(value - base, unit, increment, mode)
 }
 
-priv __datetime_literal: fn(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, nanosecond: Int) -> DateTime Never! {
+priv __datetime_literal: fn(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, nanosecond: Int) -> DateTime {
     civil_timestamp(civil_utc(new(year, month, day), local_time(hour, minute, second)), nanosecond, hour == 23 && minute == 59 && second == 60)
 }
 
-datetime: fn(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> DateTime Never! {
+datetime: fn(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> DateTime {
     __datetime_literal(year, month, day, hour, minute, second, 0)
 }
 
-from_timestamp: fn(seconds: Int) -> DateTime Never! { civil_timestamp(seconds, 0, false) }
+from_timestamp: fn(seconds: Int) -> DateTime { civil_timestamp(seconds, 0, false) }
 
-from_unix_seconds: fn(seconds: Int) -> DateTime Never! { civil_unix_parts(seconds, 0) }
+from_unix_seconds: fn(seconds: Int) -> DateTime { civil_unix_parts(seconds, 0) }
 
-from_unix_ms: fn(value: Int) -> DateTime Never! {
+from_unix_ms: fn(value: Int) -> DateTime {
     civil_unix_parts(civil_floor(value, 1000), civil_mod(value, 1000) * 1000000)
 }
 
-from_unix_microseconds: fn(value: Int) -> DateTime Never! {
+from_unix_microseconds: fn(value: Int) -> DateTime {
     civil_unix_parts(civil_floor(value, 1000000), civil_mod(value, 1000000) * 1000)
 }
 
-from_unix_nanoseconds: fn(value: Int) -> DateTime Never! {
+from_unix_nanoseconds: fn(value: Int) -> DateTime {
     // A timestamp after the last leap second (2017) and within packed small Int
     // (below 2^61 - 1, year 2043) is positive and avoids BigInt and leap lookup.
     if value >= 1483228801000000000 && value < 2305843009000000000 {
@@ -1806,31 +1806,31 @@ from_unix_nanoseconds: fn(value: Int) -> DateTime Never! {
     civil_unix_parts(seconds, nanos)
 }
 
-priv civil_timestamp: fn(seconds: Int, nanos: Int, leap: Bool) -> DateTime Never! {
+priv civil_timestamp: fn(seconds: Int, nanos: Int, leap: Bool) -> DateTime {
     DateTime{secs: civil_i64(seconds + civil_floor(nanos, 1000000000)), nanos: civil_mod(nanos, 1000000000), leap_second: leap}
 }
 
-priv civil_leap_epoch: fn(seconds: Int) -> Bool Never! {
+priv civil_leap_epoch: fn(seconds: Int) -> Bool {
     if seconds < 78796800 || seconds > 1483228800 { return false }
     epochs: [Int]{78796800, 94694400, 126230400, 157766400, 189302400, 220924800, 252460800, 283996800, 315532800, 362793600, 394329600, 425865600, 489024000, 567993600, 631152000, 662688000, 709948800, 741484800, 773020800, 820454400, 867715200, 915148800, 1136073600, 1230768000, 1341100800, 1435708800, 1483228800}
     epochs.contains(seconds)
 }
 
-priv civil_unix_parts: fn(seconds: Int, nanos: Int) -> DateTime Never! {
+priv civil_unix_parts: fn(seconds: Int, nanos: Int) -> DateTime {
     if civil_leap_epoch(seconds) { return civil_timestamp(seconds - 1, nanos, true) }
     civil_timestamp(seconds, nanos, false)
 }
 
-priv civil_datetime_ns: fn(value: DateTime) -> Int Never! {
+priv civil_datetime_ns: fn(value: DateTime) -> Int {
     leap: if value.leap_second { 1000000000 } else { 0 }
     value.secs * 1000000000 + value.nanos + leap
 }
 
-priv civil_datetime_from_ns: fn(value: Int) -> DateTime Never! {
+priv civil_datetime_from_ns: fn(value: Int) -> DateTime {
     civil_unix_parts(civil_i64(civil_floor(value, 1000000000)), civil_mod(value, 1000000000))
 }
 
-priv civil_utc: fn(date: LocalDate, value: LocalTime) -> Int Never! {
+priv civil_utc: fn(date: LocalDate, value: LocalTime) -> Int {
     base: civil_i64((civil_day(date) - 719162) * 86400)
     civil_i64(base + value.hour_value * 3600 + value.minute_value * 60 + value.second_value)
 }
@@ -1863,34 +1863,34 @@ priv civil_integer: fn(value: String, label: String) -> Int TimeError! {
     Ok(parsed)
 }
 
-priv civil_digits: fn(value: String) -> Bool Never! {
+priv civil_digits: fn(value: String) -> Bool {
     loop byte in value.bytes() {
         if byte < (U8{48}) || byte > (U8{57}) { return false }
     }
     true
 }
 
-priv civil_ascii: fn(value: String) -> Bool Never! {
+priv civil_ascii: fn(value: String) -> Bool {
     loop byte in value.bytes() {
         if byte >= (U8{128}) { return false }
     }
     true
 }
 
-priv civil_find_byte: fn(raw: [U8], byte: U8, start: Int) -> Int Never! {
+priv civil_find_byte: fn(raw: [U8], byte: U8, start: Int) -> Int {
     loop i in start..<raw.len() {
         if raw[i] == byte { return i }
     }
     -1
 }
 
-priv civil_slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
+priv civil_slice: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     loop i in start..<end { out.push(raw[i]) }
     String.from_bytes(out) !! panic("civil-time string slice is not UTF-8")
 }
 
-priv civil_split: fn(value: String, separator: String) -> {head: String, tail: String}? Never! {
+priv civil_split: fn(value: String, separator: String) -> {head: String, tail: String}? {
     pair: value.split_once(separator) ?? return None
     Val({head: pair.before, tail: pair.after})
 }
@@ -1920,7 +1920,7 @@ priv civil_parse_date: fn(value: String, signed_year: Bool, require_fields: Bool
     Ok(new(year, month, day))
 }
 
-priv civil_iso_week: fn(year: Int, week: Int, weekday: Int) -> LocalDate? Never! {
+priv civil_iso_week: fn(year: Int, week: Int, weekday: Int) -> LocalDate? {
     if week < 1 || week > 53 || weekday < 1 || weekday > 7 { return None }
     january: new(year, 1, 4)
     date: january.add_days(1 - january.iso_weekday()).add_days((week - 1) * 7 + weekday - 1)
@@ -1995,7 +1995,7 @@ priv civil_rfc_time: fn(value: String) -> {time: LocalTime, leap: Bool} TimeErro
 }
 
 // The value of the two ASCII digits at `at`, or -1 when one is not a digit.
-priv civil_two_digits: fn(raw: [U8], at: Int) -> Int Never! {
+priv civil_two_digits: fn(raw: [U8], at: Int) -> Int {
     high: raw[at]
     low: raw[at + 1]
     if high < (U8{48}) || high > (U8{57}) || low < (U8{48}) || low > (U8{57}) { return -1 }
@@ -2009,7 +2009,7 @@ priv civil_two_digits: fn(raw: [U8], at: Int) -> Int Never! {
 // value to the general path for its result or its error. A miss is
 // civil_rfc3339_miss's negative nanos, not None: the DateTime then comes
 // back in the caller's storage, with no Option box to allocate and copy.
-priv civil_rfc3339_fixed: fn(value: String) -> DateTime Never! {
+priv civil_rfc3339_fixed: fn(value: String) -> DateTime {
     raw: value.bytes()
     n: raw.len()
     if n < 20 || raw[4] != (U8{45}) || raw[7] != (U8{45}) || raw[10] != (U8{84}) || raw[13] != (U8{58}) || raw[16] != (U8{58}) {
@@ -2064,7 +2064,7 @@ priv civil_rfc3339_fixed: fn(value: String) -> DateTime Never! {
 }
 
 // civil_rfc3339_fixed's miss: no DateTime it accepts has negative nanos.
-priv civil_rfc3339_miss: fn() -> DateTime Never! { DateTime{secs: 0, nanos: -1, leap_second: false} }
+priv civil_rfc3339_miss: fn() -> DateTime { DateTime{secs: 0, nanos: -1, leap_second: false} }
 
 parse_rfc3339: fn(value: String) -> DateTime TimeError! {
     fixed: civil_rfc3339_fixed(value)
@@ -2117,13 +2117,13 @@ priv civil_parse_offset: fn(value: String) -> Int TimeError! {
     Ok(offset)
 }
 
-utc: fn() -> Zone Never! {
+utc: fn() -> Zone {
     data: ZoneData{transitions: [ZoneTransition]{}, infos: [ZoneInfo]{ZoneInfo{offset: 0, is_dst: false}}}
     Zone{name_value: "UTC", data: data}
 }
 
 // The fixed-offset zone a `±HH:MM` offset names; a zero offset is UTC.
-priv civil_fixed_zone: fn(offset: Int) -> Zone Never! {
+priv civil_fixed_zone: fn(offset: Int) -> Zone {
     if offset == 0 { return utc() }
     Zone{name_value: civil_offset(offset), data: ZoneData{transitions: [ZoneTransition]{}, infos: [ZoneInfo]{ZoneInfo{offset: offset, is_dst: false}}}}
 }
@@ -2166,9 +2166,9 @@ zone: fn(name: String) -[Env, FS.Read]> Zone TimeError! {
 // without a leading `:` (a zone name or the path of a TZif file), else the
 // zone file /etc/localtime (named "Local", as Go names it), else UTC. An empty
 // `TZ`, or one that does not load, is UTC.
-host_zone: fn() -[Env, FS.Read]> Zone Never! { civil_host_zone(rt.zone_env("TZ")) }
+host_zone: fn() -[Env, FS.Read]> Zone { civil_host_zone(rt.zone_env("TZ")) }
 
-priv civil_host_zone: fn(tz: String?) -[Env, FS.Read]> Zone Never! {
+priv civil_host_zone: fn(tz: String?) -[Env, FS.Read]> Zone {
     name: (tz ?? return civil_zone_file("Local", "/etc/localtime")).remove_prefix(":")
     if name == "" { return utc() }
     if name.starts_with("/") { return civil_zone_file(name, name) }
@@ -2176,7 +2176,7 @@ priv civil_host_zone: fn(tz: String?) -[Env, FS.Read]> Zone Never! {
 }
 
 // The zone the TZif file at `path` holds, or UTC when it does not load.
-priv civil_zone_file: fn(name: String, path: String) -[FS.Read]> Zone Never! {
+priv civil_zone_file: fn(name: String, path: String) -[FS.Read]> Zone {
     bytes: rt.zone_file_bytes(path) ?? return utc()
     civil_tzif(name, bytes) !! utc()
 }
@@ -2263,11 +2263,11 @@ priv civil_tzif_footer: fn(bytes: [U8], at: Int) -> ZoneRule? TimeError! {
     Ok(Val(civil_tz_rule(raw)!))
 }
 
-priv civil_tz_error: fn(raw: [U8]) -> TimeError Never! {
+priv civil_tz_error: fn(raw: [U8]) -> TimeError {
     TimeError{reason: "invalid POSIX TZ rule: {String.from_bytes(raw) !! ""}"}
 }
 
-priv civil_tz_digit: fn(raw: [U8], at: Int) -> Bool Never! {
+priv civil_tz_digit: fn(raw: [U8], at: Int) -> Bool {
     at < raw.len() && raw[at] >= (U8{48}) && raw[at] <= (U8{57})
 }
 
@@ -2402,7 +2402,7 @@ priv civil_tz_edge: fn(raw: [U8], at: Int) -> {edge: ZoneRuleEdge, end: Int} Tim
 }
 
 // The day number (civil_day's count) an edge falls on in `year`.
-priv civil_rule_day: fn(edge: ZoneRuleEdge, year: Int) -> Int Never! {
+priv civil_rule_day: fn(edge: ZoneRuleEdge, year: Int) -> Int {
     first: civil_day(new(year, 1, 1))
     if edge.form == {
         // February 29 is never counted, so `J60` is March 1 in every year.
@@ -2419,24 +2419,24 @@ priv civil_rule_day: fn(edge: ZoneRuleEdge, year: Int) -> Int Never! {
 }
 
 // The UTC second an edge falls on in `year`, read on a clock at `offset`.
-priv civil_rule_edge_utc: fn(edge: ZoneRuleEdge, year: Int, offset: Int) -> Int Never! {
+priv civil_rule_edge_utc: fn(edge: ZoneRuleEdge, year: Int, offset: Int) -> Int {
     (civil_rule_day(edge, year) - 719162) * 86400 + edge.at - offset
 }
 
 // The year a UTC second falls in on a clock at `offset`.
-priv civil_rule_year: fn(seconds: Int, offset: Int) -> Int Never! {
+priv civil_rule_year: fn(seconds: Int, offset: Int) -> Int {
     civil_from_day(civil_floor(seconds + offset, 86400) + 719162).date_y
 }
 
 // The rule's two shifts in `year`: daylight time starting, then ending.
-priv civil_rule_shifts: fn(rule: ZoneRule, year: Int) -> [ZoneShift] Never! {
+priv civil_rule_shifts: fn(rule: ZoneRule, year: Int) -> [ZoneShift] {
     saving: rule.saving ?? return [ZoneShift]{}
     start: civil_rule_edge_utc(saving.start, year, rule.standard.offset)
     end: civil_rule_edge_utc(saving.end, year, saving.info.offset)
     [ZoneShift]{ZoneShift{at: start, before: rule.standard.offset, after: saving.info.offset}, ZoneShift{at: end, before: saving.info.offset, after: rule.standard.offset}}
 }
 
-priv civil_rule_info: fn(rule: ZoneRule, seconds: Int) -> ZoneInfo Never! {
+priv civil_rule_info: fn(rule: ZoneRule, seconds: Int) -> ZoneInfo {
     saving: rule.saving ?? return rule.standard
     year: civil_rule_year(seconds, rule.standard.offset)
     start: civil_rule_edge_utc(saving.start, year, rule.standard.offset)
@@ -2449,12 +2449,12 @@ priv civil_rule_info: fn(rule: ZoneRule, seconds: Int) -> ZoneInfo Never! {
 
 // Whether the rule, not the table, holds at `seconds`: at or after the last
 // transition, or always for a table with none.
-priv civil_rule_holds: fn(value: Zone, seconds: Int) -> Bool Never! {
+priv civil_rule_holds: fn(value: Zone, seconds: Int) -> Bool {
     count: value.data.transitions.len()
     count == 0 || seconds >= value.data.transitions[count - 1].at
 }
 
-priv civil_zone_info: fn(value: Zone, seconds: Int) -> ZoneInfo Never! {
+priv civil_zone_info: fn(value: Zone, seconds: Int) -> ZoneInfo {
     if value.data.rule == .Val(rule) && civil_rule_holds(value, seconds) {
         return civil_rule_info(rule, seconds)
     }
@@ -2470,7 +2470,7 @@ priv civil_zone_info: fn(value: Zone, seconds: Int) -> ZoneInfo Never! {
 }
 
 // The table's shifts, then the rule's around `local` past the table's end.
-priv civil_zone_shifts: fn(value: Zone, local: Int) -> [ZoneShift] Never! {
+priv civil_zone_shifts: fn(value: Zone, local: Int) -> [ZoneShift] {
     ^shifts: [ZoneShift]{}
     loop i in 0..<value.data.transitions.len() {
         transition: value.data.transitions[i]
@@ -2488,13 +2488,13 @@ priv civil_zone_shifts: fn(value: Zone, local: Int) -> [ZoneShift] Never! {
     shifts
 }
 
-priv civil_local_parts: fn(value: Zone, seconds: Int) -> {date: LocalDate, time: LocalTime, offset: Int} Never! {
+priv civil_local_parts: fn(value: Zone, seconds: Int) -> {date: LocalDate, time: LocalTime, offset: Int} {
     offset: civil_zone_info(value, seconds).offset
     local: from_timestamp(saturating_add_ns(seconds, offset))
     {date: local.date(), time: local.time(), offset: offset}
 }
 
-priv civil_local_matches: fn(value: Zone, date: LocalDate, t: LocalTime, offset: Int, seconds: Int) -> Bool Never! {
+priv civil_local_matches: fn(value: Zone, date: LocalDate, t: LocalTime, offset: Int, seconds: Int) -> Bool {
     parts: civil_local_parts(value, seconds)
     parts.offset == offset && parts.date == date && parts.time.hour() == t.hour() && parts.time.minute() == t.minute() && parts.time.second() == t.second()
 }
@@ -2548,11 +2548,11 @@ priv civil_local_utc: fn(value: Zone, date: LocalDate, t: LocalTime, disambiguat
     Err(TimeError{reason: "could not resolve local time in {value.name_value}"})
 }
 
-priv civil_local_compatible: fn(value: Zone, date: LocalDate, t: LocalTime) -> Int Never! {
+priv civil_local_compatible: fn(value: Zone, date: LocalDate, t: LocalTime) -> Int {
     civil_local_utc(value, date, t, "compatible") !! saturating_sub_ns(civil_utc(date, t), civil_zone_info(value, civil_utc(date, t)).offset)
 }
 
-zoned: fn(value: DateTime, zone: Zone) -> ZonedDateTime Never! {
+zoned: fn(value: DateTime, zone: Zone) -> ZonedDateTime {
     ZonedDateTime{instant: value, zone_value: zone}
 }
 
@@ -2561,7 +2561,7 @@ zoned_local: fn(date: LocalDate, t: LocalTime, zone: Zone, disambiguation: Strin
     Ok(zoned(civil_timestamp(seconds, t.nanos, false), zone))
 }
 
-priv civil_zoned_parts: fn(value: ZonedDateTime) -> {date: LocalDate, time: LocalTime, offset: Int} Never! {
+priv civil_zoned_parts: fn(value: ZonedDateTime) -> {date: LocalDate, time: LocalTime, offset: Int} {
     if value.instant.leap_second && value.zone_value.name_value == "UTC" {
         return {date: value.instant.date(), time: value.instant.time(), offset: 0}
     }
@@ -2599,13 +2599,13 @@ parse_zoned: fn(value: String) -[Env, FS.Read]> ZonedDateTime TimeError! {
     Ok(zoned(civil_timestamp(seconds, parsed.nanos, parsed.leap_second), zone))
 }
 
-priv civil_offset: fn(value: Int) -> String Never! {
+priv civil_offset: fn(value: Int) -> String {
     sign: if value < 0 { "-" } else { "+" }
     abs: civil_abs(value)
     "{sign}{pad2(abs /% 3600, 2)}:{pad2((abs /% 60) %% 60, 2)}"
 }
 
-priv civil_offset_compact: fn(value: Int) -> String Never! {
+priv civil_offset_compact: fn(value: Int) -> String {
     sign: if value < 0 { "-" } else { "+" }
     abs: civil_abs(value)
     "{sign}{pad2(abs /% 3600, 2)}{pad2((abs /% 60) %% 60, 2)}"
@@ -2661,7 +2661,7 @@ priv TIME_FORMAT_SPECS: [TimeFormatSpec]{
     TimeFormatSpec{code: "Z", part: TimeFormatPart.Zone, allows_no_pad: false},
 }
 
-priv civil_format_spec_lookup: fn(code: String) -> TimeFormatSpec? Never! {
+priv civil_format_spec_lookup: fn(code: String) -> TimeFormatSpec? {
     loop entry in TIME_FORMAT_SPECS {
         if entry.code == code { return Val(entry) }
     }
@@ -2682,14 +2682,14 @@ priv TIME_MONTHS_SHORT: [String]{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul"
 
 priv TIME_MONTHS_LONG: [String]{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
 
-priv civil_scalar_width: fn(byte: U8) -> Int Never! {
+priv civil_scalar_width: fn(byte: U8) -> Int {
     if byte < (U8{128}) { return 1 }
     if byte < (U8{224}) { return 2 }
     if byte < (U8{240}) { return 3 }
     4
 }
 
-priv civil_byte_character: fn(byte: U8) -> String Never! {
+priv civil_byte_character: fn(byte: U8) -> String {
     if byte < (U8{128}) { return String.from_bytes([U8]{byte}) !! "" }
     String.from_bytes([U8]{U8{192 + Int{byte} /% 64}, U8{128 + Int{byte} %% 64}}) !! ""
 }
@@ -2883,7 +2883,7 @@ priv civil_format_engine: fn(pattern: String, date_opt: LocalDate?, time_opt: Lo
     Ok(String.from_bytes(out) !! panic("time format produced invalid UTF-8"))
 }
 
-priv civil_format_canonical: fn(pattern: String, date_opt: LocalDate?, time_opt: LocalTime?, zone_opt: {name: String, offset: Int}?) -> String Never! {
+priv civil_format_canonical: fn(pattern: String, date_opt: LocalDate?, time_opt: LocalTime?, zone_opt: {name: String, offset: Int}?) -> String {
     civil_format_engine(pattern, date_opt, time_opt, zone_opt, false) !! pattern
 }
 
@@ -2891,7 +2891,7 @@ priv civil_format_checked_canonical: fn(pattern: String, date_opt: LocalDate?, t
     civil_format_engine(pattern, date_opt, time_opt, zone_opt, true)!
 }
 
-priv civil_format: fn(pattern: String, date: LocalDate, t: LocalTime, zone: {name: String, offset: Int}?) -> String Never! {
+priv civil_format: fn(pattern: String, date: LocalDate, t: LocalTime, zone: {name: String, offset: Int}?) -> String {
     civil_format_canonical(pattern, Val(date), Val(t), zone)
 }
 
@@ -2970,7 +2970,7 @@ priv civil_parse_match_bytes: fn(raw: [U8], pos: ^Int, expected: [U8]) -> Int Ti
     Ok(0)
 }
 
-priv civil_parse_expand_tokens: fn(tokens: [TimeFormatToken]) -> [TimeFormatToken] Never! {
+priv civil_parse_expand_tokens: fn(tokens: [TimeFormatToken]) -> [TimeFormatToken] {
     ^expanded: [TimeFormatToken]{}
     loop tok in tokens {
         if tok == {
@@ -3221,7 +3221,7 @@ priv civil_parse_zoned_format: fn(text: String, pattern: String) -[Env, FS.Read]
 }
 
 // Clock selection belongs beside the civil values; providers expose samples.
-now_utc: fn() -[Time]> DateTime Never! {
+now_utc: fn() -[Time]> DateTime {
     if rt.world_wall_ms() == .Val(millis) {
         return civil_timestamp(civil_floor(millis, 1000), civil_mod(millis, 1000) * 1000000, false)
     }
@@ -3233,30 +3233,30 @@ now_utc: fn() -[Time]> DateTime Never! {
     civil_timestamp(sample.epoch_seconds, sample.fraction_ns, false)
 }
 
-now: fn() -[Time]> DateTime Never! { now_utc() }
+now: fn() -[Time]> DateTime { now_utc() }
 
-today: fn() -[Time]> LocalDate Never! { now_utc().date() }
+today: fn() -[Time]> LocalDate { now_utc().date() }
 
-priv civil_monotonic_ns: fn() -[Time]> Int Never! {
+priv civil_monotonic_ns: fn() -[Time]> Int {
     if rt.controlled_monotonic_ns() == .Val(value) { return value }
     if rt.world_monotonic_ns() == .Val(value) { return value }
     civil_i64(rt.host_monotonic_ns())
 }
 
-instant: fn() -[Time]> Instant Never! { Instant{start_ns: civil_monotonic_ns()} }
+instant: fn() -[Time]> Instant { Instant{start_ns: civil_monotonic_ns()} }
 
-sleep_until: fn(deadline: Instant) -[Time]> Never! {
+sleep_until: fn(deadline: Instant) -[Time]> {
     remaining: saturating_sub_ns(deadline.start_ns, civil_monotonic_ns())
     sleep(duration_ns(remaining))
 }
 
 // Wire codecs intentionally differ from strict public civil parsers.
-priv civil_codec_day: fn(date: LocalDate) -> Int Never! {
+priv civil_codec_day: fn(date: LocalDate) -> Int {
     y: date.date_y - 1
     365 * y + y /% 4 - y /% 100 + y /% 400 + civil_month_offset(date.date_y, date.date_m) + date.date_d - 1
 }
 
-priv civil_codec_date_from_day: fn(day: Int) -> LocalDate Never! {
+priv civil_codec_date_from_day: fn(day: Int) -> LocalDate {
     ^year: day /% 365 + 1
     loop civil_codec_day(new(year, 1, 1)) > day { year -= 1 }
     loop civil_codec_day(new(year + 1, 1, 1)) <= day { year += 1 }
@@ -3269,7 +3269,7 @@ priv civil_codec_date_from_day: fn(day: Int) -> LocalDate Never! {
     new(year, month, remaining + 1)
 }
 
-priv civil_codec_date_text: fn(value: LocalDate) -> String Never! {
+priv civil_codec_date_text: fn(value: LocalDate) -> String {
     "{civil_signed_pad(value.date_y, 4)}-{pad2(value.date_m, 2)}-{pad2(value.date_d, 2)}"
 }
 
@@ -3332,7 +3332,7 @@ priv civil_codec_datetime: fn(value: String) -> DateTime TimeError! {
 }
 
 // The decimal value of the ASCII digits raw[start..<end], None past a non-digit.
-priv civil_dyn_number: fn(raw: [U8], start: Int, end: Int) -> Int? Never! {
+priv civil_dyn_number: fn(raw: [U8], start: Int, end: Int) -> Int? {
     ^value: 0
     loop i in start..<end {
         if raw[i] < (U8{48}) || raw[i] > (U8{57}) { return None }
@@ -3343,7 +3343,7 @@ priv civil_dyn_number: fn(raw: [U8], start: Int, end: Int) -> Int? Never! {
 
 // `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)`; a fixed offset names its zone
 // "±HH:MM" and a zero offset is UTC.
-priv civil_dyn_datetime: fn(text: String) -> ZonedDateTime? Never! {
+priv civil_dyn_datetime: fn(text: String) -> ZonedDateTime? {
     raw: text.bytes()
     if raw.len() < 20 || !civil_ascii(text) { return None }
     separator: raw[10]
@@ -3472,7 +3472,7 @@ priv civil_dyn_datetime: fn(text: String) -> ZonedDateTime? Never! {
     assert_eq((parse_zoned("2024-03-01T12:00:00+00:00[UTC]") !! panic("RFC9557")).format_rfc9557(), "2024-03-01T12:00:00Z[UTC]")
 }
 
-priv civil_footer_test_stamp: fn(text: String) -> Int Never! {
+priv civil_footer_test_stamp: fn(text: String) -> Int {
     (parse_rfc3339(text) !! panic("stamp {text}")).to_timestamp()
 }
 

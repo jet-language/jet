@@ -19,16 +19,16 @@ NativeDebugError: struct {
     detail: String,
 
     // E2203, the registered failure of the native debugger.
-    diagnostic: fn(self) -> Diagnostic Never! { native_debug_unavailable(self.detail) }
+    diagnostic: fn(self) -> Diagnostic { native_debug_unavailable(self.detail) }
 }
 
 // E2203 with `detail` as the reason the native debugger could not run.
-native_debug_unavailable: fn(detail: String) -> Diagnostic Never! {
+native_debug_unavailable: fn(detail: String) -> Diagnostic {
     native_debug_report("E2203", detail)
 }
 
 // The registered diagnostic `code` with `detail` in its `{detail}` hole.
-native_debug_report: fn(code: String, detail: String) -> Diagnostic Never! {
+native_debug_report: fn(code: String, detail: String) -> Diagnostic {
     row: diagnostic_registry_row(code) ?? panic("{code} is not registered")
     diagnostic_from_registry(code, None, row.what.replace("{{detail}}", detail), row.why, row.fix)
 }
@@ -43,7 +43,7 @@ NativeAttachRefused: struct {
     code: String,
     detail: String,
 
-    diagnostic: fn(self) -> Diagnostic Never! { native_debug_report(self.code, self.detail) }
+    diagnostic: fn(self) -> Diagnostic { native_debug_report(self.code, self.detail) }
 }
 
 NATIVE_ATTACH_INVALID: "E2236"
@@ -56,7 +56,7 @@ NATIVE_ATTACH_FAILED: "E2231"
 NATIVE_DEBUG_REFUSED: "E2237"
 
 // The console's answer to a request refused with E2237 for `detail`.
-native_debug_refused: fn(detail: String) -> String Never! {
+native_debug_refused: fn(detail: String) -> String {
     diagnostic_render_all("", "", [Diagnostic]{native_debug_report(NATIVE_DEBUG_REFUSED, detail)}, false)
 }
 
@@ -287,7 +287,7 @@ NativeWatched: struct {
     refused: String,
 }
 
-native_watch_refused: fn(detail: String) -> NativeWatched Never! {
+native_watch_refused: fn(detail: String) -> NativeWatched {
     NativeWatched{number: 0, shown: "", refused: detail}
 }
 
@@ -399,7 +399,7 @@ NativeEvent: struct {
     fault: Int{0},
 
     // Whether the event ends a run: anything but a plain SIGTRAP stop.
-    ends_run: fn(self) -> Bool Never! {
+    ends_run: fn(self) -> Bool {
         self.kind != NativeStopKind.Paused || self.code > 0 || self.exiting > 0 || self.fault > 0
     }
 }
@@ -499,7 +499,7 @@ native_side_file: fn(binary: String, elf: [U8], link: [U8]) -[FS.Read]> [U8] Nat
 
 // The build id of the image `elf`, the descriptor of its
 // `.note.gnu.build-id`; empty when it has none.
-native_build_id: fn(elf: [U8]) -> [U8] Never! {
+native_build_id: fn(elf: [U8]) -> [U8] {
     note: native_elf_section(elf, ".note.gnu.build-id") ?? return [U8]{}
     if note.len() < 12 || link_debug_le(note, 8, 4) != 3 { return [U8]{} }
     from: 12 + (link_debug_le(note, 0, 4) + 3) /% 4 * 4
@@ -509,7 +509,7 @@ native_build_id: fn(elf: [U8]) -> [U8] Never! {
 }
 
 // A CRC-32 as eight hex digits, most significant first, as tools print it.
-native_crc_text: fn(crc: Int) -> String Never! {
+native_crc_text: fn(crc: Int) -> String {
     native_hex.encode([U8]{U8{(crc >> 24) & 255}, U8{(crc >> 16) & 255}, U8{(crc >> 8) & 255}, U8{crc & 255}})
 }
 
@@ -718,7 +718,7 @@ NativeSession: struct {
     // shows the image was built in, for source_file: what is left of `file`
     // before the longest source path the line table records relative to
     // that directory that `file` ends with. Nothing when none does.
-    root_named: fn(^self, file: String) Never! {
+    root_named: fn(^self, file: String) {
         ^root: ""
         ^matched: 0
         loop function in self.image.lines.functions {
@@ -741,7 +741,7 @@ NativeSession: struct {
 
     // Where a breakpoint on `line` of `file` traps: native_line_addresses,
     // a function's start moved past its prologue (entry).
-    line_starts: fn(self, file: String, line: Int) -> [Int] Never! {
+    line_starts: fn(self, file: String, line: Int) -> [Int] {
         ^addresses: native_line_addresses(self.image, file, line)
         loop k in 0..<addresses.len() {
             index: x64_jetline_find(self.image.lines, addresses[k])
@@ -780,7 +780,7 @@ NativeSession: struct {
     // prologue that opens its frame there (native_body_start), or the start
     // itself when its code runs before any frame: a frame-free prefix
     // returns without reaching the frame.
-    entry: fn(self, index: Int) -> Int Never! {
+    entry: fn(self, index: Int) -> Int {
         low: self.image.lines.functions[index].low
         if self.openings[index].at == low && native_frame_open(self.openings[index].prologue) >= 0 {
             return native_body_start(self.image, index)
@@ -832,7 +832,7 @@ NativeSession: struct {
 
     // Remove the rule of breakpoint `number`, if it has one, keeping it on
     // the shelf with `shelve`.
-    drop_rule: fn(^self, number: Int, shelve: Bool{false}) Never! {
+    drop_rule: fn(^self, number: Int, shelve: Bool{false}) {
         if self.rules.remove(number) == .Val(rule) {
             if shelve { self.shelved[rule.version] = rule }
         }
@@ -874,7 +874,7 @@ NativeSession: struct {
     // run its condition or logpoint in the program where it can: why it
     // can't, "" when it does (or will, once the program runs). What the
     // rule it replaces logged is read first; a replay shelves that rule.
-    set_rule: fn(^self, number: Int, rule: NativeRule) -> String Never! {
+    set_rule: fn(^self, number: Int, rule: NativeRule) -> String {
         placeable: (rule.condition != None || rule.log != None) && rule.placement == ""
         ^reason: "{rule.placement}"
         self.drain()
@@ -907,14 +907,14 @@ NativeSession: struct {
 
     // The numbers of the session's breakpoints, which a replay's move runs
     // with.
-    armed: fn(self) -> [Int] Never! {
+    armed: fn(self) -> [Int] {
         ^numbers: [Int]{}
         loop breakpoint in self.breakpoints { numbers.push(breakpoint.number) }
         numbers
     }
 
     // The version of each breakpoint's rule, by the breakpoint's number.
-    ruled: fn(self) -> [Int:Int] Never! {
+    ruled: fn(self) -> [Int:Int] {
         ^versions: [Int:Int]{}
         loop (number, rule) in self.rules { versions[number] = rule.version }
         versions
@@ -925,7 +925,7 @@ NativeSession: struct {
     // others go on the shelf, and those on it come back. A condition placed
     // in the program for a rule that changed comes out, so the next
     // planting places the rule's own.
-    rearm: fn(^self, armed: [Int], rules: [Int:Int]) Never! {
+    rearm: fn(^self, armed: [Int], rules: [Int:Int]) {
         self.arm_breakpoints(armed)
         ^stale: [Int]{}
         loop (number, rule) in self.rules {
@@ -946,7 +946,7 @@ NativeSession: struct {
 
     // Make the session's breakpoints those numbered `armed`, shelving the
     // others and taking those back from the shelf.
-    arm_breakpoints: fn(^self, armed: [Int]) Never! {
+    arm_breakpoints: fn(^self, armed: [Int]) {
         ^k: 0
         loop k < self.breakpoints.len() {
             if armed.contains(self.breakpoints[k].number) {
@@ -968,7 +968,7 @@ NativeSession: struct {
 
     // Compile the expressions of the session with `evaluator`, and start
     // reading the image's code facts they are placed against (read_facts).
-    evaluate_with: fn(^self, evaluator: ^^NativeEvaluator) Never! {
+    evaluate_with: fn(^self, evaluator: ^^NativeEvaluator) {
         self.evaluator = Val(evaluator.move())
         self.read_facts()
     }
@@ -978,7 +978,7 @@ NativeSession: struct {
     // of their own (native_eval_facts_read), in place of any it has, while
     // the program runs to its first stop, so the first evaluation reads
     // neither (eval_facts).
-    read_facts: fn(^self) Never! {
+    read_facts: fn(^self) {
         cell: Shared{NativeEvalFacts{}}
         done: Condition.new()
         self.eval_image = None
@@ -992,7 +992,7 @@ NativeSession: struct {
     // The runtime pack's bytes (NativeEvaluator.runtime), which the
     // evaluator lends rather than copies; empty without an evaluator, or
     // when they can't be read.
-    runtime_bytes: fn(self) -> [U8] Never! {
+    runtime_bytes: fn(self) -> [U8] {
         evaluator: self.evaluator ?? return [U8]{}
         evaluator.runtime() ?? [U8]{}
     }
@@ -1044,7 +1044,7 @@ NativeSession: struct {
     // there (placement). A part that is a variable's own name and doesn't
     // compile names a value its function only reads, of a type no read
     // copies, which is no word either.
-    log_parts: fn(^self, number: Int, address: Int, at: {path: String, line: Int, column: Int}, log: String) -> NativeLogParts Never! {
+    log_parts: fn(^self, number: Int, address: Int, at: {path: String, line: Int, column: Int}, log: String) -> NativeLogParts {
         split: native_log_split(log) ?? return NativeLogParts{reason: "a `{{` of its message has no `}}`"}
         ^parts: [Shared<NativeEval>]{}
         ^reads: [Bool]{}
@@ -1069,7 +1069,7 @@ NativeSession: struct {
     // keeps its logpoint out of the program, for log_parts: a variable's own
     // name the function at `address` declares by line `line` names its
     // type (as `locals` names it), and other parts the refusal.
-    log_refused: fn(self, address: Int, line: Int, hole: String, refusal: String) -> String Never! {
+    log_refused: fn(self, address: Int, line: Int, hole: String, refusal: String) -> String {
         if native_eval_is_name(hole) {
             function: native_function_at(self.image, address) ?? return "`{hole}` doesn't compile on its own: {refusal}"
             loop variable in function.variables {
@@ -1086,7 +1086,7 @@ NativeSession: struct {
     // at `lookup`. In a `caller`'s frame, looked up at its return address -
     // 1, a call row there (native_call_row) names the call's own node, not
     // the first node of its statement.
-    source_at: fn(self, lookup: Int, caller: Bool{false}) -> {path: String, line: Int, column: Int}? Never! {
+    source_at: fn(self, lookup: Int, caller: Bool{false}) -> {path: String, line: Int, column: Int}? {
         index: x64_jetline_find(self.image.lines, lookup)
         if index < 0 { return None }
         function: self.image.lines.functions[index]
@@ -1104,7 +1104,7 @@ NativeSession: struct {
     // reads as `lines` (none: the console has no text of it), any other
     // source as source_line reads it by the frame's path. When the source
     // can't be shown, why, naming the path; "" for a frame with no line.
-    frame_source: fn(self, frame: NativeFrame, file: String, lines: [String]) -> String Never! {
+    frame_source: fn(self, frame: NativeFrame, file: String, lines: [String]) -> String {
         if frame.file == file && !frame.path.starts_with(MODULE_CORE_PREFIX) && lines.len() > 0 {
             if frame.line > lines.len() {
                 return "(source unavailable: `{frame.path}` has no line {frame.line})"
@@ -1117,7 +1117,7 @@ NativeSession: struct {
 
     // Line `line` of the source `path` names, as source_text reads it, or
     // why it can't be shown, naming the path.
-    source_line: fn(self, path: String, line: Int) -> String Never! {
+    source_line: fn(self, path: String, line: Int) -> String {
         text: self.source_text(path) !! return "(source unavailable: {err.detail})"
         lines: text.split("\n").to_list()
         if line > lines.len() { return "(source unavailable: `{path}` has no line {line})" }
@@ -1197,7 +1197,7 @@ NativeSession: struct {
     // (NativeImage.sources, keyed by the path from the entry root a
     // line-table function records as its `file`); None when it records
     // none for it.
-    recorded_digest: fn(self, path: String) -> [U8]? Never! {
+    recorded_digest: fn(self, path: String) -> [U8]? {
         if self.image.sources.len() == 0 { return None }
         loop function in self.image.lines.functions {
             if native_line_source(function.dir, function.file) == path {
@@ -1212,7 +1212,7 @@ NativeSession: struct {
     // (NativeEvaluator.unchanged): it may not be what the source says now,
     // which the next compile checks against the image's record of its
     // sources (NativeImage.sources).
-    keep_current: fn(^self) Never! {
+    keep_current: fn(^self) {
         ^current: true
         if self.evaluator == .Val(evaluator) { current = evaluator.unchanged() }
         if !current {
@@ -1310,7 +1310,7 @@ NativeSession: struct {
     // it the same way. Two stops with one scope check `text` alike, so code
     // compiled at one runs at the other, when every capture is a word of its
     // own (no move can have emptied it). "" outside Jet code.
-    eval_scope: fn(self, frames: [NativeUnwound], level: NativeLevel, line: Int, text: String) -> String Never! {
+    eval_scope: fn(self, frames: [NativeUnwound], level: NativeLevel, line: Int, text: String) -> String {
         lookup: native_lookup(level.frame, frames[level.frame].pc)
         function: native_function_at(self.image, lookup) ?? return ""
         ^parts: [String]{"scope {function.low} {level.site} {text}"}
@@ -1331,7 +1331,7 @@ NativeSession: struct {
     // its type's Jet spelling and whether its location covers the stop.
     // None outside Jet code and in an inlined run, whose parameters the
     // image may not list.
-    eval_binders: fn(self, frames: [NativeUnwound], level: NativeLevel, line: Int, text: String) -> [NativeEvalBinder]? Never! {
+    eval_binders: fn(self, frames: [NativeUnwound], level: NativeLevel, line: Int, text: String) -> [NativeEvalBinder]? {
         if level.site >= 0 { return None }
         lookup: native_lookup(level.frame, frames[level.frame].pc)
         function: native_function_at(self.image, lookup) ?? return None
@@ -1450,7 +1450,7 @@ NativeSession: struct {
     // evaluation, condition or logpoint of the run finds no room for its
     // code. With no evaluator, or no system call in the image's code to map
     // it with, the first evaluation maps it.
-    reserve: fn(^self) Never! {
+    reserve: fn(^self) {
         if self.evaluator == None || self.syscall == 0 || !native_eval_is_syscall(self.trace, self.syscall) {
             return
         }
@@ -1542,7 +1542,7 @@ NativeSession: struct {
     // Why the condition `compiled` of breakpoint `number` can't run in the
     // program, "" when it can: what it does (JetIR EvalPlace.jet), or the
     // code at one of the breakpoint's addresses (placement_sites).
-    placement: fn(^self, number: Int, compiled: Shared<NativeEval>) -> String Never! {
+    placement: fn(^self, number: Int, compiled: Shared<NativeEval>) -> String {
         refusal: compiled.guard_read().value.refusal
         if refusal != "" { return refusal }
         self.placement_sites(number, compiled)
@@ -1550,7 +1550,7 @@ NativeSession: struct {
 
     // Why the code at one of breakpoint `number`'s addresses can't take a
     // jump to `compiled` (site_plan), "" when none.
-    placement_sites: fn(^self, number: Int, compiled: Shared<NativeEval>) -> String Never! {
+    placement_sites: fn(^self, number: Int, compiled: Shared<NativeEval>) -> String {
         ^addresses: [Int]{}
         loop breakpoint in self.breakpoints {
             if breakpoint.number == number {
@@ -1637,7 +1637,7 @@ NativeSession: struct {
     // trampoline's stub, then the jump written at `address`. A part read
     // as text has no code: the trampoline copies its String. Why it can't,
     // "" when it does.
-    place_rule: fn(^self, number: Int, address: Int) -> String Never! {
+    place_rule: fn(^self, number: Int, address: Int) -> String {
         ^calls: [Shared<NativeEval>]{}
         ^reads: [Bool]{}
         ^logs: false
@@ -1810,7 +1810,7 @@ NativeSession: struct {
     // Put back the bytes the jump of placed condition `row` replaced; its
     // code stays, for a thread still in it. A trap byte there stays, over
     // the byte now under it.
-    unplace: fn(^self, row: Int) Never! {
+    unplace: fn(^self, row: Int) {
         if !self.placed[row].live {
             return
         }
@@ -1827,7 +1827,7 @@ NativeSession: struct {
     }
 
     // The row of the live placed condition whose jump is at `address`.
-    placed_live: fn(self, address: Int) -> Int? Never! {
+    placed_live: fn(self, address: Int) -> Int? {
         loop (row, placed) in self.placed {
             if placed.live && placed.address == address { return Val(row) }
         }
@@ -1837,7 +1837,7 @@ NativeSession: struct {
     // The placed condition whose trap a thread at `pc` just ran, and whether
     // it was the trap of a condition that held (else of one that called
     // out of the program).
-    placed_trap: fn(self, pc: Int) -> {row: Int, truth: Bool}? Never! {
+    placed_trap: fn(self, pc: Int) -> {row: Int, truth: Bool}? {
         loop (row, placed) in self.placed {
             if pc - 1 == placed.truth { return Val({row: row, truth: true}) }
             if pc - 1 == placed.unknown { return Val({row: row, truth: false}) }
@@ -1870,7 +1870,7 @@ NativeSession: struct {
     // read, every thread stopped, into `logged` after the program's output
     // so far, and empty each ring. The messages are filled in later
     // (tell_logged), so the program stops only for the read.
-    drain: fn(^self) Never! {
+    drain: fn(^self) {
         if self.dump != None || !self.alive() {
             return
         }
@@ -1917,7 +1917,7 @@ NativeSession: struct {
     // output, then its messages in the order of their hits. A slot whose
     // hit was not written in its ring's generation (its thread called out,
     // and the debugger logged that hit itself) is passed over.
-    tell_logged: fn(^self, said: ^[NativeSaid]) Never! {
+    tell_logged: fn(^self, said: ^[NativeSaid]) {
         self.drain()
         memory: NativeMemory{trace: Val(self.trace), blocks: [NativeBlock]{}}
         loop read in self.logged {
@@ -1962,7 +1962,7 @@ NativeSession: struct {
     // debugger checks the hit by evaluating the condition in the program,
     // where the fault is the evaluation's; false when it is not in such
     // code.
-    divert: fn(^self, id: Int) -> Bool Never! {
+    divert: fn(^self, id: Int) -> Bool {
         current: self.trace.thread
         self.trace.thread = id
         ^registers: x64_trace_registers(self.trace) ?? [Int]{}
@@ -1982,7 +1982,7 @@ NativeSession: struct {
     }
 
     // Whether a thread's pc is strictly between `low` and `high`.
-    inside: fn(^self, low: Int, high: Int) -> Bool Never! {
+    inside: fn(^self, low: Int, high: Int) -> Bool {
         current: self.trace.thread
         ^found: false
         loop thread in self.threads {
@@ -1997,7 +1997,7 @@ NativeSession: struct {
 
     // The program's own byte under each byte the debugger changed in its
     // code: under each trap byte, and under each placed condition's jump.
-    originals: fn(self) -> [Int:Int] Never! {
+    originals: fn(self) -> [Int:Int] {
         ^merged: [Int:Int]{}
         loop address in self.sites.keys() { merged[address] = self.sites.get(address) ?? 0 }
         loop placed in self.placed {
@@ -2008,7 +2008,7 @@ NativeSession: struct {
     }
 
     // Whether a hit at `address` traps: a trap byte or a placed condition.
-    trap_at: fn(self, address: Int) -> Bool Never! {
+    trap_at: fn(self, address: Int) -> Bool {
         self.sites.has_key(address) || self.placed_live(address) != None
     }
 
@@ -2030,7 +2030,7 @@ NativeSession: struct {
     // the hit says (`category` "" for nothing). A logpoint whose condition
     // holds logs its message instead. A condition that can't be evaluated
     // stops, and says why.
-    holds: fn(^self, condition: Shared<NativeEval>?, log: Shared<NativeEval>?) -> {stops: Bool, category: String, text: String} Never! {
+    holds: fn(^self, condition: Shared<NativeEval>?, log: Shared<NativeEval>?) -> {stops: Bool, category: String, text: String} {
         if condition == .Val(compiled) {
             if self.run_eval(compiled) == {
                 .Ok(value) -> {
@@ -2050,14 +2050,14 @@ NativeSession: struct {
     }
 
     // `print <expr>`: the expression's value in the selected frame.
-    print_command: fn(^self, operand: String) -> String Never! {
+    print_command: fn(^self, operand: String) -> String {
         if operand == "" { return "Print needs an expression, as `print total`\n" }
         value: self.evaluate(operand) !! return "Can't evaluate `{operand}`: {err.message}\n"
         "{operand} = {value.shown}\n"
     }
 
     // Whether breakpoint or watch `number` is placed.
-    has_breakpoint: fn(self, number: Int) -> Bool Never! {
+    has_breakpoint: fn(self, number: Int) -> Bool {
         loop breakpoint in self.breakpoints {
             if breakpoint.number == number { return true }
         }
@@ -2070,7 +2070,7 @@ NativeSession: struct {
     // The console's `breaks`: each breakpoint and watch by number, a
     // breakpoint as its rule lists it, else by where it traps, then how
     // many hits of its code placed in the program trapped, once any has.
-    breaks_text: fn(self) -> String Never! {
+    breaks_text: fn(self) -> String {
         if self.breakpoints.len() == 0 && self.watches.len() == 0 { return "No breakpoints\n" }
         ^rows: [{number: Int, text: String}]{}
         loop breakpoint in self.breakpoints {
@@ -2276,7 +2276,7 @@ NativeSession: struct {
     // Let the attached program go on untraced, as it ran before `attach`:
     // its trap bytes are put back, its watches' debug registers cleared, and
     // each thread goes with the signal it stopped with.
-    detach: fn(^self) Never! {
+    detach: fn(^self) {
         // A placed condition's jump comes out; its traps become nops, so a
         // thread still in its code runs on to the moved instructions.
         loop row in 0..<self.placed.len() {
@@ -2303,14 +2303,14 @@ NativeSession: struct {
 
     // Whether the session records its moves: a replay's, while no reverse
     // command makes them again.
-    recording: fn(self) -> Bool Never! { self.replaying() && !self.rerunning }
+    recording: fn(self) -> Bool { self.replaying() && !self.rerunning }
 
     // Whether reverse commands run the program again: it runs with an
     // environment of its own, the same each run (`jet debug --replay` names
     // the recording in JET_REPLAY), unless that environment records the run
     // (`jet debug --record` names its log in JET_RECORD), which a run again
     // would record over.
-    replaying: fn(self) -> Bool Never! {
+    replaying: fn(self) -> Bool {
         rows: self.env ?? return false
         loop row in rows {
             if row.starts_with("{ENV_JET_RECORD}=") && row.len() > ENV_JET_RECORD.len() + 1 {
@@ -2323,7 +2323,7 @@ NativeSession: struct {
     // The move `word` about to be made, with the breakpoints, rules and
     // watches it is made with; the watches set since the last move go
     // with it.
-    move_now: fn(^self, word: String) -> NativeMove Never! {
+    move_now: fn(^self, word: String) -> NativeMove {
         ^watching: [Int]{}
         loop watch in self.watches { watching.push(watch.number) }
         asks: self.asks
@@ -2407,7 +2407,7 @@ NativeSession: struct {
     // frame's by its pc, a caller's by its call, the byte before its return
     // address. Without the image's symbols they stay `?`; a dump's stay so
     // too, since its `bt` shows its Jet frames alone (native_dump_command).
-    name_routines: fn(^self, frames: ^[NativeFrame]) Never! {
+    name_routines: fn(^self, frames: ^[NativeFrame]) {
         if self.dump != None {
             return
         }
@@ -2506,7 +2506,7 @@ NativeSession: struct {
 
     // The id of the task this stop is in (thread_task); 1, the main
     // thread's, when the stopped thread's control names none.
-    stopped_task: fn(self) -> Int Never! {
+    stopped_task: fn(self) -> Int {
         registers: self.registers() !! return 1
         task: self.thread_task(self.trace.thread, registers).task
         if task > 0 { task } else { 1 }
@@ -2534,7 +2534,7 @@ NativeSession: struct {
 
     // The fiber and the task of thread `id`, whose registers are
     // `registers`, as its TCB names them (0: none).
-    thread_task: fn(self, id: Int, registers: [Int]) -> {fiber: Int, task: Int} Never! {
+    thread_task: fn(self, id: Int, registers: [Int]) -> {fiber: Int, task: Int} {
         // GS:0 holds the thread's TCB (0: not attached).
         base: registers[X64_TRACE_GS_BASE]
         tcb: if base == 0 { 0 } else { native_debug_word(self.trace, base) ?? 0 }
@@ -2620,7 +2620,7 @@ NativeSession: struct {
     }
 
     // The program's output written since the last call.
-    take_output: fn(^self) -> String Never! {
+    take_output: fn(^self) -> String {
         text: native_files.read(self.output_path) !! return ""
         bytes: text.bytes()
         if bytes.len() <= self.output_read { return "" }
@@ -2631,7 +2631,7 @@ NativeSession: struct {
 
     // End the program, if it still runs; an attached one is let go instead
     // (detach).
-    close: fn(^self) Never! {
+    close: fn(^self) {
         if self.attached {
             self.detach()
             return
@@ -2643,7 +2643,7 @@ NativeSession: struct {
 
     // The source file of the program's entry (`program_entry`), as the
     // image's line table records it; "" when the image names no entry.
-    entry_source: fn(self) -> String Never! {
+    entry_source: fn(self) -> String {
         if self.program_entry < 0 { return "" }
         found: self.image.lines.functions[self.program_entry]
         native_line_source(found.dir, found.file)
@@ -2652,7 +2652,7 @@ NativeSession: struct {
     // The file the program's entry source (entry_source) is read from
     // (source_file); entry_source's path when none is found as this build
     // read it, "" when the image names no entry.
-    entry_file: fn(self) -> String Never! {
+    entry_file: fn(self) -> String {
         source: self.entry_source()
         self.source_file(source) !! source
     }
@@ -2660,7 +2660,7 @@ NativeSession: struct {
     // The lines of the program's entry source, from the file source_file
     // finds; none when none is found as this build read it, so a stop's
     // line says why (frame_source).
-    entry_lines: fn(self) -> [String] Never! {
+    entry_lines: fn(self) -> [String] {
         source: self.entry_source()
         found: self.source_file(source) !! return [String]{}
         text: native_files.read(found) !! return [String]{}
@@ -2670,7 +2670,7 @@ NativeSession: struct {
     // The optimization level the program was built at (0, 1 or 2), which an
     // expression's compile and a fix compile at: the same code is built
     // again around them only at the same level.
-    level: fn(self) -> Int Never! { self.image.level }
+    level: fn(self) -> Int { self.image.level }
 
     // Run the program with `args` to the start of its entry (`program_entry`),
     // in the Jet source `file` whose text is `lines`. None when the image
@@ -2857,7 +2857,7 @@ NativeSession: struct {
 
     // Write `bytes` at `address` of the stopped program, a word at a time,
     // the last word padded with zeros; false when it can't be written.
-    poke_bytes: fn(self, address: Int, bytes: [U8]) -> Bool Never! {
+    poke_bytes: fn(self, address: Int, bytes: [U8]) -> Bool {
         loop word in 0..<((bytes.len() + 7) >> 3) {
             if !x64_trace_poke(self.trace, address + 8 * word, I64{native_number(bytes, 8 * word, 8, X64DebugEncoding.Signed)}) {
                 return false
@@ -3021,7 +3021,7 @@ NativeSession: struct {
     // Whether the process runs `code`, the `.text` of the program's file:
     // its code reads the same but for the bytes the debugger wrote there
     // (originals) and each fixed function's jump to its new code.
-    runs_image: fn(self, code: NativeCode) -> Bool Never! {
+    runs_image: fn(self, code: NativeCode) -> Bool {
         if code.bytes.len() == 0 { return false }
         running: x64_trace_read(self.trace, code.address, code.bytes.len()) ?? return false
         if running.len() != code.bytes.len() { return false }
@@ -3316,7 +3316,7 @@ NativeSession: struct {
     // end. A literal index is read as written; any other (`xs[i + 1]`) is
     // evaluated here as `print` evaluates it, once, so the place is the item
     // it names now.
-    watch_path: fn(^self, operand: String) -> NativeWatchPath Never! {
+    watch_path: fn(^self, operand: String) -> NativeWatchPath {
         place: debug_place(operand) !! return native_watch_path_refusal(err.message)
         ^index: place.literal
         if place.index != "" && index < 0 {
@@ -3429,7 +3429,7 @@ NativeSession: struct {
 
     // Keep the watch on `place` just set, numbered as the last placed, for
     // a reverse command to set again where it was set.
-    ask: fn(^self, place: String) Never! {
+    ask: fn(^self, place: String) {
         if self.recording() {
             self.asks.push(NativeWatchAsk{place: "{place}", frame: self.selected, number: self.numbered})
         }
@@ -3516,7 +3516,7 @@ NativeSession: struct {
 
     // Watch `index` now holds `bytes`: the change for the report, and the
     // watch's number.
-    watch_changed: fn(^self, index: Int, bytes: [U8]) -> Int Never! {
+    watch_changed: fn(^self, index: Int, bytes: [U8]) -> Int {
         memory: NativeMemory{trace: Val(self.trace), blocks: [NativeBlock]{}}
         old: native_render(self.image, memory, self.watches[index].ty, self.watches[index].bytes, 0, 0) ?? NATIVE_DEBUG_UNAVAILABLE
         new: native_render(self.image, memory, self.watches[index].ty, bytes, 0, 0) ?? NATIVE_DEBUG_UNAVAILABLE
@@ -3694,7 +3694,7 @@ NativeSession: struct {
     // Frame `number` of `bt`, `frame`, which is outside Jet source (the
     // innermost frame when `innermost`): its routine and pc as `bt` shows
     // it, then the instruction it is at, a caller's its call.
-    routine_text: fn(^self, frame: NativeFrame, number: Int, innermost: Bool{false}) -> String Never! {
+    routine_text: fn(^self, frame: NativeFrame, number: Int, innermost: Bool{false}) -> String {
         text: native_debug_routine_line(frame, number, "")
         rows: native_listing_window(^self, frame.pc, if innermost { 0 } else { -1 }, 1)
         if rows.len() == 0 || !rows[0].valid { return text }
@@ -3704,7 +3704,7 @@ NativeSession: struct {
     // A fault's facts as its stop shows them: the address the fault
     // touched when the kernel names one (a SIGSEGV's or SIGBUS's), and the
     // pc that faulted with its instruction.
-    fault_text: fn(^self, signal: Int) -> String Never! {
+    fault_text: fn(^self, signal: Int) -> String {
         registers: self.registers() !! return ""
         pc: registers[X64_TRACE_RIP]
         rows: native_listing_window(^self, pc, 0, 1)
@@ -3755,7 +3755,7 @@ NativeSession: struct {
 
     // Active task breadcrumb frames (`outer > inner`), read from a dump's
     // saved frames section or live target memory (`GS:0 -> tcb+48 -> ctx+32`).
-    context_frames: fn(self) -> String Never! {
+    context_frames: fn(self) -> String {
         if self.dump == .Val(dumped) { return "{dumped.frames}" }
         registers: self.registers() !! return ""
         if registers.len() <= X64_TRACE_GS_BASE { return "" }
@@ -3824,7 +3824,7 @@ NativeSession: struct {
 
     // Whether the program runs, stopped for its tracer: launched and not
     // yet over.
-    alive: fn(self) -> Bool Never! { self.trace.pid > 0 }
+    alive: fn(self) -> Bool { self.trace.pid > 0 }
 
     // Fails unless the program is stopped.
     ready: fn(self) NativeDebugError! {
@@ -3843,7 +3843,7 @@ NativeSession: struct {
     }
 
     // The word of the stopped program, or of the dump, at `address`.
-    word: fn(self, address: Int) -> Int? Never! {
+    word: fn(self, address: Int) -> Int? {
         if self.dump == .Val(dumped) {
             read: native_debug_read(dumped.memory, address, 8, 1) ?? return None
             return Val(read[0])
@@ -3857,7 +3857,7 @@ NativeSession: struct {
     // that can't be placed now says so in the next report. Where a reverse
     // command's probe traps, the breakpoint takes a trap byte, which the
     // probe's pass checks.
-    plant: fn(^self, address: Int) -> Bool Never! {
+    plant: fn(^self, address: Int) -> Bool {
         if self.sites.has_key(address) || self.placed_live(address) != None { return true }
         number: self.breakpoint_at(address) ?? -1
         ^placeable: false
@@ -3876,7 +3876,7 @@ NativeSession: struct {
 
     // Write a trap byte at `address`, unless one is there; false when the
     // code can't be written. A probe's trap there already holds the byte.
-    trap: fn(^self, address: Int) -> Bool Never! {
+    trap: fn(^self, address: Int) -> Bool {
         if self.sites.has_key(address) { return true }
         word: x64_trace_peek(self.trace, address) ?? return false
         if !x64_trace_poke(self.trace, address, word & I64{-256} | I64{NATIVE_DEBUG_TRAP}) {
@@ -3888,7 +3888,7 @@ NativeSession: struct {
 
     // Put back the byte the trap at `address` replaced, unless a probe
     // still traps there.
-    lift: fn(^self, address: Int) Never! {
+    lift: fn(^self, address: Int) {
         byte: self.sites.remove(address) ?? return
         if self.probed(address) == None && x64_trace_peek(self.trace, address) == .Val(word) {
             ^_: x64_trace_poke(self.trace, address, word & I64{-256} | I64{byte})
@@ -3897,16 +3897,16 @@ NativeSession: struct {
 
     // The byte a reverse command's probe at `address` replaced; None when
     // no probe is there.
-    probed: fn(self, address: Int) -> Int? Never! { self.probe.sites.get(address) }
+    probed: fn(self, address: Int) -> Int? { self.probe.sites.get(address) }
 
     // Whether a trap byte, the session's or a probe's, is at `address`.
-    trapped: fn(self, address: Int) -> Bool Never! {
+    trapped: fn(self, address: Int) -> Bool {
         self.has_site(address) || self.probed(address) != None
     }
 
     // Lift every trap and placed condition no breakpoint wants; the trap
     // at the stopping exit's routine (root_stop) stays.
-    lift_unwanted: fn(^self) Never! {
+    lift_unwanted: fn(^self) {
         ^stale: [Int]{}
         loop address in self.sites.keys() {
             if address != self.root_stop && self.breakpoint_at(address) == None {
@@ -3926,13 +3926,13 @@ NativeSession: struct {
         }
     }
 
-    has_site: fn(self, address: Int) -> Bool Never! { self.sites.has_key(address) }
+    has_site: fn(self, address: Int) -> Bool { self.sites.has_key(address) }
 
     // A `syscall` instruction of the image's `code` that the program still
     // holds, found in the image's bytes at the first need
     // (native_eval_syscall_at) and kept: a later need reads its two bytes
     // back, and looks again only when they no longer read `syscall`.
-    syscall_site: fn(^self, code: NativeCode) -> Int? Never! {
+    syscall_site: fn(^self, code: NativeCode) -> Int? {
         if self.syscall != 0 && native_eval_is_syscall(self.trace, self.syscall) {
             return Val(self.syscall)
         }
@@ -3942,7 +3942,7 @@ NativeSession: struct {
     }
 
     // The number of the breakpoint trapping `address`.
-    breakpoint_at: fn(self, address: Int) -> Int? Never! {
+    breakpoint_at: fn(self, address: Int) -> Int? {
         loop breakpoint in self.breakpoints {
             loop at in breakpoint.addresses {
                 if at == address { return Val(breakpoint.number) }
@@ -3954,7 +3954,7 @@ NativeSession: struct {
     // `count` bytes of the program's code from `address`, as the image has
     // them: the bytes under trap bytes and placed conditions' jumps put
     // back. A dump's are its image's.
-    code: fn(self, address: Int, count: Int) -> [U8] Never! {
+    code: fn(self, address: Int, count: Int) -> [U8] {
         if self.dump == .Val(dumped) {
             return native_debug_bytes(dumped.memory, address, count) ?? [U8]{}
         }
@@ -3966,7 +3966,7 @@ NativeSession: struct {
     // Put back, in `bytes` read from `address` of the live program, its
     // own bytes under the debugger's trap bytes, placed conditions' jumps
     // and zone probes.
-    restore_code: fn(self, address: Int, bytes: ^[U8]) Never! {
+    restore_code: fn(self, address: Int, bytes: ^[U8]) {
         changed: self.originals()
         loop at in 0..<bytes.len() {
             if changed.get(address + at) == .Val(byte) { bytes[at] = U8{byte} }
@@ -4285,7 +4285,7 @@ NativeSession: struct {
     }
 
     // The row of thread `id` in `threads`; -1 when it is not traced.
-    thread_row: fn(self, id: Int) -> Int Never! {
+    thread_row: fn(self, id: Int) -> Int {
         loop (row, thread) in self.threads {
             if thread.id == id { return row }
         }
@@ -4294,7 +4294,7 @@ NativeSession: struct {
 
     // Let thread `row` go on as `how` says, with the signal it holds; false
     // when the kernel refused (it has ended, as its next wait says).
-    let_go: fn(^self, row: Int, how: X64TraceResume) -> Bool Never! {
+    let_go: fn(^self, row: Int, how: X64TraceResume) -> Bool {
         current: self.trace.thread
         self.trace.thread = self.threads[row].id
         going: x64_trace_resume(self.trace, how, self.threads[row].signal)
@@ -4306,7 +4306,7 @@ NativeSession: struct {
     }
 
     // Let every stopped thread run.
-    let_all_go: fn(^self) Never! {
+    let_all_go: fn(^self) {
         loop row in 0..<self.threads.len() {
             if !self.threads[row].running { ^_: self.let_go(row, X64TraceResume.Run) }
         }
@@ -4413,7 +4413,7 @@ NativeSession: struct {
 
     // Whether thread `id` is stopped on a trap byte or a placed condition's
     // jump, which it has yet to run (trap_at).
-    on_trap: fn(^self, id: Int) -> Bool Never! {
+    on_trap: fn(^self, id: Int) -> Bool {
         current: self.trace.thread
         self.trace.thread = id
         registers: x64_trace_registers(self.trace) ?? [Int]{}
@@ -4442,7 +4442,7 @@ NativeSession: struct {
     // a program that exits with a status of its own (`process.exit(3)`)
     // just ends. 0 too once the program paused at its stopping exit already
     // (`ending`).
-    stopping_exit: fn(^self, id: Int) -> Int Never! {
+    stopping_exit: fn(^self, id: Int) -> Int {
         if self.ending { return 0 }
         current: self.trace.thread
         self.trace.thread = id
@@ -4534,7 +4534,7 @@ NativeSession: struct {
 
     // Set debug register `index` of every thread to `value`; false when the
     // kernel refused one. Every thread must be stopped (stop_running).
-    set_debug_register: fn(^self, index: Int, value: Int) -> Bool Never! {
+    set_debug_register: fn(^self, index: Int, value: Int) -> Bool {
         current: self.trace.thread
         ^set: true
         loop thread in self.threads {
@@ -4567,7 +4567,7 @@ NativeSession: struct {
     }
 
     // Let the threads `ids` (stop_running's) run on.
-    run_on: fn(^self, ids: [Int]) Never! {
+    run_on: fn(^self, ids: [Int]) {
         loop id in ids {
             row: self.thread_row(id)
             if row >= 0 { ^_: self.let_go(row, X64TraceResume.Run) }
@@ -4576,14 +4576,14 @@ NativeSession: struct {
 
     // The program's end, reaped (its wait status `status`): its exit
     // status, or the signal that killed it.
-    finished: fn(^self, status: Int) -> NativeEvent Never! {
+    finished: fn(^self, status: Int) -> NativeEvent {
         self.ended()
         self.status = status
         self.exit_event()
     }
 
     // The ended program's exit status, or the signal that killed it.
-    exit_event: fn(self) -> NativeEvent Never! {
+    exit_event: fn(self) -> NativeEvent {
         if self.status & 0x7f == 0 {
             return NativeEvent{kind: NativeStopKind.Exited, code: (self.status >> 8) & 0xff}
         }
@@ -4592,7 +4592,7 @@ NativeSession: struct {
 
     // The program is gone: its pid is reaped, and its threads, traps and
     // watches go with it.
-    ended: fn(^self) Never! {
+    ended: fn(^self) {
         self.trace.pid = -1
         x64_trace_close(^self.trace)
         self.threads = [NativeThread]{}
@@ -4603,13 +4603,13 @@ NativeSession: struct {
     }
 
     // Why a reverse command can't run ("" when it can): replay_refusal.
-    reverse_refusal: fn(self) -> String Never! { self.replay_refusal("going back") }
+    reverse_refusal: fn(self) -> String { self.replay_refusal("going back") }
 
     // Why `what`, which runs the program again, can't run ("" when it can),
     // the detail of its E2237: it runs in a replay alone, where the
     // recording makes each run of the program the same, and not once `fix`
     // has changed the program's code, which a new run would not have.
-    replay_refusal: fn(self, what: String) -> String Never! {
+    replay_refusal: fn(self, what: String) -> String {
         if {
             !self.replaying() || self.moves.len() == 0 -> "{what} needs a replay: start the session with `jet debug --replay NAME`"
             self.fixed.len() > 0 -> "{what} can't follow `fix`: a new run of the program would run the code before the fix"
@@ -4698,7 +4698,7 @@ NativeSession: struct {
 
     // The current thread's pass at the stop it is at, whose registers are
     // `registers`: its task, pc, frame and line.
-    pass_at: fn(self, registers: [Int]) -> NativePass Never! {
+    pass_at: fn(self, registers: [Int]) -> NativePass {
         pc: registers[X64_TRACE_RIP]
         function: x64_jetline_find(self.image.lines, pc)
         cfa: self.frame_base(registers, pc)
@@ -4729,12 +4729,12 @@ NativeSession: struct {
 
     // The latest event of the replay's history (NativeMove), counting the
     // events a `jump` back left ahead.
-    latest_event: fn(self) -> Int Never! { self.moves.len() - 2 + self.ahead.len() }
+    latest_event: fn(self) -> Int { self.moves.len() - 2 + self.ahead.len() }
 
     // The event `back` goes to from this one: `count` events back; with no
     // count (0), the latest earlier stop at one of the session's watches,
     // or one event back when it has none. None when the history holds none.
-    back_event: fn(self, count: Int) -> Int? Never! {
+    back_event: fn(self, count: Int) -> Int? {
         current: self.moves.len() - 2
         if count > 0 || self.watches.len() == 0 {
             event: current - (if count > 0 { count } else { 1 })
@@ -4778,7 +4778,7 @@ NativeSession: struct {
     // `events` in a replay: each event of its history (NativeMove) on a
     // line of its own, `*` marking the current one, as `* 2  prog.jet:21
     // in run()  breakpoint 1.1`.
-    events_text: fn(self) -> String Never! {
+    events_text: fn(self) -> String {
         current: self.moves.len() - 2
         ^text: ""
         loop (index, made) in self.moves {
@@ -4793,7 +4793,7 @@ NativeSession: struct {
     }
 
     // A note for each watch of `before` the session no longer has.
-    ended_watches: fn(self, before: [Int]) -> String Never! {
+    ended_watches: fn(self, before: [Int]) -> String {
         ^text: ""
         loop number in before {
             if !self.has_breakpoint(number) {
@@ -5208,7 +5208,7 @@ NativeSession: struct {
     }
 
     // A value of type `ty` with bytes `bytes`, as the trail shows it.
-    trail_text: fn(self, ty: Int, bytes: [U8]) -> String Never! {
+    trail_text: fn(self, ty: Int, bytes: [U8]) -> String {
         memory: NativeMemory{trace: Val(self.trace), blocks: [NativeBlock]{}}
         native_render(self.image, memory, ty, bytes, 0, 0) ?? NATIVE_DEBUG_UNAVAILABLE
     }
@@ -5339,7 +5339,7 @@ NativeSession: struct {
     // when the code can't be written. A trap of the session's there
     // already holds the byte. A condition placed in the program whose jump
     // covers `address` comes out first, its breakpoint trapping instead.
-    probe_plant: fn(^self, address: Int) -> Bool Never! {
+    probe_plant: fn(^self, address: Int) -> Bool {
         if self.probed(address) != None { return true }
         loop row in 0..<self.placed.len() {
             at: self.placed[row].address
@@ -5360,7 +5360,7 @@ NativeSession: struct {
 
     // Lift the probe at `address`: its byte goes back unless the session
     // traps there too.
-    probe_lift: fn(^self, address: Int) Never! {
+    probe_lift: fn(^self, address: Int) {
         byte: self.probe.sites.remove(address) ?? return
         if !self.has_site(address) && x64_trace_peek(self.trace, address) == .Val(word) {
             ^_: x64_trace_poke(self.trace, address, word & I64{-256} | I64{byte})
@@ -5368,7 +5368,7 @@ NativeSession: struct {
     }
 
     // Lift every probe.
-    probes_out: fn(^self) Never! {
+    probes_out: fn(^self) {
         if self.alive() {
             loop (address, byte) in self.probe.sites {
                 if !self.has_site(address) && x64_trace_peek(self.trace, address) == .Val(word) {
@@ -5491,7 +5491,7 @@ NativeSession: struct {
     // The program's code is gone, or new: so are its placed conditions and
     // logpoints, their sequence word, the stop at each thread's exit, the
     // evaluations' room and code, and where the next mapping goes.
-    forget_placed: fn(^self) Never! {
+    forget_placed: fn(^self) {
         self.placed = [NativePlaced]{}
         self.clock = 0
         self.exits = false
@@ -5707,7 +5707,7 @@ NativeSession: struct {
     // Read function `index`'s statement rows into `step_rows` unless they
     // are there: a `next` in a function of many rows looks each step up in
     // them, not in rows it reads again.
-    step_rows_of: fn(^self, index: Int) Never! {
+    step_rows_of: fn(^self, index: Int) {
         if self.step_index == index {
             return
         }
@@ -5753,7 +5753,7 @@ NativeSession: struct {
     // trips per row. Put back, they leave the sites in one pass once every
     // byte is written: the sites' map removes a key in time linear in its
     // size. False when the code can't be read or written.
-    patch_owned: fn(^self, owned: [Int], how: NativePatch) -> Bool Never! {
+    patch_owned: fn(^self, owned: [Int], how: NativePatch) -> Bool {
         // copy: the caller keeps `owned` in its order.
         ^sorted: owned.copy()
         sorted.sort()
@@ -5798,7 +5798,7 @@ NativeSession: struct {
 
     // Lift line_over's traps `owned`, unless the program has ended and taken
     // them with it.
-    lift_owned: fn(^self, owned: [Int]) Never! {
+    lift_owned: fn(^self, owned: [Int]) {
         if !self.alive() {
             return
         }
@@ -5924,7 +5924,7 @@ NativeSession: struct {
 
     // The canonical frame address of the innermost frame, at `pc` with
     // `registers` (native_debug_frame_row).
-    frame_base: fn(self, registers: [Int], pc: Int) -> Int Never! {
+    frame_base: fn(self, registers: [Int], pc: Int) -> Int {
         row: native_debug_frame_row(self.image.frames, pc)
         base: native_debug_frame_register(row)
         if base < 0 { return 0 }
@@ -5933,7 +5933,7 @@ NativeSession: struct {
 
     // The word at `address`: from `window`, the stack's bytes read from
     // `low`, when they hold it, else read alone (word).
-    stack_word: fn(self, low: Int, window: [U8], address: Int) -> Int? Never! {
+    stack_word: fn(self, low: Int, window: [U8], address: Int) -> Int? {
         at: address - low
         if at >= 0 && at + 8 <= window.len() {
             return Val(native_number(window, at, 8, X64DebugEncoding.Signed))
@@ -5984,7 +5984,7 @@ NATIVE_DEBUG_EXIT_GROUP: 231
 // Whether a program that ends with `status` ends by a stop
 // (EXIT_RUNTIME_PANIC) or a Jet defect or fault (EXIT_ICE), whose stopping
 // exit pauses; a status of the program's own (`process.exit(3)`) just ends.
-native_debug_stopping_status: fn(status: Int) -> Bool Never! {
+native_debug_stopping_status: fn(status: Int) -> Bool {
     status == EXIT_RUNTIME_PANIC || status == EXIT_ICE
 }
 
@@ -6034,7 +6034,7 @@ NATIVE_DEBUG_DWARF_RBP: 6
 // its stack starts with (JetIR X64Select.jet ir_x64_stack_check: an
 // optional `lea r11, [rsp - frame]`, `cmp rsp|r11, gs:[limit]` and `jb`);
 // -1 when it opens none there.
-native_frame_open: fn(prologue: [U8]) -> Int Never! {
+native_frame_open: fn(prologue: [U8]) -> Int {
     ^at: 0
     if native_bytes_at(prologue, at, [U8]{0x4c, 0x8d, 0x9c, 0x24}) { at = 8 }
     compared: native_bytes_at(prologue, at, [U8]{0x65, 0x48, 0x3b, 0x24, 0x25}) || native_bytes_at(prologue, at, [U8]{0x65, 0x4c, 0x3b, 0x1c, 0x25})
@@ -6053,7 +6053,7 @@ native_frame_open: fn(prologue: [U8]) -> Int Never! {
 }
 
 // Whether `bytes` holds `want` at `at`.
-native_bytes_at: fn(bytes: [U8], at: Int, want: [U8]) -> Bool Never! {
+native_bytes_at: fn(bytes: [U8], at: Int, want: [U8]) -> Bool {
     if at + want.len() > bytes.len() { return false }
     loop (k, byte) in want {
         if bytes[at + k] != byte { return false }
@@ -6065,7 +6065,7 @@ native_bytes_at: fn(bytes: [U8], at: Int, want: [U8]) -> Bool Never! {
 // (native_cfi_row), or, in code no FDE covers, the frame-pointer chain's:
 // the CFA is rbp + 16, the return address below it and the caller's rbp
 // below that.
-native_debug_frame_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow Never! {
+native_debug_frame_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow {
     if native_cfi_row(frames, pc) == .Val(found) { return found }
     ^rules: [loop _ in 0..<NATIVE_CFI_REGISTERS { NATIVE_CFI_SAME }]
     ^offsets: [loop _ in 0..<NATIVE_CFI_REGISTERS { 0 }]
@@ -6078,7 +6078,7 @@ native_debug_frame_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow Never!
 
 // The kernel's register index of `row`'s CFA register; -1 for one past the
 // registers a row has rules for.
-native_debug_frame_register: fn(row: NativeCfiRow) -> Int Never! {
+native_debug_frame_register: fn(row: NativeCfiRow) -> Int {
     if row.register < 0 || row.register >= NATIVE_DEBUG_DWARF_REGISTERS.len() { return -1 }
     NATIVE_DEBUG_DWARF_REGISTERS[row.register]
 }
@@ -6087,7 +6087,7 @@ native_debug_frame_register: fn(row: NativeCfiRow) -> Int Never! {
 // functions, `debug`, at `lows` and `sizes` bytes long) join `frames`: one
 // `.eh_frame` (JetBackend Dwarf.jet dwarf_eh_frame), its section read as at
 // `address`, its PC-relative pointers resolved against that.
-native_frames_place: fn(frames: ^NativeFrames, address: Int, debug_value: [X64FunctionDebug], lows: [Int], sizes: [Int]) Never! {
+native_frames_place: fn(frames: ^NativeFrames, address: Int, debug_value: [X64FunctionDebug], lows: [Int], sizes: [Int]) {
     if debug_value.len() == 0 {
         return
     }
@@ -6117,7 +6117,7 @@ NativeOpening: struct {
 // The opening of each function of `image`'s line table, read from the one
 // of `codes` (each `.text` of the image: a bound image's runtime's, then
 // the program's) that holds its start.
-native_openings: fn(image: NativeImage, codes: [NativeCode]) -> [NativeOpening] Never! {
+native_openings: fn(image: NativeImage, codes: [NativeCode]) -> [NativeOpening] {
     ^openings: [NativeOpening]{}
     none: NativeCode{address: 0, bytes: [U8]{}}
     loop index in 0..<image.lines.functions.len() {
@@ -6131,7 +6131,7 @@ native_openings: fn(image: NativeImage, codes: [NativeCode]) -> [NativeOpening] 
     openings
 }
 
-native_opening: fn(image: NativeImage, index: Int, code: NativeCode) -> NativeOpening Never! {
+native_opening: fn(image: NativeImage, index: Int, code: NativeCode) -> NativeOpening {
     function: image.lines.functions[index]
     start: native_code_at(code, function.low)
     if native_frame_open(start) >= 0 { return NativeOpening{at: function.low, prologue: start} }
@@ -6150,7 +6150,7 @@ native_opening: fn(image: NativeImage, index: Int, code: NativeCode) -> NativeOp
 
 // The NATIVE_DEBUG_PROLOGUE bytes of `code` from `address` (fewer at its
 // end, none outside it).
-native_code_at: fn(code: NativeCode, address: Int) -> [U8] Never! {
+native_code_at: fn(code: NativeCode, address: Int) -> [U8] {
     at: address - code.address
     if at < 0 || at >= code.bytes.len() { return [U8]{} }
     end: if at + NATIVE_DEBUG_PROLOGUE < code.bytes.len() { at + NATIVE_DEBUG_PROLOGUE } else { code.bytes.len() }
@@ -6160,7 +6160,7 @@ native_code_at: fn(code: NativeCode, address: Int) -> [U8] Never! {
 // The word of the stopped program at `address`, read with one
 // process_vm_readv of this process (x64_trace_read), not a round trip to
 // the trace's helper.
-native_debug_word: fn(trace: X64Trace, address: Int) -> Int? Never! {
+native_debug_word: fn(trace: X64Trace, address: Int) -> Int? {
     bytes: x64_trace_read(trace, address, 8) ?? return None
     if bytes.len() != 8 { return None }
     Val(native_number(bytes, 0, 8, X64DebugEncoding.Signed))
@@ -6172,7 +6172,7 @@ native_debug_word: fn(trace: X64Trace, address: Int) -> Int? Never! {
 // path picks one of the image's same-named files; a base name names every
 // file of that base name, and so does a path no file's matches when only
 // one source has that base name (a path into two of them names none).
-native_line_functions: fn(image: NativeImage, file: String) -> [Int] Never! {
+native_line_functions: fn(image: NativeImage, file: String) -> [Int] {
     wanted: native_files.basename(file)
     target: if file.contains("/") { native_files.normalize(file) } else { file }
     ^best: 0
@@ -6222,7 +6222,7 @@ native_line_functions: fn(image: NativeImage, file: String) -> [Int] Never! {
 // function from before it (sema_name_facts_empty, line 713, inlined into
 // code from line 6897) does not span `line`, and a copy whose file the
 // DWARF does not give (a Core function inlined into `run`) never does.
-native_line_addresses: fn(image: NativeImage, file: String, line: Int) -> [Int] Never! {
+native_line_addresses: fn(image: NativeImage, file: String, line: Int) -> [Int] {
     ^addresses: [Int]{}
     loop index in native_line_functions(image, file) {
         function: image.lines.functions[index]
@@ -6284,7 +6284,7 @@ NativeLineRun: struct {
 
 // The innermost inlined run of `function` holding `address`; -1 for the
 // function's own code, or without its DWARF facts.
-native_line_site: fn(function: NativeFunction?, address: Int) -> Int Never! {
+native_line_site: fn(function: NativeFunction?, address: Int) -> Int {
     described: function ?? return -1
     chain: native_inline_chain(described, address)
     if chain.len() == 0 { -1 } else { chain[0] }
@@ -6294,7 +6294,7 @@ native_line_site: fn(function: NativeFunction?, address: Int) -> Int Never! {
 // function's own file: 1 when it is (its own code, or a copy of a function
 // declared in that file), -1 when it is a copy from another file, 0 when the
 // DWARF does not say.
-native_line_site_file: fn(function: NativeFunction?, site: Int) -> Int Never! {
+native_line_site_file: fn(function: NativeFunction?, site: Int) -> Int {
     if site < 0 { return 1 }
     described: function ?? return 0
     run: described.inlined[site]
@@ -6304,7 +6304,7 @@ native_line_site_file: fn(function: NativeFunction?, site: Int) -> Int Never! {
 
 // The first address past function `index`'s prologue: its second statement
 // row, or its start when it has one.
-native_body_start: fn(image: NativeImage, index: Int) -> Int Never! {
+native_body_start: fn(image: NativeImage, index: Int) -> Int {
     function: image.lines.functions[index]
     ^at: function.rows
     ^row: X64LineRow{at: function.low, line: 1}
@@ -6325,7 +6325,7 @@ NativeStepRows: struct {
 // The statement rows of function `index`, read once per function for each
 // `next` to look up the addresses it steps to (NativeSession.step_rows_of,
 // native_step_line).
-native_step_rows: fn(image: NativeImage, index: Int) -> NativeStepRows Never! {
+native_step_rows: fn(image: NativeImage, index: Int) -> NativeStepRows {
     function: image.lines.functions[index]
     ^rows: NativeStepRows{starts: [Int]{}, lines: [Int]{}}
     ^at: function.rows
@@ -6341,7 +6341,7 @@ native_step_rows: fn(image: NativeImage, index: Int) -> NativeStepRows Never! {
 
 // The line of the row that starts at `pc`, the last of the rows starting
 // there as x64_jetline_line reads it; -1 when no row starts there.
-native_step_line: fn(rows: NativeStepRows, pc: Int) -> Int Never! {
+native_step_line: fn(rows: NativeStepRows, pc: Int) -> Int {
     found: native_step_row(rows, pc)
     if found < 0 || rows.starts[found] != pc { return -1 }
     rows.lines[found]
@@ -6349,13 +6349,13 @@ native_step_line: fn(rows: NativeStepRows, pc: Int) -> Int Never! {
 
 // The line of `pc`, inside the rows' function, as x64_jetline_line reads
 // it: the last row starting at or before it; 0 before the first.
-native_step_line_at: fn(rows: NativeStepRows, pc: Int) -> Int Never! {
+native_step_line_at: fn(rows: NativeStepRows, pc: Int) -> Int {
     found: native_step_row(rows, pc)
     if found < 0 { 0 } else { rows.lines[found] }
 }
 
 // The last of `rows` starting at or before `pc`, -1 when none does.
-native_step_row: fn(rows: NativeStepRows, pc: Int) -> Int Never! {
+native_step_row: fn(rows: NativeStepRows, pc: Int) -> Int {
     // The first row starting past `pc`.
     ^low: 0
     ^high: rows.starts.len()
@@ -6385,7 +6385,7 @@ native_step_row: fn(rows: NativeStepRows, pc: Int) -> Int Never! {
 }
 
 // Whether the ascending `sorted` holds `value`.
-native_sorted_has: fn(sorted: [Int], value: Int) -> Bool Never! {
+native_sorted_has: fn(sorted: [Int], value: Int) -> Bool {
     ^low: 0
     ^high: sorted.len()
     loop low < high {
@@ -6402,7 +6402,7 @@ native_sorted_has: fn(sorted: [Int], value: Int) -> Bool Never! {
 // The statement rows of function `index` a `next` on `line` may stop at:
 // each on another line. The function's first address, which only a deeper
 // call reaches, is left out.
-native_step_targets: fn(image: NativeImage, index: Int, line: Int) -> [Int] Never! {
+native_step_targets: fn(image: NativeImage, index: Int, line: Int) -> [Int] {
     function: image.lines.functions[index]
     ^targets: [Int]{}
     ^at: function.rows
@@ -6416,7 +6416,7 @@ native_step_targets: fn(image: NativeImage, index: Int, line: Int) -> [Int] Neve
 }
 
 // Whether `pc` starts a statement row of function `index`.
-native_row_start: fn(image: NativeImage, index: Int, pc: Int) -> Bool Never! {
+native_row_start: fn(image: NativeImage, index: Int, pc: Int) -> Bool {
     function: image.lines.functions[index]
     ^at: function.rows
     ^row: X64LineRow{at: function.low, line: 1}
@@ -6432,7 +6432,7 @@ native_row_start: fn(image: NativeImage, index: Int, pc: Int) -> Bool Never! {
 // The start of each row of every Jet function of `image` but the
 // function's first address, which only a call reaches: where a reverse
 // command's probes count the lines a run passes.
-native_row_starts: fn(image: NativeImage) -> [Int] Never! {
+native_row_starts: fn(image: NativeImage) -> [Int] {
     ^starts: [Int]{}
     loop index in 0..<image.lines.functions.len() {
         // No row is on line 0, so every row is a target.
@@ -6449,7 +6449,7 @@ native_row_starts: fn(image: NativeImage) -> [Int] Never! {
 // on its line are its own. A step back goes to the line before, in any
 // frame; a next back to the line before in this frame or a caller; a
 // finish back to the caller's line. None when no pass is earlier.
-native_reverse_target: fn(passes: [NativePass], word: String, here: NativePass, skip: Bool{false}) -> {index: Int, edge: Bool}? Never! {
+native_reverse_target: fn(passes: [NativePass], word: String, here: NativePass, skip: Bool{false}) -> {index: Int, edge: Bool}? {
     // The stop's task's passes; a next back keeps to its frame and callers.
     ^kept: [Int]{}
     loop (index, pass) in passes {
@@ -6475,7 +6475,7 @@ native_reverse_target: fn(passes: [NativePass], word: String, here: NativePass, 
 // move before the stop's (`last`) that ended at a watch's stop. With `own`
 // the stop's thread counted its pass at the stop `here`, the last of its
 // task's passes, which is the stop itself.
-native_reverse_hit: fn(passes: [NativePass], here: NativeMark, last: Int, own: Bool{false}) -> Int? Never! {
+native_reverse_hit: fn(passes: [NativePass], here: NativeMark, last: Int, own: Bool{false}) -> Int? {
     ^mine: -1
     if own {
         loop (index, pass) in passes {
@@ -6491,19 +6491,19 @@ native_reverse_hit: fn(passes: [NativePass], here: NativeMark, last: Int, own: B
 }
 
 // Whether passes `a` and `b` are on one line of one frame.
-native_same_line: fn(a: NativePass, b: NativePass) -> Bool Never! {
+native_same_line: fn(a: NativePass, b: NativePass) -> Bool {
     a.function == b.function && a.line == b.line && a.cfa == b.cfa
 }
 
 // A reverse command's stop, as a run settles it.
-native_reverse_settled: fn(stop: NativeStop) -> NativeSettled Never! {
+native_reverse_settled: fn(stop: NativeStop) -> NativeSettled {
     hit: native_debug_hit_breakpoint(stop)
     NativeSettled{stop: stop, hit: hit, said: [NativeSaid]{}}
 }
 
 // Whether `left` and `right` are the same stop: of one kind and reason, in
 // the same function at the same line.
-native_same_stop: fn(left: NativeStop, right: NativeStop) -> Bool Never! {
+native_same_stop: fn(left: NativeStop, right: NativeStop) -> Bool {
     if left.kind != right.kind || left.reason != right.reason { return false }
     if left.frame == .Val(was) {
         if right.frame == .Val(now) {
@@ -6516,7 +6516,7 @@ native_same_stop: fn(left: NativeStop, right: NativeStop) -> Bool Never! {
 
 // The `events` line of event `event`, which reached `reached`; `current`
 // marks it with `*`.
-native_event_line: fn(event: Int, reached: NativeStop?, current: Bool{false}) -> String Never! {
+native_event_line: fn(event: Int, reached: NativeStop?, current: Bool{false}) -> String {
     mark: if current { "*" } else { " " }
     if reached == .Val(stop) {
         if stop.frame == .Val(frame) {
@@ -6529,7 +6529,7 @@ native_event_line: fn(event: Int, reached: NativeStop?, current: Bool{false}) ->
 
 // The frame `lookup` lies in: its Jet function, file and line, or, outside
 // Jet code, the DWARF function's name (`?` without one) and line 0.
-native_frame_at: fn(image: NativeImage, lookup: Int) -> NativeFrame Never! {
+native_frame_at: fn(image: NativeImage, lookup: Int) -> NativeFrame {
     index: x64_jetline_find(image.lines, lookup)
     if index >= 0 {
         function: image.lines.functions[index]
@@ -6547,7 +6547,7 @@ native_lookup: fn(index: Int, pc: Int) -[]> Int { if index == 0 { pc } else { pc
 // call's node; the row back on a statement after a call has column 0): in
 // a caller's frame, looked up at its return address - 1, its call's own
 // line and column. None at any other row.
-native_call_row: fn(image: NativeImage, lookup: Int) -> X64LineRow? Never! {
+native_call_row: fn(image: NativeImage, lookup: Int) -> X64LineRow? {
     index: x64_jetline_find(image.lines, lookup)
     if index < 0 { return None }
     row: x64_jetline_place(image.lines, image.lines.functions[index], lookup) ?? return None
@@ -6606,7 +6606,7 @@ native_levels: fn(image: NativeImage, frames: [NativeUnwound]) -[]> [NativeLevel
 }
 
 // The name of signal `signal`.
-native_debug_signal_name: fn(signal: Int) -> String Never! {
+native_debug_signal_name: fn(signal: Int) -> String {
     if signal == {
         1 -> "SIGHUP"
         2 -> "SIGINT"
@@ -6625,7 +6625,7 @@ native_debug_signal_name: fn(signal: Int) -> String Never! {
     }
 }
 
-native_debug_hex: fn(value: Int) -> String Never! {
+native_debug_hex: fn(value: Int) -> String {
     ^digits: [U8]{}
     ^rest: value
     loop {
@@ -6642,7 +6642,7 @@ native_debug_hex: fn(value: Int) -> String Never! {
 // selects, into `out_dir`. `dead_code: keep` leaves every function of the
 // package and every runtime export in the image, so a `fix` may call one
 // the program never did.
-native_debug_build_argv: fn(jet: String, entry: String, out_dir: String, deep_checks: DeepChecks) -> [String] Never! {
+native_debug_build_argv: fn(jet: String, entry: String, out_dir: String, deep_checks: DeepChecks) -> [String] {
     ^argv: [String]{jet, "build", "-O0", "--dead-code", "keep"}
     loop word in deep_checks_flags(deep_checks) { argv.push(word) }
     argv.extend([String]{"--output-dir", out_dir.copy()})  // copy: the command owns its words.
@@ -6651,7 +6651,7 @@ native_debug_build_argv: fn(jet: String, entry: String, out_dir: String, deep_ch
 }
 
 // The image `native_debug_build_argv` writes: the entry's stem in `out_dir`.
-native_debug_image: fn(entry: String, out_dir: String) -> String Never! {
+native_debug_image: fn(entry: String, out_dir: String) -> String {
     native_files.join(out_dir, native_files.basename(entry).before(".jet"))
 }
 
@@ -6659,7 +6659,7 @@ native_debug_image: fn(entry: String, out_dir: String) -> String Never! {
 // (NativeEvalImage), read on a task of their own into `cell`
 // (native_eval_image_fill), which `done` then wakes its waiters for
 // (native_eval_facts_wait). A read that stops still ends the reading.
-native_eval_facts_read: fn(cell: Shared<NativeEvalFacts>, done: Condition, binary: String, runtime: ^^[U8]) Never! {
+native_eval_facts_read: fn(cell: Shared<NativeEvalFacts>, done: Condition, binary: String, runtime: ^^[U8]) {
     reading: task native_eval_image_fill(cell, binary, runtime)
     ^_: reading.join() !! false
     ^permit: cell.guard_edit()
@@ -6669,7 +6669,7 @@ native_eval_facts_read: fn(cell: Shared<NativeEvalFacts>, done: Condition, binar
 
 // The code facts of the read `read`, once it is done; None when it read
 // none.
-native_eval_facts_wait: fn(read: NativeEvalRead) -> Shared<NativeEvalImage>? Never! {
+native_eval_facts_wait: fn(read: NativeEvalRead) -> Shared<NativeEvalImage>? {
     permit: read.cell.guard_edit()
     permit.wait(read.done, fn(facts) { !facts.reading }) !! return None
     permit.value.image
@@ -6687,7 +6687,7 @@ native_eval_image_fill: fn(cell: Shared<NativeEvalFacts>, binary: String, runtim
 
 // The code facts of the ELF image `elf`, with the runtime pack whose file
 // is `runtime` (none when it isn't one: native_fix_pack).
-native_eval_image_of: fn(elf: [U8], runtime: ^^[U8]) -> Shared<NativeEvalImage> Never! {
+native_eval_image_of: fn(elf: [U8], runtime: ^^[U8]) -> Shared<NativeEvalImage> {
     symbols: native_fix_symbols(elf)
     code: native_elf_code(elf)
     owned: native_eval_owned(symbols, code)
@@ -6770,19 +6770,19 @@ NativeDebugStep: struct {
     refused: Bool{false},
 }
 
-native_debug_stop_in_jet: fn(frame: NativeFrame?) -> Bool Never! {
+native_debug_stop_in_jet: fn(frame: NativeFrame?) -> Bool {
     if frame == .Val(found) { return native_debug_jet_frame(found) }
     false
 }
 
-native_debug_jet_frame: fn(frame: NativeFrame) -> Bool Never! {
+native_debug_jet_frame: fn(frame: NativeFrame) -> Bool {
     frame.file.ends_with(".jet") && frame.line > 0
 }
 
 // The signal a thread that stopped with wait status `status` takes when it
 // next runs: none for a stop the debugger made (a SIGSTOP, or the stop
 // without a signal of a thread an attached program started).
-native_trace_signal: fn(status: Int) -> Int Never! {
+native_trace_signal: fn(status: Int) -> Int {
     signal: (status >> 8) & 0xff
     if signal == NATIVE_DEBUG_SIGSTOP || (status >> 16) == X64_TRACE_EVENT_STOP { return 0 }
     signal
@@ -6835,7 +6835,7 @@ native_attach_permitted: fn(pid: Int, status: String) NativeAttachRefused! {
 }
 
 // Why the system did not let jet trace process `pid` (errno `code`).
-native_attach_denied: fn(pid: Int, code: Int) -> String Never! {
+native_attach_denied: fn(pid: Int, code: Int) -> String {
     if code != NATIVE_DEBUG_EPERM { return "tracing process {pid} failed (errno {code})" }
     scope: (native_files.read("/proc/sys/kernel/yama/ptrace_scope") !! "").trim()
     if scope == "1" {
@@ -6848,7 +6848,7 @@ native_attach_denied: fn(pid: Int, code: Int) -> String Never! {
 }
 
 // Field `name` of a /proc status file's `text`; "" when it has none.
-native_status_field: fn(text: String, name: String) -> String Never! {
+native_status_field: fn(text: String, name: String) -> String {
     loop line in text.split("\n") {
         if line.starts_with("{name}:") { return "{line.after(":").trim()}" }
     }
@@ -6856,13 +6856,13 @@ native_status_field: fn(text: String, name: String) -> String Never! {
 }
 
 // The effective user id of a /proc status file's `text`.
-native_status_uid: fn(text: String) -> String Never! {
+native_status_uid: fn(text: String) -> String {
     ids: native_status_field(text, "Uid").split("\t").to_list()
     if ids.len() > 1 { "{ids[1]}" } else { "" }
 }
 
 // NATIVE_DEBUG_LOCALS_LABEL and the frame's locals by name.
-native_debug_locals_line: fn(locals: [NativeLocal]) -> String Never! {
+native_debug_locals_line: fn(locals: [NativeLocal]) -> String {
     if locals.len() == 0 { return "{NATIVE_DEBUG_LOCALS_LABEL}  (none)" }
     ^sorted: locals.copy()
     sorted.sort_by(fn(left: NativeLocal, right: NativeLocal) { left.name <=> right.name })
@@ -6872,7 +6872,7 @@ native_debug_locals_line: fn(locals: [NativeLocal]) -> String Never! {
 }
 
 // The frame's locals, one a line with its Jet type (`total: Int = 6`).
-native_debug_locals_typed: fn(locals: [NativeLocal]) -> String Never! {
+native_debug_locals_typed: fn(locals: [NativeLocal]) -> String {
     if locals.len() == 0 { return "No locals here\n" }
     ^text: ""
     loop local in locals { text = "{text}{local.name}: {local.type_name} = {local.value}\n" }
@@ -6884,7 +6884,7 @@ native_debug_locals_typed: fn(locals: [NativeLocal]) -> String Never! {
 // alone (a task's stack in `tasks`). An inlined frame says so. With a
 // `count` (`bt 3`), the first `count` of them, then a line saying how many
 // more there are.
-native_debug_backtrace: fn(frames: [NativeFrame], indent: String{""}, routines: Bool{true}, count: Int?{None}) -> String Never! {
+native_debug_backtrace: fn(frames: [NativeFrame], indent: String{""}, routines: Bool{true}, count: Int?{None}) -> String {
     ^text: ""
     ^index: 0
     loop level in native_debug_shown(frames) {
@@ -6913,7 +6913,7 @@ NATIVE_DEBUG_BACKTRACE_COUNT: "Backtrace takes how many frames to show, 1 or mor
 
 // The frame count `bt`'s `operand` asks for: None for every frame, else
 // the number it names, which is no count when it is under 1.
-native_debug_backtrace_count: fn(operand: String) -> Int? Never! {
+native_debug_backtrace_count: fn(operand: String) -> Int? {
     if operand == "" { return None }
     Val(Int.parse(operand) !! 0)
 }
@@ -6924,7 +6924,7 @@ native_debug_backtrace_count: fn(operand: String) -> Int? Never! {
 // fault or a stopping exit is in, and its callers up to the Jet code that
 // called them). The frames outside Jet source below it (the program's
 // entry, a task's start, a routine between two Jet frames) aren't shown.
-native_debug_shown: fn(frames: [NativeFrame]) -> [Int] Never! {
+native_debug_shown: fn(frames: [NativeFrame]) -> [Int] {
     ^shown: [Int]{}
     ^jet: false
     loop (index, frame) in frames {
@@ -6937,21 +6937,21 @@ native_debug_shown: fn(frames: [NativeFrame]) -> [Int] Never! {
 
 // `bt`'s line for frame `number`, `frame`, outside Jet source, after
 // `indent`: its routine (`?` when no symbol holds its code) and its pc.
-native_debug_routine_line: fn(frame: NativeFrame, number: Int, indent: String) -> String Never! {
+native_debug_routine_line: fn(frame: NativeFrame, number: Int, indent: String) -> String {
     "{indent}#{number}  {frame.function}  at {native_debug_hex(frame.pc)}\n"
 }
 
 // An instruction of the program's code as a fault's stop and a routine's
 // frame show it: its address, the code it is in and its offset there,
 // and its text (`0x407203 <jet_rt_mem_move+163>  rep movs BYTE PTR [rdi],BYTE PTR [rsi]`).
-native_debug_instruction: fn(row: NativeListedRow) -> String Never! {
+native_debug_instruction: fn(row: NativeListedRow) -> String {
     if row.symbol == "" { return "{native_debug_hex(row.address)}  {row.text}" }
     "{native_debug_hex(row.address)} <{row.symbol}>  {row.text}"
 }
 
 // The `.symtab` symbol of `symbols` whose code holds `pc`, the smallest
 // when several do; None when none does.
-native_symbol_holding: fn(symbols: NativeFixSymbols, pc: Int) -> String? Never! {
+native_symbol_holding: fn(symbols: NativeFixSymbols, pc: Int) -> String? {
     ^found: String?{None}
     ^size: 0
     loop (name, slot) in symbols.slots {
@@ -6968,7 +6968,7 @@ native_symbol_holding: fn(symbols: NativeFixSymbols, pc: Int) -> String? Never! 
 
 // A move `word` made with no breakpoint, rule or watch, running to `mark`
 // when it is a seek.
-native_bare_move: fn(word: String, mark: NativeMark) -> NativeMove Never! {
+native_bare_move: fn(word: String, mark: NativeMark) -> NativeMove {
     NativeMove{word: word, armed: [Int]{}, rules: [Int:Int]{}, asks: [NativeWatchAsk]{}, watching: [Int]{}, settle: false, mark: mark}
 }
 
@@ -6981,7 +6981,7 @@ native_bare_move: fn(word: String, mark: NativeMark) -> NativeMove Never! {
 // package: `Compiler/JetCLI/../JetSema/Source/Sema/CheckProgram.jet`) is
 // its plain path, `Compiler/JetSema/Source/Sema/CheckProgram.jet`, which the
 // checked sources name it by.
-native_line_source: fn(dir: String, file: String) -> String Never! {
+native_line_source: fn(dir: String, file: String) -> String {
     if dir == "" || file.starts_with("/") || file.starts_with(MODULE_CORE_PREFIX) { return "{file}" }
     joined: native_files.join(dir, file)
     if !joined.starts_with("../") && !joined.contains("/../") { return joined }
@@ -6993,7 +6993,7 @@ native_line_source: fn(dir: String, file: String) -> String Never! {
 // as `file` under `dir`: 0 when they do not name the same file, else higher
 // for a more specific match (exact path, relative suffix, or longest
 // recorded relative/Core suffix of an absolute `path`).
-native_line_file_match: fn(dir: String, file: String, path: String) -> Int Never! {
+native_line_file_match: fn(dir: String, file: String, path: String) -> Int {
     source: native_line_source(dir, file)
     if source == path { return path.len() + 1 }
     if !native_files.is_absolute(path) {
@@ -7009,12 +7009,12 @@ native_line_file_match: fn(dir: String, file: String, path: String) -> Int Never
 // Whether `path` names the source a line-table function records as `file`
 // under `dir`: its path (native_line_source), its last components, or an
 // absolute path ending with that recorded relative path.
-native_line_file_is: fn(dir: String, file: String, path: String) -> Bool Never! {
+native_line_file_is: fn(dir: String, file: String, path: String) -> Bool {
     native_line_file_match(dir, file, path) > 0
 }
 
 // Line `line` (1 for the first) of `lines`; "" when they have no such line.
-native_source_line: fn(lines: [String], line: Int) -> String Never! {
+native_source_line: fn(lines: [String], line: Int) -> String {
     if line < 1 || line > lines.len() { return "" }
     "{lines[line - 1]}"
 }
@@ -7082,7 +7082,7 @@ NativeTaskThread: struct {
 
 // The tasks the runtime's registry lists, newest first, from the address of
 // its root's storage (`root`; 0: the program has none).
-native_tasks: fn(memory: NativeMemory, root: Int) -> [NativeTask] Never! {
+native_tasks: fn(memory: NativeMemory, root: Int) -> [NativeTask] {
     if root == 0 { return [NativeTask]{} }
     registry: native_debug_read(memory, root, 8, 1) ?? return [NativeTask]{}
     native_registry_tasks(memory, registry[0])
@@ -7091,7 +7091,7 @@ native_tasks: fn(memory: NativeMemory, root: Int) -> [NativeTask] Never! {
 // The tasks the registry whose root is at `registry` lists (0: none), newest
 // first. At most NATIVE_DEBUG_MOST_TASKS, so a list a stopped thread was
 // changing ends.
-native_registry_tasks: fn(memory: NativeMemory, registry: Int) -> [NativeTask] Never! {
+native_registry_tasks: fn(memory: NativeMemory, registry: Int) -> [NativeTask] {
     ^tasks: [NativeTask]{}
     if registry == 0 { return tasks }
     head: native_debug_read(memory, registry + NATIVE_DEBUG_REGISTRY_TASKS, 8, 1) ?? return tasks
@@ -7109,7 +7109,7 @@ native_registry_tasks: fn(memory: NativeMemory, registry: Int) -> [NativeTask] N
 // The row in `threads` of the thread task `task` is on: the one running
 // its fiber, or for a task on no fiber the one whose current control names
 // it; -1 for none (a parked or queued task).
-native_task_thread: fn(threads: [NativeTaskThread], task: NativeTask) -> Int Never! {
+native_task_thread: fn(threads: [NativeTaskThread], task: NativeTask) -> Int {
     loop (row, thread) in threads {
         if task.fiber != 0 && thread.fiber == task.fiber { return row }
         if task.fiber == 0 && thread.fiber == 0 && thread.task == task.id { return row }
@@ -7121,7 +7121,7 @@ native_task_thread: fn(threads: [NativeTaskThread], task: NativeTask) -> Int Nev
 // saved at `saved` (JetBackend X64/InlineAsm.jet X64_FIBER_SWITCH): the
 // resume address, then r15, r14, r13, r12, rbx and rbp. The pc is past the
 // switch's pops and the stack above them; `template` gives the rest.
-native_task_registers: fn(template: [Int], memory: NativeMemory, saved: Int) -> [Int]? Never! {
+native_task_registers: fn(template: [Int], memory: NativeMemory, saved: Int) -> [Int]? {
     words: native_debug_read(memory, saved, 8, NATIVE_DEBUG_FIBER_SAVES.len() + 1) ?? return None
     ^registers: [loop value in template { value }]
     loop (k, register) in NATIVE_DEBUG_FIBER_SAVES { registers[register] = words[k + 1] }
@@ -7132,7 +7132,7 @@ native_task_registers: fn(template: [Int], memory: NativeMemory, saved: Int) -> 
 
 // Which of `count` registers a parked fiber's (native_task_registers) are
 // its own: those its switch saved, rip and rsp.
-native_task_known: fn(count: Int) -> [Bool] Never! {
+native_task_known: fn(count: Int) -> [Bool] {
     ^known: [loop _ in 0..<count { false }]
     loop register in NATIVE_DEBUG_FIBER_SAVES { known[register] = true }
     known[X64_TRACE_RIP] = true
@@ -7150,7 +7150,7 @@ native_task_known: fn(count: Int) -> [Bool] Never! {
 }
 
 // A task's state as the registry keeps it (JetFoundation LiveSnapshot.jet).
-native_task_state: fn(state: Int) -> String Never! {
+native_task_state: fn(state: Int) -> String {
     if state == {
         0 -> "queued"
         1 -> "running"
@@ -7200,7 +7200,7 @@ NATIVE_DEBUG_FIBER_SAVES: [Int]{0, 1, 2, 3, 5, 4}
 NATIVE_DEBUG_FIBER_POPS: 10
 
 // The breakpoint a `breakpoint N.M` stop reason names.
-native_debug_hit_breakpoint: fn(stop: NativeStop) -> Int? Never! {
+native_debug_hit_breakpoint: fn(stop: NativeStop) -> Int? {
     if !stop.reason.starts_with("breakpoint ") { return None }
     number: Int.parse(stop.reason.after("breakpoint ").before(".")) !! return None
     Val(number)
@@ -7212,7 +7212,7 @@ native_debug_hit_breakpoint: fn(stop: NativeStop) -> Int? Never! {
 // a logpoint's hit writes its values for the debugger to read later; else
 // the debugger checks the condition or fills in the message at each hit,
 // so such a hit still stops the program for that.
-native_debug_rule_place: fn(condition: String, log: String, refusal: String) -> String Never! {
+native_debug_rule_place: fn(condition: String, log: String, refusal: String) -> String {
     if condition.trim() != "" {
         if refusal == "" {
             return "The condition runs in the program: a hit where it is false runs on without a stop\n"
@@ -7255,7 +7255,7 @@ NativeCut: struct {
 
 // Whether any of the `count` bytes from `address` lies in a range the dump
 // cut off.
-native_debug_cut: fn(memory: NativeMemory, address: Int, count: Int) -> Bool Never! {
+native_debug_cut: fn(memory: NativeMemory, address: Int, count: Int) -> Bool {
     loop cut in memory.cut {
         if address < cut.address + cut.size && address + count > cut.address { return true }
     }
@@ -7269,7 +7269,7 @@ native_debug_cut: fn(memory: NativeMemory, address: Int, count: Int) -> Bool Nev
 // kept. A parameter located by its entry value (DW_OP_entry_value) reads the
 // value its `caller` passed, or, with no DW_OP_stack_value after it (an
 // aggregate's), the bytes at that address.
-native_frame_locals: fn(image: NativeImage, memory: NativeMemory, frame: NativeUnwound, lookup: Int, site: Int, caller: NativeUnwound?) -> [NativeLocal] Never! {
+native_frame_locals: fn(image: NativeImage, memory: NativeMemory, frame: NativeUnwound, lookup: Int, site: Int, caller: NativeUnwound?) -> [NativeLocal] {
     ^locals: [NativeLocal]{}
     function: native_function_at(image, lookup) ?? return locals
     line: native_site_line(image, lookup, site)
@@ -7320,7 +7320,7 @@ native_debug_unbound: fn(variable: NativeVariable, line: Int) -[]> Bool {
 // The register (a DWARF number) whose value at the function's entry the
 // expression `bytes[from..<to]` names (DW_OP_entry_value of a register),
 // else -1.
-native_entry_register: fn(bytes: [U8], from: Int, to: Int) -> Int Never! {
+native_entry_register: fn(bytes: [U8], from: Int, to: Int) -> Int {
     if to - from < 3 || to > bytes.len() || bytes[from] != 0xa3 { return -1 }
     ^at: from + 1
     length: link_debug_uleb(bytes, ^at)
@@ -7330,7 +7330,7 @@ native_entry_register: fn(bytes: [U8], from: Int, to: Int) -> Int Never! {
 
 // The value of type `ty` that `caller` passed in register `register` (a
 // DWARF number) to the call it stopped at, rendered (native_entry_bytes).
-native_entry_value: fn(image: NativeImage, memory: NativeMemory, caller: NativeUnwound?, register: Int, ty: Int, indirect: Bool{false}) -> String? Never! {
+native_entry_value: fn(image: NativeImage, memory: NativeMemory, caller: NativeUnwound?, register: Int, ty: Int, indirect: Bool{false}) -> String? {
     bytes: native_entry_bytes(image, memory, caller, register, native_type_size(image, ty), indirect: indirect) ?? return None
     native_render(image, memory, ty, bytes, 0, 0)
 }
@@ -7341,7 +7341,7 @@ native_entry_value: fn(image: NativeImage, memory: NativeMemory, caller: NativeU
 // that value is the address of the bytes (an aggregate parameter's, which
 // the caller keeps while the call runs). None when the call records no such
 // value or the caller's frame no longer holds what it is computed from.
-native_entry_bytes: fn(image: NativeImage, memory: NativeMemory, caller: NativeUnwound?, register: Int, size: Int, indirect: Bool{false}) -> [U8]? Never! {
+native_entry_bytes: fn(image: NativeImage, memory: NativeMemory, caller: NativeUnwound?, register: Int, size: Int, indirect: Bool{false}) -> [U8]? {
     outer: caller ?? return None
     if size <= 0 || (!indirect && size > 8) { return None }
     loop argument in image.arguments {
@@ -7358,7 +7358,7 @@ native_entry_bytes: fn(image: NativeImage, memory: NativeMemory, caller: NativeU
 // its entry value (DW_OP_entry_value), what `caller` passed. An entry value
 // with no DW_OP_stack_value (0x9f) after it names memory; its register
 // expression never ends in 0x9f.
-native_variable_bytes: fn(image: NativeImage, memory: NativeMemory, frame: NativeUnwound, caller: NativeUnwound?, range: NativeRange, size: Int) -> [U8]? Never! {
+native_variable_bytes: fn(image: NativeImage, memory: NativeMemory, frame: NativeUnwound, caller: NativeUnwound?, range: NativeRange, size: Int) -> [U8]? {
     entry: native_entry_register(image.loclists, range.from, range.to)
     if entry < 0 {
         return native_place_bytes(memory, frame, image.loclists, range.from, range.to, size)
@@ -7369,7 +7369,7 @@ native_variable_bytes: fn(image: NativeImage, memory: NativeMemory, frame: Nativ
 // The word the call site parameter value `value` computes in `frame`: a
 // constant (DW_OP_consts), or an address native_place_base and
 // native_place_through find (a register's value is its DW_OP_breg* 0).
-native_call_value: fn(memory: NativeMemory, frame: NativeUnwound, value: [U8]) -> Int? Never! {
+native_call_value: fn(memory: NativeMemory, frame: NativeUnwound, value: [U8]) -> Int? {
     if value.len() == 0 { return None }
     if value[0] == 0x11 {
         ^at: 1
@@ -7380,7 +7380,7 @@ native_call_value: fn(memory: NativeMemory, frame: NativeUnwound, value: [U8]) -
 }
 
 // The first range of `variable`'s location list that covers `lookup`.
-native_variable_covering: fn(image: NativeImage, variable: NativeVariable, lookup: Int) -> NativeRange? Never! {
+native_variable_covering: fn(image: NativeImage, variable: NativeVariable, lookup: Int) -> NativeRange? {
     loop range in native_ranges(image, variable) {
         if lookup >= range.start && lookup < range.end { return Val(range) }
     }
@@ -7389,7 +7389,7 @@ native_variable_covering: fn(image: NativeImage, variable: NativeVariable, looku
 
 // The value of type `ty` the location expression of `range` names in
 // `frame`; None when it is out of reach.
-native_variable_value: fn(image: NativeImage, memory: NativeMemory, frame: NativeUnwound, range: NativeRange, ty: Int) -> String? Never! {
+native_variable_value: fn(image: NativeImage, memory: NativeMemory, frame: NativeUnwound, range: NativeRange, ty: Int) -> String? {
     size: native_type_size(image, ty)
     if size <= 0 { return None }
     bytes: native_place_bytes(memory, frame, image.loclists, range.from, range.to, size) ?? return None
@@ -7400,7 +7400,7 @@ native_variable_value: fn(image: NativeImage, memory: NativeMemory, frame: Nativ
 // `frame`: a register's (DW_OP_reg*, DW_OP_regx), those at the address
 // native_place_base and native_place_through find, or that address itself
 // (DW_OP_stack_value).
-native_place_bytes: fn(memory: NativeMemory, frame: NativeUnwound, bytes: [U8], from: Int, to: Int, size: Int) -> [U8]? Never! {
+native_place_bytes: fn(memory: NativeMemory, frame: NativeUnwound, bytes: [U8], from: Int, to: Int, size: Int) -> [U8]? {
     if from >= to || to > bytes.len() { return None }
     register: native_location_register(bytes, from, to)
     if register >= 0 { return native_register_bytes(frame, register) }
@@ -7415,7 +7415,7 @@ native_place_bytes: fn(memory: NativeMemory, frame: NativeUnwound, bytes: [U8], 
 
 // The memory address the DWARF expression `bytes[from..<to]` locates in
 // `frame`; None for a value held in a register or computed, or out of reach.
-native_place_address: fn(memory: NativeMemory, frame: NativeUnwound, bytes: [U8], from: Int, to: Int) -> Int? Never! {
+native_place_address: fn(memory: NativeMemory, frame: NativeUnwound, bytes: [U8], from: Int, to: Int) -> Int? {
     if from >= to || to > bytes.len() { return None }
     base: native_place_base(frame, bytes, from) ?? return None
     native_place_through(memory, bytes, base, to)
@@ -7432,7 +7432,7 @@ NativePlaceBase: struct {
 // register's or the frame base's (rbp) plus an offset (DW_OP_breg*,
 // DW_OP_bregx, DW_OP_fbreg), or a constant (DW_OP_consts, a value with
 // DW_OP_stack_value after it). None for any other operation.
-native_place_base: fn(frame: NativeUnwound, bytes: [U8], from: Int) -> NativePlaceBase? Never! {
+native_place_base: fn(frame: NativeUnwound, bytes: [U8], from: Int) -> NativePlaceBase? {
     op: Int{bytes[from]}
     ^at: from + 1
     ^address: 0
@@ -7458,7 +7458,7 @@ native_place_base: fn(frame: NativeUnwound, bytes: [U8], from: Int) -> NativePla
 
 // The address `base` computes, or the one stored there when DW_OP_deref
 // follows it; None when another operation follows.
-native_place_through: fn(memory: NativeMemory, bytes: [U8], base: NativePlaceBase, to: Int) -> Int? Never! {
+native_place_through: fn(memory: NativeMemory, bytes: [U8], base: NativePlaceBase, to: Int) -> Int? {
     if base.next >= to { return Val(base.address) }
     then: Int{bytes[base.next]}
     if then != 0x06 { return None }
@@ -7494,7 +7494,7 @@ NativeWatchPath: struct {
     refusal: String,
 }
 
-native_watch_path_refusal: fn(refusal: String) -> NativeWatchPath Never! {
+native_watch_path_refusal: fn(refusal: String) -> NativeWatchPath {
     NativeWatchPath{root: "", fields: [String]{}, index: -1, refusal: refusal}
 }
 
@@ -7505,7 +7505,7 @@ NATIVE_WATCH_SHAPE: "a watch takes a local, a field path under one or an item of
 // `site`. A field path goes through typedefs and pointers to the struct
 // whose field it names; an index at its end names an item of the List the
 // path names.
-native_watch_place: fn(image: NativeImage, memory: NativeMemory, frame: NativeUnwound, lookup: Int, site: Int, path: NativeWatchPath) -> NativeWatchPlace Never! {
+native_watch_place: fn(image: NativeImage, memory: NativeMemory, frame: NativeUnwound, lookup: Int, site: Int, path: NativeWatchPath) -> NativeWatchPlace {
     index: path.index
     function: native_function_at(image, lookup) ?? return native_watch_refusal("No Jet function is running here")
     found: loop (row, variable) in function.variables {
@@ -7587,7 +7587,7 @@ native_watch_place: fn(image: NativeImage, memory: NativeMemory, frame: NativeUn
 // are at `address`, or whose pointer value a register holds (`held`), to
 // the type they lead to and the address of its bytes; `held` stays only
 // when no pointer was followed. None when a pointer can't be read.
-native_watch_through: fn(image: NativeImage, memory: NativeMemory, ty: Int, address: Int, held: Int?) -> {ty: Int, address: Int, held: Int?}? Never! {
+native_watch_through: fn(image: NativeImage, memory: NativeMemory, ty: Int, address: Int, held: Int?) -> {ty: Int, address: Int, held: Int?}? {
     ^kind: ty
     ^at: address
     ^value: held
@@ -7611,7 +7611,7 @@ native_watch_through: fn(image: NativeImage, memory: NativeMemory, ty: Int, addr
 // The inline header of the List type `ty`: the offsets of its length,
 // capacity (-1: none named) and data words, its size, and its element type
 // (-1 when `ty` is no List).
-native_watch_list: fn(image: NativeImage, ty: Int) -> {length: Int, cap: Int, data: Int, size: Int, element: Int} Never! {
+native_watch_list: fn(image: NativeImage, ty: Int) -> {length: Int, cap: Int, data: Int, size: Int, element: Int} {
     none: {length: 0, cap: -1, data: 0, size: 0, element: -1}
     found: image.types.get(ty) ?? return none
     if found.tag != NATIVE_TAG_STRUCT || found.group < 0 || !found.name.starts_with("[") || !found.name.ends_with("]") {
@@ -7637,13 +7637,13 @@ native_watch_list: fn(image: NativeImage, ty: Int) -> {length: Int, cap: Int, da
 }
 
 // A place that can't be watched, and why.
-native_watch_refusal: fn(refusal: String) -> NativeWatchPlace Never! {
+native_watch_refusal: fn(refusal: String) -> NativeWatchPlace {
     NativeWatchPlace{address: 0, ty: -1, register: -1, ranges: [NativeRange]{}, refusal: refusal}
 }
 
 // The DWARF register the location expression `bytes[from..<to]` names
 // (DW_OP_reg*, DW_OP_regx), else -1.
-native_location_register: fn(bytes: [U8], from: Int, to: Int) -> Int Never! {
+native_location_register: fn(bytes: [U8], from: Int, to: Int) -> Int {
     if from >= to || to > bytes.len() { return -1 }
     op: Int{bytes[from]}
     if op >= 0x50 && op <= 0x6f { return op - 0x50 }
@@ -7655,7 +7655,7 @@ native_location_register: fn(bytes: [U8], from: Int, to: Int) -> Int Never! {
 // The debug-register spans that cover the `size` bytes at `address`: each
 // 8, 4, 2 or 1 bytes aligned to its size, as x86-64 debug registers trap.
 // Their slots are set when the watch takes registers.
-native_watch_spans: fn(address: Int, size: Int) -> [NativeWatchSpan] Never! {
+native_watch_spans: fn(address: Int, size: Int) -> [NativeWatchSpan] {
     ^spans: [NativeWatchSpan]{}
     ^at: address
     end: address + size
@@ -7672,7 +7672,7 @@ native_watch_spans: fn(address: Int, size: Int) -> [NativeWatchSpan] Never! {
 // `watches`: for slot i, its local enable bit (2i), a trap on writes (RW
 // 01 at bit 16 + 4i) and its length (LEN at bit 18 + 4i: 1 byte 00, 2
 // bytes 01, 8 bytes 10, 4 bytes 11).
-native_watch_control: fn(watches: [NativeWatch]) -> Int Never! {
+native_watch_control: fn(watches: [NativeWatch]) -> Int {
     ^control: 0
     loop watch in watches {
         loop span in watch.spans {
@@ -7705,12 +7705,12 @@ native_watch_control: fn(watches: [NativeWatch]) -> Int Never! {
 }
 
 // The 8 bytes of DWARF register `register` in `frame`, when known.
-native_register_bytes: fn(frame: NativeUnwound, register: Int) -> [U8]? Never! {
+native_register_bytes: fn(frame: NativeUnwound, register: Int) -> [U8]? {
     word: native_register_value(frame, register) ?? return None
     Val(native_word_bytes(word))
 }
 
-native_register_value: fn(frame: NativeUnwound, register: Int) -> Int? Never! {
+native_register_value: fn(frame: NativeUnwound, register: Int) -> Int? {
     if register < 0 || register >= NATIVE_DEBUG_DWARF_REGISTERS.len() { return None }
     index: NATIVE_DEBUG_DWARF_REGISTERS[register]
     if !frame.known[index] { return None }
@@ -7718,15 +7718,15 @@ native_register_value: fn(frame: NativeUnwound, register: Int) -> Int? Never! {
 }
 
 // The 8 little-endian bytes of `word`.
-native_word_bytes: fn(word: Int) -> [U8] Never! { native_low_bytes(word, 8) }
+native_word_bytes: fn(word: Int) -> [U8] { native_low_bytes(word, 8) }
 
 // The low `count` little-endian bytes of `word`.
-native_low_bytes: fn(word: Int, count: Int) -> [U8] Never! {
+native_low_bytes: fn(word: Int, count: Int) -> [U8] {
     [loop k in 0..<count { U8{(word >> (8 * k)) & 255} }]
 }
 
 // Whether one of `ranges` holds `pc`.
-native_ranges_cover: fn(ranges: [NativeRange], pc: Int) -> Bool Never! {
+native_ranges_cover: fn(ranges: [NativeRange], pc: Int) -> Bool {
     loop range in ranges {
         if pc >= range.start && pc < range.end { return true }
     }
@@ -7735,7 +7735,7 @@ native_ranges_cover: fn(ranges: [NativeRange], pc: Int) -> Bool Never! {
 
 // The number of `size` little-endian bytes of `bytes` from `at`, signed as
 // `encoding` says.
-native_number: fn(bytes: [U8], at: Int, size: Int, encoding: X64DebugEncoding) -> Int Never! {
+native_number: fn(bytes: [U8], at: Int, size: Int, encoding: X64DebugEncoding) -> Int {
     ^value: 0
     loop k in 0..<size {
         index: at + size - 1 - k
@@ -7749,7 +7749,7 @@ native_number: fn(bytes: [U8], at: Int, size: Int, encoding: X64DebugEncoding) -
 }
 
 // `count` bytes from `address`; None when any is unreadable.
-native_debug_bytes: fn(memory: NativeMemory, address: Int, count: Int) -> [U8]? Never! {
+native_debug_bytes: fn(memory: NativeMemory, address: Int, count: Int) -> [U8]? {
     if address <= 0 || count < 0 { return None }
     held: loop index in 0..<memory.blocks.len() {
         block: memory.blocks[index]
@@ -7774,7 +7774,7 @@ native_debug_bytes: fn(memory: NativeMemory, address: Int, count: Int) -> [U8]? 
 }
 
 // `count` units of `size` bytes from `address` (8: signed, else unsigned).
-native_debug_read: fn(memory: NativeMemory, address: Int, size: Int, count: Int) -> [Int]? Never! {
+native_debug_read: fn(memory: NativeMemory, address: Int, size: Int, count: Int) -> [Int]? {
     bytes: native_debug_bytes(memory, address, size * count) ?? return None
     encoding: if size == 8 { X64DebugEncoding.Signed } else { X64DebugEncoding.Unsigned }
     Val([loop k in 0..<count { native_number(bytes, k * size, size, encoding) }])
@@ -7782,7 +7782,7 @@ native_debug_read: fn(memory: NativeMemory, address: Int, size: Int, count: Int)
 
 // The Jet name of type `ty`: its name without module paths, `Pointer` for
 // an unnamed pointer.
-native_type_name: fn(image: NativeImage, ty: Int) -> String Never! {
+native_type_name: fn(image: NativeImage, ty: Int) -> String {
     found: image.types.get(ty) ?? return "?"
     if found.name == "" { return "Pointer" }
     native_jet_spelling(found.name)
@@ -7792,7 +7792,7 @@ native_type_name: fn(image: NativeImage, ty: Int) -> String Never! {
 // is `[Point]`, `<corelib>/core.math.Decimal` is `Decimal`, and a source
 // type's key `module:<len>:<package>:<path>.Point` is `Point`
 // (diagnostic_display_identities, as a diagnostic prints it).
-native_jet_spelling: fn(name: String) -> String Never! {
+native_jet_spelling: fn(name: String) -> String {
     shown: diagnostic_display_identities(name, [String]{})
     corelib: "<corelib>".bytes()
     ^kept: [U8]{}
@@ -7821,7 +7821,7 @@ native_jet_spelling: fn(name: String) -> String Never! {
 }
 
 // Whether `bytes` ends with `suffix`.
-native_bytes_end_with: fn(bytes: [U8], suffix: [U8]) -> Bool Never! {
+native_bytes_end_with: fn(bytes: [U8], suffix: [U8]) -> Bool {
     if bytes.len() < suffix.len() { return false }
     from: bytes.len() - suffix.len()
     loop k in 0..<suffix.len() {
@@ -7832,13 +7832,13 @@ native_bytes_end_with: fn(bytes: [U8], suffix: [U8]) -> Bool Never! {
 
 // Whether `byte` may be part of a module path segment: a letter, digit, `_`
 // or `/` (a `.` ends the segment, native_jet_spelling).
-native_path_byte: fn(byte: U8) -> Bool Never! {
+native_path_byte: fn(byte: U8) -> Bool {
     code: Int{byte}
     (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95 || code == 47
 }
 
 // The byte size of type `ty`, through typedefs.
-native_type_size: fn(image: NativeImage, ty: Int) -> Int Never! {
+native_type_size: fn(image: NativeImage, ty: Int) -> Int {
     found: image.types.get(ty) ?? return 0
     if found.size > 0 { return found.size }
     if found.tag == NATIVE_TAG_TYPEDEF { return native_type_size(image, found.target) }
@@ -7847,7 +7847,7 @@ native_type_size: fn(image: NativeImage, ty: Int) -> Int Never! {
 
 // The value of type `ty` whose bytes start at `at` in `bytes`, as Jet shows
 // it; None when the image's types or the memory it points to can't show it.
-native_render: fn(image: NativeImage, memory: NativeMemory, ty: Int, bytes: [U8], at: Int, depth: Int) -> String? Never! {
+native_render: fn(image: NativeImage, memory: NativeMemory, ty: Int, bytes: [U8], at: Int, depth: Int) -> String? {
     found: image.types.get(ty) ?? return None
     if depth > NATIVE_DEBUG_SHOWN_DEPTH { return Val("…") }
     word: native_number(bytes, at, if bytes.len() - at < 8 { bytes.len() - at } else { 8 }, X64DebugEncoding.Signed)
@@ -7920,7 +7920,7 @@ native_render: fn(image: NativeImage, memory: NativeMemory, ty: Int, bytes: [U8]
 
 // Each of `members` of the value at `at` in `bytes`, as `name: value`, or
 // the value alone for an unnamed member.
-native_debug_fields: fn(image: NativeImage, memory: NativeMemory, members: [NativeMember], bytes: [U8], at: Int, depth: Int) -> [String]? Never! {
+native_debug_fields: fn(image: NativeImage, memory: NativeMemory, members: [NativeMember], bytes: [U8], at: Int, depth: Int) -> [String]? {
     ^fields: [String]{}
     loop member in members {
         size: native_type_size(image, member.ty)
@@ -7936,7 +7936,7 @@ native_debug_fields: fn(image: NativeImage, memory: NativeMemory, members: [Nati
 // unnamed variant (a present Option's value, a union's member), the
 // variant's name for one without a payload, `Name(a, b)` for positional
 // payloads and `Name{f: a}` for named ones.
-native_debug_variant: fn(image: NativeImage, memory: NativeMemory, part: NativeVariants, bytes: [U8], at: Int, depth: Int) -> String? Never! {
+native_debug_variant: fn(image: NativeImage, memory: NativeMemory, part: NativeVariants, bytes: [U8], at: Int, depth: Int) -> String? {
     selector: part.discriminant
     width: native_type_size(image, selector.ty)
     if width <= 0 || at + selector.offset + width > bytes.len() { return None }
@@ -7971,7 +7971,7 @@ native_debug_variant: fn(image: NativeImage, memory: NativeMemory, part: NativeV
 // Variant `name` as Jet spells it: its type's name without module paths
 // (native_jet_spelling), `.` and the variant's own name (`Shape.Rect`); a
 // name with no type, such as `Ok` or `None`, alone.
-native_variant_spelling: fn(name: String) -> String Never! {
+native_variant_spelling: fn(name: String) -> String {
     cut: name.rpartition(".")
     if cut.sep == "" { return native_jet_spelling(name) }
     "{native_jet_spelling(cut.head)}.{cut.tail}"
@@ -7989,7 +7989,7 @@ native_variant_spelling: fn(name: String) -> String Never! {
 // BuildMaps.jet), each shown as `key: value` in key order: a Map with a hash
 // index keeps the keys it gained since its last ordered write after the
 // rest, and those shown are put in key order among themselves.
-native_debug_list: fn(image: NativeImage, memory: NativeMemory, members: [NativeMember], bytes: [U8], at: Int, depth: Int, map: Bool{false}) -> String? Never! {
+native_debug_list: fn(image: NativeImage, memory: NativeMemory, members: [NativeMember], bytes: [U8], at: Int, depth: Int, map: Bool{false}) -> String? {
     ^length: -1
     ^data: 0
     ^element: -1
@@ -8030,7 +8030,7 @@ NativeDebugEntry: struct {
 // The first `count` entries of a Map, whose entry tuple's type is `entry`,
 // laid out `size` bytes apart in `stored`, each as `key: value`, in key
 // order; None when `entry` is no (key, value) tuple.
-native_debug_entries: fn(image: NativeImage, memory: NativeMemory, entry: Int, stored: [U8], count: Int, size: Int, depth: Int) -> [String]? Never! {
+native_debug_entries: fn(image: NativeImage, memory: NativeMemory, entry: Int, stored: [U8], count: Int, size: Int, depth: Int) -> [String]? {
     found: image.types.get(entry) ?? return None
     if found.group < 0 { return None }
     ^key: NativeMember?{None}
@@ -8058,7 +8058,7 @@ native_debug_entries: fn(image: NativeImage, memory: NativeMemory, entry: Int, s
 // `bytes` when the key hashes (JetIR BuildMaps.jet ir_map_hashed): an exact
 // Int, a word or a String. A key of any other type is in key order where
 // the Map keeps it, so `entry` keeps its place.
-native_debug_key_order: fn(image: NativeImage, memory: NativeMemory, ty: Int, bytes: [U8], at: Int, entry: ^NativeDebugEntry) Never! {
+native_debug_key_order: fn(image: NativeImage, memory: NativeMemory, ty: Int, bytes: [U8], at: Int, entry: ^NativeDebugEntry) {
     found: image.types.get(ty) ?? return
     if found.tag == NATIVE_TAG_BASE {
         if found.encoding == X64DebugEncoding.Float || at + found.size > bytes.len() {
@@ -8079,7 +8079,7 @@ native_debug_key_order: fn(image: NativeImage, memory: NativeMemory, ty: Int, by
 
 // Whether the type Jet spells `name` is a Map, `[K:V]`: a `:` inside its
 // brackets and outside any others.
-native_debug_map_name: fn(name: String) -> Bool Never! {
+native_debug_map_name: fn(name: String) -> Bool {
     bytes: name.bytes()
     if bytes.len() < 2 || bytes[0] != 91 || bytes[bytes.len() - 1] != 93 { return false }
     ^depth: 0
@@ -8100,7 +8100,7 @@ native_debug_map_name: fn(name: String) -> Bool Never! {
 }
 
 // The Char with code point `code`, quoted.
-native_debug_char: fn(code: Int) -> String? Never! {
+native_debug_char: fn(code: Int) -> String? {
     if code < 0 || code > 0x10ffff { return None }
     bytes: if {
         code < 0x80 -> [U8]{U8{code}}
@@ -8116,7 +8116,7 @@ native_debug_char: fn(code: Int) -> String? Never! {
 // 63 and 62 agree), else the carrier at `word` without bit 62: sign at 16,
 // limbs at 24 and their count at 32, u32 limbs base 1e9 least significant
 // first (JetRuntime Int.jet).
-native_debug_int: fn(word: Int, memory: NativeMemory) -> Int? Never! {
+native_debug_int: fn(word: Int, memory: NativeMemory) -> Int? {
     bit62: 4611686018427387904
     if word >= -bit62 && word < bit62 { return Val(word) }
     if word < 0 { return None }
@@ -8135,14 +8135,14 @@ native_debug_int: fn(word: Int, memory: NativeMemory) -> Int? Never! {
 
 // The String whose header [data, byte length, cap] is at `address`, quoted,
 // its first NATIVE_DEBUG_SHOWN_BYTES bytes shown.
-native_debug_string: fn(address: Int, memory: NativeMemory) -> String? Never! {
+native_debug_string: fn(address: Int, memory: NativeMemory) -> String? {
     native_debug_text(address, memory, quoted: true)
 }
 
 // The String whose header is at `address`, as a Jet string literal when
 // `quoted`, else as its own text: its first NATIVE_DEBUG_SHOWN_BYTES bytes,
 // then its length when it has more.
-native_debug_text: fn(address: Int, memory: NativeMemory, quoted: Bool{false}) -> String? Never! {
+native_debug_text: fn(address: Int, memory: NativeMemory, quoted: Bool{false}) -> String? {
     header: native_debug_read(memory, address, 8, 2) ?? return if native_debug_cut(memory, address, 16) { Val(NATIVE_DEBUG_CUT_OFF) } else { None }
     length: header[1]
     if length < 0 { return None }
@@ -8158,7 +8158,7 @@ native_debug_text: fn(address: Int, memory: NativeMemory, quoted: Bool{false}) -
 // `ty`: the subprogram of that name whose one parameter, `self`, is of that
 // type. A struct goes to a call as its address, so the debugger can call
 // the view on a copy of a value (NativeSession.view).
-native_debug_view_at: fn(image: NativeImage, ty: Int) -> Int? Never! {
+native_debug_view_at: fn(image: NativeImage, ty: Int) -> Int? {
     found: image.types.get(ty) ?? return None
     if found.tag != NATIVE_TAG_STRUCT || found.name.starts_with("[") { return None }
     loop function in image.functions {
@@ -8179,7 +8179,7 @@ native_debug_view_at: fn(image: NativeImage, ty: Int) -> Int? Never! {
 // A value of type `ty` as its view shows it, from the [DebugItem] list
 // header its `debug_view` wrote at `address`: `Name{label: value, …}`, the
 // first NATIVE_DEBUG_SHOWN_ITEMS items, each label and value as its text.
-native_debug_view_shown: fn(image: NativeImage, memory: NativeMemory, ty: Int, address: Int) -> String? Never! {
+native_debug_view_shown: fn(image: NativeImage, memory: NativeMemory, ty: Int, address: Int) -> String? {
     list: native_debug_view_list(image) ?? return None
     header: native_debug_bytes(memory, address, native_type_size(image, list)) ?? return None
     ^length: -1
@@ -8215,7 +8215,7 @@ native_debug_view_shown: fn(image: NativeImage, memory: NativeMemory, ty: Int, a
 }
 
 // The image's [DebugItem] list type, the one every `debug_view` returns.
-native_debug_view_list: fn(image: NativeImage) -> Int? Never! {
+native_debug_view_list: fn(image: NativeImage) -> Int? {
     loop (offset, found) in image.types {
         if found.tag != NATIVE_TAG_STRUCT || found.group < 0 || !found.name.starts_with("[") { skip }
         loop member in image.members[found.group] {
@@ -8230,13 +8230,13 @@ native_debug_view_list: fn(image: NativeImage) -> Int? Never! {
 }
 
 // `text` as a Jet string literal.
-native_debug_text_literal: fn(text: String) -> String Never! {
+native_debug_text_literal: fn(text: String) -> String {
     "\"{text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\""
 }
 
 // A Decimal or Fraction whose runtime handle (two exact Ints: coefficient
 // and scale, or numerator and denominator) is at `address`.
-native_debug_precise: fn(type_name: String, address: Int, memory: NativeMemory) -> String? Never! {
+native_debug_precise: fn(type_name: String, address: Int, memory: NativeMemory) -> String? {
     words: native_debug_read(memory, address, 8, 2) ?? return None
     first: native_debug_int(words[0], memory) ?? return None
     if type_name == "Fraction" {
@@ -8248,7 +8248,7 @@ native_debug_precise: fn(type_name: String, address: Int, memory: NativeMemory) 
 
 // Whether the typedef `type_name` is a Task's, Sender's or Receiver's
 // handle (JetIR X64Module.jet ir_x64_debug_type).
-native_debug_runtime_handle_type: fn(type_name: String) -> Bool Never! {
+native_debug_runtime_handle_type: fn(type_name: String) -> Bool {
     type_name.starts_with("Task<") || type_name.starts_with("Sender<") || type_name.starts_with("Receiver<")
 }
 
@@ -8262,7 +8262,7 @@ native_debug_runtime_handle_type: fn(type_name: String) -> Bool Never! {
 // An unobserved run's id is 0: `a task`, `a channel`. A handle whose state
 // is 0 holds none any more: its code consumed it (a task's `detach`), and
 // it shows as NATIVE_DEBUG_CONSUMED.
-native_debug_runtime_handle: fn(type_name: String, address: Int, memory: NativeMemory) -> String? Never! {
+native_debug_runtime_handle: fn(type_name: String, address: Int, memory: NativeMemory) -> String? {
     if address == 0 { return Val(NATIVE_DEBUG_CONSUMED) }
     if type_name.starts_with("Task<") {
         state: native_debug_read(memory, address, 8, 4) ?? return None
@@ -8306,7 +8306,7 @@ native_debug_runtime_handle: fn(type_name: String, address: Int, memory: NativeM
 }
 
 // A Decimal's text: `coefficient` with `scale` digits after the point.
-native_debug_decimal_text: fn(coefficient: Int, scale: Int) -> String Never! {
+native_debug_decimal_text: fn(coefficient: Int, scale: Int) -> String {
     sign: if coefficient < 0 { "-" } else { "" }
     ^digits: "{if coefficient < 0 { -coefficient } else { coefficient }}"
     if scale <= 0 { return "{sign}{digits}" }

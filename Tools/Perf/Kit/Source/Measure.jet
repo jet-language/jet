@@ -41,7 +41,7 @@ MeasureError: struct {
     syntax: Bool,
 }
 
-measure_error: fn(message: String) -> MeasureError Never! {
+measure_error: fn(message: String) -> MeasureError {
     MeasureError{message: message, syntax: false}
 }
 
@@ -52,14 +52,14 @@ Host: struct {
     page_bytes: Int,
 }
 
-getconf_number: fn(name: String, fallback: Int) -[Exec, Time.Wait]> Int Never! {
+getconf_number: fn(name: String, fallback: Int) -[Exec, Time.Wait]> Int {
     receipt: process.cmd([String]{"getconf", name}).stdout(.Capture).stderr(.Capture).run() !! return fallback
     value: number_from_text(receipt.output)
     if math.is_nan(value) || !(math.abs(value) > KIT_ZERO) { return fallback }
     checked(Int{math.trunc(value)}) ?? fallback
 }
 
-measure_host: fn() -[Exec, Time.Wait]> Host Never! {
+measure_host: fn() -[Exec, Time.Wait]> Host {
     ticks: getconf_number("CLK_TCK", 100)
     Host{ns_per_tick: Float{1000000000.0} / Float.from_int(ticks), page_bytes: getconf_number("PAGESIZE", 4096)}
 }
@@ -82,7 +82,7 @@ Stat: struct {
 // /proc/<pid>/stat fields after the parenthesised command name: utime=14,
 // stime=15, cutime=16, cstime=17, num_threads=20, rss=24 in proc(5)
 // numbering.
-read_stat: fn(pid: Int, host: Host) -[FS]> Stat? Never! {
+read_stat: fn(pid: Int, host: Host) -[FS]> Stat? {
     text: files.read("/proc/{pid}/stat") !! return None
     parts: text.split(") ").to_list()
     fields: parts[parts.len() - 1].split(" ").to_list()
@@ -90,11 +90,11 @@ read_stat: fn(pid: Int, host: Host) -[FS]> Stat? Never! {
 }
 
 // Field `number` in proc(5) numbering of the fields after the command name.
-stat_field: fn(fields: [String], number: Int) -> Int Never! {
+stat_field: fn(fields: [String], number: Int) -> Int {
     if number - 3 < fields.len() { Int.parse(fields[number - 3]) !! 0 } else { 0 }
 }
 
-children: fn(pid: Int) -[FS]> [Int] Never! {
+children: fn(pid: Int) -[FS]> [Int] {
     ^result: [Int]{}
     tasks: files.list_dir("/proc/{pid}/task") !! return result
     loop task in tasks {
@@ -106,7 +106,7 @@ children: fn(pid: Int) -[FS]> [Int] Never! {
     result
 }
 
-sample_tree: fn(root: Int, host: Host) -[FS]> TreeSample Never! {
+sample_tree: fn(root: Int, host: Host) -[FS]> TreeSample {
     ^seen: [Int]{}
     ^stack: [Int]{root}
     ^cpu_ticks: 0
@@ -171,7 +171,7 @@ MeasureOptions: struct {
 }
 
 // `\d+`.
-digits_text: fn(text: String) -> Bool Never! {
+digits_text: fn(text: String) -> Bool {
     if text == "" { return false }
     loop byte in text.bytes() {
         if (Int{byte}) < 48 || (Int{byte}) > 57 { return false }
@@ -180,7 +180,7 @@ digits_text: fn(text: String) -> Bool Never! {
 }
 
 // `\d+(\.\d+)?`.
-decimal_text: fn(text: String) -> Bool Never! {
+decimal_text: fn(text: String) -> Bool {
     parts: text.split(".").to_list()
     if parts.len() > 2 { return false }
     loop part in parts {
@@ -190,14 +190,14 @@ decimal_text: fn(text: String) -> Bool Never! {
 }
 
 // Math.round.
-js_round: fn(value: Float) -> Float Never! {
+js_round: fn(value: Float) -> Float {
     if math.is_nan(value) || !math.is_finite(value) { return value }
     floor: math.floor(value)
     if value - floor >= (Float{0.5}) { floor + (Float{1.0}) } else { floor }
 }
 
 // GNU time's `%e %U %S %M` line, the last of its output file.
-read_rusage: fn(time_file: String) -[FS]> Rusage? Never! {
+read_rusage: fn(time_file: String) -[FS]> Rusage? {
     text: files.read(time_file) !! return None
     lines: js_trim(text).split("\n").to_list()
     fields: lines[lines.len() - 1].split(" ").to_list()
@@ -208,7 +208,7 @@ read_rusage: fn(time_file: String) -[FS]> Rusage? Never! {
 }
 
 // `Math.round(Number(seconds) * 1e9)`.
-rusage_ns: fn(seconds: String) -> Int Never! {
+rusage_ns: fn(seconds: String) -> Int {
     checked(Int{js_round(number_from_text(seconds) * Float{1000000000.0})}) ?? 0
 }
 
@@ -273,7 +273,7 @@ run_measured: fn(argv: [String], options: MeasureOptions) -[Env, Exec, FS, Time,
 }
 
 // Cumulative tree CPU at `t_ns`, linear between samples (0 before the first).
-cpu_at: fn(samples: [Sample], t_ns: Float) -> Float Never! {
+cpu_at: fn(samples: [Sample], t_ns: Float) -> Float {
     if samples.len() == 0 { return KIT_ZERO }
     first: samples[0]
     if t_ns <= first.t_ns {
@@ -290,7 +290,7 @@ cpu_at: fn(samples: [Sample], t_ns: Float) -> Float Never! {
 }
 
 // Math.max(a, b): NaN when either is.
-js_max: fn(a: Float, b: Float) -> Float Never! {
+js_max: fn(a: Float, b: Float) -> Float {
     if math.is_nan(a) || math.is_nan(b) { return math.NAN }
     if a > b { a } else { b }
 }
@@ -303,13 +303,13 @@ Completed: struct {
     finished_unix_ms: Int,
 }
 
-safe: fn(value: Int) -> Bool Never! { value >= -MAX_SAFE_INTEGER && value <= MAX_SAFE_INTEGER }
+safe: fn(value: Int) -> Bool { value >= -MAX_SAFE_INTEGER && value <= MAX_SAFE_INTEGER }
 
 // Number.isSafeInteger(value): the integer it holds.
-safe_integer: fn(value: Dyn?) -> Int? Never! { safe_number(as_number(value) ?? return None) }
+safe_integer: fn(value: Dyn?) -> Int? { safe_number(as_number(value) ?? return None) }
 
 // Number.isSafeInteger(number): the integer it holds.
-safe_number: fn(number: Float) -> Int? Never! {
+safe_number: fn(number: Float) -> Int? {
     if !math.is_finite(number) || math.abs(number - math.floor(number)) > KIT_ZERO || math.abs(number) > Float.from_int(MAX_SAFE_INTEGER) {
         return None
     }
@@ -318,7 +318,7 @@ safe_number: fn(number: Float) -> Int? Never! {
 
 // The recorded run as a caller holds it in JSON: a pid or time that is not a
 // safe integer fails readTrace's identity check.
-completed_from: fn(exit_code: Int?, pid: Dyn?, started: Dyn?, finished: Dyn?) -> Completed Never! {
+completed_from: fn(exit_code: Int?, pid: Dyn?, started: Dyn?, finished: Dyn?) -> Completed {
     unsafe: MAX_SAFE_INTEGER + 1
     Completed{
         exit_code: exit_code,
@@ -328,7 +328,7 @@ completed_from: fn(exit_code: Int?, pid: Dyn?, started: Dyn?, finished: Dyn?) ->
     }
 }
 
-read_failure: fn(file: String, error: IOError) -> MeasureError Never! {
+read_failure: fn(file: String, error: IOError) -> MeasureError {
     if error == .NotFound(_) {
         return measure_error("ENOENT: no such file or directory, open '{file}'")
     }
@@ -480,7 +480,7 @@ PhaseTable: struct {
 }
 
 // Stable order of start time (`a.start - b.start`).
-by_start: fn(spans: [SpanTime]) -> [SpanTime] Never! {
+by_start: fn(spans: [SpanTime]) -> [SpanTime] {
     ^out: spans
     loop i in 1..<out.len() {
         ^j: i
@@ -499,7 +499,7 @@ by_start: fn(spans: [SpanTime]) -> [SpanTime] Never! {
 // over all threads (critical-path wall), `span_ns` their summed duration
 // (thread time), `cpu_ns` the tree CPU spent inside the union, `count` and
 // `items`. `offset_ns` places trace time 0 on the sampler's clock.
-phase_table: fn(events: [Dyn], samples: [Sample], offset_ns: Float) -> PhaseTable Never! {
+phase_table: fn(events: [Dyn], samples: [Sample], offset_ns: Float) -> PhaseTable {
     ^open: [OpenSpans]{}
     ^kinds: [KindSpans]{}
     ^first_begin: Float?{None}
@@ -578,7 +578,7 @@ phase_table: fn(events: [Dyn], samples: [Sample], offset_ns: Float) -> PhaseTabl
 }
 
 // The kinds' indexes in `localeCompare` order of their names, stable.
-kind_order: fn(kinds: [KindSpans]) -> [Int] Never! {
+kind_order: fn(kinds: [KindSpans]) -> [Int] {
     ^order: [Int]{}
     loop at in 0..<kinds.len() { order.push(at) }
     loop i in 1..<order.len() {
@@ -594,7 +594,7 @@ kind_order: fn(kinds: [KindSpans]) -> [Int] Never! {
 }
 
 // phaseTable's object, as JSON.stringify writes it.
-phase_table_json: fn(table: PhaseTable) -> Dyn Never! {
+phase_table_json: fn(table: PhaseTable) -> Dyn {
     ^rows: [{key: String, value: Dyn}]{}
     loop row in table.phases {
         rows.push({key: row.kind.copy(), value: Dyn.Object([{key: "wall_ns", value: Dyn.Float(row.wall_ns)}, {key: "span_ns", value: Dyn.Float(row.span_ns)}, {key: "cpu_ns", value: Dyn.Float(row.cpu_ns)}, {key: "count", value: Dyn.Int(row.count)}, {key: "items", value: row.items.copy() ?? Dyn.Null}])})  // copy: the table keeps its kinds and items
@@ -639,7 +639,7 @@ walk_counters: fn(value: Dyn, key: String, counters: ^[Counter]) MeasureError! {
 }
 
 // The JSON object of a JET_PHASE_COUNTERS line (`^JET_PHASE_COUNTERS(?:\s+|:\s*)(\{.*\})\s*$`).
-counter_body: fn(line: String) -> String? Never! {
+counter_body: fn(line: String) -> String? {
     rest: line.removeprefix("JET_PHASE_COUNTERS")
     bytes: rest.bytes()
     ^at: 0
@@ -712,7 +712,7 @@ parse_counters: fn(output: String) -> [Counter] MeasureError! {
 }
 
 // parseCounters' object, as JSON.stringify writes it.
-counters_json: fn(counters: [Counter]) -> Dyn Never! {
+counters_json: fn(counters: [Counter]) -> Dyn {
     ^entries: [{key: String, value: Dyn}]{}
     loop counter in counters {
         entries.push({key: counter.key.copy(), value: Dyn.Float(counter.value)})  // copy: the list keeps its keys

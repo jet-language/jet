@@ -135,7 +135,7 @@ IRReduceLoop: struct {
 }
 
 // The leaf's function name; its key is "jet_<name>#asm".
-ir_reduce_leaf_name: fn(kind: Int) -> String Never! {
+ir_reduce_leaf_name: fn(kind: Int) -> String {
     if kind == IR_REDUCE_COUNT_BYTES { return "rt_count_bytes" }
     if kind == IR_REDUCE_COUNT_INTS { return "rt_count_ints" }
     if kind == IR_REDUCE_COUNT_WORDS { return "rt_count_words" }
@@ -145,12 +145,12 @@ ir_reduce_leaf_name: fn(kind: Int) -> String Never! {
     "rt_int_sum"
 }
 
-ir_reduce_key: fn(kind: Int) -> String Never! { "jet_{ir_reduce_leaf_name(kind)}#asm" }
+ir_reduce_key: fn(kind: Int) -> String { "jet_{ir_reduce_leaf_name(kind)}#asm" }
 
-ir_reduce_is_fill: fn(kind: Int) -> Bool Never! { kind >= IR_REDUCE_FILL }
+ir_reduce_is_fill: fn(kind: Int) -> Bool { kind >= IR_REDUCE_FILL }
 
 // The bytes of one element the leaf steps over.
-ir_reduce_width: fn(kind: Int) -> Int Never! {
+ir_reduce_width: fn(kind: Int) -> Int {
     if kind == IR_REDUCE_COUNT_BYTES || kind == IR_REDUCE_COUNT_WIDENED { return 1 }
     if ir_reduce_is_fill(kind) && kind != IR_REDUCE_FILL_INTS { return 1 << (kind - IR_REDUCE_FILL) }
     8
@@ -167,7 +167,7 @@ ir_reduce_width: fn(kind: Int) -> Int Never! {
 // bodies into consecutive parts (compiler_threads_partition by size), one
 // thread each, joined in part order: every body, every row and the report
 // are the same for any thread count.
-ir_opt_reduce_module: fn(m: ^IRModule, functions: ^[IRFunction], threads: CompilerThreads, report: ^IROptReport) -> [Int] Never! {
+ir_opt_reduce_module: fn(m: ^IRModule, functions: ^[IRFunction], threads: CompilerThreads, report: ^IROptReport) -> [Int] {
     word_row: ir_word_row(^m)
     bodies: functions.len()
     ^weights: [Int]{}
@@ -246,7 +246,7 @@ IROptReduceView: struct {
 
 // Runs a reduction thread per slot from `at`; returns the functions they
 // read.
-ir_opt_reducers: fn(slots: [Shared<IROptReducePart>], shared: Shared<IROptReduceView>, at: Int) -> Int Never! {
+ir_opt_reducers: fn(slots: [Shared<IROptReducePart>], shared: Shared<IROptReduceView>, at: Int) -> Int {
     if at >= slots.len() { return 0 }
     ^rows: 0
     task.group ir_opt_reduce_group {
@@ -277,21 +277,21 @@ ir_opt_reduce_part: fn(slot: Shared<IROptReducePart>, shared: Shared<IROptReduce
 }
 
 // Moves the module's rows back from the threads' view.
-ir_opt_reduce_unlend: fn(m: ^IRModule, shared: Shared<IROptReduceView>) Never! {
+ir_opt_reduce_unlend: fn(m: ^IRModule, shared: Shared<IROptReduceView>) {
     ^held: shared.guard_edit()
     ir_opt_lend_into(^m, ^held.value.views[0])
 }
 
 // Gives the threads the leaves' rows and the Loops they take, for the
 // rewrite.
-ir_opt_reduce_publish: fn(shared: Shared<IROptReduceView>, leaves: [Int], taken: ^^[[IRReduceLoop]]) Never! {
+ir_opt_reduce_publish: fn(shared: Shared<IROptReduceView>, leaves: [Int], taken: ^^[[IRReduceLoop]]) {
     ^held: shared.guard_edit()
     loop row in leaves { held.value.leaves.push(row) }
     held.value.taken = taken.move()
 }
 
 // The bodies some Loop of which (`taken`, by body) calls a leaf.
-ir_opt_reduce_changed: fn(taken: [[IRReduceLoop]]) -> [Int] Never! {
+ir_opt_reduce_changed: fn(taken: [[IRReduceLoop]]) -> [Int] {
     ^changed: [Int]{}
     loop (id, plans) in taken {
         if plans.len() > 0 { changed.push(id) }
@@ -302,7 +302,7 @@ ir_opt_reduce_changed: fn(taken: [[IRReduceLoop]]) -> [Int] Never! {
 // Per kind its leaf's function row: the module's when it has one, else
 // the next row after the bodies (one per entry of `taken`) in the order
 // the Loops (`taken`, by body) first call it; -1 when none does.
-ir_opt_reduce_leaves: fn(m: IRModule, taken: [[IRReduceLoop]]) -> [Int] Never! {
+ir_opt_reduce_leaves: fn(m: IRModule, taken: [[IRReduceLoop]]) -> [Int] {
     ^leaves: [Int]{}
     loop kind in 0..<IR_REDUCE_KINDS {
         leaves.push(ir_keyed_function(m, ir_reduce_key(kind)) ?? -1)
@@ -321,7 +321,7 @@ ir_opt_reduce_leaves: fn(m: IRModule, taken: [[IRReduceLoop]]) -> [Int] Never! {
 
 // Appends, after the module's `bodies`, the leaves the Loops call that it
 // did not have, at their rows (ir_opt_reduce_leaves).
-ir_opt_reduce_add_leaves: fn(m: ^IRModule, functions: ^[IRFunction], leaves: [Int], bodies: Int, word_row: Int) Never! {
+ir_opt_reduce_add_leaves: fn(m: ^IRModule, functions: ^[IRFunction], leaves: [Int], bodies: Int, word_row: Int) {
     loop row in bodies..<bodies + IR_REDUCE_KINDS {
         ^kind: -1
         loop k in 0..<IR_REDUCE_KINDS {
@@ -356,7 +356,7 @@ ir_opt_reduce_add_leaves: fn(m: ^IRModule, functions: ^[IRFunction], leaves: [In
 // The Loops of `f` a leaf takes, in order, with a note in the report per
 // Loop it counts (ir_opt_reduce_module); `f` comes out compacted when it
 // has a Loop.
-ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [IRReduceLoop] Never! {
+ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [IRReduceLoop] {
     ^taken: [IRReduceLoop]{}
     if f.asm != None { return taken }
     ^has_loop: false
@@ -413,7 +413,7 @@ ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [I
 // leaf before the fallback loop already handles the entire inline-Int fast path.
 // Drop the redundant fast copy (replacing it with Nops until rewrite compacts)
 // and keep only the fallback loop's single leaf.
-ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduceLoop]) Never! {
+ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduceLoop]) {
     if taken.len() < 2 {
         return
     }
@@ -507,7 +507,7 @@ ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduc
 
 // Puts the leaf call (`leaves`, by kind) in front of each Loop of `f` in
 // `taken`.
-ir_opt_reduce_rewrite: fn(f: ^IRFunction, taken: [IRReduceLoop], leaves: [Int], word_row: Int) Never! {
+ir_opt_reduce_rewrite: fn(f: ^IRFunction, taken: [IRReduceLoop], leaves: [Int], word_row: Int) {
     if taken.len() == 0 {
         return
     }
@@ -538,7 +538,7 @@ IRReduceFound: struct {
     reason: String,
 }
 
-ir_reduce_declined: fn(kind: Int, reason: String) -> IRReduceFound Never! {
+ir_reduce_declined: fn(kind: Int, reason: String) -> IRReduceFound {
     IRReduceFound{plan: IRReduceLoop{at: -1, kind: kind, total: -1, index: -1, bound: -1, base: -1, value: -1, limit: -1, narrow: -1}, reason: reason}
 }
 
@@ -567,12 +567,12 @@ IRReduceUpdate: struct {
     reason: String,
 }
 
-ir_reduce_no_update: fn(kind: Int, reason: String) -> IRReduceUpdate Never! {
+ir_reduce_no_update: fn(kind: Int, reason: String) -> IRReduceUpdate {
     IRReduceUpdate{kind: kind, add: -1, total: -1, element: -1, carry: -1, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: reason}
 }
 
 // The Loop at `at`, against the shape the header comment gives.
-ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [Int]) -> IRReduceFound Never! {
+ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [Int]) -> IRReduceFound {
     end: f.a[at]
     if f.op[end - 1] != .Br || f.a[end - 1] != 0 { return ir_reduce_declined(IR_REDUCE_SUM, "-") }
     // The Loop's own instructions, without the bodies of its fault tests
@@ -779,7 +779,7 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
 // A sum's update: an Int Add `t <- t + e` (either order) with `e` loaded
 // in the Loop, or `s <- t + e` carried back by `move t <- s` (`carry`; an
 // owned total, which the Loop may drop in between).
-ir_reduce_sum_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int]) -> IRReduceUpdate Never! {
+ir_reduce_sum_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int]) -> IRReduceUpdate {
     ^found: ir_reduce_no_update(IR_REDUCE_SUM, "-")
     ^adds: 0
     loop k in body {
@@ -799,7 +799,7 @@ ir_reduce_sum_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [I
 // The total the Int Add at `k` adds into: its own operand and result
 // (`t <- t + x`), or the operand a `move t <- s` (s its result) carries
 // back; -1 for none.
-ir_reduce_total: fn(f: IRFunction, body: [Int], k: Int) -> Int Never! {
+ir_reduce_total: fn(f: IRFunction, body: [Int], k: Int) -> Int {
     sum: f.dst[k]
     if f.a[k] == sum || f.b[k] == sum { return sum }
     if ir_reduce_carry(f, body, k, f.a[k]) >= 0 { return f.a[k] }
@@ -813,7 +813,7 @@ ir_reduce_total: fn(f: IRFunction, body: [Int], k: Int) -> Int Never! {
 // carry), on `t <- e == v` (either order) with `e` loaded in the Loop, or
 // an Int an unsigned byte loaded in the Loop is widened to, and `v` of e's
 // type, unchanged by the Loop. The element's type picks the leaf.
-ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int], faults: [Int], guards: [Int]) -> IRReduceUpdate Never! {
+ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int], faults: [Int], guards: [Int]) -> IRReduceUpdate {
     ^found: ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "-")
     ^counts: 0
     loop k in body {
@@ -897,7 +897,7 @@ ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: 
 // changes is not a fill. A Bool, Char or word of no drop picks the fill of
 // its stored width (X64Select.jet ir_x64_value_width), an Int the fill of
 // Ints.
-ir_reduce_fill_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int]) -> IRReduceUpdate Never! {
+ir_reduce_fill_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int]) -> IRReduceUpdate {
     ^store: -1
     loop k in body {
         if f.op[k] != .Store { skip }
@@ -954,7 +954,7 @@ ir_reduce_fill_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [
 // when the Loop loads it, or the unsigned byte the Loop loads and Copies
 // or Moves into the Int `slot` (`Int{b}`: an Int in 0..=255);
 // -1 for neither.
-ir_reduce_element: fn(m: IRModule, f: IRFunction, at: Int, end: Int, slot: Int) -> Int Never! {
+ir_reduce_element: fn(m: IRModule, f: IRFunction, at: Int, end: Int, slot: Int) -> Int {
     def: ir_reduce_def(f, at, end, slot)
     if def < 0 { return -1 }
     if f.op[def] == .Load { return slot }
@@ -972,7 +972,7 @@ ir_reduce_element: fn(m: IRModule, f: IRFunction, at: Int, end: Int, slot: Int) 
 
 // The one `move total <- s` after the Add at `k` (whose result is `s`) at
 // the Loop's top level, or -1.
-ir_reduce_carry: fn(f: IRFunction, body: [Int], k: Int, total: Int) -> Int Never! {
+ir_reduce_carry: fn(f: IRFunction, body: [Int], k: Int, total: Int) -> Int {
     if total < 0 || total == f.dst[k] { return -1 }
     ^found: -1
     loop j in body {
@@ -985,7 +985,7 @@ ir_reduce_carry: fn(f: IRFunction, body: [Int], k: Int, total: Int) -> Int Never
 
 // Whether the body of the If at `k` (a pass's top level) only moves slots
 // and then leaves the Loop: a `br` past the If and the Loop.
-ir_reduce_leaves: fn(f: IRFunction, k: Int) -> Bool Never! {
+ir_reduce_leaves: fn(f: IRFunction, k: Int) -> Bool {
     last: f.c[k] - 1
     if last <= k || f.op[last] != .Br || f.a[last] < 2 { return false }
     loop j in (k + 1)..<last {
@@ -996,7 +996,7 @@ ir_reduce_leaves: fn(f: IRFunction, k: Int) -> Bool Never! {
 
 // The one write of `slot` inside the Loop at..end, or -1 (none, or more
 // than one).
-ir_reduce_def: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int Never! {
+ir_reduce_def: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int {
     if slot < 0 { return -1 }
     ^def: -1
     loop k in (at + 1)..<end {
@@ -1010,7 +1010,7 @@ ir_reduce_def: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int Never! {
 // Whether `slot` holds `value` in the Loop: the Loop writes it once with
 // that Const, or never writes it and its one write anywhere is that Const,
 // before the Loop.
-ir_reduce_is_const: fn(f: IRFunction, at: Int, end: Int, slot: Int, value: Int) -> Bool Never! {
+ir_reduce_is_const: fn(f: IRFunction, at: Int, end: Int, slot: Int, value: Int) -> Bool {
     if slot < f.param_count { return false }
     ^def: ir_reduce_def(f, at, end, slot)
     if def < 0 {
@@ -1022,14 +1022,14 @@ ir_reduce_is_const: fn(f: IRFunction, at: Int, end: Int, slot: Int, value: Int) 
 }
 
 // The instructions a Loop the leaf takes may hold.
-ir_reduce_allowed: fn(op: IROp) -> Bool Never! {
+ir_reduce_allowed: fn(op: IROp) -> Bool {
     if op == {
         .Nop | .Const | .DataAddress | .Move | .Copy | .Add | .Sub | .Mul | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .IntBig | .Load | .BrIf -> true
         .ConstText | .ConstBigInt | .Drop | .Close | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .Return | .Unreachable | .Sqrt | .StreamStore -> false
     }
 }
 
-ir_reduce_writes: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int Never! {
+ir_reduce_writes: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int {
     ^count: 0
     loop k in (at + 1)..<end {
         if ir_x64_write(f, k) == slot { count += 1 }
@@ -1042,7 +1042,7 @@ ir_reduce_writes: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int Never! 
 // Loop stores nothing, or only a fill's run, which no such load reads:
 // ir_reduce_loop), or a Move of one (a Copy, but not of an Int, which
 // may copy a big Int).
-ir_reduce_invariant: fn(m: IRModule, f: IRFunction, at: Int, end: Int, slot: Int, depth: Int) -> Bool Never! {
+ir_reduce_invariant: fn(m: IRModule, f: IRFunction, at: Int, end: Int, slot: Int, depth: Int) -> Bool {
     if slot < 0 || depth > 3 { return false }
     if ir_reduce_writes(f, at, end, slot) == 0 { return true }
     def: ir_reduce_def(f, at, end, slot)
@@ -1054,7 +1054,7 @@ ir_reduce_invariant: fn(m: IRModule, f: IRFunction, at: Int, end: Int, slot: Int
 
 // An index or bound the leaf reads as a raw word: an Int, or an 8-byte
 // word.
-ir_reduce_counter: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool Never! {
+ir_reduce_counter: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool {
     ty_row: f.slot_type[slot]
     kind: m.types[ty_row].kind
     kind == .Int || (kind == .Word && m.types[ty_row].size == 8)
@@ -1063,7 +1063,7 @@ ir_reduce_counter: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool Never! {
 // Whether `slot` holds the index's value of the current pass: it is the
 // index, or the Loop writes it once, before the step, with a Move or Copy
 // of such a slot.
-ir_reduce_from_index: fn(f: IRFunction, at: Int, end: Int, slot: Int, index: Int, step: Int, depth: Int) -> Bool Never! {
+ir_reduce_from_index: fn(f: IRFunction, at: Int, end: Int, slot: Int, index: Int, step: Int, depth: Int) -> Bool {
     if slot == index { return true }
     if depth > 3 { return false }
     def: ir_reduce_def(f, at, end, slot)
@@ -1075,7 +1075,7 @@ ir_reduce_from_index: fn(f: IRFunction, at: Int, end: Int, slot: Int, index: Int
 // slot, or each loaded once in the Loop, with the same width, from the
 // same offset of such slots (the Loop stores nothing). An Int and a word
 // load of one field read the same bits.
-ir_reduce_same: fn(m: IRModule, f: IRFunction, at: Int, end: Int, left: Int, right: Int, depth: Int) -> Bool Never! {
+ir_reduce_same: fn(m: IRModule, f: IRFunction, at: Int, end: Int, left: Int, right: Int, depth: Int) -> Bool {
     if left == right { return left >= 0 }
     if depth > 3 { return false }
     l: ir_reduce_def(f, at, end, left)
@@ -1088,7 +1088,7 @@ ir_reduce_same: fn(m: IRModule, f: IRFunction, at: Int, end: Int, left: Int, rig
 
 // The bound `test` (the Bool a BrIf leaves on) compares `index` with: `i >=
 // n`, `n <= i`, `i == n`, or `!(i < n)`; -1 for any other test.
-ir_reduce_bound: fn(f: IRFunction, at: Int, end: Int, test: Int, index: Int) -> Int Never! {
+ir_reduce_bound: fn(f: IRFunction, at: Int, end: Int, test: Int, index: Int) -> Int {
     op: f.op[test]
     if (op == .Ge || op == .Eq) && f.a[test] == index { return f.b[test] }
     if op == .Le && f.b[test] == index { return f.a[test] }
@@ -1099,13 +1099,13 @@ ir_reduce_bound: fn(f: IRFunction, at: Int, end: Int, test: Int, index: Int) -> 
 }
 
 // Whether instruction `k` is part of the index test (a compare of `index`).
-ir_reduce_is_test: fn(f: IRFunction, k: Int, index: Int) -> Bool Never! {
+ir_reduce_is_test: fn(f: IRFunction, k: Int, index: Int) -> Bool {
     op: f.op[k]
     (op == .Ge || op == .Eq || op == .Lt || op == .Le) && (f.a[k] == index || f.b[k] == index)
 }
 
 // The leaf call in front of the Loop `plan.at`, as the header comment shows.
-ir_reduce_call: fn(f: ^IRFunction, code: ^IROptCode, plan: IRReduceLoop, leaf: Int, word_row: Int) Never! {
+ir_reduce_call: fn(f: ^IRFunction, code: ^IROptCode, plan: IRReduceLoop, leaf: Int, word_row: Int) {
     line: f.code_line[plan.at]
     end: f.a[plan.at]
     data_value: ir_reduce_value(^f, ^code, plan.at, end, plan.base, line)
@@ -1169,7 +1169,7 @@ ir_reduce_call: fn(f: ^IRFunction, code: ^IROptCode, plan: IRReduceLoop, leaf: I
 // The Ifs that the inline Int word `value` lies inside jet_int_checked_fixed's
 // `kind` (0..3 the signed 8..64-bit integers, 4..7 the unsigned ones:
 // Int.jet), opened in turn; returns how many.
-ir_reduce_narrow_tests: fn(f: ^IRFunction, code: ^IROptCode, value: Int, kind: Int, bool_row: Int, word_row: Int, line: Int) -> Int Never! {
+ir_reduce_narrow_tests: fn(f: ^IRFunction, code: ^IROptCode, value: Int, kind: Int, bool_row: Int, word_row: Int, line: Int) -> Int {
     bits: 8 << (kind %% 4)
     signed: kind < 4
     ^opened: 0
@@ -1185,7 +1185,7 @@ ir_reduce_narrow_tests: fn(f: ^IRFunction, code: ^IROptCode, value: Int, kind: I
 }
 
 // `if value <op> constant`, opened.
-ir_reduce_test_const: fn(f: ^IRFunction, code: ^IROptCode, op: IROp, value: Int, constant: Int, bool_row: Int, word_row: Int, line: Int) Never! {
+ir_reduce_test_const: fn(f: ^IRFunction, code: ^IROptCode, op: IROp, value: Int, constant: Int, bool_row: Int, word_row: Int, line: Int) {
     bound: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
     ir_opt_code_put(^code, .Const, bound, constant, -1, -1, line)
     holds: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
@@ -1195,7 +1195,7 @@ ir_reduce_test_const: fn(f: ^IRFunction, code: ^IROptCode, op: IROp, value: Int,
 
 // `slot`'s value before the Loop: the slot itself when the Loop never
 // writes it, else its Const, load or Move again into a fresh slot.
-ir_reduce_value: fn(f: ^IRFunction, code: ^IROptCode, at: Int, end: Int, slot: Int, line: Int) -> Int Never! {
+ir_reduce_value: fn(f: ^IRFunction, code: ^IROptCode, at: Int, end: Int, slot: Int, line: Int) -> Int {
     def: ir_reduce_def(f, at, end, slot)
     if def < 0 { return slot }
     fresh: ir_slot(^f, f.slot_type[slot], IRSlotKind.Temp, -1, line)
@@ -1211,7 +1211,7 @@ ir_reduce_value: fn(f: ^IRFunction, code: ^IROptCode, at: Int, end: Int, slot: I
 }
 
 // `slot` as a word of `word_row`: itself, or moved into a fresh one.
-ir_reduce_word: fn(f: ^IRFunction, code: ^IROptCode, slot: Int, word_row: Int, line: Int) -> Int Never! {
+ir_reduce_word: fn(f: ^IRFunction, code: ^IROptCode, slot: Int, word_row: Int, line: Int) -> Int {
     if f.slot_type[slot] == word_row { return slot }
     fresh: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
     ir_opt_code_put(^code, .Move, fresh, slot, -1, -1, line)

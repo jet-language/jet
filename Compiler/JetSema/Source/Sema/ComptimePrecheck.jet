@@ -27,7 +27,7 @@ use jet_foundation.[
 
 // A staged value's slot: its module in the high half, its constant's symbol
 // in the low.
-sema_comptime_value_slot: fn(module_identity: ModuleID, symbol: SymbolID) -> Int Never! {
+sema_comptime_value_slot: fn(module_identity: ModuleID, symbol: SymbolID) -> Int {
     (Int{module_identity.id} << 32) | Int{symbol.id}
 }
 
@@ -35,7 +35,7 @@ sema_comptime_value_slot: fn(module_identity: ModuleID, symbol: SymbolID) -> Int
 // built once per projection or reference walk rather than scanning every value
 // for each symbol, constant and binding. A value whose key names no symbol of
 // `symbols` has no row to type.
-sema_comptime_constant_values: fn(values: [SemaComptimeItemValue], symbols: SymbolTable) -> [Int:SemaComptimeItemValue] Never! {
+sema_comptime_constant_values: fn(values: [SemaComptimeItemValue], symbols: SymbolTable) -> [Int:SemaComptimeItemValue] {
     ^constants: [Int:SemaComptimeItemValue]{}
     loop value in values {
         if value.kind != SemaComptimeItemKind.Constant { skip }
@@ -50,7 +50,7 @@ sema_comptime_value_for_symbol: fn(constants: [Int:SemaComptimeItemValue], modul
     constants.get(sema_comptime_value_slot(module_identity, symbol))
 }
 
-sema_comptime_symbol_apply_values: fn(symbol: ^Symbol, module_identity: ModuleID, constants: [Int:SemaComptimeItemValue]) Never! {
+sema_comptime_symbol_apply_values: fn(symbol: ^Symbol, module_identity: ModuleID, constants: [Int:SemaComptimeItemValue]) {
     if sema_comptime_symbol_waits(symbol) {
         value: sema_comptime_value_for_symbol(constants, module_identity, symbol.id) ?? return
         symbol.ty = Val(value.ty)
@@ -59,7 +59,7 @@ sema_comptime_symbol_apply_values: fn(symbol: ^Symbol, module_identity: ModuleID
 
 // A constant still waiting for its known-time type: the only symbol a staged
 // value changes (first value wins, so a typed constant never changes again).
-sema_comptime_symbol_waits: fn(symbol: Symbol) -> Bool Never! {
+sema_comptime_symbol_waits: fn(symbol: Symbol) -> Bool {
     symbol.kind == SymbolKind.Constant && symbol.ty == None
 }
 
@@ -67,7 +67,7 @@ sema_comptime_symbol_waits: fn(symbol: Symbol) -> Bool Never! {
 // module is read in place and rewritten only when one of its rows takes a
 // value. (The old row-by-row copy cloned the whole module list for every
 // symbol it visited.)
-sema_comptime_graph_with_values: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue]) -> SemaRegistrationGraph Never! {
+sema_comptime_graph_with_values: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue]) -> SemaRegistrationGraph {
     ^resolved: graph.move()
     ^trail: sema_graph_trail_init()
     sema_comptime_graph_apply_values(^resolved, values, ^trail)
@@ -118,7 +118,7 @@ SemaGraphUndo: enum {
 // A generated codec body a codec wave filled (sema_codec_fill_demanded);
 // undo returns the impl to its header.
 
-sema_graph_trail_init: fn() -> SemaGraphTrail Never! {
+sema_graph_trail_init: fn() -> SemaGraphTrail {
     SemaGraphTrail{entries: [SemaGraphUndo]{}, nominal_indexes_saved: false}
 }
 
@@ -136,7 +136,7 @@ SemaGraphModuleMark: struct {
     exports: Int,
 }
 
-sema_graph_module_mark: fn(module_row: SemaRegistrationModule) -> SemaGraphModuleMark Never! {
+sema_graph_module_mark: fn(module_row: SemaRegistrationModule) -> SemaGraphModuleMark {
     SemaGraphModuleMark{
         symbols: module_row.symbols.len(),
         declarations: module_row.declarations.len(),
@@ -153,7 +153,7 @@ sema_graph_module_mark: fn(module_row: SemaRegistrationModule) -> SemaGraphModul
 // Drops every row appended to `module_row` since `mark` and, when a symbol
 // was appended, the position entries of its `name`, giving back the module
 // as it was at the mark.
-sema_graph_module_rollback: fn(module_row: ^SemaRegistrationModule, mark: SemaGraphModuleMark, name: String) Never! {
+sema_graph_module_rollback: fn(module_row: ^SemaRegistrationModule, mark: SemaGraphModuleMark, name: String) {
     appended: module_row.symbols.len() > mark.symbols
     loop module_row.symbols.len() > mark.symbols { ^_: module_row.symbols.pop() }
     loop module_row.symbol_nominal_rows.len() > mark.symbols {
@@ -175,13 +175,13 @@ sema_graph_module_rollback: fn(module_row: ^SemaRegistrationModule, mark: SemaGr
 
 // Undoes every edit `trail` recorded on `graph`, newest first, leaving the
 // trail empty.
-sema_graph_trail_undo: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTrail) Never! {
+sema_graph_trail_undo: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTrail) {
     sema_graph_trail_undo_to(^graph, ^trail, 0)
 }
 
 // Undoes the edits `trail` recorded on `graph` after its first `kept`
 // entries, newest first, leaving those entries.
-sema_graph_trail_undo_to: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTrail, kept: Int) Never! {
+sema_graph_trail_undo_to: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTrail, kept: Int) {
     loop trail.entries.len() > kept {
         entry: trail.entries.pop() ?? break
         if entry == {
@@ -256,7 +256,7 @@ sema_graph_trail_undo_to: fn(graph: ^SemaRegistrationGraph, trail: ^SemaGraphTra
 // earlier value keeps it (first value wins), so a staging loop applies only
 // the values that landed since its last call instead of rebuilding the graph
 // for every item. Every row typed is recorded on `trail`.
-sema_comptime_graph_apply_values: fn(graph: ^SemaRegistrationGraph, values: [SemaComptimeItemValue], trail: ^SemaGraphTrail) Never! {
+sema_comptime_graph_apply_values: fn(graph: ^SemaRegistrationGraph, values: [SemaComptimeItemValue], trail: ^SemaGraphTrail) {
     if values.len() == 0 {
         return
     }
@@ -302,13 +302,13 @@ SemaComptimeValueSite: enum {
     GraphImport(import_index: Int, binding: Int),
 }
 
-sema_comptime_value_site_add: fn(sites: ^[Int:[SemaComptimeValueSite]], slot: Int, site: SemaComptimeValueSite) Never! {
+sema_comptime_value_site_add: fn(sites: ^[Int:[SemaComptimeValueSite]], slot: Int, site: SemaComptimeValueSite) {
     ^rows: sites.get(slot) ?? [SemaComptimeValueSite]{}
     rows.push(site.copy())
     sites[slot] = rows
 }
 
-sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValueSites Never! {
+sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValueSites {
     ^sites: [Int:[SemaComptimeValueSite]]{}
     loop module_index_value in 0..<graph.modules.len() {
         module_identity: graph.modules[module_index_value].module_identity
@@ -351,14 +351,14 @@ sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValue
 
 // No value sites: the placeholder a comptime run's staging holds until the
 // run's program tables exist (sema_comptime_value_sites).
-sema_comptime_value_sites_empty: fn() -> SemaComptimeValueSites Never! {
+sema_comptime_value_sites_empty: fn() -> SemaComptimeValueSites {
     SemaComptimeValueSites{sites: [Int:[SemaComptimeValueSite]]{}}
 }
 
 // sema_comptime_graph_apply_values on a graph whose sites are `sites`: each
 // site of a value takes it under the same test that rewrite applies, so the
 // graph ends exactly as there. Every row typed is recorded on `trail`.
-sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaComptimeValueSites, values: [SemaComptimeItemValue], trail: ^SemaGraphTrail) Never! {
+sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaComptimeValueSites, values: [SemaComptimeItemValue], trail: ^SemaGraphTrail) {
     if values.len() == 0 {
         return
     }
@@ -405,7 +405,7 @@ sema_comptime_graph_apply_sites: fn(graph: ^SemaRegistrationGraph, sites: SemaCo
 
 // Types the untyped parts of constant row `position` of `module_row` (graph
 // module `module_index`) with `value`, recording each on `trail`.
-sema_comptime_constant_apply_value: fn(module_row: ^SemaRegistrationModule, module_index_value: Int, position: Int, value: SemaComptimeItemValue, trail: ^SemaGraphTrail) Never! {
+sema_comptime_constant_apply_value: fn(module_row: ^SemaRegistrationModule, module_index_value: Int, position: Int, value: SemaComptimeItemValue, trail: ^SemaGraphTrail) {
     if module_row.constants[position].ty == None {
         module_row.constants[position].ty = Val(value.ty)
         trail.entries.push(SemaGraphUndo.ConstantType{module_index: module_index_value, position: position})
@@ -420,11 +420,11 @@ sema_comptime_constant_apply_value: fn(module_row: ^SemaRegistrationModule, modu
     }
 }
 
-sema_comptime_symbol_takes_value: fn(symbol: Symbol, module_identity: ModuleID, constants: [Int:SemaComptimeItemValue]) -> Bool Never! {
+sema_comptime_symbol_takes_value: fn(symbol: Symbol, module_identity: ModuleID, constants: [Int:SemaComptimeItemValue]) -> Bool {
     sema_comptime_symbol_waits(symbol) && sema_comptime_value_for_symbol(constants, module_identity, symbol.id) != None
 }
 
-sema_comptime_binding_takes_value: fn(binding: SemaRegistrationImportBinding, constants: [Int:SemaComptimeItemValue]) -> Bool Never! {
+sema_comptime_binding_takes_value: fn(binding: SemaRegistrationImportBinding, constants: [Int:SemaComptimeItemValue]) -> Bool {
     sema_comptime_symbol_takes_value(binding.symbol, binding.target_module_identity, constants)
 }
 
@@ -439,7 +439,7 @@ sema_comptime_constant_item_symbol: fn(module_name: String, item: Item, symbols:
     None
 }
 
-sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable) -> Bool Never! {
+sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable) -> Bool {
     module_identity: module_row.module_identity
     loop symbol in module_row.symbols {
         if sema_comptime_symbol_takes_value(symbol, module_identity, constants) { return true }
@@ -469,7 +469,7 @@ sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module
 // rewritten, and no row's rewrite changes another row's test. `module_row`
 // is graph module `module_index`, named `module_name`; every row typed is
 // recorded on `trail`.
-sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, module_index_value: Int, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable, trail: ^SemaGraphTrail) Never! {
+sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, module_index_value: Int, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable, trail: ^SemaGraphTrail) {
     module_identity: module_row.module_identity
     loop symbol_index in 0..<module_row.symbols.len() {
         if !sema_comptime_symbol_takes_value(module_row.symbols[symbol_index], module_identity, constants) {
@@ -514,7 +514,7 @@ sema_comptime_module_apply_values: fn(module_row: ^SemaRegistrationModule, modul
     }
 }
 
-sema_comptime_constant_has_ast_value: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, key: String) -> Bool Never! {
+sema_comptime_constant_has_ast_value: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, key: String) -> Bool {
     module_index_value: sema_registration_module_index(graph, module_identity) ?? return false
     loop constant_index in 0..<graph.modules[module_index_value].constants.len() {
         if symbol_table_key(graph.symbols, graph.modules[module_index_value].constants[constant_index].symbol.id) == key {
@@ -526,11 +526,11 @@ sema_comptime_constant_has_ast_value: fn(graph: SemaRegistrationGraph, module_id
 
 // Empty module scopes: the first sema_comptime_scopes_prepare builds one. The
 // caller that runs a series of checks owns them and lends them to each.
-sema_comptime_scopes_init: fn(host_hooks: SemaHostHookAccess?) -> SemaComptimeScopes Never! {
+sema_comptime_scopes_init: fn(host_hooks: SemaHostHookAccess?) -> SemaComptimeScopes {
     SemaComptimeScopes{slots: [SemaComptimeModuleScope]{sema_comptime_scope_unapplied(module_none())}, host_hooks: host_hooks}
 }
 
-sema_comptime_scope_unapplied: fn(module_identity: ModuleID) -> SemaComptimeModuleScope Never! {
+sema_comptime_scope_unapplied: fn(module_identity: ModuleID) -> SemaComptimeModuleScope {
     SemaComptimeModuleScope{module_identity: module_identity, table: sema_scope_init(module_identity), applied: false, diagnostics: [Diagnostic]{}, constants: [SemaComptimeWaitingConstant]{}, version: -1}
 }
 
@@ -607,7 +607,7 @@ sema_comptime_scopes_prepare: fn(comptime_scopes: ^SemaComptimeScopes, environme
 // Copies each waiting constant that a staged value has typed since the last
 // check from its graph row into its binding: exactly the rows a rebuilt table
 // would differ in. Typed constants never change again, so they leave the list.
-sema_comptime_scope_refresh: fn(slot: ^SemaComptimeModuleScope, graph: SemaRegistrationGraph, module_index_value: Int) Never! {
+sema_comptime_scope_refresh: fn(slot: ^SemaComptimeModuleScope, graph: SemaRegistrationGraph, module_index_value: Int) {
     if slot.constants.len() == 0 {
         return
     }
@@ -1141,7 +1141,7 @@ sema_comptime_precheck_claimed: fn(shared_state: Shared<SemaPrecheckShared>, pla
 // the driver's turn takes a generated table's value instead of folding it on
 // the main thread. No constant has landed for it: a request that reads one
 // does not fold here and folds at its turn.
-sema_comptime_precheck_fold: fn(program: SemaProgramTables, check: SemaComptimeItemCheck, source: SemaComptimeItemSource) -> TComptimeValue? Never! {
+sema_comptime_precheck_fold: fn(program: SemaProgramTables, check: SemaComptimeItemCheck, source: SemaComptimeItemSource) -> TComptimeValue? {
     if !check.complete || check.waiting_dependencies.len() > 0 || source.kind == SemaComptimeItemKind.DSL {
         return None
     }

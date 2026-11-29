@@ -545,7 +545,7 @@ sema_call_try_compute_transform: fn(module_name: String, member: String, alias: 
 // parameter after the primals and returns `(value:, tangent:)` from the
 // tangent helper. `vjp` returns a `VJPRun` whose `pull` replays `f` on its
 // own tape over copies of the primals, since the run outlives this one.
-sema_call_compute_tape: fn(member: String, alias: String, helpers: SemaComputeTape, function: Expr, params: [Type], names: [String], selected: [Int], output_fields: [String], gradient_type: Type, fallible: Bool, values: [CallArg], span: Span) -> Expr Never! {
+sema_call_compute_tape: fn(member: String, alias: String, helpers: SemaComputeTape, function: Expr, params: [Type], names: [String], selected: [Int], output_fields: [String], gradient_type: Type, fallible: Bool, values: [CallArg], span: Span) -> Expr {
     ^body: sema_call_compute_tape_forward(member, alias, helpers, function, params.len(), selected, "__ad_", "__ad_p", fallible, span)
     out: sema_call_compute_tape_ident("__ad_out", span)
     ^gradients: [TupleField]{}
@@ -606,7 +606,7 @@ sema_call_compute_tape: fn(member: String, alias: String, helpers: SemaComputeTa
 
 // The tape's forward half: enter it, make each selected input `{source}<i>`
 // a leaf `{prefix}l<i>`, and bind `f` of them as `{prefix}out`.
-sema_call_compute_tape_forward: fn(member: String, alias: String, helpers: SemaComputeTape, function: Expr, count: Int, selected: [Int], prefix: String, source: String, fallible: Bool, span: Span) -> [Stmt] Never! {
+sema_call_compute_tape_forward: fn(member: String, alias: String, helpers: SemaComputeTape, function: Expr, count: Int, selected: [Int], prefix: String, source: String, fallible: Bool, span: Span) -> [Stmt] {
     ^body: [Stmt]{Stmt.Expr{expr: sema_call_compute_tape_member(alias, helpers.enter, [Expr]{}, span)}}
     loop index in selected {
         leaf: sema_call_compute_tape_member(alias, helpers.leaf, [Expr]{sema_call_compute_tape_ident("{source}{index}", span)}, span)
@@ -636,7 +636,7 @@ sema_call_compute_tape_forward: fn(member: String, alias: String, helpers: SemaC
 //         alias.<exit>()
 //         (p0: __ad_pull_g0, ...)
 //     }
-sema_call_compute_tape_pull: fn(alias: String, helpers: SemaComputeTape, function: Expr, count: Int, names: [String], fallible: Bool, span: Span) -> Expr Never! {
+sema_call_compute_tape_pull: fn(alias: String, helpers: SemaComputeTape, function: Expr, count: Int, names: [String], fallible: Bool, span: Span) -> Expr {
     every: ([loop index in 0..<count { index }])
     ^body: sema_call_compute_tape_forward("vjp", alias, helpers, function, count, every, "__ad_pull_", "__ad_k", fallible, span)
     gradients: [loop index in every {
@@ -652,13 +652,13 @@ sema_call_compute_tape_pull: fn(alias: String, helpers: SemaComputeTape, functio
 }
 
 // `name.copy()`.
-sema_call_compute_tape_copy: fn(name: String, span: Span) -> Expr Never! {
+sema_call_compute_tape_copy: fn(name: String, span: Span) -> Expr {
     Expr.MethodCall{receiver: sema_call_compute_tape_ident(name, span), method: "copy", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
 }
 
 // The gradient of `__ad_out` (each field of it under a tuple output) with
 // respect to leaf `leaf`.
-sema_call_compute_tape_gradient: fn(alias: String, helpers: SemaComputeTape, leaf: String, output_fields: [String], span: Span) -> Expr Never! {
+sema_call_compute_tape_gradient: fn(alias: String, helpers: SemaComputeTape, leaf: String, output_fields: [String], span: Span) -> Expr {
     if output_fields.len() == 0 {
         return sema_call_compute_tape_member(alias, helpers.gradient, [Expr]{sema_call_compute_tape_ident("__ad_out", span), sema_call_compute_tape_ident(leaf, span)}, span)
     }
@@ -671,7 +671,7 @@ sema_call_compute_tape_gradient: fn(alias: String, helpers: SemaComputeTape, lea
 
 // `function(inputs)`: a named function or local by name, any other function
 // value through a value call.
-sema_call_compute_tape_call: fn(function: Expr, inputs: [CallArg], span: Span) -> Expr Never! {
+sema_call_compute_tape_call: fn(function: Expr, inputs: [CallArg], span: Span) -> Expr {
     if function == {
         .Paren(inner, _, _) -> return sema_call_compute_tape_call(inner, inputs, span)
         .Ident(name, name_span, _) -> return Expr.Call{call: Call{name: name, name_span: name_span, type_args: [Type]{}, args: inputs}, id: AST_NODE_GENERATED}
@@ -680,22 +680,22 @@ sema_call_compute_tape_call: fn(function: Expr, inputs: [CallArg], span: Span) -
     Expr.CallValue{callee: function, args: inputs, span: span, id: AST_NODE_GENERATED}
 }
 
-sema_call_compute_tape_member: fn(alias: String, member: String, args: [Expr], span: Span) -> Expr Never! {
+sema_call_compute_tape_member: fn(alias: String, member: String, args: [Expr], span: Span) -> Expr {
     call_args: [loop argument in args { sema_call_compute_tape_arg(argument, span) }]
     Expr.MethodCall{receiver: sema_call_compute_tape_ident(alias, span), method: member, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: call_args, id: AST_NODE_GENERATED}
 }
 
-sema_call_compute_tape_ident: fn(name: String, span: Span) -> Expr Never! {
+sema_call_compute_tape_ident: fn(name: String, span: Span) -> Expr {
     Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
 }
 
-sema_call_compute_tape_arg: fn(value: Expr, span: Span) -> CallArg Never! {
+sema_call_compute_tape_arg: fn(value: Expr, span: Span) -> CallArg {
     CallArg{convention: AccessConvention.Read, expr: value, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
 }
 
 // An effect row other than the transforms' own `GPU`: autodiff records only
 // pure Tensor operations.
-sema_call_compute_effectful: fn(effects: [EffectRowEntry]) -> Bool Never! {
+sema_call_compute_effectful: fn(effects: [EffectRowEntry]) -> Bool {
     loop entry in effects {
         if entry.name != "GPU" { return true }
     }

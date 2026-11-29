@@ -26,7 +26,7 @@ PascalScalar: enum {
     Pointer,
     Void,
 
-    parse: fn(value: String) -> PascalScalar? Never! {
+    parse: fn(value: String) -> PascalScalar? {
         if pkg_ascii_lower(value.trim()) == {
             "int64" -> Val(PascalScalar.Int)
             "double" -> Val(PascalScalar.Float)
@@ -35,7 +35,7 @@ PascalScalar: enum {
         }
     }
 
-    jet: fn(self) -> String Never! {
+    jet: fn(self) -> String {
         if self == {
             .Int | .Pointer -> "Int"
             .Float -> "Float"
@@ -43,7 +43,7 @@ PascalScalar: enum {
         }
     }
 
-    c: fn(self) -> String Never! {
+    c: fn(self) -> String {
         if self == {
             .Int -> "int64_t"
             .Float -> "double"
@@ -52,7 +52,7 @@ PascalScalar: enum {
         }
     }
 
-    is_value: fn(self) -> Bool Never! {
+    is_value: fn(self) -> Bool {
         if self == {
             .Int | .Float -> true
             .Pointer | .Void -> false
@@ -132,7 +132,7 @@ pkg_pascal_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBind
     return Err(ForeignBindError.ToolFailed{tool: tool, action: PKG_PASCAL_TOOL_ACTION, detail: pkg_pascal_launder(detail)})
 }
 
-pkg_pascal_launder: fn(bytes: [U8]) -> String Never! {
+pkg_pascal_launder: fn(bytes: [U8]) -> String {
     lines: pkg_binder_lines(String.from_bytes_lossy(bytes))
     loop line in lines {
         if line.contains("Fatal:") { return "compilation failed" }
@@ -340,7 +340,7 @@ pkg_pascal_parse_routine: fn(header: String, is_procedure: Bool) -> PascalRoutin
 }
 
 // Remove `{ }`, `(* *)`, and `//` comments; a line comment keeps its newline.
-pkg_pascal_strip_comments: fn(source: String) -> String Never! {
+pkg_pascal_strip_comments: fn(source: String) -> String {
     raw: source.bytes()
     ^out: [U8]{}
     ^brace: false
@@ -392,7 +392,7 @@ pkg_pascal_strip_comments: fn(source: String) -> String Never! {
 }
 
 // The identifier before `= class`.
-pkg_pascal_class_name: fn(lower: String) -> String? Never! {
+pkg_pascal_class_name: fn(lower: String) -> String? {
     at: pkg_binder_find(lower, "= class", 0)
     if at < 0 { return None }
     words: pkg_binder_words(pkg_binder_slice(lower, 0, at))
@@ -403,7 +403,7 @@ pkg_pascal_class_name: fn(lower: String) -> String? Never! {
 }
 
 // The byte index of the `)` closing the `(` at `open`, or -1.
-pkg_pascal_matching_close: fn(text: String, open: Int) -> Int Never! {
+pkg_pascal_matching_close: fn(text: String, open: Int) -> Int {
     raw: text.bytes()
     ^depth: 0
     loop index in open..<raw.len() {
@@ -418,13 +418,13 @@ pkg_pascal_matching_close: fn(text: String, open: Int) -> Int Never! {
 }
 
 // `counter` -> `Counter`; an empty group names the type `Handle`.
-pkg_pascal_case: fn(value: String) -> String Never! {
+pkg_pascal_case: fn(value: String) -> String {
     raw: value.bytes()
     if raw.len() == 0 { return "Handle" }
     "{pkg_binder_ascii_upper(pkg_bytes_text(raw, 0, 1))}{pkg_bytes_text(raw, 1, raw.len())}"
 }
 
-pkg_pascal_params_jet: fn(params: [PascalParam], skip: Int) -> String Never! {
+pkg_pascal_params_jet: fn(params: [PascalParam], skip: Int) -> String {
     ^parts: [String]{}
     loop index in skip..<params.len() {
         parts.push("{params[index].name}: {params[index].kind.jet()}")
@@ -432,7 +432,7 @@ pkg_pascal_params_jet: fn(params: [PascalParam], skip: Int) -> String Never! {
     "({parts.join(", ")})"
 }
 
-pkg_pascal_call_args: fn(params: [PascalParam], skip: Int, first: String?, separator: String) -> String Never! {
+pkg_pascal_call_args: fn(params: [PascalParam], skip: Int, first: String?, separator: String) -> String {
     ^parts: [String]{}
     if first == {
         .Val(value) -> { parts.push(value.copy()) }
@@ -442,12 +442,12 @@ pkg_pascal_call_args: fn(params: [PascalParam], skip: Int, first: String?, separ
     "({parts.join(separator)})"
 }
 
-pkg_pascal_raw_jet: fn(abi: String, routine: PascalRoutine, name: String) -> String Never! {
+pkg_pascal_raw_jet: fn(abi: String, routine: PascalRoutine, name: String) -> String {
     result: if routine.result == PascalScalar.Void { "" } else { " {routine.result.jet()}" }
     "    {name}: fn{pkg_pascal_params_jet(routine.params, 0)}{result} = \"{abi}_{name}\"\n"
 }
 
-pkg_pascal_render_jet: fn(lib: String, surface: PascalSurface) -> String Never! {
+pkg_pascal_render_jet: fn(lib: String, surface: PascalSurface) -> String {
     abi: "jet_pascal_{lib}"
     handle: surface.handle
     ty: pkg_pascal_case(handle.group)
@@ -475,19 +475,19 @@ pkg_pascal_render_jet: fn(lib: String, surface: PascalSurface) -> String Never! 
 }
 
 // C parameters after `skip`; a list with none left is spelled `void`.
-pkg_pascal_c_params: fn(params: [PascalParam], skip: Int) -> String Never! {
+pkg_pascal_c_params: fn(params: [PascalParam], skip: Int) -> String {
     ^parts: [String]{}
     loop index in skip..<params.len() { parts.push("{params[index].kind.c()} {params[index].name}") }
     if params.len() == skip { return "void{parts.join(",")}" }
     parts.join(",")
 }
 
-pkg_pascal_raw_c_decl: fn(routine: PascalRoutine) -> String Never! {
+pkg_pascal_raw_c_decl: fn(routine: PascalRoutine) -> String {
     "extern {routine.result.c()} {routine.name}({pkg_pascal_c_params(routine.params, 0)});\n"
 }
 
 // A checked wrapper; a handle method borrows its object through `get`.
-pkg_pascal_wrapper_c: fn(abi: String, routine: PascalRoutine, handle: String?) -> String Never! {
+pkg_pascal_wrapper_c: fn(abi: String, routine: PascalRoutine, handle: String?) -> String {
     if handle == {
         .Val(value) -> {
             separator: if routine.params.len() > 1 { "," } else { "" }
@@ -497,7 +497,7 @@ pkg_pascal_wrapper_c: fn(abi: String, routine: PascalRoutine, handle: String?) -
     }
 }
 
-pkg_pascal_render_c: fn(lib: String, surface: PascalSurface) -> String Never! {
+pkg_pascal_render_c: fn(lib: String, surface: PascalSurface) -> String {
     abi: "jet_pascal_{lib}"
     handle: surface.handle
     ^decls: [String]{}

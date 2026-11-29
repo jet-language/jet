@@ -44,7 +44,7 @@ LSPInput: struct {
     ended: Bool,
 }
 
-lsp_input: fn() -> LSPInput Never! {
+lsp_input: fn() -> LSPInput {
     LSPInput{pending: [U8]{}, next: [LSPQueued]{}, arrived: [LSPQueued]{}, ended: false}
 }
 
@@ -78,13 +78,13 @@ LSPHeaderEnd: struct {
 }
 
 // A read that failed ends the session after the messages framed before it.
-lsp_read_failed: fn(input: ^LSPInput, failure: IOError) Never! {
+lsp_read_failed: fn(input: ^LSPInput, failure: IOError) {
     part: if lsp_header_end(input.pending, 0).offset < 0 { "header" } else { "body" }
     lsp_stop_input(^input, "could not read a message {part}: {failure}")
 }
 
 // An empty read is the end of input.
-lsp_take_in: fn(input: ^LSPInput, bytes: ^^[U8]) Never! {
+lsp_take_in: fn(input: ^LSPInput, bytes: ^^[U8]) {
     if {
         bytes.is_empty() -> input.ended = true
         else -> input.pending.extend(bytes)
@@ -92,7 +92,7 @@ lsp_take_in: fn(input: ^LSPInput, bytes: ^^[U8]) Never! {
     lsp_frame(^input)
 }
 
-lsp_stop_input: fn(input: ^LSPInput, problem: String) Never! {
+lsp_stop_input: fn(input: ^LSPInput, problem: String) {
     input.arrived.push(LSPQueued{message: None, stop: problem})
     input.pending = [U8]{}
     input.ended = true
@@ -101,7 +101,7 @@ lsp_stop_input: fn(input: ^LSPInput, problem: String) Never! {
 // Queues each complete message in `pending`. At the end of input, bytes left
 // without a header's blank line are read as a header whose body never came;
 // none left is a clean end.
-lsp_frame: fn(input: ^LSPInput) Never! {
+lsp_frame: fn(input: ^LSPInput) {
     ^at: 0
     size: input.pending.len()
     loop at < size {
@@ -122,7 +122,7 @@ lsp_frame: fn(input: ^LSPInput) Never! {
 
 // The offset and byte length of the first header's blank line (`\r\n\r\n` or
 // `\n\n`) at or after `from` in `bytes`; `offset: -1` when none has arrived.
-lsp_header_end: fn(bytes: [U8], from: Int) -> LSPHeaderEnd Never! {
+lsp_header_end: fn(bytes: [U8], from: Int) -> LSPHeaderEnd {
     ^at: from
     loop at + 2 <= bytes.len() {
         if at + 4 <= bytes.len() && bytes[at] == 13 && bytes[at + 1] == 10 && bytes[at + 2] == 13 && bytes[at + 3] == 10 {
@@ -155,7 +155,7 @@ lsp_content_length: fn(header: String) -> Int LSPRPCError! {
     Ok(length)
 }
 
-lsp_queued: fn(body: String) -> LSPQueued Never! {
+lsp_queued: fn(body: String) -> LSPQueued {
     if lsp_parse_rpc_message(body) == {
         .Ok(message) -> LSPQueued{message: Val(message)}
         .Err(problem) -> LSPQueued{message: None, refusal: lsp_error_response(lsp_refused_id(body), problem.code, problem.message)}
@@ -163,7 +163,7 @@ lsp_queued: fn(body: String) -> LSPQueued Never! {
 }
 
 // The oldest queued message; None when the queue is empty.
-lsp_next_queued: fn(input: ^LSPInput) -> LSPQueued? Never! {
+lsp_next_queued: fn(input: ^LSPInput) -> LSPQueued? {
     if input.next.is_empty() {
         loop !input.arrived.is_empty() { input.next.push(input.arrived.pop() ?? return None) }
     }
@@ -171,7 +171,7 @@ lsp_next_queued: fn(input: ^LSPInput) -> LSPQueued? Never! {
 }
 
 // Whether a `$/cancelRequest` naming the request `id` is queued.
-lsp_cancel_queued: fn(input: LSPInput, id: Dyn) -> Bool Never! {
+lsp_cancel_queued: fn(input: LSPInput, id: Dyn) -> Bool {
     named: lsp_serialize_id(id)
     if named == "null" { return false }
     loop queued in input.next {
@@ -183,14 +183,14 @@ lsp_cancel_queued: fn(input: LSPInput, id: Dyn) -> Bool Never! {
     false
 }
 
-lsp_queued_cancels: fn(queued: LSPQueued, named: String) -> Bool Never! {
+lsp_queued_cancels: fn(queued: LSPQueued, named: String) -> Bool {
     message: queued.message ?? return false
     if lsp_text_member(message, "method") != Val("$/cancelRequest") { return false }
     lsp_serialize_id(lsp_param(lsp_member(message, "params"), "id") ?? return false) == named
 }
 
 // Whether a `textDocument/didChange` of the document `uri` is queued.
-lsp_edit_queued: fn(input: LSPInput, uri: String) -> Bool Never! {
+lsp_edit_queued: fn(input: LSPInput, uri: String) -> Bool {
     loop queued in input.next {
         if lsp_queued_edits(queued, uri) { return true }
     }
@@ -200,7 +200,7 @@ lsp_edit_queued: fn(input: LSPInput, uri: String) -> Bool Never! {
     false
 }
 
-lsp_queued_edits: fn(queued: LSPQueued, uri: String) -> Bool Never! {
+lsp_queued_edits: fn(queued: LSPQueued, uri: String) -> Bool {
     message: queued.message ?? return false
     if lsp_text_member(message, "method") != Val("textDocument/didChange") { return false }
     lsp_params_uri(lsp_member(message, "params")) == Val((uri))
@@ -209,9 +209,9 @@ lsp_queued_edits: fn(queued: LSPQueued, uri: String) -> Bool Never! {
 // Optional host hook for `jet self lsp --serve` to multiplex workspace session
 // socket requests and clean SIGINT/SIGTERM teardown alongside LSP stdio.
 LSPServeHook: trait {
-    wait_for_input: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI.C, FFI.Asm]> Bool Never!,
-    poll_once: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI.C, FFI.Asm]> Never!,
-    close_owner: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI.C, FFI.Asm]> Never!,
+    wait_for_input: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI.C, FFI.Asm]> Bool,
+    poll_once: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI.C, FFI.Asm]>,
+    close_owner: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI.C, FFI.Asm]>,
 }
 
 // Serves until `exit` or the end of input. The exit code is 0 when a
@@ -275,7 +275,7 @@ lsp_serve_with_hook: fn(checker: ^^LSPChecker, hook: ^^LSPServeHook) -> Int {
     code
 }
 
-lsp_exit_code: fn(server: LSPServer) -> Int Never! { if server.shutdown { 0 } else { 1 } }
+lsp_exit_code: fn(server: LSPServer) -> Int { if server.shutdown { 0 } else { 1 } }
 
 lsp_stop: fn(message: String) -> Int {
     lsp_write_log(message).drop("standard error is the log; a failed log write has nowhere to go")

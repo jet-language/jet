@@ -32,7 +32,7 @@ SemaStringIndentState: struct {
 // horizontal whitespace (at the start of the string or after a newline).
 // Checking `parts` first avoids copying the entire module source bytes for the
 // overwhelming majority of plain or non-indented string literals.
-sema_expr_parts_may_indent: fn(parts: [StrPart]) -> Bool Never! {
+sema_expr_parts_may_indent: fn(parts: [StrPart]) -> Bool {
     ^has_indent: false
     ^leading_ws: true
     loop part in parts {
@@ -83,7 +83,7 @@ sema_expr_parts_may_indent: fn(parts: [StrPart]) -> Bool Never! {
 // Whether the string literal at `span` opens with `"""` in its module's source.
 // Checking the opening three bytes directly distinguishes triple-quoted strings
 // from single-quoted strings whose interpolation expressions span lines.
-sema_expr_is_triple_quoted: fn(span: Span, check: SemaBodyCheck) -> Bool Never! {
+sema_expr_is_triple_quoted: fn(span: Span, check: SemaBodyCheck) -> Bool {
     if span.end - span.start < 6 { return false }
     graph: check.program.registration_graph
     if sema_scope_caller_index(check.environment.*, graph) == .Val(caller) {
@@ -99,7 +99,7 @@ sema_expr_is_triple_quoted: fn(span: Span, check: SemaBodyCheck) -> Bool Never! 
 // literal `text` of a triple-quoted string. A newline resets the tracker; any
 // non-space, non-tab byte ends the leading-whitespace prefix for the line while
 // preserving `state.indent` for mid-line holes on that same line.
-sema_expr_track_line_indent: fn(text: String, state: ^SemaStringIndentState) Never! {
+sema_expr_track_line_indent: fn(text: String, state: ^SemaStringIndentState) {
     bytes: text.bytes()
     ^index: 0
     loop index < bytes.len() {
@@ -125,7 +125,7 @@ sema_expr_track_line_indent: fn(text: String, state: ^SemaStringIndentState) Nev
 // Whether an interpolated value of `ty` can produce a newline in its `Display`
 // text. Scalar numeric, Bool, range, and measurement types never produce a
 // newline and skip indentation wrapping with zero runtime cost.
-sema_expr_needs_indent: fn(ty: Type) -> Bool Never! {
+sema_expr_needs_indent: fn(ty: Type) -> Bool {
     if ty == {
         .Int | .Float | .Float32 | .Bool | .IntN(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) -> false
         .String | .Char | .List(_) | .FixedList(_, _) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .Tagged(_, _) | .Union(_) | .Case(_, _) -> true
@@ -135,7 +135,7 @@ sema_expr_needs_indent: fn(ty: Type) -> Bool Never! {
 // Wraps the checked parts of a format-selected interpolation (`{val:Pretty}`,
 // `{val:Debug}`, etc.) with `indent` when non-empty and the output can span
 // lines.
-sema_expr_indent_selected_parts: fn(selected: ^^[TStrPart], indent: String, span: Span, part_index: Int, context: ^SemaCheckContext) -> [TStrPart] Never! {
+sema_expr_indent_selected_parts: fn(selected: ^^[TStrPart], indent: String, span: Span, part_index: Int, context: ^SemaCheckContext) -> [TStrPart] {
     if indent == "" || selected.len() == 0 { return selected }
     if selected.len() == 1 {
         if selected[0] == .Interpolation(value, debug) {
@@ -154,7 +154,7 @@ sema_expr_indent_selected_parts: fn(selected: ^^[TStrPart], indent: String, span
 
 // Wraps a plain interpolation value with `indent` when non-empty and the value's
 // type can format across multiple lines.
-sema_expr_indent_plain_part: fn(value: ^^TExpr, indent: String, span: Span, part_index: Int, context: ^SemaCheckContext) -> TStrPart Never! {
+sema_expr_indent_plain_part: fn(value: ^^TExpr, indent: String, span: Span, part_index: Int, context: ^SemaCheckContext) -> TStrPart {
     if indent == "" || !sema_expr_needs_indent(value.ty) {
         return TStrPart.Interpolation{value: value, debug: false}
     }
@@ -162,17 +162,17 @@ sema_expr_indent_plain_part: fn(value: ^^TExpr, indent: String, span: Span, part
     TStrPart.Interpolation{value: sema_expr_indent_interpolation(text, indent, span, part_index, ^context), debug: false}
 }
 
-priv sema_expr_indent_local: fn(name: String, ty: Type, mutable: Bool, span: Span) -> TLocal Never! {
+priv sema_expr_indent_local: fn(name: String, ty: Type, mutable: Bool, span: Span) -> TLocal {
     ^local: checked_generated_local(name, span, ty)
     local.mutable = mutable
     local
 }
 
-priv sema_expr_indent_local_read: fn(name: String, ty: Type, mutable: Bool, span: Span) -> TExpr Never! {
+priv sema_expr_indent_local_read: fn(name: String, ty: Type, mutable: Bool, span: Span) -> TExpr {
     sema_tree_node(ty, TExprKind.Local{local: sema_expr_indent_local(name, ty, mutable, span)}, span)
 }
 
-priv sema_expr_indent_str_lit: fn(text: String, span: Span) -> TExpr Never! {
+priv sema_expr_indent_str_lit: fn(text: String, span: Span) -> TExpr {
     sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text}}}, span)
 }
 
@@ -202,7 +202,7 @@ priv sema_expr_indent_str_lit: fn(text: String, span: Span) -> TExpr Never! {
 // walk (`ir_text_walk`) and lowers `__out = "{__out}..."` to in-place O(n)
 // appends (`ir_self_append`), preserving comptime, native O0/O1/O2, `print`,
 // and Wasm parity without adding runtime exports.
-priv sema_expr_indent_interpolation: fn(text_expr: ^^TExpr, indent: String, span: Span, part_index: Int, context: ^SemaCheckContext) -> TExpr Never! {
+priv sema_expr_indent_interpolation: fn(text_expr: ^^TExpr, indent: String, span: Span, part_index: Int, context: ^SemaCheckContext) -> TExpr {
     raw_name: "__jet_interp_raw_{span.start}_{part_index}"
     out_name: "__jet_interp_out_{span.start}_{part_index}"
     first_name: "__jet_interp_first_{span.start}_{part_index}"

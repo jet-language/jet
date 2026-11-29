@@ -32,7 +32,7 @@ SSLMode: enum {
 }
 
 // mbedtls_ssl_get_base_mode and ssl_get_actual_mode (ssl_tls.c).
-ssl_get_actual_mode: fn(mode: layer.CipherMode, encrypt_then_mac: Int) -> SSLMode Never! {
+ssl_get_actual_mode: fn(mode: layer.CipherMode, encrypt_then_mac: Int) -> SSLMode {
     if mode == {
         .CBC -> {
             if encrypt_then_mac == ssldefs.SSL_ETM_ENABLED { return SSLMode.CBCETM }
@@ -45,7 +45,7 @@ ssl_get_actual_mode: fn(mode: layer.CipherMode, encrypt_then_mac: Int) -> SSLMod
 
 /// The record protection a transform uses
 /// (mbedtls_ssl_get_mode_from_transform).
-ssl_get_mode_from_transform: fn(t: ssldefs.SSLTransform) -> SSLMode Never! {
+ssl_get_mode_from_transform: fn(t: ssldefs.SSLTransform) -> SSLMode {
     if t.cipher_enc == {
         .Val(ctx) -> ssl_get_actual_mode(ctx.info.mode, t.encrypt_then_mac)
         None -> SSLMode.Stream
@@ -60,7 +60,7 @@ ssl_get_mode_from_transform: fn(t: ssldefs.SSLTransform) -> SSLMode Never! {
 /// min_len...max_len, so the record's padding length does not show in
 /// its timing (mbedtls_ct_hmac). The secret length is a word, compared
 /// under masks only.
-ssl_ct_hmac: fn(key: hashes.HMACKey, add_data: [U8], data: [#Secret U8], doff: Int, data_len_secret: #Secret U64, min_len: Int, max_len: Int) -> [U8] Never! {
+ssl_ct_hmac: fn(key: hashes.HMACKey, add_data: [U8], data: [#Secret U8], doff: Int, data_len_secret: #Secret U64, min_len: Int, max_len: Int) -> [U8] {
     ^ctx: hashes.hash_clone(key.inner)
     hashes.hash_update(^ctx, add_data)
     hashes.hash_update_range(^ctx, data, doff, min_len)
@@ -86,7 +86,7 @@ ssl_ct_hmac: fn(key: hashes.HMACKey, add_data: [U8], data: [#Secret U8], doff: I
 
 /// HMAC(key, a || buf[off..<off+len]): the record MAC of a non-CBC-decrypt
 /// path (mbedtls_md_hmac_update twice, then hmac_finish).
-ssl_record_mac: fn(key: hashes.HMACKey, add_data: [U8], buf: [U8], off: Int, len: Int) -> [U8] Never! {
+ssl_record_mac: fn(key: hashes.HMACKey, add_data: [U8], buf: [U8], off: Int, len: Int) -> [U8] {
     ^inner: hashes.hash_clone(key.inner)
     hashes.hash_update(^inner, add_data)
     hashes.hash_update_range(^inner, buf, off, len)
@@ -94,7 +94,7 @@ ssl_record_mac: fn(key: hashes.HMACKey, add_data: [U8], buf: [U8], off: Int, len
 }
 
 /// ssl_record_mac under a transform's MAC key; None when it has none.
-ssl_mac_of: fn(key: hashes.HMACKey?, add_data: [U8], buf: [U8], off: Int, len: Int) -> [U8]? Never! {
+ssl_mac_of: fn(key: hashes.HMACKey?, add_data: [U8], buf: [U8], off: Int, len: Int) -> [U8]? {
     if key == {
         .Val(k) -> Val(ssl_record_mac(k, add_data, buf, off, len))
         None -> None
@@ -106,7 +106,7 @@ ssl_mac_of: fn(key: hashes.HMACKey?, add_data: [U8], buf: [U8], off: Int, len: I
 
 /// Start the timer for `millisecs`; 0 cancels it (mbedtls_ssl_set_timer,
 /// with mbedtls_timing_set_delay's intermediate delay of a quarter).
-ssl_set_timer: fn(ssl: ^ssldefs.SSLContext, millisecs: Int) Never! {
+ssl_set_timer: fn(ssl: ^ssldefs.SSLContext, millisecs: Int) {
     if !ssl.timer.enabled {
         return
     }
@@ -117,7 +117,7 @@ ssl_set_timer: fn(ssl: ^ssldefs.SSLContext, millisecs: Int) Never! {
 
 /// mbedtls_timing_get_delay: -1 canceled, 0 running, 1 past the
 /// intermediate delay, 2 past the final one.
-ssl_timer_state: fn(ssl: ssldefs.SSLContext) -> Int Never! {
+ssl_timer_state: fn(ssl: ssldefs.SSLContext) -> Int {
     if ssl.timer.fin_ms == 0 { return -1 }
     elapsed_ms: (rt.clock_mono_ns() - ssl.timer.start_ns) /% 1000000
     if elapsed_ms >= ssl.timer.fin_ms { return 2 }
@@ -126,7 +126,7 @@ ssl_timer_state: fn(ssl: ssldefs.SSLContext) -> Int Never! {
 }
 
 /// Whether the timer has expired (mbedtls_ssl_check_timer's -1).
-ssl_check_timer: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_check_timer: fn(ssl: ssldefs.SSLContext) -> Bool {
     if !ssl.timer.enabled { return false }
     ssl_timer_state(ssl) == 2
 }
@@ -134,14 +134,14 @@ ssl_check_timer: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
 // ---------------------------------------------------------------------------
 // The (D)TLSInnerPlaintext and the record's additional data.
 
-ssl_compute_padding_length: fn(len: Int, granularity: Int) -> Int Never! {
+ssl_compute_padding_length: fn(len: Int, granularity: Int) -> Int {
     (granularity - (len + 1) %% granularity) %% granularity
 }
 
 /// Append the content type and `pad` zeros to the `len` bytes at buf[off]
 /// (ssl_build_inner_plaintext): the new length, or -1 when the `remaining`
 /// bytes after them cannot hold the expansion.
-ssl_build_inner_plaintext: fn(buf: ^[U8], off: Int, len: Int, remaining: Int, rec_type: Int, pad: Int) -> Int Never! {
+ssl_build_inner_plaintext: fn(buf: ^[U8], off: Int, len: Int, remaining: Int, rec_type: Int, pad: Int) -> Int {
     if remaining == 0 { return -1 }
     buf[off + len] = ssldefs.ssl_byte(rec_type)
     if remaining - 1 < pad { return -1 }
@@ -152,7 +152,7 @@ ssl_build_inner_plaintext: fn(buf: ^[U8], off: Int, len: Int, remaining: Int, re
 /// Strip the zero padding of the record's (D)TLSInnerPlaintext and take
 /// its content type (ssl_parse_inner_plaintext); false when it is all
 /// zeros.
-ssl_parse_inner_plaintext: fn(rec: ^ssldefs.SSLRecord, buf: [U8]) -> Bool Never! {
+ssl_parse_inner_plaintext: fn(rec: ^ssldefs.SSLRecord, buf: [U8]) -> Bool {
     data: rec.buf_start + rec.data_offset
     ^remaining: rec.data_len
     loop {
@@ -168,7 +168,7 @@ ssl_parse_inner_plaintext: fn(rec: ^ssldefs.SSLRecord, buf: [U8]) -> Bool Never!
 /// The MAC or AEAD additional data of a record
 /// (ssl_extract_add_data_from_record), in RFC 9146's form when the
 /// record carries a CID (MBEDTLS_SSL_DTLS_CONNECTION_ID_COMPAT 0).
-ssl_extract_add_data_from_record: fn(rec: ssldefs.SSLRecord, tls_version: Int, taglen: Int) -> [U8] Never! {
+ssl_extract_add_data_from_record: fn(rec: ssldefs.SSLRecord, tls_version: Int, taglen: Int) -> [U8] {
     ^out: [U8]{}
     ^ad_len_field: rec.data_len
     if tls_version == ssldefs.SSL_VERSION_TLS1_3 { ad_len_field += taglen } else if rec.cid_len != 0 {
@@ -186,13 +186,13 @@ ssl_extract_add_data_from_record: fn(rec: ssldefs.SSLRecord, tls_version: Int, t
     out
 }
 
-ssl_transform_aead_dynamic_iv_is_explicit: fn(t: ssldefs.SSLTransform) -> Bool Never! {
+ssl_transform_aead_dynamic_iv_is_explicit: fn(t: ssldefs.SSLTransform) -> Bool {
     t.ivlen != t.fixed_ivlen
 }
 
 /// ^IV: (fixed_iv || 0) XOR (0 || dynamic_iv) over 12 bytes
 /// (ssl_build_record_nonce).
-ssl_build_record_nonce: fn(fixed_iv: [U8], fixed_iv_len: Int, dynamic_iv: [U8], doff: Int, dynamic_iv_len: Int) -> [U8] Never! {
+ssl_build_record_nonce: fn(fixed_iv: [U8], fixed_iv_len: Int, dynamic_iv: [U8], doff: Int, dynamic_iv_len: Int) -> [U8] {
     ^iv: ssldefs.ssl_zeros(12)
     loop i in 0..<fixed_iv_len { iv[i] = fixed_iv[i] }
     base: 12 - dynamic_iv_len
@@ -461,48 +461,48 @@ ssl_decrypt_buf: fn(t: ^ssldefs.SSLTransform, rec: ^ssldefs.SSLRecord, buf: ^[U8
 
 /// The verdict of a CBC record's padding and MAC checks, revealed once both
 /// are done: a record that fails is refused whatever went wrong in it.
-#Scrub(Secret) ssl_record_authentic: fn(mask: #Secret U64) -> Bool Never! {
+#Scrub(Secret) ssl_record_authentic: fn(mask: #Secret U64) -> Bool {
     ctime.cond_is_true(mask)
 }
 
 /// A CBC record's content length, revealed once its MAC verdict is true:
 /// an authentic record's length is the one its sender chose, which the
 /// receiver hands on (a record is at most 2^14 + 2048 bytes).
-ssl_authentic_len: fn(len: U64) -> Int Never! { Int{wrapping(U32{len})} }
+ssl_authentic_len: fn(len: U64) -> Int { Int{wrapping(U32{len})} }
 
 // ---------------------------------------------------------------------------
 // Context helpers (ssl_misc.h).
 
-ssl_is_dtls: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_is_dtls: fn(ssl: ssldefs.SSLContext) -> Bool {
     ssl.conf.transport == ssldefs.SSL_TRANSPORT_DATAGRAM
 }
 
 /// mbedtls_ssl_is_handshake_over.
-ssl_is_handshake_over: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_is_handshake_over: fn(ssl: ssldefs.SSLContext) -> Bool {
     ssl.state >= ssldefs.SSL_HANDSHAKE_OVER
 }
 
 /// mbedtls_ssl_handshake_set_state.
-ssl_handshake_set_state: fn(ssl: ^ssldefs.SSLContext, state: Int) Never! { ssl.state = state }
+ssl_handshake_set_state: fn(ssl: ^ssldefs.SSLContext, state: Int) { ssl.state = state }
 
 /// mbedtls_ssl_handshake_increment_state.
-ssl_handshake_increment_state: fn(ssl: ^ssldefs.SSLContext) Never! { ssl.state += 1 }
+ssl_handshake_increment_state: fn(ssl: ^ssldefs.SSLContext) { ssl.state += 1 }
 
 /// The length of a record header's epoch (mbedtls_ssl_ep_len).
-ssl_ep_len: fn(ssl: ssldefs.SSLContext) -> Int Never! { if ssl_is_dtls(ssl) { 2 } else { 0 } }
+ssl_ep_len: fn(ssl: ssldefs.SSLContext) -> Int { if ssl_is_dtls(ssl) { 2 } else { 0 } }
 
 /// mbedtls_ssl_in_hdr_len.
-ssl_in_hdr_len: fn(ssl: ssldefs.SSLContext) -> Int Never! { if ssl_is_dtls(ssl) { 13 } else { 5 } }
+ssl_in_hdr_len: fn(ssl: ssldefs.SSLContext) -> Int { if ssl_is_dtls(ssl) { 13 } else { 5 } }
 
 /// mbedtls_ssl_out_hdr_len.
-ssl_out_hdr_len: fn(ssl: ssldefs.SSLContext) -> Int Never! { ssl.out_iv - ssl.out_hdr }
+ssl_out_hdr_len: fn(ssl: ssldefs.SSLContext) -> Int { ssl.out_iv - ssl.out_hdr }
 
 /// mbedtls_ssl_hs_hdr_len.
-ssl_hs_hdr_len: fn(ssl: ssldefs.SSLContext) -> Int Never! { if ssl_is_dtls(ssl) { 12 } else { 4 } }
+ssl_hs_hdr_len: fn(ssl: ssldefs.SSLContext) -> Int { if ssl_is_dtls(ssl) { 12 } else { 4 } }
 
 /// The count of records with a bad MAC seen, which only DTLS keeps
 /// (mbedtls_ssl_get_badmac_seen).
-ssl_get_badmac_seen: fn(ssl: ssldefs.SSLContext) -> Int Never! {
+ssl_get_badmac_seen: fn(ssl: ssldefs.SSLContext) -> Int {
     if ssl_is_dtls(ssl) { return ssl.badmac_seen_or_in_hsfraglen }
     0
 }
@@ -515,7 +515,7 @@ ssl_set_badmac_seen: fn(ssl: ^ssldefs.SSLContext, badmac_seen: Int) ssldefs.SSLE
 
 /// How much of a fragmented TLS handshake message is gathered, which only
 /// TLS keeps (mbedtls_ssl_get_in_hsfraglen).
-ssl_get_in_hsfraglen: fn(ssl: ssldefs.SSLContext) -> Int Never! {
+ssl_get_in_hsfraglen: fn(ssl: ssldefs.SSLContext) -> Int {
     if ssl_is_dtls(ssl) { return 0 }
     ssl.badmac_seen_or_in_hsfraglen
 }
@@ -529,7 +529,7 @@ ssl_set_in_hsfraglen: fn(ssl: ^ssldefs.SSLContext, in_hsfraglen: Int) ssldefs.SS
 /// Write the record version of `tls_version` at buf[off] in the
 /// transport's form; DTLS versions are the one's complement of their
 /// offset from 1.0 (mbedtls_ssl_write_version).
-ssl_write_version: fn(buf: ^[U8], off: Int, transport: Int, tls_version: Int) Never! {
+ssl_write_version: fn(buf: ^[U8], off: Int, transport: Int, tls_version: Int) {
     ^formatted: tls_version
     if transport == ssldefs.SSL_TRANSPORT_DATAGRAM {
         sub: if tls_version == 0x0302 { 0x0202 } else { 0x0201 }
@@ -540,7 +540,7 @@ ssl_write_version: fn(buf: ^[U8], off: Int, transport: Int, tls_version: Int) Ne
 
 /// The protocol version of the record version at buf[off]
 /// (mbedtls_ssl_read_version).
-ssl_read_version: fn(buf: [U8], off: Int, transport: Int) -> Int Never! {
+ssl_read_version: fn(buf: [U8], off: Int, transport: Int) -> Int {
     ^tls_version: ssldefs.ssl_get_u16(buf, off)
     if transport == ssldefs.SSL_TRANSPORT_DATAGRAM {
         sub: if tls_version == 0xFEFF { 0x0202 } else { 0x0201 }
@@ -605,7 +605,7 @@ ssl_bio_send: fn(ssl: ^ssldefs.SSLContext, off: Int, len: Int) -> Int ssldefs.SS
 // ---------------------------------------------------------------------------
 // Datagram sizes and the retransmission timeout.
 
-ssl_get_maximum_datagram_size: fn(ssl: ssldefs.SSLContext) -> Int Never! {
+ssl_get_maximum_datagram_size: fn(ssl: ssldefs.SSLContext) -> Int {
     mtu: ssltls.ssl_get_current_mtu(ssl)
     if mtu != 0 && mtu < ssldefs.SSL_OUT_BUFFER_LEN { return mtu }
     ssldefs.SSL_OUT_BUFFER_LEN
@@ -638,7 +638,7 @@ ssl_get_remaining_payload_in_datagram: fn(ssl: ssldefs.SSLContext) -> Int ssldef
 /// Double the retransmit timeout within hs_timeout_max; false when it is
 /// already there (ssl_double_retransmit_timeout's -1). After the first
 /// retransmission the MTU falls back to 508 bytes (RFC 6347 4.1.1.1).
-ssl_double_retransmit_timeout: fn(ssl: ^ssldefs.SSLContext) -> Bool Never! {
+ssl_double_retransmit_timeout: fn(ssl: ^ssldefs.SSLContext) -> Bool {
     if ssl.handshake.retransmit_timeout >= ssl.conf.hs_timeout_max { return false }
     if ssl.handshake.retransmit_timeout != ssl.conf.hs_timeout_min { ssl.handshake.mtu = 508 }
     ^new_timeout: 2 * ssl.handshake.retransmit_timeout
@@ -650,7 +650,7 @@ ssl_double_retransmit_timeout: fn(ssl: ^ssldefs.SSLContext) -> Bool Never! {
     true
 }
 
-ssl_reset_retransmit_timeout: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_reset_retransmit_timeout: fn(ssl: ^ssldefs.SSLContext) {
     ssl.handshake.retransmit_timeout = ssl.conf.hs_timeout_min
 }
 
@@ -730,16 +730,16 @@ ssl_flush_output: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
 
 /// Append the current handshake message to the outgoing flight
 /// (ssl_flight_append).
-ssl_flight_append: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_flight_append: fn(ssl: ^ssldefs.SSLContext) {
     ssl.handshake.flight.push(ssldefs.SSLFlightItem{p: ssldefs.ssl_bytes_of(ssl.out_buf, ssl.out_msg, ssl.out_msglen), mtype: ssl.out_msgtype})
 }
 
 /// mbedtls_ssl_flight_free.
-ssl_flight_free: fn(hs: ^ssldefs.SSLHandshake) Never! { hs.flight = [ssldefs.SSLFlightItem]{} }
+ssl_flight_free: fn(hs: ^ssldefs.SSLHandshake) { hs.flight = [ssldefs.SSLFlightItem]{} }
 
 /// Swap transform_out and the out counter with the alternative ones
 /// (ssl_swap_epochs).
-ssl_swap_epochs: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_swap_epochs: fn(ssl: ^ssldefs.SSLContext) {
     if ssl.transform_out == ssl.handshake.alt_transform_out {
         return
     }
@@ -830,13 +830,13 @@ ssl_flight_transmit: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLEr
 }
 
 /// Whether the current incoming message is a Finished.
-ssl_in_msg_is_finished: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_in_msg_is_finished: fn(ssl: ssldefs.SSLContext) -> Bool {
     ssl.in_msgtype == ssldefs.SSL_MSG_HANDSHAKE && ssldefs.ssl_u8(ssl.in_buf, ssl.in_msg) == ssldefs.SSL_HS_FINISHED
 }
 
 /// The last message of an incoming flight is in
 /// (mbedtls_ssl_recv_flight_completed).
-ssl_recv_flight_completed: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_recv_flight_completed: fn(ssl: ^ssldefs.SSLContext) {
     // That flight need not be resent any more.
     ssl_flight_free(^ssl.handshake)
     ssl.handshake.cur_msg = -1
@@ -853,7 +853,7 @@ ssl_recv_flight_completed: fn(ssl: ^ssldefs.SSLContext) Never! {
 
 /// The last message of an outgoing flight is sent
 /// (mbedtls_ssl_send_flight_completed).
-ssl_send_flight_completed: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_send_flight_completed: fn(ssl: ^ssldefs.SSLContext) {
     ssl_reset_retransmit_timeout(^ssl)
     ssl_set_timer(^ssl, ssl.handshake.retransmit_timeout)
     if ssl_in_msg_is_finished(ssl) { ssl.handshake.retransmit_state = ssldefs.SSL_RETRANS_FINISHED } else {
@@ -867,7 +867,7 @@ ssl_send_flight_completed: fn(ssl: ^ssldefs.SSLContext) Never! {
 /// Begin a handshake message of `hs_type` (mbedtls_ssl_start_handshake_msg):
 /// the offset in out_buf its body starts at, which has
 /// SSL_OUT_CONTENT_LEN - 4 bytes of room.
-ssl_start_handshake_msg: fn(ssl: ^ssldefs.SSLContext, hs_type: Int) -> Int Never! {
+ssl_start_handshake_msg: fn(ssl: ^ssldefs.SSLContext, hs_type: Int) -> Int {
     ssl.out_msgtype = ssldefs.SSL_MSG_HANDSHAKE
     ssl.out_buf[ssl.out_msg] = ssldefs.ssl_byte(hs_type)
     ssl.out_msg + 4
@@ -1001,7 +1001,7 @@ ssl_write_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, force_flush: Bool, rng: ^
 
 /// Set the out_* offsets from out_hdr for records under `transform`, a
 /// transform pool index or -1 for none (mbedtls_ssl_update_out_pointers).
-ssl_update_out_pointers: fn(ssl: ^ssldefs.SSLContext, transform: Int) Never! {
+ssl_update_out_pointers: fn(ssl: ^ssldefs.SSLContext, transform: Int) {
     if ssl_is_dtls(ssl) {
         ssl.out_ctr = ssl.out_hdr + 3
         ssl.out_cid = ssl.out_ctr + ssldefs.SSL_SEQUENCE_NUMBER_LEN
@@ -1022,7 +1022,7 @@ ssl_update_out_pointers: fn(ssl: ^ssldefs.SSLContext, transform: Int) Never! {
 
 /// Set the in_* offsets from in_hdr for an unprotected record with no CID;
 /// decryption moves in_msg to the plaintext (mbedtls_ssl_update_in_pointers).
-ssl_update_in_pointers: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_update_in_pointers: fn(ssl: ^ssldefs.SSLContext) {
     if ssl_is_dtls(ssl) {
         ssl.in_ctr = ssl.in_hdr + 3
         ssl.in_cid = ssl.in_ctr + ssldefs.SSL_SEQUENCE_NUMBER_LEN
@@ -1038,13 +1038,13 @@ ssl_update_in_pointers: fn(ssl: ^ssldefs.SSLContext) Never! {
 }
 
 /// mbedtls_ssl_reset_in_pointers.
-ssl_reset_in_pointers: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_reset_in_pointers: fn(ssl: ^ssldefs.SSLContext) {
     if ssl_is_dtls(ssl) { ssl.in_hdr = 0 } else { ssl.in_hdr = ssldefs.SSL_SEQUENCE_NUMBER_LEN }
     ssl_update_in_pointers(^ssl)
 }
 
 /// mbedtls_ssl_reset_out_pointers.
-ssl_reset_out_pointers: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_reset_out_pointers: fn(ssl: ^ssldefs.SSLContext) {
     if ssl_is_dtls(ssl) { ssl.out_hdr = 0 } else {
         ssl.out_ctr = 0
         ssl.out_hdr = ssldefs.SSL_SEQUENCE_NUMBER_LEN
@@ -1054,7 +1054,7 @@ ssl_reset_out_pointers: fn(ssl: ^ssldefs.SSLContext) Never! {
 
 /// The count of application data bytes ready to read
 /// (mbedtls_ssl_get_bytes_avail).
-ssl_get_bytes_avail: fn(ssl: ssldefs.SSLContext) -> Int Never! {
+ssl_get_bytes_avail: fn(ssl: ssldefs.SSLContext) -> Int {
     if ssl.in_offt < 0 { return 0 }
     ssl.in_msglen
 }
@@ -1062,7 +1062,7 @@ ssl_get_bytes_avail: fn(ssl: ssldefs.SSLContext) -> Int Never! {
 /// Whether read data is pending in the record layer: a held-back message,
 /// more records in the datagram, more handshake messages in the record, or
 /// unread application data (mbedtls_ssl_check_pending).
-ssl_check_pending: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_check_pending: fn(ssl: ssldefs.SSLContext) -> Bool {
     if ssl.keep_current_message == 1 { return true }
     if ssl_is_dtls(ssl) && ssl.in_left > ssl.next_record_offset { return true }
     if ssl.in_hslen > 0 && ssl.in_hslen < ssl.in_msglen { return true }
@@ -1101,27 +1101,27 @@ ssl_get_record_expansion: fn(ssl: ssldefs.SSLContext) -> Int ssldefs.SSLError! {
 
 // The handshake message length, fragment offset and fragment length of the
 // DTLS handshake header at in_msg.
-ssl_get_hs_total_len: fn(ssl: ssldefs.SSLContext) -> Int Never! {
+ssl_get_hs_total_len: fn(ssl: ssldefs.SSLContext) -> Int {
     ssldefs.ssl_get_u24(ssl.in_buf, ssl.in_msg + 1)
 }
 
-ssl_get_hs_frag_off: fn(ssl: ssldefs.SSLContext) -> Int Never! {
+ssl_get_hs_frag_off: fn(ssl: ssldefs.SSLContext) -> Int {
     ssldefs.ssl_get_u24(ssl.in_buf, ssl.in_msg + 6)
 }
 
-ssl_get_hs_frag_len: fn(ssl: ssldefs.SSLContext) -> Int Never! {
+ssl_get_hs_frag_len: fn(ssl: ssldefs.SSLContext) -> Int {
     ssldefs.ssl_get_u24(ssl.in_buf, ssl.in_msg + 9)
 }
 
 // Whether the DTLS handshake message at in_msg is a proper fragment of a
 // longer message (ssl_hs_is_proper_fragment).
-ssl_hs_is_proper_fragment: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_hs_is_proper_fragment: fn(ssl: ssldefs.SSLContext) -> Bool {
     ssl.in_msglen < ssl.in_hslen || ssl_get_hs_frag_off(ssl) != 0 || !ssldefs.ssl_range_eq(ssl.in_buf, ssl.in_msg + 9, ssl.in_buf, ssl.in_msg + 1, 3)
 }
 
 // Whether the DTLS handshake header's fragment lies in its message and in
 // the record (ssl_check_hs_header, true where C returns 0).
-ssl_check_hs_header: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_check_hs_header: fn(ssl: ssldefs.SSLContext) -> Bool {
     msg_len: ssl_get_hs_total_len(ssl)
     frag_off: ssl_get_hs_frag_off(ssl)
     frag_len: ssl_get_hs_frag_len(ssl)
@@ -1133,7 +1133,7 @@ ssl_check_hs_header: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
 
 // Mark bits offset..<offset+len of the reassembly bitmask at buf[base]
 // (ssl_bitmask_set); bit 7 of a byte is its first.
-ssl_bitmask_set: fn(buf: ^[U8], base: Int, offset0: Int, len0: Int) Never! {
+ssl_bitmask_set: fn(buf: ^[U8], base: Int, offset0: Int, len0: Int) {
     ^offset: offset0
     ^len: len0
     ^start_bits: 8 - offset %% 8
@@ -1167,7 +1167,7 @@ ssl_bitmask_set: fn(buf: ^[U8], base: Int, offset0: Int, len0: Int) Never! {
 
 // Whether the first `len` bits of the bitmask at buf[base] are all set
 // (ssl_bitmask_check, true where C returns 0).
-ssl_bitmask_check: fn(buf: [U8], base: Int, len: Int) -> Bool Never! {
+ssl_bitmask_check: fn(buf: [U8], base: Int, len: Int) -> Bool {
     loop i in 0..<(len /% 8) {
         if buf[base + i] != (U8{0xFF}) { return false }
     }
@@ -1179,7 +1179,7 @@ ssl_bitmask_check: fn(buf: [U8], base: Int, len: Int) -> Bool Never! {
 
 // The reassembly buffer for a `msg_len`-byte message body: the header, the
 // body and, for fragments, the bitmask (ssl_get_reassembly_buffer_size).
-ssl_get_reassembly_buffer_size: fn(msg_len: Int, add_bitmap: Bool) -> Int Never! {
+ssl_get_reassembly_buffer_size: fn(msg_len: Int, add_bitmap: Bool) -> Int {
     ^alloc_len: 12 + msg_len
     if add_bitmap {
         alloc_len += msg_len /% 8
@@ -1268,7 +1268,7 @@ ssl_prepare_handshake_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssld
 /// Add the complete handshake message at in_msg to the transcript and, for
 /// DTLS, move on to the next message sequence number
 /// (mbedtls_ssl_update_handshake_status).
-ssl_update_handshake_status: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_update_handshake_status: fn(ssl: ^ssldefs.SSLContext) {
     if !ssl_is_handshake_over(ssl) && ssl.has_handshake {
         ssltls.ssl_update_checksum(^ssl.handshake, ssl.in_buf, ssl.in_msg, ssl.in_hslen)
     }
@@ -1283,19 +1283,19 @@ ssl_update_handshake_status: fn(ssl: ^ssldefs.SSLContext) Never! {
 // number in_window_top - n was seen.
 
 /// mbedtls_ssl_dtls_replay_reset.
-ssl_dtls_replay_reset: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_dtls_replay_reset: fn(ssl: ^ssldefs.SSLContext) {
     ssl.in_window_top = U64{0}
     ssl.in_window = U64{0}
 }
 
 // The 48-bit big-endian record number at buf[off].
-ssl_load_six_bytes: fn(buf: [U8], off: Int) -> U64 Never! {
+ssl_load_six_bytes: fn(buf: [U8], off: Int) -> U64 {
     U64{(ssldefs.ssl_get_u16(buf, off) << 32) | ssldefs.ssl_get_u32(buf, off + 2)}
 }
 
 // Whether the record counter ctr[off..<off+8] may be accepted
 // (mbedtls_ssl_dtls_record_replay_check).
-ssl_dtls_replay_check_ctr: fn(ssl: ssldefs.SSLContext, ctr: [U8], off: Int) -> Bool Never! {
+ssl_dtls_replay_check_ctr: fn(ssl: ssldefs.SSLContext, ctr: [U8], off: Int) -> Bool {
     rec_seqnum: ssl_load_six_bytes(ctr, off + 2)
     if ssl.conf.anti_replay == ssldefs.SSL_ANTI_REPLAY_DISABLED { return true }
     if rec_seqnum > ssl.in_window_top { return true }
@@ -1307,13 +1307,13 @@ ssl_dtls_replay_check_ctr: fn(ssl: ssldefs.SSLContext, ctr: [U8], off: Int) -> B
 
 /// Whether the record number at in_ctr may be accepted: true where
 /// mbedtls_ssl_dtls_replay_check returns 0, false where it returns -1.
-ssl_dtls_replay_check: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_dtls_replay_check: fn(ssl: ssldefs.SSLContext) -> Bool {
     ssl_dtls_replay_check_ctr(ssl, ssl.in_buf, ssl.in_ctr)
 }
 
 /// Record the validated record number at in_ctr in the window
 /// (mbedtls_ssl_dtls_replay_update).
-ssl_dtls_replay_update: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_dtls_replay_update: fn(ssl: ^ssldefs.SSLContext) {
     rec_seqnum: ssl_load_six_bytes(ssl.in_buf, ssl.in_ctr + 2)
     if ssl.conf.anti_replay == ssldefs.SSL_ANTI_REPLAY_DISABLED {
         return
@@ -1424,7 +1424,7 @@ ssl_handle_possible_reconnect: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
 
 // Whether `record_type` is one the record layer knows
 // (ssl_check_record_type, true where C returns 0).
-ssl_check_record_type: fn(record_type: Int) -> Bool Never! {
+ssl_check_record_type: fn(record_type: Int) -> Bool {
     record_type == ssldefs.SSL_MSG_HANDSHAKE || record_type == ssldefs.SSL_MSG_ALERT || record_type == ssldefs.SSL_MSG_CHANGE_CIPHER_SPEC || record_type == ssldefs.SSL_MSG_APPLICATION_DATA
 }
 
@@ -1596,7 +1596,7 @@ ssl_read_record: fn<R: RNG>(ssl: ^ssldefs.SSLContext, update_hs_digest: Bool, rn
 
 // Whether more records follow in the current datagram
 // (ssl_next_record_is_in_datagram).
-ssl_next_record_is_in_datagram: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_next_record_is_in_datagram: fn(ssl: ssldefs.SSLContext) -> Bool {
     ssl.in_left > ssl.next_record_offset
 }
 
@@ -1604,7 +1604,7 @@ ssl_next_record_is_in_datagram: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
 // buffer into in_msg (ssl_load_buffered_message): whether one was loaded.
 // A buffered message too long for in_buf, C's INTERNAL_ERROR, which
 // mbedtls_ssl_read_record takes as nothing loaded, is not loaded.
-ssl_load_buffered_message: fn(ssl: ^ssldefs.SSLContext) -> Bool Never! {
+ssl_load_buffered_message: fn(ssl: ^ssldefs.SSLContext) -> Bool {
     if !ssl.has_handshake { return false }
     if ssl.state == ssldefs.SSL_CLIENT_CHANGE_CIPHER_SPEC || ssl.state == ssldefs.SSL_SERVER_CHANGE_CIPHER_SPEC {
         // A ChangeCipherSpec seen before is synthesized.
@@ -1633,7 +1633,7 @@ ssl_load_buffered_message: fn(ssl: ^ssldefs.SSLContext) -> Bool Never! {
 // Free buffered data, the future epoch's record first and then the most
 // distant messages, until `desired` bytes may be buffered
 // (ssl_buffer_make_space, true where C returns 0).
-ssl_buffer_make_space: fn(ssl: ^ssldefs.SSLContext, desired: Int) -> Bool Never! {
+ssl_buffer_make_space: fn(ssl: ^ssldefs.SSLContext, desired: Int) -> Bool {
     ssl_free_buffered_record(^ssl)
     if desired <= ssldefs.SSL_DTLS_MAX_BUFFERING - ssl.handshake.total_bytes_buffered { return true }
     ^offset: ssldefs.SSL_MAX_BUFFERED_HS - 1
@@ -1743,10 +1743,10 @@ ssl_consume_current_message: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
 }
 
 // Whether the current record has content left (ssl_record_is_in_progress).
-ssl_record_is_in_progress: fn(ssl: ssldefs.SSLContext) -> Bool Never! { ssl.in_msglen > 0 }
+ssl_record_is_in_progress: fn(ssl: ssldefs.SSLContext) -> Bool { ssl.in_msglen > 0 }
 
 // Drop the buffered record of the next epoch (ssl_free_buffered_record).
-ssl_free_buffered_record: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_free_buffered_record: fn(ssl: ^ssldefs.SSLContext) {
     if !ssl.has_handshake {
         return
     }
@@ -1784,7 +1784,7 @@ ssl_load_buffered_record: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
 
 // Buffer a handshake record of the next epoch, at most one, an early
 // Finished (ssl_buffer_future_record).
-ssl_buffer_future_record: fn(ssl: ^ssldefs.SSLContext, rec: ssldefs.SSLRecord) Never! {
+ssl_buffer_future_record: fn(ssl: ^ssldefs.SSLContext, rec: ssldefs.SSLRecord) {
     if !ssl.has_handshake {
         return
     }
@@ -2046,7 +2046,7 @@ ssl_check_record: fn(ssl: ^ssldefs.SSLContext, buf: ^[U8], buflen: Int) ssldefs.
 // Application data.
 
 // memcmp's sign over a[aoff..<aoff+len] and b[boff..<boff+len].
-ssl_bytes_cmp: fn(a: [U8], aoff: Int, b: [U8], boff: Int, len: Int) -> Int Never! {
+ssl_bytes_cmp: fn(a: [U8], aoff: Int, b: [U8], boff: Int, len: Int) -> Int {
     loop i in 0..<len {
         x: Int{a[aoff + i]}
         y: Int{b[boff + i]}
@@ -2072,7 +2072,7 @@ ssl_check_ctr_renegotiate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs
 
 // Whether the handshake message read is a TLS 1.3 NewSessionTicket
 // (ssl_tls13_is_new_session_ticket).
-ssl_tls13_is_new_session_ticket: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
+ssl_tls13_is_new_session_ticket: fn(ssl: ssldefs.SSLContext) -> Bool {
     ssl.in_hslen != ssl_hs_hdr_len(ssl) && ssldefs.ssl_u8(ssl.in_buf, ssl.in_msg) == ssldefs.SSL_HS_NEW_SESSION_TICKET
 }
 
@@ -2144,7 +2144,7 @@ ssl_handle_hs_message_post_handshake: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: 
 
 // Copy up to `len` bytes of the application data at in_offt to buf, wiping
 // what was read (ssl_read_application_data).
-ssl_read_application_data: fn(ssl: ^ssldefs.SSLContext, buf: ^[U8], len: Int) -> Int Never! {
+ssl_read_application_data: fn(ssl: ^ssldefs.SSLContext, buf: ^[U8], len: Int) -> Int {
     n: if len < ssl.in_msglen { len } else { ssl.in_msglen }
     if len != 0 {
         ssldefs.ssl_copy_into(^buf, 0, ssl.in_buf, ssl.in_offt, n)
@@ -2285,14 +2285,14 @@ ssl_close_notify: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError
 
 /// Read records under `transform`, a pool index or -1, from sequence number
 /// 0 (mbedtls_ssl_set_inbound_transform).
-ssl_set_inbound_transform: fn(ssl: ^ssldefs.SSLContext, transform: Int) Never! {
+ssl_set_inbound_transform: fn(ssl: ^ssldefs.SSLContext, transform: Int) {
     ssl.transform_in = transform
     ssldefs.ssl_fill(^ssl.in_buf, ssl.in_ctr, ssldefs.SSL_SEQUENCE_NUMBER_LEN, U8{0})
 }
 
 /// Write records under `transform`, a pool index or -1, from sequence
 /// number 0 (mbedtls_ssl_set_outbound_transform).
-ssl_set_outbound_transform: fn(ssl: ^ssldefs.SSLContext, transform: Int) Never! {
+ssl_set_outbound_transform: fn(ssl: ^ssldefs.SSLContext, transform: Int) {
     ssl.transform_out = transform
     ssldefs.ssl_fill(^ssl.cur_out_ctr, 0, ssl.cur_out_ctr.len(), U8{0})
 }
@@ -2301,7 +2301,7 @@ ssl_set_outbound_transform: fn(ssl: ^ssldefs.SSLContext, transform: Int) Never! 
 // DTLS buffering slots.
 
 /// Drop every buffered message and record (mbedtls_ssl_buffering_free).
-ssl_buffering_free: fn(ssl: ^ssldefs.SSLContext) Never! {
+ssl_buffering_free: fn(ssl: ^ssldefs.SSLContext) {
     if !ssl.has_handshake {
         return
     }
@@ -2310,7 +2310,7 @@ ssl_buffering_free: fn(ssl: ^ssldefs.SSLContext) Never! {
 }
 
 // Wipe and drop buffering slot `slot` (ssl_buffering_free_slot).
-ssl_buffering_free_slot: fn(ssl: ^ssldefs.SSLContext, slot: Int) Never! {
+ssl_buffering_free_slot: fn(ssl: ^ssldefs.SSLContext, slot: Int) {
     if slot >= ssldefs.SSL_MAX_BUFFERED_HS || slot >= ssl.handshake.hs.len() {
         return
     }
@@ -2323,7 +2323,7 @@ ssl_buffering_free_slot: fn(ssl: ^ssldefs.SSLContext, slot: Int) Never! {
 
 // Shift the buffering slots left by `shift`: slot i then holds what slot
 // i + shift held (ssl_buffering_shift_slots).
-ssl_buffering_shift_slots: fn(ssl: ^ssldefs.SSLContext, shift0: Int) Never! {
+ssl_buffering_shift_slots: fn(ssl: ^ssldefs.SSLContext, shift0: Int) {
     if shift0 == 0 {
         return
     }
@@ -2367,7 +2367,7 @@ ssl_handle_pending_alert: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.
 
 /// Set a fatal alert pending, to fail with `alert_reason`
 /// (mbedtls_ssl_pend_fatal_alert).
-ssl_pend_fatal_alert: fn(ssl: ^ssldefs.SSLContext, alert_type: Int, alert_reason: ssldefs.SSLError) Never! {
+ssl_pend_fatal_alert: fn(ssl: ^ssldefs.SSLContext, alert_type: Int, alert_reason: ssldefs.SSLError) {
     ssl.send_alert = 1
     ssl.alert_type = alert_type
     ssl.alert_reason = alert_reason

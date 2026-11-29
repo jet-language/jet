@@ -142,7 +142,7 @@ usage: fn() -[Exec, IO]> Never {
 
 fail: fn(message: String) -[Exec, IO]> Never { process.fail(1, "Chain.jet: {message}") }
 
-absolute: fn(path: String) -[Env, Exec, FS, IO]> String Never! {
+absolute: fn(path: String) -[Env, Exec, FS, IO]> String {
     if path.starts_with("/") { return path.copy() }
     files.join(files.cwd() !! fail("no current directory: {err}"), path)
 }
@@ -152,11 +152,11 @@ absolute: fn(path: String) -[Env, Exec, FS, IO]> String Never! {
 // Directory names a tree walk skips (build outputs), beside dot names.
 SKIPPED: ["target", "build", "node_modules", "bin"]
 
-lstat: fn(path: String) -[Exec, FS, IO]> files.Stat Never! {
+lstat: fn(path: String) -[Exec, FS, IO]> files.Stat {
     files.stat(path) !! fail("cannot stat `{path}`: {err}")
 }
 
-list: fn(path: String) -[Exec, FS, IO]> [files.DirEntry] Never! {
+list: fn(path: String) -[Exec, FS, IO]> [files.DirEntry] {
     files.list_dir(path) !! fail("cannot list `{path}`: {err}")
 }
 
@@ -185,7 +185,7 @@ walk_into: fn(root: String, dir: String, out: ^[String]) -[Exec, FS, IO]> {
 }
 
 // `paths` sorted in byte order without repeats.
-unique: fn(paths: [String]) -> [String] Never! {
+unique: fn(paths: [String]) -> [String] {
     ^sorted: paths.copy()
     sorted.sort()
     ^out: [String]{}
@@ -196,7 +196,7 @@ unique: fn(paths: [String]) -> [String] Never! {
     out
 }
 
-be64: fn(value: Int) -> [U8] Never! {
+be64: fn(value: Int) -> [U8] {
     ^out: [U8]{}
     loop _ in 0..<8 { out.push(U8{0}) }
     ^rest: value
@@ -209,7 +209,7 @@ be64: fn(value: Int) -> [U8] Never! {
 
 // The bytes a content hash reads for `path`: a symlink's target text after
 // `link_prefix`, else the file's bytes.
-entry_bytes: fn(path: String, link_prefix: String) -[Exec, FS, IO]> [U8] Never! {
+entry_bytes: fn(path: String, link_prefix: String) -[Exec, FS, IO]> [U8] {
     if lstat(path).is_symlink {
         return "{link_prefix}{files.read_link(path) !! fail("cannot read link `{path}`: {err}")}".bytes()
     }
@@ -218,7 +218,7 @@ entry_bytes: fn(path: String, link_prefix: String) -[Exec, FS, IO]> [U8] Never! 
 
 // SHA-256 over `domain`, a NUL, then per path (sorted, unique): u64 path
 // length, path, u64 length, bytes.
-content_hash: fn(root: String, paths: [String], domain: String) -[Exec, FS, IO]> String Never! {
+content_hash: fn(root: String, paths: [String], domain: String) -[Exec, FS, IO]> String {
     ^hasher: crypto.new()
     ^head: domain.bytes()
     head.push(U8{0})
@@ -234,7 +234,7 @@ content_hash: fn(root: String, paths: [String], domain: String) -[Exec, FS, IO]>
 }
 
 // Every file under `dir` (relative to it), dot names included.
-all_files: fn(dir: String) -[Exec, FS, IO]> [String] Never! {
+all_files: fn(dir: String) -[Exec, FS, IO]> [String] {
     ^found: [String]{}
     ^pending: [String]{""}
     ^at: 0
@@ -249,7 +249,7 @@ all_files: fn(dir: String) -[Exec, FS, IO]> [String] Never! {
     found
 }
 
-dirhash: fn(dir: String) -[Exec, FS, IO]> String Never! {
+dirhash: fn(dir: String) -[Exec, FS, IO]> String {
     content_hash(dir, all_files(dir), "chain-dirhash-v1")
 }
 
@@ -266,11 +266,11 @@ PackFile: struct {
 }
 
 // A pack's provenance.json.
-provenance_path: fn(path: String) -> Bool Never! { path == "provenance.json" }
+provenance_path: fn(path: String) -> Bool { path == "provenance.json" }
 
 // A provenance.json as packs compare it: canonical JSON of the object
 // without BUILDER_FIELDS; None when it is not a JSON object.
-comparable_provenance: fn(bytes: [U8]) -> [U8]? Never! {
+comparable_provenance: fn(bytes: [U8]) -> [U8]? {
     tree: json.parse(String.from_bytes_lossy(bytes)) !! return None
     if tree == .Object(entries) {
         ^kept: [String:Dyn]{}
@@ -286,7 +286,7 @@ comparable_provenance: fn(bytes: [U8]) -> [U8]? Never! {
 // The digest packs compare by: every file framed as a content hash frames
 // it, each provenance.json as `comparable_provenance`; None when one is not a
 // JSON object.
-pack_digest: fn(pack: [PackFile]) -> String? Never! {
+pack_digest: fn(pack: [PackFile]) -> String? {
     ^sorted: pack.copy()
     sorted.sort_by(fn(left: PackFile, right: PackFile) {
         if left.path < right.path { return Ordering.Less }
@@ -308,12 +308,12 @@ pack_digest: fn(pack: [PackFile]) -> String? Never! {
 }
 
 // The pack-comparison digest of the runtime pack DIR.
-packhash: fn(dir: String) -[Exec, FS, IO]> String Never! {
+packhash: fn(dir: String) -[Exec, FS, IO]> String {
     pack_compare(dir) ?? fail("a provenance.json of `{dir}` is not a JSON object")
 }
 
 // `packhash` of DIR, None when a provenance.json of it is not a JSON object.
-pack_compare: fn(dir: String) -[Exec, FS, IO]> String? Never! {
+pack_compare: fn(dir: String) -[Exec, FS, IO]> String? {
     ^pack: [PackFile]{}
     loop path in all_files(dir) {
         pack.push(PackFile{path: path.copy(), bytes: entry_bytes(files.join(dir, path), "symlink:")})
@@ -324,10 +324,10 @@ pack_compare: fn(dir: String) -[Exec, FS, IO]> String? Never! {
 // --- stage inputs -----------------------------------------------------------
 
 // The dev tool roots' `jet` that runs repository tools: JET_BIN, else the seed.
-tool_jet: fn() -[Env, FS]> String Never! { dev_roots.value("JET_BIN") }
+tool_jet: fn() -[Env, FS]> String { dev_roots.value("JET_BIN") }
 
 // The output rows of Tools/Agent/CompilerPackages.jet of `tree`.
-compiler_packages: fn(tree: String, args: [String]) -[Env, Exec, FS, IO, Time.Wait]> [String] Never! {
+compiler_packages: fn(tree: String, args: [String]) -[Env, Exec, FS, IO, Time.Wait]> [String] {
     ^argv: [String]{tool_jet(), files.join(tree, "Tools/Agent/CompilerPackages.jet"), "--root", tree.copy()}
     argv.extend(args.copy())
     receipt: process.cmd(argv).output_limit(268435456).run() !! fail("{argv[0]}: {err}")
@@ -348,7 +348,7 @@ compiler_packages: fn(tree: String, args: [String]) -[Env, Exec, FS, IO, Time.Wa
 // root serves, the pack recipe (Compiler/Toolchain), every runtime source
 // sources.list names, and the dev-shell definition the stage runs in.
 // Sorted and unique.
-stage_inputs: fn(tree: String) -[Env, Exec, FS, IO, Time.Wait]> [String] Never! {
+stage_inputs: fn(tree: String) -[Env, Exec, FS, IO, Time.Wait]> [String] {
     ^read: compiler_packages(tree, [String]{"inputs"})
     loop extra in
         ([String]{"Compiler/Prelude", "Compiler/JetRuntime", "Compiler/Toolchain", "env.jet", "flake.nix", "flake.lock"}) {
@@ -382,7 +382,7 @@ Diff: struct {
 }
 
 // Git's blob id: sha1 of `blob <length>\0<bytes>`.
-blob_hash: fn(bytes: [U8]) -> String Never! {
+blob_hash: fn(bytes: [U8]) -> String {
     ^framed: "blob {bytes.len()}".bytes()
     framed.push(U8{0})
     framed.extend(bytes.copy())
@@ -390,7 +390,7 @@ blob_hash: fn(bytes: [U8]) -> String Never! {
 }
 
 // The NUL-separated fields of `bytes`, empty ones dropped.
-nul_fields: fn(bytes: [U8]) -> [String] Never! {
+nul_fields: fn(bytes: [U8]) -> [String] {
     ^out: [String]{}
     ^start: 0
     loop at in 0..<bytes.len() {
@@ -407,7 +407,7 @@ nul_fields: fn(bytes: [U8]) -> [String] Never! {
 // when they are dot or build-output names (chain outputs, .jet caches,
 // keep-going reports), and so is an untracked dot file (.chain-base, a lock),
 // so only source changes count.
-diff: fn(tree: String, base: String, repo: String) -[Env, Exec, FS, IO, Time.Wait]> Diff Never! {
+diff: fn(tree: String, base: String, repo: String) -[Env, Exec, FS, IO, Time.Wait]> Diff {
     listed: process.cmd([String]{"git", "-C", repo.copy(), "ls-tree", "-r", "-z", "--full-tree", base.copy()}).output_limit(268435456).run() !! fail("git: {err}")
     if !listed.success { fail("git ls-tree {base} in {repo} failed: {listed.errors.trim()}") }
     ^base_sha: [String:String]{}
@@ -469,7 +469,7 @@ diff: fn(tree: String, base: String, repo: String) -[Env, Exec, FS, IO, Time.Wai
     Diff{base: base.copy(), changed: changed, digest: hasher.digest()}
 }
 
-render_diff: fn(diff: Diff) -> String Never! {
+render_diff: fn(diff: Diff) -> String {
     ^rows: [String]{}
     loop change in diff.changed {
         rows.push("{{\"path\":{json_text(change.path)},\"status\":{json_text(change.status)},\"sha\":{json_text(change.sha)}}}")
@@ -478,7 +478,7 @@ render_diff: fn(diff: Diff) -> String Never! {
 }
 
 // `text` as a JSON string, escaped as JavaScript's JSON.stringify does.
-json_text: fn(text: String) -> String Never! {
+json_text: fn(text: String) -> String {
     ^out: [U8]{U8{34}}
     loop letter in text.bytes() {
         code: Int{letter}
@@ -531,12 +531,12 @@ Class: struct {
     reason: String,
 }
 
-rank: fn(level: String) -> Int Never! {
+rank: fn(level: String) -> Int {
     if level == "full" { 2 } else if level == "s1" { 1 } else { 0 }
 }
 
 // The class of the changed `path`; `read` holds the paths a build stage reads.
-classify: fn(path: String, read: [String:Bool]) -> Class Never! {
+classify: fn(path: String, read: [String:Bool]) -> Class {
     parts: path.split("/").to_list()
     if parts.contains("Tests") || parts.contains("tests") {
         return Class{level: "check", reason: "tests"}
@@ -569,7 +569,7 @@ classify: fn(path: String, read: [String:Bool]) -> Class Never! {
 
 // The package a changed file belongs to: its nearest directory with a
 // package.jet, "" when none has one.
-owner_package: fn(tree: String, path: String) -[FS]> String Never! {
+owner_package: fn(tree: String, path: String) -[FS]> String {
     ^dir: path.copy()
     loop dir.contains("/") {
         dir = dir.rpartition("/").head.copy()
@@ -580,7 +580,7 @@ owner_package: fn(tree: String, path: String) -[FS]> String Never! {
 
 // The --auto level of a `diff` (DIFF.json), why, and the packages `check`
 // checks.
-plan: fn(tree: String, diff_path: String) -[Env, Exec, FS, IO, Time.Wait]> Plan Never! {
+plan: fn(tree: String, diff_path: String) -[Env, Exec, FS, IO, Time.Wait]> Plan {
     text: files.read(diff_path) !! fail("cannot read `{diff_path}`: {err}")
     parsed: json.parse(text) !! fail("`{diff_path}` is not JSON: {err}")
     ^paths: [String]{}
@@ -643,7 +643,7 @@ plan: fn(tree: String, diff_path: String) -[Env, Exec, FS, IO, Time.Wait]> Plan 
     Plan{level: level, reasons: reasons, members: members}
 }
 
-render_plan: fn(plan: Plan) -> String Never! {
+render_plan: fn(plan: Plan) -> String {
     ^reasons: [String]{}
     loop reason in plan.reasons { reasons.push(json_text(reason)) }
     ^members: [String]{}
@@ -651,7 +651,7 @@ render_plan: fn(plan: Plan) -> String Never! {
     "{{\"level\":{json_text(plan.level)},\"reasons\":[{reasons.join(",")}],\"members\":[{members.join(",")}]}}"
 }
 
-field: fn(tree: Dyn, name: String) -> Dyn Never! {
+field: fn(tree: Dyn, name: String) -> Dyn {
     if tree == .Object(entries) {
         loop entry in entries {
             if entry.key == name { return entry.value.copy() }
@@ -660,12 +660,12 @@ field: fn(tree: Dyn, name: String) -> Dyn Never! {
     Dyn.Null
 }
 
-text_field: fn(tree: Dyn, name: String) -> String Never! {
+text_field: fn(tree: Dyn, name: String) -> String {
     if field(tree, name) == .Text(value) { return value.copy() }
     ""
 }
 
-array_field: fn(tree: Dyn, name: String) -> [Dyn] Never! {
+array_field: fn(tree: Dyn, name: String) -> [Dyn] {
     if field(tree, name) == .Array(items) { return items.copy() }
     [Dyn]{}
 }
@@ -681,7 +681,7 @@ StoreEntry: struct {
 
 GIB: 1073741824
 
-stage_key: fn(name: String) -> Bool Never! {
+stage_key: fn(name: String) -> Bool {
     if name.count_bytes() != 64 { return false }
     loop letter in name.bytes() {
         code: Int{letter}
@@ -691,7 +691,7 @@ stage_key: fn(name: String) -> Bool Never! {
 }
 
 // The `bytes=N` row of a store entry's meta, 0 when it has none.
-meta_bytes: fn(meta: String) -> Int Never! {
+meta_bytes: fn(meta: String) -> Int {
     loop line in meta.split("\n") {
         if line.starts_with("bytes=") { return Int.parse(line.removeprefix("bytes=")) !! 0 }
     }
@@ -701,7 +701,7 @@ meta_bytes: fn(meta: String) -> Int Never! {
 // Remove the least recently used entries of STORE (by the mtime of each
 // entry's .used, else of the entry) until its entries' meta `bytes` total is
 // at most CAP_GB; entries without a readable meta are not counted.
-evict: fn(store: String, cap_text: String) -[Exec, FS, IO]> Int Never! {
+evict: fn(store: String, cap_text: String) -[Exec, FS, IO]> Int {
     cap_gb: Float.parse(cap_text) !! {
         term.eprint("Chain.jet evict: CAP_GB `{cap_text}` is not a number")
         return 64
@@ -715,7 +715,7 @@ evict: fn(store: String, cap_text: String) -[Exec, FS, IO]> Int Never! {
 }
 
 // `evict` of STORE to `cap_gb` (shown as `cap_text`); the line it reports.
-evict_store: fn(store: String, cap_text: String, cap_gb: Float) -[Exec, FS, IO]> String Never! {
+evict_store: fn(store: String, cap_text: String, cap_gb: Float) -[Exec, FS, IO]> String {
     cap: cap_gb * Float.from_int(GIB)
     ^entries: [StoreEntry]{}
     loop item in list(store) {
@@ -744,7 +744,7 @@ evict_store: fn(store: String, cap_text: String, cap_gb: Float) -[Exec, FS, IO]>
 }
 
 // `bytes` in GiB with two decimals, rounded half up.
-hundredths: fn(bytes: Int) -> String Never! {
+hundredths: fn(bytes: Int) -> String {
     scaled: (bytes * 200 + GIB) /% (2 * GIB)
     cents: scaled % 100
     "{scaled /% 100}.{if cents < 10 { "0" } else { "" }}{cents}"
@@ -755,7 +755,7 @@ hundredths: fn(bytes: Int) -> String Never! {
 // `name` as the machine's `${XDG_CONFIG_HOME:-~/.config}/jet/env` leaves it
 // over the environment (roots.sh sources the file first), else `fallback`; an
 // empty value is unset. A file sys.env_file refuses leaves the environment's.
-root_of: fn(name: String, fallback: String) -[Env, FS]> String Never! {
+root_of: fn(name: String, fallback: String) -[Env, FS]> String {
     vars: sys.env_file("{sys.config_dir() ?? ""}/jet/env") !! sys.environment()
     value: vars.get(name) ?? ""
     if value != "" { value.copy() } else { fallback.copy() }
@@ -775,7 +775,7 @@ Roots: struct {
     root: String,
 }
 
-roots: fn() -[Env, Exec, FS, IO]> Roots Never! {
+roots: fn() -[Env, Exec, FS, IO]> Roots {
     state: dev_roots.value("JET_STATE_ROOT")
     scratch: dev_roots.value("JET_SCRATCH_ROOT")
     run: dev_roots.value("JET_RUN_ROOT")
@@ -788,54 +788,54 @@ roots: fn() -[Env, Exec, FS, IO]> Roots Never! {
 
 // --- small helpers ----------------------------------------------------------
 
-under: fn(path: String, dir: String) -> Bool Never! { path == dir || path.starts_with("{dir}/") }
+under: fn(path: String, dir: String) -> Bool { path == dir || path.starts_with("{dir}/") }
 
-prefix: fn(text: String, count: Int) -> String Never! {
+prefix: fn(text: String, count: Int) -> String {
     if text.len() <= count { text.copy() } else { text.slice(0..<count).copy() }
 }
 
-pad: fn(text: String, width: Int) -> String Never! {
+pad: fn(text: String, width: Int) -> String {
     ^out: text.copy()
     loop out.count_bytes() < width { out = "{out} " }
     out
 }
 
-basename: fn(path: String) -> String Never! {
+basename: fn(path: String) -> String {
     parts: path.split("/").to_list()
     parts[parts.len() - 1].copy()
 }
 
-first_line: fn(path: String) -[FS]> String Never! {
+first_line: fn(path: String) -[FS]> String {
     (files.read(path) !! "").partition("\n").head.trim().copy()
 }
 
 // Nanoseconds as seconds with one decimal.
-tenths: fn(ns: Int) -> String Never! {
+tenths: fn(ns: Int) -> String {
     scaled: (ns + 50000000) /% 100000000
     "{scaled /% 10}.{scaled % 10}"
 }
 
 // The UTC wall clock as HH:MM:SS, after the date and `date_sep` when one is given.
-now_text: fn(date_sep: String?) -[Time]> String Never! {
+now_text: fn(date_sep: String?) -[Time]> String {
     now: time.now()
     clock: "{two(now.hour())}:{two(now.minute())}:{two(now.second())}"
     if date_sep == .Val(sep) { "{time.strftime("%Y-%m-%d", now)}{sep}{clock}" } else { clock }
 }
 
-two: fn(n: Int) -> String Never! { if n < 10 { "0{n}" } else { "{n}" } }
+two: fn(n: Int) -> String { if n < 10 { "0{n}" } else { "{n}" } }
 
-stamp: fn() -[Time]> String Never! { now_text(.Val(" ")) }
+stamp: fn() -[Time]> String { now_text(.Val(" ")) }
 
 say: fn(text: String) -[IO, Time]> { print("{now_text(None)} {text}") }
 
-sha_file: fn(path: String) -[Exec, FS, IO]> String Never! {
+sha_file: fn(path: String) -[Exec, FS, IO]> String {
     ^hasher: crypto.new()
     hasher.update(files.read_bytes(path) !! fail("cannot read `{path}`: {err}"))
     hasher.digest()
 }
 
 // `24G`, `512M`, `64K` or a byte count, in bytes.
-memory_bytes: fn(text: String) -> Int Never! {
+memory_bytes: fn(text: String) -> Int {
     units: [String]{"K", "M", "G"}
     loop at in 0..<units.len() {
         if !text.ends_with(units[at]) { skip }
@@ -846,7 +846,7 @@ memory_bytes: fn(text: String) -> Int Never! {
 }
 
 // `4-9,20-25` as the CPUs it names.
-parse_cpus: fn(text: String) -> [Int] Never! {
+parse_cpus: fn(text: String) -> [Int] {
     ^cpus: [Int]{}
     loop part in text.split(",") {
         span: part.trim().partition("-")
@@ -858,7 +858,7 @@ parse_cpus: fn(text: String) -> [Int] Never! {
 }
 
 // The lane a path names (`.../lanes/<Lane>/...` or `.../tdev/<Lane>/...`).
-lane_of: fn(text: String) -> String Never! {
+lane_of: fn(text: String) -> String {
     markers: [String]{"tdev/", "lanes/"}
     loop marker in markers {
         rest: text.partition(marker)
@@ -880,7 +880,7 @@ lane_of: fn(text: String) -> String Never! {
 // compiler chain must not need them.
 RUST_TOOLS: ["cargo", "rustc", "rustup"]
 
-norust_path: fn() -[Env, FS]> String Never! {
+norust_path: fn() -[Env, FS]> String {
     ^kept: [String]{}
     loop dir in (process.env_nonempty("PATH") ?? "").split(":") {
         ^holds: false
@@ -892,7 +892,7 @@ norust_path: fn() -[Env, FS]> String Never! {
     kept.join(":")
 }
 
-git_line: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time.Wait]> String? Never! {
+git_line: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time.Wait]> String? {
     ^argv: [String]{"git", "-C", repo.copy()}
     argv.extend(args.copy())
     receipt: process.cmd(argv).output_limit(268435456).run() !! return None
@@ -901,7 +901,7 @@ git_line: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time.Wait]> Stri
 }
 
 // The rows of a keep-going report after its header.
-keep_going_rows: fn(path: String) -[FS]> Int Never! {
+keep_going_rows: fn(path: String) -[FS]> Int {
     text: files.read(path) !! return 0
     lines: text.split("\n").to_list()
     ^count: 0
@@ -912,7 +912,7 @@ keep_going_rows: fn(path: String) -[FS]> Int Never! {
 }
 
 // The first two lines of a stage's error log, on one line.
-err_head: fn(path: String) -[FS]> String Never! {
+err_head: fn(path: String) -[FS]> String {
     text: files.read(path) !! return ""
     ^kept: [String]{}
     loop line in text.split("\n") {
@@ -945,14 +945,14 @@ copy_tree: fn(from: String, to: String) -[Exec, FS, IO]> {
     }
 }
 
-same_file: fn(left: String, right: String) -[FS]> Bool Never! {
+same_file: fn(left: String, right: String) -[FS]> Bool {
     one: files.read_bytes(left) !! return false
     two: files.read_bytes(right) !! return false
     one == two
 }
 
 // `mode` without its write bits.
-without_write: fn(mode: Int) -> Int Never! {
+without_write: fn(mode: Int) -> Int {
     ^out: mode % 4096
     bits: [Int]{128, 16, 2}
     loop bit in bits {
@@ -964,7 +964,7 @@ without_write: fn(mode: Int) -> Int Never! {
 // --- export -----------------------------------------------------------------
 
 // `export DIR [COMMIT] [PATCH...]`.
-export_tree: fn(r: Roots, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+export_tree: fn(r: Roots, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     dir: absolute(args[0])
     commit: if args.len() > 1 { args[1].copy() } else { "HEAD" }
     sha: git_line(r.repo, [String]{"rev-parse", "--verify", "{commit}^{{commit}}"}) ?? {
@@ -1017,7 +1017,7 @@ ChainOptions: struct {
     gate: Bool,
 }
 
-parse_chain: fn(args: [String]) -[Env, Exec, FS, IO]> ChainOptions Never! {
+parse_chain: fn(args: [String]) -[Env, Exec, FS, IO]> ChainOptions {
     ^options: ChainOptions{tree: absolute(args[0]), level: "", auto: false, out: "", base: "", dry: false, gate: false}
     ^at: 1
     loop at < args.len() {
@@ -1092,14 +1092,14 @@ Chain: struct {
 
 // Whole GiB a program may still fill on the file system holding `path`; 0
 // when it cannot be read.
-free_gb: fn(path: String) -[FS]> Int Never! {
+free_gb: fn(path: String) -[FS]> Int {
     room: files.space(path) !! return 0
     room.available /% (1024 * 1024 * 1024)
 }
 
 // `TREE LEVEL|--auto ...`, or `seed-published INSTALL_DIR` when `seedpub`
 // names the install.
-chain_main: fn(args: [String], seedpub: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+chain_main: fn(args: [String], seedpub: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     r: roots()
     options: if seedpub != "" { ChainOptions{tree: r.root.copy(), level: "s1", auto: false, out: "{r.run}/chain-work/seedpub-{sys.pid()}", base: "", dry: false, gate: false} } else { parse_chain(args) }
     tree: options.tree.copy()
@@ -1160,7 +1160,7 @@ chain_main: fn(args: [String], seedpub: String) -[Env, Exec, FS, IO, Time, Time.
     code
 }
 
-chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     if options.auto || c.level == "check" {
         found: diff(c.tree, c.base, c.r.repo)
         diff_path: files.join(c.out, "diff.json")
@@ -1247,14 +1247,14 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
     code
 }
 
-stage_order: fn(level: String) -> [String] Never! {
+stage_order: fn(level: String) -> [String] {
     if level == "check" { return [String]{"check"} }
     if level == "s1" { return [String]{"s1"} }
     if level == "full" { return [String]{"s1", "s2", "s3"} }
     [String]{"s1", "s2", "s3", "t1"}
 }
 
-changed_summary: fn(changed: [Change]) -> String Never! {
+changed_summary: fn(changed: [Change]) -> String {
     if changed.len() == 0 { return "0 file(s)" }
     ^shown: [String]{}
     loop at in 0..<changed.len() {
@@ -1267,7 +1267,7 @@ changed_summary: fn(changed: [Change]) -> String Never! {
 // The chain for its level in its mode (dry: resolve keys from the store only;
 // probe: reuse what the store holds and stop at the first stage it lacks;
 // run: build every stage it lacks). 3 at a miss in dry and probe.
-chain: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+chain: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     c.rows = [String]{}
     c.miss = ""
     if c.level == "check" { return check_stage(^c) }
@@ -1288,10 +1288,10 @@ chain: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
 // One RESULT row: stage status rc wall_s peak_rss_mb sha256 key note.
 rec: fn(c: ^Chain, cells: [String]) { c.rows.push(cells.join("\t")) }
 
-since: fn(t0: Int) -[Time]> String Never! { tenths(time.unix_ns() - t0) }
+since: fn(t0: Int) -[Time]> String { tenths(time.unix_ns() - t0) }
 
 // A stage's key: SHA-256 over its material lines and the canonical root.
-key_of: fn(c: Chain, mat: [String]) -> String Never! {
+key_of: fn(c: Chain, mat: [String]) -> String {
     ^text: "chain-stage-v1\n"
     loop line in mat { text = "{text}{line}\n" }
     ^hasher: crypto.new()
@@ -1303,7 +1303,7 @@ write_keys: fn(c: Chain, name: String, mat: [String]) -[FS]> {
     files.write(files.join(c.out, "keys/{name}.txt"), "{mat.join("\n")}\n") !! ()
 }
 
-find_entry: fn(c: Chain, k: String) -[FS]> String Never! {
+find_entry: fn(c: Chain, k: String) -[FS]> String {
     stores: [String]{c.store.copy(), "{c.r.scratch}/stagestore", "{c.r.run}/stagestore"}
     loop store in stores {
         if files.is_file("{store}/{k}/meta") { return "{store}/{k}" }
@@ -1311,7 +1311,7 @@ find_entry: fn(c: Chain, k: String) -[FS]> String Never! {
     ""
 }
 
-meta_of: fn(entry: String, name: String) -[FS]> String Never! {
+meta_of: fn(entry: String, name: String) -[FS]> String {
     text: files.read(files.join(entry, "meta")) !! return ""
     head: "{name}="
     loop line in text.split("\n") {
@@ -1370,7 +1370,7 @@ store_put: fn(c: Chain, k: String, kind: String, src: String, lines: [String]) -
 
 // The material of a build stage's key. `files` names what its store entry
 // holds, so an entry stored with fewer files is never reused.
-build_mat: fn(c: Chain, builder: String, builder_pack: String, identity: String, threads: Int) -> [String] Never! {
+build_mat: fn(c: Chain, builder: String, builder_pack: String, identity: String, threads: Int) -> [String] {
     [String]{"kind=build", "builder={builder}", "builderpack={builder_pack}", "inputs={c.bin}", "identity={identity}", "args=JetEnv.jet --norust jet build -O1 --keep-going --threads {threads} Compiler", "files={STAGE_FILES.join(" ")} jet-runtime"}
 }
 
@@ -1384,7 +1384,7 @@ StageRun: struct {
 // under the chain's memory cap (no swap) and the slot's CPUs. `vars` are
 // its NAME=VALUE settings. A `canonical` stage runs with the tree mounted at
 // the canonical root in a private mount namespace (`inroot`), from there.
-stage_run: fn(c: Chain, name: String, argv: [String], vars: [String], seconds: Int, canonical: Bool) -[Env, Exec, FS, IO, Time, Time.Wait]> StageRun Never! {
+stage_run: fn(c: Chain, name: String, argv: [String], vars: [String], seconds: Int, canonical: Bool) -[Env, Exec, FS, IO, Time, Time.Wait]> StageRun {
     ^spec: process.cmd(argv).cwd(c.tree)
     if canonical {
         files.create_dir_all(files.join(c.nsdir, "snap")) !! fail("cannot create `{c.nsdir}/snap`: {err}")
@@ -1418,7 +1418,7 @@ stage_run: fn(c: Chain, name: String, argv: [String], vars: [String], seconds: I
 // a new user and mount namespace: our own empty NSDIR over R14 (so nothing
 // the lander deletes is a mount point of ours) and TREE at ROOT, then CMD from
 // ROOT as UID:GID with the settings.
-inroot: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+inroot: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     if args.len() < 8 { usage() }
     ^at: 6
     ^vars: [String]{}
@@ -1451,7 +1451,7 @@ inroot: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
     receipt.code
 }
 
-bind: fn(from: String, to: String) -[Exec, IO, Time.Wait]> Bool Never! {
+bind: fn(from: String, to: String) -[Exec, IO, Time.Wait]> Bool {
     receipt: process.cmd([String]{"mount", "--bind", from.copy(), to.copy()}).run() !! return false
     receipt.success
 }
@@ -1463,7 +1463,7 @@ bind: fn(from: String, to: String) -[Exec, IO, Time.Wait]> Bool Never! {
 // Every stage builds at `basic`, the level of the Compiler workspace's `ship`
 // profile, which builders older than these profiles take as a flag.
 // 0 built or reused, 1 failed, 3 a miss outside a run.
-build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, builder_pack: String, identity: String, threads: Int) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, builder_pack: String, identity: String, threads: Int) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     mat: build_mat(c, builder, builder_pack, identity, threads)
     k: key_of(c, mat)
     write_keys(c, n, mat)
@@ -1561,7 +1561,7 @@ build_stage: fn(c: ^Chain, n: String, builder_dir: String, builder: String, buil
 
 // check_stage: the seed's `jet check` of each member, from the tree (no
 // canonical root: check writes no artifact).
-check_stage: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+check_stage: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     mat: [String]{"kind=check", "seed={c.seed_sha}", "seedpack={c.seed_pk}", "base={c.base}", "diff={c.digest}", "members={c.members.join(" ")}", "identity={c.cid}", "args=check --keep-going --threads 12"}
     k: key_of(c, mat)
     write_keys(c, "check", mat)
@@ -1629,7 +1629,7 @@ check_stage: fn(c: ^Chain) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
     worst
 }
 
-same_build: fn(c: Chain, left: String, right: String) -[FS]> Bool Never! {
+same_build: fn(c: Chain, left: String, right: String) -[FS]> Bool {
     one: files.join(c.out, left)
     two: files.join(c.out, right)
     if !same_file("{one}/jet", "{two}/jet") { return false }
@@ -1638,7 +1638,7 @@ same_build: fn(c: Chain, left: String, right: String) -[FS]> Bool Never! {
 }
 
 // The largest peak of the stages this run built, in MB.
-peak_mb: fn(c: Chain) -> Int Never! {
+peak_mb: fn(c: Chain) -> Int {
     ^peak: 0
     loop row in c.rows {
         cells: row.split("\t").to_list()
@@ -1650,7 +1650,7 @@ peak_mb: fn(c: Chain) -> Int Never! {
 }
 
 // The verdict of the run, RESULT and REPORT.md; the exit code.
-finish: fn(c: ^Chain, slot_note: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+finish: fn(c: ^Chain, slot_note: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     ^verdict: "OK"
     ^code: 0
     ^note: ""
@@ -1750,7 +1750,7 @@ write_report: fn(c: Chain, verdict: String, code: Int, note: String, slot_note: 
 // output is still these bytes (jet and pack), it is newer than the seed, the
 // census build was clean, the identity is the seed's, and the pack was
 // lowered by this compiler.
-seed_published: fn(c: ^Chain, install: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+seed_published: fn(c: ^Chain, install: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     seedpub: files.canonicalize(install) !! {
         print("seed-published: no install at {install}")
         return 2
@@ -1819,7 +1819,7 @@ SLOT_NAMES: ["A", "B", "C", "D"]
 
 RELEASE_SLOT_CPUS: "8-31"
 
-slot_cpus: fn(name: String) -> String Never! {
+slot_cpus: fn(name: String) -> String {
     if name == "A" { return "4-9,20-25" }
     if name == "B" { return "10-15,26-31" }
     if name == "R" { return RELEASE_SLOT_CPUS }
@@ -1833,7 +1833,7 @@ SlotTaken: struct {
     _locks: [files.FileLock],
 }
 
-mem_available_gb: fn() -[FS]> Int Never! {
+mem_available_gb: fn() -[FS]> Int {
     text: files.read("/proc/meminfo") !! return 0
     loop line in text.split("\n") {
         if !line.starts_with("MemAvailable:") { skip }
@@ -1843,7 +1843,7 @@ mem_available_gb: fn() -[FS]> Int Never! {
 }
 
 // The I/O pressure (`some` avg10, whole percent).
-io_pressure: fn() -[FS]> Int Never! {
+io_pressure: fn() -[FS]> Int {
     text: files.read("/proc/pressure/io") !! return 0
     loop line in text.split("\n") {
         if !line.starts_with("some ") { skip }
@@ -1853,7 +1853,7 @@ io_pressure: fn() -[FS]> Int Never! {
 }
 
 // Milliseconds the NVMe disks spent doing I/O, summed.
-disk_ms: fn() -[FS]> Int Never! {
+disk_ms: fn() -[FS]> Int {
     text: files.read("/proc/diskstats") !! return 0
     ^total: 0
     loop line in text.split("\n") {
@@ -1873,13 +1873,13 @@ SCRATCH_FULL_PERCENT: 75.0
 
 // Percent of the scratch file system in use, as `df` prints it; 0 when it
 // cannot be read.
-scratch_used_percent: fn(r: Roots) -[FS]> Float Never! {
+scratch_used_percent: fn(r: Roots) -[FS]> Float {
     room: files.space(r.scratch) !! return 0.0
     room.used_percent()
 }
 
 // The first ticket of a live waiter; a dead waiter's ticket is removed.
-head_ticket: fn(queue: String) -[FS]> String Never! {
+head_ticket: fn(queue: String) -[FS]> String {
     ^names: [String]{}
     listed: files.list_dir(queue) !! [files.DirEntry]{}
     loop entry in listed { names.push(entry.name.copy()) }
@@ -1902,7 +1902,7 @@ head_ticket: fn(queue: String) -[FS]> String Never! {
 // parked in iowait holds PSI near 90% while the disks sit idle). A reserved
 // slot ($JET_RUN_ROOT/slot-S-reserved) is taken only with SLOT_RESERVED=1. No
 // slot opens while the release slot is claimed (release_claimed).
-take_slot: fn(r: Roots, small: Bool, short: Bool) -[Env, Exec, FS, IO, Time, Time.Wait]> SlotTaken Never! {
+take_slot: fn(r: Roots, small: Bool, short: Bool) -[Env, Exec, FS, IO, Time, Time.Wait]> SlotTaken {
     queue: files.join(r.run, "slot-queue")
     files.create_dir_all(queue) !! fail("cannot create `{queue}`: {err}")
     ^class: if small { 1 } else { 2 }
@@ -1960,9 +1960,9 @@ take_slot: fn(r: Roots, small: Bool, short: Bool) -[Env, Exec, FS, IO, Time, Tim
 
 // The release gate's claim on the release slot: $JET_RUN_ROOT/slot-R.pid
 // names the live process that waits for or holds it.
-release_claim: fn(r: Roots) -> String Never! { files.join(r.run, "slot-R.pid") }
+release_claim: fn(r: Roots) -> String { files.join(r.run, "slot-R.pid") }
 
-release_claimed: fn(r: Roots) -[FS]> Bool Never! {
+release_claimed: fn(r: Roots) -[FS]> Bool {
     pid: first_line(release_claim(r))
     pid != "" && files.exists("/proc/{pid}")
 }
@@ -1972,7 +1972,7 @@ release_claimed: fn(r: Roots) -[FS]> Bool Never! {
 // by one as the jobs in them end, and start only while the scratch disk is at
 // most SCRATCH_FULL_PERCENT full. One claim at a time: a second release
 // waits for the first's to end.
-take_release_slot: fn(r: Roots) -[Env, Exec, FS, IO, Time, Time.Wait]> SlotTaken Never! {
+take_release_slot: fn(r: Roots) -[Env, Exec, FS, IO, Time, Time.Wait]> SlotTaken {
     queued: time.unix_ns()
     claim: release_claim(r)
     me: "{sys.pid()}"
@@ -2018,7 +2018,7 @@ ledger: fn(r: Roots, slot: String, queued: Int, lane: String, started: Int, code
 // swap, so an overrun job dies alone. Exports SLOT_CPUS, CHAIN_CPUS and
 // CAP_CPUS to it; SLOT_SMALL=1 is --small. --release takes the release slot
 // (take_release_slot).
-slot_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
+slot_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     ^small: (process.env_nonempty("SLOT_SMALL") ?? "0") == "1"
     ^release: false
     ^at: 0
@@ -2058,7 +2058,7 @@ slot_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! 
 
 // --- trapscan ---------------------------------------------------------------
 
-trapscan: fn(path: String) -[FS, IO]> Int Never! {
+trapscan: fn(path: String) -[FS, IO]> Int {
     bytes: files.read_bytes(path) !! {
         term.eprint("trapscan: {path} cannot be read: {err}")
         return 2
@@ -2088,7 +2088,7 @@ Symbol: struct {
 
 // The sorted owners of the `todo` traps of an x86-64 ELF image, None when it
 // has no symbol table or no jet_rt_unreachable.
-trap_owners: fn(b: [U8]) -> [String]? Never! {
+trap_owners: fn(b: [U8]) -> [String]? {
     if b.len() < 64 { return None }
     phoff: le(b, 32, 8)
     phentsize: le(b, 54, 2)
@@ -2169,28 +2169,28 @@ trap_owners: fn(b: [U8]) -> [String]? Never! {
     Val(found)
 }
 
-byte: fn(b: [U8], at: Int) -> Int Never! { Int{b[at]} }
+byte: fn(b: [U8], at: Int) -> Int { Int{b[at]} }
 
 // The `width`-byte little-endian unsigned value at `at`.
-le: fn(b: [U8], at: Int, width: Int) -> Int Never! {
+le: fn(b: [U8], at: Int, width: Int) -> Int {
     ^value: 0
     loop k in 0..<width { value = value * 256 + (Int{b[at + width - 1 - k]}) }
     value
 }
 
-signed32: fn(value: Int) -> Int Never! {
+signed32: fn(value: Int) -> Int {
     if value >= 2147483648 { value - 4294967296 } else { value }
 }
 
 // The NUL-terminated name at `at`.
-c_string: fn(b: [U8], at: Int) -> String Never! {
+c_string: fn(b: [U8], at: Int) -> String {
     ^end: at
     loop end < b.len() && (Int{b[end]}) != 0 { end += 1 }
     String.from_bytes_lossy(b.slice(at, end))
 }
 
 // The file offset of the virtual address `va`, -1 outside every load.
-file_offset: fn(loads: [Load], va: Int) -> Int Never! {
+file_offset: fn(loads: [Load], va: Int) -> Int {
     loop load in loads {
         if va >= load.vaddr && va < load.vaddr + load.filesz { return load.off + (va - load.vaddr) }
     }
@@ -2198,7 +2198,7 @@ file_offset: fn(loads: [Load], va: Int) -> Int Never! {
 }
 
 // The function whose start is the last at or before `va`.
-owner: fn(symbols: [Symbol], va: Int) -> String Never! {
+owner: fn(symbols: [Symbol], va: Int) -> String {
     ^lo: 0
     ^hi: symbols.len() - 1
     ^best: "?"
@@ -2299,7 +2299,7 @@ put_text: fn(b: ^[U8], at: Int, text: String) {
 
 // A runtime pack whose provenance names `compiler` and `recipe`, whose other
 // provenance field is `object`, and whose object holds `byte`.
-sample_pack: fn(compiler: String, recipe: String, object: String, byte: Int) -> [PackFile] Never! {
+sample_pack: fn(compiler: String, recipe: String, object: String, byte: Int) -> [PackFile] {
     provenance: "{{\"backend\":\"jet-native\",\"compilerSha256\":\"{compiler}\",\"objectSha256\":\"{object}\",\"recipeSha256\":\"{recipe}\"}}"
     [PackFile]{
         PackFile{path: "provenance.json", bytes: provenance.bytes()},

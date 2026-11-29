@@ -151,7 +151,7 @@ JetEvalNativeImage: struct {
 // compiler to name that code by.
 JetEvalNativeImageReader: trait {
     read: fn(self, file: String) -[FS.Read, Env, FFI.Asm, Time.Wait]> X64ImageFile?,
-    loaded: fn(self, pid: Int, listing: String) -[FS, Env]> Never!,
+    loaded: fn(self, pid: Int, listing: String) -[FS, Env]>,
 }
 
 // One child: the entry program bound to the image (`stub`, bound once,
@@ -268,13 +268,13 @@ JetEvalIRState: struct {
     stop_addresses: [Int]{[Int]{}},
 }
 
-jet_eval_native_session: fn(file: String, reader: ^^JetEvalNativeImageReader) -> Shared<JetEvalNativeSession> Never! {
+jet_eval_native_session: fn(file: String, reader: ^^JetEvalNativeImageReader) -> Shared<JetEvalNativeSession> {
     image: Shared{JetEvalNativeImage{file: file, reader: reader.move(), read: false, bytes: [[U8]]{}, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0}}
     Shared{JetEvalNativeSession{image: image, sealed: jet_eval_native_child_new(), runtime: jet_eval_native_child_new()}}
 }
 
 // Reads the runtime image file on the first call.
-jet_eval_native_image_read: fn(image: ^JetEvalNativeImage) Never! {
+jet_eval_native_image_read: fn(image: ^JetEvalNativeImage) {
     if image.read {
         return
     }
@@ -288,7 +288,7 @@ jet_eval_native_image_read: fn(image: ^JetEvalNativeImage) Never! {
 }
 
 // Whether the session's runtime image can be read (reading it on first use).
-jet_eval_native_image_present: fn(session: JetEvalNativeSession) -> Bool Never! {
+jet_eval_native_image_present: fn(session: JetEvalNativeSession) -> Bool {
     ^permit: session.image.guard_edit()
     jet_eval_native_image_read(^permit.value)
     permit.value.bytes.len() > 0
@@ -302,12 +302,12 @@ jet_eval_native_image_present: fn(session: JetEvalNativeSession) -> Bool Never! 
 // (Image/Loader.jet x64_executable_image_head); an image with no file
 // identity it keeps whole. None when the image can't be read. The cell
 // stays locked for the bind, so a bind of the other child waits for it.
-jet_eval_native_bind: fn(session: JetEvalNativeSession, object: ^^[U8]) -> X64BindResult? Never! {
+jet_eval_native_bind: fn(session: JetEvalNativeSession, object: ^^[U8]) -> X64BindResult? {
     ^permit: session.image.guard_edit()
     jet_eval_native_bind_image(^permit.value, object.move())
 }
 
-jet_eval_native_bind_image: fn(image: ^JetEvalNativeImage, object: ^^[U8]) -> X64BindResult? Never! {
+jet_eval_native_bind_image: fn(image: ^JetEvalNativeImage, object: ^^[U8]) -> X64BindResult? {
     jet_eval_native_image_read(^image)
     // The cell holds the image alone, or nothing when it can't be read.
     runtime: image.bytes.pop() ?? return None
@@ -336,7 +336,7 @@ jet_eval_native_bind_image: fn(image: ^JetEvalNativeImage, object: ^^[U8]) -> X6
 // the image already. With `debug` it binds with its debug facts
 // (x64_bind_functions_debug_at), whose loaded bytes are the same. None when
 // the image can't be read.
-jet_eval_native_bind_batch: fn(session: JetEvalNativeSession, built: ^^IRX64Program, base: Int, debug_value: Bool{false}) -> X64BindResult? Never! {
+jet_eval_native_bind_batch: fn(session: JetEvalNativeSession, built: ^^IRX64Program, base: Int, debug_value: Bool{false}) -> X64BindResult? {
     ^permit: session.image.guard_edit()
     jet_eval_native_image_read(^permit.value)
     runtime: permit.value.bytes.pop() ?? return None
@@ -348,7 +348,7 @@ jet_eval_native_bind_batch: fn(session: JetEvalNativeSession, built: ^^IRX64Prog
 
 // The address of the child's step word (JetRuntime ComptimeServe.jet
 // comptime_serve_steps) in the session's runtime image; 0 when it has none.
-jet_eval_native_steps_word: fn(session: JetEvalNativeSession) -> Int Never! {
+jet_eval_native_steps_word: fn(session: JetEvalNativeSession) -> Int {
     ^permit: session.image.guard_edit()
     jet_eval_native_image_read(^permit.value)
     x64_runtime_image_export(^permit.value.bytes, permit.value.gap_at, permit.value.gap, IR_X64_COMPTIME_STEPS_SYMBOL) ?? 0
@@ -366,11 +366,11 @@ jet_eval_native_watch: fn(program: JetEvalNativeProgram, pid: Int) {
 
 // What a batch is to the console: a package's `build: fn` (its runtime
 // child) or compile-time code a build runs in the compiler's child.
-jet_eval_native_what: fn(program: JetEvalNativeProgram) -> String Never! {
+jet_eval_native_what: fn(program: JetEvalNativeProgram) -> String {
     if program.runtime_execution { "build" } else { "prep" }
 }
 
-jet_eval_native_child_new: fn() -> Shared<JetEvalNativeChild> Never! {
+jet_eval_native_child_new: fn() -> Shared<JetEvalNativeChild> {
     Shared{JetEvalNativeChild{child: X64ComptimeChild{}, stub: x64_executable_whole([U8]{}), base: 0, generation: 0, failure: ""}}
 }
 
@@ -477,7 +477,7 @@ jet_eval_native_entry_module: fn() -> IRModule {
 }
 
 // Adds `f` to `m`; its function id.
-jet_eval_native_add: fn(m: ^IRModule, f: ^^IRFunction) -> Int Never! {
+jet_eval_native_add: fn(m: ^IRModule, f: ^^IRFunction) -> Int {
     owned: f.move()
     id: m.functions.len()
     ir_function_bind(^m, owned.key, id)
@@ -1096,7 +1096,7 @@ jet_eval_native_ended: fn(s: ^JetEvalIRState) {
 // ends its child only with SIGKILL, and then records why first (a failed
 // wait, a host route without an answer), so an unexplained one came
 // from outside.
-jet_eval_native_outside_signal: fn(signal: Int) -> String? Never! {
+jet_eval_native_outside_signal: fn(signal: Int) -> String? {
     if signal == {
         1 -> Val("SIGHUP")
         2 -> Val("SIGINT")
@@ -1115,7 +1115,7 @@ JET_EVAL_NATIVE_UNNAMED_AT: "`??` at 0x"
 // without the address the child names its function by; the call's end
 // names it from the batch (jet_eval_native_overflow_name). False when
 // `report` is no E3012 stop.
-jet_eval_native_overflow: fn(s: ^JetEvalIRState, report: String) -> Bool Never! {
+jet_eval_native_overflow: fn(s: ^JetEvalIRState, report: String) -> Bool {
     lines: report.split("\n").to_list()
     if lines.len() == 0 { return false }
     stop: diagnostic_stop_parse(lines[0]) ?? return false
@@ -1141,7 +1141,7 @@ jet_eval_native_overflow: fn(s: ^JetEvalIRState, report: String) -> Bool Never! 
 }
 
 // The E3012 of compile-time code at `span`, its first line `what`.
-jet_eval_native_overflow_error: fn(span: Span, what: String) -> JetEvalError Never! {
+jet_eval_native_overflow_error: fn(span: Span, what: String) -> JetEvalError {
     why: "compile-time code kept calling deeper without returning until it ran out of stack, so the `#run` value has no result"
     fix: "end the recursion or make each call progress toward a base case, or compute the value at run time"
     JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: diagnostic_from_registry("E3012", Val(span), what, why, fix)}
@@ -1149,7 +1149,7 @@ jet_eval_native_overflow_error: fn(span: Span, what: String) -> JetEvalError Nev
 
 // A call's unnamed stack overflow (JetEvalIRState.overflow_at) names the
 // batch function whose code holds its address.
-jet_eval_native_overflow_name: fn(s: ^JetEvalIRState, program: JetEvalNativeProgram) Never! {
+jet_eval_native_overflow_name: fn(s: ^JetEvalIRState, program: JetEvalNativeProgram) {
     id: x64_comptime_function_at(program.functions, s.overflow_at) ?? return
     if id >= program.function_names.len() || program.function_names[id] == "" {
         return
@@ -1160,7 +1160,7 @@ jet_eval_native_overflow_name: fn(s: ^JetEvalIRState, program: JetEvalNativeProg
 // Map each raw return address in `addresses` (innermost first) against the
 // bound batch's function ranges and X64LineRow tables, skipping runtime and
 // synthetic `__jet_` / `__comptime_item` frames (ir_comptime_item_shell).
-jet_eval_native_resolve_stop_frames: fn(addresses: [Int], functions: [X64ComptimeFunction], names: [String], files: [String], line_rows: [[X64LineRow]]) -> [JetEvalStopFrame] Never! {
+jet_eval_native_resolve_stop_frames: fn(addresses: [Int], functions: [X64ComptimeFunction], names: [String], files: [String], line_rows: [[X64LineRow]]) -> [JetEvalStopFrame] {
     ^frames: [JetEvalStopFrame]{}
     loop address in addresses {
         if address <= 0 { skip }
@@ -1189,7 +1189,7 @@ jet_eval_native_resolve_stop_frames: fn(addresses: [Int], functions: [X64Comptim
 
 // Look up the source line and 1-based column for code offset `offset` within a
 // function's sorted X64LineRow table (matching Fault.jet trace_line).
-jet_eval_native_line_lookup: fn(rows: [X64LineRow], offset: Int) -> {line: Int, column: Int} Never! {
+jet_eval_native_line_lookup: fn(rows: [X64LineRow], offset: Int) -> {line: Int, column: Int} {
     ^best_line: 0
     ^best_col: 0
     loop row in rows {
@@ -1351,7 +1351,7 @@ jet_eval_native_refused_class: fn(number: Int, first: Int) -> String {
 // A comptime evaluation's refusal of host effect `what` (`nondeterministic`:
 // ambient time or randomness); `jet eval` refuses every one as its evaluator
 // mode does.
-jet_eval_ir_effect_refused: fn(s: ^JetEvalIRState, what: String, nondeterministic: Bool) Never! {
+jet_eval_ir_effect_refused: fn(s: ^JetEvalIRState, what: String, nondeterministic: Bool) {
     if s.failure != None {
         return
     }
@@ -1378,7 +1378,7 @@ jet_eval_ir_effect_refused: fn(s: ^JetEvalIRState, what: String, nondeterministi
     s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Effect, diagnostic: diagnostic_from_registry("E3410", Val(s.span), "`{what}` is a Tier-2 comptime effect — it requires a `#Impure` gate", "effectful Core APIs are not allowed in pure comptime evaluation", "wrap the comptime binding in `#Impure(\"reason\") {{ … }}` and name `Meta.Host` in the main package's `authority: {{ allow: [...] }}` row, or keep the call at runtime")})
 }
 
-jet_eval_ir_result: fn(s: JetEvalIRState, value: TComptimeValue?) -> JetEvalIRResult Never! {
+jet_eval_ir_result: fn(s: JetEvalIRState, value: TComptimeValue?) -> JetEvalIRResult {
     complete: value != None && !jet_eval_ir_failed(s)
     JetEvalIRResult{value: if complete { value } else { None }, complete: complete, error: s.failure, internal_problem: s.internal_problem, stdout: s.stdout, stderr: s.stderr, debug_trace: s.debug_trace, exit_code: s.exit_code, steps: 0}
 }
@@ -1438,7 +1438,7 @@ jet_eval_native_answer_row: fn(s: ^JetEvalIRState, types_cell: Shared<IRModule>,
 }
 
 // A host route called with operands it doesn't take: a compiler defect.
-jet_eval_ir_primitive_shape: fn(s: ^JetEvalIRState, name: String) -> Int? Never! {
+jet_eval_ir_primitive_shape: fn(s: ^JetEvalIRState, name: String) -> Int? {
     jet_eval_ir_problem(^s, "host primitive {name} called with the wrong operands")
     None
 }
@@ -1650,7 +1650,7 @@ jet_eval_native_alloc: fn(s: ^JetEvalIRState, size: Int, align: Int) -> Int? {
 }
 
 // Whether `count` bytes from `pointer` may be child memory.
-jet_eval_native_address: fn(s: ^JetEvalIRState, pointer: Int, count: Int) -> Bool Never! {
+jet_eval_native_address: fn(s: ^JetEvalIRState, pointer: Int, count: Int) -> Bool {
     if pointer > 0 && count <= JET_EVAL_NATIVE_READ_MAX && pointer + count <= JET_EVAL_NATIVE_USER_END {
         return true
     }
@@ -1736,7 +1736,7 @@ jet_eval_ir_read_as: fn(s: ^JetEvalIRState, pointer: Int, width: Int, signed: Bo
 // The little-endian value of `bytes[at..<at + width]`, accumulated from the
 // top byte down; a signed top byte starts it negative, so a signed word stays
 // in the 64-bit range throughout.
-jet_eval_ir_bytes_value: fn(bytes: [U8], at: Int, width: Int, signed: Bool) -> Int Never! {
+jet_eval_ir_bytes_value: fn(bytes: [U8], at: Int, width: Int, signed: Bool) -> Int {
     if width == 8 {
         ^top: Int{bytes[at + 7]}
         if signed && top >= 128 { top -= 256 }
@@ -1792,7 +1792,7 @@ jet_eval_ir_text: fn(s: ^JetEvalIRState, header: Int) -> String? {
 // ---------------------------------------------------------------------------
 // Failures.
 
-jet_eval_ir_failed: fn(s: JetEvalIRState) -> Bool Never! {
+jet_eval_ir_failed: fn(s: JetEvalIRState) -> Bool {
     s.failure != None || s.internal_problem != None || s.exit_code != None
 }
 
@@ -1800,19 +1800,19 @@ jet_eval_ir_failed: fn(s: JetEvalIRState) -> Bool Never! {
 // no interpreter, and the IR in these names is the JetIR program the child
 // runs. Each caller names the native run around the message (#6725), so it
 // carries no prefix of its own.
-jet_eval_ir_problem: fn(s: ^JetEvalIRState, message: String) Never! {
+jet_eval_ir_problem: fn(s: ^JetEvalIRState, message: String) {
     if s.internal_problem == None {
         s.internal_problem = Val(JetEvalInternalProblem{span: Val(s.span), message: message})
     }
 }
 
-jet_eval_ir_source_fail: fn(s: ^JetEvalIRState, what: String) Never! {
+jet_eval_ir_source_fail: fn(s: ^JetEvalIRState, what: String) {
     if s.failure == None {
         s.failure = Val(jet_eval_source_error(s.runtime_execution, s.span, what))
     }
 }
 
-jet_eval_ir_unsupported: fn(s: ^JetEvalIRState, operation: String) Never! {
+jet_eval_ir_unsupported: fn(s: ^JetEvalIRState, operation: String) {
     if s.failure == None {
         s.failure = Val(jet_eval_diagnostic(JetEvalErrorKind.Unsupported, s.span, "compile-time evaluation does not implement `{operation}`", "this operation has no compiler-time evaluator yet", "do not treat the incomplete evaluation as successful"))
     }
@@ -1820,14 +1820,14 @@ jet_eval_ir_unsupported: fn(s: ^JetEvalIRState, operation: String) Never! {
 
 // E1020: the value read back is a function that running code made (a
 // closure, or a function a call returned), shown as `shown`.
-jet_eval_ir_function_value_refused: fn(s: ^JetEvalIRState, shown: String) Never! {
+jet_eval_ir_function_value_refused: fn(s: ^JetEvalIRState, shown: String) {
     if s.failure == None {
         row: diagnostic_registry_row_of("E1020")
         s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Unsupported, diagnostic: diagnostic_from_registry("E1020", Val(s.span), row.what.replace("{{type}}", shown), row.why, row.fix)})
     }
 }
 
-jet_eval_ir_out_of_fuel: fn(s: ^JetEvalIRState) -> Int? Never! {
+jet_eval_ir_out_of_fuel: fn(s: ^JetEvalIRState) -> Int? {
     if s.failure == None {
         s.failure = Val(jet_eval_diagnostic(JetEvalErrorKind.Fuel, s.span, "compile-time code ran past its step limit of {s.step_limit} steps", "compile-time code runs under a step limit, 10000000 steps unless its binding sets another, so a runaway loop can't stall the build", "split the work so it fits; a binding computed while building raises its own limit above {s.step_limit} with `#StepLimit(n)`"))
     }
@@ -1837,18 +1837,18 @@ jet_eval_ir_out_of_fuel: fn(s: ^JetEvalIRState) -> Int? Never! {
 // ---------------------------------------------------------------------------
 // Words.
 
-jet_eval_ir_pow2: fn(bits: Int) -> Int Never! { 1 << bits }
+jet_eval_ir_pow2: fn(bits: Int) -> Int { 1 << bits }
 
 // `value` reduced to the fixed-width integer of `bits` (two's complement),
 // sign-extended when `signed`.
-jet_eval_ir_wrap: fn(value: Int, bits: Int, signed: Bool) -> Int Never! {
+jet_eval_ir_wrap: fn(value: Int, bits: Int, signed: Bool) -> Int {
     modulus: jet_eval_ir_pow2(bits)
     low: value & modulus - 1
     if signed && low >= modulus /% 2 { return low - modulus }
     low
 }
 
-jet_eval_ir_in_range: fn(value: Int, bits: Int, signed: Bool) -> Bool Never! {
+jet_eval_ir_in_range: fn(value: Int, bits: Int, signed: Bool) -> Bool {
     if signed {
         half: jet_eval_ir_pow2(bits - 1)
         return value >= 0 - half && value < half
@@ -1856,7 +1856,7 @@ jet_eval_ir_in_range: fn(value: Int, bits: Int, signed: Bool) -> Bool Never! {
     value >= 0 && value < jet_eval_ir_pow2(bits)
 }
 
-jet_eval_ir_inline: fn(word: Int) -> Bool Never! {
+jet_eval_ir_inline: fn(word: Int) -> Bool {
     word >= JET_EVAL_IR_INLINE_MIN && word <= JET_EVAL_IR_INLINE_MAX
 }
 
@@ -1879,13 +1879,13 @@ jet_eval_ir_int_value: fn(s: ^JetEvalIRState, word: Int) -> Int? {
     Val(if negative != 0 { 0 - value } else { value })
 }
 
-jet_eval_ir_float: fn(word: Int) -> Float Never! { math.from_bits(word) }
+jet_eval_ir_float: fn(word: Int) -> Float { math.from_bits(word) }
 
 // The Float of binary32 `bits` (exact: every binary32 is a binary64). A NaN
 // keeps its sign, quiet bit and payload, the fraction 29 bits up, so a
 // signaling NaN folded at compile time reads back with the same bits
 // (ir_float_constant_bits).
-jet_eval_ir_float32: fn(bits: Int) -> Float Never! {
+jet_eval_ir_float32: fn(bits: Int) -> Float {
     sign: bits & 2147483648 != 0
     exponent: (bits >> 23) & 255
     fraction: bits & 8388607
@@ -1912,7 +1912,7 @@ jet_eval_ir_float32: fn(bits: Int) -> Float Never! {
 }
 
 // Bytes a value of `ty` occupies in memory (IR Load/Store).
-jet_eval_ir_width: fn(ty: IRType) -> Int Never! {
+jet_eval_ir_width: fn(ty: IRType) -> Int {
     if ty.kind == {
         .Unit -> 0
         .Bool -> 1

@@ -383,7 +383,7 @@ LinkContext: struct {
     undefined: [String],
 }
 
-link_context: fn(bufs: ^^[[U8]], base: Int) -> LinkContext Never! {
+link_context: fn(bufs: ^^[[U8]], base: Int) -> LinkContext {
     LinkContext{
         bufs: bufs.move(),
         sec_buf: [Int]{},
@@ -475,29 +475,29 @@ link_context: fn(bufs: ^^[[U8]], base: Int) -> LinkContext Never! {
 // Little-endian reads from input buffers. 64-bit fields are read as two
 // halves so ordinary values stay small integers.
 
-link_u8: fn(bufs: [[U8]], b: Int, at: Int) -> Int Never! { Int{bufs[b][at]} }
+link_u8: fn(bufs: [[U8]], b: Int, at: Int) -> Int { Int{bufs[b][at]} }
 
-link_u16: fn(bufs: [[U8]], b: Int, at: Int) -> Int Never! {
+link_u16: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
     row: bufs[b]
     Int{row[at]} | (Int{row[at + 1]} << 8)
 }
 
-link_u32: fn(bufs: [[U8]], b: Int, at: Int) -> Int Never! {
+link_u32: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
     row: bufs[b]
     Int{row[at]} | (Int{row[at + 1]} << 8) | (Int{row[at + 2]} << 16) | (Int{row[at + 3]} << 24)
 }
 
-link_u64: fn(bufs: [[U8]], b: Int, at: Int) -> Int Never! {
+link_u64: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
     link_u32(bufs, b, at) + link_u32(bufs, b, at + 4) * 0x100000000
 }
 
-link_s64: fn(bufs: [[U8]], b: Int, at: Int) -> Int Never! {
+link_s64: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
     ^high: link_u32(bufs, b, at + 4)
     if high >= 0x80000000 { high -= 0x100000000 }
     link_u32(bufs, b, at) + high * 0x100000000
 }
 
-link_cstr: fn(bufs: [[U8]], b: Int, at: Int) -> String Never! {
+link_cstr: fn(bufs: [[U8]], b: Int, at: Int) -> String {
     row: bufs[b]
     ^end: at
     loop end < row.len() && (Int{row[end]}) != 0 { end += 1 }
@@ -524,7 +524,7 @@ LINK_NAME_ZONE_SPANS: [U8]{U8{46}, U8{106}, U8{101}, U8{116}, U8{46}, U8{122}, U
 
 LINK_NAME_DEBUG: [U8]{U8{46}, U8{100}, U8{101}, U8{98}, U8{117}, U8{103}, U8{95}}
 
-link_name_has_bytes: fn(bufs: [[U8]], b: Int, at: Int, prefix: [U8], whole: Bool) -> Bool Never! {
+link_name_has_bytes: fn(bufs: [[U8]], b: Int, at: Int, prefix: [U8], whole: Bool) -> Bool {
     row: bufs[b]
     plen: prefix.len()
     if at + plen > row.len() { return false }
@@ -537,38 +537,38 @@ link_name_has_bytes: fn(bufs: [[U8]], b: Int, at: Int, prefix: [U8], whole: Bool
     end < row.len() && Int{row[end]} == 0
 }
 
-link_name_has: fn(bufs: [[U8]], b: Int, at: Int, prefix: String, whole: Bool) -> Bool Never! {
+link_name_has: fn(bufs: [[U8]], b: Int, at: Int, prefix: String, whole: Bool) -> Bool {
     link_name_has_bytes(bufs, b, at, prefix.bytes(), whole)
 }
 
 // Little-endian words without a loop (ELF.jet elf64_u16).
-link_put16: fn(out: ^[U8], at: Int, value: Int) Never! {
+link_put16: fn(out: ^[U8], at: Int, value: Int) {
     out[at] = U8{value & 255}
     out[at + 1] = U8{(value >> 8) & 255}
 }
 
-link_put32: fn(out: ^[U8], at: Int, value: Int) Never! {
+link_put32: fn(out: ^[U8], at: Int, value: Int) {
     link_put16(^out, at, value)
     link_put16(^out, at + 2, value >> 16)
 }
 
-link_put64: fn(out: ^[U8], at: Int, value: Int) Never! {
+link_put64: fn(out: ^[U8], at: Int, value: Int) {
     link_put32(^out, at, value)
     link_put32(^out, at + 4, value >> 32)
 }
 
-link_align: fn(value: Int, align: Int) -> Int Never! {
+link_align: fn(value: Int, align: Int) -> Int {
     if align <= 1 { return value }
     (value + align - 1).div_euclid(align) * align
 }
 
-link_error: fn(c: ^LinkContext, message: String) Never! { c.errors.push(message.copy()) }
+link_error: fn(c: ^LinkContext, message: String) { c.errors.push(message.copy()) }
 
 // ---------------------------------------------------------------------------
 // Sections, read from their headers.
 
 // The object owning section `s` (objects own contiguous id ranges).
-link_obj_of: fn(c: LinkContext, s: Int) -> Int Never! {
+link_obj_of: fn(c: LinkContext, s: Int) -> Int {
     ^low: 0
     ^high: c.obj_first_section.len() - 1
     loop low < high {
@@ -578,21 +578,21 @@ link_obj_of: fn(c: LinkContext, s: Int) -> Int Never! {
     low
 }
 
-link_hdr: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_hdr: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     c.obj_shoff[obj] + 64 * (s - c.obj_first_section[obj])
 }
 
-link_sec_type: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_sec_type: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     link_u32(c.bufs, c.obj_buffer[obj], link_hdr(c, obj, s) + 4)
 }
 
-link_sec_flags: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_sec_flags: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     link_u64(c.bufs, c.obj_buffer[obj], link_hdr(c, obj, s) + 8)
 }
 
 // The buffer holding section `s`'s contents (separate buffer for split
 // object 0 sections, otherwise `c.obj_buffer[obj]`).
-link_sec_buf: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_sec_buf: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     if obj == 0 && s < c.sec_buf.len() {
         split_b: c.sec_buf[s]
         if split_b >= 0 { return split_b }
@@ -601,39 +601,39 @@ link_sec_buf: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
 }
 
 // The buffer holding section `s`'s RELA table (or `c.obj_buffer[obj]` if none).
-link_rel_buf: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_rel_buf: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     r: link_rela_of(c, obj, s)
     if r < 0 { return c.obj_buffer[obj] }
     link_sec_buf(c, obj, r)
 }
 
 // Absolute offset of the section's bytes in its buffer.
-link_sec_offset: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_sec_offset: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     if obj == 0 && s < c.sec_buf.len() && c.sec_buf[s] >= 0 { return 0 }
     c.obj_base[obj] + link_u64(c.bufs, c.obj_buffer[obj], link_hdr(c, obj, s) + 24)
 }
 
-link_sec_size: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_sec_size: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     link_u64(c.bufs, c.obj_buffer[obj], link_hdr(c, obj, s) + 32)
 }
 
-link_sec_align: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_sec_align: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     align: link_u64(c.bufs, c.obj_buffer[obj], link_hdr(c, obj, s) + 48)
     if align < 1 { return 1 }
     align
 }
 
 // Absolute offset of the section's name.
-link_sec_name: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_sec_name: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     c.obj_names[obj] + link_u32(c.bufs, c.obj_buffer[obj], link_hdr(c, obj, s))
 }
 
-link_section_label: fn(c: LinkContext, s: Int) -> String Never! {
+link_section_label: fn(c: LinkContext, s: Int) -> String {
     obj: link_obj_of(c, s)
     "{c.obj_name[obj]}({link_cstr(c.bufs, c.obj_buffer[obj], link_sec_name(c, obj, s))})"
 }
 
-link_class: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_class: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     if c.discarded.len() > 0 && c.discarded.get(s) != None { return LINK_DISCARD }
     b: c.obj_buffer[obj]
     h: link_hdr(c, obj, s)
@@ -664,7 +664,7 @@ link_class: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
 }
 
 // The RELA section of section `s` (in object `obj`), or -1.
-link_rela_of: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_rela_of: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     next_s: s + 1
     if next_s - c.obj_first_section[obj] < c.obj_count[obj] {
         h: link_hdr(c, obj, next_s)
@@ -678,12 +678,12 @@ link_rela_of: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
 }
 
 // The live row of section `s`, or -1.
-link_live_row: fn(c: LinkContext, s: Int) -> Int Never! {
+link_live_row: fn(c: LinkContext, s: Int) -> Int {
     if s < 0 || s >= c.live.len() { return -1 }
     c.live[s]
 }
 
-link_sec_addr: fn(c: LinkContext, s: Int) -> Int Never! {
+link_sec_addr: fn(c: LinkContext, s: Int) -> Int {
     row: link_live_row(c, s)
     if row < 0 { return 0 }
     c.live_addr[row]
@@ -694,7 +694,7 @@ link_sec_addr: fn(c: LinkContext, s: Int) -> Int Never! {
 
 // The id of symbol name `name`, interned when new, with its row in the
 // per-name columns.
-link_name: fn(c: ^LinkContext, name: String) -> Int Never! {
+link_name: fn(c: ^LinkContext, name: String) -> Int {
     id: name_index(name_intern(^c.names, name))
     loop c.name_global.len() <= id {
         c.name_member.push(-1)
@@ -705,19 +705,19 @@ link_name: fn(c: ^LinkContext, name: String) -> Int Never! {
 }
 
 // The id of `name` when the link has met it; -1 otherwise.
-link_name_found: fn(c: LinkContext, name: String) -> Int Never! {
+link_name_found: fn(c: LinkContext, name: String) -> Int {
     found: name_find(c.names, name) ?? return -1
     name_index(found)
 }
 
 // The global symbol named `name`, or -1.
-link_global_named: fn(c: LinkContext, name: String) -> Int Never! {
+link_global_named: fn(c: LinkContext, name: String) -> Int {
     id: link_name_found(c, name)
     if id < 0 { return -1 }
     c.name_global[id]
 }
 
-link_intern: fn(c: ^LinkContext, name: String) -> Int Never! {
+link_intern: fn(c: ^LinkContext, name: String) -> Int {
     name_id: link_name(^c, name)
     if c.name_global[name_id] >= 0 { return c.name_global[name_id] }
     id: c.g_name.len()
@@ -738,19 +738,19 @@ link_intern: fn(c: ^LinkContext, name: String) -> Int Never! {
     id
 }
 
-link_final: fn(c: LinkContext, g: Int) -> Int Never! {
+link_final: fn(c: LinkContext, g: Int) -> Int {
     ^at: g
     loop c.g_alias[at] >= 0 { at = c.g_alias[at] }
     at
 }
 
-link_defined: fn(c: LinkContext, g: Int) -> Bool Never! {
+link_defined: fn(c: LinkContext, g: Int) -> Bool {
     c.g_kind[link_final(c, g)] != LINK_G_NONE
 }
 
 // Note a reference to global `g`; a strong reference to an undefined symbol
 // queues it for archive resolution.
-link_reference: fn(c: ^LinkContext, g: Int, weak: Bool) Never! {
+link_reference: fn(c: ^LinkContext, g: Int, weak: Bool) {
     if weak {
         return
     }
@@ -760,11 +760,11 @@ link_reference: fn(c: ^LinkContext, g: Int, weak: Bool) Never! {
     }
 }
 
-link_sym_at: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! { c.obj_symtab[obj] + 24 * k }
+link_sym_at: fn(c: LinkContext, obj: Int, k: Int) -> Int { c.obj_symtab[obj] + 24 * k }
 
 // Where symbol `k` of `obj` is defined: a section id, LINK_ABS, LINK_COMMON
 // or LINK_UNDEF (also for a section of a discarded COMDAT group).
-link_sym_shndx: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
+link_sym_shndx: fn(c: LinkContext, obj: Int, k: Int) -> Int {
     b: c.obj_symtab_buf[obj]
     ^index: link_u16(c.bufs, b, link_sym_at(c, obj, k) + 6)
     if {
@@ -785,7 +785,7 @@ link_sym_shndx: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
     s
 }
 
-link_global_of: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
+link_global_of: fn(c: LinkContext, obj: Int, k: Int) -> Int {
     if k < c.obj_first_global[obj] { return -1 }
     index: c.obj_first_symbol[obj] + k
     if index >= c.sym_global.len() { return -1 }
@@ -793,7 +793,7 @@ link_global_of: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
 }
 
 // The section a relocation target resolves to, or -1.
-link_target_section: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
+link_target_section: fn(c: LinkContext, obj: Int, k: Int) -> Int {
     g: link_global_of(c, obj, k)
     if g < 0 { return link_sym_shndx(c, obj, k) }
     f: link_final(c, g)
@@ -801,7 +801,7 @@ link_target_section: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
     return -1
 }
 
-link_global_addr: fn(c: LinkContext, g: Int) -> Int Never! {
+link_global_addr: fn(c: LinkContext, g: Int) -> Int {
     f: link_final(c, g)
     kind: c.g_kind[f]
     if kind == LINK_G_FILE {
@@ -814,7 +814,7 @@ link_global_addr: fn(c: LinkContext, g: Int) -> Int Never! {
     0
 }
 
-link_target_addr: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
+link_target_addr: fn(c: LinkContext, obj: Int, k: Int) -> Int {
     g: link_global_of(c, obj, k)
     if g >= 0 { return link_global_addr(c, g) }
     s: link_sym_shndx(c, obj, k)
@@ -826,7 +826,7 @@ link_target_addr: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
     0
 }
 
-link_target_absolute: fn(c: LinkContext, obj: Int, k: Int) -> Bool Never! {
+link_target_absolute: fn(c: LinkContext, obj: Int, k: Int) -> Bool {
     g: link_global_of(c, obj, k)
     if g < 0 { return link_sym_shndx(c, obj, k) == LINK_ABS }
     f: link_final(c, g)
@@ -835,7 +835,7 @@ link_target_absolute: fn(c: LinkContext, obj: Int, k: Int) -> Bool Never! {
     c.g_kind[f] == LINK_G_FILE && c.g_section[f] == LINK_ABS
 }
 
-link_target_size: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
+link_target_size: fn(c: LinkContext, obj: Int, k: Int) -> Int {
     g: link_global_of(c, obj, k)
     if g < 0 { return link_u64(c.bufs, c.obj_symtab_buf[obj], link_sym_at(c, obj, k) + 16) }
     f: link_final(c, g)
@@ -845,7 +845,7 @@ link_target_size: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
 }
 
 // The GOT key of a relocation target: its global id, or -1 - file symbol.
-link_got_key: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
+link_got_key: fn(c: LinkContext, obj: Int, k: Int) -> Int {
     g: link_global_of(c, obj, k)
     if g >= 0 { return link_final(c, g) }
     return -1 - (c.obj_first_symbol[obj] + k)
@@ -856,7 +856,7 @@ link_got_key: fn(c: LinkContext, obj: Int, k: Int) -> Int Never! {
 
 // Load the relocatable object at `base` in buffer `b`. Returns false (with
 // a report) when it is not an x86-64 ELF relocatable object.
-link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String) -> Bool Never! {
+link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String) -> Bool {
     if size < LINK_EHDR_SIZE || link_u32(c.bufs, b, base) != 0x464c457f || link_u8(c.bufs, b, base + 4) != 2 || link_u8(c.bufs, b, base + 5) != 1 {
         link_error(^c, "{name}: not a 64-bit little-endian ELF object")
         return false
@@ -1037,7 +1037,7 @@ link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String
 // Records the `.jet.zone_spans` section (Object.jet X64_OBJECT_ZONE_SPANS)
 // of `size` bytes at `at` in buffer `b`, of the object whose sections start
 // at id `first`, in c.zone_sites and c.zone_spans.
-link_zone_spans: fn(c: ^LinkContext, b: Int, at: Int, size: Int, first: Int) Never! {
+link_zone_spans: fn(c: ^LinkContext, b: Int, at: Int, size: Int, first: Int) {
     loop k in 0..<size.div_euclid(32) {
         row: at + 32 * k
         s: first + link_u64(c.bufs, b, row)
@@ -1051,25 +1051,25 @@ link_zone_spans: fn(c: ^LinkContext, b: Int, at: Int, size: Int, first: Int) Nev
     }
 }
 
-link_rel_count: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_rel_count: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     r: link_rela_of(c, obj, s)
     if r < 0 { return 0 }
     link_sec_size(c, obj, r).div_euclid(24)
 }
 
 // Absolute offset of the RELA table of `s` (0 when it has none).
-link_rel_table: fn(c: LinkContext, obj: Int, s: Int) -> Int Never! {
+link_rel_table: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     r: link_rela_of(c, obj, s)
     if r < 0 { return 0 }
     link_sec_offset(c, obj, r)
 }
 
-link_reloc_error: fn(c: ^LinkContext, s: Int, off: Int, message: String) Never! {
+link_reloc_error: fn(c: ^LinkContext, s: Int, off: Int, message: String) {
     c.errors.push(link_reloc_text(c, s, off, message))
 }
 
 // A relocation report: the section's label, the offset and `message`.
-link_reloc_text: fn(c: LinkContext, s: Int, off: Int, message: String) -> String Never! {
+link_reloc_text: fn(c: LinkContext, s: Int, off: Int, message: String) -> String {
     site: link_section_label(c, s)
     "{site}+{off}: {message}"
 }
@@ -1077,7 +1077,7 @@ link_reloc_text: fn(c: LinkContext, s: Int, off: Int, message: String) -> String
 // ---------------------------------------------------------------------------
 // Unwind tables: split each `.eh_frame` into its CIE and FDE records.
 
-link_parse_eh: fn(c: ^LinkContext, obj: Int, s: Int) Never! {
+link_parse_eh: fn(c: ^LinkContext, obj: Int, s: Int) {
     b: link_sec_buf(c, obj, s)
     rb: link_rel_buf(c, obj, s)
     base: link_sec_offset(c, obj, s)
@@ -1148,7 +1148,7 @@ link_parse_eh: fn(c: ^LinkContext, obj: Int, s: Int) Never! {
 // ---------------------------------------------------------------------------
 // Resolution against the archives.
 
-link_pull: fn(c: ^LinkContext, key: Int) Never! {
+link_pull: fn(c: ^LinkContext, key: Int) {
     if c.pulled.get(key) != None {
         return
     }
@@ -1163,7 +1163,7 @@ link_pull: fn(c: ^LinkContext, key: Int) Never! {
 }
 
 // Pull members until no queued strong reference can be satisfied.
-link_resolve: fn(c: ^LinkContext) Never! {
+link_resolve: fn(c: ^LinkContext) {
     loop c.pending_head < c.pending.len() {
         g: c.pending[c.pending_head]
         c.pending_head += 1
@@ -1174,7 +1174,7 @@ link_resolve: fn(c: ^LinkContext) Never! {
     }
 }
 
-link_resolvable: fn(c: LinkContext, name: String) -> Bool Never! {
+link_resolvable: fn(c: LinkContext, name: String) -> Bool {
     id: link_name_found(c, name)
     if id < 0 { return false }
     g: c.name_global[id]
@@ -1183,14 +1183,14 @@ link_resolvable: fn(c: LinkContext, name: String) -> Bool Never! {
 }
 
 // Whether an archive's symbol index names `name`.
-link_archived: fn(c: LinkContext, name: String) -> Bool Never! {
+link_archived: fn(c: LinkContext, name: String) -> Bool {
     id: link_name_found(c, name)
     id >= 0 && c.name_member[id] >= 0
 }
 
 // glibc's large-file names with the same x86-64 ABI as their base names,
 // which musl no longer exports.
-link_lfs64_base: fn(name: String) -> String? Never! {
+link_lfs64_base: fn(name: String) -> String? {
     names: [String]{
         "open64",
         "openat64",
@@ -1256,7 +1256,7 @@ link_lfs64_base: fn(name: String) -> String? Never! {
 // crate (v0: `_RNvCs<hash>_7___rustc<len>_<name>`, the `_` separating a
 // length from an identifier that starts with `_`). Returns the target name,
 // "" for the no-op `__rust_no_alloc_shim_is_unstable_v2`, or None.
-link_alloc_shim_target: fn(name: String) -> String? Never! {
+link_alloc_shim_target: fn(name: String) -> String? {
     operations: [String]{"alloc", "dealloc", "realloc", "alloc_zeroed"}
     if name == "__rust_no_alloc_shim_is_unstable_v2" { return Val("") }
     loop operation in operations {
@@ -1298,16 +1298,16 @@ LinkSynth: struct {
     rel_addends: [Int],
 }
 
-link_synth: fn() -> LinkSynth Never! {
+link_synth: fn() -> LinkSynth {
     LinkSynth{text: [U8]{}, data: [U8]{}, bss: 0, def_names: [String]{}, def_sections: [Int]{}, def_values: [Int]{}, rel_at: [Int]{}, rel_names: [String]{}, rel_types: [Int]{}, rel_addends: [Int]{}}
 }
 
-link_synth_code: fn(s: ^LinkSynth, bytes: [Int]) Never! {
+link_synth_code: fn(s: ^LinkSynth, bytes: [Int]) {
     loop byte in bytes { s.text.push(U8{byte & 255}) }
 }
 
 // A rel32 field naming `name` at the end of the text so far.
-link_synth_rel32: fn(s: ^LinkSynth, name: String, kind: Int) Never! {
+link_synth_rel32: fn(s: ^LinkSynth, name: String, kind: Int) {
     at: s.text.len()
     s.rel_at.push(at)
     s.rel_names.push(name.copy())
@@ -1318,7 +1318,7 @@ link_synth_rel32: fn(s: ^LinkSynth, name: String, kind: Int) Never! {
 
 // A 32-bit field holding the distance from itself to `name` (data, not an
 // instruction's operand), at the end of the text so far.
-link_synth_pcrel_field: fn(s: ^LinkSynth, name: String) Never! {
+link_synth_pcrel_field: fn(s: ^LinkSynth, name: String) {
     s.rel_at.push(s.text.len())
     s.rel_names.push(name.copy())
     s.rel_types.push(LINK_R_PC32)
@@ -1326,13 +1326,13 @@ link_synth_pcrel_field: fn(s: ^LinkSynth, name: String) Never! {
     link_synth_code(^s, [Int]{0, 0, 0, 0})
 }
 
-link_synth_define: fn(s: ^LinkSynth, name: String, section: Int, value: Int) Never! {
+link_synth_define: fn(s: ^LinkSynth, name: String, section: Int, value: Int) {
     s.def_names.push(name.copy())
     s.def_sections.push(section)
     s.def_values.push(value)
 }
 
-link_synth_function: fn(s: ^LinkSynth, name: String) Never! {
+link_synth_function: fn(s: ^LinkSynth, name: String) {
     loop s.text.len() % 16 != 0 { s.text.push(U8{0xcc}) }
     at: s.text.len()
     link_synth_define(^s, name, 1, at)
@@ -1341,7 +1341,7 @@ link_synth_function: fn(s: ^LinkSynth, name: String) Never! {
 // The ELF relocatable object for `s`: .text, .data, .bss, .rela.text,
 // .symtab, .strtab, .shstrtab. Every defined name is global; every other
 // relocation name is an undefined global.
-link_synth_object: fn(s: LinkSynth) -> [U8] Never! {
+link_synth_object: fn(s: LinkSynth) -> [U8] {
     ^strtab: [U8]{U8{0}}
     ^symtab: [U8]{}
     loop _ in 0..<24 { symtab.push(U8{0}) }
@@ -1422,7 +1422,7 @@ link_synth_object: fn(s: LinkSynth) -> [U8] Never! {
     bytes
 }
 
-link_load_synth: fn(c: ^LinkContext, s: LinkSynth, name: String) Never! {
+link_load_synth: fn(c: ^LinkContext, s: LinkSynth, name: String) {
     bytes: link_synth_object(s)
     b: c.bufs.len()
     size: bytes.len()
@@ -1438,7 +1438,7 @@ link_load_synth: fn(c: ^LinkContext, s: LinkSynth, name: String) Never! {
 // `.init_array` entry with those three arguments (glibc's convention; musl's
 // own init loop sees an empty array), and tail-calls the program's `main`.
 // It also defines `__dso_handle`, which crtbegin.o defines in gcc links.
-link_startup: fn(c: LinkContext, register_frames: Bool) -> LinkSynth Never! {
+link_startup: fn(c: LinkContext, register_frames: Bool) -> LinkSynth {
     ^s: link_synth()
     link_synth_function(^s, "_start")
     // xor ebp, ebp; mov rsi, [rsp]; lea rdx, [rsp + 8]; and rsp, -16; lea rdi, [rip + __jet_link_main]
@@ -1503,7 +1503,7 @@ link_startup: fn(c: LinkContext, register_frames: Bool) -> LinkSynth Never! {
 // first and exits with `main`'s status. That is what musl's
 // `__libc_start_main` and `exit` do for a program with no C; its TLS,
 // environment, stack guard and stdio setup have no reader there.
-link_owned_startup: fn() -> LinkSynth Never! {
+link_owned_startup: fn() -> LinkSynth {
     ^s: link_synth()
     link_synth_function(^s, LINK_OWNED_START)
     // xor ebp, ebp; mov r12, [rsp]; lea r13, [rsp + 8]; lea r14, [r13 + r12 * 8 + 8]; and rsp, -16
@@ -1560,7 +1560,7 @@ LINK_THREAD_CREATE: "__jet_thread_create"
 // returning 0 or pthread_attr_setstacksize's or pthread_create's errno
 // (musl's pthread_attr_init and pthread_attr_destroy always return 0). The
 // pthread_attr_t (56 bytes in musl on x86-64) lives in its frame.
-link_thread_create: fn(s: ^LinkSynth) Never! {
+link_thread_create: fn(s: ^LinkSynth) {
     link_synth_function(^s, LINK_THREAD_CREATE)
     // push rbx; push r12; push r13; push r14; sub rsp, 72; mov rbx, rdi;
     // mov r12, rsi; mov r13, rdx; mov r14, rcx; mov rdi, rsp; call pthread_attr_init
@@ -1582,7 +1582,7 @@ link_thread_create: fn(s: ^LinkSynth) Never! {
 
 // Whether the link has the runtime's LINK_THREAD_LIBC and every one of
 // musl's functions it takes: a fact of the inputs alone.
-link_thread_libc: fn(c: LinkContext) -> Bool Never! {
+link_thread_libc: fn(c: LinkContext) -> Bool {
     if !link_resolvable(c, LINK_THREAD_LIBC) { return false }
     loop name in LINK_THREAD_LIBC_NAMES {
         if !link_resolvable(c, name) { return false }
@@ -1596,7 +1596,7 @@ link_thread_libc: fn(c: LinkContext) -> Bool Never! {
 // (link_fault_report), and once no other shim is wanted,
 // `__jet_eh_startup` and `_dl_find_object` (link_eh_shims). Returns whether
 // anything was added.
-link_shims: fn(c: ^LinkContext) -> Bool Never! {
+link_shims: fn(c: ^LinkContext) -> Bool {
     ^s: link_synth()
     ^report: link_synth()
     ^changed: false
@@ -1668,7 +1668,7 @@ link_shims: fn(c: ^LinkContext) -> Bool Never! {
 // no relocation, in its own object. The image places it right after the
 // section calling it (link_rows_in_order), so the handler and its report
 // share one run of code as they would in one function.
-link_fault_report: fn(s: ^LinkSynth, report: LinkFaultReport) Never! {
+link_fault_report: fn(s: ^LinkSynth, report: LinkFaultReport) {
     link_synth_function(^s, LINK_FAULT_REPORT)
     if report == .Addresses { s.text.extend(X64_FAULT_REPORT_ADDRESSES) } else {
         s.text.extend(X64_FAULT_REPORT)
@@ -1679,7 +1679,7 @@ link_fault_report: fn(s: ^LinkSynth, report: LinkFaultReport) Never! {
 // `jet_rt_fault_report`: a native library's archive carries it for the
 // runtime it holds, since no Jet link writes the report into the C host's
 // image.
-x64_fault_report_object: fn() -> [U8] Never! {
+x64_fault_report_object: fn() -> [U8] {
     ^s: link_synth()
     link_fault_report(^s, LinkFaultReport.Full)
     link_synth_object(s)
@@ -1702,7 +1702,7 @@ x64_fault_report_object: fn() -> [U8] Never! {
 //   registered, libgcc finds every pc in them before it asks again.
 // - Otherwise `__jet_eh_startup` registers at startup and `_dl_find_object`
 //   finds nothing.
-link_eh_shims: fn(c: LinkContext, s: ^LinkSynth) Never! {
+link_eh_shims: fn(c: LinkContext, s: ^LinkSynth) {
     startup: link_shim_wanted(c, "__jet_eh_startup")
     find_value: link_shim_wanted(c, "_dl_find_object")
     unwinder: link_defined_name(c, "_Unwind_Find_FDE")
@@ -1768,20 +1768,20 @@ link_eh_shims: fn(c: LinkContext, s: ^LinkSynth) Never! {
 
 // Whether `name` is strongly referenced and still undefined: a shim would
 // be written for it this round.
-link_shim_wanted: fn(c: LinkContext, name: String) -> Bool Never! {
+link_shim_wanted: fn(c: LinkContext, name: String) -> Bool {
     g: link_global_named(c, name)
     if g < 0 { return false }
     c.g_strong_ref[g] && c.g_alias[g] < 0 && c.g_kind[g] == LINK_G_NONE
 }
 
-link_defined_name: fn(c: LinkContext, name: String) -> Bool Never! {
+link_defined_name: fn(c: LinkContext, name: String) -> Bool {
     g: link_global_named(c, name)
     if g < 0 { return false }
     link_defined(c, g)
 }
 
 // Symbols the linker defines from the layout when inputs reference them.
-link_linker_names: fn() -> [String] Never! {
+link_linker_names: fn() -> [String] {
     [String]{
         "__jet_init_array_start",
         "__jet_init_array_end",
@@ -1811,7 +1811,7 @@ link_linker_names: fn() -> [String] Never! {
 
 // Mark section `s` live (queueing it on `work`) unless it already is or
 // never reaches the image (then remembered as -2).
-link_mark: fn(c: ^LinkContext, work: ^[Int], s: Int) Never! {
+link_mark: fn(c: ^LinkContext, work: ^[Int], s: Int) {
     if s < 0 || c.live[s] != -1 {
         return
     }
@@ -1829,7 +1829,7 @@ link_mark: fn(c: ^LinkContext, work: ^[Int], s: Int) Never! {
 }
 
 // Mark the targets of the relocations in `piece`, except its pc_begin.
-link_mark_piece: fn(c: ^LinkContext, work: ^[Int], piece: Int, skip_pc: Bool) Never! {
+link_mark_piece: fn(c: ^LinkContext, work: ^[Int], piece: Int, skip_pc: Bool) {
     s: c.ep_sec[piece]
     obj: c.ep_obj[piece]
     rb: link_rel_buf(c, obj, s)
@@ -1855,7 +1855,7 @@ link_mark_piece: fn(c: ^LinkContext, work: ^[Int], piece: Int, skip_pc: Bool) Ne
 // only zone sites reach (link_heat), and keep exactly the FDEs of live
 // sections. Each live section's relocations are scanned once for marking
 // and for link_scan_reloc.
-link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: [Int]) Never! {
+link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: [Int]) {
     // Whether each name id is one of `linker_names` (link_scan_reloc).
     ^linker: [Bool]{}
     loop _ in 0..<name_count(c.names) { linker.push(false) }
@@ -1963,7 +1963,7 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
 // packed layout a segment of their own (LinkLayout.cold_start), so a run
 // that records no zone maps none of their pages. Nothing is cold when no
 // input has spans.
-link_heat: fn(c: ^LinkContext, entries: [Int], kept: [Int]) Never! {
+link_heat: fn(c: ^LinkContext, entries: [Int], kept: [Int]) {
     if c.zone_spans.len() == 0 {
         return
     }
@@ -2010,7 +2010,7 @@ link_heat: fn(c: ^LinkContext, entries: [Int], kept: [Int]) Never! {
 
 // Marks section `s` hot (link_heat), queueing it on `work`, when it is live
 // and not yet hot.
-link_heat_mark: fn(c: LinkContext, hot: ^[Bool], work: ^[Int], s: Int) Never! {
+link_heat_mark: fn(c: LinkContext, hot: ^[Bool], work: ^[Int], s: Int) {
     row: link_live_row(c, s)
     if row < 0 || hot[row] {
         return
@@ -2021,7 +2021,7 @@ link_heat_mark: fn(c: LinkContext, hot: ^[Bool], work: ^[Int], s: Int) Never! {
 
 // Whether `offset` lies in one of `spans`, start and end pairs in order
 // that do not overlap.
-link_in_spans: fn(spans: [Int], offset: Int) -> Bool Never! {
+link_in_spans: fn(spans: [Int], offset: Int) -> Bool {
     // The spans that start at or before `offset` are those before `low`.
     ^low: 0
     ^high: spans.len().div_euclid(2)
@@ -2134,7 +2134,7 @@ link_in_spans: fn(spans: [Int], offset: Int) -> Bool Never! {
 // function. FDEs are visited in output order and the first FDE to use a
 // record decides which CIE stays, so each CIE is still written before every
 // FDE that names it (link_emit_eh's CIE pointer stays positive).
-link_share_cies: fn(c: ^LinkContext) Never! {
+link_share_cies: fn(c: ^LinkContext) {
     loop piece in 0..<c.ep_sec.len() {
         if c.ep_cie[piece] < 0 { c.ep_keep[piece] = false }
     }
@@ -2164,7 +2164,7 @@ link_share_cies: fn(c: ^LinkContext) Never! {
 
 // The bytes of one `.eh_frame` record as text: its 32-bit words, then any
 // trailing bytes.
-link_eh_record_key: fn(c: LinkContext, piece: Int) -> String Never! {
+link_eh_record_key: fn(c: LinkContext, piece: Int) -> String {
     obj: c.ep_obj[piece]
     s: c.ep_sec[piece]
     b: link_sec_buf(c, obj, s)
@@ -2194,7 +2194,7 @@ link_eh_record_key: fn(c: LinkContext, piece: Int) -> String Never! {
 // (what rustc emits) relaxes only a REX.W `mov`, to `lea`; GOTPCRELX also
 // relaxes `call`/`jmp` and a `mov` without REX; REX_GOTPCRELX turns a REX.W
 // `mov` into a sign-extended immediate move.
-link_got_form: fn(c: LinkContext, kind: Int, obj: Int, s: Int, off: Int, symbol: Int, addend: Int) -> Int Never! {
+link_got_form: fn(c: LinkContext, kind: Int, obj: Int, s: Int, off: Int, symbol: Int, addend: Int) -> Int {
     if addend != -4 || off < 3 { return 0 }
     b: link_sec_buf(c, obj, s)
     at: link_sec_offset(c, obj, s) + off
@@ -2221,7 +2221,7 @@ link_got_form: fn(c: LinkContext, kind: Int, obj: Int, s: Int, off: Int, symbol:
     form
 }
 
-link_is_got_reloc: fn(kind: Int) -> Bool Never! {
+link_is_got_reloc: fn(kind: Int) -> Bool {
     kind == LINK_R_GOTPCREL || kind == LINK_R_GOTPCRELX || kind == LINK_R_REX_GOTPCRELX
 }
 
@@ -2230,7 +2230,7 @@ link_is_got_reloc: fn(kind: Int) -> Bool Never! {
 // code do not count, as with `ld --gc-sections`; the names `linker` marks by
 // their id in `names` are defined after layout), and when it is GOT-relative
 // and not relaxed, return its GOT slot (assigned on first use); otherwise -1.
-link_scan_reloc: fn(c: ^LinkContext, reported: ^[Int:Bool], linker: [Bool], obj: Int, s: Int, rb: Int, at: Int, symbol: Int) -> Int Never! {
+link_scan_reloc: fn(c: ^LinkContext, reported: ^[Int:Bool], linker: [Bool], obj: Int, s: Int, rb: Int, at: Int, symbol: Int) -> Int {
     sym_b: c.obj_symtab_buf[obj]
     g: link_global_of(c, obj, symbol)
     if g >= 0 && !link_defined(c, g) && reported.get(g) == None && (link_u8(c.bufs, sym_b, link_sym_at(c, obj, symbol) + 4) >> 4) != 2 && (c.g_name_id[g] >= linker.len() || !linker[c.g_name_id[g]]) {
@@ -2256,7 +2256,7 @@ link_scan_reloc: fn(c: ^LinkContext, reported: ^[Int:Bool], linker: [Bool], obj:
 // ---------------------------------------------------------------------------
 // Layout.
 
-link_priority: fn(c: LinkContext, s: Int) -> Int Never! {
+link_priority: fn(c: LinkContext, s: Int) -> Int {
     obj: link_obj_of(c, s)
     name: link_cstr(c.bufs, c.obj_buffer[obj], link_sec_name(c, obj, s))
     bytes: name.bytes()
@@ -2271,7 +2271,7 @@ link_priority: fn(c: LinkContext, s: Int) -> Int Never! {
 // Live rows in section id order: the order objects and their sections were
 // read, except that the fault report follows the first section calling it
 // (link_fault_report).
-link_rows_in_order: fn(c: LinkContext) -> [Int] Never! {
+link_rows_in_order: fn(c: LinkContext) -> [Int] {
     report: link_live_row(c, c.fault_report_section)
     caller: link_live_row(c, c.fault_report_caller)
     moved: report >= 0 && caller >= 0 && c.live_class[report] == c.live_class[caller]
@@ -2289,7 +2289,7 @@ link_rows_in_order: fn(c: LinkContext) -> [Int] Never! {
 // before plain `.init_array`), the `.init` and `.fini` pieces, each group
 // contiguous at the start of the code, and the code only zone sites reach
 // (link_heat), after all other code.
-link_order: fn(c: LinkContext) -> [[Int]] Never! {
+link_order: fn(c: LinkContext) -> [[Int]] {
     ^lists: [[Int]]{}
     loop _ in 0..<LINK_CLASSES { lists.push([Int]{}) }
     loop row in link_rows_in_order(c) { lists[c.live_class[row]].push(row) }
@@ -2311,7 +2311,7 @@ link_order: fn(c: LinkContext) -> [[Int]] Never! {
 
 // `items` stably ordered by `keys`, where keys[i] is the key of items[i]
 // (bottom-up merge sort on positions).
-link_sort_by: fn(items: [Int], keys: [Int]) -> [Int] Never! {
+link_sort_by: fn(items: [Int], keys: [Int]) -> [Int] {
     count: items.len()
     ^order: [Int]{}
     loop k in 0..<count { order.push(k) }
@@ -2346,7 +2346,7 @@ link_sort_by: fn(items: [Int], keys: [Int]) -> [Int] Never! {
     result
 }
 
-link_place: fn(c: ^LinkContext, rows: [Int], start: Int) -> Int Never! {
+link_place: fn(c: ^LinkContext, rows: [Int], start: Int) -> Int {
     ^addr: start
     loop row in rows {
         s: c.live_secs[row]
@@ -2408,7 +2408,7 @@ LinkLayout: struct {
 // The image's layout at the link base, with a build-id note when `note`,
 // packed when `packed` (LinkLayout), with the part note of its zone sites
 // when `zones` and its code has any.
-link_layout: fn(c: ^LinkContext, note: Bool, packed: Bool, zones: Bool) -> LinkLayout Never! {
+link_layout: fn(c: ^LinkContext, note: Bool, packed: Bool, zones: Bool) -> LinkLayout {
     order: link_order(c)
     has_tls: order[LINK_TDATA].len() + order[LINK_TBSS].len() > 0
     ^commons: false
@@ -2513,7 +2513,7 @@ link_layout: fn(c: ^LinkContext, note: Bool, packed: Bool, zones: Bool) -> LinkL
 // then the zero terminator; returns the end of the tables. Tables bound for
 // the side debug file (`eh_debug`) are placed from address 0 and take no
 // room in the image: the end is `addr`.
-link_place_eh: fn(c: ^LinkContext, addr: Int) -> Int Never! {
+link_place_eh: fn(c: ^LinkContext, addr: Int) -> Int {
     eh_start: if c.eh_debug { 0 } else { link_align(addr, 8) }
     c.eh_start = eh_start
     ^eh: 0
@@ -2528,7 +2528,7 @@ link_place_eh: fn(c: ^LinkContext, addr: Int) -> Int Never! {
 }
 
 // Give every referenced linker-defined name its address.
-link_define_names: fn(c: ^LinkContext, l: LinkLayout, startup: Bool) Never! {
+link_define_names: fn(c: ^LinkContext, l: LinkLayout, startup: Bool) {
     loop name in link_linker_names() {
         g: link_global_named(c, name)
         if g < 0 { skip }
@@ -2562,13 +2562,13 @@ link_define_names: fn(c: ^LinkContext, l: LinkLayout, startup: Bool) Never! {
 // ---------------------------------------------------------------------------
 // Relocation.
 
-link_fits32: fn(value: Int) -> Bool Never! { value >= -2147483648 && value <= 2147483647 }
+link_fits32: fn(value: Int) -> Bool { value >= -2147483648 && value <= 2147483647 }
 
-link_tpoff: fn(c: LinkContext, addr: Int) -> Int Never! {
+link_tpoff: fn(c: LinkContext, addr: Int) -> Int {
     addr - (c.tls_start + link_align(c.tls_end - c.tls_start, c.tls_align))
 }
 
-link_byte_is: fn(out: [U8], at: Int, bytes: [Int]) -> Bool Never! {
+link_byte_is: fn(out: [U8], at: Int, bytes: [Int]) -> Bool {
     if at < 0 || at + bytes.len() > out.len() { return false }
     loop (k, byte) in bytes {
         if (Int{out[at + k]}) != byte { return false }
@@ -2576,14 +2576,14 @@ link_byte_is: fn(out: [U8], at: Int, bytes: [Int]) -> Bool Never! {
     true
 }
 
-link_put_bytes: fn(out: ^[U8], at: Int, bytes: [Int]) Never! {
+link_put_bytes: fn(out: ^[U8], at: Int, bytes: [Int]) {
     loop (k, byte) in bytes { out[at + k] = U8{byte} }
 }
 
 // Apply a GOT-relative relocation (link_apply): through its slot, or
 // relaxed as link_got_form decides (only at `off` >= 3, so the instruction
 // bytes it rewrites are in the section).
-link_apply_got: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, kind: Int, off: Int, symbol: Int, addend: Int, pos: Int, place: Int) -> Bool Never! {
+link_apply_got: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, kind: Int, off: Int, symbol: Int, addend: Int, pos: Int, place: Int) -> Bool {
     decided: link_got_form(c, kind, obj, s, off, symbol, addend)
     if decided == 0 {
         slot: c.got.get(link_got_key(c, obj, symbol)) ?? {
@@ -2637,7 +2637,7 @@ link_apply_got: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: I
 // reads or rewrites is in the section, so `out` may hold the section alone.
 // Returns true when the relocation rewrote a TLS call sequence, so the next
 // relocation (the call to `__tls_get_addr`) must be skipped.
-link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, rb: Int, at: Int, off: Int, slot: Int, pos: Int, place: Int) -> Bool Never! {
+link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, rb: Int, at: Int, off: Int, slot: Int, pos: Int, place: Int) -> Bool {
     kind: link_u32(c.bufs, rb, at + 8)
     addend: link_s64(c.bufs, rb, at + 16)
     if slot >= 0 {
@@ -2787,7 +2787,7 @@ link_apply: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: Int, 
 // Copy live row `row` to the end of `out` and apply its relocations there;
 // its reports go to `errors`. `out` is the image at the row's file offset,
 // or the row's own piece (link_emit_pieces): the bytes are the same.
-link_emit_section: fn(c: LinkContext, errors: ^[String], out: ^[U8], row: Int) Never! {
+link_emit_section: fn(c: LinkContext, errors: ^[String], out: ^[U8], row: Int) {
     s: c.live_secs[row]
     obj: link_obj_of(c, s)
     b: link_sec_buf(c, obj, s)
@@ -2820,7 +2820,7 @@ link_emit_section: fn(c: LinkContext, errors: ^[String], out: ^[U8], row: Int) N
 
 // The output `.eh_frame`: kept records with their relocations applied and
 // every FDE's CIE pointer recomputed, then the terminator.
-link_emit_eh: fn(c: ^LinkContext, out: ^[U8]) Never! {
+link_emit_eh: fn(c: ^LinkContext, out: ^[U8]) {
     base: out.len()
     ^errors: [String]{}
     loop piece in 0..<c.ep_sec.len() {
@@ -2870,7 +2870,7 @@ LinkEhCie: struct {
 // or pc-relative, 4 bytes (signed or not) or 8 unsigned. Any other
 // augmentation (a personality, LSDA pointers, a signal frame) has no
 // `.debug_frame` form.
-link_eh_cie: fn(bytes: [U8], at: Int) -> LinkEhCie? Never! {
+link_eh_cie: fn(bytes: [U8], at: Int) -> LinkEhCie? {
     end: at + 4 + link_debug_le(bytes, at, 4)
     if end > bytes.len() || at + 12 > end { return None }
     version: Int{bytes[at + 8]}
@@ -2908,7 +2908,7 @@ link_eh_cie: fn(bytes: [U8], at: Int) -> LinkEhCie? Never! {
 // bytes signed or not, or 8 unsigned) at `at` in `bytes`, whose first byte is
 // at address 0; with `relative` false the pc-relative bit is ignored (an
 // FDE's pc_range). Advances `at` past it.
-link_eh_address: fn(bytes: [U8], at: ^Int, encoding: Int, relative: Bool) -> Int Never! {
+link_eh_address: fn(bytes: [U8], at: ^Int, encoding: Int, relative: Bool) -> Int {
     format: encoding & 0x0f
     width: if format == 3 || format == 0x0b { 4 } else { 8 }
     ^value: link_debug_le(bytes, at, width)
@@ -2920,7 +2920,7 @@ link_eh_address: fn(bytes: [U8], at: ^Int, encoding: Int, relative: Bool) -> Int
 
 // Pad the record that starts at `start` in `out` with DW_CFA_nop to a
 // multiple of `size` bytes and write its length.
-link_frame_finish: fn(out: ^[U8], start: Int, size: Int) Never! {
+link_frame_finish: fn(out: ^[U8], start: Int, size: Int) {
     pad: (size - (out.len() - start) % size) % size
     loop _ in 0..<pad { out.push(U8{0}) }
     link_put32(^out, start, out.len() - start - 4)
@@ -2946,7 +2946,7 @@ LinkEhRecord: struct {
 // names its CIE by section offset and carries its pc_begin and pc_range at
 // that size, without augmentation data. Instructions are copied; each record
 // is padded to the address size.
-link_debug_frame: fn(c: ^LinkContext) -> [U8] Never! {
+link_debug_frame: fn(c: ^LinkContext) -> [U8] {
     ^eh: [U8]{}
     link_emit_eh(^c, ^eh)
     ^cies: [Int:LinkEhCie]{}
@@ -3037,7 +3037,7 @@ link_debug_frame: fn(c: ^LinkContext) -> [U8] Never! {
 // `.debug_frame` form (link_eh_cie). Jet's own fault report walks frame
 // pointers, so only debuggers and profilers read the tables, and they read
 // `.debug_frame` from the side debug file.
-link_eh_unloaded: fn(c: LinkContext) -> Bool Never! {
+link_eh_unloaded: fn(c: LinkContext) -> Bool {
     if link_defined_name(c, "_Unwind_Find_FDE") || link_defined_name(c, "__register_frame_info") {
         return false
     }
@@ -3054,7 +3054,7 @@ link_eh_unloaded: fn(c: LinkContext) -> Bool Never! {
 // Pad `out` to `offset` with `fill` (0xcc, `int3`, between code sections).
 // A long pad (a page gap) appends one doubled run of `fill` and a prefix of
 // it: a few block copies, not a push per byte.
-link_pad_to: fn(out: ^[U8], offset: Int, fill: Int) Never! {
+link_pad_to: fn(out: ^[U8], offset: Int, fill: Int) {
     if offset - out.len() <= 16 {
         loop out.len() < offset { out.push(U8{fill}) }
         return
@@ -3066,7 +3066,7 @@ link_pad_to: fn(out: ^[U8], offset: Int, fill: Int) Never! {
 }
 
 // A program header for the bytes at address `start`, file offset `offset`.
-link_phdr: fn(out: ^[U8], offset: Int, kind: Int, flags: Int, start: Int, file_size: Int, mem_size: Int, align: Int) Never! {
+link_phdr: fn(out: ^[U8], offset: Int, kind: Int, flags: Int, start: Int, file_size: Int, mem_size: Int, align: Int) {
     elf64_u32(^out, kind)
     elf64_u32(^out, flags)
     elf64_u64(^out, offset)
@@ -3077,7 +3077,7 @@ link_phdr: fn(out: ^[U8], offset: Int, kind: Int, flags: Int, start: Int, file_s
     elf64_u64(^out, align)
 }
 
-link_write: fn(c: ^LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces) -> [U8] Never! {
+link_write: fn(c: ^LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces) -> [U8] {
     ^out: [U8]{}
     ^est: if l.has_rw { l.file_end - c.base - l.rw_shift } else { l.r_end - c.base }
     if l.packed && l.text_end > l.text_start { est += (l.text_end - l.text_start) + LINK_PAGE }
@@ -3129,12 +3129,12 @@ link_write: fn(c: ^LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces) 
 }
 
 // The classes the image writer emits from file bytes, in file order.
-link_file_classes: fn() -> [Int] Never! {
+link_file_classes: fn() -> [Int] {
     [Int]{LINK_RODATA, LINK_EH, LINK_TEXT, LINK_TDATA, LINK_PREINIT, LINK_INIT, LINK_FINI, LINK_RELRO, LINK_DATA}
 }
 
 // The file offset of `address`, in a section of layout class `class`.
-link_file_offset: fn(c: LinkContext, l: LinkLayout, class: Int, address: Int) -> Int Never! {
+link_file_offset: fn(c: LinkContext, l: LinkLayout, class: Int, address: Int) -> Int {
     address - c.base - (if class >= LINK_TDATA { l.rw_shift } else { 0 })
 }
 
@@ -3143,7 +3143,7 @@ link_file_offset: fn(c: LinkContext, l: LinkLayout, class: Int, address: Int) ->
 // before the first of them; a packed layout's code is link_write_code's. A
 // section is its piece in `pieces` when the pieces were built
 // (link_emit_pieces), else emitted in place.
-link_write_contents: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, origin: Int, pieces: ^LinkPieces) Never! {
+link_write_contents: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, origin: Int, pieces: ^LinkPieces) {
     loop class in link_file_classes() {
         if class == LINK_EH {
             if !c.eh_debug {
@@ -3176,7 +3176,7 @@ link_write_contents: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, origin: Int,
 // segment (LinkLayout.cold_start) keeps its bytes' offsets from the rest's
 // as in memory, so the one `.text` section still holds all the code and
 // the page between them is int3 in the file.
-link_write_code: fn(c: ^LinkContext, image: ^[U8], l: LinkLayout, pieces: ^LinkPieces) Never! {
+link_write_code: fn(c: ^LinkContext, image: ^[U8], l: LinkLayout, pieces: ^LinkPieces) {
     if !l.packed {
         return
     }
@@ -3215,14 +3215,14 @@ LinkPieces: struct {
     errors: [[String]],
 }
 
-link_no_pieces: fn() -> LinkPieces Never! {
+link_no_pieces: fn() -> LinkPieces {
     LinkPieces{bytes: [[U8]]{}, chunks: [[[U8]]]{}, errors: [[String]]{}}
 }
 
 // Append live row `row` to `out`, which is at the row's file offset: its
 // piece(s), which leave `pieces` once placed, else the row emitted in place.
 // Its reports join the link's in emit order either way.
-link_place_row: fn(c: ^LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int) Never! {
+link_place_row: fn(c: ^LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int) {
     if pieces.bytes.len() == 0 {
         ^errors: [String]{}
         link_emit_section(c, ^errors, ^out, row)
@@ -3245,7 +3245,7 @@ link_place_row: fn(c: ^LinkContext, out: ^[U8], pieces: ^LinkPieces, row: Int) N
 // The live rows the image writer emits from file bytes, in emit order: the
 // loaded classes' rows (link_write_contents), then the debug groups' rows
 // (link_write_sections).
-link_emitted_rows: fn(l: LinkLayout, debug_value: LinkDebug) -> [Int] Never! {
+link_emitted_rows: fn(l: LinkLayout, debug_value: LinkDebug) -> [Int] {
     ^rows: [Int]{}
     loop class in link_file_classes() {
         if class != LINK_EH { rows.extend(l.order[class]) }
@@ -3258,7 +3258,7 @@ link_emitted_rows: fn(l: LinkLayout, debug_value: LinkDebug) -> [Int] Never! {
 // count one) an emitting thread is admitted for.
 LINK_EMIT_MIN_WEIGHT_PER_THREAD: 20000
 
-link_row_weight: fn(c: LinkContext, row: Int) -> Int Never! {
+link_row_weight: fn(c: LinkContext, row: Int) -> Int {
     s: c.live_secs[row]
     obj: link_obj_of(c, s)
     ^weight: 1 + (link_sec_size(c, obj, s) >> 6)
@@ -3269,7 +3269,7 @@ link_row_weight: fn(c: LinkContext, row: Int) -> Int Never! {
 
 // Whether relocation `kind` writes only bytes inside `[off, off + 8)` and
 // never returns `skip = true`, so a section can be split cleanly before it.
-link_reloc_plain: fn(kind: Int) -> Bool Never! {
+link_reloc_plain: fn(kind: Int) -> Bool {
     kind == LINK_R_NONE || kind == LINK_R_64 || kind == LINK_R_PC32 || kind == LINK_R_PLT32 || kind == LINK_R_32 || kind == LINK_R_32S || kind == LINK_R_PC64 || kind == LINK_R_GOTPC32 || kind == LINK_R_GOTOFF64
 }
 
@@ -3286,7 +3286,7 @@ LinkSectionSlice: struct {
 // Splits a large section (`size >= 262144` and `count >= 4096`) into up to
 // `parts` disjoint byte slices when its relocations are plain and ascending.
 // Returns an empty list when the section is not eligible for splitting.
-link_section_split: fn(c: LinkContext, row: Int, parts: Int) -> [LinkSectionSlice] Never! {
+link_section_split: fn(c: LinkContext, row: Int, parts: Int) -> [LinkSectionSlice] {
     if parts <= 1 { return [LinkSectionSlice]{} }
     s: c.live_secs[row]
     obj: link_obj_of(c, s)
@@ -3335,7 +3335,7 @@ link_section_split: fn(c: LinkContext, row: Int, parts: Int) -> [LinkSectionSlic
     slices
 }
 
-link_emit_slice: fn(c: LinkContext, slice: LinkSectionSlice, errors: ^[String]) -> [U8] Never! {
+link_emit_slice: fn(c: LinkContext, slice: LinkSectionSlice, errors: ^[String]) -> [U8] {
     s: c.live_secs[slice.row]
     obj: link_obj_of(c, s)
     b: link_sec_buf(c, obj, s)
@@ -3363,13 +3363,13 @@ LinkSliceDone: struct {
     errors: [String],
 }
 
-link_emit_slice_one: fn(c: LinkContext, slice: LinkSectionSlice) -> LinkSliceDone Never! {
+link_emit_slice_one: fn(c: LinkContext, slice: LinkSectionSlice) -> LinkSliceDone {
     ^errs: [String]{}
     bytes: link_emit_slice(c, slice, ^errs)
     LinkSliceDone{bytes: bytes.move(), errors: errs.move()}
 }
 
-link_emit_slice_jobs: fn(c: LinkContext, slices: [LinkSectionSlice], at: Int) -> [LinkSliceDone] Never! {
+link_emit_slice_jobs: fn(c: LinkContext, slices: [LinkSectionSlice], at: Int) -> [LinkSliceDone] {
     if at >= slices.len() { return [LinkSliceDone]{} }
     if at == slices.len() - 1 { return [LinkSliceDone]{link_emit_slice_one(c, slices[at])} }
     ^done: [LinkSliceDone]{}
@@ -3407,7 +3407,7 @@ LinkEmitted: struct {
 // on the threads `threads` admits over consecutive ranges of `rows`, with
 // giant plain-reloc sections (like program.o's `.text`) split across threads
 // into zero-join chunks.
-link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: CompilerThreads) -> LinkEmitted Never! {
+link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: CompilerThreads) -> LinkEmitted {
     ^weights: [Int]{}
     ^total: 0
     loop row in rows {
@@ -3473,7 +3473,7 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: CompilerThreads) ->
 
 // Builds `parts[from..]`, one task per part and the last part on this
 // thread; returns how many parts were built.
-link_emit_parts: fn(inputs: Shared<LinkEmitInputs>, parts: [Shared<LinkEmitPart>], from: Int) -> Int Never! {
+link_emit_parts: fn(inputs: Shared<LinkEmitInputs>, parts: [Shared<LinkEmitPart>], from: Int) -> Int {
     if from >= parts.len() - 1 { return link_emit_part(inputs, parts[from]) }
     ^built: 0
     task.group link_emit_threads {
@@ -3499,7 +3499,7 @@ link_emit_part: fn(inputs: Shared<LinkEmitInputs>, part: Shared<LinkEmitPart>) -
 }
 
 // Address of the local file symbol `fsym` (a GOT entry for a local).
-link_got_local: fn(c: LinkContext, fsym: Int) -> Int Never! {
+link_got_local: fn(c: LinkContext, fsym: Int) -> Int {
     ^obj: 0
     loop obj + 1 < c.obj_first_symbol.len() && c.obj_first_symbol[obj + 1] <= fsym { obj += 1 }
     link_target_addr(c, obj, fsym - c.obj_first_symbol[obj])
@@ -3548,7 +3548,7 @@ LinkSectionHeader: struct {
 // `debug_info` (the build's option) no input's debug section gets a row, so
 // the image has no `.debug_*` section whatever the directly linked objects
 // carry: the program object's, the Jet runtime object's and C objects' alike.
-link_debug_sections: fn(c: ^LinkContext, debug_info: Bool) -> LinkDebug Never! {
+link_debug_sections: fn(c: ^LinkContext, debug_info: Bool) -> LinkDebug {
     ^debug_value: LinkDebug{names: [String]{}, rows: [[Int]]{}, sizes: [Int]{}}
     if !debug_info { return debug_value }
     // Each section name's group (-1: none yet) by its id in `group_names`.
@@ -3592,7 +3592,7 @@ link_debug_sections: fn(c: ^LinkContext, debug_info: Bool) -> LinkDebug Never! {
 }
 
 // The address range of a layout class's rows (empty when it has none).
-link_class_extent: fn(c: LinkContext, l: LinkLayout, class: Int) -> [Int] Never! {
+link_class_extent: fn(c: LinkContext, l: LinkLayout, class: Int) -> [Int] {
     rows: l.order[class]
     if rows.len() == 0 { return [Int]{0, 0} }
     last: rows[rows.len() - 1]
@@ -3602,7 +3602,7 @@ link_class_extent: fn(c: LinkContext, l: LinkLayout, class: Int) -> [Int] Never!
 
 // The output section header index of the image part holding section `s`,
 // or -1 when `s` is not loaded.
-link_symbol_header: fn(c: LinkContext, class_headers: [Int], s: Int) -> Int Never! {
+link_symbol_header: fn(c: LinkContext, class_headers: [Int], s: Int) -> Int {
     row: link_live_row(c, s)
     if row < 0 { return -1 }
     class: c.live_class[row]
@@ -3613,7 +3613,7 @@ link_symbol_header: fn(c: LinkContext, class_headers: [Int], s: Int) -> Int Neve
 // Append to `symtab` the symbol `name`, whose bytes go to `strtab`, a
 // string table whose first byte lies at `names_base` in the table the
 // section headers name.
-link_image_symbol: fn(symtab: ^[U8], strtab: ^[U8], names_base: Int, name: String, info: Int, header: Int, value: Int, size: Int) Never! {
+link_image_symbol: fn(symtab: ^[U8], strtab: ^[U8], names_base: Int, name: String, info: Int, header: Int, value: Int, size: Int) {
     elf64_u32(^symtab, names_base + elf64_string(^strtab, name))
     symtab.push(U8{info})
     symtab.push(U8{0})
@@ -3625,7 +3625,7 @@ link_image_symbol: fn(symtab: ^[U8], strtab: ^[U8], names_base: Int, name: Strin
 // Append to `symtab` the symbol whose NUL-terminated name starts at
 // `name_at` in `bufs[b]`, copying the name bytes directly into `strtab`
 // without allocating a String.
-link_image_symbol_from_buf: fn(bufs: [[U8]], b: Int, name_at: Int, symtab: ^[U8], strtab: ^[U8], names_base: Int, info: Int, header: Int, value: Int, size: Int) Never! {
+link_image_symbol_from_buf: fn(bufs: [[U8]], b: Int, name_at: Int, symtab: ^[U8], strtab: ^[U8], names_base: Int, info: Int, header: Int, value: Int, size: Int) {
     offset: strtab.len()
     buf: bufs[b]
     ^i: name_at
@@ -3653,7 +3653,7 @@ LinkLocalSymPart: struct {
     strtab: [U8],
 }
 
-link_local_syms_range: fn(c: LinkContext, class_headers: [Int], obj: Int, start: Int, end: Int) -> LinkLocalSymPart Never! {
+link_local_syms_range: fn(c: LinkContext, class_headers: [Int], obj: Int, start: Int, end: Int) -> LinkLocalSymPart {
     sym_b: c.obj_symtab_buf[obj]
     str_b: c.obj_strtab_buf[obj]
     ^symtab: [U8]{}
@@ -3677,7 +3677,7 @@ link_local_syms_range: fn(c: LinkContext, class_headers: [Int], obj: Int, start:
     LinkLocalSymPart{symtab: symtab.move(), strtab: strtab.move()}
 }
 
-link_local_syms_parts: fn(c: LinkContext, class_headers: [Int], obj: Int, bounds: [Int], at: Int) -> [LinkLocalSymPart] Never! {
+link_local_syms_parts: fn(c: LinkContext, class_headers: [Int], obj: Int, bounds: [Int], at: Int) -> [LinkLocalSymPart] {
     last: bounds.len() - 2
     if at > last { return [LinkLocalSymPart]{} }
     if at == last {
@@ -3693,7 +3693,7 @@ link_local_syms_parts: fn(c: LinkContext, class_headers: [Int], obj: Int, bounds
     done
 }
 
-link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value: LinkDebug, pieces: ^LinkPieces, side: Bool, threads: CompilerThreads{compiler_threads_single()}) Never! {
+link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value: LinkDebug, pieces: ^LinkPieces, side: Bool, threads: CompilerThreads{compiler_threads_single()}) {
     ^headers: [LinkSectionHeader]{}
     ^class_headers: [Int]{}
     loop _ in 0..<LINK_CLASSES { class_headers.push(-1) }
@@ -3809,7 +3809,7 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value:
 }
 
 // How many patchable zone sites the live code holds (c.zone_sites).
-link_zone_count: fn(c: LinkContext) -> Int Never! {
+link_zone_count: fn(c: LinkContext) -> Int {
     ^count: 0
     loop s in c.live_secs {
         sites: c.zone_sites.get(s) ?? skip
@@ -3820,11 +3820,11 @@ link_zone_count: fn(c: LinkContext) -> Int Never! {
 
 // The byte length of the zone-site part note of `sites` sites
 // (link_zone_note).
-link_zone_note_size: fn(sites: Int) -> Int Never! { 16 + LINK_ZONE_LABEL_SIZE + 8 + 8 * sites }
+link_zone_note_size: fn(sites: Int) -> Int { 16 + LINK_ZONE_LABEL_SIZE + 8 + 8 * sites }
 
 // The PT_NOTE row of layout `l`'s zone-site part note at file offset
 // address minus `base`, appended to `out`; nothing when it has none.
-link_zone_phdr: fn(out: ^[U8], l: LinkLayout, base: Int) Never! {
+link_zone_phdr: fn(out: ^[U8], l: LinkLayout, base: Int) {
     if l.zone_note_at == 0 {
         return
     }
@@ -3841,7 +3841,7 @@ link_zone_phdr: fn(out: ^[U8], l: LinkLayout, base: Int) Never! {
 // count as a word, then per site a rel32 from the end of its field to the
 // site and a zero offset. The note and the code load together, so the
 // rel32s hold wherever the image is mapped.
-link_zone_write: fn(c: LinkContext, out: ^[U8], l: LinkLayout, origin: Int) Never! {
+link_zone_write: fn(c: LinkContext, out: ^[U8], l: LinkLayout, origin: Int) {
     if l.zone_note_at == 0 {
         return
     }
@@ -3866,7 +3866,7 @@ link_zone_write: fn(c: LinkContext, out: ^[U8], l: LinkLayout, origin: Int) Neve
 }
 
 // The build-id note with a zero id, appended to `out`.
-link_build_id_note: fn(out: ^[U8]) Never! {
+link_build_id_note: fn(out: ^[U8]) {
     elf64_u32(^out, 4)
     elf64_u32(^out, LINK_BUILD_ID_SIZE)
     elf64_u32(^out, 3)
@@ -3882,7 +3882,7 @@ link_build_id_note: fn(out: ^[U8]) Never! {
 // image), before the headers. The link's CRC is zero until
 // link_debug_link_crc, as the note's id is until link_build_id: the side
 // file it covers holds that id. Returns the CRC's file offset.
-link_image_note_section: fn(image: ^[U8], l: LinkLayout, base: Int, lines: ^^[U8], debug_link: String) -> Int Never! {
+link_image_note_section: fn(image: ^[U8], l: LinkLayout, base: Int, lines: ^^[U8], debug_link: String) -> Int {
     ^headers: [LinkSectionHeader]{LinkSectionHeader{name: ".note.gnu.build-id", kind: LINK_SHT_NOTE, flags: 2, addr: l.note_at, offset: l.note_at - base, size: LINK_BUILD_ID_NOTE_SIZE, link: 0, info: 0, align: 4, entry_size: 0}}
     if lines.len() > 0 {
         at: image.len()
@@ -3907,7 +3907,7 @@ link_image_note_section: fn(image: ^[U8], l: LinkLayout, base: Int, lines: ^^[U8
 // The CRC-32 of the side debug file `side` that debuggers check a
 // `.gnu_debuglink` by, at the image's file offset `at`
 // (link_image_note_section), taken on `threads` (link_crc32).
-link_debug_link_crc: fn(image: ^[U8], at: Int, side: [U8], threads: CompilerThreads) Never! {
+link_debug_link_crc: fn(image: ^[U8], at: Int, side: [U8], threads: CompilerThreads) {
     link_put32(^image, at, link_crc32(side, threads))
 }
 
@@ -3923,7 +3923,7 @@ LINK_CRC_POLY: 0xEDB88320
 // the ranges' CRCs combine in order (link_crc32_combine), so every thread
 // count answers the same value. Release side debug files run to tens of
 // megabytes, too long for one thread at a link's tail.
-link_crc32: fn(bytes: [U8], threads: CompilerThreads) -> Int Never! {
+link_crc32: fn(bytes: [U8], threads: CompilerThreads) -> Int {
     workers: compiler_threads_admit(threads, bytes.len(), bytes.len(), LINK_CRC_MIN_BYTES_PER_THREAD, 0, bytes.len())
     if workers <= 1 { return link_hex.crc32(bytes) }
     crcs: link_crc32_parts(bytes, workers, 0)
@@ -3937,13 +3937,13 @@ link_crc32: fn(bytes: [U8], threads: CompilerThreads) -> Int Never! {
 
 // Where part `part` of `workers` equal consecutive ranges of `length`
 // bytes starts.
-link_crc32_bound: fn(length: Int, workers: Int, part: Int) -> Int Never! {
+link_crc32_bound: fn(length: Int, workers: Int, part: Int) -> Int {
     (length * part).div_euclid(workers)
 }
 
 // The CRCs of parts `part..<workers` of `bytes`, in order: one task per part
 // and the last part on this thread, each reading `bytes` in place.
-link_crc32_parts: fn(bytes: [U8], workers: Int, part: Int) -> [Int] Never! {
+link_crc32_parts: fn(bytes: [U8], workers: Int, part: Int) -> [Int] {
     if part == workers - 1 { return [Int]{link_crc32_range(bytes, workers, part)} }
     ^crcs: [Int]{}
     task.group link_crc32_threads {
@@ -3956,14 +3956,14 @@ link_crc32_parts: fn(bytes: [U8], workers: Int, part: Int) -> [Int] Never! {
 }
 
 // The CRC-32 of part `part` of `workers` of `bytes`.
-link_crc32_range: fn(bytes: [U8], workers: Int, part: Int) -> Int Never! {
+link_crc32_range: fn(bytes: [U8], workers: Int, part: Int) -> Int {
     link_hex.crc32(bytes[link_crc32_bound(bytes.len(), workers, part)..<link_crc32_bound(bytes.len(), workers, part + 1)])
 }
 
 // The CRC-32 of A then B from A's CRC `first`, B's CRC `second` and B's
 // length `length` (zlib crc32_combine): `first` moved past `length` bytes,
 // a product with x^(8·length) modulo the polynomial, then `second` added.
-link_crc32_combine: fn(first: Int, second: Int, length: Int) -> Int Never! {
+link_crc32_combine: fn(first: Int, second: Int, length: Int) -> Int {
     // x^1, reflected: bit 31 is x^0.
     ^power: 1073741824
     loop _ in 0..<3 { power = link_crc32_multiply(power, power) }
@@ -3979,7 +3979,7 @@ link_crc32_combine: fn(first: Int, second: Int, length: Int) -> Int Never! {
 
 // The product of the reflected polynomials `a` and `b` modulo the CRC-32
 // polynomial.
-link_crc32_multiply: fn(a: Int, b: Int) -> Int Never! {
+link_crc32_multiply: fn(a: Int, b: Int) -> Int {
     ^product: 0
     ^factor: b
     ^bit: 2147483648
@@ -4010,7 +4010,7 @@ link_crc32_multiply: fn(a: Int, b: Int) -> Int Never! {
 // release trace has the same text as a dev one. Empty when the link holds
 // no live jet_rt_context_trace or no table. The side debug file gets its
 // own copy: the rows' bytes are copied, not taken.
-link_trace_lines: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: LinkPieces, l: LinkLayout) -> [U8] Never! {
+link_trace_lines: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: LinkPieces, l: LinkLayout) -> [U8] {
     global: link_global_named(c, "jet_rt_context_trace")
     if global < 0 { return [U8]{} }
     final: link_final(c, global)
@@ -4044,7 +4044,7 @@ link_trace_lines: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: LinkPieces
 // The side debug file of the image `image`, laid out as `l` (whose build-id
 // note holds a zero id): its ELF header with no program headers, the note,
 // the debug sections, symbol table and section headers (link_write_sections).
-link_debug_file: fn(c: ^LinkContext, image: [U8], l: LinkLayout, debug_value: LinkDebug, pieces: ^LinkPieces, threads: CompilerThreads{compiler_threads_single()}) -> [U8] Never! {
+link_debug_file: fn(c: ^LinkContext, image: [U8], l: LinkLayout, debug_value: LinkDebug, pieces: ^LinkPieces, threads: CompilerThreads{compiler_threads_single()}) -> [U8] {
     note: l.note_at - c.base
     ^out: [U8]{}
     if c.live_secs.len() > 256 {
@@ -4063,9 +4063,9 @@ link_debug_file: fn(c: ^LinkContext, image: [U8], l: LinkLayout, debug_value: Li
     out
 }
 
-link_sha256_whole: fn(bytes: [U8]) -> [U8] Never! { link_crypto.sha256(bytes).bytes }
+link_sha256_whole: fn(bytes: [U8]) -> [U8] { link_crypto.sha256(bytes).bytes }
 
-link_build_id_digests: fn(image: [U8], side: [U8]) -> [U8] Never! {
+link_build_id_digests: fn(image: [U8], side: [U8]) -> [U8] {
     if side.len() >= 1048576 {
         ^digests: [U8]{}
         task.group link_build_id_sha {
@@ -4084,7 +4084,7 @@ link_build_id_digests: fn(image: [U8], side: [U8]) -> [U8] Never! {
 // first 20 bytes of the SHA-256 of their two SHA-256 digests, each taken
 // with the id still zero, written into both notes (the image's at file
 // offset `note`). Returns the id.
-link_build_id: fn(image: ^[U8], side: ^[U8], note: Int) -> [U8] Never! {
+link_build_id: fn(image: ^[U8], side: ^[U8], note: Int) -> [U8] {
     digests: link_build_id_digests(image, side)
     hash: link_crypto.sha256(digests).bytes
     ^id: [U8]{}
@@ -4100,7 +4100,7 @@ link_build_id: fn(image: ^[U8], side: ^[U8], note: Int) -> [U8] Never! {
 // the null header; the name table's own is added) to `out`, whose first
 // byte is at file offset `origin`. Returns the headers' file offset, for
 // link_elf_sections.
-link_write_section_headers: fn(out: ^[U8], origin: Int, headers: [LinkSectionHeader]) -> Int Never! {
+link_write_section_headers: fn(out: ^[U8], origin: Int, headers: [LinkSectionHeader]) -> Int {
     ^shstrtab: [U8]{U8{0}}
     ^name_offsets: [Int]{}
     loop header in headers { name_offsets.push(elf64_string(^shstrtab, header.name)) }
@@ -4130,7 +4130,7 @@ link_write_section_headers: fn(out: ^[U8], origin: Int, headers: [LinkSectionHea
 // Point the ELF header `elf` at `count` section headers at file offset
 // `shoff`, the name table's last: e_shoff, e_shentsize, e_shnum and
 // e_shstrndx.
-link_elf_sections: fn(elf: ^[U8], shoff: Int, count: Int) Never! {
+link_elf_sections: fn(elf: ^[U8], shoff: Int, count: Int) {
     link_put64(^elf, 40, shoff)
     fields: [Int]{64, count, count - 1}
     loop (index, value) in fields {
@@ -4159,7 +4159,7 @@ X64DebugApart: struct {
 // the side file: every `.debug_*` section but the Jet line table and its
 // sources' digests, which the running program's fault report reads from its
 // own image (JetRuntime Fault.jet), as traces and profiles do.
-link_debug_moves: fn(name: String) -> Bool Never! {
+link_debug_moves: fn(name: String) -> Bool {
     name.starts_with(".debug_") && name != ".debug_jetline" && name != ".debug_jetsource"
 }
 
@@ -4361,14 +4361,14 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: Compile
 
 // The section header at file offset `at` of `elf`, whose name table starts
 // at file offset `names`.
-link_section_header_read: fn(elf: [U8], at: Int, names: Int) -> LinkSectionHeader Never! {
+link_section_header_read: fn(elf: [U8], at: Int, names: Int) -> LinkSectionHeader {
     LinkSectionHeader{name: x64_jetline_text(elf, names + loader_u32(elf, at)), kind: loader_u32(elf, at + 4), flags: loader_u64(elf, at + 8), addr: loader_u64(elf, at + 16), offset: loader_u64(elf, at + 24), size: loader_u64(elf, at + 32), link: loader_u32(elf, at + 40), info: loader_u32(elf, at + 44), align: loader_u64(elf, at + 48), entry_size: loader_u64(elf, at + 56)}
 }
 
 // The new file offset of the file offset `offset` of a segment of `plan`,
 // whose segments x64_executable_debug_apart placed at `placed`: in a
 // segment's bytes, else at one's end; -1 when it is in none.
-link_apart_offset: fn(plan: X64Segments, placed: [Int], offset: Int) -> Int Never! {
+link_apart_offset: fn(plan: X64Segments, placed: [Int], offset: Int) -> Int {
     loop (k, segment) in plan.segments {
         if offset >= segment.offset && offset < segment.offset + segment.file_size {
             return offset - segment.offset + placed[k]
@@ -4384,7 +4384,7 @@ link_apart_offset: fn(plan: X64Segments, placed: [Int], offset: Int) -> Int Neve
 
 // The new file offset of the address `addr` in a segment of `plan` placed
 // at `placed` (link_apart_offset); -1 when no segment's memory holds it.
-link_apart_address: fn(plan: X64Segments, placed: [Int], addr: Int) -> Int Never! {
+link_apart_address: fn(plan: X64Segments, placed: [Int], addr: Int) -> Int {
     loop (k, segment) in plan.segments {
         if addr >= segment.vaddr && addr <= segment.vaddr + segment.memory_size {
             return addr - segment.vaddr + placed[k]
@@ -4395,7 +4395,7 @@ link_apart_address: fn(plan: X64Segments, placed: [Int], addr: Int) -> Int Never
 
 // The new index of the section index `index` (x64_executable_debug_apart's
 // `index_of`); none and the reserved indexes stay as they are.
-link_apart_index: fn(index_of: [Int], index: Int) -> Int Never! {
+link_apart_index: fn(index_of: [Int], index: Int) -> Int {
     if index <= 0 || index >= index_of.len() { return index }
     index_of[index]
 }
@@ -4403,7 +4403,7 @@ link_apart_index: fn(index_of: [Int], index: Int) -> Int Never! {
 // Renumber the section index of each symbol of the symbol table at `at` in
 // `out`, `size` bytes of `entry`-byte rows, by `index_of`; a symbol of a
 // moved section becomes absolute (SHN_ABS).
-link_apart_symbols: fn(out: ^[U8], at: Int, size: Int, entry: Int, index_of: [Int]) Never! {
+link_apart_symbols: fn(out: ^[U8], at: Int, size: Int, entry: Int, index_of: [Int]) {
     if entry < 24 {
         return
     }
@@ -4515,7 +4515,7 @@ link_apart_symbols: fn(out: ^[U8], at: Int, size: Int, entry: Int, index_of: [In
 // Load every input buffer: relocatable objects directly, static archives
 // (told apart by the archive magic) as member tables whose symbol indexes
 // join the merged lookup. names[i] names bufs[i] in reports.
-link_load_inputs: fn(c: ^LinkContext, names: [String]) Never! {
+link_load_inputs: fn(c: ^LinkContext, names: [String]) {
     count: names.len()
     loop b in 0..<count {
         size: c.bufs[b].len()
@@ -4544,7 +4544,7 @@ link_load_inputs: fn(c: ^LinkContext, names: [String]) Never! {
 // defines `_start`. Else the program starts at `__jet_start`: a runtime
 // pack's, or the linker's own (link_owned_startup) when no object defines
 // it. Returns the global id of the entry.
-link_resolve_program: fn(c: ^LinkContext) -> Int Never! {
+link_resolve_program: fn(c: ^LinkContext) -> Int {
     ^entry: "_start"
     if {
         link_defined_name(c, "_start") -> {}
@@ -4570,7 +4570,7 @@ link_resolve_program: fn(c: ^LinkContext) -> Int Never! {
 }
 
 // The section defining the entry `entry_g`, or -1 with a report.
-link_entry_section: fn(c: ^LinkContext, entry_g: Int) -> Int Never! {
+link_entry_section: fn(c: ^LinkContext, entry_g: Int) -> Int {
     entry_final: link_final(c, entry_g)
     if c.g_kind[entry_final] != LINK_G_FILE || c.g_section[entry_final] < 0 {
         link_error(^c, "nothing defines the entry point `{c.g_name[entry_g]}`")
@@ -4582,7 +4582,7 @@ link_entry_section: fn(c: ^LinkContext, entry_g: Int) -> Int Never! {
 // Whether the linker's startup object is part of the link: written by this
 // link, or carried in a runtime pack (Image/RuntimePack.jet), which exports
 // its `__jet_link_main`.
-link_has_startup: fn(c: LinkContext) -> Bool Never! {
+link_has_startup: fn(c: LinkContext) -> Bool {
     g: link_global_named(c, "__jet_link_main")
     g >= 0 && c.g_kind[link_final(c, g)] == LINK_G_FILE
 }
@@ -4636,7 +4636,7 @@ X64ResidentLinkResult: struct {
     build_id: [U8],
 }
 
-link_resident_failure: fn(errors: ^^[String]) -> X64ResidentLinkResult Never! {
+link_resident_failure: fn(errors: ^^[String]) -> X64ResidentLinkResult {
     X64ResidentLinkResult{image: X64ExecutableResult{bytes: [U8]{}, errors: errors.move()}, facts: None, debug_file: [U8]{}, build_id: [U8]{}}
 }
 
@@ -4649,7 +4649,7 @@ link_resident_failure: fn(errors: ^^[String]) -> X64ResidentLinkResult Never! {
 // The ELF header is loaded at `base` (LINK_BASE, or LINK_RUN_BASE for
 // Image/Loader.jet). Each of `roots` an input defines stays in the image
 // with what it reaches, as if the entry called it.
-x64_link_executable: fn(names: [String], bufs: ^^[[U8]], base: Int, threads: CompilerThreads, debug_info: Bool, roots: [String]) -> X64ExecutableResult Never! {
+x64_link_executable: fn(names: [String], bufs: ^^[[U8]], base: Int, threads: CompilerThreads, debug_info: Bool, roots: [String]) -> X64ExecutableResult {
     linked: link_executable_image(names, bufs, base, None, threads, debug_info, None, roots)
     linked.image.move()
 }
@@ -4669,7 +4669,7 @@ X64LiveUndefined: struct {
 // program's C closure is realized only for the providers of these symbols
 // (JetCLI Host.jet jet_cli_native_executable); inputs that don't load or
 // have no entry give none, and their link reports why.
-x64_link_live_undefined: fn(names: [String], bufs: ^^[[U8]]) -> X64LiveUndefined Never! {
+x64_link_live_undefined: fn(names: [String], bufs: ^^[[U8]]) -> X64LiveUndefined {
     ^c: link_context(bufs, LINK_BASE)
     link_load_inputs(^c, names)
     if c.errors.len() == 0 {
@@ -4704,17 +4704,17 @@ X64SplitExecutableResult: struct {
 // side debug file instead of the executable's tail. `debug_link` is the side
 // file's name, which the image's `.gnu_debuglink` gives with its CRC-32
 // (link_image_note_section): a debugger looks for it beside the image.
-x64_link_executable_split: fn(names: [String], bufs: ^^[[U8]], base: Int, threads: CompilerThreads, debug_link: String, roots: [String]) -> X64SplitExecutableResult Never! {
+x64_link_executable_split: fn(names: [String], bufs: ^^[[U8]], base: Int, threads: CompilerThreads, debug_link: String, roots: [String]) -> X64SplitExecutableResult {
     linked: link_executable_image(names, bufs, base, None, threads, true, Val(debug_link), roots)
     X64SplitExecutableResult{bytes: linked.image.bytes.move(), debug_file: linked.debug_file.move(), build_id: linked.build_id.move(), errors: linked.image.errors.move(), undefined: linked.image.undefined.move()}
 }
 
-x64_link_executable_split_direct: fn(names: [String], bufs: ^^[[U8]], split_bufs: ^^[[U8]], split_sec_buf: [Int], base: Int, threads: CompilerThreads, debug_link: String, roots: [String]) -> X64SplitExecutableResult Never! {
+x64_link_executable_split_direct: fn(names: [String], bufs: ^^[[U8]], split_bufs: ^^[[U8]], split_sec_buf: [Int], base: Int, threads: CompilerThreads, debug_link: String, roots: [String]) -> X64SplitExecutableResult {
     linked: link_executable_image(names, bufs, base, None, threads, true, Val(debug_link), roots, split_bufs, split_sec_buf)
     X64SplitExecutableResult{bytes: linked.image.bytes.move(), debug_file: linked.debug_file.move(), build_id: linked.build_id.move(), errors: linked.image.errors.move(), undefined: linked.image.undefined.move()}
 }
 
-x64_link_executable_direct: fn(names: [String], bufs: ^^[[U8]], split_bufs: ^^[[U8]], split_sec_buf: [Int], base: Int, threads: CompilerThreads, debug_info: Bool, roots: [String]) -> X64ExecutableResult Never! {
+x64_link_executable_direct: fn(names: [String], bufs: ^^[[U8]], split_bufs: ^^[[U8]], split_sec_buf: [Int], base: Int, threads: CompilerThreads, debug_info: Bool, roots: [String]) -> X64ExecutableResult {
     link_executable_image(names, bufs, base, None, threads, debug_info, None, roots, split_bufs, split_sec_buf).image
 }
 
@@ -4724,7 +4724,7 @@ x64_link_executable_direct: fn(names: [String], bufs: ^^[[U8]], split_bufs: ^^[[
 // writes the debug tail to a side file, and the image's fault report gives
 // addresses under the build id that names it. `roots` (x64_link_executable)
 // stay with what they reach, as link_collect's `kept`.
-link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^^X64ResidentLinkRequest?, threads: CompilerThreads, debug_info: Bool, debug_link: String?, roots: [String], split_bufs: ^^[[U8]]{[[U8]]{}}, split_sec_buf: [Int]{[Int]{}}) -> X64ResidentLinkResult Never! {
+link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^^X64ResidentLinkRequest?, threads: CompilerThreads, debug_info: Bool, debug_link: String?, roots: [String], split_bufs: ^^[[U8]]{[[U8]]{}}, split_sec_buf: [Int]{[Int]{}}) -> X64ResidentLinkResult {
     split: debug_link != None
     ^c: link_context(bufs, base)
     if split { c.fault_report = LinkFaultReport.Addresses }

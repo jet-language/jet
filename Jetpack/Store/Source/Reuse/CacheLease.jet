@@ -24,28 +24,28 @@ STORE_LEASE_CHILD_FD: Shared{ProcessSequence{next: 64}}
 STORE_LEASE_SEQUENCE: Shared{ProcessSequence{next: 0}}
 
 // Reserve the next process-unique child descriptor.
-store_lease_reserve_child_fd: fn() -> Int Never! { process_sequence_take(STORE_LEASE_CHILD_FD) }
+store_lease_reserve_child_fd: fn() -> Int { process_sequence_take(STORE_LEASE_CHILD_FD) }
 
 // The path a child sees for the directory passed at `fd`.
-store_lease_child_fd_path: fn(fd: Int) -> String Never! {
+store_lease_child_fd_path: fn(fd: Int) -> String {
     prefix: if sys.name() == "linux" { "/proc/self/fd" } else { "/dev/fd" }
     "{prefix}/{fd}"
 }
 
 // NUL cannot occur in a path, argument, or environment value, so a token
 // that `render` did not resolve can never name a file.
-store_lease_token_mark: fn() -> String Never! {
+store_lease_token_mark: fn() -> String {
     String.from_bytes([U8]{U8{0}}) !! panic("NUL is one UTF-8 byte")
 }
 
 // The token standing for the directory reserved at `fd` inside LeaseText.
-store_lease_fd_token: fn(fd: Int) -> String Never! {
+store_lease_fd_token: fn(fd: Int) -> String {
     mark: store_lease_token_mark()
     "{mark}jet-lease-fd:{fd}{mark}"
 }
 
 // Child text naming the directory reserved at `fd`.
-store_lease_fd_text: fn(fd: Int) -> LeaseText Never! { LeaseText{text: store_lease_fd_token(fd)} }
+store_lease_fd_text: fn(fd: Int) -> LeaseText { LeaseText{text: store_lease_fd_token(fd)} }
 
 #Error
 LeaseHandoffError: enum {
@@ -57,7 +57,7 @@ LeaseHandoffError: enum {
     // Child text names a leased directory its process was not given.
     // Core refused to pass a held directory into the child.
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .HandleLost(path) -> "leased directory `{path}` lost its handle before it reached the child"
             .Unbound(text) -> "child text `{text}` names a leased directory its process was not given"
@@ -73,7 +73,7 @@ impl LeaseHandoffError -> StoreError { StoreError.Other(self.message()) }
 LeaseBinding: struct {
     priv fds: [Int],
 
-    empty: fn() -> LeaseBinding Never! { LeaseBinding{fds: [Int]{}} }
+    empty: fn() -> LeaseBinding { LeaseBinding{fds: [Int]{}} }
 }
 
 // Text a child receives that may name paths inside leased directories.
@@ -82,16 +82,16 @@ LeaseBinding: struct {
 LeaseText: struct {
     priv text: String,
 
-    plain: fn(text: String) -> LeaseText Never! { LeaseText{text: text} }
+    plain: fn(text: String) -> LeaseText { LeaseText{text: text} }
 
-    join: fn(parts: [LeaseText], separator: String) -> LeaseText Never! {
+    join: fn(parts: [LeaseText], separator: String) -> LeaseText {
         ^texts: [String]{}
         loop part in parts { texts.push(part.text) }
         LeaseText{text: texts.join(separator)}
     }
 
     // `join` keeping only the first of equal parts.
-    join_unique: fn(parts: [LeaseText], separator: String) -> LeaseText Never! {
+    join_unique: fn(parts: [LeaseText], separator: String) -> LeaseText {
         ^seen: [String:Bool]{}
         ^texts: [String]{}
         loop part in parts {
@@ -103,15 +103,15 @@ LeaseText: struct {
     }
 
     // `relative` below this text; an empty relative is the text itself.
-    child: fn(self, relative: String) -> LeaseText Never! {
+    child: fn(self, relative: String) -> LeaseText {
         if relative == "" { return LeaseText{text: self.text} }
         if self.text.ends_with("/") { return LeaseText{text: "{self.text}{relative}"} }
         LeaseText{text: "{self.text}/{relative}"}
     }
 
-    append: fn(self, suffix: String) -> LeaseText Never! { LeaseText{text: "{self.text}{suffix}"} }
+    append: fn(self, suffix: String) -> LeaseText { LeaseText{text: "{self.text}{suffix}"} }
 
-    same: fn(self, other: LeaseText) -> Bool Never! { self.text == other.text }
+    same: fn(self, other: LeaseText) -> Bool { self.text == other.text }
 
     // The child-visible text, or `Unbound` when it names a leased directory
     // that `binding` did not pass.
@@ -127,7 +127,7 @@ LeaseText: struct {
 
     // The text for a parent shell, each token replaced by the durable root
     // `roots` names for its descriptor; None when one has no durable root.
-    render_durable: fn(self, roots: [Int:String]) -> String? Never! {
+    render_durable: fn(self, roots: [Int:String]) -> String? {
         ^out: self.text
         loop fd in roots.keys().to_list() { out = out.replace(store_lease_fd_token(fd), roots[fd]) }
         if out.contains(store_lease_token_mark()) { return None }
@@ -154,10 +154,10 @@ LeasedDirectory: struct {
     id: FileID,
     child_fd: Int,
 
-    holds_handle: fn(self) -> Bool Never! { self.directory != None }
+    holds_handle: fn(self) -> Bool { self.directory != None }
 
     // The child's text for `relative` below this directory.
-    child_text: fn(self, relative: String) -> LeaseText Never! {
+    child_text: fn(self, relative: String) -> LeaseText {
         store_lease_fd_text(self.child_fd).child(relative)
     }
 
@@ -223,7 +223,7 @@ LeasedDirectory: struct {
     }
 }
 
-store_lease_handle_lost: fn(path: String) -> IOError Never! {
+store_lease_handle_lost: fn(path: String) -> IOError {
     IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("leased directory `{path}` lost its handle")})
 }
 
@@ -256,7 +256,7 @@ NixProjectionBinding: struct {
     symlink_target: String?,
 
     // The descriptor reserved for a held directory source.
-    child_fd: fn(self) -> Int? Never! {
+    child_fd: fn(self) -> Int? {
         if self.handle == {
             .Val(shared) -> {
                 guard: shared.guard_read()
@@ -359,7 +359,7 @@ CacheLease: struct {
     priv wrapper_directory_handle: LeasedDirectory?,
 
     // Record that a launched process tree may now hold the lease handles.
-    mark_process_handoff: fn(^self) Never! { self.handed_off = true }
+    mark_process_handoff: fn(^self) { self.handed_off = true }
 
     // Pass every held directory into `spec` at its reserved descriptor and
     // record it in `binding`, so this lease's child text renders for that
@@ -394,7 +394,7 @@ CacheLease: struct {
 
     // The descriptors `keep_open_for` passes, so a program path can be
     // rendered before its spec exists; the spec still binds them itself.
-    plan_binding: fn(self, binding: ^LeaseBinding) Never! {
+    plan_binding: fn(self, binding: ^LeaseBinding) {
         if sys.family() == "windows" {
             return
         }
@@ -417,11 +417,11 @@ CacheLease: struct {
         }
     }
 
-    status: fn(self) -> ConsumptionStatus Never! { self.consumption_status_value }
+    status: fn(self) -> ConsumptionStatus { self.consumption_status_value }
 
     // The leased bin directory a child puts on PATH: the protected wrapper
     // directory on Linux, else the bin directory below its leased root.
-    child_bin_dir: fn(self) -> LeaseText? Never! {
+    child_bin_dir: fn(self) -> LeaseText? {
         bin: self.bin_relative ?? return None
         if self.wrapper_directory_handle == {
             .Val(wrapper) -> return Val(wrapper.child_text(""))
@@ -436,7 +436,7 @@ CacheLease: struct {
     // hook cannot keep process-local leases alive after `jet env export`
     // exits, so it may use the canonical Hangar object only while its sealed
     // object and bin directory are still immutable.
-    parent_shell_bin_dir: fn(self) -> String? Never! {
+    parent_shell_bin_dir: fn(self) -> String? {
         bin: self.bin_relative ?? return None
         if files.is_abs(bin) || store_path_components(bin).contains("..") { return None }
         expected: self.parent_shell_root() ?? return None
@@ -450,7 +450,7 @@ CacheLease: struct {
     // The canonical Hangar object of the primary output while it is sealed
     // and immutable: the only root a parent shell may name once this
     // process, and its leases, are gone.
-    parent_shell_root: fn(self) -> String? Never! {
+    parent_shell_root: fn(self) -> String? {
         verification: self.verification
         if self.consumption_status_value != ConsumptionStatus.Consumable || self.expected_digest == "" || self.expected_digest.contains("/") || self.expected_digest.contains("\\") {
             return None
@@ -471,7 +471,7 @@ CacheLease: struct {
 
     // Each reserved descriptor mapped to the durable root a parent shell
     // names instead; None when the primary output has no such root.
-    durable_roots: fn(self) -> [Int:String]? Never! {
+    durable_roots: fn(self) -> [Int:String]? {
         ^roots: [Int:String]{}
         if self.snapshot_dir == {
             .Val(held) -> { roots[held.child_fd] = self.parent_shell_root() ?? return None }
@@ -485,11 +485,11 @@ CacheLease: struct {
         Val(roots)
     }
 
-    nix_store_projection: fn(self) -> [NixProjectionPath] Never! { self.nix_store_projection_paths }
+    nix_store_projection: fn(self) -> [NixProjectionPath] { self.nix_store_projection_paths }
 
     // Each projected `/nix/store/<name>` paired with its verified Hangar
     // object path, for building rootless bind-mount tables.
-    nix_store_projection_sources: fn(self) -> [NixProjectionSource] Never! {
+    nix_store_projection_sources: fn(self) -> [NixProjectionSource] {
         ^out: [NixProjectionSource]{}
         loop binding in self.nix_projection_bindings {
             out.push(NixProjectionSource{logical: binding.logical, source: binding.source})
@@ -499,7 +499,7 @@ CacheLease: struct {
 
     // The verified output root, relative bin directory, and member name for
     // `requested` when this lease owns that executable.
-    executable_host_location_at: fn(self, requested: String, caller_dir: String) -> {root: String, bin: String, member: String}? Never! {
+    executable_host_location_at: fn(self, requested: String, caller_dir: String) -> {root: String, bin: String, member: String}? {
         if self.require_consumable() == {
             .Err(_) -> return None
             .Ok(_) -> {}
@@ -511,9 +511,9 @@ CacheLease: struct {
         Val({root: root, bin: bin, member: self.executables[index].relative})
     }
 
-    original_output: fn(self) -> String Never! { self.out }
+    original_output: fn(self) -> String { self.out }
 
-    original_reference: fn(self) -> String Never! { self.reference }
+    original_reference: fn(self) -> String { self.reference }
 
     profile_install_receipt: fn(self) -> ProfileInstallReceipt IOError! {
         self.validate()!
@@ -561,7 +561,7 @@ CacheLease: struct {
         }
     }
 
-    executable: fn(self, name: String) -> LeaseText? Never! {
+    executable: fn(self, name: String) -> LeaseText? {
         if self.require_consumable() == {
             .Err(_) -> return None
             .Ok(_) -> {}
@@ -573,7 +573,7 @@ CacheLease: struct {
     // Resolve a caller-supplied executable only when it is an exact lease
     // member or the exact raw/projected path of that member. A path that
     // merely shares an output prefix never becomes a trusted handle.
-    executable_for: fn(self, requested: String) -> LeaseText? Never! { self.executable(requested) }
+    executable_for: fn(self, requested: String) -> LeaseText? { self.executable(requested) }
 
     executable_for_command: fn(self, requested: String) -> LeaseText? IOError! {
         caller_dir: sys.current_dir() !! "."
@@ -633,11 +633,11 @@ CacheLease: struct {
         }
     }
 
-    executable_index: fn(self, requested: String) -> Int? Never! {
+    executable_index: fn(self, requested: String) -> Int? {
         self.executable_index_at(requested, requested)
     }
 
-    executable_index_at: fn(self, requested: String, requested_path: String) -> Int? Never! {
+    executable_index_at: fn(self, requested: String, requested_path: String) -> Int? {
         if requested == "" || requested.contains("/") || requested.contains("\\") {
             member: store_reuse_file_name(requested_path) ?? return None
             bin: self.bin_relative ?? return None
@@ -651,7 +651,7 @@ CacheLease: struct {
 
     // How a child names executable member `index`: below its leased bin
     // root, which the child holds at that root's reserved descriptor.
-    executable_child_text: fn(self, index: Int) -> LeaseText? Never! {
+    executable_child_text: fn(self, index: Int) -> LeaseText? {
         bin: self.bin_relative ?? return None
         at: self.bin_output_index ?? return None
         Val(self.leased_output_roots[at].child_root.child(bin).child(self.executables[index].relative))
@@ -825,14 +825,14 @@ CacheLease: struct {
         }
     }
 
-    integrity_failure: fn(self) -> IntegrityFailure? Never! {
+    integrity_failure: fn(self) -> IntegrityFailure? {
         if self.validate() == {
             .Err(error) -> Val(self.consumption_failure(error))
             .Ok(_) -> None
         }
     }
 
-    consumption_failure: fn(self, error: IOError) -> IntegrityFailure Never! {
+    consumption_failure: fn(self, error: IOError) -> IntegrityFailure {
         IntegrityFailure{
             package: self.package,
             version: self.version,
@@ -847,7 +847,7 @@ CacheLease: struct {
     // Release. The local lock copy closes before probing: a launched
     // descendant may still hold the inherited lease lock, in which case
     // recovery owns cleanup and the whole container stays intact.
-    release: fn(^^self) Never! {
+    release: fn(^^self) {
         ^lease: self.move()
         loop binding in lease.nix_projection_bindings {
             if binding.pooled {
@@ -903,14 +903,14 @@ store_lease_hash_open_executable: fn(input: ^FileReader, expected_id: FileID) ->
 
 // A held lease lock is live; an idle or absent one is not, and a failed
 // probe is treated as live.
-store_lease_lock_held: fn(path: String) -> Bool Never! {
+store_lease_lock_held: fn(path: String) -> Bool {
     if env_lock_state(path) == {
         .Ok(state) -> state == RuntimeLockState.Held
         .Err(_) -> true
     }
 }
 
-store_lease_member_index: fn(members: [SnapshotFile], name: String) -> Int? Never! {
+store_lease_member_index: fn(members: [SnapshotFile], name: String) -> Int? {
     loop index in 0..<members.len() {
         if members[index].relative == name { return Val(index) }
     }
@@ -918,7 +918,7 @@ store_lease_member_index: fn(members: [SnapshotFile], name: String) -> Int? Neve
 }
 
 // Whether `requested` is exactly `<root>/<bin>/<member>`.
-store_lease_member_path_matches: fn(root: String?, bin: String, member: String, requested: String) -> Bool Never! {
+store_lease_member_path_matches: fn(root: String?, bin: String, member: String, requested: String) -> Bool {
     if root == {
         .Val(path) -> store_reuse_same_path(files.join(files.join(path, bin), member), requested)
         .None -> false
@@ -933,7 +933,7 @@ LeasedOutputMatch: struct {
     relative: String,
 }
 
-store_lease_output_for: fn(roots: [LeasedOutputRoot], path: String) -> LeasedOutputMatch? Never! {
+store_lease_output_for: fn(roots: [LeasedOutputRoot], path: String) -> LeasedOutputMatch? {
     loop leased in roots {
         if store_path_strip_prefix(path, leased.output_root) == {
             .Val(relative) -> return Val(LeasedOutputMatch{output_root: leased.output_root, child_root: leased.child_root, relative: relative})
@@ -945,7 +945,7 @@ store_lease_output_for: fn(roots: [LeasedOutputRoot], path: String) -> LeasedOut
 
 // The link target of the wrapper for executable `name`: the member below
 // its bin root, through the descriptor the child holds that root at.
-store_lease_wrapper_target: fn(root_fd: Int, bin: String, name: String) -> String Never! {
+store_lease_wrapper_target: fn(root_fd: Int, bin: String, name: String) -> String {
     files.join(files.join(store_lease_child_fd_path(root_fd), bin), name)
 }
 
@@ -968,7 +968,7 @@ store_lease_validate_wrappers: fn(actual: [String], root_fd: Int, bin: String, e
 
 // The last normal component, or None for an empty path, the root, or a path
 // ending in `..`.
-store_reuse_file_name: fn(path: String) -> String? Never! {
+store_reuse_file_name: fn(path: String) -> String? {
     components: store_path_components(path)
     if components.len() == 0 { return None }
     last: components[components.len() - 1]
@@ -979,7 +979,7 @@ store_reuse_file_name: fn(path: String) -> String? Never! {
 // Path spellings that can identify the same caller target. The lexical form
 // catches missing nodes and `..` traversal; the canonical form catches
 // caller-created symlink aliases into a protected lease.
-store_reuse_path_variants: fn(path: String) -> [String] Never! {
+store_reuse_path_variants: fn(path: String) -> [String] {
     lexical: store_reuse_lexical_normalize(path)
     ^variants: [String]{lexical}
     if files.canonicalize(path) == {
@@ -998,7 +998,7 @@ store_reuse_path_variants: fn(path: String) -> [String] Never! {
 
 // Drop `.`, pop `..` over a normal component, and keep a leading `..` only on a
 // relative path.
-store_reuse_lexical_normalize: fn(path: String) -> String Never! {
+store_reuse_lexical_normalize: fn(path: String) -> String {
     absolute: path.starts_with("/")
     ^parts: [String]{}
     ^normal: 0

@@ -22,7 +22,7 @@ ForeignBridgeError: struct {
     message: String,
 }
 
-pkg_bridge_error: fn(message: String) -> ForeignBridgeError Never! {
+pkg_bridge_error: fn(message: String) -> ForeignBridgeError {
     ForeignBridgeError{message: message}
 }
 
@@ -31,7 +31,7 @@ ForeignIdentityBuilder: struct {
     priv bytes: [U8],
 
     // Start an identity record with its schema as the first field.
-    new: fn(schema: String) -> ForeignIdentityBuilder Never! {
+    new: fn(schema: String) -> ForeignIdentityBuilder {
         ^identity: ForeignIdentityBuilder{bytes: [U8]{}}
         identity.field("schema", schema.bytes())
         identity
@@ -39,7 +39,7 @@ ForeignIdentityBuilder: struct {
 
     // Add one ordered, length-delimited input field: little-endian u64
     // length, name bytes, little-endian u64 length, value bytes.
-    field: fn(^self, name: String, value: [U8]) Never! {
+    field: fn(^self, name: String, value: [U8]) {
         name_bytes: name.bytes()
         pkg_bridge_push_u64_le(^self.bytes, name_bytes.len())
         loop byte in name_bytes { self.bytes.push(byte) }
@@ -48,15 +48,15 @@ ForeignIdentityBuilder: struct {
     }
 
     // Finish the record as a lowercase SHA-256 digest.
-    finish: fn(self) -> String Never! { pkg_sha256_hex(self.bytes) }
+    finish: fn(self) -> String { pkg_sha256_hex(self.bytes) }
 }
 
-pkg_bridge_push_u64_le: fn(bytes: ^[U8], value: Int) Never! {
+pkg_bridge_push_u64_le: fn(bytes: ^[U8], value: Int) {
     loop index in 0..<8 { bytes.push(U8{((value >> (index * 8))) & 255}) }
 }
 
 // `[1]` / `[0]`: the one-byte boolean identity field.
-pkg_bridge_flag: fn(value: Bool) -> [U8] Never! { if value { [U8]{U8{1}} } else { [U8]{U8{0}} } }
+pkg_bridge_flag: fn(value: Bool) -> [U8] { if value { [U8]{U8{1}} } else { [U8]{U8{0}} } }
 
 // One source/build/run/target identity for a foreign boundary. The source,
 // checked overlay, generator, implementation, toolchain, and target are named
@@ -70,25 +70,25 @@ ForeignBoundaryIdentity: struct {
     toolchain: String,
     target: String,
 
-    new: fn(source: String, overlay: String, generator: String, implementation: String, toolchain: String, target: String) -> ForeignBoundaryIdentity Never! {
+    new: fn(source: String, overlay: String, generator: String, implementation: String, toolchain: String, target: String) -> ForeignBoundaryIdentity {
         ForeignBoundaryIdentity{source: source, overlay: overlay, generator: generator, implementation: implementation, toolchain: toolchain, target: target}
     }
 
-    empty: fn() -> ForeignBoundaryIdentity Never! {
+    empty: fn() -> ForeignBoundaryIdentity {
         ForeignBoundaryIdentity.new("", "", "", "", "", "")
     }
 
     // Map the boundary identity onto the one canonical derivation identity.
     // Overlay and generator changes are source/build changes; the foreign
     // implementation remains the recorded run input.
-    derivation_identity: fn(self) -> DerivationIdentity Never! {
+    derivation_identity: fn(self) -> DerivationIdentity {
         derivation_identity("source={self.source};overlay={self.overlay}", "generator={self.generator};toolchain={self.toolchain}", self.implementation, self.target)
     }
 
-    differs_from: fn(self, other: ForeignBoundaryIdentity) -> Bool Never! { self != other }
+    differs_from: fn(self, other: ForeignBoundaryIdentity) -> Bool { self != other }
 
     // Stable digest used by receipts and generated source comments.
-    digest: fn(self) -> String Never! {
+    digest: fn(self) -> String {
         ^identity: ForeignIdentityBuilder.new(FOREIGN_BOUNDARY_SCHEMA)
         identity.field("source", self.source.bytes())
         identity.field("overlay", self.overlay.bytes())
@@ -99,7 +99,7 @@ ForeignBoundaryIdentity: struct {
         identity.finish()
     }
 
-    is_complete: fn(self) -> Bool Never! {
+    is_complete: fn(self) -> Bool {
         values: [String]{self.source, self.overlay, self.generator, self.implementation, self.toolchain, self.target}
         loop value in values {
             if value.trim() == "" { return false }
@@ -120,29 +120,29 @@ ForeignArtifactCoverage: struct {
     target: String,
     generator: String,
 
-    new: fn(loaded_artifact: String, target: String, generator: String) -> ForeignArtifactCoverage Never! {
+    new: fn(loaded_artifact: String, target: String, generator: String) -> ForeignArtifactCoverage {
         ForeignArtifactCoverage{loaded_artifact: loaded_artifact, transitive_dependencies: None, reachable_callbacks: None, compiler_flags: None, target: target, generator: generator}
     }
 
-    with_transitive_dependencies: fn(self, dependencies: [String]) -> ForeignArtifactCoverage Never! {
+    with_transitive_dependencies: fn(self, dependencies: [String]) -> ForeignArtifactCoverage {
         ^out: self
         out.transitive_dependencies = Val(pkg_bridge_sorted_strings(dependencies))
         out
     }
 
-    with_reachable_callbacks: fn(self, callbacks: [String]) -> ForeignArtifactCoverage Never! {
+    with_reachable_callbacks: fn(self, callbacks: [String]) -> ForeignArtifactCoverage {
         ^out: self
         out.reachable_callbacks = Val(pkg_bridge_sorted_strings(callbacks))
         out
     }
 
-    with_compiler_flags: fn(self, flags: [String]) -> ForeignArtifactCoverage Never! {
+    with_compiler_flags: fn(self, flags: [String]) -> ForeignArtifactCoverage {
         ^out: self
         out.compiler_flags = Val(pkg_bridge_sorted_strings(flags))
         out
     }
 
-    digest: fn(self) -> String Never! {
+    digest: fn(self) -> String {
         ^identity: ForeignIdentityBuilder.new(FOREIGN_BOUNDARY_SCHEMA)
         identity.field("loaded-artifact", self.loaded_artifact.bytes())
         identity.field("transitive-dependencies", pkg_bridge_stable_optional_strings(self.transitive_dependencies).bytes())
@@ -153,7 +153,7 @@ ForeignArtifactCoverage: struct {
         identity.finish()
     }
 
-    is_complete: fn(self) -> Bool Never! {
+    is_complete: fn(self) -> Bool {
         self.loaded_artifact.trim() != "" && self.transitive_dependencies != None && self.reachable_callbacks != None && self.compiler_flags != None && self.target.trim() != "" && self.generator.trim() != ""
     }
 }
@@ -166,7 +166,7 @@ ForeignObligationEvidence: struct {
     assumptions: [String],
     coverage_digest: String,
 
-    new: fn(obligation: String, basis: FFIEvidenceBasis, checker: String, assumptions: [String], coverage: ForeignArtifactCoverage) -> ForeignObligationEvidence Never! {
+    new: fn(obligation: String, basis: FFIEvidenceBasis, checker: String, assumptions: [String], coverage: ForeignArtifactCoverage) -> ForeignObligationEvidence {
         ForeignObligationEvidence{obligation: obligation, basis: basis, checker: checker, assumptions: pkg_bridge_sorted_strings(assumptions), coverage_digest: coverage.digest()}
     }
 
@@ -190,7 +190,7 @@ ForeignObligationEvidence: struct {
 }
 
 // Non-blank values, sorted and deduplicated.
-pkg_bridge_sorted_strings: fn(values: [String]) -> [String] Never! {
+pkg_bridge_sorted_strings: fn(values: [String]) -> [String] {
     ^out: [String]{}
     loop value in values {
         if value.trim() == "" || out.contains(value) { skip }
@@ -200,20 +200,20 @@ pkg_bridge_sorted_strings: fn(values: [String]) -> [String] Never! {
     out
 }
 
-pkg_bridge_stable_optional_strings: fn(values: [String]?) -> String Never! {
+pkg_bridge_stable_optional_strings: fn(values: [String]?) -> String {
     rows: values ?? return "unknown"
     if rows.len() == 0 { return "none" }
     rows.join("\n")
 }
 
-pkg_bridge_provenance_optional_strings: fn(values: [String]?) -> String Never! {
+pkg_bridge_provenance_optional_strings: fn(values: [String]?) -> String {
     rows: values ?? return "unknown"
     if rows.len() == 0 { return "none" }
     rows.join("|")
 }
 
 // Whether `value` is 64 lowercase hexadecimal digits.
-pkg_bridge_is_lower_hex64: fn(value: String) -> Bool Never! {
+pkg_bridge_is_lower_hex64: fn(value: String) -> Bool {
     bytes: value.bytes()
     if bytes.len() != 64 { return false }
     loop byte in bytes {

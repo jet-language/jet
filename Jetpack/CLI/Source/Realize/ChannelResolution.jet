@@ -22,11 +22,11 @@ ChannelSource: struct {
     priv nix_channel: String?,
 
     // The channel `git ls-remote` or the local catalog resolves.
-    resolution_channel: fn(self) -> String Never! { self.nix_channel ?? self.channel.as_str() }
+    resolution_channel: fn(self) -> String { self.nix_channel ?? self.channel.as_str() }
 }
 
 // Every declared source that tracks a channel, in source-table name order.
-cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] Never! {
+cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] {
     ^sources: [ChannelSource]{}
     loop decl in table.declarations() {
         split: pkg_split_channel_ref(decl.upstream)
@@ -62,7 +62,7 @@ cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] Never! {
 }
 
 // The target of a GitHub or nixpkgs provider ref.
-cli_channel_provider_target: fn(raw: String) -> String? Never! {
+cli_channel_provider_target: fn(raw: String) -> String? {
     reference: ProviderRef.classify(raw) !! return None
     if reference.provider == {
         .Github | .Nixpkgs -> Val(reference.target)
@@ -73,7 +73,7 @@ cli_channel_provider_target: fn(raw: String) -> String? Never! {
 // A NixOS/nixpkgs target names a channel when it is not already a 40-hex
 // revision. The exact target is a pin, not a channel declaration; leave it
 // out of this discovery pass.
-cli_nixpkgs_channel: fn(raw: String) -> String? Never! {
+cli_nixpkgs_channel: fn(raw: String) -> String? {
     target: cli_channel_provider_target(raw) ?? {
         if !raw.starts_with("github:NixOS/nixpkgs/") { return None }
         raw.removeprefix("github:NixOS/nixpkgs/")
@@ -85,7 +85,7 @@ cli_nixpkgs_channel: fn(raw: String) -> String? Never! {
     Val(channel_value)
 }
 
-cli_is_lower_hex: fn(text: String) -> Bool Never! {
+cli_is_lower_hex: fn(text: String) -> Bool {
     loop byte in text.bytes() {
         code: Int{byte}
         if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
@@ -136,7 +136,7 @@ cli_apply_locked_channels: fn(theme: Theme, project_dir: String, table: ^SourceT
     }
 }
 
-cli_report_unlocked_channel: fn(theme: Theme, name: String, channel_value: String) -[IO, Time.Wait]> Never! {
+cli_report_unlocked_channel: fn(theme: Theme, name: String, channel_value: String) -[IO, Time.Wait]> {
     theme.error_coded(
         "E1271",
         "source `{name}` tracks `{channel_value}` but is not locked",
@@ -169,7 +169,7 @@ cli_resolve_source_channel: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env
 // The `<base> <channel> <exact> [<download-bytes>]` rows of a fixture
 // directory's `channels.txt`, split on whitespace; comments and blank lines
 // are skipped by the caller that needs to.
-cli_channel_fixture_rows: fn(flags: CLIFlags) -[FS, Env]> [[String]] Never! {
+cli_channel_fixture_rows: fn(flags: CLIFlags) -[FS, Env]> [[String]] {
     dir: cli_fixtures_for(flags) ?? return [[String]]{}
     raw: files.read(files.join(dir, "channels.txt")) !! return [[String]]{}
     ^rows: [[String]]{}
@@ -180,7 +180,7 @@ cli_channel_fixture_rows: fn(flags: CLIFlags) -[FS, Env]> [[String]] Never! {
 // Whether a fixture row's channel column names this source's channel. A
 // Jetpack source resolves through its nixpkgs provenance, the base its exact
 // lock entry records, so a `nixpkgs:<pkg>` row answers `jetpack:<pkg>`.
-cli_fixture_row_matches: fn(source: ChannelSource, columns: [String]) -> Bool Never! {
+cli_fixture_row_matches: fn(source: ChannelSource, columns: [String]) -> Bool {
     if columns[0] != cli_channel_provenance_base(source.base) { return false }
     if source.nix_channel == .Val(nix) {
         if columns[1] == nix { return true }
@@ -190,13 +190,13 @@ cli_fixture_row_matches: fn(source: ChannelSource, columns: [String]) -> Bool Ne
 
 // The provider base an exact resolution records: `jetpack:<pkg>` is
 // `nixpkgs:<pkg>`, every other base is itself.
-cli_channel_provenance_base: fn(base: String) -> String Never! {
+cli_channel_provenance_base: fn(base: String) -> String {
     jetpack_prefix: "{REF_SOURCE_JETPACK}{REF_SEPARATOR}"
     if !base.starts_with(jetpack_prefix) { return base.copy() }
     "{REF_SOURCE_NIXPKGS}{REF_SEPARATOR}{base.removeprefix(jetpack_prefix)}"
 }
 
-cli_resolve_channel_from_fixture: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env]> String? Never! {
+cli_resolve_channel_from_fixture: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env]> String? {
     rows: cli_channel_fixture_rows(flags)
     loop columns in rows {
         if columns.len() == 0 || columns[0].starts_with("#") { skip }
@@ -208,7 +208,7 @@ cli_resolve_channel_from_fixture: fn(source: ChannelSource, flags: CLIFlags) -[F
 }
 
 // The fixture's recorded download size for a channel resolution, if any.
-cli_channel_download_size_from_fixture: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env]> Int? Never! {
+cli_channel_download_size_from_fixture: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env]> Int? {
     rows: cli_channel_fixture_rows(flags)
     loop columns in rows {
         if columns.len() >= 4 && cli_fixture_row_matches(source, columns) {
@@ -221,12 +221,12 @@ cli_channel_download_size_from_fixture: fn(source: ChannelSource, flags: CLIFlag
 
 // An exact selector keeps its own provider form; a bare revision is pinned
 // onto the base.
-cli_exact_upstream: fn(base: String, exact: String) -> String Never! {
+cli_exact_upstream: fn(base: String, exact: String) -> String {
     if exact.contains(REF_SEPARATOR) { return exact.copy() }
     "{base}#{exact}"
 }
 
-cli_ci_mode: fn() -[Env]> Bool Never! { (sys.get("CI") ?? "") != "" }
+cli_ci_mode: fn() -[Env]> Bool { (sys.get("CI") ?? "") != "" }
 
 cli_resolve_channel_with_git: fn(source: ChannelSource) -[Env, Exec, Time.Wait]> String ProviderError! {
     if !source.base.starts_with("github:") {
@@ -263,7 +263,7 @@ cli_resolve_channel_with_git: fn(source: ChannelSource) -[Env, Exec, Time.Wait]>
     }
 }
 
-cli_first_word: fn(text: String) -> String? Never! {
+cli_first_word: fn(text: String) -> String? {
     loop word in trust_text_words(text) { return Val(word) }
     None
 }
@@ -283,14 +283,14 @@ cli_git_ls_remote: fn(url: String, pattern: String) -[Env, Exec, Time.Wait]> Str
 }
 
 // `jetpack <command>` is a network-class command; refuse it under --offline.
-cli_offline_refusal: fn(theme: Theme, command: String) -[IO, Time.Wait]> Int Never! {
+cli_offline_refusal: fn(theme: Theme, command: String) -[IO, Time.Wait]> Int {
     ProviderError.Offline("`jetpack {command}` is a network-class command and cannot run under --offline").report(theme)
     EXIT_USAGE
 }
 
 // The newest semver-shaped tag of `git ls-remote` output, optionally limited
 // to one `v<major>.x` series. Ties keep the first tag seen.
-cli_newest_tag: fn(lines: [String], mask: String?) -> String? Never! {
+cli_newest_tag: fn(lines: [String], mask: String?) -> String? {
     ^major: Int?{None}
     if mask == .Val(series) {
         if series.starts_with("v") && series.ends_with(".x") {
@@ -317,7 +317,7 @@ cli_newest_tag: fn(lines: [String], mask: String?) -> String? Never! {
 }
 
 // Lexicographic `[u64]` order.
-cli_version_greater: fn(left: [Int], right: [Int]) -> Bool Never! {
+cli_version_greater: fn(left: [Int], right: [Int]) -> Bool {
     shared_len: if left.len() < right.len() { left.len() } else { right.len() }
     loop index in 0..<shared_len {
         if left[index] != right[index] { return left[index] > right[index] }
@@ -327,7 +327,7 @@ cli_version_greater: fn(left: [Int], right: [Int]) -> Bool Never! {
 
 // The leading-digit run of every dot part of `v1.2.3` / `1.2.3-rc1`, or None
 // when a part has no leading digits.
-cli_semver_nums: fn(text: String) -> [Int]? Never! {
+cli_semver_nums: fn(text: String) -> [Int]? {
     rest: text.removeprefix("v")
     ^out: [Int]{}
     loop part in rest.split(".") {

@@ -53,7 +53,7 @@ IR_DROP_EARLY_NS_PER_INSTRUCTION: 30
 // rows, which none writes, and owns its part; the parts come back in order,
 // so every body is the same for any thread count. A module whose bodies
 // already dropped early (IRModule.dropped_early) stays as it is.
-ir_drop_early: fn(m: ^IRModule, threads: CompilerThreads) Never! {
+ir_drop_early: fn(m: ^IRModule, threads: CompilerThreads) {
     if m.dropped_early {
         return
     }
@@ -96,7 +96,7 @@ IRDropBuilt: struct {
     code: IROptCode,
 }
 
-ir_drop_plan_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: Int, turn: Int) -> [IRDropBuilt] Never! {
+ir_drop_plan_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: Int, turn: Int) -> [IRDropBuilt] {
     ^built: [IRDropBuilt]{}
     loop id in start..<end {
         if m.functions[id].asm != None { skip }
@@ -108,7 +108,7 @@ ir_drop_plan_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: Int, 
     built
 }
 
-ir_drop_plan_ranges: fn(m: IRModule, bounds: [Int], poll: Int, trap: Int, turn: Int, at: Int) -> [[IRDropBuilt]] Never! {
+ir_drop_plan_ranges: fn(m: IRModule, bounds: [Int], poll: Int, trap: Int, turn: Int, at: Int) -> [[IRDropBuilt]] {
     ^done: [[IRDropBuilt]]{}
     last: bounds.len() - 2
     if at > last { return done }
@@ -125,7 +125,7 @@ ir_drop_plan_ranges: fn(m: IRModule, bounds: [Int], poll: Int, trap: Int, turn: 
     done
 }
 
-ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) -> IRDropPlan Never! {
+ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) -> IRDropPlan {
     n: f.op.len()
     ^plan: IRDropPlan{slots: [Int]{}, to: [Int]{}, lines: [Int]{}, kill: [Bool]{}}
     count: f.slot_type.len()
@@ -242,7 +242,7 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
 // it: it is not a Copy, Move, Store, StreamStore, Return, Load, Offset,
 // CopyBytes or indirect call, and its result is nothing, a plain value or a
 // new String.
-ir_drop_borrows_only: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+ir_drop_borrows_only: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if f.op[at] == {
         .Copy | .Move | .Store | .StreamStore | .Return | .Load | .Offset | .CopyBytes | .CallIndirect -> return false
         .Concat -> return true
@@ -263,7 +263,7 @@ ir_drop_borrows_only: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
 //     it, OptSplit.jet), which touch no String;
 //   - it leaves by a Return of nothing, or by a Br when an inlined call's
 //     poll leaves the inlined body.
-ir_drop_stop_edge: fn(m: IRModule, f: IRFunction, opener: Int, poll: Int, trap: Int, turn: Int) -> Bool Never! {
+ir_drop_stop_edge: fn(m: IRModule, f: IRFunction, opener: Int, poll: Int, trap: Int, turn: Int) -> Bool {
     if opener < 1 || f.b[opener] >= 0 { return false }
     check: opener - 1
     if f.op[check] != .Call || (f.a[check] != poll && f.a[check] != trap && f.a[check] != turn) || f.dst[check] != f.a[opener] {
@@ -285,7 +285,7 @@ ir_drop_stop_edge: fn(m: IRModule, f: IRFunction, opener: Int, poll: Int, trap: 
 }
 
 // Whether `slot` holds a word (a Bool, an Int, a Word or a Pointer).
-ir_drop_word: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool Never! {
+ir_drop_word: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool {
     if slot < 0 || slot >= f.slot_type.len() { return false }
     if m.types[f.slot_type[slot]].kind == {
         .Bool | .Int | .Word | .Pointer -> true
@@ -297,7 +297,7 @@ ir_drop_word: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool Never! {
 // back over its block's instructions after `previous` (its slot's last
 // reference before it) that are not branches, returns or openers, and over
 // stop polls and constructs that neither branch nor hold `previous`.
-ir_drop_target: fn(f: IRFunction, stop: [Int], blocked: [Bool], previous: Int, at: Int) -> Int Never! {
+ir_drop_target: fn(f: IRFunction, stop: [Int], blocked: [Bool], previous: Int, at: Int) -> Int {
     ^back: at - 1
     loop back > previous {
         if f.op[back] == {
@@ -315,7 +315,7 @@ ir_drop_target: fn(f: IRFunction, stop: [Int], blocked: [Bool], previous: Int, a
 
 // Rewrites `f` by `plan`: each moved Drop goes before its new instruction,
 // and every instruction the plan kills goes.
-ir_drop_apply: fn(f: ^IRFunction, plan: IRDropPlan) Never! {
+ir_drop_apply: fn(f: ^IRFunction, plan: IRDropPlan) {
     code: ir_drop_build_code(f, plan)
     f.op = code.op.move()
     f.dst = code.dst.move()
@@ -327,7 +327,7 @@ ir_drop_apply: fn(f: ^IRFunction, plan: IRDropPlan) Never! {
 
 // Single-pass DropEarly rewrite + Nop removal + structural link repair, safe
 // to run read-only on worker threads.
-ir_drop_build_code: fn(f: IRFunction, plan: IRDropPlan) -> IROptCode Never! {
+ir_drop_build_code: fn(f: IRFunction, plan: IRDropPlan) -> IROptCode {
     n: f.op.len()
     // Per instruction the moved Drops before it, chained.
     ^head: [Int]{}
@@ -388,7 +388,7 @@ IRDropScratch: struct {
     frame_bytes: Int,
 }
 
-ir_drop_scratch_new: fn() -> IRDropScratch Never! {
+ir_drop_scratch_new: fn() -> IRDropScratch {
     IRDropScratch{
         stop: [Int]{},
         eligible: [Bool]{},
@@ -411,7 +411,7 @@ ir_drop_scratch_new: fn() -> IRDropScratch Never! {
 // The most frame bytes O0 emission (X64Patch.jet) adds at instruction `at`
 // past the slot homes: a StackAddress's aligned storage, or the aligned
 // result storage of a call whose result is an aggregate.
-#Inline(Always) ir_drop_frame_bytes: fn(fast: IRX64FastModule, f: IRFunction, at: Int, op: IROp) -> Int Never! {
+#Inline(Always) ir_drop_frame_bytes: fn(fast: IRX64FastModule, f: IRFunction, at: Int, op: IROp) -> Int {
     if op == .StackAddress { return ir_x64_storage_size(f, at) + 16 }
     if op != .Call && op != .CallIndirect && op != .CallRuntime { return 0 }
     dst: f.dst[at]
@@ -425,7 +425,7 @@ ir_drop_scratch_new: fn() -> IRDropScratch Never! {
 // Produces bit-for-bit identical move lists (`slots`, `to`, `lines`, `kill`)
 // to `ir_drop_plan`, and also accumulates `s.frame_bytes` during its
 // initial O(N) scan so O0 codegen needs no separate pre-pass for stack checks.
-ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: IRFunction, poll: Int, trap: Int, turn: Int) Never! {
+ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: IRFunction, poll: Int, trap: Int, turn: Int) {
     n: f.op.len()
     count: f.slot_type.len()
     s.has_moves = false

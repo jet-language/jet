@@ -24,7 +24,7 @@ JET_VERSION_SOURCE: "Jetpack/PackageModel/Source/Manifest/Manifest.jet"
 JET_VERSION_PREFIX: "JET_VERSION: \""
 
 // The JET_VERSION the tree at `root` declares, "" when it declares none.
-tree_jet_version: fn(root: String) -[FS]> String Never! {
+tree_jet_version: fn(root: String) -[FS]> String {
     text: read_text(files.join(root, JET_VERSION_SOURCE)) ?? return ""
     loop line in text.split("\n").to_list() {
         if !line.starts_with(JET_VERSION_PREFIX) || !line.ends_with("\"") || line.len() <= JET_VERSION_PREFIX.len() + 1 {
@@ -108,13 +108,13 @@ Release: struct {
     problems: [Problem],
 }
 
-problem: fn(class: String, text: String) -> Problem Never! {
+problem: fn(class: String, text: String) -> Problem {
     Problem{class: class.copy(), text: text.copy()}
 }
 
-sha256_hex: fn(bytes: [U8]) -> String Never! { crypto.sha256(bytes).hex() }
+sha256_hex: fn(bytes: [U8]) -> String { crypto.sha256(bytes).hex() }
 
-field: fn(tree: Dyn, name: String) -> Dyn Never! {
+field: fn(tree: Dyn, name: String) -> Dyn {
     if tree == .Object(entries) {
         loop entry in entries {
             if entry.key == name { return entry.value.copy() }
@@ -123,14 +123,14 @@ field: fn(tree: Dyn, name: String) -> Dyn Never! {
     Dyn.Null
 }
 
-text_field: fn(tree: Dyn, name: String) -> String Never! {
+text_field: fn(tree: Dyn, name: String) -> String {
     if field(tree, name) == .Text(value) { return value.copy() }
     ""
 }
 
 // Strict JSON keeps each number as its lexeme (`Dyn.Number`), so a whole
 // number is read back from either form.
-int_field: fn(tree: Dyn, name: String) -> Int? Never! {
+int_field: fn(tree: Dyn, name: String) -> Int? {
     if field(tree, name) == {
         .Int(value) -> Val(value)
         .Number(lexeme) -> Val(Int.parse(lexeme) !! return None)
@@ -138,17 +138,17 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
     }
 }
 
-array_field: fn(tree: Dyn, name: String) -> [Dyn] Never! {
+array_field: fn(tree: Dyn, name: String) -> [Dyn] {
     if field(tree, name) == .Array(items) { return items.copy() }
     [Dyn]{}
 }
 
-is_object: fn(tree: Dyn) -> Bool Never! {
+is_object: fn(tree: Dyn) -> Bool {
     if tree == .Object(_) { return true }
     false
 }
 
-is_hex: fn(text: String, length: Int) -> Bool Never! {
+is_hex: fn(text: String, length: Int) -> Bool {
     if text.len() != length { return false }
     loop byte in text.bytes() {
         code: Int{byte}
@@ -158,7 +158,7 @@ is_hex: fn(text: String, length: Int) -> Bool Never! {
 }
 
 // The part of `identity` (`jet@VERSION#SHA256`) after the `#`.
-identity_sha: fn(identity: String) -> String Never! { identity.partition("#").tail.copy() }
+identity_sha: fn(identity: String) -> String { identity.partition("#").tail.copy() }
 
 // The executable part that holds a jet's identity, and the one that holds
 // the identity of the jet that lowered its runtime (Compiler/JetCLI
@@ -174,7 +174,7 @@ PART_NOTE: 1246056449
 PART_OWNER: 0x0074654a
 
 // The little-endian number of `count` bytes at `at` of `bytes`.
-le_number: fn(bytes: [U8], at: Int, count: Int) -> Int Never! {
+le_number: fn(bytes: [U8], at: Int, count: Int) -> Int {
     ^value: 0
     loop k in 0..<count { value += Int{bytes[at + k]} * (1 << (8 * k)) }
     value
@@ -185,7 +185,7 @@ le_number: fn(bytes: [U8], at: Int, count: Int) -> Int Never! {
 // has owner "Jet" and type PART_NOTE and whose descriptor is the part's name,
 // NUL-padded to eight bytes, then its bytes (Compiler/JetBackend ELF.jet
 // x64_executable_add_parts).
-image_part: fn(image: [U8], name: String) -> {at: Int, size: Int}? Never! {
+image_part: fn(image: [U8], name: String) -> {at: Int, size: Int}? {
     if image.len() < 64 { return None }
     phoff: le_number(image, 32, 8)
     phnum: le_number(image, 56, 2)
@@ -213,7 +213,7 @@ image_part: fn(image: [U8], name: String) -> {at: Int, size: Int}? Never! {
 }
 
 // The text of the part `name` of `image`, "" without one.
-image_part_text: fn(image: [U8], name: String) -> String Never! {
+image_part_text: fn(image: [U8], name: String) -> String {
     found: image_part(image, name) ?? return ""
     String.from_bytes_lossy(image[found.at..<found.at + found.size])
 }
@@ -222,7 +222,7 @@ image_part_text: fn(image: [U8], name: String) -> String Never! {
 // its bytes with the bytes of its IDENTITY_PART zeroed, so the jet can carry
 // its own identity, which is the sha256 of the file for a jet without that
 // part (Compiler/JetCLI RuntimeEmbed.jet takes it the same way).
-identity_digest: fn(image: [U8]) -> String Never! {
+identity_digest: fn(image: [U8]) -> String {
     found: image_part(image, IDENTITY_PART) ?? return sha256_hex(image)
     ^zeros: [U8]{}
     loop _ in 0..<found.size { zeros.push(U8{0}) }
@@ -234,14 +234,14 @@ identity_digest: fn(image: [U8]) -> String Never! {
 }
 
 // identity_digest of the jet at `path`, "" when it can't be read.
-identity_digest_file: fn(path: String) -[FS]> String Never! {
+identity_digest_file: fn(path: String) -[FS]> String {
     bytes: files.read_bytes(path) !! return ""
     identity_digest(bytes)
 }
 
 // The bytes of the section `name` of the ELF image `image`; None without
 // that section.
-image_section: fn(image: [U8], name: String) -> [U8]? Never! {
+image_section: fn(image: [U8], name: String) -> [U8]? {
     if image.len() < 64 { return None }
     shoff: le_number(image, 40, 8)
     shnum: le_number(image, 60, 2)
@@ -272,7 +272,7 @@ image_section: fn(image: [U8], name: String) -> [U8]? Never! {
 // RuntimeEmbed.jet), NUL-padded to four bytes, then the file's CRC-32: the
 // file must sit beside the jet with that CRC, or `jet debug` of that jet
 // refuses it.
-debug_file_problem: fn(image: [U8], path: String) -[FS]> String Never! {
+debug_file_problem: fn(image: [U8], path: String) -[FS]> String {
     link: image_section(image, ".gnu_debuglink") ?? return ""
     ^end: 0
     loop {
@@ -291,11 +291,11 @@ debug_file_problem: fn(image: [U8], path: String) -[FS]> String Never! {
     ""
 }
 
-crc_text: fn(crc: Int) -> String Never! {
+crc_text: fn(crc: Int) -> String {
     hex.encode([U8]{U8{(crc >> 24) & 255}, U8{(crc >> 16) & 255}, U8{(crc >> 8) & 255}, U8{crc & 255}})
 }
 
-read_text: fn(path: String) -[FS]> String? Never! {
+read_text: fn(path: String) -[FS]> String? {
     text: files.read(path) !! return None
     Val(text)
 }
@@ -313,7 +313,7 @@ file_artifact: fn(path: String, shown: String) -[FS]> Artifact Problem! {
 
 // Every regular file under `root`, by relative path, each level sorted by
 // name; symbolic links are skipped.
-tree_artifacts: fn(root: String, prefix: String, out: ^[Artifact]) -[FS]> Never! {
+tree_artifacts: fn(root: String, prefix: String, out: ^[Artifact]) -[FS]> {
     entries: files.list_dir(root) !! return
     ^names: [String]{}
     loop entry in entries { names.push(entry.name.copy()) }
@@ -332,7 +332,7 @@ tree_artifacts: fn(root: String, prefix: String, out: ^[Artifact]) -[FS]> Never!
 }
 
 // The shipped files of `dir` in SHA256SUMS order.
-shipped_artifacts: fn(dir: String) -[FS]> [Artifact] Never! {
+shipped_artifacts: fn(dir: String) -[FS]> [Artifact] {
     ^out: [Artifact]{}
     loop name in SEED_FILES {
         path: files.join(dir, name)
@@ -348,17 +348,17 @@ shipped_artifacts: fn(dir: String) -[FS]> [Artifact] Never! {
 }
 
 // SHA256SUMS text of `artifacts`: `<sha256>  <path>` lines.
-sums_text: fn(artifacts: [Artifact]) -> String Never! {
+sums_text: fn(artifacts: [Artifact]) -> String {
     ^lines: [String]{}
     loop artifact in artifacts { lines.push("{artifact.sha256}  {artifact.path}") }
     "{lines.join("\n")}\n"
 }
 
-first_line: fn(text: String) -> String Never! { text.partition("\n").head.trim().copy() }
+first_line: fn(text: String) -> String { text.partition("\n").head.trim().copy() }
 
 // Reads `dir`. Missing or malformed inputs become problems, so one run
 // reports all of them.
-read_release: fn(dir: String) -[FS]> Release Never! {
+read_release: fn(dir: String) -[FS]> Release {
     ^release: Release{dir: dir.copy(), kind: "build", identity: "", jet_sha256: "", identity_sha256: "", commit: "", seed: "", name: "", target: "", version_stamp: "", s2: "", s3: "", shipped: [Artifact]{}, sums: "", runtime_key: "", runtime_provenance_sha256: "", runtime_compiler_sha256: "", runtime_packer: "", admission: Dyn.Null, problems: [Problem]{}}
     admitted: files.exists(files.join(dir, "RELEASE.json"))
     release.kind = if admitted { "admitted" } else { "build" }

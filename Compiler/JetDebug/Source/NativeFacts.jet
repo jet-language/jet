@@ -207,7 +207,7 @@ NativeRange: struct {
 }
 
 // The facts of the ELF image `elf`; None without a `.debug_jetline`.
-native_image_read: fn(elf: [U8]) -> NativeImage? Never! { native_image_read_apart(elf, elf) }
+native_image_read: fn(elf: [U8]) -> NativeImage? { native_image_read_apart(elf, elf) }
 
 // The facts of the ELF image `elf` whose DWARF is in the ELF file `dwarf`
 // (its side debug file, or `elf` itself): its line table and sources'
@@ -218,7 +218,7 @@ native_image_read: fn(elf: [U8]) -> NativeImage? Never! { native_image_read_apar
 // functions only (x64_jetline_program): to the debugger the runtime's code
 // is routines, never a Jet frame, a breakpoint's place, a step's stop or
 // the program's entry.
-native_image_read_apart: fn(elf: [U8], dwarf: [U8]) -> NativeImage? Never! {
+native_image_read_apart: fn(elf: [U8], dwarf: [U8]) -> NativeImage? {
     lines: if native_elf_header(elf, ".debug_jetline") != None { elf } else { dwarf }
     table: native_elf_section(lines, ".debug_jetline") ?? return None
     ^image: NativeImage{lines: x64_jetline_program(x64_jetline_parse(table)), functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: native_elf_section(dwarf, ".debug_loclists") ?? [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}, frames: native_frames_read(elf), addresses: native_elf_section(dwarf, ".debug_addr") ?? [U8]{}}
@@ -251,7 +251,7 @@ native_image_read_apart: fn(elf: [U8], dwarf: [U8]) -> NativeImage? Never! {
 // native_image_read reads the DWARF the backend writes from them: what shows
 // a value of a type the program's own image has no DWARF for, such as an
 // evaluated expression's Result (NativeEval.jet).
-native_image_of_types: fn(debug_value: X64ModuleDebug) -> NativeImage Never! {
+native_image_of_types: fn(debug_value: X64ModuleDebug) -> NativeImage {
     ^image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
     loop (row, ty) in debug_value.types {
         ^made: NativeType{name: ty.name, size: ty.size, tag: NATIVE_TAG_STRUCT, encoding: X64DebugEncoding.Unsigned, target: -1, group: -1}
@@ -296,13 +296,13 @@ native_image_of_types: fn(debug_value: X64ModuleDebug) -> NativeImage Never! {
 }
 
 // `members` as a new group of image.members; its index.
-native_image_members: fn(image: ^NativeImage, members: [X64DebugMember]) -> Int Never! {
+native_image_members: fn(image: ^NativeImage, members: [X64DebugMember]) -> Int {
     image.members.push([loop member in members { NativeMember{name: member.name, offset: member.offset, ty: member.ty, die: -1} }])
     image.members.len() - 1
 }
 
 // The bytes of the section named `name`; None when the image has none.
-native_elf_section: fn(elf: [U8], name: String) -> [U8]? Never! {
+native_elf_section: fn(elf: [U8], name: String) -> [U8]? {
     found: native_elf_header(elf, name) ?? return None
     offset: link_debug_addr(elf, found + 24)
     length: link_debug_addr(elf, found + 32)
@@ -312,7 +312,7 @@ native_elf_section: fn(elf: [U8], name: String) -> [U8]? Never! {
 
 // The offset of the header of the section named `name`; None when the image
 // has none.
-native_elf_header: fn(elf: [U8], name: String) -> Int? Never! {
+native_elf_header: fn(elf: [U8], name: String) -> Int? {
     found: native_elf_headers(elf, name)
     if found.len() == 0 { return None }
     Val(found[0])
@@ -322,7 +322,7 @@ native_elf_header: fn(elf: [U8], name: String) -> Int? Never! {
 // bound image has two `.text` and two `.eh_frame`, the runtime's and the
 // program's. A SHT_NOBITS header names none: its section has no bytes in
 // this file, as a side debug file's headers of the image's loaded sections.
-native_elf_headers: fn(elf: [U8], name: String) -> [Int] Never! {
+native_elf_headers: fn(elf: [U8], name: String) -> [Int] {
     ^found: [Int]{}
     headers: link_debug_addr(elf, 40)
     size: link_debug_le(elf, 58, 2)
@@ -348,7 +348,7 @@ NativeCode: struct {
     bytes: [U8],
 }
 
-native_elf_code: fn(elf: [U8]) -> NativeCode Never! {
+native_elf_code: fn(elf: [U8]) -> NativeCode {
     none: NativeCode{address: 0, bytes: [U8]{}}
     found: native_elf_header(elf, ".text") ?? return none
     bytes: native_elf_section(elf, ".text") ?? return none
@@ -357,7 +357,7 @@ native_elf_code: fn(elf: [U8]) -> NativeCode Never! {
 
 // The bytes and load address of each section of the image named `name`
 // (`.text`, `.eh_frame`).
-native_elf_codes: fn(elf: [U8], name: String) -> [NativeCode] Never! {
+native_elf_codes: fn(elf: [U8], name: String) -> [NativeCode] {
     ^codes: [NativeCode]{}
     loop header in native_elf_headers(elf, name) {
         offset: link_debug_addr(elf, header + 24)
@@ -424,7 +424,7 @@ NATIVE_CFI_SAVED: 1
 NATIVE_CFI_LOST: 2
 
 // The call frame information of the image `elf`.
-native_frames_read: fn(elf: [U8]) -> NativeFrames Never! {
+native_frames_read: fn(elf: [U8]) -> NativeFrames {
     sections: native_elf_codes(elf, ".eh_frame")
     ^fdes: [NativeFde]{}
     loop (section, code) in sections { native_frames_index(^fdes, code, section) }
@@ -434,7 +434,7 @@ native_frames_read: fn(elf: [U8]) -> NativeFrames Never! {
 
 // Each FDE of the `.eh_frame` section `code`, the `section`-th, whose CIE
 // the reader takes.
-native_frames_index: fn(fdes: ^[NativeFde], code: NativeCode, section: Int) Never! {
+native_frames_index: fn(fdes: ^[NativeFde], code: NativeCode, section: Int) {
     ^at: 0
     loop at + 8 <= code.bytes.len() {
         length: link_debug_le(code.bytes, at, 4)
@@ -461,7 +461,7 @@ native_frames_index: fn(fdes: ^[NativeFde], code: NativeCode, section: Int) Neve
 
 // The bytes of a pointer of DW_EH_PE encoding `encoding`: absolute or
 // relative to its own address, of a fixed size; 0 for any other form.
-native_eh_size: fn(encoding: Int) -> Int Never! {
+native_eh_size: fn(encoding: Int) -> Int {
     if encoding & 0x70 != 0 && encoding & 0x70 != 0x10 { return 0 }
     format: encoding & 0x0f
     if {
@@ -473,7 +473,7 @@ native_eh_size: fn(encoding: Int) -> Int Never! {
 }
 
 // The pointer of DW_EH_PE encoding `encoding` at `at` in `code`.
-native_eh_pointer: fn(code: NativeCode, at: Int, encoding: Int) -> Int Never! {
+native_eh_pointer: fn(code: NativeCode, at: Int, encoding: Int) -> Int {
     size: native_eh_size(encoding)
     ^value: link_debug_le(code.bytes, at, size)
     if encoding & 0x08 != 0 && value >= 1 << (8 * size - 1) { value -= 1 << (8 * size) }
@@ -483,7 +483,7 @@ native_eh_pointer: fn(code: NativeCode, at: Int, encoding: Int) -> Int Never! {
 
 // The CIE at `at` in `bytes`; None for a record that is no CIE or whose
 // augmentation the reader doesn't know.
-native_cie_read: fn(bytes: [U8], at: Int) -> NativeCie? Never! {
+native_cie_read: fn(bytes: [U8], at: Int) -> NativeCie? {
     if at < 0 { return None }
     length: link_debug_le(bytes, at, 4)
     if length <= 0 || length == 0xffffffff || at + 4 + length > bytes.len() || link_debug_le(bytes, at + 4, 4) != 0 {
@@ -537,7 +537,7 @@ native_cie_read: fn(bytes: [U8], at: Int) -> NativeCie? Never! {
 
 // The row of `frames`' call frame tables at `pc`; None outside every FDE
 // or past an instruction the reader doesn't take (an expression's).
-native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? Never! {
+native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? {
     ^low: 0
     ^high: frames.fdes.len()
     loop low < high {
@@ -643,7 +643,7 @@ NATIVE_CFI_LOG_MARK: -2
 // with NATIVE_CFI_LOG_FRAME give the canonical frame address register
 // `rule` and offset `offset`; `log` gains what it replaced. A register past
 // the return address's column has no rule.
-native_cfi_rule: fn(row: ^NativeCfiRow, log: ^[Int], register: Int, rule: Int, offset: Int) Never! {
+native_cfi_rule: fn(row: ^NativeCfiRow, log: ^[Int], register: Int, rule: Int, offset: Int) {
     if register == NATIVE_CFI_LOG_FRAME {
         native_cfi_log(^log, NATIVE_CFI_LOG_FRAME, row.register, row.offset)
         row.register = rule
@@ -659,7 +659,7 @@ native_cfi_rule: fn(row: ^NativeCfiRow, log: ^[Int], register: Int, rule: Int, o
 }
 
 // Add the entry `kind`, `value`, `offset` to native_cfi_row's `log`.
-native_cfi_log: fn(log: ^[Int], kind: Int, value: Int, offset: Int) Never! {
+native_cfi_log: fn(log: ^[Int], kind: Int, value: Int, offset: Int) {
     log.push(kind)
     log.push(value)
     log.push(offset)
@@ -669,7 +669,7 @@ native_cfi_log: fn(log: ^[Int], kind: Int, value: Int, offset: Int) Never! {
 // instructions end, at `cie_end` in `log`: what the first change after
 // that replaced, else the rule it still has. Within the CIE's
 // instructions (`cie_end` -1) that is the rule every register starts with.
-native_cfi_restore: fn(row: ^NativeCfiRow, log: ^[Int], cie_end: Int, register: Int) Never! {
+native_cfi_restore: fn(row: ^NativeCfiRow, log: ^[Int], cie_end: Int, register: Int) {
     if register < 0 || register >= NATIVE_CFI_REGISTERS {
         return
     }
@@ -691,7 +691,7 @@ native_cfi_restore: fn(row: ^NativeCfiRow, log: ^[Int], cie_end: Int, register: 
 
 // Undo `row`'s changes in `log` back to its last DW_CFA_remember_state
 // mark at or past `floor`; false when there is none.
-native_cfi_undo: fn(row: ^NativeCfiRow, log: ^[Int], floor: Int) -> Bool Never! {
+native_cfi_undo: fn(row: ^NativeCfiRow, log: ^[Int], floor: Int) -> Bool {
     loop log.len() >= floor + 3 {
         offset: log.pop() ?? 0
         value: log.pop() ?? 0
@@ -713,7 +713,7 @@ native_cfi_undo: fn(row: ^NativeCfiRow, log: ^[Int], floor: Int) -> Bool Never! 
 
 // The value of the symbol named `name` in the image's symbol table; None
 // when the table has none of that name.
-native_elf_symbol: fn(elf: [U8], name: String) -> Int? Never! {
+native_elf_symbol: fn(elf: [U8], name: String) -> Int? {
     symbols: native_elf_section(elf, ".symtab") ?? return None
     names: native_elf_section(elf, ".strtab") ?? return None
     ^at: 0
@@ -733,7 +733,7 @@ NATIVE_ELF_SYMBOL_BYTES: 24
 
 // The encoding of DW_ATE `code`: the inverse of the writer's
 // (JetBackend Image/Dwarf.jet).
-native_encoding: fn(code: Int) -> X64DebugEncoding Never! {
+native_encoding: fn(code: Int) -> X64DebugEncoding {
     if code == {
         0x05 -> X64DebugEncoding.Signed
         0x04 -> X64DebugEncoding.Float
@@ -794,7 +794,7 @@ NativeUnitBases: struct {
 
 // The DIEs of the unit at [start, end) of `info`, into `image`; `ranges`
 // is the image's `.debug_rnglists` and `line_table` its `.debug_line`.
-native_image_unit: fn(image: ^NativeImage, info: [U8], abbrev: [U8], ranges: [U8], line_table: [U8], start: Int, end: Int) Never! {
+native_image_unit: fn(image: ^NativeImage, info: [U8], abbrev: [U8], ranges: [U8], line_table: [U8], start: Int, end: Int) {
     version: link_debug_le(info, start + 4, 2)
     if version != 5 || link_debug_le(info, start + 6, 1) != 1 || link_debug_le(info, start + 7, 1) != 8 {
         return
@@ -843,7 +843,7 @@ native_image_unit: fn(image: ^NativeImage, info: [U8], abbrev: [U8], ranges: [U8
 // location list index the loclists offsets table, and a range list
 // (DW_AT_ranges, of an inlined run) sets the die's code to its ranges'
 // span.
-native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8], at: Int, unit: Int, image: NativeImage, ranges: [U8], bases: ^NativeUnitBases) Never! {
+native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8], at: Int, unit: Int, image: NativeImage, ranges: [U8], bases: ^NativeUnitBases) {
     if form == 0x18 && (attribute == 0x02 || attribute == 0x7e) {
         ^cursor: at
         length: link_debug_uleb(info, ^cursor)
@@ -913,14 +913,14 @@ native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8],
 
 // The address in slot `index` of the `.debug_addr` table at `base` of
 // `addresses`; -1 when there is none.
-native_address_slot: fn(addresses: [U8], base: Int, index: Int) -> Int Never! {
+native_address_slot: fn(addresses: [U8], base: Int, index: Int) -> Int {
     if base < 0 || index < 0 { return -1 }
     link_debug_addr(addresses, base + 8 * index)
 }
 
 // The offset in `lists` of list `index` of the offsets table at `base`;
 // -1 when there is none.
-native_list_offset: fn(lists: [U8], base: Int, index: Int) -> Int Never! {
+native_list_offset: fn(lists: [U8], base: Int, index: Int) -> Int {
     if base < 0 || index < 0 { return -1 }
     entry: link_debug_le(lists, base + 4 * index, 4)
     if entry < 0 { return -1 }
@@ -931,7 +931,7 @@ native_list_offset: fn(lists: [U8], base: Int, index: Int) -> Int Never! {
 // from its lowest start to its highest end. Index entries read the
 // `.debug_addr` table at `addr_base` of `addresses`. A list it can't read
 // leaves `die` as it was.
-native_die_ranges: fn(die: ^NativeDie, addresses: [U8], ranges: [U8], list: Int, addr_base: Int) Never! {
+native_die_ranges: fn(die: ^NativeDie, addresses: [U8], ranges: [U8], list: Int, addr_base: Int) {
     if list < 0 {
         return
     }
@@ -1003,7 +1003,7 @@ native_die_ranges: fn(die: ^NativeDie, addresses: [U8], ranges: [U8], list: Int,
 
 // The optimization level a unit's producer names, `Jet native backend (O2)`
 // (JetBackend Image/Dwarf.jet); 0 for any other producer.
-native_producer_level: fn(producer: String) -> Int Never! {
+native_producer_level: fn(producer: String) -> Int {
     if !producer.starts_with("Jet native backend (O") || !producer.ends_with(")") { return 0 }
     level: Int.parse(producer.after("(O").before(")")) !! return 0
     if level < 0 { return 0 }
@@ -1014,7 +1014,7 @@ native_producer_level: fn(producer: String) -> Int Never! {
 // `bytes` (a `.debug_line`), by file number: each file's DW_LNCT_path when
 // the table holds it as a string of its own (DW_FORM_string), else "".
 // Empty when the table can't be read.
-native_line_files: fn(bytes: [U8], start: Int) -> [String] Never! {
+native_line_files: fn(bytes: [U8], start: Int) -> [String] {
     ^files: [String]{}
     if start < 0 { return files }
     length: link_debug_le(bytes, start, 4)
@@ -1053,7 +1053,7 @@ native_line_files: fn(bytes: [U8], start: Int) -> [String] Never! {
 
 // What `die` adds to `image`, nested in the `open` DIEs, in a unit whose
 // bases are `bases`.
-native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bases: NativeUnitBases) Never! {
+native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bases: NativeUnitBases) {
     size: if die.size < 0 { 0 } else { die.size }
     code: die.tag
     if {
@@ -1194,7 +1194,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
 }
 
 // Whether the open DIEs lie in a subprogram with code.
-native_open_in_function: fn(open: [NativeDie]) -> Bool Never! {
+native_open_in_function: fn(open: [NativeDie]) -> Bool {
     loop die in open {
         if die.tag == NATIVE_TAG_SUBPROGRAM && die.low >= 0 { return true }
     }
@@ -1221,7 +1221,7 @@ native_open_site: fn(function: NativeFunction, open: [NativeDie]) -[]> Int {
 // unit's base or the address a DW_LLE_base_addressx names in
 // `image.addresses`, DW_LLE_start_length, DW_LLE_base_address,
 // DW_LLE_start_end).
-native_ranges: fn(image: NativeImage, variable: NativeVariable) -> [NativeRange] Never! {
+native_ranges: fn(image: NativeImage, variable: NativeVariable) -> [NativeRange] {
     ^ranges: [NativeRange]{}
     bytes: image.loclists
     list: variable.list
@@ -1271,7 +1271,7 @@ native_ranges: fn(image: NativeImage, variable: NativeVariable) -> [NativeRange]
 
 // The function holding `pc`, else None: the last one starting at or before
 // it, as functions don't overlap.
-native_function_at: fn(image: NativeImage, pc: Int) -> NativeFunction? Never! {
+native_function_at: fn(image: NativeImage, pc: Int) -> NativeFunction? {
     // The first function starting past `pc`.
     ^low: 0
     ^high: image.functions.len()
@@ -1295,7 +1295,7 @@ NativeInlinedPlace: struct {
     run: Int,
 }
 
-native_inlined_named: fn(image: NativeImage, name: String) -> [NativeInlinedPlace] Never! {
+native_inlined_named: fn(image: NativeImage, name: String) -> [NativeInlinedPlace] {
     ^places: [NativeInlinedPlace]{}
     loop (index, function) in image.functions {
         loop (at, run) in function.inlined {
@@ -1312,7 +1312,7 @@ native_inlined_named: fn(image: NativeImage, name: String) -> [NativeInlinedPlac
 // The program's entry in `image`, whose code is `codes` (its `.text`
 // sections): native_main_entry on its `main`'s bytes. -1 when it has no
 // `main`, or no section holds that function's code.
-native_image_entry: fn(image: NativeImage, codes: [NativeCode]) -> Int Never! {
+native_image_entry: fn(image: NativeImage, codes: [NativeCode]) -> Int {
     loop function in image.functions {
         if function.name != "main" { skip }
         loop code in codes {
@@ -1335,7 +1335,7 @@ native_image_entry: fn(image: NativeImage, codes: [NativeCode]) -> Int Never! {
 // at any other instruction before it. A generated entry function stands for
 // the entry it runs (Jetline.jet x64_jetline_entry_runs) when the image
 // keeps it whole.
-native_main_entry: fn(code: [U8], low: Int, functions: [X64JetlineFunction]) -> Int Never! {
+native_main_entry: fn(code: [U8], low: Int, functions: [X64JetlineFunction]) -> Int {
     ^at: if (code.len() > 0 && code[0] == U8{0x53}) { 1 } else { 0 }
     loop at < code.len() {
         ^target: -1

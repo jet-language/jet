@@ -23,7 +23,7 @@ JetDriverBuildAdapter: struct {
     impl JetEvalBuildHostAdapter {
         // Fork the adapter without changing its invocation-owned session authority.
         // Raw transports remain host-owned; build policy stays in this adapter.
-        clone_adapter: fn(self) -[]> JetEvalBuildHostAdapter Never! {
+        clone_adapter: fn(self) -[]> JetEvalBuildHostAdapter {
             JetDriverBuildAdapter{session: self.session, inputs: self.inputs, base_dir: self.base_dir}
         }
 
@@ -38,7 +38,7 @@ JetDriverBuildAdapter: struct {
     }
 }
 
-jet_driver_build_host_failure: fn(session: BuildSession, span: Span, message: String) -> JetEvalBuildReply Never! {
+jet_driver_build_host_failure: fn(session: BuildSession, span: Span, message: String) -> JetEvalBuildReply {
     permit: session.storage.guard_read()
     ^error: build_session_diag(permit.value, message)
     error.start = span.start
@@ -46,7 +46,7 @@ jet_driver_build_host_failure: fn(session: BuildSession, span: Span, message: St
     JetEvalBuildReply.Failure{diagnostic: jet_driver_build_session_diagnostic(error)}
 }
 
-jet_driver_build_context_owned: fn(session: BuildSession, owner: Int) -> Bool Never! {
+jet_driver_build_context_owned: fn(session: BuildSession, owner: Int) -> Bool {
     permit: session.storage.guard_read()
     permit.value.id == owner && permit.value.active
 }
@@ -62,8 +62,8 @@ jet_driver_build_context_owned: fn(session: BuildSession, owner: Int) -> Bool Ne
 // `file`.
 JetDriverBuildOperation: struct {
     symbol: String,
-    shape: fn(^BuildSession, JetDriverBuildAdapter, String, fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!, [TComptimeValue], Bool, Bool, Span, String) -[FS.Read]> JetEvalBuildReply Never!,
-    operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!,
+    shape: fn(^BuildSession, JetDriverBuildAdapter, String, fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, [TComptimeValue], Bool, Bool, Span, String) -[FS.Read]> JetEvalBuildReply,
+    operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply,
 }
 
 JET_DRIVER_BUILD_OPERATIONS: [JetDriverBuildOperation]{
@@ -120,7 +120,7 @@ JET_DRIVER_BUILD_OPERATIONS: [JetDriverBuildOperation]{
 // `file`.
 JetDriverBuildService: struct {
     symbol: String,
-    answer: fn(^BuildSession, JetDriverBuildAdapter, String, [TComptimeValue], Bool, Bool, Span, String) -[FS.Read]> JetEvalBuildReply Never!,
+    answer: fn(^BuildSession, JetDriverBuildAdapter, String, [TComptimeValue], Bool, Bool, Span, String) -[FS.Read]> JetEvalBuildReply,
 }
 
 JET_DRIVER_BUILD_SERVICES: [JetDriverBuildService]{
@@ -146,7 +146,7 @@ JET_DRIVER_BUILD_SERVICES: [JetDriverBuildService]{
 // (build_session_place), and the method's own arguments follow the
 // receiver. A call the checker shapes itself (an output's `options:`,
 // `b.generate`) is placed at its own span.
-jet_driver_build_host_call: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read]> JetEvalBuildReply? Never! {
+jet_driver_build_host_call: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read]> JetEvalBuildReply? {
     if args.len() >= 2 {
         site: jet_driver_build_field(args[1], "file") ?? TComptimeValue.Unit
         line: jet_driver_build_field(args[1], "line") ?? TComptimeValue.Unit
@@ -165,7 +165,7 @@ jet_driver_build_host_call: fn(session: ^BuildSession, host: JetDriverBuildAdapt
 
 // The answer of the operation or service row whose symbol is `member`;
 // None when no row is.
-jet_driver_build_service_call: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read]> JetEvalBuildReply? Never! {
+jet_driver_build_service_call: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read]> JetEvalBuildReply? {
     loop row in JET_DRIVER_BUILD_OPERATIONS {
         if row.symbol == member {
             return Val(row.shape(^session, host, member, row.operation, args, fallible, impure, span, file))
@@ -181,14 +181,14 @@ jet_driver_build_service_call: fn(session: ^BuildSession, host: JetDriverBuildAd
 
 // The method `member` names, after its owner: the width a placed call
 // underlines and the name a refusal spells, never a dispatch key.
-jet_driver_build_method_name: fn(member: String) -> String Never! {
+jet_driver_build_method_name: fn(member: String) -> String {
     cut: member.partition(".")
     if cut.sep == "" { cut.head } else { cut.tail }
 }
 
 // Why a `Build` method is refused before the session sees it: its `b` is
 // missing or is not this session's live context. None when it is.
-jet_driver_build_context_problem: fn(session: BuildSession, args: [TComptimeValue]) -> String? Never! {
+jet_driver_build_context_problem: fn(session: BuildSession, args: [TComptimeValue]) -> String? {
     if args.len() == 0 { return Val("build method lost its context") }
     owner: jet_driver_build_context_id(args[0]) ?? return Val("build method requires its checked context")
     if !jet_driver_build_context_owned(session, owner) { return Val("build context expired") }
@@ -196,7 +196,7 @@ jet_driver_build_context_problem: fn(session: BuildSession, args: [TComptimeValu
 }
 
 // `args` from `first` on as session values; None when one is not data.
-jet_driver_build_session_args: fn(args: [TComptimeValue], first: Int) -> [BuildSessionValue]? Never! {
+jet_driver_build_session_args: fn(args: [TComptimeValue], first: Int) -> [BuildSessionValue]? {
     ^values: [BuildSessionValue]{}
     loop index in first..<args.len() {
         values.push(jet_driver_build_session_input(args[index]) ?? return None)
@@ -207,14 +207,14 @@ jet_driver_build_session_args: fn(args: [TComptimeValue], first: Int) -> [BuildS
 // The session's `operation` on `values` (and the generated source
 // `generated`). An option the call sets names its site in `file`, a
 // dependency's function's as well as the build file's.
-jet_driver_build_send: fn(session: ^BuildSession, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!, values: [BuildSessionValue], generated: String?, impure: Bool, span: Span, file: String) -> BuildSessionReply Never! {
+jet_driver_build_send: fn(session: ^BuildSession, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, values: [BuildSessionValue], generated: String?, impure: Bool, span: Span, file: String) -> BuildSessionReply {
     build_session_at(session, file)
     build_session_call(^session, operation, values, generated, impure, span.start, span.end)
 }
 
 // A session reply to a `Build` method as the build's answer. A fallible
 // method's value arrives present, and so does the value a failure carries.
-jet_driver_build_answer: fn(session: BuildSession, reply: BuildSessionReply, fallible: Bool, span: Span) -> JetEvalBuildReply Never! {
+jet_driver_build_answer: fn(session: BuildSession, reply: BuildSessionReply, fallible: Bool, span: Span) -> JetEvalBuildReply {
     if reply == {
         .Value(value) -> {
             ^data: jet_driver_build_session_output(value)
@@ -235,7 +235,7 @@ jet_driver_build_answer: fn(session: BuildSession, reply: BuildSessionReply, fal
 }
 
 // `b.{method}(…)`: the session takes the arguments after `b` as they are.
-jet_driver_build_method: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_build_method: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if jet_driver_build_context_problem(session, args) == .Val(problem) {
         return jet_driver_build_host_failure(session, span, problem)
     }
@@ -246,7 +246,7 @@ jet_driver_build_method: fn(session: ^BuildSession, _host: JetDriverBuildAdapter
 
 // `b.action(step)` sends one `BuildAction`, which the session takes as the
 // five values of the step it describes.
-jet_driver_build_action: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_build_action: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if jet_driver_build_context_problem(session, args) == .Val(problem) {
         return jet_driver_build_host_failure(session, span, problem)
     }
@@ -260,7 +260,7 @@ jet_driver_build_action: fn(session: ^BuildSession, _host: JetDriverBuildAdapter
 // value) pair per build local the template splices
 // (sema_build_generate_splices), or one `Code` value, whose place the
 // session keeps after the name.
-jet_driver_build_generate: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_build_generate: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if jet_driver_build_context_problem(session, args) == .Val(problem) {
         return jet_driver_build_host_failure(session, span, problem)
     }
@@ -302,7 +302,7 @@ jet_driver_build_generate: fn(session: ^BuildSession, _host: JetDriverBuildAdapt
 // `b.source_key()` and `b.jet_built_from(t)` also send the source key of
 // the toolchain tree that holds the build file, which the host hashes once
 // per build.
-jet_driver_build_tree_keyed: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read]> JetEvalBuildReply Never! {
+jet_driver_build_tree_keyed: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read]> JetEvalBuildReply {
     if jet_driver_build_context_problem(session, args) == .Val(problem) {
         return jet_driver_build_host_failure(session, span, problem)
     }
@@ -321,7 +321,7 @@ jet_driver_build_tree_keyed: fn(session: ^BuildSession, host: JetDriverBuildAdap
 
 // `b.compiler(t)`: the root-only `Compiler` value for one target, which
 // carries the build's checked program.
-jet_driver_build_compiler: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_build_compiler: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if jet_driver_build_context_problem(session, args) == .Val(problem) {
         return jet_driver_build_host_failure(session, span, problem)
     }
@@ -336,7 +336,7 @@ jet_driver_build_compiler: fn(session: ^BuildSession, _host: JetDriverBuildAdapt
 }
 
 // `plan.graph()`: the checked graph a `BuildPlan` projects.
-jet_driver_build_graph: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, args: [TComptimeValue], _fallible: Bool, _impure: Bool, span: Span, _file: String) -> JetEvalBuildReply Never! {
+jet_driver_build_graph: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, args: [TComptimeValue], _fallible: Bool, _impure: Bool, span: Span, _file: String) -> JetEvalBuildReply {
     if args.len() != 1 {
         return jet_driver_build_host_failure(session, span, "graph requires one checked BuildPlan")
     }
@@ -351,7 +351,7 @@ jet_driver_build_graph: fn(session: ^BuildSession, _host: JetDriverBuildAdapter,
 
 // `action` as the arguments of a build session's `action` call: its name,
 // command, inputs, outputs and effects (build_session_add_action).
-jet_driver_build_action_session_args: fn(action: JetDriverBuildAction) -> [BuildSessionValue] Never! {
+jet_driver_build_action_session_args: fn(action: JetDriverBuildAction) -> [BuildSessionValue] {
     [BuildSessionValue]{
         BuildSessionValue.Text{value: action.name},
         jet_driver_build_action_session_strings(action.run),
@@ -362,13 +362,13 @@ jet_driver_build_action_session_args: fn(action: JetDriverBuildAction) -> [Build
 }
 
 // `values` as a session's list of strings.
-jet_driver_build_action_session_strings: fn(values: [String]) -> BuildSessionValue Never! {
+jet_driver_build_action_session_strings: fn(values: [String]) -> BuildSessionValue {
     BuildSessionValue.List{values: [loop value in values { BuildSessionValue.Text{value: value} }]}
 }
 
 // A `Compiler` value carries its build's checked program (the `program` of
 // the `Build` it was made from), which `meta.events` watches.
-jet_driver_build_compiler_value: fn(handle: ^^TComptimeValue, context: TComptimeValue) -> TComptimeValue Never! {
+jet_driver_build_compiler_value: fn(handle: ^^TComptimeValue, context: TComptimeValue) -> TComptimeValue {
     program: jet_driver_build_field(context, "program") ?? return handle.move()
     ^owned: handle.move()
     if owned.in_place() == .Struct(_, fields) {
@@ -378,7 +378,7 @@ jet_driver_build_compiler_value: fn(handle: ^^TComptimeValue, context: TComptime
 }
 
 // One spliced build value as the Jet literal the generated items read.
-jet_driver_build_splice_literal: fn(value: BuildSessionValue) -> String? Never! {
+jet_driver_build_splice_literal: fn(value: BuildSessionValue) -> String? {
     if value == {
         .Text(text) -> Val("\"{jfmt_escape_str_lit(text)}\"")
         .Int(number) -> Val("{number}")
@@ -398,7 +398,7 @@ jet_driver_build_splice_literal: fn(value: BuildSessionValue) -> String? Never! 
 // `step.arg(text)` on a `b.run` step: text that names a file of the package
 // is refused, since the step would read a file it never declared and its
 // cached result could go stale.
-jet_driver_build_step_arg: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read]> JetEvalBuildReply Never! {
+jet_driver_build_step_arg: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read]> JetEvalBuildReply {
     if host.inputs == .Val(inputs) && args.len() == 2 && jet_driver_build_session_input(args[1]) == .Val(.Text(text)) {
         if jet_driver_build_names_file(inputs, host.base_dir, text) {
             refused: BuildSessionDiagnostic{code: "E3502", what: "`.arg(\"{text}\")` names the package file `{text}`", why: "a step reads only the files it declares, so its cached result can't go stale", fix: "pass it with `.input(\"{text}\")` so the step declares it", start: span.start, end: span.end}
@@ -410,7 +410,7 @@ jet_driver_build_step_arg: fn(session: ^BuildSession, host: JetDriverBuildAdapte
 
 // A call on a `b.run` step or a BuildFile: the session's `operation` on the
 // receiver, then the call's arguments.
-jet_driver_build_part: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply Never!, args: [TComptimeValue], _fallible: Bool, _impure: Bool, span: Span, _file: String) -> JetEvalBuildReply Never! {
+jet_driver_build_part: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, operation: fn(^BuildSessionState, BuildSessionCall) -> BuildSessionReply, args: [TComptimeValue], _fallible: Bool, _impure: Bool, span: Span, _file: String) -> JetEvalBuildReply {
     values: jet_driver_build_session_args(args, 0) ?? return jet_driver_build_host_failure(session, span, "step call received a non-data argument")
     reply: build_session_call(^session, operation, values, None, false, span.start, span.end)
     jet_driver_session_reply(session, reply, span)
@@ -451,27 +451,27 @@ jet_driver_build_part: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, 
 // same checked program.
 
 // The `Compiler` value a call is made on, as the session holds it.
-jet_driver_compiler_held: fn(args: [TComptimeValue]) -> BuildSessionValue? Never! {
+jet_driver_compiler_held: fn(args: [TComptimeValue]) -> BuildSessionValue? {
     if args.len() > 0 { jet_driver_build_session_input(args[0]) } else { None }
 }
 
 // A `Compiler` member with no handler at the arity it was called with.
-jet_driver_compiler_unknown: fn(session: BuildSession, _host: JetDriverBuildAdapter, member: String, _args: [TComptimeValue], _fallible: Bool, _impure: Bool, span: Span, _file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_unknown: fn(session: BuildSession, _host: JetDriverBuildAdapter, member: String, _args: [TComptimeValue], _fallible: Bool, _impure: Bool, span: Span, _file: String) -> JetEvalBuildReply {
     jet_driver_build_host_failure(session, span, "`{member}` is not a `Compiler` method")
 }
 
 // `meta.events(.Functions{…})`: the functions of the value's checked
 // program that carry the watched marker.
-jet_driver_compiler_marked: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_marked: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     jet_driver_compiler_events(^session, host, member, args, fallible, impure, span, file, false)
 }
 
 // `meta.events(.Calls{…})`: the root's checked calls of the watched callee.
-jet_driver_compiler_calls_to: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_calls_to: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     jet_driver_compiler_events(^session, host, member, args, fallible, impure, span, file, true)
 }
 
-jet_driver_compiler_events: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String, calls: Bool) -> JetEvalBuildReply Never! {
+jet_driver_compiler_events: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String, calls: Bool) -> JetEvalBuildReply {
     if args.len() != 2 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -492,7 +492,7 @@ jet_driver_compiler_events: fn(session: ^BuildSession, host: JetDriverBuildAdapt
 
 // `meta.stages()`: the moments the value's checked program reached, as
 // ProgramInfo's `stages` holds them (jet_driver_stages).
-jet_driver_compiler_stages: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_stages: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if args.len() != 1 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -506,7 +506,7 @@ jet_driver_compiler_stages: fn(session: ^BuildSession, host: JetDriverBuildAdapt
     JetEvalBuildReply.Value{value: stages}
 }
 
-jet_driver_compiler_handoff: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_handoff: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if args.len() != 2 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -519,7 +519,7 @@ jet_driver_compiler_handoff: fn(session: ^BuildSession, host: JetDriverBuildAdap
     jet_driver_session_reply(session, reply, span)
 }
 
-jet_driver_compiler_allow_rewrite: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_allow_rewrite: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if args.len() != 2 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -529,7 +529,7 @@ jet_driver_compiler_allow_rewrite: fn(session: ^BuildSession, host: JetDriverBui
     jet_driver_session_reply(session, reply, span)
 }
 
-jet_driver_compiler_find_type: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_find_type: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if args.len() != 2 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -560,7 +560,7 @@ jet_driver_meta_type_id: fn(table: ^JetCompilerServicesTypeTable, ty: Type) -> T
     value
 }
 
-jet_driver_compiler_add_struct: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_add_struct: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if args.len() != 6 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -624,7 +624,7 @@ jet_driver_compiler_add_struct: fn(session: ^BuildSession, host: JetDriverBuildA
 // `c` names (its SourceSpan; build_session_compiler_report), and the
 // replacement its `syntax.rewrite` fix calls there: only when `c` calls
 // the rewrite's callee, else none.
-jet_driver_compiler_report: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_report: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if args.len() != 9 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -662,12 +662,12 @@ jet_driver_compiler_report: fn(session: ^BuildSession, host: JetDriverBuildAdapt
 // The source a `meta.add` or `meta.rewrite_body` call adds: its `Code`
 // value's formatted items, or the text `meta.add` was given, which the
 // build parses as it adds. None when `code` is neither.
-jet_driver_compiler_code: fn(code: TComptimeValue, text_allowed: Bool) -> String? Never! {
+jet_driver_compiler_code: fn(code: TComptimeValue, text_allowed: Bool) -> String? {
     if text_allowed && code == .String(written) { return Val(written) }
     jet_driver_code_source(code)
 }
 
-jet_driver_compiler_add: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_add: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if args.len() != 5 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -685,7 +685,7 @@ jet_driver_compiler_add: fn(session: ^BuildSession, host: JetDriverBuildAdapter,
 
 // `meta.rewrite_body(f, code)` on a named function: its name, the caller,
 // the package's identity, then the paste's name, which is the function's.
-jet_driver_compiler_rewrite_named: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_rewrite_named: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if args.len() != 5 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -695,7 +695,7 @@ jet_driver_compiler_rewrite_named: fn(session: ^BuildSession, host: JetDriverBui
 // `meta.rewrite_body(f, code)` on a heard `FunctionInfo`: the name and the
 // package come from its fields, and the paste's name is the one its paste
 // line is written with.
-jet_driver_compiler_rewrite_heard: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply Never! {
+jet_driver_compiler_rewrite_heard: fn(session: ^BuildSession, host: JetDriverBuildAdapter, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -> JetEvalBuildReply {
     if args.len() != 5 {
         return jet_driver_compiler_unknown(session, host, member, args, fallible, impure, span, file)
     }
@@ -706,7 +706,7 @@ jet_driver_compiler_rewrite_heard: fn(session: ^BuildSession, host: JetDriverBui
 
 // The session takes the function's name, the caller, the package's
 // identity, then the paste's name.
-jet_driver_compiler_rewrite: fn(session: ^BuildSession, member: String, args: [TComptimeValue], function: TComptimeValue, owner: TComptimeValue, paste: TComptimeValue, span: Span) -> JetEvalBuildReply Never! {
+jet_driver_compiler_rewrite: fn(session: ^BuildSession, member: String, args: [TComptimeValue], function: TComptimeValue, owner: TComptimeValue, paste: TComptimeValue, span: Span) -> JetEvalBuildReply {
     held: jet_driver_compiler_held(args) ?? return jet_driver_build_host_failure(session, span, "the `Compiler` value lost its build")
     source: jet_driver_compiler_code(args[2], false) ?? return jet_driver_build_host_failure(session, span, "`{member}` received code without its source")
     if jet_driver_code_writes_unsafe(source) {
@@ -721,7 +721,7 @@ jet_driver_compiler_rewrite: fn(session: ^BuildSession, member: String, args: [T
     jet_driver_session_reply(session, reply, span)
 }
 
-jet_driver_session_reply: fn(session: BuildSession, reply: BuildSessionReply, span: Span) -> JetEvalBuildReply Never! {
+jet_driver_session_reply: fn(session: BuildSession, reply: BuildSessionReply, span: Span) -> JetEvalBuildReply {
     if reply == {
         .Value(value) -> JetEvalBuildReply.Value{value: jet_driver_build_session_output(value)}
         .Failure(error) -> JetEvalBuildReply.Failure{diagnostic: jet_driver_build_session_diagnostic(error)}
@@ -730,7 +730,7 @@ jet_driver_session_reply: fn(session: BuildSession, reply: BuildSessionReply, sp
 }
 
 // The formatted items a `Code` value (`#code { … }`) holds.
-jet_driver_code_source: fn(value: TComptimeValue) -> String? Never! {
+jet_driver_code_source: fn(value: TComptimeValue) -> String? {
     if value == .Struct(type_name, fields) && type_name == "Code" {
         loop field in fields {
             if field.name == "source" && field.value == .String(text) { return Val(text.copy()) }
@@ -740,7 +740,7 @@ jet_driver_code_source: fn(value: TComptimeValue) -> String? Never! {
 }
 
 // Where a `Code` value's items are written, "file:line" (sema_build_code_value).
-jet_driver_code_site: fn(value: TComptimeValue) -> String Never! {
+jet_driver_code_site: fn(value: TComptimeValue) -> String {
     if value == .Struct(_, fields) {
         loop field in fields {
             if field.name == "site" && field.value == .String(text) { return text.copy() }
@@ -753,7 +753,7 @@ jet_driver_code_site: fn(value: TComptimeValue) -> String Never! {
 // (sema_build_code_value) arrives as the value, then each paste's marker,
 // name and local text. Each marker in the value's source becomes that text,
 // which spells one name or type, as a computed field type does.
-jet_driver_code_pasted: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, args: [TComptimeValue], _fallible: Bool, _impure: Bool, span: Span, _file: String) -> JetEvalBuildReply Never! {
+jet_driver_code_pasted: fn(session: ^BuildSession, _host: JetDriverBuildAdapter, _member: String, args: [TComptimeValue], _fallible: Bool, _impure: Bool, span: Span, _file: String) -> JetEvalBuildReply {
     if args.len() == 0 || (args.len() - 1) % 3 != 0 {
         return jet_driver_build_host_failure(session, span, "a `#code` paste lost its values")
     }
@@ -784,7 +784,7 @@ jet_driver_code_pasted: fn(session: ^BuildSession, _host: JetDriverBuildAdapter,
     JetEvalBuildReply.Value{value: TComptimeValue.Struct{type_name: "Code", fields: kept}}
 }
 
-jet_driver_code_paste_refusal: fn(span: Span, name: String, text: String) -> JetEvalBuildReply Never! {
+jet_driver_code_paste_refusal: fn(span: Span, name: String, text: String) -> JetEvalBuildReply {
     JetEvalBuildReply.Failure{
         diagnostic: jet_driver_build_session_diagnostic(
             BuildSessionDiagnostic{
@@ -804,7 +804,7 @@ jet_driver_code_paste_refusal: fn(span: Span, name: String, text: String) -> Jet
 // build hands the compiler is never audited where it lands, so it can't
 // authorize an unsafe operation. A body pasted in through `#{f.body}` is the
 // function's own audited source and is not part of this text.
-jet_driver_code_writes_unsafe: fn(source: String) -> Bool Never! {
+jet_driver_code_writes_unsafe: fn(source: String) -> Bool {
     bytes: source.bytes()
     tokens: lex(bytes).tokens
     loop index in 1..<tokens.len() {
@@ -815,7 +815,7 @@ jet_driver_code_writes_unsafe: fn(source: String) -> Bool Never! {
     false
 }
 
-jet_driver_code_unsafe_refusal: fn(span: Span, call: String) -> JetEvalBuildReply Never! {
+jet_driver_code_unsafe_refusal: fn(span: Span, call: String) -> JetEvalBuildReply {
     JetEvalBuildReply.Failure{
         diagnostic: jet_driver_build_session_diagnostic(
             BuildSessionDiagnostic{
@@ -832,7 +832,7 @@ jet_driver_code_unsafe_refusal: fn(span: Span, call: String) -> JetEvalBuildRepl
 
 // A name a build computes for `meta.add_struct` is one identifier in its
 // kind's casing, so it declares exactly one thing.
-jet_driver_meta_name_refusal: fn(span: Span, call: String, kind: String, name: String, casing: String) -> JetEvalBuildReply Never! {
+jet_driver_meta_name_refusal: fn(span: Span, call: String, kind: String, name: String, casing: String) -> JetEvalBuildReply {
     JetEvalBuildReply.Failure{
         diagnostic: jet_driver_build_session_diagnostic(
             BuildSessionDiagnostic{
@@ -849,7 +849,7 @@ jet_driver_meta_name_refusal: fn(span: Span, call: String, kind: String, name: S
 
 // A field's type `spelled` names a declared type the generated module
 // can't name: it shares the root module's namespace and imports nothing.
-jet_driver_meta_type_refusal: fn(span: Span, field: String, spelled: String) -> JetEvalBuildReply Never! {
+jet_driver_meta_type_refusal: fn(span: Span, field: String, spelled: String) -> JetEvalBuildReply {
     JetEvalBuildReply.Failure{
         diagnostic: jet_driver_build_session_diagnostic(
             BuildSessionDiagnostic{
@@ -865,7 +865,7 @@ jet_driver_meta_type_refusal: fn(span: Span, field: String, spelled: String) -> 
 }
 
 // `meta.find_type`'s None: no `TypeId`.
-jet_driver_meta_type_absent: fn() -> JetEvalBuildReply Never! {
+jet_driver_meta_type_absent: fn() -> JetEvalBuildReply {
     JetEvalBuildReply.Value{value: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "TypeId"}}}}
 }
 
@@ -886,7 +886,7 @@ jet_driver_meta_type_key: fn(table: ^JetCompilerServicesTypeTable, made: [BuildS
 
 // Adds to `table` the head of the struct `name` that `meta.add_struct`
 // declared as `identity`, which is its key.
-jet_driver_meta_made_head: fn(table: ^JetCompilerServicesTypeTable, name: String, identity: String) Never! {
+jet_driver_meta_made_head: fn(table: ^JetCompilerServicesTypeTable, name: String, identity: String) {
     loop head in table.heads {
         if head.written == identity {
             return
@@ -1011,7 +1011,7 @@ jet_driver_meta_type_resolve: fn(ty: Type, table: ^JetCompilerServicesTypeTable,
 
 // Whether `text`, read as a path under the build file's directory, names a
 // regular file there.
-jet_driver_build_names_file: fn(host: JetDriverSharedBuildInputs, base_dir: String, text: String) -[FS.Read]> Bool Never! {
+jet_driver_build_names_file: fn(host: JetDriverSharedBuildInputs, base_dir: String, text: String) -[FS.Read]> Bool {
     if text.trim() == "" || text.starts_with("-") || text.starts_with("/") { return false }
     if jet_driver_build_checked_path(host, base_dir, text) == {
         .Ok(found) -> {
@@ -1031,12 +1031,12 @@ JET_DRIVER_BUILD_MAX_FETCH_BYTES: 67108864
 // std.io.ErrorKind.NotFound as the reference's error text spells it.
 JET_DRIVER_BUILD_NOT_FOUND: "No such file or directory (os error 2)"
 
-jet_driver_build_input_fail: fn(code: String, what: String, why: String, fix: String, span: Span) -> BuildSessionReply Never! {
+jet_driver_build_input_fail: fn(code: String, what: String, why: String, fix: String, span: Span) -> BuildSessionReply {
     BuildSessionReply.Failure{error: BuildSessionDiagnostic{code: code, what: what, why: why, fix: fix, start: span.start, end: span.end}}
 }
 
 // `split_rel`: the non-empty, non-`.` components.
-jet_driver_build_split_rel: fn(path: String) -> [String] Never! {
+jet_driver_build_split_rel: fn(path: String) -> [String] {
     ^parts: [String]{}
     loop part in path.split("/") {
         if part != "" && part != "." { parts.push(part) }
@@ -1044,7 +1044,7 @@ jet_driver_build_split_rel: fn(path: String) -> [String] Never! {
     parts
 }
 
-jet_driver_build_join: fn(directory: String, name: String) -> String Never! {
+jet_driver_build_join: fn(directory: String, name: String) -> String {
     // copy: the joined path is a new owned String. With an empty directory it equals `name`, a read
     // parameter that the caller keeps (a glob match or a relative path), so the result needs its
     // own text.
@@ -1054,7 +1054,7 @@ jet_driver_build_join: fn(directory: String, name: String) -> String Never! {
 }
 
 // Path.starts_with over components: `path` is `root` or lies beneath it.
-jet_driver_build_within: fn(path: String, root: String) -> Bool Never! {
+jet_driver_build_within: fn(path: String, root: String) -> Bool {
     if path == root || root == "/" { return path.starts_with("/") }
     path.starts_with("{root}/")
 }
@@ -1076,7 +1076,7 @@ jet_driver_build_checked_path: fn(host: JetDriverSharedBuildInputs, root: String
 
 // `segment_match_chars` over one pattern segment's characters from `pi` and one
 // name's characters from `ti`.
-jet_driver_build_segment_match: fn(pattern: [String], pi: Int, text: [String], ti: Int) -> Bool Never! {
+jet_driver_build_segment_match: fn(pattern: [String], pi: Int, text: [String], ti: Int) -> Bool {
     if pi >= pattern.len() { return ti >= text.len() }
     head: pattern[pi]
     if head == "*" {
@@ -1117,7 +1117,7 @@ jet_driver_build_segment_match: fn(pattern: [String], pi: Int, text: [String], t
 }
 
 // `class_matches`: `[a-z]` ranges and single members.
-jet_driver_build_class: fn(pattern: [String], start: Int, end: Int, needle: String) -> Bool Never! {
+jet_driver_build_class: fn(pattern: [String], start: Int, end: Int, needle: String) -> Bool {
     ^index: start
     ^matched: false
     loop index < end {
@@ -1132,14 +1132,14 @@ jet_driver_build_class: fn(pattern: [String], start: Int, end: Int, needle: Stri
     matched
 }
 
-jet_driver_build_characters: fn(text: String) -> [String] Never! {
+jet_driver_build_characters: fn(text: String) -> [String] {
     ^out: [String]{}
     loop character in text.chars() { out.push("{character}") }
     out
 }
 
 // `glob_segments_match`: `**` spans any number of components.
-jet_driver_build_glob_match: fn(pattern: [String], pi: Int, path: [String], qi: Int) -> Bool Never! {
+jet_driver_build_glob_match: fn(pattern: [String], pi: Int, path: [String], qi: Int) -> Bool {
     if pi >= pattern.len() { return qi >= path.len() }
     if pattern[pi] == "**" {
         return jet_driver_build_glob_match(pattern, pi + 1, path, qi) || (qi < path.len() && jet_driver_build_glob_match(pattern, pi, path, qi + 1))
@@ -1170,7 +1170,7 @@ jet_driver_build_walk: fn(host: JetDriverSharedBuildInputs, directory: String, l
 }
 
 // `check_literal_embed_path` for a `find` glob (E0957).
-jet_driver_build_find_path_problem: fn(glob: String, span: Span) -> BuildSessionReply? Never! {
+jet_driver_build_find_path_problem: fn(glob: String, span: Span) -> BuildSessionReply? {
     if glob.starts_with("/") {
         return Val(jet_driver_build_input_fail("E0957", "`find` glob must be relative", "an absolute glob reaches outside the project", "use a glob relative to this file's own directory", span))
     }
@@ -1242,13 +1242,13 @@ jet_driver_build_find: fn(host: JetDriverSharedBuildInputs, base_dir: String, ra
 }
 
 // jet-net `FetchError.IO`/`Scheme` as eval_net_fetch reports it (E3414).
-jet_driver_build_fetch_error: fn(url: String, detail: String, span: Span) -> BuildSessionReply Never! {
+jet_driver_build_fetch_error: fn(url: String, detail: String, span: Span) -> BuildSessionReply {
     jet_driver_build_input_fail("E3414", "fetch failed: {detail}", "could not retrieve `{url}`", "check the URL is reachable and the network is available; use `file://` for a local path inside the compile-time source directory", span)
 }
 
 // Exact restricted_resolver policy, over the raw DNS answer's octets. Check
 // every answer (including IPv4-mapped IPv6), not only the chosen socket.
-jet_driver_build_public_address: fn(address: [U8]) -> Bool Never! {
+jet_driver_build_public_address: fn(address: [U8]) -> Bool {
     if address.len() == 4 {
         a: Int{address[0]}
         b: Int{address[1]}
@@ -1290,7 +1290,7 @@ jet_driver_build_http_length: fn(headers: [[U8]]) JetDriverBuildHTTPError! {
 
 // Keep the reference's TLS diagnostics, but classify the provider's raw text
 // here instead of making a host transport understand Jet errors.
-jet_driver_build_http_error: fn(url: String, detail: String, span: Span) -> BuildSessionReply Never! {
+jet_driver_build_http_error: fn(url: String, detail: String, span: Span) -> BuildSessionReply {
     if !url.starts_with("https://") { return jet_driver_build_fetch_error(url, detail, span) }
     lower: detail.lower()
     host: url.slice(8..<url.len()).split("/").to_list()[0]

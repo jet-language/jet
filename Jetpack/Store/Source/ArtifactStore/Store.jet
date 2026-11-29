@@ -95,7 +95,7 @@ ArtifactStoredEntry: struct {
     last_use: Int,
     pinned: Bool,
 
-    status: fn(self) -> ArtifactEntryStatus Never! {
+    status: fn(self) -> ArtifactEntryStatus {
         namespace: if self.key == {
             .LTO(namespace, _) -> Val(namespace)
             .Blob(_) | .Action(_) -> None
@@ -116,7 +116,7 @@ ArtifactStoredEntry: struct {
     }
 }
 
-store_artifact_sort_entries: fn(entries: [ArtifactStoredEntry]) -> [ArtifactStoredEntry] Never! {
+store_artifact_sort_entries: fn(entries: [ArtifactStoredEntry]) -> [ArtifactStoredEntry] {
     ^out: entries
     out = [loop fresh_item in out { fresh_item }]
     out.sort_by(fn(left: ArtifactStoredEntry, right: ArtifactStoredEntry) { store_artifact_entry_order(left, right) })
@@ -124,11 +124,11 @@ store_artifact_sort_entries: fn(entries: [ArtifactStoredEntry]) -> [ArtifactStor
 }
 
 // The `EntryKey` order: kind, then namespace or key, then key.
-store_artifact_entry_order: fn(left: ArtifactStoredEntry, right: ArtifactStoredEntry) -> Ordering Never! {
+store_artifact_entry_order: fn(left: ArtifactStoredEntry, right: ArtifactStoredEntry) -> Ordering {
     (left.key.kind().rank() <=> right.key.kind().rank()).then(left.key.primary() <=> right.key.primary()).then(left.key.secondary() <=> right.key.secondary())
 }
 
-store_artifact_footprint: fn(entries: [ArtifactStoredEntry]) -> Int Never! {
+store_artifact_footprint: fn(entries: [ArtifactStoredEntry]) -> Int {
     ^total: 0
     loop entry in entries { total = store_artifact_saturating_add(total, entry.size_bytes) }
     total
@@ -153,7 +153,7 @@ ArtifactFootprintTally: struct {
     checksum: String,
 }
 
-store_artifact_footprint_tally_text: fn(tally: ArtifactFootprintTally) -> String Never! {
+store_artifact_footprint_tally_text: fn(tally: ArtifactFootprintTally) -> String {
     "{STORE_ARTIFACT_VERSION}|footprint|{tally.journal_bytes}|{tally.entry_bytes}|{tally.checksum}\n"
 }
 
@@ -161,7 +161,7 @@ store_artifact_footprint_tally_text: fn(tally: ArtifactFootprintTally) -> String
 // `window`, a slice of the journal whose byte `end - 1` is that line's
 // newline; None when the window holds no whole line ending there. `whole`
 // when the window starts at the journal's first byte.
-store_artifact_journal_checksum_before: fn(window: [U8], end: Int, whole: Bool) -> String? Never! {
+store_artifact_journal_checksum_before: fn(window: [U8], end: Int, whole: Bool) -> String? {
     if end <= 0 || end > window.len() || (Int{window[end - 1]}) != 10 { return None }
     ^start: end - 1
     loop start > 0 && (Int{window[start - 1]}) != 10 { start -= 1 }
@@ -174,7 +174,7 @@ store_artifact_journal_checksum_before: fn(window: [U8], end: Int, whole: Bool) 
 }
 
 // The checksum field of the final line of a journal of `journal_bytes`.
-store_artifact_journal_final_checksum: fn(journal_path: String, journal_bytes: Int) -[FS]> String? Never! {
+store_artifact_journal_final_checksum: fn(journal_path: String, journal_bytes: Int) -[FS]> String? {
     if journal_bytes == 0 { return Val("-") }
     window: if journal_bytes < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW { journal_bytes } else { STORE_ARTIFACT_JOURNAL_TAIL_WINDOW }
     tail: files.read_at(journal_path, journal_bytes - window, window) !! return None
@@ -184,7 +184,7 @@ store_artifact_journal_final_checksum: fn(journal_path: String, journal_bytes: I
 
 // The tally at `tally_path` brought up to the journal's `journal_bytes`; None
 // when it has to be rebuilt by a scan.
-store_artifact_footprint_replay: fn(tally_path: String, journal_path: String, journal_bytes: Int) -[FS]> ArtifactFootprintTally? Never! {
+store_artifact_footprint_replay: fn(tally_path: String, journal_path: String, journal_bytes: Int) -[FS]> ArtifactFootprintTally? {
     text: files.read(tally_path) !! return None
     fields: text.trim().split("|").to_list()
     if fields.len() != 5 || fields[0] != STORE_ARTIFACT_VERSION || fields[1] != "footprint" {
@@ -223,7 +223,7 @@ store_artifact_footprint_replay: fn(tally_path: String, journal_path: String, jo
 }
 
 // Multiplication clamped at the largest Int.
-store_artifact_saturating_mul: fn(left: Int, right: Int) -> Int Never! {
+store_artifact_saturating_mul: fn(left: Int, right: Int) -> Int {
     if left != 0 && right > STORE_ARTIFACT_U64_MAX /% left { return STORE_ARTIFACT_U64_MAX }
     left * right
 }
@@ -252,15 +252,15 @@ ArtifactStore: struct {
         ArtifactStore.open(ArtifactStoreConfig.from_env()!)!
     }
 
-    config: fn(self) -> ArtifactStoreConfig Never! { self.config_value }
+    config: fn(self) -> ArtifactStoreConfig { self.config_value }
 
-    root: fn(self) -> String Never! { self.config_value.root() }
+    root: fn(self) -> String { self.config_value.root() }
 
-    owner: fn(self) -> ArtifactProcessIdentity Never! { self.owner_value }
+    owner: fn(self) -> ArtifactProcessIdentity { self.owner_value }
 
     // The effective capacity: the explicit cap, else a tenth of the volume
     // capped at 20 GiB, never above the persisted host limit.
-    limit: fn(self) -[FS, Exec, Time]> Int Never! {
+    limit: fn(self) -[FS, Exec, Time]> Int {
         total: if store_artifact_filesystem_stats(self.root()) == {
             .Val(stats) -> Val(stats.total_bytes)
             .None -> None
@@ -268,17 +268,17 @@ ArtifactStore: struct {
         self.limit_with_disk(total)
     }
 
-    effective_limit: fn(self) -[FS, Exec, Time]> Int Never! { self.limit() }
+    effective_limit: fn(self) -[FS, Exec, Time]> Int { self.limit() }
 
-    object_path: fn(self, object: ObjectHandle) -> String Never! {
+    object_path: fn(self, object: ObjectHandle) -> String {
         files.join(files.join(self.root(), "cas"), object.key())
     }
 
-    action_path: fn(self, action: ActionHandle) -> String Never! {
+    action_path: fn(self, action: ActionHandle) -> String {
         files.join(files.join(self.root(), "ac"), action.key())
     }
 
-    lto_path: fn(self, namespace: String, object: ObjectHandle) -> String Never! {
+    lto_path: fn(self, namespace: String, object: ObjectHandle) -> String {
         files.join(files.join(files.join(self.root(), "lto"), namespace), object.key())
     }
 
@@ -390,7 +390,7 @@ ArtifactStore: struct {
         }
     }
 
-    build_record_pointer_path: fn(self, key: String) -> String Never! {
+    build_record_pointer_path: fn(self, key: String) -> String {
         files.join(files.join(files.join(self.root(), "build-records"), "records"), ArtifactDigest.hash(key.bytes()).to_hex())
     }
 
@@ -481,7 +481,7 @@ ArtifactStore: struct {
 
     // Record one use of each stored action record under one lock and one
     // journal write. A failure only costs eviction order.
-    touch_actions: fn(self, actions: [ActionHandle]) -[FS, Env, Time, Rand]> Never! {
+    touch_actions: fn(self, actions: [ActionHandle]) -[FS, Env, Time, Rand]> {
         if actions.len() == 0 {
             return
         }
@@ -555,7 +555,7 @@ ArtifactStore: struct {
         self.append_journal_entries_locked(journal, durable)!
     }
 
-    action: fn(self, key: String) -> ActionHandle Never! { ActionHandle.from_key(key) }
+    action: fn(self, key: String) -> ActionHandle { ActionHandle.from_key(key) }
 
     publish_lto: fn(self, namespace: String, bytes: [U8]) -[FS, Env, Exec, Time, Rand]> ObjectHandle ArtifactStoreError! {
         valid: LTONamespace.new(namespace)!
@@ -814,7 +814,7 @@ ArtifactStore: struct {
         Ok(entries)
     }
 
-    pinned_identities: fn(self, leases: [ArtifactLeaseRecord]) -> [String:Bool] Never! {
+    pinned_identities: fn(self, leases: [ArtifactLeaseRecord]) -> [String:Bool] {
         ^pinned: [String:Bool]{}
         loop lease in leases {
             loop target in lease.targets { pinned[target.identity()] = true }
@@ -967,7 +967,7 @@ ArtifactStore: struct {
         Ok(total)
     }
 
-    limit_with_disk: fn(self, total_bytes: Int?) -[FS]> Int Never! {
+    limit_with_disk: fn(self, total_bytes: Int?) -[FS]> Int {
         adaptive: if total_bytes == {
             .Val(total) -> {
                 tenth: total /% 10
@@ -987,7 +987,7 @@ ArtifactStore: struct {
         }
     }
 
-    host_limit_path: fn(self) -> String Never! { files.join(self.root(), "host-limit") }
+    host_limit_path: fn(self) -> String { files.join(self.root(), "host-limit") }
 
     // The layout directories, created without syncs: a crash may lose a new
     // one with what it held, which the store reads as misses, and any later
@@ -1004,14 +1004,14 @@ ArtifactStore: struct {
 
     // Best-effort quarantine after a failed verification: a lock or rename
     // failure leaves the entry for the next reader.
-    quarantine_after_read: fn(self, key: ArtifactEntryKey, path: String, reason: String) -[FS, Env, Time, Rand]> Never! {
+    quarantine_after_read: fn(self, key: ArtifactEntryKey, path: String, reason: String) -[FS, Env, Time, Rand]> {
         lock: self.acquire_lock() !! return
         defer close(lock)
         self.quarantine_locked(key, path, reason).drop("a reader reports the miss whether or not the quarantine lands")
     }
 
     // Best-effort journal touch after a verified read.
-    touch_after_read: fn(self, key: ArtifactEntryKey, length: Int) -[FS, Env, Time, Rand]> Never! {
+    touch_after_read: fn(self, key: ArtifactEntryKey, length: Int) -[FS, Env, Time, Rand]> {
         lock: self.acquire_lock() !! return
         defer close(lock)
         self.append_journal_locked("touch", key, length, durable: false).drop("recency is advisory; the verified bytes are returned regardless")
@@ -1208,7 +1208,7 @@ store_artifact_scan_flat_namespace: fn(directory: String, kind: ArtifactEntryKin
 }
 
 // Remove one file; whether it was removed.
-store_artifact_try_remove: fn(path: String) -[FS]> Bool Never! {
+store_artifact_try_remove: fn(path: String) -[FS]> Bool {
     if files.remove(path) == {
         .Ok(_) -> true
         .Err(_) -> false

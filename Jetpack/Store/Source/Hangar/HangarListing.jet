@@ -60,7 +60,7 @@ store_list_unlocked: fn(roots: HangarRoots) -> [StoreEntry] StoreError! {
 // Inspect package projections without taking a lock or replaying journals.
 // Health/reporting paths use this so observation cannot create or repair
 // store state.
-store_list_read_only: fn(roots: HangarRoots) -> [StoreEntry] Never! { pkg_store_list(roots) }
+store_list_read_only: fn(roots: HangarRoots) -> [StoreEntry] { pkg_store_list(roots) }
 
 // Strictly read the committed package projection without taking the Hangar
 // lock or replaying a migration. Audit uses this boundary so observation
@@ -69,7 +69,7 @@ store_list_read_only_checked: fn(roots: HangarRoots) -> [StoreEntry] StoreError!
     pkg_store_list_checked(roots)!
 }
 
-store_is_hangar_internal_directory: fn(name: String) -> Bool Never! {
+store_is_hangar_internal_directory: fn(name: String) -> Bool {
     if name == {
         "build-scratch" | "failed-scratch" | "objects" | ".stage" | "cas" | "referrers" | "closure-db" | "lifecycle-db" | "quarantine" | "receipts" | "seals" | "stage" | ".archive-stage" | "reproducibility-staging" | "unreproducible" | HANGAR_TOOLS_DIR -> true
         else -> false
@@ -152,7 +152,7 @@ store_audit_read_only: fn(verification: StoreVerification, roots: HangarRoots) -
 }
 
 // The package record ids of `graph` in key order.
-store_sorted_record_ids: fn(graph: ClosureGraph) -> [String] Never! {
+store_sorted_record_ids: fn(graph: ClosureGraph) -> [String] {
     ^ids: graph.records.keys().to_list()
     ids.sort()
     ids
@@ -212,7 +212,7 @@ store_list_for_full_audit: fn(roots: HangarRoots) -> [StoreEntry] StoreError! {
 // Corrupt WAL fails closed as an empty list for compatibility with the
 // historical infallible listing API; integrity-sensitive callers use
 // `store_list_checked`.
-store_list: fn(verification: StoreVerification, roots: HangarRoots) -> [StoreEntry] Never! {
+store_list: fn(verification: StoreVerification, roots: HangarRoots) -> [StoreEntry] {
     store_list_checked(verification, roots) !! [StoreEntry]{}
 }
 
@@ -281,7 +281,7 @@ store_lease_node_is_stale: fn(path: String, node: Stat) -> Bool StoreError! {
 }
 
 // `<pid>-<sequence>-<entry id>` with a nonzero pid and a non-empty entry id.
-store_lease_name_is_valid: fn(name: String) -> Bool Never! {
+store_lease_name_is_valid: fn(name: String) -> Bool {
     first: name.split_once("-") ?? return false
     pid: store_parse_decimal(first.before) ?? return false
     second: first.after.split_once("-") ?? return false
@@ -290,7 +290,7 @@ store_lease_name_is_valid: fn(name: String) -> Bool Never! {
 }
 
 // A u64 over ASCII decimal digits (one leading `+` allowed).
-store_parse_decimal: fn(text: String) -> Int? Never! {
+store_parse_decimal: fn(text: String) -> Int? {
     digits: text.removeprefix("+")
     if digits == "" { return None }
     loop byte in digits.bytes() {
@@ -306,7 +306,7 @@ store_parse_decimal: fn(text: String) -> Int? Never! {
 // same name+version from different refs don't collide. The version
 // segment is dropped when unknown. Never hash-first: identity for
 // correctness is the lockfile, the directory name is for humans.
-store_entry_id: fn(name: String, version: String, reference: String, out: String) -> String Never! {
+store_entry_id: fn(name: String, version: String, reference: String, out: String) -> String {
     fingerprint: store_sha256_hex("{reference}\n{out}".bytes())
     store_short_entry_id(name, version, fingerprint)
 }
@@ -315,7 +315,7 @@ store_entry_id: fn(name: String, version: String, reference: String, out: String
 // Provider outputs are projected into a root-local Hangar path, so hashing
 // that path would make the same locked result look different on every
 // checkout or machine.
-store_content_addressed_entry_id: fn(name: String, version: String, reference: String, output_hash: String) -> String Never! {
+store_content_addressed_entry_id: fn(name: String, version: String, reference: String, output_hash: String) -> String {
     ^canonical: "jet.content-entry.v1".bytes()
     canonical.push(U8{0})
     store_push_bytes(^canonical, reference.bytes())
@@ -324,7 +324,7 @@ store_content_addressed_entry_id: fn(name: String, version: String, reference: S
     store_short_entry_id(name, version, store_sha256_hex(canonical))
 }
 
-store_short_entry_id: fn(name: String, version: String, fingerprint: String) -> String Never! {
+store_short_entry_id: fn(name: String, version: String, fingerprint: String) -> String {
     short: pkg_bytes_text(fingerprint.bytes(), 0, 12)
     if version == "" { return "{name}-{short}" }
     "{name}-{version}-{short}"
@@ -333,13 +333,13 @@ store_short_entry_id: fn(name: String, version: String, fingerprint: String) -> 
 // The identity expected for a persisted entry. Provider records whose output
 // is content-addressed use the immutable output digest; legacy records retain
 // the existing local output-path identity until they are rewritten.
-store_expected_entry_id: fn(entry: StoreEntry) -> String Never! {
+store_expected_entry_id: fn(entry: StoreEntry) -> String {
     store_expected_record_id(entry.name, entry.version, entry.reference, entry.out, entry.producer_record, entry.envelope.output_hash)
 }
 
 // `store_expected_entry_id` over a record's fields, for records not yet
 // materialized as an entry (an archived package record).
-store_expected_record_id: fn(name: String, version: String, reference: String, out: String, producer_record: String, output_hash: String) -> String Never! {
+store_expected_record_id: fn(name: String, version: String, reference: String, out: String, producer_record: String, output_hash: String) -> String {
     content_addressed: if ProducerRecord.decode(producer_record) == {
         .Ok(producer) -> producer.provider == "nix" || producer.provider == "jetpackage"
         .Err(_) -> false

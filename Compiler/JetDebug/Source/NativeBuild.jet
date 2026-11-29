@@ -102,7 +102,7 @@ NativeBuild: struct {
     notes: String{""},
 
     // The lines the breakpoints wait on, for the build (build_debug_set_lines).
-    lines: fn(self) -> [BuildDebugLine] Never! {
+    lines: fn(self) -> [BuildDebugLine] {
         ^lines: [BuildDebugLine]{}
         loop breakpoint in self.breakpoints {
             lines.push(BuildDebugLine{file: breakpoint.file, line: breakpoint.line})
@@ -112,7 +112,7 @@ NativeBuild: struct {
 
     // A new breakpoint on `line` of `file`, placed at once in each batch
     // loaded with code there: whether it was.
-    add: fn(^self, file: String, line: Int) -> Bool Never! {
+    add: fn(^self, file: String, line: Int) -> Bool {
         self.numbered += 1
         ^placed: false
         loop at in 0..<self.batches.len() {
@@ -124,7 +124,7 @@ NativeBuild: struct {
 
     // Trap the code of `line` of `file` in batch `at` for breakpoint
     // `number`: whether the batch has code there and it was trapped.
-    place: fn(^self, at: Int, file: String, line: Int, number: Int) -> Bool Never! {
+    place: fn(^self, at: Int, file: String, line: Int, number: Int) -> Bool {
         addresses: native_build_starts(self.batches[at], file, line)
         if addresses.len() == 0 { return false }
         pid: self.batches[at].pid
@@ -138,7 +138,7 @@ NativeBuild: struct {
 
     // Trace every thread of the child `pid` unless it is traced: each is
     // seized, stopped and let go on.
-    hold: fn(^self, pid: Int) -> Bool Never! {
+    hold: fn(^self, pid: Int) -> Bool {
         if self.owners.has_key(pid) { return true }
         tasks: build_files.list_dir("/proc/{pid}/task") !! {
             self.notes = "{self.notes}couldn't list the threads of the compile-time child {pid}: {err}\n"
@@ -159,7 +159,7 @@ NativeBuild: struct {
 
     // Write a trap byte at `address` of the child `pid`, unless one is
     // there; false when its code can't be read or written.
-    trap: fn(^self, pid: Int, address: Int, number: Int) -> Bool Never! {
+    trap: fn(^self, pid: Int, address: Int, number: Int) -> Bool {
         if self.site_at(pid, address) >= 0 { return true }
         code: x64_trace_of(self.trace, pid)
         byte: x64_trace_read(code, address, 1) ?? return false
@@ -170,7 +170,7 @@ NativeBuild: struct {
     }
 
     // The index of the trap at `address` of the child `pid`, else -1.
-    site_at: fn(self, pid: Int, address: Int) -> Int Never! {
+    site_at: fn(self, pid: Int, address: Int) -> Int {
         loop (index, site) in self.sites {
             if site.pid == pid && site.address == address { return index }
         }
@@ -180,7 +180,7 @@ NativeBuild: struct {
     // Take one of the build's events: a batch loaded (its breakpoints are
     // placed, then the build goes on), a call starting, or a marker body
     // reaching a line a breakpoint waits on, which is a stop.
-    receive: fn(^self, event: ^^BuildDebugEvent) -> NativeBuildStop? Never! {
+    receive: fn(^self, event: ^^BuildDebugEvent) -> NativeBuildStop? {
         taken: event.move()
         if taken.kind == BuildDebugKind.Calling {
             self.limits[taken.pid] = taken.limit
@@ -215,7 +215,7 @@ NativeBuild: struct {
     // Read the batch `event` names, loaded into its child, and place each
     // breakpoint with code in it. Batches the child kept at the same
     // addresses before are gone, and so are their traps.
-    load: fn(^self, event: BuildDebugEvent) Never! {
+    load: fn(^self, event: BuildDebugEvent) {
         ^image: native_image_read(event.facts) ?? return
         if self.trace.scratch == 0 {
             self.trace = x64_trace_attach(event.pid)
@@ -260,7 +260,7 @@ NativeBuild: struct {
     // Drop the batches of the child `pid` whose code lay in [low, high),
     // and their traps; every one of its batches when `high` is 0 (the
     // child has ended).
-    forget: fn(^self, pid: Int, low: Int, high: Int) Never! {
+    forget: fn(^self, pid: Int, low: Int, high: Int) {
         ^k: self.batches.len()
         loop k > 0 {
             k -= 1
@@ -277,7 +277,7 @@ NativeBuild: struct {
 
     // The next stop at a trap, after letting every other stop of the
     // traced threads go on with its signal; None when no thread waits.
-    poll: fn(^self) -> NativeBuildStop? Never! {
+    poll: fn(^self) -> NativeBuildStop? {
         if self.trace.channel < 0 || self.owners.len() == 0 { return None }
         loop {
             stop: x64_trace_wait_now(self.trace) ?? return None
@@ -305,7 +305,7 @@ NativeBuild: struct {
     // The stop of `thread` of the child `pid` at one of its traps: its
     // code reads as compiled again and it is rewound to the trap's address.
     // None when the SIGTRAP is not at a trap of the session's.
-    hit: fn(^self, pid: Int, thread: Int) -> NativeBuildStop? Never! {
+    hit: fn(^self, pid: Int, thread: Int) -> NativeBuildStop? {
         stopped: x64_trace_of(self.trace, thread)
         ^registers: x64_trace_registers(stopped) ?? return None
         address: registers[X64_TRACE_RIP] - 1
@@ -322,7 +322,7 @@ NativeBuild: struct {
     // as the child's step word counts them: the build's call into the
     // child set it to the call's limit (the latest Calling event, which the
     // console takes before it measures), and each step takes one.
-    measure: fn(self, stop: ^NativeBuildStop) Never! {
+    measure: fn(self, stop: ^NativeBuildStop) {
         if stop.what == "marker" {
             return
         }
@@ -339,7 +339,7 @@ NativeBuild: struct {
 
     // Take breakpoint `number` out, and its traps; the traps another
     // breakpoint shared go back in.
-    remove: fn(^self, number: Int) -> Bool Never! {
+    remove: fn(^self, number: Int) -> Bool {
         ^k: self.sites.len()
         loop k > 0 {
             k -= 1
@@ -368,7 +368,7 @@ NativeBuild: struct {
     // Let the build go on from `stop`: a marker body's is answered; a
     // trap's thread runs its one instruction as compiled, the trap is
     // written back, and the thread goes on.
-    resume: fn(^self, stop: ^^NativeBuildStop) Never! {
+    resume: fn(^self, stop: ^^NativeBuildStop) {
         held: stop.move()
         if held.ask != None {
             asked: held.ask ?? return
@@ -392,7 +392,7 @@ NativeBuild: struct {
 
     // End the session: each trap still in a running child is taken out,
     // and the helper ends, which lets every traced thread go on.
-    close: fn(^self) Never! {
+    close: fn(^self) {
         loop site in self.sites {
             ^_: x64_trace_write(x64_trace_of(self.trace, site.pid), site.address, [U8]{site.byte})
         }
@@ -402,7 +402,7 @@ NativeBuild: struct {
     }
 
     // The breakpoints no batch had code for and no marker body reached.
-    unplaced: fn(self) -> String Never! {
+    unplaced: fn(self) -> String {
         ^text: ""
         loop breakpoint in self.breakpoints {
             if !breakpoint.placed {
@@ -414,12 +414,12 @@ NativeBuild: struct {
 }
 
 // Answer the build's `event`, which waits for it (build_debug_ask).
-native_build_answer: fn(event: BuildDebugEvent) Never! {
+native_build_answer: fn(event: BuildDebugEvent) {
     if event.reply == .Val(answer) { answer.send(true) !! return }
 }
 
 // The process the thread `thread` belongs to (its /proc status's Tgid).
-native_build_owner: fn(thread: Int) -> Int Never! {
+native_build_owner: fn(thread: Int) -> Int {
     status: build_files.read("/proc/{thread}/status") !! return thread
     Int.parse(native_status_field(status, "Tgid")) !! thread
 }
@@ -427,7 +427,7 @@ native_build_owner: fn(thread: Int) -> Int Never! {
 // Where a breakpoint on `line` of `file` traps in `batch`
 // (native_line_addresses), a function's start moved past its prologue
 // (NativeSession.entry).
-native_build_starts: fn(batch: NativeBuildBatch, file: String, line: Int) -> [Int] Never! {
+native_build_starts: fn(batch: NativeBuildBatch, file: String, line: Int) -> [Int] {
     ^addresses: native_line_addresses(batch.image, file, line)
     loop k in 0..<addresses.len() {
         index: x64_jetline_find(batch.image.lines, addresses[k])
@@ -442,7 +442,7 @@ native_build_starts: fn(batch: NativeBuildBatch, file: String, line: Int) -> [In
 }
 
 // The newest batch of the child `pid` with code at `address`, else -1.
-native_build_batch_at: fn(batches: [NativeBuildBatch], pid: Int, address: Int) -> Int Never! {
+native_build_batch_at: fn(batches: [NativeBuildBatch], pid: Int, address: Int) -> Int {
     ^found: -1
     loop (index, batch) in batches {
         if batch.pid == pid && x64_jetline_find(batch.image.lines, address) >= 0 { found = index }
@@ -452,7 +452,7 @@ native_build_batch_at: fn(batches: [NativeBuildBatch], pid: Int, address: Int) -
 
 // The sections named `name` of the ELF `elf` that hold no bytes there
 // (SHT_NOBITS): a batch's code and frames, which are in the child.
-native_build_sections: fn(elf: [U8], name: String) -> [NativeBuildSection] Never! {
+native_build_sections: fn(elf: [U8], name: String) -> [NativeBuildSection] {
     ^found: [NativeBuildSection]{}
     headers: link_debug_addr(elf, 40)
     size: link_debug_le(elf, 58, 2)
@@ -475,7 +475,7 @@ native_build_sections: fn(elf: [U8], name: String) -> [NativeBuildSection] Never
 // registers are `start`, innermost first, each with its locals. Each frame
 // unwinds by the call frame rules of the batch holding its code, or, in
 // the child's runtime, by its frame-pointer chain (native_debug_frame_row).
-native_build_frames: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace, start: [Int]) -> [NativeBuildFrame] Never! {
+native_build_frames: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace, start: [Int]) -> [NativeBuildFrame] {
     unwound: native_build_unwind(batches, pid, thread, start)
     ^shown: [NativeBuildFrame]{}
     loop (index, frame) in unwound {
@@ -502,7 +502,7 @@ native_build_frames: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
 // NativeSession.unwind_from finds them, each row from the batch holding
 // its code. Each frame owns its registers; the caller's are built from the
 // frame just pushed.
-native_build_unwind: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace, start: [Int]) -> [NativeUnwound] Never! {
+native_build_unwind: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace, start: [Int]) -> [NativeUnwound] {
     ^registers: [loop value in start { value }]
     ^known: [loop _ in 0..<registers.len() { true }]
     none: NativeFrames{sections: [NativeCode]{}, fdes: [NativeFde]{}}
@@ -544,7 +544,7 @@ native_build_unwind: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
 
 // The console's report of `stop`: where, the innermost frame's locals, the
 // frames and the steps.
-native_build_stop_text: fn(stop: NativeBuildStop) -> String Never! {
+native_build_stop_text: fn(stop: NativeBuildStop) -> String {
     if stop.frames.len() == 0 {
         return "Stopped at breakpoint {stop.number} (build time), outside Jet code\n{native_build_steps(stop)}"
     }
@@ -556,7 +556,7 @@ native_build_stop_text: fn(stop: NativeBuildStop) -> String Never! {
 
 // `stop`'s Jet frames, innermost first; the outermost says what kind of
 // build-time code it runs.
-native_build_backtrace: fn(stop: NativeBuildStop) -> String Never! {
+native_build_backtrace: fn(stop: NativeBuildStop) -> String {
     ^text: ""
     loop (index, frame) in stop.frames {
         tag: if index + 1 == stop.frames.len() { " ({stop.what})" } else { "" }
@@ -566,7 +566,7 @@ native_build_backtrace: fn(stop: NativeBuildStop) -> String Never! {
 }
 
 // The innermost frame's locals of `stop`, one a line.
-native_build_locals: fn(stop: NativeBuildStop) -> String Never! {
+native_build_locals: fn(stop: NativeBuildStop) -> String {
     if stop.frames.len() == 0 || stop.frames[0].locals.len() == 0 { return "  (no locals)\n" }
     ^text: ""
     loop local in stop.frames[0].locals { text = "{text}  {local.name} = {local.value}\n" }
@@ -574,7 +574,7 @@ native_build_locals: fn(stop: NativeBuildStop) -> String Never! {
 }
 
 // The steps the stopped call spent, of its limit.
-native_build_steps: fn(stop: NativeBuildStop) -> String Never! {
+native_build_steps: fn(stop: NativeBuildStop) -> String {
     if stop.what == "marker" { return "  steps: none (a marker body has no step limit)\n" }
     if stop.limit < 0 { return "  steps: unknown\n" }
     if stop.limit == NATIVE_BUILD_NO_LIMIT {
@@ -584,7 +584,7 @@ native_build_steps: fn(stop: NativeBuildStop) -> String Never! {
 }
 
 // `count` with its thousands apart: 10,000,000.
-native_build_count: fn(count: Int) -> String Never! {
+native_build_count: fn(count: Int) -> String {
     if count < 0 { return "-{native_build_count(-count)}" }
     digits: "{count}"
     ^text: ""

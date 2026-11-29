@@ -11,7 +11,7 @@ use {
     csv_syntax: __core_encoding_syntax_csv
 }
 
-priv syntax_error: fn(format: EncodingFormat, offset: Int, line: Int, column: Int, path: String, reason: String) -> EncodingError Never! {
+priv syntax_error: fn(format: EncodingFormat, offset: Int, line: Int, column: Int, path: String, reason: String) -> EncodingError {
     {
         format: format,
         kind: EncodingErrorKind.Syntax,
@@ -24,7 +24,7 @@ priv syntax_error: fn(format: EncodingFormat, offset: Int, line: Int, column: In
     }
 }
 
-priv unsupported_error: fn(format: EncodingFormat, offset: Int, reason: String) -> EncodingError Never! {
+priv unsupported_error: fn(format: EncodingFormat, offset: Int, reason: String) -> EncodingError {
     {
         format: format,
         kind: EncodingErrorKind.Unsupported,
@@ -123,7 +123,7 @@ decode: fn<T: Decode>(text: String) -> [T] [FieldError]! {
 
 // A record whose cell count differs from the header's is malformed: no cell is
 // invented for a short record and none is dropped from a long one.
-priv ragged_reason: fn(record: Int, cells: Int, columns: Int) -> String Never! {
+priv ragged_reason: fn(record: Int, cells: Int, columns: Int) -> String {
     "CSV row {record} has {cells} fields; the header has {columns}"
 }
 
@@ -135,9 +135,9 @@ TypedCSVError: struct {
     reason: String,
 
     impl Describe {
-        public: fn(self) -> String Never! { "Invalid CSV data." }
+        public: fn(self) -> String { "Invalid CSV data." }
 
-        detail: fn(self) -> String Never! { "csv decode error: {self.reason}" }
+        detail: fn(self) -> String { "csv decode error: {self.reason}" }
     }
 }
 
@@ -175,13 +175,13 @@ priv TypedCSV: struct {
     // header.len() once it is closed.
     cursor: Int,
 
-    new: fn(text: String) -> TypedCSV Never! {
+    new: fn(text: String) -> TypedCSV {
         TypedCSV{raw: text.bytes(), at: 0, line: 1, line_start: 0, record: 1, spans: [Int]{}, escapes: [Int]{}, failure: None, header: [String]{}, cursor: TYPED_CSV_RECORD}
     }
 
     // Fails the scan at byte `at` of the current line: the column counts
     // scalars.
-    fail: fn(^self, at: Int, reason: String) Never! {
+    fail: fn(^self, at: Int, reason: String) {
         ^column: 1
         loop index in self.line_start..<at {
             byte: Int{self.raw[index]}
@@ -192,7 +192,7 @@ priv TypedCSV: struct {
 
     // After a field, at its comma, line ending or the end of the input: true
     // when the record goes on to another field. Any other byte fails the scan.
-    delimit: fn(^self, quoted: Bool) -> Bool Never! {
+    delimit: fn(^self, quoted: Bool) -> Bool {
         if self.at >= self.raw.len() { return false }
         byte: Int{self.raw[self.at]}
         if byte == 44 {
@@ -217,7 +217,7 @@ priv TypedCSV: struct {
 
     // Scans the next record's fields; false, with none scanned, at the end of
     // the input or on a syntax error, which `failure` keeps.
-    next: fn(^self) -> Bool Never! {
+    next: fn(^self) -> Bool {
         self.spans.clear()
         self.escapes.clear()
         length: self.raw.len()
@@ -271,10 +271,10 @@ priv TypedCSV: struct {
         true
     }
 
-    count: fn(self) -> Int Never! { self.spans.len() /% 2 }
+    count: fn(self) -> Int { self.spans.len() /% 2 }
 
     // Field `column` of the scanned record as text.
-    text: fn(self, column: Int) -> String Never! {
+    text: fn(self, column: Int) -> String {
         start: self.spans[2 * column]
         end: self.spans[2 * column + 1]
         ^escaped: false
@@ -291,15 +291,15 @@ priv TypedCSV: struct {
         field_text(bytes)
     }
 
-    fields: fn(self) -> [String] Never! {
+    fields: fn(self) -> [String] {
         [loop column in 0..<self.count() { self.text(column) }]
     }
 
-    member: fn(self) -> Bool Never! { self.cursor >= 0 && self.cursor < self.header.len() }
+    member: fn(self) -> Bool { self.cursor >= 0 && self.cursor < self.header.len() }
 
     // The plain decimal Int of field `column`: an optional minus and 1 to 18
     // digits. None for any other text, which decodes as its cell.
-    plain_int: fn(self, column: Int) -> Int? Never! {
+    plain_int: fn(self, column: Int) -> Int? {
         ^at: self.spans[2 * column]
         end: self.spans[2 * column + 1]
         negative: at < end && self.raw[at] == (U8{45})
@@ -320,7 +320,7 @@ priv TypedCSV: struct {
     // integer and its power of ten are exact binary64 values, so the quotient
     // is the correctly rounded value the cell's parse gives. None for any
     // other text, which decodes as its cell.
-    plain_float: fn(self, column: Int) -> Float? Never! {
+    plain_float: fn(self, column: Int) -> Float? {
         ^at: self.spans[2 * column]
         end: self.spans[2 * column + 1]
         negative: at < end && self.raw[at] == (U8{45})
@@ -352,40 +352,40 @@ priv TypedCSV: struct {
     }
 
     // The cell at the cursor as its tree, for a read it does not take in place.
-    cell: fn(self) -> Dyn Never! { Dyn.Text(self.text(self.cursor)) }
+    cell: fn(self) -> Dyn { Dyn.Text(self.text(self.cursor)) }
 
     impl __DecodeSource {
-        begin_object: fn(^self) -> Bool Never! {
+        begin_object: fn(^self) -> Bool {
             if self.cursor != TYPED_CSV_RECORD { return false }
             self.cursor = -1
             true
         }
 
-        next_key: fn(^self) -> Bool Never! {
+        next_key: fn(^self) -> Bool {
             if self.cursor < -1 || self.cursor >= self.header.len() { return false }
             self.cursor += 1
             self.cursor < self.header.len()
         }
 
-        key_is: fn(self, name: String) -> Bool Never! {
+        key_is: fn(self, name: String) -> Bool {
             self.member() && self.header[self.cursor] == name
         }
 
-        key_text: fn(self) -> String Never! {
+        key_text: fn(self) -> String {
             if self.member() { self.header[self.cursor].copy() } else { "" }
         }
 
-        object_members: fn(self) -> Int Never! { -1 }
+        object_members: fn(self) -> Int { -1 }
 
-        begin_array: fn(^self) -> Bool Never! { false }
+        begin_array: fn(^self) -> Bool { false }
 
-        next_item: fn(^self) -> Bool Never! { false }
+        next_item: fn(^self) -> Bool { false }
 
-        take_null: fn(^self) -> Bool Never! { false }
+        take_null: fn(^self) -> Bool { false }
 
-        skip: fn(^self) Never! {}
+        skip: fn(^self) {}
 
-        capture: fn(^self) -> Dyn Never! {
+        capture: fn(^self) -> Dyn {
             if self.member() { return self.cell() }
             if self.cursor != TYPED_CSV_RECORD { return Dyn.Null }
             ^entries: [{key: String, value: Dyn}]{}
@@ -529,7 +529,7 @@ priv RowsWanted: struct {
 
 // Whether `rows` is a type `to_string` writes: a list whose rows are lists or
 // records, the `Dyn` tree, or a type not bound yet.
-priv rows_written: fn(rows: TypeId) -> Bool Never! {
+priv rows_written: fn(rows: TypeId) -> Bool {
     if rows.kind == .List || rows.kind == .FixedList {
         if rows.generic_bindings.len() == 0 { return true }
         row: rows.generic_bindings[0].type
@@ -540,13 +540,13 @@ priv rows_written: fn(rows: TypeId) -> Bool Never! {
 
 // Whether type `id` is not bound yet: a type parameter, or `_` where the
 // argument's own check failed. Both read as builtins no scalar names.
-priv unbound: fn(id: TypeId) -> Bool Never! {
+priv unbound: fn(id: TypeId) -> Bool {
     id.kind == .Builtin && id.name != "String" && id.name != "Bool" && id.name != "Char" && id.name != "Never" && id.name != "Dyn"
 }
 
 // Type `id` as an error shows it: a scalar with what it holds, a built shape
 // (`[Int]`) as written, and a named type quoted.
-priv type_shown: fn(id: TypeId) -> String Never! {
+priv type_shown: fn(id: TypeId) -> String {
     if id.name == {
         "Int" -> "Int (a whole number)"
         "Float" -> "Float (an approximate binary number)"
@@ -561,7 +561,7 @@ priv type_shown: fn(id: TypeId) -> String Never! {
 // returns; each encodes to one array of rows, so `parse` round-trips.
 // `formulas` says what a text cell that opens a formula is written as. Other
 // `rows` are refused where they are written (CSVRows).
-#CSVRows to_string: fn<T: Encode>(rows: T, formulas: CSVFormulas{CSVFormulas.Escape}) -> String Never! {
+#CSVRows to_string: fn<T: Encode>(rows: T, formulas: CSVFormulas{CSVFormulas.Escape}) -> String {
     encoded: rows.encode()
     items: if encoded == {
         .Array(values) -> values
@@ -608,7 +608,7 @@ priv type_shown: fn(id: TypeId) -> String Never! {
 
 // A cell is text: Bytes and DateTime carry the base64 and RFC 3339 texts JSON
 // writes for them, and any other tree is its JSON text.
-priv csv_cell: fn(value: Dyn) -> String Never! {
+priv csv_cell: fn(value: Dyn) -> String {
     if value == {
         .Text(text) -> text
         .Int(n) -> "{n}"
@@ -633,7 +633,7 @@ priv CSVFormulas: enum {
 
 // Does `formulas` escape text cell `cell`: it opens a formula and is not a
 // number such as `-12.5`.
-priv formula_escaped: fn(cell: String, formulas: CSVFormulas) -> Bool Never! {
+priv formula_escaped: fn(cell: String, formulas: CSVFormulas) -> Bool {
     if formulas == .Keep || cell.count_bytes() == 0 { return false }
     lead: stream.byte_at(cell, 0)
     if lead == (U8{61}) || lead == (U8{64}) || lead == (U8{9}) || lead == (U8{13}) { return true }
@@ -644,7 +644,7 @@ priv formula_escaped: fn(cell: String, formulas: CSVFormulas) -> Bool Never! {
 
 // A record cell's text (`csv_cell`), after an apostrophe when it is a text
 // cell `formulas` escapes; a number, a Bool or a byte string is never one.
-priv formula_cell: fn(value: Dyn, formulas: CSVFormulas) -> String Never! {
+priv formula_cell: fn(value: Dyn, formulas: CSVFormulas) -> String {
     cell: csv_cell(value)
     if value == .Text(_) && formula_escaped(cell, formulas) { return "'{cell}" }
     cell
@@ -666,7 +666,7 @@ priv delimiter_at: fn(raw: [U8], i: Int, delimiter: [U8]) -> Bool {
 // than taken under `#Unsafe`: a field is short, and the check (a word of
 // ASCII at a time) costs less than entering and leaving an unsafe scope for
 // every field.
-priv field_text: fn(bytes: [U8]) -> String Never! {
+priv field_text: fn(bytes: [U8]) -> String {
     String.from_bytes(bytes) !! panic("internal: a CSV field was cut inside a UTF-8 scalar")
 }
 
@@ -799,7 +799,7 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
     Ok(rows)
 }
 
-priv kept_record: fn(fields: [String], record: Int, header: Bool, skip_blank: Bool) -> Bool Never! {
+priv kept_record: fn(fields: [String], record: Int, header: Bool, skip_blank: Bool) -> Bool {
     if header && record == 0 { return false }
     if !skip_blank { return true }
     loop field in fields {
@@ -856,7 +856,7 @@ dict_rows: fn(text: String) -> [DictRow] EncodingError! {
     Ok(out)
 }
 
-dict_get: fn(row: DictRow, key: String) -> String? Never! {
+dict_get: fn(row: DictRow, key: String) -> String? {
     ^i: 0
     loop i < row.fields.len() {
         if row.fields[i] == key { return Val(row.values[i]) }
@@ -865,18 +865,18 @@ dict_get: fn(row: DictRow, key: String) -> String? Never! {
     None
 }
 
-dict_get_or: fn(row: DictRow, key: String, fallback: String) -> String Never! {
+dict_get_or: fn(row: DictRow, key: String, fallback: String) -> String {
     dict_get(row, key) ?? fallback
 }
 
-write_dict: fn(rows: [DictRow], formulas: CSVFormulas{CSVFormulas.Escape}) -> String Never! {
+write_dict: fn(rows: [DictRow], formulas: CSVFormulas{CSVFormulas.Escape}) -> String {
     if rows.len() == 0 { return "" }
     ^out: "{encode_row(rows[0].fields, formulas)}\n"
     loop row in rows { out = "{out}{encode_row(row.values, formulas)}\n" }
     out
 }
 
-fieldnames: fn(rows: [DictRow]) -> [String] Never! {
+fieldnames: fn(rows: [DictRow]) -> [String] {
     if rows.len() == 0 { return [String]{} }
     rows[0].fields
 }
@@ -886,7 +886,7 @@ fieldnames: fn(rows: [DictRow]) -> [String] Never! {
     assert(to_string([[String]{}]) == "")
 }
 
-priv codec_error: fn(kind: EncodingErrorKind, offset: Int, line: Int, column: Int, path: String, reason: String) -> EncodingError Never! {
+priv codec_error: fn(kind: EncodingErrorKind, offset: Int, line: Int, column: Int, path: String, reason: String) -> EncodingError {
     EncodingError{format: .CSV, kind: kind, byte_offset: offset, line: Val(line), column: Val(column), path: path, reason: reason, cause: None}
 }
 
@@ -913,11 +913,11 @@ CSVWriter: struct<W: Writer> {
     // What a text cell that opens a formula is written as.
     formulas: CSVFormulas,
 
-    error: fn(self, kind: EncodingErrorKind, field: Int, reason: String) -> EncodingError Never! {
+    error: fn(self, kind: EncodingErrorKind, field: Int, reason: String) -> EncodingError {
         codec_error(kind, self.total, self.record_index + 1, 1, "$[{self.record_index}][{field}]", reason)
     }
 
-    io_error: fn(self, cause: EncodingCause) -> EncodingError Never! {
+    io_error: fn(self, cause: EncodingCause) -> EncodingError {
         ^error: self.error(.IO, 0, "file IO failed")
         error.cause = Val(cause)
         error
@@ -1043,7 +1043,7 @@ writer: fn<W: Writer>(target: ^^W, limits: EncodingLimits{EncodingLimits.safe()}
 }
 
 // A record that takes its fields, not a copy of them.
-priv csv_row: fn(line: Int, fields: ^^[String]) -> CSVRow Never! {
+priv csv_row: fn(line: Int, fields: ^^[String]) -> CSVRow {
     CSVRow{line: line, fields: fields.move()}
 }
 
@@ -1096,14 +1096,14 @@ CSVReader: struct<R: Reader> {
     priv plain_end: Int,
     priv plain_checked: Bool,
 
-    path: fn(self) -> String Never! { "$[{self.record - 1}][{self.fields.len()}]" }
+    path: fn(self) -> String { "$[{self.record - 1}][{self.fields.len()}]" }
 
-    parser_error: fn(self, kind: EncodingErrorKind, line: Int, column: Int, reason: String) -> EncodingError Never! {
+    parser_error: fn(self, kind: EncodingErrorKind, line: Int, column: Int, reason: String) -> EncodingError {
         offset: if self.offset > 0 { self.offset - 1 } else { 0 }
         codec_error(kind, offset, line, column, self.path(), reason)
     }
 
-    capacity_error: fn(self) -> EncodingError Never! {
+    capacity_error: fn(self) -> EncodingError {
         codec_error(.Limit, self.offset, self.parser_line, self.parser_column, self.path(), "CSV record heap exceeded the bounded codec heap ceiling")
     }
 
@@ -1143,7 +1143,7 @@ CSVReader: struct<R: Reader> {
         Ok(Val(byte))
     }
 
-    utf8_error: fn(self, offset: Int) -> EncodingError Never! {
+    utf8_error: fn(self, offset: Int) -> EncodingError {
         codec_error(.Syntax, offset, self.line, self.column, self.path(), "CSV input is not valid UTF-8")
     }
 
@@ -1184,7 +1184,7 @@ CSVReader: struct<R: Reader> {
         Ok(Val(value))
     }
 
-    character_byte: fn(self, index: Int) -> U8 Never! {
+    character_byte: fn(self, index: Int) -> U8 {
         if index == 0 { self.char0 } else if index == 1 { self.char1 } else if index == 2 { self.char2 } else { self.char3 }
     }
 
@@ -1581,7 +1581,7 @@ CSVReader: struct<R: Reader> {
     }
 }
 
-priv csv_plain_fields: fn(buffer: [U8], chunk: String, pos: ^Int, delim: U8, width: Int) -> [String] Never! {
+priv csv_plain_fields: fn(buffer: [U8], chunk: String, pos: ^Int, delim: U8, width: Int) -> [String] {
     ^parts: [String]{}
     if width > 0 { _: mem.__list_reserve_exact<String>(^parts, width) }
     ^start: pos
@@ -1668,7 +1668,7 @@ reader: fn<R: Reader>(source: ^^R, limits: EncodingLimits{EncodingLimits.safe()}
 
 // The eager rows engine keeps the streaming reader's (and typed decode's)
 // record and error contract.
-priv rows_error: fn(text: String) -> EncodingError Never! {
+priv rows_error: fn(text: String) -> EncodingError {
     if rows(text) == {
         .Err(error) -> error
         .Ok(_) -> panic("malformed CSV was accepted: {text}")

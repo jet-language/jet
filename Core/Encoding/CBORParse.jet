@@ -13,12 +13,12 @@ use {
 
 // Whether CBOR major type 0 or 1 holds `n`: their argument is at most
 // 2^64-1, so they reach 2^64-1 and -2^64. A wider Int is a bignum.
-integer_fits: fn(n: Int) -> Bool Never! { n >= -18446744073709551616 && n <= 18446744073709551615 }
+integer_fits: fn(n: Int) -> Bool { n >= -18446744073709551616 && n <= 18446744073709551615 }
 
 // The bignum payload of `magnitude` (> 0): its big-endian bytes with no
 // leading zero (RFC 8949 §3.4.3). Tag 2 carries a wide n >= 0 as n, tag 3 a
 // wide n < 0 as -1 - n.
-bignum_bytes: fn(magnitude: Int) -> [U8] Never! {
+bignum_bytes: fn(magnitude: Int) -> [U8] {
     ^reversed: [U8]{}
     ^rest: magnitude
     loop rest > 0 {
@@ -32,21 +32,21 @@ bignum_bytes: fn(magnitude: Int) -> [U8] Never! {
 
 // The exact Int a CBOR bignum's big-endian `bytes` hold: tag 2 the unsigned
 // value, tag 3 (`negative`) minus one minus it.
-bignum_value: fn(bytes: [U8], negative: Bool) -> Int Never! {
+bignum_value: fn(bytes: [U8], negative: Bool) -> Int {
     ^magnitude: 0
     loop byte in bytes { magnitude = magnitude * 256 + (Int{byte}) }
     if negative { -magnitude - 1 } else { magnitude }
 }
 
 // The CBOR head byte of a bignum: tag 2 for a wide n >= 0, tag 3 below.
-bignum_head: fn(n: Int) -> U8 Never! { if n >= 0 { U8{194} } else { U8{195} } }
+bignum_head: fn(n: Int) -> U8 { if n >= 0 { U8{194} } else { U8{195} } }
 
 // The bignum magnitude of a wide `n`: n itself, or -1 - n below zero.
-bignum_magnitude: fn(n: Int) -> Int Never! { if n >= 0 { n } else { -(n + 1) } }
+bignum_magnitude: fn(n: Int) -> Int { if n >= 0 { n } else { -(n + 1) } }
 
 // Exact representability, rather than a rounded conversion, selects the RFC
 // preferred float width. Inexact values retain all their original f64 bits.
-narrow_bits: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Int? Never! {
+narrow_bits: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Int? {
     negative: bits < 0
     sign: if negative { 1 << (exponent_bits + fraction_bits) } else { 0 }
     exponent: (bits >> 52) & 2047
@@ -77,7 +77,7 @@ narrow_bits: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Int? Never
     Val(sign | (target_exponent << fraction_bits) | mantissa)
 }
 
-failure: fn(kind: CBORErrorKind, offset: Int, path: String, reason: String) -> CBORError Never! {
+failure: fn(kind: CBORErrorKind, offset: Int, path: String, reason: String) -> CBORError {
     CBORError{kind: kind, byte_offset: offset, path: path, reason: reason}
 }
 
@@ -88,7 +88,7 @@ priv INT_INLINE_MAX_U64: U64{4611686018427387903}
 
 priv INT_BOXED_64_BYTES: 60
 
-priv boxed_int_bytes: fn(sig_bytes: Int, top_byte: Int) -> Int Never! {
+priv boxed_int_bytes: fn(sig_bytes: Int, top_byte: Int) -> Int {
     if sig_bytes < 8 { return 0 }
     if sig_bytes == 8 && top_byte < 64 { return 0 }
     ^limbs: (sig_bytes * 240824 + 899999) /% 900000
@@ -96,21 +96,21 @@ priv boxed_int_bytes: fn(sig_bytes: Int, top_byte: Int) -> Int Never! {
     48 + limbs * 4
 }
 
-priv u64_to_int: fn(raw: U64) -> Int Never! {
+priv u64_to_int: fn(raw: U64) -> Int {
     if raw <= INT_INLINE_MAX_U64 { return Int{raw} }
     hi: Int{raw >> 32}
     lo: Int{raw & (U64{4294967295})}
     (hi << 32) | lo
 }
 
-priv bignum_inline: fn(bytes: [U8], lead: Int, negative: Bool) -> Int Never! {
+priv bignum_inline: fn(bytes: [U8], lead: Int, negative: Bool) -> Int {
     ^raw: U64{0}
     loop i in lead..<bytes.len() { raw = (raw << 8) | U64{Int{bytes[i]}} }
     n: Int{raw}
     if negative { -n - 1 } else { n }
 }
 
-priv decimal_len: fn(n: Int) -> Int Never! {
+priv decimal_len: fn(n: Int) -> Int {
     if n < 10 { return 1 }
     ^count: 0
     ^rest: n
@@ -122,7 +122,7 @@ priv decimal_len: fn(n: Int) -> Int Never! {
 }
 
 // Byte count of `"{key:Debug}".replace("'", "\\'")` without allocating.
-priv debug_key_escaped_len: fn(key: String) -> Int Never! {
+priv debug_key_escaped_len: fn(key: String) -> Int {
     ^total: 2
     loop b in key.bytes() {
         n: Int{b}
@@ -135,7 +135,7 @@ priv debug_key_escaped_len: fn(key: String) -> Int Never! {
 
 // Strict UTF-8 validation over `bytes[start ..< start + length]` with zero
 // allocation, matching String.from_bytes and rt.utf8_validate.
-priv utf8_valid_range: fn(bytes: [U8], start: Int, length: Int) -> Bool Never! {
+priv utf8_valid_range: fn(bytes: [U8], start: Int, length: Int) -> Bool {
     end: start + length
     ^i: start
     loop i < end {
@@ -223,7 +223,7 @@ Parser: struct {
         if self.live > self.peak { self.peak = self.live }
     }
 
-    release: fn(^self, size: Int) Never! {
+    release: fn(^self, size: Int) {
         if size <= 0 {
             return
         }
@@ -668,7 +668,7 @@ Parser: struct {
     }
 }
 
-bytewise_before: fn(bytes: [U8], a: Int, a_end: Int, b: Int, b_end: Int) -> Bool Never! {
+bytewise_before: fn(bytes: [U8], a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
     ^width: a_end - a
     if b_end - b < width { width = b_end - b }
     loop i in 0..<width {
@@ -677,7 +677,7 @@ bytewise_before: fn(bytes: [U8], a: Int, a_end: Int, b: Int, b_end: Int) -> Bool
     a_end - a < b_end - b
 }
 
-widen_float: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Float Never! {
+widen_float: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Float {
     sign: if (bits >> (exponent_bits + fraction_bits)) != 0 { (-9223372036854775807 - 1) } else { 0 }
     maximum: (1 << exponent_bits) - 1
     exponent: (bits >> fraction_bits) & maximum

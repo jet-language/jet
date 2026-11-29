@@ -21,7 +21,7 @@ SemanticLockSection: enum {
     Input,
     SourceMap,
 
-    from_header: fn(line: String) -> SemanticLockSection? Never! {
+    from_header: fn(line: String) -> SemanticLockSection? {
         if line == {
             SEMANTIC_LOCK_RECORD_HEADER -> Val(SemanticLockSection.Record)
             SEMANTIC_LOCK_RATIONALE_HEADER -> Val(SemanticLockSection.Rationale)
@@ -33,17 +33,17 @@ SemanticLockSection: enum {
 }
 
 // `key = "value"` with `\` and `"` escaped.
-trust_lock_line: fn(key: String, value: String) -> String Never! {
+trust_lock_line: fn(key: String, value: String) -> String {
     "{key} = \"{trust_lock_escape(value)}\"\n"
 }
 
-trust_lock_escape: fn(value: String) -> String Never! {
+trust_lock_escape: fn(value: String) -> String {
     trust_text_replace_all(trust_text_replace_all(value, "\\", "\\\\"), "\"", "\\\"")
 }
 
 // Source maps in derived order: pattern, then sources. A stable insertion
 // keeps equal entries in their given order.
-trust_lock_sorted_source_maps: fn(maps: [SourceMapEntry]) -> [SourceMapEntry] Never! {
+trust_lock_sorted_source_maps: fn(maps: [SourceMapEntry]) -> [SourceMapEntry] {
     ^sorted: [SourceMapEntry]{}
     loop map in maps {
         ^at: sorted.len()
@@ -53,13 +53,13 @@ trust_lock_sorted_source_maps: fn(maps: [SourceMapEntry]) -> [SourceMapEntry] Ne
     sorted
 }
 
-trust_lock_source_map_before: fn(left: SourceMapEntry, right: SourceMapEntry) -> Bool Never! {
+trust_lock_source_map_before: fn(left: SourceMapEntry, right: SourceMapEntry) -> Bool {
     if left.pattern != right.pattern { return left.pattern < right.pattern }
     trust_text_compare_lists(left.sources, right.sources) < 0
 }
 
 // The items of a `["a", "b"]` value.
-trust_lock_string_list: fn(raw: String) -> [String] Never! {
+trust_lock_string_list: fn(raw: String) -> [String] {
     ^inner: raw.trim()
     loop inner.starts_with("[") { inner = inner.removeprefix("[") }
     loop inner.ends_with("]") { inner = inner.removesuffix("]") }
@@ -73,7 +73,7 @@ trust_lock_string_list: fn(raw: String) -> [String] Never! {
 }
 
 // Strip the semantic sections so the machine lock keeps its own bytes.
-trust_strip_semantic_sections: fn(raw: String) -> String Never! {
+trust_strip_semantic_sections: fn(raw: String) -> String {
     ^out: [String]{}
     ^skipping: false
     loop line in trust_text_lines(raw) {
@@ -99,11 +99,11 @@ PartialSemanticRecord: struct {
     rationales: [LockRationale],
     future_fields: [String:String],
 
-    empty: fn() -> PartialSemanticRecord Never! {
+    empty: fn() -> PartialSemanticRecord {
         PartialSemanticRecord{kind: None, key: None, exact: None, hash: None, platform: None, rationales: [LockRationale]{}, future_fields: [String:String]{}}
     }
 
-    set: fn(^self, key: String, value: String) Never! {
+    set: fn(^self, key: String, value: String) {
         if key == {
             "kind" -> self.kind = Val(LockRecordKind.parse(value))
             "key" -> self.key = Val(value)
@@ -115,7 +115,7 @@ PartialSemanticRecord: struct {
         }
     }
 
-    finish: fn(self) -> SemanticRecord? Never! {
+    finish: fn(self) -> SemanticRecord? {
         kind: self.kind ?? return None
         key: self.key ?? return None
         identity: LockIdentity{kind: kind, key: key, exact: self.exact ?? "", hash: self.hash ?? "", platform: self.platform ?? ""}
@@ -128,7 +128,7 @@ PartialLockInput: struct {
     url: String?,
     follows: String,
 
-    set: fn(^self, key: String, value: String) Never! {
+    set: fn(^self, key: String, value: String) {
         if key == {
             "name" -> self.name = Val(value)
             "url" -> self.url = Val(value)
@@ -137,7 +137,7 @@ PartialLockInput: struct {
         }
     }
 
-    finish: fn(self) -> LockInput? Never! {
+    finish: fn(self) -> LockInput? {
         name: self.name ?? return None
         Val(LockInput{name: name, url: self.url ?? "", follows: self.follows})
     }
@@ -147,7 +147,7 @@ PartialSourceMap: struct {
     pattern: String?,
     sources: [String],
 
-    set: fn(^self, key: String, value: String) Never! {
+    set: fn(^self, key: String, value: String) {
         if key == {
             "pattern" -> self.pattern = Val(value)
             "sources" -> self.sources = trust_lock_string_list(value)
@@ -156,7 +156,7 @@ PartialSourceMap: struct {
         }
     }
 
-    finish: fn(self) -> SourceMapEntry? Never! {
+    finish: fn(self) -> SourceMapEntry? {
         pattern: self.pattern ?? return None
         Val(SourceMapEntry{pattern: pattern, sources: self.sources})
     }
@@ -174,7 +174,7 @@ SemanticLockReader: struct {
     source_map: PartialSourceMap,
     in_source_map: Bool,
 
-    new: fn() -> SemanticLockReader Never! {
+    new: fn() -> SemanticLockReader {
         SemanticLockReader{
             lock: SemanticLockFile.empty(),
             record: PartialSemanticRecord.empty(),
@@ -189,13 +189,13 @@ SemanticLockReader: struct {
     }
 
     // An open rationale always closes; it attaches only to an open record.
-    flush_rationale: fn(^self) Never! {
+    flush_rationale: fn(^self) {
         if self.in_record && self.in_rationale { self.record.rationales.push(self.rationale) }
         self.in_rationale = false
         self.rationale = LockRationale.empty()
     }
 
-    flush_blocks: fn(^self) Never! {
+    flush_blocks: fn(^self) {
         self.flush_rationale()
         if self.in_record {
             if self.record.finish() == {
@@ -223,7 +223,7 @@ SemanticLockReader: struct {
         }
     }
 
-    open: fn(^self, section: SemanticLockSection) Never! {
+    open: fn(^self, section: SemanticLockSection) {
         if section == {
             .Rationale -> {
                 self.flush_rationale()
@@ -246,7 +246,7 @@ SemanticLockReader: struct {
 
     // A field goes to the innermost open block: rationale, input, source
     // map, then record.
-    field: fn(^self, key: String, value: String) Never! {
+    field: fn(^self, key: String, value: String) {
         if {
             self.in_rationale -> self.rationale.set_field(key, value)
             self.in_input -> self.input.set(key, value)
@@ -259,7 +259,7 @@ SemanticLockReader: struct {
 
 // Blank and `#` lines are skipped, unknown lines ignored, and incomplete blocks
 // dropped.
-trust_parse_semantic_lock: fn(raw: String) -> SemanticLockFile Never! {
+trust_parse_semantic_lock: fn(raw: String) -> SemanticLockFile {
     ^reader: SemanticLockReader.new()
     loop raw_line in trust_text_lines(raw) {
         line: raw_line.trim()
@@ -281,7 +281,7 @@ trust_parse_semantic_lock: fn(raw: String) -> SemanticLockFile Never! {
     reader.lock
 }
 
-trust_write_semantic_lock: fn(lock: SemanticLockFile) -> String Never! {
+trust_write_semantic_lock: fn(lock: SemanticLockFile) -> String {
     ^records: lock.records
     records.sort_by(fn(record) { record.identity.semantic_key() })
     ^inputs: lock.inputs

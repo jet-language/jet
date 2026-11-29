@@ -38,7 +38,7 @@ ClientConfig: struct {
     max_version: TLSVersion{TLSVersion.TLS13},
 
     // System roots, no client certificate, TLS 1.2 through 1.3, no ALPN.
-    default: fn() -> ClientConfig Never! { ClientConfig{} }
+    default: fn() -> ClientConfig { ClientConfig{} }
 
     with_alpn: fn(self, protocols: [String]) -> ClientConfig IOError! {
         message: alpn_problem(protocols)
@@ -202,7 +202,7 @@ TLSStream: struct {
 
     // The verified server identity. Server-side and closed streams have none
     // and report an empty identity.
-    peer_identity: fn(self) -> TLSPeerIdentity Never! {
+    peer_identity: fn(self) -> TLSPeerIdentity {
         state: __state(self) ?? return empty_identity()
         guard: state.guard_edit()
         if guard.value.peer == .Val(peer) { return peer.copy() }
@@ -213,7 +213,7 @@ TLSStream: struct {
     // underlying socket without failing. Call `finish()` first to send
     // `close_notify` and observe I/O errors.
     impl Close {
-        close: fn(^^self) Never! {
+        close: fn(^^self) {
             state: __state(self) ?? return
             ^guard: state.guard_edit()
             if guard.value.closed {
@@ -262,7 +262,7 @@ priv TLSState: struct {
 }
 
 // Free the engine and wipe the buffers of a stream that is done.
-priv release: fn(tls: ^TLSState) Never! {
+priv release: fn(tls: ^TLSState) {
     ssltls.ssl_free(^tls.ssl)
     ssldefs.ssl_wipe(^tls.buffer)
     ssldefs.ssl_wipe(^tls.pending)
@@ -288,13 +288,13 @@ priv TLSFailure: struct {
     }
 
     impl Describe {
-        public: fn(self) -> String Never! { "Secure connection failed." }
+        public: fn(self) -> String { "Secure connection failed." }
 
-        detail: fn(self) -> String Never! { "tls error: {self.message}" }
+        detail: fn(self) -> String { "tls error: {self.message}" }
     }
 }
 
-priv fail: fn(message: String) -> TLSFailure Never! { TLSFailure{message: message} }
+priv fail: fn(message: String) -> TLSFailure { TLSFailure{message: message} }
 
 // Mbed TLS 3.6 status codes this policy acts on; the engine's errors map to
 // them through ssldefs.ssl_error_code.
@@ -437,7 +437,7 @@ write: fn(stream: TLSStream, text: String) -[Net, Time.Wait]> IOError! {
 
 close: fn(stream: TLSStream) -[Net, Time.Wait]> IOError! { stream.finish()! }
 
-sni: fn(stream: TLSStream) -[Net]> String Never! {
+sni: fn(stream: TLSStream) -[Net]> String {
     peer: stream.peer_identity()
     peer.verified_server_name
 }
@@ -455,12 +455,12 @@ unwrap: fn(stream: TLSStream) -[Net]> TCPStream IOError! {
     Err(tls_error("unwrap", "", "TLS stream cannot be downgraded"))
 }
 
-version_name: fn(v: TLSVersion) -> String Never! {
+version_name: fn(v: TLSVersion) -> String {
     if v == TLSVersion.TLS12 { return "TLSv1.2" }
     return "TLSv1.3"
 }
 
-parse_version: fn(name: String) -> TLSVersion? Never! {
+parse_version: fn(name: String) -> TLSVersion? {
     n: ascii_lower(trim_ascii(name))
     if n == {
         "tlsv1.2" | "tls1.2" | "1.2" | "tls12" -> Val(TLSVersion.TLS12)
@@ -469,26 +469,26 @@ parse_version: fn(name: String) -> TLSVersion? Never! {
     }
 }
 
-is_tls13: fn(v: TLSVersion) -> Bool Never! { v == TLSVersion.TLS13 }
+is_tls13: fn(v: TLSVersion) -> Bool { v == TLSVersion.TLS13 }
 
-is_tls12: fn(v: TLSVersion) -> Bool Never! { v == TLSVersion.TLS12 }
+is_tls12: fn(v: TLSVersion) -> Bool { v == TLSVersion.TLS12 }
 
 // ---- client configuration ---------------------------------------------------
 
-priv config_with: fn(config: ClientConfig, alpn: [String], trust: TLSClientTrust, identity: ClientIdentity?, min: TLSVersion, max: TLSVersion) -> ClientConfig Never! {
+priv config_with: fn(config: ClientConfig, alpn: [String], trust: TLSClientTrust, identity: ClientIdentity?, min: TLSVersion, max: TLSVersion) -> ClientConfig {
     ClientConfig{host: config.host.copy(), alpn: alpn, trust: trust, identity: identity, min_version: min, max_version: max}
 }
 
-priv config_error: fn(operation: String, message: String) -> IOError Never! {
+priv config_error: fn(operation: String, message: String) -> IOError {
     IOError.InvalidInput(IOContext{operation: .Connect, resource: Val("tls client configuration"), os_code: None, cause: Val("{operation} failed: {message}")})
 }
 
-priv version_rank: fn(version: TLSVersion) -> Int Never! {
+priv version_rank: fn(version: TLSVersion) -> Int {
     if version == TLSVersion.TLS12 { 12 } else { 13 }
 }
 
 // A connection offers at most 16 protocols.
-priv alpn_problem: fn(protocols: [String]) -> String Never! {
+priv alpn_problem: fn(protocols: [String]) -> String {
     if protocols.len() > 16 { return "TLS ALPN offers at most 16 protocols" }
     loop protocol in protocols {
         length: protocol.bytes().len()
@@ -501,9 +501,9 @@ priv alpn_problem: fn(protocols: [String]) -> String Never! {
 
 // Constructors are pure carriers. Endpoint, ALPN, identity, and root policy
 // is checked at the operation boundary instead of being silently dropped.
-config: fn(host: String) -> ClientConfig Never! { ClientConfig{host: host} }
+config: fn(host: String) -> ClientConfig { ClientConfig{host: host} }
 
-with_alpn: fn(cfg: ClientConfig, proto: String) -> ClientConfig Never! {
+with_alpn: fn(cfg: ClientConfig, proto: String) -> ClientConfig {
     ^alpn: [String]{}
     loop p in cfg.alpn { alpn.push(p.copy()) }
     // Keep the requested value visible. connect_host validates the complete
@@ -513,15 +513,15 @@ with_alpn: fn(cfg: ClientConfig, proto: String) -> ClientConfig Never! {
     config_with(cfg, alpn, cfg.trust.copy(), cfg.identity.copy(), cfg.min_version, cfg.max_version)
 }
 
-alpn_h2: fn(cfg: ClientConfig) -> ClientConfig Never! {
+alpn_h2: fn(cfg: ClientConfig) -> ClientConfig {
     with_alpn(with_alpn(cfg, "h2"), "http/1.1")
 }
 
-identity: fn(cert: String, key: String) -> ClientIdentity Never! {
+identity: fn(cert: String, key: String) -> ClientIdentity {
     ClientIdentity{cert: cert, key: key}
 }
 
-roots: fn(path: String) -> RootCertificates Never! { RootCertificates{path: path} }
+roots: fn(path: String) -> RootCertificates { RootCertificates{path: path} }
 
 // The legacy host carrier connects with its ALPN list and default trust.
 connect_host: fn(cfg: ClientConfig, port: Int) -[Net, Time.Wait]> TLSStream IOError! {
@@ -544,16 +544,16 @@ connect_host: fn(cfg: ClientConfig, port: Int) -[Net, Time.Wait]> TLSStream IOEr
     Ok(tls)
 }
 
-flags: fn(cfg: ClientConfig) -> [String] Never! { cfg.alpn }
+flags: fn(cfg: ClientConfig) -> [String] { cfg.alpn }
 
-has_alpn: fn(cfg: ClientConfig, proto: String) -> Bool Never! {
+has_alpn: fn(cfg: ClientConfig, proto: String) -> Bool {
     loop p in cfg.alpn {
         if p == proto { return true }
     }
     false
 }
 
-priv tls_error: fn(operation: String, address: String, message: String) -> IOError Never! {
+priv tls_error: fn(operation: String, address: String, message: String) -> IOError {
     is_unsupported: operation == "peer_port" || operation == "unwrap"
     if operation == "read" || operation == "read_text" {
         context: IOContext{operation: .Read, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())}
@@ -580,7 +580,7 @@ priv tls_error: fn(operation: String, address: String, message: String) -> IOErr
     IOError.InvalidInput(context)
 }
 
-priv valid_host: fn(host: String) -> Bool Never! {
+priv valid_host: fn(host: String) -> Bool {
     raw: host.bytes()
     if raw.len() == 0 || raw.len() > 253 { return false }
     if raw[0] == (U8{91}) && (raw.len() < 3 || raw[raw.len() - 1] != (U8{93})) { return false }
@@ -599,7 +599,7 @@ priv valid_host: fn(host: String) -> Bool Never! {
     true
 }
 
-valid_dns_name: fn(raw: [U8]) -> Bool Never! {
+valid_dns_name: fn(raw: [U8]) -> Bool {
     ^label_start: 0
     loop i in 0..<raw.len() {
         n: Int{raw[i]}
@@ -627,21 +627,21 @@ valid_dns_name: fn(raw: [U8]) -> Bool Never! {
     true
 }
 
-priv format_host_port: fn(host: String, port: Int) -> String Never! {
+priv format_host_port: fn(host: String, port: Int) -> String {
     raw: host.bytes()
     if raw.len() > 0 && raw[0] == (U8{91}) { return "{host}:{port}" }
     if contains_byte(host, 58) { return "[{host}]:{port}" }
     "{host}:{port}"
 }
 
-priv contains_byte: fn(text: String, needle: Int) -> Bool Never! {
+priv contains_byte: fn(text: String, needle: Int) -> Bool {
     loop b in text.bytes() {
         if (Int{b}) == needle { return true }
     }
     false
 }
 
-priv valid_alpn_list: fn(protocols: [String]) -> Bool Never! {
+priv valid_alpn_list: fn(protocols: [String]) -> Bool {
     loop protocol in protocols {
         raw: protocol.bytes()
         if raw.len() == 0 || raw.len() > 255 { return false }
@@ -653,7 +653,7 @@ priv valid_alpn_list: fn(protocols: [String]) -> Bool Never! {
     true
 }
 
-priv trim_ascii: fn(text: String) -> String Never! {
+priv trim_ascii: fn(text: String) -> String {
     raw: text.bytes()
     ^start: 0
     ^end: raw.len()
@@ -670,7 +670,7 @@ priv trim_ascii: fn(text: String) -> String Never! {
     return result
 }
 
-ascii_lower: fn(text: String) -> String Never! {
+ascii_lower: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
         n: Int{b}
@@ -725,7 +725,7 @@ priv context_seeded: fn(endpoint: Int, seed: ^[U8]) -> TLSContext TLSFailure! {
 // The suites, in the engine's preference order: TLS 1.3 with ChaCha20-Poly1305
 // or AES-GCM, and TLS 1.2 ECDHE with an ECDSA or RSA certificate and the
 // same AEADs.
-priv policy_suites: fn() -> [Int] Never! {
+priv policy_suites: fn() -> [Int] {
     [Int]{
         suites.TLS1_3_CHACHA20_POLY1305_SHA256,
         suites.TLS1_3_AES_256_GCM_SHA384,
@@ -740,7 +740,7 @@ priv policy_suites: fn() -> [Int] Never! {
 }
 
 // The key exchange groups, cheapest first: x25519, P-256 and P-384.
-priv policy_groups: fn() -> [Int] Never! {
+priv policy_groups: fn() -> [Int] {
     [Int]{ssldefs.SSL_IANA_TLS_GROUP_X25519, ssldefs.SSL_IANA_TLS_GROUP_SECP256R1, ssldefs.SSL_IANA_TLS_GROUP_SECP384R1}
 }
 
@@ -748,7 +748,7 @@ priv policy_groups: fn() -> [Int] Never! {
 // and SHA-384, then RSA-PSS and RSA PKCS#1 v1.5 with SHA-512, SHA-384 and
 // SHA-256. Each code point means the same in TLS 1.2 (hash, signature)
 // and TLS 1.3.
-priv policy_sig_algs: fn() -> [Int] Never! {
+priv policy_sig_algs: fn() -> [Int] {
     [Int]{
         ssldefs.TLS1_3_SIG_ECDSA_SECP256R1_SHA256,
         ssldefs.TLS1_3_SIG_ECDSA_SECP384R1_SHA384,
@@ -801,7 +801,7 @@ priv client_tls_context: fn(server_name: String, config: ClientConfig) -> TLSCon
 // client certificate): 0, or the status of the step that failed, as
 // mbedtls_x509_crt_parse, mbedtls_pk_parse_key and mbedtls_pk_check_pair
 // return it. The key must be the leaf certificate's key.
-priv own_identity: fn(context: ^TLSContext, cert: String, key: String) -> Int Never! {
+priv own_identity: fn(context: ^TLSContext, cert: String, key: String) -> Int {
     ^chain: [x509crt.X509Crt]{}
     if x509crt.x509_crt_parse(^chain, cert.bytes()) == {
         .Ok(skipped) -> {
@@ -873,14 +873,14 @@ priv load_custom_roots: fn(context: ^TLSContext, roots: RootCertificates) TLSFai
     Ok()
 }
 
-priv ca_status_text: fn(status: Int) -> String Never! {
+priv ca_status_text: fn(status: Int) -> String {
     if status > 0 { return "{status} certificate(s) could not be parsed" }
     mbedtls_text(status)
 }
 
 // Appends the roots of one PEM or DER buffer to `ca` (mbedtls_x509_crt_parse):
 // the number of PEM certificates skipped, or the status of the failure.
-priv ca_parse: fn(ca: ^[x509crt.X509Crt], bytes: [U8]) -> Int Never! {
+priv ca_parse: fn(ca: ^[x509crt.X509Crt], bytes: [U8]) -> Int {
     if x509crt.x509_crt_parse(^ca, bytes) == {
         .Ok(skipped) -> skipped
         .Err(e) -> ssldefs.x509_code(e)
@@ -888,7 +888,7 @@ priv ca_parse: fn(ca: ^[x509crt.X509Crt], bytes: [U8]) -> Int Never! {
 }
 
 // Appends the roots of one bundle file (mbedtls_x509_crt_parse_file).
-priv ca_file: fn(ca: ^[x509crt.X509Crt], path: String) -> Int Never! {
+priv ca_file: fn(ca: ^[x509crt.X509Crt], path: String) -> Int {
     bytes: net_rt.tls_read_bytes(path) !! return C_PK_FILE_IO_ERROR
     ca_parse(^ca, bytes)
 }
@@ -896,7 +896,7 @@ priv ca_file: fn(ca: ^[x509crt.X509Crt], path: String) -> Int Never! {
 // Appends the roots of every file in one directory
 // (mbedtls_x509_crt_parse_path): each file that fails counts one, and each
 // other file adds its skipped certificates.
-priv ca_dir: fn(ca: ^[x509crt.X509Crt], path: String) -> Int Never! {
+priv ca_dir: fn(ca: ^[x509crt.X509Crt], path: String) -> Int {
     handle: net_rt.tls_open_directory(-1, path) !! return C_X509_FILE_IO_ERROR
     rows: net_rt.tls_list_directory(handle) !! {
         net_rt.tls_close_directory(handle)
@@ -947,12 +947,12 @@ priv load_system_roots: fn(context: ^TLSContext, required: Bool) TLSFailure! {
 }
 
 // The environment variable's value, "" when it is unset or not UTF-8.
-priv env_text: fn(name: String) -> String Never! {
+priv env_text: fn(name: String) -> String {
     bytes: net_rt.tls_env_value(name) ?? return ""
     String.from_bytes(bytes) !! ""
 }
 
-priv system_root_files: fn() -> [String] Never! {
+priv system_root_files: fn() -> [String] {
     [String]{
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/tls/certs/ca-bundle.crt",
@@ -963,7 +963,7 @@ priv system_root_files: fn() -> [String] Never! {
     }
 }
 
-priv split_colon: fn(text: String) -> [String] Never! {
+priv split_colon: fn(text: String) -> [String] {
     ^parts: [String]{}
     raw: text.bytes()
     ^start: 0
@@ -1013,7 +1013,7 @@ priv identity_validate: fn(cert_chain: [U8], private_key: [U8]) -> ClientIdentit
 
 // mbedtls_pk_check_pair reports a mismatched key through the PK, RSA or ECP
 // layer depending on the key type.
-priv identity_message: fn(status: Int) -> String Never! {
+priv identity_message: fn(status: Int) -> String {
     high: mbedtls_high(status)
     if high == 16128 || high == 16000 || high == 16896 || high == 20352 || status == -16128 || status == -16000 {
         return "TLS client certificate does not match the private key"
@@ -1100,18 +1100,18 @@ priv pem_base64: fn(raw: [U8], start: Int, end: Int) -> Int TLSFailure! {
 }
 
 // ASCII whitespace; `trim` adds the vertical tab str::trim also strips.
-priv pem_space: fn(byte: Int, trim: Bool) -> Bool Never! {
+priv pem_space: fn(byte: Int, trim: Bool) -> Bool {
     byte == 32 || byte == 9 || byte == 10 || byte == 12 || byte == 13 || (trim && byte == 11)
 }
 
-priv blank: fn(raw: [U8], start: Int, end: Int) -> Bool Never! {
+priv blank: fn(raw: [U8], start: Int, end: Int) -> Bool {
     loop at in start..<end {
         if !pem_space(Int{raw[at]}, true) { return false }
     }
     true
 }
 
-priv find: fn(raw: [U8], needle: [U8], from: Int) -> Int Never! {
+priv find: fn(raw: [U8], needle: [U8], from: Int) -> Int {
     ^at: from
     loop at + needle.len() <= raw.len() {
         ^matched: true
@@ -1127,20 +1127,20 @@ priv find: fn(raw: [U8], needle: [U8], from: Int) -> Int Never! {
     -1
 }
 
-priv byte_range: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
+priv byte_range: fn(raw: [U8], start: Int, end: Int) -> [U8] {
     ^out: [U8]{}
     loop at in start..<end { out.push(raw[at]) }
     out
 }
 
-priv __has_nul: fn(text: String) -> Bool Never! {
+priv __has_nul: fn(text: String) -> Bool {
     loop byte in text.bytes() {
         if byte == (U8{0}) { return true }
     }
     false
 }
 
-priv valid_server_name: fn(name: String) -> Bool Never! {
+priv valid_server_name: fn(name: String) -> Bool {
     raw: name.bytes()
     if raw.len() == 0 || raw.len() > 253 { return false }
     ^colons: 0
@@ -1162,13 +1162,13 @@ priv valid_server_name: fn(name: String) -> Bool Never! {
 // ---- engine and socket --------------------------------------------------------
 
 // The status of an engine error as mbedtls returns it.
-priv engine_status: fn(e: ssldefs.SSLError) -> Int Never! { ssldefs.ssl_error_code(e) }
+priv engine_status: fn(e: ssldefs.SSLError) -> Int { ssldefs.ssl_error_code(e) }
 
-priv ssl_text: fn(e: ssldefs.SSLError) -> String Never! { mbedtls_text(ssldefs.ssl_error_code(e)) }
+priv ssl_text: fn(e: ssldefs.SSLError) -> String { mbedtls_text(ssldefs.ssl_error_code(e)) }
 
 // An engine status after the records it queued were sent: a socket failure
 // replaces a status that would let the caller carry on.
-priv settle: fn(status: Int, sent: Int) -> Int Never! {
+priv settle: fn(status: Int, sent: Int) -> Int {
     if sent != 0 && (status >= 0 || status == C_WANT_READ || status == C_WANT_WRITE) { return sent }
     status
 }
@@ -1212,7 +1212,7 @@ priv send_queued: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net, Time
 
 // Queues what a readable socket holds for the engine: 0, or the socket
 // status that failed the read. An empty read is the end of the stream.
-priv socket_take: fn(tls: ^TLSState, end_ns: Int) -[Net, Time.Wait]> Int Never! {
+priv socket_take: fn(tls: ^TLSState, end_ns: Int) -[Net, Time.Wait]> Int {
     remaining: end_ns - rt.clock_mono_ns()
     if remaining <= 0 { return 0 }
     slice: Duration{ns: if remaining > C_WAIT_SLICE_NS { C_WAIT_SLICE_NS } else { remaining }}
@@ -1228,7 +1228,7 @@ priv socket_take: fn(tls: ^TLSState, end_ns: Int) -[Net, Time.Wait]> Int Never! 
     }
 }
 
-priv socket_status: fn(err: NetError, fallback: Int) -> Int Never! {
+priv socket_status: fn(err: NetError, fallback: Int) -> Int {
     if err == {
         .ConnectionReset(_) -> C_NET_CONN_RESET
         .Closed(_) -> C_NET_CONN_RESET
@@ -1293,7 +1293,7 @@ priv handshake_steps: fn(tls: ^TLSState, server_name: String, end_ns: Int) -[Net
     }
 }
 
-priv handshake_message: fn(ssl: ssldefs.SSLContext, server_name: String, status: Int) -> String Never! {
+priv handshake_message: fn(ssl: ssldefs.SSLContext, server_name: String, status: Int) -> String {
     prefix: if server_name == "" { "TLS handshake failed" } else { "TLS handshake with `{server_name}` failed" }
     flags: ssltls.ssl_get_verify_result(ssl)
     if flags != 0 && flags != 4294967295 {
@@ -1313,7 +1313,7 @@ priv handshake_message: fn(ssl: ssldefs.SSLContext, server_name: String, status:
 
 // MBEDTLS_X509_BADCERT_* flags in the order a path-building verifier reports
 // them, spelled like rustls' CertificateError.
-priv verify_reason: fn(flags: Int) -> String Never! {
+priv verify_reason: fn(flags: Int) -> String {
     if flags & 8 != 0 { return "UnknownIssuer" }
     if flags & 1 != 0 { return "Expired" }
     if flags & 512 != 0 { return "NotValidYet" }
@@ -1322,19 +1322,19 @@ priv verify_reason: fn(flags: Int) -> String Never! {
     "Other"
 }
 
-priv status_interest: fn(status: Int) -> NetReadyInterest Never! {
+priv status_interest: fn(status: Int) -> NetReadyInterest {
     if status == C_WANT_WRITE { return NetReadyInterest.Write }
     NetReadyInterest.Read
 }
 
-priv wants_write_only: fn(interest: NetReadyInterest) -> Bool Never! {
+priv wants_write_only: fn(interest: NetReadyInterest) -> Bool {
     if interest == {
         .Write -> true
         .Read | .ReadWrite -> false
     }
 }
 
-priv wants_write: fn(interest: NetReadyInterest) -> Bool Never! {
+priv wants_write: fn(interest: NetReadyInterest) -> Bool {
     if interest == {
         .Read -> false
         .Write | .ReadWrite -> true
@@ -1501,7 +1501,7 @@ priv await_each: fn(tls: ^TLSState, status: Int, wait: Duration) -[Net]> Int Net
     }
 }
 
-priv stopped: fn(err: NetError) -> Bool Never! {
+priv stopped: fn(err: NetError) -> Bool {
     if err == {
         .Canceled(_) -> true
         .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Timeout(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> false
@@ -1537,7 +1537,7 @@ priv read_text_locked: fn(tls: ^TLSState, max_bytes: Int, end_ns: Int) -[Net, Ti
     }
 }
 
-priv unread: fn(tls: ^TLSState, bytes: [U8]) Never! {
+priv unread: fn(tls: ^TLSState, bytes: [U8]) {
     if bytes.len() == 0 {
         return
     }
@@ -1547,7 +1547,7 @@ priv unread: fn(tls: ^TLSState, bytes: [U8]) Never! {
 }
 
 // The length of the longest prefix of `bytes` that is UTF-8.
-priv utf8_valid: fn(bytes: [U8]) -> Int Never! {
+priv utf8_valid: fn(bytes: [U8]) -> Int {
     ^at: 0
     loop at < bytes.len() {
         width: utf8_width(bytes, at)
@@ -1559,11 +1559,11 @@ priv utf8_valid: fn(bytes: [U8]) -> Int Never! {
 
 // Whether `bytes` are the start of one UTF-8 character that more bytes may
 // complete.
-priv utf8_cut: fn(bytes: [U8]) -> Bool Never! { bytes.len() > 0 && utf8_width(bytes, 0) == -1 }
+priv utf8_cut: fn(bytes: [U8]) -> Bool { bytes.len() > 0 && utf8_width(bytes, 0) == -1 }
 
 // The width of the UTF-8 character at `at`: 0 when the bytes there are not
 // UTF-8, -1 when they are the start of a character the bytes end inside.
-priv utf8_width: fn(bytes: [U8], at: Int) -> Int Never! {
+priv utf8_width: fn(bytes: [U8], at: Int) -> Int {
     lead: Int{bytes[at]}
     if lead < 128 { return 1 }
     ^width: 0
@@ -1619,13 +1619,13 @@ priv utf8_width: fn(bytes: [U8], at: Int) -> Int Never! {
 
 // Moves what one engine queued for the network to the other's input, so a
 // test runs both ends of a handshake in memory.
-priv test_pump: fn(from: ^TLSState, to: ^TLSState) Never! {
+priv test_pump: fn(from: ^TLSState, to: ^TLSState) {
     to.ssl.bio.rx.extend(from.ssl.bio.tx)
     from.ssl.bio.tx.clear()
 }
 
 // One engine handshake call: 0 when it is over, else the status it stopped at.
-priv test_step: fn(tls: ^TLSState) -> Int Never! {
+priv test_step: fn(tls: ^TLSState) -> Int {
     if tls.ssl.state == ssldefs.SSL_HANDSHAKE_OVER { return 0 }
     if ssltls.ssl_handshake(^tls.ssl, ^tls.rng) == .Err(e) { return engine_status(e) }
     0
@@ -1633,7 +1633,7 @@ priv test_step: fn(tls: ^TLSState) -> Int Never! {
 
 // Whether a finished handshake kept none of what it needed only to finish:
 // the key shares, the secrets, the transcript and the handshake transform.
-priv test_handshake_freed: fn(ssl: ^ssldefs.SSLContext) -> Bool Never! {
+priv test_handshake_freed: fn(ssl: ^ssldefs.SSLContext) -> Bool {
     share: if ssl.handshake.ecdh_ctx.in_place() == {
         .Val(_) -> true
         None -> false
@@ -1646,7 +1646,7 @@ priv test_handshake_freed: fn(ssl: ^ssldefs.SSLContext) -> Bool Never! {
     ssl.handshake.randbytes.len() == 0 && ssl.handshake.premaster.len() == 0 && ssl.handshake.finished_digest.len() == 0 && ssl.handshake.tls13_app_secret.len() == 0 && ssl.handshake.client_handshake_traffic_secret.len() == 0 && ssl.handshake.server_handshake_traffic_secret.len() == 0
 }
 
-priv test_zero: fn(bytes: [U8]) -> Bool Never! {
+priv test_zero: fn(bytes: [U8]) -> Bool {
     loop b in bytes {
         if b != (U8{0}) { return false }
     }
@@ -1654,7 +1654,7 @@ priv test_zero: fn(bytes: [U8]) -> Bool Never! {
 }
 
 // Whether a state's engine was freed and its buffers wiped.
-priv test_released: fn(tls: TLSState) -> Bool Never! {
+priv test_released: fn(tls: TLSState) -> Bool {
     !tls.ssl.has_conf && tls.ssl.tpool.len() == 0 && tls.ssl.spool.len() == 0 && tls.ssl.in_buf.len() == 0 && tls.pending.len() == 0 && test_zero(tls.buffer)
 }
 
@@ -1832,7 +1832,7 @@ priv send_close_notify: fn(tls: ^TLSState, end_ns: Int, operation: String) -[Net
     Ok()
 }
 
-priv not_connected: fn(err: NetError) -> Bool Never! {
+priv not_connected: fn(err: NetError) -> Bool {
     if err == {
         .NotConnected(_) -> true
         .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .Closed(_) | .Timeout(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> false
@@ -1862,14 +1862,14 @@ priv ready_wait: fn(tcp: TCPStream, interest: NetReadyInterest, end_ns: Int, ope
     }
 }
 
-priv timed_out: fn(err: NetError) -> Bool Never! {
+priv timed_out: fn(err: NetError) -> Bool {
     if err == {
         .Timeout(_) -> true
         .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> false
     }
 }
 
-priv forever: fn() -> Duration Never! { Duration{ns: C_NO_DEADLINE} }
+priv forever: fn() -> Duration { Duration{ns: C_NO_DEADLINE} }
 
 priv deadline_end: fn(deadline: Duration, operation: String) -> Int NetError! {
     if deadline.ns < 0 {
@@ -1880,22 +1880,22 @@ priv deadline_end: fn(deadline: Duration, operation: String) -> Int NetError! {
     Ok(now + deadline.ns)
 }
 
-priv __state: fn(stream: TLSStream) -> Shared<TLSState>? Never! {
+priv __state: fn(stream: TLSStream) -> Shared<TLSState>? {
     if stream.state == .Val(state) { return Val(state.copy()) }
     None
 }
 
 // ---- errors -------------------------------------------------------------------
 
-priv tls_error_detail: fn(operation: String, message: String) -> NetErrorDetail Never! {
+priv tls_error_detail: fn(operation: String, message: String) -> NetErrorDetail {
     NetErrorDetail{operation: operation, address: None, name: None, message: message, os_code: None}
 }
 
-priv deadline_error: fn(operation: String) -> NetError Never! {
+priv deadline_error: fn(operation: String) -> NetError {
     NetError.Timeout(tls_error_detail(operation, "deadline exceeded while waiting in {operation}"))
 }
 
-priv net_error: fn(operation: String, message: String) -> NetError Never! {
+priv net_error: fn(operation: String, message: String) -> NetError {
     if message.starts_with("TLS protocol truncation:") {
         return NetError.Protocol(tls_error_detail(operation, message))
     }
@@ -1906,11 +1906,11 @@ priv net_error: fn(operation: String, message: String) -> NetError Never! {
     NetError.TLS(tls_error_detail(operation, message))
 }
 
-priv io_context: fn(operation: IOOperation, message: String) -> IOContext Never! {
+priv io_context: fn(operation: IOOperation, message: String) -> IOContext {
     IOContext{operation: operation, resource: Val("TLS stream"), os_code: None, cause: Val(message)}
 }
 
-priv io_error: fn(operation: IOOperation, message: String) -> IOError Never! {
+priv io_error: fn(operation: IOOperation, message: String) -> IOError {
     if message.starts_with("TLS protocol truncation:") || message.starts_with("TLS protocol error:") {
         return IOError.Protocol(io_context(operation, message))
     }
@@ -1922,7 +1922,7 @@ priv io_error: fn(operation: IOOperation, message: String) -> IOError Never! {
     IOError.Other(io_context(operation, message))
 }
 
-priv net_io_context: fn(detail: NetErrorDetail) -> IOContext Never! {
+priv net_io_context: fn(detail: NetErrorDetail) -> IOContext {
     operation: if {
         detail.operation.contains("read") -> IOOperation.Read
         detail.operation.contains("write") || detail.operation.contains("send") -> IOOperation.Write
@@ -1936,7 +1936,7 @@ priv net_io_context: fn(detail: NetErrorDetail) -> IOContext Never! {
     IOContext{operation: operation, resource: resource, os_code: detail.os_code, cause: Val(detail.message.copy())}
 }
 
-priv net_to_io: fn(err: NetError) -> IOError Never! {
+priv net_to_io: fn(err: NetError) -> IOError {
     if err == {
         .InvalidInput(detail) -> IOError.InvalidInput(net_io_context(detail))
         .PermissionDenied(detail) -> IOError.PermissionDenied(net_io_context(detail))
@@ -1957,9 +1957,9 @@ priv net_to_io: fn(err: NetError) -> IOError Never! {
 }
 
 // The high-level part of a composite Mbed TLS status (negative), or 0.
-priv mbedtls_high: fn(status: Int) -> Int Never! { 0 - ((0 - status) & 32640) }
+priv mbedtls_high: fn(status: Int) -> Int { 0 - ((0 - status) & 32640) }
 
-priv mbedtls_text: fn(status: Int) -> String Never! {
+priv mbedtls_text: fn(status: Int) -> String {
     positive: 0 - status
     high: positive & 32640
     low: positive & 127
@@ -1968,7 +1968,7 @@ priv mbedtls_text: fn(status: Int) -> String Never! {
     "Mbed TLS error -0x{__hex(positive, 4)}"
 }
 
-priv mbedtls_known: fn(code: Int) -> String Never! {
+priv mbedtls_known: fn(code: Int) -> String {
     if code == {
         0x7780 -> "received a fatal alert from the peer"
         0x7A00 -> "the peer certificate could not be processed"
@@ -2002,7 +2002,7 @@ priv mbedtls_known: fn(code: Int) -> String Never! {
     }
 }
 
-priv __hex: fn(value: Int, width: Int) -> String Never! {
+priv __hex: fn(value: Int, width: Int) -> String {
     ^digits: [U8]{}
     ^rest: value
     loop rest > 0 || digits.len() < width {
@@ -2021,11 +2021,11 @@ priv __hex: fn(value: Int, width: Int) -> String Never! {
 
 // ---- verified peer identity ---------------------------------------------------
 
-priv empty_certificate: fn() -> TLSCertificate Never! {
+priv empty_certificate: fn() -> TLSCertificate {
     TLSCertificate{der: [U8]{}, sha256: [U8]{}, spki_sha256: [U8]{}, dns_names: [String]{}, valid_from_unix_ms: 0, valid_until_unix_ms: 0, subject: "", issuer: ""}
 }
 
-priv empty_identity: fn() -> TLSPeerIdentity Never! {
+priv empty_identity: fn() -> TLSPeerIdentity {
     TLSPeerIdentity{verified_server_name: "", leaf: empty_certificate(), certificate_chain: [TLSCertificate]{}, cipher_suite: "", tls_version: TLSVersion.TLS12}
 }
 
@@ -2048,7 +2048,7 @@ priv verified_peer_identity: fn(ssl: ssldefs.SSLContext, server_name: String) ->
 }
 
 // A dNSName that is not UTF-8 stays as escaped source bytes, like a name.
-priv certificate: fn(crt: x509crt.X509Crt) -> TLSCertificate Never! {
+priv certificate: fn(crt: x509crt.X509Crt) -> TLSCertificate {
     ^dns_names: [String]{}
     loop san in crt.subject_alt_names {
         if x509crt.x509_crt_san_type(san) != x509.X509_SAN_DNS_NAME { skip }
@@ -2069,13 +2069,13 @@ priv certificate: fn(crt: x509crt.X509Crt) -> TLSCertificate Never! {
 
 // Mbed TLS names suites like "TLS1-3-AES-128-GCM-SHA256"; report the IANA
 // spelling rustls used ("TLS13_AES_128_GCM_SHA256").
-priv suite_name: fn(name: String) -> String Never! {
+priv suite_name: fn(name: String) -> String {
     if name.starts_with("TLS1-3-") { return "TLS13_{name.slice(7, name.len()).replace("-", "_")}" }
     name.replace("-", "_")
 }
 
 // Each attribute as LABEL=value, in certificate order, comma-joined.
-priv name_text: fn(names: [asn1.NamedData]) -> String Never! {
+priv name_text: fn(names: [asn1.NamedData]) -> String {
     ^parts: [String]{}
     loop name in names {
         // Non-UTF8 DirectoryStrings, including Teletex and BMP/Universal,
@@ -2088,7 +2088,7 @@ priv name_text: fn(names: [asn1.NamedData]) -> String Never! {
     parts.join(",")
 }
 
-priv name_label: fn(oid: [U8]) -> String Never! {
+priv name_label: fn(oid: [U8]) -> String {
     if oid.len() != 3 || oid[0] != (U8{85}) || oid[1] != (U8{4}) { return "OID" }
     if (Int{oid[2]}) == {
         3 -> "CN"
@@ -2101,7 +2101,7 @@ priv name_label: fn(oid: [U8]) -> String Never! {
     }
 }
 
-priv escaped: fn(bytes: [U8]) -> String Never! {
+priv escaped: fn(bytes: [U8]) -> String {
     ^out: [U8]{}
     loop byte in bytes {
         n: Int{byte}
@@ -2120,7 +2120,7 @@ priv escaped: fn(bytes: [U8]) -> String Never! {
 }
 
 // An x509 time to Unix milliseconds (days_from_civil).
-priv unix_ms: fn(time: x509.X509Time) -> Int Never! {
+priv unix_ms: fn(time: x509.X509Time) -> Int {
     y: if time.mon <= 2 { time.year - 1 } else { time.year }
     era: y /% 400
     yoe: y - era * 400
@@ -2160,10 +2160,10 @@ priv unix_ms: fn(time: x509.X509Time) -> Int Never! {
 // core.http.client's capture and replay ride.
 
 // 0 outside `jet prove`, 1 under `--capture-sensitive`, 2 under `--replay`.
-priv prove_net_mode: fn() -> Int Never! { net_rt.tls_prove_mode() }
+priv prove_net_mode: fn() -> Int { net_rt.tls_prove_mode() }
 
 // A capture journals one HTTP client hop's encoded bytes.
-priv prove_net_record: fn(tape: [U8]) Never! {
+priv prove_net_record: fn(tape: [U8]) {
     if tape.len() == 0 {
         return
     }
@@ -2172,7 +2172,7 @@ priv prove_net_record: fn(tape: [U8]) Never! {
 
 // A replay traces this hop's request and takes the next recorded hop's
 // bytes; empty once the run diverged.
-priv prove_net_take: fn(request: [U8]) -> [U8] Never! { net_rt.tls_prove_take(request) ?? [U8]{} }
+priv prove_net_take: fn(request: [U8]) -> [U8] { net_rt.tls_prove_take(request) ?? [U8]{} }
 
 #Test("A TLS operation's deadline counts from when the operation reads the clock, not from a reading the build kept") {
     first: deadline_end(Duration{ns: 0}, "tls read") !! panic("{err}")

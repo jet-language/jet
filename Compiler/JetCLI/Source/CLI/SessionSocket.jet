@@ -116,7 +116,7 @@ JetSessionAcquire: enum {
 }
 
 // Resolve the canonical workspace/package root enclosing `start`.
-jet_cli_session_workspace_root: fn(start: String) -[FS, Env]> String Never! {
+jet_cli_session_workspace_root: fn(start: String) -[FS, Env]> String {
     cwd: cli_files.cwd() !! "."
     abs_start: jet_cli_report_path(Val(cwd), if start == "" { cwd } else { start })
     dir: if cli_files.is_dir(abs_start) { abs_start } else { (jet_cli_parent(abs_start) ?? abs_start) }
@@ -126,7 +126,7 @@ jet_cli_session_workspace_root: fn(start: String) -[FS, Env]> String Never! {
 
 // Store a 32-bit little-endian integer into mapped memory.
 #Unsafe("caller provides a live mapped buffer with at least 4 writable bytes at addr")
-jet_cli_session_store_u32: fn(addr: Int, value: Int) Never! {
+jet_cli_session_store_u32: fn(addr: Int, value: Int) {
     os_store_byte(addr, value & 255)
     os_store_byte(addr + 1, (value >> 8) & 255)
     os_store_byte(addr + 2, (value >> 16) & 255)
@@ -135,14 +135,14 @@ jet_cli_session_store_u32: fn(addr: Int, value: Int) Never! {
 
 // Store a 16-bit little-endian integer into mapped memory.
 #Unsafe("caller provides a live mapped buffer with at least 2 writable bytes at addr")
-jet_cli_session_store_u16: fn(addr: Int, value: Int) Never! {
+jet_cli_session_store_u16: fn(addr: Int, value: Int) {
     os_store_byte(addr, value & 255)
     os_store_byte(addr + 1, (value >> 8) & 255)
 }
 
 // Load an unsigned 32-bit little-endian integer from mapped memory.
 #Unsafe("caller provides a live mapped buffer with at least 4 readable bytes at addr")
-jet_cli_session_load_u32: fn(addr: Int) -> Int Never! {
+jet_cli_session_load_u32: fn(addr: Int) -> Int {
     b0: os_load_byte(addr)
     b1: os_load_byte(addr + 1)
     b2: os_load_byte(addr + 2)
@@ -152,14 +152,14 @@ jet_cli_session_load_u32: fn(addr: Int) -> Int Never! {
 
 // Load an unsigned 16-bit little-endian integer from mapped memory.
 #Unsafe("caller provides a live mapped buffer with at least 2 readable bytes at addr")
-jet_cli_session_load_u16: fn(addr: Int) -> Int Never! {
+jet_cli_session_load_u16: fn(addr: Int) -> Int {
     b0: os_load_byte(addr)
     b1: os_load_byte(addr + 1)
     b0 | (b1 << 8)
 }
 
 // Close a raw file descriptor if non-negative.
-jet_cli_session_close_fd: fn(fd: Int) Never! {
+jet_cli_session_close_fd: fn(fd: Int) {
     if fd < 0 { return }
     #Unsafe("closes a raw file descriptor owned by the session layer") {
         ^_: os_syscall(OS_SYS_CLOSE, fd, 0, 0, 0, 0, 0)
@@ -168,7 +168,7 @@ jet_cli_session_close_fd: fn(fd: Int) Never! {
 
 // Write a NUL-terminated path into mapped memory, returning false if too large.
 #Unsafe("caller provides a live mapped buffer of size `cap` >= `path.bytes().len() + 1`")
-jet_cli_session_write_cstr: fn(addr: Int, cap: Int, path: String) -> Bool Never! {
+jet_cli_session_write_cstr: fn(addr: Int, cap: Int, path: String) -> Bool {
     bytes: path.bytes()
     if bytes.len() + 1 > cap { return false }
     loop b in bytes {
@@ -180,7 +180,7 @@ jet_cli_session_write_cstr: fn(addr: Int, cap: Int, path: String) -> Bool Never!
 }
 
 // Change the current working directory.
-jet_cli_session_chdir: fn(path: String) -> Bool Never! {
+jet_cli_session_chdir: fn(path: String) -> Bool {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) { return false }
     ^ok: false
@@ -200,7 +200,7 @@ jet_cli_session_chdir: fn(path: String) -> Bool Never! {
 }
 
 // chmod(2) on a path.
-jet_cli_session_chmod: fn(path: String, mode: Int) -> Bool Never! {
+jet_cli_session_chmod: fn(path: String, mode: Int) -> Bool {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) { return false }
     ^ok: false
@@ -220,7 +220,7 @@ jet_cli_session_chmod: fn(path: String, mode: Int) -> Bool Never! {
 }
 
 // unlink(2) on a path.
-jet_cli_session_unlink: fn(path: String) -> Bool Never! {
+jet_cli_session_unlink: fn(path: String) -> Bool {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) { return false }
     ^ok: false
@@ -242,7 +242,7 @@ jet_cli_session_unlink: fn(path: String) -> Bool Never! {
 // Open `path` with O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC (mode 0600) and acquire
 // an exclusive non-blocking flock. Returns fd >= 0 if acquired, -1 if already
 // locked by another owner, or -2 on error (including symlink ELOOP).
-jet_cli_session_try_lock_file: fn(path: String) -> Int Never! {
+jet_cli_session_try_lock_file: fn(path: String) -> Int {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) { return -2 }
     ^ok: false
@@ -272,7 +272,7 @@ jet_cli_session_try_lock_file: fn(path: String) -> Int Never! {
 }
 
 // Generate 32 cryptographic random bytes encoded as 64 lowercase hex characters.
-jet_cli_session_random_nonce: fn() -> String Never! {
+jet_cli_session_random_nonce: fn() -> String {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) { return sha256_hex("fallback-{cli_sys.getpid()}") }
     ^filled: 0
@@ -300,7 +300,7 @@ jet_cli_session_random_nonce: fn() -> String Never! {
 
 // Verify that `dir` exists, is not a symlink, is a directory, is owned by
 // `euid`, and has owner-only permissions (mode & 0o077 == 0).
-jet_cli_session_check_private_dir: fn(dir: String, euid: Int) -[FS]> String? Never! {
+jet_cli_session_check_private_dir: fn(dir: String, euid: Int) -[FS]> String? {
     info: cli_files.lstat(dir) !! return Val("session directory `{dir}` does not exist")
     if info.is_symlink { return Val("session directory `{dir}` is a symlink") }
     if !info.is_dir { return Val("session path `{dir}` is not a directory") }
@@ -310,7 +310,7 @@ jet_cli_session_check_private_dir: fn(dir: String, euid: Int) -[FS]> String? Nev
 }
 
 // Create or verify the per-user 0700 runtime directory for session sockets.
-jet_cli_session_runtime_dir: fn(warn_xdg: Bool) -> JetSessionRuntimeDir Never! {
+jet_cli_session_runtime_dir: fn(warn_xdg: Bool) -> JetSessionRuntimeDir {
     euid: cli_sys.geteuid()
     xdg: cli_sys.get("XDG_RUNTIME_DIR") ?? ""
     ^base: ""
@@ -341,7 +341,7 @@ jet_cli_session_runtime_dir: fn(warn_xdg: Bool) -> JetSessionRuntimeDir Never! {
 
 // Populate a `sockaddr_un` at `addr` (size 110 bytes) and return `addrlen`, or -1 if invalid.
 #Unsafe("caller provides a live mapped sockaddr_un page with at least 110 writable bytes")
-jet_cli_session_fill_sockaddr_un: fn(addr: Int, socket_path: String) -> Int Never! {
+jet_cli_session_fill_sockaddr_un: fn(addr: Int, socket_path: String) -> Int {
     bytes: socket_path.bytes()
     if bytes.len() == 0 || bytes.len() > 107 { return -1 }
     loop b in bytes {
@@ -355,7 +355,7 @@ jet_cli_session_fill_sockaddr_un: fn(addr: Int, socket_path: String) -> Int Neve
 
 // Create, bind, chmod 0600, and listen on a non-symlink Unix domain socket.
 // Returns listening fd >= 0, or -1 on error.
-jet_cli_session_unix_listen: fn(socket_path: String) -> Int Never! {
+jet_cli_session_unix_listen: fn(socket_path: String) -> Int {
     if cli_files.lstat(socket_path) == .Ok(existing) {
         if existing.is_symlink { return -1 }
         if !jet_cli_session_unlink(socket_path) { return -1 }
@@ -408,7 +408,7 @@ jet_cli_session_unix_listen: fn(socket_path: String) -> Int Never! {
 
 // Accept one connection on a non-blocking listening Unix socket (blocking client fd with CLOEXEC).
 // Returns client fd >= 0, -1 if would block (EAGAIN), or -2 on error.
-jet_cli_session_unix_accept: fn(listen_fd: Int) -> Int Never! {
+jet_cli_session_unix_accept: fn(listen_fd: Int) -> Int {
     ^fd: -OS_EINTR
     loop fd == -OS_EINTR {
         #Unsafe("accept4(2) with SOCK_CLOEXEC on owned listener fd") {
@@ -420,7 +420,7 @@ jet_cli_session_unix_accept: fn(listen_fd: Int) -> Int Never! {
 }
 
 // Connect to a Unix domain socket path. Returns client fd >= 0, or -1 on error.
-jet_cli_session_unix_connect: fn(socket_path: String) -> Int Never! {
+jet_cli_session_unix_connect: fn(socket_path: String) -> Int {
     sock_type: SESSION_SOCK_STREAM | SESSION_SOCK_CLOEXEC
     ^fd: -1
     #Unsafe("socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0)") {
@@ -456,7 +456,7 @@ jet_cli_session_unix_connect: fn(socket_path: String) -> Int Never! {
 }
 
 // Read the kernel SO_PEERCRED UID of a connected AF_UNIX stream socket.
-jet_cli_session_peer_uid: fn(fd: Int) -> Int? Never! {
+jet_cli_session_peer_uid: fn(fd: Int) -> Int? {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) { return None }
     // ucred { pid: i32 (0), uid: u32 (4), gid: u32 (8) }; optlen: u32 (16) = 12.
@@ -475,13 +475,13 @@ jet_cli_session_peer_uid: fn(fd: Int) -> Int? Never! {
 }
 
 // Pure peer credential check: peer UID must exist and equal expected effective UID.
-jet_cli_session_peer_allowed: fn(peer_uid: Int?, expected_uid: Int) -> Bool Never! {
+jet_cli_session_peer_allowed: fn(peer_uid: Int?, expected_uid: Int) -> Bool {
     if peer_uid == .Val(actual) { actual == expected_uid } else { false }
 }
 
 // Open a non-blocking signalfd for SIGINT and SIGTERM (blocking both signals in
 // the thread mask so poll(2) wakes cleanly for graceful endpoint teardown).
-jet_cli_session_signalfd_open: fn() -> Int Never! {
+jet_cli_session_signalfd_open: fn() -> Int {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) { return -1 }
     ^blocked: -1
@@ -502,7 +502,7 @@ jet_cli_session_signalfd_open: fn() -> Int Never! {
 }
 
 // Close signalfd and unblock SIGINT and SIGTERM.
-jet_cli_session_signalfd_close: fn(sig_fd: Int) Never! {
+jet_cli_session_signalfd_close: fn(sig_fd: Int) {
     if sig_fd >= 0 {
         jet_cli_session_close_fd(sig_fd)
     }
@@ -518,7 +518,7 @@ jet_cli_session_signalfd_close: fn(sig_fd: Int) Never! {
 // Poll up to three file descriptors (`fd < 0` ignored) for POLLIN/POLLHUP/POLLERR
 // with `timeout_ms`. Returns a bitmask (bit 0 = fd0, bit 1 = fd1, bit 2 = fd2),
 // 0 on timeout, or -1 on error.
-jet_cli_session_poll3: fn(fd0: Int, fd1: Int, fd2: Int, timeout_ms: Int) -> Int Never! {
+jet_cli_session_poll3: fn(fd0: Int, fd1: Int, fd2: Int, timeout_ms: Int) -> Int {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) { return -1 }
     ^count: 0
@@ -573,13 +573,13 @@ jet_cli_session_poll3: fn(fd0: Int, fd1: Int, fd2: Int, timeout_ms: Int) -> Int 
 }
 
 // Render `.jet/session` descriptor JSON.
-jet_cli_session_descriptor_json: fn(desc: JetSessionDescriptor) -> String Never! {
+jet_cli_session_descriptor_json: fn(desc: JetSessionDescriptor) -> String {
     "{{\"schema\":{jet_cli_json_control_quote(JET_SESSION_SCHEMA)},\"socket\":{jet_cli_json_control_quote(desc.socket)},\"nonce\":{jet_cli_json_control_quote(desc.nonce)},\"toolchain\":{jet_cli_json_control_quote(desc.toolchain)},\"pid\":{desc.pid},\"uid\":{desc.uid},\"session_id\":{jet_cli_json_control_quote(desc.session_id)},\"owner\":{jet_cli_json_control_quote(desc.owner)}}}\n"
 }
 
 // Parse and validate `.jet/session` and verify non-symlink private ownership of
 // `.jet`, `.jet/session`, the socket parent directory, and the socket endpoint.
-jet_cli_session_read_descriptor: fn(workspace_root: String) -[FS, Env, Time.Wait]> JetSessionRead Never! {
+jet_cli_session_read_descriptor: fn(workspace_root: String) -[FS, Env, Time.Wait]> JetSessionRead {
     euid: cli_sys.geteuid()
     jet_dir: "{workspace_root}/.jet"
     if cli_files.lstat(jet_dir) == {
@@ -630,7 +630,7 @@ jet_cli_session_read_descriptor: fn(workspace_root: String) -[FS, Env, Time.Wait
 // Acquire workspace session ownership for `--serve`.
 // If another owner holds `.jet/session.lock` and a valid endpoint is present,
 // returns `AlreadyOwned(desc)` so the caller attaches as a client instead.
-jet_cli_session_owner_acquire: fn(workspace_root: String, owner_kind: String) -> JetSessionAcquire Never! {
+jet_cli_session_owner_acquire: fn(workspace_root: String, owner_kind: String) -> JetSessionAcquire {
     euid: cli_sys.geteuid()
     jet_dir: "{workspace_root}/.jet"
     if cli_files.lstat(jet_dir) == {
@@ -725,7 +725,7 @@ jet_cli_session_owner_acquire: fn(workspace_root: String, owner_kind: String) ->
 }
 
 // Close the workspace session owner and remove its socket and `.jet/session`.
-jet_cli_session_owner_close: fn(owner: ^JetSessionOwner) Never! {
+jet_cli_session_owner_close: fn(owner: ^JetSessionOwner) {
     if !owner.active { return }
     owner.active = false
     if owner.listen_fd >= 0 {

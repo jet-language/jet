@@ -30,12 +30,12 @@ SemaCopySite: struct {
 // `Val(x)`, `Ok(x)` and `Err(x)` are owning constructors: the field rule
 // applies to `x`, not to the carrier, whether the carrier is written in its
 // own expression form, as a bare variant or in call form.
-sema_copy_site_payload: fn(value: Expr) -> Expr Never! {
+sema_copy_site_payload: fn(value: Expr) -> Expr {
     sema_copy_site_carrier_payload(value) ?? value
 }
 
 // The payload `x` of a carrier `value` (`Val(x)`, `Ok(x)`, `Err(x)`), or None.
-sema_copy_site_carrier_payload: fn(value: Expr) -> Expr? Never! {
+sema_copy_site_carrier_payload: fn(value: Expr) -> Expr? {
     if value == {
         .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) -> Val(inner)
         .EnumLit(type_name, variant, _, args, _, _, _) -> if type_name != "" || args.len() != 1 || (variant != "Val" && variant != "Ok" && variant != "Err") { None } else if args[0] == .Positional(inner) { Val(inner) } else { None }
@@ -48,7 +48,7 @@ sema_copy_site_carrier_payload: fn(value: Expr) -> Expr? Never! {
     }
 }
 
-sema_copy_site_is_type_parameter: fn(ty: Type, context: SemaCheckContext) -> Bool Never! {
+sema_copy_site_is_type_parameter: fn(ty: Type, context: SemaCheckContext) -> Bool {
     if ty == .Named(type_parameter) {
         loop parameter in context.generic_params {
             if parameter.name == type_parameter { return true }
@@ -98,7 +98,7 @@ sema_copy_site_push: fn(diagnostic: ^^Diagnostic, site: SemaCopySite, check: ^Se
 
 // A guard owns the lease, not its payload. Follow typed projections instead
 // of syntax so temporary, named, mapped and edit guards obey the same rule.
-sema_copy_site_guard_projection: fn(value: TExpr) -> Bool Never! {
+sema_copy_site_guard_projection: fn(value: TExpr) -> Bool {
     if value.kind == {
         .SharedGuardValue(_) -> true
         .Field(base, _) | .Index(base, _, _, _, _, _) | .OptField(base, _, _) -> sema_copy_site_guard_projection(base)
@@ -370,7 +370,7 @@ sema_copy_site_owned_root: fn(value: TExpr, check: SemaBodyCheck) -> TExpr? {
 // still owns the payload, so taking it out is written with `.move()`. A payload of
 // a temporary subject (`if open(path) == { .Ok(file) -> file … }`) is the
 // only owner once the temporary ends, as a call result is (spec.md:1199).
-sema_copy_site_payload_of_named_subject: fn(state: SemaOwnershipState, key: SemaPatternSourceKey) -> Bool Never! {
+sema_copy_site_payload_of_named_subject: fn(state: SemaOwnershipState, key: SemaPatternSourceKey) -> Bool {
     sources: state.pattern_sources.get(key) ?? return false
     loop source in sources {
         if sema_copy_site_source_is_named(state, source) { return true }
@@ -383,7 +383,7 @@ sema_copy_site_payload_of_named_subject: fn(state: SemaOwnershipState, key: Sema
 // statement switch's `it` from sema_stmt_check_subject_switch) records that
 // subject (sema_copy_site_note_subject), and stands for it: it is named
 // exactly when that subject is.
-sema_copy_site_source_is_named: fn(state: SemaOwnershipState, source: Expr) -> Bool Never! {
+sema_copy_site_source_is_named: fn(state: SemaOwnershipState, source: Expr) -> Bool {
     if source == {
         .Ident(name, span, _) -> {
             subjects: state.pattern_sources.get(sema_copy_site_subject_key(name, span)) ?? return true
@@ -401,11 +401,11 @@ sema_copy_site_source_is_named: fn(state: SemaOwnershipState, source: Expr) -> B
 // local's whole span, the subject's: a written name inside that subject
 // (`it` in `if it.kind() == {`) starts at the same offset but is shorter, so
 // it never reads its own subject back.
-sema_copy_site_note_subject: fn(state: ^SemaOwnershipState, name: String, span: Span, subject: Expr) Never! {
+sema_copy_site_note_subject: fn(state: ^SemaOwnershipState, name: String, span: Span, subject: Expr) {
     state.pattern_sources[sema_copy_site_subject_key(name, span)] = [Expr]{subject}
 }
 
-sema_copy_site_subject_key: fn(name: String, span: Span) -> SemaPatternSourceKey Never! {
+sema_copy_site_subject_key: fn(name: String, span: Span) -> SemaPatternSourceKey {
     SemaPatternSourceKey{name: name, start: span.start, end: span.end}
 }
 
@@ -501,7 +501,7 @@ sema_copy_site_refuse_in_place_copy: fn(value: TExpr, check: ^SemaBodyCheck) -> 
 }
 
 // Where the place `value` reads starts: its root name's offset.
-sema_copy_site_place_start: fn(value: TExpr) -> Int Never! {
+sema_copy_site_place_start: fn(value: TExpr) -> Int {
     if value.kind == {
         .Field(base, _) | .OptField(base, _, _) | .Index(base, _, _, _, _, _) -> sema_copy_site_place_start(base)
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> value.span.start

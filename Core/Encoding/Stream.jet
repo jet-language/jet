@@ -11,21 +11,21 @@ use {
 }
 
 // #4737: preserve insertion order without materializing a map or cloning a tree.
-object_entries: fn(value: Dyn) -> View<{key: String, value: Dyn}> Never! from value {
+object_entries: fn(value: Dyn) -> View<{key: String, value: Dyn}> from value {
     if value == .Object(entries) { return entries[0..<entries.len()] }
     panic("Object entry view requires an Object")
 }
 
-object_from_entries: fn(entries: ^^[{key: String, value: Dyn}]) -> Dyn Never! {
+object_from_entries: fn(entries: ^^[{key: String, value: Dyn}]) -> Dyn {
     Dyn.Object(entries)
 }
 
-typed_number: fn(text: ^^String) -> Dyn Never! {
+typed_number: fn(text: ^^String) -> Dyn {
     #Unsafe("the shared parser validated this exact numeric lexeme") { return Dyn.Number(text) }
 }
 
 // Retains decoded JSON text until the target Decode contract is known.
-typed_string: fn(text: ^^String) -> Dyn Never! { Dyn.Text(text) }
+typed_string: fn(text: ^^String) -> Dyn { Dyn.Text(text) }
 
 // One codec's heap charge. Its owner holds it in place and lends it to
 // `reserve`, so a charge is two integer steps, not a lock.
@@ -33,24 +33,24 @@ AllocationBudget: struct {
     used: Int,
     limit: Int,
 
-    charge: fn(^self, bytes: Int) -> Bool Never! {
+    charge: fn(^self, bytes: Int) -> Bool {
         updated: self.used + bytes
         if updated > self.limit { return false }
         self.used = updated
         true
     }
 
-    release: fn(^self, bytes: Int) Never! {
+    release: fn(^self, bytes: Int) {
         updated: self.used - bytes
         self.used = if updated < 0 { 0 } else { updated }
     }
 }
 
-heap_ceiling: fn(limits: EncodingLimits) -> Int Never! {
+heap_ceiling: fn(limits: EncodingLimits) -> Int {
     limits.buffer_bytes + limits.max_item_bytes + limits.max_expansion_bytes + limits.max_depth * 256 + 65536
 }
 
-budget: fn(limits: EncodingLimits) -> AllocationBudget Never! {
+budget: fn(limits: EncodingLimits) -> AllocationBudget {
     AllocationBudget{used: 0, limit: heap_ceiling(limits)}
 }
 
@@ -60,7 +60,7 @@ priv __ReserveFailure: enum {
     Allocation,
 }
 
-reserve: fn<T>(allocation: ^AllocationBudget, values: ^[T], additional: Int) -> Bool Never! {
+reserve: fn<T>(allocation: ^AllocationBudget, values: ^[T], additional: Int) -> Bool {
     __reserve_checked<T>(^allocation, ^values, additional) !! return false
     true
 }
@@ -122,11 +122,11 @@ validate_limits: fn(limits: EncodingLimits) EncodingError! {
     if reason != "" { return Err(stream_error(EncodingErrorKind.Limit, 0, 1, 1, reason)) }
 }
 
-stream_error: fn(kind: EncodingErrorKind, offset: Int, line: Int, column: Int, reason: String) -> EncodingError Never! {
+stream_error: fn(kind: EncodingErrorKind, offset: Int, line: Int, column: Int, reason: String) -> EncodingError {
     EncodingError{format: .JSON, kind: kind, byte_offset: offset, line: Val(line), column: Val(column), path: "", reason: reason, cause: None}
 }
 
-io_error: fn(offset: Int, line: Int, column: Int, cause: EncodingCause) -> EncodingError Never! {
+io_error: fn(offset: Int, line: Int, column: Int, cause: EncodingCause) -> EncodingError {
     ^error: stream_error(.IO, offset, line, column, "file IO failed")
     error.cause = Val(cause)
     error
@@ -135,7 +135,7 @@ io_error: fn(offset: Int, line: Int, column: Int, cause: EncodingCause) -> Encod
 // A Reader's IOError as the cause a stream failure carries. An OS error keeps
 // its code and the std::io::ErrorKind name Linux gives it; any other keeps
 // its variant name.
-io_cause: fn(error: IOError) -> EncodingCause Never! {
+io_cause: fn(error: IOError) -> EncodingCause {
     context: if error == {
         .InvalidInput(value) -> Val(value)
         .NotFound(value) -> Val(value)
@@ -168,7 +168,7 @@ io_cause: fn(error: IOError) -> EncodingCause Never! {
 }
 
 // format!("{:?}", io::Error::from_raw_os_error(code).kind()) on Linux.
-errno_kind: fn(code: Int) -> String Never! {
+errno_kind: fn(code: Int) -> String {
     if code == {
         1 -> "PermissionDenied"
         13 -> "PermissionDenied"
@@ -271,7 +271,7 @@ JSONPull: struct<R: Reader> {
         Ok(result)
     }
 
-    path: fn(self) -> String Never! {
+    path: fn(self) -> String {
         ^out: "$"
         ^object: 0
         loop frame in self.frames {
@@ -288,7 +288,7 @@ JSONPull: struct<R: Reader> {
         out
     }
 
-    discard: fn(^self) Never! {
+    discard: fn(^self) {
         ^bytes: mem.__list_capacity<ReadFrame>(self.frames) * mem.__type_size<ReadFrame>()
         self.frames = [ReadFrame]{}
         bytes += mem.__list_capacity<U8>(self.buffer)
@@ -304,12 +304,12 @@ JSONPull: struct<R: Reader> {
         self.output_heap = 0
     }
 
-    close_seen: fn(^self) Never! {
+    close_seen: fn(^self) {
         start: self.seen_starts.pop() ?? panic("matched JSON object key set")
         self.drop_keys(start)
     }
 
-    drop_keys: fn(^self, start: Int) Never! {
+    drop_keys: fn(^self, start: Int) {
         loop self.seen_keys.len() > start {
             key: self.seen_keys.pop() ?? panic("retained JSON object key")
             ^_: self.seen_places.pop()
@@ -318,11 +318,11 @@ JSONPull: struct<R: Reader> {
         }
     }
 
-    error: fn(self, kind: EncodingErrorKind, reason: String) -> EncodingError Never! {
+    error: fn(self, kind: EncodingErrorKind, reason: String) -> EncodingError {
         stream_error(kind, self.offset, self.line, self.column, reason)
     }
 
-    item_error: fn(self, item: String) -> EncodingError Never! {
+    item_error: fn(self, item: String) -> EncodingError {
         self.error(.Limit, "JSON {item} allocation exceeded the bounded codec heap ceiling")
     }
 
@@ -563,7 +563,7 @@ JSONPull: struct<R: Reader> {
     // A plain integer of at most 18 digits that ends inside the buffer reads
     // in place. Anything else (a fraction, an exponent, a leading zero, a
     // number at the buffer's end or one that meets a limit) takes `number`.
-    small_int: fn(^self, first: U8) -> Int? Never! {
+    small_int: fn(^self, first: U8) -> Int? {
         negative: first == (U8{45})
         ^value: if negative { 0 } else { (Int{first}) - 48 }
         ^digits: if negative { 0 } else { 1 }
@@ -952,7 +952,7 @@ json_reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits, allow_duplicates:
     Ok(JSONPull<R>{input: input, limits: limits, total: 0, offset: 0, line: 1, column: 1, buffer: [U8]{}, buffered: 0, frames: [ReadFrame]{}, root_started: false, eof: false, record_mode: false, typed_numbers: false, terminal: None, allocation: budget(limits), output_heap: 0, allow_duplicates: allow_duplicates, seen_keys: [String]{}, seen_places: [Int]{}, seen_starts: [Int]{}})
 }
 
-valid_number: fn(bytes: [U8]) -> Bool Never! {
+valid_number: fn(bytes: [U8]) -> Bool {
     ^i: 0
     if bytes.len() > 0 && bytes[0] == (U8{45}) { i = 1 }
     if i >= bytes.len() { return false }
@@ -976,7 +976,7 @@ valid_number: fn(bytes: [U8]) -> Bool Never! {
     i == bytes.len()
 }
 
-debug_byte: fn(byte: U8) -> String Never! {
+debug_byte: fn(byte: U8) -> String {
     n: Int{byte}
     if n == 39 { return "'\\''" }
     if n == 34 { return "'\"'" }
@@ -989,11 +989,11 @@ debug_byte: fn(byte: U8) -> String Never! {
     "'{shown.slice(1, shown.len() - 1)}'"
 }
 
-quote_path: fn(text: String) -> String Never! { text.debug() }
+quote_path: fn(text: String) -> String { text.debug() }
 
 // RFC 8785 admits an Int only when binary64 holds it exactly: its odd part
 // must fit in the 53-bit significand.
-int_is_binary64: fn(n: Int) -> Bool Never! {
+int_is_binary64: fn(n: Int) -> Bool {
     ^odd: n
     loop odd != 0 && odd %% 2 == 0 { odd = odd /% 2 }
     if odd < 0 { odd = -odd }
@@ -1004,7 +1004,7 @@ int_is_binary64: fn(n: Int) -> Bool Never! {
 // RFC 8785 requires. `jcs_shortest` supplies the shortest round-trip digits;
 // this function only re-spells them: exponent form below 1e-6 and from 1e21,
 // positional otherwise, `e+`/`e-` exponents, and `-0` as `0`.
-jcs_number: fn(value: Float) -> String Never! {
+jcs_number: fn(value: Float) -> String {
     if value == (Float{0.0}) { return "0" }
     negative: value < (Float{0.0})
     ^magnitude: value
@@ -1077,7 +1077,7 @@ jcs_number: fn(value: Float) -> String Never! {
 // up. ECMA-262 wants the candidate nearest the exact value, with an even last
 // digit on a tie, and the last digit's neighbors are the only other
 // candidates of that length, so test them against the exact binary64 value.
-jcs_shortest: fn(magnitude: Float) -> String Never! {
+jcs_shortest: fn(magnitude: Float) -> String {
     shortest: "{magnitude}"
     bytes: shortest.bytes()
     ^end: bytes.len()
@@ -1124,7 +1124,7 @@ jcs_shortest: fn(magnitude: Float) -> String Never! {
 
 // |digits * 10^decimal_power - significand * 2^power|, scaled by the positive
 // powers of 2 and 10 that make both sides integers.
-jcs_distance: fn(text: String, significand: Int, power: Int) -> Int Never! {
+jcs_distance: fn(text: String, significand: Int, power: Int) -> Int {
     ^digits: 0
     ^fraction_digits: 0
     ^seen_point: false
@@ -1160,14 +1160,14 @@ jcs_distance: fn(text: String, significand: Int, power: Int) -> Int Never! {
     if left >= right { left - right } else { right - left }
 }
 
-int_power: fn(base: Int, exponent: Int) -> Int Never! {
+int_power: fn(base: Int, exponent: Int) -> Int {
     ^out: 1
     loop _ in 0..<exponent { out *= base }
     out
 }
 
 // UTF-16 code units of a key, the RFC 8785 sort order.
-utf16_units: fn(text: String) -> [Int] Never! {
+utf16_units: fn(text: String) -> [Int] {
     ^units: [Int]{}
     bytes: text.bytes()
     length: bytes.len()
@@ -1197,7 +1197,7 @@ utf16_units: fn(text: String) -> [Int] Never! {
     units
 }
 
-compare_units: fn(left: [Int], right: [Int]) -> Int Never! {
+compare_units: fn(left: [Int], right: [Int]) -> Int {
     ^n: left.len()
     if right.len() < n { n = right.len() }
     loop i in 0..<n {
@@ -1210,7 +1210,7 @@ compare_units: fn(left: [Int], right: [Int]) -> Int Never! {
 }
 
 // Stable bottom-up merge sort of key indices: O(n log n) comparisons.
-sort_by_units: fn(units: [[Int]]) -> [Int] Never! {
+sort_by_units: fn(units: [[Int]]) -> [Int] {
     ^order: [Int]{}
     loop i in 0..<units.len() { order.push(i) }
     ^width: 1
@@ -1251,7 +1251,7 @@ text_from_bytes: fn(bytes: ^^[U8]) -> String EncodingError! {
     Ok(text)
 }
 
-byte_at: fn(text: String, index: Int) -> U8 Never! {
+byte_at: fn(text: String, index: Int) -> U8 {
     length: text.count_bytes()
     if index < 0 || index >= length {
         noun: if length == 1 { "item" } else { "items" }
@@ -1260,7 +1260,7 @@ byte_at: fn(text: String, index: Int) -> U8 Never! {
     rt.string_byte(text, U64{index})
 }
 
-write_ascii: fn(out: ^[U8], text: String) Never! {
+write_ascii: fn(out: ^[U8], text: String) {
     loop b in text.bytes() { out.push(b) }
 }
 
@@ -1293,13 +1293,13 @@ JSONPush: struct<W: Writer> {
     canonical_frames: [CanonicalFrame],
     canonical_retained: Int,
 
-    error: fn(self, kind: EncodingErrorKind, reason: String) -> EncodingError Never! {
+    error: fn(self, kind: EncodingErrorKind, reason: String) -> EncodingError {
         stream_error(kind, self.total, 1, self.total + 1, reason)
     }
 
-    state_error: fn(self, reason: String) -> EncodingError Never! { self.error(.State, reason) }
+    state_error: fn(self, reason: String) -> EncodingError { self.error(.State, reason) }
 
-    discard: fn(^self) Never! {
+    discard: fn(^self) {
         self.frames = [WriteFrame]{}
         self.canonical_frames = [CanonicalFrame]{}
         self.canonical_retained = 0
@@ -1358,7 +1358,7 @@ JSONPush: struct<W: Writer> {
         Ok(size)
     }
 
-    quote_into: fn(self, out: ^[U8], text: String) Never! {
+    quote_into: fn(self, out: ^[U8], text: String) {
         out.push(U8{34})
         ^i: 0
         loop i < text.count_bytes() {
@@ -1542,7 +1542,7 @@ JSONPush: struct<W: Writer> {
         self.canonical_retained = updated
     }
 
-    canonical_sink: fn(self) -> Int? Never! {
+    canonical_sink: fn(self) -> Int? {
         ^at: self.canonical_frames.len()
         loop at > 0 {
             at -= 1
@@ -1789,11 +1789,11 @@ JSONPush: struct<W: Writer> {
     }
 }
 
-scalar_width: fn(byte: U8) -> Int Never! {
+scalar_width: fn(byte: U8) -> Int {
     if byte < (U8{128}) { 1 } else if byte < (U8{224}) { 2 } else if byte < (U8{240}) { 3 } else { 4 }
 }
 
-escaped_unit: fn(text: String, at: Int, out: ^[U8#6]) -> Int Never! {
+escaped_unit: fn(text: String, at: Int, out: ^[U8#6]) -> Int {
     byte: byte_at(text, at)
     n: Int{byte}
     if n == 34 || n == 92 || n == 10 || n == 13 || n == 9 || n == 8 || n == 12 {
@@ -1820,11 +1820,11 @@ json_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits, canonical: Bool)
     Ok(JSONPush<W>{output: output, out: [U8]{}, limits: limits, frames: [WriteFrame]{}, root_written: false, finished: false, terminal: None, total: 0, canonical: canonical, canonical_frames: [CanonicalFrame]{}, canonical_retained: 0})
 }
 
-canonical_frame: fn(is_object: Bool) -> CanonicalFrame Never! {
+canonical_frame: fn(is_object: Bool) -> CanonicalFrame {
     CanonicalFrame{is_object: is_object, first: true, entries: [{key: String, value: [U8]}]{}, key: None, value: [U8]{}, retained: U64{0}}
 }
 
-next_text_unit: fn(text: String, at: Int) -> {unit: Int, position: Int, pending: Int} Never! {
+next_text_unit: fn(text: String, at: Int) -> {unit: Int, position: Int, pending: Int} {
     first: Int{byte_at(text, at)}
     width: scalar_width(U8{first})
     ^codepoint: first
@@ -1837,7 +1837,7 @@ next_text_unit: fn(text: String, at: Int) -> {unit: Int, position: Int, pending:
     {unit: 55296 + ((codepoint - 65536) >> 10), position: at + width, pending: 56320 + ((codepoint - 65536) & 1023)}
 }
 
-compare_text_units: fn(left: String, right: String) -> Int Never! {
+compare_text_units: fn(left: String, right: String) -> Int {
     ^li: 0
     ^ri: 0
     ^lp: -1
@@ -1867,7 +1867,7 @@ compare_text_units: fn(left: String, right: String) -> Int Never! {
     }
 }
 
-parse_int64: fn(text: String) -> Int? Never! {
+parse_int64: fn(text: String) -> Int? {
     length: text.count_bytes()
     if length == 0 || length > 20 { return None }
     negative: byte_at(text, 0) == (U8{45})
@@ -1892,7 +1892,7 @@ parse_int64: fn(text: String) -> Int? Never! {
     Val(Int{magnitude})
 }
 
-ascii_text: fn(bytes: ^^[U8]) -> String Never! {
+ascii_text: fn(bytes: ^^[U8]) -> String {
     rt.utf8_validate(bytes) !! panic("Core ASCII formatter produced invalid UTF-8")
     ^out: ""
     #Unsafe("the shared UTF-8 validator accepted this exact owned formatter buffer") {
@@ -1904,7 +1904,7 @@ ascii_text: fn(bytes: ^^[U8]) -> String Never! {
 // The quoted text opening at `open` when every byte before its closing quote
 // is printable ASCII other than a backslash: one copy and no UTF-8 pass.
 // None for any other text, or when `open` is not a quote.
-plain_quoted: fn(bytes: [U8], open: Int) -> String? Never! {
+plain_quoted: fn(bytes: [U8], open: Int) -> String? {
     if open < 0 || open >= bytes.len() || bytes[open] != (U8{34}) { return None }
     ^at: open + 1
     loop at < bytes.len() {
@@ -1922,7 +1922,7 @@ plain_quoted: fn(bytes: [U8], open: Int) -> String? Never! {
 
 // The stream writer uses binary64 Display, not Jet's Debug-style Float
 // display. Re-spell the existing shortest digits without another kernel.
-wire_float: fn(value: Float) -> String Never! {
+wire_float: fn(value: Float) -> String {
     shown: "{value}"
     ^bytes: shown.bytes()
     negative: bytes[0] == (U8{45})
@@ -2102,7 +2102,7 @@ write_tree: fn<W: Writer>(writer: ^JSONPush<W>, value: Dyn) -[IO]> EncodingError
     }
 }
 
-jsonl_under: fn(error: EncodingError, segment: String) -> EncodingError Never! {
+jsonl_under: fn(error: EncodingError, segment: String) -> EncodingError {
     ^out: error
     suffix: if out.path.starts_with("$") { out.path.slice(1, out.path.len()) } else { out.path }
     out.path = "{segment}{suffix}"

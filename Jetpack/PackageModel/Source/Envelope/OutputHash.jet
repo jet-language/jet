@@ -46,7 +46,7 @@ EnvelopeError: enum {
     SparseStat(path: String, detail: String),
     Xattr(String),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .MissingOutput(out) -> "output `{out}` does not exist"
             .Inspect(path, detail) -> "cannot inspect `{path}`: {detail}"
@@ -82,7 +82,7 @@ EnvelopeWalkStage: enum {
     DirectorySnapshotted,
     FileOpened,
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .Node -> "node"
             .DirectorySnapshotted -> "directory-snapshotted"
@@ -101,52 +101,52 @@ EnvelopeWalkEvent: struct {
 // the concurrency proofs). The canonical archive stays the sole identity.
 EnvelopeWalkHook: struct {
     events: [EnvelopeWalkEvent],
-    react: fn(String, EnvelopeWalkStage) -[FS]> Never!,
+    react: fn(String, EnvelopeWalkStage) -[FS]>,
 
     // A hook that only records.
-    recording: fn() -> EnvelopeWalkHook Never! {
+    recording: fn() -> EnvelopeWalkHook {
         EnvelopeWalkHook{events: [EnvelopeWalkEvent]{}, react: pkg_envelope_walk_ignore}
     }
 
-    observe: fn(^self, path: String, stage: EnvelopeWalkStage) -[FS]> Never! {
+    observe: fn(^self, path: String, stage: EnvelopeWalkStage) -[FS]> {
         self.events.push(EnvelopeWalkEvent{path: path.copy(), stage: stage})
         self.react(path, stage)
     }
 }
 
-pkg_envelope_walk_ignore: fn(path: String, stage: EnvelopeWalkStage) -[FS]> Never! {}
+pkg_envelope_walk_ignore: fn(path: String, stage: EnvelopeWalkStage) -[FS]> {}
 
 // The streamed canonical archive: the magic, then header/payload records in
 // the reference byte order.
 EnvelopeArchive: struct {
     priv hasher: Hasher,
 
-    new: fn() -> EnvelopeArchive Never! {
+    new: fn() -> EnvelopeArchive {
         ^envelope_archive: EnvelopeArchive{hasher: crypto.Hasher.new()}
         envelope_archive.update(ENVELOPE_ARCHIVE_MAGIC.bytes())
         envelope_archive.update([U8]{U8{0}})
         envelope_archive
     }
 
-    update: fn(^self, bytes: [U8]) Never! { self.hasher.update(bytes) }
+    update: fn(^self, bytes: [U8]) { self.hasher.update(bytes) }
 
     // A u64 big-endian length prefix, then the bytes.
-    push_bytes: fn(^self, bytes: [U8]) Never! {
+    push_bytes: fn(^self, bytes: [U8]) {
         self.hasher.update(pkg_u64_be_bytes(bytes.len()))
         self.hasher.update(bytes)
     }
 
     // Kind byte, length-prefixed relative path, u32 big-endian mode.
-    record_header: fn(^self, kind: U8, path: [U8], mode: Int) Never! {
+    record_header: fn(^self, kind: U8, path: [U8], mode: Int) {
         self.hasher.update([U8]{kind})
         self.push_bytes(path)
         self.hasher.update(pkg_u32_be_bytes(mode))
     }
 
-    finish: fn(self) -> String Never! { "sha256-{self.hasher.digest()}" }
+    finish: fn(self) -> String { "sha256-{self.hasher.digest()}" }
 }
 
-pkg_u32_be_bytes: fn(value: Int) -> [U8] Never! {
+pkg_u32_be_bytes: fn(value: Int) -> [U8] {
     ^out: [U8]{}
     shift_values: [Int]{24, 16, 8, 0}
     loop shift in shift_values { out.push(U8{((value >> shift)) & 0xFF}) }
@@ -155,7 +155,7 @@ pkg_u32_be_bytes: fn(value: Int) -> [U8] Never! {
 
 // Content hash of a realized output root; an empty compatibility digest when
 // the output is missing or unreadable (Store registration rejects it).
-pkg_output_hash_of: fn(out: String) -[FS, Env]> String Never! { pkg_try_output_hash_of(out) !! "" }
+pkg_output_hash_of: fn(out: String) -[FS, Env]> String { pkg_try_output_hash_of(out) !! "" }
 
 // The canonical archive digest of a native output.
 pkg_try_output_hash_of: fn(out: String) -[FS, Env]> String EnvelopeError! {
@@ -224,7 +224,7 @@ pkg_try_output_hash_of_with_hook: fn(out: String, allow_semantic_xattrs: Bool, h
 
 // Whether every out-of-tree peer of `link` is a legitimate in-Hangar dedupe
 // or local/shared CAS entry; any other inode peer remains untrusted.
-pkg_envelope_hangar_admits: fn(root: String, hangar_root: String, link: EnvelopeHardlink) -[FS, Env]> Bool Never! {
+pkg_envelope_hangar_admits: fn(root: String, hangar_root: String, link: EnvelopeHardlink) -[FS, Env]> Bool {
     hangar: files.canonicalize(hangar_root) !! hangar_root
     shared_cas: pkg_envelope_canonical_real_directory(pkg_shared_cas_dir())
     ^hangars: [String]{hangar}
@@ -276,7 +276,7 @@ pkg_envelope_hangar_admits: fn(root: String, hangar_root: String, link: Envelope
     allowed_peers == link.total - link.seen
 }
 
-pkg_envelope_canonical_real_directory: fn(path: String) -[FS, Env]> String? Never! {
+pkg_envelope_canonical_real_directory: fn(path: String) -[FS, Env]> String? {
     info: files.stat(path) !! return None
     if info.is_symlink || !info.is_dir { return None }
     canonical: files.canonicalize(path) !! return None
@@ -297,7 +297,7 @@ pkg_envelope_add_allowed_hangar_root: fn(roots: ^[String], candidate: String) {
     roots = kept
 }
 
-pkg_envelope_count_cas_peer: fn(root: String, cas_key: String, key: FileID) -[FS]> Int Never! {
+pkg_envelope_count_cas_peer: fn(root: String, cas_key: String, key: FileID) -[FS]> Int {
     info: files.stat(files.join(root, cas_key)) !! return 0
     if info.is_symlink || !info.is_file { return 0 }
     if pkg_envelope_file_identity(info) == .Val(identity) {
@@ -308,7 +308,7 @@ pkg_envelope_count_cas_peer: fn(root: String, cas_key: String, key: FileID) -[FS
 
 // Regular files under `root` sharing `key`, excluding pool directories whose
 // peers are admitted only through their exact CAS key.
-pkg_envelope_count_inode_peers_under_except: fn(root: String, key: FileID, excluded: [String]) -[FS]> Int Never! {
+pkg_envelope_count_inode_peers_under_except: fn(root: String, key: FileID, excluded: [String]) -[FS]> Int {
     if excluded.contains(root) { return 0 }
     info: files.stat(root) !! return 0
     if info.is_symlink { return 0 }
@@ -541,7 +541,7 @@ pkg_envelope_directory_snapshot: fn(path: String) -[FS]> [EnvelopeEntrySnapshot]
     Ok(entries)
 }
 
-pkg_envelope_snapshot_unchanged: fn(before: [EnvelopeEntrySnapshot], after: [EnvelopeEntrySnapshot], allow_hardlink_metadata_changes: Bool) -> Bool Never! {
+pkg_envelope_snapshot_unchanged: fn(before: [EnvelopeEntrySnapshot], after: [EnvelopeEntrySnapshot], allow_hardlink_metadata_changes: Bool) -> Bool {
     if before.len() != after.len() { return false }
     loop index in 0..<before.len() {
         left: before[index]
@@ -563,7 +563,7 @@ EnvelopeStableIdentity: struct {
     mode: Int,
     links: Int,
 
-    of: fn(info: Stat) -> EnvelopeStableIdentity Never! {
+    of: fn(info: Stat) -> EnvelopeStableIdentity {
         EnvelopeStableIdentity{
             device: info.id.device,
             inode: info.id.inode,
@@ -577,31 +577,31 @@ EnvelopeStableIdentity: struct {
 
     // Equal, or (Nix admission) differing only in link count and ctime while
     // content-relevant identity is unchanged.
-    unchanged: fn(self, after: EnvelopeStableIdentity, allow_hardlink_metadata_changes: Bool) -> Bool Never! {
+    unchanged: fn(self, after: EnvelopeStableIdentity, allow_hardlink_metadata_changes: Bool) -> Bool {
         if self == after { return true }
         allow_hardlink_metadata_changes && self.device == after.device && self.inode == after.inode && self.length == after.length && self.modified_ns == after.modified_ns && self.mode == after.mode && self.links != after.links
     }
 }
 
 // The archive mode word: the Unix mode, or the readonly bit elsewhere.
-pkg_envelope_mode: fn(info: Stat) -[Env]> Int Never! {
+pkg_envelope_mode: fn(info: Stat) -[Env]> Int {
     if sys.is_unix() { return info.mode }
     if info.readonly { return 1 }
     0
 }
 
 // A regular file's hardlink key, present only when it has several names.
-pkg_envelope_file_identity: fn(info: Stat) -> FileID? Never! {
+pkg_envelope_file_identity: fn(info: Stat) -> FileID? {
     if info.links > 1 { return Val(info.id) }
     None
 }
 
 // `<content sha256 hex>-<mode & 0o7777 as 8 hex digits>`: the CAS pool name.
-pkg_envelope_cas_key: fn(info: Stat, content_digest: String) -[Env]> String Never! {
+pkg_envelope_cas_key: fn(info: Stat, content_digest: String) -[Env]> String {
     "{content_digest}-{pkg_envelope_hex8((pkg_envelope_mode(info)) & 0o7777)}"
 }
 
-pkg_envelope_hex8: fn(value: Int) -> String Never! {
+pkg_envelope_hex8: fn(value: Int) -> String {
     digits: "0123456789abcdef".bytes()
     ^out: [U8]{}
     shift_values: [Int]{28, 24, 20, 16, 12, 8, 4, 0}

@@ -53,7 +53,7 @@ use {
 
 IR_OPT_SIMPLIFY_ROUNDS: 8
 
-ir_opt_simplify: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) Never! {
+ir_opt_simplify: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) {
     ^round: 0
     fixed: ir_interned_name(m, "jet_int_checked_fixed") ?? -2
     texts: OptTextRoutes{clone: ir_interned_name(m, "jet_rt_string_clone") ?? -2, scalars: ir_interned_name(m, "jet_char_len") ?? -2}
@@ -104,19 +104,19 @@ ir_opt_simplify: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) Never! {
 }
 
 // The layout of `slot`'s type (kind, width, signedness; no type tree copy).
-ir_opt_type: fn(m: IRModule, f: IRFunction, slot: Int) -> IRX64Shape Never! {
+ir_opt_type: fn(m: IRModule, f: IRFunction, slot: Int) -> IRX64Shape {
     ir_x64_type(m, f, slot)
 }
 
-ir_opt_structural: fn(op: IROp) -> Bool Never! {
+ir_opt_structural: fn(op: IROp) -> Bool {
     op == .Block || op == .Loop || op == .If || op == .Else || op == .End || op == .Br || op == .BrIf || op == .Return || op == .Unreachable
 }
 
-ir_opt_is_compare: fn(op: IROp) -> Bool Never! {
+ir_opt_is_compare: fn(op: IROp) -> Bool {
     op == .Eq || op == .Ne || op == .Lt || op == .Le || op == .Gt || op == .Ge
 }
 
-ir_opt_inverse: fn(op: IROp) -> IROp Never! {
+ir_opt_inverse: fn(op: IROp) -> IROp {
     if op == {
         .Eq -> IROp.Ne
         .Ne -> IROp.Eq
@@ -134,7 +134,7 @@ OptNesting: struct {
     els: [Int],
 }
 
-ir_opt_nesting: fn(f: IRFunction) -> OptNesting Never! {
+ir_opt_nesting: fn(f: IRFunction) -> OptNesting {
     ^end: [Int]{}
     ^els: [Int]{}
     loop _ in 0..<f.op.len() {
@@ -160,7 +160,7 @@ ir_opt_nesting: fn(f: IRFunction) -> OptNesting Never! {
 // `value` as a word of `ty`, or None when it is out of range and `trap`
 // (the operation stops at run time), or when it would be an unsigned 64-bit
 // carrier above the signed range (left to selection).
-ir_opt_word: fn(ty: IRX64Shape, value: Int, trap: Bool) -> Int? Never! {
+ir_opt_word: fn(ty: IRX64Shape, value: Int, trap: Bool) -> Int? {
     bits: if ty.bits > 0 && ty.bits < 64 { ty.bits } else { 64 }
     lo: if ty.signed { 0 - (1 << (bits - 1)) } else { 0 }
     hi: if ty.signed || bits == 64 { (1 << (bits - 1)) - 1 } else { (1 << bits) - 1 }
@@ -175,7 +175,7 @@ ir_opt_word: fn(ty: IRX64Shape, value: Int, trap: Bool) -> Int? Never! {
 }
 
 // The folded value of `op` over constants of `ty`, or None.
-ir_opt_fold_value: fn(ty: IRX64Shape, op: IROp, left: Int, right: Int, trap: Bool) -> Int? Never! {
+ir_opt_fold_value: fn(ty: IRX64Shape, op: IROp, left: Int, right: Int, trap: Bool) -> Int? {
     if ir_opt_is_compare(op) {
         if ty.kind != .Int && ty.kind != .Word && ty.kind != .Bool && ty.kind != .Char {
             return None
@@ -205,14 +205,14 @@ ir_opt_fold_value: fn(ty: IRX64Shape, op: IROp, left: Int, right: Int, trap: Boo
     ir_opt_word(ty, exact, trap)
 }
 
-ir_opt_set_const: fn(f: ^IRFunction, at: Int, value: Int) Never! {
+ir_opt_set_const: fn(f: ^IRFunction, at: Int, value: Int) {
     f.op[at] = .Const
     f.a[at] = value
     f.b[at] = -1
     f.c[at] = -1
 }
 
-ir_opt_set_copy: fn(f: ^IRFunction, at: Int, source: Int) Never! {
+ir_opt_set_copy: fn(f: ^IRFunction, at: Int, source: Int) {
     if f.dst[at] == source { return ir_opt_kill(^f, at) }
     f.op[at] = .Copy
     f.a[at] = source
@@ -229,7 +229,7 @@ OptTextRoutes: struct {
 
 // The Unicode scalars of UTF-8 text `bytes`: its bytes less its
 // continuation bytes, as JetRuntime Text.jet rt_text_scalars counts them.
-ir_opt_text_scalars: fn(bytes: [U8]) -> Int Never! {
+ir_opt_text_scalars: fn(bytes: [U8]) -> Int {
     ^continuations: 0
     loop byte in bytes {
         code: Int{byte}
@@ -241,7 +241,7 @@ ir_opt_text_scalars: fn(bytes: [U8]) -> Int Never! {
 // A clone of an immortal String is that String (the runtime's clone returns
 // it), and its scalar count is the count of its data row, noted in
 // `report.text_lengths`. Returns whether instruction `at` folded.
-ir_opt_fold_text: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, texts: OptTextRoutes, at: Int, report: ^IROptReport) -> Bool Never! {
+ir_opt_fold_text: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, texts: OptTextRoutes, at: Int, report: ^IROptReport) -> Bool {
     route: f.a[at]
     if (route != texts.clone && route != texts.scalars) || f.c[at] != 1 || f.dst[at] < 0 {
         return false
@@ -264,7 +264,7 @@ ir_opt_fold_text: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, texts: OptTex
     true
 }
 
-ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, texts: OptTextRoutes, report: ^IROptReport) -> Int Never! {
+ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, texts: OptTextRoutes, report: ^IROptReport) -> Int {
     // Only folding an If reads the nesting. The folds before the first one
     // change no Block, Loop, If, Else or End, so it is taken there.
     ^nesting: OptNesting{end: [Int]{}, els: [Int]{}}
@@ -393,7 +393,7 @@ ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, texts:
 // and k's constant is read by the Mul only (it becomes -k). The FloorDiv,
 // then unread, goes as dead code. The BitAnd of an Int is exact
 // (OptRange.jet proves its operands inline); of a word it cannot overflow.
-ir_opt_floor_multiple: fn(f: ^IRFunction, facts: OptFacts, at: Int, ty: IRX64Shape) -> Bool Never! {
+ir_opt_floor_multiple: fn(f: ^IRFunction, facts: OptFacts, at: Int, ty: IRX64Shape) -> Bool {
     if ty.kind != .Int && !(ty.kind == .Word && ty.signed) { return false }
     loop side in 0..<2 {
         quotient: if side == 0 { f.a[at] } else { f.b[at] }
@@ -419,7 +419,7 @@ ir_opt_floor_multiple: fn(f: ^IRFunction, facts: OptFacts, at: Int, ty: IRX64Sha
 // (before `at`, in the same region): no instruction between them writes it.
 // A scalar slot changes only by an instruction writing it (a binding the
 // code takes the address of lives in a cell of its own).
-ir_opt_unchanged: fn(f: IRFunction, facts: OptFacts, x: Int, from: Int, at: Int) -> Bool Never! {
+ir_opt_unchanged: fn(f: IRFunction, facts: OptFacts, x: Int, from: Int, at: Int) -> Bool {
     if from >= at || facts.region[from] != facts.region[at] { return false }
     loop between in (from + 1)..<at {
         if ir_x64_write(f, between) == x { return false }
@@ -430,7 +430,7 @@ ir_opt_unchanged: fn(f: IRFunction, facts: OptFacts, x: Int, from: Int, at: Int)
 // The constant c >= 0 an Int `slot` is masked by at instruction `at`, when
 // its single reaching write is `x & c` (or `c & x`): the value lies in
 // [0, c], an inline Int.
-ir_opt_masked_at: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> Int? Never! {
+ir_opt_masked_at: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> Int? {
     def: ir_opt_reaching_def(f, facts, slot, at)
     if def < 0 || f.op[def] != .BitAnd { return None }
     right: ir_opt_const_at(f, facts, f.b[def], def) ?? -1
@@ -443,7 +443,7 @@ ir_opt_masked_at: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> Int?
 // The largest value of jet_int_checked_fixed's `kind` (0..3 the signed
 // 8..64-bit integers, 4..7 the unsigned ones; OptRange ir_range_fixed_kind),
 // or -1 for none.
-ir_opt_fixed_high: fn(kind: Int) -> Int Never! {
+ir_opt_fixed_high: fn(kind: Int) -> Int {
     if kind == {
         0 -> 127
         1 -> 32767
@@ -458,7 +458,7 @@ ir_opt_fixed_high: fn(kind: Int) -> Int Never! {
 }
 
 // An If or BrIf at `at` whose condition is the constant `taken`.
-ir_opt_fold_branch: fn(f: ^IRFunction, nesting: OptNesting, at: Int, taken: Bool) Never! {
+ir_opt_fold_branch: fn(f: ^IRFunction, nesting: OptNesting, at: Int, taken: Bool) {
     if f.op[at] == .BrIf {
         if !taken { return ir_opt_kill(^f, at) }
         depth: f.b[at]
@@ -490,7 +490,7 @@ ir_opt_fold_branch: fn(f: ^IRFunction, nesting: OptNesting, at: Int, taken: Bool
 // ---------------------------------------------------------------------------
 // Unreachable code.
 
-ir_opt_unreachable: fn(f: ^IRFunction, report: ^IROptReport) -> Int Never! {
+ir_opt_unreachable: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
     ^removed: 0
     ^at: 0
     loop at < f.op.len() {
@@ -527,7 +527,7 @@ ir_opt_unreachable: fn(f: ^IRFunction, report: ^IROptReport) -> Int Never! {
 // reads what the compare read, so the compare of an inlined verdict
 // function (`!ok(diff)`) stays in that function's site rather than moving
 // to the caller's code with the Not.
-ir_opt_fuse_compares: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int Never! {
+ir_opt_fuse_compares: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int {
     ^changed: 0
     ^pairs: [Int]{}
     loop _ in 0..<f.slot_type.len() { pairs.push(0) }
@@ -560,7 +560,7 @@ ir_opt_fuse_compares: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^
 
 // The compare into the slot Not `at` reads, with only Nops between them;
 // -1 when there is none.
-ir_opt_fused_def: fn(f: IRFunction, at: Int) -> Int Never! {
+ir_opt_fused_def: fn(f: IRFunction, at: Int) -> Int {
     ^k: at - 1
     loop k >= 0 && f.op[k] == .Nop { k -= 1 }
     if k < 0 || f.dst[k] != f.a[at] || !ir_opt_is_compare(f.op[k]) { return -1 }
@@ -611,7 +611,7 @@ ir_opt_fused_def: fn(f: IRFunction, at: Int) -> Int Never! {
 // `facts` is ir_opt_simplify's buffer: each pass that finds a candidate
 // refills it in place (ir_opt_facts_refill), the first one only when they
 // are not `fresh` (the function as it is).
-ir_opt_short_circuits: fn(f: ^IRFunction, facts: ^OptFacts, fresh: Bool, report: ^IROptReport) -> Int Never! {
+ir_opt_short_circuits: fn(f: ^IRFunction, facts: ^OptFacts, fresh: Bool, report: ^IROptReport) -> Int {
     ^exposed: [Int]{}
     ^total: ir_opt_short_pass(^f, ^facts, ^report, ^exposed, true, fresh)
     loop exposed.len() > 0 {
@@ -626,7 +626,7 @@ ir_opt_short_circuits: fn(f: ^IRFunction, facts: ^OptFacts, fresh: Bool, report:
 // those whose negated branch tests an r in `exposed`. `exposed` comes back
 // as the r of each rewritten short circuit whose c2 is a Not of the short
 // circuit ending right before it.
-ir_opt_short_pass: fn(f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport, exposed: ^[Int], first: Bool, fresh: Bool) -> Int Never! {
+ir_opt_short_pass: fn(f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport, exposed: ^[Int], first: Bool, fresh: Bool) -> Int {
     count: f.op.len()
     // A short circuit's If has the Copy or Move of its test right before
     // it (ir_opt_short_circuit_copy): without one there is nothing to find,
@@ -705,7 +705,7 @@ OptShift: struct {
 
 // The Copy writing r before If `at` (r = copy c1), or -1 when `at` does not
 // open a short circuit.
-ir_opt_short_circuit_copy: fn(f: IRFunction, at: Int) -> Int Never! {
+ir_opt_short_circuit_copy: fn(f: IRFunction, at: Int) -> Int {
     tested: f.a[at]
     prev: at - 1
     if f.op[prev] == .Not && f.dst[prev] == tested {
@@ -720,7 +720,7 @@ ir_opt_short_circuit_copy: fn(f: IRFunction, at: Int) -> Int Never! {
 
 // The Not `n = not r` read only by the branch after it, at `at`; -1 when
 // `at` is no such Not.
-ir_opt_short_circuit_not: fn(f: IRFunction, facts: OptFacts, at: Int, r: Int) -> Int Never! {
+ir_opt_short_circuit_not: fn(f: IRFunction, facts: OptFacts, at: Int, r: Int) -> Int {
     if at + 1 >= f.op.len() || f.op[at] != .Not || f.a[at] != r { return -1 }
     n: f.dst[at]
     if n < f.param_count || f.slot_kind[n] != .Temp || facts.defs[n] != 1 || facts.uses[n] != 1 {
@@ -730,7 +730,7 @@ ir_opt_short_circuit_not: fn(f: IRFunction, facts: OptFacts, at: Int, r: Int) ->
     at
 }
 
-ir_opt_short_circuit_at: fn(f: IRFunction, facts: OptFacts, nesting: OptNesting, at: Int) -> Bool Never! {
+ir_opt_short_circuit_at: fn(f: IRFunction, facts: OptFacts, nesting: OptNesting, at: Int) -> Bool {
     if at < 1 || nesting.els[at] >= 0 { return false }
     seed: ir_opt_short_circuit_copy(f, at)
     if seed < 0 { return false }
@@ -774,7 +774,7 @@ OptRows: struct {
     line: [Int],
 }
 
-ir_opt_row: fn(rows: ^OptRows, op: IROp, dst: Int, a: Int, b: Int, c: Int, line: Int) Never! {
+ir_opt_row: fn(rows: ^OptRows, op: IROp, dst: Int, a: Int, b: Int, c: Int, line: Int) {
     rows.op.push(op.copy())
     rows.dst.push(dst)
     rows.a.push(a)
@@ -787,7 +787,7 @@ ir_opt_row: fn(rows: ^OptRows, op: IROp, dst: Int, a: Int, b: Int, c: Int, line:
 // range `shift` constructs deeper on top of what the ranges around it
 // (`levels`, outermost first) shift it, and each short circuit whose Copy
 // is among them rewritten.
-ir_opt_short_moved: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, levels: ^[OptShift], from: Int, to: Int, shift: Int) Never! {
+ir_opt_short_moved: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, levels: ^[OptShift], from: Int, to: Int, shift: Int) {
     if from >= to {
         return
     }
@@ -813,7 +813,7 @@ ir_opt_short_moved: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, level
 // Br depth `depth` of instruction `k` once every range in `levels` moved it:
 // a range shifts it when it leaves the range, judged on the depth as the
 // ranges around that one left it.
-ir_opt_short_depth: fn(plan: OptShortPlan, levels: [OptShift], k: Int, depth: Int) -> Int Never! {
+ir_opt_short_depth: fn(plan: OptShortPlan, levels: [OptShift], k: Int, depth: Int) -> Int {
     ^out: depth
     loop level in levels {
         if out >= plan.open[k] - level.open { out += level.shift }
@@ -822,14 +822,14 @@ ir_opt_short_depth: fn(plan: OptShortPlan, levels: [OptShift], k: Int, depth: In
 }
 
 // A fresh Bool temporary of `like`'s type.
-ir_opt_bool_temp: fn(f: ^IRFunction, like: Int) -> Int Never! {
+ir_opt_bool_temp: fn(f: ^IRFunction, like: Int) -> Int {
     ir_slot(^f, f.slot_type[like], IRSlotKind.Temp, -1, 0)
 }
 
 // Short circuit If `at` rewritten onto `rows`; returns the instruction
 // after its branch. Its Bools come first, as rewriting it alone would make
 // them before any short circuit inside it.
-ir_opt_short_circuit_rewrite: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, levels: ^[OptShift], at: Int) -> Int Never! {
+ir_opt_short_circuit_rewrite: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, levels: ^[OptShift], at: Int) -> Int {
     seed: ir_opt_short_circuit_copy(f, at)
     is_or: seed != at - 1
     r: f.dst[seed]
@@ -927,7 +927,7 @@ ir_opt_short_circuit_rewrite: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortP
 // branch on c1 then follows its comparison directly, so the comparison's
 // flags feed the branch (X64Select ir_x64_fusable). A Block opener runs
 // nothing, so the rows it now encloses run as before.
-ir_opt_short_blocks: fn(rows: ^OptRows, count: Int, c1: Int, line: Int) Never! {
+ir_opt_short_blocks: fn(rows: ^OptRows, count: Int, c1: Int, line: Int) {
     total: rows.op.len()
     ^tail: total
     if tail > 0 && rows.op[tail - 1] == .Not && rows.a[tail - 1] == c1 { tail -= 1 }
@@ -962,7 +962,7 @@ ir_opt_short_blocks: fn(rows: ^OptRows, count: Int, c1: Int, line: Int) Never! {
 // (the `r2 = r` an outer short circuit leaves between an inner one's End
 // and the branch on it).
 
-ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int Never! {
+ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int {
     count: f.slot_type.len()
     ^replace: [Int]{}
     loop _ in 0..<count { replace.push(-1) }
@@ -1026,7 +1026,7 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
 // Whether `x = move/copy y` at `at` has x's only read in instruction
 // `at + 1`, y is written more than once (so no Move/Copy of this sweep
 // replaces y itself) and its type has no drop.
-ir_opt_propagate_adjacent: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, x: Int, y: Int) -> Bool Never! {
+ir_opt_propagate_adjacent: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, x: Int, y: Int) -> Bool {
     if facts.uses[x] != 1 || facts.defs[y] == 1 || at + 1 >= f.op.len() { return false }
     if m.types[f.slot_type[y]].drop != "" { return false }
     ^reads: [Int]{}
@@ -1038,7 +1038,7 @@ ir_opt_propagate_adjacent: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: I
 // (IRFunction.binds), and a bind into a replaced slot follows it, when that
 // source is written once (a parameter: never), so it holds the value
 // wherever the debugger reads it; otherwise the bind goes.
-ir_opt_propagate_binds: fn(f: ^IRFunction, facts: OptFacts, replace: [Int]) Never! {
+ir_opt_propagate_binds: fn(f: ^IRFunction, facts: OptFacts, replace: [Int]) {
     ^kept: [Int]{}
     ^pair: 0
     loop pair + 1 < f.binds.len() {
@@ -1062,7 +1062,7 @@ ir_opt_propagate_binds: fn(f: ^IRFunction, facts: OptFacts, replace: [Int]) Neve
 
 // Renames `from` to `to` among the slots IRFunction.binds locates named
 // slots in.
-ir_opt_rebind: fn(f: ^IRFunction, from: Int, to: Int) Never! {
+ir_opt_rebind: fn(f: ^IRFunction, from: Int, to: Int) {
     loop k in 0..<(f.binds.len() /% 2) {
         if f.binds[2 * k + 1] == from { f.binds[2 * k + 1] = to }
     }
@@ -1072,7 +1072,7 @@ ir_opt_rebind: fn(f: ^IRFunction, from: Int, to: Int) Never! {
 }
 
 // Rewrites the slots instruction `at` reads through `replace` (-1: kept).
-ir_opt_rename_reads: fn(f: ^IRFunction, at: Int, replace: [Int]) Never! {
+ir_opt_rename_reads: fn(f: ^IRFunction, at: Int, replace: [Int]) {
     op: f.op[at]
     if op == {
         .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> {
@@ -1097,7 +1097,7 @@ ir_opt_rename_reads: fn(f: ^IRFunction, at: Int, replace: [Int]) Never! {
     }
 }
 
-ir_opt_renamed: fn(replace: [Int], slot: Int) -> Int Never! {
+ir_opt_renamed: fn(replace: [Int], slot: Int) -> Int {
     if slot < 0 || slot >= replace.len() || replace[slot] < 0 { return slot }
     replace[slot]
 }
@@ -1117,7 +1117,7 @@ ir_opt_renamed: fn(replace: [Int], slot: Int) -> Int Never! {
 // first already. The table keeps per (op, fields) the latest instruction,
 // so a twin in an arm the later one cannot see gives way to it.
 
-ir_opt_common: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never! {
+ir_opt_common: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
     ^seen: [Int:Int]{}
     ^changed: 0
     loop at in 0..<f.op.len() {
@@ -1145,7 +1145,7 @@ ir_opt_common: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never! {
 
 // The table key of instruction `at` for ir_opt_common, -1 when it is no
 // candidate: its op's code and fields packed in 53 bits.
-ir_opt_common_key: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> Int Never! {
+ir_opt_common_key: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> Int {
     code: ir_opt_common_code(f.op[at])
     if code == 0 { return -1 }
     x: f.dst[at]
@@ -1159,7 +1159,7 @@ ir_opt_common_key: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> I
 }
 
 // ir_opt_common's code of `op`, 0 for none.
-ir_opt_common_code: fn(op: IROp) -> Int Never! {
+ir_opt_common_code: fn(op: IROp) -> Int {
     if op == {
         .Add -> 1
         .Sub -> 2
@@ -1181,7 +1181,7 @@ ir_opt_common_code: fn(op: IROp) -> Int Never! {
 }
 
 // Whether operand `slot` holds at `at` the value it held at `twin`.
-ir_opt_holds: fn(f: IRFunction, facts: OptFacts, slot: Int, twin: Int, at: Int) -> Bool Never! {
+ir_opt_holds: fn(f: IRFunction, facts: OptFacts, slot: Int, twin: Int, at: Int) -> Bool {
     if slot < 0 { return false }
     if slot < f.param_count { return facts.defs[slot] == 1 }
     def: ir_opt_reaching_def(f, facts, slot, twin)
@@ -1195,7 +1195,7 @@ ir_opt_holds: fn(f: IRFunction, facts: OptFacts, slot: Int, twin: Int, at: Int) 
 // header's length through p is marked IR_LOAD_LENGTH first: its address no
 // longer names the List, and OptRange bounds the length by the mark.
 
-ir_opt_addresses: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never! {
+ir_opt_addresses: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
     ^changed: 0
     loop at in 0..<f.op.len() {
         op: f.op[at]
@@ -1224,7 +1224,7 @@ ir_opt_addresses: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never!
 
 // The `offset slot <- t k` that gives address `slot` its value at `at`,
 // when t holds there the value it had at that Offset; -1 otherwise.
-ir_opt_address_def: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> Int Never! {
+ir_opt_address_def: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> Int {
     if slot < 0 { return -1 }
     def: ir_opt_reaching_def(f, facts, slot, at)
     if def < 0 || f.op[def] != .Offset { return -1 }
@@ -1238,7 +1238,7 @@ ir_opt_address_def: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> In
 // ---------------------------------------------------------------------------
 // Coalescing.
 
-ir_opt_coalesce: fn(f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int Never! {
+ir_opt_coalesce: fn(f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int {
     ^changed: 0
     ^reads: [Int]{}
     loop at in 0..<f.op.len() {
@@ -1292,7 +1292,7 @@ ir_opt_coalesce: fn(f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> In
 // straight-line run, so the program means the same on every target.
 // Instructions are visited last first: a move shifts only instructions after
 // the one moved. `keys` are the module's function keys by id.
-ir_opt_sink_addresses: fn(m: IRModule, keys: [String], f: ^IRFunction) -> Int Never! {
+ir_opt_sink_addresses: fn(m: IRModule, keys: [String], f: ^IRFunction) -> Int {
     count: f.op.len()
     if count < 3 { return 0 }
     ^first_cand: -1
@@ -1325,7 +1325,7 @@ ir_opt_sink_addresses: fn(m: IRModule, keys: [String], f: ^IRFunction) -> Int Ne
 }
 
 // The reader instruction `at` moves next to (ir_opt_sink_addresses), else -1.
-ir_opt_sink_target: fn(m: IRModule, keys: [String], f: IRFunction, facts: OptFacts, at: Int, reads: ^[Int]) -> Int Never! {
+ir_opt_sink_target: fn(m: IRModule, keys: [String], f: IRFunction, facts: OptFacts, at: Int, reads: ^[Int]) -> Int {
     op: f.op[at]
     step: ir_x64_pointer_copy(m, f, at)
     if !step && ((op != .Add && op != .Mul) || f.c[at] != IR_OVERFLOW_WRAP) { return -1 }
@@ -1353,7 +1353,7 @@ ir_opt_sink_target: fn(m: IRModule, keys: [String], f: IRFunction, facts: OptFac
 // (`op` Copy), as that address or the word a pointer Copy right before the
 // access copies (`op` Add), or as an operand of a wrapping Add that is such
 // an address right after it (`op` Mul).
-ir_opt_addresses_at: fn(m: IRModule, keys: [String], f: IRFunction, op: IROp, slot: Int, k: Int) -> Bool Never! {
+ir_opt_addresses_at: fn(m: IRModule, keys: [String], f: IRFunction, op: IROp, slot: Int, k: Int) -> Bool {
     if op == .Copy { return ir_opt_access_address(keys, f, k) == slot }
     if op == .Add { return ir_opt_addressed(m, keys, f, slot, k) }
     if f.op[k] != .Add || f.c[k] != IR_OVERFLOW_WRAP || k + 1 >= f.op.len() { return false }
@@ -1363,7 +1363,7 @@ ir_opt_addresses_at: fn(m: IRModule, keys: [String], f: IRFunction, op: IROp, sl
 // Whether instruction `k` is a memory access whose address is `slot`, or a
 // pointer Copy of `slot` whose pointer the access right after it reads as
 // its address.
-ir_opt_addressed: fn(m: IRModule, keys: [String], f: IRFunction, slot: Int, k: Int) -> Bool Never! {
+ir_opt_addressed: fn(m: IRModule, keys: [String], f: IRFunction, slot: Int, k: Int) -> Bool {
     if ir_opt_access_address(keys, f, k) == slot { return true }
     if f.op[k] != .Copy || f.a[k] != slot || k + 1 >= f.op.len() || !ir_x64_pointer_copy(m, f, k) {
         return false
@@ -1372,7 +1372,7 @@ ir_opt_addressed: fn(m: IRModule, keys: [String], f: IRFunction, slot: Int, k: I
 }
 
 // The address slot memory access `k` reads, else -1.
-ir_opt_access_address: fn(keys: [String], f: IRFunction, k: Int) -> Int Never! {
+ir_opt_access_address: fn(keys: [String], f: IRFunction, k: Int) -> Int {
     op: f.op[k]
     if op == .Load || op == .Store || op == .StreamStore { return f.a[k] }
     if ir_opt_template_call(keys, f, k) && f.c[k] >= 1 { return f.args[f.b[k]] }
@@ -1381,7 +1381,7 @@ ir_opt_access_address: fn(keys: [String], f: IRFunction, k: Int) -> Int Never! {
 
 // Whether instruction `k` calls an inline template: an `#FFI(asm)` leaf
 // other than the stop polls, which the selector calls.
-ir_opt_template_call: fn(keys: [String], f: IRFunction, k: Int) -> Bool Never! {
+ir_opt_template_call: fn(keys: [String], f: IRFunction, k: Int) -> Bool {
     if f.op[k] != .Call || f.a[k] < 0 || f.a[k] >= keys.len() { return false }
     key: keys[f.a[k]]
     key.ends_with("#asm") && !ir_stop_key(key)
@@ -1389,14 +1389,14 @@ ir_opt_template_call: fn(keys: [String], f: IRFunction, k: Int) -> Bool Never! {
 
 // Whether instruction `k` calls nothing but an inline template: no body,
 // runtime routine, release (Drop, Close) or runtime-backed operation.
-ir_opt_plain: fn(keys: [String], f: IRFunction, k: Int) -> Bool Never! {
+ir_opt_plain: fn(keys: [String], f: IRFunction, k: Int) -> Bool {
     op: f.op[k]
     if op == .Call { return ir_opt_template_call(keys, f, k) }
     op != .CallRuntime && op != .CallIndirect && op != .Drop && op != .Close && op != .Concat && op != .CopyBytes && op != .IntBig && op != .ConstBigInt
 }
 
 // Moves instruction `from` to `to` (> from); the ones between move up one.
-ir_opt_rotate: fn(f: ^IRFunction, from: Int, to: Int) Never! {
+ir_opt_rotate: fn(f: ^IRFunction, from: Int, to: Int) {
     op: f.op[from]
     dst: f.dst[from]
     a: f.a[from]
@@ -1423,7 +1423,7 @@ ir_opt_rotate: fn(f: ^IRFunction, from: Int, to: Int) Never! {
 // Dead code.
 
 // Whether instruction `at` does nothing but write its result.
-ir_opt_removable: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+ir_opt_removable: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     op: f.op[at]
     if op == {
         .Const | .ConstText | .ConstBigInt | .DataAddress | .FunctionAddress | .StackAddress | .Offset | .Load | .Not | .Sqrt | .IntBig | .Convert | .Concat | .Copy | .Move -> return true
@@ -1447,7 +1447,7 @@ ir_opt_removable: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
 
 // `facts` are the function's as it is now; each sweep after one that removed
 // something reads new ones, refilled in place (ir_opt_facts_refill).
-ir_opt_dead: fn(m: IRModule, f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport) -> Int Never! {
+ir_opt_dead: fn(m: IRModule, f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport) -> Int {
     ^total: ir_opt_dead_sweep(m, ^f, facts)
     ^removed: total
     loop removed > 0 {
@@ -1459,7 +1459,7 @@ ir_opt_dead: fn(m: IRModule, f: ^IRFunction, facts: ^OptFacts, report: ^IROptRep
     total
 }
 
-ir_opt_dead_sweep: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never! {
+ir_opt_dead_sweep: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
     ^removed: 0
     clone: ir_interned_name(m, "jet_rt_string_clone") ?? -2
     enter: ir_interned_name(m, "jet_rt_cleanup_enter") ?? -2
@@ -1498,7 +1498,7 @@ ir_opt_dead_sweep: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int Never
 // (route `enter`); else -1. Such a scope cleans nothing (a stop edge whose
 // drops the facts removed), and leaving it restores what entering it saved:
 // both calls go.
-ir_opt_empty_cleanup: fn(f: IRFunction, facts: OptFacts, at: Int, enter: Int) -> Int Never! {
+ir_opt_empty_cleanup: fn(f: IRFunction, facts: OptFacts, at: Int, enter: Int) -> Int {
     token: f.args[f.b[at]]
     if token < 0 || facts.uses[token] != 1 || facts.defs[token] != 1 { return -1 }
     ^opened: at - 1
@@ -1512,7 +1512,7 @@ ir_opt_empty_cleanup: fn(f: IRFunction, facts: OptFacts, at: Int, enter: Int) ->
 // A division or remainder of an Int or a word by a positive constant: it
 // cannot stop (no zero divisor, no MIN / -1), so unread it only writes its
 // result.
-ir_opt_quiet_division: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> Bool Never! {
+ir_opt_quiet_division: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> Bool {
     op: f.op[at]
     if op != .Div && op != .Rem && op != .FloorDiv && op != .Mod { return false }
     kind: ir_opt_type(m, f, f.a[at]).kind
@@ -1524,13 +1524,13 @@ ir_opt_quiet_division: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) 
 // ---------------------------------------------------------------------------
 // Structure: `br 0` that only falls through, and empty constructs.
 
-ir_opt_next_live: fn(f: IRFunction, from: Int) -> Int Never! {
+ir_opt_next_live: fn(f: IRFunction, from: Int) -> Int {
     ^at: from
     loop at < f.op.len() && f.op[at] == .Nop { at += 1 }
     at
 }
 
-ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int Never! {
+ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
     ^changed: 0
     ^open: [Int]{}
     ^at: 0
@@ -1581,7 +1581,7 @@ ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int Never! {
 // A Block no Br targets is only nesting: it goes, and every Br inside it
 // that leaves past it counts one construct fewer. One Block at a time, in
 // order, each over the depths the previous ones left.
-ir_opt_unwrap: fn(f: ^IRFunction) -> Int Never! {
+ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
     ^has_block: false
     loop op in f.op {
         if op == .Block {

@@ -260,7 +260,7 @@ FlakeGraph: struct {
 
     // Named devShell outputs are graph facts even when the private Nix
     // oracle can evaluate only the default shell for the bridge shim.
-    named_dev_shells: fn(self) -> [FlakeOutput] Never! {
+    named_dev_shells: fn(self) -> [FlakeOutput] {
         ^shells: [FlakeOutput]{}
         loop output in self.outputs {
             if output.kind == FlakeOutputKind.DevShell { shells.push(output.copy()) }
@@ -269,7 +269,7 @@ FlakeGraph: struct {
     }
 
     // The freshness record: the flake.nix fingerprint the lock was cut from.
-    source_record: fn(self) -> SemanticRecord Never! {
+    source_record: fn(self) -> SemanticRecord {
         ^rationale: LockRationale.empty()
         rationale.source_ref = self.source
         rationale.provider = "flake"
@@ -279,7 +279,7 @@ FlakeGraph: struct {
 
     // One `flake-input:<name>` record per input: the exact revision is the
     // identity, URL/follows/provenance the content hash.
-    input_records: fn(self) -> [SemanticRecord] Never! {
+    input_records: fn(self) -> [SemanticRecord] {
         ^records: [SemanticRecord]{}
         loop input in self.inputs {
             identity: LockIdentity{
@@ -303,7 +303,7 @@ FlakeGraph: struct {
     // One `flake-output:<name>` record per output. The source path is
     // provenance, not identity, so a graph read back from the lock stays
     // byte-stable with its original projection.
-    output_records: fn(self) -> [SemanticRecord] Never! {
+    output_records: fn(self) -> [SemanticRecord] {
         ^records: [SemanticRecord]{}
         loop output in self.outputs {
             exact: "{output.kind.label()}:{output.system}:{output.attribute}"
@@ -325,7 +325,7 @@ FlakeGraph: struct {
     }
 
     // One `flake-unsupported:<field>` record per retained foreign fact.
-    unsupported_records: fn(self) -> [SemanticRecord] Never! {
+    unsupported_records: fn(self) -> [SemanticRecord] {
         ^records: [SemanticRecord]{}
         loop field in self.unsupported {
             ^rationale: LockRationale.empty()
@@ -338,7 +338,7 @@ FlakeGraph: struct {
     }
 
     // A `flake-evaluator` record holding exact `flake.lock` JSON.
-    evaluator_record: fn(self, key: String, exact: String, provider: String, reason: String) -> SemanticRecord Never! {
+    evaluator_record: fn(self, key: String, exact: String, provider: String, reason: String) -> SemanticRecord {
         ^rationale: LockRationale.empty()
         rationale.source_ref = self.source
         rationale.provider = provider
@@ -347,7 +347,7 @@ FlakeGraph: struct {
     }
 
     // The declarative flake-parts composition record.
-    composition_record: fn(self, composition: FlakeComposition) -> SemanticRecord Never! {
+    composition_record: fn(self, composition: FlakeComposition) -> SemanticRecord {
         exact: trust_flake_composition_json(composition)
         ^rationale: LockRationale.empty()
         rationale.source_ref = self.source
@@ -357,7 +357,7 @@ FlakeGraph: struct {
     }
 
     // The `[[lock_input]]` entries: URL and follows spelling per input.
-    lock_inputs: fn(self) -> [LockInput] Never! {
+    lock_inputs: fn(self) -> [LockInput] {
         ^inputs: [LockInput]{}
         loop input in self.inputs {
             inputs.push(LockInput{name: input.name, url: input.url, follows: input.follows})
@@ -368,7 +368,7 @@ FlakeGraph: struct {
     // Project this graph into the semantic lock. Exact revisions, source
     // provenance, lock nodes, registries, and structured outputs are
     // records, not duplicated resolver state.
-    semantic_lock: fn(self) -> SemanticLockFile Never! {
+    semantic_lock: fn(self) -> SemanticLockFile {
         ^records: [SemanticRecord]{self.source_record()}
         loop record in self.input_records() { records.push(record) }
         loop node in self.lock_nodes {
@@ -388,12 +388,12 @@ FlakeGraph: struct {
 
     // Stable lock text for callers that need a round-trip projection; the
     // caller still owns the semantic lock commit and validation gate.
-    semantic_lock_text: fn(self) -> String Never! {
+    semantic_lock_text: fn(self) -> String {
         trust_write_semantic_lock(self.semantic_lock())
     }
 
     // The whole graph as one stable JSON document.
-    stable_json: fn(self) -> String Never! {
+    stable_json: fn(self) -> String {
         // These projected objects contain only Text leaves and text keys.
         ^inputs: [Dyn]{}
         loop input in self.inputs {
@@ -462,7 +462,7 @@ FlakeGraph: struct {
     // sorted unique `path<TAB>sha256` fingerprints on the composition and
     // the modules' outputs among the graph's outputs. A graph without a
     // composition is unchanged.
-    attach_module_facts: fn(^self, module_sources: [String], imported_outputs: [FlakeOutput]) Never! {
+    attach_module_facts: fn(^self, module_sources: [String], imported_outputs: [FlakeOutput]) {
         ^composition: self.composition ?? return
         composition.module_sources = pkg_overlay_sorted_unique(module_sources)
         self.composition = Val(composition)
@@ -561,14 +561,14 @@ FlakeModuleVisit: struct {
     root_module: Bool,
 }
 
-trust_flake_project_dir: fn(path: String) -> String Never! {
+trust_flake_project_dir: fn(path: String) -> String {
     parent: files.dirname(path)
     if parent == "" { return "." }
     parent
 }
 
 // Whether a relative path has a `..` component.
-trust_path_has_parent_component: fn(path: String) -> Bool Never! {
+trust_path_has_parent_component: fn(path: String) -> Bool {
     loop component in trust_text_split(trust_text_replace_all(path, "\\", "/"), TRUST_SLASH) {
         if component == ".." { return true }
     }
@@ -576,7 +576,7 @@ trust_path_has_parent_component: fn(path: String) -> Bool Never! {
 }
 
 // `path` is `root` or lies below it by whole components.
-trust_path_within: fn(path: String, root: String) -> Bool Never! {
+trust_path_within: fn(path: String, root: String) -> Bool {
     if path == root { return true }
     prefix: if root.ends_with("/") { root.copy() } else { "{root}/" }
     path.starts_with(prefix)
@@ -613,7 +613,7 @@ trust_flake_validate_lock_shape: fn(source: FlakeGraph, locked: FlakeGraph) Trus
 }
 
 // Name -> (url, follows), in name order; a later duplicate wins.
-trust_flake_input_shape: fn(inputs: [FlakeInput]) -> [LockInput] Never! {
+trust_flake_input_shape: fn(inputs: [FlakeInput]) -> [LockInput] {
     ^by_name: [String:LockInput]{}
     loop input in inputs {
         by_name[input.name] = LockInput{name: input.name, url: input.url, follows: input.follows}
@@ -634,7 +634,7 @@ FlakeOutputShape: struct {
 }
 
 // The set of (name, kind label, system, attribute) output facts, sorted.
-trust_flake_output_shape: fn(outputs: [FlakeOutput]) -> [FlakeOutputShape] Never! {
+trust_flake_output_shape: fn(outputs: [FlakeOutput]) -> [FlakeOutputShape] {
     ^facts: [FlakeOutputShape]{}
     loop output in outputs {
         facts.push(FlakeOutputShape{name: output.name, kind: output.kind.label(), system: output.system, attribute: output.attribute})
@@ -652,12 +652,12 @@ trust_flake_output_shape: fn(outputs: [FlakeOutput]) -> [FlakeOutputShape] Never
 }
 
 // `imports` of one flake-parts module, comments removed.
-trust_flake_module_imports: fn(module_text_value: String) -> [String] Never! {
+trust_flake_module_imports: fn(module_text_value: String) -> [String] {
     trust_nix_list_assignment_values(trust_nix_strip_comments(module_text_value), "imports")
 }
 
 // The fingerprint line an imported module contributes to the composition.
-trust_flake_module_source: fn(source_name: String, bytes: [U8]) -> String Never! {
+trust_flake_module_source: fn(source_name: String, bytes: [U8]) -> String {
     "{source_name}\t{pkg_sha256_hex(bytes)}"
 }
 
@@ -666,7 +666,7 @@ trust_flake_module_source: fn(source_name: String, bytes: [U8]) -> String Never!
 // unqualified module output expands across the declared systems with the
 // module path as its provenance, without evaluating arbitrary Nix. Outputs
 // already in `imported` (by name, kind, system, and attribute) are skipped.
-trust_flake_module_outputs: fn(module_text_value: String, source_name: String, composition: FlakeComposition, imported: ^[FlakeOutput]) Never! {
+trust_flake_module_outputs: fn(module_text_value: String, source_name: String, composition: FlakeComposition, imported: ^[FlakeOutput]) {
     loop assignment in trust_nix_output_assignments(module_text_value) {
         ^systems: [String]{}
         if {
@@ -692,7 +692,7 @@ trust_flake_module_outputs: fn(module_text_value: String, source_name: String, c
 
 // Whether a semantic lock carries flake facts, so a load must read the
 // graph from it instead of from `flake.lock`.
-trust_flake_lock_has_facts: fn(lock: SemanticLockFile) -> Bool Never! {
+trust_flake_lock_has_facts: fn(lock: SemanticLockFile) -> Bool {
     loop input in lock.inputs {
         if input.name.starts_with("flake-") { return true }
     }
@@ -712,7 +712,7 @@ trust_flake_lock_has_facts: fn(lock: SemanticLockFile) -> Bool Never! {
 
 // The flake source a semantic lock names: the `flake-source` record's
 // source ref, else the first adapter output's, else `supplied`.
-trust_flake_lock_source: fn(lock: SemanticLockFile, supplied: String) -> String Never! {
+trust_flake_lock_source: fn(lock: SemanticLockFile, supplied: String) -> String {
     loop record in lock.records {
         if record.identity.kind != LockRecordKind.SourceRef || record.identity.key != "flake-source" {
             skip
@@ -731,7 +731,7 @@ trust_flake_lock_source: fn(lock: SemanticLockFile, supplied: String) -> String 
 }
 
 // The flake.nix fingerprint the lock was cut from, or "".
-trust_flake_lock_fingerprint: fn(lock: SemanticLockFile) -> String Never! {
+trust_flake_lock_fingerprint: fn(lock: SemanticLockFile) -> String {
     loop record in lock.records {
         if record.identity.kind == LockRecordKind.SourceRef && record.identity.key == "flake-source" {
             return record.identity.exact
@@ -741,7 +741,7 @@ trust_flake_lock_fingerprint: fn(lock: SemanticLockFile) -> String Never! {
 }
 
 // A record's provenance: its first rationale's reason, else `source`.
-trust_flake_record_provenance: fn(record: SemanticRecord, source: String) -> String Never! {
+trust_flake_record_provenance: fn(record: SemanticRecord, source: String) -> String {
     if record.rationales.len() > 0 && record.rationales[0].reason != "" {
         return record.rationales[0].reason
     }
@@ -815,7 +815,7 @@ trust_flake_lock_outputs: fn(lock: SemanticLockFile, source: String) -> [FlakeOu
 }
 
 // The unsupported foreign facts a semantic lock retains, sorted and unique.
-trust_flake_lock_unsupported: fn(lock: SemanticLockFile) -> [String] Never! {
+trust_flake_lock_unsupported: fn(lock: SemanticLockFile) -> [String] {
     ^fields: [String]{}
     loop record in lock.records {
         if record.identity.kind != LockRecordKind.FlakeUnsupported || !record.identity.key.starts_with("flake-unsupported:") {

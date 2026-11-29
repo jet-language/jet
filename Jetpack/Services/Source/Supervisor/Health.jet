@@ -23,7 +23,7 @@ ServiceHealth: enum {
     // Enabled and running, but the readiness probe has not passed (yet).
 
     // Healthy or unhealthy: a verified service process is running.
-    is_running: fn(self) -> Bool Never! {
+    is_running: fn(self) -> Bool {
         if self == {
             .Healthy | .Unhealthy -> true
             .Disabled | .NotRunning -> false
@@ -32,7 +32,7 @@ ServiceHealth: enum {
 }
 
 // One-shot readiness check; it neither waits nor retries.
-services_health_one: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan) -[FS, Env, Exec, Net, Time, Time.Wait]> ServiceHealth Never! {
+services_health_one: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan) -[FS, Env, Exec, Net, Time, Time.Wait]> ServiceHealth {
     if services_validate_service_name(plan.name) == .Err(_) { return ServiceHealth.NotRunning }
     if !plan.enable { return ServiceHealth.Disabled }
     dir: services_service_dir(project_dir, plan.name)
@@ -47,12 +47,12 @@ services_health_one: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePla
 
 // The shell spelling of a readiness command, in the project directory with
 // the service's environment.
-services_probe_shell: fn(command: String, resolved: ServiceResolved, env: ^ShellEnv) -[FS, Env, Exec, Time, Time.Wait]> Bool Never! {
+services_probe_shell: fn(command: String, resolved: ServiceResolved, env: ^ShellEnv) -[FS, Env, Exec, Time, Time.Wait]> Bool {
     spec: env.apply_to(process.shell(command).cwd(resolved.project_dir).stdout(.Capture).stderr(.Capture)) !! return false
     services_run_bounded_probe(spec, SERVICES_MAX_READY_PROBE_MS)
 }
 
-services_probe_ready: fn(resolved: ServiceResolved, env: ^ShellEnv) -[FS, Env, Exec, Net, Time, Time.Wait]> Bool Never! {
+services_probe_ready: fn(resolved: ServiceResolved, env: ^ShellEnv) -[FS, Env, Exec, Net, Time, Time.Wait]> Bool {
     if resolved.ready_probe == .Val(probe) {
         return if probe == {
             .Exec(command) -> services_probe_shell(command, resolved, ^env)
@@ -69,7 +69,7 @@ services_probe_ready: fn(resolved: ServiceResolved, env: ^ShellEnv) -[FS, Env, E
 }
 
 // A project-relative readiness file that exists inside the project.
-services_probe_notify: fn(project_dir: String, path: String) -[FS, Env]> Bool Never! {
+services_probe_notify: fn(project_dir: String, path: String) -[FS, Env]> Bool {
     if files.is_abs(path) || files.split_slash(path).contains("..") { return false }
     project: files.canonicalize(project_dir) !! return false
     resolved: files.canonicalize(files.join(project_dir, path)) !! return false
@@ -78,19 +78,19 @@ services_probe_notify: fn(project_dir: String, path: String) -[FS, Env]> Bool Ne
 
 // Each network probe runs as its own task under a 300 ms task deadline, so a
 // peer that never answers fails the probe instead of stalling the poll.
-services_probe_tcp: fn(host: String, port: Int) -[Net, Time, Time.Wait]> Bool Never! {
+services_probe_tcp: fn(host: String, port: Int) -[Net, Time, Time.Wait]> Bool {
     address: net.socket_addr_parse("{host}:{port}") !! return false
     probe: task { services_probe_connects(address) }
     probe.join() !! false
 }
 
-services_probe_connects: fn(address: net.SocketAddr) -[Net, Time, Time.Wait]> Bool Never! {
+services_probe_connects: fn(address: net.SocketAddr) -[Net, Time, Time.Wait]> Bool {
     task.timeout(300ms)
     net.tcp_connect_addr(address) == .Ok(_)
 }
 
 // A minimal `http://` GET: the status must be the expected one, else 2xx/3xx.
-services_probe_http: fn(url: String, expected_status: Int?) -[Net, Time, Time.Wait]> Bool Never! {
+services_probe_http: fn(url: String, expected_status: Int?) -[Net, Time, Time.Wait]> Bool {
     if !url.starts_with("http://") { return false }
     rest: url.removeprefix("http://")
     ^authority: rest
@@ -120,7 +120,7 @@ services_probe_http: fn(url: String, expected_status: Int?) -[Net, Time, Time.Wa
 
 // The status of one GET over a fresh connection, or -1 when the exchange
 // fails or the reply is not HTTP.
-services_probe_http_status: fn(address: net.SocketAddr, host: String, path: String) -[Net, Time, Time.Wait]> Int Never! {
+services_probe_http_status: fn(address: net.SocketAddr, host: String, path: String) -[Net, Time, Time.Wait]> Int {
     task.timeout(300ms)
     stream: net.tcp_connect_addr(address) !! return -1
     crlf: "{env_shell_control(13)}\n"
@@ -138,7 +138,7 @@ services_probe_http_status: fn(address: net.SocketAddr, host: String, path: Stri
 
 // Poll readiness until it passes or `timeout` elapses; false on timeout
 // (the caller renders E1261).
-services_wait_healthy: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, timeout: Duration) -[FS, Env, Exec, Net, Time, Time.Wait]> Bool Never! {
+services_wait_healthy: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, timeout: Duration) -[FS, Env, Exec, Net, Time, Time.Wait]> Bool {
     if !plan.enable { return true }
     // With no readiness probe and no port, a service is healthy only after
     // it stays alive for one bounded window, so a fast exit that a detached

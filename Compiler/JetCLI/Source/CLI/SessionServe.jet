@@ -73,7 +73,7 @@ JetSessionProbe: enum {
 }
 
 // Capture the client's allowlisted environment variables for the request envelope.
-jet_cli_session_capture_env: fn() -[Env]> [JetCLIEnvVar] Never! {
+jet_cli_session_capture_env: fn() -[Env]> [JetCLIEnvVar] {
     ^out: [JetCLIEnvVar]{}
     loop key in JET_SESSION_ENV_ALLOWLIST {
         if cli_sys.get(key) == .Val(value) {
@@ -84,7 +84,7 @@ jet_cli_session_capture_env: fn() -[Env]> [JetCLIEnvVar] Never! {
 }
 
 // Look up `name` in `entries`.
-jet_cli_session_env_get: fn(entries: [JetCLIEnvVar], name: String) -> String? Never! {
+jet_cli_session_env_get: fn(entries: [JetCLIEnvVar], name: String) -> String? {
     loop entry in entries {
         if entry.name == name { return Val(entry.value) }
     }
@@ -99,7 +99,7 @@ JetSessionPolicyParse: enum {
 
 // Strip `--session <val>` from an argv list before forwarding
 // to the owner server so the server executes locally without re-attaching.
-jet_cli_session_strip_policy_flag: fn(raw: [String]) -> [String] Never! {
+jet_cli_session_strip_policy_flag: fn(raw: [String]) -> [String] {
     ^out: [String]{}
     ^skip_next: false
     ^after_sep: false
@@ -125,7 +125,7 @@ jet_cli_session_strip_policy_flag: fn(raw: [String]) -> [String] Never! {
 }
 
 // Extract the `--session` policy value from owned flags (`"auto"` by default).
-jet_cli_session_policy_from: fn(jet_argv: [String]) -> JetSessionPolicyParse Never! {
+jet_cli_session_policy_from: fn(jet_argv: [String]) -> JetSessionPolicyParse {
     ^policy: "auto"
     ^idx: 0
     loop idx < jet_argv.len() {
@@ -145,7 +145,7 @@ jet_cli_session_policy_from: fn(jet_argv: [String]) -> JetSessionPolicyParse Nev
 }
 
 // Extract the `--listen` flag value if present, or None if not given.
-jet_cli_session_listen_from: fn(jet_argv: [String]) -> String? Never! {
+jet_cli_session_listen_from: fn(jet_argv: [String]) -> String? {
     ^idx: 0
     loop idx < jet_argv.len() {
         word: jet_argv[idx]
@@ -161,7 +161,7 @@ jet_cli_session_listen_from: fn(jet_argv: [String]) -> String? Never! {
 // Whether `raw` is a CLI verb that supports transparent workspace session
 // attachment (`check`, `build`, `test`, `run`), excluding `--listen`, `--serve`,
 // `--help`, `--version`, and `--locked` (which invokes external engine fetch).
-jet_cli_session_attachable_verb: fn(raw: [String]) -> String? Never! {
+jet_cli_session_attachable_verb: fn(raw: [String]) -> String? {
     if raw.len() == 0 { return None }
     owned: jet_cli_owned_flags(raw)
     if jet_cli_any_help_flag(owned) { return None }
@@ -175,7 +175,7 @@ jet_cli_session_attachable_verb: fn(raw: [String]) -> String? Never! {
 }
 
 // Find the workspace root for a CLI invocation's arguments.
-jet_cli_session_root_for_argv: fn(raw: [String]) -[FS, Env]> String Never! {
+jet_cli_session_root_for_argv: fn(raw: [String]) -[FS, Env]> String {
     owned: jet_cli_owned_flags(raw)
     pos: jet_cli_positionals(owned)
     if pos.len() >= 2 && pos[1] != "" && !pos[1].starts_with("-") {
@@ -189,7 +189,7 @@ jet_cli_session_root_for_argv: fn(raw: [String]) -[FS, Env]> String Never! {
 // Execute one `invoke` request inside the owner process with request-scoped
 // `cwd` and allowlisted `env`, returning the exact `JetDriverVerbOutput`
 // without exiting the owner process.
-jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetCLIEnvVar]) -> JetDriverVerbOutput Never! {
+jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetCLIEnvVar]) -> JetDriverVerbOutput {
     saved_cwd: cli_files.cwd() !! "."
     saved_env: jet_cli_session_capture_env()
     // Apply request allowlisted env (clearing any allowlisted key absent from request).
@@ -228,7 +228,7 @@ jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetC
 // Serve one accepted client socket connection on `owner`.
 // Enforces kernel SO_PEERCRED UID, constant-time nonce, toolchain identity,
 // and the 1 MiB per-line limit.
-jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) Never! {
+jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) {
     // 1. Kernel SO_PEERCRED UID check before reading a single byte.
     peer_uid: jet_cli_session_peer_uid(client_fd)
     if !jet_cli_session_peer_allowed(peer_uid, cli_sys.geteuid()) {
@@ -343,7 +343,7 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) Never!
 }
 
 // Drain all pending incoming connections on `owner.listen_fd` without blocking.
-jet_cli_session_owner_drain: fn(owner: ^JetSessionOwner) Never! {
+jet_cli_session_owner_drain: fn(owner: ^JetSessionOwner) {
     if !owner.active || owner.listen_fd < 0 { return }
     loop {
         client_fd: jet_cli_session_unix_accept(owner.listen_fd)
@@ -355,7 +355,7 @@ jet_cli_session_owner_drain: fn(owner: ^JetSessionOwner) Never! {
 // Wait up to `timeout_ms` for an incoming client connection or SIGINT/SIGTERM.
 // Serves any accepted clients. Returns false if SIGINT/SIGTERM arrived (caller
 // should shut down cleanly), true otherwise.
-jet_cli_session_owner_wait: fn(owner: ^JetSessionOwner, timeout_ms: Int) -> Bool Never! {
+jet_cli_session_owner_wait: fn(owner: ^JetSessionOwner, timeout_ms: Int) -> Bool {
     if !owner.active { return false }
     mask: jet_cli_session_poll3(owner.listen_fd, owner.sig_fd, -1, timeout_ms)
     if mask < 0 { return false }
@@ -368,7 +368,7 @@ jet_cli_session_owner_wait: fn(owner: ^JetSessionOwner, timeout_ms: Int) -> Bool
 // an incoming session client on `owner.listen_fd`, or SIGINT/SIGTERM on
 // `owner.sig_fd`. Serves any incoming session clients while waiting.
 // Returns true when `extra_fd` is readable, false when SIGINT/SIGTERM arrived.
-jet_cli_session_owner_wait_with_fd: fn(owner: ^JetSessionOwner, extra_fd: Int) -> Bool Never! {
+jet_cli_session_owner_wait_with_fd: fn(owner: ^JetSessionOwner, extra_fd: Int) -> Bool {
     loop {
         if !owner.active { return false }
         mask: jet_cli_session_poll3(extra_fd, owner.listen_fd, owner.sig_fd, 50)

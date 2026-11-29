@@ -20,7 +20,7 @@ use jet_foundation.[
 // The default is Core/HTTP/HTTP.jet `C_MAX_BODY_BYTES`.
 SEMA_HTTP_DEFAULT_TEXT_LIMIT: 1048576
 
-sema_expr_lint_default_body_text: fn(receiver: Expr, receiver_type: Type, args: [CallArg], check: ^SemaBodyCheck) Never! {
+sema_expr_lint_default_body_text: fn(receiver: Expr, receiver_type: Type, args: [CallArg], check: ^SemaBodyCheck) {
     if args.len() != 1 {
         return
     }
@@ -52,7 +52,7 @@ sema_expr_lint_default_body_text: fn(receiver: Expr, receiver_type: Type, args: 
 // plain `Fixed(n)` output never has, so the cleanup changes nothing. The AST
 // keeps no call-end span, so the edit deletes from the receiver's end through
 // the byte after the last argument, the call's `)` as written.
-sema_expr_lint_fixed_cleanup: fn(receiver: Expr, receiver_type: Type, args: [CallArg], method_span: Span, diagnostics: ^[Diagnostic]) Never! {
+sema_expr_lint_fixed_cleanup: fn(receiver: Expr, receiver_type: Type, args: [CallArg], method_span: Span, diagnostics: ^[Diagnostic]) {
     if receiver_type != Type.String || args.len() != 2 {
         return
     }
@@ -148,7 +148,7 @@ sema_expr_lint_unit_projection: fn(expr: Expr, unit_name: String, check: SemaBod
 
 // A scalar operand that is a literal, a name, a negated literal or
 // `Float.from_int` of one, so no call result is folded into the rewrite.
-sema_expr_lint_direct_scalar: fn(expr: Expr) -> Bool Never! {
+sema_expr_lint_direct_scalar: fn(expr: Expr) -> Bool {
     ^current: sema_failure_union_unparen(expr)
     loop {
         if current == {
@@ -171,7 +171,7 @@ sema_expr_lint_direct_scalar: fn(expr: Expr) -> Bool Never! {
     }
 }
 
-sema_expr_is_string_literal: fn(expr: Expr, expected: String) -> Bool Never! {
+sema_expr_is_string_literal: fn(expr: Expr, expected: String) -> Bool {
     if expr == .Str(parts, _, _) {
         if parts.len() == 1 && parts[0] == .Lit(text) { return text == expected }
         return parts.len() == 0 && expected == ""
@@ -221,7 +221,7 @@ sema_expr_lint_int_constant: fn(expr: Expr, scopes: SemaScopeTable) -> Int? {
 // L0517: `child != base && !child.starts_with("{base}/")`
 // over the texts of two typed normalized Paths repeats the separator-aware
 // lexical containment `Path.is_within()` owns.
-sema_expr_lint_path_prefix: fn(op: BinOp, left: Expr, right: Expr, span: Span, check: ^SemaBodyCheck) Never! {
+sema_expr_lint_path_prefix: fn(op: BinOp, left: Expr, right: Expr, span: Span, check: ^SemaBodyCheck) {
     if op != BinOp.And {
         return
     }
@@ -261,7 +261,7 @@ sema_expr_lint_path_prefix: fn(op: BinOp, left: Expr, right: Expr, span: Span, c
 }
 
 // `"{base}/"`: the text of `base` followed by one separator.
-sema_expr_lint_dir_prefix: fn(expr: Expr, base: String) -> Bool Never! {
+sema_expr_lint_dir_prefix: fn(expr: Expr, base: String) -> Bool {
     if expr == .Str(parts, _, _) {
         if parts.len() != 2 { return false }
         if parts[0] == .Interp(part, _) {
@@ -272,14 +272,14 @@ sema_expr_lint_dir_prefix: fn(expr: Expr, base: String) -> Bool Never! {
     false
 }
 
-sema_expr_lint_ident: fn(expr: Expr) -> String Never! {
+sema_expr_lint_ident: fn(expr: Expr) -> String {
     // copy: the name is returned past the read-only `expr` it lives in.
     if expr == .Ident(name, _, _) { return name.copy() }
     ""
 }
 
 // A bare name, looking through parentheses.
-sema_expr_simple_text_operand: fn(expr: Expr) -> String Never! {
+sema_expr_simple_text_operand: fn(expr: Expr) -> String {
     if expr == {
         .Paren(inner, _, _) -> return sema_expr_simple_text_operand(inner)
         .Ident(name, _, _) -> return name.copy()
@@ -290,7 +290,7 @@ sema_expr_simple_text_operand: fn(expr: Expr) -> String Never! {
 // One `+` operand as a piece of an interpolated string: a name or an Int or
 // Bool literal as `{…}`, a plain string literal as its text. None when the
 // operand has no short spelling, or its text needs escaping.
-sema_expr_text_piece: fn(expr: Expr) -> String? Never! {
+sema_expr_text_piece: fn(expr: Expr) -> String? {
     if expr == .Paren(inner, _, _) { return sema_expr_text_piece(inner) }
     name: sema_expr_simple_text_operand(expr)
     if name != "" { return Val("{{{name}}}") }
@@ -327,7 +327,7 @@ sema_expr_text_plus: fn(left: Expr, right: Expr, span: Span) -> Diagnostic {
 }
 
 // Whether `expr` is the call `str(value)`.
-sema_expr_str_call: fn(expr: Expr) -> Bool Never! {
+sema_expr_str_call: fn(expr: Expr) -> Bool {
     if expr == .Call(call, _) {
         return call.name == "str" && call.type_args.len() == 0 && call.args.len() == 1
     }
@@ -336,7 +336,7 @@ sema_expr_str_call: fn(expr: Expr) -> Bool Never! {
 
 // A `+` chain piece's text inside the one interpolated string: `str(value)`
 // reads as its argument. None for a piece with no short spelling.
-sema_expr_str_chain_piece: fn(expr: Expr) -> String? Never! {
+sema_expr_str_chain_piece: fn(expr: Expr) -> String? {
     if expr == .Call(call, _) {
         if !sema_expr_str_call(expr) { return None }
         return sema_expr_text_piece(call.args[0].expr)
@@ -385,7 +385,7 @@ sema_expr_str_chain_habit: fn(left: Expr, right: Expr, check: SemaBodyCheck) -> 
     Val(diagnostic_with_edit(habit, TextEdit{span: span, new_text: "\"{text}\""}))
 }
 
-sema_expr_lint_normalized_path_text: fn(name: String, scopes: SemaScopeTable) -> Bool Never! {
+sema_expr_lint_normalized_path_text: fn(name: String, scopes: SemaScopeTable) -> Bool {
     index: sema_scope_resolve_index(scopes, name) ?? return false
     scopes.bindings[index].normalized_path_text
 }
@@ -393,7 +393,7 @@ sema_expr_lint_normalized_path_text: fn(name: String, scopes: SemaScopeTable) ->
 // L0532: an integer `/`, `/%`, `%` or `%%` whose divisor is a literal or
 // constant-folded zero stops every run with E3010. Only integer operands are
 // read; Float, Decimal and unit carriers keep their own zero rules.
-sema_expr_lint_zero_divisor: fn(op: BinOp, right: Expr, dividend: Type, divisor: Type, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) Never! {
+sema_expr_lint_zero_divisor: fn(op: BinOp, right: Expr, dividend: Type, divisor: Type, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
     if op != BinOp.Div && op != BinOp.FloorDiv && op != BinOp.Mod && op != BinOp.Rem {
         return
     }

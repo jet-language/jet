@@ -17,18 +17,18 @@ CaptureIdentity: struct {
     build_id: String,
     revision: String,
 
-    exact: fn(target_inputs_sha256: ^^String, tool_version: ^^String, engine: ^^String, session_id: ^^String, source_id: ^^String, build_id: ^^String, revision: ^^String) -> CaptureIdentity Never! {
+    exact: fn(target_inputs_sha256: ^^String, tool_version: ^^String, engine: ^^String, session_id: ^^String, source_id: ^^String, build_id: ^^String, revision: ^^String) -> CaptureIdentity {
         CaptureIdentity{target_inputs_sha256: target_inputs_sha256.move(), tool_version: tool_version.move(), engine: engine.move(), session_id: session_id.move(), source_id: source_id.move(), build_id: build_id.move(), revision: revision.move()}
     }
 
-    is_exact: fn(self) -> Bool Never! {
+    is_exact: fn(self) -> Bool {
         capture_identity_field_is_exact(self.target_inputs_sha256) && capture_identity_field_is_exact(self.tool_version) && capture_identity_field_is_exact(self.engine) && capture_identity_field_is_exact(self.session_id) && capture_identity_field_is_exact(self.source_id) && capture_identity_field_is_exact(self.build_id) && capture_identity_field_is_exact(self.revision)
     }
 
-    matches: fn(self, other: CaptureIdentity) -> Bool Never! { self == other }
+    matches: fn(self, other: CaptureIdentity) -> Bool { self == other }
 }
 
-capture_identity_field_is_exact: fn(value: String) -> Bool Never! {
+capture_identity_field_is_exact: fn(value: String) -> Bool {
     value != "" && !jettrace_has_control(value)
 }
 
@@ -44,24 +44,24 @@ CaptureConsentScope: struct {
     mode: CaptureMode,
     source_kinds: [CaptureSource],
 
-    default: fn() -> CaptureConsentScope Never! {
+    default: fn() -> CaptureConsentScope {
         CaptureConsentScope{authorities: [String]{}, hosts: [String]{}, streams: [String]{}, disclosures: [String]{}, destination: "", byte_limit: DEFAULT_CAPTURE_BUDGET_BYTES, mode: CaptureMode.Development, source_kinds: [CaptureSource]{}}
     }
 
-    new: fn(authorities: ^^[String], hosts: ^^[String], streams: ^^[String], disclosures: ^^[String], destination: ^^String, byte_limit: U64) -> CaptureConsentScope Never! {
+    new: fn(authorities: ^^[String], hosts: ^^[String], streams: ^^[String], disclosures: ^^[String], destination: ^^String, byte_limit: U64) -> CaptureConsentScope {
         ^scope: CaptureConsentScope{authorities: authorities.move(), hosts: hosts.move(), streams: streams.move(), disclosures: disclosures.move(), destination: destination.move(), byte_limit, mode: CaptureMode.Development, source_kinds: [CaptureSource]{}}
         scope.canonicalize()
         scope
     }
 
-    for_budget: fn(budget: CaptureBudget) -> CaptureConsentScope Never! {
+    for_budget: fn(budget: CaptureBudget) -> CaptureConsentScope {
         ^scope: CaptureConsentScope.default()
         scope.byte_limit = budget.max_bytes
         scope
     }
 
     // Same-package C3 calls this after applying policy mode and budget.
-    canonicalize: fn(^self) Never! {
+    canonicalize: fn(^self) {
         capture_consent_sort_unique(^self.authorities)
         capture_consent_sort_unique(^self.hosts)
         capture_consent_sort_unique(^self.streams)
@@ -86,7 +86,7 @@ CaptureConsentScope: struct {
         loop self.source_kinds.len() > count { self.source_kinds.pop().drop("discard canonical duplicate") }
     }
 
-    digest: fn(self) -> String Never! {
+    digest: fn(self) -> String {
         ^bytes: "capture-consent-scope-v1".bytes()
         bytes.push(U8{0})
         capture_consent_frame_vec(^bytes, "authorities", self.authorities)
@@ -104,7 +104,7 @@ CaptureConsentScope: struct {
     }
 }
 
-capture_consent_sort_unique: fn(values: ^[String]) Never! {
+capture_consent_sort_unique: fn(values: ^[String]) {
     values.sort()
     ^count: 0
     loop index in 0..<values.len() {
@@ -116,7 +116,7 @@ capture_consent_sort_unique: fn(values: ^[String]) Never! {
     loop values.len() > count { values.pop().drop("discard canonical duplicate") }
 }
 
-capture_consent_source_rank: fn(source: CaptureSource) -> Int Never! {
+capture_consent_source_rank: fn(source: CaptureSource) -> Int {
     if source == {
         .Clock -> 0
         .Randomness -> 1
@@ -125,14 +125,14 @@ capture_consent_source_rank: fn(source: CaptureSource) -> Int Never! {
     }
 }
 
-capture_consent_frame: fn(output: ^[U8], key: String, value: String) Never! {
+capture_consent_frame: fn(output: ^[U8], key: String, value: String) {
     bytes: value.bytes()
     loop byte in "{key}:{bytes.len()}:".bytes() { output.push(byte) }
     loop byte in bytes { output.push(byte) }
     output.push(U8{59})
 }
 
-capture_consent_frame_vec: fn(output: ^[U8], key: String, values: [String]) Never! {
+capture_consent_frame_vec: fn(output: ^[U8], key: String, values: [String]) {
     capture_consent_frame(^output, "{key}.count", "{values.len()}")
     loop (index, value) in values { capture_consent_frame(^output, "{key}.{index}", value) }
 }
@@ -145,17 +145,17 @@ SensitiveCaptureConsent: struct {
     _identity: CaptureIdentity,
     _scope: CaptureConsentScope,
 
-    new: fn(identity: ^^CaptureIdentity, scope: ^^CaptureConsentScope) -> SensitiveCaptureConsent Never! {
+    new: fn(identity: ^^CaptureIdentity, scope: ^^CaptureConsentScope) -> SensitiveCaptureConsent {
         ^canonical: scope.move()
         canonical.canonicalize()
         SensitiveCaptureConsent{_identity: identity.move(), _scope: canonical.move()}
     }
 
-    identity: fn(self) -> CaptureIdentity Never! { self._identity }
+    identity: fn(self) -> CaptureIdentity { self._identity }
 
-    scope: fn(self) -> CaptureConsentScope Never! { self._scope }
+    scope: fn(self) -> CaptureConsentScope { self._scope }
 
-    digest: fn(self) -> String Never! {
+    digest: fn(self) -> String {
         ^bytes: "capture-sensitive-consent-v1".bytes()
         bytes.push(U8{0})
         capture_consent_frame(^bytes, "target_inputs_sha256", self._identity.target_inputs_sha256)
@@ -169,7 +169,7 @@ SensitiveCaptureConsent: struct {
         capture_consent_crypto.sha256(bytes).hex()
     }
 
-    matches: fn(self, identity: CaptureIdentity, scope: CaptureConsentScope) -> Bool Never! {
+    matches: fn(self, identity: CaptureIdentity, scope: CaptureConsentScope) -> Bool {
         self._identity == identity && self._scope == scope
     }
 
@@ -193,29 +193,29 @@ CaptureAttempt: struct {
     consent: SensitiveCaptureConsent?,
     terminal_available: Bool,
 
-    new: fn(identity: ^^CaptureIdentity) -> CaptureAttempt Never! {
+    new: fn(identity: ^^CaptureIdentity) -> CaptureAttempt {
         CaptureAttempt{identity: identity.move(), sources: [CaptureSourceFact]{}, scope: CaptureConsentScope.default(), consent: None, terminal_available: true}
     }
 
-    safe_clock: fn(identity: ^^CaptureIdentity) -> CaptureAttempt Never! {
+    safe_clock: fn(identity: ^^CaptureIdentity) -> CaptureAttempt {
         CaptureAttempt.new(identity).with_source(CaptureSourceFact{source: CaptureSource.Clock, location: None})
     }
 
     // Move every retained field once.
-    with_sources: fn(^^self, sources: ^^[CaptureSourceFact]) -> CaptureAttempt Never! {
+    with_sources: fn(^^self, sources: ^^[CaptureSourceFact]) -> CaptureAttempt {
         ^updated: self.move()
         updated.sources = sources.move()
         updated.move()
     }
 
-    with_source: fn(^^self, source: ^^CaptureSourceFact) -> CaptureAttempt Never! {
+    with_source: fn(^^self, source: ^^CaptureSourceFact) -> CaptureAttempt {
         ^updated: self.move()
         updated.sources.push(source)
         updated.move()
     }
 
     // Copy only the retained scope fields; stale scope kinds are never cloned.
-    base_consent_scope: fn(self) -> CaptureConsentScope Never! {
+    base_consent_scope: fn(self) -> CaptureConsentScope {
         ^scope: CaptureConsentScope{authorities: self.scope.authorities, hosts: self.scope.hosts, streams: self.scope.streams, disclosures: self.scope.disclosures, destination: self.scope.destination, byte_limit: self.scope.byte_limit, mode: self.scope.mode, source_kinds: [CaptureSource]{}}
         loop fact in self.sources { scope.source_kinds.push(fact.source) }
         scope.canonicalize()
@@ -233,7 +233,7 @@ CaptureSkipReason: enum {
     UnsafeSource(source: CaptureSourceFact),
     SensitiveConsentScopeChanged(source: CaptureSourceFact),
 
-    source: fn(self) -> CaptureSourceFact? Never! {
+    source: fn(self) -> CaptureSourceFact? {
         if self == {
             .UnsafeSource(source) -> Val(source)
             .SensitiveConsentScopeChanged(source) -> Val(source)
@@ -241,7 +241,7 @@ CaptureSkipReason: enum {
         }
     }
 
-    code: fn(self) -> String Never! {
+    code: fn(self) -> String {
         if self == {
             .ReleaseMode -> "release"
             .PackagePolicy -> "package_policy"
@@ -252,7 +252,7 @@ CaptureSkipReason: enum {
         }
     }
 
-    reason_text: fn(self) -> String Never! {
+    reason_text: fn(self) -> String {
         if self == {
             .ReleaseMode -> "release mode"
             .PackagePolicy -> "package policy"
@@ -272,7 +272,7 @@ CaptureSkip: struct {
     reason: CaptureSkipReason,
     terminal_available: Bool,
 
-    requires_sensitive_consent: fn(self) -> Bool Never! {
+    requires_sensitive_consent: fn(self) -> Bool {
         if self.reason == {
             .UnsafeSource(_) -> true
             .SensitiveConsentScopeChanged(_) -> true
@@ -280,9 +280,9 @@ CaptureSkip: struct {
         }
     }
 
-    reason_text: fn(self) -> String Never! { self.reason.reason_text() }
+    reason_text: fn(self) -> String { self.reason.reason_text() }
 
-    status_line: fn(self) -> String Never! {
+    status_line: fn(self) -> String {
         if self.reason == {
             .UnsafeSource(source) -> {
                 if !self.terminal_available {
@@ -301,21 +301,21 @@ CaptureEligibility: enum {
     Sensitive(budget: CaptureBudget),
     Skipped(skip: CaptureSkip),
 
-    is_allowed: fn(self) -> Bool Never! {
+    is_allowed: fn(self) -> Bool {
         if self == {
             .Skipped(_) -> false
             .SafeClock(_) | .Sensitive(_) -> true
         }
     }
 
-    is_sensitive: fn(self) -> Bool Never! {
+    is_sensitive: fn(self) -> Bool {
         if self == {
             .Sensitive(_) -> true
             .SafeClock(_) | .Skipped(_) -> false
         }
     }
 
-    kind: fn(self) -> CaptureKind? Never! {
+    kind: fn(self) -> CaptureKind? {
         if self == {
             .SafeClock(_) -> Val(CaptureKind.SafeClock)
             .Sensitive(_) -> Val(CaptureKind.Sensitive)
@@ -323,7 +323,7 @@ CaptureEligibility: enum {
         }
     }
 
-    budget: fn(self) -> CaptureBudget? Never! {
+    budget: fn(self) -> CaptureBudget? {
         if self == {
             .SafeClock(budget) -> Val(budget)
             .Sensitive(budget) -> Val(budget)
@@ -331,7 +331,7 @@ CaptureEligibility: enum {
         }
     }
 
-    skip: fn(self) -> CaptureSkip? Never! {
+    skip: fn(self) -> CaptureSkip? {
         if self == {
             .Skipped(skip) -> Val(skip)
             .SafeClock(_) | .Sensitive(_) -> None

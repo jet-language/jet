@@ -36,7 +36,7 @@ IRPoolShape: struct {
 }
 
 // The value type a `Slots<T>` holds.
-ir_pool_inner: fn(ty: Type) -> Type? Never! {
+ir_pool_inner: fn(ty: Type) -> Type? {
     if ir_untag(ty) == .Apply(name, args) {
         if name == "Slots" && args.len() == 1 { return Val(args[0].copy()) }
     }
@@ -45,7 +45,7 @@ ir_pool_inner: fn(ty: Type) -> Type? Never! {
 
 // What a `Slots<T>` is laid out as: its lineage word and the List of its
 // entries.
-ir_pool_carrier: fn(inner: Type) -> Type Never! {
+ir_pool_carrier: fn(inner: Type) -> Type {
     Type.Tuple{
         fields: [TypeTupleField]{
             TypeTupleField{name: "lineage", ty: Type.IntN{signed: true, bits: 64}},
@@ -55,7 +55,7 @@ ir_pool_carrier: fn(inner: Type) -> Type Never! {
 }
 
 // A Slots entry: its slot's generation and value.
-ir_pool_entry_type: fn(inner: Type) -> Type Never! {
+ir_pool_entry_type: fn(inner: Type) -> Type {
     Type.Tuple{
         fields: [TypeTupleField]{
             TypeTupleField{name: "generation", ty: Type.IntN{signed: true, bits: 64}},
@@ -65,7 +65,7 @@ ir_pool_entry_type: fn(inner: Type) -> Type Never! {
 }
 
 // What an `ID<T>` is laid out as.
-ir_pool_id_carrier: fn() -> Type Never! {
+ir_pool_id_carrier: fn() -> Type {
     Type.Tuple{
         fields: [TypeTupleField]{
             TypeTupleField{name: "index", ty: Type.IntN{signed: true, bits: 64}},
@@ -74,7 +74,7 @@ ir_pool_id_carrier: fn() -> Type Never! {
     }
 }
 
-ir_pool_shape: fn(m: ^IRModule, p: IRProgram, inner: Type) -> IRPoolShape? Never! {
+ir_pool_shape: fn(m: ^IRModule, p: IRProgram, inner: Type) -> IRPoolShape? {
     store: ir_value_type(^m, p, ir_pool_carrier(inner.copy())) ?? return None
     lineage: ir_member_of_row(^m, p, store, "lineage") ?? return None
     entries: ir_member_of_row(^m, p, store, "entries") ?? return None
@@ -89,7 +89,7 @@ ir_pool_shape: fn(m: ^IRModule, p: IRProgram, inner: Type) -> IRPoolShape? Never
 }
 
 // `Slots<T>.new()`: no lineage yet and no entries.
-ir_pool_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, span: Span) -> Int Never! {
+ir_pool_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
     storage: ir_fresh_temp(m, ^b, row)
     size: m.types[row].size
@@ -103,7 +103,7 @@ ir_pool_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, span: Span)
 
 // `slots.add(value)`, `slots.get(id)`, `slots.remove(id)`, `slots.has(id)`
 // and `slots.ids()`.
-ir_pool_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, method: String, args: [Int], span: Span) -> Int Never! {
+ir_pool_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, method: String, args: [Int], span: Span) -> Int {
     receiver_ty: ir_ty(m, p, b, receiver)
     inner: ir_pool_inner(receiver_ty) ?? return ir_fail_slot(^b, span, "Slots method {method} on {ir_type_name(receiver_ty)}")
     shape: ir_pool_shape(^m, p, inner) ?? return ir_type_fail(^b, span, receiver_ty)
@@ -126,7 +126,7 @@ ir_pool_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver
 // The address of the program-wide word named `key`: a zeroed writable
 // static object, one per name, such as the counter the last minted lineage
 // tag is counted in (`slots:tag`).
-ir_pool_static_word: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int Never! {
+ir_pool_static_word: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int {
     ^object: name_column_value(m.constant_rows_keys, m.constant_rows, key) ?? -1
     if object < 0 {
         object = m.data.len()
@@ -144,7 +144,7 @@ ir_pool_static_word: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int Never! 
 }
 
 // A Slots stop with message `text`, reported at `report`.
-ir_pool_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, text: String, report: TPanicLoc) Never! {
+ir_pool_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, text: String, report: TPanicLoc) {
     pointer_row: ir_pointer_row(^m)
     builder: ir_runtime(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
     b.fresh[builder] = false
@@ -156,7 +156,7 @@ ir_pool_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, text: String, report
 }
 
 // The entries List of the store at `pool`, in place.
-ir_pool_entries: fn(m: IRModule, b: ^IRBuilder, shape: IRPoolShape, pool: Int) -> Int Never! {
+ir_pool_entries: fn(m: IRModule, b: ^IRBuilder, shape: IRPoolShape, pool: Int) -> Int {
     entries: ir_temp(m, ^b, shape.list)
     ir_emit(^b.f, IROp.Offset, entries, pool, shape.entries, -1, b.line)
     entries
@@ -166,7 +166,7 @@ ir_pool_entries: fn(m: IRModule, b: ^IRBuilder, shape: IRPoolShape, pool: Int) -
 // write. Entries another holder keeps (a counted buffer with another owner,
 // or a frozen constant's filled one) mean the store was copied: it drops its
 // lineage first, so its next add mints one no other copy carries.
-ir_pool_own_entries: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, pool: Int) -> Int Never! {
+ir_pool_own_entries: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, pool: Int) -> Int {
     entries: ir_pool_entries(m, ^b, shape, pool)
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
     shared: ir_temp(m, ^b, bool_row)
@@ -195,7 +195,7 @@ ir_pool_own_entries: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPool
 
 // The lineage word of the store at `pool`, minted first when it has none
 // (ir_pool_mint).
-ir_pool_lineage: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, pool: Int) -> Int Never! {
+ir_pool_lineage: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, pool: Int) -> Int {
     word_row: ir_word_row(^m)
     lineage: ir_temp(m, ^b, word_row)
     held: ir_load_at(m, ^b, pool, shape.lineage, word_row)
@@ -214,7 +214,7 @@ ir_pool_lineage: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShap
 // add, so stores minting on different threads never share one, shifted into
 // the high 32 bits of a generation word. The count stops before a tag would
 // pass those 32 bits.
-ir_pool_mint: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) -> Int Never! {
+ir_pool_mint: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) -> Int {
     word_row: ir_word_row(^m)
     counter: ir_pool_static_word(^m, ^b, "slots:tag")
     one: ir_word_const(^m, ^b, 1)
@@ -232,7 +232,7 @@ ir_pool_mint: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) -> Int Never! {
 // The lineage word every use of the compile-time store `key` stamps its
 // entries with: minted by the first use that runs and published with a
 // compare-exchange, so every use, on any thread, reads the same one.
-ir_pool_constant_lineage: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String) -> Int Never! {
+ir_pool_constant_lineage: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String) -> Int {
     word_row: ir_word_row(^m)
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
     cell: ir_pool_static_word(^m, ^b, "slots:constant:{key}")
@@ -255,7 +255,7 @@ ir_pool_constant_lineage: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: Str
 }
 
 // Fresh frame storage for a pool entry or an ID of type row `row`.
-ir_pool_record: fn(m: IRModule, b: ^IRBuilder, row: Int) -> Int Never! {
+ir_pool_record: fn(m: IRModule, b: ^IRBuilder, row: Int) -> Int {
     storage: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
     storage
@@ -263,7 +263,7 @@ ir_pool_record: fn(m: IRModule, b: ^IRBuilder, row: Int) -> Int Never! {
 
 // A new entry holding the value, stamped with the store's lineage and a
 // removal count of 0; its ID names the slot.
-ir_pool_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, span: Span) -> Int Never! {
+ir_pool_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, span: Span) -> Int {
     pool: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || pool < 0 { return -1 }
     value: ir_value_as(^m, p, ^b, argument, shape.element, span)
@@ -293,7 +293,7 @@ IRPoolEntry: struct {
 
 // The entry of `entries` that `id` names, live when the slot is inside the
 // store and holds the ID's generation word (lineage tag and removal count).
-ir_pool_find: fn(m: ^IRModule, b: ^IRBuilder, shape: IRPoolShape, entries: Int, id: Int) -> IRPoolEntry Never! {
+ir_pool_find: fn(m: ^IRModule, b: ^IRBuilder, shape: IRPoolShape, entries: Int, id: Int) -> IRPoolEntry {
     word_row: ir_word_row(^m)
     index: ir_load_at(m, ^b, id, shape.id_index, word_row)
     generation: ir_load_at(m, ^b, id, shape.id_generation, word_row)
@@ -316,7 +316,7 @@ ir_pool_find: fn(m: ^IRModule, b: ^IRBuilder, shape: IRPoolShape, entries: Int, 
 // The stop for an `id` that names no live entry of `entries`: one another
 // store made (a slot this store never reached, or one holding another
 // lineage's tag), or one this store made whose slot was removed.
-ir_pool_missing_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, entries: Int, id: Int, report: TPanicLoc) Never! {
+ir_pool_missing_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, entries: Int, id: Int, report: TPanicLoc) {
     word_row: ir_word_row(^m)
     index: ir_load_at(m, ^b, id, shape.id_index, word_row)
     generation: ir_load_at(m, ^b, id, shape.id_generation, word_row)
@@ -345,7 +345,7 @@ ir_pool_missing_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoo
 
 // `pool.get(id)`: a copy of the live value `id` names, or None for a removed
 // slot or an ID another store made.
-ir_pool_get: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, _span: Span) -> Int Never! {
+ir_pool_get: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, _span: Span) -> Int {
     pool: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || pool < 0 { return -1 }
     id: ir_expr(^m, p, ^b, argument)
@@ -365,7 +365,7 @@ ir_pool_get: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, r
 
 // `pool.remove(id)`: the live value `id` names, taken out of its slot (whose
 // generation moves on), or None for a stale or foreign ID.
-ir_pool_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, span: Span) -> Int Never! {
+ir_pool_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, span: Span) -> Int {
     pool: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || pool < 0 { return -1 }
     id: ir_expr(^m, p, ^b, argument)
@@ -392,7 +392,7 @@ ir_pool_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape
 
 // `pool.has(id)`: whether `id` still names a live entry of this store — false
 // for a removed slot and for an ID another store made.
-ir_pool_has: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, _span: Span) -> Int Never! {
+ir_pool_has: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, _span: Span) -> Int {
     pool: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || pool < 0 { return -1 }
     id: ir_expr(^m, p, ^b, argument)
@@ -404,7 +404,7 @@ ir_pool_has: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, r
 }
 
 // `pool.ids()`: the ID of every live entry, in slot order.
-ir_pool_ids: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRPoolShape, receiver: Int, span: Span) -> Int Never! {
+ir_pool_ids: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRPoolShape, receiver: Int, span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
     pool: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || pool < 0 { return -1 }
@@ -440,7 +440,7 @@ ir_pool_ids: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRPo
 // `slots[id]`: the address of the live value `id` names; an ID naming none
 // stops at the indexing line. A write (`writes`) makes the entries the
 // store's own first.
-ir_pool_slot_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pool_node: Int, id_node: Int, writes: Bool, line: Int, source_line: String, span: Span) -> Int Never! {
+ir_pool_slot_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pool_node: Int, id_node: Int, writes: Bool, line: Int, source_line: String, span: Span) -> Int {
     pool_ty: ir_ty(m, p, b, pool_node)
     inner: ir_pool_inner(pool_ty) ?? return ir_fail_slot(^b, span, "Slots slot of {ir_type_name(pool_ty)}")
     shape: ir_pool_shape(^m, p, inner) ?? return ir_type_fail(^b, span, pool_ty)
@@ -463,7 +463,7 @@ ir_pool_slot_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pool_node: I
 // The address of the value an entry at `entry` holds: an inline option's
 // payload in the entry, any other in its box. A write (`writes`) makes a box
 // another copy of the store still holds the entry's own first.
-ir_pool_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, entry: Int, writes: Bool) -> Int Never! {
+ir_pool_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, entry: Int, writes: Bool) -> Int {
     if ir_option_inline(m, shape.option) { return ir_address_at(^m, ^b, entry, shape.value) }
     boxed: ir_load_at(m, ^b, entry, shape.value, shape.option)
     if writes {
@@ -474,7 +474,7 @@ ir_pool_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPo
 }
 
 // `pool[id]` read in place.
-ir_pool_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, pool: Int, id: Int, line: Int, source_line: String, span: Span) -> Int Never! {
+ir_pool_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, pool: Int, id: Int, line: Int, source_line: String, span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
     address: ir_pool_slot_address(^m, p, ^b, pool, id, false, line, source_line, span)
     if ir_failed(b) || address < 0 { return -1 }
@@ -488,7 +488,7 @@ ir_pool_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, pool: Int,
 // hands out reads in every use, and the store itself has no lineage yet, so
 // its first add mints its own. The build's own tags count from another
 // counter, so they are not kept.
-ir_pool_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: TComptimeValue, span: Span) -> Int Never! {
+ir_pool_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: TComptimeValue, span: Span) -> Int {
     inner: ir_pool_inner(ty) ?? return ir_fail_slot(^b, span, "Slots constant of {ir_type_name(ty)}")
     shape: ir_pool_shape(^m, p, inner.copy()) ?? return ir_type_fail(^b, span, ty)
     items: if value == {

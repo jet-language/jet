@@ -42,7 +42,7 @@ use jet_foundation.[Type, compiler_threads_single]
 
 // Turns each local box of `f` into frame storage and promotes non-escaping
 // read-only `jet_reader_take` byte slices to zero-copy views; returns how many.
-ir_opt_local_boxes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
+ir_opt_local_boxes: fn(m: IRModule, f: ^IRFunction) -> Int {
     if f.asm != None || f.op.len() == 0 { return 0 }
     ^made: ir_opt_local_box_allocs(m, ^f)
     made += ir_opt_local_reader_takes(m, ^f)
@@ -50,7 +50,7 @@ ir_opt_local_boxes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 }
 
 // Turns each small non-escaping heap box of `f` into frame storage; returns how many.
-ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
+ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int {
     alloc: ir_interned_name(m, "jet_rt_alloc") ?? -2
     value: ir_interned_name(m, "jet_rt_alloc_value") ?? -2
     if alloc == -2 && value == -2 { return 0 }
@@ -234,14 +234,14 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 
 // The box whose storage `slot` addresses: the box itself, or the box an
 // Offset inside it took (`base`); `slot` when it is neither.
-ir_opt_local_box_of: fn(base: [Int], slot: Int) -> Int Never! {
+ir_opt_local_box_of: fn(base: [Int], slot: Int) -> Int {
     if slot >= 0 && slot < base.len() && base[slot] >= 0 { return base[slot] }
     slot
 }
 
 // Whether running instruction `from` of `f` runs `to` (after it): nothing
 // between them opens, ends or leaves a region.
-ir_opt_local_box_straight: fn(f: IRFunction, from: Int, to: Int) -> Bool Never! {
+ir_opt_local_box_straight: fn(f: IRFunction, from: Int, to: Int) -> Bool {
     if from < 0 || from >= to { return false }
     loop at in (from + 1)..<to {
         op: f.op[at]
@@ -255,7 +255,7 @@ ir_opt_local_box_straight: fn(f: IRFunction, from: Int, to: Int) -> Bool Never! 
 // Whether instruction `at` of `f` reads `read`, the box `boxed` (of `bytes`
 // bytes) or the address `shift` bytes into it, only as a local box may be
 // read (Drops are counted apart).
-ir_opt_local_box_read: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, read: Int, boxed: Int, shift: Int, bytes: Int, base: [Int], unique: Int, release: Int, free: Int) -> Bool Never! {
+ir_opt_local_box_read: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, read: Int, boxed: Int, shift: Int, bytes: Int, base: [Int], unique: Int, release: Int, free: Int) -> Bool {
     op: f.op[at]
     if op == .Load {
         width: m.types[f.slot_type[f.dst[at]]].size
@@ -305,7 +305,7 @@ IRLocalTake: struct {
 
 // Promotes each non-escaping read-only `jet_reader_take` slice of `f` into an
 // inline zero-copy borrow over the Reader's immutable buffer; returns how many.
-ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
+ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int {
     reader_take: ir_interned_name(m, "jet_reader_take") ?? return 0
     ^has_take: false
     loop at in 0..<f.op.len() {
@@ -443,7 +443,7 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     takes.len()
 }
 
-ir_opt_local_take_is_stride_one: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int, from_i64: Int) -> Bool Never! {
+ir_opt_local_take_is_stride_one: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int, from_i64: Int) -> Bool {
     if slot < 0 || slot >= f.slot_type.len() { return false }
     if (ir_opt_const_at(f, facts, slot, at) ?? -1) == 1 { return true }
     if facts.defs[slot] != 1 { return false }
@@ -458,7 +458,7 @@ ir_opt_local_take_is_stride_one: fn(f: IRFunction, facts: OptFacts, slot: Int, a
     false
 }
 
-ir_opt_local_take_safe_calls: fn(m: IRModule) -> [Int] Never! {
+ir_opt_local_take_safe_calls: fn(m: IRModule) -> [Int] {
     routes: [String]{"jet_rt_reader_take_pattern", "jet_reader_take", "jet_reader_read_u8", "jet_reader_read_i8", "jet_reader_read_u16_le", "jet_reader_read_u16_be", "jet_reader_read_i16_le", "jet_reader_read_i16_be", "jet_reader_read_u32_le", "jet_reader_read_u32_be", "jet_reader_read_i32_le", "jet_reader_read_i32_be", "jet_reader_read_u64_le", "jet_reader_read_u64_be", "jet_reader_read_i64_le", "jet_reader_read_i64_be", "jet_reader_read_f32_le", "jet_reader_read_f32_be", "jet_reader_read_f64_le", "jet_reader_read_f64_be", "jet_reader_at_end", "jet_reader_remaining", "jet_reader_peek", "jet_reader_seek", "jet_reader_skip"}
     ^ids: [Int]{}
     loop route in routes {
@@ -467,7 +467,7 @@ ir_opt_local_take_safe_calls: fn(m: IRModule) -> [Int] Never! {
     ids
 }
 
-ir_opt_local_take_is_safe_call: fn(safe_calls: [Int], name_id: Int) -> Bool Never! {
+ir_opt_local_take_is_safe_call: fn(safe_calls: [Int], name_id: Int) -> Bool {
     loop id in safe_calls {
         if id == name_id { return true }
     }
@@ -478,7 +478,7 @@ ir_opt_local_take_is_safe_call: fn(safe_calls: [Int], name_id: Int) -> Bool Neve
 // Br whose target is a non-Loop opener ending strictly after `last_data_read`
 // and `outer_loop_end`, without reading any slot of `is_hdr`, `is_data` or
 // `is_ptr`.
-ir_opt_local_take_exits_clean: fn(f: IRFunction, k: Int, last_data_read: Int, outer_loop_end: Int, is_hdr: [Bool], is_data: [Bool], is_ptr: [Bool]) -> Bool Never! {
+ir_opt_local_take_exits_clean: fn(f: IRFunction, k: Int, last_data_read: Int, outer_loop_end: Int, is_hdr: [Bool], is_data: [Bool], is_ptr: [Bool]) -> Bool {
     ^reads: [Int]{}
     loop j in (k + 1)..<f.op.len() {
         op: f.op[j]
@@ -513,7 +513,7 @@ ir_opt_local_take_exits_clean: fn(f: IRFunction, k: Int, last_data_read: Int, ou
 // buffer-release guard (`if cap > 0 { if block_release(data) { free(data, cap, 8) } }`),
 // including any stop-poll exit blocks emitted after the runtime calls when
 // quiet-route proofs are absent.
-ir_opt_local_take_drop_guard: fn(f: IRFunction, if_at: Int, base_off: Int, is_hdr: [Bool], is_data: [Bool], is_cap: [Bool], release: Int, free: Int, poll_fn: Int) -> Bool Never! {
+ir_opt_local_take_drop_guard: fn(f: IRFunction, if_at: Int, base_off: Int, is_hdr: [Bool], is_data: [Bool], is_cap: [Bool], release: Int, free: Int, poll_fn: Int) -> Bool {
     if if_at < 0 || f.op[if_at] != .If || f.b[if_at] >= 0 || f.c[if_at] <= if_at { return false }
     limit: f.c[if_at]
     ^j: if_at + 1
@@ -552,7 +552,7 @@ ir_opt_local_take_drop_guard: fn(f: IRFunction, if_at: Int, base_off: Int, is_hd
     true
 }
 
-ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_at: Int, from_i64: Int, release: Int, free: Int, handle_drop: Int, poll_fn: Int, safe_calls: [Int]) -> IRLocalTake? Never! {
+ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_at: Int, from_i64: Int, release: Int, free: Int, handle_drop: Int, poll_fn: Int, safe_calls: [Int]) -> IRLocalTake? {
     slot_count: f.slot_type.len()
     sel: f.dst[take_at]
     if sel < f.param_count || sel >= slot_count || facts.defs[sel] != 1 { return None }
@@ -876,7 +876,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
 // frame storage and a Load there. With `escape`, the box's own address
 // (with `moved`, the second word's address) is stored, so it outlives the
 // reads.
-ir_opt_local_box_test_module: fn(escape: Bool, moved: Bool) -> IRModule Never! {
+ir_opt_local_box_test_module: fn(escape: Bool, moved: Bool) -> IRModule {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
@@ -994,7 +994,7 @@ ir_opt_local_box_test_module: fn(escape: Bool, moved: Bool) -> IRModule Never! {
 // One arm of run(left) below: boxes `tag` twice (jet_rt_alloc(16, 8), two
 // Stores) and moves the box into `joined`, as an inlined call's return
 // moves its Result box into the call's result.
-ir_opt_local_box_join_arm: fn(m: ^IRModule, run: ^IRFunction, joined: Int, tag: Int, line: Int) Never! {
+ir_opt_local_box_join_arm: fn(m: ^IRModule, run: ^IRFunction, joined: Int, tag: Int, line: Int) {
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     alloc: ir_intern_name(^m, "jet_rt_alloc")
     size: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
@@ -1015,7 +1015,7 @@ ir_opt_local_box_join_arm: fn(m: ^IRModule, run: ^IRFunction, joined: Int, tag: 
 // arm's box into one slot (ir_opt_local_box_join_arm); after the If it reads
 // both words through that slot and ends the box (its unique test, free and
 // Drop). With `escape`, the slot's box is stored, so it outlives the reads.
-ir_opt_local_box_join_test_module: fn(escape: Bool) -> IRModule Never! {
+ir_opt_local_box_join_test_module: fn(escape: Bool) -> IRModule {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     flag: ir_scalar_type_row(^m, Type.Bool)
@@ -1091,7 +1091,7 @@ ir_opt_local_box_join_test_module: fn(escape: Bool) -> IRModule Never! {
 // through its inlined cap > 0 release/free guard. With `escape`, `data` is
 // stored to a frame slot so it escapes; with `early_drop`, `r` is dropped
 // before reading `data`, so borrowing `r`'s buffer would dangle.
-ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule Never! {
+ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     byte: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 8})
@@ -1273,7 +1273,7 @@ ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule Ne
 // When `unsafe_br` is false, an early cleanup drops `r` and branches out to
 // the outer return block past the loop; when `unsafe_br` is true, a drop of
 // `r` branches only out of an inner block before reading the taken slice.
-ir_opt_local_take_loop_test_module: fn(unsafe_br: Bool) -> IRModule Never! {
+ir_opt_local_take_loop_test_module: fn(unsafe_br: Bool) -> IRModule {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
     byte: ir_scalar_type_row(^m, Type.IntN{signed: false, bits: 8})

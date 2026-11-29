@@ -53,7 +53,7 @@ provider_refresh_provider_facts: fn(producer: ^ProducerRecord, reference: String
 
 // The source fingerprint, the recipe's digest, the runtime cache policy, and
 // this host's platform.
-provider_plain_cache_identity: fn(source: String, recipe: String, ctx: ProviderCtx) -[FS, Env]> CacheIdentity Never! {
+provider_plain_cache_identity: fn(source: String, recipe: String, ctx: ProviderCtx) -[FS, Env]> CacheIdentity {
     CacheIdentity{
         source_fingerprint: source,
         recipe_fingerprint: pkg_sha256_hex(recipe.bytes()),
@@ -64,7 +64,7 @@ provider_plain_cache_identity: fn(source: String, recipe: String, ctx: ProviderC
 
 // A provider identity whose policy also binds the provider's current
 // authority, so a repointed authority never reuses an old cache record.
-provider_cache_identity: fn(source: String, recipe: String, ctx: ProviderCtx, authority: String) -[FS, Env]> CacheIdentity Never! {
+provider_cache_identity: fn(source: String, recipe: String, ctx: ProviderCtx, authority: String) -[FS, Env]> CacheIdentity {
     policy: "{env_cache_policy_fingerprint(ctx.offline)}\n{authority}"
     CacheIdentity{
         source_fingerprint: source,
@@ -80,7 +80,7 @@ provider_cache_identity: fn(source: String, recipe: String, ctx: ProviderCtx, au
 // identity records the required sandbox policy, not this machine's current
 // capability, so a trusted substitute built under a native backend stays
 // selectable; the actual backend is recorded in the producer receipt.
-provider_adapter_action_identity: fn(plan: AdapterPlan, recipe: BuildRecipe, source_digest: String, platform: String, table: SourceTable) -> String Never! {
+provider_adapter_action_identity: fn(plan: AdapterPlan, recipe: BuildRecipe, source_digest: String, platform: String, table: SourceTable) -> String {
     if plan.recipe == {
         .Build(_) -> {
             identity: recipe.build_identity_for_source_with_dependencies(plan.name, plan.source, source_digest, platform, provider_adapter_identity_inputs(plan, table))
@@ -93,7 +93,7 @@ provider_adapter_action_identity: fn(plan: AdapterPlan, recipe: BuildRecipe, sou
 // The exact package refs that provide build tools, sorted. The dependency list
 // is an authority input: changing a provider or source changes the hook
 // subject before any tool is realized.
-provider_adapter_dependency_refs: fn(plan: AdapterPlan) -> [String] Never! {
+provider_adapter_dependency_refs: fn(plan: AdapterPlan) -> [String] {
     ^dependencies: [String]{}
     loop dependency in plan.deps { dependencies.push(envmodel_pkg_ref(dependency)) }
     dependencies.sort()
@@ -103,14 +103,14 @@ provider_adapter_dependency_refs: fn(plan: AdapterPlan) -> [String] Never! {
 // The dependency refs plus every declared source authority. A named source can
 // keep its spelling while its pinned upstream or provider changes; that is a
 // trust change even when the recipe and dependency refs do not move.
-provider_adapter_identity_inputs: fn(plan: AdapterPlan, table: SourceTable) -> [String] Never! {
+provider_adapter_identity_inputs: fn(plan: AdapterPlan, table: SourceTable) -> [String] {
     ^inputs: provider_adapter_dependency_refs(plan)
     loop line in table.trust_lines() { inputs.push("authority:{line}") }
     inputs.sort()
     inputs
 }
 
-provider_adapter_cache_identity: fn(source_digest: String, action_identity: String, ctx: ProviderCtx) -[FS, Env]> CacheIdentity Never! {
+provider_adapter_cache_identity: fn(source_digest: String, action_identity: String, ctx: ProviderCtx) -[FS, Env]> CacheIdentity {
     provider_plain_cache_identity(source_digest, "adapter-v1:{action_identity}", ctx)
 }
 
@@ -139,7 +139,7 @@ provider_adapter_cache_expectation: fn(plan: AdapterPlan, table: SourceTable, ct
 }
 
 // The U20 adapter output identity input.
-provider_adapter_id_input: fn(plan: AdapterPlan, source_hash: String, build_identity: String) -> String Never! {
+provider_adapter_id_input: fn(plan: AdapterPlan, source_hash: String, build_identity: String) -> String {
     "u20-adapter-v1\nname={plan.name}\nsource={plan.source}\nsource_hash={source_hash}\nidentity={build_identity}\n"
 }
 
@@ -160,7 +160,7 @@ NixIdentityParts: struct {
     query: String,
 }
 
-provider_nix_identity_parts: fn(spec: RefSpec, table: SourceTable) -> NixIdentityParts Never! {
+provider_nix_identity_parts: fn(spec: RefSpec, table: SourceTable) -> NixIdentityParts {
     source: if spec.source == {
         .Jetpack | .Nixpkgs -> REF_SOURCE_JETPACK
         .Named(name) -> table.upstream(name) ?? name
@@ -178,13 +178,13 @@ provider_nix_identity_parts: fn(spec: RefSpec, table: SourceTable) -> NixIdentit
     }
 }
 
-provider_normalize_nix_identity: fn(value: String) -> String Never! {
+provider_normalize_nix_identity: fn(value: String) -> String {
     value.trim().replace("\\", "/")
 }
 
 // The Nix cache identity: the provider identity bound to the normalized ref
 // identity and the fixed Nix build facts, on the realized platform.
-provider_nix_cache_identity: fn(source: String, platform: String, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> CacheIdentity Never! {
+provider_nix_cache_identity: fn(source: String, platform: String, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> CacheIdentity {
     parts: provider_nix_identity_parts(spec, table)
     authority: "source={parts.source}\nnode={parts.node}\nalias={parts.alias}\nquery={parts.query}\nbuild-facts={provider_nix_build_facts_digest()}"
     ^identity: provider_cache_identity(source, PROVIDER_NIX_RECIPE_ID, ctx, authority)
@@ -192,7 +192,7 @@ provider_nix_cache_identity: fn(source: String, platform: String, spec: RefSpec,
     identity
 }
 
-provider_nix_cache_key: fn(identity: CacheIdentity) -> String Never! {
+provider_nix_cache_key: fn(identity: CacheIdentity) -> String {
     pkg_sha256_hex("nix-cache-key-v1\nsource={identity.source_fingerprint}\nrecipe={identity.recipe_fingerprint}\npolicy={identity.policy_fingerprint}\nplatform={identity.platform}".bytes())
 }
 
@@ -200,7 +200,7 @@ provider_nix_cache_key: fn(identity: CacheIdentity) -> String Never! {
 // the flake selector; direct ecosystem roots keep their package selector. A
 // named source resolves through `table` to its upstream/pin, then
 // selects the package as a flake attr: `<upstream>#<package>`.
-provider_flake_ref: fn(spec: RefSpec, table: SourceTable) -> String Never! {
+provider_flake_ref: fn(spec: RefSpec, table: SourceTable) -> String {
     if spec.source == {
         .Jetpack | .Nixpkgs -> "nixpkgs#{provider_nix_package_name(spec.package)}"
         .Named(name) -> {
@@ -213,24 +213,24 @@ provider_flake_ref: fn(spec: RefSpec, table: SourceTable) -> String Never! {
 }
 
 // The package with its Jet `#version=` selector removed.
-provider_nix_package_name: fn(package: String) -> String Never! {
+provider_nix_package_name: fn(package: String) -> String {
     halves: package.split_once("#version=") ?? return package
     halves.before
 }
 
 // The fixture filename for a ref, e.g. `jetpack-fastfetch.json`.
-provider_fixture_name: fn(spec: RefSpec) -> String Never! {
+provider_fixture_name: fn(spec: RefSpec) -> String {
     "{spec.source.label()}-{spec.package.replace("/", "_")}.json"
 }
 
 // The fixtures directory from an explicit flag or `JETPACK_FIXTURES`.
-provider_fixtures_from_env: fn(explicit: String?) -[Env]> String? Never! {
+provider_fixtures_from_env: fn(explicit: String?) -[Env]> String? {
     if explicit != None { return explicit }
     sys.get(ENV_JETPACK_FIXTURES)
 }
 
 // `map` without the listed keys.
-provider_without_keys: fn(map: [String:String], keys: [String]) -> [String:String] Never! {
+provider_without_keys: fn(map: [String:String], keys: [String]) -> [String:String] {
     ^kept: [String:String]{}
     loop entry in map {
         if !keys.contains(entry.key) { kept[entry.key] = entry.value }
@@ -239,14 +239,14 @@ provider_without_keys: fn(map: [String:String], keys: [String]) -> [String:Strin
 }
 
 // Map keys in byte order (a `BTreeMap` walk).
-provider_sorted_keys: fn(map: [String:String]) -> [String] Never! {
+provider_sorted_keys: fn(map: [String:String]) -> [String] {
     ^keys: map.keys().to_list()
     keys.sort()
     keys
 }
 
 // The first `count` bytes of an ASCII digest.
-provider_prefix: fn(text: String, count: Int) -> String Never! {
+provider_prefix: fn(text: String, count: Int) -> String {
     raw: text.bytes()
     pkg_bytes_text(raw, 0, if count > raw.len() { raw.len() } else { count })
 }

@@ -107,11 +107,11 @@ IRX64Shape: struct {
     bits: Int,
 }
 
-ir_x64_shape: fn(ty: IRType) -> IRX64Shape Never! {
+ir_x64_shape: fn(ty: IRType) -> IRX64Shape {
     IRX64Shape{kind: ty.kind, size: ty.size, align: ty.align, signed: ty.signed, bits: ty.bits}
 }
 
-ir_x64_class: fn(ty: IRX64Shape) -> IRX64Class Never! {
+ir_x64_class: fn(ty: IRX64Shape) -> IRX64Class {
     if ty.kind == {
         .Unit -> IRX64Class.Empty
         .Float | .Float32 -> IRX64Class.Float
@@ -119,7 +119,7 @@ ir_x64_class: fn(ty: IRX64Shape) -> IRX64Class Never! {
     }
 }
 
-ir_x64_row_class: fn(m: IRModule, row: Int) -> IRX64Class Never! {
+ir_x64_row_class: fn(m: IRModule, row: Int) -> IRX64Class {
     if m.types[row].kind == {
         .Unit -> IRX64Class.Empty
         .Float | .Float32 -> IRX64Class.Float
@@ -199,7 +199,7 @@ IR_X64_READS_AC: 5
 
 IR_X64_READS_RESULT: 6
 
-ir_x64_read_form: fn(op: IROp) -> Int Never! {
+ir_x64_read_form: fn(op: IROp) -> Int {
     if op == {
         .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> return IR_X64_READS_NONE
         .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> return IR_X64_READS_A
@@ -213,7 +213,7 @@ ir_x64_read_form: fn(op: IROp) -> Int Never! {
 
 // The slots instruction `at` reads, into `reads` (cleared first), in
 // operand order.
-ir_x64_reads_into: fn(f: IRFunction, at: Int, reads: ^[Int]) Never! {
+ir_x64_reads_into: fn(f: IRFunction, at: Int, reads: ^[Int]) {
     reads.clear()
     form: ir_x64_read_form(f.op[at])
     if form == IR_X64_READS_NONE {
@@ -231,7 +231,7 @@ ir_x64_reads_into: fn(f: IRFunction, at: Int, reads: ^[Int]) Never! {
 
 // The slot instruction `at` writes, or -1 (every non-writing op and Nop
 // carries dst == -1, enforced by Lint.jet IR_LINT_OPS and ir_opt_kill).
-#Inline(Always) ir_x64_write: fn(f: IRFunction, at: Int) -> Int Never! { f.dst[at] }
+#Inline(Always) ir_x64_write: fn(f: IRFunction, at: Int) -> Int { f.dst[at] }
 
 // Whether value instruction `at` selects with no call and no slow path, in
 // rax, rcx, r10 and r11 (and rdx for an unsigned 64-bit Mul) at most: a
@@ -244,7 +244,7 @@ ir_x64_reads_into: fn(f: IRFunction, at: Int, reads: ^[Int]) Never! {
 // Division, a checked shift and Int arithmetic may stop; a Float `%` or
 // floor division calls. `consts` and `values` are the allocation's
 // (IRX64Allocation).
-ir_x64_quiet: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at: Int) -> Bool Never! {
+ir_x64_quiet: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at: Int) -> Bool {
     op: f.op[at]
     if op == .ConstText || op == .DataAddress || op == .FunctionAddress { return true }
     if op == .CallRuntime {
@@ -285,7 +285,7 @@ ir_x64_quiet: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at: 
 
 // Whether `at` calls jet_rt_block_unique, which is selected inline
 // (X64Select.jet ir_x64_block_unique).
-ir_x64_inline_unique: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+ir_x64_inline_unique: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     f.op[at] == .CallRuntime && f.c[at] == 1 && f.dst[at] >= 0 && f.a[at] >= 0 && f.a[at] < m.names.len() && m.names[f.a[at]] == "jet_rt_block_unique"
 }
 
@@ -293,7 +293,7 @@ ir_x64_inline_unique: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
 // `at` calls one of jet_rt_atomic_i64_* and jet_rt_atomic_u64_* (JetRuntime
 // Atomic.jet) with its arguments, which X64Select.jet ir_x64_atomic selects
 // inline; else "".
-ir_x64_inline_atomic: fn(m: IRModule, f: IRFunction, at: Int) -> String Never! {
+ir_x64_inline_atomic: fn(m: IRModule, f: IRFunction, at: Int) -> String {
     if f.op[at] != .CallRuntime || f.a[at] < 0 || f.a[at] >= m.names.len() { return "" }
     operation: if m.names[f.a[at]] == {
         "jet_rt_atomic_i64_init" | "jet_rt_atomic_u64_init" -> "init"
@@ -314,7 +314,7 @@ ir_x64_inline_atomic: fn(m: IRModule, f: IRFunction, at: Int) -> String Never! {
 // (ir_x64_scan's partners): an inline atomic add's delta, which its lock
 // xadd turns into the old value in place, else the first operand `a` when
 // the instruction reads it as a slot (`left_reads`); -1 for none.
-ir_x64_partner: fn(m: IRModule, f: IRFunction, at: Int, left_reads: [Bool]) -> Int Never! {
+ir_x64_partner: fn(m: IRModule, f: IRFunction, at: Int, left_reads: [Bool]) -> Int {
     if ir_x64_inline_atomic(m, f, at) == "add" { return f.args[f.b[at] + 1] }
     if left_reads[at] { f.a[at] } else { -1 }
 }
@@ -324,7 +324,7 @@ ir_x64_partner: fn(m: IRModule, f: IRFunction, at: Int, left_reads: [Bool]) -> I
 // the call its stub or inline skip makes (X64Select.jet ir_x64_zone_site),
 // so its result is not fresh: it must not take the register of the name
 // the call still reads, though the name dies at the open.
-ir_x64_zone_open: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+ir_x64_zone_open: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if m.zones_stripped || f.op[at] != .CallRuntime || f.dst[at] < 0 || f.a[at] < 0 || f.a[at] >= m.names.len() {
         return false
     }
@@ -342,7 +342,7 @@ ir_x64_zone_open: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
 // read after its jump, or a call of the stop poll, which keeps every
 // register but rax (X64Select.jet ir_x64_stop_poll), so a loop's check
 // costs its slots no register.
-ir_x64_silent: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at: Int) -> Bool Never! {
+ir_x64_silent: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at: Int) -> Bool {
     if f.op[at] == {
         .Nop | .Const | .Load | .Store | .StreamStore | .Offset | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .IntBig -> true
         .Return -> f.b[at] != IR_TAIL_JUMP || (at > 0 && ir_x64_tail_silent(m, f, at - 1))
@@ -354,7 +354,7 @@ ir_x64_silent: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at:
 // Whether `at` is a tail Call (its Return jumps, TailCalls.jet) whose
 // General arguments are at most four, so its loads into the argument
 // registers (X64Select.jet ir_x64_tail_jump) never write r8 or r9.
-ir_x64_tail_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+ir_x64_tail_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if f.op[at] != .Call || at + 1 >= f.op.len() || f.op[at + 1] != .Return || f.b[at + 1] != IR_TAIL_JUMP {
         return false
     }
@@ -367,7 +367,7 @@ ir_x64_tail_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
 
 // Whether `at` calls a stop or turn poll with no argument (Build.jet
 // ir_stop_poll), not as a tail call.
-ir_x64_poll_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+ir_x64_poll_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if f.a[at] < 0 || f.a[at] >= m.functions.len() || f.c[at] != 0 { return false }
     if at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == IR_TAIL_JUMP { return false }
     key: m.functions[f.a[at]].key
@@ -377,7 +377,7 @@ ir_x64_poll_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
 // Whether Call `at` is a quiet `#FFI(asm)` template selected in place: an
 // operand-bound template (X64Select.jet ir_x64_asm_inlinable) whose code
 // keeps r8 and r9 (IRAsmLeaf.quiet). A stop poll's leaf has no template.
-ir_x64_asm_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+ir_x64_asm_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if f.a[at] < 0 || f.a[at] >= m.functions.len() { return false }
     if at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == IR_TAIL_JUMP { return false }
     key: m.functions[f.a[at]].key
@@ -397,7 +397,7 @@ ir_x64_asm_silent: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
 // The operand's type is read only once the op is known to be one of these:
 // another op's `a` may be no slot at all (a Call's callee, a CallRuntime's
 // interned name, a Br's depth).
-ir_x64_int_calls: fn(m: IRModule, f: IRFunction, consts: [Bool], at: Int) -> Bool Never! {
+ir_x64_int_calls: fn(m: IRModule, f: IRFunction, consts: [Bool], at: Int) -> Bool {
     op: f.op[at]
     if op == .Drop { return ir_x64_covered_drop(m, f, consts, at) }
     exact: if op == {
@@ -413,7 +413,7 @@ ir_x64_int_calls: fn(m: IRModule, f: IRFunction, consts: [Bool], at: Int) -> Boo
 // (X64Select.jet ir_x64_operand_drops, as it walks them; a comparison of
 // words with a constant covers none). The instruction before the drops is
 // checked to be such an op before its operand's type is read.
-ir_x64_covered_drop: fn(m: IRModule, f: IRFunction, consts: [Bool], at: Int) -> Bool Never! {
+ir_x64_covered_drop: fn(m: IRModule, f: IRFunction, consts: [Bool], at: Int) -> Bool {
     ^first: at
     loop first > 0 && f.op[first - 1] == .Drop { first -= 1 }
     owner: first - 1
@@ -442,7 +442,7 @@ ir_x64_covered_drop: fn(m: IRModule, f: IRFunction, consts: [Bool], at: Int) -> 
 // and any outward Br leaving past every open Loop into a non-Loop Block, as an
 // inlined stop edge does) its [start, end, escape_end] triple, and per
 // instruction the index of its enclosing cold arm (-1 if hot).
-ir_x64_cold_arms: fn(f: IRFunction, arm_starts: ^[Int], arm_ends: ^[Int], arm_escapes: ^[Int]) -> [Int] Never! {
+ir_x64_cold_arms: fn(f: IRFunction, arm_starts: ^[Int], arm_ends: ^[Int], arm_escapes: ^[Int]) -> [Int] {
     count: f.op.len()
     ^owner: [loop _ in 0..<count { -1 }]
     ^open_is_loop: [Bool]{}
@@ -530,7 +530,7 @@ ir_x64_cold_arms: fn(f: IRFunction, arm_starts: ^[Int], arm_ends: ^[Int], arm_es
 // hold it. A noisy instruction inside a dead-end Unreachable If arm does not
 // disqualify a slot whose range starts before that If, is never read inside
 // the arm, and dies before any outward Br target of the arm.
-ir_x64_silent_slots: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], general: [Bool], starts: [Int], ends: [Int], routes: Bool) -> [Bool] Never! {
+ir_x64_silent_slots: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], general: [Bool], starts: [Int], ends: [Int], routes: Bool) -> [Bool] {
     ^arm_starts: [Int]{}
     ^arm_ends: [Int]{}
     ^arm_escapes: [Int]{}
@@ -580,7 +580,7 @@ ir_x64_silent_slots: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int
 
 // Computes both `silent` (routes=false) and `open` (routes=true) in a single
 // pass over `f`, avoiding duplicate cold-arm discovery and `ir_x64_silent` walks.
-ir_x64_silent_both: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], general: [Bool], starts: [Int], ends: [Int], silent: ^[Bool], open: ^[Bool]) Never! {
+ir_x64_silent_both: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], general: [Bool], starts: [Int], ends: [Int], silent: ^[Bool], open: ^[Bool]) {
     ^arm_starts: [Int]{}
     ^arm_ends: [Int]{}
     ^arm_escapes: [Int]{}
@@ -665,7 +665,7 @@ ir_x64_silent_both: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int]
 // (whose import reads the argument registers) whose range holds only
 // instructions that leave rsi and rdi alone (`masks`, ir_x64_scratches), so
 // rsi and rdi may hold it.
-ir_x64_leaf_open: fn(f: IRFunction, masks: [Int], general: [Bool], starts: [Int], ends: [Int]) -> [Bool] Never! {
+ir_x64_leaf_open: fn(f: IRFunction, masks: [Int], general: [Bool], starts: [Int], ends: [Int]) -> [Bool] {
     // Per instruction, how many before it may write rsi or rdi.
     ^writers: [Int]{0}
     loop at in 0..<f.op.len() {
@@ -681,7 +681,7 @@ ir_x64_leaf_open: fn(f: IRFunction, masks: [Int], general: [Bool], starts: [Int]
 // leaf saves it no more, then each slot the scan sent home. A parameter
 // stays, as its import reads the argument registers in order. Bounded by
 // IR_X64_FILL_WORK.
-ir_x64_leaf_scratch: fn(f: IRFunction, masks: [Int], general: [Bool], starts: [Int], ends: [Int], regs: ^[Int]) Never! {
+ir_x64_leaf_scratch: fn(f: IRFunction, masks: [Int], general: [Bool], starts: [Int], ends: [Int], regs: ^[Int]) {
     count: starts.len()
     // Per instruction (from -1, a parameter's start): the registers slots
     // hold there, one bit each.
@@ -781,7 +781,7 @@ IR_X64_ASM_SCRATCH: 0xcc7
 // imm32); an inline-range test rax and rdx (ir_x64_int_big); a byte copy
 // rax, rdx and r11, and rsi, rdi and rcx past 64 bytes (ir_x64_copy_bytes).
 // A call that is no tail call, stop poll or quiet template writes them all.
-ir_x64_scratch: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at: Int) -> Int Never! {
+ir_x64_scratch: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at: Int) -> Int {
     op: f.op[at]
     if op == {
         .Nop | .Block | .Loop | .Else | .End | .Br | .Unreachable | .Return -> 0
@@ -808,7 +808,7 @@ ir_x64_scratch: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], at
 // arithmetic may run both and pick at its End (X64Select.jet
 // ir_x64_selectable), so its Else writes r10, which keeps the then arm's
 // value, and its End IR_X64_PICK_SCRATCH.
-ir_x64_scratches: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int]) -> [Int] Never! {
+ir_x64_scratches: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int]) -> [Int] {
     ^masks: [loop at in 0..<f.op.len() { ir_x64_scratch(m, f, consts, values, at) }]
     loop at in 0..<f.op.len() {
         otherwise: f.b[at]
@@ -832,14 +832,14 @@ ir_x64_scratches: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int]) 
 }
 
 // Whether a select's arm may hold `op` (X64Select.jet ir_x64_select_safe).
-ir_x64_arm_op: fn(op: IROp) -> Bool Never! {
+ir_x64_arm_op: fn(op: IROp) -> Bool {
     op == .Nop || op == .Const || op == .Add || op == .Sub || op == .Mul || op == .BitAnd || op == .BitOr || op == .BitXor || op == .Div || op == .FloorDiv || op == .Mod || op == .Rem || op == .Shl || op == .Shr
 }
 
 // Per instruction, its heat for the Float cost rule: the loops whose turns
 // run it (as for its spill weight), less one inside an If arm of its
 // innermost Loop, which may run on few of the Loop's turns; between 0 and 3.
-ir_x64_heat: fn(hot: Int, armed: Bool) -> Int Never! {
+ir_x64_heat: fn(hot: Int, armed: Bool) -> Int {
     level: if armed { hot - 1 } else { hot }
     if level <= 0 { return 0 }
     if level >= 3 { return 3 }
@@ -847,7 +847,7 @@ ir_x64_heat: fn(hot: Int, armed: Bool) -> Int Never! {
 }
 
 // The spill weight of one reference at loop level `level` (0 to 3).
-ir_x64_level_weight: fn(level: Int) -> Int Never! {
+ir_x64_level_weight: fn(level: Int) -> Int {
     if level <= 0 { return 1 }
     if level == 1 { return IR_X64_LOOP_WEIGHT }
     if level == 2 { return IR_X64_LOOP_WEIGHT * IR_X64_LOOP_WEIGHT }
@@ -863,7 +863,7 @@ ir_x64_level_weight: fn(level: Int) -> Int Never! {
 // The rule weighs both at the slot's hottest level only, so calls colder
 // than every use of the slot (a cold arm, the code after its loop) never
 // cost its hot loop a register.
-ir_x64_clobbers: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], heats: [Int]) -> [Int] Never! {
+ir_x64_clobbers: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], heats: [Int]) -> [Int] {
     ^clobbers: [Int]{}
     loop level in 0..<4 {
         ^sum: 0
@@ -881,7 +881,7 @@ ir_x64_clobbers: fn(m: IRModule, f: IRFunction, consts: [Bool], values: [Int], h
 // inside the range `start`..`end`: the call of a Call that ends or starts
 // the range reads its arguments before and writes its result after the
 // call (ir_x64_keeps_xmm).
-ir_x64_clobbered: fn(clobbers: [Int], count: Int, level: Int, start: Int, end: Int) -> Int Never! {
+ir_x64_clobbered: fn(clobbers: [Int], count: Int, level: Int, start: Int, end: Int) -> Int {
     if end <= start + 1 { return 0 }
     row: level * (count + 1)
     clobbers[row + end] - clobbers[row + start + 1]
@@ -891,7 +891,7 @@ ir_x64_clobbered: fn(clobbers: [Int], count: Int, level: Int, start: Int, end: I
 // its General slots may live in r8 and r9: every instruction is silent
 // (ir_x64_silent), and its General arguments (an aggregate result's hidden
 // pointer first) are at most four, in rdi, rsi, rdx and rcx.
-ir_x64_leaf: fn(m: IRModule, f: IRFunction, classes: [IRX64Class], consts: [Bool], values: [Int]) -> Bool Never! {
+ir_x64_leaf: fn(m: IRModule, f: IRFunction, classes: [IRX64Class], consts: [Bool], values: [Int]) -> Bool {
     ^general: if f.result >= 0 && m.types[f.result].kind == .Aggregate { 1 } else { 0 }
     loop slot in 0..<f.param_count {
         if classes[slot] == .General { general += 1 }
@@ -903,7 +903,7 @@ ir_x64_leaf: fn(m: IRModule, f: IRFunction, classes: [IRX64Class], consts: [Bool
     true
 }
 
-ir_x64_align: fn(value: Int, align: Int) -> Int Never! {
+ir_x64_align: fn(value: Int, align: Int) -> Int {
     if align <= 1 || value % align == 0 { return value }
     value + align - value % align
 }
@@ -911,7 +911,7 @@ ir_x64_align: fn(value: Int, align: Int) -> Int Never! {
 // Grows `slot`'s range to the whole loop `head`..`tail` when the range is
 // live around its back edge: it overlaps the loop without lying inside it,
 // or lies inside but its first reference reads it. Whether it changed.
-ir_x64_grow_range: fn(starts: ^[Int], ends: ^[Int], slot: Int, head: Int, tail: Int, first_write: Bool) -> Bool Never! {
+ir_x64_grow_range: fn(starts: ^[Int], ends: ^[Int], slot: Int, head: Int, tail: Int, first_write: Bool) -> Bool {
     if ends[slot] < head || starts[slot] > tail { return false }
     if starts[slot] > head && ends[slot] <= tail && first_write { return false }
     ^changed: false
@@ -933,7 +933,7 @@ ir_x64_grow_range: fn(starts: ^[Int], ends: ^[Int], slot: Int, head: Int, tail: 
 // counts its loops from is the If's loop depth less the most loops around
 // such a place (the deepest such arm's). `around` holds per instruction the
 // innermost Block, Loop or If around it.
-ir_x64_one_shot: fn(f: IRFunction, depths: [Int], around: [Int], bases: ^[Int], head: Int, lo: Int, hi: Int) Never! {
+ir_x64_one_shot: fn(f: IRFunction, depths: [Int], around: [Int], bases: ^[Int], head: Int, lo: Int, hi: Int) {
     if hi < lo {
         return
     }
@@ -979,7 +979,7 @@ ir_x64_one_shot: fn(f: IRFunction, depths: [Int], around: [Int], bases: ^[Int], 
 // (`weights`, each weighed by its loop level as spill weights are) sit
 // nearest rbp, where a displacement takes one byte (down to rbp - 128)
 // instead of four; ties keep first-use order.
-ir_x64_homes: fn(starts: [Int], ends: [Int], weights: [Int], homed: [Bool], named: [Bool], below: Int) -> [Int] Never! {
+ir_x64_homes: fn(starts: [Int], ends: [Int], weights: [Int], homed: [Bool], named: [Bool], below: Int) -> [Int] {
     count: starts.len()
     ^firsts: [Int]{}
     loop slot in 0..<count {
@@ -1044,7 +1044,7 @@ ir_x64_homes: fn(starts: [Int], ends: [Int], weights: [Int], homed: [Bool], name
 }
 
 // Records a read of `slot` at instruction `at` during ir_x64_allocate.
-#Inline(Always) ir_x64_mark_read: fn(slot: Int, count: Int, at: Int, w: Int, starts: ^[Int], ends: ^[Int], first_writes: ^[Bool], weights: ^[Int]) Never! {
+#Inline(Always) ir_x64_mark_read: fn(slot: Int, count: Int, at: Int, w: Int, starts: ^[Int], ends: ^[Int], first_writes: ^[Bool], weights: ^[Int]) {
     if slot < 0 || slot >= count {
         return
     }
@@ -1056,7 +1056,7 @@ ir_x64_homes: fn(starts: [Int], ends: [Int], weights: [Int], homed: [Bool], name
     weights[slot] = weights[slot] + w
 }
 
-#Inline(Always) ir_x64_mark_peak: fn(slot: Int, count: Int, heat: Int, heat_w: Int, peaks: ^[Int], peak_weights: ^[Int]) Never! {
+#Inline(Always) ir_x64_mark_peak: fn(slot: Int, count: Int, heat: Int, heat_w: Int, peaks: ^[Int], peak_weights: ^[Int]) {
     if slot < 0 || slot >= count {
         return
     }
@@ -1071,7 +1071,7 @@ ir_x64_homes: fn(starts: [Int], ends: [Int], weights: [Int], homed: [Bool], name
 // (general and XMM), leaf/clobber scans, and O(N^2) home sorting while keeping
 // constant folding, derived frame addresses, accurate debug variable ranges
 // across loops, and strictly disjoint O(N) temporary home reuse.
-ir_x64_allocate_fast_o0: fn(m: IRModule, f: IRFunction) -> IRX64Allocation Never! {
+ir_x64_allocate_fast_o0: fn(m: IRModule, f: IRFunction) -> IRX64Allocation {
     count: f.slot_type.len()
     op_count: f.op.len()
     ^classes: [IRX64Class]{}
@@ -1350,7 +1350,7 @@ ir_x64_allocate_fast_o0: fn(m: IRModule, f: IRFunction) -> IRX64Allocation Never
     IRX64Allocation{regs: regs.move(), xmms: xmms.move(), xmm_slots: [Int]{}, routed: [Int]{}, homes: homes.move(), consts: consts.move(), values: values.move(), frames: frames.move(), starts: starts.move(), ends: ends.move(), stack: stack.move(), saved: [Int]{}, frame_bytes: frame_bytes, result_home: result_home, result_storage: result_storage, has_loop: loop_starts.len() > 0, has_stream_store: has_stream_store}
 }
 
-ir_x64_allocate: fn(m: IRModule, f: IRFunction, fast_o0: Bool{false}) -> IRX64Allocation Never! {
+ir_x64_allocate: fn(m: IRModule, f: IRFunction, fast_o0: Bool{false}) -> IRX64Allocation {
     if fast_o0 { return ir_x64_allocate_fast_o0(m, f) }
     count: f.slot_type.len()
     op_count: f.op.len()
@@ -1915,7 +1915,7 @@ IR_X64_ALIAS_SPAN: 256
 // constant or frame address) and that, live across the copy's whole range,
 // is not written inside it. Both then hold the same bits wherever the copy
 // is live, so one register serves both and the copy is no instruction.
-ir_x64_aliases: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_write: [Int], writes: [Int], classes: [IRX64Class], consts: [Bool], addressed: [Bool]) -> [Int] Never! {
+ir_x64_aliases: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_write: [Int], writes: [Int], classes: [IRX64Class], consts: [Bool], addressed: [Bool]) -> [Int] {
     count: f.slot_type.len()
     ^aliases: [Int]{}
     loop slot in 0..<count {
@@ -1960,7 +1960,7 @@ ir_x64_aliases: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_
 // up to that write. So no path holds both values apart: one register serves
 // both, the copy is no instruction and the else arm overwrites the source
 // only once done with it.
-ir_x64_phis: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_write: [Int], writes: [Int], classes: [IRX64Class], consts: [Bool], addressed: [Bool], around: [Int]) -> [Int] Never! {
+ir_x64_phis: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_write: [Int], writes: [Int], classes: [IRX64Class], consts: [Bool], addressed: [Bool], around: [Int]) -> [Int] {
     count: f.slot_type.len()
     ^phis: [Int]{}
     ^reads: [Int]{}
@@ -2014,7 +2014,7 @@ ir_x64_phis: fn(m: IRModule, f: IRFunction, starts: [Int], ends: [Int], last_wri
 // and no stricter alignment than 8, and no parameter can carry an address
 // (an aggregate, pointer or String), so no argument can point into the
 // caller's storage the result overwrites. -1 otherwise.
-ir_x64_result_storage: fn(m: IRModule, f: IRFunction, last_write: [Int], writes: [Int]) -> Int Never! {
+ir_x64_result_storage: fn(m: IRModule, f: IRFunction, last_write: [Int], writes: [Int]) -> Int {
     if f.result < 0 || m.types[f.result].kind != .Aggregate { return -1 }
     loop slot in 0..<f.param_count {
         kind: m.types[f.slot_type[slot]].kind
@@ -2035,7 +2035,7 @@ ir_x64_result_storage: fn(m: IRModule, f: IRFunction, last_write: [Int], writes:
 }
 
 // The bytes of the storage the StackAddress at `at` reserves.
-ir_x64_storage_size: fn(f: IRFunction, at: Int) -> Int Never! {
+ir_x64_storage_size: fn(f: IRFunction, at: Int) -> Int {
     if f.a[at] > 0 { f.a[at] } else { 8 }
 }
 
@@ -2060,7 +2060,7 @@ ir_x64_storage_size: fn(f: IRFunction, at: Int) -> Int Never! {
 // are lighter than it; else the range stays in its home, until
 // ir_x64_fill_homes finds it a register no range kept over all of it. Per
 // slot: its register, -1 for none.
-ir_x64_scan: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Bool], open: [Bool], leading: [Bool], wide: Int, open_first: Int, fresh: [Bool], partners: [Int], phis: [Int], aliases: [Int], pool: [Int], fill_homes: Bool{true}) -> [Int] Never! {
+ir_x64_scan: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Bool], open: [Bool], leading: [Bool], wide: Int, open_first: Int, fresh: [Bool], partners: [Int], phis: [Int], aliases: [Int], pool: [Int], fill_homes: Bool{true}) -> [Int] {
     count: starts.len()
     pool_len: pool.len()
     has_open: open.len() > 0
@@ -2209,7 +2209,7 @@ IR_X64_FILL_WORK: 64
 // `open_first` on for a `leading` one; an `open` one may have them all, any
 // other the rows before `wide`) whose register no range holds anywhere over
 // it. Bounded by IR_X64_FILL_WORK.
-ir_x64_fill_homes: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Bool], open: [Bool], leading: [Bool], wide: Int, open_first: Int, pool: [Int], regs: ^[Int]) Never! {
+ir_x64_fill_homes: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Bool], open: [Bool], leading: [Bool], wide: Int, open_first: Int, pool: [Int], regs: ^[Int]) {
     count: starts.len()
     pool_len: pool.len()
     ^heaviest: 0
@@ -2311,7 +2311,7 @@ ir_x64_fill_homes: fn(starts: [Int], ends: [Int], weights: [Int], eligible: [Boo
 
 // Whether a register holding spill weight `a` up to `a_end` should go before
 // one holding `b` up to `b_end`: it holds less, or as much and ends later.
-ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool Never! {
+ir_x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
     a < b || (a == b && a_end > b_end)
 }
 

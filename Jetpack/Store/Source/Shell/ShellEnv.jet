@@ -11,16 +11,16 @@ use {
 
 // The minimal host-independent PATH available to clean child processes.
 // Declared Jet bins are prepended by the caller.
-env_shell_clean_path: fn() -[Env]> String Never! {
+env_shell_clean_path: fn() -[Env]> String {
     if sys.is_windows() { return "C:\\Windows\\System32;C:\\Windows" }
     "/usr/bin:/bin"
 }
 
 // The path separator for the running host.
-env_shell_path_separator: fn() -[Env]> String Never! { pkg_path_separator_for_os(sys.name()) }
+env_shell_path_separator: fn() -[Env]> String { pkg_path_separator_for_os(sys.name()) }
 
 // Append `dir` once, preserving first-seen order.
-env_shell_push_unique: fn(seen: ^[String:Bool], parts: ^[String], dir: String) Never! {
+env_shell_push_unique: fn(seen: ^[String:Bool], parts: ^[String], dir: String) {
     if seen.has_key(dir) {
         return
     }
@@ -29,7 +29,7 @@ env_shell_push_unique: fn(seen: ^[String:Bool], parts: ^[String], dir: String) N
 }
 
 // The leased variable names in sorted order.
-env_shell_lease_var_names: fn(vars: [String:LeaseText]) -> [String] Never! {
+env_shell_lease_var_names: fn(vars: [String:LeaseText]) -> [String] {
     ^names: vars.keys().to_list()
     names.sort()
     names
@@ -66,7 +66,7 @@ ShellEnv: struct {
     // Release every held cache lease. A lease whose launched descendant still
     // holds the inherited lock stays intact for recovery; idle leases are
     // removed immediately.
-    release_leases: fn(^self) Never! {
+    release_leases: fn(^self) {
         loop {
             lease: self.cache_leases.pop() ?? break
             lease.release()
@@ -75,7 +75,7 @@ ShellEnv: struct {
 
     // Leased bin dirs, then our bin dirs, then `base_path`, deduped in
     // first-seen order.
-    composed_path: fn(self, base_path: String) -[Env]> LeaseText Never! {
+    composed_path: fn(self, base_path: String) -[Env]> LeaseText {
         separator: env_shell_path_separator()
         ^parts: [LeaseText]{}
         loop lease in self.cache_leases {
@@ -92,7 +92,7 @@ ShellEnv: struct {
 
     // Our bin dirs over `base_path`: the host search this process may use
     // itself, without any leased directory.
-    host_path: fn(self, base_path: String) -[Env]> String Never! {
+    host_path: fn(self, base_path: String) -[Env]> String {
         separator: env_shell_path_separator()
         ^seen: [String:Bool]{}
         ^parts: [String]{}
@@ -105,7 +105,7 @@ ShellEnv: struct {
     }
 
     // Whether a lease provides executable `name`.
-    leases_executable: fn(self, name: String) -> Bool Never! {
+    leases_executable: fn(self, name: String) -> Bool {
         loop lease in self.cache_leases {
             if lease.executable_for(name) != None { return true }
         }
@@ -116,7 +116,7 @@ ShellEnv: struct {
     // Lease descriptors and private wrappers are process-local, so they are
     // replaced by sealed canonical Hangar bin directories; a lease without
     // one makes the whole PATH unavailable.
-    composed_path_for_parent: fn(self, base_path: String) -[FS, Env, Rand]> String? Never! {
+    composed_path_for_parent: fn(self, base_path: String) -[FS, Env, Rand]> String? {
         ^seen: [String:Bool]{}
         ^parts: [String]{}
         loop lease in self.cache_leases {
@@ -136,7 +136,7 @@ ShellEnv: struct {
     // The declared and leased variables a parent shell exports, each leased
     // directory named by its sealed canonical Hangar object; None when a
     // leased variable has no durable root.
-    parent_vars: fn(self) -[FS, Env, Rand]> [String:String]? Never! {
+    parent_vars: fn(self) -[FS, Env, Rand]> [String:String]? {
         ^out: self.vars
         if self.lease_vars.len() == 0 { return Val(out) }
         ^roots: [Int:String]{}
@@ -172,7 +172,7 @@ ShellEnv: struct {
     // The descriptors `apply_to_base` passes, so a leased program path can
     // be rendered before its spec exists. The spec still binds each one
     // itself; a lease that lost a handle fails there.
-    planned_binding: fn(self) -> LeaseBinding Never! {
+    planned_binding: fn(self) -> LeaseBinding {
         ^binding: LeaseBinding.empty()
         loop lease in self.cache_leases { lease.plan_binding(^binding) }
         binding
@@ -202,7 +202,7 @@ ShellEnv: struct {
     }
 
     // False after reporting the first lease whose verified bytes changed.
-    validate_cache: fn(self, theme: Theme) -[IO, FS, Env, Rand, Time.Wait]> Bool Never! {
+    validate_cache: fn(self, theme: Theme) -[IO, FS, Env, Rand, Time.Wait]> Bool {
         loop lease in self.cache_leases {
             failure: lease.integrity_failure() ?? skip
             store_report_integrity(theme, failure)
@@ -213,43 +213,43 @@ ShellEnv: struct {
 
     // Run `cmd_args` inside the composed env and return its exit code. The
     // Jetpack process stays the parent so callers can do post-command work.
-    run_command: fn(^self, cmd_args: [String]) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    run_command: fn(^self, cmd_args: [String]) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         self.run_command_in_mode(cmd_args, None, ShellRunOptions{clean: false, silent: false, replace_process: false})
     }
 
     // Stand in for the Jetpack process with a verified environment command.
     // Core has no process replacement, so the command is a waited child whose
     // status, a signal death as 128+n, becomes this process's exit code.
-    exec_command: fn(^self, cmd_args: [String]) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    exec_command: fn(^self, cmd_args: [String]) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         self.run_command_in_mode(cmd_args, None, ShellRunOptions{clean: false, silent: false, replace_process: true})
     }
 
     // Run with an explicit working directory; it belongs to the child only.
-    run_command_in: fn(^self, cmd_args: [String], cwd: String?) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    run_command_in: fn(^self, cmd_args: [String], cwd: String?) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         self.run_command_in_mode(cmd_args, cwd, ShellRunOptions{clean: false, silent: false, replace_process: false})
     }
 
     // Run while keeping stdout out of a generated shell script; stderr stays
     // visible so a failed task still explains itself.
-    run_command_in_silent: fn(^self, cmd_args: [String], cwd: String?) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    run_command_in_silent: fn(^self, cmd_args: [String], cwd: String?) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         self.run_command_in_mode(cmd_args, cwd, ShellRunOptions{clean: false, silent: true, replace_process: false})
     }
 
     // Run with no inherited host variables: only the composed PATH, declared
     // variables, Jet markers, and declared unsets enter the child.
-    run_clean_command: fn(^self, cmd_args: [String]) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    run_clean_command: fn(^self, cmd_args: [String]) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         self.run_command_in_mode(cmd_args, None, ShellRunOptions{clean: true, silent: false, replace_process: false})
     }
 
-    run_clean_command_in: fn(^self, cmd_args: [String], cwd: String?) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    run_clean_command_in: fn(^self, cmd_args: [String], cwd: String?) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         self.run_command_in_mode(cmd_args, cwd, ShellRunOptions{clean: true, silent: false, replace_process: false})
     }
 
-    run_clean_command_in_silent: fn(^self, cmd_args: [String], cwd: String?) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    run_clean_command_in_silent: fn(^self, cmd_args: [String], cwd: String?) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         self.run_command_in_mode(cmd_args, cwd, ShellRunOptions{clean: true, silent: true, replace_process: false})
     }
 
-    run_command_in_mode: fn(^self, cmd_args: [String], cwd: String?, options: ShellRunOptions) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    run_command_in_mode: fn(^self, cmd_args: [String], cwd: String?, options: ShellRunOptions) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         if !self.validate_cache(Theme.resolve_choice(ColorChoice.Never)) { return 126 }
         if cmd_args.len() == 0 { return 0 }
         program: cmd_args[0]
@@ -318,18 +318,18 @@ ShellEnv: struct {
     }
 
     // Enter an interactive temporary shell. Returns the child's exit code.
-    enter: fn(^self, theme: Theme, kind: ShellKind) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    enter: fn(^self, theme: Theme, kind: ShellKind) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         self.enter_with_mode(theme, kind, false)
     }
 
     // Enter an interactive temporary shell with only the composed
     // environment: the explicit `--pure` foreign-environment path. Ordinary
     // Jetpack shells keep the host variables users expect.
-    enter_clean: fn(^self, theme: Theme, kind: ShellKind) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    enter_clean: fn(^self, theme: Theme, kind: ShellKind) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         self.enter_with_mode(theme, kind, true)
     }
 
-    enter_with_mode: fn(^self, theme: Theme, kind: ShellKind, clean: Bool) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
+    enter_with_mode: fn(^self, theme: Theme, kind: ShellKind, clean: Bool) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int {
         if !self.validate_cache(theme) { return 126 }
         // The threshold rule, the signature moment of `jet env`: one quiet
         // line in and one mirrored line out, so the temporary shell reads as
@@ -399,21 +399,21 @@ ShellLaunch: struct {
     spec: ProcessSpec,
     scratch: ShellScratch,
 
-    plain: fn(spec: ProcessSpec) -> ShellLaunch Never! {
+    plain: fn(spec: ProcessSpec) -> ShellLaunch {
         ShellLaunch{spec: spec, scratch: ShellScratch.empty()}
     }
 }
 
 // A signal-terminated child has no exit code, so the caller's fallback stands
 // in for it.
-env_shell_exit_code: fn(receipt: ProcessReceipt, signaled: Int) -> Int Never! {
+env_shell_exit_code: fn(receipt: ProcessReceipt, signaled: Int) -> Int {
     if receipt.signal != None { return signaled }
     receipt.code
 }
 
 // The directory a relative command name resolves against: the child's
 // working directory, made absolute against this process's directory.
-env_shell_command_lookup_directory: fn(cwd: String?) -[FS, Env]> String Never! {
+env_shell_command_lookup_directory: fn(cwd: String?) -[FS, Env]> String {
     process_dir: sys.current_dir() !! "."
     directory: cwd ?? return process_dir
     if files.is_absolute(directory) { return directory }

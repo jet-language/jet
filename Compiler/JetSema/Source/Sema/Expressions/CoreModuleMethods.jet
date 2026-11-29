@@ -15,7 +15,7 @@ use jet_foundation.[
     PlaceAccess,
 ]
 
-sema_expr_core_module_alias_visible: fn(alias: String, scopes: SemaScopeTable) -> Bool Never! {
+sema_expr_core_module_alias_visible: fn(alias: String, scopes: SemaScopeTable) -> Bool {
     index: sema_scope_resolve_index(scopes, alias) ?? return false
     kind: scopes.bindings[index].symbol.kind
     kind == SymbolKind.Module || kind == SymbolKind.Import
@@ -24,7 +24,7 @@ sema_expr_core_module_alias_visible: fn(alias: String, scopes: SemaScopeTable) -
 // A receiver that names a declared type (`Recipe.copy()`, `Tally<Int>.copy()`,
 // `alias.Type.copy()`) keeps associated-function lookup; every other receiver
 // is a value.
-sema_expr_copy_receiver_names_type: fn(receiver: Expr, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool Never! {
+sema_expr_copy_receiver_names_type: fn(receiver: Expr, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool {
     if owner_type_args.len() > 0 { return true }
     if receiver == .Ident(name, _, _) {
         index: sema_scope_resolve_index(scopes, name) ?? return false
@@ -38,7 +38,7 @@ sema_expr_copy_receiver_names_type: fn(receiver: Expr, owner_type_args: [Type], 
 
 // A `.move()` receiver that is a value: not a type (as for `.copy()`), and not
 // a module or import whose own `move` member the call names.
-sema_expr_move_receiver_names_value: fn(receiver: Expr, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool Never! {
+sema_expr_move_receiver_names_value: fn(receiver: Expr, owner_type_args: [Type], scopes: SemaScopeTable) -> Bool {
     if sema_expr_copy_receiver_names_type(receiver, owner_type_args, scopes) { return false }
     if receiver == .Ident(name, _, _) { return !sema_expr_core_module_alias_visible(name, scopes) }
     true
@@ -48,7 +48,7 @@ sema_expr_move_receiver_names_value: fn(receiver: Expr, owner_type_args: [Type],
 // that place, which the call checks as its own take (`pair(d.title,
 // d.title.move())` is E0204, not a later use of a moved field). Returns the
 // bare place, which the caller passes with the `Move` convention.
-sema_expr_argument_move_place: fn(arg: CallArg, scopes: SemaScopeTable) -> Expr? Never! {
+sema_expr_argument_move_place: fn(arg: CallArg, scopes: SemaScopeTable) -> Expr? {
     if arg.convention != AccessConvention.Read { return None }
     if arg.expr == .MethodCall(receiver, method, _, owner_type_args, type_args, args, _) {
         if method != "move" || args.len() > 0 || type_args.len() > 0 { return None }
@@ -64,7 +64,7 @@ sema_expr_argument_move_place: fn(arg: CallArg, scopes: SemaScopeTable) -> Expr?
 // `name.move()` or `name.field.move()` written where a statement reads its
 // operand's shape (a loop source): the exact take of that place, as the
 // expression check builds it. None for any other expression.
-sema_expr_take_place_form: fn(expr: Expr, scopes: SemaScopeTable) -> Expr? Never! {
+sema_expr_take_place_form: fn(expr: Expr, scopes: SemaScopeTable) -> Expr? {
     if expr == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, _) {
         if method != "move" || args.len() > 0 || type_args.len() > 0 { return None }
         if !sema_expr_move_receiver_names_value(receiver, owner_type_args, scopes) { return None }
@@ -76,7 +76,7 @@ sema_expr_take_place_form: fn(expr: Expr, scopes: SemaScopeTable) -> Expr? Never
     None
 }
 
-sema_expr_canonical_type_binding: fn(name: String, check: SemaBodyCheck) -> Bool Never! {
+sema_expr_canonical_type_binding: fn(name: String, check: SemaBodyCheck) -> Bool {
     index: sema_scope_resolve_index(check.scopes, name) ?? return false
     binding: check.scopes.bindings[index]
     if binding.symbol.kind != SymbolKind.Type { return false }
@@ -93,7 +93,7 @@ SemaExprCoreReceiverPath: struct {
 
 // A Core call receiver: an import alias, or a field chain over one
 // (`core.math` in `core.math.fabs(n)`); the leaves name submodules.
-sema_expr_core_module_receiver_path: fn(receiver: Expr) -> SemaExprCoreReceiverPath? Never! {
+sema_expr_core_module_receiver_path: fn(receiver: Expr) -> SemaExprCoreReceiverPath? {
     if receiver == {
         .Ident(name, span, _) -> return Val(SemaExprCoreReceiverPath{alias: name, alias_span: span, leaves: [String]{}})
         .Field(base, leaf, _, _) -> {
@@ -105,7 +105,7 @@ sema_expr_core_module_receiver_path: fn(receiver: Expr) -> SemaExprCoreReceiverP
     }
 }
 
-sema_expr_try_core_module_method: fn(receiver: Expr, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck Never! {
+sema_expr_try_core_module_method: fn(receiver: Expr, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     before: check.diagnostics.len()
     ^unbuilt: SemaCoreUnbuiltCall?{None}
     checked: sema_expr_core_module_method_checked(receiver, method, method_span, type_args, args, expected, ^check, ^unbuilt)
@@ -119,7 +119,7 @@ sema_expr_try_core_module_method: fn(receiver: Expr, method: String, method_span
 // so the call reports once. A directly imported `copy(…)` stays E3103.
 SEMA_CORE_MEM_AUDITED: #run { [String]{"volatile_read", "volatile_write", "copy", "fill", "list_append", "list_copy", "alloc_raw", "free_raw", "mapped", "unmapping", "window"} }
 
-sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck, unbuilt: ^SemaCoreUnbuiltCall?) -> SemaMethodSpecialCheck Never! {
+sema_expr_core_module_method_checked: fn(receiver: Expr, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck, unbuilt: ^SemaCoreUnbuiltCall?) -> SemaMethodSpecialCheck {
     path: sema_expr_core_module_receiver_path(receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     alias: path.alias
     alias_span: path.alias_span

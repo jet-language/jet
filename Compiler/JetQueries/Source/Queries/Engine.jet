@@ -14,7 +14,7 @@ use query_text: core.text
 FileKey: struct {
     path: String,
 
-    new: fn(path: String) -> FileKey Never! { FileKey{path: path} }
+    new: fn(path: String) -> FileKey { FileKey{path: path} }
 }
 
 QuerySubject: struct {
@@ -25,11 +25,11 @@ QuerySubject: struct {
 InputKey: struct {
     subject: QuerySubject,
 
-    new: fn(name: String) -> InputKey Never! {
+    new: fn(name: String) -> InputKey {
         InputKey{subject: QuerySubject{is_file: false, name: name}}
     }
 
-    file: fn(file: FileKey) -> InputKey Never! {
+    file: fn(file: FileKey) -> InputKey {
         InputKey{subject: QuerySubject{is_file: true, name: file.path}}
     }
 }
@@ -38,11 +38,11 @@ QueryKey: struct {
     kind: String,
     subject: QuerySubject,
 
-    new: fn(kind: String, name: String) -> QueryKey Never! {
+    new: fn(kind: String, name: String) -> QueryKey {
         QueryKey{kind: kind, subject: QuerySubject{is_file: false, name: name}}
     }
 
-    for_file: fn(kind: String, file: FileKey) -> QueryKey Never! {
+    for_file: fn(kind: String, file: FileKey) -> QueryKey {
         QueryKey{kind: kind, subject: QuerySubject{is_file: true, name: file.path}}
     }
 }
@@ -100,7 +100,7 @@ QueryEngine: struct<T> {
     hits: Int,
     recomputes: Int,
 
-    new: fn() -> QueryEngine<T> Never! {
+    new: fn() -> QueryEngine<T> {
         QueryEngine<T>{
             revision: 0,
             inputs: [InputKey:QueryInputCell]{},
@@ -114,7 +114,7 @@ QueryEngine: struct<T> {
     }
 
     // Identical text neither advances revision nor prunes.
-    set_input: fn(^self, key: InputKey, text: String) -> Bool Never! {
+    set_input: fn(^self, key: InputKey, text: String) -> Bool {
         if self.inputs.get(key) == .Val(cell) {
             if cell.text == text { return false }
         }
@@ -126,7 +126,7 @@ QueryEngine: struct<T> {
 
     // Purge invalid counters and same-subject history even when invalidate_kind
     // previously removed its memo.
-    remove_input: fn(^self, key: InputKey) -> Bool Never! {
+    remove_input: fn(^self, key: InputKey) -> Bool {
         if !self.inputs.has_key(key) { return false }
         _: self.inputs.remove(key)
         self.revision += 1
@@ -140,7 +140,7 @@ QueryEngine: struct<T> {
     }
 
     // Missing inputs are dependencies too.
-    input_text: fn(^self, key: InputKey) -> String? Never! {
+    input_text: fn(^self, key: InputKey) -> String? {
         self.record_dep(QueryDepKey{is_input: true, kind: "", subject: key.subject})
         if self.inputs.get(key) == {
             .Val(cell) -> Val(cell.text.copy())
@@ -153,7 +153,7 @@ QueryEngine: struct<T> {
     // match Val(hit), or compute on None and balance it with finish_query.
     // expected_result_kind is a carrier/type discriminator, NOT query identity.
     // Always record the parent edge, including a child served from its memo.
-    query: fn(^self, key: QueryKey, expected_result_kind: String) -> T? Never! {
+    query: fn(^self, key: QueryKey, expected_result_kind: String) -> T? {
         self.record_dep(QueryDepKey{is_input: false, kind: key.kind, subject: key.subject})
         ^visiting: [QueryKey:Bool]{}
         if self.memo.get(key) == .Val(entry) {
@@ -169,7 +169,7 @@ QueryEngine: struct<T> {
 
     // The query's completion half. Only finish the innermost demand; the
     // caller owns handle copying.
-    finish_query: fn(^self, key: QueryKey, result_kind: String, value: ^^T) -> T Never! {
+    finish_query: fn(^self, key: QueryKey, result_kind: String, value: ^^T) -> T {
         frame: (self.dep_stack.pop()) ?? panic("query computation has no frame")
         assert(frame.key == key && frame.result_kind == result_kind)
         ^seen: [QueryDepKey:Bool]{}
@@ -200,9 +200,9 @@ QueryEngine: struct<T> {
         value
     }
 
-    recompute_count: fn(self, key: QueryKey) -> Int Never! { self.recompute_by_key.get(key) ?? 0 }
+    recompute_count: fn(self, key: QueryKey) -> Int { self.recompute_by_key.get(key) ?? 0 }
 
-    stats: fn(self) -> QueryStats Never! {
+    stats: fn(self) -> QueryStats {
         ^bytes: 0
         loop (_, cell) in self.inputs { bytes += cell.byte_count }
         QueryStats{
@@ -216,7 +216,7 @@ QueryEngine: struct<T> {
     }
 
     // Invalidating a kind does NOT eagerly prune dependent memos/counters.
-    invalidate_kind: fn(^self, kind: String) Never! {
+    invalidate_kind: fn(^self, kind: String) {
         ^dead: [QueryKey]{}
         loop (key, _) in self.memo {
             if key.kind == kind { dead.push(key.copy()) }
@@ -225,7 +225,7 @@ QueryEngine: struct<T> {
     }
 
     // Prune dependents only when the memo existed.
-    invalidate: fn(^self, key: QueryKey) Never! {
+    invalidate: fn(^self, key: QueryKey) {
         if !self.memo.has_key(key) {
             return
         }
@@ -233,12 +233,12 @@ QueryEngine: struct<T> {
         self.prune_invalid_memos(false)
     }
 
-    remove_memo: fn(^self, key: QueryKey) Never! {
+    remove_memo: fn(^self, key: QueryKey) {
         _: self.memo.remove(key)
         _: self.values.remove(key)
     }
 
-    record_dep: fn(^self, key: QueryDepKey) Never! {
+    record_dep: fn(^self, key: QueryDepKey) {
         if self.dep_stack.len() == 0 {
             return
         }
@@ -247,7 +247,7 @@ QueryEngine: struct<T> {
 
     // Generations are per-key recompute counts, and revisiting a key returns
     // true (not a new cycle error).
-    memo_entry_valid: fn(self, entry: QueryMemoEntry, visiting: ^[QueryKey:Bool]) -> Bool Never! {
+    memo_entry_valid: fn(self, entry: QueryMemoEntry, visiting: ^[QueryKey:Bool]) -> Bool {
         loop dep in entry.deps {
             if dep == {
                 .Input(key, revision) -> {
@@ -266,7 +266,7 @@ QueryEngine: struct<T> {
         true
     }
 
-    memo_key_valid: fn(self, key: QueryKey, visiting: ^[QueryKey:Bool]) -> Bool Never! {
+    memo_key_valid: fn(self, key: QueryKey, visiting: ^[QueryKey:Bool]) -> Bool {
         if visiting.has_key(key) { return true }
         visiting[key] = true
         ^valid: false
@@ -277,7 +277,7 @@ QueryEngine: struct<T> {
 
     // Discover all dead keys against the same graph before removing any
     // entries; normal edits keep cumulative key counters.
-    prune_invalid_memos: fn(^self, purge_counters: Bool) Never! {
+    prune_invalid_memos: fn(^self, purge_counters: Bool) {
         ^dead: [QueryKey]{}
         loop (key, _) in self.memo {
             ^visiting: [QueryKey:Bool]{}

@@ -80,34 +80,34 @@ JetCLIPublishLog: struct {
     stderr: String,
     color: Bool,
 
-    out: fn(^self, line: String) Never! { self.stdout = "{self.stdout}{line}\n" }
+    out: fn(^self, line: String) { self.stdout = "{self.stdout}{line}\n" }
 
-    raw_out: fn(^self, text: String) Never! { self.stdout = "{self.stdout}{text}" }
+    raw_out: fn(^self, text: String) { self.stdout = "{self.stdout}{text}" }
 
-    err: fn(^self, text: String) Never! { self.stderr = "{self.stderr}{text}" }
+    err: fn(^self, text: String) { self.stderr = "{self.stderr}{text}" }
 
-    render: fn(^self, diagnostic: Diagnostic) Never! {
+    render: fn(^self, diagnostic: Diagnostic) {
         self.stderr = "{self.stderr}{diagnostic_render_all("package.jet", "", [Diagnostic]{diagnostic}, self.color)}"
     }
 
     // `cli_error!(code, what)`: the code's shared Why and Fix.
-    error: fn(^self, code: String, what: String) Never! {
+    error: fn(^self, code: String, what: String) {
         shared: jet_cli_diagnostic_copy(code)
         self.stderr = "{self.stderr}{jet_cli_report_output("", code, what, shared.why, shared.fix, self.color, JET_DRIVER_EXIT_USER_ERROR).stderr}"
     }
 
-    finish: fn(self, exit_code: Int) -> JetDriverVerbOutput Never! {
+    finish: fn(self, exit_code: Int) -> JetDriverVerbOutput {
         JetDriverVerbOutput{stdout: self.stdout, stderr: self.stderr, exit_code: exit_code}
     }
 }
 
-jet_cli_publish_plan: fn(jet_argv: [String], color: Bool, quiet: Bool) -> JetCLIPlan Never! {
+jet_cli_publish_plan: fn(jet_argv: [String], color: Bool, quiet: Bool) -> JetCLIPlan {
     if jet_cli_has(jet_argv, "--to") { return jet_cli_not_ported("registry publish --to", color) }
     JetCLIPlan.Publish{force: jet_argv.contains("--force"), no_sign: jet_argv.contains("--no-sign"), quiet: quiet, color: color}
 }
 
 // `jet registry yank <version> [--message <reason>]`; a missing version is E2606.
-jet_cli_yank_plan: fn(jet_argv: [String], color: Bool) -> JetCLIPlan Never! {
+jet_cli_yank_plan: fn(jet_argv: [String], color: Bool) -> JetCLIPlan {
     ^words: [String]{}
     ^skip_next: false
     loop argument in jet_argv {
@@ -129,15 +129,15 @@ jet_cli_yank_plan: fn(jet_argv: [String], color: Bool) -> JetCLIPlan Never! {
 }
 
 // The package root at or above the working directory.
-jet_cli_publish_root: fn() -[FS, Env]> String? Never! {
+jet_cli_publish_root: fn() -[FS, Env]> String? {
     jet_cli_inspect_package_root(publish_files.cwd() !! ".")
 }
 
-jet_cli_publish_no_root: fn(command: String) -> JetDriverVerbOutput Never! {
+jet_cli_publish_no_root: fn(command: String) -> JetDriverVerbOutput {
     jet_cli_plain_failure("Error: no package.jet found — run `jet registry {command}` inside a project\n", "E2104", "no package.jet found", "run `jet registry {command}` inside a project", JET_DRIVER_EXIT_USER_ERROR)
 }
 
-jet_cli_publish_missing: fn(error: IOError) -> Bool Never! {
+jet_cli_publish_missing: fn(error: IOError) -> Bool {
     if error == {
         .NotFound(_) -> true
         .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> false
@@ -146,7 +146,7 @@ jet_cli_publish_missing: fn(error: IOError) -> Bool Never! {
 
 // `git status --porcelain` lines; empty when clean, or when the root is not
 // a git work tree (or git is absent), so a non-git project is not broken.
-jet_cli_publish_dirty_files: fn(root: String) -[Env, Exec, Time.Wait]> [String] Never! {
+jet_cli_publish_dirty_files: fn(root: String) -[Env, Exec, Time.Wait]> [String] {
     status: publish_process.cmd([String]{"git", "status", "--porcelain"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return [String]{}
     if !status.success { return [String]{} }
     ^dirty: [String]{}
@@ -158,7 +158,7 @@ jet_cli_publish_dirty_files: fn(root: String) -[Env, Exec, Time.Wait]> [String] 
 
 // True when the registry already carries a metadata chain: a transparency
 // checkpoint, or a non-empty (or non-directory) `metadata`.
-jet_cli_publish_has_metadata_chain: fn(repo: String) -[FS]> Bool Never! {
+jet_cli_publish_has_metadata_chain: fn(repo: String) -[FS]> Bool {
     checkpoint: publish_files.join(publish_files.join(repo, "transparency"), "checkpoint")
     if {
         publish_files.stat(checkpoint) == .Err(error) -> {
@@ -180,7 +180,7 @@ jet_cli_publish_has_metadata_chain: fn(repo: String) -[FS]> Bool Never! {
 
 // The source hash and plan fingerprint for the index entry: the lock's root
 // entry when it records a fingerprint, else the registry artifact hash.
-jet_cli_publish_hashes: fn(root: String, name: String) -[FS, Env]> {content_hash: String, fingerprint: String} Never! {
+jet_cli_publish_hashes: fn(root: String, name: String) -[FS, Env]> {content_hash: String, fingerprint: String} {
     if pkg_lock_load(root) == .Val(lock) {
         loop package in lock.packages {
             is_root: if package.source == {
@@ -199,7 +199,7 @@ jet_cli_publish_hashes: fn(root: String, name: String) -[FS, Env]> {content_hash
 }
 
 // Runs this `jet` with `args` in `root`; None when it could not start.
-jet_cli_publish_self: fn(root: String, args: [String]) -[Env, Exec, Time.Wait]> {success: Bool, code: Int, stdout: String, stderr: String}? Never! {
+jet_cli_publish_self: fn(root: String, args: [String]) -[Env, Exec, Time.Wait]> {success: Bool, code: Int, stdout: String, stderr: String}? {
     ^argv: [String]{publish_sys.executable()}
     loop arg in args { argv.push(arg.copy()) }
     ran: publish_process.cmd(argv).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return None
@@ -213,14 +213,14 @@ jet_cli_publish_drop_checkout: fn(log: ^JetCLIPublishLog, checkout: PublicationP
     }
 }
 
-jet_cli_publish_checkout_failed: fn(log: JetCLIPublishLog, checkout: PublicationPublishCheckout, diagnostic: Diagnostic) -[FS]> JetDriverVerbOutput Never! {
+jet_cli_publish_checkout_failed: fn(log: JetCLIPublishLog, checkout: PublicationPublishCheckout, diagnostic: Diagnostic) -[FS]> JetDriverVerbOutput {
     ^failed: log
     jet_cli_publish_drop_checkout(^failed, checkout)
     failed.render(diagnostic)
     failed.finish(JET_DRIVER_EXIT_USER_ERROR)
 }
 
-jet_cli_publish_checkout_error: fn(log: JetCLIPublishLog, checkout: PublicationPublishCheckout, code: String, what: String) -[FS]> JetDriverVerbOutput Never! {
+jet_cli_publish_checkout_error: fn(log: JetCLIPublishLog, checkout: PublicationPublishCheckout, code: String, what: String) -[FS]> JetDriverVerbOutput {
     ^failed: log
     jet_cli_publish_drop_checkout(^failed, checkout)
     failed.error(code, what)
@@ -614,7 +614,7 @@ jet_cli_public_api_rows: fn(modules: [JetDriverDocModule], root: String, entry: 
 
 // A yank flips the version's `yanked` flag in place; the line
 // stays, so the version stays reserved but leaves new resolution.
-jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec, Net, Time, Time.Wait]> JetDriverVerbOutput Never! {
+jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec, Net, Time, Time.Wait]> JetDriverVerbOutput {
     ^log: JetCLIPublishLog{stdout: "", stderr: "", color: color}
     if publication_parse_semver(version) == None {
         log.error("E2104", "`{version}` is not a valid SemVer version (expected major.minor.patch)")
@@ -673,12 +673,12 @@ jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec
 }
 
 // `cli_error!(@fix code, what, fix)`: the code's shared Why with a specific Fix.
-jet_cli_publish_report: fn(code: String, what: String, fix: String) -> Diagnostic Never! {
+jet_cli_publish_report: fn(code: String, what: String, fix: String) -> Diagnostic {
     diagnostic_from_registry(code, None, what, jet_cli_diagnostic_copy(code).why, fix)
 }
 
 // A refused project-entry plan as this command's output.
-jet_cli_publish_refusal: fn(plan: JetCLIPlan, color: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_publish_refusal: fn(plan: JetCLIPlan, color: Bool) -> JetDriverVerbOutput {
     if plan == {
         .Done(done) -> JetDriverVerbOutput{stdout: done.stdout, stderr: done.stderr, exit_code: done.exit_code}
         .Refused(report, report_color, exit_code, notice) -> JetDriverVerbOutput{stdout: "", stderr: "{notice}{diagnostic_render_all("", "", [Diagnostic]{report}, report_color)}", exit_code: exit_code}

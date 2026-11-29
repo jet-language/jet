@@ -37,14 +37,14 @@ FortranScalar: enum {
     Int,
     Float,
 
-    jet: fn(self) -> String Never! {
+    jet: fn(self) -> String {
         if self == {
             .Int -> "Int"
             .Float -> "Float"
         }
     }
 
-    fortran: fn(self) -> String Never! {
+    fortran: fn(self) -> String {
         if self == {
             .Int -> "integer(c_int64_t)"
             .Float -> "real(c_double)"
@@ -56,7 +56,7 @@ FortranParam: enum {
     Scalar(FortranScalar),
     Array(scalar: FortranScalar, extents: [Int]),
 
-    jet: fn(self) -> String Never! {
+    jet: fn(self) -> String {
         if self == {
             .Scalar(scalar) -> scalar.jet()
             .Array(scalar, _) -> "[{scalar.jet()}]"
@@ -65,14 +65,14 @@ FortranParam: enum {
 
     // The flat element count an array parameter crosses the ABI as; 0 for a
     // scalar.
-    flat_len: fn(self) -> Int Never! {
+    flat_len: fn(self) -> Int {
         if self == {
             .Scalar(_) -> 0
             .Array(_, extents) -> pkg_fortran_product(extents)
         }
     }
 
-    is_array: fn(self) -> Bool Never! {
+    is_array: fn(self) -> Bool {
         if self == {
             .Scalar(_) -> false
             .Array(_, _) -> true
@@ -91,7 +91,7 @@ FortranRoutine: struct {
     params: [FortranNamedParam],
     result: FortranScalar,
 
-    has_arrays: fn(self) -> Bool Never! {
+    has_arrays: fn(self) -> Bool {
         loop entry in self.params {
             if entry.param.is_array() { return true }
         }
@@ -173,7 +173,7 @@ pkg_fortran_compile: fn(source: String, object: String, module_dir: String) -[Ex
 }
 
 // The detail of the first `Error:` line, at most 160 characters.
-pkg_fortran_launder: fn(stderr: [U8]) -> String Never! {
+pkg_fortran_launder: fn(stderr: [U8]) -> String {
     loop line in pkg_binder_lines(String.from_bytes_lossy(stderr)) {
         parts: line.split_once("Error:") ?? skip
         detail: parts.after.trim()
@@ -258,7 +258,7 @@ pkg_fortran_parse_routines: fn(source: String) -> [FortranRoutine] ForeignBindEr
 
 // The declaration naming `name`. An unsupported type or extent on the first
 // matching declaration makes the whole lookup fail.
-pkg_fortran_find_decl: fn(declarations: [String], name: String) -> FortranDeclaration? Never! {
+pkg_fortran_find_decl: fn(declarations: [String], name: String) -> FortranDeclaration? {
     wanted: pkg_ascii_lower(name)
     loop declaration in declarations {
         split: declaration.split_once("::") ?? return None
@@ -310,7 +310,7 @@ pkg_fortran_find_decl: fn(declarations: [String], name: String) -> FortranDeclar
 }
 
 // A positive decimal extent (`usize::from_str` then `> 0`).
-pkg_fortran_parse_extent: fn(text: String) -> Int? Never! {
+pkg_fortran_parse_extent: fn(text: String) -> Int? {
     digits: text.removeprefix("+")
     if digits == "" { return None }
     loop byte in digits.bytes() {
@@ -321,7 +321,7 @@ pkg_fortran_parse_extent: fn(text: String) -> Int? Never! {
     Val(value)
 }
 
-pkg_fortran_parse_dimension_attr: fn(type_part: String) -> String? Never! {
+pkg_fortran_parse_dimension_attr: fn(type_part: String) -> String? {
     at: pkg_binder_find(type_part, "dimension(", 0)
     if at < 0 { return None }
     rest: pkg_binder_tail(type_part, at + 10)
@@ -329,7 +329,7 @@ pkg_fortran_parse_dimension_attr: fn(type_part: String) -> String? Never! {
 }
 
 // Comma-separated entities outside parentheses, each trimmed.
-pkg_fortran_split_top_level: fn(value: String) -> [String] Never! {
+pkg_fortran_split_top_level: fn(value: String) -> [String] {
     raw: value.bytes()
     ^parts: [String]{}
     ^depth: 0
@@ -355,7 +355,7 @@ pkg_fortran_split_top_level: fn(value: String) -> [String] Never! {
 }
 
 // The quoted `name=` value of the `bind(...)` clause, when an identifier.
-pkg_fortran_parse_bind_name: fn(header: String) -> String? Never! {
+pkg_fortran_parse_bind_name: fn(header: String) -> String? {
     lower: pkg_ascii_lower(header)
     bind_at: pkg_binder_find(lower, "bind", 0)
     if bind_at < 0 { return None }
@@ -372,7 +372,7 @@ pkg_fortran_parse_bind_name: fn(header: String) -> String? Never! {
     Val(value)
 }
 
-pkg_fortran_parse_result_name: fn(header: String) -> String? Never! {
+pkg_fortran_parse_result_name: fn(header: String) -> String? {
     at: pkg_binder_find(pkg_ascii_lower(header), "result", 0)
     if at < 0 { return None }
     after: pkg_binder_tail(header, at + 6).trim_start()
@@ -384,7 +384,7 @@ pkg_fortran_parse_result_name: fn(header: String) -> String? Never! {
 }
 
 // The first `module <name>` line (lowercased), skipping `procedure: module`.
-pkg_fortran_parse_module_name: fn(source: String) -> String? Never! {
+pkg_fortran_parse_module_name: fn(source: String) -> String? {
     loop raw in pkg_binder_lines(source) {
         lower: pkg_ascii_lower(pkg_fortran_strip_comment(raw).trim())
         if !lower.starts_with("module ") { skip }
@@ -394,7 +394,7 @@ pkg_fortran_parse_module_name: fn(source: String) -> String? Never! {
     None
 }
 
-pkg_fortran_render: fn(lib: String, routines: [FortranRoutine]) -> String Never! {
+pkg_fortran_render: fn(lib: String, routines: [FortranRoutine]) -> String {
     abi: "jet_fortran_{lib}"
     ^out: "#Bindgen c.{abi}.__bindgen__: module {{\n"
     loop routine in routines {
@@ -438,7 +438,7 @@ pkg_fortran_render: fn(lib: String, routines: [FortranRoutine]) -> String Never!
 }
 
 // ABI parameters: each array flattened into `<name>_<index>` scalars.
-pkg_fortran_abi_params: fn(params: [FortranNamedParam]) -> String Never! {
+pkg_fortran_abi_params: fn(params: [FortranNamedParam]) -> String {
     ^parts: [String]{}
     loop entry in params {
         if entry.param == {
@@ -453,13 +453,13 @@ pkg_fortran_abi_params: fn(params: [FortranNamedParam]) -> String Never! {
     "({parts.join(", ")})"
 }
 
-pkg_fortran_params: fn(params: [FortranNamedParam]) -> String Never! {
+pkg_fortran_params: fn(params: [FortranNamedParam]) -> String {
     ^parts: [String]{}
     loop entry in params { parts.push("{entry.name}: {entry.param.jet()}") }
     "({parts.join(", ")})"
 }
 
-pkg_fortran_render_bridge: fn(module_name: String, lib: String, routines: [FortranRoutine]) -> String Never! {
+pkg_fortran_render_bridge: fn(module_name: String, lib: String, routines: [FortranRoutine]) -> String {
     ^out: "module jet_fortran_{lib}_bridge\n  use iso_c_binding\ncontains\n"
     loop routine in routines {
         if !routine.has_arrays() { skip }
@@ -518,19 +518,19 @@ pkg_fortran_render_bridge: fn(module_name: String, lib: String, routines: [Fortr
 
 // The element count of an array of `extents`. The bridge passes each
 // element as its own argument, so the count fits an I64.
-pkg_fortran_product: fn(extents: [Int]) -> Int Never! {
+pkg_fortran_product: fn(extents: [Int]) -> Int {
     ^product: I64{1}
     loop extent in extents { product *= I64{extent} }
     Int{product}
 }
 
-pkg_fortran_join_ints: fn(values: [Int], separator: String) -> String Never! {
+pkg_fortran_join_ints: fn(values: [Int], separator: String) -> String {
     ^parts: [String]{}
     loop value in values { parts.push("{value}") }
     parts.join(separator)
 }
 
 // Everything before the first `!`.
-pkg_fortran_strip_comment: fn(line: String) -> String Never! {
+pkg_fortran_strip_comment: fn(line: String) -> String {
     line.split_once("!")?.before ?? line
 }

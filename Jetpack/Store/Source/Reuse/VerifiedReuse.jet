@@ -9,19 +9,19 @@ use {
     term: core.term
 }
 
-store_find_by_reference: fn(verification: StoreVerification, roots: HangarRoots, reference: String) -> StoreEntry? Never! {
+store_find_by_reference: fn(verification: StoreVerification, roots: HangarRoots, reference: String) -> StoreEntry? {
     store_reuse_newest(store_list(verification, roots), reference)
 }
 
 // A cache candidate without the checked Store path. Prompt planning may
 // inspect identity metadata, but must not replay or migrate the closure
 // graph; `store_find_verified_by_reference` remains the integrity authority.
-store_find_by_reference_read_only: fn(roots: HangarRoots, reference: String) -> StoreEntry? Never! {
+store_find_by_reference_read_only: fn(roots: HangarRoots, reference: String) -> StoreEntry? {
     store_reuse_newest(store_list_read_only(roots), reference)
 }
 
 // The most recently used entry for `reference`; ties go to the greatest id.
-store_reuse_newest: fn(entries: [StoreEntry], reference: String) -> StoreEntry? Never! {
+store_reuse_newest: fn(entries: [StoreEntry], reference: String) -> StoreEntry? {
     ^best: StoreEntry?{None}
     loop entry in entries {
         if entry.reference != reference { skip }
@@ -36,7 +36,7 @@ store_reuse_newest: fn(entries: [StoreEntry], reference: String) -> StoreEntry? 
 }
 
 // A later equal element wins.
-store_reuse_newer: fn(candidate: StoreEntry, current: StoreEntry) -> Bool Never! {
+store_reuse_newer: fn(candidate: StoreEntry, current: StoreEntry) -> Bool {
     if candidate.last_used_at != current.last_used_at {
         return candidate.last_used_at > current.last_used_at
     }
@@ -45,7 +45,7 @@ store_reuse_newer: fn(candidate: StoreEntry, current: StoreEntry) -> Bool Never!
 
 // Cheap provider-routing preflight for an exact cache identity; only a
 // candidate check.
-store_cache_candidate_matches: fn(roots: HangarRoots, reference: String, expectation: CacheExpectation) -> Bool Never! {
+store_cache_candidate_matches: fn(roots: HangarRoots, reference: String, expectation: CacheExpectation) -> Bool {
     candidate: store_find_by_reference_read_only(roots, reference) ?? return false
     candidate.cache_identity == expectation.identity
 }
@@ -65,33 +65,33 @@ CacheVerification: struct {
     unsigned_local_allowed: Bool,
     closure: Bool,
 
-    trusted: fn(self) -> Bool Never! { self.admission_trusted() && self.closure }
+    trusted: fn(self) -> Bool { self.admission_trusted() && self.closure }
 
     // Certifies the recorded output and producer, not permission to consume
     // an incomplete closure. Repair must re-establish `trusted()` first.
-    admission_trusted: fn(self) -> Bool Never! {
+    admission_trusted: fn(self) -> Bool {
         self.output_exists && self.output_digest && self.source && self.recipe && self.platform && self.policy && (self.signature_verified || self.unsigned_local_allowed)
     }
 
     // The `Debug` form of the proof for the verification trace.
-    debug: fn(self) -> String Never! {
+    debug: fn(self) -> String {
         "CacheVerification {{ output_exists: {self.output_exists}, output_digest: {self.output_digest}, source: {self.source}, recipe: {self.recipe}, platform: {self.platform}, policy: {self.policy}, signature_verified: {self.signature_verified}, unsigned_local_allowed: {self.unsigned_local_allowed}, closure: {self.closure} }}"
     }
 }
 
-store_verify_cache_entry: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, expected_reference: String, expectation: CacheExpectation) -> CacheVerification Never! {
+store_verify_cache_entry: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, expected_reference: String, expectation: CacheExpectation) -> CacheVerification {
     graph: store_reuse_optional_graph(verification, roots)
     store_verify_cache_entry_with_graph(verification, roots, entry, expected_reference, expectation, graph)
 }
 
-store_reuse_optional_graph: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph? Never! {
+store_reuse_optional_graph: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph? {
     if store_closure_graph_structure(verification, roots) == {
         .Ok(graph) -> Val(graph)
         .Err(_) -> None
     }
 }
 
-store_verify_cache_entry_with_graph: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, expected_reference: String, expectation: CacheExpectation, graph: ClosureGraph?) -> CacheVerification Never! {
+store_verify_cache_entry_with_graph: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, expected_reference: String, expectation: CacheExpectation, graph: ClosureGraph?) -> CacheVerification {
     // Admitted objects are directory, regular file, or symlink roots.
     output_exists: store_reuse_lexists(entry.out)
     output_digest: output_exists && entry.envelope.output_hash != "" && store_reuse_output_hash_matches(verification, roots, entry)
@@ -123,7 +123,7 @@ store_verify_cache_entry_with_graph: fn(verification: StoreVerification, roots: 
     outcome
 }
 
-store_reuse_output_hash_matches: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -> Bool Never! {
+store_reuse_output_hash_matches: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -> Bool {
     if store_try_entry_output_hash(verification, roots, entry) == {
         .Ok(hash) -> hash == entry.envelope.output_hash
         .Err(_) -> false
@@ -131,7 +131,7 @@ store_reuse_output_hash_matches: fn(verification: StoreVerification, roots: Hang
 }
 
 // The `Debug` form of the output-hash probe result.
-store_reuse_hash_probe: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -> String Never! {
+store_reuse_hash_probe: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -> String {
     if store_try_entry_output_hash(verification, roots, entry) == {
         .Ok(hash) -> "Ok(\"{hash}\")"
         .Err(error) -> "Err(\"{error.message()}\")"
@@ -139,7 +139,7 @@ store_reuse_hash_probe: fn(verification: StoreVerification, roots: HangarRoots, 
 }
 
 // Whether any node, including a dangling link, is at `path`.
-store_reuse_lexists: fn(path: String) -> Bool Never! {
+store_reuse_lexists: fn(path: String) -> Bool {
     if files.stat(path) == {
         .Ok(_) -> true
         .Err(_) -> false
@@ -148,24 +148,24 @@ store_reuse_lexists: fn(path: String) -> Bool Never! {
 
 // Component-wise, ignoring repeated and trailing separators and interior `.`
 // components.
-store_reuse_same_path: fn(left: String, right: String) -> Bool Never! {
+store_reuse_same_path: fn(left: String, right: String) -> Bool {
     left.starts_with("/") == right.starts_with("/") && store_path_components(left) == store_path_components(right)
 }
 
 // `<hangar>/objects/<digest>`.
-store_reuse_object_path: fn(roots: HangarRoots, digest: String) -> String Never! {
+store_reuse_object_path: fn(roots: HangarRoots, digest: String) -> String {
     files.join(files.join(roots.hangar_dir(), STORE_OBJECTS_DIR), digest)
 }
 
 // `<hangar>/seals/<digest>`.
-store_reuse_seal_path: fn(roots: HangarRoots, digest: String) -> String Never! {
+store_reuse_seal_path: fn(roots: HangarRoots, digest: String) -> String {
     files.join(files.join(roots.hangar_dir(), STORE_SEALS_DIR), digest)
 }
 
 // The producer and cache provenance recorded with the entry must name this
 // exact source, builder, action, output, platform, sandbox and policy, carry
 // a reproducibility attestation, and come from a builder that is not revoked.
-store_reuse_producer_authority_verified: fn(roots: HangarRoots, entry: StoreEntry, expectation: CacheExpectation) -> Bool Never! {
+store_reuse_producer_authority_verified: fn(roots: HangarRoots, entry: StoreEntry, expectation: CacheExpectation) -> Bool {
     blocked: store_reproducibility_blocked(roots, store_entry_action_key(entry)) !! true
     if blocked { return false }
     producer: ProducerRecord.decode(entry.producer_record) !! return false
@@ -220,7 +220,7 @@ store_enforce_manifest_provenance_floor: fn(project: String?, package: String) R
     }
 }
 
-store_reuse_provenance_failure: fn(package: String, requirement: ProvenanceRequirement, actual: String) -> IntegrityFailure Never! {
+store_reuse_provenance_failure: fn(package: String, requirement: ProvenanceRequirement, actual: String) -> IntegrityFailure {
     IntegrityFailure{
         package: package,
         version: "",
@@ -270,7 +270,7 @@ store_find_verified_user_profile_by_reference: fn(verification: StoreVerificatio
 // Reuse independently valid user-profile entries with one Hangar lock,
 // graph load, and listing. Missing or invalid members are omitted so the
 // caller takes the ordinary per-reference path for those exact holes.
-store_reuse_verified_user_profile_batch: fn(verification: StoreVerification, roots: HangarRoots, references: [String], local_nix_catalog: Bool) -> [VerifiedRealization]? Never! {
+store_reuse_verified_user_profile_batch: fn(verification: StoreVerification, roots: HangarRoots, references: [String], local_nix_catalog: Bool) -> [VerifiedRealization]? {
     if references.len() == 0 { return None }
     // Only a candidate probe: a mixed cache is still worth the locked
     // verification below.

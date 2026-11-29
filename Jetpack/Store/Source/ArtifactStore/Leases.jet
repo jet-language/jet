@@ -14,7 +14,7 @@ ArtifactProcessIdentity: struct {
     priv pid_value: Int,
     priv start_value: String,
 
-    new: fn(pid: Int, start: String) -> ArtifactProcessIdentity Never! {
+    new: fn(pid: Int, start: String) -> ArtifactProcessIdentity {
         ArtifactProcessIdentity{pid_value: pid, start_value: start}
     }
 
@@ -31,13 +31,13 @@ ArtifactProcessIdentity: struct {
         }
     }
 
-    pid: fn(self) -> Int Never! { self.pid_value }
+    pid: fn(self) -> Int { self.pid_value }
 
-    start: fn(self) -> String Never! { self.start_value }
+    start: fn(self) -> String { self.start_value }
 
     // `jet.store.v1|<role>|<pid>|<start>\n`, the first line of a lock or
     // lease file.
-    owner_line: fn(self, role: String) -> String Never! {
+    owner_line: fn(self, role: String) -> String {
         "{STORE_ARTIFACT_VERSION}|{role}|{self.pid_value}|{self.start_value}\n"
     }
 }
@@ -52,7 +52,7 @@ ArtifactIdentityLookup: enum {
 // The kernel start time of `pid` (Linux `/proc/<pid>/stat` field 22); other
 // platforms cannot tell.
 // #3594: platform/process identity providers remain required.
-store_artifact_lookup_process_start: fn(pid: Int) -[FS, Env]> ArtifactIdentityLookup Never! {
+store_artifact_lookup_process_start: fn(pid: Int) -[FS, Env]> ArtifactIdentityLookup {
     if !sys.is_linux() { return ArtifactIdentityLookup.Unknown }
     content: if files.read("/proc/{pid}/stat") == {
         .Ok(text) -> text
@@ -72,7 +72,7 @@ store_artifact_lookup_process_start: fn(pid: Int) -[FS, Env]> ArtifactIdentityLo
 // Whether `owner` is still running: the same process as `current`, or a
 // process whose start token still matches. None when the platform cannot
 // tell, which callers treat as live.
-store_artifact_owner_liveness: fn(owner: ArtifactProcessIdentity, current: ArtifactProcessIdentity) -[FS, Env]> Bool? Never! {
+store_artifact_owner_liveness: fn(owner: ArtifactProcessIdentity, current: ArtifactProcessIdentity) -[FS, Env]> Bool? {
     if owner.pid() == current.pid() { return Val(owner.start() == current.start()) }
     if store_artifact_lookup_process_start(owner.pid()) == {
         .Found(start) -> Val(start == owner.start())
@@ -82,7 +82,7 @@ store_artifact_owner_liveness: fn(owner: ArtifactProcessIdentity, current: Artif
 }
 
 // The last byte offset where `needle` occurs, or -1.
-store_artifact_rfind: fn(haystack: [U8], needle: [U8]) -> Int Never! {
+store_artifact_rfind: fn(haystack: [U8], needle: [U8]) -> Int {
     ^at: haystack.len() - needle.len()
     loop at >= 0 {
         if pkg_bytes_starts_with(haystack, at, needle) { return at }
@@ -98,11 +98,11 @@ ArtifactLease: struct {
     priv path_value: String,
     priv owner_value: ArtifactProcessIdentity,
 
-    path: fn(self) -> String Never! { self.path_value }
+    path: fn(self) -> String { self.path_value }
 
-    owner: fn(self) -> ArtifactProcessIdentity Never! { self.owner_value }
+    owner: fn(self) -> ArtifactProcessIdentity { self.owner_value }
 
-    is_live: fn(self) -[FS, Env]> Bool Never! {
+    is_live: fn(self) -[FS, Env]> Bool {
         store_artifact_owner_liveness(self.owner_value, self.owner_value) ?? true
     }
 
@@ -143,7 +143,7 @@ ArtifactLeaseRecord: struct {
 
 // A lease file: the owner line, then one `kind|value` line per pinned entry.
 // Any malformed line refuses the whole file.
-store_artifact_parse_lease: fn(bytes: [U8]) -> ArtifactLeaseRecord? Never! {
+store_artifact_parse_lease: fn(bytes: [U8]) -> ArtifactLeaseRecord? {
     text: String.from_bytes(bytes) !! return None
     lines: store_artifact_lines(text)
     if lines.len() == 0 { return None }
@@ -164,7 +164,7 @@ store_artifact_parse_lease: fn(bytes: [U8]) -> ArtifactLeaseRecord? Never! {
 }
 
 // The owner of a lock file (`jet.store.v1|lock|<pid>|<start>`).
-store_artifact_parse_owner_line: fn(bytes: [U8]) -> ArtifactProcessIdentity? Never! {
+store_artifact_parse_owner_line: fn(bytes: [U8]) -> ArtifactProcessIdentity? {
     ^text: String.from_bytes(bytes) !! return None
     loop text.ends_with("\n") {
         raw: text.bytes()
@@ -179,7 +179,7 @@ store_artifact_parse_owner_line: fn(bytes: [U8]) -> ArtifactProcessIdentity? Nev
 }
 
 // A `u32` process id.
-store_artifact_parse_pid: fn(text: String) -> Int? Never! {
+store_artifact_parse_pid: fn(text: String) -> Int? {
     pid: store_artifact_parse_count(text) ?? return None
     if pid > 4294967295 { return None }
     Val(pid)
@@ -187,7 +187,7 @@ store_artifact_parse_pid: fn(text: String) -> Int? Never! {
 
 // `str::lines`: split on LF, drop one CR before each LF, and yield no final
 // empty line after a trailing LF.
-store_artifact_lines: fn(text: String) -> [String] Never! {
+store_artifact_lines: fn(text: String) -> [String] {
     ^lines: [String]{}
     raw: text.bytes()
     ^start: 0
@@ -213,14 +213,14 @@ ArtifactJournalState: struct {
     bytes: Int,
     valid: Bool,
 
-    last_use_of: fn(self, key: ArtifactEntryKey) -> Int Never! {
+    last_use_of: fn(self, key: ArtifactEntryKey) -> Int {
         self.last_use.get(key.identity()) ?? 0
     }
 }
 
 // One checksummed journal line:
 // `jet.store.v1|<op>|<kind>|<value>|<length>|<sequence>|<sha256 of prefix>`.
-store_artifact_journal_line: fn(operation: String, key: ArtifactEntryKey, length: Int, sequence: Int) -> String Never! {
+store_artifact_journal_line: fn(operation: String, key: ArtifactEntryKey, length: Int, sequence: Int) -> String {
     prefix: "{STORE_ARTIFACT_VERSION}|{operation}|{key.kind_name()}|{key.wire_value()}|{length}|{sequence}|"
     "{prefix}{pkg_sha256_hex(prefix.bytes())}\n"
 }
@@ -269,7 +269,7 @@ ArtifactJournalRecord: struct {
 // One checksummed journal line; None for a torn, foreign or corrupt line,
 // including an unknown operation. One trailing CR is dropped here; nothing is
 // recorded from a refused line.
-store_artifact_parse_journal_line: fn(line: [U8]) -> ArtifactJournalRecord? Never! {
+store_artifact_parse_journal_line: fn(line: [U8]) -> ArtifactJournalRecord? {
     end: if line.len() > 0 && (Int{line[line.len() - 1]}) == 13 { line.len() - 1 } else { line.len() }
     text: String.from_bytes(store_artifact_slice(line, 0, end)) !! return None
     fields: text.split("|").to_list()

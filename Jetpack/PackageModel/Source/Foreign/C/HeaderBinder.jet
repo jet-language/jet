@@ -52,7 +52,7 @@ CBindResult: struct {
 // The bind hash for a header + cflags pair (cache invalidation):
 // SHA-256(header || NUL || cflags) as 64 lowercase hex digits. `cflags` is a
 // space-joined flag list, `""` when there are none.
-pkg_cbind_compute_bind_hash: fn(header_src: String, cflags: String) -> String Never! {
+pkg_cbind_compute_bind_hash: fn(header_src: String, cflags: String) -> String {
     ^input: header_src.bytes()
     input.push(U8{0})
     loop byte in cflags.bytes() { input.push(byte) }
@@ -61,7 +61,7 @@ pkg_cbind_compute_bind_hash: fn(header_src: String, cflags: String) -> String Ne
 
 // The sidecar path holding the hash next to a `<lib>.jet` cache: the cache
 // path with its extension replaced by (or extended with) `hash`.
-pkg_cbind_hash_sidecar_path: fn(cache_path: String) -> String Never! {
+pkg_cbind_hash_sidecar_path: fn(cache_path: String) -> String {
     bytes: cache_path.bytes()
     ^name_start_value: bytes.len()
     loop name_start_value > 0 && (Int{bytes[name_start_value - 1]}) != 47 { name_start_value -= 1 }
@@ -185,7 +185,7 @@ pkg_cbind_provenance: fn(bound: CBindFiles, lib: String, stem: String, header_pa
 // its digest differs from the recorded one, else the first recorded local
 // archive whose bytes differ (a missing archive reads as `missing`). None
 // when the cache and every recorded archive are unchanged.
-pkg_cbind_stale_input: fn(provenance: String, cache: [U8]) -[FS]> String? Never! {
+pkg_cbind_stale_input: fn(provenance: String, cache: [U8]) -[FS]> String? {
     ^archive: ""
     loop line in provenance.split("\n") {
         row: line.split_once("=") ?? skip
@@ -204,7 +204,7 @@ pkg_cbind_stale_input: fn(provenance: String, cache: [U8]) -[FS]> String? Never!
 // The `<lib>: c@<target>` dependency the Package source `package_source`
 // (read from `package_path`) declares; None when it declares none or does
 // not parse.
-pkg_cbind_declared_dependency: fn(package_source: String, package_path: String, lib: String) -> String? Never! {
+pkg_cbind_declared_dependency: fn(package_source: String, package_path: String, lib: String) -> String? {
     facts: PackageFacts.parse(package_source, package_path) !! return None
     source: facts.deps.get(lib) ?? return None
     if source == {
@@ -216,7 +216,7 @@ pkg_cbind_declared_dependency: fn(package_source: String, package_path: String, 
 // The local archive a declared C dependency `target` links for `lib`: a
 // directory target, relative to `project_root`, names `lib<lib>.a` there.
 // `system` and `nixpkgs:` targets are provisioned, never local archives.
-pkg_cbind_local_archives: fn(project_root: String, target: String, lib: String) -[FS, Env]> [ArchiveInput] Never! {
+pkg_cbind_local_archives: fn(project_root: String, target: String, lib: String) -[FS, Env]> [ArchiveInput] {
     if target == SYSTEM_LIB_TARGET || target.starts_with("nixpkgs:") { return [ArchiveInput]{} }
     directory: if cbind_core_files.is_absolute(target) { target } else { cbind_core_files.join(project_root, target) }
     pkg_bridge_local_archive_inputs([String]{directory}, [String]{lib})
@@ -225,7 +225,7 @@ pkg_cbind_local_archives: fn(project_root: String, target: String, lib: String) 
 C_BINDING_METADATA_SCHEMA: "jet-c-binding-metadata-v1"
 
 // Facts sorted by their stable key, exact duplicates removed.
-pkg_cffi_sorted_facts: fn(facts: [FFIHandleFact]) -> [FFIHandleFact] Never! {
+pkg_cffi_sorted_facts: fn(facts: [FFIHandleFact]) -> [FFIHandleFact] {
     ^sorted: facts
     sorted.sort_by(fn(fact) { fact.stable_key() })
     ^unique: [FFIHandleFact]{}
@@ -237,16 +237,16 @@ pkg_cffi_sorted_facts: fn(facts: [FFIHandleFact]) -> [FFIHandleFact] Never! {
 }
 
 // The binder's handle fact as the canonical bundle fact.
-pkg_cffi_canonical_handle_fact: fn(fact: HandleFact) -> FFIHandleFact Never! {
+pkg_cffi_canonical_handle_fact: fn(fact: HandleFact) -> FFIHandleFact {
     FFIHandleFact{lib: fact.link_closure.primary, typedef_name: fact.typedef_name, jet_name: fact.jet_name, close: pkg_cbind_close_function_name(fact.close), close_source: fact.close_source, thread_safety: fact.thread_safety}
 }
 
-pkg_cffi_canonical_link_closure: fn(closure: LinkClosure) -> FFILinkClosure Never! {
+pkg_cffi_canonical_link_closure: fn(closure: LinkClosure) -> FFILinkClosure {
     FFILinkClosure.new([String]{closure.primary}, closure.transitive)
 }
 
 // Percent-escape every byte outside `[A-Za-z0-9._/-]` as `%XX`.
-pkg_cffi_metadata_escape: fn(value: String) -> String Never! {
+pkg_cffi_metadata_escape: fn(value: String) -> String {
     digits: "0123456789ABCDEF".bytes()
     ^out: [U8]{}
     loop byte in value.bytes() {
@@ -265,7 +265,7 @@ pkg_cffi_metadata_escape: fn(value: String) -> String Never! {
 
 // The `.metadata` sidecar text: schema, library, link closure, then one
 // `handle=lib|typedef|JetName|close|close-source|thread-safety` row per fact.
-pkg_cffi_render_binding_metadata: fn(lib: String, handle_facts: [FFIHandleFact], link_closure: FFILinkClosure) -> String Never! {
+pkg_cffi_render_binding_metadata: fn(lib: String, handle_facts: [FFIHandleFact], link_closure: FFILinkClosure) -> String {
     ^out: "schema={C_BINDING_METADATA_SCHEMA}\nlibrary={pkg_cffi_metadata_escape(lib)}\n"
     loop direct in link_closure.direct {
         out = "{out}closure.direct={pkg_cffi_metadata_escape(direct)}\n"
@@ -456,7 +456,7 @@ pkg_cbind_attach_plans: fn(result: ^CBindResult, plans: [String:BindingPlan], ag
 // The overlay's identity in the boundary row: its close map, thread-safety
 // map, and sorted links, spelled as the Rust reference's debug rendering
 // (`close={"k": "v"};thread-safety={"k": Safe};links=["a"]`).
-pkg_cbind_boundary_overlay_identity: fn(overlay: HandleOverlay) -> String Never! {
+pkg_cbind_boundary_overlay_identity: fn(overlay: HandleOverlay) -> String {
     ^close_keys: overlay.close_functions.keys().to_list()
     close_keys.sort()
     ^close: [String]{}
@@ -483,7 +483,7 @@ pkg_cbind_boundary_overlay_identity: fn(overlay: HandleOverlay) -> String Never!
 
 // A string in Rust debug spelling: quoted, with `"` and `\` escaped, tab,
 // CR, LF and NUL as short escapes, and other control scalars as `\u{hex}`.
-pkg_cbind_debug_quote: fn(value: String) -> String Never! {
+pkg_cbind_debug_quote: fn(value: String) -> String {
     ^out: [String]{"\""}
     raw: value.bytes()
     ^index: 0
@@ -521,7 +521,7 @@ pkg_cbind_debug_quote: fn(value: String) -> String Never! {
     out.join("")
 }
 
-pkg_cbind_lower_hex: fn(value: Int) -> String Never! {
+pkg_cbind_lower_hex: fn(value: Int) -> String {
     digits: "0123456789abcdef".bytes()
     if value == 0 { return "0" }
     ^out: ""
@@ -533,7 +533,7 @@ pkg_cbind_lower_hex: fn(value: Int) -> String Never! {
     out
 }
 
-pkg_cbind_overlay_contains_line_break: fn(overlay: HandleOverlay) -> Bool Never! {
+pkg_cbind_overlay_contains_line_break: fn(overlay: HandleOverlay) -> Bool {
     loop entry in overlay.close_functions {
         if pkg_cbind_has_line_break(entry.key) || pkg_cbind_has_line_break(entry.value) {
             return true
@@ -548,7 +548,7 @@ pkg_cbind_overlay_contains_line_break: fn(overlay: HandleOverlay) -> Bool Never!
     false
 }
 
-pkg_cbind_has_line_break: fn(value: String) -> Bool Never! {
+pkg_cbind_has_line_break: fn(value: String) -> Bool {
     loop byte in value.bytes() {
         if byte == (U8{10}) || byte == (U8{13}) { return true }
     }

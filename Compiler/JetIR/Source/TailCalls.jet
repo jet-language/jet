@@ -76,7 +76,7 @@ IR_TAIL_CALLS_MIN_FUNCTIONS_PER_THREAD: 1024
 // function slices; `ir_tail_ownable` and `ir_tail_sites` then run only on
 // the sparse candidate functions and their tail-called callees, in function
 // order, producing the exact same variants and rewrites for any thread count.
-ir_tail_calls: fn(m: ^IRModule, threads: CompilerThreads) Never! {
+ir_tail_calls: fn(m: ^IRModule, threads: CompilerThreads) {
     count: m.functions.len()
     if count == 0 {
         return
@@ -151,7 +151,7 @@ ir_tail_calls: fn(m: ^IRModule, threads: CompilerThreads) Never! {
 // Fast read-only predicate: whether `f` contains any Return preceded (past
 // Drops, Moves, Copies and stop polls) by a direct Call to a non-asm body
 // with matching arity.
-ir_tail_has_candidate: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int) -> Bool Never! {
+ir_tail_has_candidate: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int) -> Bool {
     if f.asm != None { return false }
     n: f.op.len()
     fn_count: m.functions.len()
@@ -182,7 +182,7 @@ ir_tail_has_candidate: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int) -> B
     false
 }
 
-ir_tail_candidate_parts: fn(m: IRModule, bounds: [Int], poll: Int, trap: Int, at: Int) -> [[Int]] Never! {
+ir_tail_candidate_parts: fn(m: IRModule, bounds: [Int], poll: Int, trap: Int, at: Int) -> [[Int]] {
     ^done: [[Int]]{}
     last: bounds.len() - 2
     if at > last { return done }
@@ -199,7 +199,7 @@ ir_tail_candidate_parts: fn(m: IRModule, bounds: [Int], poll: Int, trap: Int, at
     done
 }
 
-ir_tail_candidate_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: Int) -> [Int] Never! {
+ir_tail_candidate_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: Int) -> [Int] {
     ^found: [Int]{}
     loop id in start..<end {
         if ir_tail_has_candidate(m, m.functions[id], poll, trap) { found.push(id) }
@@ -207,7 +207,7 @@ ir_tail_candidate_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: 
     found
 }
 
-ir_tail_ownable_cached: fn(m: IRModule, callee: Int, ownable: ^[Int:Int]) -> Int Never! {
+ir_tail_ownable_cached: fn(m: IRModule, callee: Int, ownable: ^[Int:Int]) -> Int {
     if ownable.get(callee) == .Val(mask) { return mask }
     mask: ir_tail_ownable(m, m.functions[callee])
     ownable[callee] = mask
@@ -216,7 +216,7 @@ ir_tail_ownable_cached: fn(m: IRModule, callee: Int, ownable: ^[Int:Int]) -> Int
 
 // The parameters of `f` a variant may own: bit i when parameter i is not an
 // Aggregate and no instruction writes it.
-ir_tail_ownable: fn(m: IRModule, f: IRFunction) -> Int Never! {
+ir_tail_ownable: fn(m: IRModule, f: IRFunction) -> Int {
     pc: f.param_count
     if pc <= 0 || f.asm != None || pc > 62 { return 0 }
     ^candidates: 0
@@ -239,7 +239,7 @@ ir_tail_ownable: fn(m: IRModule, f: IRFunction) -> Int Never! {
 
 // The tail calls of `f` owning the parameters in `owned`, each targeting
 // its callee until ir_tail_targets names the variants.
-ir_tail_sites: fn(m: IRModule, f: IRFunction, owned: Int, poll: Int, trap: Int, ownable: ^[Int:Int]) -> IRTailPlan Never! {
+ir_tail_sites: fn(m: IRModule, f: IRFunction, owned: Int, poll: Int, trap: Int, ownable: ^[Int:Int]) -> IRTailPlan {
     ^plan: IRTailPlan{calls: [Int]{}, returns: [Int]{}, targets: [Int]{}, masks: [Int]{}, polls: [Int]{}, drop_start: [Int]{0}, drops: [Int]{}}
     if f.asm != None { return plan }
     loop at in 0..<f.op.len() {
@@ -262,7 +262,7 @@ ir_tail_sites: fn(m: IRModule, f: IRFunction, owned: Int, poll: Int, trap: Int, 
 
 // Points each call of `plan` handing values over at the variant of its
 // callee owning them, queued as a work item when new.
-ir_tail_targets: fn(plan: ^IRTailPlan, keys: ^NameTable, rows: ^[Int], base_count: Int, sources: ^[Int], masks: ^[Int]) Never! {
+ir_tail_targets: fn(plan: ^IRTailPlan, keys: ^NameTable, rows: ^[Int], base_count: Int, sources: ^[Int], masks: ^[Int]) {
     loop site in 0..<plan.calls.len() {
         mask: plan.masks[site]
         if mask == 0 { skip }
@@ -279,11 +279,11 @@ ir_tail_targets: fn(plan: ^IRTailPlan, keys: ^NameTable, rows: ^[Int], base_coun
     }
 }
 
-ir_tail_none: fn() -> IRTailSite Never! { IRTailSite{call: -1, mask: 0, poll: -1, drops: [Int]{}} }
+ir_tail_none: fn() -> IRTailSite { IRTailSite{call: -1, mask: 0, poll: -1, drops: [Int]{}} }
 
 // The tail call the Return at `ret` ends, when it has the shape and its
 // arguments allow a jump (ir_tail_calls).
-ir_tail_site: fn(m: IRModule, f: IRFunction, ret: Int, owned: Int, poll: Int, trap: Int, ownable: ^[Int:Int]) -> IRTailSite Never! {
+ir_tail_site: fn(m: IRModule, f: IRFunction, ret: Int, owned: Int, poll: Int, trap: Int, ownable: ^[Int:Int]) -> IRTailSite {
     // Back from the Return over Drops, Moves, Copies and stop polls.
     ^at: ret - 1
     loop at >= 0 {
@@ -386,19 +386,19 @@ ir_tail_site: fn(m: IRModule, f: IRFunction, ret: Int, owned: Int, poll: Int, tr
 // can observe it running before the tail jump: a trivial Drop, a String or
 // an Int. Every other Drop (a handle's, an Aggregate's glue, which may reach
 // one) may close or stop something, and keeps its place after the call.
-ir_tail_memory_only: fn(m: IRModule, ty: Int) -> Bool Never! {
+ir_tail_memory_only: fn(m: IRModule, ty: Int) -> Bool {
     m.types[ty].drop == "" || m.types[ty].kind == .String || m.types[ty].kind == .Int
 }
 
-ir_tail_bit: fn(index: Int) -> Int Never! { 1 << index }
+ir_tail_bit: fn(index: Int) -> Int { 1 << index }
 
 // Whether `mask` has bit `index`.
-ir_tail_has: fn(mask: Int, index: Int) -> Bool Never! { mask & ir_tail_bit(index) != 0 }
+ir_tail_has: fn(mask: Int, index: Int) -> Bool { mask & ir_tail_bit(index) != 0 }
 
 // Whether the If at `opener` (its End at `end`) is the stop poll after a
 // call: `call s <- poll`, `if s`, Drops (inside the runtime cleanup scope
 // jet_rt_cleanup_enter/leave when there are any), `return`, `end`.
-ir_tail_poll: fn(m: IRModule, f: IRFunction, opener: Int, end: Int, poll: Int, trap: Int) -> Bool Never! {
+ir_tail_poll: fn(m: IRModule, f: IRFunction, opener: Int, end: Int, poll: Int, trap: Int) -> Bool {
     if opener < 1 || f.op[opener] != .If || f.b[opener] >= 0 { return false }
     check: opener - 1
     if f.op[check] != .Call || (f.a[check] != poll && f.a[check] != trap) || f.dst[check] != f.a[opener] {
@@ -418,7 +418,7 @@ ir_tail_poll: fn(m: IRModule, f: IRFunction, opener: Int, end: Int, poll: Int, t
 // Whether argument `slot`, not handed over, stays valid once the frame is
 // gone: a value of no storage, a parameter the function borrows, or an Int
 // computed in place (one not dropped after the call is inline).
-ir_tail_safe: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool Never! {
+ir_tail_safe: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool {
     kind: m.types[f.slot_type[slot]].kind
     if kind == {
         .Unit | .Bool | .Word | .Float | .Float32 | .Char -> return true
@@ -441,7 +441,7 @@ ir_tail_safe: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool Never! {
 // stop it drops the values it would hand over and returns), then is the Call
 // to its target and a marked Return; each other Return first drops the owned
 // parameters it does not return (itself or by a Move of it).
-ir_tail_rewrite: fn(f: ^IRFunction, plan: IRTailPlan, owned: Int) Never! {
+ir_tail_rewrite: fn(f: ^IRFunction, plan: IRTailPlan, owned: Int) {
     ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     ^params: [Int]{}
     loop slot in 0..<f.param_count {
@@ -510,7 +510,7 @@ ir_tail_rewrite: fn(f: ^IRFunction, plan: IRTailPlan, owned: Int) Never! {
 }
 
 // Drops of the arguments of the Call at `call` that `mask` hands over.
-ir_tail_put_handed: fn(code: ^IROptCode, f: IRFunction, call: Int, mask: Int, line: Int) Never! {
+ir_tail_put_handed: fn(code: ^IROptCode, f: IRFunction, call: Int, mask: Int, line: Int) {
     loop position in 0..<f.c[call] {
         if ir_tail_has(mask, position) {
             ir_opt_code_put(^code, .Drop, -1, f.args[f.b[call] + position], -1, -1, line)
@@ -519,7 +519,7 @@ ir_tail_put_handed: fn(code: ^IROptCode, f: IRFunction, call: Int, mask: Int, li
 }
 
 // Whether `returned` is parameter `slot` or a Move of it.
-ir_tail_returns: fn(f: IRFunction, returned: Int, slot: Int) -> Bool Never! {
+ir_tail_returns: fn(f: IRFunction, returned: Int, slot: Int) -> Bool {
     if returned < 0 { return false }
     if returned == slot { return true }
     loop at in 0..<f.op.len() {

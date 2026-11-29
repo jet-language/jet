@@ -102,7 +102,7 @@ JET_CLI_PERF_CAUSAL_EXPERIMENT_MS: 25
 // the line its sampled address stands for (jet_cli_perf_causal_place); line
 // 0 when the address is 0 (a baseline, with no speedup) or none stands for
 // it.
-jet_cli_perf_causal_record: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: [U8], at: Int, record: Int) -> JetCLIPerfExperiment Never! {
+jet_cli_perf_causal_record: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: [U8], at: Int, record: Int) -> JetCLIPerfExperiment {
     target: link_debug_addr(words, at + 8)
     place: if target != 0 { jet_cli_perf_causal_place(sampled, owned, target) } else { JetCLIPerfCausalPlace{line: U64{0}, name: ""} }
     // The record's words after its first nine: three columns of one word
@@ -130,7 +130,7 @@ JetCLIPerfCausalPlace: struct {
 
 // The line link-time address `address` stands for: the innermost frame of
 // the checked source there; line 0 and no name when none is.
-jet_cli_perf_causal_place: fn(sampled: JetCLIPerfSamples, owned: [Bool], address: Int) -> JetCLIPerfCausalPlace Never! {
+jet_cli_perf_causal_place: fn(sampled: JetCLIPerfSamples, owned: [Bool], address: Int) -> JetCLIPerfCausalPlace {
     ^frames: jet_cli_perf_samples_frames(sampled, owned, address, false)
     frames.reverse()
     loop frames.len() > 0 {
@@ -142,7 +142,7 @@ jet_cli_perf_causal_place: fn(sampled: JetCLIPerfSamples, owned: [Bool], address
 
 // Column `column` of the causal record at byte `at` of `words`, one word per
 // slot of its `points` progress points.
-jet_cli_perf_causal_column: fn(words: [U8], at: Int, points: Int, column: Int) -> [Int] Never! {
+jet_cli_perf_causal_column: fn(words: [U8], at: Int, points: Int, column: Int) -> [Int] {
     [loop slot in 0..<points { link_debug_addr(words, at + (9 + column * points + slot) * 8) }]
 }
 
@@ -176,7 +176,7 @@ JetCLIPerfCausalRate: struct {
 // the time between an experiment's own passes counts: how far its start or
 // end falls from a pass depends on which line ran then, which is how its
 // line was chosen.
-jet_cli_perf_causal_sum: fn(experiments: [JetCLIPerfExperiment], chosen: [Int], slot: Int) -> JetCLIPerfCausalRate Never! {
+jet_cli_perf_causal_sum: fn(experiments: [JetCLIPerfExperiment], chosen: [Int], slot: Int) -> JetCLIPerfCausalRate {
     ^passes: 0
     ^wall: 0
     loop index in chosen {
@@ -192,7 +192,7 @@ jet_cli_perf_causal_sum: fn(experiments: [JetCLIPerfExperiment], chosen: [Int], 
 // How much sooner each pass comes, in tenths of a percent, at the line's
 // rate `line` against the baselines' rate `base`: 1 - (base rate / line
 // rate). None when either rate is empty.
-jet_cli_perf_causal_gain: fn(base: JetCLIPerfCausalRate, line: JetCLIPerfCausalRate) -> Int? Never! {
+jet_cli_perf_causal_gain: fn(base: JetCLIPerfCausalRate, line: JetCLIPerfCausalRate) -> Int? {
     if base.passes <= 0 || base.wall <= 0 || line.passes <= 0 || line.wall <= 0 { return None }
     Val(1000 - (base.passes * 1000 * line.wall) /% (base.wall * line.passes))
 }
@@ -200,20 +200,20 @@ jet_cli_perf_causal_gain: fn(base: JetCLIPerfCausalRate, line: JetCLIPerfCausalR
 // The next of the resampling's random numbers below `bound`: a fixed seed,
 // so the same trace gives the same intervals. The step is a 64-bit linear
 // congruential one, kept to its low 63 bits.
-jet_cli_perf_causal_draw: fn(state: ^U64, bound: Int) -> Int Never! {
+jet_cli_perf_causal_draw: fn(state: ^U64, bound: Int) -> Int {
     state = wrapping(wrapping(state * U64{6364136223846793005}) + U64{1442695040888963407}) & U64{9223372036854775807}
     Int{state >> 17} %% bound
 }
 
 // `chosen` drawn again with replacement.
-jet_cli_perf_causal_resample: fn(chosen: [Int], state: ^U64) -> [Int] Never! {
+jet_cli_perf_causal_resample: fn(chosen: [Int], state: ^U64) -> [Int] {
     [loop _ in 0..<chosen.len() { chosen[jet_cli_perf_causal_draw(^state, chosen.len())] }]
 }
 
 // The prediction of the line whose experiments are `chosen` for point
 // `slot` against the baselines `base`, each gain warmed by `fit`
 // (jet_cli_perf_causal_warm); None when either has no pass.
-jet_cli_perf_causal_line: fn(experiments: [JetCLIPerfExperiment], base: [Int], chosen: [Int], slot: Int, fit: JetCLIPerfCausalFit) -> JetCLIPerfCausalLine? Never! {
+jet_cli_perf_causal_line: fn(experiments: [JetCLIPerfExperiment], base: [Int], chosen: [Int], slot: Int, fit: JetCLIPerfCausalFit) -> JetCLIPerfCausalLine? {
     virtual: jet_cli_perf_causal_gain(jet_cli_perf_causal_sum(experiments, base, slot), jet_cli_perf_causal_sum(experiments, chosen, slot)) ?? return None
     gain: jet_cli_perf_causal_warm(fit, virtual)
     ^state: U64{88172645463325252 + slot}
@@ -281,7 +281,7 @@ JetCLIPerfCausalFit: struct {
 
 // `ns` nanoseconds as the log2 of its microseconds, in thousandths, linear
 // within each octave; 0 below a microsecond.
-jet_cli_perf_causal_octave: fn(ns: Int) -> Int Never! {
+jet_cli_perf_causal_octave: fn(ns: Int) -> Int {
     micros: ns /% 1000
     if micros < 1 { return 0 }
     ^whole: 0
@@ -298,7 +298,7 @@ jet_cli_perf_causal_octave: fn(ns: Int) -> Int Never! {
 // JET_CLI_PERF_CAUSAL_FIT_TASKS times counts, its tasks' run times taken in
 // thousandths of its own mean, so bodies of different lengths share the
 // octaves; an octave of that many tasks is a point of the fit.
-jet_cli_perf_causal_fit: fn(idle: [Int]) -> JetCLIPerfCausalFit Never! {
+jet_cli_perf_causal_fit: fn(idle: [Int]) -> JetCLIPerfCausalFit {
     row: 1 + JET_CLI_PERF_CAUSAL_GAPS * 3
     ^tasks: [Int]{}
     ^runs: [Int]{}
@@ -397,7 +397,7 @@ jet_cli_perf_causal_fit: fn(idle: [Int]) -> JetCLIPerfCausalFit Never! {
 
 // The fit's slowness at octave `octave`, in thousandths; `clamped` holds
 // the octave within the fitted ones, so the fit is never read past them.
-jet_cli_perf_causal_fitted: fn(fit: JetCLIPerfCausalFit, octave: Int, clamped: Bool) -> Int Never! {
+jet_cli_perf_causal_fitted: fn(fit: JetCLIPerfCausalFit, octave: Int, clamped: Bool) -> Int {
     ^at: octave
     if clamped && at < fit.low { at = fit.low }
     if clamped && at > fit.high { at = fit.high }
@@ -413,7 +413,7 @@ jet_cli_perf_causal_fitted: fn(fit: JetCLIPerfCausalFit, octave: Int, clamped: B
 // the shorter gap, and each pass's time shrinks by their run-weighted mean.
 // A fit the lens refused, or one where a task runs no slower after a longer
 // gap, leaves the gain as it is.
-jet_cli_perf_causal_warm: fn(fit: JetCLIPerfCausalFit, gain: Int) -> Int Never! {
+jet_cli_perf_causal_warm: fn(fit: JetCLIPerfCausalFit, gain: Int) -> Int {
     if fit.refused != "" || fit.slope <= 0 || gain == 0 { return gain }
     ^weighted: 0
     ^total: 0
@@ -443,7 +443,7 @@ jet_cli_perf_causal_warm: fn(fit: JetCLIPerfCausalFit, gain: Int) -> Int Never! 
 // JET_CLI_PERF_CAUSAL_CLOCK_MOST while the lens could not fit how that
 // slows its tasks keeps its gains, flagged with the drop and why the fit
 // failed: they may read low.
-jet_cli_perf_causal_section: fn(source: ^^String, experiments: ^^[JetCLIPerfExperiment], points: ^^[Int:String], idle: ^^[Int]) -> TraceReceiptSection Never! {
+jet_cli_perf_causal_section: fn(source: ^^String, experiments: ^^[JetCLIPerfExperiment], points: ^^[Int:String], idle: ^^[Int]) -> TraceReceiptSection {
     fit: jet_cli_perf_causal_fit(idle)
     ^base: [Int]{}
     ^groups: [JetCLIPerfCausalGroup]{}
@@ -598,7 +598,7 @@ jet_cli_perf_causal_section: fn(source: ^^String, experiments: ^^[JetCLIPerfExpe
 // and whether it is a point of the fit; the slope, in thousandths of
 // slowness per octave, the R², in thousandths, and why the lens refused to
 // warm its gains by it (null when it did not).
-jet_cli_perf_causal_fit_json: fn(fit: JetCLIPerfCausalFit) -> CanonicalJSON Never! {
+jet_cli_perf_causal_fit_json: fn(fit: JetCLIPerfCausalFit) -> CanonicalJSON {
     CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "cells", value: CanonicalJSON.Array([loop cell in fit.cells { jet_cli_perf_causal_cell_json(cell) }])},
@@ -609,7 +609,7 @@ jet_cli_perf_causal_fit_json: fn(fit: JetCLIPerfCausalFit) -> CanonicalJSON Neve
     )
 }
 
-jet_cli_perf_causal_cell_json: fn(cell: JetCLIPerfCausalCell) -> CanonicalJSON Never! {
+jet_cli_perf_causal_cell_json: fn(cell: JetCLIPerfCausalCell) -> CanonicalJSON {
     CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "fitted", value: CanonicalJSON.Bool(cell.fitted)},
@@ -621,7 +621,7 @@ jet_cli_perf_causal_cell_json: fn(cell: JetCLIPerfCausalCell) -> CanonicalJSON N
     )
 }
 
-jet_cli_perf_causal_json: fn(line: ^^JetCLIPerfCausalLine) -> CanonicalJSON Never! {
+jet_cli_perf_causal_json: fn(line: ^^JetCLIPerfCausalLine) -> CanonicalJSON {
     CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "experiments", value: CanonicalJSON.Integer("{line.experiments}")},
@@ -635,7 +635,7 @@ jet_cli_perf_causal_json: fn(line: ^^JetCLIPerfCausalLine) -> CanonicalJSON Neve
 }
 
 // `tenths` tenths of a percent as `12.3%`, signed when below zero.
-jet_cli_perf_causal_percent: fn(tenths: Int) -> String Never! {
+jet_cli_perf_causal_percent: fn(tenths: Int) -> String {
     sign: if tenths < 0 { "-" } else { "" }
     whole: if tenths < 0 { -tenths } else { tenths }
     "{sign}{whole /% 10}.{whole %% 10}%"
@@ -669,7 +669,7 @@ JetCLIPerfCausalTasks: struct {
 // at its start and its end, the CPU it began on, and the idle gap before it
 // (-1 for none), each time in nanoseconds. None when the run wrote no
 // timings.
-jet_cli_perf_causal_tasks_section: fn(source: String, experiments: ^^[JetCLIPerfExperiment], tasks: ^^JetCLIPerfCausalTasks) -> TraceReceiptSection? Never! {
+jet_cli_perf_causal_tasks_section: fn(source: String, experiments: ^^[JetCLIPerfExperiment], tasks: ^^JetCLIPerfCausalTasks) -> TraceReceiptSection? {
     if tasks.seen < 0 { return None }
     ^first: 0
     loop row in 0..<tasks.rows.len() /% (JET_CLI_PERF_CAUSAL_ROW_WORDS - 1) {
@@ -705,7 +705,7 @@ jet_cli_perf_causal_tasks_section: fn(source: String, experiments: ^^[JetCLIPerf
     Val(TraceReceiptSection{name: "causal_tasks", type_name: "JetPerfCausalTasks", value: value, digest: digest})
 }
 
-jet_cli_perf_causal_place_json: fn(line: U64, name: String) -> CanonicalJSON Never! {
+jet_cli_perf_causal_place_json: fn(line: U64, name: String) -> CanonicalJSON {
     CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "function", value: CanonicalJSON.String(name)},

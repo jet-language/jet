@@ -169,13 +169,13 @@ HTTPServerTLS: struct {
 
 priv HTTPTLSOps: struct {
     // The bind-time identity check: "" or the reason the identity is unusable.
-    check: fn(String, String) -[Net]> String Never!,
+    check: fn(String, String) -[Net]> String,
     // The server handshake over an accepted stream, within the budget; None
     // drops a failed handshake. A function value's parameters only read, so
     // the stream arrives as the one item of a shared list the handshake pops
     // it from: the TLS stream is then its one owner, and the caller, whose
     // list is empty, does not close it again.
-    accept: fn(Shared<[TCPStream]>, String, String, Duration) -[Net, Time.Wait]> HTTPSecure? Never!,
+    accept: fn(Shared<[TCPStream]>, String, String, Duration) -[Net, Time.Wait]> HTTPSecure?,
 }
 
 /// What one served lifetime did: connections accepted, refused (over the
@@ -198,7 +198,7 @@ HTTPErrorRecord: struct {
     public_message: String,
     detail: String,
 
-    log: fn(self) -[Log]> Never! {
+    log: fn(self) -[Log]> {
         log.error_fields(
             "http request failed",
             [log.LogField]{
@@ -248,7 +248,7 @@ HTTPHandler: struct {
 // The HTTPHandler every route uses: the compiler builds a lambda written
 // where an `HTTPHandler` is expected with the function that fills the
 // HTTPHandlerNew role (Sema Lambdas.jet sema_expression_lambda_http_handler).
-#Builtin.Role(.HTTPHandlerNew) priv __handler: fn(call: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!) -> HTTPHandler Never! {
+#Builtin.Role(.HTTPHandlerNew) priv __handler: fn(call: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPResponse HTTPError!) -> HTTPHandler {
     HTTPHandler{__cell: Shared{HTTPHandlerCell{call: call.move()}}}
 }
 
@@ -286,7 +286,7 @@ priv HTTPLayerCell: struct {
 // What a server runs each time the handler of a request it upgraded
 // returns (`__on_upgraded`).
 priv HTTPUpgradedCell: struct {
-    ended: fn() -[Time]> Never!,
+    ended: fn() -[Time]>,
 }
 
 priv HTTPMuxState: struct {
@@ -295,8 +295,8 @@ priv HTTPMuxState: struct {
     request_seq: Int,
     // What the first server that serves this table starts (`__on_serve`),
     // and what that server runs once it stops serving (`__on_stop`).
-    starts: [fn() -[Time]> Never!],
-    stops: [fn(Int) -[Time]> Never!],
+    starts: [fn() -[Time]>],
+    stops: [fn(Int) -[Time]>],
     upgraded: [Shared<HTTPUpgradedCell>],
     // The checks of the routes that admit a request by its head before its
     // body is read (`__route_add_admitted`).
@@ -305,7 +305,7 @@ priv HTTPMuxState: struct {
     // C_MAX_ERROR_RECORDS), optional custom operator hooks, and pending records
     // for the default stderr operator sink when no custom sink is registered.
     errors: [HTTPErrorRecord],
-    error_sinks: [fn(HTTPErrorRecord) -[]> Never!],
+    error_sinks: [fn(HTTPErrorRecord) -[]>],
     pending_operator_logs: [HTTPErrorRecord],
 }
 
@@ -325,13 +325,13 @@ HTTPAdmit: struct {
 // place named (false when it can't), and `abandon` drops the place of a
 // body the request ended before.
 HTTPSpool: struct {
-    open: fn() -[Net, FS.Read]> String? Never!,
-    write: fn(String, [U8]) -[Net, FS.Read]> Bool Never!,
-    abandon: fn(String) -[Net, FS.Read]> Never!,
+    open: fn() -[Net, FS.Read]> String?,
+    write: fn(String, [U8]) -[Net, FS.Read]> Bool,
+    abandon: fn(String) -[Net, FS.Read]>,
 }
 
 priv HTTPAdmitCell: struct {
-    check: fn(HTTPRequest) -[Net, FS.Read]> HTTPAdmit Never!,
+    check: fn(HTTPRequest) -[Net, FS.Read]> HTTPAdmit,
     spool: HTTPSpool,
 }
 
@@ -355,13 +355,13 @@ HTTPMux: struct {
 
     /// Registers an operator-side sink invoked whenever the HTTP boundary
     /// records a failure with its full `detail()`.
-    on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]> Never!) Never! {
+    on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]>) {
         ^guard: self.__state.guard_edit()
         guard.value.error_sinks.push(sink.move())
     }
 
     /// Returns the operator-side error records captured by this mux.
-    error_records: fn(self) -> [HTTPErrorRecord] Never! {
+    error_records: fn(self) -> [HTTPErrorRecord] {
         guard: self.__state.guard_read()
         guard.value.errors.copy()
     }
@@ -369,7 +369,7 @@ HTTPMux: struct {
     /// Turns any `Describe` failure into an HTTP response carrying only
     /// `error.public()` while recording `error.detail()` (with its cause chain)
     /// for operators.
-    respond_error: fn<E: Describe>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse Never! {
+    respond_error: fn<E: Describe>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
         mux_record_error_response(self, request, status, error)
     }
 }
@@ -377,7 +377,7 @@ HTTPMux: struct {
 // A route whose pattern was checked while building: its contract is the one
 // the compiler wrote complete. `at` is the place of the registering call, so
 // a refused route names its line.
-priv route_add: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, contract: String, at: SourceLocation) Never! {
+priv route_add: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, contract: String, at: SourceLocation) {
     parsed: route_parse(pattern)
     if parsed.problem != "" {
         route_stop("E2805", "Invalid HTTP route `{pattern}`: {parsed.problem}.", at)
@@ -387,7 +387,7 @@ priv route_add: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPH
 
 // A route whose pattern is a run-time value: its contract (`"pattern":""`)
 // gets its path inputs from the pattern registered.
-priv route_add_dynamic: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, contract: String, at: SourceLocation) Never! {
+priv route_add_dynamic: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, contract: String, at: SourceLocation) {
     parsed: route_parse(pattern)
     if parsed.problem != "" {
         route_stop("E2805", "Invalid HTTP route `{pattern}`: {parsed.problem}.", at)
@@ -400,7 +400,7 @@ priv route_add_dynamic: fn(mux: HTTPMux, method: String, pattern: String, handle
 // core.http's one method token check here, at the registering line, and
 // completes the contract (`"method":""`). A static token was checked while
 // building and registers as any verb does.
-priv route_add_custom: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, contract: String, at: SourceLocation) Never! {
+priv route_add_custom: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, contract: String, at: SourceLocation) {
     if http.__method_token_check(method) == .Err(refused) {
         route_stop("E2808", "HTTP route method `{method}` is refused: {refused.reason}.", at)
     }
@@ -414,25 +414,25 @@ priv route_add_custom: fn(mux: HTTPMux, method: String, pattern: String, handler
 // `spool` piece by piece as it reads it, never holding it whole: the request
 // the handler gets has an empty body, and `__spooled` names the place the
 // spool opened for it.
-priv __route_add_admitted: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, admit: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPAdmit Never!, spool: ^^HTTPSpool, at: SourceLocation) Never! {
+priv __route_add_admitted: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, admit: ^^fn(HTTPRequest) -[Net, FS.Read]> HTTPAdmit, spool: ^^HTTPSpool, at: SourceLocation) {
     route_add(mux, method, pattern, handler, "", at)
     ^guard: mux.__state.guard_edit()
     guard.value.admits.push(HTTPAdmitRow{method: method, pattern: pattern, cell: Shared{HTTPAdmitCell{check: admit.move(), spool: spool.move()}}})
 }
 
 // A middleware layer: the first registered layer is the outermost.
-priv layer_add: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read]> HTTPHandler) Never! {
+priv layer_add: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read]> HTTPHandler) {
     ^guard: mux.__state.guard_edit()
     guard.value.layers.push(Shared{HTTPLayerCell{wrap: layer.move()}})
 }
 
 // A middleware layer outside every layer added so far.
-priv layer_add_outermost: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read]> HTTPHandler) Never! {
+priv layer_add_outermost: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read]> HTTPHandler) {
     ^guard: mux.__state.guard_edit()
     guard.value.layers.insert(0, Shared{HTTPLayerCell{wrap: layer.move()}})
 }
 
-priv mux_register: fn(mux: HTTPMux, method: String, pattern: String, segments: [HTTPSegment], handler: HTTPHandler, contract: String, at: SourceLocation) Never! {
+priv mux_register: fn(mux: HTTPMux, method: String, pattern: String, segments: [HTTPSegment], handler: HTTPHandler, contract: String, at: SourceLocation) {
     shape: route_shape(segments)
     loop existing in mux_routes(mux) {
         if existing.method == method && route_shape(existing.segments) == shape {
@@ -488,15 +488,15 @@ HTTPServer: struct {
     }
 
     // What a readiness probe reads now (HTTPReadiness). It does no I/O.
-    readiness: fn(self) -> HTTPReadiness Never! { server_readiness(self.__state) }
+    readiness: fn(self) -> HTTPReadiness { server_readiness(self.__state) }
 
     /// Registers an operator-side error sink on this server's mux.
-    on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]> Never!) Never! {
+    on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]>) {
         self.__mux.on_error(sink.move())
     }
 
     /// Returns the operator-side error records captured by this server's mux.
-    error_records: fn(self) -> [HTTPErrorRecord] Never! { self.__mux.error_records() }
+    error_records: fn(self) -> [HTTPErrorRecord] { self.__mux.error_records() }
 
     // Each admitted connection is served by its own task, so a held
     // connection does not hold up the next; one over the connection limits
@@ -627,7 +627,7 @@ HTTPServer: struct {
 // wait refuses it.
 priv server_signal_done: fn(done: Sender<Int>) Err! { done.send(1)! }
 
-priv server_begin: fn(server: HTTPServer) -> Bool Never! {
+priv server_begin: fn(server: HTTPServer) -> Bool {
     ^guard: server.__state.guard_edit()
     if guard.value.phase != 0 { return false }
     guard.value.phase = 1
@@ -635,31 +635,31 @@ priv server_begin: fn(server: HTTPServer) -> Bool Never! {
 }
 
 // The server's listener while it accepts; None once serving closed it.
-priv server_listener: fn(server: HTTPServer) -> TCPListener? Never! {
+priv server_listener: fn(server: HTTPServer) -> TCPListener? {
     guard: server.__listener.guard_read()
     if guard.value.len() == 0 { return None }
     Val(guard.value[0])
 }
 
 // The listener's one holder lets it go, so its socket closes.
-priv server_close_listener: fn(server: HTTPServer) Never! {
+priv server_close_listener: fn(server: HTTPServer) {
     ^guard: server.__listener.guard_edit()
     _: guard.value.pop()
 }
 
-priv server_stopping: fn(server: HTTPServer) -> Bool Never! {
+priv server_stopping: fn(server: HTTPServer) -> Bool {
     guard: server.__state.guard_read()
     guard.value.stopping
 }
 
 // Accepting work has stopped (a shutdown, a canceled accept or a failed
 // one): from here the server reads Draining.
-priv server_mark_stopping: fn(server: HTTPServer) Never! {
+priv server_mark_stopping: fn(server: HTTPServer) {
     ^guard: server.__state.guard_edit()
     guard.value.stopping = true
 }
 
-priv server_readiness: fn(state: Shared<HTTPServerState>) -> HTTPReadiness Never! {
+priv server_readiness: fn(state: Shared<HTTPServerState>) -> HTTPReadiness {
     guard: state.guard_read()
     if {
         guard.value.phase == 2 -> HTTPReadiness.Closed
@@ -671,7 +671,7 @@ priv server_readiness: fn(state: Shared<HTTPServerState>) -> HTTPReadiness Never
 }
 
 // The body of the readiness probe's answer.
-priv readiness_word: fn(readiness: HTTPReadiness) -> String Never! {
+priv readiness_word: fn(readiness: HTTPReadiness) -> String {
     if readiness == {
         .NotReady -> "not ready"
         .Ready -> "ready"
@@ -680,13 +680,13 @@ priv readiness_word: fn(readiness: HTTPReadiness) -> String Never! {
     }
 }
 
-priv server_finish: fn(server: HTTPServer, report: HTTPShutdownReport) Never! {
+priv server_finish: fn(server: HTTPServer, report: HTTPShutdownReport) {
     ^guard: server.__state.guard_edit()
     guard.value.phase = 2
     guard.value.report = Val(report)
 }
 
-priv server_request_stop: fn(server: HTTPServer, grace: Duration) -> Int Never! {
+priv server_request_stop: fn(server: HTTPServer, grace: Duration) -> Int {
     ^guard: server.__state.guard_edit()
     guard.value.stopping = true
     guard.value.grace_ns = if grace.ns < 0 { 0 } else { grace.ns }
@@ -696,7 +696,7 @@ priv server_request_stop: fn(server: HTTPServer, grace: Duration) -> Int Never! 
 // How long serving waits for the connections in flight once accepting
 // stops: the grace `shutdown` gave, else (a canceled accept: the serving
 // task's cancel or a delivered signal) one connection deadline.
-priv drain_budget: fn(state: Shared<HTTPServerState>, deadline: Duration?) -> Int Never! {
+priv drain_budget: fn(state: Shared<HTTPServerState>, deadline: Duration?) -> Int {
     guard: state.guard_read()
     if guard.value.grace_ns >= 0 { return guard.value.grace_ns }
     if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
@@ -704,7 +704,7 @@ priv drain_budget: fn(state: Shared<HTTPServerState>, deadline: Duration?) -> In
 
 // The drain's end: the connections still open are canceled, and from now
 // on one whose handler returns sends nothing (drain_ended).
-priv drain_close: fn(state: Shared<HTTPServerState>, accepted: Int, overloaded: Int) -> HTTPShutdownReport Never! {
+priv drain_close: fn(state: Shared<HTTPServerState>, accepted: Int, overloaded: Int) -> HTTPShutdownReport {
     ^guard: state.guard_edit()
     guard.value.drained = true
     HTTPShutdownReport{accepted: accepted, overloaded: overloaded, completed: guard.value.completed, canceled: guard.value.live}
@@ -712,19 +712,19 @@ priv drain_close: fn(state: Shared<HTTPServerState>, accepted: Int, overloaded: 
 
 // Whether the drain of `server` (None: a lone `serve_once` connection, which
 // no drain ends) ran out before this connection's handler returned.
-priv drain_ended: fn(server: Shared<HTTPServerState>?) -> Bool Never! {
+priv drain_ended: fn(server: Shared<HTTPServerState>?) -> Bool {
     state: server ?? return false
     guard: state.guard_read()
     guard.value.drained
 }
 
-priv server_report: fn(server: HTTPServer) -> HTTPShutdownReport Never! {
+priv server_report: fn(server: HTTPServer) -> HTTPShutdownReport {
     guard: server.__state.guard_read()
     guard.value.report ?? HTTPShutdownReport{accepted: 0, overloaded: 0, completed: 0, canceled: 0}
 }
 
 // The peer's address without its port: what the per-peer limit counts.
-priv peer_host: fn(stream: TCPStream) -[Net]> String Never! {
+priv peer_host: fn(stream: TCPStream) -[Net]> String {
     addr: stream.peer_addr() !! return ""
     parts: addr.split(":").to_list()
     if parts.len() < 2 { return addr }
@@ -732,7 +732,7 @@ priv peer_host: fn(stream: TCPStream) -[Net]> String Never! {
 }
 
 // Count a connection in, unless the server or its peer is at the limit.
-priv admit: fn(state: Shared<HTTPServerState>, peer: String) -> Bool Never! {
+priv admit: fn(state: Shared<HTTPServerState>, peer: String) -> Bool {
     ^guard: state.guard_edit()
     held: guard.value.peers.get(peer) ?? 0
     if guard.value.live >= C_MAX_CONNECTIONS || held >= C_MAX_PEER_CONNECTIONS { return false }
@@ -743,7 +743,7 @@ priv admit: fn(state: Shared<HTTPServerState>, peer: String) -> Bool Never! {
 
 // Count a connection taken while draining in, unless the server or its peer
 // is at the limit. It is not work, so the drain does not wait for it.
-priv admit_refusing: fn(state: Shared<HTTPServerState>, peer: String) -> Bool Never! {
+priv admit_refusing: fn(state: Shared<HTTPServerState>, peer: String) -> Bool {
     ^guard: state.guard_edit()
     held: guard.value.peers.get(peer) ?? 0
     if guard.value.live + guard.value.refusing >= C_MAX_CONNECTIONS || held >= C_MAX_PEER_CONNECTIONS {
@@ -755,7 +755,7 @@ priv admit_refusing: fn(state: Shared<HTTPServerState>, peer: String) -> Bool Ne
 }
 
 // One connection of `peer` gives its count back.
-priv peer_leave: fn(state: ^HTTPServerState, peer: String) Never! {
+priv peer_leave: fn(state: ^HTTPServerState, peer: String) {
     held: state.peers.get(peer) ?? 1
     if held <= 1 { _: state.peers.remove(peer) } else { state.peers[peer] = held - 1 }
 }
@@ -763,13 +763,13 @@ priv peer_leave: fn(state: ^HTTPServerState, peer: String) Never! {
 // One admitted connection's task: the TLS handshake and its request, then its
 // count given back, all shielded from cancellation so a signal lets the
 // request finish and the count reach the drain.
-priv serve_admitted: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time]> Never! {
+priv serve_admitted: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time]> {
     #Shield { serve_taken(state, handoff, peer, tls, mux, deadline, false) }
 }
 
 // A connection taken once accepting work stopped: within the limits, its own
 // task answers it 503 (or the readiness probe); past them, it is refused now.
-priv take_while_draining: fn(server: HTTPServer, stream: ^^TCPStream) -[Net, FS.Read, Time]> Never! {
+priv take_while_draining: fn(server: HTTPServer, stream: ^^TCPStream) -[Net, FS.Read, Time]> {
     peer: peer_host(stream)
     if admit_refusing(server.__state, peer) {
         state: server.__state
@@ -784,14 +784,14 @@ priv take_while_draining: fn(server: HTTPServer, stream: ^^TCPStream) -[Net, FS.
 
 // A connection taken while draining: its request is answered 503, or by the
 // readiness probe, and its count given back.
-priv serve_refusing: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time]> Never! {
+priv serve_refusing: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?) -[Net, FS.Read, Time]> {
     #Shield { serve_taken(state, handoff, peer, tls, mux, deadline, true) }
 }
 
 // The handed-off stream's handshake and request, then its count given back
 // (settle), and only then its plain socket's lingering close. A `refusing`
 // connection, taken while draining, is answered 503.
-priv serve_taken: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?, refusing: Bool) -[Net, FS.Read, Time]> Never! {
+priv serve_taken: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]>, peer: String, tls: HTTPServerTLS?, mux: HTTPMux, deadline: Duration?, refusing: Bool) -[Net, FS.Read, Time]> {
     stream: taken_stream(handoff) ?? {
         settle(state, peer, refusing, false)
         return
@@ -807,7 +807,7 @@ priv serve_taken: fn(state: Shared<HTTPServerState>, handoff: Shared<[TCPStream]
 
 // One connection's count given back: a `refusing` one's, else a live one's,
 // which completed when it was answered.
-priv settle: fn(state: Shared<HTTPServerState>, peer: String, refusing: Bool, answered: Bool) Never! {
+priv settle: fn(state: Shared<HTTPServerState>, peer: String, refusing: Bool, answered: Bool) {
     ^guard: state.guard_edit()
     if refusing { guard.value.refusing -= 1 } else {
         guard.value.live -= 1
@@ -817,7 +817,7 @@ priv settle: fn(state: Shared<HTTPServerState>, peer: String, refusing: Bool, an
 }
 
 // A connection over the limits: a plain one is told 503, then closed.
-priv refuse: fn(stream: ^^TCPStream, tls: HTTPServerTLS?) -[Net, Time]> Never! {
+priv refuse: fn(stream: ^^TCPStream, tls: HTTPServerTLS?) -[Net, Time]> {
     ^plain: true
     if tls == .Val(_) { plain = false }
     if plain {
@@ -832,19 +832,19 @@ priv refuse: fn(stream: ^^TCPStream, tls: HTTPServerTLS?) -[Net, Time]> Never! {
     }
 }
 
-priv __live: fn(state: Shared<HTTPServerState>) -> Int Never! {
+priv __live: fn(state: Shared<HTTPServerState>) -> Int {
     guard: state.guard_read()
     guard.value.live
 }
 
-priv accept_timed_out: fn(error: NetError) -> Bool Never! {
+priv accept_timed_out: fn(error: NetError) -> Bool {
     if error == {
         .Timeout(_) -> true
         .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> false
     }
 }
 
-priv accept_canceled: fn(error: NetError) -> Bool Never! {
+priv accept_canceled: fn(error: NetError) -> Bool {
     if error == {
         .Canceled(_) -> true
         .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Timeout(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> false
@@ -855,7 +855,7 @@ priv accept_canceled: fn(error: NetError) -> Bool Never! {
 // aborted before it was taken (ECONNABORTED, EPROTO), or the process or
 // system out of descriptors (EMFILE, ENFILE) or buffer memory (ENOBUFS,
 // ENOMEM). Any other failure ends serving.
-priv accept_transient: fn(error: NetError) -> Bool Never! {
+priv accept_transient: fn(error: NetError) -> Bool {
     if error == {
         .ConnectionReset(_) -> true
         .Other(detail) -> accept_transient_code(detail.os_code)
@@ -864,21 +864,21 @@ priv accept_transient: fn(error: NetError) -> Bool Never! {
     }
 }
 
-priv accept_transient_code: fn(os_code: Int?) -> Bool Never! {
+priv accept_transient_code: fn(os_code: Int?) -> Bool {
     code: os_code ?? return false
     code == 12 || code == 23 || code == 24 || code == 71 || code == 105
 }
 
 // An empty route table: a `web.app()`'s, and the one an `http.router()`
 // routes with.
-priv mux_new: fn() -> HTTPMux Never! {
-    HTTPMux{__state: Shared{HTTPMuxState{routes: [HTTPRoute]{}, layers: [Shared<HTTPLayerCell>]{}, request_seq: 0, starts: [fn() -[Time]> Never!]{}, stops: [fn(Int) -[Time]> Never!]{}, upgraded: [Shared<HTTPUpgradedCell>]{}, admits: [HTTPAdmitRow]{}, errors: [HTTPErrorRecord]{}, error_sinks: [fn(HTTPErrorRecord) -[]> Never!]{}, pending_operator_logs: [HTTPErrorRecord]{}}}}
+priv mux_new: fn() -> HTTPMux {
+    HTTPMux{__state: Shared{HTTPMuxState{routes: [HTTPRoute]{}, layers: [Shared<HTTPLayerCell>]{}, request_seq: 0, starts: [fn() -[Time]>]{}, stops: [fn(Int) -[Time]>]{}, upgraded: [Shared<HTTPUpgradedCell>]{}, admits: [HTTPAdmitRow]{}, errors: [HTTPErrorRecord]{}, error_sinks: [fn(HTTPErrorRecord) -[]>]{}, pending_operator_logs: [HTTPErrorRecord]{}}}}
 }
 
 // Has the first server that serves `mux`, by `serve` or `serve_once`, run
 // `start` as it begins, once: a web app's schedules start so, and a table a
 // server is only bound over starts nothing.
-priv __on_serve: fn(mux: HTTPMux, start: ^^fn() -[Time]> Never!) Never! {
+priv __on_serve: fn(mux: HTTPMux, start: ^^fn() -[Time]>) {
     ^guard: mux.__state.guard_edit()
     guard.value.starts.push(start.move())
 }
@@ -887,7 +887,7 @@ priv __on_serve: fn(mux: HTTPMux, start: ^^fn() -[Time]> Never!) Never! {
 // it stops serving, after its drain, with the milliseconds left of the
 // drain budget: a web app's jobs wait so long for the jobs that run. A
 // `serve_once` connection runs none, as nothing drains it.
-priv __on_stop: fn(mux: HTTPMux, stop: ^^fn(Int) -[Time]> Never!) Never! {
+priv __on_stop: fn(mux: HTTPMux, stop: ^^fn(Int) -[Time]>) {
     ^guard: mux.__state.guard_edit()
     guard.value.stops.push(stop.move())
 }
@@ -896,21 +896,21 @@ priv __on_stop: fn(mux: HTTPMux, stop: ^^fn(Int) -[Time]> Never!) Never! {
 // request it upgraded to a WebSocket returns, so after the connection that
 // handler held is closed: a web app's live hub so learns which bindings no
 // open connection watches any more.
-priv __on_upgraded: fn(mux: HTTPMux, ended: ^^fn() -[Time]> Never!) Never! {
+priv __on_upgraded: fn(mux: HTTPMux, ended: ^^fn() -[Time]>) {
     ^guard: mux.__state.guard_edit()
     guard.value.upgraded.push(Shared{HTTPUpgradedCell{ended: ended.move()}})
 }
 
 // Runs what `__on_upgraded` left on `mux`, in the order it was left, after
 // the table's guard is let go.
-priv mux_upgraded: fn(mux: HTTPMux) -[Time]> Never! {
+priv mux_upgraded: fn(mux: HTTPMux) -[Time]> {
     loop cell in mux_upgraded_cells(mux) {
         held: cell.guard_read()
         held.value.ended()
     }
 }
 
-priv mux_upgraded_cells: fn(mux: HTTPMux) -> [Shared<HTTPUpgradedCell>] Never! {
+priv mux_upgraded_cells: fn(mux: HTTPMux) -> [Shared<HTTPUpgradedCell>] {
     guard: mux.__state.guard_read()
     guard.value.upgraded.copy()
 }
@@ -918,7 +918,7 @@ priv mux_upgraded_cells: fn(mux: HTTPMux) -> [Shared<HTTPUpgradedCell>] Never! {
 // Runs, and drops, what `__on_serve` left on `mux`, in the order it was
 // left, and hands over, and drops, what `__on_stop` left there. The starts
 // run after the table's guard is let go, so a start may use the table.
-priv mux_serving: fn(mux: HTTPMux) -[Time]> [fn(Int) -[Time]> Never!] Never! {
+priv mux_serving: fn(mux: HTTPMux) -[Time]> [fn(Int) -[Time]>] {
     ^starts: mux_starts_taken(mux)
     loop {
         start: starts.pop() ?? break
@@ -929,9 +929,9 @@ priv mux_serving: fn(mux: HTTPMux) -[Time]> [fn(Int) -[Time]> Never!] Never! {
 
 // Takes what `__on_serve` left on `mux`, last first, and leaves none, so a
 // later server starts nothing.
-priv mux_starts_taken: fn(mux: HTTPMux) -> [fn() -[Time]> Never!] Never! {
+priv mux_starts_taken: fn(mux: HTTPMux) -> [fn() -[Time]>] {
     ^guard: mux.__state.guard_edit()
-    ^taken: [fn() -[Time]> Never!]{}
+    ^taken: [fn() -[Time]>]{}
     loop {
         start: guard.value.starts.pop() ?? break
         taken.push(start)
@@ -941,9 +941,9 @@ priv mux_starts_taken: fn(mux: HTTPMux) -> [fn() -[Time]> Never!] Never! {
 
 // Takes what `__on_stop` left on `mux`, in the order it was left, and
 // leaves none.
-priv mux_stops_taken: fn(mux: HTTPMux) -> [fn(Int) -[Time]> Never!] Never! {
+priv mux_stops_taken: fn(mux: HTTPMux) -> [fn(Int) -[Time]>] {
     ^guard: mux.__state.guard_edit()
-    ^taken: [fn(Int) -[Time]> Never!]{}
+    ^taken: [fn(Int) -[Time]>]{}
     loop {
         stop: guard.value.stops.pop() ?? break
         taken.insert(0, stop)
@@ -981,7 +981,7 @@ priv server_bind: fn(addr: String, mux: HTTPMux, tls: HTTPServerTLS?, deadline: 
 
 // A server over a listener its caller bound (core.web's app listen step,
 // which tells a busy port from other bind failures).
-priv server_on: fn(listener: TCPListener, mux: HTTPMux, tls: HTTPServerTLS?, deadline: Duration?) -> HTTPServer Never! {
+priv server_on: fn(listener: TCPListener, mux: HTTPMux, tls: HTTPServerTLS?, deadline: Duration?) -> HTTPServer {
     pair: channel<Int>(capacity: 1)
     HTTPServer{
         __state: Shared{HTTPServerState{phase: 0, stopping: false, report: None}},
@@ -995,7 +995,7 @@ priv server_on: fn(listener: TCPListener, mux: HTTPMux, tls: HTTPServerTLS?, dea
 }
 
 // `app.static_files(prefix, root)`: GET `{prefix}/*` answers from `root`.
-priv mount_static_files: fn(mux: HTTPMux, prefix: String, root: String, index: Bool?, dotfiles: Bool?, follow_links: Bool?, at: SourceLocation) Never! {
+priv mount_static_files: fn(mux: HTTPMux, prefix: String, root: String, index: Bool?, dotfiles: Bool?, follow_links: Bool?, at: SourceLocation) {
     mount: HTTPStaticMount{root: root, index: index ?? true, dotfiles: dotfiles ?? false, follow_links: follow_links ?? false}
     base: trim_trailing_slashes(prefix)
     route_add(mux, "GET", "{base}/*jet_static_path", __handler(fn(request: HTTPRequest) { Ok(static_serve(mount, request)) }), "", at)
@@ -1004,14 +1004,14 @@ priv mount_static_files: fn(mux: HTTPMux, prefix: String, root: String, index: B
 // A handler's calls of `response` and `json` are `#Recorded`: a rule reads
 // the ones its return paths return, with their status and body type, from
 // the handler's FunctionInfo.
-#Recorded response: fn(status: Int, body: String) -> HTTPResponse Never! {
+#Recorded response: fn(status: Int, body: String) -> HTTPResponse {
     payload: core.http.body_text(body)
     fields: core.http.headers()
     response_body(status, payload, fields)
 }
 
 // Head policy stays in Jet: an out-of-range status is a 500.
-response_body: fn(status: Int, body: ^^Body, headers: ^^Headers) -> HTTPResponse Never! {
+response_body: fn(status: Int, body: ^^Body, headers: ^^Headers) -> HTTPResponse {
     if status < 100 || status > 599 {
         return core.http.make_response(500, core.http.body_text(status_text(500)), headers)
     }
@@ -1020,9 +1020,9 @@ response_body: fn(status: Int, body: ^^Body, headers: ^^Headers) -> HTTPResponse
 
 // The server's own error page body, `404 Not Found`: the status and its
 // reason from the one table, `http.reason_phrase`, that the status line uses.
-priv status_text: fn(status: Int) -> String Never! { "{status} {http.reason_phrase(status)}" }
+priv status_text: fn(status: Int) -> String { "{status} {http.reason_phrase(status)}" }
 
-priv status_page: fn(status: Int) -> HTTPResponse Never! { response(status, status_text(status)) }
+priv status_page: fn(status: Int) -> HTTPResponse { response(status, status_text(status)) }
 
 #Recorded json: fn<T: Encode>(status: Int, body: T) -> HTTPResponse HTTPError! {
     text: json_codec.to_string(body.encode()) !! return Err(HTTPError.InvalidFraming)
@@ -1045,22 +1045,22 @@ static_file_range: fn(request: HTTPRequest, path: String, content_type: String) 
     Ok(partial)
 }
 
-tls: fn(cert: String, key: String) -> HTTPServerTLS Never! {
+tls: fn(cert: String, key: String) -> HTTPServerTLS {
     HTTPServerTLS{cert_pem: cert, key_pem: key, __ops: Shared{HTTPTLSOps{check: tls_check, accept: tls_accept}}}
 }
 
-priv tls_check: fn(cert_pem: String, key_pem: String) -[Net]> String Never! {
+priv tls_check: fn(cert_pem: String, key_pem: String) -[Net]> String {
     _: server_tls.server_tls_context(cert_pem, key_pem) !! return "{err}"
     ""
 }
 
 // The stream out of the one-item list it was handed over in.
-priv taken_stream: fn(accepted: Shared<[TCPStream]>) -> TCPStream? Never! {
+priv taken_stream: fn(accepted: Shared<[TCPStream]>) -> TCPStream? {
     ^guard: accepted.guard_edit()
     guard.value.pop()
 }
 
-priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: String, budget: Duration) -[Net, Time.Wait]> HTTPSecure? Never! {
+priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: String, budget: Duration) -[Net, Time.Wait]> HTTPSecure? {
     tcp: taken_stream(accepted) ?? return None
     secure: server_tls.__server(tcp, cert_pem, key_pem, [String]{}, budget) !! return None
     // The three methods drive the one TLS session; each lambda holds the
@@ -1091,7 +1091,7 @@ priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: St
     })
 }
 
-sse: fn(body: String) -> HTTPResponse Never! {
+sse: fn(body: String) -> HTTPResponse {
     fields: core.http.headers_set(core.http.headers(), "content-type", "text/event-stream")
     headers: core.http.headers_set(fields, "cache-control", "no-cache")
     payload: core.http.body_text("data: {body}\n\n")
@@ -1115,19 +1115,19 @@ cors_policy: fn(origins: HTTPCorsOrigins | [String], methods: [String]{[String]{
     }
 }
 
-access_log: fn(request: HTTPRequest, status: Int) -[Net]> String Never! {
+access_log: fn(request: HTTPRequest, status: Int) -[Net]> String {
     template: access_log_template(request)
     access_log_parts(request.method, request.path, template, status)
 }
 
-priv access_log_template: fn(request: HTTPRequest) -> String? Never! { request.__route_template.copy() }
+priv access_log_template: fn(request: HTTPRequest) -> String? { request.__route_template.copy() }
 
-priv access_log_parts: fn(method: String, path: String, template: String?, status: Int) -> String Never! {
+priv access_log_parts: fn(method: String, path: String, template: String?, status: Int) -> String {
     route: template ?? access_log_path(path)
     "{method} {route} {status}"
 }
 
-access_log_path: fn(path: String) -> String Never! {
+access_log_path: fn(path: String) -> String {
     raw: path.bytes()
     ^end: 0
     loop end < raw.len() && raw[end] != (U8{63}) { end += 1 }
@@ -1135,7 +1135,7 @@ access_log_path: fn(path: String) -> String Never! {
     String.from_bytes(raw.slice(0, end)) !! panic("query separator is not a UTF-8 boundary")
 }
 
-priv cors_join: fn(values: [String], fallback: ^^String) -> String Never! {
+priv cors_join: fn(values: [String], fallback: ^^String) -> String {
     if values.len() == 0 { return fallback }
     ^result: ""
     loop i in 0..<values.len() {
@@ -1148,11 +1148,11 @@ priv cors_join: fn(values: [String], fallback: ^^String) -> String Never! {
 // ---------------------------------------------------------------------------
 // Middleware layers
 
-priv cors_handler: fn(policy: HTTPCorsPolicy, next: HTTPHandler) -> HTTPHandler Never! {
+priv cors_handler: fn(policy: HTTPCorsPolicy, next: HTTPHandler) -> HTTPHandler {
     __handler(fn(request: HTTPRequest) { cors_apply(policy, next, request)! })
 }
 
-priv cors_allow_origin: fn(policy: HTTPCorsPolicy, origin: String) -> String? Never! {
+priv cors_allow_origin: fn(policy: HTTPCorsPolicy, origin: String) -> String? {
     if policy.origins == {
         .Any -> Val("*")
         .List(names) -> {
@@ -1193,7 +1193,7 @@ priv cors_apply: fn(policy: HTTPCorsPolicy, next: HTTPHandler, request: HTTPRequ
     Ok(answered)
 }
 
-priv request_id_handler: fn(next: HTTPHandler) -> HTTPHandler Never! {
+priv request_id_handler: fn(next: HTTPHandler) -> HTTPHandler {
     __handler(fn(request: HTTPRequest) { request_id_apply(next, request)! })
 }
 
@@ -1209,30 +1209,30 @@ priv request_id_apply: fn(next: HTTPHandler, request: HTTPRequest) -> HTTPRespon
 // ---------------------------------------------------------------------------
 // Dispatch
 
-priv mux_routes: fn(mux: HTTPMux) -> [HTTPRoute] Never! {
+priv mux_routes: fn(mux: HTTPMux) -> [HTTPRoute] {
     guard: mux.__state.guard_read()
     guard.value.routes.copy()
 }
 
-priv mux_layers: fn(mux: HTTPMux) -> [Shared<HTTPLayerCell>] Never! {
+priv mux_layers: fn(mux: HTTPMux) -> [Shared<HTTPLayerCell>] {
     guard: mux.__state.guard_read()
     guard.value.layers.copy()
 }
 
-priv mux_next_seq: fn(mux: HTTPMux) -> Int Never! {
+priv mux_next_seq: fn(mux: HTTPMux) -> Int {
     ^guard: mux.__state.guard_edit()
     guard.value.request_seq += 1
     guard.value.request_seq
 }
 
 // A served request's handler run, cancellation deferred until it answers.
-priv dispatch_shielded: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
+priv dispatch_shielded: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
     ^reply: status_page(500)
     #Shield { reply = __dispatch(mux, request) }
     reply
 }
 
-priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse Never! {
+priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read]> HTTPResponse {
     tagged: with_request_id(mux, request)
     layers: mux_layers(mux)
     ^current: __handler(fn(routed: HTTPRequest) { select(mux, routed)! })
@@ -1248,8 +1248,8 @@ priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read]> HTTPRes
     }
 }
 
-priv mux_store_error_record: fn(mux: HTTPMux, record: HTTPErrorRecord) -> [fn(HTTPErrorRecord) -[]> Never!] Never! {
-    ^sinks: [fn(HTTPErrorRecord) -[]> Never!]{}
+priv mux_store_error_record: fn(mux: HTTPMux, record: HTTPErrorRecord) -> [fn(HTTPErrorRecord) -[]>] {
+    ^sinks: [fn(HTTPErrorRecord) -[]>]{}
     ^guard: mux.__state.guard_edit()
     if guard.value.errors.len() >= C_MAX_ERROR_RECORDS {
         ^trimmed: [HTTPErrorRecord]{}
@@ -1272,12 +1272,12 @@ priv mux_store_error_record: fn(mux: HTTPMux, record: HTTPErrorRecord) -> [fn(HT
     sinks
 }
 
-priv mux_record_error: fn(mux: HTTPMux, record: HTTPErrorRecord) Never! {
+priv mux_record_error: fn(mux: HTTPMux, record: HTTPErrorRecord) {
     sinks: mux_store_error_record(mux, record)
     loop sink in sinks { sink(record.copy()) }
 }
 
-priv mux_drain_default_operator_logs: fn(mux: HTTPMux) -> [HTTPErrorRecord] Never! {
+priv mux_drain_default_operator_logs: fn(mux: HTTPMux) -> [HTTPErrorRecord] {
     ^guard: mux.__state.guard_edit()
     if guard.value.pending_operator_logs.len() == 0 { return [HTTPErrorRecord]{} }
     drained: guard.value.pending_operator_logs.copy()
@@ -1285,21 +1285,21 @@ priv mux_drain_default_operator_logs: fn(mux: HTTPMux) -> [HTTPErrorRecord] Neve
     drained
 }
 
-priv operator_log_line: fn(record: HTTPErrorRecord) -> String Never! {
+priv operator_log_line: fn(record: HTTPErrorRecord) -> String {
     detail_one_line: record.detail.replace("\r\n", " | ").replace("\n", " | ")
     "[http.error] status={record.status} method={record.method} path={record.path} request_id={record.request_id} public={record.public_message} detail={detail_one_line}\n"
 }
 
 // Default operator sink: writes unhandled HTTP error records with full detail()
 // to stderr whenever no custom `on_error` callback was registered on the mux.
-priv mux_flush_default_operator_sink: fn(mux: HTTPMux) -[Time.Wait]> Never! {
+priv mux_flush_default_operator_sink: fn(mux: HTTPMux) -[Time.Wait]> {
     pending: mux_drain_default_operator_logs(mux)
     loop record in pending {
         _: term_rt.terminal8_write_stderr(operator_log_line(record), true)
     }
 }
 
-priv mux_record_error_response: fn<E: Describe>(mux: HTTPMux, request: HTTPRequest, status: Int, error: E) -> HTTPResponse Never! {
+priv mux_record_error_response: fn<E: Describe>(mux: HTTPMux, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
     code: if status < 400 || status > 599 { 500 } else { status }
     public_text: error.public()
     detail_text: error.detail()
@@ -1316,7 +1316,7 @@ priv mux_record_error_response: fn<E: Describe>(mux: HTTPMux, request: HTTPReque
     response(code, public_text)
 }
 
-priv http_error_status: fn(error: HTTPError) -> Int Never! {
+priv http_error_status: fn(error: HTTPError) -> Int {
     if error == {
         .BodyTooLarge(_) -> 413
         .InvalidFraming -> 400
@@ -1325,17 +1325,17 @@ priv http_error_status: fn(error: HTTPError) -> Int Never! {
     }
 }
 
-priv mux_error_response: fn(mux: HTTPMux, request: HTTPRequest, error: HTTPError) -> HTTPResponse Never! {
+priv mux_error_response: fn(mux: HTTPMux, request: HTTPRequest, error: HTTPError) -> HTTPResponse {
     mux_record_error_response(mux, request, http_error_status(error), error)
 }
 
-priv empty_response: fn(status: Int) -> HTTPResponse Never! {
+priv empty_response: fn(status: Int) -> HTTPResponse {
     empty: http.body_empty()
     fields: http.headers()
     response_body(status, empty, fields)
 }
 
-priv valid_request_id: fn(id: String) -> Bool Never! {
+priv valid_request_id: fn(id: String) -> Bool {
     raw: id.bytes()
     if raw.len() == 0 || raw.len() > C_MAX_REQUEST_ID_BYTES { return false }
     loop b in raw {
@@ -1345,7 +1345,7 @@ priv valid_request_id: fn(id: String) -> Bool Never! {
     true
 }
 
-priv with_request_id: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPRequest Never! {
+priv with_request_id: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPRequest {
     if request.header("x-request-id") == .Val(id) {
         if valid_request_id(id) { return request.copy() }
     }
@@ -1364,7 +1364,7 @@ priv HTTPPick: struct {
     routes: [HTTPRoute],
 }
 
-priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick Never! {
+priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
     routes: mux_routes(mux)
     if request.method == "OPTIONS" && request.path == "*" {
         ^everything: [String]{}
@@ -1408,7 +1408,7 @@ priv select: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPResponse HTTPError! {
 }
 
 // Sorted methods, HEAD wherever GET is served, then OPTIONS.
-priv allow_value: fn(methods: [String]) -> String Never! {
+priv allow_value: fn(methods: [String]) -> String {
     ^names: methods.copy()
     if list_contains(names, "GET") && !list_contains(names, "HEAD") { names.push("HEAD") }
     sorted: sorted_text(names)
@@ -1421,7 +1421,7 @@ priv allow_value: fn(methods: [String]) -> String Never! {
     "{out}, OPTIONS"
 }
 
-priv sorted_text: fn(values: [String]) -> [String] Never! {
+priv sorted_text: fn(values: [String]) -> [String] {
     ^out: [String]{}
     loop value in values {
         ^at: out.len()
@@ -1437,7 +1437,7 @@ priv sorted_text: fn(values: [String]) -> [String] Never! {
     out
 }
 
-priv text_less: fn(left: String, right: String) -> Bool Never! {
+priv text_less: fn(left: String, right: String) -> Bool {
     a: left.bytes()
     b: right.bytes()
     ^i: 0
@@ -1448,7 +1448,7 @@ priv text_less: fn(left: String, right: String) -> Bool Never! {
     a.len() < b.len()
 }
 
-priv list_contains: fn(values: [String], wanted: String) -> Bool Never! {
+priv list_contains: fn(values: [String], wanted: String) -> Bool {
     loop value in values {
         if value == wanted { return true }
     }
@@ -1456,14 +1456,14 @@ priv list_contains: fn(values: [String], wanted: String) -> Bool Never! {
 }
 
 // Whether a comma-separated header list names `token`, ignoring case.
-priv list_has_token: fn(list: String, token: String) -> Bool Never! {
+priv list_has_token: fn(list: String, token: String) -> Bool {
     loop item in comma_items(list) {
         if http.ascii_lower(item) == token { return true }
     }
     false
 }
 
-priv comma_items: fn(list: String) -> [String] Never! {
+priv comma_items: fn(list: String) -> [String] {
     raw: list.bytes()
     ^out: [String]{}
     ^start: 0
@@ -1483,11 +1483,11 @@ priv comma_items: fn(list: String) -> [String] Never! {
 // Route patterns: `/`, static segments, `:name` parameters and one final
 // `*name` catch-all.
 
-priv route_problem: fn(problem: String) -> HTTPParsedRoute Never! {
+priv route_problem: fn(problem: String) -> HTTPParsedRoute {
     HTTPParsedRoute{segments: [HTTPSegment]{}, problem: problem}
 }
 
-priv route_name_ok: fn(name: [U8]) -> Bool Never! {
+priv route_name_ok: fn(name: [U8]) -> Bool {
     if name.len() == 0 { return false }
     loop i in 0..<name.len() {
         n: Int{name[i]}
@@ -1498,7 +1498,7 @@ priv route_name_ok: fn(name: [U8]) -> Bool Never! {
     true
 }
 
-priv route_parse: fn(pattern: String) -> HTTPParsedRoute Never! {
+priv route_parse: fn(pattern: String) -> HTTPParsedRoute {
     if route_syntax.parse_route_segments(pattern) == .Val(parsed_segs) {
         ^segments: [HTTPSegment]{}
         ^names: [String]{}
@@ -1572,7 +1572,7 @@ priv route_parse: fn(pattern: String) -> HTTPParsedRoute Never! {
     HTTPParsedRoute{segments: segments, problem: ""}
 }
 
-priv route_shape: fn(segments: [HTTPSegment]) -> String Never! {
+priv route_shape: fn(segments: [HTTPSegment]) -> String {
     ^out: ""
     loop segment in segments {
         piece: if segment == {
@@ -1588,7 +1588,7 @@ priv route_shape: fn(segments: [HTTPSegment]) -> String Never! {
 // The shape every route answering the same requests as `pattern` has
 // (route_shape), or None for a pattern route_parse refuses: the HTTP
 // StaticRoutes rule pairs two routes of one table by it while building.
-priv __route_pattern_shape: fn(pattern: String) -> String? Never! {
+priv __route_pattern_shape: fn(pattern: String) -> String? {
     parsed: route_parse(pattern)
     if parsed.problem != "" { return None }
     Val(route_shape(parsed.segments))
@@ -1599,7 +1599,7 @@ priv __route_pattern_shape: fn(pattern: String) -> String? Never! {
 // segment, names each `:name` and final `*name` once, and each static
 // segment percent-decodes to one safe UTF-8 segment. The HTTP StaticRoutes
 // rule reports it at a registration whose path the build knows.
-priv __route_pattern_error: fn(pattern: String) -> String? Never! {
+priv __route_pattern_error: fn(pattern: String) -> String? {
     if !pattern.starts_with("/") { return Val("routes must start with `/`") }
     segments: pattern.split("/").to_list()
     loop index in 1..<segments.len() {
@@ -1634,13 +1634,13 @@ priv __route_pattern_error: fn(pattern: String) -> String? Never! {
 }
 
 // The name a `:name` or `*name` segment gives, without its marker.
-priv route_segment_name: fn(segment: String) -> String Never! {
+priv route_segment_name: fn(segment: String) -> String {
     String.from_bytes(segment.bytes().slice(1, segment.bytes().len())) !! ""
 }
 
 // The first defect of one static route segment, or None when it
 // percent-decodes to one safe UTF-8 segment, as segment_decode reads it.
-priv route_segment_error: fn(raw: [U8]) -> String? Never! {
+priv route_segment_error: fn(raw: [U8]) -> String? {
     ^decoded: [U8]{}
     ^i: 0
     loop i < raw.len() {
@@ -1664,7 +1664,7 @@ priv route_segment_error: fn(raw: [U8]) -> String? Never! {
 
 // The OpenAPI path of a parsed route: static segments percent-encoded,
 // parameters as `{name}` (jet_http_route_openapi_path).
-priv route_openapi_path: fn(segments: [HTTPSegment]) -> String Never! {
+priv route_openapi_path: fn(segments: [HTTPSegment]) -> String {
     ^path: "/"
     loop (index, segment) in segments {
         if index > 0 { path = "{path}/" }
@@ -1681,7 +1681,7 @@ priv route_openapi_path: fn(segments: [HTTPSegment]) -> String Never! {
 // (jet_http_mux_register): a dynamic pattern's contract (`"pattern":""`) gets
 // its path inputs from the pattern registered, and a run-time custom method's
 // (`"method":""`) gets that method.
-priv route_contract: fn(method: String, pattern: String, segments: [HTTPSegment], contract: String, at: SourceLocation) -> String Never! {
+priv route_contract: fn(method: String, pattern: String, segments: [HTTPSegment], contract: String, at: SourceLocation) -> String {
     completed: if contract.contains("\"pattern\":\"\"") || contract.contains("\"method\":\"\"") { route_complete_contract(method, pattern, segments, contract) } else { contract }
     route_require_contract(method, pattern, completed, at)
     completed
@@ -1703,7 +1703,7 @@ priv contract_text: fn(fields: [{key: String, value: Dyn}], name: String) -> Str
 }
 
 // `fields` with member `name` replaced (it must be present).
-priv contract_set: fn(fields: [{key: String, value: Dyn}], name: String, value: Dyn) -> [{key: String, value: Dyn}] Never! {
+priv contract_set: fn(fields: [{key: String, value: Dyn}], name: String, value: Dyn) -> [{key: String, value: Dyn}] {
     ^out: [{key: String, value: Dyn}]{}
     ^found: false
     loop pair in fields {
@@ -1716,7 +1716,7 @@ priv contract_set: fn(fields: [{key: String, value: Dyn}], name: String, value: 
     out
 }
 
-priv route_complete_contract: fn(method: String, pattern: String, segments: [HTTPSegment], contract: String) -> String Never! {
+priv route_complete_contract: fn(method: String, pattern: String, segments: [HTTPSegment], contract: String) -> String {
     parsed: json_codec.parse(contract) !! panic("invalid checked HTTP route descriptor")
     ^fields: if parsed == {
         .Object(members) -> members
@@ -1780,7 +1780,7 @@ priv route_complete_contract: fn(method: String, pattern: String, segments: [HTT
 
 // jet_http_require_route_contract, for a mux route: its responses may be empty
 // at registration; `web.openapi` refuses that later.
-priv route_require_contract: fn(method: String, pattern: String, contract: String, at: SourceLocation) Never! {
+priv route_require_contract: fn(method: String, pattern: String, contract: String, at: SourceLocation) {
     // E2805 in the registry row's words (jet.runtime.rt.coded_stop adds its
     // Why/Fix).
     invalid: "Invalid HTTP route `{pattern}`: its checked `{method}` endpoint contract"
@@ -1817,7 +1817,7 @@ priv route_require_contract: fn(method: String, pattern: String, contract: Strin
 }
 
 // The JSON kind of member `name`; "" when it is absent.
-priv contract_kind: fn(fields: [{key: String, value: Dyn}], name: String) -> String Never! {
+priv contract_kind: fn(fields: [{key: String, value: Dyn}], name: String) -> String {
     value: contract_member(fields, name) ?? return ""
     if value == {
         .Null -> "null"
@@ -1830,7 +1830,7 @@ priv contract_kind: fn(fields: [{key: String, value: Dyn}], name: String) -> Str
 }
 
 // A path's decoded segments; `None` for a target the router refuses.
-priv path_segments: fn(path: String) -> [String]? Never! {
+priv path_segments: fn(path: String) -> [String]? {
     raw: path.bytes()
     if raw.len() == 0 || raw[0] != (U8{47}) { return None }
     ^out: [String]{}
@@ -1850,7 +1850,7 @@ priv path_segments: fn(path: String) -> [String]? Never! {
 
 // Strict percent-decoding of one segment: no `+` rewriting, no encoded `/`,
 // and never `.` or `..`.
-priv segment_decode: fn(raw: [U8]) -> String? Never! {
+priv segment_decode: fn(raw: [U8]) -> String? {
     ^out: [U8]{}
     ^i: 0
     loop i < raw.len() {
@@ -1873,7 +1873,7 @@ priv segment_decode: fn(raw: [U8]) -> String? Never! {
     Val(text)
 }
 
-priv route_matches: fn(pattern: [HTTPSegment], path: [String]) -> Bool Never! {
+priv route_matches: fn(pattern: [HTTPSegment], path: [String]) -> Bool {
     loop i in 0..<pattern.len() {
         if pattern[i] == {
             .Static(text) -> {
@@ -1888,7 +1888,7 @@ priv route_matches: fn(pattern: [HTTPSegment], path: [String]) -> Bool Never! {
     pattern.len() == path.len()
 }
 
-priv route_params: fn(pattern: [HTTPSegment], path: [String]) -> [Header] Never! {
+priv route_params: fn(pattern: [HTTPSegment], path: [String]) -> [Header] {
     ^out: [Header]{}
     loop i in 0..<pattern.len() {
         if pattern[i] == {
@@ -1904,7 +1904,7 @@ priv route_params: fn(pattern: [HTTPSegment], path: [String]) -> [Header] Never!
     out
 }
 
-priv segment_rank: fn(segment: HTTPSegment) -> Int Never! {
+priv segment_rank: fn(segment: HTTPSegment) -> Int {
     if segment == {
         .Static(_) -> 2
         .Param(_) -> 1
@@ -1914,7 +1914,7 @@ priv segment_rank: fn(segment: HTTPSegment) -> Int Never! {
 
 // Static beats parameter beats catch-all, segment by segment; then the
 // shorter pattern; a full tie keeps the earlier registration.
-priv route_better: fn(candidate: [HTTPSegment], current: [HTTPSegment]) -> Bool Never! {
+priv route_better: fn(candidate: [HTTPSegment], current: [HTTPSegment]) -> Bool {
     shared_len: if candidate.len() < current.len() { candidate.len() } else { current.len() }
     loop i in 0..<shared_len {
         a: segment_rank(candidate[i])
@@ -1937,7 +1937,7 @@ priv HTTPFault: enum {
     Refuse([U8]),
 
     impl Describe {
-        public: fn(self) -> String Never! {
+        public: fn(self) -> String {
             if self == {
                 .Reply(status) -> if status >= 500 { "Internal Server Error." } else { "Invalid HTTP request." }
                 .Drop -> "Connection closed."
@@ -1945,7 +1945,7 @@ priv HTTPFault: enum {
             }
         }
 
-        detail: fn(self) -> String Never! {
+        detail: fn(self) -> String {
             if self == {
                 .Reply(status) -> "http connection fault: reply status {status}"
                 .Drop -> "http connection fault: connection dropped"
@@ -1999,7 +1999,7 @@ priv HTTPSecure: struct {
 // The accepted stream, which the connection now owns, after the server
 // handshake within the connection budget when the server has a TLS identity;
 // None drops a failed handshake.
-priv accept_conn: fn(stream: ^^TCPStream, tls: HTTPServerTLS?, deadline: Duration?) -[Net, Time.Wait]> HTTPConn? Never! {
+priv accept_conn: fn(stream: ^^TCPStream, tls: HTTPServerTLS?, deadline: Duration?) -[Net, Time.Wait]> HTTPConn? {
     peer: peer_host(stream)
     if tls == .Val(identity) {
         budget: if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
@@ -2026,7 +2026,7 @@ priv HTTPServed: struct {
 // while the handler ran, the connection was reported canceled, so its
 // response is not sent and the socket just closes. The server answers the
 // readiness probe, and a `refusing` connection, itself (server_answer).
-priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, server: Shared<HTTPServerState>?, refusing: Bool) -[Net, FS.Read, Time]> HTTPServed Never! {
+priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, server: Shared<HTTPServerState>?, refusing: Bool) -[Net, FS.Read, Time]> HTTPServed {
     budget: if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
     ^wire: HTTPWire{buffer: [U8]{}, end_ns: rt.clock_mono_ns() + budget}
     ^answered: false
@@ -2110,7 +2110,7 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
 // half-close. A client that keeps sending past either bound gets that reset.
 // The connection's count is given back before it lingers, so neither the
 // drain nor the per-peer limit waits on a client slow to end its side.
-priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> Never! {
+priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
     if plain.shutdown(.Write) == {
         .Ok(_) -> {
             end_ns: rt.clock_mono_ns() + C_LINGER_NS
@@ -2137,7 +2137,7 @@ priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> Never! {
 // `ready` or 503 with the state, unless a route of the app takes that path;
 // and a 503 for any other request on a `refusing` connection. None: the mux
 // answers. A lone `serve_once` connection (no `server`) has neither.
-priv server_answer: fn(server: Shared<HTTPServerState>?, mux: HTTPMux, request: HTTPRequest, refusing: Bool) -> HTTPResponse? Never! {
+priv server_answer: fn(server: Shared<HTTPServerState>?, mux: HTTPMux, request: HTTPRequest, refusing: Bool) -> HTTPResponse? {
     state: server ?? return None
     if request.method == "GET" && request.path == C_READY_PATH && mux_pick(mux, request).answer == .Val(_) {
         readiness: server_readiness(state)
@@ -2148,7 +2148,7 @@ priv server_answer: fn(server: Shared<HTTPServerState>?, mux: HTTPMux, request: 
     None
 }
 
-priv __send: fn(stream: HTTPConn, bytes: [U8], end_ns: Int) -[Net, Time.Wait]> Bool Never! {
+priv __send: fn(stream: HTTPConn, bytes: [U8], end_ns: Int) -[Net, Time.Wait]> Bool {
     remaining: end_ns - rt.clock_mono_ns()
     if remaining <= 0 { return false }
     if stream.tls == .Val(secure) { return secure.write_all(bytes, Duration{ns: remaining}) }
@@ -2208,7 +2208,7 @@ priv wire_line: fn(stream: HTTPConn, wire: ^HTTPWire, from: Int) -[Net, Time.Wai
     Ok(at)
 }
 
-priv crlf_at: fn(raw: [U8], from: Int) -> Int Never! {
+priv crlf_at: fn(raw: [U8], from: Int) -> Int {
     ^i: from
     loop i + 1 < raw.len() {
         if raw[i] == (U8{13}) && raw[i + 1] == (U8{10}) { return i }
@@ -2217,12 +2217,12 @@ priv crlf_at: fn(raw: [U8], from: Int) -> Int Never! {
     -1
 }
 
-priv forbidden_trailer: fn(lower: String) -> Bool Never! {
+priv forbidden_trailer: fn(lower: String) -> Bool {
     list_contains([String]{"authorization", "connection", "content-encoding", "content-length", "content-range", "content-type", "cookie", "host", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade"}, lower)
 }
 
 // One `name: value` field line, or `None` when it is malformed.
-priv field_line: fn(raw: [U8]) -> Header? Never! {
+priv field_line: fn(raw: [U8]) -> Header? {
     if raw.len() == 0 { return None }
     first: Int{raw[0]}
     if first == 32 || first == 9 { return None }
@@ -2401,7 +2401,7 @@ priv spool_read: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, length: Int, 
 }
 
 // Whether a route of `mux` admits requests by their head.
-priv mux_admits: fn(mux: HTTPMux) -> Bool Never! {
+priv mux_admits: fn(mux: HTTPMux) -> Bool {
     guard: mux.__state.guard_read()
     guard.value.admits.len() > 0
 }
@@ -2410,7 +2410,7 @@ priv mux_admits: fn(mux: HTTPMux) -> Bool Never! {
 // own, as a handler is, so a panic in it is a 500, with the route's cell. A
 // request that no admitted route takes is admitted under the server's own
 // limit.
-priv mux_admit: fn(mux: HTTPMux, head: HTTPRequest) -[Net, FS.Read]> HTTPAdmitted Never! {
+priv mux_admit: fn(mux: HTTPMux, head: HTTPRequest) -[Net, FS.Read]> HTTPAdmitted {
     pick: mux_pick(mux, head)
     open: HTTPAdmitted{admit: HTTPAdmit{refused: None, max_body: C_MAX_BODY_BYTES}, cell: None}
     if pick.answer != .None { return open }
@@ -2423,7 +2423,7 @@ priv mux_admit: fn(mux: HTTPMux, head: HTTPRequest) -[Net, FS.Read]> HTTPAdmitte
     HTTPAdmitted{admit: decided, cell: Val(cell)}
 }
 
-priv mux_admit_cell: fn(mux: HTTPMux, method: String, pattern: String) -> Shared<HTTPAdmitCell>? Never! {
+priv mux_admit_cell: fn(mux: HTTPMux, method: String, pattern: String) -> Shared<HTTPAdmitCell>? {
     guard: mux.__state.guard_read()
     loop row in guard.value.admits {
         if row.method == method && row.pattern == pattern { return Val(row.cell.copy()) }
@@ -2431,12 +2431,12 @@ priv mux_admit_cell: fn(mux: HTTPMux, method: String, pattern: String) -> Shared
     None
 }
 
-priv mux_admit_run: fn(cell: Shared<HTTPAdmitCell>, request: HTTPRequest) -[Net, FS.Read]> HTTPAdmit Never! {
+priv mux_admit_run: fn(cell: Shared<HTTPAdmitCell>, request: HTTPRequest) -[Net, FS.Read]> HTTPAdmit {
     guard: cell.guard_read()
     guard.value.check(request)
 }
 
-priv chunk_size: fn(line: [U8]) -> Int? Never! {
+priv chunk_size: fn(line: [U8]) -> Int? {
     ^end: http.index_byte(line, 59)
     if end < 0 { end = line.len() }
     if end == 0 || end > C_MAX_CHUNK_DIGITS { return None }
@@ -2509,23 +2509,23 @@ priv spool_pass: fn(stream: HTTPConn, wire: ^HTTPWire, at: Int, count: Int, to: 
     Ok(0)
 }
 
-priv spool_open: fn(cell: Shared<HTTPAdmitCell>) -[Net, FS.Read]> String? Never! {
+priv spool_open: fn(cell: Shared<HTTPAdmitCell>) -[Net, FS.Read]> String? {
     guard: cell.guard_read()
     guard.value.spool.open()
 }
 
-priv spool_write: fn(cell: Shared<HTTPAdmitCell>, name: String, piece: [U8]) -[Net, FS.Read]> Bool Never! {
+priv spool_write: fn(cell: Shared<HTTPAdmitCell>, name: String, piece: [U8]) -[Net, FS.Read]> Bool {
     guard: cell.guard_read()
     guard.value.spool.write(name.copy(), piece)
 }
 
-priv spool_drop: fn(cell: Shared<HTTPAdmitCell>, name: String) -[Net, FS.Read]> Never! {
+priv spool_drop: fn(cell: Shared<HTTPAdmitCell>, name: String) -[Net, FS.Read]> {
     guard: cell.guard_read()
     guard.value.spool.abandon(name.copy())
 }
 
 // Abandons the spooled body `name` of `request` with its route's spool.
-priv spool_abandon: fn(mux: HTTPMux, request: HTTPRequest, name: String) -[Net, FS.Read]> Never! {
+priv spool_abandon: fn(mux: HTTPMux, request: HTTPRequest, name: String) -[Net, FS.Read]> {
     pick: mux_pick(mux, request)
     if pick.answer != .None {
         return
@@ -2535,11 +2535,11 @@ priv spool_abandon: fn(mux: HTTPMux, request: HTTPRequest, name: String) -[Net, 
     spool_drop(cell, name)
 }
 
-priv error_wire: fn(status: Int) -[Time]> [U8] Never! {
+priv error_wire: fn(status: Int) -[Time]> [U8] {
     "HTTP/1.1 {status} {http.reason_phrase(status)}\r\nDate: {imf_now()}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".bytes()
 }
 
-priv push_text: fn(out: ^[U8], text: String) Never! {
+priv push_text: fn(out: ^[U8], text: String) {
     loop b in text.bytes() { out.push(b) }
 }
 
@@ -2621,7 +2621,7 @@ priv HTTPRange: struct {
     end: Int,
 }
 
-priv trim_trailing_slashes: fn(prefix: String) -> String Never! {
+priv trim_trailing_slashes: fn(prefix: String) -> String {
     raw: prefix.bytes()
     ^end: raw.len()
     loop end > 0 && raw[end - 1] == (U8{47}) { end -= 1 }
@@ -2629,20 +2629,20 @@ priv trim_trailing_slashes: fn(prefix: String) -> String Never! {
 }
 
 // A file's bytes through its canonical path.
-priv file_read: fn(path: String) -[FS.Read]> [U8]? Never! {
+priv file_read: fn(path: String) -[FS.Read]> [U8]? {
     canonical: core.files.canonicalize(path) !! return None
     bytes: core.files.read_bytes(canonical) !! return None
     Val(bytes)
 }
 
-priv bytes_response: fn(status: Int, bytes: [U8], content_type: String) -> HTTPResponse Never! {
+priv bytes_response: fn(status: Int, bytes: [U8], content_type: String) -> HTTPResponse {
     payload: http.body_bytes(bytes)
     fields: http.headers_set(http.headers(), "content-type", content_type)
     response_body(status, payload, fields)
 }
 
 // `bytes=a-b`, `bytes=a-` or `bytes=-n` against `length` bytes; one range.
-priv range_spec: fn(spec: String, length: Int) -> HTTPRange? Never! {
+priv range_spec: fn(spec: String, length: Int) -> HTTPRange? {
     if length == 0 || !spec.starts_with("bytes=") { return None }
     raw: spec.bytes()
     rest: raw.slice(6, raw.len())
@@ -2666,7 +2666,7 @@ priv range_spec: fn(spec: String, length: Int) -> HTTPRange? Never! {
     Val(HTTPRange{start: first, end: last})
 }
 
-priv mime: fn(path: String) -> String Never! {
+priv mime: fn(path: String) -> String {
     raw: path.bytes()
     ^dot: raw.len() - 1
     loop dot >= 0 && raw[dot] != (U8{46}) && raw[dot] != (U8{47}) { dot -= 1 }
@@ -2707,13 +2707,13 @@ priv C_STATIC_IMMUTABLE: "public, max-age=31536000, immutable"
 // The hex digits of the SHA-256 of a file's bytes that its hashed name holds.
 priv C_STATIC_HASH_DIGITS: 16
 
-priv static_hash: fn(bytes: [U8]) -> String Never! {
+priv static_hash: fn(bytes: [U8]) -> String {
     core.crypto.sha256(bytes).hex().slice(0, C_STATIC_HASH_DIGITS)
 }
 
 // `relative` with `hash` before the extension of its last segment; None for
 // a last segment with no extension or no stem.
-priv static_hashed_name: fn(relative: String, hash: String) -> String? Never! {
+priv static_hashed_name: fn(relative: String, hash: String) -> String? {
     ^parts: relative.split("/").to_list()
     if parts.len() == 0 { return None }
     last: parts[parts.len() - 1].copy()
@@ -2730,7 +2730,7 @@ priv static_hashed_name: fn(relative: String, hash: String) -> String? Never! {
 
 // The hashed name of the file `relative` names under `root` (no dot-files,
 // no links, nothing outside the root), or None when there is no such file.
-priv static_hashed: fn(root: String, relative: String) -[FS.Read]> String? Never! {
+priv static_hashed: fn(root: String, relative: String) -[FS.Read]> String? {
     mount: HTTPStaticMount{root: root, index: false, dotfiles: false, follow_links: false}
     target: static_target(mount, relative) ?? return None
     bytes: core.files.read_bytes(target.path) !! return None
@@ -2739,7 +2739,7 @@ priv static_hashed: fn(root: String, relative: String) -[FS.Read]> String? Never
 
 // The answer to `relative`, a name with no file under the mount: the file
 // its hashed name names, while that file's bytes still have the hash.
-priv static_hashed_serve: fn(mount: HTTPStaticMount, relative: String) -[FS.Read]> HTTPResponse Never! {
+priv static_hashed_serve: fn(mount: HTTPStaticMount, relative: String) -[FS.Read]> HTTPResponse {
     ^parts: relative.split("/").to_list()
     if parts.len() == 0 { return status_page(404) }
     pieces: parts[parts.len() - 1].split(".").to_list()
@@ -2761,7 +2761,7 @@ priv static_hashed_serve: fn(mount: HTTPStaticMount, relative: String) -[FS.Read
 
 // The file a mounted request names, refusing dot-files, links and anything
 // that resolves outside the root.
-priv static_target: fn(mount: HTTPStaticMount, relative: String) -[FS.Read]> HTTPStaticFile? Never! {
+priv static_target: fn(mount: HTTPStaticMount, relative: String) -[FS.Read]> HTTPStaticFile? {
     ^current: trim_trailing_slashes(mount.root)
     loop segment in relative.split("/").to_list() {
         if segment == "" { skip }
@@ -2789,7 +2789,7 @@ priv static_target: fn(mount: HTTPStaticMount, relative: String) -[FS.Read]> HTT
     Val(HTTPStaticFile{path: resolved, modified_seconds: info.modified.to_timestamp()})
 }
 
-priv etag_matches: fn(list: String, etag: String) -> Bool Never! {
+priv etag_matches: fn(list: String, etag: String) -> Bool {
     weak: "W/{etag}"
     loop item in comma_items(list) {
         if item == "*" || item == etag || item == weak { return true }
@@ -2797,7 +2797,7 @@ priv etag_matches: fn(list: String, etag: String) -> Bool Never! {
     false
 }
 
-priv static_serve: fn(mount: HTTPStaticMount, request: HTTPRequest) -[FS.Read]> HTTPResponse Never! {
+priv static_serve: fn(mount: HTTPStaticMount, request: HTTPRequest) -[FS.Read]> HTTPResponse {
     relative: request.param("jet_static_path") ?? ""
     target: static_target(mount, relative) ?? return static_hashed_serve(mount, relative)
     bytes: core.files.read_bytes(target.path) !! return status_page(404)
@@ -2825,7 +2825,7 @@ priv static_serve: fn(mount: HTTPStaticMount, request: HTTPRequest) -[FS.Read]> 
     response_body(200, payload, fields)
 }
 
-priv range_response: fn(bytes: [U8], spec: String, fields: Headers) -> HTTPResponse Never! {
+priv range_response: fn(bytes: [U8], spec: String, fields: Headers) -> HTTPResponse {
     total: bytes.len()
     picked: range_spec(spec, total) ?? return range_unsatisfiable(total, fields)
     ranged: http.headers_set(fields, "content-range", "bytes {picked.start}-{picked.end}/{total}")
@@ -2833,7 +2833,7 @@ priv range_response: fn(bytes: [U8], spec: String, fields: Headers) -> HTTPRespo
     response_body(206, payload, ranged)
 }
 
-priv range_unsatisfiable: fn(total: Int, fields: Headers) -> HTTPResponse Never! {
+priv range_unsatisfiable: fn(total: Int, fields: Headers) -> HTTPResponse {
     unsatisfied: http.headers_set(fields, "content-range", "bytes */{total}")
     empty: http.body_empty()
     response_body(416, empty, unsatisfied)
@@ -2842,7 +2842,7 @@ priv range_unsatisfiable: fn(total: Int, fields: Headers) -> HTTPResponse Never!
 // ---------------------------------------------------------------------------
 // Text helpers and the IMF-fixdate clock
 
-priv __hex: fn(value: Int) -> String Never! {
+priv __hex: fn(value: Int) -> String {
     if value <= 0 { return "0" }
     ^digits: [U8]{}
     ^n: value
@@ -2860,17 +2860,17 @@ priv __hex: fn(value: Int) -> String Never! {
     String.from_bytes(out) !! "0"
 }
 
-priv pad: fn(value: Int, width: Int) -> String Never! {
+priv pad: fn(value: Int, width: Int) -> String {
     ^text: "{value}"
     loop text.bytes().len() < width { text = "0{text}" }
     text
 }
 
-priv imf_now: fn() -[Time]> String Never! { imf_date(core.time.now_utc().to_timestamp()) }
+priv imf_now: fn() -[Time]> String { imf_date(core.time.now_utc().to_timestamp()) }
 
 // `Www, DD Mon YYYY HH:MM:SS GMT` for Unix `seconds` (before 1970 reads as
 // the epoch).
-priv imf_date: fn(seconds: Int) -> String Never! {
+priv imf_date: fn(seconds: Int) -> String {
     total: if seconds < 0 { 0 } else { seconds }
     days: total /% 86400
     clock: total - days * 86400

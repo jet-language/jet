@@ -63,14 +63,14 @@ JobError: struct {
     /// Builds a two-audience job failure from any `Describe` error:
     /// `reason` (exposed on `JobQueueReceipt.error_reason` and `JobQueueEvent.reason`)
     /// carries only `error.public()`, while `detail` carries `error.detail()` for operators.
-    from_describe: fn<E: Describe>(type_id: String, error: E) -> JobError Never! {
+    from_describe: fn<E: Describe>(type_id: String, error: E) -> JobError {
         JobError{type_id: type_id, reason: error.public(), detail: Val(error.detail())}
     }
 
     impl Describe {
-        public: fn(self) -> String Never! { "Background job failed." }
+        public: fn(self) -> String { "Background job failed." }
 
-        detail: fn(self) -> String Never! {
+        detail: fn(self) -> String {
             if self.detail == .Val(op) && op != "" { return "job error [{self.type_id}]: {self.reason} ({op})" }
             "job error [{self.type_id}]: {self.reason}"
         }
@@ -196,7 +196,7 @@ priv QueueJobShape: struct {
     }
 }
 
-priv queue_declared_job: fn(heard: FunctionInfo?) -> Bool Never! {
+priv queue_declared_job: fn(heard: FunctionInfo?) -> Bool {
     info: heard ?? return false
     if info.signature.params.len() != 1 { return false }
     loop marker in info.markers {
@@ -399,7 +399,7 @@ JobQueue: struct {
 
 // Only the immutable startup snapshot is read: logical Env overlays do not
 // redirect this named configuration exception.
-priv queue_default_path: fn() -> String Never! {
+priv queue_default_path: fn() -> String {
     loop entry in core.sys.__startup_env() {
         if entry.name == "JET_JOB_QUEUE_DB".bytes() {
             value: String.from_bytes(entry.value) !! return ".jet/state/jobs.db"
@@ -430,7 +430,7 @@ priv queue_validate_nonnegative_limit: fn(limit: Int, label: String) ServiceErro
     }
 }
 
-priv queue_mkdir_error: fn(error: IOError) -> ServiceError Never! {
+priv queue_mkdir_error: fn(error: IOError) -> ServiceError {
     cause: if error == {
         .InvalidInput(context) -> context.cause ?? "{error}"
         .NotFound(context) -> context.cause ?? "{error}"
@@ -461,7 +461,7 @@ priv queue_mkdir_error: fn(error: IOError) -> ServiceError Never! {
 
 // Duration_since(UNIX_EPOCH).ok(), bounded signed-i64 milliseconds, otherwise
 // MAX. Controlled time is not consulted.
-priv queue_now: fn() -[Time]> Int Never! {
+priv queue_now: fn() -[Time]> Int {
     sample: rt.wall_sample()
     if sample.pre_epoch { return 9223372036854775807 }
     millis: sample.epoch_seconds * 1000 + sample.fraction_ns /% 1000000
@@ -611,7 +611,7 @@ priv queue_pause_transaction: fn(queue: JobQueue, paused: Bool, now: Int) -[DB]>
     queue_finish(^guard.value.driver, result)!
 }
 
-priv queue_json_text: fn(value: String) -> String Never! {
+priv queue_json_text: fn(value: String) -> String {
     raw: value.bytes()
     alphabet: "0123456789abcdef".bytes()
     ^output: [U8]{34}
@@ -654,12 +654,12 @@ priv queue_json_text: fn(value: String) -> String Never! {
     String.from_bytes(output) !! panic("queue JSON text preserves valid UTF-8")
 }
 
-priv queue_json_optional: fn(value: String?) -> String Never! {
+priv queue_json_optional: fn(value: String?) -> String {
     if value == .Val(text) { return queue_json_text(text) }
     "null"
 }
 
-priv queue_transition_fields: fn(observation: QueueTransition) -> String Never! {
+priv queue_transition_fields: fn(observation: QueueTransition) -> String {
     state: if observation.state == {
         .Queued -> "enqueued"
         .Running -> "started"
@@ -680,7 +680,7 @@ priv queue_transition_fields: fn(observation: QueueTransition) -> String Never! 
     fields
 }
 
-priv queue_publish_transition: fn(observation: QueueTransition) Never! {
+priv queue_publish_transition: fn(observation: QueueTransition) {
     fields: queue_transition_fields(observation)
     timestamp: if observation.timestamp_ms < 0 { 0 } else { observation.timestamp_ms }
     #Unsafe("publish already committed queue observations through the existing validated Devtools event/sink boundary") {
@@ -688,15 +688,15 @@ priv queue_publish_transition: fn(observation: QueueTransition) Never! {
     }
 }
 
-priv queue_publish_transitions: fn(observations: [QueueTransition]) Never! {
+priv queue_publish_transitions: fn(observations: [QueueTransition]) {
     loop observation in observations { queue_publish_transition(observation) }
 }
 
-priv queue_publish_optional_transition: fn(observation: QueueTransition?) Never! {
+priv queue_publish_optional_transition: fn(observation: QueueTransition?) {
     if observation == .Val(value) { queue_publish_transition(value) }
 }
 
-priv queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> Never! {
+priv queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> {
     entity: "{status.authority}:{status.queue}"
     fields: "{{\"event\":\"status\",\"state\":\"status\",\"job_id\":{queue_json_text(entity)},\"name\":{queue_json_text(status.queue)},\"queue\":{queue_json_text(status.queue)},\"attempts\":0,\"duration_ms\":null,\"worker\":null,\"request_id\":null,\"failure\":null,\"reason\":null,\"sequence\":0,\"authority\":{queue_json_text(status.authority)},\"queued\":{status.queued},\"running\":{status.running},\"retrying\":{status.retrying},\"completed\":{status.completed},\"failed\":{status.failed},\"dead_lettered\":{status.dead_lettered},\"canceled\":{status.canceled},\"depth\":{status.depth},\"wait_ms\":{status.wait_ms},\"throughput\":{status.throughput},\"capacity\":{status.capacity},\"paused\":{status.paused},\"freshness_ms\":{status.freshness_ms},\"labels\":{{}}}}"
     now: queue_now()
@@ -736,11 +736,11 @@ priv queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> Never! {
 
 // Pure state policy belongs in Jet. The provider owns atomic transitions, not
 // an independently mutable copy of a queue's records.
-is_terminal: fn(state: JobQueueState) -> Bool Never! {
+is_terminal: fn(state: JobQueueState) -> Bool {
     state == JobQueueState.Completed || state == JobQueueState.Failed || state == JobQueueState.DeadLettered || state == JobQueueState.Canceled
 }
 
-is_canceled: fn(state: JobQueueState) -> Bool Never! { state == JobQueueState.Canceled }
+is_canceled: fn(state: JobQueueState) -> Bool { state == JobQueueState.Canceled }
 
 // The durable queue keeps its SQLite bindings and row projections in this
 // module. No queue value is serialized through a second provider carrier.
@@ -776,7 +776,7 @@ priv StoredJob: struct {
     event_sequence: Int,
 }
 
-priv queue_unavailable: fn(message: String) -> ServiceError Never! { ServiceError.Unavailable(message) }
+priv queue_unavailable: fn(message: String) -> ServiceError { ServiceError.Unavailable(message) }
 
 priv queue_validate_text: fn(value: String, label: String, maximum: Int, allow_empty: Bool) ServiceError! {
     if (!allow_empty && value.len() == 0) || text.byte_count(value) > maximum || text.has_control(value) {
@@ -810,7 +810,7 @@ priv queue_validate_error: fn(value: JobError) ServiceError! {
     Ok()
 }
 
-priv queue_state_text: fn(state: JobQueueState) -> String Never! {
+priv queue_state_text: fn(state: JobQueueState) -> String {
     if state == {
         .Queued -> "queued"
         .Running -> "running"
@@ -1050,18 +1050,18 @@ priv queue_stored: fn(row: [String:DBValue]) -> StoredJob ServiceError! {
     )
 }
 
-priv queue_saturating_add: fn(left: Int, right: Int) -> Int Never! {
+priv queue_saturating_add: fn(left: Int, right: Int) -> Int {
     sum: left + right
     if sum > 9223372036854775807 { return 9223372036854775807 }
     if sum < -9223372036854775808 { return -9223372036854775808 }
     sum
 }
 
-priv queue_saturating_sub: fn(left: Int, right: Int) -> Int Never! {
+priv queue_saturating_sub: fn(left: Int, right: Int) -> Int {
     queue_saturating_add(left, 0 - right)
 }
 
-priv queue_receipt: fn(record: StoredJob, duplicate: Bool) -> JobQueueReceipt Never! {
+priv queue_receipt: fn(record: StoredJob, duplicate: Bool) -> JobQueueReceipt {
     ^duration: Int?{None}
     if record.started_at_ms == .Val(started) {
         if record.finished_at_ms == .Val(finished) {
@@ -1089,7 +1089,7 @@ priv queue_receipt: fn(record: StoredJob, duplicate: Bool) -> JobQueueReceipt Ne
     }
 }
 
-priv queue_record: fn(record: StoredJob, include_payload: Bool) -> JobQueueRecord Never! {
+priv queue_record: fn(record: StoredJob, include_payload: Bool) -> JobQueueRecord {
     ^payload: JobPayload?{None}
     ^result: JobResult?{None}
     ^error: JobError?{None}
@@ -1118,12 +1118,12 @@ priv queue_record: fn(record: StoredJob, include_payload: Bool) -> JobQueueRecor
     }
 }
 
-priv queue_frame: fn(input: ^[U8], field: [U8]) Never! {
+priv queue_frame: fn(input: ^[U8], field: [U8]) {
     loop index in 0..<8 { input.push(U8{(field.len() >> ((7 - index) * 8)) & 255}) }
     loop byte in field { input.push(byte) }
 }
 
-priv queue_id: fn(authority: String, name: String, sequence: Int, job_type: String, payload: [U8]) -> String Never! {
+priv queue_id: fn(authority: String, name: String, sequence: Int, job_type: String, payload: [U8]) -> String {
     ^input: [U8]{}
     queue_frame(^input, "jet-job-id-v1".bytes())
     queue_frame(^input, authority.bytes())
@@ -1134,7 +1134,7 @@ priv queue_id: fn(authority: String, name: String, sequence: Int, job_type: Stri
     "jq-{crypto.sha256(input).hex()}"
 }
 
-priv queue_signature: fn(key: [U8], authority: String, id: String, name: String, job_type: String, sequence: Int, due: Int, payload: [U8]) -> String Never! {
+priv queue_signature: fn(key: [U8], authority: String, id: String, name: String, job_type: String, sequence: Int, due: Int, payload: [U8]) -> String {
     ^input: [U8]{}
     queue_frame(^input, "jet-job-queue-v1".bytes())
     queue_frame(^input, authority.bytes())
@@ -1154,7 +1154,7 @@ priv queue_signature: fn(key: [U8], authority: String, id: String, name: String,
     String.from_bytes(out) !! panic("queue hexadecimal signature must be UTF-8")
 }
 
-priv queue_sql_error: fn(operation: String, detail: ServiceError) -> ServiceError Never! {
+priv queue_sql_error: fn(operation: String, detail: ServiceError) -> ServiceError {
     if detail == {
         .Unavailable(message) -> ServiceError.Unavailable("queue {operation}: {message}")
         .Policy(message) -> ServiceError.Policy("queue {operation}: {message}")
@@ -1214,12 +1214,12 @@ priv queue_format_version: fn(driver: ^db.DBDriver) -[DB]> Int ServiceError! {
     queue_row_int(rows[0], "version")!
 }
 
-priv queue_text_binding: fn(value: String?) -> DBValue Never! {
+priv queue_text_binding: fn(value: String?) -> DBValue {
     if value == .Val(found) { return DBValue.Text(found) }
     DBValue.Null
 }
 
-priv queue_int_binding: fn(value: Int?) -> DBValue Never! {
+priv queue_int_binding: fn(value: Int?) -> DBValue {
     if value == .Val(found) { return DBValue.Int(found) }
     DBValue.Null
 }
@@ -1376,7 +1376,7 @@ priv QueueTransition: struct {
     request_id: String?,
 }
 
-priv queue_transition: fn(record: StoredJob, state: JobQueueState, attempts: Int, now: Int, reason: String?, duration: Int?, worker: String?) -> QueueTransition Never! {
+priv queue_transition: fn(record: StoredJob, state: JobQueueState, attempts: Int, now: Int, reason: String?, duration: Int?, worker: String?) -> QueueTransition {
     event: if state == {
         .Queued -> "enqueue"
         .Running -> "start"
@@ -1583,7 +1583,7 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
     assert_eq(framed, [U8]{0, 0, 0, 0, 0, 0, 0, 2, 0, 255})
 }
 
-priv queue_duration: fn(record: StoredJob, now: Int) -> Int? Never! {
+priv queue_duration: fn(record: StoredJob, now: Int) -> Int? {
     if record.started_at_ms == .Val(started) { return Val(queue_saturating_sub(now, started)) }
     None
 }
@@ -1666,7 +1666,7 @@ priv queue_acknowledge_on_driver: fn(driver: ^db.DBDriver, authority: String, na
 
 // Match the durable provider's attempts.saturating_sub(1).min(20),
 // signed-i64 saturating multiplication, then the configured delay ceiling.
-priv queue_backoff: fn(retry_delay_ms: Int, max_retry_delay_ms: Int, attempts: Int) -> Int Never! {
+priv queue_backoff: fn(retry_delay_ms: Int, max_retry_delay_ms: Int, attempts: Int) -> Int {
     ^exponent: attempts - 1
     if exponent < 0 { exponent = 0 }
     if exponent > 20 { exponent = 20 }
@@ -1879,7 +1879,7 @@ priv queue_count: fn(value: Int, label: String) -> Int ServiceError! {
     Ok(value)
 }
 
-priv queue_age: fn(value: Int?, now: Int) -> Int Never! {
+priv queue_age: fn(value: Int?, now: Int) -> Int {
     if value == .Val(before) {
         age: queue_saturating_sub(now, before)
         if age > 0 { return age }

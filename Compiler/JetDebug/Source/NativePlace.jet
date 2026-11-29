@@ -128,13 +128,13 @@ NATIVE_PLACE_TEXT: 120
 
 // The bytes of a slot of a ring of logpoint parts `parts`, `texts` of them
 // String parts read as text.
-native_place_slot: fn(parts: Int, texts: Int) -> Int Never! {
+native_place_slot: fn(parts: Int, texts: Int) -> Int {
     8 * (parts + 2) + NATIVE_PLACE_TEXT * texts
 }
 
 // Where in a slot of `parts` parts the text of its `index`th text part
 // starts.
-native_place_text_at: fn(parts: Int, index: Int) -> Int Never! { native_place_slot(parts, index) }
+native_place_text_at: fn(parts: Int, index: Int) -> Int { native_place_slot(parts, index) }
 
 // A condition's scratch arena, after the logpoint's ring in its region: the
 // take's words (NativeEval.jet NATIVE_EVAL_CURSOR, NATIVE_EVAL_END and
@@ -155,7 +155,7 @@ NATIVE_PLACE_ARENA_WORDS: 64
 // serves values from (none: the heap's entries, which are the arena's) and
 // of a pending stop (none: an arena with no room calls out); -1 for any
 // other, which calls out.
-native_place_arena_route: fn(symbol: String) -> Int Never! {
+native_place_arena_route: fn(symbol: String) -> Int {
     if {
         symbol == "jet_rt_alloc" || symbol == "jet_rt_alloc_value" -> 0
         symbol == "jet_rt_alloc_8" || symbol == "jet_rt_alloc_value_8" || symbol == "unit.alloc_bytes" -> 1
@@ -186,14 +186,14 @@ NATIVE_PLACE_OUT: [String]{"jet_rt_numeric_stop", "jet_rt_fixed_shift_stop", "je
 // with it: one of the arena's (native_place_arena_route), one that leaves
 // the placed code (NATIVE_PLACE_OUT) or an `#FFI(asm)` routine (a system
 // call), which calls out.
-native_place_routed: fn(symbol: String) -> Bool Never! {
+native_place_routed: fn(symbol: String) -> Bool {
     native_place_arena_route(symbol) >= 0 || NATIVE_PLACE_OUT.contains(symbol) || symbol.ends_with("__asm")
 }
 
 // Where in the trampoline `built` a runtime call of `symbol` goes: the
 // arena's entry for it (native_place_arena_route), when it has an arena,
 // else the stub, which calls out.
-native_place_routine: fn(built: NativePlaceCode, symbol: String) -> Int Never! {
+native_place_routine: fn(built: NativePlaceCode, symbol: String) -> Int {
     route: native_place_arena_route(symbol)
     if {
         route == 0 && built.alloc >= 0 -> built.alloc
@@ -261,7 +261,7 @@ NativePlaced: struct {
 // move it: past the end, bytes that start no instruction (x64_decode's
 // "(bad)"), a 16-bit branch, loop and jrcxz (whose short branch has no long
 // form).
-native_decode: fn(bytes: [U8], from: Int) -> NativeInsn? Never! {
+native_decode: fn(bytes: [U8], from: Int) -> NativeInsn? {
     insn: x64_decode(bytes, from, 0) ?? return None
     if insn.invalid || insn.flow == .Loop { return None }
     kind: if insn.width == 0 { X64Flow.Plain } else { insn.flow }
@@ -269,14 +269,14 @@ native_decode: fn(bytes: [U8], from: Int) -> NativeInsn? Never! {
 }
 
 // Where a relative branch at `at` of `bytes`, which runs at `address`, goes.
-native_branch_target: fn(bytes: [U8], at: Int, address: Int, insn: NativeInsn) -> Int Never! {
+native_branch_target: fn(bytes: [U8], at: Int, address: Int, insn: NativeInsn) -> Int {
     address + insn.length + native_number(bytes, at + insn.field, insn.width, X64DebugEncoding.Signed)
 }
 
 // The instructions from `at` of `bytes` the jump at a breakpoint replaces:
 // whole instructions covering NATIVE_PLACE_JUMP bytes. None when one can't
 // be read or moved: an indirect jump, or a call before the last.
-native_displaced: fn(bytes: [U8], at: Int) -> [NativeInsn]? Never! {
+native_displaced: fn(bytes: [U8], at: Int) -> [NativeInsn]? {
     ^insns: [NativeInsn]{}
     ^covered: 0
     loop covered < NATIVE_PLACE_JUMP {
@@ -293,7 +293,7 @@ native_displaced: fn(bytes: [U8], at: Int) -> [NativeInsn]? Never! {
 // whose code is `bytes` at `address`, "" when it can: its code must read as
 // whole instructions with one starting at `at`, none an indirect jump, and
 // no branch may land inside the bytes replaced.
-native_place_refusal: fn(bytes: [U8], address: Int, at: Int, length: Int) -> String Never! {
+native_place_refusal: fn(bytes: [U8], address: Int, at: Int, length: Int) -> String {
     ^offset: 0
     ^boundary: false
     loop offset < bytes.len() {
@@ -312,19 +312,19 @@ native_place_refusal: fn(bytes: [U8], address: Int, at: Int, length: Int) -> Str
 }
 
 // Whether `value` fits a signed 32-bit field.
-native_place_near: fn(value: Int) -> Bool Never! { value >= -2147483648 && value <= 2147483647 }
+native_place_near: fn(value: Int) -> Bool { value >= -2147483648 && value <= 2147483647 }
 
-native_place_emit: fn(out: ^[U8], bytes: [Int]) Never! {
+native_place_emit: fn(out: ^[U8], bytes: [Int]) {
     loop byte in bytes { out.push(U8{byte & 255}) }
 }
 
-native_place_word: fn(out: ^[U8], value: Int, size: Int) Never! {
+native_place_word: fn(out: ^[U8], value: Int, size: Int) {
     loop k in 0..<size { out.push(U8{(value >> (8 * k)) & 255}) }
 }
 
 // A rel32 field at `field` of `out` (which runs at `base`) to `target`;
 // false when it can't reach.
-native_place_rel: fn(out: ^[U8], field: Int, base: Int, target: Int) -> Bool Never! {
+native_place_rel: fn(out: ^[U8], field: Int, base: Int, target: Int) -> Bool {
     rel: target - (base + field + 4)
     if !native_place_near(rel) { return false }
     native_fix_put(^out, field, rel, 4)
@@ -336,7 +336,7 @@ native_place_rel: fn(out: ^[U8], field: Int, base: Int, target: Int) -> Bool Nev
 // instruction after them: a rip-relative operand keeps its target, a branch
 // takes its rel32 form and a call pushes the return address it would have
 // pushed and jumps. False when a target can't be reached from there.
-native_moved: fn(out: ^[U8], base: Int, bytes: [U8], at: Int, address: Int, insns: [NativeInsn]) -> Bool Never! {
+native_moved: fn(out: ^[U8], base: Int, bytes: [U8], at: Int, address: Int, insns: [NativeInsn]) -> Bool {
     ^offset: at
     loop insn in insns {
         here: address + (offset - at)
@@ -380,7 +380,7 @@ native_moved: fn(out: ^[U8], base: Int, bytes: [U8], at: Int, address: Int, insn
 
 // Puts every register and the flags back from the trampoline's frame (rbp),
 // leaving rsp as the program had it.
-native_place_restore: fn(out: ^[U8]) Never! {
+native_place_restore: fn(out: ^[U8]) {
     loop k in 0..<16 {
         // movups xmmk,[rbp+NATIVE_PLACE_XMM+16k]
         if k >= 8 { out.push(0x44) }
@@ -414,7 +414,7 @@ native_place_restore: fn(out: ^[U8]) Never! {
 // claimed goes to the debugger too. None when an entry or a moved
 // instruction's target can't be reached, or a text part has no ring or
 // not one capture.
-native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: NativePlaceRing?, arena: Int, bytes: [U8], at: Int, insns: [NativeInsn]) -> NativePlaceCode? Never! {
+native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: NativePlaceRing?, arena: Int, bytes: [U8], at: Int, insns: [NativeInsn]) -> NativePlaceCode? {
     ^out: [U8]{}
     // lea rsp,[rsp-128]; pushfq; push each register, DWARF 15 down to 0
     native_place_emit(^out, [Int]{0x48, 0x8d, 0x64, 0x24, 0x80, 0x9c})
@@ -651,7 +651,7 @@ native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: N
 
 // Gives up the arena at `arena` (native_place_code): movabs r11,arena;
 // mov qword [r11+busy],0.
-native_place_free_arena: fn(out: ^[U8], arena: Int) Never! {
+native_place_free_arena: fn(out: ^[U8], arena: Int) {
     native_eval_r11(^out, arena)
     native_place_emit(^out, [Int]{0x49, 0xc7, 0x43, NATIVE_PLACE_ARENA_BUSY, 0, 0, 0, 0})
 }
@@ -659,7 +659,7 @@ native_place_free_arena: fn(out: ^[U8], arena: Int) Never! {
 // The address of a capture's bytes into x86 register `reg`: a register's
 // saved slot (lea R,[rbp+saved]), or memory at one (mov R,[rbp+saved];
 // lea R,[R+offset]), read once more (mov R,[R]) when it says so.
-native_place_capture: fn(out: ^[U8], argument: NativePlaceArg, reg: Int) Never! {
+native_place_capture: fn(out: ^[U8], argument: NativePlaceArg, reg: Int) {
     high: if reg >= 8 { 4 } else { 0 }
     low: reg & 7
     saved: NATIVE_PLACE_GPR + 8 * argument.register
@@ -676,7 +676,7 @@ native_place_capture: fn(out: ^[U8], argument: NativePlaceArg, reg: Int) Never! 
 
 // The jump at a breakpoint `address` to a trampoline at `target`, padded
 // with int3 to `length` bytes; empty when it can't reach.
-native_place_jump: fn(address: Int, target: Int, length: Int) -> [U8] Never! {
+native_place_jump: fn(address: Int, target: Int, length: Int) -> [U8] {
     ^out: [U8]{0xe9}
     native_place_word(^out, 0, 4)
     if !native_place_rel(^out, 1, address, target) { return [U8]{} }
@@ -688,7 +688,7 @@ native_place_jump: fn(address: Int, target: Int, length: Int) -> [U8] Never! {
 // `expression`: a register, or a register (DW_OP_breg, DW_OP_bregx,
 // DW_OP_fbreg through rbp) plus an offset, maybe read once more
 // (DW_OP_deref). None for any other.
-native_place_arg: fn(expression: [U8]) -> NativePlaceArg? Never! {
+native_place_arg: fn(expression: [U8]) -> NativePlaceArg? {
     if expression.len() == 0 { return None }
     op: Int{expression[0]}
     if op >= 0x50 && op <= 0x5f && expression.len() == 1 {
@@ -819,7 +819,7 @@ native_place_arg: fn(expression: [U8]) -> NativePlaceArg? Never! {
 }
 
 // Where `wanted` first starts in `bytes`; -1 when nowhere.
-native_place_find: fn(bytes: [U8], wanted: [Int]) -> Int Never! {
+native_place_find: fn(bytes: [U8], wanted: [Int]) -> Int {
     loop k in 0..<bytes.len() - wanted.len() + 1 {
         ^same: true
         loop (j, byte) in wanted {

@@ -14,7 +14,7 @@ use {
 ServicesError: struct {
     message: String,
 
-    new: fn(message: String) -> ServicesError Never! { ServicesError{message: message} }
+    new: fn(message: String) -> ServicesError { ServicesError{message: message} }
 }
 
 impl IOError -> ServicesError { return ServicesError{message: "{self}"} }
@@ -73,7 +73,7 @@ ServicePresetKind: enum {
     Wiremock,
 
     // Canonical name first; the rest are accepted aliases.
-    names: fn(self) -> [String] Never! {
+    names: fn(self) -> [String] {
         if self == {
             .Redis -> [String]{"redis"}
             .Postgres -> [String]{"postgres", "postgresql"}
@@ -119,12 +119,12 @@ ServicePresetKind: enum {
         }
     }
 
-    canonical_name: fn(self) -> String Never! { self.names()[0] }
+    canonical_name: fn(self) -> String { self.names()[0] }
 
     // The `<package>@<source>` ref realized before spawning. It is the public
     // spelling, `@jetpack`: `nixpkgs` is not a public source (E1358), and
     // nixpkgs stays provenance in locks and receipts.
-    pkg_ref: fn(self) -> String Never! {
+    pkg_ref: fn(self) -> String {
         if self == {
             .Redis -> "redis@jetpack"
             .Postgres -> "postgresql@jetpack"
@@ -172,7 +172,7 @@ ServicePresetKind: enum {
     // The executable the package exposes; package and executable names are
     // not assumed to match. Empty means source-only and owner-gated
     // (Nixpkgs ships Adminer as PHP source, not a runnable executable).
-    executable: fn(self) -> String Never! {
+    executable: fn(self) -> String {
         if self == {
             .Redis -> "redis-server"
             .Postgres -> "postgres"
@@ -218,7 +218,7 @@ ServicePresetKind: enum {
         }
     }
 
-    port: fn(self) -> Int Never! {
+    port: fn(self) -> Int {
         if self == {
             .Redis -> 6379
             .Postgres -> 5432
@@ -254,7 +254,7 @@ ServicePresetKind: enum {
         }
     }
 
-    executable_name: fn(self) -> String? Never! {
+    executable_name: fn(self) -> String? {
         executable: self.executable()
         if executable == "" { return None }
         Val(executable)
@@ -267,7 +267,7 @@ ServicePresetKind: enum {
     }
 
     // The foreground start command for `port`, keeping state in `data_dir`.
-    run: fn(self, port: Int, data_dir: String) -> [String] Never! {
+    run: fn(self, port: Int, data_dir: String) -> [String] {
         data: data_dir.copy()
         if self == {
             .Redis -> [String]{"redis-server", "--bind", "127.0.0.1", "--port", "{port}", "--daemonize", "no", "--dir", data}
@@ -318,7 +318,7 @@ ServicePresetKind: enum {
     }
 
     // The typed readiness probe for `port`.
-    readiness: fn(self, port: Int) -> ReadyProbe Never! {
+    readiness: fn(self, port: Int) -> ReadyProbe {
         if self == {
             .Redis -> ReadyProbe.Exec{command: "redis-cli -p {port} ping"}
             .Postgres -> ReadyProbe.Exec{command: "pg_isready -h 127.0.0.1 -p {port}"}
@@ -377,7 +377,7 @@ ServicePresetKind: enum {
 }
 
 // Every preset in catalog order.
-services_catalog_kinds: fn() -> [ServicePresetKind] Never! {
+services_catalog_kinds: fn() -> [ServicePresetKind] {
     [ServicePresetKind]{
         .Redis,
         .Postgres,
@@ -424,7 +424,7 @@ services_catalog_kinds: fn() -> [ServicePresetKind] Never! {
 }
 
 // The preset a name or alias selects.
-services_catalog: fn(name: String) -> ServicePresetKind? Never! {
+services_catalog: fn(name: String) -> ServicePresetKind? {
     kinds: services_catalog_kinds()
     loop kind in kinds {
         if kind.names().contains(name) { return Val(kind) }
@@ -432,26 +432,26 @@ services_catalog: fn(name: String) -> ServicePresetKind? Never! {
     None
 }
 
-services_canonical_service_name: fn(name: String) -> String Never! {
+services_canonical_service_name: fn(name: String) -> String {
     kind: services_catalog(name) ?? return name
     kind.canonical_name()
 }
 
 // The catalog package ref for `name`, folded into the project's realized
 // packages so a bare `redis: { enable: true }` has `redis-server` on PATH.
-services_catalog_pkg_ref: fn(name: String) -> String? Never! {
+services_catalog_pkg_ref: fn(name: String) -> String? {
     kind: services_catalog(name) ?? return None
     Val(kind.pkg_ref())
 }
 
 // The executable a catalog package contributes to an environment image.
-services_catalog_executable: fn(name: String) -> String? Never! {
+services_catalog_executable: fn(name: String) -> String? {
     kind: services_catalog(name) ?? return None
     kind.executable_name()
 }
 
 // Built-in presets for the typed contribution path, from the same catalog.
-services_catalog_presets: fn() -> [ServicePreset] Never! {
+services_catalog_presets: fn() -> [ServicePreset] {
     ^presets: [ServicePreset]{}
     kinds: services_catalog_kinds()
     loop kind in kinds {
@@ -480,7 +480,7 @@ services_image_run_command: fn(plan: DevServicePlan) -> [String] ServicesError! 
     Ok(kind.run(port, "/var/lib/jet/services/{services_canonical_service_name(plan.name)}"))
 }
 
-services_any_contains_nul: fn(values: [String]) -> Bool Never! {
+services_any_contains_nul: fn(values: [String]) -> Bool {
     loop value in values {
         loop byte in value.bytes() {
             if (Int{byte}) == 0 { return true }
@@ -489,21 +489,21 @@ services_any_contains_nul: fn(values: [String]) -> Bool Never! {
     false
 }
 
-services_tcp_readiness: fn(port: Int) -> ReadyProbe Never! {
+services_tcp_readiness: fn(port: Int) -> ReadyProbe {
     ReadyProbe.TCP{host: "127.0.0.1", port: if port >= 0 && port <= 65535 { port } else { 0 }}
 }
 
 // Saturating i64 addition for the few derived preset ports.
-services_saturating_add: fn(value: Int, delta: Int) -> Int Never! {
+services_saturating_add: fn(value: Int, delta: Int) -> Int {
     if value > 9223372036854775807 - delta { return 9223372036854775807 }
     value + delta
 }
 
-services_nginx_prefix: fn(port: Int, data_dir: String) -> String Never! {
+services_nginx_prefix: fn(port: Int, data_dir: String) -> String {
     files.join(data_dir, "nginx-{port}")
 }
 
-services_catalog_marker: fn(data_dir: String) -> String Never! {
+services_catalog_marker: fn(data_dir: String) -> String {
     files.join(data_dir, ".jet-preset-initialized")
 }
 

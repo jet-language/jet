@@ -13,7 +13,7 @@ use {
     rt: jet.runtime.random
 }
 
-priv nonfinite: fn(value: Float) -> Bool Never! {
+priv nonfinite: fn(value: Float) -> Bool {
     if math.is_finite(value) { return false }
     true
 }
@@ -30,7 +30,7 @@ priv C_BASE53_FLOAT: 9007199254740992.0
 
 // Stafford variant 13 (SplitMix64 finalizer): full 64-bit avalanche shared by
 // sequential draws and keyed splits.
-priv mix64: fn(z: U64) -> U64 Never! {
+priv mix64: fn(z: U64) -> U64 {
     ^word: z
     word = wrapping((word ~ (word >> 30)) * U64{13787848793156543929})
     word = wrapping((word ~ (word >> 27)) * U64{10723151780598845931})
@@ -40,7 +40,7 @@ priv mix64: fn(z: U64) -> U64 Never! {
 // Caller-owned capabilities use SplitMix64, not the ambient xorshift stream.
 // Keep state transitions in explicitly wrapping sized words. Jet's exact Int
 // holds the bounded draw's full 64-by-64 product without a new scalar carrier.
-seeded_next: fn(state: ^U64) -> U64 Never! {
+seeded_next: fn(state: ^U64) -> U64 {
     state = wrapping(state + U64{11400714819323198485})
     mix64(U64{state})
 }
@@ -51,7 +51,7 @@ seeded_next: fn(state: ^U64) -> U64 Never! {
 // and folded through full-avalanche SplitMix64 mixing. Folding keys one at a
 // time makes nested splits associative:
 // `r.split("chunk", x, y)` equals `r.split("chunk").split(x).split(y)`.
-priv split_key_step: fn(seed: U64, key: Int | String) -> U64 Never! {
+priv split_key_step: fn(seed: U64, key: Int | String) -> U64 {
     if key == {
         .Int(value) -> {
             word: U64{Int{I64{value}} & 18446744073709551615}
@@ -81,7 +81,7 @@ priv split_key_step: fn(seed: U64, key: Int | String) -> U64 Never! {
     }
 }
 
-priv derive_split_seed: fn(parent_seed: U64, keys: [Int | String]) -> U64 Never! {
+priv derive_split_seed: fn(parent_seed: U64, keys: [Int | String]) -> U64 {
     ^derived: parent_seed
     loop key in keys { derived = split_key_step(derived, key) }
     derived
@@ -90,7 +90,7 @@ priv derive_split_seed: fn(parent_seed: U64, keys: [Int | String]) -> U64 Never!
 // A zero bound denotes the full 2^64 domain. Lemire rejection retains the
 // exact native stream: a modulo-only draw would bias the result and consume
 // a different number of words for large bounds.
-priv seeded_bounded: fn(state: ^U64, bound: U64) -> U64 Never! {
+priv seeded_bounded: fn(state: ^U64, bound: U64) -> U64 {
     if bound == (U64{0}) { return seeded_next(^state) }
     threshold: wrapping(U64{0} - bound) %% bound
     loop {
@@ -102,7 +102,7 @@ priv seeded_bounded: fn(state: ^U64, bound: U64) -> U64 Never! {
 
 // The public capability checks its endpoints at the signed-64 boundary.
 // This kernel preserves that domain, including its wrapped inclusive width.
-priv __seeded_int: fn(state: ^U64, low: Int, high: Int) -> Int? Never! {
+priv __seeded_int: fn(state: ^U64, low: Int, high: Int) -> Int? {
     if high < low { return None }
     if high == low { return Val(low) }
     width: U64{(high - low + 1) & 18446744073709551615}
@@ -112,7 +112,7 @@ priv __seeded_int: fn(state: ^U64, low: Int, high: Int) -> Int? Never! {
     Val(value)
 }
 
-priv seeded_unit: fn(state: ^U64) -> Float Never! { Float{seeded_next(^state) >> 11} / C_BASE53_FLOAT }
+priv seeded_unit: fn(state: ^U64) -> Float { Float{seeded_next(^state) >> 11} / C_BASE53_FLOAT }
 
 /// Deterministic caller-owned capability. Drawing edits this owner's `state`;
 /// keyed `split(keys...)` derives child streams purely from `root_seed` and
@@ -122,46 +122,46 @@ RNG: struct {
     state: U64,
     root_seed: U64,
 
-    int: fn(^self, low: Int, high: Int) -> Int Never! {
+    int: fn(^self, low: Int, high: Int) -> Int {
         lower: Int{I64{low}}
         upper: Int{I64{high}}
         if upper < lower { core.math.__numeric_stop("RNG.int requires low <= high") }
-        __seeded_int(^self.state, lower, upper) !! core.math.__numeric_stop("RNG.int requires low <= high")
+        __seeded_int(^self.state, lower, upper) ?? core.math.__numeric_stop("RNG.int requires low <= high")
     }
 
-    float: fn(^self) -> Float Never! { seeded_unit(^self.state) }
+    float: fn(^self) -> Float { seeded_unit(^self.state) }
 
-    float_range: fn(^self, low: Float, high: Float) -> Float Never! {
+    float_range: fn(^self, low: Float, high: Float) -> Float {
         if !(high > low) { return low }
         low + (high - low) * self.float()
     }
 
-    bool: fn(^self) -> Bool Never! { (seeded_next(^self.state) & U64{1}) == U64{1} }
+    bool: fn(^self) -> Bool { (seeded_next(^self.state) & U64{1}) == U64{1} }
 
     // Public bool(p)'s existing arity-1 row targets this reserved
     // method; the zero-argument coin draw uses bool(), not a default p=0.5.
-    __bool_p: fn(^self, probability: Float) -> Bool Never! {
+    __bool_p: fn(^self, probability: Float) -> Bool {
         if probability <= 0.0 || math.is_nan(probability) { return false }
         if probability >= 1.0 { return true }
         self.float() < probability
     }
 
-    float_open: fn(^self) -> Float Never! { math.max_float(self.float(), 2.2250738585072014e-308) }
+    float_open: fn(^self) -> Float { math.max_float(self.float(), 2.2250738585072014e-308) }
 
-    normal: fn(^self, mean: Float, stddev: Float) -> Float Never! {
+    normal: fn(^self, mean: Float, stddev: Float) -> Float {
         first: self.float_open()
         second: self.float()
         sample: math.sqrt((Float{-2.0}) * math.ln(first)) * math.cos(math.TAU * second)
         mean + sample * math.max_float(stddev, 0.0)
     }
 
-    exponential: fn(^self, lambda: Float) -> Float Never! {
+    exponential: fn(^self, lambda: Float) -> Float {
         if lambda <= 0.0 || math.is_nan(lambda) { return 0.0 }
         sample: self.float_open()
         return -math.ln(sample) / lambda
     }
 
-    bytes: fn(^self, count: Int) -> [U8] Never! {
+    bytes: fn(^self, count: Int) -> [U8] {
         length: Int{I64{count}}
         ^out: [U8]{}
         loop _ in 0..<length { out.push(U8{seeded_next(^self.state) & U64{255}}) }
@@ -172,18 +172,18 @@ RNG: struct {
     ///
     /// The child stream depends only on this generator's parent seed and the
     /// keys, never on call order or prior draws, and `self` is never mutated.
-    split: fn(self, key: Int | String, rest: ...(Int | String)) -> RNG Never! {
+    split: fn(self, key: Int | String, rest: ...(Int | String)) -> RNG {
         ^derived: split_key_step(self.root_seed, key)
         loop k in rest { derived = split_key_step(derived, k) }
         RNG{state: derived, root_seed: derived}
     }
 
-    pick: fn<T>(^self, items: [T]) -> T? Never! {
+    pick: fn<T>(^self, items: [T]) -> T? {
         if items.len() == 0 { return None }
         Val(items[self.int(0, items.len() - 1)].copy())
     }
 
-    weighted_pick: fn<T>(^self, items: [T], weights: [Float]) -> T? Never! {
+    weighted_pick: fn<T>(^self, items: [T], weights: [Float]) -> T? {
         if items.len() == 0 || items.len() != weights.len() { return None }
         ^total: Float{0.0}
         loop weight in weights {
@@ -200,7 +200,7 @@ RNG: struct {
         Val(items[items.len() - 1].copy())
     }
 
-    sample: fn<T>(^self, items: [T], count: Int) -> [T] Never! {
+    sample: fn<T>(^self, items: [T], count: Int) -> [T] {
         ^want: Int{I64{count}}
         if want < 0 { want = 0 }
         if want > items.len() { want = items.len() }
@@ -216,7 +216,7 @@ RNG: struct {
         pool
     }
 
-    shuffle: fn<T>(^self, items: ^[T]) Never! {
+    shuffle: fn<T>(^self, items: ^[T]) {
         ^index: items.len() - 1
         loop index > 0 {
             picked: self.int(0, index)
@@ -232,7 +232,7 @@ RNG: struct {
 
 // The world owns synchronization and journaling. Jet owns the transition;
 // compare/exchange keeps concurrent draws on that same serialized stream.
-priv __word: fn() -[Rand]> Int Never! {
+priv __word: fn() -[Rand]> Int {
     loop {
         previous: rt.rng_state()
         ^word: Int{previous}
@@ -243,11 +243,11 @@ priv __word: fn() -[Rand]> Int Never! {
     }
 }
 
-priv next_bits63: fn() -[Rand]> Int Never! { __word() >> 1 }
+priv next_bits63: fn() -[Rand]> Int { __word() >> 1 }
 
 // A 53-bit draw is exactly representable, so the unit float needs no lossy
 // Int-to-Float crossing.
-priv unit: fn() -[Rand]> Float Never! { Float{__word() >> 11} / C_BASE53_FLOAT }
+priv unit: fn() -[Rand]> Float { Float{__word() >> 11} / C_BASE53_FLOAT }
 
 priv unit_open: fn() -[Rand]> Float {
     u: unit()
@@ -255,7 +255,7 @@ priv unit_open: fn() -[Rand]> Float {
     u
 }
 
-priv full_word64: fn() -[Rand]> Int Never! {
+priv full_word64: fn() -[Rand]> Int {
     hi: (next_bits63()) & C_MASK32
     lo: (next_bits63()) & C_MASK32
     (hi * C_BASE32) + lo
@@ -263,7 +263,7 @@ priv full_word64: fn() -[Rand]> Int Never! {
 
 // Unbiased offset in 0..<span. Rejection over base-2^63 digits covers every
 // representable range without modulo bias.
-priv bounded: fn(span: Int) -[Rand]> Int Never! {
+priv bounded: fn(span: Int) -[Rand]> Int {
     if span <= 1 { return 0 }
     if span <= C_BASE63 {
         limit: C_BASE63 - (C_BASE63 %% span)
@@ -286,7 +286,7 @@ priv bounded: fn(span: Int) -[Rand]> Int Never! {
     }
 }
 
-priv normalize_angle: fn(angle: Float) -> Float Never! {
+priv normalize_angle: fn(angle: Float) -> Float {
     tau: math.TAU
     reduced: math.fmod(angle, tau)
     if reduced < (Float{0.0}) { return reduced + tau }
@@ -294,12 +294,12 @@ priv normalize_angle: fn(angle: Float) -> Float Never! {
 }
 
 /// Install `value` as the deterministic stream seed.
-seed: fn(value: Int) -[Rand]> Never! { rt.seed(value) }
+seed: fn(value: Int) -[Rand]> { rt.seed(value) }
 
 /// Construct a deterministic, caller-owned RNG capability from `seed_value`.
 /// Passing optional integer or string `keys` derives the same order-independent
 /// child stream as `rng(seed_value).split(keys...)`.
-rng: fn(seed_value: Int, keys: ...(Int | String)) -> RNG Never! {
+rng: fn(seed_value: Int, keys: ...(Int | String)) -> RNG {
     base: U64{Int{I64{seed_value}} & 18446744073709551615}
     if keys.len() == 0 { return RNG{state: base, root_seed: base} }
     derived: derive_split_seed(base, keys)
@@ -308,7 +308,7 @@ rng: fn(seed_value: Int, keys: ...(Int | String)) -> RNG Never! {
 
 /// Inclusive integer range. An empty range (`lo > hi`) returns `lo` and does
 /// not consume the stream.
-int: fn(lo: Int, hi: Int) -[Rand]> Int Never! {
+int: fn(lo: Int, hi: Int) -[Rand]> Int {
     if lo >= hi { return lo }
     span: hi - lo + 1
     if span <= 0 {
@@ -319,10 +319,10 @@ int: fn(lo: Int, hi: Int) -[Rand]> Int Never! {
 }
 
 /// Uniform in `[0, 1)`, using the full precision available from 63 source bits.
-float: fn() -[Rand]> Float Never! { unit() }
+float: fn() -[Rand]> Float { unit() }
 
 /// Uniform in `[lo, hi)`. Invalid or reversed bounds return `lo` without a draw.
-float_range: fn(lo: Float, hi: Float) -[Rand]> Float Never! {
+float_range: fn(lo: Float, hi: Float) -[Rand]> Float {
     if nonfinite(lo) || nonfinite(hi) || hi <= lo { return lo }
     u: unit()
     if lo >= (Float{0.0}) || hi <= (Float{0.0}) { return lo + (hi - lo) * u }
@@ -339,10 +339,10 @@ float_range: fn(lo: Float, hi: Float) -[Rand]> Float Never! {
     lo * ((u - probability) / ((Float{1.0}) - probability))
 }
 
-bool: fn() -[Rand]> Bool Never! { (next_bits63() % 2) == 1 }
+bool: fn() -[Rand]> Bool { (next_bits63() % 2) == 1 }
 
 /// Seeded pseudo-random bytes. Negative lengths are an empty request.
-bytes: fn(n: Int) -[Rand]> [U8] Never! {
+bytes: fn(n: Int) -[Rand]> [U8] {
     ^out: [U8]{}
     if n <= 0 { return out }
     loop {
@@ -355,14 +355,14 @@ bytes: fn(n: Int) -[Rand]> [U8] Never! {
     }
 }
 
-pick: fn<T>(items: [T]) -[Rand]> T? Never! {
+pick: fn<T>(items: [T]) -[Rand]> T? {
     if items.len() == 0 { return None }
     Val(items[int(0, items.len() - 1)].copy())
 }
 
 /// Weighted selection. Length mismatches, negative/non-finite weights, and a
 /// zero total are absent. Zero weights remain valid and are never selected.
-weighted_pick: fn<T>(items: [T], weights: [Float]) -[Rand]> T? Never! {
+weighted_pick: fn<T>(items: [T], weights: [Float]) -[Rand]> T? {
     if items.len() == 0 || items.len() != weights.len() { return None }
     ^maximum: Float{0.0}
     loop w in weights {
@@ -389,7 +389,7 @@ weighted_pick: fn<T>(items: [T], weights: [Float]) -[Rand]> T? Never! {
 }
 
 /// Fisher–Yates. Mutates `items` in place.
-shuffle: fn(items: ^[Int]) -[Rand]> Never! {
+shuffle: fn(items: ^[Int]) -[Rand]> {
     n: items.len()
     if n < 2 {
         return
@@ -407,7 +407,7 @@ shuffle: fn(items: ^[Int]) -[Rand]> Never! {
 /// Uniform sample without replacement. The source is copied once and only the
 /// requested prefix is shuffled, so asking for a small sample is O(n) memory
 /// and O(k) draws.
-sample: fn(items: [Int], n: Int) -[Rand]> [Int] Never! {
+sample: fn(items: [Int], n: Int) -[Rand]> [Int] {
     ^out: [Int]{}
     if n <= 0 || items.len() == 0 { return out }
     ^pool: [Int]{}
@@ -427,7 +427,7 @@ sample: fn(items: [Int], n: Int) -[Rand]> [Int] Never! {
 }
 
 /// Box–Muller normal draw. Invalid parameters return a finite degenerate value.
-normal: fn(mean: Float, stddev: Float) -[Rand]> Float Never! {
+normal: fn(mean: Float, stddev: Float) -[Rand]> Float {
     if nonfinite(mean) { return (Float{0.0}) }
     if nonfinite(stddev) || stddev <= (Float{0.0}) { return mean }
     u1: unit_open()
@@ -435,28 +435,28 @@ normal: fn(mean: Float, stddev: Float) -[Rand]> Float Never! {
     mean + stddev * math.sqrt((Float{-2.0}) * math.ln(u1)) * math.cos(math.TAU * u2)
 }
 
-exponential: fn(lambda: Float) -[Rand]> Float Never! {
+exponential: fn(lambda: Float) -[Rand]> Float {
     if nonfinite(lambda) || lambda <= (Float{0.0}) { return (Float{0.0}) }
     return -math.ln(unit_open()) / lambda
 }
 
 /// Python `random` spellings over the same deterministic stream.
-random: fn() -[Rand]> Float Never! { float() }
+random: fn() -[Rand]> Float { float() }
 
-randint: fn(lo: Int, hi: Int) -[Rand]> Int Never! { int(lo, hi) }
+randint: fn(lo: Int, hi: Int) -[Rand]> Int { int(lo, hi) }
 
-uniform: fn(lo: Float, hi: Float) -[Rand]> Float Never! { float_range(lo, hi) }
+uniform: fn(lo: Float, hi: Float) -[Rand]> Float { float_range(lo, hi) }
 
-normalvariate: fn(mean: Float, stddev: Float) -[Rand]> Float Never! { normal(mean, stddev) }
+normalvariate: fn(mean: Float, stddev: Float) -[Rand]> Float { normal(mean, stddev) }
 
-gauss: fn(mean: Float, stddev: Float) -[Rand]> Float Never! { normal(mean, stddev) }
+gauss: fn(mean: Float, stddev: Float) -[Rand]> Float { normal(mean, stddev) }
 
-expovariate: fn(lambda: Float) -[Rand]> Float Never! { exponential(lambda) }
+expovariate: fn(lambda: Float) -[Rand]> Float { exponential(lambda) }
 
-randbytes: fn(n: Int) -[Rand]> [U8] Never! { bytes(n) }
+randbytes: fn(n: Int) -[Rand]> [U8] { bytes(n) }
 
 /// Draw `k` low-order random bits. Non-positive widths return zero.
-getrandbits: fn(k: Int) -[Rand]> Int Never! {
+getrandbits: fn(k: Int) -[Rand]> Int {
     if k <= 0 { return 0 }
     ^out: 0
     ^remaining: k
@@ -469,17 +469,17 @@ getrandbits: fn(k: Int) -[Rand]> Int Never! {
     out
 }
 
-randrange: fn(start: Int, stop: Int) -[Rand]> Int Never! {
+randrange: fn(start: Int, stop: Int) -[Rand]> Int {
     if stop <= start { return start }
     int(start, stop - 1)
 }
 
-choice: fn(items: [Int]) -[Rand]> Int? Never! {
+choice: fn(items: [Int]) -[Rand]> Int? {
     if items.len() == 0 { return None }
     Val(items[int(0, items.len() - 1)])
 }
 
-choices: fn(items: [Int], n: Int) -[Rand]> [Int] Never! {
+choices: fn(items: [Int], n: Int) -[Rand]> [Int] {
     ^out: [Int]{}
     if items.len() == 0 || n <= 0 { return out }
     loop _ in 0..<n {
@@ -489,7 +489,7 @@ choices: fn(items: [Int], n: Int) -[Rand]> [Int] Never! {
     out
 }
 
-triangular: fn(low: Float, high: Float, mode: Float) -[Rand]> Float Never! {
+triangular: fn(low: Float, high: Float, mode: Float) -[Rand]> Float {
     if nonfinite(low) || nonfinite(high) { return (Float{0.0}) }
     if high <= low { return low }
     ^peak: mode
@@ -508,7 +508,7 @@ triangular: fn(low: Float, high: Float, mode: Float) -[Rand]> Float Never! {
     (upper - math.sqrt(((Float{1.0}) - u) * (upper - lower) * (upper - apex))) * scale
 }
 
-gammavariate: fn(alpha: Float, beta: Float) -[Rand]> Float Never! {
+gammavariate: fn(alpha: Float, beta: Float) -[Rand]> Float {
     one: Float{1.0}
     three: Float{3.0}
     zero: Float{0.0}
@@ -534,7 +534,7 @@ gammavariate: fn(alpha: Float, beta: Float) -[Rand]> Float Never! {
     }
 }
 
-betavariate: fn(alpha: Float, beta: Float) -[Rand]> Float Never! {
+betavariate: fn(alpha: Float, beta: Float) -[Rand]> Float {
     if nonfinite(alpha) || nonfinite(beta) || alpha <= (Float{0.0}) || beta <= (Float{0.0}) {
         return (Float{0.0})
     }
@@ -549,24 +549,24 @@ betavariate: fn(alpha: Float, beta: Float) -[Rand]> Float Never! {
     an / (an + bn)
 }
 
-lognormvariate: fn(mean: Float, sigma: Float) -[Rand]> Float Never! {
+lognormvariate: fn(mean: Float, sigma: Float) -[Rand]> Float {
     if nonfinite(mean) || nonfinite(sigma) { return (Float{0.0}) }
     math.exp(normal(mean, sigma))
 }
 
-paretovariate: fn(alpha: Float) -[Rand]> Float Never! {
+paretovariate: fn(alpha: Float) -[Rand]> Float {
     if nonfinite(alpha) || alpha <= (Float{0.0}) { return (Float{0.0}) }
     math.exp(-math.ln(unit_open()) / alpha)
 }
 
-weibullvariate: fn(alpha: Float, beta: Float) -[Rand]> Float Never! {
+weibullvariate: fn(alpha: Float, beta: Float) -[Rand]> Float {
     if nonfinite(alpha) || nonfinite(beta) || alpha <= (Float{0.0}) || beta <= (Float{0.0}) {
         return (Float{0.0})
     }
     alpha * math.exp(math.ln(-math.ln(unit_open())) / beta)
 }
 
-vonmisesvariate: fn(mu: Float, kappa: Float) -[Rand]> Float Never! {
+vonmisesvariate: fn(mu: Float, kappa: Float) -[Rand]> Float {
     if mu != mu || nonfinite(mu) { return (Float{0.0}) }
     if kappa != kappa || nonfinite(kappa) || kappa < (Float{0.0}) { return normalize_angle(mu) }
     if kappa <= (Float{0.00000001}) {
@@ -587,7 +587,7 @@ vonmisesvariate: fn(mu: Float, kappa: Float) -[Rand]> Float Never! {
     }
 }
 
-binomialvariate: fn(n: Int, p: Float) -[Rand]> Int Never! {
+binomialvariate: fn(n: Int, p: Float) -[Rand]> Int {
     if n <= 0 || nonfinite(p) || p <= (Float{0.0}) { return 0 }
     if p >= (Float{1.0}) { return n }
     ^successes: 0

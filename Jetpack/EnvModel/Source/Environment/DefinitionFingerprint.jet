@@ -38,11 +38,11 @@ FingerprintBudget: struct {
     bytes: Int,
     exceeded: Bool,
 
-    new: fn() -> FingerprintBudget Never! {
+    new: fn() -> FingerprintBudget {
         FingerprintBudget{entries: 0, nodes: 0, bytes: 0, exceeded: false}
     }
 
-    push: fn(^self, inputs: ^[DefinitionInput], name: String, bytes: [U8]) Never! {
+    push: fn(^self, inputs: ^[DefinitionInput], name: String, bytes: [U8]) {
         length: bytes.len()
         if self.entries >= MAX_TREE_FILES || self.bytes + length > MAX_TREE_TOTAL_BYTES {
             self.exceeded = true
@@ -53,7 +53,7 @@ FingerprintBudget: struct {
         inputs.push(DefinitionInput{name: name, bytes: bytes})
     }
 
-    visit: fn(^self) -> Bool Never! {
+    visit: fn(^self) -> Bool {
         if self.nodes >= MAX_TREE_FILES {
             self.exceeded = true
             return false
@@ -62,7 +62,7 @@ FingerprintBudget: struct {
         true
     }
 
-    allow_file: fn(^self, length: Int) -> Bool Never! {
+    allow_file: fn(^self, length: Int) -> Bool {
         if length > MAX_TREE_FILE_BYTES || self.bytes + length > MAX_TREE_TOTAL_BYTES {
             self.exceeded = true
             return false
@@ -72,7 +72,7 @@ FingerprintBudget: struct {
 }
 
 // Whether the path has a `..` component.
-env_hook_has_parent_component: fn(path: String) -> Bool Never! {
+env_hook_has_parent_component: fn(path: String) -> Bool {
     loop part in path.split("/") {
         if part == ".." { return true }
     }
@@ -80,7 +80,7 @@ env_hook_has_parent_component: fn(path: String) -> Bool Never! {
 }
 
 // Whole components only.
-env_hook_path_within: fn(path: String, root: String) -> Bool Never! {
+env_hook_path_within: fn(path: String, root: String) -> Bool {
     if path == root { return true }
     base: if root.ends_with("/") { root } else { "{root}/" }
     path.starts_with(base)
@@ -89,7 +89,7 @@ env_hook_path_within: fn(path: String, root: String) -> Bool Never! {
 // The nearest directory at or above `start` that contains an `env.jet`.
 // This keeps an env active across `cd` into a project subdirectory (direnv
 // semantics): the whole subtree under an `env.jet` root is inside that env.
-env_hook_find_env_root: fn(start: String) -[FS]> String? Never! {
+env_hook_find_env_root: fn(start: String) -[FS]> String? {
     ^dir: start
     loop {
         if files.is_file(files.join(dir, ENV_FILE)) { return Val(dir) }
@@ -100,13 +100,13 @@ env_hook_find_env_root: fn(start: String) -[FS]> String? Never! {
 }
 
 // Hash the checked activation plan for the default environment selection.
-env_hook_definition_fingerprint: fn(root: String, requested_preset: String?) -[FS, Env, Exec]> String? Never! {
+env_hook_definition_fingerprint: fn(root: String, requested_preset: String?) -[FS, Env, Exec]> String? {
     env_hook_definition_fingerprint_with_selections(root, requested_preset, None)
 }
 
 // Hash the activation plan for both kinds of explicit selection: a named
 // preset inside `env.jet`, and one declared `env.<name>` module.
-env_hook_definition_fingerprint_with_selections: fn(root: String, requested_preset: String?, requested_environment: String?) -[FS, Env, Exec]> String? Never! {
+env_hook_definition_fingerprint_with_selections: fn(root: String, requested_preset: String?, requested_environment: String?) -[FS, Env, Exec]> String? {
     bytes: if env_hook_read_nofollow(files.join(root, ENV_FILE), MAX_TREE_FILE_BYTES) == { .Val(bytes) -> bytes, .None -> return None, .Err(_) -> return None }
     source: String.from_bytes(bytes) !! return None
     if envmodel_evaluate_env_with_selections(source, root, requested_preset, requested_environment) == {
@@ -126,12 +126,12 @@ env_hook_definition_fingerprint_with_selections: fn(root: String, requested_pres
 // canonical entry path has evaluated `env.jet` once; reusing that projection
 // keeps the exact source and input fingerprint the prompt hook computes.
 // Legacy `pkg.*` plans have no typed source projection and return None.
-env_hook_definition_fingerprint_from_facts: fn(root: String, requested_preset: String?, requested_environment: String?, facts: EnvironmentFacts) -[FS, Env]> String? Never! {
+env_hook_definition_fingerprint_from_facts: fn(root: String, requested_preset: String?, requested_environment: String?, facts: EnvironmentFacts) -[FS, Env]> String? {
     if facts.source_files.len() == 0 { return None }
     env_hook_fingerprint_from_inputs(root, requested_preset, requested_environment, facts.source_files, facts.lifecycle, facts.files, facts.package_profiles, facts.presets, facts.languages)
 }
 
-env_hook_fingerprint_from_inputs: fn(root: String, requested_preset: String?, requested_environment: String?, source_files: [String], lifecycle: EnvironmentLifecycle, managed: [ManagedFile], package_profiles: [PackageProfileSpec], presets: [PresetSpec], languages: [LanguageSpec]) -[FS, Env]> String? Never! {
+env_hook_fingerprint_from_inputs: fn(root: String, requested_preset: String?, requested_environment: String?, source_files: [String], lifecycle: EnvironmentLifecycle, managed: [ManagedFile], package_profiles: [PackageProfileSpec], presets: [PresetSpec], languages: [LanguageSpec]) -[FS, Env]> String? {
     ^budget: FingerprintBudget.new()
     ^inputs: [DefinitionInput]{}
     loop relative in source_files { env_hook_add_input(root, relative, "source", ^budget, ^inputs) }
@@ -171,7 +171,7 @@ env_hook_fingerprint_from_inputs: fn(root: String, requested_preset: String?, re
     env_hook_finish_definition_fingerprint(root, requested_preset, requested_environment, ^budget, ^inputs)
 }
 
-env_hook_finish_definition_fingerprint: fn(root: String, requested_preset: String?, requested_environment: String?, budget: ^FingerprintBudget, inputs: ^[DefinitionInput]) -[FS, Env]> String? Never! {
+env_hook_finish_definition_fingerprint: fn(root: String, requested_preset: String?, requested_environment: String?, budget: ^FingerprintBudget, inputs: ^[DefinitionInput]) -[FS, Env]> String? {
     project_files: [String]{UNIFIED_LOCK_FILE, PACKAGE_FILE}
     loop relative in project_files { env_hook_add_input(root, relative, "project", ^budget, ^inputs) }
     host: sys.get("HOSTNAME") ?? ""
@@ -192,7 +192,7 @@ env_hook_finish_definition_fingerprint: fn(root: String, requested_preset: Strin
 }
 
 // Little-endian bytes of a u64 length.
-env_hook_u64_le: fn(value: Int) -> [U8] Never! {
+env_hook_u64_le: fn(value: Int) -> [U8] {
     ^out: [U8]{}
     ^remaining: value
     loop _ in 0..<8 {
@@ -222,7 +222,7 @@ env_hook_read_nofollow: fn(path: String, limit: Int) -[FS]> [U8]? IOError! {
 }
 
 // Normal parts and whether `..` appears.
-env_hook_normal_component_count: fn(path: String) -> Int Never! {
+env_hook_normal_component_count: fn(path: String) -> Int {
     ^count: 0
     loop part in path.split("/") {
         if part == "" || part == "." || part == ".." { skip }
@@ -322,7 +322,7 @@ env_hook_add_input_path: fn(root: String, path: String, relative: String, kind: 
 }
 
 // The directory modification stamp in its optional `Debug` spelling.
-env_hook_system_time_debug: fn(modified: DateTime) -> String Never! {
+env_hook_system_time_debug: fn(modified: DateTime) -> String {
     ns: modified.to_unix_ns() !! panic("file times fit Unix nanoseconds")
     seconds: ns / 1000000000
     nanos: ns % 1000000000
@@ -363,7 +363,7 @@ env_hook_collect_definition_files: fn(root: String, current: String, budget: ^Fi
 }
 
 // `path` relative to `root` with `/` separators, or `path` itself outside it.
-env_hook_relative_to: fn(path: String, root: String) -> String Never! {
+env_hook_relative_to: fn(path: String, root: String) -> String {
     base: if root.ends_with("/") { root } else { "{root}/" }
     if !path.starts_with(base) { return path.replace("\\", "/") }
     path.removeprefix(base).replace("\\", "/")

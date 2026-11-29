@@ -38,12 +38,12 @@ InlineDep: struct {
 }
 
 // Every inline dependency ref among a parsed program's top-level imports.
-pkg_inline_deps_collect: fn(program: Program) -> [InlineDep] Never! {
+pkg_inline_deps_collect: fn(program: Program) -> [InlineDep] {
     pkg_inline_deps_collect_from_imports(program.imports)
 }
 
 // Only a single-segment module import carries an inline version.
-pkg_inline_deps_collect_from_imports: fn(imports: [ImportDecl]) -> [InlineDep] Never! {
+pkg_inline_deps_collect_from_imports: fn(imports: [ImportDecl]) -> [InlineDep] {
     ^out: [InlineDep]{}
     loop decl in imports {
         version: decl.inline_version ?? skip
@@ -60,7 +60,7 @@ pkg_inline_deps_collect_from_imports: fn(imports: [ImportDecl]) -> [InlineDep] N
 // A selector is pinned when it names an exact three-part version (`1.4.2`).
 // Anything looser (`1.4`, `1`, `latest`, `*`) is L0203: fine to write, but
 // not reproducible without `jet fetch --lock`.
-pkg_inline_deps_is_pinned: fn(selector: String) -> Bool Never! {
+pkg_inline_deps_is_pinned: fn(selector: String) -> Bool {
     parts: pkg_inline_deps_numeric_version(selector) ?? return false
     parts.len() == 3
 }
@@ -87,7 +87,7 @@ ScriptCacheIdentity: struct {
 
     // Dependencies are held in (name, selector, resolved_version,
     // content_hash) order so the identity is order independent.
-    new: fn(source_hash: String, dependencies: [ScriptDependencyIdentity], toolchain: String, target: String) -> ScriptCacheIdentity Never! {
+    new: fn(source_hash: String, dependencies: [ScriptDependencyIdentity], toolchain: String, target: String) -> ScriptCacheIdentity {
         ^sorted: dependencies
         sorted = [loop fresh_item in sorted { fresh_item }]
         sorted.sort_by(fn(identity) { identity.content_hash })
@@ -102,7 +102,7 @@ ScriptCacheIdentity: struct {
 
     // Stable cache key. Length framing keeps distinct fields distinct even
     // when a name, hash, or toolchain contains delimiters.
-    digest: fn(self) -> String Never! {
+    digest: fn(self) -> String {
         ^bytes: [U8]{}
         pkg_inline_deps_framed(^bytes, "jet-script-cache.v1")
         pkg_inline_deps_framed(^bytes, self.source_hash)
@@ -122,7 +122,7 @@ ScriptCacheIdentity: struct {
 // The identity of a resolved script, computed without reading or running
 // any dependency source, so callers can recompute it after a source edit
 // and reject a stale prepared result before execution.
-pkg_inline_deps_cache_identity: fn(source_hash: String, dependencies: [InlineDepResolved], toolchain: String, target: String) -> ScriptCacheIdentity Never! {
+pkg_inline_deps_cache_identity: fn(source_hash: String, dependencies: [InlineDepResolved], toolchain: String, target: String) -> ScriptCacheIdentity {
     ^identities: [ScriptDependencyIdentity]{}
     loop dependency in dependencies { identities.push(dependency.dependency_identity()) }
     ScriptCacheIdentity.new(source_hash, identities, toolchain, target)
@@ -139,7 +139,7 @@ InlineDepResolved: struct {
 
     // The portable dependency identity. `dir` is not part of it: the same
     // prepared source identifies the same way after a clone moves.
-    dependency_identity: fn(self) -> ScriptDependencyIdentity Never! {
+    dependency_identity: fn(self) -> ScriptDependencyIdentity {
         ScriptDependencyIdentity{name: self.name, selector: self.selector, resolved_version: self.resolved_version, content_hash: self.content_hash}
     }
 }
@@ -159,7 +159,7 @@ InlineDepUnresolved: enum {
     // The package is known locally, but no version satisfies the selector.
     // A matching source exists, but its contents cannot be hashed safely.
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .InvalidName -> "invalid inline dependency name"
             .InvalidSelector -> "invalid inline dependency selector"
@@ -213,7 +213,7 @@ pkg_inline_deps_resolve: fn(dep: InlineDep, script_dir: String, batteries: Strin
 
 // The first-party battery `<batteries>/<name>` and the version its
 // package.jet declares, or None when no battery there declares that name.
-pkg_inline_deps_battery: fn(batteries: String, name: String) -[FS]> {version: String, dir: String}? Never! {
+pkg_inline_deps_battery: fn(batteries: String, name: String) -[FS]> {version: String, dir: String}? {
     dir: files.join(batteries, name)
     manifest_path: files.join(dir, "package.jet")
     text: files.read(manifest_path) !! return None
@@ -280,7 +280,7 @@ pkg_inline_deps_list_versions: fn(root: String, name: String) -[FS]> [{version: 
 
 // The highest version whose dotted prefix matches `selector` (`1.4` matches
 // `1.4.2`); an exact `1.4.2` selector matches only that version.
-pkg_inline_deps_best_match: fn(selector: String, candidates: [{version: String, dir: String}]) -> {version: String, dir: String}? Never! {
+pkg_inline_deps_best_match: fn(selector: String, candidates: [{version: String, dir: String}]) -> {version: String, dir: String}? {
     selector_parts: pkg_inline_deps_numeric_version(selector) ?? return None
     ^matches: [{version: String, dir: String}]{}
     loop candidate in candidates {
@@ -298,14 +298,14 @@ pkg_inline_deps_best_match: fn(selector: String, candidates: [{version: String, 
 
 // The same numeric matching law for one admitted version, without a
 // temporary candidate list or sorting at the driver's import seam.
-pkg_inline_deps_version_matches: fn(selector: String, version: String) -> Bool Never! {
+pkg_inline_deps_version_matches: fn(selector: String, version: String) -> Bool {
     selector_parts: pkg_inline_deps_numeric_version(selector) ?? return false
     version_parts: pkg_inline_deps_numeric_version(version) ?? return false
     if selector_parts.len() == 3 { version_parts == selector_parts } else { version_parts.len() == 3 && pkg_inline_deps_has_prefix(version_parts, selector_parts) }
 }
 
 // Whether `parts` begins with every element of `prefix`.
-pkg_inline_deps_has_prefix: fn(parts: [U64], prefix: [U64]) -> Bool Never! {
+pkg_inline_deps_has_prefix: fn(parts: [U64], prefix: [U64]) -> Bool {
     loop index in 0..<prefix.len() {
         if index >= parts.len() || parts[index] != prefix[index] { return false }
     }
@@ -313,14 +313,14 @@ pkg_inline_deps_has_prefix: fn(parts: [U64], prefix: [U64]) -> Bool Never! {
 }
 
 // One numeric component of a version key, 0 when absent or malformed.
-pkg_inline_deps_version_part: fn(version: String, index: Int) -> U64 Never! {
+pkg_inline_deps_version_part: fn(version: String, index: Int) -> U64 {
     parts: pkg_inline_deps_numeric_version(version) ?? return U64{0}
     if index >= parts.len() { return U64{0} }
     parts[index]
 }
 
 // The numeric version uses the full unsigned 64-bit domain.
-pkg_inline_deps_numeric_version: fn(value: String) -> [U64]? Never! {
+pkg_inline_deps_numeric_version: fn(value: String) -> [U64]? {
     parts: value.split(".").to_list()
     if parts.len() < 1 || parts.len() > 3 { return None }
     ^out: [U64]{}
@@ -343,7 +343,7 @@ pkg_inline_deps_numeric_version: fn(value: String) -> [U64]? Never! {
 }
 
 // A single safe package name: no path separators, NUL, `.`, or `..`.
-pkg_inline_deps_valid_package_name: fn(name: String) -> Bool Never! {
+pkg_inline_deps_valid_package_name: fn(name: String) -> Bool {
     if name == "" || name == "." || name == ".." { return false }
     loop byte in name.bytes() {
         code: Int{byte}
@@ -353,20 +353,20 @@ pkg_inline_deps_valid_package_name: fn(name: String) -> Bool Never! {
 }
 
 // A big-endian 64-bit length prefix, then the UTF-8 bytes.
-pkg_inline_deps_framed: fn(bytes: ^[U8], value: String) Never! {
+pkg_inline_deps_framed: fn(bytes: ^[U8], value: String) {
     raw: value.bytes()
     pkg_inline_deps_framed_count(^bytes, raw.len())
     loop byte in raw { bytes.push(byte) }
 }
 
-pkg_inline_deps_framed_count: fn(bytes: ^[U8], count: Int) Never! {
+pkg_inline_deps_framed_count: fn(bytes: ^[U8], count: Int) {
     loop shift in FOUNDATION_U64_SHIFTS { bytes.push(U8{((count >> shift)) & 255}) }
 }
 
 // E1253 an inline `use pkg#version;` ref that cannot
 // be resolved: unknown package, unreachable or unsafe source tree, or no
 // version satisfies the selector.
-pkg_inline_deps_e1253: fn(dep: InlineDep, reason: InlineDepUnresolved) -> Diagnostic Never! {
+pkg_inline_deps_e1253: fn(dep: InlineDep, reason: InlineDepUnresolved) -> Diagnostic {
     explanation: if reason == {
         .InvalidName -> {fix: "use a single package name without path separators.", why: "`{dep.name}` is not a safe local package name."}
         .InvalidSelector -> {fix: "use `major`, `major.minor`, or `major.minor.patch`.", why: "`{dep.selector}` is not a supported dotted numeric version selector."}
@@ -379,7 +379,7 @@ pkg_inline_deps_e1253: fn(dep: InlineDep, reason: InlineDepUnresolved) -> Diagno
 
 // L0203 an inline dependency with a loose selector
 // (anything but an exact `major.minor.patch`).
-pkg_inline_deps_l0203_unpinned: fn(dep: InlineDep) -> Diagnostic Never! {
+pkg_inline_deps_l0203_unpinned: fn(dep: InlineDep) -> Diagnostic {
     pkg_diagnostic_from_row("L0203", [{name: String, value: String}]{{name: "name", value: dep.name}, {name: "selector", value: dep.selector}}, Val(dep.span))
 }
 

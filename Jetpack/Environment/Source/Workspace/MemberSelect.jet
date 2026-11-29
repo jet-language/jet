@@ -29,7 +29,7 @@ MEMBER_INPUT_HASHES: "member-input-hashes"
 MemberSelectError: struct {
     diagnostic: Diagnostic,
 
-    message: fn(self) -> String Never! { self.diagnostic.what }
+    message: fn(self) -> String { self.diagnostic.what }
 }
 
 impl AuthorityError -> MemberSelectError {
@@ -45,11 +45,11 @@ SelectRequest: struct {
     // `--affected-since <ref>`: members changed since this git ref.
     affected_since: String?,
 
-    all: fn() -> SelectRequest Never! {
+    all: fn() -> SelectRequest {
         SelectRequest{packages: [String]{}, affected: false, affected_since: None}
     }
 
-    is_restricting: fn(self) -> Bool Never! {
+    is_restricting: fn(self) -> Bool {
         self.packages.len() > 0 || self.affected || self.affected_since != None
     }
 }
@@ -164,7 +164,7 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
 // Persist member input hashes after a successful workspace build so the next
 // `--affected` run diffs against them. Best effort, like the action cache: a
 // member that cannot be hashed keeps its previous record.
-env_record_member_input_hashes: fn(root: String, members: [WorkspacePlanMember]) -[FS, Env]> Never! {
+env_record_member_input_hashes: fn(root: String, members: [WorkspacePlanMember]) -[FS, Env]> {
     path: env_member_input_hash_path(root)
     files.create_dir_all(files.dirname(path)).drop("the hash cache directory is best effort")
     ^existing: env_load_member_input_hashes(root)
@@ -180,11 +180,11 @@ env_record_member_input_hashes: fn(root: String, members: [WorkspacePlanMember])
     files.write(path, lines.join("")).drop("the hash cache is best effort")
 }
 
-env_member_input_hash_path: fn(root: String) -> String Never! {
+env_member_input_hash_path: fn(root: String) -> String {
     files.join(files.join(files.join(root, SOURCE_ROOT_DIR), "cache"), MEMBER_INPUT_HASHES)
 }
 
-env_load_member_input_hashes: fn(root: String) -[FS]> [String:String] Never! {
+env_load_member_input_hashes: fn(root: String) -[FS]> [String:String] {
     ^out: [String:String]{}
     text: files.read(env_member_input_hash_path(root)) !! return out
     loop raw_line in text.split("\n") {
@@ -197,7 +197,7 @@ env_load_member_input_hashes: fn(root: String) -[FS]> [String:String] Never! {
     out
 }
 
-env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [String] Never! {
+env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [String] {
     cached: env_load_member_input_hashes(root)
     ^out: [String]{}
     if cached.len() == 0 {
@@ -218,7 +218,7 @@ env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]>
     out
 }
 
-env_member_current_hash: fn(resolver: AuthorityResolver?, member: WorkspacePlanMember) -[FS, Env]> String? Never! {
+env_member_current_hash: fn(resolver: AuthorityResolver?, member: WorkspacePlanMember) -[FS, Env]> String? {
     // The resolver stays the caller's: read it in place.
     if resolver == .Val(held) {
         checked: held.checked_member(member.path) !! return None
@@ -260,7 +260,7 @@ env_resolve_git_ref: fn(root: String, git_ref: String) -[FS, Exec, Time.Wait]> S
     Ok(receipt.output.trim())
 }
 
-env_suggest_git_refs: fn(root: String, query: String) -[FS, Exec, Time.Wait]> [String] Never! {
+env_suggest_git_refs: fn(root: String, query: String) -[FS, Exec, Time.Wait]> [String] {
     receipt: process.cmd([String]{"git", "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return [String]{}
     if !receipt.success { return [String]{} }
     ^labels: [String]{}
@@ -306,33 +306,33 @@ env_reverse_dependents: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [Strin
     Ok(reverse)
 }
 
-env_member_names: fn(plan: WorkspacePlan) -> [String] Never! {
+env_member_names: fn(plan: WorkspacePlan) -> [String] {
     ^names: [String]{}
     loop member in plan.members { names.push(member.name) }
     names
 }
 
-env_member_index: fn(members: [WorkspacePlanMember], name: String) -> Int? Never! {
+env_member_index: fn(members: [WorkspacePlanMember], name: String) -> Int? {
     loop index in 0..<members.len() {
         if members[index].name == name { return Val(index) }
     }
     None
 }
 
-env_trim_leading_dot_slash: fn(text: String) -> String Never! {
+env_trim_leading_dot_slash: fn(text: String) -> String {
     ^out: text
     loop out.starts_with("./") { out = out.removeprefix("./") }
     out
 }
 
-env_normalize_member_prefix: fn(path: String) -> String Never! {
+env_normalize_member_prefix: fn(path: String) -> String {
     ^out: env_trim_leading_dot_slash(path.trim())
     loop out.ends_with("/") { out = out.removesuffix("/") }
     out
 }
 
 // No typed edit: `-p` is an argv selector, not a Jet source span.
-env_e1231_unknown_member: fn(query: String, plan: WorkspacePlan) -> MemberSelectError Never! {
+env_e1231_unknown_member: fn(query: String, plan: WorkspacePlan) -> MemberSelectError {
     suggestions: pkg_ref_nearest(query, env_member_names(plan))
     fix: if suggestions.len() == 0 { "check `workspace.jet` — that name isn't in the member index." } else { "did you mean: {suggestions.join(", ")}?" }
     MemberSelectError{diagnostic: diagnostic_from_registry("E1231", None, "`{query}` is not a workspace member", "A `-p` selector must name a member listed in the workspace index (`workspace.jet` `members:`).", fix)}
@@ -340,7 +340,7 @@ env_e1231_unknown_member: fn(query: String, plan: WorkspacePlan) -> MemberSelect
 
 // No typed edit: `--affected-since` names an argv/git ref and suggestions may
 // name several refs, not one Jet source span.
-env_e1292_bad_ref: fn(query: String, suggestions: [String], why_detail: String) -> MemberSelectError Never! {
+env_e1292_bad_ref: fn(query: String, suggestions: [String], why_detail: String) -> MemberSelectError {
     fix: if suggestions.len() == 0 { "pass a valid git ref (branch, tag, or commit); {why_detail}" } else { "did you mean: {suggestions.join(", ")}?" }
     MemberSelectError{diagnostic: diagnostic_from_registry("E1295", None, "git ref `{query}` not found", "`--affected-since` needs a resolvable git ref so Jet can diff member input hashes against that baseline ({why_detail}).", fix)}
 }

@@ -32,25 +32,25 @@ ZERO_BLOCK: [U8]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 /// Whole blocks one bulk call covers, so a call's workspace stays bounded.
 BULK_BLOCKS: 256
 
-load_be64: fn(b: [U8], off: Int) -> U64 Never! {
+load_be64: fn(b: [U8], off: Int) -> U64 {
     ^x: U64{0}
     loop i in 0..<8 { x = (x << 8) | U64{b[off + i]} }
     x
 }
 
-store_be64: fn(b: ^[U8], off: Int, x: U64) Never! {
+store_be64: fn(b: ^[U8], off: Int, x: U64) {
     loop i in 0..<8 { b[off + i] = cipher.low_byte(x >> (56 - 8 * i)) }
 }
 
 /// The constant-time tag check: true when the first `n` bytes of `a` and
 /// `b` agree, from the OR of their differences only. The verdict is public.
-#Scrub(Secret) tags_equal: fn(a: [#Secret U8], b: [#Secret U8], n: Int) -> Bool Never! {
+#Scrub(Secret) tags_equal: fn(a: [#Secret U8], b: [#Secret U8], n: Int) -> Bool {
     ^diff: U8{0}
     loop i in 0..<n { diff |= a[i] ~ b[i] }
     diff == (U8{0})
 }
 
-min_int: fn(a: Int, b: Int) -> Int Never! { if a < b { a } else { b } }
+min_int: fn(a: Int, b: Int) -> Int { if a < b { a } else { b } }
 
 // ---------------------------------------------------------------------------
 // GHASH (SP 800-38D section 6.4) in BearSSL's ghash_ctmul64 form. A field
@@ -60,7 +60,7 @@ min_int: fn(a: Int, b: Int) -> Int Never! { if a < b { a } else { b } }
 /// The low 64 bits of the carry-less product of x and y. Each operand is
 /// split into four masks with three zero bits between set bits, so the
 /// integer products cannot carry into a kept bit.
-#Overflow(.Wrapping) bmul64: fn(x: #Secret U64, y: #Secret U64) -> U64 Never! {
+#Overflow(.Wrapping) bmul64: fn(x: #Secret U64, y: #Secret U64) -> U64 {
     m1: U64{0x1111111111111111}
     m2: U64{0x2222222222222222}
     m4: U64{0x4444444444444444}
@@ -81,7 +81,7 @@ min_int: fn(a: Int, b: Int) -> Int Never! { if a < b { a } else { b } }
 }
 
 /// The bits of x in reverse order.
-rev64: fn(v: U64) -> U64 Never! {
+rev64: fn(v: U64) -> U64 {
     ^x: v
     x = ((x & U64{0x5555555555555555}) << 1) | (x >> 1) & U64{0x5555555555555555}
     x = ((x & U64{0x3333333333333333}) << 2) | (x >> 2) & U64{0x3333333333333333}
@@ -116,7 +116,7 @@ GCMKey: struct<K> {
 }
 
 /// The GCM key over the encryption key `c` (mbedtls_gcm_setkey).
-gcm_key: fn<K: ForwardBlock>(c: K) -> GCMKey<K> Never! {
+gcm_key: fn<K: ForwardBlock>(c: K) -> GCMKey<K> {
     ^h: cipher.zero_bytes(16)
     c.encrypt_one(^h)
     h1: load_be64(h, 0)
@@ -136,7 +136,7 @@ gcm_key: fn<K: ForwardBlock>(c: K) -> GCMKey<K> Never! {
 /// y = (y ^ X_i) . H for `count` 16-byte blocks X_i of `data` from `off`
 /// (SP 800-38D algorithm 2, one step per block). The host leaf runs them
 /// when it can; otherwise the Jet carry-less multiply does.
-ghash: fn(k: GHASHKey, y: ^[U8], data: [U8], off: Int, count: Int) Never! {
+ghash: fn(k: GHASHKey, y: ^[U8], data: [U8], off: Int, count: Int) {
     if count <= 0 {
         return
     }
@@ -147,7 +147,7 @@ ghash: fn(k: GHASHKey, y: ^[U8], data: [U8], off: Int, count: Int) Never! {
 }
 
 /// `ghash` on the Jet carry-less multiply alone.
-#Overflow(.Wrapping) ghash_portable: fn(k: GHASHKey, y: ^[U8], data: [#Secret U8], off: Int, count: Int) Never! {
+#Overflow(.Wrapping) ghash_portable: fn(k: GHASHKey, y: ^[U8], data: [#Secret U8], off: Int, count: Int) {
     if count <= 0 {
         return
     }
@@ -199,7 +199,7 @@ ghash: fn(k: GHASHKey, y: ^[U8], data: [U8], off: Int, count: Int) Never! {
 }
 
 /// The bytes of y = y ^ X for a block X waiting in `acc`, multiplied in.
-ghash_acc: fn(k: GHASHKey, acc: ^[U8]) Never! { ghash(k, ^acc, ZERO_BLOCK, 0, 1) }
+ghash_acc: fn(k: GHASHKey, acc: ^[U8]) { ghash(k, ^acc, ZERO_BLOCK, 0, 1) }
 
 /// One GCM operation in flight (mbedtls_gcm_context after starts).
 /// - `ctr`: the next counter block; inc32(J0) at the start.
@@ -232,7 +232,7 @@ GCM: struct {
 
 /// A cleared GCM context (mbedtls_gcm_init): what a cipher-layer context
 /// holds until its first gcm_starts.
-gcm_state: fn() -> GCM Never! {
+gcm_state: fn() -> GCM {
     GCM{decrypt: false, ctr: cipher.zero_bytes(16), base: cipher.zero_bytes(16), acc: cipher.zero_bytes(16), stream: cipher.zero_bytes(16), ad_len: 0, len: 0}
 }
 
@@ -246,7 +246,7 @@ GCM_MAX_AAD: 2305843009213693951
 /// A 12-byte IV gives J0 = IV || 0^31 || 1; any other length GHASHes the
 /// zero-padded IV and its 64-bit bit length. None for an empty IV or one
 /// of 2^61 bytes or more (section 5.2.1.1: len(IV) <= 2^64 - 1 bits).
-gcm_starts: fn<K: ForwardBlock>(k: GCMKey<K>, decrypt: Bool, iv: [U8]) -> GCM? Never! {
+gcm_starts: fn<K: ForwardBlock>(k: GCMKey<K>, decrypt: Bool, iv: [U8]) -> GCM? {
     if iv.len() == 0 || iv.len() > GCM_MAX_AAD { return None }
     ^j0: cipher.zero_bytes(16)
     if iv.len() == 12 {
@@ -273,7 +273,7 @@ gcm_starts: fn<K: ForwardBlock>(k: GCMKey<K>, decrypt: Bool, iv: [U8]) -> GCM? N
 
 /// Feed additional data (mbedtls_gcm_update_ad). False past the AAD limit
 /// or once data has started.
-gcm_update_ad: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, aad: [U8]) -> Bool Never! {
+gcm_update_ad: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, aad: [U8]) -> Bool {
     if st.len > 0 { return false }
     if aad.len() > GCM_MAX_AAD - st.ad_len { return false }
     ^at: 0
@@ -295,7 +295,7 @@ gcm_update_ad: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, aad: [U8]) -> Bool Ne
 /// Encrypt or decrypt `len` bytes of `src` from `off`, appended to `out`
 /// (mbedtls_gcm_update), GHASHing the ciphertext. False past the
 /// SP 800-38D data limit.
-gcm_update: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool Never! {
+gcm_update: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool {
     if len == 0 { return true }
     if len > GCM_MAX_DATA - st.len { return false }
     // The first data closes a partial AAD block.
@@ -346,7 +346,7 @@ gcm_update: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, src: [U8], off: Int, len
 
 /// The first `tag_len` bytes of the tag (SP 800-38D section 7.1, steps 5
 /// to 7; mbedtls_gcm_finish). None unless 4 <= tag_len <= 16.
-gcm_finish: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, tag_len: Int) -> [U8]? Never! {
+gcm_finish: fn<K: ForwardBlock>(k: GCMKey<K>, st: ^GCM, tag_len: Int) -> [U8]? {
     if tag_len < 4 || tag_len > 16 { return None }
     if st.len == 0 && st.ad_len %% 16 != 0 { ghash_acc(k.g, ^st.acc) }
     if st.len %% 16 != 0 { ghash_acc(k.g, ^st.acc) }
@@ -442,22 +442,22 @@ CCM: struct {
 }
 
 /// A cleared CCM context (mbedtls_ccm_init).
-ccm_state: fn() -> CCM Never! {
+ccm_state: fn() -> CCM {
     CCM{mode: .Encrypt, state: 0, q: 0, y: cipher.zero_bytes(16), ctr: cipher.zero_bytes(16), ad_len: 0, plain_len: 0, tag_len: 0, processed: 0}
 }
 
-ccm_decrypting: fn(st: CCM) -> Bool Never! { st.mode == .Decrypt || st.mode == .StarDecrypt }
+ccm_decrypting: fn(st: CCM) -> Bool { st.mode == .Decrypt || st.mode == .StarDecrypt }
 
-has_bit: fn(state: Int, bit: Int) -> Bool Never! { (state /% bit) %% 2 == 1 }
+has_bit: fn(state: Int, bit: Int) -> Bool { (state /% bit) %% 2 == 1 }
 
 /// state | bit, for the state bits above.
-with_bit: fn(state: Int, bit: Int) -> Int Never! {
+with_bit: fn(state: Int, bit: Int) -> Int {
     if has_bit(state, bit) { state } else { state + bit }
 }
 
 /// Add `n` to the `q`-byte big-endian counter at the end of `ctr`, modulo
 /// 2^(8q) as mbedtls increments it. The counter is public.
-ccm_advance: fn(ctr: ^[U8], q: Int, n: Int) Never! {
+ccm_advance: fn(ctr: ^[U8], q: Int, n: Int) {
     ^carry: n
     loop i in 0..<q {
         v: Int{ctr[15 - i]} + carry
@@ -468,7 +468,7 @@ ccm_advance: fn(ctr: ^[U8], q: Int, n: Int) Never! {
 
 /// B0 (SP 800-38C appendix A.2.1) enciphered into y once the nonce and the
 /// lengths are both set (ccm_calculate_first_block_if_ready).
-ccm_first_block: fn<K: ForwardBlock>(k: K, st: ^CCM) -> Bool Never! {
+ccm_first_block: fn<K: ForwardBlock>(k: K, st: ^CCM) -> Bool {
     if !has_bit(st.state, CCM_STARTED) || !has_bit(st.state, CCM_LENGTHS_SET) { return true }
     if st.tag_len == 0 {
         if st.mode == .StarEncrypt || st.mode == .StarDecrypt {
@@ -496,7 +496,7 @@ ccm_first_block: fn<K: ForwardBlock>(k: K, st: ^CCM) -> Bool Never! {
 
 /// Set the mode and the 7- to 13-byte nonce (mbedtls_ccm_starts):
 /// A_1 = (q - 1) || N || 1 and the nonce into B0.
-ccm_starts: fn<K: ForwardBlock>(k: K, st: ^CCM, mode: CCMMode, iv: [U8]) -> Bool Never! {
+ccm_starts: fn<K: ForwardBlock>(k: K, st: ^CCM, mode: CCMMode, iv: [U8]) -> Bool {
     if iv.len() < 7 || iv.len() > 13 { return false }
     st.mode = mode
     st.q = 15 - iv.len()
@@ -514,7 +514,7 @@ ccm_starts: fn<K: ForwardBlock>(k: K, st: ^CCM, mode: CCMMode, iv: [U8]) -> Bool
 /// Declare the AAD, message and tag lengths (mbedtls_ccm_set_lengths). The
 /// tag is 0 or 4 to 16 bytes and even; the AAD is below 0xff00 bytes, the
 /// two-byte encoding of SP 800-38C appendix A.2.2.
-ccm_set_lengths: fn<K: ForwardBlock>(k: K, st: ^CCM, ad_len: Int, plain_len: Int, tag_len: Int) -> Bool Never! {
+ccm_set_lengths: fn<K: ForwardBlock>(k: K, st: ^CCM, ad_len: Int, plain_len: Int, tag_len: Int) -> Bool {
     if tag_len == 2 || tag_len > 16 || tag_len %% 2 != 0 { return false }
     if ad_len >= 65280 || ad_len < 0 || plain_len < 0 { return false }
     st.plain_len = plain_len
@@ -527,7 +527,7 @@ ccm_set_lengths: fn<K: ForwardBlock>(k: K, st: ^CCM, ad_len: Int, plain_len: Int
 
 /// CBC-MAC the next AAD bytes (mbedtls_ccm_update_ad); the first call
 /// prefixes the two-byte AAD length. False past the declared length.
-ccm_update_ad: fn<K: ForwardBlock>(k: K, st: ^CCM, aad: [U8]) -> Bool Never! {
+ccm_update_ad: fn<K: ForwardBlock>(k: K, st: ^CCM, aad: [U8]) -> Bool {
     if has_bit(st.state, CCM_ERROR) { return false }
     if aad.len() == 0 { return true }
     if has_bit(st.state, CCM_AUTH_DATA_FINISHED) { return false }
@@ -558,7 +558,7 @@ ccm_update_ad: fn<K: ForwardBlock>(k: K, st: ^CCM, aad: [U8]) -> Bool Never! {
 /// CBC pass for the MAC and one counter pass for the data; the counter
 /// pass never crosses a carry out of the counter's low two bytes, so the
 /// q-byte counter wraps exactly as mbedtls's does.
-ccm_update: fn<K: ForwardBlock>(k: K, st: ^CCM, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool Never! {
+ccm_update: fn<K: ForwardBlock>(k: K, st: ^CCM, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool {
     if has_bit(st.state, CCM_ERROR) { return false }
     if st.tag_len != 0 && st.processed + len > st.plain_len { return false }
     cipher.reserve(^out, len)
@@ -615,7 +615,7 @@ ccm_update: fn<K: ForwardBlock>(k: K, st: ^CCM, src: [U8], off: Int, len: Int, o
 /// 6.1; mbedtls_ccm_finish), then the context clears for the next nonce.
 /// None unless every declared byte arrived and `tag_len` is the declared
 /// length.
-ccm_finish: fn<K: ForwardBlock>(k: K, st: ^CCM, tag_len: Int) -> [U8]? Never! {
+ccm_finish: fn<K: ForwardBlock>(k: K, st: ^CCM, tag_len: Int) -> [U8]? {
     if has_bit(st.state, CCM_ERROR) { return None }
     if !has_bit(st.state, CCM_STARTED) || !has_bit(st.state, CCM_LENGTHS_SET) { return None }
     if st.ad_len > 0 && !has_bit(st.state, CCM_AUTH_DATA_FINISHED) { return None }
@@ -637,7 +637,7 @@ ccm_finish: fn<K: ForwardBlock>(k: K, st: ^CCM, tag_len: Int) -> [U8]? Never! {
 
 /// One whole CCM pass (ccm_auth_crypt): the output of `src` followed by the
 /// tag.
-ccm_crypt: fn<K: ForwardBlock>(k: K, mode: CCMMode, iv: [U8], aad: [U8], src: [U8], len: Int, tag_len: Int) -> [U8]? Never! {
+ccm_crypt: fn<K: ForwardBlock>(k: K, mode: CCMMode, iv: [U8], aad: [U8], src: [U8], len: Int, tag_len: Int) -> [U8]? {
     ^st: ccm_state()
     if !ccm_starts(k, ^st, mode, iv) { return None }
     if !ccm_set_lengths(k, ^st, aad.len(), len, tag_len) { return None }
@@ -675,13 +675,13 @@ ccm_decrypt: fn<K: ForwardBlock>(k: K, star: Bool, iv: [U8], aad: [U8], sealed: 
 // ---------------------------------------------------------------------------
 // ChaCha20 (RFC 8439 section 2.3 and 2.4; mbedtls chacha20.c).
 
-word32: fn(b: [U8], off: Int) -> U32 Never! {
+word32: fn(b: [U8], off: Int) -> U32 {
     U32{b[off]} | U32{b[off + 1]} << 8 | U32{b[off + 2]} << 16 | U32{b[off + 3]} << 24
 }
 
 // Little-endian, each byte the word's low bits (wrapping): no test of the
 // key stream's value.
-put_word32: fn(out: ^[U8], at: Int, w: U32) Never! {
+put_word32: fn(out: ^[U8], at: Int, w: U32) {
     out[at] = wrapping(U8{w})
     out[at + 1] = wrapping(U8{w >> 8})
     out[at + 2] = wrapping(U8{w >> 16})
@@ -692,7 +692,7 @@ put_word32: fn(out: ^[U8], at: Int, w: U32) Never! {
 /// state `s` into the 64 bytes of `ks`: the block function of RFC 8439
 /// section 2.3 when `feed` adds the input state back, the HChaCha20 core
 /// when it does not.
-#Overflow(.Wrapping) chacha20_core: fn(s: [U32], ks: ^[U8], feed: Bool) Never! {
+#Overflow(.Wrapping) chacha20_core: fn(s: [U32], ks: ^[U8], feed: Bool) {
     ^x0: s[0]
     ^x1: s[1]
     ^x2: s[2]
@@ -821,7 +821,7 @@ put_word32: fn(out: ^[U8], at: Int, w: U32) Never! {
 
 /// The constants "expand 32-byte k" and the eight key words: state words
 /// 0 to 11 of RFC 8439 section 2.3.
-chacha20_key_state: fn(key: [#Secret U8]) -> [U32] Never! {
+chacha20_key_state: fn(key: [#Secret U8]) -> [U32] {
     ^s: [U32]{U32{0x61707865}, U32{0x3320646e}, U32{0x79622d32}, U32{0x6b206574}}
     loop i in 0..<8 { s.push(word32(key, 4 * i)) }
     loop _ in 0..<4 { s.push(U32{0}) }
@@ -852,20 +852,20 @@ ChaCha20: struct {
 
 /// A context for a 32-byte key (mbedtls_chacha20_setkey); None for any
 /// other length. It needs chacha20_starts before use.
-chacha20_key: fn(key: [#Secret U8]) -> ChaCha20? Never! {
+chacha20_key: fn(key: [#Secret U8]) -> ChaCha20? {
     if key.len() != 32 { return None }
     Val(chacha20_context(key))
 }
 
 /// chacha20_key's context for a 32-byte key. It returns no Option, so a
 /// caller holding a secret key needs no `??` on it.
-chacha20_context: fn(key: [#Secret U8]) -> ChaCha20 Never! {
+chacha20_context: fn(key: [#Secret U8]) -> ChaCha20 {
     ChaCha20{state: chacha20_key_state(key), stream: cipher.zero_bytes(64), used: 64, blocks_left: 0}
 }
 
 /// Set the 12-byte nonce and the initial block counter, 0 to 2^32 - 1
 /// (mbedtls_chacha20_starts).
-chacha20_starts: fn(c: ^ChaCha20, nonce: [U8], counter: Int) -> Bool Never! {
+chacha20_starts: fn(c: ^ChaCha20, nonce: [U8], counter: Int) -> Bool {
     if nonce.len() != 12 || counter < 0 || counter > 4294967295 { return false }
     c.state[12] = U32{counter}
     c.state[13] = word32(nonce, 0)
@@ -879,7 +879,7 @@ chacha20_starts: fn(c: ^ChaCha20, nonce: [U8], counter: Int) -> Bool Never! {
 
 /// Whether `size` more bytes fit before the counter is exhausted
 /// (mbedtls_chacha20_check_counter_wrap).
-chacha20_room: fn(c: ChaCha20, size: Int) -> Bool Never! {
+chacha20_room: fn(c: ChaCha20, size: Int) -> Bool {
     left: 64 - c.used
     if size <= left { return true }
     need: (size - left + 63) /% 64
@@ -887,7 +887,7 @@ chacha20_room: fn(c: ChaCha20, size: Int) -> Bool Never! {
 }
 
 /// The next keystream block into `stream`, then the counter steps.
-#Overflow(.Wrapping) chacha20_next: fn(c: ^ChaCha20) Never! {
+#Overflow(.Wrapping) chacha20_next: fn(c: ^ChaCha20) {
     chacha20_core(c.state, ^c.stream, true)
     c.state[12] = c.state[12] + U32{1}
     c.blocks_left -= 1
@@ -896,7 +896,7 @@ chacha20_room: fn(c: ChaCha20, size: Int) -> Bool Never! {
 /// XOR `len` bytes of `src` from `off` with the keystream, appended to
 /// `out` (mbedtls_chacha20_update). False, appending nothing, when the
 /// counter would run out.
-chacha20_update: fn(c: ^ChaCha20, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool Never! {
+chacha20_update: fn(c: ^ChaCha20, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool {
     if !chacha20_room(c, len) { return false }
     cipher.reserve(^out, len)
     ^at: off
@@ -922,7 +922,7 @@ chacha20_update: fn(c: ^ChaCha20, src: [U8], off: Int, len: Int, out: ^[U8]) -> 
 /// ChaCha20 encryption of `src` (RFC 8439 section 2.4;
 /// mbedtls_chacha20_crypt). None for a bad key, nonce or counter, or data
 /// past the counter's end.
-chacha20_crypt: fn(key: [U8], nonce: [U8], counter: Int, src: [U8]) -> [U8]? Never! {
+chacha20_crypt: fn(key: [U8], nonce: [U8], counter: Int, src: [U8]) -> [U8]? {
     ^c: chacha20_key(key) ?? return None
     if !chacha20_starts(^c, nonce, counter) { return None }
     ^out: [U8]{}
@@ -933,7 +933,7 @@ chacha20_crypt: fn(key: [U8], nonce: [U8], counter: Int, src: [U8]) -> [U8]? Nev
 /// HChaCha20 (draft-irtf-cfrg-xchacha-03 section 2.2): the 32-byte subkey
 /// of a 32-byte key and a 16-byte nonce, words 0 to 3 and 12 to 15 of the
 /// rounds without the final addition.
-hchacha20: fn(key: [#Secret U8], nonce: [U8]) -> [U8]? Never! {
+hchacha20: fn(key: [#Secret U8], nonce: [U8]) -> [U8]? {
     if key.len() != 32 || nonce.len() != 16 { return None }
     ^s: chacha20_key_state(key)
     loop i in 0..<4 { s[12 + i] = word32(nonce, 4 * i) }
@@ -980,14 +980,14 @@ Poly1305: struct {
 
 /// A context for the 32-byte one-time key r || s, with r clamped (RFC 8439
 /// section 2.5.1; mbedtls_poly1305_starts). None for any other length.
-poly1305_key: fn(key: [#Secret U8]) -> Poly1305? Never! {
+poly1305_key: fn(key: [#Secret U8]) -> Poly1305? {
     if key.len() != 32 { return None }
     Val(poly1305_context(key))
 }
 
 /// poly1305_key's context for a 32-byte key. It returns no Option, so a
 /// caller holding a secret key needs no `??` on it.
-#Overflow(.Wrapping) poly1305_context: fn(key: [#Secret U8]) -> Poly1305 Never! {
+#Overflow(.Wrapping) poly1305_context: fn(key: [#Secret U8]) -> Poly1305 {
     ^r: cipher.words(9)
     r[0] = cipher.le32(key, 0) & U64{0x3ffffff}
     r[1] = (cipher.le32(key, 3) >> 2) & U64{0x3ffff03}
@@ -1003,7 +1003,7 @@ poly1305_key: fn(key: [#Secret U8]) -> Poly1305? Never! {
 /// h = (h + m_i + hibit 2^128) r mod 2^130 - 5 over `count` 16-byte blocks
 /// of `m` from `off`. `hibit` is 2^24 in limb 4 for a whole block, zero for
 /// the padded last one.
-#Overflow(.Wrapping) poly1305_blocks: fn(r: [#Secret U64], h: ^[U64], m: [#Secret U8], off: Int, count: Int, hibit: U64) Never! {
+#Overflow(.Wrapping) poly1305_blocks: fn(r: [#Secret U64], h: ^[U64], m: [#Secret U8], off: Int, count: Int, hibit: U64) {
     mask: U64{0x3ffffff}
     five: U64{5}
     r0: r[0]
@@ -1053,12 +1053,12 @@ poly1305_key: fn(key: [#Secret U8]) -> Poly1305? Never! {
 
 /// The bytes pending in `p`'s partial block. The count follows the input's
 /// length and never its bytes, so a keyed context still steers on it.
-#Scrub(Secret) poly1305_pending: fn(p: #Secret Poly1305) -> Int Never! { poly1305_fill_of(p) }
+#Scrub(Secret) poly1305_pending: fn(p: #Secret Poly1305) -> Int { poly1305_fill_of(p) }
 
-poly1305_fill_of: fn(p: Poly1305) -> Int Never! { p.fill }
+poly1305_fill_of: fn(p: Poly1305) -> Int { p.fill }
 
 /// Feed `len` bytes of `m` from `off` (mbedtls_poly1305_update).
-poly1305_update: fn(p: ^Poly1305, m: [U8], off: Int, len: Int) Never! {
+poly1305_update: fn(p: ^Poly1305, m: [U8], off: Int, len: Int) {
     ^at: off
     end: off + len
     ^fill: poly1305_pending(p)
@@ -1088,7 +1088,7 @@ poly1305_update: fn(p: ^Poly1305, m: [U8], off: Int, len: Int) Never! {
 
 /// The 16-byte tag (h + s) mod 2^128, with h fully reduced mod 2^130 - 5
 /// by a masked select (mbedtls_poly1305_finish).
-#Overflow(.Wrapping) poly1305_finish: fn(p: ^Poly1305) -> [U8] Never! {
+#Overflow(.Wrapping) poly1305_finish: fn(p: ^Poly1305) -> [U8] {
     fill: poly1305_pending(p)
     if fill > 0 {
         p.buf[fill] = U8{1}
@@ -1158,7 +1158,7 @@ poly1305_update: fn(p: ^Poly1305, m: [U8], off: Int, len: Int) Never! {
 
 /// The Poly1305 tag of `msg` under a 32-byte one-time key
 /// (mbedtls_poly1305_mac).
-poly1305_mac: fn(key: [#Secret U8], msg: [U8]) -> [U8]? Never! {
+poly1305_mac: fn(key: [#Secret U8], msg: [U8]) -> [U8]? {
     if key.len() != 32 { return None }
     ^p: poly1305_context(key)
     poly1305_update(^p, msg, 0, msg.len())
@@ -1188,7 +1188,7 @@ ChaChaPoly: struct {
 
 /// A context for a 32-byte key (mbedtls_chachapoly_setkey); None for any
 /// other length.
-chachapoly_key: fn(key: [#Secret U8]) -> ChaChaPoly? Never! {
+chachapoly_key: fn(key: [#Secret U8]) -> ChaChaPoly? {
     if key.len() != 32 { return None }
     c: chacha20_context(key)
     p: poly1305_key(cipher.zero_bytes(32)) ?? return None
@@ -1198,7 +1198,7 @@ chachapoly_key: fn(key: [#Secret U8]) -> ChaChaPoly? Never! {
 /// Start a message under a 12-byte nonce: the Poly1305 key is the first 32
 /// bytes of keystream block 0 (RFC 8439 section 2.6), and data starts at
 /// block 1 (mbedtls_chachapoly_starts).
-chachapoly_starts: fn(cp: ^ChaChaPoly, nonce: [U8], decrypt: Bool) -> Bool Never! {
+chachapoly_starts: fn(cp: ^ChaChaPoly, nonce: [U8], decrypt: Bool) -> Bool {
     if !chacha20_starts(^cp.chacha, nonce, 0) { return false }
     ^one_time: [U8]{}
     if !chacha20_update(^cp.chacha, cipher.zero_bytes(64), 0, 64, ^one_time) { return false }
@@ -1215,14 +1215,14 @@ chachapoly_starts: fn(cp: ^ChaChaPoly, nonce: [U8], decrypt: Bool) -> Bool Never
 
 /// Zero bytes up to the next 16-byte boundary of `len` bytes
 /// (chachapoly_pad_aad and chachapoly_pad_ciphertext).
-chachapoly_pad: fn(p: ^Poly1305, len: Int) Never! {
+chachapoly_pad: fn(p: ^Poly1305, len: Int) {
     rest: len %% 16
     if rest != 0 { poly1305_update(^p, ZERO_BLOCK, 0, 16 - rest) }
 }
 
 /// Feed additional data (mbedtls_chachapoly_update_aad); false once data
 /// has started.
-chachapoly_update_ad: fn(cp: ^ChaChaPoly, aad: [U8]) -> Bool Never! {
+chachapoly_update_ad: fn(cp: ^ChaChaPoly, aad: [U8]) -> Bool {
     if cp.stage != CHACHAPOLY_AAD { return false }
     cp.ad_len += aad.len()
     poly1305_update(^cp.poly, aad, 0, aad.len())
@@ -1232,7 +1232,7 @@ chachapoly_update_ad: fn(cp: ^ChaChaPoly, aad: [U8]) -> Bool Never! {
 /// Encrypt or decrypt `len` bytes of `src` from `off`, appended to `out`,
 /// MACing the ciphertext (mbedtls_chachapoly_update). False in the wrong
 /// stage or past the counter's end.
-chachapoly_update: fn(cp: ^ChaChaPoly, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool Never! {
+chachapoly_update: fn(cp: ^ChaChaPoly, src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool {
     if cp.stage != CHACHAPOLY_AAD && cp.stage != CHACHAPOLY_CIPHERTEXT { return false }
     if !chacha20_room(cp.chacha, len) { return false }
     if cp.stage == CHACHAPOLY_AAD {
@@ -1252,7 +1252,7 @@ chachapoly_update: fn(cp: ^ChaChaPoly, src: [U8], off: Int, len: Int, out: ^[U8]
 
 /// The 16-byte tag over the padded AAD and ciphertext and their 64-bit
 /// lengths (mbedtls_chachapoly_finish). None before chachapoly_starts.
-chachapoly_finish: fn(cp: ^ChaChaPoly) -> [U8]? Never! {
+chachapoly_finish: fn(cp: ^ChaChaPoly) -> [U8]? {
     if cp.stage == CHACHAPOLY_INIT { return None }
     if cp.stage == CHACHAPOLY_AAD { chachapoly_pad(^cp.poly, cp.ad_len) }
     if cp.stage == CHACHAPOLY_CIPHERTEXT { chachapoly_pad(^cp.poly, cp.len) }

@@ -33,12 +33,12 @@ PackageIndexEntry: struct {
     options: [PackageOptionField],
 
     // `source.name`.
-    display_ref: fn(self) -> String Never! { "{self.source}.{self.name}" }
+    display_ref: fn(self) -> String { "{self.source}.{self.name}" }
 
     // The registry's maintainer gate projected as one package detail. The
     // gate status stays the signed source of truth; this is not a second
     // liveness mechanism.
-    maintainer_liveness: fn(self) -> String Never! {
+    maintainer_liveness: fn(self) -> String {
         if self.gate_status == "not-applicable" { return "not-applicable" }
         loop field in self.gate_status.split(";") {
             if field.starts_with("liveness=") { return field.removeprefix("liveness=") }
@@ -47,7 +47,7 @@ PackageIndexEntry: struct {
     }
 
     // Fill what this record lacks from a later record of the same package.
-    merge_from: fn(^self, other: PackageIndexEntry) Never! {
+    merge_from: fn(^self, other: PackageIndexEntry) {
         if self.version == "" && other.version != "" { self.version = other.version }
         if self.provenance == "declared" && other.provenance != "declared" {
             self.provenance = other.provenance
@@ -74,12 +74,12 @@ PackageIndexEntry: struct {
 PackageIndex: struct {
     packages: [PackageIndexEntry],
 
-    empty: fn() -> PackageIndex Never! { PackageIndex{packages: [PackageIndexEntry]{}} }
+    empty: fn() -> PackageIndex { PackageIndex{packages: [PackageIndexEntry]{}} }
 
-    is_empty: fn(self) -> Bool Never! { self.packages.len() == 0 }
+    is_empty: fn(self) -> Bool { self.packages.len() == 0 }
 
     // Merge into an existing record of the same source and name, else add.
-    add_package: fn(^self, record: PackageIndexEntry) Never! {
+    add_package: fn(^self, record: PackageIndexEntry) {
         ^found: false
         loop index in 0..<self.packages.len() {
             if !found && self.packages[index].source == record.source && self.packages[index].name == record.name {
@@ -93,7 +93,7 @@ PackageIndex: struct {
 
     // Case-insensitive search ranked exact, prefix, substring, option field,
     // then documentation; ties by source and name.
-    search: fn(self, query: String) -> [PackageIndexEntry] Never! {
+    search: fn(self, query: String) -> [PackageIndexEntry] {
         q: pkg_ascii_lower(query)
         ^scored: [{score: Int, record: PackageIndexEntry}]{}
         loop record in self.packages {
@@ -111,7 +111,7 @@ PackageIndex: struct {
 
     // The one record `query` names (`source.name`, `name@source`,
     // `source:name`, a bare name, or an exact reference).
-    info: fn(self, query: String) -> PackageIndexEntry? Never! {
+    info: fn(self, query: String) -> PackageIndexEntry? {
         split: env_discovery_split_query(query)
         ^matches: [PackageIndexEntry]{}
         loop record in self.packages {
@@ -126,7 +126,7 @@ PackageIndex: struct {
     }
 
     // Names of `source` packages starting with `prefix`, sorted and unique.
-    package_completions: fn(self, source: String, prefix: String) -> [String] Never! {
+    package_completions: fn(self, source: String, prefix: String) -> [String] {
         ^out: [String]{}
         loop record in self.packages {
             if record.source == source && record.name.starts_with(prefix) { out.push(record.name) }
@@ -135,7 +135,7 @@ PackageIndex: struct {
     }
 
     // The closest package (edit distance at most 3, then display ref).
-    nearest: fn(self, query: String) -> String? Never! {
+    nearest: fn(self, query: String) -> String? {
         name: env_discovery_split_query(query).name
         ^best: String?{None}
         ^best_distance: 0
@@ -157,7 +157,7 @@ PackageIndex: struct {
 }
 
 // The search rank of `record` for the lowercased query, or None.
-env_discovery_score: fn(record: PackageIndexEntry, q: String) -> Int? Never! {
+env_discovery_score: fn(record: PackageIndexEntry, q: String) -> Int? {
     name: pkg_ascii_lower(record.name)
     display: pkg_ascii_lower(record.display_ref())
     docs: pkg_ascii_lower(record.docs)
@@ -176,7 +176,7 @@ env_discovery_score: fn(record: PackageIndexEntry, q: String) -> Int? Never! {
 }
 
 // `.jet/discovery/index.jsonl`.
-env_discovery_index_path: fn(project_dir: String) -> String Never! {
+env_discovery_index_path: fn(project_dir: String) -> String {
     files.join(files.join(pkg_managed_dir(project_dir), DISCOVERY_INDEX_DIR), DISCOVERY_INDEX_FILE)
 }
 
@@ -214,7 +214,7 @@ env_discovery_write: fn(project_dir: String, index: PackageIndex) -[FS, Env, Tim
 
 // Declared refs, versioned from an offline fixture or a hangar record when
 // one exists.
-env_discovery_merge_refs: fn(index: ^PackageIndex, refs: [RefSpec], fixtures: String?, store_entries: [StoreEntry]) -[FS]> Never! {
+env_discovery_merge_refs: fn(index: ^PackageIndex, refs: [RefSpec], fixtures: String?, store_entries: [StoreEntry]) -[FS]> {
     loop spec in refs {
         found: if env_discovery_fixture_version(fixtures, spec) == {
             .Val(pair) -> Val(pair)
@@ -233,7 +233,7 @@ env_discovery_merge_refs: fn(index: ^PackageIndex, refs: [RefSpec], fixtures: St
 }
 
 // Realized hangar records, published under their canonical source spelling.
-env_discovery_merge_store_entries: fn(index: ^PackageIndex, store_entries: [StoreEntry]) Never! {
+env_discovery_merge_store_entries: fn(index: ^PackageIndex, store_entries: [StoreEntry]) {
     loop entry in store_entries {
         canonical: pkg_canonical_locked_ref(entry.reference)
         ^source: ""
@@ -274,7 +274,7 @@ env_discovery_merge_store_entries: fn(index: ^PackageIndex, store_entries: [Stor
 }
 
 // `Pkg.adapt(...)` adapter packages.
-env_discovery_merge_adapters: fn(index: ^PackageIndex, adapters: [AdapterPlan]) Never! {
+env_discovery_merge_adapters: fn(index: ^PackageIndex, adapters: [AdapterPlan]) {
     loop adapter in adapters {
         index.add_package(
             PackageIndexEntry{
@@ -296,7 +296,7 @@ env_discovery_merge_adapters: fn(index: ^PackageIndex, adapters: [AdapterPlan]) 
 // Registry packages from the project lock, the resolver's source of truth,
 // so `inspect info` never infers a tier from a provider label or a stale
 // discovery record.
-env_discovery_merge_lock: fn(index: ^PackageIndex, lock: LockFile) Never! {
+env_discovery_merge_lock: fn(index: ^PackageIndex, lock: LockFile) {
     loop package in lock.packages {
         if package.source == {
             .Registry(registry, reference, _, _, _, authority, tier, gate_status) -> {
@@ -321,7 +321,7 @@ env_discovery_merge_lock: fn(index: ^PackageIndex, lock: LockFile) Never! {
 }
 
 // The dev-service fields every indexed package documents.
-env_discovery_service_option_fields: fn() -> [PackageOptionField] Never! {
+env_discovery_service_option_fields: fn() -> [PackageOptionField] {
     [PackageOptionField]{
         {name: "enable", default: "required", docs: "Turn the service on or off."},
         {name: "ports", default: "[]", docs: "TCP ports the service listens on."},
@@ -335,17 +335,17 @@ env_discovery_service_option_fields: fn() -> [PackageOptionField] Never! {
     }
 }
 
-env_discovery_search_json: fn(records: [PackageIndexEntry]) -> String Never! {
+env_discovery_search_json: fn(records: [PackageIndexEntry]) -> String {
     ^items: [Dyn]{}
     loop record in records { items.push(env_discovery_record_tree(record)) }
     pkg_json_render(Dyn.Object(["packages": Dyn.Array(items)]))
 }
 
-env_discovery_info_json: fn(record: PackageIndexEntry) -> String Never! {
+env_discovery_info_json: fn(record: PackageIndexEntry) -> String {
     env_discovery_record_to_json(record)
 }
 
-env_discovery_record_for_ref: fn(spec: RefSpec, version: String, provenance: String) -> PackageIndexEntry Never! {
+env_discovery_record_for_ref: fn(spec: RefSpec, version: String, provenance: String) -> PackageIndexEntry {
     reference: pkg_canonical_locked_ref(spec.raw)
     PackageIndexEntry{
         source: env_discovery_published_source(spec.source.label()),
@@ -362,12 +362,12 @@ env_discovery_record_for_ref: fn(spec: RefSpec, version: String, provenance: Str
 }
 
 // The retired `nixpkgs` source is published as `jetpack`.
-env_discovery_published_source: fn(source: String) -> String Never! {
+env_discovery_published_source: fn(source: String) -> String {
     if source == REF_SOURCE_NIXPKGS { REF_SOURCE_JETPACK } else { source }
 }
 
 // A version read from the ref's offline provider fixture.
-env_discovery_fixture_version: fn(fixtures: String?, spec: RefSpec) -[FS]> {version: String, provenance: String}? Never! {
+env_discovery_fixture_version: fn(fixtures: String?, spec: RefSpec) -[FS]> {version: String, provenance: String}? {
     dir: fixtures ?? return None
     path: files.join(dir, provider_fixture_name(spec))
     text: files.read(path) !! return None
@@ -376,7 +376,7 @@ env_discovery_fixture_version: fn(fixtures: String?, spec: RefSpec) -[FS]> {vers
 }
 
 // A version from the hangar record realized for exactly this ref.
-env_discovery_store_version: fn(entries: [StoreEntry], spec: RefSpec) -> {version: String, provenance: String}? Never! {
+env_discovery_store_version: fn(entries: [StoreEntry], spec: RefSpec) -> {version: String, provenance: String}? {
     loop entry in entries {
         if entry.reference == spec.raw {
             return Val({version: entry.version, provenance: "hangar:{entry.id}"})
@@ -386,7 +386,7 @@ env_discovery_store_version: fn(entries: [StoreEntry], spec: RefSpec) -> {versio
 }
 
 // The `bin` (else `out`) output path of the first fixture build result.
-env_discovery_provider_output_path: fn(text: String) -> String? Never! {
+env_discovery_provider_output_path: fn(text: String) -> String? {
     value: if json.parse(text.trim()) == {
         .Ok(tree) -> tree
         .Err(_) -> {
@@ -403,7 +403,7 @@ env_discovery_provider_output_path: fn(text: String) -> String? Never! {
 
 // A version from a store path basename: after the Nix hash, else after a
 // short fixture hash, else the whole basename.
-env_discovery_store_path_version: fn(out: String, name: String) -> String Never! {
+env_discovery_store_path_version: fn(out: String, name: String) -> String {
     ^trimmed: out
     loop trimmed.ends_with("/") { trimmed = trimmed.removesuffix("/") }
     base: trimmed.cut_last("/")?.after ?? trimmed
@@ -429,7 +429,7 @@ env_discovery_store_path_version: fn(out: String, name: String) -> String Never!
     env_discovery_version_after_name(base, name) ?? ""
 }
 
-env_discovery_version_after_name: fn(rest: String, name: String) -> String? Never! {
+env_discovery_version_after_name: fn(rest: String, name: String) -> String? {
     if !rest.starts_with("{name}-") { return None }
     ^version: rest.removeprefix("{name}-")
     loop suffix in PROVIDER_NIX_OUTPUT_SUFFIXES {
@@ -444,7 +444,7 @@ env_discovery_version_after_name: fn(rest: String, name: String) -> String? Neve
 }
 
 // A query's optional source and its package name.
-env_discovery_split_query: fn(query: String) -> {source: String?, name: String} Never! {
+env_discovery_split_query: fn(query: String) -> {source: String?, name: String} {
     if query.cut_last(REF_PROVIDER_AT) == {
         .Val(halves) -> return {source: Val(halves.after), name: halves.before}
         .None -> {}
@@ -460,7 +460,7 @@ env_discovery_split_query: fn(query: String) -> {source: String?, name: String} 
     {source: None, name: query}
 }
 
-env_discovery_record_tree: fn(record: PackageIndexEntry) -> Dyn Never! {
+env_discovery_record_tree: fn(record: PackageIndexEntry) -> Dyn {
     ^options: [Dyn]{}
     loop option in record.options {
         options.push(Dyn.Object(["name": Dyn.Text(option.name), "default": Dyn.Text(option.default), "docs": Dyn.Text(option.docs)]))
@@ -482,7 +482,7 @@ env_discovery_record_tree: fn(record: PackageIndexEntry) -> Dyn Never! {
     )
 }
 
-env_discovery_record_to_json: fn(record: PackageIndexEntry) -> String Never! {
+env_discovery_record_to_json: fn(record: PackageIndexEntry) -> String {
     pkg_json_render(env_discovery_record_tree(record))
 }
 
@@ -509,12 +509,12 @@ env_discovery_required_text: fn(object: [String:Dyn], key: String) -> String Pro
     provider_json_string(value)!
 }
 
-env_discovery_optional_text: fn(object: [String:Dyn], key: String, fallback: String) -> String Never! {
+env_discovery_optional_text: fn(object: [String:Dyn], key: String, fallback: String) -> String {
     value: object.get(key) ?? return fallback
     pkg_json_text(value) ?? fallback
 }
 
-env_discovery_string_array: fn(value: Dyn?) -> [String] Never! {
+env_discovery_string_array: fn(value: Dyn?) -> [String] {
     items: pkg_json_array(value ?? Dyn.Null) ?? return [String]{}
     ^out: [String]{}
     loop item in items {
@@ -526,7 +526,7 @@ env_discovery_string_array: fn(value: Dyn?) -> [String] Never! {
     out
 }
 
-env_discovery_option_array: fn(value: Dyn?) -> [PackageOptionField] Never! {
+env_discovery_option_array: fn(value: Dyn?) -> [PackageOptionField] {
     items: pkg_json_array(value ?? Dyn.Null) ?? return [PackageOptionField]{}
     ^out: [PackageOptionField]{}
     loop item in items {

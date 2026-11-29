@@ -24,7 +24,7 @@ ZstdFileError: enum {
     Checksum,
 
     impl Describe {
-        public: fn(self) -> String Never! {
+        public: fn(self) -> String {
             if self == {
                 .Read -> "Failed to read zstd file."
                 .Write -> "Failed to write zstd file."
@@ -34,7 +34,7 @@ ZstdFileError: enum {
             }
         }
 
-        detail: fn(self) -> String Never! {
+        detail: fn(self) -> String {
             if self == {
                 .Read -> "zstd file read failed"
                 .Write -> "zstd file write failed"
@@ -82,15 +82,15 @@ priv C_OF_DEFAULT: [Int]{1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 // XXH64 primes (Zstandard content checksum), as wrapping 64-bit words. They
 // are function literals rather than module consts: the bootstrap compiler
 // mis-evaluates module-level `U64` consts above 2^63.
-priv xxh_p1: fn() -> U64 Never! { U64{11400714785074694791} }
+priv xxh_p1: fn() -> U64 { U64{11400714785074694791} }
 
-priv xxh_p2: fn() -> U64 Never! { U64{14029467366897019727} }
+priv xxh_p2: fn() -> U64 { U64{14029467366897019727} }
 
-priv xxh_p3: fn() -> U64 Never! { U64{1609587929392839161} }
+priv xxh_p3: fn() -> U64 { U64{1609587929392839161} }
 
-priv xxh_p4: fn() -> U64 Never! { U64{9650029242287828579} }
+priv xxh_p4: fn() -> U64 { U64{9650029242287828579} }
 
-priv xxh_p5: fn() -> U64 Never! { U64{2870177450012600261} }
+priv xxh_p5: fn() -> U64 { U64{2870177450012600261} }
 
 /// Encode one single-segment frame: compressed, RLE or raw blocks, whichever
 /// is smallest per block. Input above the 64 MiB codec budget is
@@ -147,7 +147,7 @@ priv zenc: fn() -> ZEnc ZstdFileError! {
     Ok(ZEnc{ll: ll, of: of, ml: ml, ll_prev: ll_prev, of_prev: of_prev, ml_prev: ml_prev})
 }
 
-priv zfse_prev: fn(table: ZFse, symbols: Int) -> [Int] Never! {
+priv zfse_prev: fn(table: ZFse, symbols: Int) -> [Int] {
     size: 1 << table.log
     ^prev: zfill(symbols * size, 0)
     loop i in 0..<size {
@@ -164,7 +164,7 @@ priv ZBits: struct {
     acc: Int,
     count: Int,
 
-    put: fn(^self, out: ^[U8], value: Int, n: Int) Never! {
+    put: fn(^self, out: ^[U8], value: Int, n: Int) {
         self.acc |= value << self.count
         self.count += n
         loop self.count >= 8 {
@@ -175,26 +175,26 @@ priv ZBits: struct {
     }
 
     // The end marker bit, then the last partial byte.
-    close: fn(^self, out: ^[U8]) Never! {
+    close: fn(^self, out: ^[U8]) {
         self.put(^out, 1, 1)
         if self.count > 0 { out.push(wrapping(U8{self.acc})) }
     }
 }
 
-priv zenc_header: fn(out: ^[U8], size: Int, kind: Int, last: Int) Never! {
+priv zenc_header: fn(out: ^[U8], size: Int, kind: Int, last: Int) {
     header: (size << 3) | kind << 1 | last
     out.push(wrapping(U8{header}))
     out.push(wrapping(U8{header >> 8}))
     out.push(wrapping(U8{header >> 16}))
 }
 
-priv zhash4: fn(data: [U8], at: Int) -> Int Never! {
+priv zhash4: fn(data: [U8], at: Int) -> Int {
     ((read_u32le(data, at) * 506832829) >> 45) & C_HASH_SIZE - 1
 }
 
 // One block of `data[start..<end]` onto `out`: RLE when it repeats one byte,
 // else compressed when that is smaller than the bytes, else raw.
-priv zenc_block: fn(data: [U8], start: Int, end: Int, last: Bool, heads: ^[Int], tables: ZEnc, out: ^[U8]) Never! {
+priv zenc_block: fn(data: [U8], start: Int, end: Int, last: Bool, heads: ^[Int], tables: ZEnc, out: ^[U8]) {
     size: end - start
     flag: if last { 1 } else { 0 }
     ^run: size > 1
@@ -223,7 +223,7 @@ priv zenc_block: fn(data: [U8], start: Int, end: Int, last: Bool, heads: ^[Int],
 // position of each 4-byte hash, across the frame), coded as sequences with
 // the predefined tables. Every offset is coded as a new offset, never a
 // repeat.
-priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], tables: ZEnc) -> [U8] Never! {
+priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], tables: ZEnc) -> [U8] {
     ^literals: [U8]{}
     ^lengths: [Int]{}
     ^matches: [Int]{}
@@ -271,7 +271,7 @@ priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], tables
 }
 
 // The raw literals section header (RFC 8878 3.1.1.3.1.1).
-priv zenc_literals: fn(out: ^[U8], size: Int) Never! {
+priv zenc_literals: fn(out: ^[U8], size: Int) {
     if size < 32 { out.push(wrapping(U8{size << 3})) } else if size < 4096 {
         out.push(wrapping(U8{(size << 4) | 4}))
         out.push(wrapping(U8{size >> 4}))
@@ -286,7 +286,7 @@ priv zenc_literals: fn(out: ^[U8], size: Int) Never! {
 // first: the decoder reads the initial states, then per sequence the offset,
 // match and literal extra bits, then the literal, match and offset state
 // updates, so each sequence writes those in the reverse order.
-priv zenc_sequences: fn(out: ^[U8], lengths: [Int], matches: [Int], offsets: [Int], tables: ZEnc) Never! {
+priv zenc_sequences: fn(out: ^[U8], lengths: [Int], matches: [Int], offsets: [Int], tables: ZEnc) {
     ^bits: ZBits{acc: 0, count: 0}
     ^ll_state: 0
     ^of_state: 0
@@ -322,14 +322,14 @@ priv zenc_sequences: fn(out: ^[U8], lengths: [Int], matches: [Int], offsets: [In
     bits.close(^out)
 }
 
-priv zll_code: fn(length: Int) -> Int Never! {
+priv zll_code: fn(length: Int) -> Int {
     if length < 16 { return length }
     ^code: 35
     loop C_LL_BASE[code] > length { code -= 1 }
     code
 }
 
-priv zml_code: fn(length: Int) -> Int Never! {
+priv zml_code: fn(length: Int) -> Int {
     if length < 35 { return length - 3 }
     ^code: 52
     loop C_ML_BASE[code] > length { code -= 1 }
@@ -371,7 +371,7 @@ ZstdDecoder: struct {
     priv produced: Int,
     priv hash: ZHash,
 
-    feed: fn(^self, bytes: [U8]) Never! {
+    feed: fn(^self, bytes: [U8]) {
         if self.consumed > 0 {
             self.input = self.input[self.consumed..<self.input.len()].copy()
             self.consumed = 0
@@ -457,7 +457,7 @@ ZstdDecoder: struct {
 }
 
 /// A fresh incremental decoder.
-decoder: fn() -> ZstdDecoder Never! {
+decoder: fn() -> ZstdDecoder {
     ZstdDecoder{input: [U8]{}, consumed: 0, phase: 0, frame: ZFrame{size: 0, content: -1, window: 0, checksum: false}, state: zstate(), ready: 0, produced: 0, hash: zhash()}
 }
 
@@ -483,7 +483,7 @@ ZstdReader: struct {
 }
 
 /// Decode the Zstandard frames of an open file as it is read.
-reader: fn(file: ^^FileReader) -> ZstdReader Never! {
+reader: fn(file: ^^FileReader) -> ZstdReader {
     ZstdReader{file: file.move(), decoder: decoder(), ended: false}
 }
 
@@ -753,7 +753,7 @@ priv ZState: struct {
     }
 }
 
-priv zstate: fn() -> ZState Never! {
+priv zstate: fn() -> ZState {
     ZState{out: [U8]{}, huf: zhuf_none(), ll: zfse_none(), of: zfse_none(), ml: zfse_none(), rep: [Int]{1, 4, 8}}
 }
 
@@ -761,7 +761,7 @@ priv zstate: fn() -> ZState Never! {
 
 // `n` (0..=32) bits of the little-endian bit string `data[start..<end]` from
 // bit `pos` (relative to `start`); bits outside the string read as zero.
-priv zbits: fn(data: [U8], start: Int, end: Int, pos: Int, n: Int) -> Int Never! {
+priv zbits: fn(data: [U8], start: Int, end: Int, pos: Int, n: Int) -> Int {
     if n <= 0 { return 0 }
     if pos < 0 {
         if pos + n <= 0 { return 0 }
@@ -784,7 +784,7 @@ priv ZBack: struct {
     end: Int,
     offset: Int,
 
-    read: fn(^self, data: [U8], n: Int) -> Int Never! {
+    read: fn(^self, data: [U8], n: Int) -> Int {
         self.offset -= n
         zbits(data, self.start, self.end, self.offset, n)
     }
@@ -800,7 +800,7 @@ priv zback: fn(data: [U8], start: Int, end: Int) -> ZBack ZstdFileError! {
 }
 
 // floor(log2(x)) for x >= 1.
-priv zhigh: fn(x: Int) -> Int Never! {
+priv zhigh: fn(x: Int) -> Int {
     ^n: 0
     ^v: x >> 1
     loop v > 0 {
@@ -810,11 +810,11 @@ priv zhigh: fn(x: Int) -> Int Never! {
     n
 }
 
-priv zmin: fn(a: Int, b: Int) -> Int Never! { if a < b { a } else { b } }
+priv zmin: fn(a: Int, b: Int) -> Int { if a < b { a } else { b } }
 
-priv zmax: fn(a: Int, b: Int) -> Int Never! { if a > b { a } else { b } }
+priv zmax: fn(a: Int, b: Int) -> Int { if a > b { a } else { b } }
 
-priv zfill: fn(n: Int, value: Int) -> [Int] Never! {
+priv zfill: fn(n: Int, value: Int) -> [Int] {
     ^out: [Int]{}
     loop _ in 0..<n { out.push(value) }
     out
@@ -832,7 +832,7 @@ priv ZFse: struct {
     size: Int,
 }
 
-priv zfse_none: fn() -> ZFse Never! {
+priv zfse_none: fn() -> ZFse {
     ZFse{log: -1, symbols: [Int]{}, bits: [Int]{}, base: [Int]{}, size: 0}
 }
 
@@ -915,7 +915,7 @@ priv zfse_read: fn(data: [U8], start: Int, end: Int, max_log: Int, max_symbols: 
     zfse_build(counts, log, size)!
 }
 
-priv zseq_symbols: fn(kind: Int) -> Int Never! {
+priv zseq_symbols: fn(kind: Int) -> Int {
     if kind == 0 { return 36 }
     if kind == 1 { return 32 }
     53
@@ -979,7 +979,7 @@ priv ZHuf: struct {
     size: Int,
 }
 
-priv zhuf_none: fn() -> ZHuf Never! { ZHuf{max_bits: 0, symbols: [Int]{}, bits: [Int]{}, size: 0} }
+priv zhuf_none: fn() -> ZHuf { ZHuf{max_bits: 0, symbols: [Int]{}, bits: [Int]{}, size: 0} }
 
 // A Huffman tree description (RFC 8878 4.2.1) at `data[start..<end]`.
 priv zhuf_read: fn(data: [U8], start: Int, end: Int) -> ZHuf ZstdFileError! {
@@ -1074,7 +1074,7 @@ priv ZHash: struct {
     total: Int,
     pending: [U8],
 
-    update: fn(^self, data: [U8], start: Int, end: Int) Never! {
+    update: fn(^self, data: [U8], start: Int, end: Int) {
         ^i: start
         loop i < end && self.pending.len() > 0 {
             self.pending.push(data[i])
@@ -1099,14 +1099,14 @@ priv ZHash: struct {
         self.total += end - start
     }
 
-    stripe: fn(^self, a: U64, b: U64, c: U64, d: U64) Never! {
+    stripe: fn(^self, a: U64, b: U64, c: U64, d: U64) {
         self.v1 = xxh_round(self.v1, a)
         self.v2 = xxh_round(self.v2, b)
         self.v3 = xxh_round(self.v3, c)
         self.v4 = xxh_round(self.v4, d)
     }
 
-    value: fn(self) -> U64 Never! {
+    value: fn(self) -> U64 {
         ^h: xxh_p5()
         if self.total >= 32 {
             h = wrapping(wrapping(wrapping(rotl64(self.v1, 1) + rotl64(self.v2, 7)) + rotl64(self.v3, 12)) + rotl64(self.v4, 18))
@@ -1140,39 +1140,39 @@ priv ZHash: struct {
     }
 
     // The low 32 bits Zstandard stores.
-    digest: fn(self) -> Int Never! { Int{(self.value()) & U64{4294967295}} }
+    digest: fn(self) -> Int { Int{(self.value()) & U64{4294967295}} }
 }
 
-priv zhash: fn() -> ZHash Never! {
+priv zhash: fn() -> ZHash {
     // v1 = P1 + P2 and v4 = 0 - P1, both modulo 2^64.
     ZHash{v1: U64{6983438078262162902}, v2: xxh_p2(), v3: U64{0}, v4: U64{7046029288634856825}, total: 0, pending: [U8]{}}
 }
 
 /// XXH64 with seed 0 (Zstandard frame content checksum).
-priv xxh64: fn(data: [U8]) -> U64 Never! {
+priv xxh64: fn(data: [U8]) -> U64 {
     ^hash: zhash()
     hash.update(data, 0, data.len())
     hash.value()
 }
 
-priv xxh64_low32: fn(data: [U8]) -> Int Never! { Int{(xxh64(data)) & U64{4294967295}} }
+priv xxh64_low32: fn(data: [U8]) -> Int { Int{(xxh64(data)) & U64{4294967295}} }
 
-priv put32: fn(out: ^[U8], n: Int) Never! {
+priv put32: fn(out: ^[U8], n: Int) {
     out.push(wrapping(U8{n}))
     out.push(wrapping(U8{n >> 8}))
     out.push(wrapping(U8{n >> 16}))
     out.push(wrapping(U8{n >> 24}))
 }
 
-priv u8_int: fn(b: U8) -> Int Never! { Int{b} }
+priv u8_int: fn(b: U8) -> Int { Int{b} }
 
-priv read_u16le: fn(data: [U8], i: Int) -> Int Never! { (u8_int(data[i])) | (u8_int(data[i + 1]) << 8) }
+priv read_u16le: fn(data: [U8], i: Int) -> Int { (u8_int(data[i])) | (u8_int(data[i + 1]) << 8) }
 
-priv read_u32le: fn(data: [U8], i: Int) -> Int Never! {
+priv read_u32le: fn(data: [U8], i: Int) -> Int {
     (((u8_int(data[i])) | (u8_int(data[i + 1]) << 8)) | (u8_int(data[i + 2]) << 16)) | (u8_int(data[i + 3]) << 24)
 }
 
-priv read_u64le: fn(data: [U8], i: Int) -> U64 Never! {
+priv read_u64le: fn(data: [U8], i: Int) -> U64 {
     ^n: U64{0}
     ^k: 7
     loop k >= 0 {
@@ -1184,21 +1184,21 @@ priv read_u64le: fn(data: [U8], i: Int) -> U64 Never! {
 
 // Rotation as wrapping multiply plus shift: `wrapping(x * 2^r)` drops the
 // high bits exactly like a 64-bit left shift, so no step can overflow.
-priv rotl64: fn(x: U64, r: Int) -> U64 Never! { (wrapping(x * (U64{1} << r))) | (x >> (64 - r)) }
+priv rotl64: fn(x: U64, r: Int) -> U64 { (wrapping(x * (U64{1} << r))) | (x >> (64 - r)) }
 
-priv xxh_round: fn(acc: U64, input: U64) -> U64 Never! {
+priv xxh_round: fn(acc: U64, input: U64) -> U64 {
     wrapping(rotl64(wrapping(acc + wrapping(input * xxh_p2())), 31) * xxh_p1())
 }
 
-priv xxh_merge_round: fn(acc: U64, value: U64) -> U64 Never! {
+priv xxh_merge_round: fn(acc: U64, value: U64) -> U64 {
     wrapping(wrapping(((acc) ~ xxh_round(U64{0}, value)) * xxh_p1()) + xxh_p4())
 }
 
-is_zstd: fn(data: [U8]) -> Bool Never! {
+is_zstd: fn(data: [U8]) -> Bool {
     data.len() >= 4 && data[0] == (U8{40}) && data[1] == (U8{181}) && data[2] == (U8{47}) && data[3] == (U8{253})
 }
 
-magic: fn() -> [U8] Never! { [U8]{(U8{40}), (U8{181}), (U8{47}), (U8{253})} }
+magic: fn() -> [U8] { [U8]{(U8{40}), (U8{181}), (U8{47}), (U8{253})} }
 
 compress_text: fn(text: String) -> [U8] ZstdFileError! { compress(text.bytes())! }
 

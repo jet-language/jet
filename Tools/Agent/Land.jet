@@ -342,7 +342,7 @@ Ran: struct {
 }
 
 // `argv` run in `dir`, with GIT_INDEX_FILE set to `index` unless it is "".
-run_in: fn(dir: String, argv: [String], index: String) -[Exec, Time.Wait]> Ran Never! {
+run_in: fn(dir: String, argv: [String], index: String) -[Exec, Time.Wait]> Ran {
     ^spec: process.cmd(argv).cwd(dir).output_limit(268435456)
     if index != "" { spec = spec.env("GIT_INDEX_FILE", index) }
     receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
@@ -350,20 +350,20 @@ run_in: fn(dir: String, argv: [String], index: String) -[Exec, Time.Wait]> Ran N
     Ran{code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
 
-git: fn(dir: String, args: [String]) -[Exec, Time.Wait]> Ran Never! {
+git: fn(dir: String, args: [String]) -[Exec, Time.Wait]> Ran {
     ^argv: [String]{"git"}
     argv.extend(args.copy())
     run_in(dir, argv, "")
 }
 
-git_index: fn(dir: String, index: String, args: [String]) -[Exec, Time.Wait]> Ran Never! {
+git_index: fn(dir: String, index: String, args: [String]) -[Exec, Time.Wait]> Ran {
     ^argv: [String]{"git"}
     argv.extend(args.copy())
     run_in(dir, argv, index)
 }
 
 // The first line of a command's error output, else of its output.
-first_line: fn(ran: Ran) -> String Never! {
+first_line: fn(ran: Ran) -> String {
     text: if ran.errors.trim() != "" { ran.errors.trim() } else { ran.output.trim() }
     text.partition("\n").head.copy()
 }
@@ -371,7 +371,7 @@ first_line: fn(ran: Ran) -> String Never! {
 // The jet binary the lane check runs: $JET, else the first `jet` file on
 // PATH, as an absolute path (LaneCheck.jet needs a binary path, not a
 // command name); "jet" when neither names one.
-jet_binary: fn() -[Env, FS]> String Never! {
+jet_binary: fn() -[Env, FS]> String {
     named: process.env_nonempty("JET") ?? "jet"
     if named.contains("/") { return files.canonicalize(named) !! named.copy() }
     loop dir in (process.env_nonempty("PATH") ?? "").split(":") {
@@ -388,33 +388,33 @@ jet_binary: fn() -[Env, FS]> String Never! {
 // over the environment (the shell tools source the file first), else
 // `fallback`; an empty value is unset. A file sys.env_file refuses leaves the
 // environment's.
-root: fn(name: String, fallback: String) -[Env, FS]> String Never! {
+root: fn(name: String, fallback: String) -[Env, FS]> String {
     vars: sys.env_file("{sys.config_dir() ?? ""}/jet/env") !! sys.environment()
     value: vars.get(name) ?? ""
     if value != "" { value.copy() } else { fallback.copy() }
 }
 
-state_root: fn() -[Env, FS]> String Never! { roots.value("JET_STATE_ROOT") }
+state_root: fn() -[Env, FS]> String { roots.value("JET_STATE_ROOT") }
 
-scratch_root: fn() -[Env, FS]> String Never! { roots.value("JET_SCRATCH_ROOT") }
+scratch_root: fn() -[Env, FS]> String { roots.value("JET_SCRATCH_ROOT") }
 
-run_root: fn() -[Env, FS]> String Never! { roots.value("JET_RUN_ROOT") }
+run_root: fn() -[Env, FS]> String { roots.value("JET_RUN_ROOT") }
 
 // The top of the checkout the command runs in, "" outside one.
-checkout_top: fn() -[Exec, FS, Env, Time.Wait]> String Never! {
+checkout_top: fn() -[Exec, FS, Env, Time.Wait]> String {
     here: files.cwd() !! return ""
     top: git(here, [String]{"rev-parse", "--show-toplevel"})
     if top.code != 0 { return "" }
     top.output.trim()
 }
 
-absolute: fn(path: String) -[FS, Env]> String Never! { files.absolute(path) !! path.copy() }
+absolute: fn(path: String) -[FS, Env]> String { files.absolute(path) !! path.copy() }
 
 // --- patches ----------------------------------------------------------------
 
 // The paths a patch touches (`git apply --numstat -z`): each changed path,
 // and both sides of a rename.
-touched_paths: fn(dir: String, patch: String) -[Exec, Time.Wait]> [String] Never! {
+touched_paths: fn(dir: String, patch: String) -[Exec, Time.Wait]> [String] {
     stat: git(dir, [String]{"apply", "--numstat", "-z", patch})
     ^paths: [String]{}
     if stat.code != 0 { return paths }
@@ -443,7 +443,7 @@ touched_paths: fn(dir: String, patch: String) -[Exec, Time.Wait]> [String] Never
     paths
 }
 
-nul_fields: fn(text: String) -> [String] Never! {
+nul_fields: fn(text: String) -> [String] {
     ^fields: [String]{}
     ^current: [U8]{}
     loop byte in text.bytes() {
@@ -458,7 +458,7 @@ nul_fields: fn(text: String) -> [String] Never! {
     fields
 }
 
-compiler_input: fn(path: String) -> Bool Never! {
+compiler_input: fn(path: String) -> Bool {
     if path.ends_with("sources.list") { return true }
     loop prefix in COMPILER_PREFIXES {
         if path.starts_with(prefix) { return true }
@@ -478,7 +478,7 @@ LandError: struct {
     message: String,
 }
 
-land_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
+land_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
     ^copy_dir: ""
     ^positional: [String]{}
     ^index: 0
@@ -539,7 +539,7 @@ scratch_copy: fn(source: String, dir: String) -[Exec, FS, IO, Time.Wait]> String
     Ok(dir.copy())
 }
 
-land: fn(dir: String, pairs: [Pair]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
+land: fn(dir: String, pairs: [Pair]) -[Exec, Env, FS, IO, Time.Wait]> Int {
     dirty: git(dir, [String]{"status", "--porcelain", "--untracked-files=no"})
     if dirty.code != 0 || dirty.output.trim() != "" {
         term.eprint("land: {dir} has tracked changes; commit or move them first")
@@ -580,7 +580,7 @@ land: fn(dir: String, pairs: [Pair]) -[Exec, Env, FS, IO, Time.Wait]> Int Never!
 }
 
 // Undo the applied patches, newest first.
-revert: fn(dir: String, applied: [String]) -[Exec, IO, Time.Wait]> Never! {
+revert: fn(dir: String, applied: [String]) -[Exec, IO, Time.Wait]> {
     loop step in 0..<applied.len() {
         patch: applied[applied.len() - 1 - step]
         undone: git(dir, [String]{"apply", "-R", patch.copy()})
@@ -597,7 +597,7 @@ revert: fn(dir: String, applied: [String]) -[Exec, IO, Time.Wait]> Never! {
 // sources are checked. Both run the personal-information guard and the
 // script-pairing guard first; a patch with no Jet source runs the
 // script-pairing guard alone. Error rows are shown as the check prints them.
-check: fn(dir: String, touched: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool Never! {
+check: fn(dir: String, touched: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool {
     jet: jet_binary()
     ^compiler: false
     ^targets: [String]{}
@@ -694,7 +694,7 @@ commit_stack: fn(dir: String, pre: String, pairs: [Pair]) -[Exec, Env, FS, Time.
 
 // --- queue ------------------------------------------------------------------
 
-queue_main: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int Never! {
+queue_main: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int {
     if args.len() < 2 { usage() }
     lane: args[0]
     ^bases: [String]{}
@@ -756,7 +756,7 @@ queue_main: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int Never! {
 }
 
 // Why a speed lane's stack may not be queued, "" when it may.
-pareto_refusal: fn(lane: String, bases: [String]) -[Env, FS]> String Never! {
+pareto_refusal: fn(lane: String, bases: [String]) -[Env, FS]> String {
     approved_file: process.env_nonempty("PARETO_APPROVED") ?? "{scratch_root()}/lanes/Main/pareto-approved.txt"
     ^approved: false
     if files.read(approved_file) == .Ok(text) {
@@ -786,7 +786,7 @@ pareto_refusal: fn(lane: String, bases: [String]) -[Env, FS]> String Never! {
 
 // The seconds of the first line `<marker> [-]<number> s` (a `s` word follows
 // the number), as `/^<marker>\s*-?([0-9.]+)\s*s\b/m` reads it.
-tagged_seconds: fn(message: String, marker: String) -> Float? Never! {
+tagged_seconds: fn(message: String, marker: String) -> Float? {
     loop line in message.lines() {
         if !line.starts_with(marker) { skip }
         rest: line.remove_prefix(marker).trim_start().remove_prefix("-")
@@ -815,7 +815,7 @@ tagged_seconds: fn(message: String, marker: String) -> Float? Never! {
 // Do the patches apply in order on HEAD of `worktree`? Checked in a temporary
 // index, so the worktree is not touched. Prints `OK <patch>` or
 // `FAIL <patch>: <reason>` for each.
-stack_applies: fn(worktree: String, bases: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool Never! {
+stack_applies: fn(worktree: String, bases: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool {
     scratch: run_root()
     files.create_dir_all(scratch) !! ()
     index: "{scratch}/stackidx.{sys.pid()}"
@@ -887,7 +887,7 @@ compiler_input_paths: fn(tree: String, paths: [String]) -[Exec, Env, FS, Time.Wa
 
 // The relative `path` from the repo-relative `directory`, normalized; ""
 // when it leaves the repository.
-repo_join: fn(directory: String, path: String) -> String Never! {
+repo_join: fn(directory: String, path: String) -> String {
     ^parts: [String]{}
     loop part in "{directory}/{path}".split("/") {
         if part == "" || part == "." { skip }
@@ -903,7 +903,7 @@ repo_join: fn(directory: String, path: String) -> String Never! {
 
 // Does a commit touching `path` need the census beyond the compiler inputs:
 // a runtime, backend, Core or Jetpack source or a sources.list?
-census_source: fn(path: String) -> Bool Never! {
+census_source: fn(path: String) -> Bool {
     if path.starts_with("Compiler/JetRuntime/Source/") || path.starts_with("Compiler/JetBackend/Source/") || path.starts_with("Core/") {
         return true
     }
@@ -920,7 +920,7 @@ Setting: struct {
 
 // `argv` as a heavy pass, capped at `memory` on the CPUs `cpus`, killed
 // after `seconds` (0: no limit), run as run_logged runs it.
-run_heavy: fn(dir: String, seconds: Int, memory: String, cpus: String, argv: [String], env: [Setting], log: String) -[Exec, FS, Time.Wait]> Int Never! {
+run_heavy: fn(dir: String, seconds: Int, memory: String, cpus: String, argv: [String], env: [Setting], log: String) -[Exec, FS, Time.Wait]> Int {
     ^out: [String]{"systemd-run", "--user", "--scope", "-q", "--expand-environment=no", "-p", "MemoryMax={memory}", "-p", "MemorySwapMax=0", "nice", "-n", "19", "ionice", "-c3", "taskset", "-c", cpus, "prlimit", HEAVY_STACK, "--"}
     out.extend(argv.copy())
     ^spec: process.cmd(out)
@@ -931,11 +931,11 @@ run_heavy: fn(dir: String, seconds: Int, memory: String, cpus: String, argv: [St
 // `argv` run in `dir` with `env` added, its output in LOG.out and LOG.err;
 // the exit code, 128 + the signal on a signal, 124 on a timeout, 125 at a
 // memory cap, 127 when it cannot start.
-run_logged: fn(dir: String, argv: [String], env: [Setting], log: String) -[Exec, FS, Time.Wait]> Int Never! {
+run_logged: fn(dir: String, argv: [String], env: [Setting], log: String) -[Exec, FS, Time.Wait]> Int {
     run_spec(process.cmd(argv), argv[0], dir, env, log)
 }
 
-run_spec: fn(base: ^^ProcessSpec, program: String, dir: String, env: [Setting], log: String) -[Exec, FS, Time.Wait]> Int Never! {
+run_spec: fn(base: ^^ProcessSpec, program: String, dir: String, env: [Setting], log: String) -[Exec, FS, Time.Wait]> Int {
     ^spec: base.cwd(dir).output_limit(1073741824)
     loop setting in env { spec = spec.env(setting.name, setting.value) }
     results: process.run_all([ProcessSpec]{spec}, 1) !! {
@@ -965,7 +965,7 @@ run_spec: fn(base: ^^ProcessSpec, program: String, dir: String, env: [Setting], 
 }
 
 // The environment of a compile of `tree` by a compiler of `identity`.
-compile_env: fn(identity: String, tree: String) -> [Setting] Never! {
+compile_env: fn(identity: String, tree: String) -> [Setting] {
     [Setting]{Setting{name: "JET_COMPILER_IDENTITY", value: identity.copy()}, Setting{name: "JET_TOOLCHAIN_ROOT", value: tree.copy()}}
 }
 
@@ -1016,20 +1016,20 @@ git_view: fn(repo: String, commit: String, dir: String) -[Exec, FS, Time.Wait]> 
     Ok()
 }
 
-dev_worktree: fn() -[Exec, Env, FS, Time.Wait]> String Never! {
+dev_worktree: fn() -[Exec, Env, FS, Time.Wait]> String {
     root("JET_DEV_WORKTREE", checkout_top())
 }
 
 // The seed compiler's directory: $JET_SEED, else the current seed.
-seed_dir: fn() -[Env, FS]> String Never! {
+seed_dir: fn() -[Env, FS]> String {
     named: roots.value("JET_SEED")
     files.canonicalize(named) !! named.copy()
 }
 
-read_identity: fn(dir: String) -[FS]> String Never! { (files.read("{dir}/IDENTITY") !! "").trim() }
+read_identity: fn(dir: String) -[FS]> String { (files.read("{dir}/IDENTITY") !! "").trim() }
 
 // At most `limit` characters of `text`.
-clip: fn(text: String, limit: Int) -> String Never! {
+clip: fn(text: String, limit: Int) -> String {
     if text.count_bytes() <= limit { return text.copy() }
     ^out: ""
     ^taken: 0
@@ -1077,7 +1077,7 @@ AreaLane: struct {
     areas: [String],
 }
 
-census_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+census_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     census(args, Passes{build: (process.env_nonempty("CENSUS_BUILD") ?? "1") != "0", selfcheck: (process.env_nonempty("CENSUS_SELFCHECK") ?? "1") != "0"})
 }
 
@@ -1089,7 +1089,7 @@ census_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never
 // check's tree checks run alone; phase B runs the self-check, the Core
 // self-check and the Jetpack area lanes. Each pass's seconds (and each area's
 // peak) go to OUT/phases.tsv.
-census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     worktree: dev_worktree()
     if worktree == "" {
         print("census: no dev worktree (set JET_DEV_WORKTREE or run in the checkout)")
@@ -1221,7 +1221,7 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
 
 // A receipt's rows: each pass that ran but a REPORTED_PASSES one, and each
 // area, with its exit.
-receipt_rows: fn(runs: [PassRun]) -> [Dyn] Never! {
+receipt_rows: fn(runs: [PassRun]) -> [Dyn] {
     ^out: [Dyn]{}
     loop run in runs {
         if run.name != "" && !REPORTED_PASSES.contains(run.name) {
@@ -1234,7 +1234,7 @@ receipt_rows: fn(runs: [PassRun]) -> [Dyn] Never! {
 // What keeps a receipt's `rows` from vouching for a launch, "" when nothing
 // does: every failing row (an exit that is not 0), then every RECEIPT_PASSES
 // pass with no row.
-receipt_rows_problem: fn(rows: [Dyn]) -> String Never! {
+receipt_rows_problem: fn(rows: [Dyn]) -> String {
     ^failing: [String]{}
     ^names: [String]{}
     loop row in rows {
@@ -1254,7 +1254,7 @@ receipt_rows_problem: fn(rows: [Dyn]) -> String Never! {
 }
 
 // A pass whose task ended without a result.
-lost_pass: fn(name: String) -> PassRun Never! {
+lost_pass: fn(name: String) -> PassRun {
     PassRun{name: name.copy(), rc: 1, seconds: 0, peak: 0, note: "lost", lines: [String]{"{name} rc=1 (its task ended without a result)"}}
 }
 
@@ -1262,7 +1262,7 @@ lost_pass: fn(name: String) -> PassRun Never! {
 // NAME) of the snapshot, by the compiler the build made (several ask the
 // compiler, and the assembly check needs one that carries the snapshot's
 // Core), as the pass `name`.
-lane_check_pass: fn(snap: String, out: String, self_jet: String, identity: String, name: String) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
+lane_check_pass: fn(snap: String, out: String, self_jet: String, identity: String, name: String) -[Exec, FS, Time, Time.Wait]> PassRun {
     watch: time.start()
     env: [Setting]{Setting{name: "JET", value: self_jet.copy()}, Setting{name: "JET_COMPILER_IDENTITY", value: identity.copy()}, Setting{name: "JET_TOOLCHAIN_ROOT", value: snap.copy()}}
     log: "{out}/lane-{name}"
@@ -1277,7 +1277,7 @@ lane_check_pass: fn(snap: String, out: String, self_jet: String, identity: Strin
 // The codegen gate (Tools/Perf/CodegenCeiling.jet --check) with the built
 // compiler: a function of the golden machine-code catalog whose count grew
 // fails it, and its REGRESSION lines are the pass's lines.
-codegen_pass: fn(snap: String, out: String, self_jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
+codegen_pass: fn(snap: String, out: String, self_jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun {
     watch: time.start()
     env: [Setting]{Setting{name: "JET_COMPILER_IDENTITY", value: identity.copy()}, Setting{name: "JET_TOOLCHAIN_ROOT", value: snap.copy()}}
     code: run_logged(snap, [String]{self_jet, "Tools/Perf/CodegenCeiling.jet", "--check", "--jet", self_jet}, env, "{out}/codegen")
@@ -1295,7 +1295,7 @@ CORE_BODIES_HELLO: "run: fn() {{\n    print(\"hello\")\n}}\n"
 // print only beside a trace). It fails unless that check loads Core function
 // checks from the Core bodies file; its line gives how many it loaded and how
 // many it checked from text.
-core_bodies_pass: fn(out: String, self_jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
+core_bodies_pass: fn(out: String, self_jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun {
     watch: time.start()
     log: "{out}/core-bodies"
     dir: files.mkdtemp("land-core-bodies") !! {
@@ -1326,7 +1326,7 @@ CoreBodiesCounts: struct {
 
 // The counts in `--phase-counters` stderr `text`, read from its
 // `JET_PHASE_COUNTERS {"phase":"core","NAME":VALUE}` lines.
-core_bodies_counts: fn(text: String) -> CoreBodiesCounts Never! {
+core_bodies_counts: fn(text: String) -> CoreBodiesCounts {
     ^counts: CoreBodiesCounts{loaded: -1, from_text: -1}
     mark: "JET_PHASE_COUNTERS "
     loop line in text.lines() {
@@ -1340,7 +1340,7 @@ core_bodies_counts: fn(text: String) -> CoreBodiesCounts Never! {
 }
 
 // The first `limit` of `lines`.
-first_of: fn(lines: [String], limit: Int) -> [String] Never! {
+first_of: fn(lines: [String], limit: Int) -> [String] {
     ^out: [String]{}
     loop line in lines {
         if out.len() >= limit { break }
@@ -1350,19 +1350,19 @@ first_of: fn(lines: [String], limit: Int) -> [String] Never! {
 }
 
 // Whether the pass `name` ran and came out clean.
-pass_clean: fn(runs: [PassRun], name: String) -> Bool Never! {
+pass_clean: fn(runs: [PassRun], name: String) -> Bool {
     runs.any(fn(run) { run.name == name && run.rc == 0 })
 }
 
 // The census's exit: 0 when every pass that ran but a REPORTED_PASSES one is
 // clean, else 1.
-census_rc: fn(runs: [PassRun]) -> Int Never! {
+census_rc: fn(runs: [PassRun]) -> Int {
     if runs.any(fn(run) { run.name != "" && run.rc != 0 && !REPORTED_PASSES.contains(run.name) }) { 1 } else { 0 }
 }
 
 // A compile `argv` of the snapshot `snap` as the pass `name`: its keep-going
 // rows counted, the first `limit` of them shown.
-compile_pass: fn(name: String, snap: String, out: String, memory: String, seconds: Int, argv: [String], identity: String, package_dirs: [String], limit: Int) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
+compile_pass: fn(name: String, snap: String, out: String, memory: String, seconds: Int, argv: [String], identity: String, package_dirs: [String], limit: Int) -[Exec, FS, Time, Time.Wait]> PassRun {
     watch: time.start()
     report: "{out}/{name}-keep-going.tsv"
     ^args: argv.copy()
@@ -1379,7 +1379,7 @@ compile_pass: fn(name: String, snap: String, out: String, memory: String, second
 // `jet build Compiler` of the snapshot, then the kept sources it regenerates
 // (`kept: true`), which must be committed as it wrote them, and the runtime
 // generators' tables, which must be current.
-build_pass: fn(passes: Passes, worktree: String, head: String, snap: String, out: String, seed_jet: String, identity: String, package_dirs: [String], named: [String]) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
+build_pass: fn(passes: Passes, worktree: String, head: String, snap: String, out: String, seed_jet: String, identity: String, package_dirs: [String], named: [String]) -[Exec, FS, Time, Time.Wait]> PassRun {
     if !passes.build {
         return PassRun{name: "", rc: 0, seconds: 0, peak: 0, note: "", lines: [String]{}}
     }
@@ -1404,7 +1404,7 @@ build_pass: fn(passes: Passes, worktree: String, head: String, snap: String, out
 
 // Every guard: GUARD_SHARDS shards of Tests/Guards and each GUARD_PACKAGES
 // package at once, run by `jet`, the compiler under test, as one pass.
-guards_by: fn(snap: String, out: String, jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
+guards_by: fn(snap: String, out: String, jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun {
     ^shard_runs: [PassRun]{}
     task.group guarding(limit: GUARD_SHARDS + GUARD_PACKAGES.len()) {
         shards: [loop at in 0..<GUARD_SHARDS { task guard_shard(snap, out, jet, identity, at + 1) }]
@@ -1417,19 +1417,19 @@ guards_by: fn(snap: String, out: String, jet: String, identity: String) -[Exec, 
 
 // Shard `shard` of GUARD_SHARDS of Tests/Guards, run by `jet` behind the
 // dev shell: its failing tests, and whether it finished.
-guard_shard: fn(snap: String, out: String, jet: String, identity: String, shard: Int) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
+guard_shard: fn(snap: String, out: String, jet: String, identity: String, shard: Int) -[Exec, FS, Time, Time.Wait]> PassRun {
     guard_test(snap, jet, identity, "{out}/guards.{shard}", GUARD_MEMORY, [String]{"Tests/Guards", "--shard", "{shard}/{GUARD_SHARDS}"}, "shard {shard}/{GUARD_SHARDS}")
 }
 
 // The GUARD_PACKAGES package `name`, run whole like a shard.
-guard_package: fn(snap: String, out: String, jet: String, identity: String, name: String) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
+guard_package: fn(snap: String, out: String, jet: String, identity: String, name: String) -[Exec, FS, Time, Time.Wait]> PassRun {
     guard_test(snap, jet, identity, "{out}/guards.{name}", CORE_MEMORY, [String]{"Tests/Guards/{name}"}, "package {name}")
 }
 
 // `jet test` with `args`, run by `jet` behind the dev shell under `memory`,
 // logged at `log`: its failing tests, and whether it finished. A guard that
 // runs the compiler under test finds `jet` as $JET.
-guard_test: fn(snap: String, jet: String, identity: String, log: String, memory: String, args: ^^[String], note: String) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
+guard_test: fn(snap: String, jet: String, identity: String, log: String, memory: String, args: ^^[String], note: String) -[Exec, FS, Time, Time.Wait]> PassRun {
     watch: time.start()
     ^argv: [String]{jet, "{snap}/Tools/Agent/JetEnv.jet", jet, "test"}
     argv.extend(args)
@@ -1444,7 +1444,7 @@ guard_test: fn(snap: String, jet: String, identity: String, log: String, memory:
 // The failing tests of a `jet test` run's output, and a line when it did not
 // finish (no `N passed, M failed` tally; the runner may add `, K skipped` and
 // further counts after it).
-guard_failures: fn(text: String) -> [String] Never! {
+guard_failures: fn(text: String) -> [String] {
     ^out: [String]{}
     ^finished: false
     loop line in text.lines() {
@@ -1460,7 +1460,7 @@ guard_failures: fn(text: String) -> [String] Never! {
 }
 
 // The guard shards as one pass: the longest shard's seconds, every failure.
-guards_run: fn(shards: [PassRun]) -> PassRun Never! {
+guards_run: fn(shards: [PassRun]) -> PassRun {
     ^lines: [String]{}
     ^seconds: 0
     ^rc: 0
@@ -1483,7 +1483,7 @@ guards_run: fn(shards: [PassRun]) -> PassRun Never! {
 // The files: every named Core file that holds a #Test and the file of every
 // CORE_KNOWN row. A failing test that is no CORE_KNOWN row, or a file whose
 // tests did not finish, fails the pass. CENSUS_CORE_TESTS=0 skips it.
-core_tests_pass: fn(snap: String, out: String, seed_jet: String, self_jet: String, identity: String, source_identity: String, named: [String]) -[Env, Exec, FS, Time, Time.Wait]> PassRun Never! {
+core_tests_pass: fn(snap: String, out: String, seed_jet: String, self_jet: String, identity: String, source_identity: String, named: [String]) -[Env, Exec, FS, Time, Time.Wait]> PassRun {
     if (process.env_nonempty("CENSUS_CORE_TESTS") ?? "1") == "0" {
         return PassRun{name: "", rc: 0, seconds: 0, peak: 0, note: "", lines: [String]{}}
     }
@@ -1533,7 +1533,7 @@ core_tests_pass: fn(snap: String, out: String, seed_jet: String, self_jet: Strin
 // The Jetpack areas a census of `named` reaches, checked in lanes packed
 // under area_budget, then each one the cap killed alone (area_again): an
 // "areas" run, then one run per area checked.
-area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity: String, named: [String]) -[Env, Exec, FS, Time, Time.Wait]> [PassRun] Never! {
+area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity: String, named: [String]) -[Env, Exec, FS, Time, Time.Wait]> [PassRun] {
     watch: time.start()
     env: [Setting]{Setting{name: "JET_COMPILER_IDENTITY", value: identity.copy()}, Setting{name: "JET_TOOLCHAIN_ROOT", value: snap.copy()}}
     listed: run_in_env(snap, [String]{self_jet, "{snap}/Jetpack/Bootstrap/Assemble.jet", "areas", "populated"}, env)
@@ -1622,7 +1622,7 @@ area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity
 
 // One lane's areas, checked one after another by Jetpack/Bootstrap/Check.jet,
 // each in Check.jet's own memory scopes capped at its cap.
-area_lane: fn(lane_areas: [String], areas: [String], caps: [Int], snap: String, state: String, home: String, self_jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> [PassRun] Never! {
+area_lane: fn(lane_areas: [String], areas: [String], caps: [Int], snap: String, state: String, home: String, self_jet: String, identity: String) -[Exec, FS, Time, Time.Wait]> [PassRun] {
     ^out: [PassRun]{}
     loop area in lane_areas {
         watch: time.start()
@@ -1661,7 +1661,7 @@ area_lane: fn(lane_areas: [String], areas: [String], caps: [Int], snap: String, 
 
 // The check peak an area's receipt (in a `census-each-AREA-*` directory)
 // records, 0 for none.
-area_peak: fn(state: String, area: String) -[FS]> Int Never! {
+area_peak: fn(state: String, area: String) -[FS]> Int {
     ^peak: 0
     loop entry in entries("{state}/jetpack-bootstrap") {
         if !entry.is_dir || !entry.name.starts_with("census-each-{area}-") { skip }
@@ -1676,12 +1676,12 @@ area_peak: fn(state: String, area: String) -[FS]> Int Never! {
 
 // Whether this census's check of `area` was killed at its memory cap, as its
 // log (rewritten by each check) says.
-area_killed: fn(state: String, area: String) -[FS]> Bool Never! {
+area_killed: fn(state: String, area: String) -[FS]> Bool {
     (files.read("{state}/jetpack-bootstrap/census-each-{area}.err") !! "").contains("jetpack-bootstrap: check was killed at its ")
 }
 
 // The cap of `area` in `areas` (its `caps` entry), AREA_UNMEASURED when absent.
-cap_of: fn(areas: [String], caps: [Int], area: String) -> Int Never! {
+cap_of: fn(areas: [String], caps: [Int], area: String) -> Int {
     loop at in 0..<areas.len() {
         if areas[at] == area && at < caps.len() { return caps[at] }
     }
@@ -1692,7 +1692,7 @@ cap_of: fn(areas: [String], caps: [Int], area: String) -> Int Never! {
 // done: the whole area `budget` then (its last peak went stale as the area
 // grew, so it is measured, not failed), or the `forced` cap when one is set;
 // 0, no again check, when that is no larger than `cap`.
-area_again: fn(cap: Int, forced: Int, budget: Int) -> Int Never! {
+area_again: fn(cap: Int, forced: Int, budget: Int) -> Int {
     again: if forced > 0 { forced } else { budget }
     if again > cap { again } else { 0 }
 }
@@ -1700,20 +1700,20 @@ area_again: fn(cap: Int, forced: Int, budget: Int) -> Int Never! {
 // An area's known peak after a check that exited `rc` at `peak`: that peak,
 // but a failed check's is only a floor (a killed one stopped at its cap), so
 // it never lowers the `known` one.
-peak_after: fn(known: Int, peak: Int, rc: Int) -> Int Never! {
+peak_after: fn(known: Int, peak: Int, rc: Int) -> Int {
     if rc != 0 && known > peak { known } else { peak }
 }
 
 // Whether a file of `named` changes the checker or the area assembler, or
 // none is named, so every area is checked.
-reaches_every_area: fn(named: [String]) -> Bool Never! {
+reaches_every_area: fn(named: [String]) -> Bool {
     named.len() == 0 || named.any(fn(path) { CHECKER_PREFIXES.any(fn(prefix) { path.starts_with(prefix) }) })
 }
 
 // The areas of `areas` a census of `named` checks: every one when
 // reaches_every_area, else those whose closure's sources (`sources[i]` for
 // `areas[i]`) hold a named file.
-areas_reached: fn(areas: [String], sources: [[String]], named: [String]) -> [String] Never! {
+areas_reached: fn(areas: [String], sources: [[String]], named: [String]) -> [String] {
     if reaches_every_area(named) { return areas.copy() }
     ^out: [String]{}
     loop at in 0..<areas.len() {
@@ -1727,7 +1727,7 @@ areas_reached: fn(areas: [String], sources: [[String]], named: [String]) -> [Str
 // The areas' budget when `available` bytes are free: what stays above
 // TRAIN_FLOOR_GIB, at most AREA_BUDGET_MAX; 0 (one area at a time) when
 // nothing does.
-area_budget: fn(available: Int) -> Int Never! {
+area_budget: fn(available: Int) -> Int {
     above: available - TRAIN_FLOOR_GIB * GIB
     if above <= 0 { return 0 }
     if above > AREA_BUDGET_MAX { AREA_BUDGET_MAX } else { above }
@@ -1735,7 +1735,7 @@ area_budget: fn(available: Int) -> Int Never! {
 
 // An area's check cap: its peak (AREA_UNMEASURED when unmeasured) and a
 // fifth, plus AREA_MARGIN.
-area_cap: fn(peak: Int) -> Int Never! {
+area_cap: fn(peak: Int) -> Int {
     measured: if peak > 0 { peak } else { AREA_UNMEASURED }
     measured + measured /% 5 + AREA_MARGIN
 }
@@ -1744,7 +1744,7 @@ area_cap: fn(peak: Int) -> Int Never! {
 // Largest cap first, an area opens a lane while the lanes' widths and its
 // cap fit `budget` (the first always does), else it joins the least loaded
 // lane, which is at least as wide as it is.
-pack_lanes: fn(areas: [String], caps: [Int], budget: Int) -> [AreaLane] Never! {
+pack_lanes: fn(areas: [String], caps: [Int], budget: Int) -> [AreaLane] {
     ^taken: [Bool]{}
     loop _ in 0..<areas.len() { taken.push(false) }
     ^lanes: [AreaLane]{}
@@ -1773,7 +1773,7 @@ pack_lanes: fn(areas: [String], caps: [Int], budget: Int) -> [AreaLane] Never! {
 }
 
 // `area<TAB>bytes` rows; malformed rows are skipped.
-read_peaks: fn(text: String) -> [Setting] Never! {
+read_peaks: fn(text: String) -> [Setting] {
     ^out: [Setting]{}
     loop line in text.lines() {
         row: line.partition("\t")
@@ -1784,14 +1784,14 @@ read_peaks: fn(text: String) -> [Setting] Never! {
     out
 }
 
-peak_of: fn(peaks: [Setting], area: String) -> Int Never! {
+peak_of: fn(peaks: [Setting], area: String) -> Int {
     loop row in peaks {
         if row.name == area { return Int.parse(row.value) !! 0 }
     }
     0
 }
 
-with_peak: fn(peaks: [Setting], area: String, peak: Int) -> [Setting] Never! {
+with_peak: fn(peaks: [Setting], area: String, peak: Int) -> [Setting] {
     ^out: [Setting]{}
     loop row in peaks {
         if row.name != area { out.push(row.copy()) }
@@ -1800,7 +1800,7 @@ with_peak: fn(peaks: [Setting], area: String, peak: Int) -> [Setting] Never! {
     out
 }
 
-peak_rows: fn(peaks: [Setting]) -> String Never! {
+peak_rows: fn(peaks: [Setting]) -> String {
     ^text: ""
     loop row in peaks { text = "{text}{row.name}\t{row.value}\n" }
     text
@@ -1808,7 +1808,7 @@ peak_rows: fn(peaks: [Setting]) -> String Never! {
 
 // Print every pass's lines in PASS_ORDER, write OUT/phases.tsv (each area's
 // row after the passes) and return census_rc.
-census_finish: fn(runs: [PassRun], out: String) -[FS, IO]> Int Never! {
+census_finish: fn(runs: [PassRun], out: String) -[FS, IO]> Int {
     loop name in PASS_ORDER {
         loop run in runs {
             if run.name == name {
@@ -1824,7 +1824,7 @@ census_finish: fn(runs: [PassRun], out: String) -[FS, IO]> Int Never! {
 
 // The phases.tsv text: a header, then each run's row, passes in PASS_ORDER
 // and then the areas as they ran; peaks in MiB.
-phase_rows: fn(runs: [PassRun]) -> String Never! {
+phase_rows: fn(runs: [PassRun]) -> String {
     ^text: "phase\tseconds\trc\tpeak_mb\tnote\n"
     loop name in PASS_ORDER {
         loop run in runs {
@@ -1837,14 +1837,14 @@ phase_rows: fn(runs: [PassRun]) -> String Never! {
     text
 }
 
-phase_row: fn(run: PassRun) -> String Never! {
+phase_row: fn(run: PassRun) -> String {
     "{run.name}\t{run.seconds}\t{run.rc}\t{run.peak /% 1048576}\t{run.note}\n"
 }
 
 // The kept outputs of the build in `snap` (its receipt's `kept` rows) whose
 // bytes differ from the commit `head` had them, or the worktree for a `named`
 // path: each a checkout path.
-stale_kept: fn(worktree: String, head: String, snap: String, named: [String]) -[Exec, FS, Time.Wait]> [String] Never! {
+stale_kept: fn(worktree: String, head: String, snap: String, named: [String]) -[Exec, FS, Time.Wait]> [String] {
     receipt: json.parse(files.read("{snap}/Compiler/.jet/build/receipt.json") !! "") !! return [String]{"Compiler/.jet/build/receipt.json"}
     ^stale: [String]{}
     loop row in array_field(receipt, "kept") {
@@ -1858,7 +1858,7 @@ stale_kept: fn(worktree: String, head: String, snap: String, named: [String]) -[
 }
 
 // The rows of a keep-going report: its nonblank lines after the header.
-report_rows: fn(report: String) -[FS]> Int Never! {
+report_rows: fn(report: String) -[FS]> Int {
     text: files.read(report) !! return 0
     ^rows: 0
     ^first: true
@@ -1876,7 +1876,7 @@ report_rows: fn(report: String) -[FS]> Int Never! {
 // message, item) of a compile of `tree`: a `<n> rows {"code": count}` line,
 // then `code<TAB>file:line<TAB>phase: message` for each row, its span
 // mapped to the file of `tree` it names (else the span, else the item).
-census_rows: fn(report: String, tree: String, package_dirs: [String]) -[FS]> [String] Never! {
+census_rows: fn(report: String, tree: String, package_dirs: [String]) -[FS]> [String] {
     text: files.read(report) !! return [String]{"no keep-going report at {report}: the compile wrote no census"}
     ^header: [String]{}
     ^rows: [String]{}
@@ -1926,7 +1926,7 @@ census_rows: fn(report: String, tree: String, package_dirs: [String]) -[FS]> [St
 }
 
 // The field of `fields` under the header column `name`, "-" when absent.
-column: fn(fields: [String], header: [String], name: String) -> String Never! {
+column: fn(fields: [String], header: [String], name: String) -> String {
     loop at in 0..<header.len() {
         if header[at] == name && at < fields.len() { return fields[at].copy() }
     }
@@ -1934,7 +1934,7 @@ column: fn(fields: [String], header: [String], name: String) -> String Never! {
 }
 
 // The 1-based line of the byte `offset` of `bytes`.
-line_at: fn(bytes: [U8], offset: Int) -> Int Never! {
+line_at: fn(bytes: [U8], offset: Int) -> Int {
     ^line: 1
     loop at in 0..<bytes.len() {
         if at >= offset { break }
@@ -1952,7 +1952,7 @@ Place: struct {
 // A `path:start..end` span's file of `tree` and start offset. An absolute
 // path maps to its longest suffix that is a file of `tree`; a relative one
 // to the one file it names from the root, Compiler or a package directory.
-span_place: fn(tree: String, package_dirs: [String], span: String) -[FS]> Place Never! {
+span_place: fn(tree: String, package_dirs: [String], span: String) -[FS]> Place {
     at: span.rpartition(":")
     if at.sep == "" { return Place{file: "", offset: 0} }
     range: at.tail.partition("..")
@@ -1963,7 +1963,7 @@ span_place: fn(tree: String, package_dirs: [String], span: String) -[FS]> Place 
     Place{file: source_file(tree, package_dirs, at.head), offset: offset}
 }
 
-is_digits: fn(text: String) -> Bool Never! {
+is_digits: fn(text: String) -> Bool {
     if text == "" { return false }
     loop byte in text.bytes() {
         code: Int{byte}
@@ -1972,7 +1972,7 @@ is_digits: fn(text: String) -> Bool Never! {
     true
 }
 
-source_file: fn(tree: String, package_dirs: [String], path: String) -[FS]> String Never! {
+source_file: fn(tree: String, package_dirs: [String], path: String) -[FS]> String {
     if path.starts_with("/") {
         ^parts: [String]{}
         loop part in path.split("/") {
@@ -1999,7 +1999,7 @@ source_file: fn(tree: String, package_dirs: [String], path: String) -[FS]> Strin
 
 // --- precommit and prescreen ------------------------------------------------
 
-precommit_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+precommit_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     worktree: dev_worktree()
     inputs: compiler_input_paths(worktree, args) !! {
         print("PRECOMMIT: the compiler packages cannot be read: {err.message}")
@@ -2021,7 +2021,7 @@ precommit_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Ne
 }
 
 // `ratchets`: RATCHETS, one per line.
-ratchets_main: fn(args: [String]) -[Exec, IO]> Int Never! {
+ratchets_main: fn(args: [String]) -[Exec, IO]> Int {
     if args.len() != 0 { usage() }
     loop tool in RATCHETS { print(tool) }
     0
@@ -2029,7 +2029,7 @@ ratchets_main: fn(args: [String]) -[Exec, IO]> Int Never! {
 
 // Each of RATCHETS `--check`ed in `worktree` with the seed, RATCHET_JOBS at
 // once; the number that failed. A failure prints the tool's output.
-ratchets: fn(worktree: String) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
+ratchets: fn(worktree: String) -[Exec, Env, FS, IO, Time.Wait]> Int {
     compiler_dir: seed_dir()
     identity: read_identity(compiler_dir)
     ^specs: [ProcessSpec]{}
@@ -2069,7 +2069,7 @@ ratchets: fn(worktree: String) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
     failed
 }
 
-prescreen_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
+prescreen_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
     if args.len() == 0 { usage() }
     patch: absolute(args[0])
     ^earlier: [String]{}
@@ -2086,7 +2086,7 @@ prescreen_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
     code
 }
 
-prescreen: fn(worktree: String, tree: String, patch: String, earlier: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
+prescreen: fn(worktree: String, tree: String, patch: String, earlier: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
     export_tree(worktree, "HEAD", tree, [String]{}) !! {
         print("prescreen: HEAD cannot be exported: {err.message}")
         return 2
@@ -2125,7 +2125,7 @@ prescreen: fn(worktree: String, tree: String, patch: String, earlier: [String]) 
 }
 
 // Each `Error...` line of a check's output with the location on the line after it.
-error_rows: fn(text: String) -> [String] Never! {
+error_rows: fn(text: String) -> [String] {
     ^lines: [String]{}
     loop line in text.lines() { lines.push(line.copy()) }
     ^rows: [String]{}
@@ -2144,7 +2144,7 @@ error_rows: fn(text: String) -> [String] Never! {
 }
 
 // Equal rows once each, sorted, after their count.
-counted: fn(rows: [String]) -> [String] Never! {
+counted: fn(rows: [String]) -> [String] {
     ^sorted: rows.copy()
     sorted.sort()
     ^out: [String]{}
@@ -2189,7 +2189,7 @@ Step: struct {
 
 // The jobs of a list, one `LANE<TAB>MSG<TAB>PATCH[<TAB>NAME]` per line
 // (absolute paths); blank lines and `#` comments are skipped.
-read_jobs: fn(text: String) -> [Job] Never! {
+read_jobs: fn(text: String) -> [Job] {
     ^jobs: [Job]{}
     loop line in text.lines() {
         if line.trim() == "" || line.starts_with("#") { skip }
@@ -2201,7 +2201,7 @@ read_jobs: fn(text: String) -> [Job] Never! {
     jobs
 }
 
-job_line: fn(job: Job) -> String Never! { "{job.lane}\t{job.message}\t{job.patch}\t{job.name}" }
+job_line: fn(job: Job) -> String { "{job.lane}\t{job.message}\t{job.patch}\t{job.name}" }
 
 // `line` on stdout and appended to `log`.
 say: fn(log: String, line: String) -[FS, IO]> {
@@ -2210,15 +2210,15 @@ say: fn(log: String, line: String) -[FS, IO]> {
 }
 
 // The UTC wall clock, `YYYY-MM-DD HH:MM:SS`.
-stamp: fn() -[Time]> String Never! {
+stamp: fn() -[Time]> String {
     dt: time.gmtime(time.unix_ns() /% 1000000000)
     "{time.isoformat_date(dt.date())} {time.isoformat_time(dt.time())}"
 }
 
-epoch: fn() -[Time]> Int Never! { time.unix_ns() /% 1000000000 }
+epoch: fn() -[Time]> Int { time.unix_ns() /% 1000000000 }
 
 // The last `count` of `lines`.
-last_of: fn(lines: [String], count: Int) -> [String] Never! {
+last_of: fn(lines: [String], count: Int) -> [String] {
     start: if lines.len() > count { lines.len() - count } else { 0 }
     ^out: [String]{}
     loop at in start..<lines.len() { out.push(lines[at].copy()) }
@@ -2226,10 +2226,10 @@ last_of: fn(lines: [String], count: Int) -> [String] Never! {
 }
 
 // A command's output, then its error output.
-both: fn(ran: Ran) -> String Never! { "{ran.output}{ran.errors}" }
+both: fn(ran: Ran) -> String { "{ran.output}{ran.errors}" }
 
 // The paths of a `-z` git listing.
-nul_paths: fn(ran: Ran) -> [String] Never! {
+nul_paths: fn(ran: Ran) -> [String] {
     ^paths: [String]{}
     if ran.code != 0 { return paths }
     loop field in nul_fields(ran.output) {
@@ -2239,7 +2239,7 @@ nul_paths: fn(ran: Ran) -> [String] Never! {
 }
 
 // The paths with tracked changes in the worktree `dir`.
-dirty_paths: fn(dir: String) -[Exec, Time.Wait]> [String] Never! {
+dirty_paths: fn(dir: String) -[Exec, Time.Wait]> [String] {
     ^paths: [String]{}
     loop field in nul_paths(git(dir, [String]{"status", "--porcelain", "-z", "--untracked-files=no"})) {
         raw: field.bytes()
@@ -2250,13 +2250,13 @@ dirty_paths: fn(dir: String) -[Exec, Time.Wait]> [String] Never! {
 }
 
 // Is `path` in the worktree `dir` (a dangling symlink counts)?
-on_disk: fn(dir: String, path: String) -[FS]> Bool Never! {
+on_disk: fn(dir: String, path: String) -[FS]> Bool {
     full: files.join(dir, path)
     files.exists(full) || files.is_symlink(full)
 }
 
 // `git --literal-pathspecs ARGS... -- PATHS...` in `dir` with the index `index` ("" for the checkout's).
-git_paths: fn(dir: String, index: String, args: [String], paths: [String]) -[Exec, Time.Wait]> Ran Never! {
+git_paths: fn(dir: String, index: String, args: [String], paths: [String]) -[Exec, Time.Wait]> Ran {
     ^argv: [String]{"--literal-pathspecs"}
     argv.extend(args.copy())
     argv.push("--")
@@ -2266,7 +2266,7 @@ git_paths: fn(dir: String, index: String, args: [String], paths: [String]) -[Exe
 
 // `jet ARGS...` by the seed in `dir`, with `dir` as its toolchain root, killed
 // after `seconds` (0: no limit); 124 on a timeout.
-seed_run: fn(dir: String, args: [String], seconds: Int) -[Exec, Env, FS, Time.Wait]> Ran Never! {
+seed_run: fn(dir: String, args: [String], seconds: Int) -[Exec, Env, FS, Time.Wait]> Ran {
     seed: seed_dir()
     ^argv: [String]{"{seed}/jet"}
     argv.extend(args.copy())
@@ -2283,19 +2283,19 @@ seed_run: fn(dir: String, args: [String], seconds: Int) -[Exec, Env, FS, Time.Wa
 
 // The checkout this tool runs from: its later runs (the golden worker, the
 // release train, the build slot) start from there.
-tools_checkout: fn() -[Exec, Env, FS, Time.Wait]> String Never! {
+tools_checkout: fn() -[Exec, Env, FS, Time.Wait]> String {
     top: checkout_top()
     if top != "" { return top }
     dev_worktree()
 }
 
-seeds_root: fn() -[Env, FS]> String Never! { roots.value("JET_SEEDS") }
+seeds_root: fn() -[Env, FS]> String { roots.value("JET_SEEDS") }
 
-base_root: fn() -[Env, FS]> String Never! { roots.value("JET_BASE_ROOT") }
+base_root: fn() -[Env, FS]> String { roots.value("JET_BASE_ROOT") }
 
 // The environment a detached run of this tool starts with: PATH, the roots,
 // and the seed's identity with `tools` as its toolchain root.
-unit_env: fn(tools: String) -[Exec, Env, FS, Time.Wait]> [Setting] Never! {
+unit_env: fn(tools: String) -[Exec, Env, FS, Time.Wait]> [Setting] {
     seed: seed_dir()
     env: [Setting]{
         Setting{name: "PATH", value: process.env_nonempty("PATH") ?? ""},
@@ -2315,7 +2315,7 @@ unit_env: fn(tools: String) -[Exec, Env, FS, Time.Wait]> [Setting] Never! {
 // Start `jet Tools/Agent/Land.jet ARGS...` by the seed as the user unit
 // `unit` (systemd-run), detached from the caller, in `tools`, with the
 // unit `properties` and its output appended to `log`.
-start_unit: fn(tools: String, unit: String, properties: [String], args: [String], log: String) -[Exec, Env, FS, Time.Wait]> Ran Never! {
+start_unit: fn(tools: String, unit: String, properties: [String], args: [String], log: String) -[Exec, Env, FS, Time.Wait]> Ran {
     ^argv: [String]{"systemd-run", "--user", "--unit={unit}", "--collect", "-q", "--expand-environment=no", "--working-directory={tools}"}
     ^props: properties.copy()
     props.push("StandardOutput=append:{log}")
@@ -2332,13 +2332,13 @@ start_unit: fn(tools: String, unit: String, properties: [String], args: [String]
 }
 
 // Can `path` be locked now? The probe's lock is released on return.
-lock_free: fn(path: String) -[FS, Env]> Bool Never! {
+lock_free: fn(path: String) -[FS, Env]> Bool {
     _held: if files.try_lock(path) == { .Val(held) -> held, .None -> return false, .Err(_) -> return false }
     true
 }
 
 // `items` newest first.
-newest_first: fn(items: [Dated]) -> [Dated] Never! {
+newest_first: fn(items: [Dated]) -> [Dated] {
     ^sorted: items.copy()
     sorted.sort_by(fn(left: Dated, right: Dated) {
         if left.time > right.time { return Ordering.Less }
@@ -2348,21 +2348,21 @@ newest_first: fn(items: [Dated]) -> [Dated] Never! {
     sorted
 }
 
-mtime: fn(path: String) -[FS]> Int Never! { files.getmtime(path) !! 0 }
+mtime: fn(path: String) -[FS]> Int { files.getmtime(path) !! 0 }
 
 // The entries of the directory `dir`, none when it cannot be listed.
-entries: fn(dir: String) -[FS]> [files.DirEntry] Never! {
+entries: fn(dir: String) -[FS]> [files.DirEntry] {
     files.list_dir(dir) !! [files.DirEntry]{}
 }
 
 // The first line of the file at `path`, "" when it cannot be read.
-first_line_of: fn(path: String) -[FS]> String Never! {
+first_line_of: fn(path: String) -[FS]> String {
     (files.read(path) !! "").partition("\n").head.trim()
 }
 
 // `text` with `git stripspace`'s cleanup: trailing whitespace removed, runs
 // of blank lines collapsed, no blank lines at either end, one final newline.
-stripspace: fn(text: String) -> String Never! {
+stripspace: fn(text: String) -> String {
     ^out: [String]{}
     ^blank: false
     loop raw in text.lines() {
@@ -2380,7 +2380,7 @@ stripspace: fn(text: String) -> String Never! {
 }
 
 // The root of `at`'s group.
-group_root: fn(group: [Int], at: Int) -> Int Never! {
+group_root: fn(group: [Int], at: Int) -> Int {
     ^current: at
     loop group[current] != current { current = group[current] }
     current
@@ -2389,7 +2389,7 @@ group_root: fn(group: [Int], at: Int) -> Int Never! {
 // The groups of patches that share a file (transitively), as the root index
 // of each patch's group: a group lands as one commit, since staging a whole
 // file would take another patch's hunks too.
-share_groups: fn(paths: [[String]]) -> [Int] Never! {
+share_groups: fn(paths: [[String]]) -> [Int] {
     ^group: [Int]{}
     loop at in 0..<paths.len() { group.push(at) }
     ^owner: [String:Int]{}
@@ -2410,7 +2410,7 @@ share_groups: fn(paths: [[String]]) -> [Int] Never! {
 }
 
 // `batch LIST`.
-batch_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+batch_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     if args.len() != 1 { usage() }
     text: files.read(args[0]) !! {
         term.eprint("batch: {args[0]} cannot be read: {err}")
@@ -2437,7 +2437,7 @@ batch_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never!
 // landed (or nothing applied); 2 setup failure; 3 the worktree has tracked
 // changes; 5 the precommit failed, or red rows no job owns; 6 the commits
 // could not be made. 5 and 6 leave HEAD and the worktree as they were.
-batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     run: run_root()
     files.create_dir_all(run) !! ()
     log: "{run}/batch-land.log"
@@ -2779,10 +2779,10 @@ Tested: struct {
     unowned: Int,
 }
 
-job_key: fn(job: Job) -> String Never! { "{job.lane} {files.basename(job.patch)}" }
+job_key: fn(job: Job) -> String { "{job.lane} {files.basename(job.patch)}" }
 
 // The side file `name` of `job` (see the section head).
-job_side: fn(job: Job, name: String) -> String Never! {
+job_side: fn(job: Job, name: String) -> String {
     if job.patch.ends_with(".patch") { return "{job.patch.removesuffix(".patch")}.{name}" }
     "{job.patch.rpartition("/").head}/{name}"
 }
@@ -2790,7 +2790,7 @@ job_side: fn(job: Job, name: String) -> String Never! {
 // Does the job's meta split it from a part its rows need (`seed: needed`,
 // `seed: after X`, `seed: a jet built with X`)? Its gate rows then do not set
 // it aside: the train's own build carries what the seed lacks.
-seed_split: fn(job: Job) -[FS]> Bool Never! {
+seed_split: fn(job: Job) -[FS]> Bool {
     text: files.read(job_side(job, "meta")) !! return false
     loop line in text.lines() {
         if !line.starts_with("seed:") { skip }
@@ -2803,7 +2803,7 @@ seed_split: fn(job: Job) -[FS]> Bool Never! {
 }
 
 // The stage table, then `code`.
-finish: fn(log: String, stages: [Stage], code: Int) -[FS, IO]> Int Never! {
+finish: fn(log: String, stages: [Stage], code: Int) -[FS, IO]> Int {
     say(log, "stages (wall minutes):")
     say(log, "| stage | min |")
     say(log, "|---|---|")
@@ -2816,7 +2816,7 @@ finish: fn(log: String, stages: [Stage], code: Int) -[FS, IO]> Int Never! {
     code
 }
 
-minutes: fn(seconds: Int) -> String Never! {
+minutes: fn(seconds: Int) -> String {
     whole: seconds /% 60
     "{whole}.{(seconds - whole * 60) * 10 /% 60}"
 }
@@ -2834,7 +2834,7 @@ DIAGNOSTIC_GENERATED: [String]{
 // patches are left once one does not apply; one that conflicts only in a
 // generated diagnostic file applies without it), then regenerate the runtime
 // generators' outputs and the diagnostic copies.
-compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env, FS, IO, Time.Wait]> Composed Never! {
+compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env, FS, IO, Time.Wait]> Composed {
     ^applied: [Applied]{}
     ^all: [String]{}
     ^broken: [String:String]{}
@@ -2896,7 +2896,7 @@ compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env,
 // lane), and a job that still applies stands on its own rows. Sharing a file,
 // or a lane, with a red job is not a dependency. Each new one is reported as
 // `SET ASIDE LANE NAME - why`.
-set_aside: fn(aside: [String], applied: [Applied], red: [String], why: String, log: String) -[FS, IO]> [String] Never! {
+set_aside: fn(aside: [String], applied: [Applied], red: [String], why: String, log: String) -[FS, IO]> [String] {
     ^out: aside.copy()
     loop item in applied {
         key: job_key(item.job)
@@ -2912,7 +2912,7 @@ set_aside: fn(aside: [String], applied: [Applied], red: [String], why: String, l
 // with a package.jet; "" for a path in no package or a test input (left to the
 // tests). A cases or ui fixture is often meant to fail, so the gate never
 // checks one (a negative case's expected E0067 once set aside a whole train).
-package_of: fn(tree: String, path: String) -[FS]> String Never! {
+package_of: fn(tree: String, path: String) -[FS]> String {
     if path.starts_with("Compiler/") || path.starts_with("Core/") { return "Compiler/JetCLI" }
     loop index in 0..<TEST_INPUT_PREFIXES.len() {
         if path.starts_with(TEST_INPUT_PREFIXES[index]) { return "" }
@@ -2933,7 +2933,7 @@ package_of: fn(tree: String, path: String) -[FS]> String Never! {
 // an empty directory with the package's absolute path. A row in a file a job
 // touches makes the job red (unless its meta is seed-split); other rows and
 // a failed check with no rows are reported. The red jobs' keys.
-prebuild_gate: fn(dir: String, applied: [Applied], work: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> [String] Never! {
+prebuild_gate: fn(dir: String, applied: [Applied], work: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> [String] {
     ^red: [String]{}
     ^packages: [String]{}
     loop item in applied {
@@ -3000,21 +3000,21 @@ prebuild_gate: fn(dir: String, applied: [Applied], work: String, log: String) -[
 
 // `argv` in its own systemd scope capped at `gib` GiB (no swap), at low
 // priority, with the compiler's 1 GiB stack.
-capped: fn(gib: Int, argv: [String]) -> [String] Never! {
+capped: fn(gib: Int, argv: [String]) -> [String] {
     ^out: [String]{"systemd-run", "--user", "--scope", "-q", "--expand-environment=no", "-p", "MemoryMax={gib}G", "-p", "MemorySwapMax=0", "nice", "-n", "19", "ionice", "-c3", "prlimit", HEAVY_STACK, "--"}
     out.extend(argv.copy())
     out
 }
 
 // A receipt's exit code: 124 on a timeout, 128 + the signal on a signal.
-exit_code: fn(receipt: ProcessReceipt) -> Int Never! {
+exit_code: fn(receipt: ProcessReceipt) -> Int {
     if receipt.timed_out { return 124 }
     if receipt.signal == .Val(number) { return 128 + number }
     receipt.code
 }
 
 // The file of a `code<TAB>file:line<TAB>detail` row.
-row_file: fn(row: String) -> String Never! {
+row_file: fn(row: String) -> String {
     fields: row.split("\t").to_list()
     if fields.len() < 2 { return "" }
     at: fields[1].rpartition(":")
@@ -3023,7 +3023,7 @@ row_file: fn(row: String) -> String Never! {
 }
 
 // The keys of the applied jobs that change `file`.
-row_owners: fn(applied: [Applied], file: String) -> [String] Never! {
+row_owners: fn(applied: [Applied], file: String) -> [String] {
     ^owners: [String]{}
     if file == "" { return owners }
     loop item in applied {
@@ -3033,7 +3033,7 @@ row_owners: fn(applied: [Applied], file: String) -> [String] Never! {
 }
 
 // Rule 2's build: the `precommit` of every path the composition changed.
-precommit_batch: fn(dir: String, composed: Composed, log: String) -[Exec, Env, FS, IO, Time.Wait]> Checked Never! {
+precommit_batch: fn(dir: String, composed: Composed, log: String) -[Exec, Env, FS, IO, Time.Wait]> Checked {
     ^args: [String]{"Tools/Agent/Land.jet", "precommit"}
     args.extend(composed.all.copy())
     args.extend(composed.regenerated.copy())
@@ -3053,7 +3053,7 @@ precommit_batch: fn(dir: String, composed: Composed, log: String) -[Exec, Env, F
 
 // The jobs a failed census's rows name, every row in a file one of them
 // changes; none when a row names no job's file or the census left no rows.
-census_red: fn(applied: [Applied], log: String) -[Exec, Env, FS, IO, Time.Wait]> [String] Never! {
+census_red: fn(applied: [Applied], log: String) -[Exec, Env, FS, IO, Time.Wait]> [String] {
     r14: "{scratch_root()}/discovery/r14"
     snap: "{r14}/snap"
     package_dirs: compiler_package_dirs(snap) !! [String]{}
@@ -3088,7 +3088,7 @@ census_red: fn(applied: [Applied], log: String) -[Exec, Env, FS, IO, Time.Wait]>
 // changed) and HEAD itself exported under `work`/sealed, with the batch's
 // compiler beside them, then sealed/ made read-only so nothing can remove or
 // rename the trees during the run. "" or what failed.
-seal: fn(dir: String, pre: String, composed: Composed, work: String, from: String) -[Exec, Env, FS, Time.Wait]> String Never! {
+seal: fn(dir: String, pre: String, composed: Composed, work: String, from: String) -[Exec, Env, FS, Time.Wait]> String {
     sealed: "{work}/sealed"
     tree: "{sealed}/tree"
     export_tree(dir, pre, tree, [String]{}) !! return err.message
@@ -3137,7 +3137,7 @@ seal: fn(dir: String, pre: String, composed: Composed, work: String, from: Strin
 // the seed: FAIL rows HEAD has too (or the same failure) are pre-existing,
 // otherwise its jobs are red. A whole-profile row goes to the jobs that change
 // a file of its path stem; a row no job owns is counted.
-train_tests: fn(dir: String, pre: String, composed: Composed, work: String, log: String, from: String) -[Exec, Env, FS, IO, Time.Wait]> Tested Never! {
+train_tests: fn(dir: String, pre: String, composed: Composed, work: String, log: String, from: String) -[Exec, Env, FS, IO, Time.Wait]> Tested {
     ^lines: [TestLine]{}
     ^compiler: false
     loop item in composed.applied {
@@ -3318,7 +3318,7 @@ S2ProbeVerdict: struct {
 }
 
 // Parse `VERDICT<TAB>PATH<TAB>TIER...` rows from `jet test` output.
-parse_probe_rows: fn(suite: String, text: String, code: Int) -> ProbeRun Never! {
+parse_probe_rows: fn(suite: String, text: String, code: Int) -> ProbeRun {
     ^rows: [ProbeRow]{}
     ^pass_count: 0
     ^fail_count: 0
@@ -3345,7 +3345,7 @@ parse_probe_rows: fn(suite: String, text: String, code: Int) -> ProbeRun Never! 
 
 // Compare s1 and s2 rows for one probe suite. Any differing row verdict,
 // missing row, empty probe output, or differing exit code is an s1/s2 split.
-diff_probe_runs: fn(s1: ProbeRun, s2: ProbeRun) -> [String] Never! {
+diff_probe_runs: fn(s1: ProbeRun, s2: ProbeRun) -> [String] {
     ^splits: [String]{}
     if s1.rows.len() == 0 || s2.rows.len() == 0 {
         splits.push("s1/s2 split ({s1.suite}): probe produced no rows (s1={s1.rows.len()} rc={s1.code}, s2={s2.rows.len()} rc={s2.code})")
@@ -3384,11 +3384,11 @@ diff_probe_runs: fn(s1: ProbeRun, s2: ProbeRun) -> [String] Never! {
     splits
 }
 
-s2_cache_dir: fn(scratch: String, source_identity: String) -> String Never! {
+s2_cache_dir: fn(scratch: String, source_identity: String) -> String {
     "{scratch}/discovery/s2-cache/{crypto.sha256(source_identity.bytes()).hex()}"
 }
 
-s2_cache_ready: fn(cache: String, source_identity: String) -[FS]> Bool Never! {
+s2_cache_ready: fn(cache: String, source_identity: String) -[FS]> Bool {
     if !files.is_file("{cache}/jet") || !files.is_file("{cache}/jet-runtime/native.key") {
         return false
     }
@@ -3397,7 +3397,7 @@ s2_cache_ready: fn(cache: String, source_identity: String) -[FS]> Bool Never! {
 
 // Build an s2 compiler from `s1_dir` over `tree`, or reuse the cached s2 for
 // `source_identity`.
-ensure_s2: fn(tree: String, s1_dir: String, identity: String, source_identity: String, work: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> S2Build Never! {
+ensure_s2: fn(tree: String, s1_dir: String, identity: String, source_identity: String, work: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> S2Build {
     cache: s2_cache_dir(scratch_root(), source_identity)
     if s2_cache_ready(cache, source_identity) {
         say(log, "s2-probe: reused s2 at {cache} (source identity {source_identity})")
@@ -3439,7 +3439,7 @@ ensure_s2: fn(tree: String, s1_dir: String, identity: String, source_identity: S
     S2Build{ok: true, reused: false, dir: cache, error: ""}
 }
 
-run_probe_suite: fn(tree: String, jet_dir: String, identity: String, suite: String, profile: String, filter: String, out_log: String) -[Exec, Env, FS, Time.Wait]> ProbeRun Never! {
+run_probe_suite: fn(tree: String, jet_dir: String, identity: String, suite: String, profile: String, filter: String, out_log: String) -[Exec, Env, FS, Time.Wait]> ProbeRun {
     path: process.env_nonempty("PATH") ?? ""
     argv: [String]{"{jet_dir}/jet", "test", "Compiler", "--profile", profile, "--filter", filter}
     ^spec: process.cmd(argv).cwd(tree).timeout(time.duration_seconds(S2_PROBE_SECONDS)).output_limit(67108864)
@@ -3453,14 +3453,14 @@ run_probe_suite: fn(tree: String, jet_dir: String, identity: String, suite: Stri
     parse_probe_rows(suite, combined, exit_code(receipt))
 }
 
-probe_counts_text: fn(run: ProbeRun) -> String Never! {
+probe_counts_text: fn(run: ProbeRun) -> String {
     "{run.rows.len()} rows ({run.pass_count} PASS, {run.fail_count} FAIL, {run.other_count} other, rc={run.code})"
 }
 
 // Run both probe suites (BackendIce cases and ProcessExitUnmapped golden)
 // against `s1_dir` and `s2_dir`, log row counts and any s1/s2 split to `log`,
 // and return the verdict.
-compare_s1_s2_probe: fn(tree: String, s1_dir: String, s2_dir: String, identity: String, source_identity: String, reused: Bool, out_dir: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> S2ProbeVerdict Never! {
+compare_s1_s2_probe: fn(tree: String, s1_dir: String, s2_dir: String, identity: String, source_identity: String, reused: Bool, out_dir: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> S2ProbeVerdict {
     files.create_dir_all(out_dir) !! ()
     s1_ice: run_probe_suite(tree, s1_dir, identity, "BackendIce", "cases", S2_PROBE_CASES_FILTER, "{out_dir}/s1-backend-ice.out")
     s2_ice: run_probe_suite(tree, s2_dir, identity, "BackendIce", "cases", S2_PROBE_CASES_FILTER, "{out_dir}/s2-backend-ice.out")
@@ -3489,7 +3489,7 @@ compare_s1_s2_probe: fn(tree: String, s1_dir: String, s2_dir: String, identity: 
 
 // Export the composed tree, build or reuse s2 from s1, and compare s1 vs s2 on
 // BackendIce and ProcessExitUnmapped.
-batch_s2_probe: fn(dir: String, pre: String, composed: Composed, work: String, s1_dir: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> S2ProbeVerdict Never! {
+batch_s2_probe: fn(dir: String, pre: String, composed: Composed, work: String, s1_dir: String, log: String) -[Exec, Env, FS, IO, Time.Wait]> S2ProbeVerdict {
     tree: "{work}/s2-tree"
     files.remove_all(tree) !! ()
     export_tree(dir, pre, tree, [String]{}) !! {
@@ -3520,7 +3520,7 @@ batch_s2_probe: fn(dir: String, pre: String, composed: Composed, work: String, s
     compare_s1_s2_probe(tree, s1_dir, built.dir, identity, source_identity, built.reused, "{work}/s2-probe", log)
 }
 
-whole_profile: fn(line: String) -> Bool Never! {
+whole_profile: fn(line: String) -> Bool {
     loop profile in TRAIN_PROFILES {
         if line.ends_with("--profile {profile}") { return true }
     }
@@ -3528,7 +3528,7 @@ whole_profile: fn(line: String) -> Bool Never! {
 }
 
 // GiB of MemAvailable, 0 when /proc/meminfo cannot be read.
-available_gib: fn() -[FS]> Int Never! {
+available_gib: fn() -[FS]> Int {
     text: files.read("/proc/meminfo") !! return 0
     loop line in text.lines() {
         if !line.starts_with("MemAvailable:") { skip }
@@ -3541,7 +3541,7 @@ available_gib: fn() -[FS]> Int Never! {
 // Run the `picked` lines in `tree` with the compiler of `jet_dir` first on
 // PATH, each capped at `gib`, as many at once as memory allows; each line's
 // output goes to `out`/<index><suffix>.out. Their exit codes.
-run_lines: fn(lines: [TestLine], picked: [Int], tree: String, jet_dir: String, gib: Int, out: String, suffix: String) -[Exec, Env, FS, Time.Wait]> [Int] Never! {
+run_lines: fn(lines: [TestLine], picked: [Int], tree: String, jet_dir: String, gib: Int, out: String, suffix: String) -[Exec, Env, FS, Time.Wait]> [Int] {
     ^width: (available_gib() - TRAIN_FLOOR_GIB) /% gib
     if width < 1 { width = 1 }
     if width > TEST_JOBS_MAX { width = TEST_JOBS_MAX }
@@ -3574,7 +3574,7 @@ run_lines: fn(lines: [TestLine], picked: [Int], tree: String, jet_dir: String, g
 }
 
 // The FAIL rows of a test output without their timings, sorted, once each.
-fail_rows: fn(text: String) -> [String] Never! {
+fail_rows: fn(text: String) -> [String] {
     ^rows: [String]{}
     loop line in text.lines() {
         if !line.contains("FAIL") { skip }
@@ -3590,7 +3590,7 @@ fail_rows: fn(text: String) -> [String] Never! {
 }
 
 // Is `word` a duration such as `12ms`, `(1.5s)` or `30µs`?
-is_timing: fn(word: String) -> Bool Never! {
+is_timing: fn(word: String) -> Bool {
     bare: word.removeprefix("(").removesuffix(",").removesuffix(")")
     loop unit in TIME_UNITS {
         if !bare.ends_with(unit) { skip }
@@ -3602,7 +3602,7 @@ is_timing: fn(word: String) -> Bool Never! {
 }
 
 // At most `limit` lines of `text` that read as an error.
-error_lines: fn(text: String, limit: Int) -> [String] Never! {
+error_lines: fn(text: String, limit: Int) -> [String] {
     ^out: [String]{}
     loop line in text.lines() {
         if out.len() >= limit { break }
@@ -3615,7 +3615,7 @@ error_lines: fn(text: String, limit: Int) -> [String] Never! {
 
 // The keys of the applied jobs that change a file with the path stem of a
 // path in `row` (a test case and its expected output share one).
-stem_owners: fn(applied: [Applied], row: String) -> [String] Never! {
+stem_owners: fn(applied: [Applied], row: String) -> [String] {
     ^owners: [String]{}
     loop word in row.split(" ") {
         token: path_token(word)
@@ -3637,21 +3637,21 @@ stem_owners: fn(applied: [Applied], row: String) -> [String] Never! {
 }
 
 // A word of a row as a path: quotes and brackets dropped, and a `:line` after it.
-path_token: fn(word: String) -> String Never! {
+path_token: fn(word: String) -> String {
     ^token: word.copy()
     loop mark in PATH_MARKS { token = token.removeprefix(mark).removesuffix(mark) }
     token.partition(":").head.copy()
 }
 
 // `path` without its extension.
-path_stem: fn(path: String) -> String Never! {
+path_stem: fn(path: String) -> String {
     at: path.rpartition(".")
     if at.sep == "" || at.tail.contains("/") { return path.copy() }
     at.head.copy()
 }
 
 // The report lines about `job` (its set-aside, gate, build and test rows).
-rows_of: fn(report: String, job: Job, name: String) -> [String] Never! {
+rows_of: fn(report: String, job: Job, name: String) -> [String] {
     key: "{job.lane} {name}"
     ^out: [String]{}
     loop line in report.lines() {
@@ -3728,7 +3728,7 @@ revert_batch: fn(dir: String, applied: [Applied], all: [String], log: String) -[
 // Revert what failed landings left uncommitted in the worktree `dir`: every
 // path that differs from HEAD goes back to HEAD, and the files they added are
 // removed. Returns a summary.
-unstick: fn(dir: String) -[Exec, FS, Time.Wait]> String Never! {
+unstick: fn(dir: String) -[Exec, FS, Time.Wait]> String {
     paths: nul_paths(git(dir, [String]{"diff", "--name-only", "-z", "HEAD"}))
     added: nul_paths(git(dir, [String]{"diff", "--name-only", "-z", "--diff-filter=A", "HEAD"}))
     summary: "changed {paths.len()} added {added.len()}"
@@ -3745,7 +3745,7 @@ unstick: fn(dir: String) -[Exec, FS, Time.Wait]> String Never! {
 // (`prescreen`), lands the admitted ones as one batch and, when the batch
 // fails, bisects it, lands every clean half and returns each failing job to
 // its lane with the rows.
-serve_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+serve_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     if args.len() != 0 { usage() }
     tools: tools_checkout()
     worktree: dev_worktree()
@@ -3820,7 +3820,7 @@ note: fn(log: String, line: String) -[FS, Time]> {
 // queued patch checks clean (one seed check); else one by one, each after the
 // jobs admitted before it. A refused job gets its result; every job leaves the
 // queue.
-admit: fn(tools: String, queue: String, results: String, log: String, queued: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> [Job] Never! {
+admit: fn(tools: String, queue: String, results: String, log: String, queued: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> [Job] {
     if queued.len() > 1 {
         ^stacked: [String]{"Tools/Agent/Land.jet", "prescreen", queued[queued.len() - 1].patch.copy()}
         loop at in 0..<(queued.len() - 1) { stacked.push(queued[at].patch.copy()) }
@@ -3902,7 +3902,7 @@ write_results: fn(results: String, jobs: [Job], report: String, why: String) -[F
     }
 }
 
-job_result: fn(job: Job, report: String, why: String) -> String Never! {
+job_result: fn(job: Job, report: String, why: String) -> String {
     name: files.basename(job.patch)
     ^landed: ""
     ^stale_stack: false
@@ -3951,7 +3951,7 @@ JETPACK_INPUTS: [String]{"Jetpack", "Core", "Compiler"}
 
 GOLD_EXCLUDE: "Systems/Process/OSProcessControl"
 
-publish_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+publish_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     if args.len() == 0 { usage() }
     tools: tools_checkout()
     step: if {
@@ -3977,7 +3977,7 @@ publish_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Neve
 // names) and the runtime pack its build made becomes
 // $JET_SCRATCH_ROOT/discovery/b2/install-latest (an atomic swap), with COMMIT
 // (HEAD of the worktree `dir`) and IDENTITY (the seed's).
-publish_latest: fn(dir: String) -[Exec, Env, FS, Time.Wait]> Step Never! {
+publish_latest: fn(dir: String) -[Exec, Env, FS, Time.Wait]> Step {
     scratch: scratch_root()
     b2: "{scratch}/discovery/b2"
     s1: "{scratch}/discovery/r14/snap/Compiler/JetCLI/.jet/build/jet"
@@ -4011,7 +4011,7 @@ publish_latest: fn(dir: String) -[Exec, Env, FS, Time.Wait]> Step Never! {
 // lanes (base/latest names the newest; the BASE_KEEP newest stay), seed it
 // into the chain stage store (`Tools/Agent/Chain.jet seed-published`), copy a jetpack an
 // input-identical published commit has, and want its golden census.
-publish_base: fn(tools: String, repo: String, commit: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Step Never! {
+publish_base: fn(tools: String, repo: String, commit: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Step {
     latest: "{scratch_root()}/discovery/b2/install-latest"
     base: base_root()
     files.create_dir_all(base) !! return Step{ok: false, line: "publish-base: {base} cannot be created: {err}"}
@@ -4058,7 +4058,7 @@ publish_base: fn(tools: String, repo: String, commit: String) -[Exec, Env, FS, I
 
 // Copy the compiler of the install `from` into the new directory `to`; "" or
 // what failed. jet.debug, jet's DWARF, goes with it when the install has one.
-copy_install: fn(from: String, to: String) -[FS]> String Never! {
+copy_install: fn(from: String, to: String) -[FS]> String {
     files.create_dir_all(to) !! return "{to}: {err}"
     names: [String]{"jet", "IDENTITY", "COMMIT"}
     loop name in names {
@@ -4098,7 +4098,7 @@ prune_bases: fn(base: String) -[FS]> {
 
 // Want one golden census of `sha`, and start the golden worker unless one is
 // alive (a live worker re-reads the want, under the same lock, before it exits).
-want_goldens: fn(tools: String, base: String, sha: String) -[Exec, Env, FS, Time, Time.Wait]> String Never! {
+want_goldens: fn(tools: String, base: String, sha: String) -[Exec, Env, FS, Time, Time.Wait]> String {
     _want: files.lock("{base}/.golden-want.lock") !! return "golden run not wanted: the want lock cannot be taken: {err}"
     files.write("{base}/.golden-want.new", "{sha}\n") !! return "golden run not wanted: {err}"
     files.rename("{base}/.golden-want.new", "{base}/.golden-want") !! return "golden run not wanted: {err}"
@@ -4110,7 +4110,7 @@ want_goldens: fn(tools: String, base: String, sha: String) -[Exec, Env, FS, Time
 }
 
 // The wanted commit whose golden census has not run, "" when there is none.
-golden_wanted: fn(base: String) -[FS]> String Never! {
+golden_wanted: fn(base: String) -[FS]> String {
     sha: first_line_of("{base}/.golden-want")
     dir: "{base}/{sha}"
     if sha == "" || !files.is_dir(dir) || files.exists("{dir}/goldens.json") || files.exists("{dir}/goldens.failed") {
@@ -4122,7 +4122,7 @@ golden_wanted: fn(base: String) -[FS]> String Never! {
 // `publish golden-worker` (a user unit): run golden censuses in build slots
 // while one is wanted. A run takes the newest wanted commit when its slot
 // starts, so older wanted ones are skipped.
-golden_worker_main: fn(tools: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+golden_worker_main: fn(tools: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     base: base_root()
     worker: if files.try_lock("{base}/.golden-worker.lock") == { .Val(worker) -> worker, .None -> return 0, .Err(_) -> return 0 }
     loop {
@@ -4157,7 +4157,7 @@ golden_worker_main: fn(tools: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int
 // minus the GOLD_EXCLUDE example stems (each must drop a row). Writes
 // goldens.json (the --results document) and goldens.meta, or goldens.failed
 // when the census produced no counts; then the commit's jetpack.
-golden_run: fn(repo: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+golden_run: fn(repo: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     base: base_root()
     sha: golden_wanted(base)
     if sha == "" { return 0 }
@@ -4169,7 +4169,7 @@ golden_run: fn(repo: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
     code
 }
 
-golden_census: fn(repo: String, base: String, sha: String, dir: String, work: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+golden_census: fn(repo: String, base: String, sha: String, dir: String, work: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     tree: "{work}/tree"
     dirs: [String]{tree, "{work}/state", "{work}/tmp"}
     loop path in dirs { files.create_dir_all(path) !! () }
@@ -4235,7 +4235,7 @@ golden_census: fn(repo: String, base: String, sha: String, dir: String, work: St
 }
 
 // `argv` in `dir` with `env` added.
-run_in_env: fn(dir: String, argv: [String], env: [Setting]) -[Exec, Time.Wait]> Ran Never! {
+run_in_env: fn(dir: String, argv: [String], env: [Setting]) -[Exec, Time.Wait]> Ran {
     ^spec: process.cmd(argv).cwd(dir).output_limit(268435456)
     loop setting in env { spec = spec.env(setting.name, setting.value) }
     receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
@@ -4273,7 +4273,7 @@ golden_rows: fn(listed: String, exclude: [String]) -> [String] LandError! {
 }
 
 // The `"counts":{...}` object a results document opens with, "" when it has none.
-results_counts: fn(text: String) -> String Never! {
+results_counts: fn(text: String) -> String {
     parts: text.partition("\"counts\":{{")
     if parts.sep == "" { return "" }
     body: parts.tail.partition("}}")
@@ -4283,7 +4283,7 @@ results_counts: fn(text: String) -> String Never! {
 
 // Is base/SHA's jetpack there, or copied now from a published commit with
 // the same JETPACK_INPUTS?
-jetpack_reuse: fn(repo: String, base: String, sha: String) -[Exec, FS, Time.Wait]> Bool Never! {
+jetpack_reuse: fn(repo: String, base: String, sha: String) -[Exec, FS, Time.Wait]> Bool {
     dir: "{base}/{sha}"
     if files.is_file("{dir}/jetpack") { return true }
     if !files.is_dir(dir) { return false }
@@ -4313,7 +4313,7 @@ jetpack_reuse: fn(repo: String, base: String, sha: String) -[Exec, FS, Time.Wait
 
 // The hosted jetpack engine of base/SHA (inside a build slot; `tree` is an
 // export of SHA): reused when it can be, else built by its published compiler.
-jetpack_build: fn(repo: String, base: String, sha: String, tree: String, tmp: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Bool Never! {
+jetpack_build: fn(repo: String, base: String, sha: String, tree: String, tmp: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Bool {
     dir: "{base}/{sha}"
     if !files.is_dir(dir) { return true }
     if jetpack_reuse(repo, base, sha) {
@@ -4371,7 +4371,7 @@ jetpack_build: fn(repo: String, base: String, sha: String, tree: String, tmp: St
 
 // `publish jetpack COMMIT` (inside a build slot): give an already-published
 // base its jetpack (reused, else built from an export of COMMIT).
-jetpack_run: fn(repo: String, commit: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+jetpack_run: fn(repo: String, commit: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     parsed: git(repo, [String]{"rev-parse", "--verify", "{commit}^{{commit}}"})
     if parsed.code != 0 {
         print("unknown commit {commit}")
@@ -4396,11 +4396,11 @@ jetpack_run: fn(repo: String, commit: String) -[Exec, Env, FS, IO, Time, Time.Wa
 
 // --- the release train ------------------------------------------------------
 
-release_root: fn() -[Env, FS]> String Never! {
+release_root: fn() -[Env, FS]> String {
     process.env_nonempty("JET_RELEASE_WORK") ?? "{state_root()}/release"
 }
 
-release_train_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+release_train_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     if args.len() != 1 { usage() }
     if args[0] == "--run" { return release_train_run() }
     line: release_train(tools_checkout(), args[0])
@@ -4410,7 +4410,7 @@ release_train_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> In
 
 // `release-train SHA`: record SHA as the newest pending dev HEAD and start the
 // train unless Main paused it; returns at once.
-release_train: fn(tools: String, sha: String) -[Exec, Env, FS, Time, Time.Wait]> String Never! {
+release_train: fn(tools: String, sha: String) -[Exec, Env, FS, Time, Time.Wait]> String {
     work: release_root()
     files.create_dir_all(work) !! return "release train: {work} cannot be created: {err}"
     files.write("{work}/pending.new", "{sha}\n") !! return "release train: {err}"
@@ -4429,7 +4429,7 @@ release_train: fn(tools: String, sha: String) -[Exec, Env, FS, Time, Time.Wait]>
 // wait for more landings. A pass writes the next a0.0.N and the commands, and
 // says RELEASE READY on the batch log for Main; nothing is merged, tagged,
 // pushed or made current here.
-release_train_run: fn() -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
+release_train_run: fn() -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     work: release_root()
     dev: process.env_nonempty("RELEASE_DEV") ?? dev_worktree()
     log: process.env_nonempty("RELEASE_LOG") ?? "{run_root()}/batch-land.log"
@@ -4448,7 +4448,7 @@ release_train_run: fn() -[Exec, Env, FS, IO, Time, Time.Wait]> Int Never! {
 }
 
 // The batch-log line of a release gate run of `head`.
-train_verdict: fn(code: Int, output: String, head: String, out: String) -> String Never! {
+train_verdict: fn(code: Int, output: String, head: String, out: String) -> String {
     if code == 0 {
         ^version: ""
         loop line in output.lines() {
@@ -4470,9 +4470,9 @@ train_verdict: fn(code: Int, output: String, head: String, out: String) -> Strin
 
 // --- preflight receipts -----------------------------------------------------
 
-receipt_dir: fn() -[Env, FS]> String Never! { "{state_root()}/preflight" }
+receipt_dir: fn() -[Env, FS]> String { "{state_root()}/preflight" }
 
-receipt_path: fn(source_identity: String, dir: String) -> String Never! {
+receipt_path: fn(source_identity: String, dir: String) -> String {
     "{dir}/{crypto.sha256(source_identity.bytes()).hex()}.json"
 }
 
@@ -4509,7 +4509,7 @@ Admission: struct {
 // Is a launch of the compiler of `source_identity` by the seed of
 // `seed_identity` vouched for by a receipt in `dir`: one whose rows are all
 // clean and hold every RECEIPT_PASSES pass?
-gate: fn(source_identity: String, seed_identity: String, dir: String) -[FS]> Admission Never! {
+gate: fn(source_identity: String, seed_identity: String, dir: String) -[FS]> Admission {
     path: receipt_path(source_identity, dir)
     if !files.exists(path) {
         return Admission{admitted: false, reason: "no preflight receipt for source identity {source_identity}"}
@@ -4532,13 +4532,13 @@ gate: fn(source_identity: String, seed_identity: String, dir: String) -[FS]> Adm
     Admission{admitted: true, reason: "preflight receipt {path}: census of {short_sha(text_field(tree, "commit"))}{named} by seed {seed_identity}, finished {text_field(tree, "finished")}"}
 }
 
-short_sha: fn(text: String) -> String Never! {
+short_sha: fn(text: String) -> String {
     if text.count_bytes() <= 10 { return text.copy() }
     text.slice(0..<10)
 }
 
 // A refused launch: the reason, then the census that would admit it.
-refusal: fn(launcher: String, reason: String, seed_dir: String, commit: String) -> String Never! {
+refusal: fn(launcher: String, reason: String, seed_dir: String, commit: String) -> String {
     at: if commit != "" { " at {short_sha(commit)}" } else { "" }
     "{launcher}: refused: {reason}.\nRun the collect-all preflight in the dev worktree{at} (name each uncommitted file the launch tree carries after it), then launch again:\n  CENSUS_JET_DIR={seed_dir} jet Tools/Agent/Land.jet census"
 }
@@ -4560,7 +4560,7 @@ commit_source_identity: fn(repo: String, commit: String) -[Exec, Env, FS, Time.W
     identity
 }
 
-receipt_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
+receipt_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
     if args.len() == 2 && args[0] == "identity" {
         identity: compiler_source_identity(absolute(args[1])) !! {
             term.eprint("receipt: {err.message}")
@@ -4607,7 +4607,7 @@ receipt_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
     0
 }
 
-field: fn(tree: Dyn, name: String) -> Dyn Never! {
+field: fn(tree: Dyn, name: String) -> Dyn {
     if tree == .Object(entries) {
         loop entry in entries {
             if entry.key == name { return entry.value.copy() }
@@ -4616,17 +4616,17 @@ field: fn(tree: Dyn, name: String) -> Dyn Never! {
     Dyn.Null
 }
 
-text_field: fn(tree: Dyn, name: String) -> String Never! {
+text_field: fn(tree: Dyn, name: String) -> String {
     if field(tree, name) == .Text(value) { return value.copy() }
     ""
 }
 
-array_field: fn(tree: Dyn, name: String) -> [Dyn] Never! {
+array_field: fn(tree: Dyn, name: String) -> [Dyn] {
     if field(tree, name) == .Array(items) { return items.copy() }
     [Dyn]{}
 }
 
-int_field: fn(tree: Dyn, name: String) -> Int? Never! {
+int_field: fn(tree: Dyn, name: String) -> Int? {
     if field(tree, name) == {
         .Int(value) -> Val(value)
         .Number(lexeme) -> Val(Int.parse(lexeme) !! return None)
