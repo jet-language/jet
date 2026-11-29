@@ -407,15 +407,21 @@ trap_synthetic_frame: fn(name: I64, name_len: I64) -> Bool {
 }
 
 // Emit one caller frame of a `backtrace: full` walk (Fault.jet). `state` bit 0
-// tracks whether the innermost user frame (already reported by trap_context or
-// the end of the inlined callers text) has been skipped; bit 1 tracks whether
-// the `Backtrace:` header has already been written.
+// tracks whether the innermost non-Core frame (already reported by
+// trap_context or the end of the inlined callers text) has been skipped; bit 1
+// tracks whether the `Backtrace:` header has already been written. That
+// frame is skipped even when it is synthetic: a lambda or generated wrapper
+// that holds the stop's inlined body is the stop's own frame, so the next
+// user frame is a caller to print.
 trap_backtrace_frame: fn(name: I64, name_len: I64, file: I64, file_len: I64, line: I64, state: I64) -> I64 {
-    if (file_len == I64{0} || trap_core_site(file, file_len) || trap_synthetic_frame(name, name_len)) {
+    if (file_len == I64{0} || trap_core_site(file, file_len)) {
         return state
     }
     if (state & I64{1} == I64{0}) {
         return state | I64{1}
+    }
+    if trap_synthetic_frame(name, name_len) {
+        return state
     }
     if (state & I64{2} == I64{0}) {
         trap_write_static(rt_static_text("Backtrace:\n"))
