@@ -29,7 +29,7 @@ Run a lesson from the repository root, for example `jet run Examples/Text/<Lesso
 - [StringEditInPlace](StringEditInPlace.jet) — A changeable String or a `^String` parameter is edited in place with method calls on its receiver.
 - [StringHash](StringHash.jet) — `s.hash()` is a non-cryptographic U64 of the string's UTF-8 bytes.
 - [StringMethodSurface](StringMethodSurface.jet) — The built-in String, Bytes and number method surface: one call per method that the other text examples do not already exercise.
-- [StringPolish](StringPolish.jet) — `text.byte_slice(a..<b)` cuts by clamped UTF-8 byte offsets where `slice` counts characters; a cut through a character keeps U+FFFD. `String.from_byte(b)` makes the one-byte String of an ASCII byte (U+FFFD for 128 and up). `find`/`rfind` return the byte offset as `Int?`, None when absent, and `+=` appends to a changeable String in place.
+- [StringPolish](StringPolish.jet) — `text.byte_slice(a..<b)` cuts by clamped UTF-8 byte offsets where `slice` counts characters; a cut through a character keeps U+FFFD. `String.from_byte(b)` makes the one-byte String of an ASCII byte (U+FFFD for 128 and up). `find`/`rfind` return the byte offset as `Int?`, None when absent, and `s.push(text)` or `s += text` appends to a changeable String in place.
 - [StringParse](StringParse.jet) — String parsing and line splitting for *small in-memory* text only.
 - [Strings](Strings.jet)
 - [StringTryPush](StringTryPush.jet) — `s.try_push(text)` appends to a String place and reports a refused allocation as an `AllocError` value, which `??` handles at the call.

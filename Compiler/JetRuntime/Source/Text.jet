@@ -992,8 +992,9 @@ rt_text_reopen_copy: fn(value: I64, carrier: I64) -> I64 {
     rt_static_text("")
 }
 
-// The in-place edits of a String write place: `s.insert(at, text)`,
-// `s.remove(from, to)`, `s.truncate(n)` and `s.reserve(n)` (JetIR
+// The in-place edits of a String write place: `s.push(text)`,
+// `s.insert(at, text)`, `s.remove(from, to)`, `s.truncate(n)` and
+// `s.reserve(n)` (JetIR
 // ir_string_edit). Each consumes the place's owner and returns the edited
 // text, which the caller stores back. A sole heap owner is edited in its own
 // buffer (its cache word cleared by rt_text_writable); a shared, static,
@@ -1053,6 +1054,19 @@ rt_text_spliced: fn(value: I64, keep_value: I64, source: I64, extra: I64, resume
     rt_text_bytes_copy(wrapping(target + keep_value + extra), wrapping(data_value + resume), tail)
     rt_text_store(wrapping(header + I64{8}), len)
     header
+}
+
+// `s.push(text)`: `text` appended, as `s += text` (rt_text_append_owner). It
+// has no position, so it never stops for one.
+#Export(c) jet_rt_string_push: fn(value: I64, text: I64, file: I64, file_len: I64, line: I64) -> I64 {
+    rt_text_append_owner(value, text, false)
+}
+
+// jet_rt_string_push for a program's own text (JetIR ir_string_edit), as
+// jet_rt_string_append_value: a fresh owner comes from the allocator a
+// `#Context(allocator:)` block serves values from.
+#Export(c) jet_rt_string_push_value: fn(value: I64, text: I64, file: I64, file_len: I64, line: I64) -> I64 {
+    rt_text_append_owner(value, text, true)
 }
 
 // `s.insert(at, text)`: `text` goes before character `at`; `at` may be the

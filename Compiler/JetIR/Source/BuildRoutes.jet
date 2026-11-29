@@ -912,12 +912,14 @@ ir_string_try_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, rece
     result
 }
 
-// `s.insert(at, text)`, `s.remove(from, to)`, `s.truncate(n)` and
-// `s.reserve(n)` on the String write place `s`: the place's owner goes to
+// `s.push(text)`, `s.insert(at, text)`, `s.remove(from, to)`, `s.truncate(n)`
+// and `s.reserve(n)` on the String write place `s`: the place's owner goes to
 // the runtime symbol the method's row declares, with the native positions
 // and the call's location (for a position stop), and the edited text it
 // returns is stored back. A sole owner is edited in its own buffer. The
-// arguments come first, then the place (as ir_string_try_push).
+// arguments come first, then the place (as ir_string_try_push). A push of a
+// program's own text grows it as `s += text` does (ir_append): a fresh
+// owner comes from the allocator a `#Context(allocator:)` block serves.
 ir_string_edit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, symbol: String, args: [Int], span: Span) -> Int Never! {
     ^operands: [Int]{}
     ^texts: [Int]{}
@@ -941,7 +943,8 @@ ir_string_edit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, sym
     ^call: [Int]{ir_load_at(m, ^b, address, 0, string_row)}
     loop operand in operands { call.push(operand) }
     loop value in ir_location(^m, ^b, b.line) { call.push(value) }
-    edited: ir_runtime(^m, ^b, symbol, call, string_row)
+    routed: if symbol == "jet_rt_string_push" && m.user_values { "jet_rt_string_push_value" } else { symbol }
+    edited: ir_runtime(^m, ^b, routed, call, string_row)
     if ir_failed(b) { return -1 }
     ir_emit(^b.f, IROp.Store, -1, address, 0, edited, b.line)
     b.fresh[edited] = false
