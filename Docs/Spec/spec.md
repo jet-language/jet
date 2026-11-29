@@ -3967,7 +3967,7 @@ a returned, stored, or otherwise unknown function value contributes the
 maximal set, which is conservative and sound.
 
 ```jet
-apply: fn(f: fn(Int) -[IO]> Int, x: Int) -[IO]> Int { f(x)! }
+apply: fn(f: fn(Int) -[IO]> Int, x: Int) -[IO]> Int { f(x) }
 
 log_it: fn(n: Int) -[IO]> Int {
     print(n)
@@ -3975,7 +3975,7 @@ log_it: fn(n: Int) -[IO]> Int {
 }
 
 run: fn() -[IO]> {
-    print(apply(log_it, 1)!)
+    print(apply(log_it, 1))
 }
 ```
 

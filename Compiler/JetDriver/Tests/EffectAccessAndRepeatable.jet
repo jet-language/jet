@@ -77,13 +77,13 @@ effect_access_test_error_codes: fn(diagnostics: [Diagnostic]) -> [String] {
 
 #Test("effect_access_repeatable_refuses_non_repeatable_callee_and_accepts_leaves") {
     good: effect_access_test_compile(
-        `read_only: fn() -[FS.Read]> Int Never! { 1 }
+        `read_only: fn() -[FS.Read]> Int { 1 }
 
 #Repeatable("same path overwrite is idempotent")
-write_leaf: fn(path: String) -[FS.Write]> Int Never! { path.len() }
+write_leaf: fn(path: String) -[FS.Write]> Int { path.len() }
 
 #Repeatable
-sync_state: fn(path: String) -[FS.Read, FS.Write]> Int Never! {
+sync_state: fn(path: String) -[FS.Read, FS.Write]> Int {
     a: read_only()
     b: write_leaf(path)
     a + b
@@ -97,10 +97,10 @@ main: fn() -[FS.Read, FS.Write]> {
     assert_eq(effect_access_test_error_codes(good.diagnostics), [String]{})
 
     bad: effect_access_test_compile(
-        `append_line: fn(path: String) -[FS.Write]> Int Never! { path.len() }
+        `append_line: fn(path: String) -[FS.Write]> Int { path.len() }
 
 #Repeatable
-bad_sync: fn(path: String) -[FS.Write]> Int Never! {
+bad_sync: fn(path: String) -[FS.Write]> Int {
     append_line(path)
 }
 
@@ -114,10 +114,10 @@ main: fn() -[FS.Write]> {
 
 #Test("effect_access_repeatable_key_checks_stability_against_rand_and_time") {
     stable: effect_access_test_compile(
-        `charge_card: fn(order_id: Int) -[Net]> Int Never! { order_id }
+        `charge_card: fn(order_id: Int) -[Net]> Int { order_id }
 
 #Repeatable(key: "order:{order_id}")
-charge_once: fn(order_id: Int) -[Net]> Int Never! {
+charge_once: fn(order_id: Int) -[Net]> Int {
     charge_card(order_id)
 }
 
@@ -129,11 +129,11 @@ main: fn() -[Net]> {
     assert_eq(effect_access_test_error_codes(stable.diagnostics), [String]{})
 
     bad_rand: effect_access_test_compile(
-        `make_nonce: fn() -[Rand]> Int Never! { 7 }
-charge_card: fn(order_id: Int) -[Net]> Int Never! { order_id }
+        `make_nonce: fn() -[Rand]> Int { 7 }
+charge_card: fn(order_id: Int) -[Net]> Int { order_id }
 
 #Repeatable(key: "order:{order_id}:{make_nonce()}")
-charge_unstable_rand: fn(order_id: Int) -[Net]> Int Never! {
+charge_unstable_rand: fn(order_id: Int) -[Net]> Int {
     charge_card(order_id)
 }
 
@@ -145,11 +145,11 @@ main: fn() -[Net]> {
     assert(effect_access_test_has_code(bad_rand.diagnostics, "E0779"), "expected E0779 for #Repeatable(key:) reaching Rand, got: {effect_access_test_error_codes(bad_rand.diagnostics)}")
 
     bad_time: effect_access_test_compile(
-        `stamp_now: fn() -[Time]> Int Never! { 9 }
-charge_card: fn(order_id: Int) -[Net]> Int Never! { order_id }
+        `stamp_now: fn() -[Time]> Int { 9 }
+charge_card: fn(order_id: Int) -[Net]> Int { order_id }
 
 #Repeatable(key: "order:{order_id}:{stamp_now()}")
-charge_unstable_time: fn(order_id: Int) -[Net]> Int Never! {
+charge_unstable_time: fn(order_id: Int) -[Net]> Int {
     charge_card(order_id)
 }
 
@@ -189,11 +189,11 @@ Job: struct {
     bad_job: effect_access_test_compile(
         `use { app }
 
-send_push: fn(id: Int) -[Net]> Int Never! { id }
+send_push: fn(id: Int) -[Net]> Int { id }
 
 Mailer: struct {
     #App.Job(retries: 3)
-    notify: fn(self, id: Int) -[Net]> Int Never! {
+    notify: fn(self, id: Int) -[Net]> Int {
         send_push(id)
     }
 }
@@ -210,33 +210,33 @@ main: fn() -[Net]> {
     safe_jobs: effect_access_test_compile(
         `use { app }
 
-send_push: fn(id: Int) -[Net]> Int Never! { id }
+send_push: fn(id: Int) -[Net]> Int { id }
 
 #Repeatable(key: "push:{id}")
-send_push_once: fn(id: Int) -[Net]> Int Never! {
+send_push_once: fn(id: Int) -[Net]> Int {
     send_push(id)
 }
 
-save_db: fn(id: Int) -[DB.Write]> Int Never! { id }
+save_db: fn(id: Int) -[DB.Write]> Int { id }
 
 Mailer: struct {
     #App.Job(retries: 3, at_least_once: true)
-    notify_at_least_once: fn(self, id: Int) -[Net]> Int Never! {
+    notify_at_least_once: fn(self, id: Int) -[Net]> Int {
         send_push(id)
     }
 
     #App.Job(retries: 0)
-    notify_no_retry: fn(self, id: Int) -[Net]> Int Never! {
+    notify_no_retry: fn(self, id: Int) -[Net]> Int {
         send_push(id)
     }
 
     #App.Job(retries: 3)
-    notify_keyed: fn(self, id: Int) -[Net]> Int Never! {
+    notify_keyed: fn(self, id: Int) -[Net]> Int {
         send_push_once(id)
     }
 
     #App.Job(retries: 3)
-    save_only_reversible_db: fn(self, id: Int) -[DB.Write]> Int Never! {
+    save_only_reversible_db: fn(self, id: Int) -[DB.Write]> Int {
         save_db(id)
     }
 }
@@ -280,10 +280,10 @@ main: fn() -[Net, DB.Write]> {
     assert(saw_open_world, "Net must mark EffectInfo.open_world = true")
 
     parsed: parse_source(
-        `read_fn: fn() -[FS.Read]> Int Never! { 1 }
-write_fn: fn() -[FS.Write]> Int Never! { 1 }
+        `read_fn: fn() -[FS.Read]> Int { 1 }
+write_fn: fn() -[FS.Write]> Int { 1 }
 #Repeatable("idempotent")
-marked_fn: fn() -[FS.Write]> Int Never! { 1 }
+marked_fn: fn() -[FS.Write]> Int { 1 }
 `.bytes(),
     )
     assert_eq(parsed.diagnostics.len(), 0)
@@ -376,7 +376,7 @@ Journal: enum {
     }
 }
 
-append_entry: fn() -[Journal.Append]> Int Never! { 1 }
+append_entry: fn() -[Journal.Append]> Int { 1 }
 
 run: fn() {
     mux: web.app()
