@@ -18,7 +18,7 @@ ifeq ($(filter /%,$(CXX)),)
 $(error CXX must be an absolute path to jet-c++)
 endif
 
-JET_FLAGS := --project-root="$(PROJECT_ROOT)" --build-root="$(BUILD_ROOT)"
+JET_FLAGS := --project-root "$(PROJECT_ROOT)" --build-root "$(BUILD_ROOT)"
 C_OBJECT := $(BUILD_ROOT)/main.o
 CXX_OBJECT := $(BUILD_ROOT)/main-cxx.o
 C_BINARY := $(BUILD_ROOT)/cc-driver

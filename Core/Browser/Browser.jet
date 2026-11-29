@@ -827,7 +827,10 @@ BrowserLocked: struct {
     }
 }
 
+// `enabled` is false when the run turns the browser tests off
+// (`jet test --no-browser`): every case then counts as skipped.
 BrowserTestConfig: struct {
+    enabled: Bool,
     engines: [String],
     retries: Int,
     timeout: BrowserTimeout,
@@ -2015,9 +2018,10 @@ fixture_page: fn(fixture: BrowserTestFixture) -> BrowserPage { fixture.__page }
 // `body` on the page and then closes all three, so no attempt sees another's
 // state. A failed attempt runs again on the same engine, up to
 // `config.retries` more times. The test's source position is the call's. A
-// test the filter doesn't select runs nothing.
+// test the filter doesn't select, or any test of a run with the browser
+// tests off, runs nothing.
 run_case: fn(config: BrowserTestConfig, test: String, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!, at: SourceLocation{#caller}) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserTestCase {
-    ^case: BrowserTestCase{name: test.copy(), selected: selected(config, test), attempts: [BrowserTestAttempt]{}}
+    ^case: BrowserTestCase{name: test.copy(), selected: config.enabled && selected(config, test), attempts: [BrowserTestAttempt]{}}
     if !case.selected { return case }
     source: BrowserTestSource{path: at.file.copy(), line: source_position(at.line), column: source_position(at.column)}
     loop engine in config.engines {
@@ -2673,6 +2677,19 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
     files.remove_all(root.path).drop("the temporary root is empty")
 }
 
+#Test("a run with the browser tests off skips every case and starts no browser") {
+    root: files.temp_dir("jet-browser-off-") !! panic("a temporary project root: {err}")
+    on: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{}) !! panic("the default config: {err}")
+    assert(on.enabled)
+    off: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{{name: "JET_TEST_BROWSER_TESTS".bytes(), value: "0".bytes()}}) !! panic("the config with the browser tests off: {err}")
+    assert(!off.enabled)
+    case: run_case(off, "home", fn(page: BrowserPage) BrowserError! { Ok() })
+    assert(!case.selected)
+    assert_eq(case.attempts.len(), 0)
+    assert_eq(report_summary(report_add_case(report_new(off), case)), "0 passed, 0 failed, 1 skipped")
+    files.remove_all(root.path).drop("the temporary root is empty")
+}
+
 priv source_position: fn(value: Int) -> Int {
     if value < 0 { return 0 }
     if value > 4294967295 { return 4294967295 }
@@ -2812,6 +2829,7 @@ priv config_from_snapshot: fn(root: String, env: [{name: [U8], value: [U8]}]) -[
     filter: setting(root, env, "JET_TEST_FILTER", "filter") ?? ""
     Ok(
         BrowserTestConfig{
+            enabled: env_bool(env, "JET_TEST_BROWSER_TESTS", true),
             engines: engines,
             retries: retries,
             timeout: validated_timeout,

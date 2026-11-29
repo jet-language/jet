@@ -146,11 +146,24 @@ pkg_check_project_gate: fn(root: String, key: PolicyKey, site: String) -[FS, Env
 
 pkg_invocation_gate_key: fn(argument: String) -> PolicyKey? {
     if argument == "--force" { return Val(PolicyKey.ForcePin) }
-    if argument == "--gate" || argument.starts_with("--gate=") || argument == "--allow" || argument.starts_with("--allow=") || argument == "--release" || argument == "--target" || argument == "--profile" || argument.starts_with("--target=") || argument.starts_with("--profile=") {
+    if argument == "--gate" || argument == "--allow" || argument == "--release" || argument == "--target" || argument == "--profile" {
         return Val(PolicyKey.BuildFlag)
     }
-    if argument == "--deny" || argument.starts_with("--deny=") || argument == "--trust" || argument == "--online" || argument == "--try-anyway" || argument == "--interpret" || argument == "--offline" || argument == "--locked" {
+    if argument == "--deny" || argument == "--trust" || argument == "--online" || argument == "--try-anyway" || argument == "--interpret" || argument == "--offline" || argument == "--locked" {
         return Val(PolicyKey.SessionFlag)
+    }
+    None
+}
+
+// A gated flag takes its value as the next word, as every jet flag does, so
+// `--flag=value` is refused (E2102) with the spelling to write.
+pkg_invocation_flag_equals: fn(argument: String) -> Diagnostic? {
+    loop flag in [String]{"--gate", "--allow", "--deny", "--target", "--profile"} {
+        head: "{flag}="
+        if argument.starts_with(head) {
+            value: argument.removeprefix(head)
+            return Val(diagnostic_from_registry("E2102", None, "`{argument}` is not how jet writes this flag", "jet writes every flag one way, with its value as the next word (`--flag value`), so a command line, a settings file and the help read alike", "write `{flag} {value}`"))
+        }
     }
     None
 }
@@ -158,6 +171,7 @@ pkg_invocation_gate_key: fn(argument: String) -> PolicyKey? {
 pkg_check_invocation_flags: fn(root: String, args: [String]) -[FS, Env]> PackageGateError! {
     ^gated: false
     loop argument in args {
+        if pkg_invocation_flag_equals(argument) == .Val(refusal) { return Err(PackageGateError{diagnostics: [Diagnostic]{refusal}}) }
         if pkg_invocation_gate_key(argument) != None { gated = true }
     }
     if !gated { return Ok() }
@@ -170,7 +184,7 @@ pkg_check_invocation_flags: fn(root: String, args: [String]) -[FS, Env]> Package
         if pkg_gate_refusal(key, site, None, declarations) == .Val(diagnostic) {
             diagnostics.push(diagnostic)
         }
-        if argument == "--allow" || argument.starts_with("--allow=") {
+        if argument == "--allow" {
             if pkg_gate_refusal(PolicyKey.DependencyGrant, site, None, declarations) == .Val(diagnostic) {
                 diagnostics.push(diagnostic)
             }

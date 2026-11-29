@@ -71,6 +71,7 @@ one exists instead of adding another spelling for the same job.
 | `JET_SCHEDULER_THREADS` | positive integer | Sets the generated program's scheduler worker count. |
 | `JET_TARGET` | target triple | The target an environment's task facts, its entry receipt and a foreign bridge record, instead of the host's. |
 | `JET_TEST_BROWSERS` | engines, comma-separated | Selects the engines browser tests open, instead of browser-tests.conf's `browsers`; prefer `jet test --browser-engines`. |
+| `JET_TEST_BROWSER_TESTS` | `0` | Skips every browser test, which then counts as skipped; prefer `jet test --no-browser`. |
 | `JET_TEST_BROWSER_UI` | `1` | Records every browser test attempt with its page payloads and writes the report.html viewer beside the report; prefer `jet test --browser-ui`. |
 | `JET_TEST_FILTER` | test-name substring | Selects generated `jet test` cases; prefer the corresponding CLI flag. |
 | `JET_TEST_REPORTER` | `text`, `json` or `html` | Selects the browser test report format, instead of browser-tests.conf's `reporter`; prefer `jet test --browser-reporter`. |

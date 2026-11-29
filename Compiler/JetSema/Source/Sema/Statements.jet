@@ -181,13 +181,15 @@ sema_stmt_check_value_block_end: fn(statements: [Stmt], checked: [TStmt], expect
 
 // Whether a value block's last line, at `span`, checked to a statement that
 // gives no value where `expected` is a value, with no error of its own there.
+// A last line that failed to check leaves no statement of its own, and the
+// statement before it is no answer for it.
 sema_stmt_ends_in_unit_statement: fn(checked: [TStmt], expected: Type?, span: Span, diagnostics: [Diagnostic]) -> Bool {
     wanted: expected ?? return false
     if sema_expr_unwrap_tag(wanted) == (Type.Named{name: "Unit"}) || wanted == (Type.Never) { return false }
     if checked.len() == 0 { return false }
     ^gives_nothing: false
-    if checked[checked.len() - 1] == .ExprStmt(value, _) {
-        gives_nothing = sema_expr_unwrap_tag(value.ty) == (Type.Named{name: "Unit"})
+    if checked[checked.len() - 1] == .ExprStmt(value, at) {
+        gives_nothing = at == span && sema_expr_unwrap_tag(value.ty) == (Type.Named{name: "Unit"})
     }
     if !gives_nothing { return false }
     loop diagnostic in diagnostics {
@@ -1325,7 +1327,9 @@ sema_stmt_check_expression_statement: fn(expr: Expr, return_type: Type?, check: 
                                 // L0508 when its callee turns out pure.
                                 if {
                                     lost_tail -> {
-                                        if check.diagnostics.len() == discard_diagnostic_start {
+                                        // An earlier error on this line already says what went
+                                        // wrong; a lint (an unread `err` in a recovery) does not.
+                                        if !sema_has_error_since(check.diagnostics, discard_diagnostic_start) {
                                             check.diagnostics.push(sema_stmt_lost_tail_diagnostic(check.context.function_name, type_name(checked.ty), expr))
                                         }
                                         // The checked statement stays in the body, and the

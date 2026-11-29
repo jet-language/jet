@@ -125,6 +125,28 @@ command_layers_refused: fn(directory: String, config: String?) -> [Diagnostic] {
     }
 }
 
+#Test("a saved `test.browser` is the browser switch, and turning it off beside engines in one layer is refused") {
+    root: command_layers_scratch("browser")
+    command_layers_write("{root}/package.jet", "name: \"shop\"\ncommands: {{ \"test.browser\": false }}\n")
+    if jet_cli_command_settings_words("test", [String]{"test"}, command_layers_read(root, None)) == {
+        .Words(words) -> { assert_eq(words, [String]{"--no-browser"}) }
+        .Refused(reports) -> panic("refused: {reports[0].what}")
+    }
+    // A typed `--browser` replaces the saved off form for one run.
+    if jet_cli_command_settings_words("test", [String]{"test", "--browser"}, command_layers_read(root, None)) == {
+        .Words(words) -> { assert_eq(words.len(), 0) }
+        .Refused(reports) -> panic("refused: {reports[0].what}")
+    }
+    command_layers_write("{root}/package.jet", "name: \"shop\"\ncommands: {{ \"test.browser\": false, \"test.browser_engines\": [\"firefox\"] }}\n")
+    if jet_cli_command_settings_words("test", [String]{"test"}, command_layers_read(root, None)) == {
+        .Words(words) -> panic("not refused: {words.join(" ")}")
+        .Refused(reports) -> {
+            assert_eq(reports[0].code, "E2104")
+            assert(reports[0].what.starts_with("`test.browser` and `test.browser_engines` in ") && reports[0].what.ends_with("set one setting two ways."), "the conflict names both keys: {reports[0].what}")
+        }
+    }
+}
+
 #Test("a package's other fields don't stop its commands block, and only the nearest package counts") {
     root: command_layers_scratch("nearest")
     command_layers_write("{root}/package.jet", "name: \"outer\"\ncommands: {{ \"fmt.check\": true }}\n")

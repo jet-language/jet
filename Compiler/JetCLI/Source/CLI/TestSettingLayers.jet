@@ -31,6 +31,7 @@ use {
         test_settings_on,
         test_setting_flag,
         test_setting_flag_row,
+        test_setting_row,
         test_settings_parse_lines,
         test_settings_shard_count,
     ]
@@ -91,7 +92,9 @@ jet_cli_test_setting_source: fn(settings: [TestSetting], name: String) -> String
 
 // The combinations no run can carry out, refused before anything builds:
 // `list` runs nothing and a slice blesses only part of the rows, so neither
-// takes `update_snapshots`, and `list` has no run to `record`; a corpus-pool
+// takes `update_snapshots`, and `list` has no run to `record`; one layer that
+// turns a Switch off and writes a row `of` it (`--no-browser
+// --browser-engines firefox`) sets one setting two ways; a corpus-pool
 // setting needs a corpus suite (`corpus`: the run has one); `iterations` and
 // `seed` steer the generated grade, so each needs `grade`; a `cases` file
 // must be readable and a `results` file writable before any test runs.
@@ -99,6 +102,13 @@ jet_cli_test_settings_refusal: fn(settings: [TestSetting], corpus: Bool, color: 
     // Only a native test run is instrumented; a corpus row never is.
     if corpus && test_settings_on(settings, "coverage") {
         return Val(jet_cli_not_ported("test <corpus run with --coverage>", color))
+    }
+    loop setting in settings {
+        row: test_setting_row(setting.name) ?? skip
+        if row.of == "" || test_settings_get(settings, row.of) != Val("false") { skip }
+        if jet_cli_test_setting_source(settings, row.of) != setting.source { skip }
+        off: jet_cli_flag_off(test_setting_flag(row.of))
+        return Val(jet_cli_fail("E2104", "`{off}` and `{test_setting_flag(row.name)}` ({setting.source}) set one setting two ways", jet_cli_why("E2104"), "keep one of `{off}` and `{test_setting_flag(row.name)}`", color, JET_DRIVER_EXIT_USAGE))
     }
     update: test_settings_on(settings, "update_snapshots")
     blessing: "`update_snapshots` ({jet_cli_test_setting_source(settings, "update_snapshots")})"

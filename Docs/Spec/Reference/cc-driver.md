@@ -62,7 +62,7 @@ the signal that killed it. The pack carries only libc. Any other library,
 including the C++ standard library, is a package dependency.
 
 The selected descriptor is part of the action key. Select its target with
-`--target=<triple>`. The covered targets are `x86_64-linux-gnu`,
+`--target <triple>`. The covered targets are `x86_64-linux-gnu`,
 `aarch64-linux-gnu`, `x86_64-linux-musl`, and `aarch64-linux-musl`, each also
 spelled in full (`aarch64-unknown-linux-musl`). The default is the host's
 `-gnu` target. An uncovered target is a usage error that names the covered
@@ -136,11 +136,11 @@ A clean-machine check exercises acquisition, reuse, and the offline path with
 one compiler command. The machine needs no Nix and no host compiler:
 
 ```sh
-time jet cc --project-root="$project" --build-root="$build" \
+time jet cc --project-root "$project" --build-root "$build" \
   -c -- main.c -o main.o
-time jet cc --project-root="$project" --build-root="$build" \
+time jet cc --project-root "$project" --build-root "$build" \
   -c -- main.c -o main.o
-time jet cc --offline --project-root="$project" --build-root="$build" \
+time jet cc --offline --project-root "$project" --build-root "$build" \
   -c -- main.c -o main.o
 ```
 
@@ -160,7 +160,7 @@ jetpack hangar verify cc-toolchain.hangar
 # transport cc-toolchain.hangar
 jetpack hangar verify cc-toolchain.hangar
 jetpack hangar import cc-toolchain.hangar --yes
-jet cc --offline --project-root="$project" --build-root="$build" \
+jet cc --offline --project-root "$project" --build-root "$build" \
   -c -- main.c -o main.o
 ```
 
@@ -193,9 +193,9 @@ cmake_build="$cmake_src/build"
 cmake -S "$cmake_src" -B "$cmake_build" \
   -DCMAKE_C_COMPILER="$cc" \
   -DCMAKE_CXX_COMPILER="$cxx" \
-  -DCMAKE_C_FLAGS_INIT="--project-root=$cmake_src --build-root=$cmake_build" \
-  -DCMAKE_CXX_FLAGS_INIT="--project-root=$cmake_src --build-root=$cmake_build" \
-  -DCMAKE_EXE_LINKER_FLAGS_INIT="--project-root=$cmake_src --build-root=$cmake_build"
+  -DCMAKE_C_FLAGS_INIT="--project-root $cmake_src --build-root $cmake_build" \
+  -DCMAKE_CXX_FLAGS_INIT="--project-root $cmake_src --build-root $cmake_build" \
+  -DCMAKE_EXE_LINKER_FLAGS_INIT="--project-root $cmake_src --build-root $cmake_build"
 cmake --build "$cmake_build"
 cmake --build "$cmake_build"
 cmake --build "$cmake_build" --target clean
@@ -211,14 +211,14 @@ uncovered cross-target request and each invalid input below must fail before
 creating its named output:
 
 ```sh
-"$cc" --project-root="$make_src" --build-root="$make_build" \
-  --target=riscv64-unknown-linux-gnu -c -- "$make_src/main.c" \
+"$cc" --project-root "$make_src" --build-root "$make_build" \
+  --target riscv64-unknown-linux-gnu -c -- "$make_src/main.c" \
   -o "$make_build/unsupported.o"
-"$cc" --project-root="$make_src" --build-root="$make_build" \
+"$cc" --project-root "$make_src" --build-root "$make_build" \
   --sysroot=/host -c -- "$make_src/main.c" -o "$make_build/host-sysroot.o"
-"$cc" --project-root="$make_src" --build-root="$make_build" \
+"$cc" --project-root "$make_src" --build-root "$make_build" \
   -Wl,-z,now -c -- "$make_src/main.c" -o "$make_build/linker-override.o"
-"$cc" --project-root="$make_src" --build-root="$make_build" \
+"$cc" --project-root "$make_src" --build-root "$make_build" \
   -c -- "$make_src/../outside.c" -o "$make_build/escape.o"
 ```
 

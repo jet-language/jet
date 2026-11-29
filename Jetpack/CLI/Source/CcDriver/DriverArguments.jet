@@ -280,21 +280,8 @@ cli_cc_parse_expanded_args: fn(verb: String, args: [String]) -> DriverOptions CL
 cli_cc_parse_prefixed_argument: fn(value: String, options: ^DriverOptions) CLIToolError! {
     length: value.bytes().len()
     attached: cli_cc_attached_path_prefix(value)
+    if cli_cc_driver_flag_equals(value) == .Val(refusal) { return Err(CLIToolError.new(refusal)) }
     if {
-        value.starts_with("--project-root=") -> {
-            options.project_root = cli_cc_set_once_path(options.project_root, value.removeprefix("--project-root="), "--project-root")!
-        }
-        value.starts_with("--build-root=") -> {
-            options.build_root = cli_cc_set_once_path(options.build_root, value.removeprefix("--build-root="), "--build-root")!
-        }
-        value.starts_with("--fixtures=") -> {
-            fixtures: value.removeprefix("--fixtures=")
-            if fixtures == "" { return Err(CLIToolError.new("`--fixtures` needs a directory")) }
-            options.fixtures = Val(fixtures)
-        }
-        value.starts_with("--target=") -> {
-            options.target = cli_cc_set_once(options.target, value.removeprefix("--target="), "--target")!
-        }
         value.starts_with("--sysroot=") || value.starts_with("-isysroot") || value.starts_with("--gcc-toolchain=") || value.starts_with("-fuse-ld=") || value.starts_with("-resource-dir=") || value.starts_with("-B") -> {
             return Err(CLIToolError.new("`{value}` would override the pinned Hangar compiler or linker"))
         }
@@ -468,6 +455,20 @@ cli_cc_validate_supported_flag: fn(argument: String) CLIToolError! {
     Err(CLIToolError.new("unsupported compiler flag {argument}"))
 }
 
+// Jet's own driver flags take their value as the next word, as every jet
+// command's flags do, so `--flag=value` is refused with the spelling to write.
+// Clang's attached forms (`-o<path>`, `-MF<path>`) are compiler syntax and stay.
+cli_cc_driver_flag_equals: fn(argument: String) -> String? {
+    loop flag in [String]{"--project-root", "--build-root", "--fixtures", "--target"} {
+        head: "{flag}="
+        if argument.starts_with(head) {
+            rest: argument.removeprefix(head)
+            return Val("`{argument}` is not how jet writes this flag: jet writes every flag one way, with its value as the next word (`--flag value`); write `{flag} {rest}`")
+        }
+    }
+    None
+}
+
 cli_cc_reject_embedded_tool_override: fn(argument: String) CLIToolError! {
     if argument.contains("sysroot") || argument.contains("gcc-toolchain") || argument.starts_with("-fuse-ld") || argument.starts_with("-B") {
         return Err(CLIToolError.new("`{argument}` would override the pinned Hangar compiler or linker"))
@@ -494,10 +495,6 @@ cli_cc_response_scope_roots: fn(args: [String], current_dir: String) -[FS, Env]>
                 index += 1
                 value = args.get(index) ?? return Err(CLIToolError.new("{argument} needs a directory"))
             }
-            argument.starts_with("--project-root=") -> {
-                value = argument.removeprefix("--project-root=")
-            }
-            argument.starts_with("--build-root=") -> value = argument.removeprefix("--build-root=")
             else -> {
                 index += 1
                 skip

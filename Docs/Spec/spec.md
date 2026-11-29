@@ -6837,6 +6837,11 @@ stored result stands in for a run. `--docs` selects checked documentation exampl
 `--watch`, `--where <expr>`, `--filter <substring>`, `--shuffle <seed>`,
 `--serial`, `--coverage`, `--update-snapshots` (or `-u`),
 `--release`, and `--profile <name>` select the corresponding test-run behavior.
+The browser tests run by default; `--no-browser` skips every one for one run
+(each counts as skipped), and the saved setting `test.browser: false` or
+`t.browser(false)` turns them off until `--browser` turns them back on. One
+layer that turns them off and also picks `--browser-engines` sets one setting
+two ways and is refused (E2104).
 Browser claims use `--browser-engines <engine>` (once per engine),
 `--browser-retries <n>` (0 to 5, 0 for none),
 `--browser-reporter <text|json|html>`, `--browser-ui`, `--browser-visual`, and
