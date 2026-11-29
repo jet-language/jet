@@ -35,19 +35,20 @@ shared_retain: fn(shared: I64) {
 }
 
 // Reserve a physical borrow while a logical owner is still live. Mutex
-// serialization with retirement closes the last-owner/acquire race.
+// serialization with retirement closes the last-owner/acquire race; the
+// mutex is elided while one thread runs Jet code (shared_acquire_wait).
 shared_borrow_pin: fn(cell: I64) -> Bool {
-    sync_mutex_lock(wrapping(cell + I64{8}))
+    sole: sync_sole_enter(wrapping(cell + I64{8}))
     retained: shared_count_retain(cell, true)
     if retained { ^_: sync_add(wrapping(cell + I64{72}), I64{1}) }
-    sync_mutex_unlock(wrapping(cell + I64{8}))
+    sync_sole_exit(wrapping(cell + I64{8}), sole)
     retained
 }
 
 shared_borrow_unpin: fn(cell: I64) {
-    sync_mutex_lock(wrapping(cell + I64{8}))
+    sole: sync_sole_enter(wrapping(cell + I64{8}))
     ^_: sync_add(wrapping(cell + I64{72}), I64{-1})
-    sync_mutex_unlock(wrapping(cell + I64{8}))
+    sync_sole_exit(wrapping(cell + I64{8}), sole)
     shared_count_release(cell, true)
 }
 
@@ -111,10 +112,37 @@ shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked:
     taken
 }
 
+// Takes a free permit for the one thread running Jet code (the caller holds
+// the elided mutex): an edit permit needs no writer and no reader, a read
+// permit no writer and no waiting writer. false: the permit is held.
+shared_sole_take: fn(shared: I64, editable: Bool) -> Bool {
+    if (sync_load(wrapping(shared + I64{32})) != I64{0}) { return false }
+    if editable {
+        if (sync_load(wrapping(shared + I64{24})) != I64{0}) { return false }
+        sync_store(wrapping(shared + I64{32}), wait_cycle_writer())
+        return true
+    }
+    if (sync_load(wrapping(shared + I64{40})) != I64{0}) { return false }
+    ^_: sync_add(wrapping(shared + I64{24}), I64{1})
+    true
+}
+
 shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, object: I64) -> Bool {
     family: if editable { REPLAY_EDIT } else { REPLAY_READ }
     mutex: wrapping(shared + I64{8})
-    sync_mutex_lock(mutex)
+    // Single-thread fast path (#7059 c3): while one thread runs Jet code
+    // (Sync.jet sync_sole) the value's mutex is set and cleared with plain
+    // stores, and a free permit is taken at once; a held one (a recursive
+    // acquire) falls through to the locked wait below.
+    if sync_sole_enter(mutex) {
+        if shared_sole_take(shared, editable) {
+            replay_log(family, object)
+            sync_sole_exit(mutex, true)
+            return true
+        }
+        sync_sole_exit(mutex, true)
+        sync_mutex_lock(mutex)
+    }
     if editable { ^_: sync_add(wrapping(shared + I64{40}), I64{1}) }
     ^round: I64{0}
     ^began: I64{0}
@@ -189,7 +217,8 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
 }
 
 shared_release: fn(shared: I64, editable: Bool) {
-    sync_mutex_lock(wrapping(shared + I64{8}))
+    // Elided while one thread runs Jet code, as in shared_acquire_wait.
+    sole: sync_sole_enter(wrapping(shared + I64{8}))
     ^writer: I64{0}
     if {
         editable -> writer = sync_swap(wrapping(shared + I64{32}), I64{0})
@@ -197,7 +226,7 @@ shared_release: fn(shared: I64, editable: Bool) {
     }
     at: perf_samples_lock_release()
     sync_cond_notify_all(wrapping(shared + I64{16}))
-    sync_mutex_unlock(wrapping(shared + I64{8}))
+    sync_sole_exit(wrapping(shared + I64{8}), sole)
     wait_cycle_writer_drop(writer)
     if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
 }

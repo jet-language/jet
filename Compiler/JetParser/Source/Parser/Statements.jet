@@ -2649,11 +2649,16 @@ parser_assignment_binop: fn(kind: Int) -> BinOp? {
 // S17: an assignment target is a name, an indexed slot or a field place,
 // after any parentheses; a compound update of anything else is E0165. A
 // place reached through one `c.get(k)?.` step is a field place over the Get
-// index of `c` at `k`.
+// index of `c` at `k`; one reached through any other last `link?.` step is a
+// field place over the Link index of `link` (D-WEAK-STALE-WRITE1).
 parser_expression_lvalue: fn(state: ^JetParserState, expr: ^^Expr, fallback_span: Span, operator: Token) -> LValue {
     bad_span: expr_span(expr)
     if parser_is_get_place(expr) {
         place: parser_get_place(expr)
+        return parser_expression_lvalue(^state, ^^place, fallback_span, operator)
+    }
+    if parser_is_link_place(expr) {
+        place: parser_link_place(^state, expr)
         return parser_expression_lvalue(^state, ^^place, fallback_span, operator)
     }
     if expr == {
@@ -2705,6 +2710,36 @@ parser_get_place: fn(expr: Expr) -> Expr {
             getter: Expr.Index{base: receiver.copy(), index: args[0].expr.copy(), span: key_span, kind: IndexKind.Get, id: call_id}
             return Expr.Field{base: getter, member: member, span: member_span, id: id}
         }
+    }
+    // copy: only the shapes above reach here, and the caller keeps `expr`
+    expr.copy()
+}
+
+// A field or index chain whose last optional step is `link?.member` (not a
+// `c.get(k)?.` step, which parser_is_get_place takes first).
+parser_is_link_place: fn(expr: Expr) -> Bool {
+    if expr == .Field(base, _, _, _) { return parser_is_link_place(base) }
+    if expr == .Index(base, _, _, _, _) { return parser_is_link_place(base) }
+    if expr == .OptField(_, _, _, flatten, _, _) { return !flatten }
+    false
+}
+
+// The chain `parser_is_link_place` accepts, its last `link?.member` step
+// made the field `member` of the Link index of `link`, spanned at the `?`.
+// The steps before it stay optional reads.
+parser_link_place: fn(state: ^JetParserState, expr: Expr) -> Expr {
+    if expr == .Field(base, member, span, id) {
+        return Expr.Field{base: parser_link_place(^state, base), member: member, span: span, id: id}
+    }
+    if expr == .Index(base, index, span, kind, id) {
+        // copy: `index` is a payload of read parameter `expr`, which keeps the original; the new Expr.Index owns this one
+        return Expr.Index{base: parser_link_place(^state, base), index: index.copy(), span: span, kind: kind, id: id}
+    }
+    if expr == .OptField(base, member, member_span, _, _, id) {
+        mark_span: Span{start: member_span.start - 2, end: member_span.start - 1}
+        // copy: `base` is a payload of read parameter `expr`, which keeps the original; the new Expr.Index owns this one
+        link: Expr.Index{base: base.copy(), index: Expr.Unit{span: mark_span, id: parser_node_id(^state)}, span: mark_span, kind: IndexKind.Link, id: parser_node_id(^state)}
+        return Expr.Field{base: link, member: member, span: member_span, id: id}
     }
     // copy: only the shapes above reach here, and the caller keeps `expr`
     expr.copy()

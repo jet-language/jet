@@ -428,10 +428,27 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                 }
             }
             .Assign(target, op, op_span, expr) -> {
-                checked: sema_stmt_check_assignment(target, op, op_span, expr, ^check)
-                if checked == {
-                    .Val(value) -> { output.push(value) }
-                    .None -> complete = false
+                // D-WEAK-STALE-WRITE1: `link?.path op= value` checks as the
+                // `if` it means (sema_stmt_link_guard).
+                if sema_stmt_link_guard(target, op, op_span, expr) == .Val(arm) {
+                    guard_span: arm.span
+                    checked: sema_stmt_check_switch(Expr.Bool{value: true, span: guard_span, id: AST_NODE_GENERATED}, [SwitchArm]{arm}, None, guard_span, return_type, ^check, loop_depth)
+                    if {
+                        !checked.complete -> complete = false
+                        else -> {
+                            loop checked_statement in checked.value { output.push(checked_statement) }
+                            // L0209 (opt-in): the value is skipped with the write.
+                            if sema_stmt_value_may_work(expr) {
+                                check.diagnostics.push(sema_lint("L0209", expr_span(expr), "this value runs only when the link finds its target", "a `?.` write skips its value along with the write when the link is gone, as an `if` body is skipped", "if the work must always happen, bind the value first: `value: …`, then write `link?.field = value`"))
+                            }
+                        }
+                    }
+                } else {
+                    checked: sema_stmt_check_assignment(target, op, op_span, expr, ^check)
+                    if checked == {
+                        .Val(value) -> { output.push(value) }
+                        .None -> complete = false
+                    }
                 }
             }
             .Return(value, span) -> {

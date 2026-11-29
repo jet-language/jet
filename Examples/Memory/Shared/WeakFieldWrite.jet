@@ -1,0 +1,50 @@
+package: {
+    name: "memory_shared_weak_field_write"
+    version: "0.1.0"
+    authority: { allow: [IO] }
+}
+
+// D-WEAK-STALE-WRITE1: `link?.field` reads and writes a field through a
+// `Shared.Weak<T>` back-edge. A write runs only when the link finds its
+// target, and its right side runs with it, as an `if` body runs only when
+// its test holds; with the target gone the whole write is skipped.
+Mob: struct {
+    name: String,
+    hp: Int,
+}
+
+Kid: struct {
+    name: String,
+    parent: Shared.Weak<Mob>,
+}
+
+log_hit: fn(damage: Int) -> Int {
+    print("log_hit {damage}")
+    damage
+}
+
+parent_name: fn(kid: Kid) -> String { kid.parent?.name ?? "gone" }
+
+// The returned kid's parent dies when this function returns.
+orphan: fn() -> Kid {
+    temp: Shared{Mob{name: "temp", hp: 1}}
+    Kid{name: "orphan", parent: temp.downgrade()}
+}
+
+run: fn() {
+    bob: Shared{Mob{name: "bob", hp: 10}}
+    kid: Kid{name: "kid", parent: bob.downgrade()}
+    print("parent: {parent_name(kid)}")
+    kid.parent?.hp -= log_hit(3)
+    print("hp after hit: {bob.hp}")
+    kid.parent?.name = "rob"
+    print("renamed: {bob.name}")
+    kid.parent?.hp += 1
+    print("hp after heal: {kid.parent?.hp ?? -1}")
+    print("name length: {kid.parent?.name?.len() ?? 0}")
+
+    lost: orphan()
+    lost.parent?.hp -= log_hit(5)
+    print("orphan parent: {parent_name(lost)}")
+    print("orphan hp: {lost.parent?.hp ?? -1}")
+}

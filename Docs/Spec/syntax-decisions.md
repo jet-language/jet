@@ -80,6 +80,7 @@ Do not hand-edit these rows. Add or change a spelling in Spellings.jet, then rer
 | `Err!` | failure contract that leaves its errors unnamed, written like any contract after the result (`find_user: fn(id: Int) -> Int Err!`), after the parameters of a unit function (`save: fn(p: Path) Err!`) or after an effect row (`-[FS.Write]> Err!`, `-[FS.Read]> String Err!`); on a function with a Jet body the compiler infers the failures the body lets escape, an empty set returns no errors, and the set passes as `Err` wherever a caller reads the error as `Err` (a function value keeps its set); a trait method slot, an `#Import`/`#FFI` declaration and a function type have no body, so there `Err!` passes any error; a lone `!` contract and `-> T!` are not Jet syntax (E0003, repaired to `Err!`); a function that writes no contract can't fail (E2429 when a failure would escape, repaired to `Err!`), except the program entry `run` and `#Test` bodies, which keep `Err!` |
 | `?` | optional type mark after its type (`T?`); touching an optional call, name or field in a function that returns `T?`, the Optional early return of `None` (`find(id)?`, `opt?`); a fallible `T E!` value takes `!` (E0403) |
 | `??` | fallback for an absent optional value (`opt ?? value`, `opt ?? return`); a fallible `T E!` value takes `!!` (E0403) |
+| `link?.field / link?.field = value` | write through a link (D-WEAK-STALE-WRITE1): on a `Shared.Weak<T>` link, `?.` reads the field as a `T?` and a write (`=` or a compound assignment) is the `if` it means, running its right side only when the link finds its target; L0209 (opt-in) marks a right side that calls or can fail, and a `?.` write through anything else is E0178 |
 | `!!` | error recovery of a `T E!` value: `!! value`, `!! { … err … }` with the failure bound as `err`, `!! skip`, `!! break` or `!! return`; on a `T? E!` it recovers the failure only and the result stays `T?` (`(find(id) !! None) ?? guest`); a plain optional takes `??` (E0403) |
 | `\|>` | pipe step: the expression after it runs on the value from the line above, which it reads as `<>`; a first step on a named changeable head may edit it in place as `^<>`, while a computed head or later step is a hidden read-only binding |
 | `<>` | the value of the nearest enclosing `\|>` step, legal only inside a step, which must read it at least once (`^<>` edits a named head in place in the first step); in an `if` table header, the hole each arm's candidate fills |
@@ -194,6 +195,19 @@ written before what it marks, or inside a type or declaration body, and never
 after its subject. `#Through` and `#CatchAll` are prefix-only, and a postfix
 marker is E1807 (`Jet.PostfixMarker`). A marker list `#[A, B]` is accepted at
 every marker slot and means `#A #B` in order.
+
+### Writes through a link
+
+**D-WEAK-STALE-WRITE1=A — a `?.` write is the `if` it means** *(card #7059)*:
+`kid.parent?.hp -= log_hit(3)` on a `Shared.Weak<T>` link calls `log_hit`
+only when the link finds its target, as `if kid.parent.upgrade() == .Val(p) {
+p.hp -= log_hit(3) }` would. The question mark shows the guard; with the
+target gone the write and its right side are both skipped. The opt-in lint
+`link_write_skips_value` (L0209) highlights a right side that calls or can
+fail; when the work must always happen, bind it before the guarded write. The
+same `?.` reads a field (`kid.parent?.name`); a `?.` write through anything
+but a `Shared.Weak<T>` link is E0178, since it holds no link to share the
+change through.
 
 ### Guard-pinned rulings
 

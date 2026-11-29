@@ -2926,6 +2926,20 @@ an expert edit guard. Direct indexed `+=`/`-=` still follows the ordinary E0164
 rule: use a total update with an explicit missing-key fallback instead. See the
 [compound-place test](../../Tests/Cases/SharedTransaction/SharedCompoundPlacesMatchO0O1O2.fixture/run.jet).
 
+A `Shared.Weak<T>` link reads and
+writes through `?.` directly: `kid.parent?.name` upgrades the link and reads
+the field (`None` when the target is gone), and `kid.parent?.hp -= log_hit(3)`
+is the `if` it means, `if kid.parent.upgrade() == .Val(p) { p.hp -= log_hit(3) }`.
+With the target gone the whole write is skipped, its right side included, as
+an `if` body is skipped (D-WEAK-STALE-WRITE1=A). The opt-in lint
+`link_write_skips_value` (L0209, `jet lint`) points at a right side that calls
+or can fail; when that work must always happen, bind it first
+(`hit: log_hit(3)`, then `kid.parent?.hp -= hit`). A `?.` write through
+anything else, an optional included, is refused (E0178): it holds no link to
+share the change through. A write runs on the target's
+write lock as a field write on the `Shared` does. See
+[`WeakFieldWrite.jet`](../../Examples/Memory/Shared/WeakFieldWrite.jet).
+
 ```jet
 AppConfig: struct {
     name: String,

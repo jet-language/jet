@@ -1,0 +1,42 @@
+// D-WEAK-STALE-WRITE1 on every tier: `link?.field` reads and writes through
+// a `Shared.Weak<T>` link print the same lines at O0, O1 and O2, in the built
+// binary and on the web target, and the summary also computes under `#run`
+// at build time.
+Mob: struct {
+    name: String,
+    hp: Int,
+}
+
+Kid: struct {
+    parent: Shared.Weak<Mob>,
+}
+
+log_hit: fn(hits: ^Int, damage: Int) -> Int {
+    hits += 1
+    damage
+}
+
+orphan: fn() -> Kid {
+    temp: Shared{Mob{name: "temp", hp: 1}}
+    Kid{parent: temp.downgrade()}
+}
+
+summary: fn() -> String {
+    ^hits: 0
+    bob: Shared{Mob{name: "bob", hp: 10}}
+    kid: Kid{parent: bob.downgrade()}
+    kid.parent?.hp -= log_hit(^hits, 3)
+    kid.parent?.name = "rob"
+    kid.parent?.hp += 1
+    lost: orphan()
+    lost.parent?.hp -= log_hit(^hits, 5)
+    lost.parent?.hp = 0
+    "{kid.parent?.name ?? "gone"} {bob.hp} {kid.parent?.hp ?? -1} {lost.parent?.hp ?? -1} hits={hits}"
+}
+
+AT_BUILD: #run summary()
+
+run: fn() {
+    print("run: {summary()}")
+    print("build: {AT_BUILD}")
+}

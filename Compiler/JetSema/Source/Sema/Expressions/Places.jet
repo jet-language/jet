@@ -80,7 +80,8 @@ sema_expression_index_kind: fn(kind: IndexKind, base: Type) -> TIndexKind {
         .User(name) -> TIndexKind.User{name: name}
         .LayoutField(name) -> TIndexKind.LayoutField{name: name}
         .Pool -> TIndexKind.Pool
-        .Get -> TIndexKind.Get
+        // A Link step never reaches here: sema_expression_index_inner refuses it.
+        .Get | .Link -> TIndexKind.Get
     }
 }
 
@@ -1920,19 +1921,31 @@ sema_expression_optional_base: fn(base: Expr, member_span: Span, check: ^SemaBod
 
 // S71 optional chaining (`T?.member -> F?`, flattening nested `Option`) and
 // failure-propagating call chaining (`call()?.member -> F` when `call()` is
-// `T E!` with non-optional `T`).
-sema_expression_optional_field: fn(base: Expr, member: String, member_span: Span, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+// `T E!` with non-optional `T`). A `Shared.Weak<T>` link chains as the
+// `Shared<T>?` it upgrades to, whose present Shared is read through a binding
+// of it, as `?.method()` reads its receiver.
+sema_expression_optional_field: fn(base: Expr, member: String, member_span: Span, span: Span, node: Int, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     base_result: sema_expression_optional_base(base, member_span, ^check) ?? return None
     if base_result.direct_failure_chain {
         return sema_expression_field_checked(base_result.value, member, span, expected, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics)
     }
-    checked_base: base_result.value
+    ^checked_base: base_result.value
+    ^upgraded: false
+    if sema_expression_weak_target(checked_base.ty) == .Val(target) {
+        checked_base = sema_expression_weak_upgrade(base, checked_base, target, member_span, ^check) ?? return None
+        upgraded = true
+    }
     inner_ty: if checked_base.ty == {
         .Option(value) -> value
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
             check.diagnostics.push(sema_error("E0047", member_span, "`?.` needs an optional on the left, but this is `{sema_registration_serde_label(checked_base.ty)}`", "optional chaining short-circuits a `T?` to absent on a missing link", "use plain `.` here, or make the value optional first"))
             return None
         }
+    }
+    if upgraded {
+        name: "__jet_optional_link_{member_span.start}"
+        read: Expr.Field{base: Expr.Ident{name: name, span: expr_span(base), id: AST_NODE_GENERATED}, member: member, span: member_span, id: node}
+        return sema_expression_optional_bound(checked_base, inner_ty, name, member_span.start, expr_span(base), read, span, expected, ^check)
     }
     inner_base: TExpr{ty: inner_ty, kind: checked_base.kind, span: checked_base.span}
     checked_field: sema_expression_field_checked(inner_base, member, span, None, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
@@ -1944,6 +1957,31 @@ sema_expression_optional_field: fn(base: Expr, member: String, member_span: Span
     result_ty: if flatten { field_ty } else { Type.Option{inner: field_ty} }
     value: sema_tree_node(result_ty, TExprKind.OptField{base: checked_base, member: member, flatten: flatten}, span)
     sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+}
+
+// The target type `T` of a `Shared.Weak<T>` link.
+sema_expression_weak_target: fn(ty: Type) -> Type? {
+    if sema_expr_unwrap_tag(ty) == .Apply(name, args) {
+        if name == SEMA_SHARED_WEAK_TYPE && args.len() == 1 { return Val(args[0].copy()) }
+    }
+    None
+}
+
+// The `link.upgrade()` a `?.` step over a `Shared.Weak<T>` link reads: the
+// `Shared<T>` while its target lives, absent after (D-WEAK-STALE-WRITE1).
+sema_expression_weak_upgrade: fn(link: Expr, checked: TExpr, target: Type, span: Span, check: ^SemaBodyCheck) -> TExpr? {
+    sema_call_shared_owner_nullary(link, checked, "upgrade", Type.Option{inner: Type.Shared{inner: target}}, span, None, ^check).value
+}
+
+// The subject of the test a `link?.path` write is (sema_stmt_link_guard): a
+// `Shared.Weak<T>` link, upgraded to the `Shared<T>?` it finds. Anything else
+// holds no link the write could go through (E0178).
+sema_expression_link_subject: fn(link: Expr, checked: TExpr, span: Span, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_expression_weak_target(checked.ty) == .Val(target) {
+        return sema_expression_weak_upgrade(link, checked, target, span, ^check)
+    }
+    check.diagnostics.push(sema_error("E0178", span, "`?.` writes through a `Shared.Weak` link, not `{sema_registration_serde_label(checked.ty)}`", "A `?.` write changes the value its link shares; anything else holds no link to share it through", "Bind the value with `^item: value ?? fallback`, change `item`, then store it back; or keep the value in a `Shared` and hold a `Shared.Weak` link to it"))
+    None
 }
 
 // S71 `receiver?.method(args)`: for a non-optional fallible call receiver
@@ -1964,7 +2002,10 @@ sema_expression_optional_method_call: fn(opt_expr: Expr, receiver: Expr, method:
         }
         return sema_expr_expected(checked_call, expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
-    checked_base: base_result.value
+    ^checked_base: base_result.value
+    if sema_expression_weak_target(checked_base.ty) == .Val(target) {
+        checked_base = sema_expression_weak_upgrade(receiver, checked_base, target, method_span, ^check) ?? return None
+    }
     inner_ty: if checked_base.ty == {
         .Option(value) -> value
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
@@ -1972,9 +2013,16 @@ sema_expression_optional_method_call: fn(opt_expr: Expr, receiver: Expr, method:
             return None
         }
     }
-    receiver_span: expr_span(receiver)
     name: "__jet_optional_receiver_{method_span.start}"
-    sema_scope_enter(^check.scopes, ^check.state, "optional-call@{method_span.start}")
+    call_expr: Expr.MethodCall{receiver: Expr.Ident{name: name, span: expr_span(receiver), id: AST_NODE_GENERATED}, method: method, method_span: method_span, owner_type_args: [Type]{}, type_args: type_args, args: args, id: expr_node_id(opt_expr)}
+    sema_expression_optional_bound(checked_base, inner_ty, name, method_span.start, expr_span(receiver), call_expr, span, expected, ^check)
+}
+
+// `base?.step`, where `step` reads `name`, a binding of the present payload
+// (`inner_ty`) of `checked_base`: `step` runs only on a present base, and its
+// value is lifted to `R?` (flattening nested `Option`).
+sema_expression_optional_bound: fn(checked_base: TExpr, inner_ty: Type, name: String, anchor: Int, receiver_span: Span, step: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+    sema_scope_enter(^check.scopes, ^check.state, "optional-call@{anchor}")
     module_name: sema_scope_environment_module_text(check.environment.*, check.program.*)
     owner: sema_scope_local_owner_key(check.scopes)
     key: symbol_key_text(SymbolKind.Local, module_name, owner, name)
@@ -1994,10 +2042,9 @@ sema_expression_optional_method_call: fn(opt_expr: Expr, receiver: Expr, method:
         return None
     }
     sema_ownership_declare_binding(^check.state, symbol, false)
-    call_expr: Expr.MethodCall{receiver: Expr.Ident{name: name, span: receiver_span, id: AST_NODE_GENERATED}, method: method, method_span: method_span, owner_type_args: [Type]{}, type_args: type_args, args: args, id: expr_node_id(opt_expr)}
-    checked_call: sema_check_expression(call_expr, None, ^check)
+    checked_step: sema_check_expression(step, None, ^check)
     sema_scope_leave(^check.scopes, ^check.state)
-    call: checked_call ?? return None
+    call: checked_step ?? return None
     flatten: if call.ty == {
         .Option(_) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
