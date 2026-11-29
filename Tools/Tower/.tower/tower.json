@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7072,
-    "rev": 115658,
+    "rev": 115664,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -63298,8 +63298,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T19:19:25.407Z",
-      "updated": "2026-11-29T01:50:05.251Z",
-      "updatedBy": "owner",
+      "updated": "2026-11-29T04:04:18.928Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 6
     },
     {
@@ -63441,8 +63441,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T20:04:52.447Z",
-      "updated": "2026-11-29T01:47:40.560Z",
-      "updatedBy": "owner",
+      "updated": "2026-11-29T04:04:22.778Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 12
     },
     {
@@ -64107,8 +64107,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:10.503Z",
-      "updated": "2026-11-29T01:48:45.315Z",
-      "updatedBy": "owner",
+      "updated": "2026-11-29T04:04:20.869Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 5
     },
     {
@@ -119204,187 +119204,202 @@
       "id": "D-WEAK-STALE-WRITE1",
       "cardId": "c0nnf642",
       "group": "syntax",
-      "title": "Guarded writes: keep value-first assignment order, or make the right side part of the guard?",
-      "situation": "Writes through ?. are proposed for optionals, weak links and optional get places. Current ordinary assignments evaluate the right side before locating the place. A keeps that rule. B deliberately makes the right side lazy, like work inside an optional read chain. Both are coherent choices; neither makes unexpected absence harmless.",
-      "gist": "Should a missing guarded target skip the assignment's right side?",
-      "lesson": "A runs the right side even when the target is absent. B skips it. A matches ordinary assignment order; B matches optional-chain laziness. A removes skipped right-side effects, not every skipped operation in the target chain.",
-      "explainer": "A weak link does not keep its target alive. A guarded place can be absent. A compound update needs a present value to read, apply its operator and store. Code after an absent link in the place chain cannot run normally.",
-      "story": "Ivy writes node.parent?.hp -= log_hit(node). A always runs log_hit, then upgrades the parent. B upgrades first and runs log_hit only when present. If log_hit removes the parent, the choices can select different targets or perform different writes. This is observable behavior, not just a performance question.",
-      "inWild": "Kotlin documents that a safe-call assignment skips its right side on null: https://kotlinlang.org/docs/null-safety.html#safe-call-operator . JavaScript does not allow an optional chain as an assignment target: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Optional_chaining#invalid_optional_chaining . The previous draft's JavaScript skip claim was false.",
-      "detail": "Verified baseline: $JET_SCRATCH_ROOT/tmp/orch/land-batch1/C/jet, jet a0.0.46-dev, sha256 d6f2ff788ffd0c434f3b433d1df4151956cb83f9e490dceae66d3f9a71328443; toolchain <dev-worktree>. All source references are relative to that root. Six independent fixtures and logs in $TMPDIR/solrev/weak/: order, order2, wk1, wk2, sl4, rw1. order/order2 also ran at -O0 and -O2.\n\norder prints value, key, xs=5, value, r=-1: RHS before the indexed place, and an absent optional read skips its method argument. order2 prints value, key, m=3 for a compound map update. wk2 prints 4 after explicit weak upgrade and branch. wk1 rejects direct weak ?. and upgrade()?.hp; sl4 rejects guarded compound writes; rw1 prints 30,30,5. No guarded-write sample is claimed implemented.\n\nSources: Compiler/JetParser/Source/Parser/Statements.jet:2536-2556 accepts local/field/index targets and rejects OptField; :2550 is E0165. Compiler/JetSema/Source/Sema/Expressions/Places.jet:1920-1942 and :1945-1968 check optional fields/methods and reject non-optional weak receivers. Compiler/JetIR/Source/BuildExpr.jet:1678-1755 evaluates the RHS before field-place resolution and compound read/operator; emptying literals may be reordered only as unobservable. The current Shared atomic-step contract is Docs/Spec/spec.md:2825-2832; new guarded lowering must preserve it, not claim it is already implemented.\n\nA proposed law: evaluate RHS exactly once first. A failure/stop there prevents target evaluation. Then evaluate the place left-to-right, once, testing presence at each guarded link. An absent link skips the rest of the place chain and the read/operator/store, not the already evaluated RHS. Thus o?.items[key()] += value() still skips key() if o is absent.\n\nA does not eliminate all skipped effects, failures or traps. If present, pin upgraded handles through use and update the original place under the ordinary Shared compound-update lock. Do not hold a target lock while evaluating arbitrary RHS code. Drop an unused RHS exactly once on absence; its cleanup still runs and follows D-CLEANUP-FAIL1. The static effect/failure row includes potentially reached work as usual; no new purity exception.\n\nA uses fresh post-RHS lookup: RHS code can remove an entry or change an optional before resolution. No address or reference survives from before that code. D-POOL-STALE-GET1=A delegates the skip law to this ballot, but its invalidation paragraph currently describes lookup-before-RHS and refusal of a RHS writing the collection.\n\nChoosing A explicitly updates that paragraph to RHS-first, fresh lookup and ordinary access/alias checking; this consequence must be ratified with A, not silently treated as already settled. get remains the one optional keyed lookup. A bound get result is a value, not a retained place; write authority and statement-scoped place lifetime stay as ratified. Foreign/stale IDs are absent under D-POOL-CROSS-ID1; plain indexing remains stopping. No optional-index alias is added.\n\nB is the stronger lazy alternative, without the old effect lint: resolve the guarded target first, pin it, and evaluate RHS only when present. Retain ordinary write-access checks across that RHS so it cannot invalidate the held collection place; reentrant writes of that place are refused. B accepts skipped RHS work as explicit ?.\n\ncontrol flow, just as optional read arguments are skipped. This differs from ordinary assignment order but not across tiers. An effect lint merely calls attention to the cost; it does not remove it and is not part of the recommendation. Linting every site is a real diagnostic-policy choice, not semantically dominated merely because it is noisier.\n\nC keeps guarded writes refused and uses explicit upgrade/branch. The weak branch in the current surface is executed; a get result bound by value is not a substitute for in-place collection mutation. C follows the conditional read-only fallback explicitly allowed by D-POOL-STALE-GET1. All options can extend weak reads separately, but that is proposed too: the weak field-forwarding gap is not current support.\n\nAbsence is observable as control flow and in application invariants. It can be reported by a status, error or mandatory branch; that changes the chosen API contract, not soundness. A freed object cannot be read, but this is no proof that a silently missed update is harmless. A chooses no extra absence result/diagnostic because ?. already opts into absence. Plain index and explicit upgrade-or-stop remain alternatives, not an eliminated loss.\n\nWider space: a uniform target-first change to every Jet assignment could match lazy guarded writes without two assignment orders, but would change existing order/order2 programs. It is an owner trade-off with a language-wide migration, not forbidden by I9 (which is tier consistency).\n\nA library update callback can express laziness and inline without mandatory heap allocation; it adds a callable boundary and does not settle assignment semantics. Effect inference cannot soundly sink arbitrary failing/diverging work; only proven unobservable work may move under the as-if rule. No claim that all pure work is total.\n\nSyntax: Compiler/JetFoundation/Data/Syntax/MathLayout.jet:772 registers ?. . Assignment-target use and weak forwarding are new grammar/type rules needing I7 review even though the token exists. Reuse get, optional matching, ordinary marks, ^ write authority and existing lock lowering. I8 is not a proof that RHS laziness is forbidden: the owner must choose whether ?. guards only its chain or also the RHS. All tiers/comptime use the selected law (I9). D-STATE-EFFECT1 supplies ordinary state-effect facts, not a special guarded-write lint.\n\nAcceptance, not delivered checks: O0/O1/O2/web/comptime, all absence kinds, multi-link chains and later effectful keys, RHS failure/divergence, and RHS removing/replacing a target. Also owned RHS cleanup, read-only receivers, bound get copies, nested optionals, upgrade lifetime races and live compound atomicity. Do not post without the explicit D-POOL-STALE-GET1 consequence.",
+      "title": "A missing ?. write skips its right side, like an if",
+      "situation": "A weak link may point to an object that is already gone. A write such as `child.parent?.hp -= log_hit(3)` can skip the missing target. Should it also skip log_hit? Swift, Kotlin, C# 14 and Dart say yes. The recommendation is the owner's if-like rule, with an optional warning for effects that may be skipped.",
+      "gist": "When a ?. write has no target, should it skip the right side like an if?",
+      "lesson": "The question mark guards the work that follows it. If the target is missing, neither the write nor its right side runs. To log regardless, compute the right side first on a separate line.",
+      "explainer": "This is an evaluation-order choice, not a new marker. The recommendation uses the existing ?. surface and the same branch a user can write today.",
+      "story": "Ana wants to log a hit only when a parent still exists. Her guarded write does that under A. If the log must happen even without a parent, she binds hit before the guarded write instead.",
+      "inWild": "The primary Swift, Kotlin, C# 14 and Dart sources all specify skipping the right side on a missing receiver. ECMAScript rejects optional-chain assignment; Rust's explicit if-let branch provides the guarded form.",
+      "detail": "Observed with jet a0.0.46-dev. The complete weak-link branch below prints hit, 7, done: the orphan makes no log call. Guarded compound assignment currently fails with Jet.CompoundAssignNotPlace, and guarded simple assignment fails with Jet.InvalidStatement. Optional reads already skip argument evaluation on a missing receiver. Ordinary indexed assignment evaluated value before key in the executed order probes.\n\nPrimary-source check: Swift's Optional Chaining chapter explicitly says createAddress() is not called when residence is nil. Kotlin's null-safety page says a null receiver skips the assignment and its right side. Microsoft's C# 14 notes say the right side runs only for a non-null receiver. Dart's accepted null-safety specification, Assignment section, expands e1?.f = e2 through SHORT so e2 occurs only in the non-null continuation. These establish the semantics; they do not establish whether any particular compiler offers warnings.\n\nECMAScript's AssignmentTargetType marks OptionalExpression invalid, and assignment's early-error rule rejects it; an executed Node parse probe throws SyntaxError. Rust Weak::upgrade returns Option<Rc<T>>; its documented if-let pattern enters the body only for Some. No claim about every language is needed.\n\nProposed A: evaluate the guarded target chain once, left to right, far enough to find the writable place. At the first missing link, skip the rest of that chain and the right side, including its effects and failures. Otherwise evaluate the right side once and perform the write. This is lookup-first for guarded writes; ordinary assignments keep their observed order. Making all assignments target-first is possible, but changes other programs and is not required here.\n\nKeep every successful weak upgrade alive to statement end. That prevents deallocation, not arbitrary logical mutation. Hold the ordinary exclusive place loan while evaluating the right side, rejecting an RHS that invalidates the containing collection. For Shared-backed updates, evaluate user RHS code outside the slot's update lock and make the read-modify-write itself one locked operation. These are proposed lowering requirements, not results from the unimplemented ?. write.\n\nD-POOL-STALE-GET1 ratifies optional writable lookup places and lookup-before-RHS semantics. A preserves it; C must amend it. Optional absence is not a failure: existing failure contracts and !/!! routing still apply, with Err! rather than a lone inferred-failure marker. Selector and discarded-recovery rulings are unchanged.\n\nEngineering: reuse opt-in lint machinery to report an effectful or fallible RHS that may be skipped. Point to the ?. guard and offer two honest choices: keep the conditional work, or bind the RHS before the write. Do not auto-hoist: that changes behavior. The lint must include state effects and failure contracts; it is not a new marker or a mandatory warning on every normal guarded write.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/solrev/weak/w1.jet, w2.jet, w3.jet, order.jet and order2.jet with adjacent logs. The foreign examples below quote primary documentation, not local foreign-compiler runs.",
       "options": [
         {
           "key": "A",
-          "name": "Value first, then guarded place",
-          "detail": "Always evaluate RHS first. An absent link skips later target-chain work and the update. No extra absence report.",
-          "technical": "Proposed guarded places in Parser/Statements.jet and Sema/Expressions/Places.jet; RHS-first IR with fresh get lookup, upgrade pins, ordinary compound lock and cleanup of unused RHS. Explicitly update the delegated pool invalidation paragraph.",
-          "code": "// proposed\nnode.parent?.hp -= log_hit(node)  // RHS always runs\npeople.get(bob)?.hp -= 1          // fresh lookup after RHS"
+          "name": "Skip it, with an optional warning",
+          "detail": "A missing target skips the right side, just like an if body. An opt-in lint points out effects or failures that may be skipped. Bind the RHS first when it must always run.",
+          "technical": "Lower to a guarded writable-place loan. Preserve weak pins, single evaluation and atomic Shared updates without executing user RHS code under the update lock.",
+          "code": "// Proposed replacement for hurt in the current example:\nhurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n}\n// Always log instead:\n// hit: log_hit(3)\n// child.parent?.hp -= hit"
         },
         {
           "key": "B",
-          "name": "Lazy guarded assignment, no mandatory lint",
-          "detail": "Resolve and pin the target first; absence skips RHS too. Prefer optional-chain laziness over ordinary assignment order.",
-          "technical": "Proposed presence branch before RHS; hold stable place authority through RHS and reject invalidating reentrant writes. No warning is counted as removing the skipped-work cost.",
-          "code": "// proposed\nnode.parent?.hp -= log_hit(node)  // RHS only when present"
+          "name": "Skip it, with a mandatory warning",
+          "detail": "Same guarded meaning, but always warn when the RHS has effects or can fail. This draws attention to skipped work, including intentional work such as logging a hit.",
+          "technical": "Use the same effect and failure information as A's lint; change only whether the warning is enabled by default.",
+          "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n    // warning: log_hit may not run when parent is missing\n}"
         },
         {
           "key": "C",
-          "name": "Explicit branch only",
-          "detail": "No guarded writes. Spell out whether RHS belongs inside or outside the branch.",
-          "technical": "Retain target refusal. The ratified get decision explicitly permits this read-only fallback.",
-          "code": "// explicit weak update; complete current program below\nif node.parent.upgrade() == .Val(p) -> p.hp -= 1"
+          "name": "Always run the right side first",
+          "detail": "Evaluate the RHS even with no target, then skip only the store. This preserves ordinary assignment's observed RHS-first order, but is not the same as an if.",
+          "technical": "Evaluate the RHS once before finding the guarded place. Amend the ratified lookup-first rule; lookup and invalidation checks must then use this order consistently.",
+          "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n    // Under C, log_hit runs even without a parent.\n}"
         }
       ],
       "comparisons": [
         {
+          "lang": "Swift",
+          "note": "Primary Optional Chaining chapter: createAddress is not called when residence is nil. https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/OptionalChaining.md",
+          "code": "john.residence?.address = createAddress()"
+        },
+        {
           "lang": "Kotlin",
-          "note": "Documentation checked; no Kotlin compiler run. Safe-call assignment skips RHS on null.",
+          "note": "Primary null-safety documentation: a null safe-call receiver skips the assignment and RHS. https://kotlinlang.org/docs/null-safety.html",
           "code": "person?.department?.head = managersPool.getManager()"
         },
         {
+          "lang": "C# 14",
+          "note": "Primary release documentation: the RHS runs only when the left receiver is non-null. https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-14",
+          "code": "customer?.Order = GetCurrentOrder();"
+        },
+        {
+          "lang": "Dart",
+          "note": "Primary accepted specification: Assignment expands through SHORT, leaving the RHS inside its non-null continuation. https://github.com/dart-lang/language/blob/main/accepted/2.12/nnbd/feature-specification.md",
+          "code": ""
+        },
+        {
           "lang": "JavaScript",
-          "note": "MDN checked; optional-chain assignment is invalid, not a lazy assignment precedent.",
-          "code": "object?.property = 1; // SyntaxError"
+          "note": "Primary ECMAScript AssignmentTargetType and assignment early errors reject OptionalExpression as an assignment target. A Node parse probe also rejected it. https://tc39.es/ecma262/multipage/syntax-directed-operations.html#sec-static-semantics-assignmenttargettype",
+          "code": ""
+        },
+        {
+          "lang": "Rust",
+          "note": "Primary Weak documentation: upgrade returns Option<Rc<T>>; if-let guards the body. https://doc.rust-lang.org/std/rc/struct.Weak.html#method.upgrade",
+          "code": "if let Some(p) = parent.upgrade() {\n    // perform the write and evaluate its RHS here\n}"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "Prefer today's ordinary value-first assignment order and fresh lookup after arbitrary RHS code. B is coherent if optional-chain laziness matters more. A is not cost-free and does not eliminate skips inside the target chain.",
+        "why": "Yes: skip the right side like an if, as the four surveyed languages do. Make the guard visible and provide an opt-in warning, without warning on every intentional conditional effect.",
         "gains": [
-          "RHS effects/failures are not skipped by target absence.",
-          "No pre-RHS collection reference can be invalidated by RHS code.",
-          "One ordinary assignment order across tiers."
+          "Matches the explicit branch and the surveyed languages.",
+          "Preserves the ratified lookup-first rule.",
+          "No new marker."
         ],
         "losses": [
           {
-            "loss": "RHS work runs even when no target exists.",
-            "mitigation": "OWNER CHOICE: value-first order versus B's lazy work. An explicit branch is more code, not elimination. Proven unobservable work may move; no promised optimization of arbitrary pure code."
+            "loss": "An intended effect or failure can be skipped.",
+            "mitigation": "OWNER CHOICE: that is the guarded meaning. An opt-in lint points to it; binding the RHS first makes it unconditional."
           },
           {
-            "loss": "A missed update and later target-chain work can be skipped silently.",
-            "mitigation": "OWNER CHOICE: absence-tolerant ?. versus an explicit status/error/branch. Example: absent o in o?.items[key()] += value() skips key(); application invariants can still depend on the missed update. A only eliminates skipped RHS work."
-          },
-          {
-            "loss": "Ported lazy-chain code has different timing and target selection.",
-            "mitigation": "OWNER CHOICE: keep Jet's ordinary order rather than match Kotlin. Uniform target-first assignment everywhere is possible but changes existing programs; I9 does not forbid it."
-          },
-          {
-            "loss": "The ratified pool ballot's old invalidation paragraph changes.",
-            "mitigation": "OWNER CHOICE: A expressly ratifies RHS-first fresh lookup in place of lookup-before-RHS and its conservative self-write refusal. get identity, write authority and statement lifetime remain unchanged."
+            "loss": "Guarded and ordinary assignments have different target/RHS order.",
+            "mitigation": "OWNER CHOICE: preserve ordinary assignment order here. A separate all-target-first change could unify them, but would change existing programs."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "Good lazy-chain design; accepts conditional RHS effects/failures and more restrictions while holding a place. No lint can remove those costs."
+            "reason": "Its extra visibility is real, but it warns on intentional normal use. A offers the same diagnostic to owners who want it."
           },
           {
             "key": "C",
-            "reason": "Makes the control-flow choice explicit, but requires a branch at each write and declines the card's convenience."
+            "reason": "It preserves RHS-first order, but disagrees with the if-like reading and requires changing the ratified stale-lookup rule."
           }
         ],
-        "tradeoff": "Ordinary assignment order versus lazy optional-chain assignment, with explicit pool-law consequences."
+        "tradeoff": "Conditional effects remain conditional; an optional lint helps identify surprises."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. SolRework repaired the claim that A skips nothing observable, false impossibilities and precedents, the omitted pool invalidation amendment, unfair B and C losses, and stale receipts."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolOwnerReview. Checked all six primary-source comparisons and reran Jet probes; added the requested opt-in lint and removed universal-language and impossible-order claims."
       },
-      "checkInstructions": null,
+      "checkInstructions": "Acceptance, not observed results: test absent and present weak targets, expired weak handles, nested optional chains, writable lookup places and a failing or effectful RHS. Evaluate every chain component and RHS at most once. Skip suffix lookups and failures after absence. Keep upgraded handles alive, reject collection invalidation by the RHS, and keep user RHS code outside Shared update locks. Check simple and compound writes, concurrent Shared updates and cleanup on failure. The optional lint must explain the guard and never auto-hoist effects.",
       "surface": {
-        "gist": "Should absence skip the RHS, or only the guarded target update?",
-        "lesson": "A keeps value-first assignment. B treats RHS as lazy chain work. Neither makes missed updates unobservable.",
+        "gist": "When a ?. write has no target, should it skip the right side like an if?",
+        "lesson": "The question mark guards the work after it. A missing target skips the right side too. An optional lint highlights skipped effects; binding the RHS first makes the work unconditional.",
         "trio": {
           "current": {
-            "note": "Verified current weak update: explicit upgrade and branch prints 4. Guarded writes are rejected in separate diagnostic fixtures.",
-            "code": "Peer: struct { label: String, hp: Int }\nrun: fn() {\n    parent: Shared{Peer{label: \"parent\", hp: 5}}\n    w: parent.downgrade()\n    if w.upgrade() == .Val(p) -> p.hp -= 1\n    print(parent.hp)\n}"
+            "note": "Executed: prints hit, 7, done; the orphan does not log. Guarded writes themselves are not implemented.",
+            "code": "Node: struct { hp: Int, parent: Shared.Weak<Node>? }\nlog_hit: fn(n: Int) -> Int { print(\"hit\"); n }\nhurt: fn(child: Node) {\n    if child.parent == .Val(w) {\n        if w.upgrade() == .Val(p) -> p.hp -= log_hit(3)\n    }\n}\nrun: fn() {\n    root: Shared{Node{hp: 10, parent: None}}\n    hurt(Node{hp: 5, parent: Val(root.downgrade())})\n    print(root.hp)\n    hurt(Node{hp: 5, parent: None})\n    print(\"done\")\n}"
           },
           "wild": {
-            "lang": "Kotlin",
-            "note": "Documented lazy RHS on null; source only.",
-            "code": "person?.department?.head = managersPool.getManager()"
+            "lang": "Swift",
+            "note": "Documentation example: a nil residence skips createAddress().",
+            "code": "john.residence?.address = createAddress()"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Value first",
-            "gist": "RHS runs before presence is tested.",
+            "name": "Skip it, optional warning",
+            "gist": "Like an if body; offer a lint for effects that may be skipped.",
             "gains": [
-              "Matches ordinary assignment order."
+              "The guard includes RHS work.",
+              "Optional diagnostic, no new marker."
             ],
             "losses": [
-              "Runs unnecessary RHS work; chain suffix still skips."
+              "OWNER CHOICE: conditional effects may not happen."
             ],
             "proposed": {
-              "code": "// proposed\nnode.parent?.hp -= log_hit(node) // log always runs"
+              "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n}\n// To log unconditionally, bind hit before this write."
             }
           },
           {
             "key": "B",
-            "name": "Lazy guarded assignment",
-            "gist": "RHS only runs for a present target.",
+            "name": "Skip it, mandatory warning",
+            "gist": "Same behavior, but always warn about effects or failures on the RHS.",
             "gains": [
-              "Optional-chain laziness."
+              "Skipped work is flagged by default."
             ],
             "losses": [
-              "Conditional RHS effects; stable-place restrictions."
+              "OWNER CHOICE: intentional conditional work also warns."
             ],
             "proposed": {
-              "code": "// proposed\nnode.parent?.hp -= log_hit(node) // log may skip"
+              "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n    // warning: log_hit may not run\n}"
             }
           },
           {
             "key": "C",
-            "name": "Explicit branch only",
-            "gist": "Put RHS inside or outside a branch deliberately.",
+            "name": "Always run it first",
+            "gist": "Evaluate the RHS first; skip only the store.",
             "gains": [
-              "Explicit control flow."
+              "Preserves ordinary assignment's observed order."
             ],
             "losses": [
-              "More code at each update."
+              "OWNER CHOICE: no longer equivalent to an if."
             ],
             "proposed": {
-              "code": "if node.parent.upgrade() == .Val(p) -> p.hp -= 1"
+              "code": "hurt: fn(child: Node) {\n    child.parent?.hp -= log_hit(3)\n    // Under C, log_hit always runs.\n}"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Keep ordinary assignment order and resolve the target after RHS work. Explicitly update the pool invalidation rule with this vote.",
+          "why": "Yes, skip it like an if. The guard is visible, and an opt-in lint highlights effects that may be skipped.",
           "gains": [
-            "RHS work is not skipped by target absence."
+            "Matches the surveyed languages.",
+            "Keeps the lookup-first rule."
           ],
           "losses": [
             {
-              "loss": "Unneeded RHS work and silent missed updates remain.",
-              "mitigation": "OWNER CHOICE: ordinary order and absence-tolerant ?. over lazy RHS or a mandatory status/branch. Later target-chain work can still skip."
-            },
-            {
-              "loss": "Lazy-language ports and the pool invalidation paragraph change.",
-              "mitigation": "OWNER CHOICE: explicit RHS-first cutover, not an impossibility or an already-ratified law."
+              "loss": "An effect may be skipped.",
+              "mitigation": "OWNER CHOICE: enable the lint, or bind the RHS first to run it unconditionally."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Coherent laziness, but RHS effects become conditional."
+              "reason": "Warns on intentional conditional work too."
             },
             {
               "key": "C",
-              "reason": "Explicit but more repetitive."
+              "reason": "Preserves assignment order but loses the if-like meaning."
             }
           ],
-          "tradeoff": "Value-first order versus lazy guarded work."
+          "tradeoff": "Conditional effects stay conditional, with an optional warning."
         }
       },
       "reports": [
         {
-          "title": "Zero-magic memory trio pre-build review",
-          "path": "Docs/Audits/2026-11-27-zero-magic-memory-trio-review.md",
-          "note": "Historical context only; current receipts and ratified-law consequence are stated above."
+          "title": "Swift optional chaining",
+          "url": "https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/OptionalChaining.md",
+          "note": "Primary source checked for RHS skipping."
+        },
+        {
+          "title": "Dart null safety specification",
+          "url": "https://github.com/dart-lang/language/blob/main/accepted/2.12/nnbd/feature-specification.md",
+          "note": "Primary expansion checked in Assignment and SHORT."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -122399,220 +122414,156 @@
       "id": "D-PYTHON-MODE1",
       "cardId": "c0im9zg7",
       "group": "ffi",
-      "title": "Embedded Python reaches Unsafe; an expert row may bound the origins of that Unsafe code",
-      "situation": "The draft recommended a scoped Unsafe bound as though module identity already provided complete per-library tracking. It does not: the checker finds one diagnostic path, common host gates have their own origins, and admitted native code can load more code outside Jet's graph. D now specifies complete origin propagation and its new contract, while presenting reviewed sealing and mode-specific effects fairly.",
-      "gist": "Should embedded Python reach Unsafe, with an optional bound on which recorded gate origins a function may reach?",
-      "lesson": "Python inside Jet's process can load native code that touches Jet's memory. D keeps that choice visible as Unsafe and lets an expert row name acceptable gate origins. This limits what Jet's checker admits; it does not sandbox Python or the native code it loads.",
-      "explainer": "Unsafe records reachability of a non-Core #Unsafe gate or opaque call. It is not a requested permission. A and D preserve that fact for embedding. D adds a proposed positive bound on recorded origins, not an exception to !Unsafe. B and C instead let the root seal designated audited ownership gates; sealing is a trust decision, not proof that Python is confined.",
-      "story": "Leo wants embedded numpy on one request path, but no unrelated Jet path into unchecked native code. D can bound the recorded gate origins on that path. He must still trust numpy's execution and any admitted interpreter host. A package-wide Unsafe denial continues to refuse all embedding.",
-      "inWild": "Deno documents --allow-ffi=./libfoo.so for library-path admission, but says loaded native code is outside its sandbox. PostgreSQL permits only superusers to create untrusted PL/Python functions. PyO3 documents a safe Rust embedding API over CPython; that does not prove arbitrary native Python modules safe.",
-      "detail": "Compiler: $JET_SCRATCH_ROOT/tmp/orch/land-batch2/D/jet, a0.0.46-dev, SHA256 1f35091349cc9a8dedb122513de2eb4d99aebacb9a160d835f1af459470b6f53. Read-only source root: <dev-worktree>, assigned dev 926b5bf3451. Relative source references use that root. Full evidence and loss ledger accompany this JSON in D-PYTHON-MODE1.md.\n\nO2 receipts: $TMPDIR/solrev/python/. pm1 refuses !Unsafe reaching gate. h1 refuses another Bucket value; h3 refuses bare Bucket under valued denial. These test legacy struct effects, not the provider cutover. h2 prints raw/raw/2 under IO-only and IO+Unsafe ceilings. h4 rejects record-form Unsafe; h5 independently rejects the actual proposed Unsafe(\"py.numpy\") as UnknownType.\n\ninspect bind py on r2/ops.py generates two functions, but running its adapter fails with InvalidStatement and an unresolved import edge. Generated ops.jet:9,17 still emits Int !String. Unbound and repository-example runs also fail. Generation is not working Python integration.\n\nJetpack/PackageModel/Source/Foreign/Bridge/ScalarSidecar.jet:268-274 uses popen/pclose; :279-307 builds one runtime/worker command per call. Generated ops_worker.py:36-55 handles one call and exits. Its descriptor does not make this a persistent supervisor. Current wrappers say FFI.Py (Docs/Spec/spec.md:5906-5920), not the newer ratified provider spelling.\n\nD-FFI-PY1=A selects worker default, opt-in embedding and safe wrappers. D-FFI-UNIFY1=A promises checked safe surfaces. D-FFI-FIRSTPARTY1=B and BINDER1=A keep readers ordinary packages. VOUCH1=A concerns unchecked declarations, not universal caller-visible ownership gates. Audited CPython implementation and gate propagation are separate questions. A/D amend the embedded safe-wrapper promise; B/C add reviewed encapsulation. Checked foreign ABI rows do not prove native code memory-safe, in Python or C.\n\nCompiler/JetFoundation/Source/Policy/Authority.jet:33-42 makes Unsafe deny-only. Compiler/JetSema/Source/Sema/Effects/Checks.jet:3486-3492 seals Core and recognizes non-Core gates/maximal calls; :3498-3509 finds the FIRST path, not all origins. Docs/Spec/spec.md:3212-3223,3441-3451 gives precedence and propagation.\n\nD-MEMRAW-EFFECT1=A says Unsafe is never granted or listed, only forbidden. D changes positive listing, not just wording. Scoped positive entries narrow, never grant. Bare positive Unsafe and rows without a selector stay unbounded. This selective deny-only bound is NEW semantics requiring an explicit amendment.\n\nA propagates embedded gates; !Unsafe refuses them. Worker transport does not execute Python in Jet's address space, but is not an OS sandbox. Ordinary effects and real transport gates remain visible. Safe transport needs audited implementation, not automatic exemption. A worker suggestion changes isolation/performance; it does not eliminate an embedding loss.\n\nB adds root-only sealing of specified ownership gates. Validate generated identities, review actual host/binding/audited inputs, and pin that complete identity in existing audit/lock records. Changed inputs require approval. Readers cannot self-seal; dependencies cannot delegate root trust. Sealed gates must preserve other unsealed reachable gates. This is NEW trust semantics, not a reader-hash proof. Ordinary FFI policy still applies; B lacks separate host-mode control, not all foreign-call control.\n\nC adds proposed python.EmbedFFI(\"numpy\"), a subeffect of python.FFI. Resolve the embedding need from host/dependency facts, not optional reader annotation. D-FFI-EFFECT-NAME1=B and D-EFFECT-PARAM1=A supply grants, denials and constraints. The NEW identity separates embedded and worker calls to one library beneath !Unsafe, because designated ownership gates are sealed. It does not confine native execution.\n\nD records each gate's canonical resolved package-instance/module origin through calls, callbacks, generics, storage and dynamic dispatch. Resolve selectors through graph/lock identities; aliases and reader text cannot forge them. A NEW declared module-subtree schema uses normalized components, never textual starts-with. py.numpy_extra is not below py.numpy. Use D-EFFECT-PARAM1's single exact/path/product solver, not custom prefix logic.\n\nUnknown origins are top (bare Unsafe), outside finite bounds. Parent !Unsafe rejects all origins; scoped denials reject intersections. Inner rows cannot override outer restrictions. Core sealing is unchanged. Implement the UNION of all reached origins, not today's first allowed path. Extend semantic effect/callback/dynamic summaries, serialized provenance, effect-scope and bound checking. Existing module_identity fields do not remove that new tracking or other effect obligations.\n\nHost gates retain their actual origins. A py.numpy-only bound refuses a path also reaching py.host; admitting that host broadens trust. Context-specialized or parameterized host summaries could improve precision, but require provenance proofs. Do not relabel host gates or claim module origins always equal per-library precision.\n\nNative imports and raw operations are not individual Jet gates. Executed ctypes_raw.py reads 7, writes 9 through an address, then observes 9 in the original object. D does not mean only numpy native code executes. Finer entry-point facts, restricted runtimes and process/OS isolation are alternatives. Coarse native admission is OWNER CHOICE, not universally IMPOSSIBLE.\n\nOnly preserved denial precedence gives an impossibility: an outer !Unsafe and a reached unsealed gate cannot both be satisfied. Safe encapsulation is not intrinsically impossible. D adds provenance semantics, lock/source coupling and solver work. It does not dominate simpler A or equal C beneath fixed !Unsafe. Root gate admission and per-function reachability answer different questions. The old UNSAFE-DEPS1 record is archived/retired, not current syntax.\n\nWorker batching or ownership-safe shared transport may reduce copying; not every broker value must copy every call. Nor is every embedded value zero-copy. Buffer lifetime, shape, reference/thread-state and free-threaded CPython obligations remain. No unverified web embedding claim is made.\n\nI7/I8: current rows/#Unsafe cite Syntax/EffectsSurface.jet:16-26 and CoreSurface.jet:512-516. Unsafe(\"...\") is NEW and h5 rejects it. py@embed/#Embed are ratified proposal surface pending registry/implementation cutover. python.FFI is ratified replacement naming, not today's FFI.Py. C's python.EmbedFFI and B/C's seal are NEW. Use one constraint engine; no Python-only denial exception.\n\nPrimary PostgreSQL, PyO3 0.30.1 and Deno documentation was checked. Uncompiled Rust/SQL snippets are removed. Deno documents per-library-path --allow-ffi and warns loaded code is unsandboxed. Deno is absent locally: its command is documentation, not executed evidence. URLs are in comparisons.",
+      "title": "Foreign effects belong under Unsafe; beginners write one name",
+      "situation": "The owner asks why Python needs both a foreign-code label and an unsafe label. The recommendation is that it should not: put FFI under Unsafe, so python.FFI already implies reaching unchecked code. Denying Unsafe then denies every foreign child. This removes redundant labels, not the audits needed for promises the compiler cannot check.",
+      "gist": "Should FFI sit under Unsafe, so python.FFI is enough and !Unsafe denies foreign code?",
+      "lesson": "An effect name identifies work; an audit reason vouches for a promise. Putting foreign effects under Unsafe removes duplicate effect names. It does not turn a library permission into a sandbox, or remove the reason for an unchecked contract.",
+      "explainer": "The beginner writes one language effect. Experts can restrict which library is admitted. Both use the ratified package-first effect name; neither needs a separate Python-Unsafe marker.",
+      "story": "Ravi's Python wrapper declares python.FFI. His teammate denies Unsafe, so calling that wrapper is refused. An expert can narrow the wrapper to python.FFI(\"ops\"), but that bound does not stop ops from loading other code.",
+      "inWild": "Rust's unsafe extern block can contain unsafe functions or explicitly safe foreign functions; the latter can be called without an unsafe block. Deno warns that native FFI code and subprocesses are outside its ordinary permission sandbox. These are useful safety comparisons, not an identical effect-tree design.",
+      "detail": "Observed with jet a0.0.46-dev. The current inline-C example prints 42. Removing its declaration's Unsafe marker is refused with Jet.InlineForeignOutsideUnsafe; removing the call's audit block is refused with Jet.UnsafeCallOutsideUnsafe. A separate C-library labs probe prints 7, but its !Unsafe version is refused with Jet.ProhibitedEffectReached. These establish today's examples, not that every future foreign wrapper needs a call-site block.\n\nThe registry currently has FFI and Unsafe surfaces, while the spec describes separate grantable FFI and deny-only Unsafe roots. Ratified D-EFFECT-TRAIT1 makes effect identities provider traits; D-FFI-EFFECT-NAME1 chooses package-first providers such as python.FFI and c.FFI. D-EFFECT-PARAM1 gives expert restrictions the call form E(value). Those ratified targets must replace stale FFI.Py examples, not be mistaken for shipped Python syntax.\n\nProposed A: make the canonical FFI provider a child of Unsafe, and package FFI providers its descendants. Preserve canonical identities across competing bindings. Denials follow ancestry: !Unsafe rejects every FFI descendant and unaudited unsafe reach; !FFI rejects foreign effects; !python.FFI rejects Python. Unknown foreign reach must fail closed. Positive permission for a language remains grantable; making Unsafe its parent must not make a positive Unsafe entry a way to authorize arbitrary raw unsafe code. Unsafe itself stays deny-only.\n\nD-FFI-VOUCH1 still applies. Foreign contracts the checker can verify need no separate vouch. An unchecked foreign row needs one #Unsafe reason where it is declared. Calls carrying loans or ownership capabilities retain their audited region under that ruling. Do not delete those regions wholesale. The single-name promise removes redundant effect labels, not these distinct proof obligations.\n\nBoth embedded and worker Python count as foreign unchecked work. A separate process limits direct access to Jet's memory, which is a real benefit, but its file and network work is still not checked by Jet's rows. An expert python.FFI(\"numpy\") bound restricts admitted binding identity; it is not transitive confinement of numpy's native code. Do not claim !FS or !Net sandboxes foreign code.\n\nThe audit and denial story is a proposed acceptance requirement: report every reached language, bound library, unchecked-row vouch and retained capability audit, with a path to each. A closed !Unsafe boundary refuses opaque foreign reach. Existing audited Core seals remain trusted as the spec permits, so !Unsafe does not literally prove every executed instruction was compiler-checked.\n\nMigration census rerun: a textual scan of Core, Compiler, Jetpack and Tools found 94 one-line Unsafe-plus-FFI marker pairs in 7 files, including test and quoted source strings. This is not a semantic count of declarations or safe automatic removals. Classify each pair under the ratified vouch rule; retain necessary reasons. The earlier repository-wide 126-pair deletion claim was not a valid migration plan.\n\nB is a real single-name alternative without a second Python effect: retain separate roots and derive Unsafe reach from every FFI operation. It preserves denials, but needs a special implication rule instead of ordinary provider ancestry. A is preferred for one uniform tree. There is no proposal to relax worker-only denial under a new marker.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/solrev/py/ic.jet, ic2.jet, ic3.jet, lg.jet and lg2.jet with logs; extra.mjs records the textual census. Examples of python.FFI below describe the ratified target design, not a working Python implementation.",
       "options": [
         {
           "key": "A",
-          "name": "Embedding reaches bare Unsafe",
-          "detail": "Keep embedded gates visible to callers, so !Unsafe refuses them. No per-origin bound.",
-          "technical": "Amend the embedded safe-wrapper promise explicitly. Preserve ordinary foreign effects and real worker/host implementation gates; transport safety is not an automatic seal. Smallest checking change, least per-function precision.",
-          "code": "// PROPOSED; python.FFI is ratified replacement surface\nscore: fn(a: Int, b: Int) -[python.FFI(\"ops\"), !Unsafe]> Int Never! {\n    ops.add(a, b) !! 0 // refused when an unsealed embedded gate is reached\n}"
+          "name": "FFI is a child of Unsafe",
+          "detail": "Write python.FFI once. Its place in the provider tree implies Unsafe; denying Unsafe rejects it. Keep declaration vouches and capability audit regions when the ratified rules require them.",
+          "technical": "Use provider-trait ancestry for negative reach while preserving language grantability and deny-only Unsafe. No extra Python marker. These proposed wrappers accept checked Python bindings; their chosen callback effects pass through to callers.",
+          "code": "beginner: fn(work: fn() -[python.FFI]> Int Err!) -> Int Err! {\n    work()!\n}\nexpert: fn(work: fn() -[python.FFI(\"ops\")]> Int Err!) -> Int Err! {\n    work()!\n}"
         },
         {
           "key": "B",
-          "name": "Root seals audited ownership gates",
-          "detail": "The root approves designated generated/host ownership gates by reviewed identity. Those gates do not propagate Unsafe; ordinary foreign policy still applies.",
-          "technical": "NEW trust rule, not a claim that a reader hash proves memory safety. Reuse audit/lock provenance, pin all audited inputs, refuse reader self-sealing, and preserve other unsealed reachable gates. Existing language/library FFI control cannot separately distinguish worker and embedded calls.",
-          "code": "// PROPOSED; allowed only if all reached ownership gates are sealed\nscore: fn(a: Int, b: Int) -[python.FFI(\"ops\"), !Unsafe]> Int Never! {\n    ops.add(a, b) !! 0\n}"
-        },
-        {
-          "key": "C",
-          "name": "Seal, plus an embedding subeffect",
-          "detail": "B's reviewed seal, plus a library-keyed embedding effect. Separate worker from embedded use without exposing the sealed ownership gates as Unsafe.",
-          "technical": "NEW python.EmbedFFI provider subeffect of python.FFI, using the ratified call-form constraints. Record host mode from resolved dependency facts; no reader opt-out. Preserve root/language/library denial and grant laws.",
-          "code": "// PROPOSED NEW effect identity\nscore: fn(a: Int, b: Int) -[python.EmbedFFI(\"numpy\"), !Unsafe]> Int Never! {\n    np.add(a, b) !! 0\n}"
-        },
-        {
-          "key": "D",
-          "name": "A, plus a bound on gate origins",
-          "detail": "Keep Unsafe visible and optionally bound its recorded origins. This is provenance control, not a native-code sandbox.",
-          "technical": "NEW scoped positive Unsafe bound. Collect all canonical resolved gate origins, preserve unknown top, use normalized component constraints and existing denial intersection, and keep host gates at their actual origin. Do not infer a complete origin set from today's first diagnostic path. Explicitly amend D-MEMRAW-EFFECT1's deny-only positive-listing contract.",
-          "code": "// PROPOSED NEW origin bound; assumes all reached gates lie below py.numpy\nscore: fn(a: Int, b: Int) -[python.FFI(\"numpy\"), Unsafe(\"py.numpy\")]> Int Never! {\n    np.add(a, b) !! 0\n}\n// If py.host has a reached gate, that origin must be admitted too."
+          "name": "One name, with a derived Unsafe fact",
+          "detail": "Keep FFI and Unsafe as separate roots, but make every foreign operation record both facts automatically. Users still write python.FFI once, and !Unsafe still refuses it.",
+          "technical": "Derive Unsafe reach from FFI at every call and across package summaries. This uses a special implication rather than provider ancestry; it does not need a worker-specific effect. The source is identical to A.",
+          "code": "beginner: fn(work: fn() -[python.FFI]> Int Err!) -> Int Err! {\n    work()!\n}\nexpert: fn(work: fn() -[python.FFI(\"ops\")]> Int Err!) -> Int Err! {\n    work()!\n}"
         }
       ],
       "comparisons": [
         {
+          "lang": "Rust",
+          "note": "Primary book, Unsafe Rust: foreign items are unsafe by default, but an explicitly safe declaration can be called without an unsafe block. https://doc.rust-lang.org/book/ch20-01-unsafe-rust.html",
+          "code": "unsafe extern \"C\" { safe fn abs(input: i32) -> i32; }\nfn main() { println!(\"{}\", abs(-3)); }"
+        },
+        {
           "lang": "Deno",
-          "note": "The permissions reference explicitly supports file/directory-scoped --allow-ffi. Loaded native code is outside the sandbox. Documentation checked; command not executed here. https://docs.deno.com/runtime/reference/permissions/#ffi-foreign-function-interface",
+          "note": "Primary security documentation: native FFI runs in-process with direct system calls; subprocess code is outside the permission sandbox. https://docs.deno.com/runtime/fundamentals/security/",
           "code": "deno run --allow-ffi=./libfoo.so main.ts"
-        },
-        {
-          "lang": "PostgreSQL",
-          "note": "Documentation restricts creation of untrusted plpython3u functions to superusers. This is policy precedent, not a Jet safety proof. https://www.postgresql.org/docs/current/plpython.html",
-          "code": ""
-        },
-        {
-          "lang": "Rust / PyO3",
-          "note": "The 0.30.1 guide documents safe embedding through Python::attach with auto-initialize. The uncompiled Rust example is stripped; no local PyO3 execution is claimed. https://pyo3.rs/v0.30.1/",
-          "code": ""
         }
       ],
-      "rec": "D",
+      "rec": "A",
       "recommendation": {
-        "why": "D preserves a meaningful Unsafe denial and adds expert control over recorded gate origins without sealing them. Prefer it for that precision, not as a sandbox or a cost-free superset of A.",
+        "why": "Yes: put FFI under Unsafe so the language effect says it once and ordinary ancestry enforces the denial. Keep the ratified audit reasons where the compiler cannot verify a contract or a capability-bearing call.",
         "gains": [
-          "Unsafe denials still refuse embedding.",
-          "A function can bound recorded origins without a third-party seal."
+          "One foreign effect name, no Python-specific Unsafe label.",
+          "One parent denial rejects every foreign child."
         ],
         "losses": [
           {
-            "loss": "A package or run Unsafe denial still refuses all unsealed embedding.",
-            "mitigation": "IMPOSSIBLE while preserving the ratified denial-precedence law: an outer !Unsafe plus a reached unsealed gate cannot both be satisfied. B/C change which gates are sealed; they do not override a denial on a still-present fact."
+            "loss": "Worker Python is also rejected by !Unsafe.",
+            "mitigation": "OWNER CHOICE: process isolation helps memory safety, but does not make foreign effects compiler-checked."
           },
           {
-            "loss": "An admitted interpreter/native module is not confined to its named origin.",
-            "mitigation": "OWNER CHOICE: arbitrary native ecosystem access versus a restricted runtime or process/OS isolation. The ctypes probe demonstrates raw address access, not that every finer-grained design is impossible."
-          },
-          {
-            "loss": "Shared host origins may need broader admission than one library's wrapper.",
-            "mitigation": "OWNER CHOICE: actual code provenance versus call-context/entry-point specialization and its proof/annotation cost. A module-only origin rule cannot claim perfect per-library precision."
-          },
-          {
-            "loss": "New origin bounds, full propagation and contract amendments add complexity.",
-            "mitigation": "OWNER CHOICE: per-function precision versus simpler A or C's explicit host-mode identity and trust rule. D changes deny-only positive listing and the embedded safe-wrapper promise; it is not merely existing syntax or a free metadata field."
+            "loss": "Some ordinary foreign calls lose a redundant call-site reason.",
+            "mitigation": "OWNER CHOICE: the effect and audit report retain visibility, not the removed local explanation. Unchecked rows and capability-bearing calls keep their required reasons."
           }
         ],
         "whyNot": [
           {
-            "key": "A",
-            "reason": "Simpler and coherent, but cannot bound this function's Unsafe to selected origins."
-          },
-          {
             "key": "B",
-            "reason": "Preserves encapsulated safe calls through reviewed trust, but does not separately control worker versus embedded use of one library."
-          },
-          {
-            "key": "C",
-            "reason": "Strong mode-specific control, including beneath !Unsafe, but requires a seal and another effect identity."
+            "reason": "It delivers the same one-name spelling, but requires a special FFI-to-Unsafe implication wherever effects are checked or summarized."
           }
         ],
-        "tradeoff": "Recorded-origin precision with unsealed gates, versus simpler denial or reviewed encapsulation and mode-specific effects."
+        "tradeoff": "Use one ancestry rule, while retaining distinct audit proof obligations."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. Repaired provenance and denial overclaims, missing all-origin propagation, false impossibility and dominance proofs, ratified-contract and failure-rail conflicts, unsafe encapsulation framing, and unverified foreign snippets."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolOwnerReview. Verified the C probes and primary safety comparisons; repaired the vouching conflict, invented worker marker, unsafe census claims and overstated checking guarantee."
       },
-      "checkInstructions": "Acceptance, not current results: prove worker and embedded binding generation end to end, the failure rail, ownership/reference/thread-state handling including free-threaded CPython, effects, and all applicable tiers.\n\nFor D collect every reached origin, not only the first diagnostic path. Test numpy plus an unlisted C gate in both traversal orders, opaque calls, aliases, shared host origins and module-boundary lookalikes. Use resolved graph/lock identities, not reader text.\n\nTest rung narrowing, parent denials, scoped-denial intersection, unchanged bare positive rows, Core sealing, callbacks/generics/dynamic calls, and all other effects. Do not claim native confinement or universal zero-copy.",
+      "checkInstructions": "Acceptance, not observed results: migrate canonical provider ancestry and every semantic, lock, report and tooling projection. Preserve language grantability, deny-only Unsafe and audited Core seals. Reject foreign descendants beneath !Unsafe through callbacks, generics, opaque calls and package summaries. Test canonical identity across bindings and expert library intersections. Preserve one unchecked-row vouch and capability-bearing call audits under the ratified vouch ruling. Audit every reached library and vouch, not only the first diagnostic path. No worker confinement or universal zero-copy claim is allowed.",
       "surface": {
-        "gist": "Should embedding reach Unsafe, with an optional bound on its recorded gate origins?",
-        "lesson": "D lets a function bound which Jet gate origins it reaches. It neither overrides an Unsafe denial nor confines the Python/native code already admitted.",
+        "gist": "Should FFI sit under Unsafe, so python.FFI is enough and !Unsafe denies foreign code?",
+        "lesson": "A language effect identifies foreign work. A reason vouches for a promise Jet cannot check. One effect name is enough; required audit reasons remain separate.",
         "trio": {
           "current": {
-            "note": "Complete O2 program prints raw, raw, 2: positive rows do not currently bound Unsafe. A separate !Unsafe probe is refused.",
-            "code": "gate: fn() -> Int Never! {\n    #Unsafe(\"in-process native code\") { print(\"raw\") }\n    1\n}\nbounded: fn() -[IO]> Int Never! { gate() }\nnamed: fn() -[IO, Unsafe]> Int Never! { gate() }\nrun: fn() { print(bounded() + named()) }"
+            "note": "Executed: prints 42. This inline-C form currently requires both declaration markers and the call's audit block.",
+            "code": "#[Unsafe(\"the ABI matches the C definition\"), FFI(c)]\nadd: fn(a: Int, b: Int) -> Int {\n    \"\"\"int64_t add(int64_t a, int64_t b) { return a + b; }\"\"\"\n}\nrun: fn() {\n    #Unsafe(\"call the audited inline C\") { print(add(20, 22)) }\n}"
           },
           "wild": {
-            "lang": "Deno",
-            "note": "Documented per-library-path admission, not locally executed. The loaded code remains unsandboxed.",
-            "code": "deno run --allow-ffi=./libfoo.so main.ts"
+            "lang": "Rust",
+            "note": "Primary-book example: an explicitly safe foreign declaration permits plain calls.",
+            "code": "unsafe extern \"C\" { safe fn abs(input: i32) -> i32; }\nfn main() { println!(\"{}\", abs(-3)); }"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Bare Unsafe",
-            "gist": "Embedded gates propagate; !Unsafe refuses them.",
+            "name": "FFI beneath Unsafe",
+            "gist": "One language effect implies Unsafe through the provider tree.",
             "gains": [
-              "Smallest checking change."
+              "One name for foreign work.",
+              "Parent denial covers foreign children."
             ],
             "losses": [
-              "OWNER CHOICE: no per-origin precision; amend embedded safe-wrapper promise."
+              "OWNER CHOICE: worker Python also counts as unchecked."
             ],
             "proposed": {
-              "code": "// PROPOSED: !Unsafe refuses an unsealed embedded gate\nops.add(a, b) !! 0"
+              "code": "beginner: fn(work: fn() -[python.FFI]> Int Err!) -> Int Err! {\n    work()!\n}\nexpert: fn(work: fn() -[python.FFI(\"ops\")]> Int Err!) -> Int Err! {\n    work()!\n}"
             }
           },
           {
             "key": "B",
-            "name": "Reviewed seal",
-            "gist": "Root seals designated ownership gates; foreign policy still applies.",
+            "name": "Derive Unsafe separately",
+            "gist": "Same source, but the compiler derives an Unsafe fact from FFI.",
             "gains": [
-              "Encapsulated calls can pass !Unsafe."
+              "Same one-name beginner spelling."
             ],
             "losses": [
-              "OWNER CHOICE: new trust rule; no separate host-mode control."
+              "OWNER CHOICE: special implication outside the provider tree."
             ],
             "proposed": {
-              "code": "// PROPOSED: reviewed sealed ownership gates do not propagate Unsafe\nops.add(a, b) !! 0"
-            }
-          },
-          {
-            "key": "C",
-            "name": "Seal plus embed effect",
-            "gist": "Separate embedded and worker calls using a new subeffect.",
-            "gains": [
-              "Mode-specific control beneath !Unsafe."
-            ],
-            "losses": [
-              "OWNER CHOICE: seal plus new effect identity."
-            ],
-            "proposed": {
-              "code": "// PROPOSED NEW effect\nscore: fn() -[python.EmbedFFI(\"numpy\"), !Unsafe]> Int Never! { np.add(1, 2) !! 0 }"
-            }
-          },
-          {
-            "key": "D",
-            "name": "Bound recorded origins",
-            "gist": "Unsealed gates, with an expert origin bound.",
-            "gains": [
-              "Select recorded origins without a seal."
-            ],
-            "losses": [
-              "OWNER CHOICE: new bounds, host-origin breadth and amendments; no confinement."
-            ],
-            "proposed": {
-              "code": "// PROPOSED NEW origin constraint; host origins may also be needed\nscore: fn() -[python.FFI(\"numpy\"), Unsafe(\"py.numpy\")]> Int Never! { np.add(1, 2) !! 0 }"
+              "code": "beginner: fn(work: fn() -[python.FFI]> Int Err!) -> Int Err! {\n    work()!\n}\nexpert: fn(work: fn() -[python.FFI(\"ops\")]> Int Err!) -> Int Err! {\n    work()!\n}"
             }
           }
         ],
         "recommendation": {
-          "rec": "D",
-          "why": "Adds recorded-origin control while keeping Unsafe denials meaningful, without pretending native code is sandboxed.",
+          "rec": "A",
+          "why": "Yes: foreign effects belong beneath Unsafe, so one name and normal ancestry suffice. Required contract and capability audits remain.",
           "gains": [
-            "An expert origin bound, without sealing gates."
+            "No duplicate foreign-effect label.",
+            "One parent denial."
           ],
           "losses": [
             {
-              "loss": "Outer Unsafe denial still refuses embedding.",
-              "mitigation": "IMPOSSIBLE under unchanged denial precedence: an unsealed reached gate violates that denial."
+              "loss": "Worker Python is rejected too.",
+              "mitigation": "OWNER CHOICE: isolation helps memory safety, but foreign effects are still unchecked."
             },
             {
-              "loss": "New origin semantics and broader host trust; native execution remains unconfined.",
-              "mitigation": "OWNER CHOICE: origin precision versus simpler A, or C's mode-specific effect and seal. No fix-it or worker suggestion eliminates this trade-off."
+              "loss": "Some local reasons disappear.",
+              "mitigation": "OWNER CHOICE: reports preserve visibility, not the removed explanation; required audits remain."
             }
           ],
           "whyNot": [
             {
-              "key": "A",
-              "reason": "Simpler, less precise."
-            },
-            {
               "key": "B",
-              "reason": "Reviewed trust, but no separate host-mode fact."
-            },
-            {
-              "key": "C",
-              "reason": "Strong mode control, but needs a seal and effect identity."
+              "reason": "Same spelling, but adds a special implication rule."
             }
           ],
-          "tradeoff": "Origin bounds versus simpler denial or reviewed sealing."
+          "tradeoff": "One effect name does not mean removing necessary audit reasons."
         }
       },
       "reports": [
         {
-          "title": "DSL, library and FFI extraction pre-build review",
-          "path": "Docs/Audits/2026-11-27-dsl-library-ffi-extraction-review.md",
-          "note": "Cutover item 23 proposes embedding behind Unsafe; it is not executable proof or authority to erase newer ratified safe-wrapper requirements."
+          "title": "Rust Unsafe Rust",
+          "url": "https://doc.rust-lang.org/book/ch20-01-unsafe-rust.html",
+          "note": "Primary source checked, including explicitly safe foreign functions."
+        },
+        {
+          "title": "Deno permissions",
+          "url": "https://docs.deno.com/runtime/fundamentals/security/",
+          "note": "Primary source checked for native and subprocess sandbox limits."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -123982,155 +123933,138 @@
       "id": "D-ROW-CALLBACK1",
       "cardId": "c0fwmv7h",
       "group": "effects",
-      "title": "A helper's row bounds its own work; chosen code is charged at its caller and still obeys lexical limits",
-      "situation": "Current callbacks are charged where chosen, but helper block limits and denials can be bypassed. The draft also claimed a wide helper row necessarily burdens every caller; an independent probe disproves that. A keeps own-work rows and repairs lexical restrictions, while strengthened B offers a total-cap contract with precise known charges and explicit field/trait amendments.",
-      "gist": "Does a helper's written row bound its own work, or also cap code its callers choose?",
-      "lesson": "A helper runs code chosen by its caller. A bounds the helper's own work and charges chosen code at the caller. A shared #FX block or a callback's written type can still cap that code. B instead treats the helper's written row as a total cap.",
-      "explainer": "A row is an upper bound, not necessarily the effects a known call actually reaches. A pass-through parameter is only called or handed on. Escaping callbacks need a written bound under ratified D-VIA-FATE1. Fields and trait values follow the same chosen-versus-stored rule under D-FNFIELD-ROW1 and D-DYN-CEILING1.",
-      "story": "Ravi's twice logs and calls f twice; its row is IO. Sam passes a pure lambda from an IO function. Lee passes a real file-reading lambda from an FS, IO function. Both run today: the independent O2 receipt prints twice/3/twice/9.\n\nA preserves both calls and makes Ravi's lexical restrictions bind f. B refuses Lee while Ravi keeps the total IO cap. B can widen the cap or omit it; that loses this assertion, not necessarily caller precision.",
-      "inWild": "Koka's documented map type shares an effect variable between the callback and the result. Swift documents rethrows for error pass-through only. These are documentation comparisons, not local compiler receipts.",
-      "detail": "Compiler: $JET_SCRATCH_ROOT/tmp/orch/land-batch2/D/jet, a0.0.46-dev, SHA256 1f35091349cc9a8dedb122513de2eb4d99aebacb9a160d835f1af459470b6f53. Source root: <dev-worktree>, read-only. All relative source citations use that root. Independent O2 probes/logs are $TMPDIR/solrev/row/; the complete ledger accompanies this JSON.\n\np1 prints 1/2/3 through a -[]> helper. p2 and p8 refuse effectful callbacks at their pure chooser. p5b runs IO inside the helper's #FX(Time); p5c runs IO despite its !IO denial. trio, the complete current surface program, prints 1/1. cap rejects a printing lambda against an explicit -[]> parameter with CallbackEffectBoundExceeded. story2 runs IO helper plus pure lambda; story rejects its pure caller.\n\nLee is now executed, not inferred: lee.jet imports core.files and reads the four-byte n.txt through files.read with !! fallback. It prints twice/3/twice/9. Core/Files/Files.jet:1264-1267 declares the actual FS.Read operation. The invented count_lines helper is removed. All proposed fragments remain labelled proposed, including restrictions not enforced today.\n\nA key contrary receipt: broad.jet widens twice's declared row to FS, IO, but a caller limited to IO still runs and prints twice/3. A written ceiling is not automatically the entire direct-call charge. Thus B need not charge every caller its entire wide cap. Retain inferred own needs plus substituted callback needs for known calls under either option; stored/opaque values use their written bounds. Do not claim an unavoidable precision loss contradicted by this probe.\n\np10 prints 1/2/3 through a struct parameter that only forwards its function field. D-FNFIELD-ROW1=A ratifies that pass-through; it is not a stored-global counterexample. Preserve parameter-index plus field-path provenance. D-DYN-CEILING1=A similarly charges a known boxed implementation where chosen; storage uses method row, then trait cap. D-VIA-FATE1=A deletes via and requires written bounds on escaping callbacks. The old spelling still runs in p6; that is a pending cutover, not permission to recommend it.\n\nA makes an explicit function row the bound on its own work, including known named callees' applicable needs. Chosen code is substituted at the call. Written parameter rows constrain their arguments; ordinary lexical #FX caps and denials constrain every invocation inside them. A total limit need not be copied onto each parameter: one existing #FX(IO) block can enclose all callback calls. The required engineering is to propagate that single block's obligations across each pass-through path, not offer a diagnostic as the solution.\n\nFor every reachable invocation, retain the parameter/field/method path, invocation span, lexical limits and compile-time guards. Check those limits after substitution at the chooser, keeping all sites: one f called under IO and Time must meet both. two-sites.jet currently prints 1/2/2, confirming this missing multi-site obligation. Prune only guards proven inactive for that instance. A flat per-parameter row or only one recorded restriction is insufficient.\n\nCurrent Compiler/JetSema/Source/Sema/Effects/Checks.jet:505-512 records label, target, span and node in SemaEffectInstanceReach, not restriction/position/guard facts. Its :4744-4765 and :4769-4810 already collect/check written lambda and callback bounds; :6187-6192 builds E0747. Extend that instance/obligation machinery and forwarding summaries rather than inventing a callback-only effect solver. Docs/Spec/spec.md:3777-3780 requires lexical caps to include effects reached through calls.\n\nUse the same origin/need and restriction composition for callbacks, passed fields, trait values and generic instances. Preserve outer-rung restrictions and denials; a chooser's wider row cannot override the helper's narrower block. Unknown summaries fail closed under a limit; storage does not gain constructor precision across the ratified storage boundary. D-STATE-EFFECT1=A's leaves use this same machinery once implemented. Deny-only cost/Unsafe rules are unchanged, so 'total cap' does not mean a positive IO row forbids every deny-only fact.\n\nB is strengthened: a written row is a total ordinary-effect cap, but known calls still pay inferred own needs plus the chosen arguments. It does not inherently charge unused ceiling entries. Leaving a helper row unwritten permits inference; callers can still use its inferred own needs. B cannot give the same written row both an own-only assertion and a total cap. That is a contract/default choice, not a proof that the whole A program is inexpressible under B.\n\nB must be uniform. If its total cap binds callback parameters, it also binds chosen field/method/generic work, not just fn-typed parameters. That explicitly reopens the own-work/pass-through allowance in D-FNFIELD-ROW1 and D-DYN-CEILING1. Keep their chooser/storage provenance but add this extra constraint. Without that amendment B gives one row two meanings based on how chosen code is packaged, violating I8. A preserves the ratified shared rule without reopening those decisions.\n\nLocks: ratified D-VIA-FATE1 records pass-through positions and requires approval when a body starts storing a callback. Implement that contract; do not pretend it is already built. Jetpack/PackageModel/Source/Policy/EffectBudget.jet:491-502,561-570 currently records gained dependency effects, not pass-through positions. Contract-change rejection is a conservative policy choice already made by the owner, not a theorem that every store widens execution: a never-invoked stored callback is a counterexample. Relaxing approval requires a separate explicit amendment and semantic compatibility proof.\n\nI7/I8: existing row arrows and #FX cite Compiler/JetFoundation/Data/Syntax/EffectsSurface.jet:16-26,87-93. No new source spelling is proposed. via is ratified for deletion, not a recommended escape hatch; open effect variables are not revived after the companion decisions. A reuses lexical caps for a shared total restriction and parameter rows for selective restrictions. Both options require compiler/serialized-summary work, not runtime callback wrappers or allocation.\n\nWider space: a row-variable surface could express own-plus-callback effects, but adds an unnecessary mechanism beside ratified inferred pass-through. Whole-program body inspection is unsuitable as the only cross-package contract. A certified, serialized per-instance summary supplies precision without runtime effect checks. B can reuse it, which removes the author's claimed mandatory whole-row charge. No option dominates every contract choice: A keeps independent own bounds, while B makes the written row a one-place total cap at the cost of ratified amendments.\n\nPrimary docs checked: Koka book section 3.2.3 explicitly gives map's shared effect variable and union inference; Swift declarations' rethrows section limits throwing to throwing function parameters. Uncompiled invented comparison programs were removed; the wild pane quotes a documented type, not executed code. Final Tower decision read remained open with no exposed owner questions/comments.",
+      "title": "When a helper runs your callback, whose effect list counts the printing?",
+      "situation": "An effect list says what a function may do, such as print or read files. The example below has a helper that declares `-[]>`, meaning no ordinary effects of its own, but runs a callback that prints. Does that print count against the helper's list, or the caller's? This ballot recommends counting it at the call that supplies the callback, while still enforcing any limits inside the helper.",
+      "gist": "When a helper runs your callback, does its printing count against the helper's effect list or yours?",
+      "lesson": "There are two promises to distinguish: what the helper does itself, and what callbacks it accepts. The recommendation keeps the helper's own list separate. A limit on the callback parameter, or an enclosing `#FX` block, still restricts the callback.",
+      "explainer": "The same ten-line example is used for both choices. A accepts it and counts IO at run; B refuses it until the helper's list allows IO too.",
+      "story": "Lee writes a helper that calls a supplied function twice. Sam supplies a printing function. Under A, Sam's call accounts for the printing; Lee can still forbid printing with a callback parameter limit or a lexical limit around the invocation.",
+      "inWild": "Koka propagates a callback's effects through map using an effect variable. This is similar propagation, not the same written contract: Koka's map type includes the callback effect, whereas A keeps Jet's written helper list about its own work.",
+      "detail": "Observed with jet a0.0.46-dev, compiler SHA-256 5913f1f40e7fbc551848112a6b8dbdb7c9d83b27f5bc88725d27bd74f1982e97. The ten-line current example prints step, step, 3. A caller declared -[]> that supplies a named printing function is refused with Jet.ImpureCallInPureContext. The effect belongs at the choosing call, not where a callback's source happens to be defined.\n\nA written callback parameter bound works today: changing f to fn(Int) -[]> Int Never! refuses the printing lambda with Jet.CallbackEffectBoundExceeded. Two restrictions are currently missed: putting the invocation in a helper with -[!IO]> still prints, and putting it inside #FX(Time) still prints. These are executed probes, not hypothetical failures. Today's compiler also rejects the ratified empty spelling #FX(); implementation must accept it rather than adopting its stale suggestion to write bare #FX.\n\nA preserves the own-work rule and repairs both lexical limits and denials. Every reachable callback invocation carries its enclosing positive #FX cap and negative restrictions to the call that chooses the callback. Check each site separately, including forwarding, field and method paths, aliases and opaque summaries. Unknown code must not bypass a restriction. A helper that retains a callback needs a written bound where it is stored; this is not unlimited permission for escaping callbacks.\n\nThis follows the ratified D-VIA-FATE1 pass-through rule without restoring via, and keeps D-FNFIELD-ROW1 and D-DYN-CEILING1 coherent. These are ratified contracts, not a claim that all field and dynamic cases ship today. B is a genuine alternative: one total list for everything executed inside the helper. It can leave lists inferred and keep known calls precise; it need not charge every allowed effect at every call. Choosing B would amend those earlier own-work rulings consistently.\n\n-[]> is not a promise of no allocation, copying, panic or denied-only facts. D-FX-EMPTY1 requires #FX() for an empty lexical cap. Omitted callback failure contracts remain no-failure under D-FN-TYPE-NOFAIL1; use Err! when inference is needed, never a lone !. No new marker or row-variable syntax is proposed.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/solrev/row/r1.jet, r2.jet, r2b.jet, r3.jet, r4.jet and row-named.jet, with adjacent logs. Source: Compiler/JetSema/Source/Sema/Effects/Checks.jet:4744-4810 records and checks explicit callback bounds. Koka's primary book, section 2.2, gives map the same effect variable e as f.",
       "options": [
         {
           "key": "A",
-          "name": "Own-work row, shared lexical limits",
-          "detail": "The helper row bounds its own work. Chosen code is charged at its caller and must meet every applicable helper restriction. One #FX block can impose a total limit on several callbacks.",
-          "technical": "Extend Checks.jet instance reaches and callback obligations with guarded invocation sites and parameter/field/method paths. Propagate through forwarding and serialized summaries, compose lexical caps and denials after substitution, preserve stored bounds, and implement ratified pass-through lock facts. A parameter row remains available for a selective cap.",
-          "code": "// PROPOSED semantics: existing syntax, shared restriction fixed\ntwice: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never! {\n    #FX(IO) {\n        print(\"twice\")\n        return f(f(1))\n    }\n}\n// Without the block, A permits an FS callback from a suitable chooser."
+          "name": "Count it at your call",
+          "detail": "The helper's list covers its own work. Your chosen callback counts at your call. Written parameter limits and every enclosing #FX cap or denial inside the helper still apply.",
+          "technical": "Keep invocation-site restrictions through substitution and forwarding. Retained callbacks require stored bounds; unknown summaries fail closed. No new syntax.",
+          "code": "apply_twice: fn(f: fn(Int) -> Int Never!) -[]> Int Never! {\n    f(f(1))\n}\nrun: fn() -[IO]> {\n    n: apply_twice(fn(x) {\n        print(\"step\")\n        x + 1\n    })\n    print(n)\n}"
         },
         {
           "key": "B",
-          "name": "Total row, precise instantiated charge",
-          "detail": "The written row also caps all chosen code. Keep inferred direct-call charges instead of charging unused entries in the cap. Omitting the row allows inference.",
-          "technical": "Use A's guarded obligations and summaries, additionally applying the written function ceiling to chosen code. Apply this uniformly to callbacks, fields, trait values and generic instances. Explicitly amend the own-work/pass-through allowance in D-FNFIELD-ROW1 and D-DYN-CEILING1; no fn-parameter-only exception. Preserve stored-value bounds and ratified denial/escape rules.",
-          "code": "// PROPOSED total-cap semantics, not today's callback checking\ntwice: fn(f: fn(Int) -> Int Never!) -[FS, IO]> Int Never! {\n    print(\"twice\")\n    f(f(1))\n}\n// Pure f: known call needs IO, not the unused FS ceiling entry.\n// FS f: known call needs FS and IO; f must still fit the total cap."
+          "name": "Count it against the helper too",
+          "detail": "The same example is refused: the callback prints inside a helper that declares -[]>. Allow IO in the helper's list, or leave that list inferred. This gives one total bound.",
+          "technical": "Apply written helper rows to chosen callbacks too. Preserve precise known calls, and amend the function-field and trait-value rulings to use the same total bound.",
+          "code": "apply_twice: fn(f: fn(Int) -> Int Never!) -[]> Int Never! {\n    f(f(1))\n}\nrun: fn() -[IO]> {\n    n: apply_twice(fn(x) { // refused under B: helper excludes IO\n        print(\"step\")\n        x + 1\n    })\n    print(n)\n}"
         }
       ],
       "comparisons": [
         {
           "lang": "Koka",
-          "note": "Documented type shares e between map and f; section 3.2.3 also explains union inference. Type quotation only, not locally compiled. https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects",
-          "code": "map : (xs : list<a>, f : (a) -> e b) -> e list<b>"
-        },
-        {
-          "lang": "Swift",
-          "note": "The declarations reference documents rethrows for throwing function parameters, not arbitrary effects. Uncompiled invented sample removed. https://docs.swift.org/latest/documentation/the-swift-programming-language/declarations/#Rethrowing-Functions-and-Methods",
-          "code": ""
+          "note": "Primary book, section 2.2: map's effect is exactly the effect e of f. Unlike A, that effect appears in map's type. https://koka-lang.github.io/koka/doc/book.html#sec-effect-types",
+          "code": "fun map( xs : list<a>, f : a -> e b ) : e list<b>"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A preserves the ratified chosen-code rule for callbacks, fields and trait values. It keeps independent own-work bounds, and one existing lexical block supplies a shared total limit when desired.",
+        "why": "Count the callback at the call that supplies it, so a general helper need not list every caller's work. Keep explicit parameter limits, lexical #FX caps and denials binding on everything they enclose.",
         "gains": [
-          "Precise chosen-code charging without reopening field/trait decisions.",
-          "One shared lexical restriction can constrain several callbacks."
+          "General helpers keep an own-work list.",
+          "Callback restrictions work at every invocation."
         ],
         "losses": [
           {
-            "loss": "The function row alone is not a total bound on chosen code.",
-            "mitigation": "OWNER CHOICE: independent own-work assertion versus B's one-place total cap. Parameter types and lexical caps express constraints, but do not erase this difference in what a function row means."
-          },
-          {
-            "loss": "Previously accepted callbacks violating helper blocks or denials become errors.",
-            "mitigation": "IMPOSSIBLE to preserve those exact executions and the written restriction: p5b prints IO inside #FX(Time), contradicting spec.md:3777-3780. This is a shared sound restriction fix, not a fix-it mitigation."
-          },
-          {
-            "loss": "Changing pass-through to stored code requires contract review.",
-            "mitigation": "OWNER CHOICE, already ratified by D-VIA-FATE1: conservative lock review versus proving benign changes compatible. Storage need not execute anything, so universal execution-widening claims are false. This ballot implements the ratified review rule rather than silently relaxing it."
-          },
-          {
-            "loss": "Guarded provenance and restriction summaries need compiler/metadata work.",
-            "mitigation": "OWNER CHOICE: precise cross-package checking versus coarser written bounds. Reuse one solver and summary path; no runtime wrapper, allocation or new marker is required."
+            "loss": "The helper's list alone does not bound its callbacks.",
+            "mitigation": "OWNER CHOICE: read the parameter bound or an enclosing #FX cap for that promise; showing effects at the caller does not remove this tradeoff."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "Its inferred-charge version is a strong total-cap design, not intrinsically imprecise. But it couples callback capacity to the own-work row and must reopen field/trait pass-through allowances to remain uniform."
+            "reason": "A total list is simpler to read in isolation, but weakens the usefulness of a written own-work promise and reopens the ratified field and trait-value rules."
           }
         ],
-        "tradeoff": "Independent own bounds plus lexical total limits, versus one total function row and ratified amendments."
+        "tradeoff": "Own-work lists stay useful; total restrictions belong on parameters and lexical blocks."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. Executed Lee's real FS callback and contrary wide-row precision probe, replaced false elimination/impossibility and expressiveness proofs, strengthened B with inferred charges, and added shared guarded restrictions and explicit ratified-contract amendments."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolOwnerReview. Verified the runnable examples and explicit bounds; repaired the missing lexical caps, misleading Koka analogy and unfair total-bound alternative."
       },
-      "checkInstructions": "Acceptance: make p5b/p5c/two-sites reject at the supplied callback, without rejecting p10's ratified pass-through field. Preserve pure and FS-reading Lee calls, own-work checking, written parameter caps, and stored-value bounds.\n\nRecord each reachable invocation's restriction and guards, parameter index and field/method path. Test forwarding chains, two callbacks with different limits, one callback at multiple restricted sites, aliases/reassignment, escapes/tasks, generics, nested higher-order function values, dynamic calls and opaque metadata. Apply the same rule to all effects, including ratified State leaves and deny-only rules.\n\nPublish summaries across packages; verify locked contract changes and all semantic/index/tooling projections. Do not call the current effect-gain lock a pass-through-position implementation.",
+      "checkInstructions": "Acceptance, not observed results: reject callback IO beneath #FX(Time), #FX() and !IO, including named callbacks and forwarding chains. Keep the same ten-line example accepted under A, and preserve explicit parameter bounds. Retained callbacks need written storage bounds. Keep each invocation's cap and denial separate across aliases, fields, methods, generics, dynamic calls, tasks and package summaries. Preserve the ratified field and trait-value pass-through rules and remove via. Unknown summaries must fail closed. No failure-marker, selector or discarded-recovery change is part of this ballot.",
       "surface": {
-        "gist": "Does a helper row bound its own work, or all chosen code too?",
-        "lesson": "A charges chosen code at its caller and keeps own-work rows. A shared #FX block can still limit all callback calls. B makes the function row a total cap, without necessarily charging unused entries.",
+        "gist": "When a helper runs your callback, does its printing count against the helper's effect list or yours?",
+        "lesson": "The recommendation counts your chosen callback at your call. The helper's list covers its own work. Parameter limits and enclosing #FX caps or denials still restrict everything the helper invokes.",
         "trio": {
           "current": {
-            "note": "Complete O2 program prints 1, 1: the helper's block limit does not yet bind the supplied callback.",
-            "code": "apply: fn(f: fn(Int) -> Int Never!) -> Int Never! {\n    #FX(Time) { return f(1) }\n}\nrun: fn() { print(apply(fn(n) { print(n); n })) }"
+            "note": "Prints step, step, 3 today. The helper's list excludes its callback's IO.",
+            "code": "apply_twice: fn(f: fn(Int) -> Int Never!) -[]> Int Never! {\n    f(f(1))\n}\nrun: fn() -[IO]> {\n    n: apply_twice(fn(x) {\n        print(\"step\")\n        x + 1\n    })\n    print(n)\n}"
           },
           "wild": {
             "lang": "Koka",
-            "note": "Documented shared-effect type; quotation only, not local execution.",
-            "code": "map : (xs : list<a>, f : (a) -> e b) -> e list<b>"
+            "note": "Documentation example: map's type explicitly carries f's effect e.",
+            "code": "fun map( xs : list<a>, f : a -> e b ) : e list<b>"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Own row plus lexical limits",
-            "gist": "Keep own-work assertions and charge chosen code at its caller.",
+            "name": "Count it at your call",
+            "gist": "The helper lists its own work; the chosen callback counts at your call.",
             "gains": [
-              "Matches ratified fields and trait values.",
-              "One block can cap several callbacks."
+              "General helpers keep own-work lists.",
+              "Lexical limits still bind callbacks."
             ],
             "losses": [
-              "OWNER CHOICE: function row alone is not a total cap."
+              "OWNER CHOICE: helper lists alone omit callback limits."
             ],
             "proposed": {
-              "code": "// PROPOSED checking of existing shared limit\napply: fn(f: fn(Int) -> Int Never!) -[IO]> Int Never! {\n    #FX(IO) { return f(1) }\n}"
+              "code": "apply_twice: fn(f: fn(Int) -> Int Never!) -[]> Int Never! {\n    f(f(1))\n}\nrun: fn() -[IO]> {\n    n: apply_twice(fn(x) {\n        print(\"step\")\n        x + 1\n    })\n    print(n)\n}"
             }
           },
           {
             "key": "B",
-            "name": "Total row, inferred charge",
-            "gist": "Cap all chosen code but charge only known needs.",
+            "name": "Count it against the helper too",
+            "gist": "A written helper list also caps its callbacks.",
             "gains": [
-              "One written total cap.",
-              "Unused cap entries need not burden direct callers."
+              "One total bound in the helper's signature."
             ],
             "losses": [
-              "OWNER CHOICE: couples own/callback limits; amends ratified field/trait allowances."
+              "OWNER CHOICE: general helpers widen or infer their lists."
             ],
             "proposed": {
-              "code": "// PROPOSED total ceiling; known pure-f call needs only IO\ntwice: fn(f: fn(Int) -> Int Never!) -[FS, IO]> Int Never! {\n    print(\"twice\")\n    f(f(1))\n}"
+              "code": "apply_twice: fn(f: fn(Int) -> Int Never!) -[]> Int Never! {\n    f(f(1))\n}\nrun: fn() -[IO]> {\n    n: apply_twice(fn(x) { // refused: helper excludes IO\n        print(\"step\")\n        x + 1\n    })\n    print(n)\n}"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Preserve one chosen-code rule across callbacks, fields and trait values, while fixing shared lexical restrictions.",
+          "why": "Count the callback at the supplying call, so general helpers need not list every caller's work. Parameter limits, #FX caps and denials still bind callbacks.",
           "gains": [
-            "Independent own-work bounds and precise chosen-code charging."
+            "Useful own-work lists.",
+            "Enforced callback restrictions."
           ],
           "losses": [
             {
-              "loss": "A function row alone is not a total callback cap.",
-              "mitigation": "OWNER CHOICE: own-work contract versus total-row contract. Lexical and parameter constraints are expressive alternatives, not proof that the semantic difference disappears."
+              "loss": "Helper lists alone omit callback limits.",
+              "mitigation": "OWNER CHOICE: parameter bounds and lexical caps provide that separate promise."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Strengthened B can remain precise, but a uniform total cap reopens ratified field/trait allowances."
+              "reason": "Total bounds are simpler alone, but replace the ratified own-work model."
             }
           ],
-          "tradeoff": "Own bounds plus lexical limits, versus total rows."
+          "tradeoff": "Own-work lists and callback limits remain separate promises."
         }
       },
       "reports": [
         {
-          "title": "Large-scale effect ergonomics pre-build review",
-          "path": "Docs/Audits/2026-11-27-large-scale-effect-ergonomics-review.md",
-          "note": "Declared rows with callbacks and restrictions inside helpers; source/probe receipts are listed independently above."
+          "title": "Koka effect types",
+          "url": "https://koka-lang.github.io/koka/doc/book.html#sec-effect-types",
+          "note": "Primary documentation checked: map carries the callback effect e in its type."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -130065,9 +129999,11 @@
       "by": "owner",
       "kind": "question",
       "text": "this ballot is confusing as fuck and unclear. i dont know what the fuck youre asking and it doesnt explain clearly in plain english. this is just ai slop nonsense",
-      "status": "open",
-      "answer": "",
-      "created": "2026-11-29T01:47:40.560Z"
+      "status": "answered",
+      "answer": "The question is: if a helper declares its effects but runs your printing callback, does the print count against the helper's list or yours? I recommend counting it at your call, so a general helper need not list every caller's work. The helper can still restrict callbacks on the parameter, and an enclosing `#FX` limit or denial must apply to callbacks too. Probes found that explicit parameter limits work today, but the helper's lexical limits and denials can be missed; the recommendation fixes both. The alternative is one total list covering the helper and its callbacks, which is simpler in isolation but changes the ratified own-work model. The ballot is rebuilt around this answer.",
+      "created": "2026-11-29T01:47:40.560Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
     },
     {
       "id": "q3nusejf",
@@ -130076,9 +130012,11 @@
       "by": "owner",
       "kind": "question",
       "text": "If all FFI would be considered unsafe anyway why wouldnt we just make ffi a subset of unsafe so that you only have to write python.ffi or something instead of python.unsafe and python.ffi everywhere you want to use ffi",
-      "status": "open",
-      "answer": "",
-      "created": "2026-11-29T01:48:45.315Z"
+      "status": "answered",
+      "answer": "Yes: put `FFI` under `Unsafe`, so `python.FFI` names foreign work once and `!Unsafe` rejects it through the same tree. Experts can narrow the permission to a library with `python.FFI(\"numpy\")`; that is an admission bound, not a sandbox. This removes duplicate effect labels, not necessary audit reasons: unchecked foreign contracts still need their declaration vouch, and capability-bearing calls retain their required audit region. Worker Python counts too, because process isolation does not make its effects visible to Jet's checker. Audit reports should show every reached language, library and required vouch. The ballot is rebuilt around this answer.",
+      "created": "2026-11-29T01:48:45.315Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
     },
     {
       "id": "q4dv3xpz",
@@ -130087,9 +130025,11 @@
       "by": "owner",
       "kind": "question",
       "text": "how do other languages handle this? seems like not running the rhs makes more sense. just like an if statement?",
-      "status": "open",
-      "answer": "",
-      "created": "2026-11-29T01:50:05.251Z"
+      "status": "answered",
+      "answer": "Yes: Swift, Kotlin, C# 14 and Dart all skip the right side when the target is missing, according to their primary documentation. JavaScript rejects optional-chain assignment; Rust offers an explicit guarded branch. I recommend the same if-like meaning for Jet: `child.parent?.hp -= log_hit(3)` calls `log_hit` only when a writable parent is found. The question mark shows the guard, and an opt-in lint should highlight effects or failures that may be skipped. If the work must always happen, bind the right side before the guarded write. The ballot is rebuilt around this answer.",
+      "created": "2026-11-29T01:50:05.251Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
     },
     {
       "id": "q5mdtb0j",
@@ -130944,6 +130884,48 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-29T04:04:22.778Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "q2wxareq",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T04:04:21.890Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-ROW-CALLBACK1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T04:04:20.869Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "q3nusejf",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T04:04:19.921Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-PYTHON-MODE1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T04:04:18.928Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "q4dv3xpz",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T04:04:17.249Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-WEAK-STALE-WRITE1",
+      "note": ""
+    },
     {
       "at": "2026-11-29T03:50:35.723Z",
       "by": "Orchestrator",
@@ -134437,717 +134419,6 @@
       "action": "decision.post",
       "ref": "D-FAIL-INFER-MARK1",
       "note": "reviewed by BallotReview1"
-    },
-    {
-      "at": "2026-11-28T02:14:41.705Z",
-      "by": "BallotReview1",
-      "action": "decision.review",
-      "ref": "D-FAIL-INFER-MARK1",
-      "note": "passed"
-    },
-    {
-      "at": "2026-11-28T02:14:36.855Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-FAIL-INFER-MARK1",
-      "note": "A lone ! opts into inferred errors (draft)"
-    },
-    {
-      "at": "2026-11-28T02:14:35.921Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-LINT-TIERS1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T02:14:35.071Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-CORE-ROOT-USE1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T02:14:34.245Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-CLI-OPTVALUE-SPLIT1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T02:14:33.426Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-FN-TYPE-NOFAIL1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T02:14:32.596Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-STRING-ONE1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T02:07:16.537Z",
-      "by": "Orchestrator",
-      "action": "card.over-limit",
-      "ref": "c0mbiq9g",
-      "note": "26 criteria, soft limit 6: regression measured tonight on the criterion-21 path; same server"
-    },
-    {
-      "at": "2026-11-28T02:07:16.537Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0mbiq9g",
-      "note": "#27 First diagnostics on didOpen of a file in a large package ar"
-    },
-    {
-      "at": "2026-11-28T02:04:03.320Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0kyjdtx",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T02:04:02.500Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c000ls9h",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T02:03:54.862Z",
-      "by": "Orchestrator",
-      "action": "card.over-limit",
-      "ref": "c0mbiq9g",
-      "note": "25 criteria, soft limit 6: editor-facing defect the owner hit tonight; belongs with the LSP currency work on this card"
-    },
-    {
-      "at": "2026-11-28T02:03:54.861Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0mbiq9g",
-      "note": "#26 A server whose compiler does not match the workspace never f"
-    },
-    {
-      "at": "2026-11-28T01:57:57.366Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-LINT-TIERS1",
-      "note": "Unused locals and silent shadowing fail checks; unused imports and private functions warn; only jet fix prunes (draft)"
-    },
-    {
-      "at": "2026-11-28T01:57:56.563Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-CORE-ROOT-USE1",
-      "note": "One `use core` line gives full Core paths; there is no implicit `core` root (draft)"
-    },
-    {
-      "at": "2026-11-28T01:57:55.758Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-CLI-OPTVALUE-SPLIT1",
-      "note": "Split each flag that works alone or with a value into a switch and a named value flag (draft)"
-    },
-    {
-      "at": "2026-11-28T01:57:54.954Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-FN-TYPE-NOFAIL1",
-      "note": "Function types follow the same no-fail default as function declarations (draft)"
-    },
-    {
-      "at": "2026-11-28T01:56:09.790Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-STRING-ONE1",
-      "note": "One String type built in place; no separate builder, and the name stays String (draft)"
-    },
-    {
-      "at": "2026-11-28T01:53:42.980Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0grmd0j",
-      "note": "phase"
-    },
-    {
-      "at": "2026-11-28T01:53:03.450Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0tcufgj",
-      "note": "refs"
-    },
-    {
-      "at": "2026-11-28T01:53:01.252Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c08b7fdg",
-      "note": "phase"
-    },
-    {
-      "at": "2026-11-28T01:52:56.037Z",
-      "by": "Orchestrator",
-      "action": "card.add",
-      "ref": "c08b7fdg",
-      "note": "Relative pointer type: offset-from-self links for compact, position-independent data"
-    },
-    {
-      "at": "2026-11-28T01:52:53.545Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0tcufgj",
-      "note": "#4 Pool reads drop the bounds check when the ID's index range f"
-    },
-    {
-      "at": "2026-11-28T01:52:46.426Z",
-      "by": "Orchestrator",
-      "action": "card.split",
-      "ref": "c0nnf642",
-      "refs": [
-        "c0nnf642",
-        "c0tcufgj"
-      ],
-      "note": "c4, c5, c6 → #7067 Honest Pool<T>/ID<T>: reused slots, stale-ID safety, and ind"
-    },
-    {
-      "at": "2026-11-28T01:52:46.426Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0tcufgj",
-      "note": "#3 moved from #7059 c6"
-    },
-    {
-      "at": "2026-11-28T01:52:46.426Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-move",
-      "ref": "c0nnf642",
-      "note": "#6 → #7067 c3: split into #7067"
-    },
-    {
-      "at": "2026-11-28T01:52:46.426Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0tcufgj",
-      "note": "#2 moved from #7059 c5"
-    },
-    {
-      "at": "2026-11-28T01:52:46.426Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-move",
-      "ref": "c0nnf642",
-      "note": "#5 → #7067 c2: split into #7067"
-    },
-    {
-      "at": "2026-11-28T01:52:46.426Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0tcufgj",
-      "note": "#1 moved from #7059 c4"
-    },
-    {
-      "at": "2026-11-28T01:52:46.426Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-move",
-      "ref": "c0nnf642",
-      "note": "#4 → #7067 c1: split into #7067"
-    },
-    {
-      "at": "2026-11-28T01:52:46.426Z",
-      "by": "Orchestrator",
-      "action": "card.add",
-      "ref": "c0tcufgj",
-      "note": "Honest Pool<T>/ID<T>: reused slots, stale-ID safety, and indices sized and checked at compile time"
-    },
-    {
-      "at": "2026-11-28T01:52:39.441Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0nnf642",
-      "note": "#6 Append-only pools carry no generation: a Pool<T> that the pr"
-    },
-    {
-      "at": "2026-11-28T01:52:38.421Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0nnf642",
-      "note": "#5 Pool index width follows capacity: a Pool<T> whose capacity "
-    },
-    {
-      "at": "2026-11-28T01:44:13.334Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0nnf642",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T01:44:12.234Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0mvk3ul",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T01:44:06.163Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0mvk3ul",
-      "note": "#4 Unified #Task marker family (#Task, #Task(.All|.Race|.Any), "
-    },
-    {
-      "at": "2026-11-28T01:15:14.981Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-CROSSED-ARGS1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T01:14:05.848Z",
-      "by": "owner",
-      "action": "done.clear",
-      "ref": null,
-      "note": "2026-11-28T01:14:05.848Z"
-    },
-    {
-      "at": "2026-11-28T00:22:21.353Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0aularf",
-      "note": "#3"
-    },
-    {
-      "at": "2026-11-28T00:02:22.376Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0i65t1o",
-      "note": "phase"
-    },
-    {
-      "at": "2026-11-28T00:02:20.921Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0i65t1o",
-      "note": "#3"
-    },
-    {
-      "at": "2026-11-28T00:02:06.250Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0twto18",
-      "note": "phase"
-    },
-    {
-      "at": "2026-11-28T00:01:40.598Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0twto18",
-      "note": "#2"
-    },
-    {
-      "at": "2026-11-27T23:57:01.467Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c07z82uc",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T23:24:23.833Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0hx4sjb",
-      "note": "#4"
-    },
-    {
-      "at": "2026-11-27T23:24:22.759Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0hx4sjb",
-      "note": "#2"
-    },
-    {
-      "at": "2026-11-27T23:11:34.725Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0ql4qd5",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-27T23:07:37.144Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0aularf",
-      "note": "#5"
-    },
-    {
-      "at": "2026-11-27T23:01:23.540Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0hx4sjb",
-      "note": "#5"
-    },
-    {
-      "at": "2026-11-27T22:51:36.358Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0gtkt1o",
-      "note": "#3"
-    },
-    {
-      "at": "2026-11-27T22:37:00.694Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0v29n8b",
-      "note": "#3"
-    },
-    {
-      "at": "2026-11-27T22:32:49.091Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c00j49ue",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T22:32:47.882Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0aularf",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T22:28:44.410Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0gtkt1o",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T22:22:27.423Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0im9zg7",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T22:20:57.501Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0v29n8b",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T22:15:35.395Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0mvk3ul",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T22:15:00.873Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c01iyhud",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T22:14:10.045Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-TASKS-SPAWN1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-27T22:14:08.401Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-TASKS-SPAWN1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-27T22:09:42.988Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c000ls9h",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-27T22:08:58.497Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0l6uetj",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T22:04:09.917Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c000ls9h",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T22:01:21.984Z",
-      "by": "owner",
-      "action": "done.clear",
-      "ref": null,
-      "note": "2026-11-27T22:01:21.984Z"
-    },
-    {
-      "at": "2026-11-27T21:58:06.376Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0vwceve",
-      "note": "#5"
-    },
-    {
-      "at": "2026-11-27T21:58:05.375Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0vwceve",
-      "note": "#4"
-    },
-    {
-      "at": "2026-11-27T21:58:04.501Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0vwceve",
-      "note": "#3"
-    },
-    {
-      "at": "2026-11-27T21:58:03.337Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0vwceve",
-      "note": "#2"
-    },
-    {
-      "at": "2026-11-27T21:58:02.440Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0vwceve",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T21:58:01.487Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0twto18",
-      "note": "#3"
-    },
-    {
-      "at": "2026-11-27T21:58:00.614Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0twto18",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T21:57:59.687Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0i65t1o",
-      "note": "#4"
-    },
-    {
-      "at": "2026-11-27T21:57:58.789Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0i65t1o",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T21:57:57.865Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0sx4qnw",
-      "note": "phase"
-    },
-    {
-      "at": "2026-11-27T21:57:56.205Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0sx4qnw",
-      "note": "#3"
-    },
-    {
-      "at": "2026-11-27T21:57:55.273Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0sx4qnw",
-      "note": "#2"
-    },
-    {
-      "at": "2026-11-27T21:57:54.423Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0dnr7mn",
-      "note": "phase"
-    },
-    {
-      "at": "2026-11-27T21:57:52.810Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0dnr7mn",
-      "note": "#4"
-    },
-    {
-      "at": "2026-11-27T21:57:51.927Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0dnr7mn",
-      "note": "#3"
-    },
-    {
-      "at": "2026-11-27T21:57:50.942Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0dnr7mn",
-      "note": "#2"
-    },
-    {
-      "at": "2026-11-27T21:57:50.041Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0dnr7mn",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T21:57:48.937Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0wdibsn",
-      "note": "phase"
-    },
-    {
-      "at": "2026-11-27T21:57:46.909Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0wdibsn",
-      "note": "#5"
-    },
-    {
-      "at": "2026-11-27T21:54:30.914Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0fwmv7h",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T21:48:37.461Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c08123r9",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T21:41:52.218Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0nnf642",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T21:41:01.326Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-HANDLE-NAV1",
-      "note": "B"
-    },
-    {
-      "at": "2026-11-27T21:39:43.532Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c00ctwqw",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-27T21:39:42.108Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0i65t1o",
-      "note": "#2"
-    },
-    {
-      "at": "2026-11-27T21:39:41.203Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0sx4qnw",
-      "note": "#1"
-    },
-    {
-      "at": "2026-11-27T21:29:09.208Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0im9zg7",
-      "note": "#3 Extract constant-time IR checking into Core/Crypto compiler "
-    },
-    {
-      "at": "2026-11-27T21:29:08.247Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0im9zg7",
-      "note": "#2 Extract migration (+5 verbs), protocol/client/server (+State"
-    },
-    {
-      "at": "2026-11-27T21:29:06.501Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0im9zg7",
-      "note": "#1 Pre-build adversarial audit in Docs/Audits/ proving zero com"
-    },
-    {
-      "at": "2026-11-27T21:29:05.671Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c01iyhud",
-      "note": "#4 Unify #UnitFamily(...) onto distinct + Unit trait with compt"
-    },
-    {
-      "at": "2026-11-27T21:29:04.375Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c01iyhud",
-      "note": "#3 Unify Item.Module + one comptime parameter syntax (eliminati"
-    },
-    {
-      "at": "2026-11-27T21:29:03.088Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c01iyhud",
-      "note": "#2 Cut 7 text traits to Display/Debug/Encode/Decode; add marker"
-    },
-    {
-      "at": "2026-11-27T21:29:02.100Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c01iyhud",
-      "note": "#1 Pre-build adversarial audit in Docs/Audits/ covering 4 text "
-    },
-    {
-      "at": "2026-11-27T21:29:01.152Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0mvk3ul",
-      "note": "#3 Unify Cell into thread-confined Shared (zero lock overhead w"
-    },
-    {
-      "at": "2026-11-27T21:28:59.929Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0mvk3ul",
-      "note": "#2 Cut effect spellings to 3, make Ambient/State.Read/Context.R"
-    },
-    {
-      "at": "2026-11-27T21:28:58.637Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0mvk3ul",
-      "note": "#1 Pre-build adversarial audit in Docs/Audits/ covering 3 effec"
-    },
-    {
-      "at": "2026-11-27T21:28:35.697Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c08123r9",
-      "note": "#3 Simplify #Transact to pure atomic multi-Shared commit (delet"
     }
   ],
   "nextNum": 368,
