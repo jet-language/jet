@@ -1625,18 +1625,18 @@ sema_stmt_link_place: fn(place: Expr) -> SemaLinkPlace? {
     None
 }
 
-// `place` with its Link index replaced by the binding `name`.
-sema_stmt_link_rewrite: fn(place: Expr, name: String) -> Expr {
+// `place` with its Link index replaced by the binding `name`; None for a
+// place that holds no Link index.
+sema_stmt_link_rewrite: fn(place: Expr, name: String) -> Expr? {
     if place == .Index(base, index, span, kind, id) {
-        if kind == IndexKind.Link { return Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED} }
+        if kind == IndexKind.Link { return Val(Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}) }
         // copy: `index` is a payload of read parameter `place`, which keeps the original; the new Expr.Index owns this one
-        return Expr.Index{base: sema_stmt_link_rewrite(base, name), index: index.copy(), span: span, kind: kind, id: id}
+        return Val(Expr.Index{base: sema_stmt_link_rewrite(base, name) ?? return None, index: index.copy(), span: span, kind: kind, id: id})
     }
     if place == .Field(base, member, span, id) {
-        return Expr.Field{base: sema_stmt_link_rewrite(base, name), member: member, span: span, id: id}
+        return Val(Expr.Field{base: sema_stmt_link_rewrite(base, name) ?? return None, member: member, span: span, id: id})
     }
-    // copy: only the shapes above hold a Link index, and the caller keeps `place`
-    place.copy()
+    None
 }
 
 // A `link?.path op= value` write is the `if` it means:
@@ -1653,15 +1653,15 @@ sema_stmt_link_guard: fn(target: LValue, op: BinOp?, op_span: Span, value: Expr)
     name: "{SEMA_LINK_PLACE_PREFIX}{found.span.start}"
     // copy: the payloads are of read parameter `target`, which keeps the originals; the new place owns these
     written: if target == {
-        .Field(base, field, span) -> LValue.Field{base: sema_stmt_link_rewrite(base, name), field: field, span: span}
-        .Index(base, index, span, kind) -> LValue.Index{base: sema_stmt_link_rewrite(base, name), index: index.copy(), span: span, kind: kind}
-        .Local(local, local_span) -> LValue.Local{name: local, name_span: local_span}
+        .Field(base, field, span) -> LValue.Field{base: sema_stmt_link_rewrite(base, name) ?? return None, field: field, span: span}
+        .Index(base, index, span, kind) -> LValue.Index{base: sema_stmt_link_rewrite(base, name) ?? return None, index: index.copy(), span: span, kind: kind}
+        .Local(_, _) -> return None
     }
-    // copy: `found` keeps its link; the test owns this one
-    test: Expr.PatternTest{subject: found.link.copy(), pattern: Pattern.Present{binding: name, binding_span: found.span, inner: None, span: found.span}, span: found.span, id: AST_NODE_GENERATED}
+    guard_span: found.span
+    test: Expr.PatternTest{subject: found.link, pattern: Pattern.Present{binding: name, binding_span: guard_span, inner: None, span: guard_span}, span: guard_span, id: AST_NODE_GENERATED}
     // copy: `value` is a read parameter; the guarded write owns its copy
     write: Stmt.Assign{target: written, op: op, op_span: op_span, value: value.copy()}
-    Val(SwitchArm{cond: test, body: [Stmt]{write}, span: found.span})
+    Val(SwitchArm{cond: test, body: [Stmt]{write}, span: guard_span})
 }
 
 // Whether `value` may do work a skipped `link?.` write skips with it: a
