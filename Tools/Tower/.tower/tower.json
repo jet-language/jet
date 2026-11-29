@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7072,
-    "rev": 115696,
+    "rev": 115697,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -64247,7 +64247,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-28T01:52:46.426Z",
-      "updated": "2026-11-28T20:13:05.976Z",
+      "updated": "2026-11-29T09:32:21.224Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 7
     },
@@ -128994,6 +128994,247 @@
       "draft": false,
       "status": "open",
       "created": "2026-11-29T06:27:28.940Z"
+    },
+    {
+      "id": "D-POOL-CAPACITY1",
+      "cardId": "c0tcufgj",
+      "group": "library",
+      "title": "How a Slots store declares its hard capacity",
+      "situation": "A `Slots<T>` store returns `ID<T>` keys. On the supplied compiler, each key occupies sixteen bytes, even for a small store. Card #7067 asks for capacity-sized indices and cheaper reads. `Slots<Item>.new(capacity: 1024)` currently fails because `new` accepts no arguments. A proposes a compile-time constructor bound and stopping on overflow. B uses existing number-generic syntax instead. C chooses a fixed index width without capacities. D uses A's spelling but makes add failures recoverable. Capacity alone cannot prove a read valid; the ballot also asks permission to clarify the card's proof requirements.",
+      "gist": "Where should a Slots store declare its hard capacity, and should overflow stop or return a failure?",
+      "lesson": "A capacity bounds slot indices, not just live entries or reserved memory. The ratified per-element-type layout combines all same-type stores. Read safety also requires initialized storage and any needed identity and generation checks.",
+      "explainer": "`Slots<T>` owns values; `ID<T>` identifies an entry through an explicit store. A hard capacity forbids growing the slot index space beyond its bound. It is not an allocation guarantee.",
+      "story": "Lin keeps one global item store with capacity 1024 and never removes items. She wants two-byte keys in inventories. She accepts a stop if she exceeds that promise; a server may need recoverable refusal instead.",
+      "inWild": "The heapless documentation describes a const-generic Vec capacity and push returning the rejected value on failure. Slotmap instead reserves growable storage and carries an index plus a version. These are documentation comparisons, not local Rust executions.",
+      "detail": "Current receipts. The supplied compiler identifies itself as jet a0.0.46-dev; its SHA256 starts 7407220bf800. Review ran today_capacity.jet, today_layout.jet and today_read.jet under probe/poolcapacity/. The capacity call fails with ArgumentCountMismatch. Layout runs at O0 and O2 print generation 4294967296 and null for Holder's reflected size.\n\nCurrent physical sizes. The reviewed O2 dump shows items as Aggregate/32 and id as Aggregate/16. Its after-function contains 139 numbered IR instructions, including failure-path construction and reporting. This is not a machine-instruction count or a hot-path cost. The successful value path loads a boxed Item pointer, then its field. Removing checks alone does not remove that indirection.\n\nSources for those receipts. BuiltinStatics.jet:125 declares Slots.new with no parameters. BuildPools.jet:48-74 defines the store and ID carriers. BuildPools.jet:296-313 checks the index against current length, then compares the full generation word. BuildPools.jet:466-473 selects the boxed value path. All compiler paths here are relative to the supplied dev worktree.\n\nReflection is a separate defect. Target/Layout.jet:926-937 delegates ID and Slots to named-type lookup without a builtin carrier rule. Named lookup at 1039-1060 returns no layout when neither declaration table contains them. The probe's inspect expand command reports unknown Holder byte facts and MissingLayoutByteFact. Fix physical-layout reporting without promising byte facts for every default-layout type.\n\nChannels are not overflow precedent. Spec.md:5109-5133 allows runtime capacities and makes a full channel wait for receiver space. Concurrency.jet:480-518 accepts an Int argument and rejects a nonpositive literal. Channel.jet:598-624 enforces the queue bound and parks a full sender. Review ran a bounded sender/receiver example and a nonliteral capacity example. Zero fails with InvalidChannelCapacity. A's compile-time-only rule and stopping overflow are proposals, not channel behavior.\n\nArena uses another meaning. Core/Mem/Mem.jet:44-48 makes capacity the first block size. MemStorage.jet:220-256 allocates another block when needed. Review successfully allocated a fixed list through an arena whose initial capacity was one, at O0 and O2. Thus A must document hard capacity rather than imply every capacity argument already means that.\n\nExisting number generics matter. Syntax/Spellings.jet registers <N: Int>; spec.md:1902-1913 describes number parameters. Review's Packet<2> example runs. Fixed lists mean exactly N elements, per spec.md:1830-1836; a short literal fails with InvalidFixedListLength. The old Slots<T#N> alternative invented grammar unnecessarily. B instead proposes Slots<T, N>, reusing number-generic syntax for a different collection's hard bound.\n\nRatified and proposed rules. D-POOL-CROSS-ID1 is ratified A: identity and index width are per element type, and tags disappear only when one lineage is possible. Combining capacities by their maximum, with an unbounded store forcing the current index width, is this ballot's proposed completion of that rule. It is not text already ratified there. A copy preserves its capacity, but introduces the lineage required by that decision.\n\nProposed capacity law for A, B and D. N is a positive compile-time Int. Accept literals, constants and instantiated number parameters; reject runtime values, nonpositive bounds and unrepresentable target sizes. Capacity bounds distinct physical slot positions, including vacant and retired positions. Reuse eligible vacancies before extending the index space. Growth can remain lazy; declaring capacity does not initialize entries or guarantee allocation success. Copies retain the same bound.\n\nProposed index law. Use the narrowest supported unsigned index covering positions zero through N minus one. Thus 1024 requires U16, and one add-only lineage can have a two-byte ID. Tags, generations, alignment and optional wrappers can increase total size. At an exact index-space boundary, do not reserve an undocumented sentinel or silently reduce capacity. Report actual optional layouts rather than assuming a spare value or one extra byte.\n\nRemoval and exhaustion. Current ir_pool_add always appends; it does not reuse vacant slots. Bounded reuse must therefore be implemented, not presumed. Preserve stale-ID safety and retire a slot before generation wrap could revive an old key. Retirement consumes index space, so fewer live values than N does not guarantee another add succeeds. A and B stop on exhaustion; D returns the rejected value in a failure. No option silently widens existing IDs.\n\nThe c4 problem is missing proof, not impossibility. U16's entire range exceeds 1024, but a proven minted-ID range can still fit. Even an index below capacity can exceed current length or name a vacant slot. Reserving memory does not make those entries live. Elide bounds only with proof of initialized storage; elide identity and generation checks only with their own proofs. One lineage with no removals supplies a useful minted-ID proof without capacity. Other proven cases remain allowed.\n\nRequested criterion amendments. Make c2 explicitly per element type, consistent with the ratified identity decision. Make c4 require a proven live in-range read, not merely a reservation or carrier width. Its single-load golden should use an inline scalar field and prove any identity and generation checks unnecessary. Keep checks when those proofs fail. This is an owner-approved clarification, not a claim that A meets the present wording unchanged.\n\nInspection receipt. jet inspect code today_read.jet fails with UnknownCommand. The reviewed command jet inspect decisions today_read.jet -O2 --opt-dump read emits before/after IR. Use that route or supported assembly output for the eventual golden. A new public inspection command is not needed.\n\nI8. Ship one capacity spelling and one add contract. A exposes the requested bound through the existing constructor. B exposes it through existing number generics instead. D reuses the existing failure mechanism, not a parallel try_add API. A wrapper can enforce a bound, but cannot alone alter the compiler-owned ID carrier or prove its lowering. None justifies adding both constructor and type spellings.\n\nProbe evidence: $JET_SCRATCH_ROOT/ballots/owner/probe/poolcapacity/ (review-probes.log, review-read.optdump). Source sites are cited in the options.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Constructor capacity; stop when full",
+          "detail": "Proposed Slots<T>.new(capacity: N) sets a positive compile-time hard bound. add stops on slot-space exhaustion, naming the element type and bound. Unbounded construction remains available.",
+          "technical": "Keep Slots<T> as one public type. Retain its construction bound through copies and generic calls; do not mandate an extra word when specialization can remove it. Combine capacities per T for ID layout.",
+          "code": "// Proposed A; this constructor argument is rejected today.\nItem: struct { v: Int }\n^items: Slots<Item>.new(capacity: 1024)\n\nrun: fn() {\n    id: items.add(Item{v: 7})\n    print(items[id].v)\n}\n// Two-byte ID only when this type has one lineage and no removals.\n// An add with no reusable or new position below capacity stops."
+        },
+        {
+          "key": "B",
+          "name": "Existing number-generic syntax; stop when full",
+          "detail": "Proposed Slots<T, N> puts the hard bound in the type. It reuses existing number-generic syntax, not a new # form. add stops on exhaustion, as in A.",
+          "technical": "Each N gives a distinct bounded store type. Generic helpers carry N; no implicit erasure to Slots<T> is proposed. Preserve unbounded Slots<T> and per-element-type ID<T> layout. Direct bounded operations need no stored capacity.",
+          "code": "// Proposed B; number generics exist, but this Slots arity does not.\nItem: struct { v: Int }\n\nput: fn<N: Int>(store: ^Slots<Item, N>, value: Item) -> ID<Item> {\n    store.add(value)\n}\n\nrun: fn() {\n    ^items: Slots<Item, 1024>.new()\n    id: put(^items, Item{v: 7})\n    print(items[id].v)\n}"
+        },
+        {
+          "key": "C",
+          "name": "No capacity surface; fixed unsigned index",
+          "detail": "Choose a fixed U32 index for every ID<T>, with stopping on index-space exhaustion. Keep ratified tags and required generations. This replaces c2 rather than fulfilling capacity-selected widths.",
+          "technical": "No capacity syntax or runtime capacity field. Four bytes describes only the index, not every complete ID. Permit check elimination from independently proven live-ID facts, without introducing a capacity promise.",
+          "code": "// Proposed C; construction keeps today's spelling.\nItem: struct { v: Int }\n\nrun: fn() {\n    ^items: Slots<Item>.new()\n    id: items.add(Item{v: 7})\n    print(items[id].v)\n}\n// Proposed U32 index; tags and generations may make the ID larger."
+        },
+        {
+          "key": "D",
+          "name": "Constructor capacity; recoverable add failure",
+          "detail": "Use A's capacity spelling, but make Slots.add fallible. Exhaustion returns the rejected value in a typed SlotsFull<T> failure. This is one add API, not add plus try_add.",
+          "technical": "Proposed add returns ID<T> SlotsFull<T>!, using existing failure propagation. Migrate every add caller to propagate or recover, including unbounded stores sharing Slots<T>. Preserve the store on refusal and return ownership of the rejected value.",
+          "code": "// Proposed D; SlotsFull<T> and fallible Slots.add are not shipped.\nItem: struct { v: Int }\n\nrun: fn() Err! {\n    ^items: Slots<Item>.new(capacity: 1024)\n    id: items.add(Item{v: 7})!\n    print(items[id].v)\n}\n// Recovery receives the value which could not be stored."
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust heapless",
+          "note": "Documentation-only comparison, not compiled locally. Vec uses a const-generic capacity; push returns Result<(), T>. Its rejected value supports recoverable overflow rather than requiring a stop.",
+          "code": "// Documented API shape, not a local execution:\n// Vec<T, N>; push(item: T) -> Result<(), T>"
+        },
+        {
+          "lang": "Rust slotmap",
+          "note": "Documentation-only comparison, not compiled locally. KeyData contains a u32 index and NonZeroU32 version. with_capacity reserves room; it does not set a hard maximum.",
+          "code": "// Documented API shape, not a local execution:\n// SlotMap::with_capacity(capacity); reserve(additional)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A states a store's bound without changing its public type or existing add callers. B is a strong alternative using syntax already available. A still needs the explicit criterion clarifications above.",
+        "gains": [
+          "Capacity-sized indices without capacity-specific store signatures.",
+          "Existing unbounded construction and nonfallible add calls remain valid.",
+          "Small single-lineage add-only types can reach the requested compact layout."
+        ],
+        "losses": [
+          {
+            "loss": "A full store stops; counting live entries is insufficient after retirement.",
+            "mitigation": "OWNER CHOICE: choose D if refusal must be recoverable; do not promise counting prevents every failure."
+          },
+          {
+            "loss": "Another same-type store can widen every ID or require tags.",
+            "mitigation": "OWNER CHOICE: retain the ratified per-type rule; give independent layouts distinct element types and report each cause."
+          },
+          {
+            "loss": "Generic operations may need a retained runtime bound.",
+            "mitigation": "Keep the bound with the value when needed; specialize it away only when proven constant."
+          },
+          {
+            "loss": "The capacity label does not determine overflow behavior across APIs.",
+            "mitigation": "Document Slots stopping, channel backpressure and Arena growth separately."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B needs no new grammar and makes the bound static in helpers. It also changes store signatures and requires number-generic helpers instead of existing Slots<T> parameters."
+          },
+          {
+            "key": "C",
+            "reason": "C avoids a new capacity contract, but replaces the requested width selection and cannot give Lin a two-byte index."
+          },
+          {
+            "key": "D",
+            "reason": "D handles expected exhaustion without stopping or losing the value. It changes every add caller and error contract; choose it if that recovery matters more."
+          }
+        ],
+        "tradeoff": "A preserves simple store signatures and add calls, in exchange for explicit hard-bound stops and possible runtime bound storage."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolPoolCapacity. Verified compiler receipts and ratification; repaired capacity-versus-length reasoning, channel analogies, layout claims and the missing number-generic alternative. Added recoverable overflow; retain A only with explicit criterion clarifications."
+      },
+      "checkInstructions": "Acceptance, not observed implementation. Register exactly one selected capacity surface and add contract. For A, B and D accept positive compile-time Int literals, constants and number parameters; diagnose runtime bounds, nonpositive values and target overflow. Test copies, generics, globals, repeated constructions and #run stores. State the slot-position bound, lazy allocation, vacancy reuse and retirement rules consistently on O0, O1, O2, comptime and web.\n\nPreserve D-POOL-CROSS-ID1 identity semantics and per-element-type layout. Obtain explicit approval to clarify c2 as maximum capacity per T, with any unbounded store preventing narrowing. Test mixed capacities, an unbounded same-type store, independent element types, copies and construction in loops. A type with one lineage and no removals must reach the smallest requested ID layout. Do not claim per-store widths for a shared ID<T>.\n\nFor A and B, exhaustion stops with a message naming T and capacity. For D, every add caller uses the existing failure mechanism; return the rejected value and leave the store unchanged. No second try_add API. For C, approve replacement of c2 with fixed U32 indices and checked index-space exhaustion.\n\nTest capacities around each supported index-width boundary, including full index-space counts without undocumented sentinels. Test optional IDs and nested holders using actual layout goldens, not guessed niche sizes. Prove capacity 1024 selects U16; total ID size also includes any required tag, generation and padding. Reflection must agree with code generation wherever byte facts are promised, while preserving existing layout guarantees and diagnostics.\n\nObtain explicit approval to clarify c4: remove bounds checks only for proven initialized in-range accesses. Reservation and carrier width alone are insufficient. Preserve independent lineage, generation and vacancy validation unless proven unnecessary. Prove a one-lineage add-only scalar-field read reaches the requested single-load shape without boxed entry indirection. Keep checks for foreign, stale, vacant and out-of-length IDs, including equal-capacity stores with different lengths. Use jet inspect decisions FILE -O2 --opt-dump FUNCTION or supported assembly output, not jet inspect code.\n\nImplement reuse before claiming bounded churn works. Test full capacity, removal and reuse, copied stores, allocation failure, retired slots and generation exhaustion. Never revive stale IDs or silently widen a key. Ship the ratified layout report with each type's width and causes. Update constructor documentation, registry rows, diagnostics, examples and layout goldens in one cutover.",
+      "surface": {
+        "gist": "Where does a store state its hard capacity, and does exhaustion stop or return a failure?",
+        "lesson": "Capacity bounds slot positions, not just live values or allocated memory. Same-type stores share an ID layout. A valid read needs more proof than a capacity promise.",
+        "trio": {
+          "current": {
+            "note": "Executed: capacity construction fails; the O2 dump shows a sixteen-byte ID and a thirty-two-byte store.",
+            "code": "Item: struct { v: Int }\nrun: fn() {\n    ^items: Slots<Item>.new()\n    id: items.add(Item{v: 7})\n    print(items[id].v) // 7\n}\n// new(capacity: 1024) currently fails: ArgumentCountMismatch."
+          },
+          "wild": {
+            "lang": "Rust heapless",
+            "note": "Documented, not locally compiled: capacity is a number generic; push returns the rejected value on failure.",
+            "code": "// Vec<T, N>; push(item) -> Result<(), T>"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Constructor bound, stopping add",
+            "gist": "Compile-time capacity on new; add stops when no slot remains.",
+            "gains": [
+              "Same Slots<T> signatures.",
+              "Existing add calls remain valid."
+            ],
+            "losses": [
+              "Exhaustion stops.",
+              "A runtime bound may remain."
+            ],
+            "proposed": {
+              "code": "// Proposed A\n^items: Slots<Item>.new(capacity: 1024)\nid: items.add(value)"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Number-generic bound",
+            "gist": "Slots<T, N> reuses number-generic syntax; add still stops.",
+            "gains": [
+              "Static bound in generic helpers.",
+              "No new grammar."
+            ],
+            "losses": [
+              "Capacity changes the store type.",
+              "Helpers must carry the number parameter."
+            ],
+            "proposed": {
+              "code": "// Proposed B\n^items: Slots<Item, 1024>.new()\nid: items.add(value)"
+            }
+          },
+          {
+            "key": "C",
+            "name": "No capacity; fixed index",
+            "gist": "Use U32 indices and replace the capacity-width criterion.",
+            "gains": [
+              "No capacity surface.",
+              "Independent read proofs still apply."
+            ],
+            "losses": [
+              "No two-byte index.",
+              "Changes the card's requested behavior."
+            ],
+            "proposed": {
+              "code": "// Proposed C\n^items: Slots<Item>.new()\nid: items.add(value) // U32 index; possibly additional fields"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Constructor bound, fallible add",
+            "gist": "A's capacity, but add returns the value in a failure when full.",
+            "gains": [
+              "Expected exhaustion is recoverable.",
+              "One add API."
+            ],
+            "losses": [
+              "Every add caller changes.",
+              "A new typed failure contract."
+            ],
+            "proposed": {
+              "code": "// Proposed D\n^items: Slots<Item>.new(capacity: 1024)\nid: items.add(value)!"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A preserves store signatures and existing add calls. Capacity still does not prove a read valid; approve the criterion clarifications explicitly.",
+          "gains": [
+            "Compact indices without capacity-specific signatures.",
+            "No add-call migration."
+          ],
+          "losses": [
+            {
+              "loss": "Exhaustion stops.",
+              "mitigation": "OWNER CHOICE: D offers recoverable refusal instead."
+            },
+            {
+              "loss": "Same-type stores can widen IDs.",
+              "mitigation": "OWNER CHOICE: keep the ratified rule; report causes and use distinct element types."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Strong existing-syntax alternative, but capacity enters helper signatures."
+            },
+            {
+              "key": "C",
+              "reason": "Less surface, but no capacity-selected width."
+            },
+            {
+              "key": "D",
+              "reason": "Recoverable refusal, but every add caller must adopt failure handling."
+            }
+          ],
+          "tradeoff": "Simple store types and add calls, with a hard stopping bound."
+        }
+      },
+      "reports": [
+        {
+          "title": "Spec and syntax",
+          "path": "Docs/Spec/spec.md",
+          "note": "Fixed lists and number generics at 1828-1913; Slots at 3017-3045; allocators at 4305-4322; channels at 5109-5133."
+        },
+        {
+          "title": "heapless documentation",
+          "url": "https://docs.rs/heapless/latest/heapless/vec/struct.VecInner.html",
+          "note": "Read Vec capacity and push's Result<(), T> signature; foreign examples are documentation-only."
+        },
+        {
+          "title": "slotmap source",
+          "url": "https://docs.rs/slotmap/latest/src/slotmap/lib.rs.html",
+          "note": "KeyData defines idx: u32 and version: NonZeroU32. SlotMap documentation describes capacity and reservation, not a hard bound."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "SolPoolCapacity",
+      "draft": false,
+      "status": "open",
+      "created": "2026-11-29T09:32:21.224Z"
     }
   ],
   "questions": [
@@ -131245,6 +131486,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-29T09:32:21.225Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-POOL-CAPACITY1",
+      "note": "How a Slots store declares its hard capacity"
+    },
     {
       "at": "2026-11-29T07:55:00.573Z",
       "by": "Orchestrator",
