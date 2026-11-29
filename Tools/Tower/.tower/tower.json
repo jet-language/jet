@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7072,
-    "rev": 115686,
+    "rev": 115694,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -56351,7 +56351,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-16T12:27:38.913Z",
-      "updated": "2026-11-29T05:25:20.186Z",
+      "updated": "2026-11-29T06:27:28.940Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 13
     },
@@ -62952,6 +62952,15 @@
           "verifiedBy": null,
           "evidence": "",
           "at": "2026-11-29T05:25:18.807Z"
+        },
+        {
+          "n": 5,
+          "text": "The String retention bound holds in every case, including a sole remaining small slice of a large buffer: the reviewed model compacted only when refs > 1, so the \"at most four times the live text\" bound is unproven until the shipped rule compacts or trims that case too. Proven by a golden that keeps one small slice of a large String and reports retained bytes on O0/O1/O2.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-11-29T05:25:53.053Z"
         }
       ],
       "refs": [],
@@ -62959,9 +62968,9 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T18:45:49.293Z",
-      "updated": "2026-11-29T05:25:18.807Z",
+      "updated": "2026-11-29T05:25:53.053Z",
       "updatedBy": "Orchestrator",
-      "criteriaLastN": 4
+      "criteriaLastN": 5
     },
     {
       "id": "c00j49ue",
@@ -63733,6 +63742,15 @@
           "verifiedBy": null,
           "evidence": "",
           "at": "2026-11-29T04:10:38.575Z"
+        },
+        {
+          "n": 8,
+          "text": "A writing callback stored in a field keeps its writes: a struct field of type `fn(^Int)` called through the field must update the caller's Int exactly as a direct call does (probe c_field3 prints 0 and 2 today, losing a write). Root-caused and fixed with a golden on O0/O1/O2 and web.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-11-29T06:12:39.247Z"
         }
       ],
       "refs": [],
@@ -63740,9 +63758,9 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:06.305Z",
-      "updated": "2026-11-29T05:23:46.130Z",
-      "updatedBy": "owner",
-      "criteriaLastN": 7
+      "updated": "2026-11-29T06:27:24.046Z",
+      "updatedBy": "Orchestrator",
+      "criteriaLastN": 8
     },
     {
       "id": "c08123r9",
@@ -124877,165 +124895,224 @@
       "id": "D-TAKE-AUTOCOPY1",
       "cardId": "c0l6uetj",
       "group": "memory",
-      "title": "Require .copy() at ownership copies, not moves or borrows",
-      "situation": "The owner has already said copies must be marked. Today Jet silently copies some retained list elements and fields, and plain Copy values are also exempt from marking. Recommend the existing .copy() for every retained-source ownership duplicate, including Copy values. Moves and borrows need no mark.",
-      "gist": "Should every ownership duplicate use .copy(), including plain Copy values?",
-      "lesson": "A move transfers ownership; a borrow reads without taking ownership. Neither needs .copy(). A copy creates another owned value, though a Shared handle still points to the same state. Plain numbers also duplicate; exempting them is a choice, not proof that no copy occurs.",
-      "explainer": "The mark already exists. The change is to apply its rule consistently instead of relying on an opt-in policy. Automatic edits reduce typing, but cannot remove the extra marks or choose a better ownership design for the user.",
-      "story": "Kai passes rows[0] to a function that keeps it. The row still belongs to rows, so another owned value needs rows[0].copy(). Passing an owned local on its last use moves it instead. A helper that only reads a row can borrow it with no copy.",
-      "inWild": "Rust documents implicit bitwise Copy and explicit Clone; Clone may share underlying state. Swift documents value copying and shared collection storage until mutation. The comparison is about visibility and ownership, not a promise that every explicit copy duplicates a buffer.",
-      "detail": "Status: BLOCKED for a complete migration claim. The rerun measures today's non-Copy policy diagnostics, not the full proposed rule including Copy values and generics. Complete package-scoped semantic counts are still required before posting a whole-migration figure.\n\nObserved with jet a0.0.46-dev. The repaired current example prints 1, [x], [x] with no copy marker at its three ownership-copy sites. Adding #Policy(copies: .Explicit) reports three Jet.ReadOnlyValueNotOwned diagnostics, each offering .copy(). The author's larger marked example in take/optA.jet compiles under that policy and prints 1, [x], [x], 1, 2. A plain-Int probe under the policy prints 2 twice without a mark. The final examples avoid keep, which currently shadows a prelude alias.\n\nRerun census: scratch copies of ordinary modules were given #Policy(copies: .Explicit), then checked with --keep-going. Inventory excluding Tests and hidden directories: Core 321 .jet files, 331,885 lines; Compiler 1,431 files, 939,986 lines; Jetpack 523 files, 185,762 lines.\n\nCore emitted 2,109 copy diagnostics, covering 2,106 distinct Core locations in 174 files, plus two compiler dependency locations and a repeated location. The Compiler sweep emitted 26,395 copy diagnostics including repeated dependency reports; it is not 26,395 distinct edits. The Jetpack directory sweep checked only the packages reached by that command, so it is not an exhaustive Jetpack census.\n\nAll sweeps ended with errors, including unrelated name and type errors. These are observed migration evidence, not clean builds or exact whole-repository totals. Today's policy skips Copy types and type parameters. Generic and Copy-value duplication therefore need new checking and are absent from this census. The old precise per-kind totals, Examples extrapolation and claim that the compiler already finds every site are removed.\n\nB requires .copy() whenever a retained source fills another owning place. This includes fields, elements, owned returns, stored fields, pushes, assignments and value-if arms; it is an ownership rule, not a list of syntax exceptions. Read-only bindings and read parameters remain loans. Last-use transfer and an explicit early .move() remain moves. A generic owned duplicate requires the ordinary ability to copy its type; a noncopyable value must move or borrow instead.\n\nA is a genuine narrower variant: preserve the existing Copy exemption, not a new byte-size threshold. But numbers and other Copy values do duplicate, so that exception needs an OWNER CHOICE; it is not already authorized by the owner's all-copy principle. B follows that principle directly. Internal register moves and machine lowering are not extra source-level ownership copies.\n\nProposed migration engineering: retain the diagnostic's safe .copy() edit when copying is legal, and suggest a last-use move, read parameter or view return only when valid. Batch safe edits, recheck affected code and review public API changes and noncopyable values. Do not claim one jet fix run resolves generic errors or all existing build failures. The extra annotation remains a source cost.\n\nRemove the optional copies policy and explicit-copies formatting mode once the language rule is always on. Keep useful reports about explicit copies and their costs; an audit report is not a second copy mechanism. A counted collection copy may retain storage until a write needs detaching; .copy() marks the second owned value, not guaranteed immediate byte duplication. Moves and borrows can still have execution costs, so neither is described as universally free.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/solrev/take/, plain-copy.jet, census.mjs, count-results.mjs and census-*.log. Registry: Compiler/JetFoundation/Data/Syntax/Spellings.jet registers .copy(), .move(), read/write/take forms. Compiler/JetSema/Source/Sema/Ownership/CopySites.jet:62-93 shows the policy, Copy and type-parameter exemptions and safe-edit guard. Compiler/JetCLI/Source/CLI/AuditCopies.jet implements a diagnostic-based audit, not a proof of all possible copies.",
+      "title": "Ease copy marks only for 8-byte plain data?",
+      "situation": "The owner permits easing .copy() only where moving and copying have interchangeable performance. The measurements do not establish that for 32 bytes: the I64 rows cost 0.35–0.36 ns more to copy, about 10–12%. A proposes the narrower 8-byte plain-data class, excluding Int's possible shared-count clone, and requires equal-work validation before it ships. B keeps today's uneven rule, C marks every copy, and D offers 32 bytes with its measured cost.",
+      "gist": "Should only 8-byte plain data qualify for an unmarked retained-source copy?",
+      "lesson": "A proposes at most 8 bytes with no allocation, shared count or cleanup. Ordinary Int is outside that class because a large value clones with a shared count. The timings do not prove zero degradation, even at 8 bytes; A's acceptance gate must establish equal work before release.",
+      "explainer": "Moving hands a value over. Copying keeps the original. Borrowing makes no owned duplicate and needs no .copy(). A mark follows retained-source duplication, not merely the presence of an allocation.",
+      "story": "A one-word plain enum can omit .copy() under proposed A. Text still marks a retained-source copy, which may share storage rather than allocate. An Int also stays marked: its small representation does not guarantee that copying avoids reference counting.",
+      "inWild": "Rust's Copy permits implicit bitwise copies at any size, including the compiled 512-byte example below. Swift's BitwiseCopyable promises bitwise copying without destruction work, not a byte limit or performance equality. These are useful class definitions, not evidence that Jet's copy and move cost the same.",
+      "detail": "Owner's condition is no degraded performance, not an arbitrary tolerance in nanoseconds. None of the recorded timings proves equivalence. The former recommendation chose 32 bytes because its copy delta was under 1 ns. That was an invented tolerance, not a measured noise bound.\n\nProposed A is the conservative candidate: a copyable plain type of at most 8 bytes, with no allocation, reference count, cleanup, #Close, #MoveOnly or #SingleUse behavior. Check every member and case. Apply one rule to scalars, structs, tuples, enums, options and fixed lists. Unknown generic types require .copy(). Do not vary source acceptance by optimization level or execution tier. Eight bytes is a proposed fixed source-level cap, not proof that every backend uses one instruction.\n\nInt is not in A: JetRuntime/Source/Int.jet:435-453 clones an inline value directly but atomically increments the count of a large value. Its inline range is -2^62 through 2^62-1. A type-wide exemption cannot pretend the large representation is plain bits. The owner could choose to exempt Int, but that would relax the no-count criterion; it is not hidden in A. Float, fixed-width integers, Bool, Char and small plain aggregates can qualify if their complete copy/drop behavior meets the rule.\n\nAcceptance for A: demonstrate no additional lifecycle work and no repeatable degradation against moves, on supported native/web backends and all tiers. Use paired runs, matching output and lifetime work, uncertainty bounds and generated-code inspection. Fix any extra backend work before enabling the one uniform exemption. Until then A is a language proposal, not a performance-certified shipped feature. C is available if the owner wants no exemption before that evidence.\n\nAuthor evidence, native x64 O2 with inlining off: bench3.py generates move_loop calling pass(c), and copy_loop calling pass(s.copy()) while retaining s and dropping old c. Each does 20 million calls per round, for 15 alternating rounds, and prints a result check. Timing is inside the process, so startup is outside the measured region. These compare ownership patterns, not byte-identical instruction streams.\n\nAllocation class does not differ for I64 rows. The List row intentionally includes clone/refcount work. The author parser takes the fastest move and fastest copy independently, not a paired difference or confidence interval. There is no statistical noise bound in those logs.\n\nTwo runs' I64 move/copy minima, ns/call. At 8 B: 2.11/2.16 and 1.43/1.67. At 16 B: 2.47/2.81 and 2.11/2.44. At 24 B: 3.85/4.12 and 2.52/3.08.\n\nAt 32 B: 3.37/3.72 and 3.19/3.56. At 64 B: 6.19/7.33 and 5.13/6.59. At 128 B: 27.86/30.08 and 26.19/27.20.\n\nThe measured 8-byte deltas are +0.05 and +0.24 ns; calling them equal within noise is unjustified. The 16-byte deltas are consistently +0.33–0.34 ns. The 32-byte deltas are +0.35–0.36 ns, about 10–12%. Int at 64 B costs +6.44–6.66 ns; a List-holding 24 B struct costs +3.75–4.29 ns. Int's inline benchmark values do not test large-Int counting.\n\nD is the explicit tolerance alternative: A's strict plain-data definition with a 32-byte cap, accepting the observed overhead rather than calling it zero. B keeps today's Copy rules. The snapshot's Ownership/Copy.jet:106 sets COPY_STRUCT_MAX_BYTES to 32. Checks.jet accepts recursively copyable fixed lists at any size and excludes named enums from that judgment.\n\nCurrent probes find 1–4 Int fields unmarked, 5 marked, a one-word enum marked and a 128-byte fixed Float list unmarked. Those are snapshot facts, not A's proposed classification. C marks every retained-source ownership copy, not moves, fresh values or read borrows.\n\nMigration evidence is incomplete: probe/take/r3/census_partial.json covers 9 of 54 packages and records 45,305 copy-site records, including 20,410 untagged records. It is not a validated unique-edit count across canonical source paths. census_sizes.json is a lexical size estimate, including an Int exemption that A no longer allows.\n\nThe old 31,393/32,100 totals are not predictions for A, B or D and are withdrawn. A complete typed, deduplicated census and safe edits are acceptance work.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/probe/take/r3/bench3.py, bench3a.log, bench3b.log, census_partial.json and census_sizes.json; independent review logs under solrev/. Toolchain is land-batch3/D/jet with take2/tree Core. All policy changes are proposals. No new keyword, sigil, marker or tier-specific rule is proposed.",
       "options": [
         {
           "key": "A",
-          "name": "Mark ownership copies; keep the Copy exemption",
-          "detail": "Require .copy() for retained non-Copy values entering owning places. Moves and borrows need no mark. Existing Copy values stay implicit; generic values not proven Copy need an explicit copy.",
-          "technical": "Make the copy-site ownership check unconditional and cover generic ownership copies. Keep the existing Copy classification rather than inventing a cost threshold. Preserve copy reports; retire opt-in enforcement switches.",
-          "code": "Memo: struct { first: [String] }\nremember: fn(x: ^^[String]) -> Int Never! { x.len() }\nfirst_row: fn(rows: [[String]]) -> [String] Never! { rows[0].copy() }\nmake_memo: fn(rows: [[String]]) -> Memo Never! { Memo{first: rows[0].copy()} }\nsize: fn(x: [String]) -> Int Never! { x.len() }\nrun: fn() {\n    rows: [[String]]{[String]{\"x\"}}\n    print(remember(rows[0].copy()))\n    print(size(rows[0])) // borrow\n    names: [String]{\"a\", \"b\"}\n    print(remember(names)) // last use: move\n}"
+          "name": "Only 8-byte plain data, with an equal-work gate",
+          "detail": "Proposed 8-byte cap, recursively plain copy/drop behavior, one rule for every shape. Int, counted or cleaned-up types, larger values and unknown generic types need .copy(). The existing timings do not certify equality; evidence before release is required.",
+          "technical": "Copyable, at most 8 bytes, no allocation, shared count, cleanup or #Close/#MoveOnly/#SingleUse behavior in any member or case. Int is excluded by type. Replace shape-specific exemptions with this one fixed rule on every tier; prove equal work and no repeatable degradation before enabling it.",
+          "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c)) // 8 bytes, plain: no mark\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
         },
         {
           "key": "B",
-          "name": "Mark Copy duplicates too",
+          "name": "Keep today's rule",
+          "detail": "Numbers, and plain structs and tuples up to 32 bytes, copy unmarked. Fixed lists and options of numbers copy unmarked at any size. Enums need .copy(), even without payloads. Moves and borrows stay unmarked.",
+          "technical": "No change to the Copy judgment; make the copy-site check unconditional and remove the optional policy.",
+          "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c.copy())) // today: marked\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
+        },
+        {
+          "key": "C",
+          "name": "Mark every copy, numbers too",
           "detail": "Use the same ownership rule, but remove the Copy exemption. A number or bitwise-copyable struct retained while another owned value is made also needs .copy(). Fresh values, moves and borrows remain unmarked.",
           "technical": "Mark every retained-source duplication into an owned destination. Do not infer marks from immediate allocation or byte size; use ownership demand.",
-          "code": "keep_int: fn(x: ^^Int) -> Int Never! { x }\nrun: fn() {\n    n: 2\n    print(keep_int(n.copy())) // B marks this duplicate too\n    print(n)\n}"
+          "code": "keep_int: fn(x: ^^Int) -> Int { x }\nrun: fn() {\n    n: 2\n    print(keep_int(n.copy())) // C marks numbers too\n    print(n)\n}"
+        },
+        {
+          "key": "D",
+          "name": "32-byte plain-data tolerance",
+          "detail": "Use A's strict plain-data class but allow 32 bytes. This accepts the measured I64 overhead of 0.35–0.36 ns per copy at 32 bytes, about 10–12%; it does not meet a literal no-degradation claim.",
+          "technical": "Same uniform recursive eligibility as A, excluding Int, with a fixed 32-byte cap. Owner must explicitly accept a nonzero cost tolerance.",
+          "code": "// Proposed D: same plain-type eligibility as A, but a 32-byte cap.\nPair: struct { x: I64, y: I64 }\nkeep: fn(p: ^^Pair) -> I64 { p.x }\nrun: fn() {\n    p: Pair{x: I64{1}, y: I64{2}}\n    print(keep(p)) // D permits this unmarked 16-byte copy; A requires .copy()\n    print(p.y)\n}"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "Primary Clone documentation: Copy is implicit and bitwise; Clone is explicit and can share underlying data. https://doc.rust-lang.org/std/clone/trait.Clone.html",
-          "code": "fn main() {\n    let a = String::from(\"x\");\n    let b = a.clone();\n    println!(\"{a} {b}\");\n}"
+          "note": "Compiled with rustc 1.97.1: a 512-byte Copy struct copies with no mark; String needs clone(). https://doc.rust-lang.org/std/marker/trait.Copy.html",
+          "code": "#[derive(Clone, Copy)]\nstruct Big { words: [i64; 64] } // 512 bytes\nfn keep(b: Big) -> i64 { b.words[0] }\nfn keep_text(s: String) -> usize { s.len() }\nfn main() {\n    let big = Big { words: [7; 64] };\n    let s = String::from(\"abc\");\n    println!(\"{}\", keep(big)); // no mark\n    println!(\"{}\", keep_text(s.clone())); // marked\n    println!(\"{} {}\", big.words[1], s);\n}"
         },
         {
           "lang": "Swift",
-          "note": "Primary book: value types copy semantically; standard collections can share storage until a modification. https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/ClassesAndStructures.md",
+          "note": "SE-0426 BitwiseCopyable: types that can be moved or copied with memcpy and need no special destroy; no size limit. https://github.com/swiftlang/swift-evolution/blob/main/proposals/0426-bitwise-copyable.md",
           "code": ""
         }
       ],
-      "rec": "B",
+      "rec": "A",
       "recommendation": {
-        "why": "Mark every ownership duplicate with the existing .copy(), including Copy values. The owner has already asked for visible copies; exempting numbers would silently weaken that principle.",
+        "why": "A is the narrowest useful candidate tested, not a proved equality boundary. It excludes reference counting and makes no-degradation evidence a release gate; the owner can choose C if that gate must be met before ratifying an exemption.",
         "gains": [
-          "Every retained-source ownership duplicate is visible.",
-          "No new marker or cost threshold.",
-          "Read-only and last-use code need no copy mark."
+          "One recursive eligibility rule for every type shape.",
+          "No hidden exemption for large Int reference counting.",
+          "A fixed conservative cap, with an explicit equal-work acceptance gate."
         ],
         "losses": [
           {
-            "loss": "Existing code gains explicit marks, including bitwise duplicates.",
-            "mitigation": "OWNER CHOICE: safe edits reduce typing, not source noise; moves and borrows avoid real duplicates rather than hiding them."
+            "loss": "Types over 8 bytes and all ordinary Int retained-source copies need marks.",
+            "mitigation": "OWNER CHOICE: more marks than the old 32-byte proposal; implement safe edits and a complete migration census."
           },
           {
-            "loss": "The same .copy() can share storage or duplicate bytes.",
-            "mitigation": "OWNER CHOICE: it promises another owned value, not a cost bound. Keep cost reports rather than inventing another marker."
+            "loss": "The available timings do not prove no degradation, even at 8 bytes.",
+            "mitigation": "OWNER CHOICE: ratify the design with a release gate, not an equality claim; C has no performance exemption to certify."
           },
           {
-            "loss": "The full migration count is not measured.",
-            "mitigation": "OWNER CHOICE: do not post a complete migration figure until Copy and generic sites and every package are counted."
+            "loss": "A type growing beyond the cap changes its callers' marking obligations.",
+            "mitigation": "OWNER CHOICE: diagnostics must name the complete type, width and excluded behavior; the cap stays uniform across tiers."
           }
         ],
         "whyNot": [
           {
-            "key": "A",
-            "reason": "It reduces marks but leaves real Copy-value duplicates invisible. That exception needs an explicit owner choice; it is not the stated principle."
+            "key": "B",
+            "reason": "It lets 128-byte fixed lists copy unmarked but marks one-word enums."
+          },
+          {
+            "key": "C",
+            "reason": "It is the strongest rule if literal no-degradation proof is required now; A instead proposes a narrow candidate with that proof required before release."
+          },
+          {
+            "key": "D",
+            "reason": "Its 32-byte I64 row is measurably slower by 0.35–0.36 ns, about 10–12%; choose it only with an explicit tolerance."
           }
         ],
-        "tradeoff": "Visible semantic duplicates at the cost of more source marks; machine-level copies are not separate ownership events."
+        "tradeoff": "A proposes less friction only for 8-byte plain data, subject to proof; D accepts measured overhead for a wider class."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolOwnerReview. BLOCKED: reran probes and census, fixed the failing example and incomplete totals, and recommended literal all-copy marking; the full Copy/generic migration count remains unmeasured."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolString2. Replaced unsupported 32-byte equality with an 8-byte candidate and release gate, excluded counted Ints, and withdrew unvalidated migration totals. Added the 32-byte tolerance alternative with measured overhead; no current timing is represented as proof of no degradation."
       },
-      "checkInstructions": "Acceptance, not observed results: implement generic copy checking and migrate all owning destinations, preserving move and view-return behavior. Diagnose noncopyable values without suggesting an illegal .copy(). Validate safe edits individually and complete package-scoped counts without duplicate dependency locations. Keep useful explicit-copy cost reporting. The census here is diagnostic evidence, not a complete migration count. Preserve Err!, no-failure callback types, selector failure suffixes, discarded recovery and #FX() rulings.",
+      "checkInstructions": "Acceptance, not observed results. Use one recursive plain-data test for every shape. Require copyability, at most 8 bytes, and no allocation, count, cleanup or close/move-only/single-use behavior. Exclude Int by type. Unknown generic types require marks. Do not let optimization level, target or tier change source acceptance.\n\nBefore enabling A, demonstrate equal lifecycle work and no repeatable copy degradation on supported tiers and native/web backends. Use paired measurements with uncertainty bounds, equal outputs and lifetime work, plus generated-code inspection. The present minima do not satisfy this gate. Fix extra backend work rather than weaken source semantics.\n\nCompare 8, 16 and 32 bytes; D needs explicit acceptance of overhead. Complete a typed, canonical-path-deduplicated migration census and safe edits, including implicit captures, destructuring and generated calls. Keep fresh values, moves and borrows unmarked. Honor ratified failure/effect rules.",
       "surface": {
-        "gist": "Should every ownership duplicate use .copy(), including plain Copy values?",
-        "lesson": "Moves transfer ownership and borrows read without owning. Copies make another owned value. Numbers duplicate too; leaving existing Copy values unmarked is an explicit choice, not an absence of copying.",
+        "gist": "Should only 8-byte plain data qualify for unmarked copies?",
+        "lesson": "A proposes an 8-byte plain-data cap and excludes Int reference counting. Equality is not established by current timings; release requires an equal-work check. D offers 32 bytes at a measured cost.",
         "trio": {
           "current": {
-            "note": "Executed repaired example: prints 1, [x], [x]. The explicit policy reports three copy errors.",
-            "code": "Memo: struct { first: [String] }\nremember: fn(x: ^^[String]) -> Int Never! { x.len() }\nfirst_row: fn(rows: [[String]]) -> [String] Never! { rows[0] }\nmake_memo: fn(rows: [[String]]) -> Memo Never! { Memo{first: rows[0]} }\nrun: fn() {\n    rows: [[String]]{[String]{\"x\"}}\n    print(remember(rows[0]))\n    print(first_row(rows))\n    print(make_memo(rows).first)\n}"
+            "note": "The shown marked program prints true, 1, 3, 5 on the supplied snapshot. The author's unmarked enum variant is refused; that is a different program.",
+            "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c.copy())) // today: marked\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
           },
           "wild": {
             "lang": "Rust",
-            "note": "Explicit clone can make another owned value; Copy remains implicit.",
-            "code": "fn main() {\n    let a = String::from(\"x\");\n    let b = a.clone();\n    println!(\"{a} {b}\");\n}"
+            "note": "Review compiled with rustc 1.99.0: prints 7, 3, 7 abc. A 512-byte Copy struct copies unmarked.",
+            "code": "#[derive(Clone, Copy)]\nstruct Big { words: [i64; 64] } // 512 bytes\nfn keep(b: Big) -> i64 { b.words[0] }\nfn keep_text(s: String) -> usize { s.len() }\nfn main() {\n    let big = Big { words: [7; 64] };\n    let s = String::from(\"abc\");\n    println!(\"{}\", keep(big)); // no mark\n    println!(\"{}\", keep_text(s.clone())); // marked\n    println!(\"{} {}\", big.words[1], s);\n}"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Keep the Copy exemption",
-            "gist": "Mark retained non-Copy ownership duplicates with .copy().",
+            "name": "Only 8-byte plain data",
+            "gist": "Proposed 8-byte cap, no counts or cleanup, Int excluded, equality gate before release.",
             "gains": [
-              "One existing copy spelling.",
-              "Moves and borrows stay unmarked."
+              "One rule across type shapes.",
+              "No hidden Int exception."
             ],
             "losses": [
-              "OWNER CHOICE: existing Copy duplicates stay implicit."
+              "OWNER CHOICE: current timings do not prove equality; more marks and validation are required."
             ],
             "proposed": {
-              "code": "remember: fn(x: ^^[String]) -> Int Never! { x.len() }\nsize: fn(x: [String]) -> Int Never! { x.len() }\nrun: fn() {\n    rows: [[String]]{[String]{\"x\"}}\n    print(remember(rows[0].copy()))\n    print(size(rows[0])) // borrow\n    names: [String]{\"a\", \"b\"}\n    print(remember(names)) // last use: move\n}"
+              "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c)) // 8 bytes, plain: no mark\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
             }
           },
           {
             "key": "B",
-            "name": "Mark Copy duplicates too",
-            "gist": "Retained plain values also need .copy() in owning positions.",
+            "name": "Keep today's rule",
+            "gist": "Small structs and any fixed list copy freely; enums need .copy().",
             "gains": [
-              "Every ownership duplicate is marked."
+              "No change."
             ],
             "losses": [
-              "OWNER CHOICE: routine bitwise copies gain marks."
+              "OWNER CHOICE: 128-byte lists bare, one-word enums marked."
             ],
             "proposed": {
-              "code": "keep_int: fn(x: ^^Int) -> Int Never! { x }\nrun: fn() {\n    n: 2\n    print(keep_int(n.copy()))\n    print(n)\n}"
+              "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c.copy())) // today: marked\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Mark every copy",
+            "gist": "Numbers need .copy() too when the original is kept.",
+            "gains": [
+              "Every copy is marked."
+            ],
+            "losses": [
+              "OWNER CHOICE: numbers need marks too; the unique migration count is unknown."
+            ],
+            "proposed": {
+              "code": "keep_int: fn(x: ^^Int) -> Int { x }\nrun: fn() {\n    n: 2\n    print(keep_int(n.copy())) // C marks numbers too\n    print(n)\n}"
+            }
+          },
+          {
+            "key": "D",
+            "name": "32-byte tolerance",
+            "gist": "Same plain-data rule as A, but 32 bytes with measured overhead accepted.",
+            "gains": [
+              "Fewer marks on small aggregates."
+            ],
+            "losses": [
+              "OWNER CHOICE: measured overhead at 32 bytes, not equality."
+            ],
+            "proposed": {
+              "code": "// Proposed D, not current syntax behavior.\nPair: struct { x: I64, y: I64 }\nkeep: fn(p: ^^Pair) -> I64 { p.x }\nrun: fn() {\n    p: Pair{x: I64{1}, y: I64{2}}\n    print(keep(p)) // D permits it; A needs p.copy()\n    print(p.y)\n}"
             }
           }
         ],
         "recommendation": {
-          "rec": "B",
-          "why": "Use .copy() for every ownership duplicate, including Copy values. Moves and borrows remain unmarked; exempting numbers would weaken the owner's stated rule.",
+          "rec": "A",
+          "why": "A proposes the narrowest tested candidate, excluding counted Ints; it requires equal-work evidence before release.",
           "gains": [
-            "Visible ownership duplicates.",
-            "No new marker."
+            "One uniform type rule.",
+            "No false claim that under 1 ns means noise."
           ],
           "losses": [
             {
-              "loss": "More source marks.",
-              "mitigation": "OWNER CHOICE: safe edits reduce typing, not annotation noise."
+              "loss": "Ordinary Int and aggregates over 8 bytes need marks.",
+              "mitigation": "OWNER CHOICE: implement safe edits; migration totals are not yet known."
             },
             {
-              "loss": "Copy costs vary.",
-              "mitigation": "OWNER CHOICE: the mark means ownership duplication, not a byte-cost promise."
-            },
-            {
-              "loss": "Complete migration counts are missing.",
-              "mitigation": "OWNER CHOICE: finish package, Copy and generic counts before claiming the whole migration is measured."
+              "loss": "No measured equivalence bound has been established.",
+              "mitigation": "OWNER CHOICE: A's release gate must supply it; choose C to require every copy mark now."
             }
           ],
           "whyNot": [
             {
-              "key": "A",
-              "reason": "It leaves real duplicates invisible under the existing Copy exemption."
+              "key": "B",
+              "reason": "Big fixed lists bare, one-word enums marked."
+            },
+            {
+              "key": "C",
+              "reason": "The strongest alternative if no exemption may be ratified before equality is proved."
+            },
+            {
+              "key": "D",
+              "reason": "Wider class but a measured 10–12% cost at 32 bytes."
             }
           ],
-          "tradeoff": "More marks rather than unrequested copying exceptions."
+          "tradeoff": "A narrow proposed exemption with proof before release, versus D's explicit performance tolerance."
         }
       },
       "reports": [
         {
-          "title": "Rust Clone",
-          "url": "https://doc.rust-lang.org/std/clone/trait.Clone.html",
-          "note": "Primary documentation checked for explicit Clone, implicit Copy and shared-data copies."
+          "title": "Rust Copy",
+          "url": "https://doc.rust-lang.org/std/marker/trait.Copy.html",
+          "note": "Primary documentation checked: Copy duplicates by copying bits, implicitly, with no size limit."
         },
         {
-          "title": "Swift value types",
-          "url": "https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/LanguageGuide/ClassesAndStructures.md",
-          "note": "Primary book checked for collection copy-on-write semantics."
+          "title": "Swift BitwiseCopyable (SE-0426)",
+          "url": "https://github.com/swiftlang/swift-evolution/blob/main/proposals/0426-bitwise-copyable.md",
+          "note": "Primary proposal checked: memcpy-copyable types with no special destroy, implemented in Swift 6.0."
+        },
+        {
+          "title": "Rust Clone",
+          "url": "https://doc.rust-lang.org/std/clone/trait.Clone.html",
+          "note": "Primary documentation checked for explicit Clone."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -125192,172 +125269,249 @@
       "id": "D-CLOSURE-WRITE-ACCESS1",
       "cardId": "c0l6uetj",
       "group": "memory",
-      "title": "Writing callbacks use the existing ^ write mark in every type",
-      "situation": "A callback that changes a variable it captured, like fn() { hits += 1 }, is a writer. Today Jet lets a writer travel as a plain fn() and wraps every call in a hidden lock. A writer stored in a field of a read-only value still changes when called. The owner asked why this would need a new marker when Jet already has mutable syntax. This ballot adds none. A writer's type is ^fn(), written wherever a function type appears. Calling a writer then needs write access, like xs.push(1).",
-      "gist": "Should a writing callback be typed ^fn() everywhere, using Jet's existing write mark and no hidden lock?",
-      "lesson": "Calling a writer changes something, so it follows the rule every change already follows: you need write access. Write its type ^fn() wherever types go, lend a named one as ^bump, and pass inline lambdas bare. Readers stay fn(). Stored writers own what they capture; borrowed ones lend only for one call.",
-      "explainer": "One mark, one meaning: ^ says that using this value changes something. Parameters already spell f: ^fn(); the proposal lets the same type appear in fields, lists, returns and generic arguments.",
-      "story": "Mia's game keeps on_hit: ^fn() in its Board. Calling self.on_hit() needs ^self, just as pushing onto self.items does, so a read-only draw(self) cannot fire it by accident. Her helper twice lends a counter for one call; afterwards she reads hits freely.",
-      "inWild": "Rust and C++ both tie a writing closure's call to write access. In Rust, FnMut calls take &mut self, so a method with &self cannot call a stored FnMut. In C++, a mutable lambda's call operator is not const, so a const reference cannot call it. Both were compiled here.",
-      "detail": "Proposed rule: ^ before a type means that using the value changes something. For data, that use is a ^self method. A function value has one use, its call, so a writer's type carries the mark: ^fn(...). A reader keeps fn(...). The compiler already infers which lambdas write their captures; that inferred fact is what switches the hidden lock on today.\n\nRegistered today: the parameter f: ^fn(), the changeable binding ^bump:, the call mark twice(^bump), and function-type inputs such as fn(^fn()). The extension writes the same type in fields (on_hit: ^fn()), list elements ([^fn()]), optionals (^fn()?), returns (-> ^fn() -> Int), generic arguments, interface signatures and the published API snapshot. Today a field typed ^fn() fails with \"Expected a type, found ^\".\n\nCalling a ^fn value needs write access to where it lives: a ^ binding, a ^ parameter, or self.on_hit() inside a ^self method. That is the existing field rule. Measured today: a read-only method calling a ^self method on a field is refused with FieldWriteWithoutMarker. Today's hole, also measured: a writer stored in a field of a read-only t changes on every call and prints 2.\n\nConversions follow from the rule. A reader fits wherever a writer is expected. A writer never fits fn(), because that would erase the mark; it is refused like a mismatched parameter mark. Plain fn() is read-callable: a reader runs with read access only, so f: fn() APIs keep working for readers unchanged.\n\nInline lambdas, named functions and bound methods are fresh values and pass bare. A named local is lent with ^name, readers included, because write access also lets the callee replace the value. Lending a named reader is therefore twice(^show) with ^show: declared, the same as lending any named value.\n\nA writer that is not stored borrows the variables it writes. Each call is the loan, and lending the writer to f: ^fn() extends the loan until that call returns. Between calls the owner may read: bump(); print(hits); bump() prints 1 then 2 today. A callee cannot keep a lent writer, because storing it needs ^^, and only a writer that owns its captures can be taken.\n\nStoring a lambda in a field, list or return, taking it with ^^, or capturing it in a task already makes it own copies of its captures. Stored writers therefore never hold loans and cannot outlive borrowed state. Copying a stored writer duplicates its own state and needs a marked .copy(); a writer holding a unique value cannot be copied.\n\nThese checks exist today and extend unchanged; each was run. Two inline writers borrowing hits in one call are refused with UseWhileWriteActive. A writer plus ^hits in the same call is refused the same way. A writer that changes a list being looped over is refused with CollectionChangedWhileRead. A borrowed capture crossing into a task is refused with ConcurrentCaptureNotOwned. Self-recursion through a lambda's own binding is E0804.\n\nRe-entry: while a writer runs it is lent exclusively, so nothing reachable from its call can call it again through the same holder. A stored writer is called through ^self, which is also exclusive. A writer whose state lives in Shared is a reader, and Shared's own transactions handle re-entry.\n\nTasks: one task may own a moved writer. Two group children both lent ^counter are two overlapping write loans and are refused. Today they take turns under the lock, as the test case writing_function_values_take_turns shows. The fix is one writer per task, or state in Shared. Measured: a callback that changes Shared fields compiles as a reader and emits no lock call.\n\nLock cost, measured at O2 with inlining off over 100 million calls, median of 9 alternating runs. A writer lambda takes 12.02 ns per call; a reader lambda of the same shape takes 8.06 ns. A named function writing through an explicit ^Int input takes 7.50 ns. The reader differs from the writer mainly by the lock, about 4.0 ns per call. Removing it is expected, not yet measured, to recover most of that.\n\nWriter census, measured on the compiler built as one object (dev profile, inlining off) with the Core code it reaches. Of 842 lambdas, 139 emit the lock call, so they write a capture. All 139 are inline arguments; none is bound, stored or returned. They go to 17 tree visitors and Optional.map. Under A, 59 signatures change fn to ^fn: those 18 plus 41 helpers the visitors forward to. Counted lexically, 273 forwarding arguments gain ^. The 139 call sites stay as written.\n\nCurrent defects, filed as card #7062: replacing a lent function value and then calling it crashes, and passing a named function through a fn(^fn()) type crashes in its conversion wrapper. Both fail at O0 and O2. So the f: ^fn() parameter path is not working today, and acceptance must fix both crashes before A ships.\n\nB gives every function value one call rule: each call needs write access, readers included. No reader or writer type split is needed. The price: every callback API gains ^fn, every named reader is lent with ^, and a read-only method cannot call any stored callback.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/probe/closure/v2/ holds k1 to k8, lw, pw, rd, sh and lock.log, and census/ holds writers.py, mapctx.py and apiclosure.py. Sol's probes are in $JET_SCRATCH_ROOT/ballots/owner/solrev/closure/. Proposed forms are labelled; nothing proposed is shown as shipped.",
+      "title": "A lambda marks the captured value it changes with ^, as a named function does",
+      "situation": "A named function marks the input it changes: n: ^Int, called bump(^hits). Today a lambda can change hits with twice(fn() { hits += 1 }) and no corresponding mark on hits. The owner wants the same rule for named and unnamed functions. A proposes ^hits in the function's own header, for either spelling. Plain callback types remain fn(); stored stateful callbacks must instead expose their state as a ^ input. Removing the invocation lock requires complete loan checking, not just the new spelling.",
+      "gist": "Should a lambda that changes a captured value write ^name in its own header, as a function marks its ^ inputs?",
+      "lesson": "A named function notes a change on the value it changes: n: ^Int in its header and bump(^hits) at the call. Under A a lambda does the same with fn(^hits) { hits += 1 }, listing hits where a method lists ^self. Callback types stay fn(). A stored callback takes its state as a ^ input. The hidden lock goes.",
+      "explainer": "A puts ^ on each changed capture, not on the function value. Both add: fn(^hits, n: Int) { hits += n } and the unnamed form use the same proposed header.",
+      "story": "Mia writes twice(fn(^hits) { hits += 1 }) and sees which outside value changes. Her stored Board callback instead takes fn(^Int) and is called with ^self.hits; converting a stored stateful callback to this form changes its API.",
+      "inWild": "C++ [&hits] captures by reference, whether it reads or writes; [hits] cannot write without mutable. Rust infers a mutable capture and holds that loan until the closure's last use. Swift forbids escaping captures of in-out parameters, not all stateful closures. These are comparisons, not the same capture rules as A.",
+      "detail": "Owner's question: mark the value being changed, and make named and unnamed functions obey the same rule. Proposed A writes fn(^hits) { hits += 1 }, or add: fn(^hits, n: Int) { hits += n }. Untyped ^name entries at the front denote captures, not ordinary parameters. A capture cannot shadow a parameter; duplicates, unknown names and nonchangeable names are errors. Read captures keep their ordinary rules. This is new grammar to ratify, not syntax available today.\n\nThe compiler checks the declared set against every written capture, including writes through methods and nested functions. Missing entries get an add fix-it; unused entries get a remove fix-it. jet fix support is required, not implemented evidence. Callback input types remain fn(...); captures are hidden inputs of the same callable mechanism, not ^fn types.\n\nProposed loans: a directly called local takes capture access for each call, allowing owner use between calls. Passing a writer to a callback parameter holds its capture loans for the whole receiving call, including synchronous forwarding. A group child holds them until join. The body cannot also access a lent capture through another path, invoke an overlapping writer, or re-enter an active writer.\n\nAliases, nested lambdas, generic forwarding and indirect calls retain capture provenance. A read callback parameter must not be replaced, copied into an owning slot, stored or returned to erase a loan. These checks must work across package summaries before the lock is deleted. Today's checker is a starting point, not proof of this full proposal.\n\nA writer may be bound locally and forwarded as a borrowed callback. It cannot enter a field, list, optional owning slot, returned value, detached task or erased owning callable. A group task may borrow one writer; two overlapping children may not borrow its state. This is a proposed restriction, not a claim that all today's captures already follow it. Captured nonclonable state follows the same loan and escape checks.\n\nStored callbacks expose state as an ordinary input: on_hit: fn(^Int), called self.on_hit(^self.hits). A returned counter becomes a struct with a ^self method. This removes stored lambdas that change their own captured copy, and changes those APIs. It does not remove read-only owned captures, one-shot move rules or Shared's existing synchronization. Swift's narrower in-out rule is not evidence that Swift forbids all stored stateful closures.\n\nCurrent source checks: Spellings.jet registers fn(...), ^T inputs, fn(^T), ^self and receiver footprints, but not fn(^name) capture entries. Ownership/Checks.jet keeps closure-write and capture-place facts. JetIR BuildExpr.jet:8744-8749 enables the invocation lock for needs_fn_mut. The spec's capture section describes local borrowed writes and escaping own-copy writes. Those modes must be migrated, not silently reinterpreted.\n\nAuthor evidence, lock.log: at O2 with inlining off, 100 million calls, medians of 9 runs, writer lambda 12.02 ns, reader 8.06 ns, explicit-state named function 7.50 ns. These are whole-process elapsed times divided by the call count. The reader does different work: it does not increment seen. This is not a measurement of the lock alone, and no speedup from removing it is established.\n\nCompiler-object census: 842 lambdas, 139 lock-bearing writers. The mapper agrees on 132, all inline arguments. It attributes 159 changed names to those 132: 113 with one, 14 with two, 2 with three, 3 with four. At least one entry is also needed for each of 7 unmapped writers. This is partial migration evidence, not a repository-wide total. Read-capture duplicates also remain subject to the copy-marking ballot.\n\nMapped borrowed visitor signatures can stay unchanged under A. Stored-state APIs cannot. The earlier 59 signature and 273 forwarding-mark counts measured a different ^fn proposal. They are not measured migration counts for C's explicit-state APIs. Acceptance must find and migrate every stored-copy writer, including ClosureCaptureModes.\n\nAuthor logs record two existing crashes on #7062: replacing a lent function value before calling it (k7), and named-function conversion through fn(^fn()) (k8). c_field3.jet.log records struct through field: 2, Int through field: 0, Int through lambda: 1. The stored Int write is lost. These are current defects to fix before any option ships, not working evidence for A's proposed callback form.\n\nB separates captures from parameters: fn[^hits]() { hits += 1 }, with A's loan and escape semantics. C removes write captures and passes state as a ^ input: twice(^hits, fn(n: ^Int) { n += 1 }). C needs no new grammar and gives named and unnamed functions the same explicit inputs, but changes callback APIs. A prefers lexical capture convenience; C is stronger if every invocation must show the changed value.\n\nOne-in, one-out: A adds a capture-header form and removes the stored own-copy write mode. The lock is implementation machinery, not a second public concept being traded away. B makes the same cutover. C adds no syntax. Acceptance includes diagnostics, safe edits, snapshots and all-tier behavior, plus re-entry, task, alias and escape proofs before deleting synchronization.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/probe/closure/r3/ and probe/closure/v2/census/, with lock.log in probe/closure/v2/. Independent review probes are recorded under solrev/r3-probes.log. Toolchain: land-batch3/D/jet with take2/tree Core; these are snapshot results, not a claim about every current branch.",
       "options": [
         {
           "key": "A",
-          "name": "Writers are typed ^fn() everywhere",
-          "detail": "A writing callback's type is ^fn(), in parameters as today and also in fields, lists, returns and generic arguments. Calling it needs write access. Readers stay fn(). The hidden lock is deleted.",
-          "technical": "Extend the type grammar so ^fn(...) is accepted in every type position and published in API snapshots. A lambda that writes a capture has type ^fn; ^fn never converts to fn; fn widens to ^fn. Calls of ^fn values require write access to the holder. Remove the closure invocation lock and its cleanup frame only.",
-          "code": "Ticker: struct {\n    on_tick: ^fn() -> Int,  // a writer, said in its type\n}\ntwice: fn(f: ^fn()) {       // registered today\n    f()\n    f()\n}\nrun: fn() {\n    ^t: make()              // like ^xs; `t: make()` is refused\n    t.on_tick()\n    ^hits: 0\n    twice(fn() { hits += 1 })  // inline: passes bare\n    print(hits)             // 2\n}"
+          "name": "^name in the lambda's own header",
+          "detail": "A lambda lists each captured value it changes as ^name at the front of its parameter list, where a method writes ^self. Callback types stay fn(). Stored and returned lambdas cannot change captures; their state becomes a ^ input. The hidden lock goes.",
+          "technical": "Proposed ^name capture entries for both named local functions and lambdas, checked against inferred writes. Preserve provenance through aliases, forwarding and package summaries; forbid owning escape of borrowed writers. Delete the invocation lock only after complete exclusivity and task/re-entry checks, and migrate stored own-copy writers.",
+          "code": "// Proposed A: named and unnamed functions have the same capture header.\nbump: fn(n: ^Int) { n += 1 }\ntwice: fn(f: fn()) {\n    f()\n    f()\n}\nrun: fn() {\n    ^hits: 0\n    bump(^hits)\n    twice(fn(^hits) { hits += 1 })\n    add: fn(^hits, n: Int) { hits += n }\n    add(5)\n    print(hits) // proposed output: 8\n}\n// A stored writer instead takes its state as an ordinary ^ input.\n// Returning fn(^hits) is refused: the captured loan cannot escape."
         },
         {
           "key": "B",
-          "name": "Every function value needs write access to call",
-          "detail": "All function values, readers included, need write access to be called. Types do not distinguish readers from writers. The hidden lock is deleted.",
-          "technical": "Every indirect call requires a write loan of its holder. Capture loans, task transfer and escape rules are as in A. Direct calls of named function declarations are unaffected.",
-          "code": "twice: fn(f: ^fn()) {\n    f()\n    f()\n}\nrun: fn() {\n    ^show: fn() { print(\"read-only\") }\n    twice(^show)      // B: a reader is lent with ^ too\n    ^t: make()        // B: every holder of a callback is ^\n    t.on_tick()\n}"
+          "name": "Bracket capture list",
+          "detail": "The same rule, with the changed captures in brackets before the parameters: fn[^hits]() { hits += 1 }. Stored, returned and task rules are as in A.",
+          "technical": "Add a fn[...] capture list holding ^name entries. Checking, loans, refusals and deletions are as in A.",
+          "code": "twice: fn(f: fn()) {\n    f()\n    f()\n}\nrun: fn() {\n    ^hits: 0\n    twice(fn[^hits]() { hits += 1 })  // captures in brackets\n    add: fn[^hits](n: Int) { hits += n }\n    add(5)\n    print(hits)                       // 7\n}"
+        },
+        {
+          "key": "C",
+          "name": "State always passed as a ^ input",
+          "detail": "Lambdas never change captured values. A callback that changes state takes it as a ^ input, and its API passes the state at every call. No new syntax.",
+          "technical": "Refuse any write to a captured name. Callback APIs that run writers gain a generic state parameter and pass ^state to each call. Delete the invocation lock and the own-copy capture mode.",
+          "code": "twice: fn<S>(state: ^S, f: fn(^S)) {\n    f(^state)\n    f(^state)\n}\nrun: fn() {\n    ^hits: 0\n    twice(^hits, fn(n: ^Int) { n += 1 })  // runs today: prints 2\n    print(hits)\n}"
         }
       ],
       "comparisons": [
         {
-          "lang": "Rust",
-          "note": "FnMut calls take &mut self; a &self method cannot call a stored FnMut (rustc 1.99: E0596). Compiled here (rustc 1.99). https://doc.rust-lang.org/std/ops/trait.FnMut.html",
-          "code": "struct Board<F: FnMut()> { on_hit: F }\nimpl<F: FnMut()> Board<F> {\n    fn hit(&mut self) { (self.on_hit)() }\n    // fn peek(&self) { (self.on_hit)() }  // E0596\n}\nfn main() {\n    let mut hits = 0;\n    let mut b = Board { on_hit: || hits += 10 };\n    b.hit();\n    println!(\"{hits}\");\n}"
+          "lang": "C++",
+          "note": "C++ [&hits] captures by reference for reads or writes, not specifically mutable access. Without mutable, [hits] cannot change its own copy. Complete program compiled in review. https://en.cppreference.com/w/cpp/language/lambda",
+          "code": "#include <cstdio>\ntemplate <class F> void twice(F f) { f(); f(); }\nint main() {\n    int hits = 0;\n    twice([&hits]() { hits += 1; });\n    std::printf(\"%d\\n\", hits); // 2\n    // twice([hits]() { hits += 1; }); // refused without mutable\n}"
         },
         {
-          "lang": "C++",
-          "note": "A mutable lambda's operator() is not const, so a const reference cannot call it (g++: no match for call). Compiled here; prints 2. https://en.cppreference.com/w/cpp/language/lambda",
-          "code": "auto bump = [hits = 0]() mutable { return ++hits; };\nbump();\nconst auto& view = bump;\n// view();  // error: no match for call to const lambda\nstd::printf(\"%d\\n\", bump());  // 2"
+          "lang": "Rust",
+          "note": "Rust infers a mutable capture; its loan lasts until the closure's last use. The author's failing variant reports E0502; review compiled the complete passing program. https://doc.rust-lang.org/reference/types/closure.html",
+          "code": "fn twice(mut f: impl FnMut()) { f(); f(); }\nfn main() {\n    let mut hits = 0;\n    twice(|| hits += 1);\n    println!(\"{hits}\"); // 2\n    let mut bump = || hits += 10;\n    bump();\n    // println!(\"{hits}\"); // refused while bump is still used\n    bump();\n    println!(\"{hits}\"); // 22\n}"
+        },
+        {
+          "lang": "Swift",
+          "note": "A closure or nested function that captures an in-out parameter must be nonescaping. Quoted from the Swift book, not compiled here. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/declarations/#In-Out-Parameters",
+          "code": "func someFunction(a: inout Int) -> () -> Int {\n    return { [a] in return a + 1 }  // copy: allowed\n    // return { a += 1; return a }  // refused: escaping closure\n}                                   // captures an in-out parameter"
+        },
+        {
+          "lang": "Hylo",
+          "note": "An inout capture is inferred and each change is marked & at the write. A closure that changes its own state needs an explicit capture list, an inout signature and &counter() at calls. From the language tour, not compiled here.",
+          "code": "var sum = 0\n[1, 2, 3].for_each(fun(_ n) { &sum += n })  // inout capture\nvar counter = fun[var i = 0]() inout -> Int {\n  defer { &i += 1 }\n  return i.copy()\n}\nprint(&counter())                          // 0"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A answers the owner directly: the existing ^ marks writers in every type, with no new marker and no hidden lock. Readers keep plain fn(), so only code that really changes state gains a mark.",
+        "why": "A marks the captured value, not the function, with identical headers for named and unnamed functions. It preserves borrowed visitor signatures; C is simpler if the owner wants every change expressed as a normal explicit argument.",
         "gains": [
-          "No new marker: ^ already means write access.",
-          "A read-only holder can no longer change a stored writer.",
-          "The per-call invocation lock is deleted."
+          "The mark names the changed capture.",
+          "Borrowed visitor signatures can remain unchanged.",
+          "Stored own-copy writers are replaced with explicit state."
         ],
         "losses": [
           {
-            "loss": "Callback APIs that run writers change fn to ^fn.",
-            "mitigation": "OWNER CHOICE: the type now shows the change. Census: 59 signatures (compiler tree visitors, their helpers and Optional.map) plus 273 forwarding marks, with all 139 writer call sites unchanged; each is a mechanical edit."
+            "loss": "Stored or returned lambdas can no longer change a captured value.",
+            "mitigation": "OWNER CHOICE: the state becomes a ^ input such as fn(^Int), or a struct with a ^self method. All 132 mapped compiler writers are inline arguments."
+          },
+          {
+            "loss": "Existing writers gain header marks: 159 in the compiler, plus at least 7.",
+            "mitigation": "ELIMINATED as hand insertion only after implementing the proposed jet fix edits; review and changed stored-state APIs still need work."
+          },
+          {
+            "loss": "Calling a bound writer such as add(5) carries no mark.",
+            "mitigation": "OWNER CHOICE: the header marks the hidden input once; unlike bump(^hits), add(5) does not repeat the changed value. Choose C for explicit state at every call."
           },
           {
             "loss": "Two tasks can no longer share one writer under a hidden lock.",
-            "mitigation": "OWNER CHOICE: give each task its own writer, or keep the state in Shared; measured, a Shared callback is a reader with no lock."
+            "mitigation": "OWNER CHOICE: give each task its own writer, or keep the state in Shared."
           },
           {
-            "loss": "A named local reader lent to a ^fn parameter needs ^name.",
-            "mitigation": "IMPOSSIBLE to drop: write access also lets the callee replace the value (probe k7), so a bare name would hide that change."
-          },
-          {
-            "loss": "Fields, lists and returns need the type extension.",
-            "mitigation": "OWNER CHOICE: one grammar change, the same ^ in every type position; the parser rejects ^fn() there today."
+            "loss": "One new registry row needs ratification.",
+            "mitigation": "OWNER CHOICE: it replaces the stored own-copy write mode; removing a runtime lock is not removal of a public syntax mechanism."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "It is uniform, but every reader-only callback API and every named reader gains a ^ that marks no change."
+            "reason": "It is the same rule with a new bracket form to learn and ratify. A reuses the parameter list, where ^self already sits."
+          },
+          {
+            "key": "C",
+            "reason": "It is the strongest syntax-free match for explicit mutable inputs, but callback APIs must pass state. No measured migration count for that transformation is available."
           }
         ],
-        "tradeoff": "A keeps reader contracts precise at the price of one type-grammar extension; B avoids it by marking readers too."
+        "tradeoff": "A keeps borrowed capture convenience; C keeps every changed input explicit. A still changes stored-state APIs and needs complete loan checking."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolOwnerReview. Pending: re-review of the phase-2 rework (uniform ^fn type rule, checked probes, writer census)."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolString2. Corrected hidden loan, stored-API, migration and lock-cost claims, and checked runnable examples and compiler sources. A is a coherent proposal with explicit escape and re-entry gates; C remains a strong syntax-free alternative."
       },
-      "checkInstructions": "Acceptance, not observed results: accept ^fn(...) in every type position and API snapshots; refuse ^fn to fn; widen fn to ^fn. Require write access to call ^fn values, including self.field() in read-only methods. Treat lending to a parameter as a loan. Keep the k1/k2/d2/d4 refusals; refuse two group children lent one writer. Fix the k7 and k8 crashes (#7062). Update the writing_function_values_take_turns case. Remove the closure lock and its cleanup frame only. Preserve failure, selector, recovery and #FX() rulings.",
+      "checkInstructions": "Acceptance, not observed results. Register ^name capture entries for named local functions and lambdas. Reject duplicate, shadowed, unknown, immutable, unused or omitted write captures with safe add/remove fixes. Preserve provenance through aliases, nested lambdas, generic forwarding and package summaries. Direct calls borrow captures for that call; callback passing borrows for the full receiving call; group children hold loans until join.\n\nRefuse overlapping writers, re-entry, collection mutation during reads, replacing a reader parameter and owning escapes through fields, lists, optionals, returns, detached tasks or erased callables. Delete the invocation lock and own-copy writer mode only after these checks hold on O0/O1/O2/comptime/web. Migrate every affected user including stored-state APIs and ClosureCaptureModes. Fix k7/k8 and stored fn(^Int) field defects on #7062. Prove named/unnamed parity, cancellation cleanup and indirect-call soundness. Preserve read captures, one-shot moves, Shared behavior and ratified failure/effect rules.",
       "surface": {
-        "gist": "Should a writing callback be typed ^fn() everywhere, using Jet's existing write mark and no hidden lock?",
-        "lesson": "Calling a writer changes something, so it needs write access, like xs.push(1). Write its type ^fn() wherever types go and lend a named one as ^bump. Inline lambdas pass bare; readers stay fn(). Stored writers own their captures; borrowed ones lend for one call.",
+        "gist": "Should a lambda that changes a captured value write ^name in its own header, as a function marks its ^ inputs?",
+        "lesson": "A named function notes a change on the changed value: n: ^Int in its header, bump(^hits) at the call. Under A a lambda writes fn(^hits) { hits += 1 }, listing hits where a method lists ^self. Callback types stay fn(); stored callbacks take state as a ^ input; the hidden lock goes.",
         "trio": {
           "current": {
-            "note": "Executed today: prints 2. A read-only t changed, and each call took a hidden lock.",
-            "code": "Ticker: struct {\n    on_tick: fn() -> Int,\n}\nmake: fn() -> Ticker {\n    ^n: 0\n    Ticker{on_tick: fn() -> Int {\n        n += 1\n        n\n    }}\n}\nrun: fn() {\n    t: make()          // read-only\n    t.on_tick()\n    print(t.on_tick()) // 2: it changed anyway\n}"
+            "note": "Executed today: prints 3. bump(^hits) is marked; the lambda's change to hits is not.",
+            "code": "// Today: a named function marks the value it changes; a lambda does not.\nbump: fn(n: ^Int) {\n    n += 1\n}\ntwice: fn(f: fn()) {\n    f()\n    f()\n}\nrun: fn() {\n    ^hits: 0\n    bump(^hits)                 // the change is marked on hits\n    twice(fn() { hits += 1 })   // the same change, no mark anywhere\n    print(hits)\n}"
           },
           "wild": {
-            "lang": "Rust",
-            "note": "Compiled: a &self method cannot call a stored FnMut (E0596).",
-            "code": "struct Board<F: FnMut()> { on_hit: F }\nimpl<F: FnMut()> Board<F> {\n    fn hit(&mut self) { (self.on_hit)() }\n    // fn peek(&self) { (self.on_hit)() }  // E0596\n}\nfn main() {\n    let mut hits = 0;\n    let mut b = Board { on_hit: || hits += 10 };\n    b.hit();\n    println!(\"{hits}\");\n}"
+            "lang": "C++",
+            "note": "Complete C++ program compiled in review: [&hits] captures by reference, not a write-only annotation; prints 2.",
+            "code": "#include <cstdio>\ntemplate <class F> void twice(F f) { f(); f(); }\nint main() {\n    int hits = 0;\n    twice([&hits]() { hits += 1; });\n    std::printf(\"%d\\n\", hits); // 2\n}"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Writers typed ^fn() everywhere",
-            "gist": "The same ^ in fields, lists and returns; readers stay fn().",
+            "name": "^name in the lambda's header",
+            "gist": "The lambda lists captured values it changes, where a method lists ^self.",
             "gains": [
-              "No new marker.",
-              "Read-only holders cannot change.",
-              "No hidden lock."
+              "The ^ sits on the changed value.",
+              "Borrowed visitor APIs stay unchanged.",
+              "Lock removal requires full loan checking."
             ],
             "losses": [
-              "OWNER CHOICE: writer APIs change fn to ^fn.",
-              "OWNER CHOICE: one type-grammar extension."
+              "OWNER CHOICE: stored lambdas take state as a ^ input.",
+              "OWNER CHOICE: one new registry row."
             ],
             "proposed": {
-              "code": "Ticker: struct {\n    on_tick: ^fn() -> Int,  // a writer, said in its type\n}\ntwice: fn(f: ^fn()) {       // registered today\n    f()\n    f()\n}\nrun: fn() {\n    ^t: make()              // like ^xs; `t: make()` is refused\n    t.on_tick()\n    ^hits: 0\n    twice(fn() { hits += 1 })  // inline: passes bare\n    print(hits)             // 2\n}"
+              "code": "bump: fn(n: ^Int) {\n    n += 1\n}\ntwice: fn(f: fn()) {          // unchanged\n    f()\n    f()\n}\nrun: fn() {\n    ^hits: 0\n    bump(^hits)                     // named: ^ on hits\n    twice(fn(^hits) { hits += 1 })  // lambda: ^ on hits\n    add: fn(^hits, n: Int) { hits += n }\n    add(5)\n}"
             }
           },
           {
             "key": "B",
-            "name": "Every call needs write access",
-            "gist": "No reader/writer split; readers are lent with ^ too.",
+            "name": "Bracket capture list",
+            "gist": "fn[^hits]() lists changed captures before the parameters.",
             "gains": [
-              "No type extension.",
-              "No hidden lock."
+              "Captures sit apart from parameters.",
+              "Familiar from C++ and Hylo."
             ],
             "losses": [
-              "OWNER CHOICE: readers gain ^ everywhere."
+              "OWNER CHOICE: a new bracket form to ratify.",
+              "The parameter list no longer shows every input."
             ],
             "proposed": {
-              "code": "twice: fn(f: ^fn()) {\n    f()\n    f()\n}\nrun: fn() {\n    ^show: fn() { print(\"read-only\") }\n    twice(^show)      // B: a reader is lent with ^ too\n    ^t: make()        // B: every holder of a callback is ^\n    t.on_tick()\n}"
+              "code": "twice: fn(f: fn()) {\n    f()\n    f()\n}\nrun: fn() {\n    ^hits: 0\n    twice(fn[^hits]() { hits += 1 })  // captures in brackets\n    add: fn[^hits](n: Int) { hits += n }\n    add(5)\n    print(hits)                       // 7\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "State always passed as a ^ input",
+            "gist": "Lambdas never change captures; state is an explicit ^ argument.",
+            "gains": [
+              "No new syntax.",
+              "Every call shows the change."
+            ],
+            "losses": [
+              "OWNER CHOICE: callback APIs must pass state explicitly.",
+              "No measured migration count for that API transformation."
+            ],
+            "proposed": {
+              "code": "twice: fn<S>(state: ^S, f: fn(^S)) {\n    f(^state)\n    f(^state)\n}\nrun: fn() {\n    ^hits: 0\n    twice(^hits, fn(n: ^Int) { n += 1 })  // runs today: prints 2\n    print(hits)\n}"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "The existing ^ marks writers in every type. Readers stay plain, and the lock goes.",
+          "why": "A gives named and unnamed functions the same proposed capture header. C remains the syntax-free explicit-state alternative.",
           "gains": [
-            "Existing mark only.",
-            "No hidden lock."
+            "The mark names the changed capture.",
+            "Borrowed visitor APIs stay unchanged.",
+            "No invocation lock after loan checking is complete."
           ],
           "losses": [
             {
-              "loss": "Writer APIs change fn to ^fn.",
-              "mitigation": "OWNER CHOICE: it shows the change; 59 signatures and 273 forwarding marks, all mechanical; 139 call sites unchanged."
+              "loss": "Stored lambdas cannot change captured values.",
+              "mitigation": "OWNER CHOICE: state becomes a ^ input or a ^self method; mapped compiler writers are all inline."
             },
             {
-              "loss": "Tasks cannot share one writer.",
-              "mitigation": "OWNER CHOICE: one writer per task, or Shared state, which stays a reader."
+              "loss": "159 header marks to add in the compiler.",
+              "mitigation": "ELIMINATED as hand insertion once the proposed jet fix support is implemented; not a feature demonstrated today."
             },
             {
-              "loss": "Named readers lent to ^fn need ^name.",
-              "mitigation": "IMPOSSIBLE to drop: write access can replace the value."
+              "loss": "One new registry row.",
+              "mitigation": "OWNER CHOICE: replaces the stored own-copy write mode; the lock is implementation machinery, not public syntax."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Readers would carry a ^ that marks no change."
+              "reason": "Same rule, plus a new bracket form."
+            },
+            {
+              "key": "C",
+              "reason": "Explicit-state APIs are more verbose, but meet the ordinary input convention without new grammar; migration size is unmeasured."
             }
           ],
-          "tradeoff": "One type-grammar extension buys precise reader contracts."
+          "tradeoff": "Capture convenience versus explicit state at every call; stored-state APIs change under A too."
         }
       },
       "reports": [
         {
-          "title": "Rust FnMut",
-          "url": "https://doc.rust-lang.org/std/ops/trait.FnMut.html",
-          "note": "Mutable invocation access; Fn usable as FnMut. Board example compiled with rustc 1.99."
+          "title": "Jet spec: captures and escaping lambdas",
+          "path": "Docs/Spec/spec.md",
+          "note": "Today's three capture modes, the invocation lock, E0111, E0120, E0204, and group-child borrows (E1101, E1102)."
         },
         {
           "title": "C++ lambda expressions",
           "url": "https://en.cppreference.com/w/cpp/language/lambda",
-          "note": "operator() is const unless the lambda is mutable. Example compiled with g++ 15."
+          "note": "Explicit capture lists: [&x] by reference, [x] by copy. Example compiled with g++ 15.3."
+        },
+        {
+          "title": "Rust closure types and capture modes",
+          "url": "https://doc.rust-lang.org/reference/types/closure.html",
+          "note": "Unique mutable borrow captures; example compiled with rustc 1.97.1 (E0502)."
+        },
+        {
+          "title": "Rust FnMut",
+          "url": "https://doc.rust-lang.org/std/ops/trait.FnMut.html",
+          "note": "Calling a closure that changes its captures needs mutable access to the closure."
+        },
+        {
+          "title": "Swift: in-out parameters",
+          "url": "https://docs.swift.org/swift-book/documentation/the-swift-programming-language/declarations/#In-Out-Parameters",
+          "note": "A closure or nested function that captures an in-out parameter must be nonescaping."
+        },
+        {
+          "title": "Swift SE-0176: exclusive access to memory",
+          "url": "https://github.com/apple/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md",
+          "note": "Static exclusivity for non-escaping closures."
+        },
+        {
+          "title": "Hylo: functions, closures and captures",
+          "url": "https://docs.hylo-lang.org/language-tour/functions-and-methods",
+          "note": "let, inout and sink captures; & marks each change; stateful closures declare inout."
+        },
+        {
+          "title": "Vale: functions and closures",
+          "url": "https://vale.dev/guide/functions",
+          "note": "Closures; the introduction shows set marking each change."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -128821,6 +128975,252 @@
       "outcome": "B",
       "comment": "Must have some kind of lint for this as an opt in check by default. that way it is an explicit drop but if more strictness is required, this can become a warning/error notifying the user to provide info",
       "ratifiedAt": "2026-11-29"
+    },
+    {
+      "id": "D-PLACE-SYNTAX1",
+      "cardId": "c0py34oh",
+      "group": "syntax",
+      "title": "How an expert writes where a returned value is placed",
+      "situation": "The owner ratified the context-carried return destination, then asked for a separate syntax decision with real examples. Beginners still write nothing. A proposes #Context(placement: .Stack), .Heap or .In(arena), steering only the returned storage of calls written in that scope. A makes explicit .Stack strict: prove the bound and lifetime or diagnose, never silently choose the heap. Every new spelling and report row below is a proposal.",
+      "gist": "How should an expert choose a returned value's stack, heap or allocator destination?",
+      "lesson": "Under A, #Context(placement: .Stack) requires a provably bounded result in the caller's frame; .Heap chooses the program heap, and .In(a) chooses an existing accepted allocator. Only direct lexical calls are steered. Automatic placement can still fall back; an allocator can also have its own overflow policy.",
+      "explainer": "Return placement steers the designated returned storage. The existing allocator field steers eligible ordinary allocations, including in callees. They are different controls and must not be described as equivalent.",
+      "story": "Mia leaves ordinary calls alone. She uses .Stack for a bounded result and gets a diagnostic if the compiler cannot guarantee it, or .Heap for an unbounded result. She can choose .In(arena), knowing that Jet's existing Arena can itself spill to the heap.",
+      "inWild": "C++ pmr lets a caller supply a memory resource; a monotonic buffer resource uses an initial frame buffer but can overflow to its upstream resource. Odin implicitly passes a scoped allocator context to callees. These illustrate different scopes, not proof of strict stack-only placement.",
+      "detail": "Already ratified: the context-carried per-call destination in D-PLACE-RETURN1, beginner automatic placement and expert controls in the Context family. The owner asked to decide the spelling separately. This ballot does not reopen the carrier, task handle validation or designated-return-only rule.\n\nCurrent executable evidence on the supplied snapshot: no-placement, #Context(allocator: arena) and #Context(allocator: context.scratch) list calls each print 2. That proves functional output, not buffer placement. jet inspect choices says Placement: none. Author diagnostics reject context.stack as UnknownField and an unregistered Context field as UnknownContextField. New placement syntax is not available today.\n\nProposed A: register field placement, type Placement, cases Stack, Heap and In(a). Accept any existing Context allocator value as a. Affect only designated returned storage of calls lexically in the block, not unrelated allocations or calls within callees. The ratified designated return-construction path may claim its offer; unrelated nested work may not.\n\nAn inner placement block wins. Explicit placement overrides automatic choice for that call only; the existing allocator still governs other eligible allocations. Restore context slots on normal, failure, recovery, cancellation and early exits. Spawned tasks start automatic; no frame offer crosses a task boundary.\n\nExplicit .Stack is strict in A: place designated returned storage in the caller's frame only when its size and lifetime can be proved safe and bounded. Otherwise diagnose and suggest .Heap, .In(a), or no explicit placement. Do not promise strict stack placement for unknown-sized trimmed(lines). The example instead uses two(), a bounded construction.\n\nIf later ownership movement requires relocation, keep the ratified move-out rule and report it separately. Stack names a construction destination, not an eternal ban on moving the value. Nor is it a promise that the program cannot exhaust its stack.\n\n.Heap selects the program heap for designated returned storage, even inside an arena allocator block. .In(a) uses a's existing allocation contract, not a no-heap guarantee. The spec says Arena spills to the program heap when its reservation fills. Preserve allocator overflow, refusal/OOM and move-out rules.\n\nA strict custom allocator uses its normal refusal path. Do not invent an unreported heap escape to satisfy placement. Nested String buffers and runtime-owned objects are not all forced into the returned outer list's destination.\n\nAutomatic placement keeps the ratified bounded offer and allowed fallback. D uses the same block spelling but makes explicit Stack a preference with heap fallback too. That is simpler for variable-sized results, but not full stack control. It is an alternative meaning, not an extra case to ship alongside A. The old claim that fallback is impossible to avoid was false: a strict policy can refuse an unprovable request.\n\nB exposes context.stack and context.heap as allocator values. Its strength is reusing the allocator mechanism. Its cost is scope: eligible callee temporaries follow it, while current heap-only exceptions remain. It cannot independently steer only a returned buffer. Replacing the ratified independent expert control with B needs an explicit amendment, not a syntax-only gloss. A frame-backed allocator must enforce bounds, lifetime and existing escape rules.\n\nC attaches the existing Context family to one call-result binding: #Context(placement: .Stack) quick: two(). It uses A's strict choices and carrier, with no new #Placement marker. Exact one-call scope avoids a block, at the price of a new attachment form and repetition. This is a stronger I8-compatible alternative than a second marker for the same meaning.\n\nProposed jet inspect choices rows name each eligible returned-storage site, containing function, policy, source Context or automatic choice, proven bound or offer limit, possible fallback and move-out conditions. This is a compile-time explanation, not an execution trace. Say may fall back when only policy is known; never claim a runtime fallback happened. Include refusals, no-allocation cases, indirect calls and ineligibility reasons. Candidate selection follows the ratified one-offer protocol.\n\nThe C++ probe prints 2 2 1: two result sizes and a check that quick's outer vector buffer lies in the initial frame buffer. It does not prove every string allocation is there or that the resource never spills. Odin and Zig entries are documentation comparisons, not local executions.\n\nOne-in, one-out: A adds one Context field/type for the ratified return-placement control, not a second public mechanism. C is an alternative attachment of that same family. Do not ship both spellings without a separate I8 justification.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/probe/placesyntax/, Docs/Spec/spec.md allocator/context sections, CoreSurface.jet CTX_BLOCK and Context.jet context_inherit. Review executions are under solrev/r3-probes.log and r3-foreign.log.",
+      "options": [
+        {
+          "key": "A",
+          "name": "A placement field in the Context family",
+          "detail": "Proposed block #Context(placement: .Stack), .Heap or .In(a), for direct lexical calls' returned storage only. Stack is strict: prove bound/lifetime or diagnose; In follows its allocator's overflow rules. Beginners write nothing.",
+          "technical": "Register placement: Placement with Stack, Heap and In(a). Preserve the ratified carrier and one designated-return offer. Keep allocator behavior separate, restore on every exit and start tasks automatic. Static inspect rows describe policies and possible fallback, not observed runtime outcomes.",
+          "code": "// Proposed A. No placement field exists today.\nuse core.mem\n\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    words: two() // beginner: automatic\n    print(words.len())\n    #Context(placement: .Stack) {\n        quick: two() // strict: compiler must prove bound and lifetime\n        print(quick.len())\n    }\n    arena: mem.Arena.new()\n    #Context(placement: .In(arena)) {\n        batch: two() // allocator policy; Arena itself can spill\n        #Context(placement: .Heap) {\n            kept: two() // program heap for the returned buffer\n            print(kept.len())\n        }\n        print(batch.len())\n    }\n}\n// Proposed static report: quick <- two, explicit Stack, bound proved.\n// For an unbounded result: diagnostic, not silent heap fallback."
+        },
+        {
+          "key": "B",
+          "name": "Stack and heap as allocator values",
+          "detail": "Proposed context.stack and context.heap values for the existing allocator field. Reuses one allocator mechanism, but eligible allocations in callees also follow it; existing heap-only exceptions remain.",
+          "technical": "A bounded frame-backed allocator must enforce lifetime and overflow rules. This does not expose independent per-call return placement; replacing that ratified expert control requires an explicit amendment. Preserve ordinary allocator move-out behavior and inspect the full scope.",
+          "code": "// Proposed B; allocator: arena already exists, stack/heap fields do not.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    words: two()\n    print(words.len())\n    #Context(allocator: context.stack) {\n        quick: two() // eligible allocations within two follow it too\n        print(quick.len())\n    }\n    arena: mem.Arena.new()\n    #Context(allocator: arena) {\n        batch: two()\n        #Context(allocator: context.heap) {\n            kept: two()\n            print(kept.len())\n        }\n        print(batch.len())\n    }\n}"
+        },
+        {
+          "key": "C",
+          "name": "Attach Context to one binding",
+          "detail": "Proposed #Context(placement: .Stack), .Heap or .In(a) attached to a call-result binding. Same strict meanings as A, one-call scope, no separate Placement marker.",
+          "technical": "Register a Context attachment form legal only on a binding initialized by a call. Use A's cases, guarantees, carrier and static report. Choose this instead of the block form, not as an unreviewed second spelling.",
+          "code": "// Proposed C, reusing Context rather than adding #Placement.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    arena: mem.Arena.new()\n    words: two() // beginner: automatic\n    #Context(placement: .Stack) quick: two()\n    #Context(placement: .Heap) kept: two()\n    #Context(placement: .In(arena)) batch: two()\n    print(words.len() + quick.len() + kept.len() + batch.len())\n}"
+        },
+        {
+          "key": "D",
+          "name": "Block Context, but Stack is a preference",
+          "detail": "Same spelling and lexical scope as A, but explicit .Stack can fall back to the program heap when its bounded offer is insufficient. This gives convenience, not a strict stack guarantee.",
+          "technical": "Alternative meaning for A's Stack case, not an additional spelling to implement. Inspect reports the offer limit and possible heap fallback; runtime fallback is not known from a static report.",
+          "code": "// Proposed D. Unlike A, no strict stack guarantee.\nmake: fn(n: Int) -> [Int] {\n    ^out: [Int]{}\n    loop i in 0..<n -> out.push(i)\n    out\n}\nrun: fn() {\n    #Context(placement: .Stack) {\n        values: make(10000) // bounded frame offer, heap allowed past it\n        print(values.len())\n    }\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "C++",
+          "note": "Review compiled the full pmr.cpp probe with g++ 15.3: 2 2 1 checks result sizes and the outer vector buffer. The resource can spill to its upstream heap; this is not strict stack-only evidence. https://en.cppreference.com/w/cpp/memory/monotonic_buffer_resource",
+          "code": "// Excerpt; complete compiled source: probe/placesyntax/wild/pmr.cpp.\nchar frame[1024];\nstd::pmr::monotonic_buffer_resource stack{frame, sizeof frame};\nauto quick = trimmed(lines, &stack);\nauto kept = trimmed(lines, std::pmr::new_delete_resource());\n// 2 2 1 for this input; larger allocations may use the upstream heap."
+        },
+        {
+          "lang": "Odin",
+          "note": "An implicit context carries the allocator; a scope replaces it and called procedures inherit it. Quoted from the Odin overview, not compiled here. https://odin-lang.org/docs/overview/#implicit-context-system",
+          "code": "{\n    context.allocator = my_custom_allocator()\n    supertramp() // the context is passed implicitly\n}"
+        },
+        {
+          "lang": "Zig",
+          "note": "Zig commonly passes allocators explicitly to allocating APIs. Illustrative code, not a complete documentation program or a local execution. https://ziglang.org/documentation/master/#Choosing-an-Allocator",
+          "code": "const words = try trimmed(allocator, lines);\ndefer allocator.free(words);"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A directly spells the ratified per-call return destination in the Context family. Strict Stack makes expert control honest; automatic choice remains convenient. C offers equally precise one-call scope without a second marker.",
+        "gains": [
+          "Beginners write nothing.",
+          "One Context field for stack, heap or an accepted allocator.",
+          "No silent heap fallback for an explicit Stack construction."
+        ],
+        "losses": [
+          {
+            "loss": "One new context field and type need ratification.",
+            "mitigation": "OWNER CHOICE: no keyword, sigil or command is added, and it is the ratified destination, not a second mechanism."
+          },
+          {
+            "loss": "Two context fields, placement and allocator, steer memory.",
+            "mitigation": "OWNER CHOICE: returned designated storage and eligible ordinary allocations are different scopes; the report must show both without implying every nested buffer follows placement."
+          },
+          {
+            "loss": "Explicit Stack is refused when a bound or safe lifetime cannot be proved.",
+            "mitigation": "OWNER CHOICE: use automatic, Heap or In(a), or choose D if Stack should only express a preference. Existing Arena can itself spill."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "It fairly reuses the allocator mechanism, but cannot independently steer returned storage; replacing the ratified expert control requires an amendment."
+          },
+          {
+            "key": "C",
+            "reason": "It is a strong I8-compatible alternative using the same Context family, but repeats an attachment for each call instead of grouping calls in one block."
+          },
+          {
+            "key": "D",
+            "reason": "It accepts unknown-size results conveniently, but silently permitting heap would not give the expert a strict stack choice."
+          }
+        ],
+        "tradeoff": "A separates precise return placement from allocation; strict Stack can diagnose instead of falling back."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolString2. Repaired false stack/arena guarantees, kept the ratified carrier fixed, and separated static policy reports from runtime observations. Added a same-Context per-binding option and explicit fallback alternative; recommend strict block A as an honest proposal."
+      },
+      "checkInstructions": "Acceptance, not observed results. Register one chosen Context form and Placement type/cases; do not ship both block and attached spellings without I8 review. Preserve the ratified per-call carrier, designated return path, nested-call isolation, task handles and cleanup. Direct lexical calls only; inner explicit choice wins; spawned tasks start automatic.\n\nFor A/C, prove Stack bounds and lifetime or diagnose; no silent heap fallback. Heap selects program heap for designated returned storage. In(a) accepts the existing allocator set and preserves its overflow, refusal and move-out behavior, including Arena heap spill. Do not imply nested buffers or excluded runtime allocations all share the outer buffer's placement. For D, report Stack as a preference with an explicit offer limit and permitted fallback.\n\nExtend jet inspect choices with static source, scope, policy, proven bound/offer, possible fallback, move-out and ineligibility reasons. Do not report a runtime outcome without a trace. Verify all exit paths, nested/indirect calls and O0/O1/O2/comptime/web behavior; keep the existing allocator field and all ratified failure/effect rules unchanged.",
+      "surface": {
+        "gist": "Which spelling should an expert use to place a returned value on the stack, the heap, or an arena?",
+        "lesson": "Proposed A uses #Context(placement: .Stack), .Heap or .In(a). Stack must be proved safe and bounded or is refused; In follows its allocator's policy. Only direct lexical calls are steered; static reports explain choices, not runtime outcomes.",
+        "trio": {
+          "current": {
+            "note": "Executed snapshot output is 2, 2, 2. This proves functional behavior, not buffer placement; inspect currently says Placement: none.",
+            "code": "// Today: a returned list, with no placement written, then inside an arena block.\nuse core.mem\n\ntrimmed: fn(lines: [String]) -> [String] {\n    ^out: [String]{}\n    loop line in lines -> out.push(line.trim())\n    out\n}\n\nrun: fn() {\n    lines: [String]{\" a \", \" b \"}\n    words: trimmed(lines)\n    print(words.len())\n    arena: mem.Arena.new()\n    #Context(allocator: arena) {\n        kept: trimmed(lines)\n        print(kept.len())\n    }\n    #Context(allocator: context.scratch) {\n        tmp: trimmed(lines)\n        print(tmp.len())\n    }\n}"
+          },
+          "wild": {
+            "lang": "C++",
+            "note": "Full C++ probe compiled with g++ 15.3: 2 2 1. Only the outer vector buffer was checked; the resource can overflow upstream.",
+            "code": "// Excerpt of probe/placesyntax/wild/pmr.cpp.\nchar frame[1024];\nstd::pmr::monotonic_buffer_resource stack{frame, sizeof frame};\nauto quick = trimmed(lines, &stack);\nauto kept = trimmed(lines, std::pmr::new_delete_resource());\n// Observed 2 2 1 for this input, not a no-heap guarantee."
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "A placement field",
+            "gist": "#Context(placement: .Stack), .Heap or .In(a); strict Stack requires a proof.",
+            "gains": [
+              "Beginners write nothing.",
+              "One spelling for stack, heap and arenas.",
+              "Unrelated callee work keeps its ordinary policy."
+            ],
+            "losses": [
+              "OWNER CHOICE: new field/type; strict Stack diagnoses unprovable requests; an allocator may spill."
+            ],
+            "proposed": {
+              "code": "// Proposed A; bounded returned buffer.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    words: two() // beginner: automatic\n    #Context(placement: .Stack) {\n        quick: two() // prove bounds/lifetime or diagnose\n    }\n    #Context(placement: .Heap) { kept: two() }\n    arena: mem.Arena.new()\n    #Context(placement: .In(arena)) { batch: two() }\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Stack and heap as allocators",
+            "gist": "#Context(allocator: context.stack) or context.heap, beside arenas.",
+            "gains": [
+              "No new field.",
+              "Names the heap inside an arena block."
+            ],
+            "losses": [
+              "Eligible callee allocations follow it too; heap-only exceptions remain.",
+              "OWNER CHOICE: new values and amendment of the ratified independent expert control."
+            ],
+            "proposed": {
+              "code": "// Proposed B; stack/heap fields are new.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    #Context(allocator: context.stack) {\n        quick: two() // eligible callee allocations follow it\n    }\n    #Context(allocator: context.heap) { kept: two() }\n    arena: mem.Arena.new()\n    #Context(allocator: arena) { batch: two() }\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Context on one binding",
+            "gist": "#Context(placement: .Stack) attached to one call-result binding.",
+            "gains": [
+              "Steers exactly one call.",
+              "No block needed."
+            ],
+            "losses": [
+              "OWNER CHOICE: new Context attachment form, not a second marker.",
+              "One mark per call."
+            ],
+            "proposed": {
+              "code": "// Proposed C: choose instead of A's block spelling.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    arena: mem.Arena.new()\n    #Context(placement: .Stack) quick: two()\n    #Context(placement: .Heap) kept: two()\n    #Context(placement: .In(arena)) batch: two()\n    print(quick.len() + kept.len() + batch.len())\n}"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Stack preference with fallback",
+            "gist": "Same block spelling as A, but Stack may use the heap.",
+            "gains": [
+              "Unknown-size results need not be refused."
+            ],
+            "losses": [
+              "OWNER CHOICE: not a strict stack guarantee."
+            ],
+            "proposed": {
+              "code": "// Proposed D, alternative Stack semantics.\nmake: fn(n: Int) -> [Int] {\n    ^out: [Int]{}\n    loop i in 0..<n -> out.push(i)\n    out\n}\nrun: fn() {\n    #Context(placement: .Stack) {\n        values: make(10000) // heap allowed beyond the offer\n        print(values.len())\n    }\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A directly spells the ratified destination; strict Stack is honest expert control, while automatic placement remains convenient.",
+          "gains": [
+            "Beginners write nothing.",
+            "Precise: callees keep their own placement.",
+            "Static rows state policy, bounds and possible fallback, not observed runtime outcomes."
+          ],
+          "losses": [
+            {
+              "loss": "A new field and type to ratify.",
+              "mitigation": "OWNER CHOICE: no keyword, sigil or command is added."
+            },
+            {
+              "loss": "Strict Stack diagnoses unprovable bounds or lifetimes.",
+              "mitigation": "OWNER CHOICE: automatic, Heap or In(a) remain available; D instead permits fallback. Arena's own policy can spill."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Reuses allocation but cannot independently steer a returned buffer; replacing the ratified control needs amendment."
+            },
+            {
+              "key": "C",
+              "reason": "Strong same-family alternative, but needs one attachment per call."
+            },
+            {
+              "key": "D",
+              "reason": "Convenient fallback, but no strict stack guarantee."
+            }
+          ],
+          "tradeoff": "Precise return placement for one new field; strict requests may be refused."
+        }
+      },
+      "reports": [
+        {
+          "title": "Jet spec: context allocator blocks",
+          "path": "Docs/Spec/spec.md",
+          "note": "#Context(allocator: a): accepted values, reach into called functions, and the move-out rule for values leaving the block."
+        },
+        {
+          "title": "Odin implicit context system",
+          "url": "https://odin-lang.org/docs/overview/#implicit-context-system",
+          "note": "A scoped, implicitly passed context whose allocator called procedures inherit."
+        },
+        {
+          "title": "C++ monotonic_buffer_resource",
+          "url": "https://en.cppreference.com/w/cpp/memory/monotonic_buffer_resource",
+          "note": "A caller-supplied buffer, here in the caller's frame, serving a returned container. Example compiled with g++ 15.3."
+        },
+        {
+          "title": "Zig: choosing an allocator",
+          "url": "https://ziglang.org/documentation/master/#Choosing-an-Allocator",
+          "note": "Allocators passed as ordinary arguments."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "SolString2",
+      "draft": false,
+      "status": "open",
+      "created": "2026-11-29T06:27:28.940Z"
     }
   ],
   "questions": [
@@ -130213,9 +130613,11 @@
       "by": "owner",
       "kind": "question",
       "text": "I don’t think I like this idea. When a regular function modifies something it notes that on the input value being modified. This completely breaks that convention and lambdas vs functions are essentially supposed to be the same thing just with named vs unnamed. This breaks that goal",
-      "status": "open",
-      "answer": "",
-      "created": "2026-11-29T05:21:06.476Z"
+      "status": "answered",
+      "answer": "The mark belongs on the value, not on the function. Proposed A writes `twice(fn(^hits) { hits += 1 })`; a named local uses the same header, `add: fn(^hits, n: Int) { hits += n }`. Borrowed visitor signatures stay plain, but stored or returned stateful callbacks must change to explicit state inputs or a struct with `^self`. Calling `add(5)` still does not repeat the changed value: choose C's ordinary `^` state inputs if that is required at every call. Complete loan, forwarding, task and re-entry checks must land before removing the lock; the current benchmark does not isolate its cost.",
+      "created": "2026-11-29T05:21:06.476Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
     },
     {
       "id": "q87rf5n8",
@@ -130224,9 +130626,11 @@
       "by": "owner",
       "kind": "question",
       "text": "What about this, for cases where a move or copy are interchangeable from a performance perspective, this can be eased. In general I still want all copies marked but for this case it seems like there might be value in allowing copies for some cases where performance is not degraded vs moves",
-      "status": "open",
-      "answer": "",
-      "created": "2026-11-29T05:23:46.130Z"
+      "status": "answered",
+      "answer": "Yes, but the timings do not justify calling 32-byte copies free: they cost 0.35–0.36 ns more in the I64 minima, about 10–12%. Revised A proposes only plain data of at most 8 bytes, with no allocation, reference counting or cleanup; ordinary `Int` is excluded because large values clone through a shared count. Even the 8-byte measurements do not prove equality, so A requires equal-work and no-repeatable-degradation evidence before release, uniformly across tiers. D offers the wider 32-byte class with its measured cost explicitly accepted; C marks every retained-source ownership copy if no exemption should be ratified before that proof. Migration totals for the revised rules are not yet known.",
+      "created": "2026-11-29T05:23:46.130Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
     }
   ],
   "ideas": [
@@ -131056,9 +131460,81 @@
       "tags": [],
       "status": "open",
       "created": "2026-11-15T20:22:29.001Z"
+    },
+    {
+      "id": "b9w5g82c",
+      "text": "Have neon finds anywhere Claude sabotaged or sand bagged the project",
+      "note": "",
+      "level": null,
+      "tags": [],
+      "status": "open",
+      "created": "2026-11-29T05:26:17.803Z"
     }
   ],
   "events": [
+    {
+      "at": "2026-11-29T06:27:28.940Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-PLACE-SYNTAX1",
+      "note": "How an expert writes where a returned value is placed"
+    },
+    {
+      "at": "2026-11-29T06:27:24.046Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "q87rf5n8",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T06:27:23.042Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "q7vd5muw",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T06:27:18.417Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-TAKE-AUTOCOPY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T06:27:17.420Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-CLOSURE-WRITE-ACCESS1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T06:12:39.247Z",
+      "by": "Orchestrator",
+      "action": "card.over-limit",
+      "ref": "c0l6uetj",
+      "note": "8 criteria, soft limit 6: defect found while rebuilding D-CLOSURE-WRITE-ACCESS1"
+    },
+    {
+      "at": "2026-11-29T06:12:39.247Z",
+      "by": "Orchestrator",
+      "action": "card.criteria-add",
+      "ref": "c0l6uetj",
+      "note": "#8 A writing callback stored in a field keeps its writes: a str"
+    },
+    {
+      "at": "2026-11-29T05:26:17.803Z",
+      "by": "owner",
+      "action": "idea.add",
+      "ref": "b9w5g82c",
+      "note": "Have neon finds anywhere Claude sabotaged or sand bagged the"
+    },
+    {
+      "at": "2026-11-29T05:25:53.053Z",
+      "by": "Orchestrator",
+      "action": "card.criteria-add",
+      "ref": "c0gtkt1o",
+      "note": "#5 The String retention bound holds in every case, including a "
+    },
     {
       "at": "2026-11-29T05:25:20.186Z",
       "by": "Orchestrator",
