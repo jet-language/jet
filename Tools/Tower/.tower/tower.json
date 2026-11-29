@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7072,
-    "rev": 115738,
+    "rev": 115742,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -56271,8 +56271,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-16T12:27:38.913Z",
-      "updated": "2026-11-29T15:13:12.549Z",
-      "updatedBy": "owner",
+      "updated": "2026-11-29T15:37:16.573Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 13
     },
     {
@@ -64247,8 +64247,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-28T01:52:46.426Z",
-      "updated": "2026-11-29T15:13:04.934Z",
-      "updatedBy": "owner",
+      "updated": "2026-11-29T15:37:14.896Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 7
     },
     {
@@ -128721,200 +128721,200 @@
       "id": "D-PLACE-SYNTAX1",
       "cardId": "c0py34oh",
       "group": "syntax",
-      "title": "Stack preference; explicit allocator guarantees on blocks, statements and expressions",
-      "situation": "Yes: prefer stack storage automatically, and guarantee stack or heap only when the author explicitly chooses an allocator. Recommend A, using proposed `context.stack` and `context.heap` values with the existing `#Context(allocator:)` marker. Extend that marker to statements and expressions. Preserve the ratified scope-stack model and context-carried return destination. A scope stack is not the native call stack, and its backing chunks may require upstream allocation.",
-      "gist": "Should explicit stack and heap choices use the allocator marker, with block, statement and expression sites?",
-      "lesson": "A preference may fall back to the heap. A strict stack choice must reject an allocation whose lifetime cannot use scope-stack storage. Runtime growth alone does not make scope-stack storage unsafe.",
-      "explainer": "An allocator chooses storage; the returned value's destination identifies its owner and lifetime. A reuses the allocator setting while carrying the destination separately inside the already-ratified context protocol.",
-      "story": "Mia leaves ordinary code unmarked. For one returned list she chooses `context.stack`, and its destination is the binding's lifetime, not the expression's end. An unsafe lifetime produces an error with its call path. She can select `context.heap` instead without changing the function's signature.",
-      "inWild": "Odin documents an implicit scoped context allocator. Zig's FixedBufferAllocator accepts a buffer and refuses allocations beyond it. The buffer may be on the stack; this is not an automatic compile-time lifetime proof. These comparisons were checked in primary documentation and source, not local Odin or Zig runs.",
-      "detail": "Ratified boundaries. D-PLACE-DEFAULT1 selects scope stacks for nesting lifetimes, with a heap fallback and explicit allocators winning. Its stacks are separate from the native call stack and can grow in chunks. D-PLACE-RETURN1 carries a returned value's destination in task context. This ballot chooses expert spelling and reach, not a second return carrier.\n\nCurrent evidence. Arena and context.scratch allocator blocks both run and print the expected list length. `context.stack` fails with UnknownField. Statement and expression forms fail parsing. `jet inspect choices` reports Placement: none. Successful output does not prove buffer placement.\n\nSources. Compiler/JetFoundation/Data/Syntax/CoreSurface.jet:901-913 registers the Context block and allocator field. Core/Prelude/Prelude.jet:935-958 defines many marker sites, including Block, Statement and Expression. It does not say Context already supports them. Docs/Spec/spec.md:5225-5268 describes allocator reach, exceptions, arena spill, move-out and restoration.\n\nProposed A, default. Keep automatic scope-stack preference for eligible growing values, with heap fallback when lifetime analysis cannot prove nesting. Returned builders use the context-carried destination. Extend `jet inspect choices` with placement reasons on request; add no warning or unsolicited report. Default placement must not start rejecting ordinary programs.\n\nProposed A, explicit allocator. Add `context.stack` and `context.heap` as choices of the same allocator field. They govern eligible new storage in marked code and its synchronous callees. Stack means scope-stack storage with no program-heap payload fallback; heap means program-heap storage. Returned storage follows the actual destination's lifetime. Ordinary locals in the callee keep their own lifetimes, not the returned value's destination.\n\nReach is not all memory everywhere. Existing containers keep the allocator that owns their buffers. Direct calls to a named arena still use that arena. Foreign allocations are outside Jet's allocator control. An inner allocator marker overrides the outer one. Preserve the ratified task boundary: spawned tasks receive no inherited return offer. Never implicitly borrow a parent's stack. Report these boundaries instead of claiming every allocation obeyed the outer marker.\n\nStrict stack proof. Every allocation governed by that choice must have a stack-compatible lifetime. An unknown callee, foreign callback or escaping capture cannot silently use a dead stack; reject an unproved governed allocation. Include heap-only collection implementations in that check: implement their stack path or reject their creation under stack. Runtime-sized growth is allowed when it preserves the ratified stack discipline. Do not invent a bounded-native-frame requirement.\n\nStorage is not free or unlimited. Scope-stack chunks may be obtained from a pool or upstream allocator; stack selection guarantees payload placement and reclamation discipline, not zero heap calls or freedom from exhaustion. Existing out-of-memory behavior remains. A future no-upstream-allocation guarantee would be a different owner decision, not an implication of this spelling.\n\nSites and lifetimes. Extend Context uniformly to blocks, statements and expressions, for every supported field. An expression marker governs evaluating that expression, including its calls. A binding's result belongs to the binding's scope, not a temporary marker scope. Restore allocator and destination state on return, break, optional or failure propagation, and stop.\n\nEscape rule. A strict stack result needs a proven stack-compatible destination; a heap-only destination is an error, not a silent move-out that satisfies the guarantee. Later transfers outside the marker retain existing ownership and move-out rules, with any rehoming cost shown in the report. Existing named-arena and scratch move-out behavior is unchanged.\n\nDiagnostics. Name each incompatible allocation and call path. Offer removing or narrowing the guarantee, or explicitly choosing heap; neither is a silent safe fix. If narrowing leaves the offending call inside the marker, it does not solve the failure. A library change can invalidate a strict guarantee; the default remains a preference.",
+      "title": "One allocator control, with explicit scope-stack limits",
+      "situation": "The registered #Context form is a scoped block. An arena allocator block compiled and ran with the admitted compiler. context.stack and context.heap were rejected as unknown fields; statement and expression sites were rejected. The default and return-placement decisions are ratified designs, not evidence that this syntax or all required lowering works today. The engineering draft cannot turn a scope-stack allocator into a portable zero-allocation call graph by reserving 1 GiB per thread or by treating every read parameter as nonescaping.",
+      "gist": "Recommend extending the existing allocator control uniformly. Keep default preference separate from an explicit strict scope-stack request. State backing and proof limits instead of hiding them.",
+      "lesson": "A scope stack is runtime-managed storage, not a native call frame. Its backing still needs memory. D-PLACE-DEFAULT1 requires default preference, safe fallback, per-growing-value lifetimes and pooled chunked task/web stacks acquired on first use. D-PLACE-RETURN1 separates actual result destination from allocator policy. Every option must obey these rules. Old storage retains its owner and allocator; explicit inner allocators remain explicit. A marker cannot reclaim foreign memory or retarget older containers. These origin boundaries are shared laws, but B's return-only promise is narrower than A/C.",
+      "explainer": "Choose both a carrier and its reach. A reuses the allocator field on blocks and proposes uniform statement/expression sites. C keeps the same allocator meaning but permits blocks only. B gives returned storage a separate policy while the allocator field continues to govern other allocations; it is not merely another spelling of A.\n\nA is convenient, C is the strongest simpler alternative, and B is useful when returned storage must differ from local scratch work. No candidate has established zero runtime backing allocations, complete compile-time escape knowledge or a performance win.",
+      "story": "A builder can return a list to its caller's scope stack under the ratified destination rule. A strict stack request must either prove that the governed storage fits that lifetime or reject it. It must not silently build the result on the heap. A borrowed input can still be copied into a longer-lived container. Thus a read parameter alone is not the proof, and an implementation change can affect placement without changing that parameter's spelling. Inspection must show which storage a request governs and why other storage is outside it.",
+      "inWild": "Odin documents a scoped context passed implicitly to ordinary Odin calls, with context.allocator used by memory-management procedures unless explicitly overridden. This is a routing precedent, not automatic lifetime enforcement. Zig FixedBufferAllocator allocates from a supplied buffer and refuses requests beyond it. The caller chooses where that buffer lives; the source does not establish a general compile-time escape proof. Primary documentation and Zig source were inspected. Neither compiler was run, and no peer timing is claimed.",
+      "detail": "Proposed A contract:\n\n1. Reuse #Context's allocator field and mem.Allocator meaning. Add proposed context.stack and context.heap allocator values. Do not add a placement field, #Stack marker or strict/default synonyms for the same storage choice. The ordinary ratified default is a preference and may fall back. Choosing context.stack is strict only for storage governed by that allocator request: it must use scope-stack storage or fail placement checking. It is not a zero-process-heap promise. Choosing context.heap requests heap allocation for governed storage.\n\n2. Extend the existing Context marker uniformly to Statement and Expression sites, including its other fields. This extends one registered mechanism rather than adding stack-only grammar. The currently registered form is a block; code examples below use only that registered grammar. The new sites are proposals, not examples of working Jet.\n\nTheir precedence, field validation, result binding lifetime and restoration on every exit must be specified and implemented before posting implementation claims. A result's owner determines lifetime; leaving a marker restores context, not the result's storage.\n\n3. Keep the actual result destination independent of allocator policy as ratified. Do not overwrite it with the task context, revive a global scratch-result channel or force ordinary callee locals into the caller's result slot. A strict request incompatible with the destination must diagnose rather than silently rehome the governed payload onto heap storage. Default preference may select the safe longer-lived destination. In comptime and every runtime tier, shared semantic facts must make the same placement decision.\n\n4. Define reach by allocation origin. New allocator-aware storage and builders receive the current request unless an explicit nearer allocator overrides it. Growth of an older container uses that container's allocator and lifetime. A direct named allocator call, explicit inner request or foreign-owned allocation is not silently redirected. Record every such boundary in placement inspection.\n\nWithin the governed set, currently heap-only constructors must be routed through the common allocator path or rejected by strict stack checking; do not silently exclude them. The current spec still says closures, trait objects, maps, sets, caches, Shared and channels use heap storage. A routing/lifetime census is therefore acceptance work, not an accomplished draft fix.\n\n5. Do not infer no-escape from read versus owned parameters alone. The admitted compiler rejects moving a borrowed list into an outer container. It accepts xs.copy() with the same read signature. The probe printed the original length 1 and retained element 9 after the scratch block. Explicit copies and destination lifetimes are part of the analysis. A take parameter can also drop its value locally; it does not itself prove escape.\n\nExtend the existing shared semantic placement facts with verified per-allocation destination, capture, copy, callback and callee summaries. Keep summaries in compiler/module metadata, invalidate them on implementation changes and check strict obligations when linking separately compiled code. No second user annotation is proposed. Unknown dynamic or foreign effects remain conservative.\n\nSummary checking reduces accidental regressions but cannot make every arbitrary program statically decidable. Moving failure to a runtime check would change the compile-time strict promise, not eliminate it. No checked jetpack guarantee-diff feature is assumed.\n\n6. Preserve the ratified chunked backing design. Replace the draft's unconditional 1 GiB reservation with reusable chunks acquired on first use. Co-locate chunk bookkeeping where practical instead of assuming the current Region path never calls the general allocator. Native backing may use direct anonymous mappings and return/recycle chunks. Web backing must reuse linear-memory ranges and grow only when needed.\n\nNeither mechanism makes acquiring new memory free or infallible. Native mapping consumes virtual space and page faults can fail. Wasm growth supplies zero bytes, may fail below the maximum, and offers no portable physical-commit guarantee. Current web unmap recycles ranges without shrinking linear memory. A finite preallocated pool can avoid later upstream requests only until it is exhausted; growing it or failing is a real choice. Do not replace ratified first-use task pooling with a per-task giant reservation.\n\nThe current Region implementation's lazy-pages comment is not a cross-target guarantee. reserve(65536) compiled and printed size and remaining as 65536 on both native and web. That verifies the API path, not lazy commitment or zero heap calls. The web host explicitly fills a reused range with zeroes. Native reservation metadata can call alloc_try_validated.\n\nAt 1 GiB per thread, 64 threads consume 64 GiB of address range before useful capacity is known. Even four such ranges fill a wasm32 address space before other program data. Equal semantics under I9 does not require identical OS backing operations or permit different fallback behavior.\n\nEvidence: Compiler/JetFoundation/Data/Syntax/CoreSurface.jet:901-913 registers scoped Context blocks. Docs/Spec/spec.md:2529-2541,5239-5274 describes ownership and allocator reach. Compiler/JetSema/Source/Sema/Calls/Checking.jet:734-741,972-980 and Calls/Collections.jet:374-406 show callback/ownership distinctions rather than a universal no-escape rule. Compiler/JetRuntime/Source/Alloc.jet:399-468,679-725 and Compiler/JetWeb/Source/Web/Host.jet:2026-2078,2311 cover backing.\n\nSource text is evidence about mechanisms; the small probes do not establish the proposed strict checker, last-use reclamation, zero heap calls or performance. jet inspect choices probes/sl1.jet reported Placement: none, not a completed placement audit.\n\nSource reads. Registered Context sites and allocator scope: Compiler/JetFoundation/Data/Syntax/CoreSurface.jet:901-913; Docs/Spec/spec.md:5239-5274. Only scoped blocks are registered. Current allocator routing does not cover every heap-only origin. Arena blocks ran; proposed stack/heap values and statement/expression sites failed as expected.\n\nOwnership is not a complete escape summary: Compiler/JetSema/Source/Sema/Calls/Checking.jet:734-741,972-980; Compiler/JetSema/Source/Sema/Calls/Collections.jet:374-406. A borrowed list cannot be moved into an outer list. Explicit xs.copy() can be retained under the same read signature; the executed probe printed 1 then 9.\n\nReservation and web backing: Core/Mem/Mem.jet:237-285; Compiler/JetRuntime/Source/Alloc.jet:399-468,679-725; Compiler/JetWeb/Source/Web/Host.jet:2026-2078,2311. Native metadata can allocate. Web mapping grows linear memory or zero-fills reuse; unmap recycles rather than shrinking. Native/web Region probes establish API operation, not physical lazy commitment.",
       "options": [
         {
           "key": "A",
-          "name": "One allocator field, three marker sites",
-          "detail": "Prefer scope stacks by default. Add explicit stack and heap allocator choices, with strict lifetime checking for stack. Support blocks, statements and expressions.",
-          "technical": "Use the existing allocator context and ratified per-call destination protocol. Keep allocation origin distinct from result lifetime. Share semantic placement facts and restoration across O0, O1, O2 and web.",
-          "code": "// Proposed A; stack means a scope stack, not the native call stack\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    a: two() // automatic preference\n    #Context(allocator: context.stack) b: two() // b lives with this binding\n    print((#Context(allocator: context.stack) two()).len())\n    #Context(allocator: context.heap) {\n        c: two()\n        print(c.len())\n    }\n    print(a.len() + b.len())\n}"
+          "name": "Existing allocator field; uniform Context sites",
+          "detail": "Use context.stack and context.heap as proposed allocator values. Keep the block form and extend the same Context marker to statements and expressions for all fields. Default remains a preference; explicit stack is strict for governed storage. This saves block scaffolding but adds site grammar that must be justified and tested.",
+          "technical": "One allocator request, separate actual result destination. Shared sema facts check allocator origin and lifetime; runtime backing stays pooled and chunked. Unknown strict obligations diagnose. Explicit origins and older storage retain their meaning. No zero-call-graph-heap claim, native-frame promise or new placement field.",
+          "code": "// Proposed allocator value; the scoped marker grammar is registered.\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    #Context(allocator: context.stack) {\n        values: two()\n        print(values.len())\n    }\n}"
         },
         {
           "key": "B",
-          "name": "Separate return-placement field",
-          "detail": "Keep the default and three sites, but use `placement: .Stack` or `.Heap` only for designated returned storage. The allocator field continues governing ordinary allocations.",
-          "technical": "This distinguishes destination policy from allocator reach. It needs a precise interaction law when both fields appear: placement selects the returned storage; allocator selects other new storage. Strict return-stack checks remain.",
-          "code": "// Proposed B\n#Context(placement: .Stack) b: two()\n#Context(placement: .Heap) { c: two() }"
+          "name": "Separate return policy; allocator for other storage",
+          "detail": "Add a distinct Context field that governs only returned storage. Keep allocator routing for ordinary local and scratch allocations. This can request a stack result while a callee uses a heap or custom allocator for temporary work. It does not promise stack allocation for the entire call graph.",
+          "technical": "This is a distinct return-only meaning, so it is not automatically an I8 violation. Before adding a field, prove that the existing allocator request plus ratified destination carrier and a library scoped wrapper cannot express the useful separation safely and clearly. The draft supplies no such proof. If owner chooses B, specify precedence with explicit allocators and destination lifetime once, across all tiers. Do not conflate return policy with destination identity.",
+          "code": "// Registered allocator block: common ground, not B's proposed return field.\nuse core.mem\nrun: fn() {\n    arena: mem.Arena.new()\n    #Context(allocator: arena) { print(2) }\n}"
         },
         {
           "key": "C",
-          "name": "Allocator choices, blocks only",
-          "detail": "Use A's allocator meaning but retain Context's block-only grammar. A one-call guarantee needs a small block, with normal scope and move-out rules.",
-          "technical": "No new marker sites. This has a smaller parser change but cannot directly mark a subexpression or a binding in the enclosing scope.",
-          "code": "// Proposed C\n#Context(allocator: context.stack) {\n    b: two()\n    print(b.len())\n}"
+          "name": "Existing allocator field; blocks only",
+          "detail": "Offer the same strict stack and heap allocator values as A, only inside the registered Context block form. It has the same lifetime and allocation-origin rules. It avoids new statement/expression grammar at the cost of explicit block scaffolding for local requests.",
+          "technical": "Keep one allocator mechanism, ratified destination semantics and the same strict checker/backing requirements as A. C is not less safe and does not inherently prevent returned builders. Result owner lifetimes must still be defined correctly; block exit cannot reset storage while a permitted owner remains live. No unsupported block-result spelling is assumed.",
+          "code": "// Proposed allocator value; no new marker sites.\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    #Context(allocator: context.stack) {\n        values: two()\n        print(values.len())\n    }\n}"
         }
       ],
       "comparisons": [
         {
           "lang": "Odin",
-          "note": "Primary overview checked: scoped context is passed to Odin-convention calls and carries the default allocator. No local execution.",
-          "code": "// Documentation illustration:\n// context.allocator = my_allocator\n// p := new(int)"
+          "note": "The documented implicit context is scoped and passed to ordinary Odin calls. Memory-management procedures use context.allocator unless overridden. This demonstrates routing, not Jet's proposed compile-time lifetime guarantee.",
+          "code": "context.allocator = my_custom_allocator()"
         },
         {
           "lang": "Zig",
-          "note": "Primary FixedBufferAllocator source returns null when an allocation exceeds its buffer. The buffer's storage determines whether it is stack-backed. No local execution.",
-          "code": "// Documentation illustration:\n// var buf: [256]u8 = undefined;\n// var fba = std.heap.FixedBufferAllocator.init(&buf);"
+          "note": "FixedBufferAllocator uses a supplied buffer, aligns the next allocation and returns null when the new end exceeds it. It does not obtain an automatically expanding buffer or prove arbitrary caller lifetimes. A finite buffer trades backing growth for possible exhaustion.",
+          "code": "if (new_end_index > self.buffer.len) return null;"
+        },
+        {
+          "lang": "WebAssembly",
+          "note": "Memory growth adds zero-initialized bytes in 64 KiB pages and can fail. It need not share Linux's demand-paging behavior. Jet's current host also zeroes reused mappings and keeps linear memory at its high-water size.",
+          "code": "memory.grow"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A answers both requests through one user-facing allocator choice. It preserves automatic preference and lets a guarantee cover exactly one expression without inventing a second placement field.",
+        "why": "One existing allocator control is clearer than a second return-policy surface unless B proves a distinct need. Uniform Context sites can make small requests readable, while strict checking and ratified destination semantics remain unchanged. C is a serious simpler choice; the convenience argument for A still needs the required prototype measurements.",
         "gains": [
-          "Ordinary code writes nothing and keeps a heap fallback.",
-          "Experts choose stack or heap through the allocator field.",
-          "Blocks, statements and expressions use one Context meaning."
+          "One allocator mechanism for explicit storage choice; no stack-only marker or competing placement synonym.",
+          "Strict governed payload placement is distinguished from default preference and from runtime backing allocation.",
+          "Verified placement summaries can catch hidden copies and implementation changes instead of guessing from ownership spelling."
         ],
         "losses": [
           {
-            "loss": "Scope stacks may need upstream chunks; this is not a guarantee against every heap allocation.",
-            "mitigation": "State the boundary in documentation and the placement report. Do not sell this as native-stack-only or allocation-free execution."
+            "loss": "Scope-stack growth still acquires backing memory and can fail; A cannot promise portable allocation-free execution or zero heap activity throughout a call graph.",
+            "mitigation": "Use first-use pooled chunks, embedded bookkeeping where practical and reusable web ranges; report backing separately from governed payload placement. A finite preallocated budget avoids later backing requests only until full. For arbitrary runtime growth, one must acquire more memory or fail. B can govern fewer allocations, so do not claim identical total costs across options."
           },
           {
-            "loss": "A strict guarantee can fail after a library change or where proof is unavailable.",
-            "mitigation": "Report the allocation and call path. The author can remove the guarantee or choose heap; narrowing helps only if it excludes the offending work."
-          },
-          {
-            "loss": "Preexisting allocations, direct named allocators, inner overrides and foreign memory remain outside the setting.",
-            "mitigation": "Report the effective allocator and boundary per allocation. Never claim the marker controls unrelated memory."
+            "loss": "A strict lifetime proof can remain unknown and reject safe programs, including after an implementation-only library change. A also adds statement/expression site rules that C avoids.",
+            "mitigation": "Use verified per-allocation summaries, dependency invalidation and precise diagnostics; default preference still falls back. Read/take signatures alone are insufficient. General static escape analysis cannot decide every arbitrary program, and accepting unknown escape would break strict safety. Runtime stopping changes the promise. C removes the added site grammar but not proof limits; choosing C is the genuine simpler alternative, not a free fix that preserves A's convenience."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "It usefully isolates returned storage, but adds a second field and interaction rules instead of the allocator choice you requested."
+            "reason": "Return-only control is a real narrower alternative, not a whole-call-graph no-heap guarantee. Its extra field needs an I8 proof that existing allocator and destination mechanisms cannot express the useful separation. That proof is missing."
           },
           {
             "key": "C",
-            "reason": "It is simpler to parse, but cannot mark one subexpression or preserve a marked binding in the surrounding scope directly."
+            "reason": "The strongest minimal-surface alternative: same allocation semantics, fewer sites. A favors local syntax convenience; C should win if that convenience fails the paired-program clarity/performance gate."
           }
         ],
-        "tradeoff": "One explicit allocator mechanism, with honest scope boundaries and proof failures rather than silent fallback under a guarantee."
+        "tradeoff": "A is recommended for one control with local convenience, not because all costs disappeared. Backing growth and conservative strict proofs remain. C removes A's grammar expansion by giving up its shorthand. Do not post an empty losses list or claim the prototype/perf gate has passed."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotsV2. Checked ratified placement laws, the allocator spec, syntax registry, Prelude sites, Odin and Zig, and ran allocator and negative site probes; repaired native-stack confusion, lifetime and reach contradictions, and bounded-frame claims. Recommend A as a scope-stack allocator proposal, not a no-heap promise."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallots3. Checked ratified laws, allocator and ownership code, native/web probes, and Odin/Zig/WebAssembly sources; refuted giant reservations and signature-only escape proofs. Restored B's narrower meaning and C's simplicity; recommend A with visible losses and outstanding syntax, placement and peer-measurement gates."
       },
-      "checkInstructions": "Acceptance for A.\n\nRegister context.stack and context.heap, and Context's Statement and Expression sites. Specify expression precedence and marker arguments. Apply all fields uniformly; snapshot invalid sites and field values.\n\nUse shared sema placement facts on O0, O1, O2 and web. Prove ordinary fallback remains nonblocking, and `jet inspect choices` reports placement reasons and excluded allocation origins.\n\nCover runtime growth, nested allocators, old containers, direct arena calls, foreign calls, captures and tasks. Stack must reject unproved governed allocation lifetimes rather than silently falling back. Test heap-only collection creation under stack.\n\nCover returned builders and binding lifetimes; an expression's end must not free a kept result. Preserve ratified move-out behavior and restore both allocator and destination on every exit, including stop.\n\nMeasure actual lowering on two different programs before promising speed or zero overhead. Document chunk allocation and exhaustion separately from native stack budgets. Migrate docs and examples with the syntax cutover.",
+      "checkInstructions": "Posting gate: this revision is a design, not a passing implementation audit. Preserve the placement card's required prototype/measurement sequence and the ratified return carrier. Do not advertise cost-free strict stack placement.\n\nRegister proposed stack/heap allocator values. For A, register Context Statement and Expression sites uniformly for every field; specify precedence, result owner lifetime, nested restoration and every exit. For C, keep blocks only. For B, first supply the missing I8 necessity/composition proof. Do not put unregistered site spellings in working-code examples.\n\nImplement a shared sema allocation-origin and destination model on O0/O1/O2/comptime/web. Verify unknown strict requests diagnose while default preference remains nonblocking. Cover aggregate elements, views, read-input copies, takes that do not escape, captures, callbacks, trait/dynamic calls, separate compilation, implementation-only summary changes, foreign calls and send on only one branch. An explicit inner allocator and older-container growth must keep their owner; inspect reports must make those boundaries visible. Route every governed heap-only constructor or reject it. No silent exclusions.\n\nCheck returned builders, actual destinations distinct from allocator policy, ordinary callee locals, binding lifetimes and restoration on return, break, failure, cancellation and task exits. Poison reset scope-stack ranges; prove the last dependent view is dead. Do not free a result at marker exit while its permitted owner survives.\n\nMeasure the card's required allocation census and small/list/text workloads. Keep pooled chunked first-use tasks; measure at least 64 threads and 10000 empty and active tasks, recording VmSize, RSS, reservations, high-water web memory, backing growth and general-allocator calls separately. Exercise finite exhaustion, byte-size overflow, failed memory.grow and repeated reuse. A no-general-heap claim would require eliminating metadata allocation paths too; zero program allocations is not an accepted substitute for these measurements.\n\nUse at least two matched programs per proposed syntax change and the AGENTS strict peer wall-time/peak-memory floor. Compare A and C's grammar burden and identical semantic workloads; compare B only at its stated return-only reach. Record O0/O1/O2 and web outputs plus comptime placement facts. The small probes in this review do not satisfy these acceptance checks.",
       "surface": {
-        "gist": "Automatic stack preference; explicit allocator guarantees on a block, statement or expression?",
-        "lesson": "Stack means Jet's ratified scope stacks, not native frames. Explicit stack forbids governed payload fallback, but backing chunks can still need upstream memory.",
+        "gist": "Should one allocator control gain local shorthand, despite backing costs, proof limits and added site rules?",
+        "lesson": "Scope-stack payload storage is not a native frame or zero-allocation process. The actual result destination remains separate from allocator policy.",
         "trio": {
           "current": {
-            "note": "Executed: arena and scratch blocks work. Stack is an unknown field; statement and expression forms do not parse.",
+            "note": "Observed: this registered allocator block prints 2. That establishes accepted routing syntax, not a no-heap or lifetime measurement.",
             "code": "use core.mem\nrun: fn() {\n    arena: mem.Arena.new()\n    #Context(allocator: arena) { print(2) }\n}"
           },
           "wild": {
             "lang": "Odin",
-            "note": "Documentation: an implicit scoped context carries an allocator into callees.",
-            "code": "// context.allocator = my_allocator"
+            "note": "A source-checked scoped allocator context. It is not Jet's proposed strict lifetime proof.",
+            "code": "context.allocator = my_custom_allocator()"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Allocator choice, three sites",
-            "gist": "Prefer scope stacks; explicitly choose stack or heap with the allocator field on blocks, statements and expressions.",
+            "name": "Allocator field; all Context sites",
+            "gist": "Extend one marker uniformly; proposed stack allocator is strict for governed storage.",
             "gains": [
-              "One allocator mechanism.",
-              "Single-expression control."
+              "One allocator control.",
+              "Local statement/expression convenience if the prototype justifies it."
             ],
             "losses": [
-              "Strict proof can fail.",
-              "Backing chunks may use upstream memory."
+              "Backing growth still acquires memory and can fail.",
+              "Unknown lifetimes can reject safe programs; more site grammar than C."
             ],
             "proposed": {
-              "code": "#Context(allocator: context.stack) b: two()\nprint((#Context(allocator: context.stack) two()).len())\n#Context(allocator: context.heap) { c: two() }"
+              "code": "// Proposed allocator value; registered block grammar only.\n#Context(allocator: context.stack) {\n    values: two()\n    print(values.len())\n}"
             }
           },
           {
             "key": "B",
-            "name": "Returned storage only",
-            "gist": "A separate placement field guarantees designated returned storage; ordinary callee allocations keep their allocator policy.",
+            "name": "Separate return-only policy",
+            "gist": "Returned storage can have a different policy from local scratch work.",
             "gains": [
-              "A narrower result-only promise."
+              "A narrower explicit promise with independently routed local allocations."
             ],
             "losses": [
-              "Two fields need an interaction law."
+              "A second field needs the missing I8 necessity proof.",
+              "Return lifetimes still need proof; backing still needs memory."
             ],
             "proposed": {
-              "code": "#Context(placement: .Stack) b: two()"
+              "code": "// Existing allocator syntax only. B's extra return field is not registered.\n#Context(allocator: arena) { print(2) }"
             }
           },
           {
             "key": "C",
-            "name": "Blocks only",
-            "gist": "A's allocator choices and guarantees, using only blocks.",
+            "name": "Allocator blocks only",
+            "gist": "The same storage semantics without new marker sites.",
             "gains": [
-              "No new marker sites."
+              "Smallest grammar change.",
+              "Same strict allocator and destination semantics as A."
             ],
             "losses": [
-              "No direct subexpression or enclosing-binding marker."
+              "Local requests require block scaffolding.",
+              "Backing growth and unknown-lifetime rejection remain."
             ],
             "proposed": {
-              "code": "#Context(allocator: context.stack) { b: two() }"
+              "code": "// Proposed allocator value; blocks remain the only site.\n#Context(allocator: context.stack) {\n    values: two()\n    print(values.len())\n}"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Use the allocator choice you requested at all three sites, preserving the ratified scope-stack and return-destination laws.",
+          "why": "Reuse one allocator control, with uniform sites only if the required prototype justifies their convenience.",
           "gains": [
-            "Unmarked preference; explicit guarantees.",
-            "One allocator field."
+            "No competing stack marker or placement synonym.",
+            "Explicit governed-payload guarantee and inspectable boundaries."
           ],
           "losses": [
             {
-              "loss": "Not native-stack-only or allocation-free.",
-              "mitigation": "Scope-stack backing and payload placement are described separately."
+              "loss": "Backing growth cannot be universally free or infallible.",
+              "mitigation": "Reuse first-use pooled chunks and web ranges; report backing separately from payload placement, and test exhaustion rather than promising zero allocations."
             },
             {
-              "loss": "Callee changes can break strict proofs.",
-              "mitigation": "Name the call path; offer removing the guarantee or choosing heap."
-            },
-            {
-              "loss": "The setting has allocation-origin and scope boundaries.",
-              "mitigation": "Show them in the placement report, including explicit overrides."
+              "loss": "Conservative proofs can reject safe code; A adds grammar C avoids.",
+              "mitigation": "Verify destination and callee summaries with precise diagnostics; choose C to avoid added site grammar, without removing strict proof limits."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Useful result-only control, but an extra field rather than the requested allocator selection."
+              "reason": "A real return-only alternative, but its extra surface lacks the I8 proof."
             },
             {
               "key": "C",
-              "reason": "Cannot directly cover the single expression or statement you requested."
+              "reason": "A strong simpler option; choose it if local shorthand fails the required gate."
             }
           ],
-          "tradeoff": "Precise opt-in control, not a promise to control all memory everywhere."
+          "tradeoff": "No honestly empty losses list was established. Recommendation is not permission to skip placement, syntax or peer measurements."
         }
       },
       "reports": [
         {
-          "title": "Allocator semantics",
-          "path": "Docs/Spec/spec.md",
-          "note": "Allocator reach, exceptions, spill, move-out and restoration at 5225-5268."
-        },
-        {
-          "title": "Odin context",
+          "title": "Odin implicit context",
           "url": "https://odin-lang.org/docs/overview/#implicit-context-system",
-          "note": "Primary scoped-context and allocator documentation checked."
+          "note": "Primary documentation checked; routing precedent only. No local Odin run."
         },
         {
-          "title": "Zig fixed buffer",
+          "title": "Zig fixed buffer allocator",
           "url": "https://raw.githubusercontent.com/ziglang/zig/master/lib/std/heap/FixedBufferAllocator.zig",
-          "note": "Allocation refuses buffer overflow; buffer storage is supplied by the caller."
+          "note": "Primary source checked; supplied finite buffer and null on overflow. No local Zig run."
+        },
+        {
+          "title": "WebAssembly memory growth",
+          "url": "https://webassembly.github.io/spec/core/exec/instructions.html#memory-grow",
+          "note": "Growth may fail below maximum; module growth defines zero-filled bytes without a physical laziness promise. Node probe confirmed growth, zero initialization and configured-limit failure."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -128927,202 +128927,242 @@
       "id": "D-POOL-CAPACITY1",
       "cardId": "c0tcufgj",
       "group": "library",
-      "title": "Limit a Slots store once; keep ordinary helper signatures",
-      "situation": "Suppose a level needs at most 1,024 enemy slots. Say that once when creating the store. Recommend A: `Slots<Enemy>.new(capacity: 1024)`, with ordinary `Slots<Enemy>` helpers. The bound limits slot addresses; it does not reserve memory. IDs can use a two-byte index, but generation, store identity and padding may make the whole ID larger. A full add stops; C offers a uniformly recoverable add instead.",
-      "gist": "Choose a maximum once at creation, put it in the type, or make every add recoverable?",
-      "lesson": "A capacity bound can shrink an ID's index. It cannot prove that an ID belongs to this store, points to an initialized slot, or still names a live value.",
-      "explainer": "Capacity means the number of possible slot addresses, not reserved bytes or just today's live count. Storage grows only as needed. Reusable vacant slots can accept new values without consuming another address.",
-      "story": "Lea knows a level needs 1,024 enemy slots. She sets that limit once and keeps her helpers unchanged. Another Enemy store can force wider IDs for both stores. If that surprises her, the layout report names it; a separate element type keeps unrelated stores apart.",
-      "inWild": "Rust slotmap uses a u32 index and a nonzero u32 version. It has reservation APIs, not the proposed hard per-store bound. Rust heapless puts a fixed capacity in Vec's type and makes push return Result. Its view API can erase capacity from helper signatures. Primary documentation and source were checked; no local Rust run was available.",
-      "detail": "Current evidence. Slots<Item>.new() followed by add, index, has and remove runs. Passing capacity: 1024 fails with ArgumentCountMismatch. Compiler/JetFoundation/Source/Registry/BuiltinStatics.jet:125 registers the zero-argument constructor. Compiler/JetIR/Source/BuildPools.jet:67-75 gives an ID two 64-bit fields. Emitted IR for the executed probe shows local id as Aggregate/16.\n\nCurrent identity. BuildPools.jet:1-19 describes copied-store lineage, and lines 266-284 append added slots. Do not describe today's implementation as already reusing removed slots. The proposed capacity design must implement safe reuse; otherwise repeated add/remove would exhaust addresses despite a small live population.\n\nProposed A. Accept an optional compile-time integer capacity at construction. Keep the type Slots<T> and all helper signatures unchanged. N permits addresses zero through N-1; zero is valid and always full. Accept N through 2^64; negative, larger or nonconstant bounds are compile-time errors. Omission means 2^32 possible addresses. Explicit bounds above 2^32 use an eight-byte index. Counts must represent N itself without truncation; allocation-size overflow and memory exhaustion remain checked separately.\n\nIndex representation. Choose the smallest 1, 2, 4 or 8-byte index covering the largest bound among all stores of the same T. Thus 256 addresses need one byte and 1,024 need two. An uncapped store of that T forces at least four bytes everywhere. Generation and lineage fields remain separate requirements. Report each field and padding; never call a two-byte index a two-byte ID without proving the other fields unnecessary.\n\nStable layout. Honor D-POOL-CROSS-ID1: all ID<T> values use one conservative layout, shared by every store and tier. Multiple possible store lineages retain identity checks. Copied stores preserve pre-copy ID validity, while post-copy additions use distinct lineages. If complete use information is unavailable, retain conservative fields and widths. Exported boundaries use a stable conservative layout rather than a private specialization.\n\nSafe reuse. Reuse vacant slots with a new generation. Never wrap a generation back to a formerly issued ID: retire the slot instead. Never reuse exhausted lineage tags. Retired slots consume addresses, so removal does not guarantee unlimited future additions. The full predicate means there is neither a reusable slot nor a fresh permitted address. The same identity and stale-ID behavior applies at every tier.\n\nAt the limit. A's add stops rather than silently growing past N or wrapping an index. Add proposed is_full() so predictable capacity management can check first. The check only protects a later add if no intervening mutation can fill the store, including mutation during argument evaluation. It is not an atomic reservation. If full is an expected recoverable event, C is the stronger contract.\n\nAccess stays unified. Preserve D-POOL-STALE-GET1: get returns an optional place, while indexing stops on an invalid ID. Do not add another optional-index operation or an unsafe capacity-only bypass. A bound proves an address limit, not initialized storage, liveness or store identity. Elide each check only with its own proof, including intervening mutation.\n\nFast path, honestly. A scalar field access can become one value load only when address, initialization, generation and lineage facts are proven and the storage layout allows it. Capacity alone cannot provide this. Today's option-backed slot values can add indirection; direct inline value storage with separate validity metadata is part of the proposed fast-path implementation. Large values and owning fields can require additional work. No one-load result was measured here.\n\nOwner clarification needed. If the old requirement meant one load from any ID merely because capacity is known, it is unsafe. This ballot asks you to approve proof-based check removal instead, not silently reinterpret that requirement. The report must name every remaining check, field and pointer hop.\n\nScope and cost. The bound is not preallocation and does not bound payload bytes, allocator overhead or copies of stores. Track those costs separately. Specialization may increase compiler work and code size; use conservative shared helper bodies where specialization buys nothing. Capacity changes never alter memory safety or turn a stop into success across tiers.",
+      "title": "Slots capacity: a constructor bound, with honest exhaustion and storage costs",
+      "situation": "Slots.new currently takes no arguments. The admitted compiler rejects capacity: 1024. Its IDs contain a 64-bit index and a 64-bit generation/lineage word; the emitted bob local in probes/sl1.jet is Aggregate/16. Stores append entries and do not reuse removed slots. This ballot proposes a hard address-slot bound and smaller layouts. It does not describe an implemented optimization. The engineering draft's universal eight-byte ID, cheap web reservation and allocation-free insertion claims do not hold.",
+      "gist": "Recommend a constructor bound. Replace the racy fullness precheck with a lazy, recoverable insertion helper. Do not promise free storage or universal one-load reads.",
+      "lesson": "Capacity counts possible slot addresses, not bytes reserved, live values or successful insertions over the store's lifetime. A removed slot can be reused only with a new identity; exhausted identities must not wrap. D-POOL-CROSS-ID1 fixes conservative per-T layouts and fork lineage behavior for every option here. Thus another store of T can widen ID<T> under A, B, C and D alike. D-POOL-STALE-GET1 fixes optional-place get and stopping indexing, not insertion failure. No ratified rule requires add to stop.",
+      "explainer": "There are separate choices: where the bound is written, how full insertion reports failure, and when backing storage is bought. A keeps ordinary Slots<T> helper signatures and buys storage as needed. B puts the bound in the type. C makes insertion uniformly recoverable and returns a rejected input intact. D prepays bounded storage on every target. None dominates the others.\n\nA finite full store cannot return a valid newly inserted ID without removing an existing value, growing beyond the bound, stopping or reporting failure. On web, memory.grow adds zeroed linear-memory bytes, can fail and has no physical lazy-commit promise. Reserving an enormous native address range is not an equivalent portable solution.",
+      "story": "A game can bound an enemy store at 1024 slots without making every helper generic over 1024. A spawn attempt should discover fullness before building the enemy. A lazy insertion helper can do that while holding the existing exclusive write borrow. If the game insists on add(value) returning ID<T> directly, full insertion must still stop. If that is unacceptable, choose C's result-returning contract rather than disguising a precheck as a guarantee.",
+      "inWild": "Rust Vec::push_within_capacity is a nightly experimental API in the checked documentation. It avoids reallocation and returns the rejected input on failure. HashMap::VacantEntry demonstrates a borrowed insertion view, not a no-allocation guarantee. slotmap 1.1.1 stores a u32 index and u32 version; its capacity is not a hard bound. Its documentation explicitly permits old-key aliasing after version wrap and does not detect cross-map keys. These are useful precedents, not Jet's stronger stale/fork contract. Primary sources were inspected; no Rust program was run.",
+      "detail": "Proposed A contract:\n\n1. Slots<T>.new(capacity: N) accepts a compile-time address count from zero through 2^64. Omission means 2^32, not unlimited growth. Validate target byte-size arithmetic separately; an expressible logical bound does not promise that backing allocation will succeed. Grow only as needed, up to N address slots. Reuse free slots where removal is supported. Retired slots remain unavailable.\n\n2. Select the narrowest unsigned index field from the largest bound of T under the ratified conservative analysis. Counts through 256 use U8; 1024 needs U16. Zero has no valid ID. Keep one ID<T> layout, including exported/unknown uses.\n\nAdd lineage only where required by the ratified fork rule. Omit generation state only when removal is ruled out. Pack fields only when they fit without truncation or weakening identity. Otherwise retain a wider representation. A 64-bit index plus lineage and generation cannot fit in one 64-bit word. Do not adopt per-flow layouts rejected by the ratified decision.\n\n3. Replace the proposed public is_full preflight with a library lazy insertion helper, add_new(make), returning ID<T>?. It checks for a usable slot under the existing exclusive receiver borrow, then invokes the factory and commits through the same insertion kernel as add(value). Full returns None without invoking the factory. There is no escaping Vacancy type or new borrow mechanism.\n\nClosure creation and owned captures still happen before the call; do not advertise that arbitrary captured inputs survive failure. Use borrowed captures when construction must be delayed. Keep add(value) -> ID<T> as the stopping convenience. This is an API choice, not a consequence of the lookup ballot. B and D get the same helper; C can offer its lazy form through the same kernel.\n\nA current-syntax bounded-list model was compiled and run: its lazy factory printed made once, returned 0 then -1, and left length 1. Capturing the same list for mutation in that factory was rejected with Jet.UseWhileWriteActive. This proves the control-flow/borrow mechanism is expressible. It does not prove a Slots implementation, reuse, COW handling or generated-code performance.\n\nThe helper is proposed API, not registered today. I8 accounting: remove the proposed is_full surface; do not introduce a reservation-handle type or compiler special case. The library can express the sequencing, so it must remain library logic.\n\n4. Keep backing policy separate from capacity. Use amortized growth bounded by N under A/B/C, with overflow checks. Inline payload storage and separate validity metadata are candidate lowering improvements, not measured facts. Do not round N's allocation up to the full index range merely to remove a check.\n\nNative Region mappings can defer page costs, but still consume address space and can fail. The current reservation allocator can allocate metadata through the general allocator. The web mapping host grows linear memory and eagerly zeroes reused mappings. COW writes and construction of T can allocate independently. D is the honest upfront-backing alternative.\n\n5. A bounds proof is not an initialization or liveness proof. Remove a read check only when shared semantic facts establish the actual store, initialized slot and current identity. A singleton append-only store with an unforgeable minted ID can be a candidate; capacity alone is not sufficient. Retain lineage, generation, occupancy and bounds checks whenever required. Adjacent metadata does not make a generation comparison free. Follow optional-place get and stopping [] on every tier.\n\nIf card 7067 c4 demands unconditional check removal from capacity alone, obtain clarification before implementation; do not silently weaken safety to satisfy it.\n\n6. Never wrap generation or lineage tokens. Retire exhausted identities and report exhaustion through the selected insertion contract. The draft's 1024-slot, 64-bit example leaves 54 generation bits only if there are no lineage bits and bit packing uses ten index bits. At one billion reuses per second, one hot slot exhausts in about 208.5 days, not beyond every program lifetime.\n\nSpreading reuse evenly gives about 584.5 years for the whole ID space; that is not a guarantee. Tag bits reduce these budgets. Wider tokens mitigate this; finite exact identities cannot support unbounded churn.\n\nImplementation evidence: Compiler/JetIR/Source/BuildPools.jet:48-75 defines the current store, entry and 16-byte ID. Lines 169-193 detach shared storage; 266-294 append; 296-344 perform bounds and identity checks; 443-490 cover indexing and potentially boxed payload addresses. Core/Mem/Mem.jet:237-285 exposes Region. Compiler/JetRuntime/Source/Alloc.jet:399-468,679-725 covers mapping and metadata. Compiler/JetWeb/Source/Web/Host.jet:2026-2078,2311 maps mmap to memory.grow or zero-filled reuse. These sources describe current code, not the proposed compact layout.\n\nNo comparative timing, RSS or O0/O1/O2/comptime parity was measured here. No proposed capacity or helper API is claimed to work today.\n\nSource reads. Current Slots lowering (Compiler/JetIR/Source/BuildPools.jet:48-75,169-193,266-344,443-490): 64-bit index plus 64-bit identity; COW storage, append-only slots, checked lookup and payload addressing. Emitted bob is Aggregate/16.\n\nNative and web reservation paths: Core/Mem/Mem.jet:237-285; Compiler/JetRuntime/Source/Alloc.jet:399-468,679-725; Compiler/JetWeb/Source/Web/Host.jet:2026-2078,2311. Native mapping is not free memory; metadata may allocate. Web grows linear memory or eagerly zeroes reused ranges. A 65536-byte Region probe ran natively and on web; no RSS or physical-commit guarantee was measured.",
       "options": [
         {
           "key": "A",
-          "name": "Bound once at construction; add stops when full",
-          "detail": "Set a compile-time bound on one store. Keep Slots<T> helper signatures. Narrow ID indices conservatively across all stores of T. A full add stops.",
-          "technical": "Implement vacancy reuse, generation retirement, lineage safety and uniform per-T layouts. Keep optional-place get and stopping indexing. Add is_full as an observation, not a reservation.",
-          "code": "// Proposed A; not supported by today's constructor\nEnemy: struct { hp: I64 }\n^enemies: Slots<Enemy>.new(capacity: 1024)\nid: enemies.add(Enemy{hp: I64{100}})\n// Index component can be two bytes only if every Enemy store permits it.\n// The whole ID may also need generation, lineage and padding."
+          "name": "Constructor bound; direct add plus lazy recovery",
+          "detail": "Write the hard address count at construction. Keep Slots<T> helper signatures. add(value) returns ID<T> and stops when full; proposed add_new(make) returns an optional ID without calling make on full. Storage grows as needed. This leaves a real distinction between the direct and recoverable insertion contracts.",
+          "technical": "Default 2^32; explicit compile-time count zero through 2^64. One conservative per-T ID layout, checked target sizing, nonwrapping reuse, no automatic full-bound reservation. Remove proposed is_full in favor of the atomic library helper. All paths share one insertion kernel.",
+          "code": "// Proposed constructor API; the binding and call grammar are registered.\nEnemy: struct { hp: Int }\nrun: fn() {\n    ^enemies: Slots<Enemy>.new(capacity: 1024)\n    id: enemies.add(Enemy{hp: 10})\n    print(enemies[id].hp)\n}"
         },
         {
           "key": "B",
           "name": "Capacity in the store type",
-          "detail": "Use a number generic such as Slots<Enemy, 1024>. A full add still stops. Helpers accepting arbitrary capacities need a capacity parameter or an erased view.",
-          "technical": "Keep one ID<Enemy> layout across capacities to preserve cross-store identity rules. Capacity-specific storage types can specialize more locally, but propagate another parameter through capacity-sensitive APIs.",
-          "code": "// Proposed B\n^enemies: Slots<Enemy, 1024>.new()\n// Generic helpers carry N, or use a capacity-erased borrowing view."
+          "detail": "Put the address count in Slots<T,N>. Helpers can retain the exact bound as a generic parameter, or use an erased borrowed interface. The type makes bounds visible to APIs that need them. Generic helpers or erasure add work for APIs that do not.",
+          "technical": "Use the same identity, exhaustion, lazy-insertion and backing rules as A. Keep ID<T>, not a different ID per N. Type-level capacity does not evade the ratified per-T maximum or prove initialized reads. An erased view must not mint incompatible IDs or bypass exclusive mutation.",
+          "code": "// Proposed second type argument; generic argument grammar is registered.\nEnemy: struct { hp: Int }\nrun: fn() {\n    ^enemies: Slots<Enemy, 1024>.new()\n    id: enemies.add(Enemy{hp: 10})\n    print(enemies[id].hp)\n}"
         },
         {
           "key": "C",
-          "name": "Bound at construction; every add returns an option",
-          "detail": "Use A's constructor and layout, but change every Slots<T>.add call to return ID<T>?. Full returns none rather than stopping. This includes stores using the default bound.",
-          "technical": "One uniform add signature, not overloads selected by a constructor value. The incoming value is consumed and dropped on full. Preserve it explicitly before calling if the application needs it again. Existing callers must migrate.",
-          "code": "// Proposed C; add uniformly returns ID<Enemy>?\n^enemies: Slots<Enemy>.new(capacity: 1024)\nmaybe_id: enemies.add(Enemy{hp: I64{100}})\n// Handle none using Jet's existing optional control flow."
+          "name": "Constructor bound; every insertion returns a result",
+          "detail": "Keep A's constructor spelling and ordinary helper signatures. Make add uniformly recoverable, including when capacity is omitted. Return either an inserted ID or the rejected T. Do not discard an expensive input on full. A lazy factory form can avoid constructing it in the first place.",
+          "technical": "Use a normal tagged result with inserted ID<T> and rejected T cases, rather than ID<T>? that destroys the rejected value. No separate capacity exception. Shared identity and growing-storage rules are unchanged. Callers must handle the result even when they know space remains; that is the price of one uniform recoverable contract.",
+          "code": "// Proposed API. The result type and its cases need library registration.\nEnemy: struct { hp: Int }\nrun: fn() {\n    ^enemies: Slots<Enemy>.new(capacity: 1024)\n    result: enemies.add(Enemy{hp: 10})\n    _: result\n}"
+        },
+        {
+          "key": "D",
+          "name": "Constructor bound; prepay backing storage",
+          "detail": "Use A's constructor and insertion contracts, but allocate the full bounded slot and metadata storage at construction on every target. Materialize independent writable storage when a copy needs it. This is a real alternative for callers who value predictable insertion over cheap sparse stores.",
+          "technical": "After successful backing allocation and exclusive ownership, insertion does not grow slot storage. T's construction can still allocate, and ID validation still applies. A large sparse bound costs memory or address space upfront and may fail earlier, especially on web. Do not call this zero-allocation insertion without qualifying payload and copying costs.",
+          "code": "// Alternative D uses the same proposed API as A, with eager backing.\nEnemy: struct { hp: Int }\nrun: fn() {\n    ^enemies: Slots<Enemy>.new(capacity: 1024)\n    id: enemies.add(Enemy{hp: 10})\n    print(enemies[id].hp)\n}"
         }
       ],
       "comparisons": [
         {
-          "lang": "Rust slotmap",
-          "note": "Primary source: KeyData has a u32 index and NonZeroU32 version. with_capacity and reserve request space without imposing this ballot's hard store bound.",
-          "code": "// Documentation illustration, not locally executed:\n// let mut slots = SlotMap::with_capacity(1024);\n// let key = slots.insert(value);"
+          "lang": "Rust Vec",
+          "note": "The checked push_within_capacity API is nightly experimental. It returns the input on full without reallocating. Vec capacity can later be changed; it is not a hard store bound. The precedent supports a fairer C, not a stable Jet implementation claim.",
+          "code": "pub fn push_within_capacity(&mut self, value: T) -> Result<&mut T, T>"
         },
         {
-          "lang": "Rust heapless",
-          "note": "Primary documentation: fixed-capacity Vec returns Result from push. Capacity-erased views avoid requiring N in every helper signature.",
-          "code": "// Documentation illustration, not locally executed:\n// let mut values: heapless::Vec<u8, 4> = heapless::Vec::new();\n// let result = values.push(1);"
+          "lang": "Rust HashMap",
+          "note": "VacantEntry holds a borrowed entry view and consumes that view to insert. Its documented insert contract does not promise no allocation. Jet need not add an escaping vacancy type: a borrowed callback can sequence construction and insertion.",
+          "code": "pub fn insert(self, value: V) -> &'a mut V"
+        },
+        {
+          "lang": "Rust slotmap 1.1.1",
+          "note": "KeyData uses u32 index and nonzero u32 version. SlotMap uses a Vec of slots and reuses holes. Its documented version wrap and unspecified cross-map behavior are weaker than the Jet contracts. It cannot justify permanent stale-ID safety with arbitrary finite packed generations.",
+          "code": "struct KeyData { idx: u32, version: NonZeroU32 }"
+        },
+        {
+          "lang": "WebAssembly",
+          "note": "memory.grow supplies zeroed 64 KiB pages and may fail even below a declared maximum. The spec promises no lazy physical commitment. Jet's host zero-fills a reused mapped range; unmap returns it to a free list without shrinking linear memory.",
+          "code": "memory.grow"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A makes the limit understandable and local without spreading a number through helpers or changing every add result. Keep safety checks unless their individual facts are proven.",
+        "why": "A keeps a local bound out of unrelated helper signatures. The lazy library helper removes the racy precheck and delays factory execution. This is a recommendation, not a cost-free dominance claim; choose C if expected fullness must be handled by the ordinary add call.",
         "gains": [
-          "One creation-site limit; ordinary helper signatures.",
-          "Potentially smaller index components, with an explanation of the actual ID size.",
-          "Existing add result and ratified get behavior remain."
+          "A hard address bound without capacity-generic helper signatures.",
+          "One borrowed insertion kernel can test capacity before executing a factory; no escaping reservation handle is needed.",
+          "Smaller index and removable metadata where the ratified conservative proofs allow them; no invented eight-byte guarantee."
         ],
         "losses": [
           {
-            "loss": "Full add stops; a precheck can become stale after mutation.",
-            "mitigation": "Use is_full only across mutation-free work. Choose C if recoverable exhaustion is normal; A does not provide that contract."
+            "loss": "The direct add(value) -> ID<T> contract still stops on full, and already evaluated inputs or owned closure captures cannot be retroactively unevaluated.",
+            "mitigation": "Use add_new with borrowed captures for recoverable lazy construction, or choose C to recover a rejected value. This cannot be removed while keeping the same direct return type: a full bounded store has no new inserted ID to return. Making add recoverable is C, not a hidden fix to A."
           },
           {
-            "loss": "Other stores of T can widen every ID<T>, and tags can dominate the index savings.",
-            "mitigation": "Report the responsible stores and complete layout. Use a distinct element type for stores that should not share IDs."
-          },
-          {
-            "loss": "Capacity does not guarantee one-load access, no allocation, or unlimited churn.",
-            "mitigation": "Report remaining checks, indirection, memory costs and retired addresses. Require independent safety proofs and implement direct storage for proven fast paths."
+            "loss": "Growing backing storage can allocate, copy or fail during insertion; capacity alone promises neither allocation-free insertion nor one-load access.",
+            "mitigation": "Use bounded amortized growth and inline payload candidates, then measure them. D prepays slot storage but trades this for upfront sparse memory and earlier failure. Portable sparse storage, arbitrarily large bounds and allocation-free future growth cannot all be guaranteed. New bytes must come from already held memory or a fallible allocation; web provides no lazy physical-reservation contract."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "It exposes a useful type-level bound, but spreads capacity parameters or needs erased views without giving each store an incompatible ID layout."
+            "reason": "Good when APIs need the bound in the type. For general helpers, extra generic parameters or erasure buy no different identity layout."
           },
           {
             "key": "C",
-            "reason": "It is better for expected full conditions, but changes every add caller and consumes rejected input. Choose it if that recoverability outweighs migration."
+            "reason": "The strongest alternative when fullness is normal. Returning rejected T repairs the original unfair discarded-input cost. It changes every add caller to a result contract, which A avoids for direct successful insertion."
+          },
+          {
+            "key": "D",
+            "reason": "Best for known small budgets and predictable backing costs. It pays for sparse capacity upfront, including on web, and still cannot remove payload allocation or required identity checks."
           }
         ],
-        "tradeoff": "A local hard limit and familiar calls, not a promise that capacity alone removes safety checks or makes exhaustion recoverable."
+        "tradeoff": "A favors ordinary signatures and sparse storage. It retains stopping direct insertion and fallible storage growth. An honestly empty losses list is not justified. Per-T widening, finite identity exhaustion and necessary stale/fork checks are shared constraints, not evidence that A has no costs."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotsV2. Checked constructor and ID lowering, Slots and rejected-capacity probes, emitted ID layout, ratified identity and get rules, slotmap and heapless; repaired index-versus-ID claims, unsafe check removal, widening and add signatures. Recommend A, with proof-based rather than capacity-only fast paths for owner approval."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallots3. Checked laws, native/web Region, Slots identity, lazy insertion and Rust/WebAssembly sources; repaired packing, allocation and churn claims, strengthened C and added D. Recommend A with two visible losses; no Rust run, peer-performance claim or full-tier parity certification."
       },
-      "checkInstructions": "Acceptance for A.\n\nSpecify and test zero, negative, 256, 257, 1,024, 65,536 and larger-than-default bounds. Reject nonconstant bounds. Distinguish address count, live count, allocation reservation and retired slots. Cover target allocation-size overflow independently.\n\nTest full add stopping, mutation-free prechecks, argument-side mutation, reuse and forced generation or lineage exhaustion. Never wrap IDs into old validity. Verify copied-store ID behavior and optional-place get against the ratified decisions.\n\nUse at least two stores of one T with different bounds, then an uncapped store. Report the complete ID layout and cause of each field. Test exported boundaries, unknown uses, all native tiers and web.\n\nProve address, initialization, liveness and lineage separately before removing checks. An ID from an empty, removed or foreign store must never become valid because its numeric index fits. Inspect emitted code for direct scalar access; report extra pointer hops honestly.\n\nAsk the owner explicitly to approve proof-based fast paths if the earlier criterion demanded capacity-only one-load access. Implement the winning constructor and storage policy end to end, then migrate examples and docs. If C wins, migrate every add caller to the one optional result contract.",
+      "checkInstructions": "Before posting, distinguish proposals from observed code and obtain owner clarification if card 7067 c4 is read as an unsafe unconditional check-removal mandate. No proposed API has been implemented here.\n\nImplement the shared insertion kernel and library lazy helper; remove proposed is_full. Test full factories are not called, eager capture behavior is documented, reentrant access is rejected, and factory failure leaves the store unchanged. Exercise C's rejected-value ownership. Test zero, negative, nonconstant, 256, 257, 1024, 65536, default and 2^64 counts; check target byte-size overflow independently.\n\nCheck append-only and removing layouts, two differently bounded stores of one T, omitted bounds, unknown/exported uses and copied lineages. Report every field and complete ID size, not index size alone. Force small generation and lineage spaces to exhaust; retire rather than wrap. Preserve pre-copy IDs and distinguish post-copy IDs. Verify optional-place get and stopping indexing.\n\nFor each removed check, retain a proof of actual-store membership, initialization and liveness. Test stale, foreign, uninitialized and forged-boundary cases. Never round up storage just to hide an invalid proof. Reconcile one-load requirements with all required checks.\n\nMeasure sparse and dense stores, COW mutation, reuse, construction and backing separately on O0/O1/O2 and web; verify comptime semantics with the same placement/identity facts. Compare A's growth against D's prepaid storage. Record mappings, allocator calls, zero-fill work, peak RSS and VmSize, web high-water memory, throughput and complete generated access paths. Use matched peers and the AGENTS strict wall-time/peak-memory floor; no unmeasured performance promise. The observed probes establish only current behavior and the sequencing model, not these acceptance results.",
       "surface": {
-        "gist": "A maximum slot count written once, without changing every helper?",
-        "lesson": "A smaller index is not necessarily a smaller whole ID. Capacity alone does not make an old or foreign ID valid.",
+        "gist": "Should Slots use a constructor bound with lazy recovery, despite direct-add failure and backing-growth costs?",
+        "lesson": "All options keep the ratified per-T identity rules. A bound is not a backing reservation, initialized-slot proof or infinite identity space.",
         "trio": {
           "current": {
-            "note": "Executed: new(), add, indexing, has and remove work. A capacity argument fails. Emitted IR shows a sixteen-byte ID.",
-            "code": "Item: struct { v: Int }\nrun: fn() {\n    ^items: Slots<Item>.new()\n    id: items.add(Item{v: 7})\n    print(items[id].v)\n}"
+            "note": "Observed with the admitted compiler: 7, true, false. Current Slots.new has no capacity argument; current IDs occupy 16 bytes in emitted IR.",
+            "code": "Item: struct { v: Int }\nrun: fn() {\n    ^items: Slots<Item>.new()\n    id: items.add(Item{v: 7})\n    print(items[id].v)\n    print(items.has(id))\n    _: items.remove(id)\n    print(items.has(id))\n}"
           },
           "wild": {
-            "lang": "Rust heapless",
-            "note": "Documentation: capacity is in the type, and push can fail without exceeding it. Views can hide capacity from helpers.",
-            "code": "// heapless::Vec<u8, 1024>"
+            "lang": "Rust",
+            "note": "Nightly push_within_capacity returns rejected T and avoids reallocation. This is a source-checked precedent, not a local Rust run.",
+            "code": "pub fn push_within_capacity(&mut self, value: T) -> Result<&mut T, T>"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Bound once; stop on full",
-            "gist": "Set capacity at creation; helpers keep Slots<T>; a full add stops.",
+            "name": "Constructor bound",
+            "gist": "Ordinary helper signatures; lazy recovery alongside direct add.",
             "gains": [
-              "Local limit.",
-              "Existing add result."
+              "No capacity-generic helpers.",
+              "Borrowed factory runs only after a usable-slot check."
             ],
             "losses": [
-              "Full is not recoverable through add.",
-              "Other stores can widen IDs."
+              "Direct add still stops on full; eager captures are already evaluated.",
+              "Backing growth can allocate or fail."
             ],
             "proposed": {
-              "code": "^enemies: Slots<Enemy>.new(capacity: 1024)"
+              "code": "// Proposed API, not available today.\n^enemies: Slots<Enemy>.new(capacity: 1024)"
             }
           },
           {
             "key": "B",
-            "name": "Bound in the type",
-            "gist": "Put capacity in Slots<T, N>; helpers carry N or borrow a capacity-erased view.",
+            "name": "Type bound",
+            "gist": "Make capacity part of the store type.",
             "gains": [
-              "The bound is visible in signatures."
+              "APIs can require an exact bound.",
+              "Same lazy insertion helper as A."
             ],
             "losses": [
-              "Another generic parameter or view.",
-              "ID layout still follows cross-store rules."
+              "Helpers need a bound parameter or erased view.",
+              "Same direct-add and growing-storage costs as A."
             ],
             "proposed": {
-              "code": "^enemies: Slots<Enemy, 1024>.new()"
+              "code": "// Proposed type shape, not available today.\n^enemies: Slots<Enemy, 1024>.new()"
             }
           },
           {
             "key": "C",
-            "name": "Every add is recoverable",
-            "gist": "Set capacity at creation; every add returns an optional ID, including default-bound stores.",
+            "name": "Recoverable add",
+            "gist": "Every add returns an inserted ID or rejected input.",
             "gains": [
-              "Full returns none rather than stopping."
+              "Normal full insertion does not stop or discard T.",
+              "One uniform result contract."
             ],
             "losses": [
-              "All add callers migrate.",
-              "Rejected incoming values are consumed."
+              "Every add caller handles a result.",
+              "Backing growth can still allocate or fail."
             ],
             "proposed": {
-              "code": "maybe_id: enemies.add(Enemy{hp: I64{100}}) // ID<Enemy>?"
+              "code": "// Proposed result-returning contract.\nresult: enemies.add(Enemy{hp: 10})"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Prepaid backing",
+            "gist": "Buy the bounded slot storage upfront on every target.",
+            "gains": [
+              "No slot-storage growth after successful allocation and exclusive ownership."
+            ],
+            "losses": [
+              "Sparse bounds cost memory upfront and can fail earlier.",
+              "Construction, copies and identity checks remain."
+            ],
+            "proposed": {
+              "code": "// Same proposed spelling as A; eager backing policy.\n^enemies: Slots<Enemy>.new(capacity: 1024)"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Write one understandable limit while preserving helpers and add callers. Separately approve that check removal requires more than capacity.",
+          "why": "A local bound need not become every helper's generic parameter. The library can provide atomic lazy recovery without a new borrow type.",
           "gains": [
-            "Creation-site choice.",
-            "Potentially smaller index components."
+            "Ordinary helper signatures.",
+            "No racy is_full preflight.",
+            "Proof-based compact layouts."
           ],
           "losses": [
             {
-              "loss": "Full add stops.",
-              "mitigation": "Use a mutation-free precheck, or choose C for a uniformly recoverable contract."
+              "loss": "Direct add must stop on full; C changes that contract.",
+              "mitigation": "Use add_new with borrowed captures for lazy recovery, or choose C to preserve rejected input; already evaluated captures remain eager."
             },
             {
-              "loss": "Whole IDs may remain large.",
-              "mitigation": "Show all fields and the stores forcing width; use distinct element types when appropriate."
-            },
-            {
-              "loss": "No unconditional one-load or unlimited-churn promise.",
-              "mitigation": "Keep necessary proofs and checks; report indirection, retirement and memory costs."
+              "loss": "Growing storage can allocate or fail; prepaid backing costs upfront memory.",
+              "mitigation": "Use bounded amortized growth and measure it, or choose D to prepay slot storage at the cost of upfront sparse memory."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Capacity spreads into signatures or needs a view."
+              "reason": "Useful bound-aware APIs, but more helper typing."
             },
             {
               "key": "C",
-              "reason": "Recoverability is valuable, but requires a global add migration and consumes rejected input."
+              "reason": "A strong choice for expected fullness; changes all add results."
+            },
+            {
+              "key": "D",
+              "reason": "Predictable backing costs, but upfront sparse memory."
             }
           ],
-          "tradeoff": "A simple hard limit, with safety and exhaustion costs stated rather than hidden."
+          "tradeoff": "Recommend A, not an empty losses list. No cost-free option was demonstrated."
         }
       },
       "reports": [
         {
-          "title": "slotmap key source",
-          "url": "https://docs.rs/slotmap/latest/src/slotmap/lib.rs.html",
-          "note": "KeyData index and version checked; reservation APIs are documented separately from hard limits."
+          "title": "Vec push_within_capacity",
+          "url": "https://doc.rust-lang.org/std/vec/struct.Vec.html#method.push_within_capacity",
+          "note": "Nightly experimental; returns rejected input without reallocation."
         },
         {
-          "title": "slotmap reservation API",
-          "url": "https://docs.rs/slotmap/latest/slotmap/struct.SlotMap.html",
-          "note": "with_capacity and reserve exist; do not call them a hard maximum."
+          "title": "HashMap VacantEntry",
+          "url": "https://doc.rust-lang.org/std/collections/hash_map/struct.VacantEntry.html",
+          "note": "Borrowed insertion view; no no-allocation guarantee."
         },
         {
-          "title": "heapless Vec",
-          "url": "https://docs.rs/heapless/latest/heapless/vec/struct.VecInner.html",
-          "note": "Capacity parameter, fallible push and capacity-erased views checked."
+          "title": "slotmap identity limits",
+          "url": "https://docs.rs/slotmap/latest/slotmap/",
+          "note": "Checked 1.1.1 lib.rs and basic.rs: packed key, reusable slots, version wrap and unspecified cross-map behavior. Not Jet's stronger identity law."
+        },
+        {
+          "title": "WebAssembly memory growth",
+          "url": "https://webassembly.github.io/spec/core/exec/instructions.html#memory-grow",
+          "note": "Growth can fail below maximum. Module growth adds zero bytes, not a portable physical lazy-commit guarantee. Node probe grew from 65536 to 131072, observed zeroed new memory and RangeError past its configured maximum."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -130613,9 +130653,11 @@
       "by": "owner",
       "kind": "question",
       "text": "Holy fucking shit youre retarded. I will not accept a ballot recommendation that has downsides. are you fucking stupid? Engineer them away. If there are any left unfixed then you arent done engineering. fuck you",
-      "status": "open",
-      "answer": "",
-      "created": "2026-11-29T15:13:04.934Z"
+      "status": "answered",
+      "answer": "Revised and reposted. Engineered away: the stale is_full precheck. It is replaced by a lazy add helper that builds the value only once a slot is known free; a probe showed it never runs the factory on a full store. Option C now hands a rejected value back instead of destroying it, and a new option D prepays the storage. Two costs remain, and no option removes them without changing what you are choosing. First, a plain add that returns a new ID has no ID to give when a capped store is full, so it must stop. Making it recoverable is C. Second, storage that grows on demand can allocate or fail when it grows. Prepaying it is D, which costs memory up front. My first draft claimed a universal 8-byte ID, cheap reservation on web and unlimited churn. The adversarial review disproved all three: one hot slot wears out after about 208 days at a billion reuses per second. So I removed those claims instead of hiding the costs. Wider IDs when T has several stores, and finite identity space, are ratified laws (D-POOL-CROSS-ID1) that every option pays, and they are now in the lesson. Your choice is A, C or D, and that choice decides which cost you accept.",
+      "created": "2026-11-29T15:13:04.934Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
     },
     {
       "id": "qgbo2vq0",
@@ -130624,9 +130666,11 @@
       "by": "owner",
       "kind": "question",
       "text": "Holy fucking shit youre retarded. I will not accept a ballot recommendation that has downsides. are you fucking stupid? Engineer them away. If there are any left unfixed then you arent done engineering. fuck you",
-      "status": "open",
-      "answer": "",
-      "created": "2026-11-29T15:13:12.549Z"
+      "status": "answered",
+      "answer": "Revised and reposted. Engineered away: the claim that the marker governs every allocation. Every governed constructor now routes through the context allocator or is refused under stack, with no silent exemptions. The return destination stays separate from the request. Two costs remain. First, a scope stack that grows at runtime must get more memory or fail. Reserving huge per-thread regions does not fix that, because web memory has no lazy reservation and many threads or tasks multiply the cost. A fixed budget only moves the failure point. Second, a strict stack guarantee needs a proof that a value never escapes. Borrow and take signatures are not enough: a probe showed a value copied out under a borrowing signature. So unknown cases must be refused, and that can reject safe code. Accepting them instead would break the guarantee. Option A also adds statement and expression sites that C avoids. So the real choice is A (one allocator control with shorthand sites) or C (blocks only, less grammar). Both keep the two costs above. Ordinary code keeps the automatic stack preference with heap fallback, and these costs apply only when an author asks for the strict guarantee.",
+      "created": "2026-11-29T15:13:12.549Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
     }
   ],
   "ideas": [
@@ -131468,6 +131512,34 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-29T15:37:16.573Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "qgbo2vq0",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T15:37:14.896Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "qftqg168",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T15:37:02.972Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-PLACE-SYNTAX1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T15:37:01.852Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-POOL-CAPACITY1",
+      "note": ""
+    },
     {
       "at": "2026-11-29T15:23:13.802Z",
       "by": "Orchestrator",
