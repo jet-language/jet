@@ -598,7 +598,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                 return
             }
             current: ir_read_binding(m, ^b, binding)
-            if op == None { right = ir_union_assigned(^m, p, ^b, right, b.f.slot_type[current], span) }
+            if op == None { right = ir_assigned(^m, p, ^b, right, b.f.slot_type[current], span) }
             if ir_failed(b) {
                 return
             }
@@ -1654,12 +1654,20 @@ ir_list_destructure: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, init: Int, co
 }
 
 // A plain write's value `slot` where a variable or field of type row `row`
-// holds it: a member value of a union `row` is boxed as that member's
-// variant, as a binding's initializer or a field's value is (ir_adapt), and a
-// smaller union is re-tagged into `row` (ir_union_rewiden_fresh). The box owns
-// the value, cloned first when it is a read; any other value is `slot` itself.
-ir_union_assigned: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, span: Span) -> Int Never! {
+// holds it, converted as a binding's initializer or a field's value is
+// (ir_adapt): a function of the other failing form returns through a
+// converting closure (ir_fn_widen), a member value of a union `row` is boxed
+// as that member's variant, and a smaller union is re-tagged into `row`
+// (ir_union_rewiden_fresh). The box owns the value, cloned first when it is
+// a read; any other value is `slot` itself.
+ir_assigned: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, span: Span) -> Int Never! {
     if slot < 0 || b.f.slot_type[slot] == row { return slot }
+    if ir_fn_widens(m, p, b.f.slot_type[slot], row) {
+        owned: ir_own(^m, p, ^b, slot)
+        widened: ir_fn_widen(^m, p, ^b, owned, row, span)
+        b.fresh[widened] = true
+        return widened
+    }
     member_ty: ir_row_ty(m, p, b.f.slot_type[slot])
     union_ty: ir_row_ty(m, p, row)
     if !(ir_untag(union_ty) == .Union(_)) { return slot }
@@ -1745,7 +1753,7 @@ ir_assign_place: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, op: B
             }
         }
         ^result: right
-        if op == None { result = ir_union_assigned(^m, p, ^b, right, member.ty, span) }
+        if op == None { result = ir_assigned(^m, p, ^b, right, member.ty, span) }
         if ir_failed(b) {
             ir_write_backs(^m, p, ^b, write_backs, span)
             return
@@ -9393,8 +9401,18 @@ ir_indirect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: Int, arg
         if function_param_writes(metadata, index) || arg.mut_borrow {
             address: ir_place_address(^m, p, ^b, arg.value, ^backs, span)
             if ir_failed(b) { return -1 }
-            // An inline `[T#N]` written as a `[T]` goes through a List copy
-            // of it, whose elements are put back after the call.
+            // A converting closure's written function argument (ir_fn_widen)
+            // of the other failing form goes through a converted copy of it
+            // (ir_fn_bridge). An inline `[T#N]` written as a `[T]` goes
+            // through a List copy of it, whose elements are put back after
+            // the call.
+            held: ir_node_row(^m, p, b, arg.value) ?? -1
+            if held >= 0 && ir_fn_widens(m, p, held, row) {
+                bridge: ir_fn_bridge(^m, p, ^b, address, held, row, span)
+                slots.push(bridge.cell)
+                bridges.push(bridge)
+                skip
+            }
             if ir_fixed_count(m, b.f.slot_type[address]) != None && ir_fixed_count(m, row) == None && ir_list_element_of(^m, p, row) != None {
                 bridge: ir_fixed_bridge(^m, p, ^b, address, row, span)
                 bridges.push(IRWriteBack{cell: bridge, slot: address})
@@ -9423,7 +9441,9 @@ ir_indirect_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: Int, arg
     start: ir_args(^b.f, slots)
     ir_emit(^b.f, IROp.CallIndirect, dst, code, start, slots.len(), b.line)
     ir_write_backs(^m, p, ^b, backs, span)
-    loop bridge in bridges { ir_fixed_store_back(^m, p, ^b, bridge.slot, bridge.cell) }
+    loop bridge in bridges {
+        if bridge.held >= 0 { ir_fn_store_back(^m, p, ^b, bridge, span) } else { ir_fixed_store_back(^m, p, ^b, bridge.slot, bridge.cell) }
+    }
     // The call only lends its box and its arguments.
     loop slot in slots { ir_release(m, ^b, slot) }
     ir_stop_check(^m, ^b)

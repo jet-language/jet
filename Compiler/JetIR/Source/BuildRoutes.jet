@@ -1,6 +1,6 @@
 // The IR builder's runtime routes: Core calls and builtin methods through
 // the route table (argument and result carriers, payloads).
-use jet_foundation.[RUNTIME_GENERIC_HANDLES, Span, SymbolID, Type, TypeTupleField, TBuiltinOp, BodyCallArg, BodyHandleOp, TCapture, TCaptureFacts, TClosureOp, TEffectFacts, TEffectSpan, NodeKind, TFailureCarrier, BodyFnValueKind, BodyLambda, BodyLambdaBody, TTryConvert, checked_builtin_mutates_receiver, checked_generated_local, type_carrier_identity, decl_id_index, ir_native_type, ir_record_schema_row]
+use jet_foundation.[RUNTIME_GENERIC_HANDLES, AccessConvention, FunctionCallMetadata, Span, SymbolID, Type, TypeTupleField, TBuiltinOp, BodyCallArg, BodyHandleOp, TCapture, TCaptureFacts, TClosureOp, TEffectFacts, TEffectSpan, NodeKind, TFailureCarrier, BodyFnValueKind, BodyLambda, BodyLambdaBody, TTryConvert, checked_builtin_mutates_receiver, checked_generated_local, function_param_writes, type_carrier_identity, decl_id_index, ir_native_type, ir_record_schema_row]
 
 // A buffer of `bytes` bytes (a slot) for elements of row `element` to
 // replace the one of the List at `list`, null when `try` and refused. In a
@@ -2291,8 +2291,10 @@ ir_fn_type_widens: fn(from_ty: Type, to_ty: Type) -> Bool Never! {
 // does (IRLambdaJob `narrows`, ir_try_failure). The call adapts each
 // argument to the value's parameter (ir_indirect_call), so a function
 // argument converts the same way; when only those differ, the closure
-// returns what the value returns. Built as its own function like a source
-// lambda (ir_lambda).
+// returns what the value returns. A written parameter (`fn(^Int)`) is a
+// write parameter of the closure too, whose caller's address the call
+// passes straight on (ir_fn_bridge where its function type converts).
+// Built as its own function like a source lambda (ir_lambda).
 ir_fn_widen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, span: Span) -> Int Never! {
     have: b.f.slot_type[slot]
     from_ty: ir_row_ty(m, p, have)
@@ -2300,10 +2302,12 @@ ir_fn_widen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, 
     ^params: [Type]{}
     ^from_ret: Type?{None}
     ^returned: Type?{None}
+    ^metadata: FunctionCallMetadata?{None}
     if ir_untag(from_ty) == .Fn(_, fn_ret, _, _, _, _) { from_ret = fn_ret }
-    if ir_untag(to_ty) == .Fn(to_params, to_ret, _, _, _, _) {
+    if ir_untag(to_ty) == .Fn(to_params, to_ret, _, _, to_metadata, _) {
         params = to_params
         returned = to_ret
+        metadata = to_metadata
     }
     unit: Type.Named{name: "Unit"}
     from_result: from_ret ?? unit
@@ -2312,10 +2316,13 @@ ir_fn_widen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, 
     inner: ir_node(^m, p, ^b, from_ty, NodeKind.Local{local: checked_generated_local(inner_name, span, from_ty)}, span)
     ^names: [String]{}
     ^args: [BodyCallArg]{}
+    ^conventions: [AccessConvention]{}
     loop (index, param) in params {
         name: "fn_widen_arg_{index}"
         local: ir_node(^m, p, ^b, param, NodeKind.Local{local: checked_generated_local(name, span, param.copy())}, span)
-        args.push(ir_policy_arg(local, true))
+        writes: function_param_writes(metadata, index)
+        args.push(BodyCallArg{value: local, template_items: [SymbolID]{}, borrow: !writes, mut_borrow: writes, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false})
+        conventions.push(if writes { AccessConvention.Write } else { AccessConvention.Read })
         names.push(name)
     }
     call: ir_node(^m, p, ^b, from_result, NodeKind.IndirectCall{callee: inner, type_args: [Type]{}, args: args, signature: from_ty}, span)
@@ -2339,7 +2346,7 @@ ir_fn_widen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, 
         capture_facts: TCaptureFacts{escapes: false, needs_fn_mut: false, mutable: [String]{}, cloned: [String]{}, frozen: [String]{}, materialized: [String]{}, moved: [String]{}, lent: [Int]{}},
         failure_carrier: carrier,
         effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
-        host_param_conventions: None,
+        host_param_conventions: if metadata == None { None } else { Val(conventions) },
         source_params: names,
         source_param_symbols: [SymbolID]{},
         param_types: params,
@@ -2365,6 +2372,36 @@ ir_fn_widen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int, 
     ir_emit(^b.f, IROp.FunctionAddress, code, id, -1, -1, b.line)
     ir_emit(^b.f, IROp.Store, -1, boxed, 8, code, b.line)
     boxed
+}
+
+// A written argument whose function type differs from the parameter's in
+// whether it can fail (a converting closure's written `^fn()` parameter,
+// ir_fn_widen, passed on to the function it wraps): the callee reads and
+// replaces a function of the parameter's form, so the call lends a frame
+// cell holding the value at `address` (of row `held`) converted to `lent`
+// (ir_fn_widen), and ir_fn_store_back puts what the cell holds after the
+// call back, converted the other way.
+ir_fn_bridge: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, address: Int, held: Int, lent: Int, span: Span) -> IRWriteBack Never! {
+    held_value: ir_load_at(m, ^b, address, 0, held)
+    current: ir_own(^m, p, ^b, held_value)
+    converted: ir_fn_widen(^m, p, ^b, current, lent, span)
+    pointer_row: ir_pointer_row(^m)
+    cell: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, cell, 8, 8, -1, b.line)
+    ir_store_at(^m, p, ^b, cell, 0, converted)
+    IRWriteBack{cell: cell, slot: address, held: held, lent: lent}
+}
+
+// After the call, the function the callee left in ir_fn_bridge's cell goes
+// back to the bridged address as the address's own row: the converting
+// closure takes the cell's reference, and the address's old value ends.
+ir_fn_store_back: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, bridge: IRWriteBack, span: Span) Never! {
+    value: ir_load_at(m, ^b, bridge.cell, 0, bridge.lent)
+    b.fresh[value] = true
+    back: ir_fn_widen(^m, p, ^b, value, bridge.held, span)
+    old: ir_load_at(m, ^b, bridge.slot, 0, bridge.held)
+    if ir_has_drop(m, b, old) { ir_emit(^b.f, IROp.Drop, -1, old, -1, -1, b.line) }
+    ir_store_at(^m, p, ^b, bridge.slot, 0, back)
 }
 
 // `Atomic.new(value)`: fresh 8-aligned frame storage the runtime initializes
