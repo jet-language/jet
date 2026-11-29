@@ -46921,6 +46921,88 @@
       "completedAt": "2026-11-26T03:06:48.903Z",
       "questions": [],
       "retiredAt": "2026-11-29T03:50:35.839Z"
+    },
+    {
+      "id": "c0ba141x",
+      "num": 5088,
+      "title": "Build D-LINK-MODEL1=A: each linked part has its own linkage, shown by jet inspect",
+      "body": "## Situation\nJet native programs are fully static Linux executables today: the runtime pack carries a private musl libc (used only for pthread, getaddrinfo DNS, and libm math) and no dynamic loader. The code already marks musl as interim (Compiler/JetRuntime/imports.list:10 \"musl until glibc dynamic linking\"; Thread.jet: \"interim pthread imports die when musl leaves the pack\"; raw clone/futex already written). D-JPK-VARIANT1=D ratified `runtime/libc` and `linkage` as native variant axes with context-derived defaults, but no decision says which default applies when.\n\nThe owner wants Jet-native raylib (#5086) that works out of the box. The GPU is only reachable through the vendor driver the user's OS ships (Linux: libGL/libEGL/libvulkan + libX11/libwayland-client, built against glibc; macOS: Metal/libSystem; Windows: d3d/opengl32/kernel32). Those must be loaded from the user's system at run time by the platform's own loader. A static musl process cannot load a glibc-built driver (the driver expects glibc's loader, TLS and allocator).\n\nOther languages: C, C++, Rust, Jai link the platform libc dynamically by default (Jai: `#system_library \"d3d11\"`, OS loader, no custom loader). Go and Zig build fully static binaries with no libc for pure programs and switch to dynamic platform-libc linking when a program needs system libraries (cgo / linkSystemLibrary). macOS and Windows effectively require dynamic system libraries for every program.\n\n## Same program under each option\n```jet\n// tool.jet (CLI)        // game.jet\nfn run() {               fn run() {\n    print(\"hi\")              window := game.open(800, 600, \"demo\")\n}                            ...\n                         }\n```\n\n### A. Static by default, dynamic when the program needs OS libraries (recommended)\n- tool.jet -> one static file, no libc (musl removed: Jet's own threads/DNS/math), runs on any Linux of the same architecture.\n- game.jet -> dynamically linked against the platform libc (glibc on Linux), GPU/window drivers loaded by the OS loader. The compiler decides from what the program reaches (graphics/windowing Core APIs, `#Import(c)` of a system library); no annotation needed.\n- Expert path: `jet build --linkage=static|dynamic` (the D-JPK-VARIANT1 axis) to force either; forcing static on a program that needs drivers is a diagnostic.\n- macOS/Windows: always dynamic against system libraries (the platforms require it); static only on Linux.\n- Trade-offs: two link modes to maintain and test (I9 parity runs both). Dynamic Linux builds inherit glibc version skew: build against an old-enough glibc baseline (as Go/Rust release builds do) so binaries run on older distros.\n- Edge cases: a static program that later adds graphics silently becomes dynamic (shown in `jet build` output and `jet inspect`); plugin hosts (#5087) stay static (the WASM interpreter needs no OS library).\n\n### B. Always dynamic (C/Rust/Jai model)\n- Both programs link the platform libc dynamically. One mode, simplest mental model, drivers always reachable.\n- Trade-offs: no \"copy one file to any Linux box\" for CLI tools and servers (glibc skew; containers need a libc); slightly slower start; musl still leaves.\n\n### C. Always static, with a Jet-written loader for driver libraries\n- Listed for completeness, not recommended: vendor GPU drivers (Mesa, NVIDIA) are glibc-built and depend on glibc loader internals and TLS; a custom loader in a non-glibc process would have to reimplement glibc's ABI. Impractical and fragile.\n\n### D. Keep today's model (static musl, no graphics without dlopen)\n- Raylib stays headless-only natively; contradicts the owner direction in #5086.\n\n## Related owner directions (2026-10-21)\n- HarfBuzz is removed: core.font shapes with Jet's own shaper only (correct for Latin/Cyrillic/Greek; complex scripts wrong until a Jet-native OpenType GSUB/GPOS shaper exists - Rust's rustybuzz and Go's go-text are pure-language precedents).\n- musl leaves the runtime in every option (Jet-owned threads, DNS resolver, math).\n",
+      "kind": "task",
+      "track": "epoch",
+      "epoch": "G5",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P1",
+      "plan": null,
+      "checkSteps": null,
+      "probe": null,
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-10-23",
+          "by": "agent",
+          "text": "Board burndown 2026-10-22: the open decision in this card is drafted as owner ballot D-LINK-MODEL1 (draft for Main to file). The card text is background, not the decision."
+        },
+        {
+          "at": "2026-10-21",
+          "by": "agent",
+          "text": "Owner amendment (2026-10-21): linkage is decided PER LINKED ITEM, not only per program, and is controllable in the package's fn build settings. Each linked item (Jet runtime and libc, a system library such as libGL or libX11, a bundled C library, a foreign closure) carries its own linkage (static or dynamic); option A's rule supplies each item's default (pure Jet and bundled C sources static; OS driver and system libraries dynamic, which makes the executable dynamically linked against the platform libc). The build function can override linkage per item (and the CLI flag --linkage stays the whole-program expert override). A request that cannot work (static linkage for a system driver library, static libc on macOS/Windows) is a diagnostic. To ballot before implementation: the exact build-settings spelling, the per-item defaults table, and how jet inspect reports the resulting linkage per item."
+        },
+        {
+          "at": "2026-10-21",
+          "by": "agent",
+          "text": "Owner selected option A (2026-10-21): static by default, dynamic when needed. CLI tools, servers and scripts build as one static file with no libc (musl leaves the runtime: Jet-owned threads via raw clone/futex, DNS resolver, math). Programs that reach graphics/windowing Core APIs or import a system C library build dynamically linked against the platform libc (glibc on Linux, with an old-enough baseline for portability) so OS drivers load through the platform loader; macOS/Windows always link system libraries dynamically. Expert override: jet build --linkage=static|dynamic (the D-JPK-VARIANT1 linkage axis); forcing static on a program that needs drivers is a diagnostic. Also owner directions: HarfBuzz removed (core.font shapes with Jet's own shaper; a Jet-native OpenType shaper is the later path), Jet-native raylib (#5086), WASM-interpreter plugins after D-ARCH-IR1 (#5087)."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "D-LINK-MODEL1=A: each linked part has its own linkage (pure Jet and bundled C static; OS drivers and system libraries dynamic), `fn build` can change any part, and `jet inspect` lists each part with its linkage and source.",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "dev e4cdcc0d458 (batch-62 compiler): LinkModel.jet + DynamicLink.jet + InspectChoices.jet implement per-part linkage defaults, fn build/profile/CLI overrides, OS driver static refusal, and jet inspect choices reporting; Tests/Cases/LinkModel/defaults_and_override.case PASS 1/1, Compiler/JetCLI/Tests/LinkModel.jet 3/3 PASS (incl. 16 CLI snapshots & 14 native binaries O0/O1/O2), BuildOptions PASS, CommandSettings guard PASS.",
+          "at": "2026-11-26T06:32:03.294Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "LinkModel/defaults_and_override"
+          }
+        },
+        {
+          "n": 2,
+          "text": "The declared native package and module closure feeds linker inputs and missing-library errors, including the canonical z package key for -lz, proven by link execution on O0, O1 and O2.",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "dev e4cdcc0d458 (batch-62 compiler): ForeignLink.jet + LinkModel.jet feed declared native package/module closure and canonical z key for -lz into linker inputs and missing-library errors; Tests/Cases/LinkModel/native_closure_feeds_linker.case PASS 1/1 across O0, O1, O2.",
+          "at": "2026-11-26T06:32:04.134Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "LinkModel/native_closure_feeds_linker"
+          }
+        }
+      ],
+      "refs": [
+        "5086",
+        "5087"
+      ],
+      "tags": [
+        "ballot",
+        "linking",
+        "runtime",
+        "wayfinder:decision"
+      ],
+      "parentId": "c0rc2iou",
+      "needsAcceptance": false,
+      "created": "2026-10-21T14:37:08.760Z",
+      "updated": "2026-11-26T06:32:06.028Z",
+      "updatedBy": "Orchestrator",
+      "criteriaLastN": 2,
+      "completedAt": "2026-11-26T06:32:06.028Z",
+      "questions": [],
+      "retiredAt": "2026-11-29T06:54:03.169Z"
     }
   ]
 }
