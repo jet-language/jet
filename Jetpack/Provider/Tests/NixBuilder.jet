@@ -16,11 +16,11 @@ PROVIDER_TEST_NATIVE_FLAKE: #run { `{
 ` }
 
 provider_test_nix_roots: fn(label: String) -[FS]> HangarRoots {
-    HangarRoots.at(files.tmpdir("jet-native-nix-builder-{label}-") ?? panic("scratch roots"))
+    HangarRoots.at(files.tmpdir("jet-native-nix-builder-{label}-") !! panic("scratch roots"))
 }
 
 provider_test_nix_source: fn(label: String) -[FS]> String {
-    files.tmpdir("jet-native-nix-builder-source-{label}-") ?? panic("scratch source")
+    files.tmpdir("jet-native-nix-builder-source-{label}-") !! panic("scratch source")
 }
 
 // The builds run in the native sandbox, bubblewrap on Linux: false once the
@@ -31,27 +31,27 @@ provider_test_require_sandbox: fn() -[FS, Env]> Bool {
 
 provider_test_fixed_evaluation: fn() -> NixNativeDerivation {
     hash: pkg_sha256_hex("hi\n".bytes())
-    nix_evaluate_derivation("builtins.derivationStrict {{ name = \"native-hello\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo hi > $out\" ]; outputHashAlgo = \"sha256\"; outputHashMode = \"flat\"; outputHash = \"{hash}\"; }}", "x86_64-linux") ?? panic("fixed derivation")
+    nix_evaluate_derivation("builtins.derivationStrict {{ name = \"native-hello\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; args = [ \"-c\" \"echo hi > $out\" ]; outputHashAlgo = \"sha256\"; outputHashMode = \"flat\"; outputHash = \"{hash}\"; }}", "x86_64-linux") !! panic("fixed derivation")
 }
 
 provider_test_native_entry: fn(verification: StoreVerification, roots: HangarRoots, source: String, evaluation: NixNativeDerivation) -[FS, Env, Exec, Time, Time.Wait]> StoreEntry {
-    build: provider_nix_build_derivation(roots, source, evaluation) ?? panic("native build: {err.message()}")
-    provider_nix_admit_built_derivation(verification, roots, build, "./flake.nix#native-hello", "") ?? panic("native admission")
+    build: provider_nix_build_derivation(roots, source, evaluation) !! panic("native build: {err.message()}")
+    provider_nix_admit_built_derivation(verification, roots, build, "./flake.nix#native-hello", "") !! panic("native admission")
 }
 
 #Test("provider native derivation build enters hangar with receipt") {
     if !provider_test_require_sandbox() {
         return
     }
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     evaluation: provider_test_fixed_evaluation()
     roots: provider_test_nix_roots("admit")
     source: provider_test_nix_source("admit")
-    build: provider_nix_build_derivation(roots, source, evaluation) ?? panic("native build: {err.message()}")
+    build: provider_nix_build_derivation(roots, source, evaluation) !! panic("native build: {err.message()}")
     assert_eq((build.outputs.get("out") ?? panic("built out")).store_path, evaluation.output_path("out") ?? panic("evaluated out"))
-    entry: provider_nix_admit_built_derivation(verification, roots, build, "./flake.nix#native-hello", "") ?? panic("native admission")
+    entry: provider_nix_admit_built_derivation(verification, roots, build, "./flake.nix#native-hello", "") !! panic("native admission")
     assert(entry.out.starts_with("{files.join(roots.hangar_dir(), "objects")}/"))
-    assert_eq(entry.envelope.output_hash, pkg_try_output_hash_of_in_hangar(entry.out, roots.hangar_dir(), false) ?? panic("hangar output hash"))
+    assert_eq(entry.envelope.output_hash, pkg_try_output_hash_of_in_hangar(entry.out, roots.hangar_dir(), false) !! panic("hangar output hash"))
     assert(entry.receipt != "")
     receipt_path: files.join(files.join(roots.hangar_dir(), "receipts"), entry.receipt)
     assert(files.is_file(receipt_path))
@@ -61,7 +61,7 @@ provider_test_native_entry: fn(verification: StoreVerification, roots: HangarRoo
     assert(receipt.contains("input\t70726f64756365722d7265636f7264\t"))
     assert(receipt.contains("outcome\t\t706173736564\n"))
     assert_eq(entry.receipt, "sha256-{pkg_sha256_hex(receipt.bytes())}")
-    producer: ProducerRecord.decode(entry.producer_record) ?? panic("producer record")
+    producer: ProducerRecord.decode(entry.producer_record) !! panic("producer record")
     assert_eq(producer.provider, "nix")
     assert_eq(producer.facts.get("build.sandbox"), Val("native"))
     assert_eq(producer.facts.get("nix.drv_path"), Val(evaluation.drv_path))
@@ -73,7 +73,7 @@ provider_test_native_entry: fn(verification: StoreVerification, roots: HangarRoo
     if !provider_test_require_sandbox() {
         return
     }
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     evaluation: provider_test_fixed_evaluation()
     roots: provider_test_nix_roots("receipt-route")
     source: provider_test_nix_source("receipt-route")
@@ -92,9 +92,9 @@ provider_test_native_entry: fn(verification: StoreVerification, roots: HangarRoo
         source_state: SourceState.Substituted,
         named_outputs: [String:String]{"out": native.out},
         references: native.references,
-        producer: ProducerRecord.decode(native.producer_record) ?? panic("producer record"),
+        producer: ProducerRecord.decode(native.producer_record) !! panic("producer record"),
     }
-    substituted_entry: store_record_realized_mode(verification, roots, substituted) ?? panic("substituted record")
+    substituted_entry: store_record_realized_mode(verification, roots, substituted) !! panic("substituted record")
     assert_eq(native.receipt, substituted_entry.receipt)
     assert_eq(native.envelope.output_hash, substituted_entry.envelope.output_hash)
     assert(native.envelope.provenance != substituted_entry.envelope.provenance)
@@ -106,7 +106,7 @@ provider_test_native_entry: fn(verification: StoreVerification, roots: HangarRoo
     if !provider_test_require_sandbox() {
         return
     }
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     evaluation: provider_test_fixed_evaluation()
     source: provider_test_nix_source("repro")
     left_roots: provider_test_nix_roots("repro-left")
@@ -115,8 +115,8 @@ provider_test_native_entry: fn(verification: StoreVerification, roots: HangarRoo
     right: provider_test_native_entry(verification, right_roots, source, evaluation)
     assert_eq(left.envelope.output_hash, right.envelope.output_hash)
     assert_eq(left.receipt, right.receipt)
-    left_producer: ProducerRecord.decode(left.producer_record) ?? panic("left producer")
-    right_producer: ProducerRecord.decode(right.producer_record) ?? panic("right producer")
+    left_producer: ProducerRecord.decode(left.producer_record) !! panic("left producer")
+    right_producer: ProducerRecord.decode(right.producer_record) !! panic("right producer")
     assert_eq(left_producer.facts.get("nix.drv_path"), right_producer.facts.get("nix.drv_path"))
     files.remove_all(left_roots.root) !! panic("left cleanup")
     files.remove_all(right_roots.root) !! panic("right cleanup")
@@ -128,15 +128,15 @@ provider_test_native_entry: fn(verification: StoreVerification, roots: HangarRoo
     if !provider_test_require_sandbox() {
         return
     }
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     project: provider_test_nix_source("repository-project")
     flake: files.join(project, "native-builder-flake.nix")
     files.write(flake, PROVIDER_TEST_NATIVE_FLAKE) !! panic("fixture flake")
     roots: provider_test_nix_roots("repository")
-    entry: provider_nix_build_repository_output(verification, roots, project, flake, "x86_64-linux", "native", "./Tests/Fixtures/NixCompat/native-builder-flake.nix#native", "") ?? panic("repository build: {err.message()}")
+    entry: provider_nix_build_repository_output(verification, roots, project, flake, "x86_64-linux", "native", "./Tests/Fixtures/NixCompat/native-builder-flake.nix#native", "") !! panic("repository build: {err.message()}")
     assert_eq(entry.name, "native-repository")
     assert(entry.out.starts_with("{files.join(roots.hangar_dir(), "objects")}/"))
-    producer: ProducerRecord.decode(entry.producer_record) ?? panic("producer record")
+    producer: ProducerRecord.decode(entry.producer_record) !! panic("producer record")
     assert_eq(producer.facts.get("build.sandbox"), Val("native"))
     files.remove_all(roots.root) !! panic("roots cleanup")
     files.remove_all(project) !! panic("project cleanup")
@@ -146,7 +146,7 @@ provider_test_native_entry: fn(verification: StoreVerification, roots: HangarRoo
     if !provider_test_require_sandbox() {
         return
     }
-    evaluation: nix_evaluate_derivation(`builtins.derivationStrict { name = "native-fail"; system = "x86_64-linux"; builder = "/bin/sh"; args = [ "-c" "exit 7" ]; }`, "x86_64-linux") ?? panic("failing derivation")
+    evaluation: nix_evaluate_derivation(`builtins.derivationStrict { name = "native-fail"; system = "x86_64-linux"; builder = "/bin/sh"; args = [ "-c" "exit 7" ]; }`, "x86_64-linux") !! panic("failing derivation")
     roots: provider_test_nix_roots("failure")
     source: provider_test_nix_source("failure")
     if provider_nix_build_derivation(roots, source, evaluation) == {
@@ -183,7 +183,7 @@ provider_test_fail_native: fn(error: NativeNixBuildError) NativeNixBuildError! {
 
 // The provider error a native build failure becomes when it propagates.
 provider_test_propagate: fn(error: NativeNixBuildError) ProviderError! {
-    provider_test_fail_native(error)
+    provider_test_fail_native(error)!
 }
 
 provider_test_converted: fn(error: NativeNixBuildError) -> ProviderError {

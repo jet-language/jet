@@ -19,7 +19,7 @@ store_artifact_test_root: fn(label: String) -[Env, Rand]> String {
 }
 
 store_artifact_test_open: fn(config: ArtifactStoreConfig) -[FS, Env, Rand]> ArtifactStore {
-    ArtifactStore.open(config) ?? panic("store opens")
+    ArtifactStore.open(config) !! panic("store opens")
 }
 
 // A store with capacity `cap` and no disk reserve.
@@ -100,7 +100,7 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? {
 #Test("artifact store lock timeout reports owner and elapsed wait") {
     root: store_artifact_test_root("lock")
     store: store_artifact_test_open(ArtifactStoreConfig.new(root).with_cap_bytes(1024).with_reserve_bytes(0).with_lock_wait(time.duration_ms(25)))
-    lock: store.acquire_lock() ?? panic("test lock")
+    lock: store.acquire_lock() !! panic("test lock")
     if store.acquire_lock() == {
         .Ok(_) -> { panic("live lock unexpectedly acquired") }
         .Err(error) -> {
@@ -130,15 +130,15 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? {
 #Test("artifact store concurrent publishers wait for shared lock") {
     root: store_artifact_test_root("concurrent")
     store: store_artifact_test_open(ArtifactStoreConfig.new(root).with_cap_bytes(1024 * 1024).with_reserve_bytes(0).with_lock_wait(time.duration_seconds(600)))
-    lock: store.acquire_lock() ?? panic("test lock")
+    lock: store.acquire_lock() !! panic("test lock")
     left_store: store.copy()
     right_store: store.copy()
     left: task ^^left_store { store_artifact_test_published(left_store, "left") }
     right: task ^^right_store { store_artifact_test_published(right_store, "right") }
     time.sleep(time.duration_ms(500))
     close(lock)
-    assert_eq(left.join() ?? panic("left publisher task"), "")
-    assert_eq(right.join() ?? panic("right publisher task"), "")
+    assert_eq(left.join() !! panic("left publisher task"), "")
+    assert_eq(right.join() !! panic("right publisher task"), "")
     store_artifact_test_cleanup(root)
 }
 
@@ -150,7 +150,7 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? {
     assert_eq(store.config().root(), root)
     assert_eq(store.owner().pid(), sys.pid())
     assert(store.owner().start() != "")
-    object: store.publish_blob(bytes) ?? panic("publish")
+    object: store.publish_blob(bytes) !! panic("publish")
     assert_eq(object.length(), bytes.len())
     assert_eq(store_artifact_test_blob(store, object), Val(bytes))
     assert(files.is_file(store.object_path(object)))
@@ -162,11 +162,11 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? {
 #Test("artifact store corrupt blob is quarantined and can be republished") {
     root: store_artifact_test_root("corrupt-blob")
     store: store_artifact_test_store(root, 1024)
-    object: store.publish_blob("good".bytes()) ?? panic("publish")
+    object: store.publish_blob("good".bytes()) !! panic("publish")
     files.write_bytes(store.object_path(object), "bad".bytes()) !! panic("corrupt")
     assert_eq(store_artifact_test_blob(store, object), None)
     assert_eq(store_artifact_test_entries(files.join(root, "quarantine")), 1)
-    store.publish_object(object, "good".bytes()) ?? panic("repair")
+    store.publish_object(object, "good".bytes()) !! panic("repair")
     assert_eq(store_artifact_test_blob(store, object), Val("good".bytes()))
     store_artifact_test_cleanup(root)
 }
@@ -175,7 +175,7 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? {
     root: store_artifact_test_root("action")
     store: store_artifact_test_store(root, 1024)
     action: store.action("compile|unit-a")
-    store.publish_action(action, "record".bytes()) ?? panic("publish")
+    store.publish_action(action, "record".bytes()) !! panic("publish")
     assert_eq(store_artifact_test_action(store, action), Val("record".bytes()))
     if store.publish_action(action, "different".bytes()) == {
         .Ok(_) -> { panic("a different record replaced an immutable action") }
@@ -190,7 +190,7 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? {
 #Test("artifact store lto namespace round trip") {
     root: store_artifact_test_root("lto")
     store: store_artifact_test_store(root, 1024)
-    object: store.publish_lto("output-identity", "thin-lto".bytes()) ?? panic("publish")
+    object: store.publish_lto("output-identity", "thin-lto".bytes()) !! panic("publish")
     assert_eq(store_artifact_test_lto(store, "output-identity", object), Val("thin-lto".bytes()))
     assert(files.is_file(store.lto_path("output-identity", object)))
     store_artifact_test_cleanup(root)
@@ -199,14 +199,14 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? {
 #Test("artifact store journal replays and prune is lru and deterministic") {
     root: store_artifact_test_root("journal")
     store: store_artifact_test_store(root, 1024)
-    first: store.publish_blob("1111".bytes()) ?? panic("first")
-    second: store.publish_blob("2222".bytes()) ?? panic("second")
-    third: store.publish_blob("3333".bytes()) ?? panic("third")
+    first: store.publish_blob("1111".bytes()) !! panic("first")
+    second: store.publish_blob("2222".bytes()) !! panic("second")
+    third: store.publish_blob("3333".bytes()) !! panic("third")
     assert_eq(store_artifact_test_blob(store, second), Val("2222".bytes()))
     reopened: store_artifact_test_open(store.config())
-    status: reopened.status() ?? panic("status")
+    status: reopened.status() !! panic("status")
     assert_eq(status.entries.len(), 3)
-    report: reopened.prune_to(4) ?? panic("prune")
+    report: reopened.prune_to(4) !! panic("prune")
     assert_eq(report.after_bytes, 4)
     assert(store_artifact_test_blob(reopened, second) != None)
     assert(store_artifact_test_blob(reopened, first) == None)
@@ -216,42 +216,42 @@ store_artifact_test_host_limit: fn(store: ArtifactStore) -[FS]> Int? {
 
 // The store's footprint as a capacity check reads it, under the store lock.
 store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> Int {
-    lock: store.acquire_lock() ?? panic("tally lock")
+    lock: store.acquire_lock() !! panic("tally lock")
     defer close(lock)
-    store.footprint_locked() ?? panic("footprint")
+    store.footprint_locked() !! panic("footprint")
 }
 
 #Test("artifact store footprint tally follows the journal and is rebuilt when stale") {
     root: store_artifact_test_root("tally")
     store: store_artifact_test_store(root, 1024)
-    _: store.publish_blob("1111".bytes()) ?? panic("first")
-    _: store.publish_blob("22222".bytes()) ?? panic("second")
-    _: store.publish_blob("333333".bytes()) ?? panic("third")
+    _: store.publish_blob("1111".bytes()) !! panic("first")
+    _: store.publish_blob("22222".bytes()) !! panic("second")
+    _: store.publish_blob("333333".bytes()) !! panic("third")
     tally: files.join(root, STORE_ARTIFACT_FOOTPRINT_FILE)
     assert(files.is_file(tally))
     assert_eq(store_artifact_test_tallied(store), 15)
     assert_eq(store_artifact_test_tallied(store), 15)
     // The prune compacts the journal under the tally.
-    report: store.prune_to(6) ?? panic("prune")
+    report: store.prune_to(6) !! panic("prune")
     assert_eq(report.after_bytes, 6)
     assert_eq(store_artifact_test_tallied(store), 6)
-    _: store.publish_blob("7777777".bytes()) ?? panic("fourth")
+    _: store.publish_blob("7777777".bytes()) !! panic("fourth")
     assert_eq(store_artifact_test_tallied(store), 13)
     files.write(tally, "{STORE_ARTIFACT_VERSION}|footprint|0|999|-\n") !! panic("stale tally")
     assert_eq(store_artifact_test_tallied(store), 13)
     files.write(tally, "not a tally") !! panic("malformed tally")
     assert_eq(store_artifact_test_tallied(store), 13)
-    assert_eq((store.status() ?? panic("status")).footprint_bytes, 13)
+    assert_eq((store.status() !! panic("status")).footprint_bytes, 13)
     store_artifact_test_cleanup(root)
 }
 
 #Test("artifact store capacity prunes from the footprint tally") {
     root: store_artifact_test_root("tally-cap")
     store: store_artifact_test_store(root, 12)
-    first: store.publish_blob("1111".bytes()) ?? panic("first")
-    second: store.publish_blob("2222".bytes()) ?? panic("second")
-    third: store.publish_blob("3333".bytes()) ?? panic("third")
-    fourth: store.publish_blob("4444".bytes()) ?? panic("fourth")
+    first: store.publish_blob("1111".bytes()) !! panic("first")
+    second: store.publish_blob("2222".bytes()) !! panic("second")
+    third: store.publish_blob("3333".bytes()) !! panic("third")
+    fourth: store.publish_blob("4444".bytes()) !! panic("fourth")
     assert(store_artifact_test_blob(store, first) == None)
     assert(store_artifact_test_blob(store, second) != None)
     assert(store_artifact_test_blob(store, third) != None)
@@ -263,19 +263,19 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
 #Test("artifact store live lease pins blob and stale lease is reclaimed") {
     root: store_artifact_test_root("lease")
     store: store_artifact_test_store(root, 1024)
-    first: store.publish_blob("1111".bytes()) ?? panic("first")
-    second: store.publish_blob("2222".bytes()) ?? panic("second")
-    lease: store.acquire_lease([ObjectHandle]{first}) ?? panic("lease")
+    first: store.publish_blob("1111".bytes()) !! panic("first")
+    second: store.publish_blob("2222".bytes()) !! panic("second")
+    lease: store.acquire_lease([ObjectHandle]{first}) !! panic("lease")
     assert_eq(lease.owner(), store.owner())
     assert_eq(files.dirname(lease.path()), files.join(root, "leases"))
     stale: files.join(files.join(root, "leases"), "lease-stale")
     files.write(stale, "{STORE_ARTIFACT_VERSION}|lease|4294967295|dead\nblob|{second.key()}\n") !! panic("stale lease")
-    report: store.prune_to(0) ?? panic("prune")
+    report: store.prune_to(0) !! panic("prune")
     assert(report.blocked)
     assert(store_artifact_test_blob(store, first) != None)
     assert(!files.lexists(stale))
     close(lease)
-    released: store.prune_to(0) ?? panic("prune after release")
+    released: store.prune_to(0) !! panic("prune after release")
     assert(!released.blocked)
     assert_eq(released.after_bytes, 0)
     store_artifact_test_cleanup(root)
@@ -295,37 +295,37 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
 #Test("artifact store malformed journal replays valid prefix") {
     root: store_artifact_test_root("malformed-journal")
     store: store_artifact_test_store(root, 1024)
-    object: store.publish_blob("payload".bytes()) ?? panic("publish")
+    object: store.publish_blob("payload".bytes()) !! panic("publish")
     files.append_all(files.join(root, "journal"), "not a journal record\n") !! panic("append")
     reopened: store_artifact_test_open(store.config())
     assert_eq(store_artifact_test_blob(reopened, object), Val("payload".bytes()))
-    status: reopened.status() ?? panic("status")
+    status: reopened.status() !! panic("status")
     assert_eq(status.entries.len(), 1)
     store_artifact_test_cleanup(root)
 }
 
 #Test("artifact store size parser accepts human units") {
-    assert_eq(store_artifact_parse_size("42") ?? panic("42"), 42)
-    assert_eq(store_artifact_parse_size("1k") ?? panic("1k"), 1024)
-    assert_eq(store_artifact_parse_size("2KB") ?? panic("2KB"), 2 * 1024)
-    assert_eq(store_artifact_parse_size("3MiB") ?? panic("3MiB"), 3 * 1024 * 1024)
-    assert_eq(store_artifact_parse_size("4gb") ?? panic("4gb"), 4 * 1024 * 1024 * 1024)
+    assert_eq(store_artifact_parse_size("42") !! panic("42"), 42)
+    assert_eq(store_artifact_parse_size("1k") !! panic("1k"), 1024)
+    assert_eq(store_artifact_parse_size("2KB") !! panic("2KB"), 2 * 1024)
+    assert_eq(store_artifact_parse_size("3MiB") !! panic("3MiB"), 3 * 1024 * 1024)
+    assert_eq(store_artifact_parse_size("4gb") !! panic("4gb"), 4 * 1024 * 1024 * 1024)
     assert(store_artifact_test_size_refused("nope"), "nope is not a size")
     assert(store_artifact_test_size_refused("18446744073709551615K"), "an overflowing size is refused")
 }
 
 #Test("artifact store size parser preserves the full Rust u64 domain") {
-    assert_eq(store_artifact_parse_size("9223372036854775808") ?? panic("above i64"), 9223372036854775808)
-    assert_eq(store_artifact_parse_size("18446744073709551615") ?? panic("u64 maximum"), STORE_ARTIFACT_U64_MAX)
-    assert_eq(store_artifact_parse_size(" +18446744073709551615B ") ?? panic("signed maximum bytes"), STORE_ARTIFACT_U64_MAX)
-    assert_eq(store_artifact_parse_size("18014398509481983KiB") ?? panic("largest KiB count"), 18446744073709550592)
+    assert_eq(store_artifact_parse_size("9223372036854775808") !! panic("above i64"), 9223372036854775808)
+    assert_eq(store_artifact_parse_size("18446744073709551615") !! panic("u64 maximum"), STORE_ARTIFACT_U64_MAX)
+    assert_eq(store_artifact_parse_size(" +18446744073709551615B ") !! panic("signed maximum bytes"), STORE_ARTIFACT_U64_MAX)
+    assert_eq(store_artifact_parse_size("18014398509481983KiB") !! panic("largest KiB count"), 18446744073709550592)
     assert(store_artifact_test_size_refused("18014398509481984KiB"))
     assert(store_artifact_test_size_refused("18446744073709551616"))
     assert(store_artifact_test_size_refused("-1"))
     units: store_artifact_size_units()
     loop unit in units {
         count: STORE_ARTIFACT_U64_MAX /% unit.multiplier
-        assert_eq(store_artifact_parse_size("{count}{unit.suffix}") ?? panic("largest whole unit"), count * unit.multiplier)
+        assert_eq(store_artifact_parse_size("{count}{unit.suffix}") !! panic("largest whole unit"), count * unit.multiplier)
         assert(store_artifact_test_size_refused("{count + 1}{unit.suffix}"))
     }
 }
@@ -347,12 +347,12 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     root: store_artifact_test_root("host-limit")
     store: store_artifact_test_store(root, 1024)
     assert_eq(store_artifact_test_host_limit(store), None)
-    store.set_host_limit(Val(512)) ?? panic("set host limit")
+    store.set_host_limit(Val(512)) !! panic("set host limit")
     assert_eq(store_artifact_test_host_limit(store), Val(512))
     assert_eq(store.limit(), 512)
     reopened: store_artifact_test_open(store.config())
     assert_eq(store_artifact_test_host_limit(reopened), Val(512))
-    reopened.set_host_limit(None) ?? panic("clear host limit")
+    reopened.set_host_limit(None) !! panic("clear host limit")
     assert_eq(store_artifact_test_host_limit(reopened), None)
     store_artifact_test_cleanup(root)
 }
@@ -375,9 +375,9 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     files.write(source, "artifact") !! panic("source")
     files.set_mode(source, 0o755) !! panic("source mode")
     key: ArtifactDigest.hash("artifact-key".bytes()).to_hex()
-    artifact: store.publish_file(key, source, durable: true) ?? panic("publish file")
+    artifact: store.publish_file(key, source, durable: true) !! panic("publish file")
     assert(artifact.path.starts_with(files.join(root, "cas")))
-    restored: store.restore_file(key, destination) ?? panic("restore")
+    restored: store.restore_file(key, destination) !! panic("restore")
     if restored == {
         .Hit(_, executable) -> assert(executable)
         .Missing | .Corrupt -> panic("published artifact must restore")
@@ -386,13 +386,13 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     info: files.stat(destination) !! panic("restored mode")
     assert(((info.mode) & 0o111) != 0)
     files.write(artifact.path, "broken") !! panic("corrupt object")
-    broken: store.restore_file(key, destination) ?? panic("restore corrupt")
+    broken: store.restore_file(key, destination) !! panic("restore corrupt")
     if broken == {
         .Corrupt -> {}
         .Missing | .Hit(_, _) -> panic("a corrupt object must restore as Corrupt")
     }
-    store.publish_file(key, source, durable: true) ?? panic("republish")
-    repaired: store.restore_file(key, destination) ?? panic("restore repaired")
+    store.publish_file(key, source, durable: true) !! panic("republish")
+    repaired: store.restore_file(key, destination) !! panic("restore repaired")
     if repaired == {
         .Hit(_, _) -> {}
         .Missing | .Corrupt -> panic("a republished artifact must restore")
@@ -408,7 +408,7 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     }
     root: store_artifact_test_root("second-process")
     store: store_artifact_test_store(root, 1024)
-    object: store.publish_blob("leased".bytes()) ?? panic("publish")
+    object: store.publish_blob("leased".bytes()) !! panic("publish")
     child: process.cmd([String]{"sleep", "30"}).spawn() !! panic("spawn lease child")
     pid: child.id()
     start: if store_artifact_lookup_process_start(pid) == {
@@ -418,12 +418,12 @@ store_artifact_test_tallied: fn(store: ArtifactStore) -[FS, Env, Time, Rand]> In
     owner: ArtifactProcessIdentity.new(pid, start)
     lease_path: files.join(files.join(root, "leases"), "lease-{pid}-child")
     files.write(lease_path, "{owner.owner_line("lease")}blob|{object.key()}\n") !! panic("child lease")
-    report: store.prune_to(0) ?? panic("prune")
+    report: store.prune_to(0) !! panic("prune")
     assert(report.blocked)
     assert(files.is_file(store.object_path(object)))
     child.kill() !! panic("stop lease child")
     child.wait().drop("the child was killed; its exit status is not the claim")
-    released: store.prune_to(0) ?? panic("prune after child exit")
+    released: store.prune_to(0) !! panic("prune after child exit")
     assert(!released.blocked)
     store_artifact_test_cleanup(root)
 }
@@ -611,7 +611,7 @@ STORE_ARTIFACT_TEST_BUILD_RECORD_V0: #run `{"schema":"jet.build-record/v0","prog
 // Backing-field migration regression: public accessor APIs stay intact.
 #Test("artifact store handle accessors preserve canonical identities") {
     hex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    digest: ArtifactDigest.from_hex(hex) ?? panic("valid digest")
+    digest: ArtifactDigest.from_hex(hex) !! panic("valid digest")
     object: ObjectHandle.new(digest, 42)
     assert_eq(object.digest(), digest)
     assert_eq(object.length(), 42)
@@ -620,7 +620,7 @@ STORE_ARTIFACT_TEST_BUILD_RECORD_V0: #run `{"schema":"jet.build-record/v0","prog
     action: ActionHandle.new(digest)
     assert_eq(action.digest(), digest)
     assert_eq(action.key(), hex)
-    namespace: LTONamespace.new("output-identity") ?? panic("valid namespace")
+    namespace: LTONamespace.new("output-identity") !! panic("valid namespace")
     assert_eq(namespace.name(), "output-identity")
 }
 
@@ -680,7 +680,7 @@ STORE_ARTIFACT_TEST_BUILD_RECORD_V0: #run `{"schema":"jet.build-record/v0","prog
             BuildNodeRecord{kind: "check", key: "key", subject: "main.jet", duration_ms: Float{1.5}, why_ran: "first-run", inputs: [String]{"main.jet"}},
         },
     )
-    assert_eq(BuildRecord.from_json(record.to_json()) ?? panic("build record round trip"), record)
+    assert_eq(BuildRecord.from_json(record.to_json()) !! panic("build record round trip"), record)
     if BuildRecord.from_json("not JSON") == {
         .Err(error) -> { assert_eq(error.reason, "build record is not valid JSON") }
         .Ok(_) -> panic("invalid JSON must fail")
@@ -709,7 +709,7 @@ STORE_ARTIFACT_TEST_BUILD_RECORD_V0: #run `{"schema":"jet.build-record/v0","prog
 }
 
 #Test("last-run pointer uses the canonical record codec and binds the program") {
-    bytes: store_build_last_run_encode("src/run.jet", "record-key") ?? panic("encode last run")
+    bytes: store_build_last_run_encode("src/run.jet", "record-key") !! panic("encode last run")
     assert(store_build_last_run_decode(bytes, "src/run.jet") == Val("record-key"))
     assert(store_build_last_run_decode(bytes, "other.jet") == None)
     ^damaged: bytes
@@ -731,7 +731,7 @@ STORE_ARTIFACT_TEST_BUILD_RECORD_V0: #run `{"schema":"jet.build-record/v0","prog
             BuildNodeRecord{kind: "compile", key: "checked-node", subject: "run.jet", duration_ms: 2.0, why_ran: "source changed", inputs: [String]{"run.jet"}},
         },
     )
-    _: store.publish_last_build_record(workspace, "checked-record", record) ?? panic("publish latest")
+    _: store.publish_last_build_record(workspace, "checked-record", record) !! panic("publish latest")
     found: if store.last_build_record(workspace, "run.jet") == {
         .Ok(latest) -> latest
         .Err(error) -> panic("read latest")
@@ -808,13 +808,13 @@ STORE_ARTIFACT_TEST_BUILD_RECORD_V0: #run `{"schema":"jet.build-record/v0","prog
     root: files.join(parent, "store")
     outside: files.join(parent, "outside-object")
     store: store_artifact_test_store(root, 1024)
-    object: store.publish_blob("cached".bytes()) ?? panic("publish")
+    object: store.publish_blob("cached".bytes()) !! panic("publish")
     path: store.object_path(object)
     // The link names bytes that would verify, so only refusing the link keeps
     // the read inside the cache.
     files.write(outside, "cached") !! panic("outside bytes")
     files.remove(path) !! panic("drop object")
-    files.symlink(outside, path) ?? panic("object link")
+    files.symlink(outside, path) !! panic("object link")
     assert(store_artifact_test_blob(store, object) == None, "a symlinked object must read as a miss")
     assert(!files.lexists(path), "the link is quarantined out of cas")
     assert_eq(files.read(outside) !! panic("outside survives"), "cached")

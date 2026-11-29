@@ -6,7 +6,7 @@ use {
 }
 
 cli_doctor_test_scratch: fn(label: String) -[FS]> String {
-    files.tmpdir("doctor-{label}-") ?? panic("claim doctor scratch")
+    files.tmpdir("doctor-{label}-") !! panic("claim doctor scratch")
 }
 
 cli_doctor_test_roots: fn(root: String) -> HangarRoots { HangarRoots{root: root, dev_mode: false} }
@@ -22,12 +22,12 @@ DoctorTreeNode: struct {
 // Every node under `root` in sorted path order, without following links.
 cli_doctor_test_tree: fn(root: String) -[FS]> [DoctorTreeNode] {
     ^out: [DoctorTreeNode]{}
-    if files.lexists(root) { cli_doctor_test_walk(root, root, out) }
+    if files.lexists(root) { cli_doctor_test_walk(root, root, ^out) }
     out
 }
 
 cli_doctor_test_walk: fn(root: String, path: String, out: ^[DoctorTreeNode]) -[FS]> {
-    info: files.stat(path) ?? return
+    info: files.stat(path) !! return
     relative: files.relative(path, root)
     if {
         info.is_symlink -> {
@@ -39,7 +39,7 @@ cli_doctor_test_walk: fn(root: String, path: String, out: ^[DoctorTreeNode]) -[F
             ^children: [String]{}
             loop entry in entries { children.push(entry.path) }
             children.sort()
-            loop child in children { cli_doctor_test_walk(root, child, out) }
+            loop child in children { cli_doctor_test_walk(root, child, ^out) }
         }
         else -> {
             out.push(DoctorTreeNode{relative: relative, kind: "file", bytes: files.read_bytes(path) !! panic("read scratch file")})
@@ -58,7 +58,7 @@ cli_doctor_test_trees_equal: fn(left: [DoctorTreeNode], right: [DoctorTreeNode])
 }
 
 #Test("doctor hangar enumeration rejects missing and malformed metadata") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     root: cli_doctor_test_scratch("enumeration")
     roots: cli_doctor_test_roots(root)
     files.create_dir_all(files.join(roots.hangar_dir(), "missing-meta")) !! panic("create object")
@@ -76,7 +76,7 @@ cli_doctor_test_trees_equal: fn(left: [DoctorTreeNode], right: [DoctorTreeNode])
     files.write(files.join(root, ".locks/stale.lock"), "pid=4294967294\n") !! panic("write stale lock")
     roots: cli_doctor_test_roots(root)
     assert_eq(cli_doctor_check_locks(root, roots).health, DoctorHealth.Healthy)
-    guard: env_acquire_lock(root, "held") ?? panic("acquire held lock")
+    guard: env_acquire_lock(root, "held") !! panic("acquire held lock")
     assert_eq(cli_doctor_check_locks(root, roots).health, DoctorHealth.Degraded)
     close(guard)
 
@@ -87,7 +87,7 @@ cli_doctor_test_trees_equal: fn(left: [DoctorTreeNode], right: [DoctorTreeNode])
     files.remove(files.join(policy_root, ".locks")) !! panic("remove lock file")
     files.create_dir_all(files.join(policy_root, ".locks")) !! panic("create locks")
     if !sys.is_windows() {
-        files.symlink("loop.lock", files.join(policy_root, ".locks/loop.lock")) ?? panic("create looping lock")
+        files.symlink("loop.lock", files.join(policy_root, ".locks/loop.lock")) !! panic("create looping lock")
         assert(cli_doctor_check_locks(root, policy_roots).detail.contains("could not be probed"))
     }
     files.remove_all(policy_root) !! panic("remove scratch")
@@ -99,7 +99,7 @@ cli_doctor_test_trees_equal: fn(left: [DoctorTreeNode], right: [DoctorTreeNode])
     leases: files.join(root, "leases")
     live: files.join(leases, "{process.current_pid()}-1-live")
     files.create_dir_all(live) !! panic("create live lease")
-    live_lock: env_acquire_lease_lock(live, "live") ?? panic("hold live lease")
+    live_lock: env_acquire_lease_lock(live, "live") !! panic("hold live lease")
     stale: files.join(leases, "4294967294-2-stale")
     files.create_dir_all(files.join(stale, "snapshot")) !! panic("create stale lease")
     files.write(files.join(stale, "snapshot/partial"), "interrupted") !! panic("write partial snapshot")
@@ -115,7 +115,7 @@ cli_doctor_test_trees_equal: fn(left: [DoctorTreeNode], right: [DoctorTreeNode])
 }
 
 #Test("doctor hangar check is byte for byte read only") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     root: cli_doctor_test_scratch("read-only")
     roots: cli_doctor_test_roots(root)
     files.create_dir_all(roots.hangar_dir()) !! panic("create hangar")
@@ -125,7 +125,7 @@ cli_doctor_test_trees_equal: fn(left: [DoctorTreeNode], right: [DoctorTreeNode])
     assert(!files.exists(files.join(root, ".locks")))
 
     files.create_dir_all(files.join(root, ".locks")) !! panic("create locks")
-    guard: env_acquire_lock(root, "hangar") ?? panic("hold hangar lock")
+    guard: env_acquire_lock(root, "hangar") !! panic("hold hangar lock")
     held_before: cli_doctor_test_tree(root)
     assert_eq(cli_doctor_check_hangar(verification, roots).health, DoctorHealth.Degraded)
     assert(cli_doctor_test_trees_equal(cli_doctor_test_tree(root), held_before))
@@ -141,7 +141,7 @@ cli_doctor_test_trees_equal: fn(left: [DoctorTreeNode], right: [DoctorTreeNode])
 }
 
 #Test("doctor absent hangar check does not initialize store") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     scratch: cli_doctor_test_scratch("absent")
     root: files.join(scratch, "root")
     roots: cli_doctor_test_roots(root)
@@ -157,9 +157,9 @@ cli_doctor_test_trees_equal: fn(left: [DoctorTreeNode], right: [DoctorTreeNode])
     secret: files.join(scratch, "jet.ed25519")
     // RFC 8032 section 7.1 TEST 1 seed and public key; TEST 2's public key
     // is a well-formed key that does not belong to this seed.
-    seed: hex.decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60") ?? panic("decode seed")
+    seed: hex.decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60") !! panic("decode seed")
     files.write_bytes(secret, seed) !! panic("write seed")
-    assert_eq(cli_doctor_key_pair_matches(secret, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a") ?? panic("check matching pair"), true)
-    assert_eq(cli_doctor_key_pair_matches(secret, "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c") ?? panic("check mismatched pair"), false)
+    assert_eq(cli_doctor_key_pair_matches(secret, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a") !! panic("check matching pair"), true)
+    assert_eq(cli_doctor_key_pair_matches(secret, "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c") !! panic("check mismatched pair"), false)
     files.remove_all(scratch) !! panic("remove scratch")
 }

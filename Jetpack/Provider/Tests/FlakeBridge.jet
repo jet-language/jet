@@ -70,7 +70,7 @@ PROVIDER_BRIDGE_TEST_STAGE_A_LOCK: #run { `{
 ` }
 
 provider_bridge_test_dir: fn(label: String) -[FS]> String {
-    files.tmpdir("jetpack_bridge_{label}_") ?? panic("scratch directory")
+    files.tmpdir("jetpack_bridge_{label}_") !! panic("scratch directory")
 }
 
 provider_bridge_test_fixture: fn(label: String, facts: String) -[FS]> String {
@@ -80,7 +80,7 @@ provider_bridge_test_fixture: fn(label: String, facts: String) -[FS]> String {
 }
 
 provider_bridge_test_facts: fn(text: String) -> DevShellFacts {
-    provider_parse_facts_json(text) ?? panic("facts parse")
+    provider_parse_facts_json(text) !! panic("facts parse")
 }
 
 provider_bridge_test_theme: fn() -> Theme { Theme.resolve(true) }
@@ -175,8 +175,8 @@ provider_bridge_test_read_error: fn(dir: String, fixtures: String?) -[FS, Env]> 
     dir: provider_bridge_test_dir("drift")
     files.write(files.join(dir, "flake.nix"), "{{ }}") !! panic("flake")
     fixtures: provider_bridge_test_fixture("drift_fx", `{"buildInputs": ["ripgrep", "fd"], "shellHook": ""}`)
-    first: provider_read_devshell_facts(dir, Val(fixtures)) ?? panic("first read")
-    second: provider_read_devshell_facts(dir, Val(fixtures)) ?? panic("second read")
+    first: provider_read_devshell_facts(dir, Val(fixtures)) !! panic("first read")
+    second: provider_read_devshell_facts(dir, Val(fixtures)) !! panic("second read")
     assert_eq(provider_render_shim(first), provider_render_shim(second))
     files.remove_all(dir) !! panic("cleanup")
     files.remove_all(fixtures) !! panic("cleanup fixtures")
@@ -191,7 +191,7 @@ provider_bridge_test_read_error: fn(dir: String, fixtures: String?) -[FS, Env]> 
     assert(raw.contains("flake-unsupported:shellHook"))
     assert(raw.contains("flake-evaluator"))
     assert(raw.contains("native-nix:2.34.8:"))
-    graph: FlakeGraph.load(files.join(dir, "flake.nix")) ?? panic("graph reload")
+    graph: FlakeGraph.load(files.join(dir, "flake.nix")) !! panic("graph reload")
     assert_eq(graph.unsupported, [String]{"shellHook"})
     files.remove_all(dir) !! panic("cleanup")
     files.remove_all(fixtures) !! panic("cleanup fixtures")
@@ -208,11 +208,11 @@ provider_bridge_test_read_error: fn(dir: String, fixtures: String?) -[FS, Env]> 
   };
   outputs = { ... }: { devShells.x86_64-linux.default = {}; };
 }`,
-    ) ?? panic("flake")
+    ) !! panic("flake")
     files.write(files.join(dir, "flake.lock"), PROVIDER_BRIDGE_TEST_STAGE_A_LOCK) !! panic("flake lock")
     fixtures: provider_bridge_test_fixture("locked_graph_fx", `{"buildInputs": [], "shellHook": ""}`)
     assert_eq(provider_cmd_flake(provider_bridge_test_theme(), dir, Val(fixtures)), 0)
-    graph: FlakeGraph.load(files.join(dir, "flake.nix")) ?? panic("graph reload")
+    graph: FlakeGraph.load(files.join(dir, "flake.nix")) !! panic("graph reload")
     assert_eq(graph.lock_nodes.len(), 4)
     assert_eq(graph.registries.len(), 1)
     assert_eq(graph.registries[0].alias, "nixpkgs")
@@ -246,12 +246,12 @@ provider_bridge_test_read_error: fn(dir: String, fixtures: String?) -[FS, Env]> 
     files.write(files.join(dir, "flake.nix"), "{{ packages.{other}.default = \"foreign\"; }}") !! panic("flake")
     fixtures: provider_bridge_test_fixture("cross_system_fx", `{"buildInputs": [], "shellHook": ""}`)
     assert_eq(provider_cmd_flake(provider_bridge_test_theme(), dir, Val(fixtures)), 0)
-    graph: FlakeGraph.load(files.join(dir, "flake.nix")) ?? panic("graph reload")
+    graph: FlakeGraph.load(files.join(dir, "flake.nix")) !! panic("graph reload")
     assert(graph.unsupported.contains("packages:{other}:default"))
     ^facts: DevShellFacts{packages: [String]{}, unmapped: [String]{}}
     loop output in graph.outputs {
         if output.kind == FlakeOutputKind.Package {
-            provider_record_package_output_fact(facts, output, host)
+            provider_record_package_output_fact(^facts, output, host)
         }
     }
     shim: provider_render_shim(facts)
@@ -337,7 +337,7 @@ provider_bridge_test_read_error: fn(dir: String, fixtures: String?) -[FS, Env]> 
     files.write(files.join(dir, "flake.nix"), `{ outputs = { devShells.x86_64-linux.default = (import ./sub/shell.nix) { pkgs = pkgs; }; }; }`) !! panic("flake")
     files.write(files.join(dir, "sub/shell.nix"), `{ pkgs }: { packages = [ pkgs.fd ]; buildInputs = import ../inputs.nix pkgs; }`) !! panic("shell")
     files.write(files.join(dir, "inputs.nix"), "pkgs: [ pkgs.ripgrep ]") !! panic("inputs")
-    facts: provider_read_devshell_facts(dir, None) ?? panic("native project imports must work")
+    facts: provider_read_devshell_facts(dir, None) !! panic("native project imports must work")
     assert_eq(facts.packages, [String]{"fd", "ripgrep"})
 
     files.write(files.join(dir, "sub/shell.nix"), `{ pkgs }: { packages = import ../../outside.nix pkgs; }`) !! panic("escaping shell")
@@ -351,7 +351,7 @@ provider_bridge_test_read_error: fn(dir: String, fixtures: String?) -[FS, Env]> 
         outside: provider_bridge_test_dir("native_import_outside")
         files.write(files.join(outside, "escape.nix"), "pkgs: [ pkgs.fd ]") !! panic("outside import")
         files.write(files.join(dir, "sub/shell.nix"), `{ pkgs }: { packages = import ./escape.nix pkgs; }`) !! panic("linked shell")
-        files.symlink(files.join(outside, "escape.nix"), files.join(dir, "sub/escape.nix")) ?? panic("symlink")
+        files.symlink(files.join(outside, "escape.nix"), files.join(dir, "sub/escape.nix")) !! panic("symlink")
         if provider_bridge_test_read_error(dir, None) == {
             .Unsupported(reason) -> assert(reason.contains("symlinks are not allowed"))
             .BuildFailed(_) | .BadOutput(_) | .Ingest(_) | .FixtureMissing(_) | .ForeignProjection(_) | .CoreBuild(_) | .Cran(_) | .LuaRocks(_) | .Registry(_, _) | .MonorepoFetch(_) | .MemberOutsideWorkspace(_) | .Adapter(_) | .BuildDebug(_) | .SandboxUnavailable(_) | .Channel(_) | .Offline(_) | .NixIndex(_) | .NixCache(_) -> {
@@ -368,7 +368,7 @@ provider_bridge_test_read_error: fn(dir: String, fixtures: String?) -[FS, Env]> 
 #Test("bridge native path works without nix") {
     dir: provider_bridge_test_dir("native_no_nix")
     files.write(files.join(dir, "flake.nix"), `{ devShells.x86_64-linux.default = { packages = [ pkgs.fd ]; }; }`) !! panic("flake")
-    facts: provider_read_devshell_facts(dir, None) ?? panic("native evaluator must not need Nix")
+    facts: provider_read_devshell_facts(dir, None) !! panic("native evaluator must not need Nix")
     assert_eq(facts.packages, [String]{"fd"})
     files.remove_all(dir) !! panic("cleanup")
 }
@@ -377,7 +377,7 @@ provider_bridge_test_read_error: fn(dir: String, fixtures: String?) -[FS, Env]> 
     dir: provider_bridge_test_dir("native_budget")
     ^bytes: [U8]{}
     loop _ in 0..<1048577 { bytes.push(U8{120}) }
-    source: String.from_bytes(bytes) ?? panic("oversized source")
+    source: String.from_bytes(bytes) !! panic("oversized source")
     files.write(files.join(dir, "flake.nix"), source) !! panic("oversized flake")
     error: provider_bridge_test_read_error(dir, None)
     assert_eq(error.code(), Val("E1256"))

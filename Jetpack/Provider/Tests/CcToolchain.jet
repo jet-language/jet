@@ -5,15 +5,15 @@ use {
 }
 
 #Test("cc refs are one native provider surface") {
-    spec: RefSpec.classify("cc-toolchain@jetpack") ?? panic("cc-toolchain@jetpack classifies")
+    spec: RefSpec.classify("cc-toolchain@jetpack") !! panic("cc-toolchain@jetpack classifies")
     assert(provider_cc_toolchain_is_reference(spec))
-    target: provider_cc_toolchain_requested_target(spec) ?? panic("the host target is a valid toolchain target")
+    target: provider_cc_toolchain_requested_target(spec) !! panic("the host target is a valid toolchain target")
     assert_eq(target, provider_cc_toolchain_host_target_triple())
 }
 
 #Test("cc target selector is explicit and safe") {
-    spec: RefSpec.classify("cc-toolchain@jetpack#target=aarch64-unknown-linux-gnu") ?? panic("a target selector classifies")
-    target: provider_cc_toolchain_requested_target(spec) ?? panic("an explicit target selector resolves")
+    spec: RefSpec.classify("cc-toolchain@jetpack#target=aarch64-unknown-linux-gnu") !! panic("a target selector classifies")
+    target: provider_cc_toolchain_requested_target(spec) !! panic("an explicit target selector resolves")
     assert_eq(target, "aarch64-unknown-linux-gnu")
     if provider_cc_normalize_target("../host") == {
         .Ok(_) -> { panic("a path-like target must not normalize") }
@@ -37,9 +37,9 @@ use {
 }
 
 #Test("cc short target spellings select the covered triples") {
-    assert_eq(provider_cc_normalize_target("aarch64-linux-musl") ?? panic("short musl target"), "aarch64-unknown-linux-musl")
-    assert_eq(provider_cc_normalize_target("x86_64-linux-gnu") ?? panic("short gnu target"), "x86_64-unknown-linux-gnu")
-    covered: provider_cc_pack_covered_target("aarch64-linux-musl") ?? panic("aarch64 musl is covered")
+    assert_eq(provider_cc_normalize_target("aarch64-linux-musl") !! panic("short musl target"), "aarch64-unknown-linux-musl")
+    assert_eq(provider_cc_normalize_target("x86_64-linux-gnu") !! panic("short gnu target"), "x86_64-unknown-linux-gnu")
+    covered: provider_cc_pack_covered_target("aarch64-linux-musl") !! panic("aarch64 musl is covered")
     assert_eq(covered.libc, "musl")
 }
 
@@ -69,7 +69,7 @@ provider_cc_pack_test_archive: fn() -> [U8] {
             provider_registry_test_member("./bin/llvm-ar", 48, "stub llvm-ar".bytes()),
         },
     )
-    zstd.compress(tar) ?? panic("compress the stub pack")
+    zstd.compress(tar) !! panic("compress the stub pack")
 }
 
 provider_cc_pack_test_asset: fn(archive: [U8]) -[Env]> CcPackAsset {
@@ -88,25 +88,25 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
 }
 
 #Test("cc pack beside jet is verified, recorded, then reused offline from the Hangar") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     base: files.tmpdir("jet-cc-pack-beside-") !! panic("scratch")
     roots: HangarRoots.at(files.join(base, "home"))
     archive: provider_cc_pack_test_archive()
     asset: provider_cc_pack_test_asset(archive)
     beside: provider_cc_pack_test_beside(base, "seed", asset, Val(archive))
-    first: provider_cc_pack_ensure(verification, roots, asset, CcPackSources{beside: Val(beside), url: None, release_base: "https://invalid.invalid"}, false) ?? panic("install the beside pack: {err.message()}")
+    first: provider_cc_pack_ensure(verification, roots, asset, CcPackSources{beside: Val(beside), url: None, release_base: "https://invalid.invalid"}, false) !! panic("install the beside pack: {err.message()}")
     assert_eq(first.manifest.llvm, "21.1.8")
     assert_eq(first.clang_sha256, pkg_sha256_hex("stub clang".bytes()))
     assert(first.root.starts_with(files.join(roots.hangar_dir(), "objects")))
     // A Hangar hit needs neither the beside copy nor the network.
     empty: provider_cc_pack_test_beside(base, "empty", asset, None)
-    second: provider_cc_pack_ensure(verification, roots, asset, CcPackSources{beside: Val(empty), url: None, release_base: "https://invalid.invalid"}, true) ?? panic("the Hangar pack is reused offline: {err.message()}")
+    second: provider_cc_pack_ensure(verification, roots, asset, CcPackSources{beside: Val(empty), url: None, release_base: "https://invalid.invalid"}, true) !! panic("the Hangar pack is reused offline: {err.message()}")
     assert_eq(second.digest, first.digest)
     files.remove_all(base).drop("best-effort test cleanup")
 }
 
 #Test("cc pack with the wrong hash is refused, deleted and named") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     base: files.tmpdir("jet-cc-pack-hash-") !! panic("scratch")
     roots: HangarRoots.at(files.join(base, "home"))
     archive: provider_cc_pack_test_archive()
@@ -131,7 +131,7 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
 }
 
 #Test("cc pack missing offline names both fixes") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     base: files.tmpdir("jet-cc-pack-offline-") !! panic("scratch")
     roots: HangarRoots.at(files.join(base, "home"))
     asset: provider_cc_pack_test_asset(provider_cc_pack_test_archive())
@@ -150,7 +150,7 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
 }
 
 #Test("cc pack is fetched from the release named by RELEASE") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     base: files.tmpdir("jet-cc-pack-release-") !! panic("scratch")
     roots: HangarRoots.at(files.join(base, "home"))
     archive: provider_cc_pack_test_archive()
@@ -158,14 +158,14 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
     beside: provider_cc_pack_test_beside(base, "seed", asset, None)
     files.write(files.join(beside, CC_PACK_RELEASE_FILE), "0.4.2\n") !! panic("write RELEASE")
     release: provider_cc_pack_test_beside(base, "releases/0.4.2", asset, Val(archive))
-    tools: provider_cc_pack_ensure(verification, roots, asset, CcPackSources{beside: Val(beside), url: None, release_base: "file://{files.join(base, "releases")}"}, false) ?? panic("fetch the release pack: {err.message()}")
+    tools: provider_cc_pack_ensure(verification, roots, asset, CcPackSources{beside: Val(beside), url: None, release_base: "file://{files.join(base, "releases")}"}, false) !! panic("fetch the release pack: {err.message()}")
     assert_eq(tools.manifest.glibc, "2.42")
     assert(provider_cc_is_regular_file(files.join(release, asset.file)))
     files.remove_all(base).drop("best-effort test cleanup")
 }
 
 #Test("cc pack JET_CC_PACK_URL takes a file:// double offline and refuses a wrong hash") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     base: files.tmpdir("jet-cc-pack-url-") !! panic("scratch")
     roots: HangarRoots.at(files.join(base, "home"))
     archive: provider_cc_pack_test_archive()
@@ -176,7 +176,7 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
     ^sources: provider_cc_pack_default_sources()
     if previous == {
         .Val(value) -> { sys.set(CC_PACK_URL_ENV, value) }
-        .None -> { sys.unset(CC_PACK_URL_ENV) ?? panic("restore {CC_PACK_URL_ENV}") }
+        .None -> { sys.unset(CC_PACK_URL_ENV) !! panic("restore {CC_PACK_URL_ENV}") }
     }
     assert_eq(sources.url, Val("file://{files.join(double, asset.file)}"))
     sources.beside = Val(provider_cc_pack_test_beside(base, "seed", asset, None))
@@ -191,7 +191,7 @@ provider_cc_pack_test_beside: fn(base: String, label: String, asset: CcPackAsset
             assert(message.contains(pkg_sha256_hex(archive)))
         }
     }
-    tools: provider_cc_pack_ensure(verification, roots, asset, sources, true) ?? panic("the file:// pack is fetched offline: {err.message()}")
+    tools: provider_cc_pack_ensure(verification, roots, asset, sources, true) !! panic("the file:// pack is fetched offline: {err.message()}")
     assert_eq(tools.manifest.llvm, "21.1.8")
     assert(provider_cc_is_regular_file(files.join(double, asset.file)))
     files.remove_all(base).drop("best-effort test cleanup")
@@ -207,10 +207,10 @@ provider_cc_musl_test_tools: fn(base: String, clang_body: String) -[FS, Env]> Cc
     files.write(files.join(root, "musl/x86_64/sources"), "src/stub.c\n") !! panic("write the stub musl source list: {err}")
     clang: files.join(root, CC_PACK_CLANG)
     files.write(clang, "#!/bin/sh\n{clang_body}\n") !! panic("write the stub clang: {err}")
-    files.set_mode(clang, 0o755) ?? panic("make the stub clang executable: {err}")
+    files.set_mode(clang, 0o755) !! panic("make the stub clang executable: {err}")
     archiver: files.join(root, CC_PACK_AR)
     files.write(archiver, "#!/bin/sh\n: > \"$2\"\n") !! panic("write the stub llvm-ar: {err}")
-    files.set_mode(archiver, 0o755) ?? panic("make the stub llvm-ar executable: {err}")
+    files.set_mode(archiver, 0o755) !! panic("make the stub llvm-ar executable: {err}")
     asset: provider_cc_pack_test_asset(provider_cc_pack_test_archive())
     CcPackTools{digest: digest, root: root, asset: asset, manifest: CcPackManifest{llvm: "21.1.8", musl: "1.2.5", glibc: "2.42"}, clang_sha256: "", lld_sha256: "", ar_sha256: ""}
 }
@@ -218,7 +218,7 @@ provider_cc_musl_test_tools: fn(base: String, clang_body: String) -[FS, Env]> Cc
 #Test("a musl build whose compiler is killed names the signal and publishes nothing") {
     base: files.tmpdir("jet-cc-musl-kill-") !! panic("scratch")
     tools: provider_cc_musl_test_tools(base, "kill -KILL $$")
-    target: provider_cc_pack_covered_target("x86_64-linux-musl") ?? panic("x86_64 musl is covered")
+    target: provider_cc_pack_covered_target("x86_64-linux-musl") !! panic("x86_64 musl is covered")
     hangar: files.join(base, "hangar")
     if provider_cc_pack_musl_libraries(tools, target, hangar) == {
         .Ok(_) -> { panic("a killed compiler must fail the musl build") }
@@ -238,21 +238,21 @@ provider_cc_musl_test_tools: fn(base: String, clang_body: String) -[FS, Env]> Cc
     base: files.tmpdir("jet-cc-musl-once-") !! panic("scratch")
     count: files.join(base, "compiles")
     tools: provider_cc_musl_test_tools(base, "for last; do :; done\n: > \"$last\"\necho >> '{count}'")
-    target: provider_cc_pack_covered_target("x86_64-linux-musl") ?? panic("x86_64 musl is covered")
+    target: provider_cc_pack_covered_target("x86_64-linux-musl") !! panic("x86_64 musl is covered")
     hangar: files.join(base, "hangar")
-    first: provider_cc_pack_musl_libraries(tools, target, hangar) ?? panic("build musl: {err.message()}")
+    first: provider_cc_pack_musl_libraries(tools, target, hangar) !! panic("build musl: {err.message()}")
     assert(provider_cc_is_regular_file(files.join(first, "libc.a")))
     assert(provider_cc_is_regular_file(files.join(first, "crt1.o")))
     compiles: (files.read(count) !! panic("read the compile count: {err}")).lines().len()
     assert_eq(compiles, 1 + CC_PACK_MUSL_CRT.len())
-    again: provider_cc_pack_musl_libraries(tools, target, hangar) ?? panic("reuse musl: {err.message()}")
+    again: provider_cc_pack_musl_libraries(tools, target, hangar) !! panic("reuse musl: {err.message()}")
     assert_eq(again, first)
     previous: sys.get(ENV_JET_CC_PACK_ROOT)
     sys.set(ENV_JET_CC_PACK_ROOT, tools.root)
-    shared: provider_cc_pack_musl_libraries(tools, target, files.join(base, "row-hangar")) ?? "the shared musl build failed: {err.message()}"
+    shared: provider_cc_pack_musl_libraries(tools, target, files.join(base, "row-hangar")) !! "the shared musl build failed: {err.message()}"
     if previous == {
         .Val(value) -> { sys.set(ENV_JET_CC_PACK_ROOT, value) }
-        .None -> { sys.unset(ENV_JET_CC_PACK_ROOT) ?? panic("restore {ENV_JET_CC_PACK_ROOT}") }
+        .None -> { sys.unset(ENV_JET_CC_PACK_ROOT) !! panic("restore {ENV_JET_CC_PACK_ROOT}") }
     }
     assert_eq(shared, first)
     assert_eq((files.read(count) !! panic("read the compile count: {err}")).lines().len(), compiles)

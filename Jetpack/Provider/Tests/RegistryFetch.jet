@@ -94,7 +94,7 @@ authority: {
 }
 `,
     )
-    authority: RegistryAuthority.load(provider_registry_test_ctx(dir), "ruby", "https://index.rubygems.org", [String]{"index.rubygems.org"}) ?? panic("configured authority loads")
+    authority: RegistryAuthority.load(provider_registry_test_ctx(dir), "ruby", "https://index.rubygems.org", [String]{"index.rubygems.org"}) !! panic("configured authority loads")
     assert_eq(authority.registry(), "https://mirror.example.test")
     assert(authority.check_url("https://mirror.example.test/info/a") == .Ok(_))
     assert(authority.check_url("https://dist.example.test/a.gem") == .Ok(_))
@@ -153,8 +153,8 @@ provider_registry_test_member: fn(name: String, kind: Int, body: [U8]) -> [U8] {
     loop _ in 0..<512 { header.push(U8{0}) }
     raw: name.bytes()
     loop index in 0..<raw.len() { header[index] = raw[index] }
-    provider_registry_test_octal(header, 100, 8, 420)
-    provider_registry_test_octal(header, 124, 12, body.len())
+    provider_registry_test_octal(^header, 100, 8, 420)
+    provider_registry_test_octal(^header, 124, 12, body.len())
     header[156] = U8{kind}
     magic: "ustar".bytes()
     loop index in 0..<magic.len() { header[257 + index] = magic[index] }
@@ -163,7 +163,7 @@ provider_registry_test_member: fn(name: String, kind: Int, body: [U8]) -> [U8] {
     loop index in 148..<156 { header[index] = U8{32} }
     ^sum: 0
     loop byte in header { sum += (Int{byte}) }
-    provider_registry_test_octal(header, 148, 7, sum)
+    provider_registry_test_octal(^header, 148, 7, sum)
     header[154] = U8{0}
     ^member: header
     loop byte in body { member.push(byte) }
@@ -259,7 +259,7 @@ provider_registry_test_refuses: fn(archive: [U8], expected: String) -[FS]> {
     // A header that claims more payload than the stream holds.
     short: provider_registry_test_member("pkg/ok", 48, body)
     ^truncated: provider_registry_test_member("pkg/big", 48, [U8]{})
-    provider_registry_test_octal(truncated, 124, 12, 4096)
+    provider_registry_test_octal(^truncated, 124, 12, 4096)
     provider_registry_test_refuses(provider_registry_test_tar([[U8]]{short, truncated}), "truncated tar payload")
 }
 
@@ -275,13 +275,13 @@ provider_registry_test_refuses: fn(archive: [U8], expected: String) -[FS]> {
     )
     path: files.join(dir, "source.tar.gz")
     files.write_bytes(path, gzip.compress(archive) !! panic("gzip the archive")) !! panic("write the archive")
-    provider_registry_validate_tar_archive(path, true) ?? panic("a plain source archive is admitted")
-    listing: provider_registry_tar_listing(path, true) ?? panic("list the archive")
+    provider_registry_validate_tar_archive(path, true) !! panic("a plain source archive is admitted")
+    listing: provider_registry_tar_listing(path, true) !! panic("list the archive")
     assert_eq(listing.len(), 3)
     assert_eq(listing[2].name, "pkg/sub/long.txt")
     unpack: files.join(dir, "unpack")
     files.create_dir_all(unpack) !! panic("create the unpack directory")
-    provider_registry_extract_tar(path, true, unpack) ?? panic("extract the archive")
+    provider_registry_extract_tar(path, true, unpack) !! panic("extract the archive")
     assert_eq(files.read(files.join(unpack, "pkg/a.txt")) !! panic("read a.txt"), "hello\n")
     assert_eq(files.read(files.join(unpack, "pkg/sub/long.txt")) !! panic("read the PAX-named file"), "long\n")
     assert(!files.lexists(files.join(unpack, "pkg/short")), "the PAX path replaces the header name")

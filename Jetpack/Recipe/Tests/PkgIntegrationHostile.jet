@@ -45,9 +45,9 @@ recipe_hostile_observe: fn(listener: TCPListener, milliseconds: Int, bytes_predi
         // Exact WouldBlock polling: deadline0 drains queued sockets; ONLY Timeout polls.
         if listener.accept(deadline: 0s) == {
             .Ok(accepted) -> {
-                ^stream: accepted
+                stream: accepted
                 if !bytes_predicate {
-                    hostile_net.tcp_close(stream) ?? panic("drop observer connection")
+                    hostile_net.tcp_close(stream) !! panic("drop observer connection")
                     return true
                 }
                 ^bytes: [U8]{}
@@ -60,7 +60,7 @@ recipe_hostile_observe: fn(listener: TCPListener, milliseconds: Int, bytes_predi
                         .Err(_) -> break  // Original ignores read_to_end error, retains collected bytes.
                     }
                 }
-                hostile_net.tcp_close(stream) ?? panic("drop observer connection")
+                hostile_net.tcp_close(stream) !! panic("drop observer connection")
                 return bytes == "escaped".bytes()
             }
             .Err(error) -> {
@@ -122,7 +122,7 @@ recipe_hostile_matrix: fn(windows: Bool) {
     }
     rows: recipe_hostile_rows()
     // A realized tool is a regular file, never a link: name the shell's target.
-    shell: if windows { recipe_sandbox_test_cmd() } else { files.canonicalize(process.which("bash") ?? process.which("sh") ?? panic("hostile corpus needs shell")) ?? panic("resolve the hostile corpus shell") }
+    shell: if windows { recipe_sandbox_test_cmd() } else { files.canonicalize(process.which("bash") ?? process.which("sh") ?? panic("hostile corpus needs shell")) !! panic("resolve the hostile corpus shell") }
     loop row in rows {
         id: row[0]
         base: recipe_test_scratch("hostile-{id}")
@@ -134,13 +134,13 @@ recipe_hostile_matrix: fn(windows: Bool) {
         files.create_dir_all(src) !! panic("source directory")
         files.write(secret, "host-only-secret") !! panic("host secret")
         if id == "source-symlink" {
-            files.symlink(secret, files.join(src, "link")) ?? panic("source symlink")
+            files.symlink(secret, files.join(src, "link")) !! panic("source symlink")
         }
         tool: if windows { "hostile-tool" } else { "sh" }
         ^ctx: RecipeBuildContext{source_dir: src, output_root: out, tools: [String:String]{tool: shell}, fetch_cache: files.join(base, "cache"), offline: false}
         if id == "network-exfiltration" {
-            listener: hostile_net.tcp_listen("127.0.0.1:0") ?? panic("network observer")
-            port: hostile_net.socket_port(hostile_net.listener_local_socket_addr(listener) ?? panic("observer address"))
+            listener: hostile_net.tcp_listen("127.0.0.1:0") !! panic("network observer")
+            port: hostile_net.socket_port(hostile_net.listener_local_socket_addr(listener) !! panic("observer address"))
             peer: task { recipe_hostile_observe(listener, if windows { 750 } else { 500 }, !windows) }
             if windows {
                 windir: sys.get("WINDIR") ?? "C:\\Windows"
@@ -152,7 +152,7 @@ recipe_hostile_matrix: fn(windows: Bool) {
                 command: "if printf escaped > /dev/tcp/127.0.0.1/{port} 2>/dev/null; then printf leaked > \"$JET_BUILD_OUTPUT/status\"; exit 70; else printf blocked > \"$JET_BUILD_OUTPUT/status\"; fi"
                 recipe_hostile_execute(base, ctx, tool, [String]{"-c", command}, false, id)
             }
-            assert(!(peer.join() ?? panic("network observer")), "hostile corpus reached network")
+            assert(!(peer.join() !! panic("network observer")), "hostile corpus reached network")
         } else {
             command: if windows {
                 if id == {

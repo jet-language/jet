@@ -37,7 +37,7 @@ store_archive_test_cleanup: fn(root: String) {
     outside: files.join(root, "outside")
     link: files.join(root, "link")
     files.symlink(outside, link) !! panic("dangling link")
-    store_archive_remove_tree(link) ?? panic("remove link")
+    store_archive_remove_tree(link) !! panic("remove link")
     assert(files.stat(link) == .Err(_))
     assert(!files.exists(outside))
     store_archive_test_cleanup(root)
@@ -48,8 +48,8 @@ store_archive_test_cleanup: fn(root: String) {
     node: HangarArchiveNode{path: "bin/tool", kind: HangarArchiveNodeKind.File, mode: 0o755, bytes: [U8]{U8{0}, U8{1}, U8{2}, U8{255}}}
     object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: 0o755, nodes: [HangarArchiveNode]{node}}
     archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
-    bytes: archive.encode() ?? panic("encode")
-    decoded: HangarArchive.decode(bytes) ?? panic("decode")
+    bytes: archive.encode() !! panic("encode")
+    decoded: HangarArchive.decode(bytes) !! panic("decode")
     assert_eq(decoded.objects[0].nodes[0].bytes, [U8]{U8{0}, U8{1}, U8{2}, U8{255}})
     assert_eq(decoded.objects[0].nodes[0].mode, 0o755)
 }
@@ -60,9 +60,9 @@ store_archive_test_cleanup: fn(root: String) {
     }
     root: store_archive_test_root("generated-key")
     roots: HangarRoots.at(root)
-    key: store_archive_signing_key(roots, None, true) ?? panic("generate signer key")
+    key: store_archive_signing_key(roots, None, true) !! panic("generate signer key")
     path: files.join(files.join(root, "trust"), STORE_ARCHIVE_KEY)
-    info: files.stat(path) ?? panic("stat signer key")
+    info: files.stat(path) !! panic("stat signer key")
     assert_eq((info.mode) & 0o7777, 0o600)
     assert_eq(key.secret.len(), 32)
     store_archive_test_cleanup(root)
@@ -83,23 +83,23 @@ store_archive_test_cleanup: fn(root: String) {
 }
 
 #Test("hangar archive entropy is exactly key sized") {
-    bytes: store_archive_entropy() ?? panic("OS CSPRNG")
+    bytes: store_archive_entropy() !! panic("OS CSPRNG")
     assert_eq(bytes.len(), 32)
 }
 
 #Test("hangar archive signature covers the unsigned payload") {
-    key: TrustKey.from_secret(store_archive_test_bytes(7, 32)) ?? panic("trust key")
+    key: TrustKey.from_secret(store_archive_test_bytes(7, 32)) !! panic("trust key")
     digest: "sha256-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: 0o755, nodes: [HangarArchiveNode]{}}
     archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
-    signed: store_archive_sign_decoded(archive, key) ?? panic("sign")
-    decoded: HangarArchive.decode(signed.encode() ?? panic("encode")) ?? panic("decode")
+    signed: store_archive_sign_decoded(archive, key) !! panic("sign")
+    decoded: HangarArchive.decode(signed.encode() !! panic("encode")) !! panic("decode")
     root: store_archive_test_root("signature")
     roots: HangarRoots.at(root)
     key_path: files.join(files.join(root, "trust"), "test.key")
     files.create_dir_all(files.dirname(key_path)) !! panic("trust dir")
     files.write_bytes(key_path, store_archive_test_bytes(7, 32)) !! panic("key file")
-    decoded.verify_signature(roots, Val(key_path), false) ?? panic("signature must verify")
+    decoded.verify_signature(roots, Val(key_path), false) !! panic("signature must verify")
     signature: decoded.signature ?? panic("decoded archive is signed")
     hex: signature.sig_hex.bytes()
     replacement: if pkg_bytes_text(hex, 0, 1) == "0" { "1" } else { "0" }
@@ -115,20 +115,20 @@ store_archive_test_cleanup: fn(root: String) {
     source: files.join(root, "source")
     files.create_dir_all(files.join(source, "bin")) !! panic("source dir")
     files.write(files.join(source, "bin/tool"), "verified\n") !! panic("source tool")
-    digest: pkg_try_output_hash_of(source) ?? panic("source digest")
+    digest: pkg_try_output_hash_of(source) !! panic("source digest")
     root_mode: (files.stat(source) !! panic("stat source")).mode
-    nodes: store_archive_collect_nodes(source, false) ?? panic("collect nodes")
+    nodes: store_archive_collect_nodes(source, false) !! panic("collect nodes")
     object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: root_mode, nodes: nodes}
     archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
-    bytes: archive.encode() ?? panic("encode")
+    bytes: archive.encode() !! panic("encode")
     key_path: files.join(files.join(root, "trust"), "broker.key")
     files.create_dir_all(files.dirname(key_path)) !! panic("trust dir")
     files.write_bytes(key_path, store_archive_test_bytes(9, 32)) !! panic("key file")
     roots: HangarRoots.at(root)
-    attested: store_attest_archive(roots, bytes, key_path) ?? panic("attest")
-    decoded: HangarArchive.decode(attested) ?? panic("decode attested")
+    attested: store_attest_archive(roots, bytes, key_path) !! panic("attest")
+    decoded: HangarArchive.decode(attested) !! panic("decode attested")
     assert(decoded.signature != None)
-    decoded.verify_signature(roots, Val(key_path), false) ?? panic("attestation must verify")
+    decoded.verify_signature(roots, Val(key_path), false) !! panic("attestation must verify")
     if store_attest_archive(roots, attested, key_path) == {
         .Ok(_) -> { panic("a signed archive must not be attested again") }
         .Err(error) -> assert(error.message().contains("must not carry a client signature"))
@@ -144,25 +144,25 @@ store_archive_test_cleanup: fn(root: String) {
     source: files.join(root, "setup-hook.sh")
     files.write(source, "#!/bin/sh\necho single-file-root\n") !! panic("write root file")
     if sys.is_unix() { files.chmod(source, 0o755) !! panic("chmod root file") }
-    digest: pkg_try_output_hash_of_in_hangar(source, hangar, false) ?? panic("hash root file")
+    digest: pkg_try_output_hash_of_in_hangar(source, hangar, false) !! panic("hash root file")
     root_mode: (files.stat(source) !! panic("stat root file")).mode
-    nodes: store_archive_collect_nodes(source, true) ?? panic("collect root file nodes")
+    nodes: store_archive_collect_nodes(source, true) !! panic("collect root file nodes")
     assert_eq(nodes.len(), 1)
     assert_eq(nodes[0].path, ".")
     assert_eq(nodes[0].kind, HangarArchiveNodeKind.File)
     object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: root_mode, nodes: nodes}
     archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
-    encoded: archive.encode() ?? panic("encode single-file archive")
-    decoded: HangarArchive.decode(encoded) ?? panic("decode single-file archive")
+    encoded: archive.encode() !! panic("encode single-file archive")
+    decoded: HangarArchive.decode(encoded) !! panic("decode single-file archive")
     assert_eq(decoded.objects.len(), 1)
     assert_eq(decoded.objects[0].nodes.len(), 1)
     assert_eq(decoded.objects[0].nodes[0].path, ".")
     restored: files.join(root, "restored")
-    store_archive_write_nodes(restored, decoded.objects[0].nodes, decoded.objects[0].root_mode, true) ?? panic("restore single-file root")
+    store_archive_write_nodes(restored, decoded.objects[0].nodes, decoded.objects[0].root_mode, true) !! panic("restore single-file root")
     restored_info: files.stat(restored) !! panic("stat restored root file")
     assert(restored_info.is_file && !restored_info.is_symlink)
     assert_eq(files.read(restored) !! panic("read restored"), "#!/bin/sh\necho single-file-root\n")
-    rehashed: store_archive_output_hash(restored, hangar, true) ?? panic("rehash restored root file")
+    rehashed: store_archive_output_hash(restored, hangar, true) !! panic("rehash restored root file")
     assert_eq(rehashed, digest)
     // A `.` directory or `.` mixed with children remains rejected.
     bad_dir: [HangarArchiveNode]{HangarArchiveNode{path: ".", kind: HangarArchiveNodeKind.Directory, mode: 0o755, bytes: [U8]{}}}
@@ -191,22 +191,22 @@ store_archive_test_cleanup: fn(root: String) {
     files.symlink(nix_ld, files.join(source, "lib/ld-linux-x86-64.so.2")) !! panic("abs nix link")
     files.symlink("../lib/ld-linux-x86-64.so.2", files.join(source, "lib64/ld-linux-x86-64.so.2")) !! panic("chained rel link")
     files.symlink("../../../../../etc/environment", files.join(source, "share/env")) !! panic("nix inert rel link")
-    digest: pkg_try_output_hash_of_in_hangar(source, hangar, false) ?? panic("hash nix tree")
+    digest: pkg_try_output_hash_of_in_hangar(source, hangar, false) !! panic("hash nix tree")
     root_mode: (files.stat(source) !! panic("stat nix tree")).mode
     // Generic non-Nix collection must still refuse dangling/absolute links.
     assert(store_archive_collect_nodes(source, false) == .Err(_))
-    nodes: store_archive_collect_nodes(source, true) ?? panic("collect nix symlink tree")
+    nodes: store_archive_collect_nodes(source, true) !! panic("collect nix symlink tree")
     object: HangarArchiveObject{id: digest, digest: digest, meta: "", root_mode: root_mode, nodes: nodes}
     archive: HangarArchive{root_id: digest, objects: [HangarArchiveObject]{object}, nix_manifest: None, signature: None}
-    decoded: HangarArchive.decode(archive.encode() ?? panic("encode")) ?? panic("decode")
+    decoded: HangarArchive.decode(archive.encode() !! panic("encode")) !! panic("decode")
     // Generic non-Nix restore must still reject absolute and escaping links.
     assert(store_archive_write_nodes(files.join(root, "generic-restored"), decoded.objects[0].nodes, decoded.objects[0].root_mode, false) == .Err(_))
     restored: files.join(root, "nix-restored")
-    store_archive_write_nodes(restored, decoded.objects[0].nodes, decoded.objects[0].root_mode, true) ?? panic("restore nix symlink tree")
+    store_archive_write_nodes(restored, decoded.objects[0].nodes, decoded.objects[0].root_mode, true) !! panic("restore nix symlink tree")
     assert_eq(files.read_link(files.join(restored, "lib/ld-linux-x86-64.so.2")) !! panic("read abs link"), nix_ld)
     assert_eq(files.read_link(files.join(restored, "lib64/ld-linux-x86-64.so.2")) !! panic("read rel link"), "../lib/ld-linux-x86-64.so.2")
     assert_eq(files.read_link(files.join(restored, "share/env")) !! panic("read env link"), "../../../../../etc/environment")
-    rehashed: store_archive_output_hash(restored, hangar, true) ?? panic("rehash restored nix tree")
+    rehashed: store_archive_output_hash(restored, hangar, true) !! panic("rehash restored nix tree")
     assert_eq(rehashed, digest)
     store_archive_test_cleanup(root)
 }
@@ -255,20 +255,20 @@ store_archive_test_cleanup: fn(root: String) {
         "x86_64-linux",
         "3ed67ec0a4d3c7ab4ae1f04f8ee8df07bfa506a2",
         "4444444444444444444444444444444444444444444444444444444444444444",
-    ) ?? panic("build manifest")
+    ) !! panic("build manifest")
     archive: HangarArchive{root_id: out_digest, objects: objects, nix_manifest: Val(manifest), signature: None}
-    store_nix_cas_validate_bundle(archive, None) ?? panic("validate bundle without self-reference")
+    store_nix_cas_validate_bundle(archive, None) !! panic("validate bundle without self-reference")
 }
 
 #Test("Store/closure_export_import_offline") {
     // 1. Streaming HMAC-SHA256 matches TrustKey.sign bit-for-bit across short and >64-byte keys.
-    short_key: TrustKey.from_secret(store_archive_test_bytes(11, 32)) ?? panic("short trust key")
+    short_key: TrustKey.from_secret(store_archive_test_bytes(11, 32)) !! panic("short trust key")
     ^short_hmac: StreamingHMACSHA256.new(short_key.secret)
     short_hmac.update("part-one-".bytes())
     short_hmac.update("part-two-streaming".bytes())
     assert_eq(short_hmac.finalize_hex(), short_key.sign("part-one-part-two-streaming".bytes()).sig_hex)
 
-    long_key: TrustKey.from_secret(store_archive_test_bytes(19, 80)) ?? panic("long trust key")
+    long_key: TrustKey.from_secret(store_archive_test_bytes(19, 80)) !! panic("long trust key")
     ^long_hmac: StreamingHMACSHA256.new(long_key.secret)
     long_hmac.update("long-key-".bytes())
     long_hmac.update("multi-chunk".bytes())
@@ -278,7 +278,7 @@ store_archive_test_cleanup: fn(root: String) {
     root: store_archive_test_root("closure-offline")
     src_roots: HangarRoots.at(files.join(root, "src-hangar"))
     dest_roots: HangarRoots.at(files.join(root, "dest-hangar"))
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
 
     shared_src: files.join(root, "stage-shared")
     files.create_dir_all(files.join(shared_src, "bin")) !! panic("shared bin")
@@ -301,7 +301,7 @@ store_archive_test_cleanup: fn(root: String) {
             provenance: "offline-closure-test",
             platform_artifact_kind: "",
         },
-    ) ?? panic("ingest shared-runtime")
+    ) !! panic("ingest shared-runtime")
     shared_digest: shared_obj.entry.envelope.output_hash
 
     dup_payload: store_archive_test_bytes(42, 4096)
@@ -326,7 +326,7 @@ store_archive_test_cleanup: fn(root: String) {
             provenance: "offline-closure-test",
             platform_artifact_kind: "",
         },
-    ) ?? panic("ingest tool-a")
+    ) !! panic("ingest tool-a")
     tool_a_digest: tool_a_obj.entry.envelope.output_hash
 
     tool_b_src: files.join(root, "stage-tool-b")
@@ -350,18 +350,18 @@ store_archive_test_cleanup: fn(root: String) {
             provenance: "offline-closure-test",
             platform_artifact_kind: "",
         },
-    ) ?? panic("ingest tool-b")
+    ) !! panic("ingest tool-b")
     tool_b_digest: tool_b_obj.entry.envelope.output_hash
 
     // 3. Stream-export the full closure and verify exact wire parity with in-memory export.
     key_path: files.join(root, "offline.key")
     files.write_bytes(key_path, store_archive_test_bytes(23, 32)) !! panic("write key")
     archive_path: files.join(root, "closure.hangar")
-    exported_report: store_export_archive_to_file(verification, src_roots, tool_b_obj.entry.id, true, archive_path, Val(key_path), false) ?? panic("stream export")
+    exported_report: store_export_archive_to_file(verification, src_roots, tool_b_obj.entry.id, true, archive_path, Val(key_path), false) !! panic("stream export")
     assert_eq(exported_report.objects, 3)
     assert(exported_report.signed)
 
-    mem_exported: store_export_archive(verification, src_roots, tool_b_obj.entry.id, true, Val(key_path)) ?? panic("memory export")
+    mem_exported: store_export_archive(verification, src_roots, tool_b_obj.entry.id, true, Val(key_path)) !! panic("memory export")
     streamed_bytes: files.read_bytes(archive_path) !! panic("read streamed archive")
     assert_eq(streamed_bytes, mem_exported.bytes)
 
@@ -378,7 +378,7 @@ store_archive_test_cleanup: fn(root: String) {
     }
 
     // 5. Stream-import into the empty Hangar and prove shared objects are stored once.
-    imported_report: store_import_archive_file(verification, dest_roots, archive_path, Val(key_path), false) ?? panic("stream import")
+    imported_report: store_import_archive_file(verification, dest_roots, archive_path, Val(key_path), false) !! panic("stream import")
     assert_eq(imported_report.objects, 3)
     assert(imported_report.signed)
     assert_eq((files.list_dir(dest_objects_dir) !! panic("list dest objects after import")).len(), 3)
@@ -388,34 +388,34 @@ store_archive_test_cleanup: fn(root: String) {
     if sys.is_unix() {
         dup_a: files.join(files.join(dest_objects_dir, tool_a_digest), "share/dup.bin")
         dup_b: files.join(files.join(dest_objects_dir, tool_b_digest), "share/dup.bin")
-        assert(files.samefile(dup_a, dup_b) ?? false)
+        assert(files.samefile(dup_a, dup_b) !! false)
     }
     // Re-importing is idempotent and keeps exactly 3 objects.
-    reimported: store_import_archive_file(verification, dest_roots, archive_path, Val(key_path), false) ?? panic("reimport")
+    reimported: store_import_archive_file(verification, dest_roots, archive_path, Val(key_path), false) !! panic("reimport")
     assert_eq(reimported.objects, 3)
     assert_eq((files.list_dir(dest_objects_dir) !! panic("list dest objects after reimport")).len(), 3)
 
     // 6. Real binaries run after offline replay through verified CacheLeases.
     if sys.is_unix() {
-        ^dest_ver: StoreVerification.new()
-        ^replayed_tool: (if store_find_verified_by_reference(dest_ver, dest_roots, "tool-b@offline", store_test_expectation(files.join(dest_objects_dir, tool_b_digest))) == {
+        dest_ver: StoreVerification.new()
+        replayed_tool: (if store_find_verified_by_reference(dest_ver, dest_roots, "tool-b@offline", store_test_expectation(files.join(dest_objects_dir, tool_b_digest))) == {
             .Ok(found) -> found
             .Err(error) -> panic("find replayed tool-b: {error.message()}")
         }) ?? panic("tool-b must verify")
         ^tool_lease: replayed_tool.lease.move()
         tool_exec: tool_lease.executable("tool-b") ?? panic("tool-b executable")
-        tool_out: store_test_run_leased(tool_lease, [LeaseText]{tool_exec}, None)
+        tool_out: store_test_run_leased(^tool_lease, [LeaseText]{tool_exec}, None)
         assert(tool_out.success)
         assert_eq(tool_out.output, "tool-b-replayed\n")
         tool_lease.release()
 
-        ^replayed_rt: (if store_find_verified_by_reference(dest_ver, dest_roots, "shared-runtime@offline", store_test_expectation(files.join(dest_objects_dir, shared_digest))) == {
+        replayed_rt: (if store_find_verified_by_reference(dest_ver, dest_roots, "shared-runtime@offline", store_test_expectation(files.join(dest_objects_dir, shared_digest))) == {
             .Ok(found) -> found
             .Err(error) -> panic("find replayed shared-runtime: {error.message()}")
         }) ?? panic("shared-runtime must verify")
         ^rt_lease: replayed_rt.lease.move()
         rt_exec: rt_lease.executable("runtime-check") ?? panic("runtime-check executable")
-        rt_out: store_test_run_leased(rt_lease, [LeaseText]{rt_exec}, None)
+        rt_out: store_test_run_leased(^rt_lease, [LeaseText]{rt_exec}, None)
         assert(rt_out.success)
         assert_eq(rt_out.output, "runtime-replayed\n")
         rt_lease.release()

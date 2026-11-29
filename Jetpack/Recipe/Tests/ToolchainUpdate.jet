@@ -18,7 +18,7 @@ RECIPE_UPDATE_TEST_KEY_ID: "local-channel-v1"
 RECIPE_UPDATE_TEST_ARTIFACT: "v1/stable/1.2.3/jet-1.2.3-x86_64-unknown-linux-gnu"
 
 recipe_update_test_tree: fn(label: String) -[FS, Env, Rand]> String {
-    token: random.token_hex(8) ?? panic("draw a toolchain update test name")
+    token: random.token_hex(8) !! panic("draw a toolchain update test name")
     path: files.join(sys.temp_dir(), "jet-toolchain-update-{label}-{sys.pid()}-{token}")
     files.create_dir_all(path) !! panic("create toolchain update test tree")
     path
@@ -27,18 +27,18 @@ recipe_update_test_tree: fn(label: String) -[FS, Env, Rand]> String {
 recipe_update_test_key: fn(seed: Int) -> crypto.SigningKey {
     ^bytes: [U8]{}
     loop _ in 0..<32 { bytes.push(U8{seed}) }
-    crypto.SigningKey.from_bytes(bytes) ?? panic("a 32-byte seed is a signing key")
+    crypto.SigningKey.from_bytes(bytes) !! panic("a 32-byte seed is a signing key")
 }
 
 recipe_update_test_now: fn() -[Time]> Int {
-    recipe_update_now_seconds() ?? panic("current test time")
+    recipe_update_now_seconds() !! panic("current test time")
 }
 
 // A canonical signature sidecar over `domain || bytes`.
 recipe_update_test_sidecar: fn(domain: String, bytes: [U8], key: crypto.SigningKey) -> [U8] {
     ^message: domain.bytes()
     loop byte in bytes { message.push(byte) }
-    signature: crypto.sign(key, message) ?? panic("sign")
+    signature: crypto.sign(key, message) !! panic("sign")
     ToolchainSignatureSidecar{schema: 1, key_id: RECIPE_UPDATE_TEST_KEY_ID, algorithm: "ed25519", signature: base64.encode(signature.bytes)}.canonical().bytes()
 }
 
@@ -138,14 +138,14 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
     trust_key: files.join(tree, "toolchain.pub")
     recipe_update_test_write_trust_key(trust_key, key)
     artifact: recipe_update_test_publication(tree, "signed toolchain".bytes(), Val(key))
-    signed: recipe_toolchain_update_run(recipe_update_test_options(tree, trust_key, false, false), None) ?? panic("verify signed channel")
+    signed: recipe_toolchain_update_run(recipe_update_test_options(tree, trust_key, false, false), None) !! panic("verify signed channel")
     assert_eq(signed.plan.trust, ToolchainUpdateTrust.Signed)
     assert_eq(signed.plan.key_id, Val(RECIPE_UPDATE_TEST_KEY_ID))
     files.remove(files.join(tree, "v1/stable/manifest.json.sig.json")) !! panic("remove manifest signature")
     files.remove("{artifact}.sig.json") !! panic("remove artifact signature")
     refused: recipe_update_test_error(recipe_update_test_options(tree, trust_key, false, false), None)
     assert(refused.contains("signature"))
-    unofficial: recipe_toolchain_update_run(recipe_update_test_options(tree, trust_key, true, false), None) ?? panic("verify explicitly selected keyless channel")
+    unofficial: recipe_toolchain_update_run(recipe_update_test_options(tree, trust_key, true, false), None) !! panic("verify explicitly selected keyless channel")
     assert_eq(unofficial.plan.trust, ToolchainUpdateTrust.UnofficialKeyless)
     assert_eq(unofficial.plan.key_id, None)
     files.remove_all(tree).drop("test cleanup")
@@ -187,7 +187,7 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
     }
     accepted: [String]{"http://localhost:3210", "http://127.0.0.1:3210", "http://[::1]:3210"}
     loop endpoint in accepted {
-        parsed: recipe_update_parse_endpoint(endpoint) ?? panic("valid loopback endpoint must be accepted: {endpoint}")
+        parsed: recipe_update_parse_endpoint(endpoint) !! panic("valid loopback endpoint must be accepted: {endpoint}")
         if parsed == {
             .HTTP(_) -> {}
             .File(_) -> panic("a loopback endpoint is an HTTP endpoint: {endpoint}")
@@ -197,17 +197,17 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
         .Ok(_) -> { panic("an unbracketed IPv6 authority must be refused") }
         .Err(_) -> {}
     }
-    _: recipe_update_parse_endpoint("https://[2001:db8::1]:443") ?? panic("a bracketed IPv6 HTTPS endpoint is accepted")
+    _: recipe_update_parse_endpoint("https://[2001:db8::1]:443") !! panic("a bracketed IPv6 HTTPS endpoint is accepted")
 }
 
 #Test("toolchain official redirect policy preserves the https origin across every hop") {
-    parsed: recipe_update_parse_endpoint("https://dl.jet-lang.dev") ?? panic("endpoint")
+    parsed: recipe_update_parse_endpoint("https://dl.jet-lang.dev") !! panic("endpoint")
     endpoint: if parsed == {
         .HTTP(http) -> http
         .File(_) -> panic("an HTTPS endpoint must be an HTTP endpoint")
     }
-    first: recipe_update_resolve_redirect(endpoint.origin, "https://dl.jet-lang.dev/v1/stable/manifest.json", "/v1/stable/manifest.json.sig.json") ?? panic("same-origin redirect")
-    second: recipe_update_resolve_redirect(endpoint.origin, first, "https://dl.jet-lang.dev/v1/stable/artifact") ?? panic("second same-origin redirect")
+    first: recipe_update_resolve_redirect(endpoint.origin, "https://dl.jet-lang.dev/v1/stable/manifest.json", "/v1/stable/manifest.json.sig.json") !! panic("same-origin redirect")
+    second: recipe_update_resolve_redirect(endpoint.origin, first, "https://dl.jet-lang.dev/v1/stable/artifact") !! panic("second same-origin redirect")
     assert_eq(second, "https://dl.jet-lang.dev/v1/stable/artifact")
     unsafe_locations: [String]{
         "http://dl.jet-lang.dev/v1/stable/artifact",
@@ -251,9 +251,9 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
     current: files.join(tree, "jet")
     replacement: "#!/bin/sh\nexit 0\n".bytes()
     files.write_bytes(current, replacement) !! panic("write current executable")
-    files.set_mode(current, 0o755) ?? panic("make current executable runnable")
+    files.set_mode(current, 0o755) !! panic("make current executable runnable")
     state_path: files.join(tree, "state/toolchain.state")
-    recipe_update_install_verified(current, replacement, recipe_update_test_plan(), state_path, "1.0.0") ?? panic("install verified executable")
+    recipe_update_install_verified(current, replacement, recipe_update_test_plan(), state_path, "1.0.0") !! panic("install verified executable")
     assert_eq(files.read_bytes(current) !! panic("read installed executable"), replacement)
     assert(!files.exists(files.join(tree, ".jet-update-{sys.pid()}.new")))
     assert(!files.exists(files.join(tree, ".jet-update-{sys.pid()}.old")))
@@ -292,7 +292,7 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
     options: recipe_update_test_options(tree, files.join(tree, "unused.pub"), true, false)
     now: TOOLCHAIN_MAX_MANIFEST_AGE_SECONDS + 1000000
     base: ToolchainChannelManifest{schema: 1, channel: "stable", version: "1.2.3", sequence: 1, published_at: now - 1, expires_at: now + 100, min_version: "1.0.0", artifacts: [ToolchainArtifact]{}}
-    recipe_update_validate_manifest_policy(base, options, now) ?? panic("fresh manifest policy")
+    recipe_update_validate_manifest_policy(base, options, now) !! panic("fresh manifest policy")
     ^expired: base
     expired.expires_at = now
     assert(recipe_update_test_policy_error(expired, options, now).contains("expired"))
@@ -319,7 +319,7 @@ recipe_update_test_policy_error: fn(manifest: ToolchainChannelManifest, options:
     tree: recipe_update_test_tree("replay")
     options: recipe_update_test_options(tree, files.join(tree, "unused.pub"), true, false)
     state: ToolchainUpdateState{schema: 1, channel: "stable", platform: RECIPE_UPDATE_TEST_TARGET, sequence: 7, version: "1.2.0", sha256: "a".repeat(64)}
-    recipe_update_write_state(options.state_path, state) ?? panic("write accepted state")
+    recipe_update_write_state(options.state_path, state) !! panic("write accepted state")
     manifest: ToolchainChannelManifest{schema: 1, channel: "stable", version: "1.2.3", sequence: 7, published_at: 999999, expires_at: 1000100, min_version: "1.0.0", artifacts: [ToolchainArtifact]{}}
     assert(recipe_update_test_policy_error(manifest, options, 1000000).contains("not newer"))
     ^lower_version: manifest

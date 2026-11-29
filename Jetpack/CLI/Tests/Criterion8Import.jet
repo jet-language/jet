@@ -18,7 +18,7 @@ cli_test_criterion8_jetpack: fn(args: [String], cwd: String, env: [{name: String
     ^spec: cli_test_jetpack(args).cwd(cwd)
     loop name in unset { spec = spec.env_remove(name) }
     loop pair in env { spec = spec.env(pair.name, pair.value) }
-    spec.run() ?? panic("run jetpack {args}: {err}")
+    spec.run() !! panic("run jetpack {args}: {err}")
 }
 
 cli_test_criterion8_shell: fn(script: String, args: [String], cwd: String, env: [{name: String, value: String}]) -[Env, Exec]> ProcessReceipt {
@@ -26,16 +26,16 @@ cli_test_criterion8_shell: fn(script: String, args: [String], cwd: String, env: 
     argv.extend(args.copy())
     ^spec: process.cmd(argv).stdout(.Capture).stderr(.Capture).cwd(cwd).env("JETPACK_BIN", cli_test_jetpack_bin()).env_remove("JETPACK_FIXTURES")
     loop pair in env { spec = spec.env(pair.name, pair.value) }
-    spec.run() ?? panic("run sh -c {script}: {err}")
+    spec.run() !! panic("run sh -c {script}: {err}")
 }
 
 cli_test_criterion8_executable: fn(path: String, text: String) -[FS]> {
     files.write(path, text) !! panic("write {path}")
-    files.set_mode(path, 493) ?? panic("chmod {path}")
+    files.set_mode(path, 493) !! panic("chmod {path}")
 }
 
 #Test("imported_locked_package_runs_builds_and_restores_without_nix") {
-    base: files.tmpdir("jet-criterion8-import-reuse-") ?? panic("criterion 8 scratch")
+    base: files.tmpdir("jet-criterion8-import-reuse-") !! panic("criterion 8 scratch")
     project: files.join(base, "project")
     root: files.join(base, "root")
     restored_root: files.join(base, "restored-root")
@@ -50,8 +50,8 @@ cli_test_criterion8_executable: fn(path: String, text: String) -[FS]> {
     }
     files.write(files.join(project, ".jet/lock"), CRITERION8_LOCK) !! panic("write lock")
     cli_test_criterion8_executable(files.join(staging, "bin/greet"), "#!/bin/sh\nprintf '%s\\n' 'hello from imported jetpack'\n")
-    store_seal_local_output(staging) ?? panic("seal staging: {err.message()}")
-    output_hash: pkg_try_output_hash_of(staging) ?? panic("hash staging: {err.message()}")
+    store_seal_local_output(staging) !! panic("seal staging: {err.message()}")
+    output_hash: pkg_try_output_hash_of(staging) !! panic("hash staging: {err.message()}")
     files.write(files.join(fixtures, "jetpack-greet.json"), "[{{\"drvPath\":\"/nix/store/0fixture00000000000000000000-greet.drv\",\"outputs\":{{\"out\":\"{staging}\"}},\"jetpackImport\":{{\"closedGraph\":{{\"root\":{{\"dependencies\":[]}}}},\"selectedOutputs\":{{\"out\":\"{staging}\"}},\"dependencies\":[],\"sources\":[],\"hashes\":{{\"out\":\"{output_hash}\"}},\"losses\":[],\"proof\":{{\"source\":\"criterion-8\"}},\"recipe\":{{\"kind\":\"compatibility\"}},\"lock\":{{\"system\":\"x86_64-linux\"}}}}}}]") !! panic("write fixture")
     cli_test_criterion8_executable(files.join(tools, "nix"), "#!/bin/sh\nprintf '%s' invoked > \"{marker}\"\nexit 91\n")
     neutral: [{name: String, value: String}]{{name: "TMPDIR", value: tmp}, {name: "TMP", value: tmp}, {name: "TEMP", value: tmp}}
@@ -65,10 +65,10 @@ cli_test_criterion8_executable: fn(path: String, text: String) -[FS]> {
     import_env.push({name: "PATH", value: ""})
     imported: cli_test_criterion8_jetpack([String]{"use", "--prep", "greet@jetpack", "--offline", "--no-color"}, project, import_env, [String]{})
     assert(imported.success, "import stderr: {imported.errors}")
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     imported_entry: store_find_by_reference(verification, HangarRoots.at(root), "greet@jetpack") ?? panic("successful import must publish the Jetpack package")
     assert(imported_entry.out.starts_with(files.join(root, "hangar/objects")), "out: {imported_entry.out}")
-    producer: ProducerRecord.decode(imported_entry.producer_record) ?? panic("decode producer record")
+    producer: ProducerRecord.decode(imported_entry.producer_record) !! panic("decode producer record")
     assert_eq(producer.facts.get("nix.fallback.schema"), Val("jetpack.nix-fallback.v1"))
     // `use --prep` realizes a user profile independent of the project lock.
     lock: files.read(files.join(project, ".jet/lock")) !! panic("read lock")

@@ -35,13 +35,13 @@ store_test_remote_expectation: fn() -> CacheExpectation {
 }
 
 #Test("store record and list roundtrip") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     out: files.join(roots.root, "fastfetch-output")
     files.create_dir_all(files.join(out, "bin")) !! panic("fixture dir")
     files.write(files.join(out, "bin/fastfetch"), "fixture") !! panic("fixture file")
     envelope: Envelope.for_output(out, "fastfetch@nixpkgs", "nix")
-    ^recorded: store_record_verified(verification, roots, "fastfetch", "2.1.0", "fastfetch@nixpkgs", out, files.join(out, "bin"), "", envelope, store_test_identity()) ?? panic("record")
+    ^recorded: store_record_verified(verification, roots, "fastfetch", "2.1.0", "fastfetch@nixpkgs", out, files.join(out, "bin"), "", envelope, store_test_identity()) !! panic("record")
     recorded.named_outputs["out"] = envelope.output_hash
     // Name-and-version first, fingerprint last.
     assert(recorded.id.starts_with("fastfetch-2.1.0-"))
@@ -63,7 +63,7 @@ store_test_remote_expectation: fn() -> CacheExpectation {
 }
 
 #Test("store verified cache rejects deleted and tampered outputs") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     ingested: store_test_ingest_fixture(verification, roots, "verified-cache", [String:String]{"out": "trusted"}, [String]{})
     entry: ingested.entry
@@ -78,18 +78,18 @@ store_test_remote_expectation: fn() -> CacheExpectation {
     // Sealed verification manifests track per-file tuples, so an in-place
     // payload rewrite is drift even when the root stat identity is
     // unchanged: the use path re-hashes and rejects.
-    root_stamp: store_object_stamp(files.stat(out) ?? panic("stat"))
+    root_stamp: store_object_stamp(files.stat(out) !! panic("stat"))
     payload: files.join(out, "payload")
-    files.set_mode(payload, 420) ?? panic("chmod")
+    files.set_mode(payload, 420) !! panic("chmod")
     files.write(payload, "tampered") !! panic("tamper")
-    assert_eq(root_stamp, store_object_stamp(files.stat(out) ?? panic("stat")))
+    assert_eq(root_stamp, store_object_stamp(files.stat(out) !! panic("stat")))
     use_proof: store_verify_cache_entry(verification, roots, entry, reference, expectation)
     assert(!use_proof.output_digest)
     assert(!use_proof.trusted())
     assert(store_verify_hangar_object(verification, roots, entry) == .Err(_))
 
     // Deletion removes the stamped object identity and must miss.
-    store_make_tree_writable_for_removal(out) ?? panic("chmod tree")
+    store_make_tree_writable_for_removal(out) !! panic("chmod tree")
     files.remove_all(out) !! panic("delete")
     assert(!store_test_verified(verification, roots, reference, expectation))
     store_test_drop_roots(roots)
@@ -105,17 +105,17 @@ store_test_remote_expectation: fn() -> CacheExpectation {
 }
 
 #Test("store nix external output projects into hangar without mutating source") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     source: files.join(roots.root, "external-nix-output")
     files.create_dir_all(files.join(source, "bin")) !! panic("fixture dir")
     files.write(files.join(source, "bin/tool"), "projected") !! panic("fixture file")
-    store_seal_local_output(source) ?? panic("seal source")
-    digest: pkg_try_output_hash_of(source) ?? panic("hash source")
-    projected: store_project_external_output_unlocked(verification, roots, source, digest) ?? panic("project")
+    store_seal_local_output(source) !! panic("seal source")
+    digest: pkg_try_output_hash_of(source) !! panic("hash source")
+    projected: store_project_external_output_unlocked(verification, roots, source, digest) !! panic("project")
     assert(store_path_starts_with(projected, files.join(roots.hangar_dir(), "objects")))
     assert(files.is_dir(source))
-    assert_eq(pkg_try_output_hash_of_in_hangar(projected, roots.hangar_dir(), false) ?? panic("hash projection"), digest)
+    assert_eq(pkg_try_output_hash_of_in_hangar(projected, roots.hangar_dir(), false) !! panic("hash projection"), digest)
     store_test_drop_roots(roots)
 }
 
@@ -147,7 +147,7 @@ store_test_remote_expectation: fn() -> CacheExpectation {
     public_key: signing_key.public_key().bytes
     files.create_dir_all(files.join(roots.root, "trust")) !! panic("trust dir")
     files.write(files.join(roots.root, "trust/cache.ed25519.pub"), store_hex_bytes(public_key)) !! panic("key file")
-    signature: crypto.sign(signing_key, store_cache_signature_message(entry, expectation).bytes()) ?? panic("sign")
+    signature: crypto.sign(signing_key, store_cache_signature_message(entry, expectation).bytes()) !! panic("sign")
     entry.envelope.signature = "ed25519:{store_hex_bytes(signature.bytes)}"
     assert(store_verify_configured_signature(roots, entry, expectation))
     raw: entry.envelope.signature.bytes()
@@ -158,14 +158,14 @@ store_test_remote_expectation: fn() -> CacheExpectation {
 }
 
 #Test("store mutable replaced crypto helper is never a trust root") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     files.create_dir_all(files.join(roots.root, "trust")) !! panic("trust dir")
     files.write(files.join(roots.root, "trust/cache.ed25519.pub"), "attacker-key") !! panic("key file")
     marker: files.join(roots.root, "helper-ran")
     helper: files.join(roots.root, "trust/jet-crypto-helper")
     files.write(helper, "#!/bin/sh\ntouch '{marker}'\nexit 0\n") !! panic("helper")
-    files.set_mode(helper, 493) ?? panic("chmod")
+    files.set_mode(helper, 493) !! panic("chmod")
     entry: store_test_signed_entry(roots, "signed-output-hostile", "cache:hostile", "ed25519:forged")
     proof: store_verify_cache_entry(verification, roots, entry, "cache:hostile", store_test_remote_expectation())
     assert(!proof.signature_verified)

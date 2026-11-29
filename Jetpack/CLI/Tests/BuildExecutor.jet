@@ -59,13 +59,13 @@ build_test_plan: fn(caps: [BuildEffect], script: String) -[Rand]> HermeticBuildP
     ^build: HermeticBuildContext.new()
     ^spec: ActionSpec.new([String]{"sh", "-c", script}).with_inputs([String]{"input.txt"}).with_outputs([String]{"out.txt"})
     loop cap in caps { spec = spec.with_cap(cap) }
-    action: build.action("write", spec) ?? panic("declare action")
-    target: build.add_executable("out", TargetSpec.new().with_action(action)) ?? panic("declare target")
-    build.plan_with_default(target) ?? panic("plan")
+    action: build.action("write", spec) !! panic("declare action")
+    target: build.add_executable("out", TargetSpec.new().with_action(action)) !! panic("declare target")
+    build.plan_with_default(target) !! panic("plan")
 }
 
 #Test("declared build paths: relative paths are accepted, absolute and parent paths are refused") {
-    assert_eq(build_path_new("src/main.c") ?? panic("relative path"), "src/main.c")
+    assert_eq(build_path_new("src/main.c") !! panic("relative path"), "src/main.c")
     if build_path_new("/etc/passwd") == {
         .Err(error) -> { assert(error == HermeticBuildError.InvalidPath("/etc/passwd")) }
         .Ok(_) -> panic("an absolute build path must be refused")
@@ -83,11 +83,11 @@ build_test_plan: fn(caps: [BuildEffect], script: String) -[Rand]> HermeticBuildP
         .Err(error) -> { assert(error == HermeticBuildError.InvalidPath("../escape.o")) }
         .Ok(_) -> panic("an escaping output must be refused")
     }
-    _: build.action("inside", ActionSpec.new([String]{"cc"}).with_outputs([String]{"build/inside.o"})) ?? panic("an inside output must be accepted")
+    _: build.action("inside", ActionSpec.new([String]{"cc"}).with_outputs([String]{"build/inside.o"})) !! panic("an inside output must be accepted")
 }
 
 #Test("resolve under: normal components join under the base, parent and root components are refused") {
-    assert_eq(build_resolve_under("/base", "a/./b") ?? panic("normal path"), "/base/a/b")
+    assert_eq(build_resolve_under("/base", "a/./b") !! panic("normal path"), "/base/a/b")
     if build_resolve_under("/base", "a/../../etc") == {
         .Ok(_) -> { panic("a parent component must not resolve") }
         .Err(error) -> assert(error.kind == BuildIOKind.InvalidInput)
@@ -129,16 +129,16 @@ build_test_plan: fn(caps: [BuildEffect], script: String) -[Rand]> HermeticBuildP
 #Test("probe grants: probes run only with the Exec grant") {
     root: build_test_root("probe-grant")
     ^build: HermeticBuildContext.new()
-    probe: build.find_program("has-sh", "sh") ?? panic("probe")
-    target: build.add_executable("probed", TargetSpec.new().with_probe(probe)) ?? panic("target")
-    plan: build.plan_with_default(target) ?? panic("plan")
+    probe: build.find_program("has-sh", "sh") !! panic("probe")
+    target: build.add_executable("probed", TargetSpec.new().with_probe(probe)) !! panic("target")
+    plan: build.plan_with_default(target) !! panic("plan")
     if build_execute_build_plan(plan, root, None, [BuildEffect]{}) == {
         .Err(error) -> {
             assert(error == BuildExecutionError.MissingGrant{action: "probe has-sh", capability: BuildEffect.Exec})
         }
         .Ok(_) -> panic("a probe without the Exec grant must be refused")
     }
-    result: build_execute_build_plan(plan, root, None, [BuildEffect]{BuildEffect.Exec}) ?? panic("an Exec-granted find_program probe needs no child")
+    result: build_execute_build_plan(plan, root, None, [BuildEffect]{BuildEffect.Exec}) !! panic("an Exec-granted find_program probe needs no child")
     assert_eq(result.probes.len(), 1)
     assert(result.probes[0].success)
     files.remove_all(root).drop("test cleanup")
@@ -182,7 +182,7 @@ build_test_plan: fn(caps: [BuildEffect], script: String) -[Rand]> HermeticBuildP
     root: build_test_root("available")
     files.write(files.join(root, "input.txt"), "input") !! panic("input")
     plan: build_test_plan([BuildEffect]{BuildEffect.Exec}, BUILD_TEST_COPY_SCRIPT)
-    result: build_execute_build_plan(plan, root, None, [BuildEffect]{BuildEffect.Exec}) ?? panic("sandboxed action should run")
+    result: build_execute_build_plan(plan, root, None, [BuildEffect]{BuildEffect.Exec}) !! panic("sandboxed action should run")
     assert_eq(result.report.metrics.actions_total, 1)
     assert_eq(files.read(files.join(root, "out.txt")) !! panic("declared output"), "input")
     files.remove_all(root).drop("test cleanup")
@@ -198,28 +198,28 @@ build_test_plan: fn(caps: [BuildEffect], script: String) -[Rand]> HermeticBuildP
     pure: build_test_plan([BuildEffect]{BuildEffect.Exec}, BUILD_TEST_COPY_SCRIPT)
     assert(pure.actions[0].reusable())
     // The default: no store, so every run runs the action and writes no store.
-    build_execute_build_plan(pure, root, None, grants) ?? panic("first run without a store")
-    off: build_execute_build_plan(pure, root, None, grants) ?? panic("unchanged run without a store")
+    build_execute_build_plan(pure, root, None, grants) !! panic("first run without a store")
+    off: build_execute_build_plan(pure, root, None, grants) !! panic("unchanged run without a store")
     assert_eq(off.report.metrics.actions_total, 1)
     assert_eq(off.report.metrics.cache_restored_actions, 0)
     store_root: files.join(root, ".jet-store")
     assert(!files.exists(store_root))
     // Opting in: the executor is given a store.
-    store: BuildArtifactStoreHandle.at(store_root) ?? panic("store")
-    first: build_execute_build_plan(pure, root, Val(store), grants) ?? panic("first run")
+    store: BuildArtifactStoreHandle.at(store_root) !! panic("store")
+    first: build_execute_build_plan(pure, root, Val(store), grants) !! panic("first run")
     assert_eq(first.report.metrics.reusable_actions, 1)
     assert_eq(first.report.metrics.cache_restored_actions, 0)
-    again: build_execute_build_plan(pure, root, Val(store), grants) ?? panic("unchanged run")
+    again: build_execute_build_plan(pure, root, Val(store), grants) !! panic("unchanged run")
     assert_eq(again.report.metrics.cache_restored_actions, 1)
     assert_eq(files.read(files.join(root, "out.txt")) !! panic("restored output"), "one")
     files.write(files.join(root, "input.txt"), "two") !! panic("edit input")
-    changed: build_execute_build_plan(pure, root, Val(store), grants) ?? panic("changed run")
+    changed: build_execute_build_plan(pure, root, Val(store), grants) !! panic("changed run")
     assert_eq(changed.report.metrics.cache_restored_actions, 0)
     assert_eq(files.read(files.join(root, "out.txt")) !! panic("rebuilt output"), "two")
     ambient: build_test_plan([BuildEffect]{BuildEffect.Exec, BuildEffect.Time}, BUILD_TEST_COPY_SCRIPT)
     assert(!ambient.actions[0].reusable())
-    build_execute_build_plan(ambient, root, Val(store), grants) ?? panic("ambient run")
-    rerun: build_execute_build_plan(ambient, root, Val(store), grants) ?? panic("ambient rerun")
+    build_execute_build_plan(ambient, root, Val(store), grants) !! panic("ambient run")
+    rerun: build_execute_build_plan(ambient, root, Val(store), grants) !! panic("ambient rerun")
     assert_eq(rerun.report.metrics.ambient_actions, 1)
     assert_eq(rerun.report.metrics.cache_restored_actions, 0)
     files.remove_all(root).drop("test cleanup")
@@ -268,24 +268,24 @@ build_test_record_misses: fn(store: BuildArtifactStoreHandle, key: String) -[FS,
     root: build_test_root("lost-entries")
     files.write(files.join(root, "input.txt"), "kept") !! panic("input")
     store_root: files.join(root, ".jet-store")
-    store: BuildArtifactStoreHandle.at(store_root) ?? panic("store")
+    store: BuildArtifactStoreHandle.at(store_root) !! panic("store")
     grants: [BuildEffect]{BuildEffect.Exec}
     plan: build_test_plan(grants, "read -r line < input.txt; printf %s \"$line-out\" > out.txt")
-    ran: build_execute_build_plan(plan, root, Val(store), grants) ?? panic("run")
+    ran: build_execute_build_plan(plan, root, Val(store), grants) !! panic("run")
     assert_eq(ran.report.metrics.cache_restored_actions, 0)
     assert(!files.exists(build_test_blob_path(store_root, "kept".bytes())))
     assert_eq(files.read(files.join(root, "out.txt")) !! panic("output"), "kept-out")
     // Each lost entry, in a store of its own, reads as a miss and never as
     // a fault or as other bytes.
     lost_root: files.join(root, ".lost-store")
-    lost: BuildArtifactStoreHandle.at(lost_root) ?? panic("lost store")
+    lost: BuildArtifactStoreHandle.at(lost_root) !! panic("lost store")
     ^build: HermeticBuildContext.new()
-    handle: build.action("cc", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"})) ?? panic("action")
-    cc_plan: build.plan() ?? panic("plan")
+    handle: build.action("cc", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"})) !! panic("action")
+    cc_plan: build.plan() !! panic("plan")
     action: cc_plan.actions[handle.id]
-    digest: lost.put_blob("object".bytes()) ?? panic("blob")
+    digest: lost.put_blob("object".bytes()) !! panic("blob")
     record: ActionResultRecord{key: "act-sha256:lost", outcome: ActionOutcome.Succeeded{exit_code: 0}, outputs: [ActionOutputRecord]{ActionOutputRecord{path: "a.o", digest: digest, byte_len: 6}}, failure_report: None, status: ActionCacheStatus.Miss(.NoLocalActionRecord)}
-    build_write_action_record(lost, "act-sha256:lost", record) ?? panic("write record")
+    build_write_action_record(lost, "act-sha256:lost", record) !! panic("write record")
     assert(!build_test_record_misses(lost, "act-sha256:lost"))
     blob: build_test_blob_path(lost_root, "object".bytes())
     build_test_truncate(blob)
@@ -324,7 +324,7 @@ build_test_record_misses: fn(store: BuildArtifactStoreHandle, key: String) -[FS,
     }
     assert_eq((files.list_dir(outside) !! panic("list outside")).len(), 0)
     files.remove(files.join(root, ".jet/build-sandbox")) !! panic("unlink")
-    build_ensure_real_directory(files.join(root, ".jet/build-sandbox")) ?? panic("a real sandbox root is created")
+    build_ensure_real_directory(files.join(root, ".jet/build-sandbox")) !! panic("a real sandbox root is created")
     assert(files.is_dir(files.join(root, ".jet/build-sandbox")))
     files.remove_all(root).drop("test cleanup")
     files.remove_all(outside).drop("test cleanup")
@@ -336,8 +336,8 @@ build_test_record_misses: fn(store: BuildArtifactStoreHandle, key: String) -[FS,
     files.create_dir_all(files.join(root, "dir")) !! panic("dir")
     files.write(files.join(root, "dir/file.txt"), "inside") !! panic("file")
     files.write(files.join(outside, "secret.txt"), "secret") !! panic("secret")
-    assert_eq(build_secure_read_file(root, files.join(root, "dir/file.txt"), BUILD_MAX_ACTION_FILE_BYTES) ?? panic("regular file"), "inside".bytes())
-    assert_eq(build_secure_read_file(root, files.join(root, "dir/file.txt"), 6) ?? panic("a file at its exact limit"), "inside".bytes())
+    assert_eq(build_secure_read_file(root, files.join(root, "dir/file.txt"), BUILD_MAX_ACTION_FILE_BYTES) !! panic("regular file"), "inside".bytes())
+    assert_eq(build_secure_read_file(root, files.join(root, "dir/file.txt"), 6) !! panic("a file at its exact limit"), "inside".bytes())
     if build_secure_read_file(root, files.join(root, "dir/file.txt"), 5) == {
         .Err(error) -> {
             assert(error == BuildIOError.new(.InvalidData, "cache entry exceeds its byte limit"))
@@ -366,8 +366,8 @@ build_test_record_misses: fn(store: BuildArtifactStoreHandle, key: String) -[FS,
 // fixtures.
 build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     ^build: HermeticBuildContext.new()
-    handle: build.action("cc", ActionSpec.new([String]{"cc"}).with_outputs(outputs)) ?? panic("declare action")
-    plan: build.plan() ?? panic("plan")
+    handle: build.action("cc", ActionSpec.new([String]{"cc"}).with_outputs(outputs)) !! panic("declare action")
+    plan: build.plan() !! panic("plan")
     plan.actions[handle.id]
 }
 
@@ -384,7 +384,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     }
     assert_eq(published, String?{None})
     assert_eq(files.read(files.join(root, "b.o")) !! panic("published output"), "second")
-    assert(!(build_owner_executable(files.join(root, "b.o")) ?? panic("published mode")))
+    assert(!(build_owner_executable(files.join(root, "b.o")) !! panic("published mode")))
     // The made file itself is published: renamed, not copied.
     assert((files.stat(files.join(root, "b.o")) !! panic("published stat")).id == made_id)
     assert(!files.exists(files.join(sandbox, "b.o")))
@@ -438,12 +438,12 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 #Test("kept outputs: a missing one is written, one holding the made bytes is left alone, a hand edit publishes nothing") {
     root: build_test_root("kept-output")
     sandbox: build_test_root("kept-output-sandbox")
-    store: BuildArtifactStoreHandle.at(files.join(root, ".jet-store")) ?? panic("store")
+    store: BuildArtifactStoreHandle.at(files.join(root, ".jet-store")) !! panic("store")
     ^build: HermeticBuildContext.new()
     // The last build wrote "old" to `table.txt`.
     spec: ActionSpec.new([String]{"gen"}).with_outputs([String]{"a.o", "table.txt"}).with_kept("table.txt", Val(ContentDigest.from_bytes("old".bytes()).as_str()))
-    handle: build.action("gen", spec) ?? panic("declare action")
-    action: (build.plan() ?? panic("plan")).actions[handle.id]
+    handle: build.action("gen", spec) !! panic("declare action")
+    action: (build.plan() !! panic("plan")).actions[handle.id]
     files.write(files.join(sandbox, "a.o"), "object") !! panic("first output")
     files.write(files.join(sandbox, "table.txt"), "new") !! panic("kept output")
     table: files.join(root, "table.txt")
@@ -486,8 +486,8 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     }
     assert_eq(refused, String?{Val("table.txt")})
     assert(!files.exists(files.join(root, "a.o")))
-    object: store.put_blob("object".bytes()) ?? panic("object blob")
-    made: store.put_blob("new".bytes()) ?? panic("kept blob")
+    object: store.put_blob("object".bytes()) !! panic("object blob")
+    made: store.put_blob("new".bytes()) !! panic("kept blob")
     record: ActionResultRecord{key: "act-sha256:k", outcome: ActionOutcome.Succeeded{exit_code: 0}, outputs: [ActionOutputRecord]{{path: "a.o", digest: object, byte_len: 6}, {path: "table.txt", digest: made, byte_len: 3}}, failure_report: None, status: ActionCacheStatus.Miss(.NoLocalActionRecord)}
     unrestored: if build_restore_action_outputs(store, root, action, record) == {
         .Ok(edited) -> edited
@@ -519,8 +519,8 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
         .Err(error) -> panic("outputs publish: {error.message}")
     }
     assert_eq(published, String?{None})
-    assert(build_owner_executable(files.join(root, "tool")) ?? panic("runnable mode"))
-    assert(!(build_owner_executable(files.join(root, "data")) ?? panic("plain mode")))
+    assert(build_owner_executable(files.join(root, "tool")) !! panic("runnable mode"))
+    assert(!(build_owner_executable(files.join(root, "data")) !! panic("plain mode")))
     files.remove_all(root).drop("test cleanup")
     files.remove_all(sandbox).drop("test cleanup")
 }
@@ -540,7 +540,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     }
     assert_eq(published, String?{None})
     assert_eq(files.read(files.join(root, "bin/tool")) !! panic("moved output"), "image")
-    assert(build_owner_executable(files.join(root, "bin/tool")) ?? panic("runnable mode"))
+    assert(build_owner_executable(files.join(root, "bin/tool")) !! panic("runnable mode"))
     assert(!files.exists(files.join(sandbox, "bin/tool")))
     assert_eq(files.read(files.join(root, "shared.o")) !! panic("copied output"), "shared")
     assert((files.stat(files.join(root, "shared.o")) !! panic("copied stat")).links == 1)
@@ -552,7 +552,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 #Test("atomic restore: outputs land under real parents, a linked parent is refused without writing outside") {
     root: build_test_root("restore")
     outside: build_test_root("restore-outside")
-    build_atomic_restore_file(root, files.join(root, "build/obj/a.o"), "object".bytes(), executable: false) ?? panic("restore under fresh parents")
+    build_atomic_restore_file(root, files.join(root, "build/obj/a.o"), "object".bytes(), executable: false) !! panic("restore under fresh parents")
     assert_eq(files.read(files.join(root, "build/obj/a.o")) !! panic("restored"), "object")
     files.symlink(outside, files.join(root, "linked")) !! panic("parent link")
     assert(build_atomic_restore_file(root, files.join(root, "linked/a.o"), "object".bytes(), executable: false) == .Err(_))
@@ -566,7 +566,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 #Test("output destination: real parents are prepared, a linked parent is refused and a final link is removed, not followed") {
     root: build_test_root("destination")
     outside: build_test_root("destination-outside")
-    build_prepare_output_destination(root, files.join(root, "out/bin/app")) ?? panic("prepare real parents")
+    build_prepare_output_destination(root, files.join(root, "out/bin/app")) !! panic("prepare real parents")
     assert(files.is_dir(files.join(root, "out/bin")))
     files.symlink(outside, files.join(root, "linked")) !! panic("parent link")
     if build_prepare_output_destination(root, files.join(root, "linked/app")) == {
@@ -577,7 +577,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     }
     files.write(files.join(outside, "victim"), "keep") !! panic("victim")
     files.symlink(files.join(outside, "victim"), files.join(root, "out/bin/app")) !! panic("final link")
-    build_prepare_output_destination(root, files.join(root, "out/bin/app")) ?? panic("final link is removed")
+    build_prepare_output_destination(root, files.join(root, "out/bin/app")) !! panic("final link is removed")
     assert(!files.exists(files.join(root, "out/bin/app")))
     assert_eq(files.read(files.join(outside, "victim")) !! panic("victim kept"), "keep")
     files.remove_all(root).drop("test cleanup")
@@ -587,9 +587,9 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 #Test("tool resolution: declared tools resolve, a declared-only toolchain refuses undeclared tools and a foreign target refuses PATH") {
     sh: build_find_program_path("sh") ?? panic("host sh on PATH")
     ^build: HermeticBuildContext.new()
-    declared: build.toolchain("declared", ToolchainSpec.target("riscv64-unknown-elf", BuildProvenance.user_declared("fixture", None)).with_tool("sh", sh).declared_only()) ?? panic("declared toolchain")
-    foreign: build.toolchain("foreign", ToolchainSpec.target("riscv64-unknown-elf", BuildProvenance.user_declared("fixture", None))) ?? panic("foreign toolchain")
-    plan: build.plan() ?? panic("plan")
+    declared: build.toolchain("declared", ToolchainSpec.target("riscv64-unknown-elf", BuildProvenance.user_declared("fixture", None)).with_tool("sh", sh).declared_only()) !! panic("declared toolchain")
+    foreign: build.toolchain("foreign", ToolchainSpec.target("riscv64-unknown-elf", BuildProvenance.user_declared("fixture", None))) !! panic("foreign toolchain")
+    plan: build.plan() !! panic("plan")
     assert_eq(build_resolve_program_path(plan, declared, "sh") ?? panic("declared tool"), sh)
     assert(build_resolve_program_path(plan, declared, "cat") == None)
     assert(build_resolve_program_path(plan, foreign, "sh") == None)
@@ -664,19 +664,19 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 #Test("context handles: same-context handles are accepted, another context's handles are refused") {
     ^build: HermeticBuildContext.new()
     ^other: HermeticBuildContext.new()
-    own: build.toolchain("own", ToolchainSpec.host("x86_64-linux", BuildProvenance.inferred_host())) ?? panic("own toolchain")
-    foreign: other.toolchain("foreign", ToolchainSpec.host("x86_64-linux", BuildProvenance.inferred_host())) ?? panic("foreign toolchain")
-    _: build.action("own", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"}).with_toolchain(own)) ?? panic("a same-context toolchain must be accepted")
+    own: build.toolchain("own", ToolchainSpec.host("x86_64-linux", BuildProvenance.inferred_host())) !! panic("own toolchain")
+    foreign: other.toolchain("foreign", ToolchainSpec.host("x86_64-linux", BuildProvenance.inferred_host())) !! panic("foreign toolchain")
+    _: build.action("own", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"}).with_toolchain(own)) !! panic("a same-context toolchain must be accepted")
     if build.action("foreign", ActionSpec.new([String]{"cc"}).with_outputs([String]{"b.o"}).with_toolchain(foreign)) == {
         .Err(error) -> { assert(error == HermeticBuildError.UnknownToolchain(foreign.id)) }
         .Ok(_) -> panic("another context's toolchain must be refused")
     }
-    foreign_action: other.action("x", ActionSpec.new([String]{"cc"}).with_outputs([String]{"c.o"})) ?? panic("foreign action")
+    foreign_action: other.action("x", ActionSpec.new([String]{"cc"}).with_outputs([String]{"c.o"})) !! panic("foreign action")
     if build.add_executable("bad", TargetSpec.new().with_action(foreign_action)) == {
         .Err(error) -> { assert(error == HermeticBuildError.UnknownAction(foreign_action.id)) }
         .Ok(_) -> panic("another context's action must be refused")
     }
-    foreign_target: other.add_executable("t", TargetSpec.new()) ?? panic("foreign target")
+    foreign_target: other.add_executable("t", TargetSpec.new()) !! panic("foreign target")
     if build.plan_with_default(foreign_target) == {
         .Err(error) -> { assert(error == HermeticBuildError.UnknownTarget(foreign_target.id)) }
         .Ok(_) -> panic("another context's target must be refused")
@@ -686,8 +686,8 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 #Test("action environment: allowlisted variables reach the action, others and undeclared allowlist names are refused") {
     spec: ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"}).with_env("PATH", "/toolchain/bin").with_env("SECRET", "x").with_env_allowlist([String]{"PATH"})
     ^build: HermeticBuildContext.new()
-    handle: build.action("env", spec) ?? panic("action")
-    plan: build.plan() ?? panic("plan")
+    handle: build.action("env", spec) !! panic("action")
+    plan: build.plan() !! panic("plan")
     env: build_action_environment(plan.actions[handle.id])
     assert_eq(env.keys().to_list(), [String]{"PATH"})
     if build.action("undeclared", ActionSpec.new([String]{"cc"}).with_outputs([String]{"b.o"}).with_env_allowlist([String]{"HOME"})) == {
@@ -700,10 +700,10 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 
 #Test("output ownership: distinct outputs plan, a second owner of one output is refused") {
     ^build: HermeticBuildContext.new()
-    build.action("first", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"})) ?? panic("first")
-    build.action("second", ActionSpec.new([String]{"cc"}).with_outputs([String]{"b.o"})) ?? panic("second")
+    build.action("first", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"})) !! panic("first")
+    build.action("second", ActionSpec.new([String]{"cc"}).with_outputs([String]{"b.o"})) !! panic("second")
     assert(build.plan() == .Ok(_))
-    build.action("third", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"})) ?? panic("third")
+    build.action("third", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"})) !! panic("third")
     if build.plan() == {
         .Err(error) -> {
             assert(error == HermeticBuildError.DuplicateBuildOutput{output: "a.o", first_action: "first", second_action: "third"})
@@ -714,14 +714,14 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 
 #Test("folder inputs: an output outside every read folder plans, one inside a read folder and a folder outside the project are refused") {
     ^build: HermeticBuildContext.new()
-    build.action("read", ActionSpec.new([String]{"sh"}).with_outputs([String]{"out.txt"}).with_folder("data", None)) ?? panic("read")
-    build.action("near", ActionSpec.new([String]{"sh"}).with_outputs([String]{"database.txt"})) ?? panic("near")
+    build.action("read", ActionSpec.new([String]{"sh"}).with_outputs([String]{"out.txt"}).with_folder("data", None)) !! panic("read")
+    build.action("near", ActionSpec.new([String]{"sh"}).with_outputs([String]{"database.txt"})) !! panic("near")
     assert(build.plan() == .Ok(_))
     if build.action("escape", ActionSpec.new([String]{"sh"}).with_outputs([String]{"e.txt"}).with_folder("../up", None)) == {
         .Err(error) -> { assert(error == HermeticBuildError.InvalidPath("../up")) }
         .Ok(_) -> panic("a folder outside the project must be refused")
     }
-    build.action("inside", ActionSpec.new([String]{"sh"}).with_outputs([String]{"data/gen.txt"})) ?? panic("inside")
+    build.action("inside", ActionSpec.new([String]{"sh"}).with_outputs([String]{"data/gen.txt"})) !! panic("inside")
     if build.plan() == {
         .Err(error) -> {
             assert(error == HermeticBuildError.OutputInFolder{action: "read", output: "data/gen.txt", folder: "data"})
@@ -736,8 +736,8 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
         .Err(_) -> {}
         .Ok(_) -> panic("a find_folder probe names a file alone")
     }
-    musl: build.probe("musl", ProbeSpec.find_folder("libc.a")) ?? panic("musl")
-    shell: build.probe("shell", ProbeSpec.find_program("sh")) ?? panic("shell")
+    musl: build.probe("musl", ProbeSpec.find_folder("libc.a")) !! panic("musl")
+    shell: build.probe("shell", ProbeSpec.find_program("sh")) !! panic("shell")
     if build.action("unused", ActionSpec.new([String]{"sh"}).with_outputs([String]{"a.txt"}).with_found_folder(".jet/found/musl", musl)) == {
         .Err(error) -> { assert(error == HermeticBuildError.UnknownProbe(musl.id)) }
         .Ok(_) -> panic("the action must use the probe that finds its folder")
@@ -746,14 +746,14 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
         .Err(error) -> { assert(error == HermeticBuildError.UnknownProbe(shell.id)) }
         .Ok(_) -> panic("only a find_folder probe finds a folder")
     }
-    build.action("link", ActionSpec.new([String]{"sh"}).with_outputs([String]{"c.txt"}).with_found_folder(".jet/found/musl", musl).with_probe(musl)) ?? panic("link")
+    build.action("link", ActionSpec.new([String]{"sh"}).with_outputs([String]{"c.txt"}).with_found_folder(".jet/found/musl", musl).with_probe(musl)) !! panic("link")
     assert(build.plan() == .Ok(_))
 }
 
 #Test("found programs: an action is passed a found program only through a find_program probe it uses, as one of its arguments") {
     ^build: HermeticBuildContext.new()
-    cc: build.probe("cc", ProbeSpec.find_program("cc")) ?? panic("cc")
-    musl: build.probe("musl", ProbeSpec.find_folder("libc.a")) ?? panic("musl")
+    cc: build.probe("cc", ProbeSpec.find_program("cc")) !! panic("cc")
+    musl: build.probe("musl", ProbeSpec.find_folder("libc.a")) !! panic("musl")
     if build.action("unused", ActionSpec.new([String]{"sh", "cc"}).with_outputs([String]{"a.txt"}).with_found_program(1, "", cc)) == {
         .Err(error) -> { assert(error == HermeticBuildError.UnknownProbe(cc.id)) }
         .Ok(_) -> panic("the action must use the probe that finds its program")
@@ -766,7 +766,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
         .Err(error) -> { assert(error == HermeticBuildError.EmptyActionArgv("tool")) }
         .Ok(_) -> panic("a found program passed to an action is one of its arguments")
     }
-    build.action("compile", ActionSpec.new([String]{"sh", "--cc=cc"}).with_outputs([String]{"d.txt"}).with_found_program(1, "--cc=", cc).with_probe(cc)) ?? panic("compile")
+    build.action("compile", ActionSpec.new([String]{"sh", "--cc=cc"}).with_outputs([String]{"d.txt"}).with_found_program(1, "--cc=", cc).with_probe(cc)) !! panic("compile")
     assert(build.plan() == .Ok(_))
 }
 
@@ -781,10 +781,10 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     files.write(files.join(root, "data/.gitignore"), "skip.txt\n") !! panic("ignore")
     files.write(files.join(root, "data/skip.txt"), "skip") !! panic("skip")
     ^build: HermeticBuildContext.new()
-    build.action("read", ActionSpec.new([String]{"sh"}).with_outputs([String]{"out.txt"}).with_folder("data", None)) ?? panic("action")
-    plan: build.plan() ?? panic("plan")
+    build.action("read", ActionSpec.new([String]{"sh"}).with_outputs([String]{"out.txt"}).with_folder("data", None)) !! panic("action")
+    plan: build.plan() !! panic("plan")
     ^stamps: StampTable.load(root)
-    first: build_snapshot_folders(stamps, root, plan.actions[0]) ?? panic("snapshot")
+    first: build_snapshot_folders(^stamps, root, plan.actions[0]) !! panic("snapshot")
     paths: [loop snapshot in first { snapshot.path }]
     assert(paths.contains("data/a.txt"))
     assert(paths.contains("data/sub/b.txt"))
@@ -798,7 +798,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     }
     files.write(files.join(root, "data/a.txt"), "AA") !! panic("edit a")
     files.write(files.join(root, "data/c.txt"), "c") !! panic("add c")
-    second: build_snapshot_folders(stamps, root, plan.actions[0]) ?? panic("second snapshot")
+    second: build_snapshot_folders(^stamps, root, plan.actions[0]) !! panic("second snapshot")
     assert(([loop snapshot in second { snapshot.path }]).contains("data/c.txt"))
     loop snapshot in second {
         if snapshot.path == "data/a.txt" {
@@ -807,7 +807,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     }
     files.write(files.join(outside, "secret"), "secret") !! panic("secret")
     files.symlink(files.join(outside, "secret"), files.join(root, "data/link")) !! panic("link")
-    if build_snapshot_folders(stamps, root, plan.actions[0]) == {
+    if build_snapshot_folders(^stamps, root, plan.actions[0]) == {
         .Err(error) -> { assert(error.kind == BuildIOKind.PermissionDenied) }
         .Ok(_) -> panic("a link out of the folder must be refused")
     }
@@ -822,18 +822,18 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     root: build_test_root("folder-run")
     files.create_dir_all(files.join(root, "data")) !! panic("data")
     files.write(files.join(root, "data/a.txt"), "one") !! panic("a")
-    store: BuildArtifactStoreHandle.at(files.join(root, ".jet-store")) ?? panic("store")
+    store: BuildArtifactStoreHandle.at(files.join(root, ".jet-store")) !! panic("store")
     ^build: HermeticBuildContext.new()
     script: "read -r line < data/a.txt; printf %s \"$line\" > out.txt; if (printf x > data/w) 2>/dev/null; then printf ' writable' >> out.txt; fi"
     spec: ActionSpec.new([String]{"sh", "-c", script}).with_outputs([String]{"out.txt"}).with_folder("data", None).with_cap(BuildEffect.Exec)
-    action: build.action("read", spec) ?? panic("action")
-    target: build.add_executable("out", TargetSpec.new().with_action(action)) ?? panic("target")
-    plan: build.plan_with_default(target) ?? panic("plan")
-    build_execute_build_plan(plan, root, Val(store), [BuildEffect]{BuildEffect.Exec}) ?? panic("first run")
+    action: build.action("read", spec) !! panic("action")
+    target: build.add_executable("out", TargetSpec.new().with_action(action)) !! panic("target")
+    plan: build.plan_with_default(target) !! panic("plan")
+    build_execute_build_plan(plan, root, Val(store), [BuildEffect]{BuildEffect.Exec}) !! panic("first run")
     assert_eq(files.read(files.join(root, "out.txt")) !! panic("out"), "one")
     assert(!files.exists(files.join(root, "data/w")))
     files.write(files.join(root, "data/a.txt"), "three") !! panic("edit a")
-    build_execute_build_plan(plan, root, Val(store), [BuildEffect]{BuildEffect.Exec}) ?? panic("second run")
+    build_execute_build_plan(plan, root, Val(store), [BuildEffect]{BuildEffect.Exec}) !! panic("second run")
     assert_eq(files.read(files.join(root, "out.txt")) !! panic("out again"), "three")
     files.remove_all(root).drop("test cleanup")
 }
@@ -848,19 +848,19 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     previous: sys.get("LIBRARY_PATH")
     sys.set("LIBRARY_PATH", "{files.join(root, "none")}:{lib}")
     ^build: HermeticBuildContext.new()
-    probe: build.probe("marks", ProbeSpec.find_folder("marker.txt")) ?? panic("probe")
+    probe: build.probe("marks", ProbeSpec.find_folder("marker.txt")) !! panic("probe")
     script: "read -r line < .jet/found/marks/marker.txt; printf %s \"$line\" > out.txt"
     spec: ActionSpec.new([String]{"sh", "-c", script}).with_outputs([String]{"out.txt"}).with_found_folder(".jet/found/marks", probe).with_probe(probe).with_cap(BuildEffect.Exec)
-    action: build.action("read", spec) ?? panic("action")
-    target: build.add_executable("out", TargetSpec.new().with_action(action)) ?? panic("target")
-    plan: build.plan_with_default(target) ?? panic("plan")
-    build_execute_build_plan(plan, root, None, [BuildEffect]{BuildEffect.Exec}) ?? panic("run")
+    action: build.action("read", spec) !! panic("action")
+    target: build.add_executable("out", TargetSpec.new().with_action(action)) !! panic("target")
+    plan: build.plan_with_default(target) !! panic("plan")
+    build_execute_build_plan(plan, root, None, [BuildEffect]{BuildEffect.Exec}) !! panic("run")
     assert_eq(files.read(files.join(root, "out.txt")) !! panic("out"), "found")
     ^missing: HermeticBuildContext.new()
-    absent: missing.probe("absent", ProbeSpec.find_folder("jet-test-no-such-file.a")) ?? panic("absent probe")
-    needs: missing.action("needs", ActionSpec.new([String]{"sh"}).with_outputs([String]{"o.txt"}).with_found_folder(".jet/found/absent", absent).with_probe(absent).with_cap(BuildEffect.Exec)) ?? panic("needs")
-    missing_target: missing.add_executable("o", TargetSpec.new().with_action(needs)) ?? panic("missing target")
-    missing_plan: missing.plan_with_default(missing_target) ?? panic("missing plan")
+    absent: missing.probe("absent", ProbeSpec.find_folder("jet-test-no-such-file.a")) !! panic("absent probe")
+    needs: missing.action("needs", ActionSpec.new([String]{"sh"}).with_outputs([String]{"o.txt"}).with_found_folder(".jet/found/absent", absent).with_probe(absent).with_cap(BuildEffect.Exec)) !! panic("needs")
+    missing_target: missing.add_executable("o", TargetSpec.new().with_action(needs)) !! panic("missing target")
+    missing_plan: missing.plan_with_default(missing_target) !! panic("missing plan")
     if build_execute_build_plan(missing_plan, root, None, [BuildEffect]{BuildEffect.Exec}) == {
         .Err(error) -> {
             if error == {
@@ -885,14 +885,14 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 
 #Test("cache records: a matching record restores, a record for another key or with mismatched outputs is refused") {
     root: build_test_root("records")
-    store: BuildArtifactStoreHandle.at(files.join(root, ".jet-store")) ?? panic("store")
+    store: BuildArtifactStoreHandle.at(files.join(root, ".jet-store")) !! panic("store")
     ^build: HermeticBuildContext.new()
-    handle: build.action("cc", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"})) ?? panic("action")
-    plan: build.plan() ?? panic("plan")
+    handle: build.action("cc", ActionSpec.new([String]{"cc"}).with_outputs([String]{"a.o"})) !! panic("action")
+    plan: build.plan() !! panic("plan")
     action: plan.actions[handle.id]
-    digest: store.put_blob("object".bytes()) ?? panic("blob")
+    digest: store.put_blob("object".bytes()) !! panic("blob")
     record: ActionResultRecord{key: "act-sha256:k", outcome: ActionOutcome.Succeeded{exit_code: 0}, outputs: [ActionOutputRecord]{ActionOutputRecord{path: "a.o", digest: digest, byte_len: 6, executable: true}}, failure_report: None, status: ActionCacheStatus.Miss(.NoLocalActionRecord)}
-    build_write_action_record(store, "act-sha256:k", record) ?? panic("write record")
+    build_write_action_record(store, "act-sha256:k", record) !! panic("write record")
     read: if build_read_action_record(store, "act-sha256:k") == {
         .Ok(found) -> found
         .Err(error) -> panic("read record")
@@ -905,8 +905,8 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     assert_eq(restored, String?{None})
     assert_eq(files.read(files.join(root, "a.o")) !! panic("restored output"), "object")
     // The record keeps the output runnable, and the restore makes it so.
-    assert(build_owner_executable(files.join(root, "a.o")) ?? panic("restored mode"))
-    store.put_record("act-sha256:other", "act-sha256:k\noutcome=succeeded:0\n".bytes()) ?? panic("forged record")
+    assert(build_owner_executable(files.join(root, "a.o")) !! panic("restored mode"))
+    store.put_record("act-sha256:other", "act-sha256:k\noutcome=succeeded:0\n".bytes()) !! panic("forged record")
     if build_read_action_record(store, "act-sha256:other") == {
         .Err(error) -> {
             assert(error == BuildIOError.new(.InvalidData, "action record key does not match its cache path"))
@@ -921,7 +921,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
         }
         .Ok(_) -> panic("a record with other outputs must be refused")
     }
-    store.put_record("act-sha256:failed", "act-sha256:failed\noutcome=failed:1\n".bytes()) ?? panic("failed record")
+    store.put_record("act-sha256:failed", "act-sha256:failed\noutcome=failed:1\n".bytes()) !! panic("failed record")
     if build_read_action_record(store, "act-sha256:failed") == {
         .Err(error) -> {
             assert(error == BuildIOError.new(.InvalidData, "failed action record and failure report disagree"))
@@ -933,10 +933,10 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 
 #Test("failure reports: the canonical wire round-trips, a non-canonical spelling is refused") {
     report: build_action_failure_report("cc", 1, "error: \"x\"")
-    wire: build_report_to_json(report) ?? panic("report wire")
+    wire: build_report_to_json(report) !! panic("report wire")
     assert_eq(wire, "{{\"schema\":\"jet.err/v1\",\"message\":\"build action `cc` exited with status 1\",\"code\":\"E3505\",\"cause\":null,\"typed_identity\":\"BuildAction::Failed\",\"details\":{{\"variant\":\"BuildActionFailure\",\"fields\":{{\"action\":\"cc\",\"exit_code\":1,\"stderr\":\"error: \\\"x\\\"\"}},\"source_span\":null}}}}")
-    decoded: build_report_from_json(wire) ?? panic("canonical report")
-    assert_eq(build_report_to_json(decoded) ?? panic("decoded report wire"), wire)
+    decoded: build_report_from_json(wire) !! panic("canonical report")
+    assert_eq(build_report_to_json(decoded) !! panic("decoded report wire"), wire)
     if build_report_from_json(wire.replace(",\"cause\":null", ", \"cause\":null")) == {
         .Err(error) -> { assert_eq(error.message, "error report is not canonical") }
         .Ok(_) -> panic("a non-canonical report must be refused")
@@ -950,10 +950,10 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 #Test("cached failures: a recorded failed action replays its report without running again") {
     root: build_test_root("failure-replay")
     files.write(files.join(root, "input.txt"), "input") !! panic("input")
-    store: BuildArtifactStoreHandle.at(files.join(root, ".jet-store")) ?? panic("store")
+    store: BuildArtifactStoreHandle.at(files.join(root, ".jet-store")) !! panic("store")
     plan: build_test_plan([BuildEffect]{BuildEffect.Exec}, "exit 3")
     action: plan.actions[0]
-    inputs: build_snapshot_declared_inputs(root, action) ?? panic("snapshot")
+    inputs: build_snapshot_declared_inputs(root, action) !! panic("snapshot")
     // The captured source path holds the hashed bytes the work tree stages.
     assert_eq(inputs.len(), 1)
     assert_eq(inputs[0].source, files.join(root, "input.txt"))
@@ -964,7 +964,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     executable: build_resolve_program_path(plan, action.toolchain, "sh") ?? panic("sh")
     key: build_canonical_effective_action_key(plan, action, snapshots, [BuildEffect]{BuildEffect.Exec}, ContentDigest.from_bytes(files.read_bytes(executable) !! panic("sh bytes")), [ContentDigest]{}, [BuildProbeFact]{})
     report: build_action_failure_report("write", 3, "")
-    build_write_action_record(store, key, ActionResultRecord{key: key, outcome: ActionOutcome.Failed{exit_code: 3}, outputs: [ActionOutputRecord]{}, failure_report: Val(report), status: ActionCacheStatus.Miss(.NoLocalActionRecord)}) ?? panic("record")
+    build_write_action_record(store, key, ActionResultRecord{key: key, outcome: ActionOutcome.Failed{exit_code: 3}, outputs: [ActionOutputRecord]{}, failure_report: Val(report), status: ActionCacheStatus.Miss(.NoLocalActionRecord)}) !! panic("record")
     previous: sys.get("JETPACK_FAKE_SANDBOX")
     sys.set("JETPACK_FAKE_SANDBOX", "1")
     if build_execute_build_plan(plan, root, Val(store), [BuildEffect]{BuildEffect.Exec}) == {
@@ -987,7 +987,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     root: build_test_root("timeout")
     bash: build_find_program_path("bash") ?? panic("bash is required for the sandbox descendant fixtures")
     exit_started: time.instant()
-    quick: foundation_run_native_sandboxed_with_timeout_and_mounts(bash, [String]{"-c", build_test_delayed_descendant("exit-marker", "exit 0")}, root, None, [String:String]{}, false, [NativeSandboxMount]{}, Val(time.duration_ms(5000))) ?? panic("quick child")
+    quick: foundation_run_native_sandboxed_with_timeout_and_mounts(bash, [String]{"-c", build_test_delayed_descendant("exit-marker", "exit 0")}, root, None, [String:String]{}, false, [NativeSandboxMount]{}, Val(time.duration_ms(5000))) !! panic("quick child")
     assert(quick.receipt.success)
     assert(exit_started.elapsed_millis() < 3000)
     build_test_assert_descendant_reaped(files.join(root, "exit-marker"))
@@ -1006,7 +1006,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
         return
     }
     bash: build_find_program_path("bash") ?? panic("bash is required for the sandbox probe fixture")
-    quick: build_run_probe_sandboxed(bash, [String]{"-c", "exit 0"}, None, time.duration_ms(5000)) ?? panic("quick probe")
+    quick: build_run_probe_sandboxed(bash, [String]{"-c", "exit 0"}, None, time.duration_ms(5000)) !! panic("quick probe")
     assert(quick.success)
     started: time.instant()
     if build_run_probe_sandboxed(bash, [String]{"-c", "while :; do :; done"}, None, time.duration_ms(500)) == {
@@ -1060,7 +1060,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
 #Test("toolchain mounts: an absolute mount is accepted, relative and parent destinations are refused") {
     provenance: BuildProvenance.user_declared("fixture", None)
     ^build: HermeticBuildContext.new()
-    _: build.toolchain("absolute", ToolchainSpec.target("x86_64-linux", provenance).with_read_only_mount_identity("/nix/store", "/toolchain", "sha256:x")) ?? panic("an absolute mount must be accepted")
+    _: build.toolchain("absolute", ToolchainSpec.target("x86_64-linux", provenance).with_read_only_mount_identity("/nix/store", "/toolchain", "sha256:x")) !! panic("an absolute mount must be accepted")
     destinations: [String]{"toolchain", "/toolchain/../etc"}
     loop destination in destinations {
         if build.toolchain("bad-{destination.len()}", ToolchainSpec.target("x86_64-linux", provenance).with_read_only_mount_identity("/nix/store", destination, "sha256:x")) == {

@@ -28,7 +28,7 @@ cli_test_eval_error: fn(src: String, dir: String) -[FS, Env, Exec, Time.Wait]> E
 #Test("image committed oci example field checks clean") {
     path: files.join(cli_test_repo_root(), "Tests/Fixtures/JetpackTyped/image.jet")
     src: files.read(path) !! panic("read image fixture")
-    plan: envmodel_evaluate_env(src, files.dirname(path)) ?? panic("the image fixture evaluates")
+    plan: envmodel_evaluate_env(src, files.dirname(path)) !! panic("the image fixture evaluates")
     assert_eq(plan.images.len(), 1)
     image: plan.images[0]
     assert_eq(image.name, "server")
@@ -41,7 +41,7 @@ cli_test_eval_error: fn(src: String, dir: String) -[FS, Env, Exec, Time.Wait]> E
 #Test("image committed environment example field checks clean") {
     path: files.join(cli_test_repo_root(), "Tests/Fixtures/JetpackTyped/environment_image.jet")
     src: files.read(path) !! panic("read environment image fixture")
-    plan: envmodel_evaluate_env(src, files.dirname(path)) ?? panic("the environment image fixture evaluates")
+    plan: envmodel_evaluate_env(src, files.dirname(path)) !! panic("the environment image fixture evaluates")
     assert_eq(plan.images.len(), 1)
     image: plan.images[0]
     assert(image.from_environment)
@@ -96,7 +96,7 @@ cli_test_eval_error: fn(src: String, dir: String) -[FS, Env, Exec, Time.Wait]> E
 #Test("image builds real oci layout") {
     scratch: cli_test_image_scratch("build-ok")
     cli_test_image_project(scratch, "executable", true)
-    out: cli_test_image_jetpack(scratch, [String]{"image", "server"}).run() ?? panic("run jetpack image")
+    out: cli_test_image_jetpack(scratch, [String]{"image", "server"}).run() !! panic("run jetpack image")
     assert(out.code == 0, "build should succeed: {out.errors}")
     assert(out.errors.contains("built image `server`"), out.errors)
     out_dir: files.join(scratch, ".jet/images/server")
@@ -120,7 +120,7 @@ cli_test_eval_error: fn(src: String, dir: String) -[FS, Env, Exec, Time.Wait]> E
 }
 
 cli_test_image_index: fn(project: String) -[FS, Env, Exec, Time.Wait]> String {
-    out: cli_test_image_jetpack(project, [String]{"image", "server"}).run() ?? panic("run jetpack image")
+    out: cli_test_image_jetpack(project, [String]{"image", "server"}).run() !! panic("run jetpack image")
     assert(out.code == 0, out.errors)
     files.read(files.join(project, ".jet/images/server/index.json")) !! panic("read index.json")
 }
@@ -131,7 +131,7 @@ cli_test_image_index: fn(project: String) -[FS, Env, Exec, Time.Wait]> String {
     cli_test_image_project(project, "executable", true)
     destination: files.join(destination_root, "published")
     destination_ref: "file://{destination}"
-    out: cli_test_image_jetpack(project, [String]{"image", "server", "--push", destination_ref}).run() ?? panic("run jetpack image --push")
+    out: cli_test_image_jetpack(project, [String]{"image", "server", "--push", destination_ref}).run() !! panic("run jetpack image --push")
     assert(out.code == 0, "copy should succeed: {out.errors}")
     source: files.join(project, ".jet/images/server")
     assert_eq(files.read_bytes(files.join(source, "index.json")) !! panic("read source index"), files.read_bytes(files.join(destination, "index.json")) !! panic("read published index"))
@@ -139,7 +139,7 @@ cli_test_image_index: fn(project: String) -[FS, Env, Exec, Time.Wait]> String {
     assert_eq(files.listdir(files.join(source, "blobs/sha256")) !! panic("list source blobs"), files.listdir(files.join(destination, "blobs/sha256")) !! panic("list published blobs"))
 
     files.write(files.join(destination, "index.json"), "conflicting layout") !! panic("write conflicting index")
-    conflict: cli_test_image_jetpack(project, [String]{"image", "server", "--push", destination_ref}).run() ?? panic("run jetpack image --push")
+    conflict: cli_test_image_jetpack(project, [String]{"image", "server", "--push", destination_ref}).run() !! panic("run jetpack image --push")
     assert(conflict.code == 2, "conflicts must fail: {conflict.errors}")
     assert(conflict.errors.contains("byte-identical"), conflict.errors)
     assert_eq(files.read(files.join(destination, "index.json")) !! panic("read conflicting index"), "conflicting layout")
@@ -150,16 +150,16 @@ cli_test_image_index: fn(project: String) -[FS, Env, Exec, Time.Wait]> String {
 #Test("image push uses the real oci distribution path") {
     project: cli_test_image_scratch("registry-project")
     cli_test_image_project(project, "executable", true)
-    listener: net.tcp_listen("127.0.0.1:0") ?? panic("bind the registry listener")
-    port: net.socket_port(net.listener_local_socket_addr(listener) ?? panic("read the registry address"))
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("bind the registry listener")
+    port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("read the registry address"))
     server: task cli_test_registry_server(listener, 7)
     reference: "http://127.0.0.1:{port}/demo/server:1"
-    out: cli_test_image_jetpack(project, [String]{"image", "server", "--push", reference}).run() ?? panic("run jetpack image --push")
+    out: cli_test_image_jetpack(project, [String]{"image", "server", "--push", reference}).run() !! panic("run jetpack image --push")
     if out.code != 0 {
         server.cancel()
         panic("registry push should succeed: {out.errors}")
     }
-    requests: server.join() ?? panic("registry server failed")
+    requests: server.join() !! panic("registry server failed")
     assert_eq(requests.len(), 7)
     ^heads: 0
     ^posts: 0
@@ -186,7 +186,7 @@ cli_test_image_index: fn(project: String) -[FS, Env, Exec, Time.Wait]> String {
     project: cli_test_image_scratch("registry-missing-tool")
     empty_path: cli_test_image_scratch("registry-empty-path")
     cli_test_image_project(project, "executable", true)
-    out: cli_test_image_jetpack(project, [String]{"image", "server", "--push", "http://127.0.0.1:9/demo/server:1"}).env("PATH", empty_path).run() ?? panic("run jetpack image --push")
+    out: cli_test_image_jetpack(project, [String]{"image", "server", "--push", "http://127.0.0.1:9/demo/server:1"}).env("PATH", empty_path).run() !! panic("run jetpack image --push")
     assert_eq(out.code, 2)
     assert(out.errors.contains("OCI registry adapter could not start"), out.errors)
     assert(out.errors.contains("Couldn't publish image"), out.errors)
@@ -208,7 +208,7 @@ EnvironmentImageClaim: struct {
     }
 
     build: fn(self) -[Env, Exec, Time.Wait]> ProcessReceipt {
-        cli_test_image_jetpack(self.project, [String]{"image", "server"}).env("JETPACK_ROOT", self.root).run() ?? panic("run jetpack image")
+        cli_test_image_jetpack(self.project, [String]{"image", "server"}).env("JETPACK_ROOT", self.root).run() !! panic("run jetpack image")
     }
 
     image_dir: fn(self) -> String { files.join(self.project, ".jet/images/server") }
@@ -226,7 +226,7 @@ EnvironmentImageClaim: struct {
 // Environment images consume the realized Hangar bin projection; no project
 // build directory is involved.
 #Test("image environment uses realized package output") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-store", "env.dev: module {{ packages: [\"bash@nixpkgs\"] }}\nimage.server: module {{ from: env.dev }}\n")
     cli_test_ingest_executable(verification, claim.root, "bash", "bash@nixpkgs", "bash")
     out: claim.build()
@@ -265,7 +265,7 @@ EnvironmentImageClaim: struct {
 }
 
 #Test("image environment projects explicit extra file reproducibly") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-extra-file", "env.dev: module {{ packages: [\"bash@nixpkgs\"] }}\nimage.server: module {{ from: env.dev, files: [\"config/app.toml\"] }}\n")
     files.create_dir_all(files.join(claim.project, "config")) !! panic("create config")
     files.write(files.join(claim.project, "config/app.toml"), "port = 8080\n") !! panic("write config")
@@ -290,7 +290,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment rejects public managed extra file") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-managed-file", "env.dev: module {{\n    packages: [\"bash@nixpkgs\"]\n    files: [\"config/generated.txt\": File{{ content: \"managed\\n\", mode: .Copy }}]\n}}\nimage.server: module {{ from: env.dev, files: [\"config/generated.txt\"] }}\n")
     files.create_dir_all(files.join(claim.project, "config")) !! panic("create config")
     files.write(files.join(claim.project, "config/generated.txt"), "project\n") !! panic("write generated file")
@@ -307,7 +307,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment rejects extra file path conflict") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-file-conflict", "env.dev: module {{ packages: [\"bash@nixpkgs\"] }}\nimage.server: module {{ from: env.dev, files: [\"bin/sh\"] }}\n")
     files.create_dir_all(files.join(claim.project, "bin")) !! panic("create bin")
     files.write(files.join(claim.project, "bin/sh"), "project shell\n") !! panic("write project shell")
@@ -324,7 +324,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment projects named environment not default") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-selection", "env.dev: module {{ packages: [\"bash@nixpkgs\"] }}\nenv.full: module {{ packages: [\"sh@nixpkgs\"] }}\nimage.server: module {{ from: env.full, target: linux.arm64 }}\n")
     cli_test_ingest_executable(verification, claim.root, "bash", "bash@nixpkgs", "bash")
     cli_test_ingest_executable_for_platform(verification, claim.root, "sh", "sh@nixpkgs", "sh", "aarch64-linux")
@@ -339,7 +339,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment requires a realized shell package") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-no-shell", "env.dev: module {{ packages: [\"tool@nixpkgs\"] }}\nimage.server: module {{ from: env.dev }}\n")
     cli_test_ingest_executable(verification, claim.root, "tool", "tool@nixpkgs", "tool")
     out: claim.build()
@@ -350,7 +350,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment rejects hangar platform mismatch") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-platform-mismatch", "env.dev: module {{ packages: [\"bash@nixpkgs\"] }}\nimage.server: module {{ from: env.dev, target: linux.arm64 }}\n")
     cli_test_ingest_executable_for_platform(verification, claim.root, "bash", "bash@nixpkgs", "bash", "x86_64-linux")
     out: claim.build()
@@ -365,7 +365,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 #Test("image environment rejects an unsupported integration host") {
     project: cli_test_image_scratch("environment-unsupported-host")
     files.write(files.join(project, "env.jet"), "env.dev: module {{ imports: [env.platform.apple()] }}\nimage.server: module {{ from: env.dev }}\n") !! panic("write env.jet")
-    out: cli_test_image_jetpack(project, [String]{"image", "server"}).run() ?? panic("run jetpack image")
+    out: cli_test_image_jetpack(project, [String]{"image", "server"}).run() !! panic("run jetpack image")
     assert(out.code == 2, "unsupported hosts must fail: {out.errors}")
     assert(out.errors.contains("Jet.InvalidEnvironmentFact"), out.errors)
     assert(out.errors.contains("not supported on target"), out.errors)
@@ -375,7 +375,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment omits cloud and vault facts without secret names") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-secret-integrations", "env.dev: module {{\n    packages: [\"bash@nixpkgs\"]\n    imports: [\n        env.cloud.credentials([aws_production]),\n        env.security.vault([database_password])\n    ]\n}}\nimage.server: module {{ from: env.dev }}\n")
     cli_test_ingest_executable(verification, claim.root, "bash", "bash@nixpkgs", "bash")
     out: claim.build()
@@ -405,7 +405,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment rejects secret extra file") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-secret-file", "env.dev: module {{\n    packages: [\"bash@nixpkgs\"]\n    dotenv: [Dotenv{{ file: \".env\", allow: [\"TOKEN\"], secrets: [\"TOKEN\"] }}]\n}}\nimage.server: module {{ from: env.dev, files: [\".env\"] }}\n")
     files.write(files.join(claim.project, ".env"), "TOKEN=super-secret-value\n") !! panic("write .env")
     cli_test_ingest_executable(verification, claim.root, "bash", "bash@nixpkgs", "bash")
@@ -424,7 +424,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment rejects project escape layer path") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-layer-path", "env.dev: module {{ packages: [\"bash@nixpkgs\"] }}\nimage.server: module {{ from: env.dev, files: [\"../outside\"] }}\n")
     cli_test_ingest_executable(verification, claim.root, "bash", "bash@nixpkgs", "bash")
     out: claim.build()
@@ -437,14 +437,14 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment rejects symlinked extra file") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     if sys.is_windows() {
         return
     }
     claim: EnvironmentImageClaim.new("environment-image-symlink-file", "env.dev: module {{ packages: [\"bash@nixpkgs\"] }}\nimage.server: module {{ from: env.dev, files: [\"payload.bin\"] }}\n")
     outside: cli_test_image_scratch("environment-image-symlink-outside")
     files.write(files.join(outside, "payload.bin"), "must not be read\n") !! panic("write outside payload")
-    files.symlink(files.join(outside, "payload.bin"), files.join(claim.project, "payload.bin")) ?? panic("link payload")
+    files.symlink(files.join(outside, "payload.bin"), files.join(claim.project, "payload.bin")) !! panic("link payload")
     cli_test_ingest_executable(verification, claim.root, "bash", "bash@nixpkgs", "bash")
     out: claim.build()
     assert(out.code == 2, "symlinked image file must fail: {out.errors}")
@@ -455,14 +455,14 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment rejects hardlinked extra file") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     if sys.is_windows() {
         return
     }
     claim: EnvironmentImageClaim.new("environment-image-hardlink-file", "env.dev: module {{ packages: [\"bash@nixpkgs\"] }}\nimage.server: module {{ from: env.dev, files: [\"payload.bin\"] }}\n")
     outside: cli_test_image_scratch("environment-image-hardlink-outside")
     files.write(files.join(outside, "payload.bin"), "must not be read\n") !! panic("write outside payload")
-    files.hard_link(files.join(outside, "payload.bin"), files.join(claim.project, "payload.bin")) ?? panic("hard link payload")
+    files.hard_link(files.join(outside, "payload.bin"), files.join(claim.project, "payload.bin")) !! panic("hard link payload")
     cli_test_ingest_executable(verification, claim.root, "bash", "bash@nixpkgs", "bash")
     out: claim.build()
     assert(out.code == 2, "hardlinked image file must fail: {out.errors}")
@@ -473,14 +473,14 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 }
 
 #Test("image environment rejects symlinked ancestor extra file") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     if sys.is_windows() {
         return
     }
     claim: EnvironmentImageClaim.new("environment-image-symlink-ancestor-file", "env.dev: module {{ packages: [\"bash@nixpkgs\"] }}\nimage.server: module {{ from: env.dev, files: [\"nested/payload.bin\"] }}\n")
     outside: cli_test_image_scratch("environment-image-symlink-ancestor-outside")
     files.write(files.join(outside, "payload.bin"), "must not be read\n") !! panic("write outside payload")
-    files.symlink(outside, files.join(claim.project, "nested")) ?? panic("link nested dir")
+    files.symlink(outside, files.join(claim.project, "nested")) !! panic("link nested dir")
     cli_test_ingest_executable(verification, claim.root, "bash", "bash@nixpkgs", "bash")
     out: claim.build()
     assert(out.code == 2, "symlinked ancestor image file must fail: {out.errors}")
@@ -493,7 +493,7 @@ cli_test_environment_image_index: fn(claim: EnvironmentImageClaim) -[FS, Env, Ex
 #Test("image environment rejects unredactable cloud secret") {
     project: cli_test_image_scratch("environment-cloud-secret-loss")
     files.write(files.join(project, "env.jet"), "env.dev: module {{\n    imports: [env.cloud.credentials(\"super_secret_value\")]\n}}\nimage.server: module {{ from: env.dev }}\n") !! panic("write env.jet")
-    out: cli_test_image_jetpack(project, [String]{"image", "server"}).run() ?? panic("run jetpack image")
+    out: cli_test_image_jetpack(project, [String]{"image", "server"}).run() !! panic("run jetpack image")
     assert_eq(out.code, 2)
     assert(out.errors.contains("Jet.EnvironmentIntegrationConflict"), "stderr: {out.errors}")
     assert(!out.errors.contains("super_secret_value"), "secret input leaked: {out.errors}")
@@ -518,7 +518,7 @@ cli_test_image_projection_block: fn(stderr: String) -> String {
 #Test("image environment requires explicit service selection") {
     project: cli_test_image_scratch("environment-service")
     files.write(files.join(project, "env.jet"), "env.dev: module {{ services: {{ api: {{ run: [\"true\"] }} }} }}\nimage.server: module {{ from: env.dev }}\n") !! panic("write env.jet")
-    out: cli_test_image_jetpack(project, [String]{"image", "server"}).run() ?? panic("run jetpack image")
+    out: cli_test_image_jetpack(project, [String]{"image", "server"}).run() !! panic("run jetpack image")
     assert(out.code == 2, "service projection must fail: {out.errors}")
     assert_eq(cli_test_image_projection_block(out.errors), CLI_TEST_IMAGE_SERVICE_REFUSAL)
     report: files.read(files.join(project, ".jet/images/server/projection.json")) !! panic("rejected image projection report")
@@ -527,14 +527,14 @@ cli_test_image_projection_block: fn(stderr: String) -> String {
 }
 
 #Test("image environment projects supervised services") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     project: cli_test_image_scratch("environment-service-image")
     files.write(files.join(project, "env.jet"), "env.dev: module {{\n    packages: [\"bash@nixpkgs\", \"db@nixpkgs\", \"sleep@nixpkgs\", \"worker@nixpkgs\"]\n    services: {{ db: {{ enable: true, run: [\"db\"] }}, api: {{ enable: true, ports: [8080], after: [\"db\"], run: [\"worker\", \"--port\", \"8080\"] }} }}\n}}\nimage.server: module {{ from: env.dev, services: [\"api\"] }}\n") !! panic("write env.jet")
     cli_test_ingest_executable(verification, project, "bash", "bash@nixpkgs", "bash")
     cli_test_ingest_executable(verification, project, "db", "db@nixpkgs", "db")
     cli_test_ingest_executable(verification, project, "sleep", "sleep@nixpkgs", "sleep")
     cli_test_ingest_executable(verification, project, "worker", "worker@nixpkgs", "worker")
-    out: cli_test_image_jetpack(project, [String]{"image", "server"}).env("JETPACK_ROOT", project).run() ?? panic("run jetpack image")
+    out: cli_test_image_jetpack(project, [String]{"image", "server"}).env("JETPACK_ROOT", project).run() !! panic("run jetpack image")
     assert(out.code == 0, "supervised image must build: {out.errors}")
     layer: cli_test_image_layer(files.join(project, ".jet/images/server"))
     assert(cli_test_bytes_contain(layer, "jet/supervise".bytes()), "supervisor path is not in the OCI layer")
@@ -552,7 +552,7 @@ cli_test_image_projection_block: fn(stderr: String) -> String {
 }
 
 #Test("image environment rejects a service without projected executable") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     claim: EnvironmentImageClaim.new("environment-service-missing-tool", "env.dev: module {{\n    packages: [\"bash@nixpkgs\"]\n    services: {{ api: {{ enable: true, run: [\"worker\"] }} }}\n}}\nimage.server: module {{ from: env.dev, services: [\"api\"] }}\n")
     cli_test_ingest_executable(verification, claim.root, "bash", "bash@nixpkgs", "bash")
     out: claim.build()
@@ -569,7 +569,7 @@ cli_test_image_projection_block: fn(stderr: String) -> String {
 #Test("image of unbuilt package is honest") {
     scratch: cli_test_image_scratch("unbuilt")
     cli_test_image_project(scratch, "executable", false)
-    out: cli_test_image_jetpack(scratch, [String]{"image", "server"}).run() ?? panic("run jetpack image")
+    out: cli_test_image_jetpack(scratch, [String]{"image", "server"}).run() !! panic("run jetpack image")
     assert_eq(out.code, 2)
     assert(out.errors.contains("isn't built yet"), out.errors)
     assert(!files.exists(files.join(scratch, ".jet/images")))
@@ -580,7 +580,7 @@ cli_test_image_projection_block: fn(stderr: String) -> String {
 #Test("image push is gated E1268") {
     scratch: cli_test_image_scratch("push-gated")
     cli_test_image_project(scratch, "executable", true)
-    out: cli_test_image_jetpack(scratch, [String]{"image", "server", "--push", "ghcr.io/acme/server:1.0"}).run() ?? panic("run jetpack image --push")
+    out: cli_test_image_jetpack(scratch, [String]{"image", "server", "--push", "ghcr.io/acme/server:1.0"}).run() !! panic("run jetpack image --push")
     assert_eq(out.code, 2)
     assert(out.errors.contains("Jet.RemoteOciNotSupported"), "expected Jet.RemoteOciNotSupported: {out.errors}")
     assert(out.errors.contains("TLS"), out.errors)
@@ -593,7 +593,7 @@ cli_test_image_projection_block: fn(stderr: String) -> String {
 #Test("image unknown name is friendly") {
     scratch: cli_test_image_scratch("unknown-name")
     cli_test_image_project(scratch, "executable", true)
-    out: cli_test_image_jetpack(scratch, [String]{"image", "ghost"}).run() ?? panic("run jetpack image")
+    out: cli_test_image_jetpack(scratch, [String]{"image", "ghost"}).run() !! panic("run jetpack image")
     assert_eq(out.code, 2)
     assert(out.errors.contains("No image `ghost`"), out.errors)
     assert(out.errors.contains("server"), "lists declared images: {out.errors}")

@@ -10,13 +10,13 @@ use {
 recipe_sandbox_test_restore_env: fn(name: String, previous: String?) -[Env]> {
     if previous == {
         .Val(value) -> { sys.set(name, value) }
-        .None -> { sys.unset(name) ?? panic("restore environment") }
+        .None -> { sys.unset(name) !! panic("restore environment") }
     }
 }
 
 recipe_sandbox_test_tool: fn(name: String) -[FS, Env]> String {
     if process.which(name) == {
-        .Val(path) -> files.canonicalize(path) ?? "/bin/{name}"
+        .Val(path) -> files.canonicalize(path) !! "/bin/{name}"
         .None -> "/bin/{name}"
     }
 }
@@ -72,7 +72,7 @@ recipe_sandbox_test_exec: fn(tool: String, args: [String]) -> BuildRecipe {
     host_marker: files.join(host_dir, "host-escape")
     files.write(files.join(ctx.source_dir, "input"), "source") !! panic("input")
     command: "test ! -e /etc/passwd && if printf hostile > '{host_marker}'; then exit 41; fi && if printf hostile > input; then exit 42; fi && printf ok > \"$JET_BUILD_OUTPUT/ok\""
-    report: recipe_run(recipe_sandbox_test_exec("sh", [String]{"-c", command}), ctx, None) ?? panic("native Linux sandbox should run recipe: {err.code}: {err.what}: {err.why}")
+    report: recipe_run(recipe_sandbox_test_exec("sh", [String]{"-c", command}), ctx, None) !! panic("native Linux sandbox should run recipe: {err.code}: {err.what}: {err.why}")
     assert_eq(report.sandbox_class, "linux-bwrap")
     assert(report.sandbox_policy.contains("filesystem=source-readonly,output-private-copy"))
     assert(report.sandbox_policy.contains("process=private-pid,parent-death"))
@@ -96,7 +96,7 @@ recipe_sandbox_test_exec: fn(tool: String, args: [String]) -> BuildRecipe {
     command: "if printf hostile > '{marker}'; then exit 41; fi && printf ok > \"$JET_BUILD_OUTPUT/ok\""
     ^attempt: BuildAttempt.new("logged-sandbox", "logged-sandbox", "test", "recipe", "source")
     status: foundation_native_sandbox_status()
-    if recipe_run_logged(recipe_sandbox_test_exec("sh", [String]{"-c", command}), ctx, None, attempt) == {
+    if recipe_run_logged(recipe_sandbox_test_exec("sh", [String]{"-c", command}), ctx, None, ^attempt) == {
         .Ok(report) -> {
             assert(status.available, "unavailable sandbox must refuse")
             assert_eq(report.sandbox_class, "linux-bwrap")
@@ -152,7 +152,7 @@ recipe_sandbox_test_exec: fn(tool: String, args: [String]) -> BuildRecipe {
     marker: files.join(base, "launched")
     files.create_dir_all(files.join(real, "source")) !! panic("source")
     files.create_dir_all(files.join(real, "output")) !! panic("output")
-    files.symlink(real, linked) ?? panic("directory link")
+    files.symlink(real, linked) !! panic("directory link")
     command: "echo launched>\"{marker}\" & if exist \"{marker}\" (exit /b 70) else exit /b 0"
     if foundation_run_native_sandboxed(recipe_sandbox_test_cmd(), [String]{"/C", command}, files.join(linked, "source"), Val(files.join(linked, "output")), [String:String]{}, false) == {
         .Ok(_) -> { panic("a reparse-point parent must be rejected before launch") }
@@ -242,7 +242,7 @@ recipe_sandbox_test_unavailable: fn(base: String, ctx: RecipeBuildContext, args:
     }
     base: recipe_test_scratch("macos-receipt")
     ctx: recipe_sandbox_test_ctx(base, "bash", "/bin/bash")
-    report: recipe_run(recipe_sandbox_test_exec("bash", [String]{"-c", "printf ok > \"$JET_BUILD_OUTPUT/ok\""}), ctx, None) ?? panic("native macOS sandbox should run")
+    report: recipe_run(recipe_sandbox_test_exec("bash", [String]{"-c", "printf ok > \"$JET_BUILD_OUTPUT/ok\""}), ctx, None) !! panic("native macOS sandbox should run")
     assert_eq(report.sandbox_class, "macos-seatbelt")
     policies: [String]{"filesystem=source-readonly,output-readwrite", "process=declared-tool-and-fork", "network=denied", "environment=clear", "devices=denied", "resources="}
     loop policy in policies { assert(report.sandbox_policy.contains(policy)) }
@@ -296,7 +296,7 @@ recipe_sandbox_test_macos_attack: fn(label: String, template: String) -[FS, Env,
     host: files.join(base, "host-secret")
     outside: files.join(base, "symlink-result")
     files.write(host, "host-only") !! panic("host secret")
-    files.symlink(host, files.join(ctx.source_dir, "link")) ?? panic("source symlink")
+    files.symlink(host, files.join(ctx.source_dir, "link")) !! panic("source symlink")
     command: "if IFS= read -r value < \"{ctx.source_dir}/link\"; then printf '%s' \"$value\" > \"{outside}\"; exit 0; else exit 77; fi"
     error: recipe_test_run_error(recipe_sandbox_test_exec("bash", [String]{"-c", command}), ctx)
     assert(error.code == "E1237" || error.code == "E1238")
@@ -317,7 +317,7 @@ recipe_sandbox_test_macos_attack: fn(label: String, template: String) -[FS, Env,
 // Retain the original manifest bytes and rewrite count.
 #Test("sandbox target manifest runs") {
     source: "\nname: \"mathkit\"\nversion: \"0.1.0\"\npackages: {{\n    mathkit: sandbox {{ export: \"mathkit\" }},\n}}\n"
-    facts: PackageFacts.parse(source, "package.jet") ?? panic("sandbox target manifest should parse")
+    facts: PackageFacts.parse(source, "package.jet") !! panic("sandbox target manifest should parse")
     assert(facts.packages.len() >= 1)
     assert_eq(facts.packages[0].targets.len(), 1)
     if facts.packages[0].targets[0] == {
@@ -345,13 +345,13 @@ recipe_sandbox_test_macos_attack: fn(label: String, template: String) -[FS, Env,
     files.write(outside_secret, "do-not-expose") !! panic("outside secret")
     copied_tool: files.join(hangar_bin, "tool-sh")
     files.copy(host_sh, copied_tool) !! panic("copy host sh")
-    files.set_mode(copied_tool, 0o755) ?? panic("chmod tool")
+    files.set_mode(copied_tool, 0o755) !! panic("chmod tool")
     ctx: recipe_sandbox_test_ctx(base, "tool-sh", copied_tool)
     // Tool runs from `/jet-recipe-tool/bin/tool-sh`, can read its own Hangar
     // object's share payload read-only, cannot write into `/jet-recipe-tool`,
     // and cannot see sibling entries outside its sealed Hangar object dir.
     command: "test -r /jet-recipe-tool/share/payload && ! test -e '{outside_secret}' && if printf hostile > /jet-recipe-tool/escape 2>/dev/null; then exit 41; fi && read -r val < /jet-recipe-tool/share/payload && printf '%s' \"$val\" > \"$JET_BUILD_OUTPUT/ok\""
-    report: recipe_run(recipe_sandbox_test_exec("tool-sh", [String]{"-c", command}), ctx, None) ?? panic("Hangar-stored recipe tool must run inside bwrap: {err.code}: {err.what}: {err.why}")
+    report: recipe_run(recipe_sandbox_test_exec("tool-sh", [String]{"-c", command}), ctx, None) !! panic("Hangar-stored recipe tool must run inside bwrap: {err.code}: {err.what}: {err.why}")
     assert_eq(report.sandbox_class, "linux-bwrap")
     assert_eq(files.read(files.join(ctx.output_root, "ok")) !! panic("ok output"), "hangar-data")
     assert(!files.exists(files.join(hangar_obj, "escape")))
@@ -363,11 +363,11 @@ recipe_sandbox_test_macos_attack: fn(label: String, template: String) -[FS, Env,
     standalone_tool: files.join(standalone_dir, "plain-sh")
     standalone_sibling: files.join(standalone_dir, "sibling-secret")
     files.copy(host_sh, standalone_tool) !! panic("copy standalone sh")
-    files.set_mode(standalone_tool, 0o755) ?? panic("chmod standalone")
+    files.set_mode(standalone_tool, 0o755) !! panic("chmod standalone")
     files.write(standalone_sibling, "hidden") !! panic("standalone sibling")
     ctx2: recipe_sandbox_test_ctx(files.join(base, "run2"), "plain-sh", standalone_tool)
     command2: "! test -e /jet-recipe-tool/sibling-secret && ! test -e '{standalone_sibling}' && printf standalone-ok > \"$JET_BUILD_OUTPUT/ok\""
-    report2: recipe_run(recipe_sandbox_test_exec("plain-sh", [String]{"-c", command2}), ctx2, None) ?? panic("standalone recipe tool must run inside bwrap: {err.code}: {err.what}: {err.why}")
+    report2: recipe_run(recipe_sandbox_test_exec("plain-sh", [String]{"-c", command2}), ctx2, None) !! panic("standalone recipe tool must run inside bwrap: {err.code}: {err.what}: {err.why}")
     assert_eq(report2.sandbox_class, "linux-bwrap")
     assert_eq(files.read(files.join(ctx2.output_root, "ok")) !! panic("standalone ok"), "standalone-ok")
     files.remove_all(base).drop("test cleanup")

@@ -38,8 +38,8 @@ cli_test_catalog_package_fixtures: fn(root: String, name: String) -[FS, Env]> St
             cli_test_write_script(files.join(output_bin, entry.name), CLI_TEST_CATALOG_TOOL)
         }
     }
-    store_seal_local_output(output) ?? panic("seal catalog package: {err.message()}")
-    output_hash: pkg_try_output_hash_of(output) ?? panic("hash catalog package: {err.message()}")
+    store_seal_local_output(output) !! panic("seal catalog package: {err.message()}")
+    output_hash: pkg_try_output_hash_of(output) !! panic("hash catalog package: {err.message()}")
     jetpack_import: Dyn.Object(
         [
             "closedGraph": Dyn.Object(["root": Dyn.Object(["dependencies": Dyn.Array([Dyn]{})])]),
@@ -106,17 +106,17 @@ cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSyste
         return
     }
     claim: ServicesClaim.new("catalog-production")
-    tools: files.tmpdir("jet-catalog-production-tools-") ?? panic("claim tool scratch")
+    tools: files.tmpdir("jet-catalog-production-tools-") !! panic("claim tool scratch")
     cli_test_install_catalog_tools(tools)
     fake: claim.fake ?? panic("Linux claims install the fake systemd")
     ^env: cli_test_catalog_tool_env(tools, None)
     names: [String]{"redis", "postgres", "mysql", "mariadb", "nginx", "minio", "blackfire", "tideways"}
     loop name in names {
         plan: DevServicePlan{name: name, enable: true, ports: [Int]{0}}
-        ^supervisor: cli_test_catalog_worker(claim, tools, fake, name, 0).spawn() ?? panic("spawn catalog supervisor")
+        supervisor: cli_test_catalog_worker(claim, tools, fake, name, 0).spawn() !! panic("spawn catalog supervisor")
         service_dir: claim.service_dir(name)
         cli_test_wait_for_file_contains(files.join(service_dir, "pid"), "pid=")
-        assert(services_wait_healthy(claim.project, env, plan, time.duration_seconds(3)), "catalog service `{name}` did not pass its production readiness command")
+        assert(services_wait_healthy(claim.project, ^env, plan, time.duration_seconds(3)), "catalog service `{name}` did not pass its production readiness command")
         data_dir: files.join(service_dir, "data")
         if name == {
             "redis" -> assert(files.is_file(files.join(data_dir, ".service-running")))
@@ -127,14 +127,14 @@ cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSyste
             }
             "nginx" -> {
                 ports: files.read(files.join(service_dir, "ports")) !! panic("read nginx ports")
-                port: Int.parse(ports.lines().get(0) ?? "") ?? panic("nginx port is an integer")
+                port: Int.parse(ports.lines().get(0) ?? "") !! panic("nginx port is an integer")
                 config: files.read(files.join(data_dir, "nginx-{port}/conf/nginx.conf")) !! panic("read nginx config")
                 assert(config.contains("listen 127.0.0.1:{port};"))
             }
             else -> panic("unexpected catalog service {name}")
         }
         files.write(files.join(service_dir, ".stopping"), "test\n") !! panic("request supervisor stop")
-        receipt: supervisor.wait() ?? panic("wait for catalog supervisor")
+        receipt: supervisor.wait() !! panic("wait for catalog supervisor")
         assert(receipt.success, "catalog worker failed: stdout={receipt.output} stderr={receipt.errors}")
         cli_test_wait_for_missing(files.join(service_dir, "pid"))
     }
@@ -147,9 +147,9 @@ cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSyste
         return
     }
     claim: ServicesClaim.new("adminer-owner-gate")
-    tools: files.tmpdir("jet-adminer-owner-gate-tools-") ?? panic("claim tool scratch")
+    tools: files.tmpdir("jet-adminer-owner-gate-tools-") !! panic("claim tool scratch")
     fake: claim.fake ?? panic("Linux claims install the fake systemd")
-    receipt: cli_test_catalog_worker(claim, tools, fake, "adminer", 0).run() ?? panic("run adminer worker")
+    receipt: cli_test_catalog_worker(claim, tools, fake, "adminer", 0).run() !! panic("run adminer worker")
     assert(!receipt.success, "Adminer must stay owner-gated")
     assert(receipt.errors.contains("owner-gated"), receipt.errors)
     service_dir: claim.service_dir("adminer")
@@ -164,12 +164,12 @@ cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSyste
         return
     }
     claim: ServicesClaim.new("minio-port-conflict")
-    tools: files.tmpdir("jet-minio-port-conflict-tools-") ?? panic("claim tool scratch")
+    tools: files.tmpdir("jet-minio-port-conflict-tools-") !! panic("claim tool scratch")
     cli_test_install_catalog_tools(tools)
-    blocker: net.tcp_listen("127.0.0.1:0") ?? panic("bind the blocking listener")
-    port: net.socket_port(net.listener_local_socket_addr(blocker) ?? panic("read the blocking listener address"))
+    blocker: net.tcp_listen("127.0.0.1:0") !! panic("bind the blocking listener")
+    port: net.socket_port(net.listener_local_socket_addr(blocker) !! panic("read the blocking listener address"))
     fake: claim.fake ?? panic("Linux claims install the fake systemd")
-    receipt: cli_test_catalog_worker(claim, tools, fake, "minio", port).run() ?? panic("run minio worker")
+    receipt: cli_test_catalog_worker(claim, tools, fake, "minio", port).run() !! panic("run minio worker")
     service_dir: claim.service_dir("minio")
     assert(!receipt.success, "port conflict must reach the worker")
     assert(!files.exists(files.join(service_dir, "pid")))
@@ -188,11 +188,11 @@ cli_test_catalog_worker: fn(claim: ServicesClaim, tools: String, fake: FakeSyste
         return
     }
     claim: ServicesClaim.new("postgres-init-failure")
-    tools: files.tmpdir("jet-postgres-init-failure-tools-") ?? panic("claim tool scratch")
+    tools: files.tmpdir("jet-postgres-init-failure-tools-") !! panic("claim tool scratch")
     cli_test_install_catalog_tools(tools)
     files.remove(files.join(tools, "bin/initdb")) !! panic("remove initdb")
     fake: claim.fake ?? panic("Linux claims install the fake systemd")
-    receipt: cli_test_catalog_worker(claim, tools, fake, "postgres", 0).run() ?? panic("run postgres worker")
+    receipt: cli_test_catalog_worker(claim, tools, fake, "postgres", 0).run() !! panic("run postgres worker")
     service_dir: claim.service_dir("postgres")
     assert(!receipt.success, "initdb failure must reach the worker")
     assert(!files.exists(files.join(service_dir, "pid")))

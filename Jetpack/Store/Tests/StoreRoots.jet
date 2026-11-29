@@ -19,8 +19,8 @@ store_test_abi_fixture: fn(roots: HangarRoots, name: String, provider: String, r
         facts["nix.output.out"] = out
         loop fact in provider_nix_build_facts_record() { facts[fact.key] = fact.value }
     }
-    store_seal_node(out) ?? panic("seal fixture")
-    encoded: store_canonical_producer(provider, "abi:{name}", "source:{name}", store_test_identity(), facts) ?? panic("producer")
+    store_seal_node(out) !! panic("seal fixture")
+    encoded: store_canonical_producer(provider, "abi:{name}", "source:{name}", store_test_identity(), facts) !! panic("producer")
     Realized{
         name: name,
         version: "1",
@@ -33,7 +33,7 @@ store_test_abi_fixture: fn(roots: HangarRoots, name: String, provider: String, r
         source_state: if nix { SourceState.Substituted } else { SourceState.Built },
         named_outputs: [String:String]{"out": out},
         references: references,
-        producer: ProducerRecord.decode(encoded) ?? panic("producer decode"),
+        producer: ProducerRecord.decode(encoded) !! panic("producer decode"),
     }
 }
 
@@ -43,7 +43,7 @@ store_test_record_output: fn(verification: StoreVerification, roots: HangarRoots
     files.create_dir_all(files.join(out, "bin")) !! panic("fixture dir")
     files.write(files.join(files.join(out, "bin"), member), name) !! panic("fixture file")
     envelope: Envelope.for_output(out, reference, provider)
-    store_record_verified(verification, roots, name, "1.0", reference, out, files.join(out, "bin"), "", envelope, store_test_identity()) ?? panic("record")
+    store_record_verified(verification, roots, name, "1.0", reference, out, files.join(out, "bin"), "", envelope, store_test_identity()) !! panic("record")
 }
 
 // Write a project lock at `project/.jet/lock`.
@@ -66,19 +66,19 @@ store_test_nul_join: fn(left: String, right: String) -> String {
 }
 
 #Test("store abi universe isolation keeps native closures hangar only") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     // Stage-1 compat bytes are Hangar-owned, but remain a separate provider
     // universe.
-    compat: store_record_realized_mode(verification, roots, store_test_abi_fixture(roots, "compat", "nix", [String]{}, false)) ?? panic("compat record")
+    compat: store_record_realized_mode(verification, roots, store_test_abi_fixture(roots, "compat", "nix", [String]{}, false)) !! panic("compat record")
     compat_digest: compat.envelope.output_hash
     // A native runtime closure may contain a Hangar-native dependency and a
     // native library artifact, but no compat-root object.
     native_dependency: store_test_ingest_fixture(verification, roots, "abi-native-dependency", [String:String]{"out": "native dependency"}, [String]{}).entry
-    native: store_record_realized_mode(verification, roots, store_test_abi_fixture(roots, "native", "core", [String]{native_dependency.envelope.output_hash}, true)) ?? panic("native record")
+    native: store_record_realized_mode(verification, roots, store_test_abi_fixture(roots, "native", "core", [String]{native_dependency.envelope.output_hash}, true)) !! panic("native record")
     assert(store_path_starts_with(native.rlib, files.join(roots.hangar_dir(), "objects")))
 
-    graph: store_closure_graph(verification, roots) ?? panic("graph")
+    graph: store_closure_graph(verification, roots) !! panic("graph")
     loop digest in graph.closure(native.envelope.output_hash) {
         object: graph.objects.get(digest) ?? panic("native closure member must be a graph object")
         assert(!object.external)
@@ -101,20 +101,20 @@ store_test_nul_join: fn(left: String, right: String) -> String {
 }
 
 #Test("store clean keeps fresh entries") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     names: [String]{"a", "b"}
     loop name in names {
         store_test_record_output(verification, roots, name, "{name}@nixpkgs", "nix", name)
     }
-    report: store_clean(verification, roots) ?? panic("clean")
+    report: store_clean(verification, roots) !! panic("clean")
     assert_eq(report.removed_objects, 0)
     assert_eq(store_list(verification, roots).len(), 2)
     store_test_drop_roots(roots)
 }
 
 #Test("store clean quarantines malformed objects and continues") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     ^stale: store_test_ingest_fixture(verification, roots, "gc-stale", [String:String]{"out": "stale"}, [String]{}).entry
     fresh: store_test_ingest_fixture(verification, roots, "gc-fresh", [String:String]{"out": "fresh"}, [String]{}).entry
@@ -129,8 +129,8 @@ store_test_nul_join: fn(left: String, right: String) -> String {
     files.create_dir_all(metadata_less) !! panic("fixture dir")
     files.write(files.join(metadata_less, "payload"), "no metadata") !! panic("fixture payload")
 
-    assert_eq((store_clean_plan(verification, roots) ?? panic("plan")).quarantined_objects, 2)
-    report: store_clean(verification, roots) ?? panic("clean")
+    assert_eq((store_clean_plan(verification, roots) !! panic("plan")).quarantined_objects, 2)
+    report: store_clean(verification, roots) !! panic("clean")
     assert_eq(report.quarantined_objects, 2)
     assert(!files.exists(files.join(hangar, stale.id)))
     assert(files.is_dir(files.join(hangar, fresh.id)))
@@ -148,22 +148,22 @@ store_test_nul_join: fn(left: String, right: String) -> String {
 
 // Re-register one entry under the Hangar lock.
 store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) {
-    _hangar_lock: env_runtime_lock(roots.root, "hangar") ?? panic("hangar lock")
-    store_register_entry_unlocked(verification, roots, entry) ?? panic("register")
+    _hangar_lock: env_runtime_lock(roots.root, "hangar") !! panic("hangar lock")
+    store_register_entry_unlocked(verification, roots, entry) !! panic("register")
 }
 
 #Test("store lock receipt root keeps entry reachable without other root facts") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     out: files.join(roots.root, "receipt-root-output")
     files.create_dir_all(files.join(out, "bin")) !! panic("fixture dir")
     files.write(files.join(out, "bin/receipt-root"), "receipt-root") !! panic("fixture file")
     envelope: Envelope.for_output(out, "path:receipt-root", "path")
-    entry: store_record_verified(verification, roots, "receipt-root", "1", "path:receipt-root", out, files.join(out, "bin/receipt-root"), "", envelope, store_test_identity()) ?? panic("record")
+    entry: store_record_verified(verification, roots, "receipt-root", "1", "path:receipt-root", out, files.join(out, "bin/receipt-root"), "", envelope, store_test_identity()) !! panic("record")
     assert(store_valid_receipt_digest(entry.receipt))
     project: files.join(roots.root, "project")
     store_test_write_lock(project, store_test_receipt_lock("other-name", "other-version", entry.reference, entry.receipt))
-    live: store_lock_roots_from(project) ?? panic("lock roots")
+    live: store_lock_roots_from(project) !! panic("lock roots")
     ^meta: pkg_parse_meta(entry.meta_json()) ?? panic("meta")
     meta.envelope.output_hash = ""
     meta.version = "not-the-lock-version"
@@ -173,15 +173,15 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
 }
 
 #Test("store lock receipt root keeps connected closure reachable") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     base: store_test_ingest_fixture(verification, roots, "receipt-base", [String:String]{"out": "base"}, [String]{})
     middle: store_test_ingest_fixture(verification, roots, "receipt-middle", [String:String]{"out": "middle"}, [String]{base.entry.envelope.output_hash})
     consumer: store_test_ingest_fixture(verification, roots, "receipt-consumer", [String:String]{"out": "consumer"}, [String]{middle.entry.envelope.output_hash})
     project: files.join(roots.root, "receipt-closure-project")
     store_test_write_lock(project, store_test_receipt_lock("receipt-consumer", "1", consumer.entry.reference, consumer.entry.receipt))
-    graph: store_closure_graph(verification, roots) ?? panic("graph")
-    live: store_live_roots_from_graph(roots, project, graph) ?? panic("live roots")
+    graph: store_closure_graph(verification, roots) !! panic("graph")
+    live: store_live_roots_from_graph(roots, project, graph) !! panic("live roots")
     entries: [StoreEntry]{base.entry, middle.entry, consumer.entry}
     loop entry in entries {
         meta: pkg_parse_meta(entry.meta_json()) ?? panic("meta")
@@ -192,12 +192,12 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
 }
 
 #Test("store lock receipt identity mismatch fails closed before cleanup") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     entry: store_test_ingest_fixture(verification, roots, "receipt-mismatch", [String:String]{"out": "bytes"}, [String]{})
     project: files.join(roots.root, "receipt-mismatch-project")
     store_test_write_lock(project, store_test_receipt_lock("wrong-package", "1", entry.entry.reference, entry.entry.receipt))
-    graph: store_closure_graph(verification, roots) ?? panic("graph")
+    graph: store_closure_graph(verification, roots) !! panic("graph")
     if store_live_roots_from_graph(roots, project, graph) == {
         .Ok(_) -> { panic("mismatched receipt identity must be refused") }
         .Err(error) -> assert(error.message().contains("disagrees with Hangar closure record"))
@@ -208,7 +208,7 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
 }
 
 #Test("store lock receipt version mismatch fails closed before projection") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     entry: store_test_ingest_fixture(verification, roots, "receipt-version-mismatch", [String:String]{"out": "bytes"}, [String]{})
     project: files.join(roots.root, "receipt-version-mismatch-project")
@@ -223,7 +223,7 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
 }
 
 #Test("channel-only project lock skips unpinned receipt projection without weakening mismatch checks") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     entry: store_test_ingest_fixture(verification, roots, "channel-only-fixture", [String:String]{"out": "bytes"}, [String]{})
     project: files.join(roots.root, "channel-only-project")
@@ -239,16 +239,16 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
         allow_local_nix_catalog: false,
         progress: None,
     }
-    base_producer: ProducerRecord.decode(entry.entry.producer_record) ?? panic("decode producer")
+    base_producer: ProducerRecord.decode(entry.entry.producer_record) !! panic("decode producer")
     // Fixture realization has no catalog pin, so channel-only `.jet/lock` succeeds
     // and remains unchanged with its `[[source_channel]]` entry intact.
-    fixture_producer: ProducerRecord.new("nix", base_producer.immutable_source, base_producer.source_digest, base_producer.plan, base_producer.toolchain_facts, base_producer.policy_facts, [String:String]{}) ?? panic("fixture producer")
-    store_project_receipt_under_lock(ctx, project, fixture_producer, entry.entry) ?? panic("channel-only lock should allow fixture realization: {err}")
+    fixture_producer: ProducerRecord.new("nix", base_producer.immutable_source, base_producer.source_digest, base_producer.plan, base_producer.toolchain_facts, base_producer.policy_facts, [String:String]{}) !! panic("fixture producer")
+    store_project_receipt_under_lock(ctx, project, fixture_producer, entry.entry) !! panic("channel-only lock should allow fixture realization: {err}")
     assert_eq(files.read(files.join(project, UNIFIED_LOCK_FILE)) !! panic("read lock"), channel_lock)
 
     // Catalog-backed Nix realization still requires a matching `[[package]]` entry
     // in `.jet/lock` and fails closed when it is missing.
-    catalog_producer: ProducerRecord.new("nix", base_producer.immutable_source, base_producer.source_digest, base_producer.plan, base_producer.toolchain_facts, base_producer.policy_facts, [String:String]{"nix.index.revision": "0123456789abcdef"}) ?? panic("catalog producer")
+    catalog_producer: ProducerRecord.new("nix", base_producer.immutable_source, base_producer.source_digest, base_producer.plan, base_producer.toolchain_facts, base_producer.policy_facts, [String:String]{"nix.index.revision": "0123456789abcdef"}) !! panic("catalog producer")
     if store_project_receipt_under_lock(ctx, project, catalog_producer, entry.entry) == {
         .Ok(_) -> { panic("catalog-backed Nix realization missing from lock must fail closed") }
         .Err(error) -> assert(error.message().contains("no matching package"))
@@ -265,17 +265,17 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
 }
 
 #Test("store clean sweeps unreachable receipt objects") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     entry: store_test_ingest_fixture(verification, roots, "orphan-receipt", [String:String]{"out": "bytes"}, [String]{})
     receipt: files.join(files.join(roots.hangar_dir(), STORE_RECEIPTS_DIR), entry.entry.receipt)
     object: files.join(roots.hangar_dir(), entry.entry.id)
-    assert(store_remove_closure_record(verification, roots, entry.entry.id) ?? panic("remove record"))
-    store_make_tree_writable_for_removal(object) ?? panic("chmod")
+    assert(store_remove_closure_record(verification, roots, entry.entry.id) !! panic("remove record"))
+    store_make_tree_writable_for_removal(object) !! panic("chmod")
     files.remove_all(object) !! panic("remove object")
     assert(files.is_file(receipt))
-    assert_eq((store_clean_plan(verification, roots) ?? panic("plan")).removed_receipts, 1)
-    assert_eq((store_clean(verification, roots) ?? panic("clean")).removed_receipts, 1)
+    assert_eq((store_clean_plan(verification, roots) !! panic("plan")).removed_receipts, 1)
+    assert_eq((store_clean(verification, roots) !! panic("clean")).removed_receipts, 1)
     assert(!files.exists(receipt))
     store_test_drop_roots(roots)
 }
@@ -301,7 +301,7 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
     outside: files.join(roots.root, "outside-lock")
     files.create_dir_all(managed) !! panic("managed dir")
     files.write(outside, "version = 1\n") !! panic("outside lock")
-    files.symlink(outside, files.join(managed, "lock")) ?? panic("symlink")
+    files.symlink(outside, files.join(managed, "lock")) !! panic("symlink")
     if store_nearest_lock_path(project) == {
         .Ok(_) -> { panic("symlinked lock must be refused") }
         .Err(error) -> {
@@ -313,22 +313,22 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
 }
 
 #Test("store committed profile generation survives lease teardown and clean") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     out: files.join(roots.root, "profile-root-output")
     files.create_dir_all(files.join(out, "bin")) !! panic("fixture dir")
     files.write(files.join(out, "bin/tool"), "profile bytes") !! panic("fixture file")
     envelope: Envelope.for_output(out, "path:profile-tool", "path")
-    ^entry: store_record_verified(verification, roots, "profile-tool", "1", "path:profile-tool", out, files.join(out, "bin"), "", envelope, store_test_identity()) ?? panic("record")
-    prepared: store_prepare_profile_generation_root(verification, roots, "user", "tools", 1, "sha256-{store_test_repeat("f", 64)}", [String]{entry.envelope.output_hash}, 1) ?? panic("prepare")
-    store_commit_profile_generation_root(verification, roots, prepared, 2) ?? panic("commit")
+    ^entry: store_record_verified(verification, roots, "profile-tool", "1", "path:profile-tool", out, files.join(out, "bin"), "", envelope, store_test_identity()) !! panic("record")
+    prepared: store_prepare_profile_generation_root(verification, roots, "user", "tools", 1, "sha256-{store_test_repeat("f", 64)}", [String]{entry.envelope.output_hash}, 1) !! panic("prepare")
+    store_commit_profile_generation_root(verification, roots, prepared, 2) !! panic("commit")
     entry.last_used_at = 1
     record: files.join(files.join(roots.hangar_dir(), entry.id), "meta.json")
     files.write(record, entry.meta_json()) !! panic("backdate")
-    assert_eq((store_clean_plan(verification, roots) ?? panic("plan")).removed_objects, 0)
-    assert_eq((store_clean(verification, roots) ?? panic("clean")).removed_objects, 0)
+    assert_eq((store_clean_plan(verification, roots) !! panic("plan")).removed_objects, 0)
+    assert_eq((store_clean(verification, roots) !! panic("clean")).removed_objects, 0)
     assert(files.is_file(record))
-    snapshot: store_lifecycle_snapshot(verification, roots) ?? panic("snapshot")
+    snapshot: store_lifecycle_snapshot(verification, roots) !! panic("snapshot")
     assert_eq(snapshot.protected_targets.len(), 1)
     root: snapshot.root_list()[0]
     assert(root.identity.kind == RootKind.ProfileGeneration)
@@ -338,27 +338,27 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
 }
 
 #Test("store profile generation root keeps transitive closure cycle safely") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     base: store_test_ingest_fixture(verification, roots, "profile-base", [String:String]{"out": "base"}, [String]{})
     middle: store_test_ingest_fixture(verification, roots, "profile-middle", [String:String]{"out": "middle"}, [String]{base.entry.envelope.output_hash})
     consumer: store_test_ingest_fixture(verification, roots, "profile-consumer", [String:String]{"out": "consumer"}, [String]{middle.entry.envelope.output_hash})
-    prepared: store_prepare_profile_generation_root(verification, roots, "user", "tools", 8, "sha256-{store_test_repeat("8", 64)}", [String]{consumer.entry.envelope.output_hash}, 1) ?? panic("prepare")
-    store_commit_profile_generation_root(verification, roots, prepared, 2) ?? panic("commit")
+    prepared: store_prepare_profile_generation_root(verification, roots, "user", "tools", 8, "sha256-{store_test_repeat("8", 64)}", [String]{consumer.entry.envelope.output_hash}, 1) !! panic("prepare")
+    store_commit_profile_generation_root(verification, roots, prepared, 2) !! panic("commit")
     entries: [StoreEntry]{base.entry, middle.entry, consumer.entry}
     loop original in entries {
         ^entry: original
         entry.last_used_at = 1
         files.write(files.join(files.join(roots.hangar_dir(), entry.id), "meta.json"), entry.meta_json()) !! panic("backdate")
     }
-    assert_eq((store_clean_plan(verification, roots) ?? panic("plan")).removed_objects, 0)
-    assert_eq((store_clean(verification, roots) ?? panic("clean")).removed_objects, 0)
-    assert_eq((store_list_checked(verification, roots) ?? panic("listing")).len(), 3)
+    assert_eq((store_clean_plan(verification, roots) !! panic("plan")).removed_objects, 0)
+    assert_eq((store_clean(verification, roots) !! panic("clean")).removed_objects, 0)
+    assert_eq((store_list_checked(verification, roots) !! panic("listing")).len(), 3)
     store_test_drop_roots(roots)
 }
 
 #Test("store external consumer root resumes exactly and never rebinds") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     first: store_test_ingest_fixture(verification, roots, "external-first", [String:String]{"out": "first"}, [String]{})
     second: store_test_ingest_fixture(verification, roots, "external-second", [String:String]{"out": "second"}, [String]{})
@@ -375,7 +375,7 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
         .Ok(found) -> found
         .Err(error) -> panic("resume")
     }
-    store_commit_external_consumer_root(verification, roots, resumed ?? panic("resumed prepare"), 10) ?? panic("commit")
+    store_commit_external_consumer_root(verification, roots, resumed ?? panic("resumed prepare"), 10) !! panic("commit")
     assert(
         (if store_reconcile_external_consumer_root(verification, roots, "deploy-generation", key, witness, [String]{first_hash}, 11) == {
             .Ok(found) -> found
@@ -385,7 +385,7 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
     assert(store_reconcile_external_consumer_root(verification, roots, "deploy-generation", key, "sha256-{store_test_repeat("2", 64)}", [String]{second_hash}, 12) == .Err(_))
     assert(store_reconcile_external_consumer_root(verification, roots, "deploy-generation", store_test_nul_join("other-host", "generation"), witness, [String]{"/nix/store/not-a-hangar-object"}, 12) == .Err(_))
     assert(store_reconcile_external_consumer_root(verification, roots, "deploy-generation", key, witness, [String]{second_hash}, 12) == .Err(_))
-    snapshot: store_lifecycle_snapshot(verification, roots) ?? panic("snapshot")
+    snapshot: store_lifecycle_snapshot(verification, roots) !! panic("snapshot")
     root: snapshot.root_list()[0]
     assert(root.identity.kind == RootKind.ExternalConsumer)
     assert_eq(root.identity.id.as_str(), "external-consumer:deploy-generation:{store_sha256_hex(key.bytes())}")
@@ -407,7 +407,7 @@ store_test_is_conflict: fn(error: ExternalRootError, expected: String?, current:
 }
 
 #Test("store manual external root is typed atomic and cas bound") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     first: store_test_ingest_fixture(verification, roots, "manual-first", [String:String]{"out": "first"}, [String]{})
     second: store_test_ingest_fixture(verification, roots, "manual-second", [String:String]{"out": "second"}, [String]{})
@@ -416,11 +416,11 @@ store_test_is_conflict: fn(error: ExternalRootError, expected: String?, current:
     first_reference: first.entry.reference
     second_reference: second.entry.reference
 
-    created: store_register_external_root_at(verification, roots, principal, "backup-sdk", first_reference, Val(now + 3600), None, now) ?? panic("create")
+    created: store_register_external_root_at(verification, roots, principal, "backup-sdk", first_reference, Val(now + 3600), None, now) !! panic("create")
     assert_eq(created.etag, "1.1")
     assert_eq(created.closure_size, 1)
     assert(!created.prepared)
-    repeated: store_register_external_root_at(verification, roots, principal, "backup-sdk", first_reference, Val(now + 3600), None, now + 1) ?? panic("repeat")
+    repeated: store_register_external_root_at(verification, roots, principal, "backup-sdk", first_reference, Val(now + 3600), None, now + 1) !! panic("repeat")
     assert_eq(repeated.etag, created.etag)
 
     if store_register_external_root_at(verification, roots, principal, "backup-sdk", second_reference, Val(now + 7200), None, now + 2) == {
@@ -431,13 +431,13 @@ store_test_is_conflict: fn(error: ExternalRootError, expected: String?, current:
         .Ok(_) -> { panic("a stale etag must conflict") }
         .Err(error) -> assert(store_test_is_conflict(error, Val("1.0"), Val("1.1")))
     }
-    updated: store_register_external_root_at(verification, roots, principal, "backup-sdk", second_reference, Val(now + 7200), Val("1.1"), now + 2) ?? panic("update")
+    updated: store_register_external_root_at(verification, roots, principal, "backup-sdk", second_reference, Val(now + 7200), Val("1.1"), now + 2) !! panic("update")
     assert_eq(updated.etag, "2.2")
-    committed_retry: store_register_external_root_at(verification, roots, principal, "backup-sdk", second_reference, Val(now + 7200), Val("1.1"), now + 3) ?? panic("retry")
+    committed_retry: store_register_external_root_at(verification, roots, principal, "backup-sdk", second_reference, Val(now + 7200), Val("1.1"), now + 3) !! panic("retry")
     assert_eq(committed_retry, updated)
-    assert_eq(store_list_external_roots(verification, roots, principal) ?? panic("list"), [ExternalRootView]{updated})
+    assert_eq(store_list_external_roots(verification, roots, principal) !! panic("list"), [ExternalRootView]{updated})
 
-    snapshot: store_lifecycle_snapshot(verification, roots) ?? panic("snapshot")
+    snapshot: store_lifecycle_snapshot(verification, roots) !! panic("snapshot")
     ^manual: false
     loop root in snapshot.root_list() {
         if root.identity.kind != RootKind.Manual { skip }
@@ -453,16 +453,16 @@ store_test_is_conflict: fn(error: ExternalRootError, expected: String?, current:
         .Ok(_) -> { panic("a stale remove must conflict") }
         .Err(error) -> assert(error == .Conflict(_, _, _))
     }
-    store_unregister_external_root_at(verification, roots, principal, "backup-sdk", "2.2", now + 3) ?? panic("remove")
-    store_unregister_external_root_at(verification, roots, principal, "backup-sdk", "2.2", now + 4) ?? panic("repeat remove")
-    assert_eq((store_list_external_roots(verification, roots, principal) ?? panic("list")).len(), 0)
-    recreated: store_register_external_root_at(verification, roots, principal, "backup-sdk", first_reference, None, None, now + 5) ?? panic("recreate")
+    store_unregister_external_root_at(verification, roots, principal, "backup-sdk", "2.2", now + 3) !! panic("remove")
+    store_unregister_external_root_at(verification, roots, principal, "backup-sdk", "2.2", now + 4) !! panic("repeat remove")
+    assert_eq((store_list_external_roots(verification, roots, principal) !! panic("list")).len(), 0)
+    recreated: store_register_external_root_at(verification, roots, principal, "backup-sdk", first_reference, None, None, now + 5) !! panic("recreate")
     assert_eq(recreated.etag, "3.3")
     store_test_drop_roots(roots)
 }
 
 #Test("store manual external root rejects path escape and unknown reference") {
-    ^verification: StoreVerification.new()
+    verification: StoreVerification.new()
     roots: store_test_temp_roots()
     if store_register_external_root_at(verification, roots, "principal", "../escape", "missing", None, None, 1) == {
         .Ok(_) -> { panic("path escape must be refused") }

@@ -9,7 +9,7 @@ use {
 }
 
 recipe_test_scratch: fn(label: String) -[FS, Env, Rand]> String {
-    token: random.token_hex(8) ?? panic("draw a recipe test name")
+    token: random.token_hex(8) !! panic("draw a recipe test name")
     path: files.join(sys.temp_dir(), "recipe-{label}-{sys.pid()}-{token}")
     files.create_dir_all(path) !! panic("create recipe test scratch")
     path
@@ -85,7 +85,7 @@ recipe_test_has_stage_leftover: fn(base: String) -[FS]> Bool {
     assert_eq(recipe_test_run_error(escape, ctx).code, "E1237")
     // A confined install succeeds and lands under the output root.
     confined: BuildRecipe{steps: [BuildStep]{BuildStep.Install{src: "f", dest: "bin/f"}}}
-    recipe_run(confined, ctx, None) ?? panic("confined install runs")
+    recipe_run(confined, ctx, None) !! panic("confined install runs")
     assert(files.is_file(files.join(out, "bin/f")))
     files.remove_all(base).drop("test cleanup")
 }
@@ -99,7 +99,7 @@ recipe_test_has_stage_leftover: fn(base: String) -[FS]> Bool {
     files.write(files.join(src, "share/payload.txt"), "payload") !! panic("source file")
     ctx: recipe_test_ctx(src, out, files.join(base, "cache"), false)
     recipe: BuildRecipe{steps: [BuildStep]{BuildStep.InstallTree{src: ".", dest: "tree"}}}
-    recipe_run(recipe, ctx, None) ?? panic("install the source root")
+    recipe_run(recipe, ctx, None) !! panic("install the source root")
     assert_eq(files.read(files.join(out, "tree/share/payload.txt")) !! panic("installed payload"), "payload")
     escape: BuildRecipe{steps: [BuildStep]{BuildStep.InstallTree{src: "./..", dest: "tree"}}}
     assert_eq(recipe_test_run_error(escape, ctx).code, "E1237")
@@ -146,7 +146,7 @@ recipe_test_has_stage_leftover: fn(base: String) -[FS]> Bool {
     files.create_dir_all(src) !! panic("src")
     // A realized tool is a regular file, never a link, so name the shell's
     // target the way a realized dependency is named.
-    shell: files.canonicalize(process.which("sh") ?? panic("a shell is required for the native recipe path")) ?? panic("resolve the shell")
+    shell: files.canonicalize(process.which("sh") ?? panic("a shell is required for the native recipe path")) !! panic("resolve the shell")
     quoted_marker: marker.replace("'", "'\\''")
     ctx: RecipeBuildContext{source_dir: src, output_root: out, tools: [String:String]{"sh": shell}, fetch_cache: files.join(base, "cache"), offline: false}
     recipe: BuildRecipe{steps: [BuildStep]{BuildStep.Exec{tool: "sh", args: [String]{"-c", "printf ok > \"$JET_BUILD_OUTPUT/ok\"; printf escaped > '{quoted_marker}' || :"}}}}
@@ -180,14 +180,14 @@ recipe_test_has_stage_leftover: fn(base: String) -[FS]> Bool {
     files.write_bytes(source_file, payload) !! panic("upstream")
     sha: pkg_sha256_hex(payload)
     recipe: BuildRecipe{steps: [BuildStep]{BuildStep.Fetch{url: "file://{source_file}", sha256: sha}}}
-    report: recipe_run(recipe, recipe_test_ctx(src, out, cache, false), None) ?? panic("first build")
+    report: recipe_run(recipe, recipe_test_ctx(src, out, cache, false), None) !! panic("first build")
     assert_eq(report.fetches.len(), 1)
     assert_eq(report.fetches[0].sha256, sha)
     assert(report.effects.contains("net.fetch"))
     assert(report.plan_fingerprint.starts_with("plan-sha256:"))
     assert(files.is_file(files.join(cache, sha)))
     files.remove(source_file) !! panic("remove upstream")
-    second: recipe_run(recipe, recipe_test_ctx(src, out, cache, true), None) ?? panic("offline re-build")
+    second: recipe_run(recipe, recipe_test_ctx(src, out, cache, true), None) !! panic("offline re-build")
     assert_eq(second.fetches[0].sha256, sha)
     assert_eq(second.plan_fingerprint, report.plan_fingerprint)
     files.remove_all(base).drop("test cleanup")
@@ -207,10 +207,10 @@ recipe_test_has_stage_leftover: fn(base: String) -[FS]> Bool {
     trust: files.join(base, "trust")
     recipe: BuildRecipe{steps: [BuildStep]{BuildStep.Install{src: "a", dest: "a"}}}
     hash: recipe.recipe_hash()
-    assert(recipe_trust_first_build(hash, trust, base) ?? panic("recipe trust grant"))
+    assert(recipe_trust_first_build(hash, trust, base) !! panic("recipe trust grant"))
     assert(trust_is_trusted(trust, base, hash))
     assert_eq(trust_list_entries(trust), [String]{"hash:{hash}"})
-    assert(!(recipe_trust_first_build(hash, trust, base) ?? panic("recipe trust idempotent")))
+    assert(!(recipe_trust_first_build(hash, trust, base) !! panic("recipe trust idempotent")))
     files.remove_all(base).drop("test cleanup")
 }
 
@@ -242,7 +242,7 @@ recipe_test_has_stage_leftover: fn(base: String) -[FS]> Bool {
     }
     assert_eq(recipe_test_run_error(recipe, ctx).code, "E1238")
     ^attempt: BuildAttempt.new("pkg", "path:missing", "adapter", "", "")
-    if recipe_run_logged(recipe, ctx, None, attempt) == {
+    if recipe_run_logged(recipe, ctx, None, ^attempt) == {
         .Ok(_) -> { panic("an unadmitted logged run must refuse") }
         .Err(error) -> assert_eq(error.code, "E1238")
     }
@@ -262,23 +262,23 @@ recipe_test_has_stage_leftover: fn(base: String) -[FS]> Bool {
             BuildStep.Install{src: "main.o", dest: "lib/main.o"},
         },
     }
-    plan: recipe_lower_to_plan(recipe, "demo", tools) ?? panic("lower")
+    plan: recipe_lower_to_plan(recipe, "demo", tools) !! panic("lower")
     assert_eq(plan.actions.len(), 3)
     assert_eq(plan.targets.len(), 1)
     assert_eq(plan.targets[0].kind, TargetKind.Package)
     kinds: [loop action in plan.actions { action.kind }]
     assert_eq(kinds, [ActionKind]{ActionKind.Generic, ActionKind.Compile, ActionKind.SourceArchive})
-    fingerprint: recipe_plan_fingerprint(plan) ?? panic("fingerprint")
+    fingerprint: recipe_plan_fingerprint(plan) !! panic("fingerprint")
     assert(fingerprint.starts_with("plan-sha256:"))
     assert_eq(fingerprint, build_complete_recipe_fingerprint(plan))
-    other: recipe_lower_to_plan(recipe, "other", tools) ?? panic("lower other")
-    assert(fingerprint != (recipe_plan_fingerprint(other) ?? panic("other fingerprint")))
-    assert_eq(recipe_admitted_step_order(plan, 3) ?? panic("admitted order"), [Int]{0, 1, 2})
+    other: recipe_lower_to_plan(recipe, "other", tools) !! panic("lower other")
+    assert(fingerprint != (recipe_plan_fingerprint(other) !! panic("other fingerprint")))
+    assert_eq(recipe_admitted_step_order(plan, 3) !! panic("admitted order"), [Int]{0, 1, 2})
 }
 
 #Test("recipe plan binds outputs authority and finite stage facts") {
     recipe: BuildRecipe{steps: [BuildStep]{BuildStep.Install{src: "bin/tool", dest: "bin/tool"}}}
-    plan: recipe_lower_to_plan(recipe, "demo", [String:String]{}) ?? panic("lower")
+    plan: recipe_lower_to_plan(recipe, "demo", [String:String]{}) !! panic("lower")
     action: plan.actions[0]
     assert_eq(action.outputs, [String]{".jet/recipe/demo/step-0.stamp", ".jet/recipe/demo/outputs/bin/tool"})
     assert(action.caps.contains(BuildEffect.FS))
@@ -327,7 +327,7 @@ recipe_test_staged_tools: fn() -> [String:String] {
 // Reads its one declared input, then emits the fixed fragment.
 recipe_test_reading_emit: fn(sandbox: PlanSandbox) -[FS, Env]> BuildPlanFragment StagedPlanActionError! {
     ^view: sandbox
-    bytes: view.read_input("manifest")
+    bytes: view.read_input("manifest")!
     if bytes != "planner manifest".bytes() {
         return Err(StagedPlanActionError.Failed("unexpected manifest bytes"))
     }
@@ -337,7 +337,7 @@ recipe_test_reading_emit: fn(sandbox: PlanSandbox) -[FS, Env]> BuildPlanFragment
 // Reaches for an input the action never declared.
 recipe_test_undeclared_emit: fn(sandbox: PlanSandbox) -[FS, Env]> BuildPlanFragment StagedPlanActionError! {
     ^view: sandbox
-    view.read_input("secret")
+    view.read_input("secret")!
     Ok(recipe_test_staged_fragment())
 }
 
@@ -345,12 +345,12 @@ recipe_test_undeclared_emit: fn(sandbox: PlanSandbox) -[FS, Env]> BuildPlanFragm
     action: recipe_test_staged_action("sha256-input")
     fragment: recipe_test_staged_fragment()
     tools: recipe_test_staged_tools()
-    first: recipe_lower_staged_plan_action(action, fragment, tools) ?? panic("lower first")
+    first: recipe_lower_staged_plan_action(action, fragment, tools) !! panic("lower first")
     ^reordered: action
     reordered.authority.tools = [String]{"planner-alt", "planner"}
     reordered.authority.effects = [BuildEffect]{BuildEffect.FS, BuildEffect.Exec}
-    second: recipe_lower_staged_plan_action(reordered, fragment, tools) ?? panic("lower second")
-    assert_eq(recipe_plan_fingerprint(first) ?? panic("first fingerprint"), recipe_plan_fingerprint(second) ?? panic("second fingerprint"))
+    second: recipe_lower_staged_plan_action(reordered, fragment, tools) !! panic("lower second")
+    assert_eq(recipe_plan_fingerprint(first) !! panic("first fingerprint"), recipe_plan_fingerprint(second) !! panic("second fingerprint"))
 }
 
 #Test("recipe staged plan publishes one artifact and reuses an identical one") {
@@ -362,13 +362,13 @@ recipe_test_undeclared_emit: fn(sandbox: PlanSandbox) -[FS, Env]> BuildPlanFragm
     files.write_bytes(files.join(src, "manifest"), manifest) !! panic("manifest")
     action: recipe_test_staged_action("sha256-{pkg_sha256_hex(manifest)}")
     ctx: StagedPlanContext{source_dir: src, artifact_root: artifact_root}
-    report: recipe_run_staged_plan_action(action, ctx, recipe_test_staged_tools(), StagedPlanEmitter{emit: recipe_test_reading_emit}) ?? panic("staged plan publishes")
+    report: recipe_run_staged_plan_action(action, ctx, recipe_test_staged_tools(), StagedPlanEmitter{emit: recipe_test_reading_emit}) !! panic("staged plan publishes")
     assert(report.plan_fingerprint.starts_with("plan-sha256:"))
     assert_eq(report.lock.action_identity, report.action_identity)
     assert_eq(files.read(files.join(report.artifact_dir, "plan.fingerprint")) !! panic("fingerprint file"), report.plan_fingerprint)
     assert_eq(files.read(files.join(report.artifact_dir, "lock")) !! panic("lock file"), report.lock.render())
     assert_eq(files.read_bytes(files.join(report.artifact_dir, "fragment.plan")) !! panic("fragment file"), recipe_test_staged_fragment().canonical_bytes())
-    again: recipe_run_staged_plan_action(action, ctx, recipe_test_staged_tools(), StagedPlanEmitter{emit: recipe_test_reading_emit}) ?? panic("identical staged plan reuses its artifact")
+    again: recipe_run_staged_plan_action(action, ctx, recipe_test_staged_tools(), StagedPlanEmitter{emit: recipe_test_reading_emit}) !! panic("identical staged plan reuses its artifact")
     assert_eq(again.artifact_dir, report.artifact_dir)
     assert_eq((files.list_dir(artifact_root) !! panic("artifact root")).len(), 1)
     files.remove_all(base).drop("test cleanup")
@@ -428,9 +428,9 @@ recipe_test_undeclared_emit: fn(sandbox: PlanSandbox) -[FS, Env]> BuildPlanFragm
     output: files.join(base, "out")
     files.create_dir_all(outside) !! panic("outside")
     files.write(files.join(outside, "sentinel"), "keep") !! panic("sentinel")
-    files.symlink(outside, output) ?? panic("symlink output")
-    parent: PinnedRecipeDirectory.open_or_create(base) ?? panic("hold base")
-    stage: parent.exclusive_child("jet-recipe-stage") ?? panic("stage")
+    files.symlink(outside, output) !! panic("symlink output")
+    parent: PinnedRecipeDirectory.open_or_create(base) !! panic("hold base")
+    stage: parent.exclusive_child("jet-recipe-stage") !! panic("stage")
     files.write(files.join(stage.path, "new"), "new") !! panic("staged file")
     if recipe_commit_staged_output(parent, stage.name, output) == {
         .Ok(_) -> { panic("a swapped output root must fail closed") }
@@ -438,7 +438,7 @@ recipe_test_undeclared_emit: fn(sandbox: PlanSandbox) -[FS, Env]> BuildPlanFragm
     }
     assert_eq(files.read(files.join(outside, "sentinel")) !! panic("sentinel"), "keep")
     assert(!files.exists(files.join(outside, "new")))
-    parent.remove_name(stage.name) ?? panic("remove stage")
+    parent.remove_name(stage.name) !! panic("remove stage")
     files.remove_all(base).drop("test cleanup")
 }
 
@@ -454,12 +454,12 @@ recipe_test_undeclared_emit: fn(sandbox: PlanSandbox) -[FS, Env]> BuildPlanFragm
     files.create_dir_all(parent_path) !! panic("parent")
     files.create_dir_all(replacement) !! panic("replacement")
     files.write(files.join(replacement, "sentinel"), "keep") !! panic("sentinel")
-    parent: PinnedRecipeDirectory.open_or_create(parent_path) ?? panic("hold parent")
-    stage: parent.exclusive_child("jet-recipe-stage") ?? panic("stage")
+    parent: PinnedRecipeDirectory.open_or_create(parent_path) !! panic("hold parent")
+    stage: parent.exclusive_child("jet-recipe-stage") !! panic("stage")
     files.write(files.join(stage.path, "new"), "new") !! panic("staged file")
     files.rename(parent_path, moved) !! panic("move parent")
-    files.symlink(replacement, parent_path) ?? panic("replace parent")
-    recipe_commit_staged_output(parent, stage.name, output) ?? panic("publish through the held parent")
+    files.symlink(replacement, parent_path) !! panic("replace parent")
+    recipe_commit_staged_output(parent, stage.name, output) !! panic("publish through the held parent")
     assert_eq(files.read(files.join(moved, "out/new")) !! panic("published"), "new")
     assert(!files.exists(files.join(replacement, "out")))
     assert_eq(files.read(files.join(replacement, "sentinel")) !! panic("sentinel"), "keep")
@@ -471,13 +471,13 @@ recipe_test_undeclared_emit: fn(sandbox: PlanSandbox) -[FS, Env]> BuildPlanFragm
     output: files.join(base, "out")
     files.create_dir_all(files.join(output, "old")) !! panic("old tree")
     files.write(files.join(output, "old/value"), "old") !! panic("old value")
-    parent: PinnedRecipeDirectory.open_or_create(base) ?? panic("hold base")
-    stage: parent.exclusive_child("jet-recipe-stage") ?? panic("stage")
+    parent: PinnedRecipeDirectory.open_or_create(base) !! panic("hold base")
+    stage: parent.exclusive_child("jet-recipe-stage") !! panic("stage")
     files.create_dir_all(files.join(stage.path, "new")) !! panic("new tree")
     files.write(files.join(stage.path, "new/value"), "new") !! panic("new value")
-    recipe_commit_staged_output(parent, stage.name, output) ?? panic("publish")
+    recipe_commit_staged_output(parent, stage.name, output) !! panic("publish")
     assert_eq(files.read(files.join(output, "new/value")) !! panic("published"), "new")
     assert(!files.exists(files.join(output, "old")))
-    assert(!(parent.existing_directory(stage.name) ?? panic("inspect stage")))
+    assert(!(parent.existing_directory(stage.name) !! panic("inspect stage")))
     files.remove_all(base).drop("test cleanup")
 }
