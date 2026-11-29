@@ -1826,13 +1826,22 @@ sema_or_fallback_route_end: fn(fallback: OrFallback, span: Span) -> Int Never! {
     span.end
 }
 
-sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, expected: Type?, check: ^SemaBodyCheck, fallible_spelled: Bool, option_spelled: Bool) -> TExpr? {
+sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, expected: Type?, check: ^SemaBodyCheck, fallible_spelled: Bool, option_spelled: Bool, discarded: Bool) -> TExpr? {
     if sema_control_value_loop_requires_route(value) {
         routed: sema_control_value_loop_attach_fallback(value, fallback, ^check) ?? return None
         return sema_check_expression(routed, expected, ^check)
     }
     // `??` owns its subject's carrier; the call root must not auto-propagate.
     subject: sema_check_expression_carrier(value, None, ^check) ?? return None
+    sema_expression_or_fallback_checked(subject, value, fallback, span, expected, ^check, fallible_spelled, option_spelled, discarded)
+}
+
+// The fallback of the checked carrier `owned`, which `value` wrote: a written
+// `!!` or `??` and a format selector's recovery (`{x:Hex(4) !! "----"}`).
+// `discarded` holds when the recovery is a statement whose value nobody reads:
+// its route may then end like an `if` arm, in a statement or an empty block.
+sema_expression_or_fallback_checked: fn(owned: ^^TExpr, value: Expr, fallback: OrFallback, span: Span, expected: Type?, check: ^SemaBodyCheck, fallible_spelled: Bool, option_spelled: Bool, discarded: Bool) -> TExpr? {
+    subject: owned.move()
     // `??` belongs to an optional value. A `T Never!` value cannot fail and is
     // handled as the `T` it holds (spec "The two rails never share a mark"), so
     // `??` on one whose `T` is not optional has no absent case to fall back from.
@@ -1880,7 +1889,7 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
     enclosing_err_denial: check.context.fallback_err_denial.copy()
     route_diagnostics: check.diagnostics.len()
     route_reasons: check.context.incomplete_reasons.len()
-    route: sema_expression_or_fallback_route(fallback, span, subject.ty, payload, if fallible_spelled { "!!" } else { "??" }, ^check)
+    route: sema_expression_or_fallback_route(fallback, span, subject.ty, payload, if fallible_spelled { "!!" } else { "??" }, discarded, ^check)
     check.context.autodiff_safe_panic_context = saved_safe_panic_context
     check.context.fallback_err_denial = enclosing_err_denial
     sema_scope_rollback(^check.scopes, fallback_mark)
@@ -1912,6 +1921,11 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
         // survive the rollback, as a lambda body's do.
         sema_ownership_fork_drop(^check.state, fork, fallback_path.share_found, [SemaOwnershipShareSite]{})
         sema_ownership_merge_references(^check.state, fallback_path.references)
+    }
+    // A statement recovery that goes on without reading `err` drops the
+    // failure without a word (L0539, allowed unless the lint policy raises it).
+    if discarded && fallible_spelled && checked_route.reaches_merge && sema_expression_can_fail(subject.ty) && !check.context.compiler_generated {
+        if sema_or_fallback_dropped(fallback, span, check) == .Val(dropped) { check.diagnostics.push(dropped) }
     }
     route_value: checked_route.value ?? TOrFallback.Value{value: sema_node(^check.context, checked_route.payload, NodeKind.Unit, span)}
     // A mixed `T? E!` carrier has two failure routes, so `??` removes them one
@@ -1948,25 +1962,65 @@ SemaOrFallbackRoute: struct {
     ambient_err: TLocal?,
 }
 
-// A valueless builtin call (`print`, `assert`, `assert_eq`, `consume`, `close`)
-// is a statement, not a fallback value: only these unshadowed builtins hand back
-// no type, and a declared function without `->` hands back `Unit`. Name the
-// legal tails of this already-braced block rather than recommending braces.
-sema_fallback_unit_call_name: fn(value: Expr, scopes: SemaScopeTable) -> String? Never! {
-    if value == {
-        .Paren(inner, _, _) -> sema_fallback_unit_call_name(inner, scopes)
-        .Call(call, _) -> {
-            if call.name == "close" { return Val(call.name) }
-            valueless: call.name == "print" || call.name == "assert" || call.name == "assert_eq" || call.name == "consume"
-            if valueless && sema_call_gate_is_unshadowed(call.name, scopes) { Val(call.name) } else { None }
+// L0539 for a statement recovery `call() !! route` whose route goes on
+// without reading `err`, None when it reads `err` or leaves. The fix says so
+// on purpose with `_: err` at the head of a block route (Safe);
+// for a value route nobody reads, it replaces the value (Suggested, since the
+// value's own work is dropped with it).
+sema_or_fallback_dropped: fn(fallback: OrFallback, span: Span, check: SemaBodyCheck) -> Diagnostic? {
+    what: "This `!!` recovery drops the failure without reading `err`."
+    why: "A statement recovery that never reads `err` swallows the failure: nothing records what went wrong or why ignoring it is safe."
+    fix: "Read `err` in the recovery, or discard it on purpose with `_: err` (or run `jet fix`)."
+    reason: "_: err"
+    ^applicability: DiagnosticFixApplicability.Safe
+    ^safety: DiagnosticFixSafety.BehaviorPreserving
+    edit: if fallback == {
+        .Block(body, tail, block_span) -> {
+            if sema_failure_marks_reads_err(block_span.start, block_span.end, check.environment.*, check.program.*) { return None }
+            ^at: block_span.start
+            if body.len() > 0 {
+                at = sema_compiler_index_stmt_span(body[0]).start
+            } else if tail == .Val(written) {
+                at = expr_span(written).start
+            }
+            if at == block_span.start { TextEdit{span: block_span, new_text: "{{ {reason} }}"} } else { TextEdit{span: Span{start: at, end: at}, new_text: "{reason}; "} }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Value(value) -> {
+            written: expr_span(value)
+            if sema_failure_marks_reads_err(written.start, written.end, check.environment.*, check.program.*) { return None }
+            applicability = DiagnosticFixApplicability.Suggested
+            safety = DiagnosticFixSafety.NeedsReview
+            TextEdit{span: written, new_text: "{{ {reason} }}"}
+        }
+        .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> return None
     }
+    Val(diagnostic_with_edit_grade(sema_lint("L0539", span, what, why, fix), edit, applicability, safety))
+}
+
+// Whether a statement recovery ends in `tail`, a statement that gives no value
+// (`log(err)`), where the recovered call's payload is a value. The tail is
+// probed, so its own checks run once, when it is checked.
+sema_or_fallback_statement_tail: fn(tail: Expr, payload: Type, check: ^SemaBodyCheck) -> Bool {
+    if sema_expr_unwrap_tag(payload) == (Type.Named{name: "Unit"}) || payload == (Type.Named{name: "Never"}) { return false }
+    ^probe_diagnostics: [Diagnostic]{}
+    probed: sema_probe_expression(tail, None, ^check, ^probe_diagnostics) ?? return false
+    sema_expr_unwrap_tag(probed.ty) == (Type.Named{name: "Unit"})
+}
+
+// What a recovery's tail call is called in a report: `log`, `.save`, or
+// "this expression".
+sema_or_fallback_tail_name: fn(tail: Expr) -> String Never! {
+    if tail == .Paren(inner, _, _) { return sema_or_fallback_tail_name(inner) }
+    if tail == .Call(call, _) { return "`{call.name}`" }
+    if tail == .MethodCall(_, method, _, _, _, _, _) { return "`.{method}`" }
+    "this expression"
 }
 
 // The fallback route of `??`, checked in its own frame on the caller's marked
-// scope table; the caller rolls the table back on every path.
-sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_ty: Type, payload: Type, operator: String, check: ^SemaBodyCheck) -> SemaOrFallbackRoute? {
+// scope table; the caller rolls the table back on every path. A `discarded`
+// recovery is a statement: its route may end in a statement that gives no
+// value, or in an empty block, and the recovery is then Unit.
+sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_ty: Type, payload: Type, operator: String, discarded: Bool, check: ^SemaBodyCheck) -> SemaOrFallbackRoute? {
     if sema_body_fallback_exit(fallback, ^check) { return None }
     ^fallback_payload: payload
     ^fallback_tree: TOrFallback?{None}
@@ -1997,13 +2051,17 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
     }
     ^fallback_reaches_merge: false
     check.context.fallback_err_denial = sema_fallback_err_denial_for(subject_ty)
-    // Ok(None) shares the mixed carrier's fallback but carries no report.
-    if subject_ty == .Result(ok, _) && ok == .Option(_) {
+    // Ok(None) shares the mixed carrier's `??` fallback but carries no report;
+    // a written `!!` on `T? E!` recovers only the failure.
+    if operator == "??" && subject_ty == .Result(ok, _) && ok == .Option(_) {
         check.context.fallback_err_denial = Val("E0408")
     }
     if fallback == {
         .Value(other) -> {
-            fallback_expected: if payload == (Type.Named{name: "Never"}) { None } else { Val(payload) }
+            // A statement recovery may run a call that gives no value
+            // (`save() !! log(err)`), as an `if` arm may.
+            statement_arm: discarded && sema_or_fallback_statement_tail(other, payload, ^check)
+            fallback_expected: if statement_arm || payload == (Type.Named{name: "Never"}) { None } else { Val(payload) }
             // The success payload is the fallback's hint: its own E0108 against
             // it is the `??` mismatch.
             fallback_start: check.diagnostics.len()
@@ -2017,10 +2075,11 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                 return None
             }
             ^fallback_fits: true
-            if payload != (Type.Named{name: "Never"}) && checked.ty != (Type.Named{name: "Never"}) {
+            if !statement_arm && payload != (Type.Named{name: "Never"}) && checked.ty != (Type.Named{name: "Never"}) {
                 fallback_fits = sema_expr_expected_assignable(payload, checked.ty, check.environment.*, check.program.*) ?? return None
             }
             if {
+                statement_arm -> fallback_payload = Type.Named{name: "Unit"}
                 payload == (Type.Named{name: "Never"}) -> fallback_payload = checked.ty
                 checked.ty != (Type.Named{name: "Never"}) && !fallback_fits -> {
                     check.diagnostics.push(sema_or_fallback_mismatch(payload, checked.ty, expr_span(other), operator))
@@ -2032,7 +2091,9 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
         }
         .Block(body, tail, block_span) -> {
             // A block with no value line must end in a real exit, which then
-            // needs no value of the success payload's type.
+            // needs no value of the success payload's type; a statement
+            // recovery's block may end as an `if` arm's does.
+            ^statement_end: false
             if tail == None {
                 ^last_exits: false
                 ^last_span: Span{start: block_span.end - 1, end: block_span.end}
@@ -2043,11 +2104,13 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                     last_exits = sema_stmt_refutable_statement_exits(statement)
                     last_span = sema_compiler_index_stmt_span(statement)
                 }
-                if !last_exits {
+                if !last_exits && discarded {
+                    statement_end = true
+                } else if !last_exits {
                     if body.len() == 0 {
-                        check.diagnostics.push(sema_error("E0003", last_span, "a `??` or `!!` fallback block needs a final value or exit", "a fallback block runs its statements and then produces one value or leaves control", "add a final value or exit, such as `{{ log(err); default_value }}` or `{{ log(err); return }}`"))
+                        check.diagnostics.push(sema_error("E0003", last_span, "a `??` or `!!` fallback block needs a final value or exit", "a fallback block whose value is used runs its statements and then produces one value or leaves control", "add a final value or exit, such as `{{ log(err); default_value }}` or `{{ log(err); return }}`, or write the recovery as its own statement line when its value is not needed"))
                     } else {
-                        check.diagnostics.push(sema_error("E0114", last_span, "this fallback ends with a statement instead of a value", "a value-expected fallback block must end with one unadorned expression; statements yield unit", "put one unadorned expression last, or use `return ...` for an early exit"))
+                        check.diagnostics.push(sema_error("E0114", last_span, "this fallback ends with a statement instead of a value", "a fallback block whose value is used must end with one unadorned expression; statements yield unit", "put one unadorned expression last, use `return ...` for an early exit, or write the recovery as its own statement line when its value is not needed"))
                     }
                     return None
                 }
@@ -2062,15 +2125,17 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
             }
             ^tail_value: TExpr?{None}
             if tail != None {
-                fallback_expected: if payload == (Type.Named{name: "Never"}) { None } else { Val(payload) }
+                statement_end = discarded && sema_or_fallback_statement_tail(tail, payload, ^check)
+                fallback_expected: if statement_end || payload == (Type.Named{name: "Never"}) { None } else { Val(payload) }
                 tail_value = sema_check_expression(tail, fallback_expected, ^check)
                 if tail_value == None {
                     sema_scope_leave(^check.scopes, ^check.state)
                     return None
                 }
                 checked_tail: tail_value ?? return None
-                if sema_expr_unwrap_tag(checked_tail.ty) == (Type.Named{name: "Unit"}) && sema_fallback_unit_call_name(tail, check.scopes) == .Val(call_name) {
-                    check.diagnostics.push(sema_error("E0116", expr_span(tail), "`{call_name}` doesn't hand back a value", "a `??` or `!!` fallback block ends with a value or leaves the enclosing function; a call that returns nothing is only a statement", "end the block with `()` after the call, or use `return` to leave the enclosing function"))
+                gives_value: sema_expr_unwrap_tag(payload) == (Type.Named{name: "Unit"}) || payload == (Type.Named{name: "Never"})
+                if !statement_end && !gives_value && sema_expr_unwrap_tag(checked_tail.ty) == (Type.Named{name: "Unit"}) {
+                    check.diagnostics.push(sema_error("E0116", expr_span(tail), "{sema_or_fallback_tail_name(tail)} doesn't hand back a value", "this recovery's value is used, so its block ends with a {sema_type_show(payload)} or leaves the enclosing function; a call that returns nothing is only a statement", "end the block with a {sema_type_show(payload)}, leave with `return`, `break` or `skip`, or write the recovery as its own statement line when its value is not needed"))
                     sema_scope_leave(^check.scopes, ^check.state)
                     return None
                 }
@@ -2078,6 +2143,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                     fallback_payload = if tail_value == .Val(value) { value.ty } else { Type.Named{name: "Never"} }
                 }
             }
+            if statement_end { fallback_payload = Type.Named{name: "Unit"} }
             sema_single_use_leave_scope(^check)
             sema_scope_rollback(^check.scopes, block_mark)
             if {

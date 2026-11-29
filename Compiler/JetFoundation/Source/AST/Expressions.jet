@@ -330,12 +330,26 @@ ast_empty_lambda_meta: fn() -> LambdaMeta Never! {
 // so `{value:Hex(4)}` is `value.hex(4)` of core.text.fmt's HexFormat and a
 // package's own `ColorFormat` gives it `{value:Color}`. `Debug` and `Pretty`
 // show the value's Debug text, `Pad` and `PadLeft` pad its Display text, and
-// `Unit` writes a quantity, each through core.text.fmt.
+// `Unit` writes a quantity, each through core.text.fmt. Being a call, a
+// selector that can fail carries a failure suffix; `end` is the empty span
+// just past its name and arguments, where a missing `!` goes. It is a span, so
+// the formatter's tree check sees it move with the text like every position.
 StrSelector: struct {
     name: String,
     span: Span,
     args: [StrSelectorArg],
-    failure_mark: Span?{None},
+    end: Span,
+    failure: StrSelectorFailure?{None},
+}
+
+// The failure suffix of a selector that can fail: `!` passes the failure up,
+// `!(note)` adds a context frame and `!! fallback` recovers with a value.
+// `mark` spans the whole suffix. The note or the fallback is the part after
+// the selector's computed arguments, and runs only on failure.
+StrSelectorFailure: enum {
+    Propagate(mark: Span),
+    Context(mark: Span),
+    Recover(mark: Span),
 }
 
 // A selector argument as written: an Int literal, a quoted text, a word
@@ -360,11 +374,18 @@ str_selector_style: fn(selector: String) -> StrSelectorStyle {
     StrSelectorStyle{selector: selector, trait_name: "{selector}Format", method: sema_casing_snake_words(selector)}
 }
 
-// How many of the parts after a selector are its computed arguments.
+// How many of the parts after a selector are its own: its computed arguments,
+// then the note of `!(note)` or the fallback of `!! fallback`.
 str_selector_computed: fn(selector: StrSelector) -> Int Never! {
     ^count: 0
     loop arg in selector.args {
         if arg == .Computed { count += 1 }
+    }
+    if selector.failure == .Val(failure) {
+        if failure == {
+            .Context(_) | .Recover(_) -> count += 1
+            .Propagate(_) -> {}
+        }
     }
     count
 }

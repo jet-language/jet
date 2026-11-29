@@ -5,6 +5,7 @@ use jet_foundation.[
     CallArg,
     Diagnostic,
     Expr,
+    OrFallback,
     Span,
     StrPart,
     StrSelector,
@@ -23,8 +24,11 @@ use jet_foundation.[
 // value's Debug text, Pad and PadLeft its Display text padded, and Unit a
 // quantity; any other selector `S` calls method `s` of trait `SFormat`
 // (sema_expr_check_format_style). The parts of the string from `first` on
-// hold the expressions of the selector's Computed arguments, in order.
+// hold the expressions of the selector's Computed arguments, in order, then
+// the note or fallback of its failure suffix.
 sema_expr_check_selected: fn(value: Expr, checked: ^^TExpr, selector: StrSelector, parts: [StrPart], first: Int, check: ^SemaBodyCheck) -> [TStrPart]? {
+    core_selector: selector.name == "Debug" || selector.name == "Pretty" || selector.name == "Pad" || selector.name == "PadLeft" || selector.name == "Unit"
+    if core_selector && !sema_expr_check_infallible_selector(selector, ^check) { return None }
     if selector.name == {
         "Debug" -> sema_expr_check_debug_selector(checked, selector, ^check)
         "Pretty" -> sema_expr_check_debug_selector(checked, selector, ^check)
@@ -34,6 +38,23 @@ sema_expr_check_selected: fn(value: Expr, checked: ^^TExpr, selector: StrSelecto
         else -> {
             call: sema_expr_check_format_style(value, checked, selector, parts, first, ^check) ?? return None
             Val([TStrPart]{TStrPart.Interpolation{value: call, debug: false}})
+        }
+    }
+}
+
+// The failure suffix of a selector that cannot fail: a `!` or `!(note)` is
+// a stale mark (L0537), and `!! fallback` has no failure to recover (E0405,
+// false).
+sema_expr_check_infallible_selector: fn(selector: StrSelector, check: ^SemaBodyCheck) -> Bool {
+    failure: selector.failure ?? return true
+    if failure == {
+        .Propagate(mark) | .Context(mark) -> {
+            sema_failure_marks_warn_unused(mark, check.environment.*, check.program.*, check.scopes, check.context, ^check.diagnostics)
+            true
+        }
+        .Recover(mark) -> {
+            check.diagnostics.push(sema_or_fallback_on_plain("!!", Type.String, mark))
+            false
         }
     }
 }
@@ -297,19 +318,55 @@ sema_expr_check_format_style: fn(value: Expr, checked: TExpr, selector: StrSelec
     line: sema_source_line_at(check.environment.source_segments, checked.span) ?? 0
     receiver: if type_identity_equal(base, checked.ty) { checked } else { sema_expr_numeric_conversion(checked, base, checked.span, line) ?? return None }
     call: sema_expr_check_declared_method(value, receiver, style.method, style.method, checked.span, [Type]{}, [Type]{}, args, None, ^check) ?? return None
-    // The selector is a call root: a user implementation whose failure row
-    // is inferred or declared propagates its failure and requires `{x:Sel?}`;
-    // an infallible selector rejects a stale `?` with L0537.
+    // The selector is a call root, so it takes a call's failure suffix: a
+    // user implementation whose failure row is inferred or declared passes
+    // its failure up with `{x:Sel!}` or `{x:Sel!(note)}`, or recovers it with
+    // `{x:Sel !! fallback}`; an unmarked one is E0434, and a suffix on an
+    // infallible selector is stale.
+    ^suffix_part: Expr?{None}
+    if next_computed < parts.len() {
+        if parts[next_computed] == .Interp(written, _) { suffix_part = Val(written.copy()) }
+    }
     if !sema_expression_auto_propagates(call.ty, None, check.context) {
-        if selector.failure_mark == .Val(mark) {
-            sema_failure_marks_warn_unused(mark, check.scopes, check.context, ^check.diagnostics)
-        }
+        if !sema_expr_check_infallible_selector(selector, ^check) { return None }
         return Val(call)
+    }
+    if selector.failure == .Val(failure) {
+        if failure == .Recover(mark) {
+            fallback_value: suffix_part ?? return None
+            recovery_span: Span{start: selector.span.start, end: mark.end}
+            return sema_expression_or_fallback_checked(call, value, OrFallback.Value{value: fallback_value}, recovery_span, None, ^check, true, false, false)
+        }
     }
     method_callee: sema_failure_method_callee(call, check)
     conversion: sema_expression_propagation_conversion(call.ty, None, method_callee, selector.span, true, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
-    sema_failure_marks_check_selector(selector, conversion, method_callee, check.scopes, check.context, ^check.diagnostics)
+    ^note: TExpr?{None}
+    if selector.failure == {
+        .None -> {
+            if conversion != .Never { sema_failure_marks_require_selector(selector, method_callee, check.scopes, check.context, ^check.diagnostics) }
+        }
+        .Val(failure) -> {
+            mark: if failure == {
+                .Propagate(written) | .Context(written) | .Recover(written) -> written
+            }
+            if conversion == .Never {
+                sema_failure_marks_warn_unused(mark, check.environment.*, check.program.*, check.scopes, check.context, ^check.diagnostics)
+            } else {
+                sema_failure_marks_defer_unused(mark, method_callee, check.environment.*, check.program.*, check.scopes, check.context, ^check.diagnostics)
+            }
+            if failure == .Context(_) {
+                note_source: suffix_part ?? return None
+                // The note's ownership effects are discarded: it is checked
+                // inside a fork and rolled back, as a call's `!(note)` is.
+                note_fork: sema_ownership_fork(^check.state)
+                checked_note: sema_check_expression(note_source, Val(Type.String), ^check)
+                sema_ownership_fork_rollback(^check.state, note_fork)
+                sema_ownership_fork_close(^check.state, note_fork)
+                note = Val(checked_note ?? return None)
+            }
+        }
+    }
     payload: sema_expression_carrier_payload(call.ty) ?? return None
     location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, selector.span)
-    Val(sema_tree_node(payload, TExprKind.TryWithContext{inner: call, note: None, convert: conversion, file: location.file, line: location.line, function: location.function}, selector.span))
+    Val(sema_tree_node(payload, TExprKind.TryWithContext{inner: call, note: note, convert: conversion, file: location.file, line: location.line, function: location.function}, selector.span))
 }

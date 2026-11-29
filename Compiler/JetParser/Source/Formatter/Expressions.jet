@@ -2204,11 +2204,7 @@ jfmt_fmt_value_loop: fn(f: ^JetFmt, body: [Stmt], route_attached: Bool) {
     controller: body[0]
     if controller == {
         .For(var, _, var2, kind, inner, span, _, _, _) -> {
-            marked_loop: if kind == {
-                .In(_, _, mark) | .InMut(_, _, mark) -> mark != None
-                .Range(_, _, _, _) -> false
-            }
-            jfmt_write(^f, if marked_loop { "loop? " } else { "loop " })
+            jfmt_write(^f, jfmt_loop_word(kind))
             jfmt_fmt_for_header(^f, var, var2, kind, inner)
             ^current: if ast_loop_destructures(var, inner) { inner[1..<inner.len()] } else { inner }
             loop current.len() == 1 {
@@ -2352,7 +2348,8 @@ jfmt_fmt_collecting_loop: fn(f: ^JetFmt, lambda: Lambda, entry_value: Expr?) {
         return
     }
     ^current: stmts[0]
-    jfmt_write(^f, "loop ")
+    // The first clause carries the loop's failure mark.
+    if current == .For(_, _, _, kind, _, _, _, _, _) { jfmt_write(^f, jfmt_loop_word(kind)) } else { jfmt_write(^f, "loop ") }
     ^first_clause: true
     loop {
         if current == {
@@ -3326,35 +3323,52 @@ jfmt_selector_computed: fn(format: StrSelector?) -> Int Never! {
     0
 }
 
-// The selector as written, `:Name` or `:Name(args)`; its computed arguments
-// are the parts from `next` on.
+// The selector as written, `:Name` or `:Name(args)`, then its failure suffix;
+// its computed arguments, and the note or fallback after them, are the parts
+// from `next` on.
 jfmt_fmt_str_format: fn(f: ^JetFmt, format: StrSelector?, parts: [StrPart], next: Int) {
     selector: format ?? return
     jfmt_write(^f, ":{selector.name}")
-    if selector.args.len() == 0 {
-        if selector.failure_mark != None { jfmt_write(^f, "?") }
-        return
-    }
-    jfmt_write(^f, "(")
     ^computed: next
-    loop (index, arg) in selector.args {
-        if index > 0 { jfmt_write(^f, ", ") }
-        if arg == {
-            .Number(value) -> { jfmt_write(^f, "{value}") }
-            .Text(value) -> { jfmt_write(^f, "\"{jfmt_escape_str_lit(value)}\"") }
-            .Word(name) -> { jfmt_write(^f, name) }
-            .Computed -> {
-                if computed < parts.len() && parts[computed] == .Interp(argument, _) {
-                    f.interp_depth += 1
-                    jfmt_fmt_expr(^f, argument, JFMT_PREC_OR_FALLBACK)
-                    f.interp_depth -= 1
+    if selector.args.len() > 0 {
+        jfmt_write(^f, "(")
+        loop (index, arg) in selector.args {
+            if index > 0 { jfmt_write(^f, ", ") }
+            if arg == {
+                .Number(value) -> { jfmt_write(^f, "{value}") }
+                .Text(value) -> { jfmt_write(^f, "\"{jfmt_escape_str_lit(value)}\"") }
+                .Word(name) -> { jfmt_write(^f, name) }
+                .Computed -> {
+                    jfmt_fmt_selector_part(^f, parts, computed)
+                    computed += 1
                 }
-                computed += 1
             }
         }
+        jfmt_write(^f, ")")
     }
-    jfmt_write(^f, ")")
-    if selector.failure_mark != None { jfmt_write(^f, "?") }
+    failure: selector.failure ?? return
+    if failure == {
+        .Propagate(_) -> jfmt_write(^f, "!")
+        .Context(_) -> {
+            jfmt_write(^f, "!(")
+            jfmt_fmt_selector_part(^f, parts, computed)
+            jfmt_write(^f, ")")
+        }
+        .Recover(_) -> {
+            jfmt_write(^f, " !! ")
+            jfmt_fmt_selector_part(^f, parts, computed)
+        }
+    }
+}
+
+// The selector's own expression at part `index`: a computed argument, a
+// context note or a fallback.
+jfmt_fmt_selector_part: fn(f: ^JetFmt, parts: [StrPart], index: Int) {
+    if index < parts.len() && parts[index] == .Interp(argument, _) {
+        f.interp_depth += 1
+        jfmt_fmt_expr(^f, argument, JFMT_PREC_OR_FALLBACK)
+        f.interp_depth -= 1
+    }
 }
 
 // S70 re-emit a triple-quoted string at the current indent, so

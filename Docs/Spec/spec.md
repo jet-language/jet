@@ -2294,12 +2294,17 @@ A fallible call propagates its failure to the caller: success continues with
 its payload and failure returns from the current fallible context. Every
 expression that can pass a typed `E!` failure up writes `!` (or `!(text)` to
 add one failure-context frame): `call()!`, `call()!(text)`, `call()!.member`,
-`call()!.method()`, `loop? x in source` when `Iterator.next` can fail, and
-`{x:Sel?}` when a format selector can fail. A missing value never leaves a
-function by itself: it stays an ordinary `T?` value until the code handles it
-with `?.`, `??`, `opt?` on an optional call, name, field or element in a
-function that returns `T?` (which returns `None` early), or a `.Val`/`.None`
-pattern, and reading a field of it directly is
+`call()!.method()`, `loop! x in source` when `Iterator.next` can fail, and
+`{x:Sel(args)!}` when a format selector can fail. A format selector is a call:
+one that can fail takes a call's suffix after its arguments, `{x:Hex(4)!}`,
+`{x:Hex(4)!("gauge")}` or `{x:Hex(4) !! "----"}` (a value fallback only), and
+one that cannot fail takes none. `loop?` and a selector's `?` are parse errors
+that name the `!` spelling; a `!` touching `loop` is the loop's mark, and a
+loop with no source (`loop {`, `loop i < n {`) takes none. A missing value
+never leaves a function by itself: it stays an ordinary `T?` value until the
+code handles it with `?.`, `??`, `opt?` on an optional call, name, field or
+element in a function that returns `T?` (which returns `None` early), or a
+`.Val`/`.None` pattern, and reading a field of it directly is
 E0310. When a call yields an optional value and can also fail (`T? E!`),
 `call()!?.member` passes the failure up and then chains the optional, and
 calling a returned function value wraps `(callee()!)(args)`.
@@ -2323,6 +2328,18 @@ A call through a generic bound (`value.hex(2)`, or `{value:Hex(2)?}`, on a
 stand behind it. It takes its mark like a direct call, E0434 when it is left
 off, and a caller whose contract has no route from the trait's failure domain
 refuses the call (E2404) instead of passing the failure up unmarked.
+
+A `!!` recovery is a branch, like an `if` arm. Where its value is used
+(`n: write() !! { … }`), the route gives the call's success type or leaves
+(`return`, `panic`, `break`, `skip`): a block that ends in a statement giving
+no value is E0116, and one with no last value is E0114. Written as a statement
+line of its own, the recovery's value is not needed, so its route may end any
+way an `if` arm may: `save() !! {}`, `write() !! { failures += 1 }` and
+`write() !! { log(err.message) }` all go on after the line. A statement
+recovery that goes on without reading `err` drops the failure without a word:
+L0539 `failure_dropped` reports it when the lint policy turns it on (it is
+allowed by default), with a Safe edit that discards it on purpose with
+`_: err`.
 
 A `T Never!` call supplies `T` in an ordinary value position, including a
 source field default evaluated by a generated codec. The codec checks the
@@ -6609,8 +6626,8 @@ bind a name the body already holds or holds a `defer`, or when a comment
 sits in the part that moves.
 `--changed` selects changed project files. `--explicit-copies` keeps copy
 operations explicit where that mode requires them. As part of normal formatting
-on files, `jet fmt` inserts missing failure marks (`?`, `loop?`, `(…?)`) and
-removes stale `?` marks (L0537) in one checked compile per package. For a
+on files, `jet fmt` inserts missing failure marks (`!`, `loop!`, `(…!)`) and
+removes stale `!` and `?` marks (L0537) in one checked compile per package. For a
 write-free preview, use `--check` and optionally `--diff`; the public help
 advertises `--check`.
 

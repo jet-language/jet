@@ -1850,19 +1850,37 @@ body_codec_get_list_strselectorarg: fn(bytes: [U8], input: ^BodyCodecIn) -> [Str
     values
 }
 
+body_codec_put_opt_strselectorfailure: fn(out: ^BodyCodecOut, value: StrSelectorFailure?) Never! {
+    if value == .Val(inner) {
+        body_codec_put_bool(^out, true)
+        body_codec_put_strselectorfailure(^out, inner)
+        return
+    }
+    body_codec_put_bool(^out, false)
+}
+
+body_codec_get_opt_strselectorfailure: fn(bytes: [U8], input: ^BodyCodecIn) -> StrSelectorFailure? Never! {
+    if body_codec_get_bool(bytes, ^input) {
+        return Val(body_codec_get_strselectorfailure(bytes, ^input))
+    }
+    None
+}
+
 body_codec_put_strselector: fn(out: ^BodyCodecOut, value: StrSelector) Never! {
     body_codec_put_string(^out, value.name)
     body_codec_put_span(^out, value.span)
     body_codec_put_list_strselectorarg(^out, value.args)
-    body_codec_put_opt_span(^out, value.failure_mark)
+    body_codec_put_span(^out, value.end)
+    body_codec_put_opt_strselectorfailure(^out, value.failure)
 }
 
 body_codec_get_strselector: fn(bytes: [U8], input: ^BodyCodecIn) -> StrSelector Never! {
     f0: body_codec_get_string(bytes, ^input)
     f1: body_codec_get_span(bytes, ^input)
     f2: body_codec_get_list_strselectorarg(bytes, ^input)
-    f3: body_codec_get_opt_span(bytes, ^input)
-    StrSelector{name: f0, span: f1, args: f2, failure_mark: f3}
+    f3: body_codec_get_span(bytes, ^input)
+    f4: body_codec_get_opt_strselectorfailure(bytes, ^input)
+    StrSelector{name: f0, span: f1, args: f2, end: f3, failure: f4}
 }
 
 body_codec_put_strselectorarg: fn(out: ^BodyCodecOut, value: StrSelectorArg) Never! {
@@ -1899,6 +1917,41 @@ body_codec_get_strselectorarg: fn(bytes: [U8], input: ^BodyCodecIn) -> StrSelect
             StrSelectorArg.Word{name: f0}
         }
         else -> StrSelectorArg.Computed
+    }
+}
+
+body_codec_put_strselectorfailure: fn(out: ^BodyCodecOut, value: StrSelectorFailure) Never! {
+    if value == {
+        .Propagate(p0) -> {
+            body_codec_put_tag(^out, 0)
+            body_codec_put_span(^out, p0)
+        }
+        .Context(p0) -> {
+            body_codec_put_tag(^out, 1)
+            body_codec_put_span(^out, p0)
+        }
+        .Recover(p0) -> {
+            body_codec_put_tag(^out, 2)
+            body_codec_put_span(^out, p0)
+        }
+    }
+}
+
+body_codec_get_strselectorfailure: fn(bytes: [U8], input: ^BodyCodecIn) -> StrSelectorFailure Never! {
+    position: body_codec_get_tag(bytes, ^input, 3, 0)
+    if position == {
+        1 -> {
+            f0: body_codec_get_span(bytes, ^input)
+            StrSelectorFailure.Context{mark: f0}
+        }
+        2 -> {
+            f0: body_codec_get_span(bytes, ^input)
+            StrSelectorFailure.Recover{mark: f0}
+        }
+        else -> {
+            f0: body_codec_get_span(bytes, ^input)
+            StrSelectorFailure.Propagate{mark: f0}
+        }
     }
 }
 

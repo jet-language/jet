@@ -65,7 +65,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [DefaultErrValue](Errors/DefaultErrValue.jet) — Err is both the default error type and its constructor.
 - [ErrorContext](Errors/ErrorContext.jet) — Automatic `?`-propagation trail (dev builds) + lazy `?` notes.
 - [Errors](Errors/Errors.jet)
-- [FailureMarks](Errors/FailureMarks.jet) — Explicit `?` failure marks on propagating calls, `call()?.member`, `call()?.method()`, `call()?(note)`, `loop?`, and local `??` handling.
+- [FailureMarks](Errors/FailureMarks.jet) — Explicit `!` failure marks on propagating calls, `call()!.member`, `call()!.method()`, `call()!(note)`, `loop!`, and local `!!` handling.
 - [FallbackChain](Errors/FallbackChain.jet) — `a ??
 - [FallibleArmTables](Errors/FallibleArmTables.jet) — A decision table is the value of a fallible function.
 - [FallibleRun](Errors/FallibleRun.jet) — Optional success and typed failure use prefix roles.
@@ -80,6 +80,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [PropagationJourney](Errors/PropagationJourney.jet) — A failure that propagates automatically reports where it started (`failed here`) and every call it passed through on the way out, origin first.
 - [QqControl](Errors/QqControl.jet) — `??
 - [RadixParse](Errors/RadixParse.jet) — `Int.from_radix(text, base)` is the explicit-base sibling of `Int.parse`: both return `Int ParseError!`, so bad digits or a base outside 2..=36 reach the…
+- [RecoveryBranches](Errors/RecoveryBranches.jet) — A `!!` recovery is a branch: as a value its route gives the success type or leaves, as a statement line it runs for its effect; a failing format selector takes a call's marks.
 - [ResultTable](Errors/ResultTable.jet) — A result's outcomes are handled by the ordinary pattern table, `if value == { … }`, with one arm per case; a one-line table separates its arms with commas.
 - [RollbackTrait](Errors/RollbackTrait.jet)
 - [Transact](Errors/Transact.jet)

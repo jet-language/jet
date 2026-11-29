@@ -31,6 +31,7 @@ use {
         StrPart,
         StrSelector,
         StrSelectorArg,
+        StrSelectorFailure,
         TextEdit,
         TryConvert,
         TaskForm,
@@ -1560,7 +1561,9 @@ parser_take_nested_failure: fn(state: ^JetParserState, diagnostics: ^^[Diagnosti
 // it its meaning through trait `NameFormat`, or reports E0914. `#` is the
 // retired selector rail, still read so fmt can rewrite it. An argument that
 // is not an Int literal, a quoted text or (for `:Unit`) a style word is an
-// expression, pushed to `computed`.
+// expression, pushed to `computed`. A selector is a call, so one that can
+// fail takes a call's failure suffix: `!`, `!(note)` or `!! fallback`, whose
+// note or fallback is pushed to `computed` after the arguments.
 parser_parse_string_format: fn(state: ^JetParserState, depth: Int, computed: ^[Expr]) -> StrSelector? {
     if parser_current_kind(^state) != TOKEN_COLON && parser_current_kind(^state) != TOKEN_HASH {
         return None
@@ -1587,12 +1590,44 @@ parser_parse_string_format: fn(state: ^JetParserState, depth: Int, computed: ^[E
         }
         parser_expect(^state, TOKEN_RPAREN, "after the arguments of `{head}( )`")
     }
-    ^failure_mark: Span?{None}
-    if parser_current_kind(^state) == TOKEN_QUESTION {
-        mark: parser_bump(^state)
-        failure_mark = Val(mark.span)
+    after_args: parser_previous_end(state)
+    end: Span{start: after_args, end: after_args}
+    failure: parser_parse_selector_failure(^state, head, depth, ^computed)
+    Val(StrSelector{name: name, span: selector.span, args: args, end: end, failure: failure})
+}
+
+// The failure suffix after a selector: `!` passes the failure up, a touching
+// `!(note)` adds a context frame, and `!! fallback` recovers with a value. A
+// `?` there is the retired selector mark.
+parser_parse_selector_failure: fn(state: ^JetParserState, head: String, depth: Int, computed: ^[Expr]) -> StrSelectorFailure? {
+    current: parser_current(^state)
+    if current.kind == TOKEN_QUESTION {
+        parser_bump(^state)
+        parser_add_error(^state, current.span, "a format selector that can fail is marked with `!`, not `?`", "a selector is a call: `!` passes its failure up, `!(text)` adds a context frame and `!! fallback` recovers; `?` belongs to an absent optional value", "write `{head}!` in place of `{head}?`")
+        return None
     }
-    Val(StrSelector{name: name, span: selector.span, args: args, failure_mark: failure_mark})
+    if current.kind != TOKEN_BANG { return None }
+    if parser_bang_bang_ahead(^state) {
+        parser_bump(^state)
+        parser_bump(^state)
+        fallback: parser_parse_or_fallback(^state, depth + 1, true, false)
+        mark: Span{start: current.span.start, end: parser_previous_end(state)}
+        if fallback == .Value(value) {
+            computed.push(value.copy())
+            return Val(StrSelectorFailure.Recover{mark: mark})
+        }
+        parser_add_error(^state, mark, "a format selector's `!!` recovers with a value", "the recovered text takes the selector's place in the string, so its route is one String value", "write `{head} !! \"fallback text\"`, or recover the failure before the string")
+        return None
+    }
+    bang: parser_bump(^state)
+    if parser_current_kind(^state) == TOKEN_LPAREN && parser_current(^state).span.start == bang.span.end {
+        parser_bump(^state)
+        note: parser_parse_expression(^state, 1, depth + 1)
+        parser_expect(^state, TOKEN_RPAREN, "`)` to finish the failure context")
+        computed.push(note.expr)
+        return Val(StrSelectorFailure.Context{mark: Span{start: bang.span.start, end: parser_previous_end(state)}})
+    }
+    Val(StrSelectorFailure.Propagate{mark: bang.span})
 }
 
 // One selector argument. An Int literal or a quoted text is a constant; a

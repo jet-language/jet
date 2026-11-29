@@ -1,0 +1,257 @@
+// The two rails and every failure mark, folded into one text that the
+// program prints at run time and also computes at build time with `#run`.
+// The `loop!` lines run at run time only: a `#run` loop over a user
+// iterator whose `next` can fail stops the compiler today, with `loop!`
+// as with the `loop?` it replaces.
+
+#Error
+LookupError: struct {
+    message: String,
+}
+
+User: struct {
+    name: String,
+}
+
+// Optional rail: `?`, `?.` and `??`.
+first_even: fn(xs: [Int]) -> Int? {
+    loop x in xs {
+        if x % 2 == 0 { return x }
+    }
+    None
+}
+
+tenfold_first_even: fn(xs: [Int]) -> Int? {
+    even: first_even(xs)?
+    even * 10
+}
+
+local_user: fn(id: Int) -> User? {
+    if id == 1 { return User{name: "lin"} }
+    None
+}
+
+// Fallible rail: `!`, `!(text)` and the `!!` routes.
+parse_port: fn(raw: String) -> Int LookupError! {
+    if raw == "" { return Err(LookupError{message: "empty port"}) }
+    Ok(raw.len() * 1000)
+}
+
+doubled_port: fn(raw: String) -> Int LookupError! {
+    port: parse_port(raw)!
+    Ok(port * 2)
+}
+
+described_port: fn(raw: String) -> Int LookupError! {
+    port: parse_port(raw)!("reading port {raw}")
+    Ok(port + 1)
+}
+
+port_or_default: fn(raw: String) -> Int {
+    port: parse_port(raw) !! {
+        if err.message == "" { return 1 }
+        return 8080
+    }
+    port
+}
+
+port_or_zero: fn(raw: String) -> Int {
+    port: parse_port(raw) !! return 0
+    port
+}
+
+first_port: fn(raws: [String]) -> Int {
+    loop raw in raws {
+        port: parse_port(raw) !! skip
+        return port
+    }
+    -1
+}
+
+port_in_lambda: fn(raw: String) -> Int {
+    in_lambda: fn(text: String) -> Int {
+        port: parse_port(text) !! { return err.message.len() }
+        port
+    }
+    in_lambda(raw)
+}
+
+ports_in_arms: fn(raws: [String]) -> Int {
+    ^total: 0
+    loop raw in raws {
+        if raw.len() < 3 {
+            in_if: parse_port(raw) !! {
+                total += 100
+                return total
+            }
+            total += in_if
+        }
+    }
+    total
+}
+
+// Both rails: `!` passes the failure up, `??` defaults the absence.
+find_user: fn(id: Int) -> User? LookupError! {
+    if id < 0 { return Err(LookupError{message: "bad id {id}"}) }
+    if id == 7 { return Ok(Val(User{name: "ada"})) }
+    Ok(None)
+}
+
+user_name: fn(id: Int) -> String LookupError! {
+    guest: User{name: "guest"}
+    user: find_user(id)! ?? guest
+    Ok(user.name)
+}
+
+// A format selector is a call: `!`, `!(text)` and `!! fallback` after it.
+#Error
+GaugeError: struct {
+    level: Int,
+}
+
+checked_level: fn(level: Int) -> Int GaugeError! {
+    if level > 65535 { return Err(GaugeError{level: level}) }
+    Ok(level)
+}
+
+Gauge: struct {
+    level: Int,
+
+    impl HexFormat {
+        hex: fn(self, digits: Int) -> String {
+            level: checked_level(self.level)!
+            "<{level:Hex(digits)}>"
+        }
+    }
+}
+
+gauge_text: fn(level: Int) -> String {
+    gauge: Gauge{level: level}
+    "{gauge:Hex(4)!}"
+}
+
+gauge_noted: fn(level: Int) -> String {
+    gauge: Gauge{level: level}
+    "{gauge:Hex(4)!("gauge {level}")}"
+}
+
+gauge_or_dashes: fn(level: Int) -> String {
+    gauge: Gauge{level: level}
+    "{gauge:Hex(4) !! "----"}"
+}
+
+// A loop over a failing iterator is written `loop!`.
+BatchIter: struct {
+    items: [String],
+    cursor: Int,
+
+    impl Iterator {
+        Item: Int,
+        Error: LookupError,
+
+        next: fn(^self) -> Int? LookupError! {
+            if self.cursor >= self.items.len() { return Ok(None) }
+            raw: self.items[self.cursor]
+            self.cursor += 1
+            port: parse_port(raw)!
+            Ok(Val(port))
+        }
+    }
+}
+
+Batch: struct {
+    items: [String],
+
+    impl Iterable {
+        Iter: BatchIter,
+
+        iter: fn(^^self) -> BatchIter Never! {
+            BatchIter{items: self.items, cursor: 0}
+        }
+    }
+}
+
+batch_total: fn(items: [String]) -> Int LookupError! {
+    ^total: 0
+    batch: Batch{items: items}
+    loop! port in batch {
+        total += port
+    }
+    Ok(total)
+}
+
+batch_doubled: fn(items: [String]) -> [Int] LookupError! {
+    batch: Batch{items: items}
+    doubled: loop! port in batch -> port * 2
+    Ok(doubled)
+}
+
+// A statement `!!` recovery is a branch: it runs for its effect and the
+// statement goes on.
+save: fn(ok: Bool) LookupError! {
+    if !ok { return Err(LookupError{message: "disk full"}) }
+    Ok()
+}
+
+write: fn(ok: Bool) -> Int LookupError! {
+    if !ok { return Err(LookupError{message: "quota"}) }
+    Ok(4)
+}
+
+tally: fn() -> Int {
+    ^failures: 0
+    save(false) !! { failures += 1 }
+    save(true) !! { failures += 10 }
+    write(false) !! { failures += err.message.len() * 100 }
+    write(true) !! { failures += 1000 }
+    // The count above already records it.
+    save(false) !! { _: err }
+    failures
+}
+
+summary: fn() -> String {
+    ^lines: [String]{}
+    lines.push("optional ? some: {tenfold_first_even([Int]{1, 3, 8}) ?? -1}")
+    lines.push("optional ? none: {tenfold_first_even([Int]{1, 3}) ?? -1}")
+    lines.push("optional ?. present: {local_user(1)?.name ?? "nobody"}")
+    lines.push("optional ?. absent: {local_user(2)?.name ?? "nobody"}")
+    lines.push("fallible ! ok: {doubled_port("80") !! -1}")
+    lines.push("fallible ! err: {doubled_port("") !! -1}")
+    lines.push("fallible !(context) ok: {described_port("7") !! -1}")
+    lines.push("fallible !(context) err: {described_port("") !! -1}")
+    lines.push("fallible !! value: {parse_port("") !! 0}")
+    lines.push("fallible !! return: {port_or_zero("")}")
+    lines.push("fallible !! skip: {first_port([String]{"", "", "443"})}")
+    lines.push("fallible !! block in fn: {port_or_default("")}")
+    lines.push("fallible !! block in lambda: {port_in_lambda("")}")
+    lines.push("fallible !! block in if arm: {ports_in_arms([String]{"80", "", "9"})}")
+    lines.push("both found: {user_name(7) !! "error"}")
+    lines.push("both absent: {user_name(3) !! "error"}")
+    lines.push("both failed: {user_name(-1) !! "error: {err.message}"}")
+    lines.push("selector ! ok: {gauge_text(255) !! "failed"}")
+    lines.push("selector ! err: {gauge_text(70000) !! "failed"}")
+    lines.push("selector !(context) ok: {gauge_noted(4096) !! "failed"}")
+    lines.push("selector !(context) err: {gauge_noted(70000) !! "failed"}")
+    lines.push("selector !! ok: {gauge_or_dashes(16)}")
+    lines.push("selector !! err: {gauge_or_dashes(70000)}")
+    lines.push("statement recoveries: {tally()}")
+    lines.join("\n")
+}
+
+loop_lines: fn() -> String {
+    ^lines: [String]{}
+    lines.push("loop! ok: {batch_total([String]{"1", "22"}) !! -1}")
+    lines.push("loop! err: {batch_total([String]{"1", ""}) !! -1}")
+    lines.push("loop! collect ok: {batch_doubled([String]{"1", "22"}) !! [Int]{}}")
+    lines.push("loop! collect err: {batch_doubled([String]{""}) !! [Int]{}}")
+    lines.join("\n")
+}
+
+AT_BUILD: #run summary()
+
+run: fn() {
+    at_run: summary()
+    print(at_run)
+    print(loop_lines())
+    print("build time matches run time: {at_run == AT_BUILD}")
+}

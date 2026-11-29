@@ -4,6 +4,7 @@ use jet_foundation.[
     AST_NODE_GENERATED,
     AccessConvention,
     BinOp,
+    DIAGNOSTIC_ERROR,
     Diagnostic,
     EffectRowEntry,
     Expr,
@@ -139,10 +140,10 @@ sema_stmt_value_tail_marker: fn(statements: [Stmt]) -> Span? {
 }
 
 // The end of a value block: an empty block, one whose last line is a
-// valueless builtin call (`print`, `assert`, …, which have no type), or one
-// whose last line is a statement that can still reach the end, reports E0114.
-// A value line and a table report their own errors. False when E0114 was
-// reported.
+// statement that gives no value (`print(x)`, a call with no `->`) and reported
+// no error of its own, or one whose last line is a statement that can still
+// reach the end, reports E0114. A value line and a table report their own
+// errors. False when E0114 was reported.
 sema_stmt_check_value_block_end: fn(statements: [Stmt], checked: [TStmt], expected: Type?, block_span: Span, function_name: String, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     if statements.len() == 0 {
         diagnostics.push(sema_stmt_missing_value(expected, None, function_name, block_span))
@@ -160,7 +161,7 @@ sema_stmt_check_value_block_end: fn(statements: [Stmt], checked: [TStmt], expect
         }
         if last == {
             .Expr(value) -> {
-                if left || sema_fallback_unit_call_name(value, scopes) == None { return true }
+                if left || !sema_stmt_ends_in_unit_statement(checked, expected, expr_span(value), diagnostics) { return true }
                 diagnostics.push(sema_stmt_missing_value(expected, None, function_name, expr_span(value)))
                 return false
             }
@@ -173,6 +174,26 @@ sema_stmt_check_value_block_end: fn(statements: [Stmt], checked: [TStmt], expect
         }
         diagnostics.push(sema_stmt_missing_value(expected, None, function_name, sema_compiler_index_stmt_span(last)))
         return false
+    }
+    true
+}
+
+// Whether a value block's last line, at `span`, checked to a statement that
+// gives no value where `expected` is a value, with no error of its own there.
+sema_stmt_ends_in_unit_statement: fn(checked: [TStmt], expected: Type?, span: Span, diagnostics: [Diagnostic]) -> Bool {
+    wanted: expected ?? return false
+    if sema_expr_unwrap_tag(wanted) == (Type.Named{name: "Unit"}) || wanted == (Type.Named{name: "Never"}) { return false }
+    if checked.len() == 0 { return false }
+    ^gives_nothing: false
+    if checked[checked.len() - 1] == .ExprStmt(value, _) {
+        gives_nothing = sema_expr_unwrap_tag(value.ty) == (Type.Named{name: "Unit"})
+    }
+    if !gives_nothing { return false }
+    loop diagnostic in diagnostics {
+        if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
+        if diagnostic.span == .Val(at) {
+            if at.start >= span.start && at.end <= span.end { return false }
+        }
     }
     true
 }
@@ -582,7 +603,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
                         }
                         if valid && !iterable_checked_mark {
                             if failure_mark == .Val(mark) {
-                                sema_failure_marks_warn_unused(mark, check.scopes, check.context, ^check.diagnostics)
+                                sema_failure_marks_warn_unused(mark, check.environment.*, check.program.*, check.scopes, check.context, ^check.diagnostics)
                             }
                         }
                         item_type_option: sema_stmt_for_in_item_type(collection.ty, method_kind, iterable_item_type)
@@ -1248,7 +1269,12 @@ sema_stmt_check_expression_statement: fn(expr: Expr, return_type: Type?, check: 
                 // it unchecked (E0402) and the callback's return row becomes
                 // that carrier.
                 raw_call: check.context.failure_inference && check.context.callback_return_open && expr == .Call(_, _) && sema_failure_source_declares_failure(Val(expr), check.environment.*, check.program.*, check.scopes)
+                // A written `!!` recovery whose value nobody reads is checked
+                // as a statement (sema_expression_or_fallback_route).
+                previous_discarded: check.context.discarded_recovery
+                if expr == .OrFallback(_, _, _, _, recovery_id) { check.context.discarded_recovery = recovery_id }
                 value: if raw_call { sema_check_expression_carrier(expr, None, ^check) } else { sema_check_expression(expr, None, ^check) }
+                check.context.discarded_recovery = previous_discarded
                 if raw_call && check.context.callback_return_row == None && value == .Val(raw) {
                     if sema_stmt_type_is_fallible(raw.ty) && sema_expr_unwrap_tag(raw.ty) == .Result(_, _) {
                         check.context.callback_return_row = Val(sema_expr_unwrap_tag(raw.ty))

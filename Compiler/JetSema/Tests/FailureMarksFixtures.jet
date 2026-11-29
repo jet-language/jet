@@ -3,10 +3,10 @@
 //   typed list literals or lambdas; non-optional receivers chain cleanly as
 //   `call()!.member` without parens; optional `T? E!` receivers and CallValue
 //   callees wrap `(call()!)`.
-// - Loop headers over failing `Iterable` sources emit E0434 with a Safe `loop?`
-//   edit, while infallible `Iterable` loops reject `loop?` with L0537.
-// - Format selectors `{x:Sel?}` require `?` when fallible and warn L0537 when
-//   infallible.
+// - Loop headers over failing `Iterable` sources emit E0434 with a Safe `loop!`
+//   edit, while infallible `Iterable` loops reject `loop!` with L0537.
+// - Format selectors `{x:Sel(args)!}` require `!` after their arguments when
+//   fallible and warn L0537 when infallible.
 // - Bare `?` on infallible calls (explicit `Never!` or inferred-infallible)
 //   emits L0537 with a Safe removal edit.
 // - Compiler-generated `#CLI` wrappers never emit E0434 while unmarked user
@@ -117,10 +117,10 @@ failure_marks_apply_edits: fn(source: String, diagnostics: [Diagnostic]) -> Stri
     }
     assert_eq(diagnostics[0].code, "E0434")
     assert(diagnostics[0].what.contains("`.next`"))
-    assert(diagnostics[0].edit != None, "expected Safe `loop?` edit on failing loop header")
+    assert(diagnostics[0].edit != None, "expected Safe `loop!` edit on failing loop header")
     source: files.read(file) !! panic("read {file}")
     fixed: failure_marks_apply_edits(source, diagnostics)
-    assert(fixed.contains("loop? item in source"), "expected `loop?` edit:\n{fixed}")
+    assert(fixed.contains("loop! item in source"), "expected `loop!` edit:\n{fixed}")
     tmp_dir: "{sys.temp_dir()}/jet-loop-mark-fixed-{process.current_pid()}"
     files.remove_all(tmp_dir).drop("cleanup prior temp dir")
     files.create_dir_all(tmp_dir) !! panic("create temp dir")
@@ -129,7 +129,7 @@ failure_marks_apply_edits: fn(source: String, diagnostics: [Diagnostic]) -> Stri
     rechecked: failure_marks_compile(fixed_path)!
     files.remove_all(tmp_dir).drop("cleanup temp dir")
     if rechecked.len() != 0 {
-        panic("expected 0 errors after applying `loop?` edit, got {rechecked.len()}: {failure_marks_show(rechecked)}")
+        panic("expected 0 errors after applying `loop!` edit, got {rechecked.len()}: {failure_marks_show(rechecked)}")
     }
 }
 
@@ -184,13 +184,13 @@ failure_marks_for_entry: fn(file: String) -> [Diagnostic] Err! {
     assert(wrap_fixed.contains("(maybe_leaf()!)?.n"), "expected parenthesized optional receiver:\n{wrap_fixed}")
     assert(wrap_fixed.contains("(get_fn()!)(4)"), "expected parenthesized CallValue callee:\n{wrap_fixed}")
 
-    // 3. Stale `?` on explicit Never!, inferred-infallible call, and infallible loop? emits L0537 with Safe deletion.
+    // 3. Stale `!` on explicit Never!, inferred-infallible call, and infallible loop! emits L0537 with Safe deletion.
     stale_path: "{tmp_dir}/stale.jet"
-    stale_src: "never_fn: fn() -> Int Never! {{ 1 }}\ninferred_ok: fn() -> Int {{ 2 }}\n\ncheck_stale: fn() -> Int {{\n    a: never_fn()!\n    b: inferred_ok()!\n    xs: [Int]{{1, 2}}\n    ^sum: a + b\n    loop? x in xs {{\n        sum += x\n    }}\n    sum\n}}\n\nrun: fn() {{ print(check_stale() !! 0) }}\n"
+    stale_src: "never_fn: fn() -> Int Never! {{ 1 }}\ninferred_ok: fn() -> Int {{ 2 }}\n\ncheck_stale: fn() -> Int {{\n    a: never_fn()!\n    b: inferred_ok()!\n    xs: [Int]{{1, 2}}\n    ^sum: a + b\n    loop! x in xs {{\n        sum += x\n    }}\n    sum\n}}\n\nrun: fn() {{ print(check_stale() !! 0) }}\n"
     files.write(stale_path, stale_src) !! panic("write stale.jet")
     stale_errs: failure_marks_compile(stale_path)!
     if stale_errs.len() != 0 {
-        panic("expected 0 errors for stale ? marks, got {stale_errs.len()}: {failure_marks_show(stale_errs)}")
+        panic("expected 0 errors for stale ! marks, got {stale_errs.len()}: {failure_marks_show(stale_errs)}")
     }
     stale_lints: failure_marks_lints(stale_path)!
     ^l0537: [Diagnostic]{}
@@ -198,12 +198,12 @@ failure_marks_for_entry: fn(file: String) -> [Diagnostic] Err! {
         if item.code == "L0537" { l0537.push(item) }
     }
     if l0537.len() != 3 {
-        panic("expected 3 L0537 stale-mark lints (Never!, inferred, loop?), got {l0537.len()}: {failure_marks_show(stale_lints)}")
+        panic("expected 3 L0537 stale-mark lints (Never!, inferred, loop!), got {l0537.len()}: {failure_marks_show(stale_lints)}")
     }
     stale_fixed: failure_marks_apply_edits(stale_src, l0537)
-    assert(stale_fixed.contains("a: never_fn()\n"), "expected L0537 to remove ? on Never!:\n{stale_fixed}")
-    assert(stale_fixed.contains("b: inferred_ok()\n"), "expected L0537 to remove ? on inferred-infallible:\n{stale_fixed}")
-    assert(stale_fixed.contains("loop x in xs"), "expected L0537 to remove ? on infallible loop?:\n{stale_fixed}")
+    assert(stale_fixed.contains("a: never_fn()\n"), "expected L0537 to remove ! on Never!:\n{stale_fixed}")
+    assert(stale_fixed.contains("b: inferred_ok()\n"), "expected L0537 to remove ! on inferred-infallible:\n{stale_fixed}")
+    assert(stale_fixed.contains("loop x in xs"), "expected L0537 to remove ! on infallible loop!:\n{stale_fixed}")
 
     // 4. Golden example Examples/ErrorsAndEffects/Errors/FailureMarks.jet checks with 0 errors and 0 L0537 lints.
     example_all: failure_marks_compile_all("Examples/ErrorsAndEffects/Errors/FailureMarks.jet")!

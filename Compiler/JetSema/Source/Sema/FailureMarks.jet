@@ -1,8 +1,9 @@
 // Unconditional failure marks. Every call that can pass a typed `E!` failure
 // up to its caller writes `!` (or `!(text)` to add a context frame):
 // `parse(text)!`, `files.read(path)!.count_bytes()`; a fallible loop header
-// writes `loop? x in source` and a fallible format selector `{x:Sel?}`. When a
-// call yields an optional value AND can fail (`T? E!`), chaining wraps
+// writes `loop! x in source`, and a format selector, being a call, writes
+// `{x:Sel!}`, `{x:Sel!("context")}` or recovers with `{x:Sel !! fallback}`.
+// When a call yields an optional value AND can fail (`T? E!`), chaining wraps
 // `(call()!)?.member` so `?.` remains optional chaining. An unmarked
 // propagating call, loop header, or selector reports E0434 with a Safe edit; a
 // bare mark on an infallible call, loop, or selector reports L0537 with a Safe
@@ -65,28 +66,41 @@ sema_failure_marks_written: fn(value: Expr, conversion: TryConvert, note: Expr?,
     conversion == .NoConversion && sema_failure_marks_is_call(value)
 }
 
-// Emits L0537 (stale `!` on an infallible expression) with a Safe deletion
-// edit for the mark's span.
-sema_failure_marks_warn_unused: fn(mark: Span, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) Never! {
+// The stale mark written at `mark`, `?` or `!`, as L0537 names it.
+sema_failure_marks_spelled: fn(mark: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String Never! {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return "!"
+    raw: graph.modules[caller].source_bytes
+    if mark.start >= 0 && mark.start < raw.len() && raw[mark.start] == (U8{63}) { return "?" }
+    "!"
+}
+
+// L0537 for the stale mark at `mark`, with a Safe deletion edit for its span;
+// the text names the mark as written.
+sema_failure_marks_unused_report: fn(mark: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Diagnostic {
+    question: sema_failure_marks_spelled(mark, environment, program) == "?"
+    reported: if question { sema_lint("L0537", mark, "this `?` is unnecessary because this expression cannot be absent", "a `?` mark returns early when a value is absent; leaving it on a value that is always present misleads readers", "remove the unnecessary `?`") } else { sema_lint("L0537", mark, "this `!` is unnecessary because this expression cannot fail", "a `!` mark passes a failure up; leaving it on an infallible call, loop, or selector misleads readers", "remove the unnecessary `!`") }
+    edit: TextEdit{span: mark, new_text: ""}
+    diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+}
+
+// Emits L0537 (stale mark on an infallible expression).
+sema_failure_marks_warn_unused: fn(mark: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) Never! {
     if mark.end <= mark.start || context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
-    reported: sema_lint("L0537", mark, "this `!` is unnecessary because this expression cannot fail", "a `!` mark passes a failure up; leaving it on an infallible call, loop, or selector misleads readers", "remove the unnecessary `!`")
-    edit: TextEdit{span: mark, new_text: ""}
-    diagnostics.push(diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+    diagnostics.push(sema_failure_marks_unused_report(mark, environment, program))
 }
 
 // Emits a deferred L0537 for a marked call whose callee's failure set is still
 // inferred: `sema_failure_settle_obligations` keeps the lint only if the solve
 // proves the callee infallible.
-sema_failure_marks_defer_unused: fn(mark: Span, callee: SemaFailureCallee?, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) Never! {
+sema_failure_marks_defer_unused: fn(mark: Span, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) Never! {
     found: callee ?? return
     if !found.inferable || found.key == "" || mark.end <= mark.start || context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
-    reported: sema_lint("L0537", mark, "this `!` is unnecessary because this expression cannot fail", "a `!` mark passes a failure up; leaving it on an infallible call, loop, or selector misleads readers", "remove the unnecessary `!`")
-    edit: TextEdit{span: mark, new_text: ""}
-    ^diagnostic: diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+    ^diagnostic: sema_failure_marks_unused_report(mark, environment, program)
     diagnostic.detail = Val("{sema_failure_marks_stale_mark()}{found.key}")
     diagnostics.push(diagnostic)
 }
@@ -117,7 +131,7 @@ sema_failure_marks_check_written: fn(value: Expr, span: Span, expected: Type?, b
             sema_expression_bang_on_optional("!", checked.ty, span, value, span.end, ^check)
             return None
         }
-        sema_failure_marks_warn_unused(mark, check.scopes, check.context, ^check.diagnostics)
+        sema_failure_marks_warn_unused(mark, check.environment.*, check.program.*, check.scopes, check.context, ^check.diagnostics)
     }
     checked
 }
@@ -176,7 +190,7 @@ sema_failure_marks_require: fn(expr: Expr, payload: Type, conversion: TTryConver
     }
     if id == context.failure_mark_written {
         if context.failure_mark_written_span == .Val(mark_span) {
-            sema_failure_marks_defer_unused(mark_span, callee, scopes, context, ^diagnostics)
+            sema_failure_marks_defer_unused(mark_span, callee, environment, program, scopes, context, ^diagnostics)
         }
         return
     }
@@ -211,27 +225,27 @@ sema_failure_marks_require: fn(expr: Expr, payload: Type, conversion: TTryConver
     sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the call's conversion is already settled")
 }
 
-// E0434 / L0537 for a loop header (`loop? x in source`) whose `Iterator.next`
-// step can propagate a failure. Attaches a Safe edit inserting `?` right after
-// the `loop` keyword when missing, or L0537 deleting `?` when infallible.
+// E0434 / L0537 for a loop header (`loop! x in source`) whose `Iterator.next`
+// step can propagate a failure. Attaches a Safe edit inserting `!` right after
+// the `loop` keyword when missing, or L0537 deleting `!` when infallible.
 sema_failure_marks_require_loop_step: fn(loop_span: Span, failure_mark: Span?, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
     if context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
     if conversion == .Never {
         if failure_mark == .Val(mark) {
-            sema_failure_marks_warn_unused(mark, scopes, context, ^diagnostics)
+            sema_failure_marks_warn_unused(mark, environment, program, scopes, context, ^diagnostics)
         }
         return
     }
     if failure_mark == .Val(mark) {
-        sema_failure_marks_defer_unused(mark, callee, scopes, context, ^diagnostics)
+        sema_failure_marks_defer_unused(mark, callee, environment, program, scopes, context, ^diagnostics)
         return
     }
-    reported: sema_error("E0434", loop_span, "`.next` can fail, so this loop is written with `loop?`", "every loop whose iterator step can pass a failure up writes `loop?` so each early exit shows in the text", "write `loop?` at the loop header, or handle the failure locally")
+    reported: sema_error("E0434", loop_span, "`.next` can fail, so this loop is written with `loop!`", "every loop whose iterator step can pass a failure up writes `loop!` so each early exit shows in the text", "write `loop!` at the loop header, or handle the failure locally")
     keyword_end: sema_failure_marks_loop_keyword_end(loop_span, environment, program)
     if keyword_end == .Val(end) {
-        edit: TextEdit{span: Span{start: end, end: end}, new_text: "?"}
+        edit: TextEdit{span: Span{start: end, end: end}, new_text: "!"}
         diagnostics.push(diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
     } else {
         diagnostics.push(reported)
@@ -239,24 +253,14 @@ sema_failure_marks_require_loop_step: fn(loop_span: Span, failure_mark: Span?, c
     sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the loop step's conversion is already settled")
 }
 
-// E0434 / L0537 for a format selector (`{x:Sel?}`) whose formatting method can
-// propagate a failure.
-sema_failure_marks_check_selector: fn(selector: StrSelector, conversion: TTryConvert, callee: SemaFailureCallee?, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+// E0434 for a format selector that can pass a failure up but carries no mark.
+// The Safe edit writes `!` after the whole selector, past its `)`.
+sema_failure_marks_require_selector: fn(selector: StrSelector, callee: SemaFailureCallee?, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
     if context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
-    if conversion == .Never {
-        if selector.failure_mark == .Val(mark) {
-            sema_failure_marks_warn_unused(mark, scopes, context, ^diagnostics)
-        }
-        return
-    }
-    if selector.failure_mark == .Val(mark) {
-        sema_failure_marks_defer_unused(mark, callee, scopes, context, ^diagnostics)
-        return
-    }
-    reported: sema_error("E0434", selector.span, "format selector `:{selector.name}` can fail, so it is written with `?`", "every format selector whose method can pass a failure up writes `?` so each early exit shows in the text", "write `?` at the end of the format selector (`:{selector.name}?`)")
-    edit: TextEdit{span: Span{start: selector.span.end, end: selector.span.end}, new_text: "?"}
+    reported: sema_error("E0434", selector.span, "format selector `:{selector.name}` can fail, so it is written with `!`", "a format selector is a call, and every call that can pass a failure up writes `!` so each early exit shows in the text", "write `!` after the format selector (`{sema_expr_selector_label(selector)}!`), `!(text)` to add a context frame, or `!! fallback` to recover")
+    edit: TextEdit{span: selector.end, new_text: "!"}
     diagnostics.push(diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
     sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the selector's conversion is already settled")
 }

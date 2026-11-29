@@ -1699,23 +1699,21 @@ parser_loop_source_separator: fn(state: ^JetParserState) {
 
 // S19-amend: `loop` reads all loop forms by header: `loop {}` (infinite),
 // `loop ^name: value, cond {}` (state), `loop x in source[, stride] {}`
-// (iteration, `loop?` when the source's step can fail, `^item` for in-place
+// (iteration, `loop!` when the source's step can fail, `^item` for in-place
 // mutable element iteration, `(key, value)` for two names, `{a, b}` or
 // `Row{a, b}` to take each item apart) and `loop cond {}` (conditional).
 parser_parse_loop_after_keyword: fn(state: ^JetParserState, start: Span, label: NamedSpan?) -> Stmt {
-    ^failure_mark: Span?{None}
-    if parser_current_kind(^state) == TOKEN_QUESTION {
-        mark: parser_bump(^state)
-        failure_mark = Val(mark.span)
-    }
+    failure_mark: parser_loop_failure_mark(^state)
     first_kind: parser_current_kind(^state)
     second_kind: parser_kind_at(^state, 1)
     pattern_head: (first_kind == TOKEN_LBRACE || (first_kind == TOKEN_IDENT && second_kind == TOKEN_LBRACE)) && parser_loop_pattern_head_ahead(state)
     if (first_kind == TOKEN_LBRACE && !pattern_head) || first_kind == TOKEN_UNIFIED_ARROW {
+        parser_refuse_sourceless_loop_mark(^state, failure_mark)
         body: parser_parse_loop_effect_body(^state)
         return Stmt.Loop{body: body.statements, span: parser_cover(start, body.span), arrow_body: false, label: label}
     }
     if parser_changeable_name_ahead(^state, 0) {
+        parser_refuse_sourceless_loop_mark(^state, failure_mark)
         // A state loop starts with one changeable name binding (`loop ^i: 0, …`).
         parser_bump(^state)
         name: parser_bump(^state)
@@ -1765,9 +1763,33 @@ parser_parse_loop_after_keyword: fn(state: ^JetParserState, start: Span, label: 
         body: parser_parse_loop_effect_body(^state)
         return parser_loop_clause_stmt(binding, kind.move(), body.statements, parser_cover(start, body.span), label: label)
     }
+    parser_refuse_sourceless_loop_mark(^state, failure_mark)
     condition: parser_parse_expression_no_struct_lit(^state, 1)
     body: parser_parse_loop_effect_body(^state)
     Stmt.While{cond: condition.expr, body: body.statements, span: parser_cover(start, body.span), arrow_body: false, label: label}
+}
+
+// The failure mark of a loop header: a `!` touching the `loop` keyword
+// (`loop! x in source`), as `!` marks a call that can fail. A spaced `!` is
+// negation (`loop !done {}`). The retired `loop?` is refused with its
+// replacement and read as the mark.
+parser_loop_failure_mark: fn(state: ^JetParserState) -> Span? {
+    current: parser_current(^state)
+    if current.kind == TOKEN_QUESTION {
+        parser_bump(^state)
+        parser_add_error(^state, current.span, "a loop whose iterator can fail is written `loop!`, not `loop?`", "`loop!` marks a loop whose `.next` step can pass a failure up, as `!` marks a call that can fail; `?` belongs to an absent optional value", "write `loop!` in place of `loop?`")
+        return Val(current.span)
+    }
+    if current.kind != TOKEN_BANG || current.span.start != parser_previous_end(state) || parser_bang_bang_ahead(^state) { return None }
+    parser_bump(^state)
+    Val(current.span)
+}
+
+// A `loop!` mark on a loop with no iterator source, which has no `.next`
+// step to fail.
+parser_refuse_sourceless_loop_mark: fn(state: ^JetParserState, failure_mark: Span?) {
+    mark: failure_mark ?? return
+    parser_add_error(^state, mark, "`loop!` marks a loop over an iterator that can fail, and this loop has no source", "the mark says each `.next` step can pass a failure up; an infinite, state or conditional loop has no step", "remove the `!`, or write `loop !condition` with a space for a negated condition")
 }
 
 parser_parse_loop_statement: fn(state: ^JetParserState) -> Stmt {
