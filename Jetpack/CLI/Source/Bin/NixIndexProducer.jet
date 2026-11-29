@@ -76,7 +76,7 @@ cli_nix_index_generate: fn(args: [String], write_signature_request: Bool) -[FS, 
     if write_signature_request && options.has_key("provenance") {
         return Err(CLIToolError.new("--provenance is only valid with generate-local"))
     }
-    channel: cli_nix_index_required(options, "channel")!
+    channel_value: cli_nix_index_required(options, "channel")!
     system: cli_nix_index_required(options, "system")!
     requested_revision: cli_nix_index_required(options, "revision")!
     revision_file: cli_nix_index_required(options, "git-revision")!
@@ -125,7 +125,7 @@ cli_nix_index_generate: fn(args: [String], write_signature_request: Bool) -[FS, 
         }
     }
     store_paths: cli_nix_index_read_store_paths(store_paths_path)!
-    generated: nix_index_producer_generate_with_hydra_paths(channel, system, requested_revision, released_unix, oracle, store_paths, hydra_output_paths) !! return Err(CLIToolError.new(err.message()))
+    generated: nix_index_producer_generate_with_hydra_paths(channel_value, system, requested_revision, released_unix, oracle, store_paths, hydra_output_paths) !! return Err(CLIToolError.new(err.message()))
     digest: pkg_sha256_hex(generated.compressed)
     target_dir: files.join(files.join(files.join(output_root, "index-v1"), requested_revision), system)
     files.create_dir_all(target_dir) !! return Err(CLIToolError.new("create output: {err}"))
@@ -161,7 +161,7 @@ cli_nix_index_generate: fn(args: [String], write_signature_request: Bool) -[FS, 
         }
         .None -> {}
     }
-    print("Generated channel={channel} revision={requested_revision} system={system} compressed_bytes={generated.compressed.len()} decoded_bytes={generated.decoded.len()} target_sha256={digest}")
+    print("Generated channel={channel_value} revision={requested_revision} system={system} compressed_bytes={generated.compressed.len()} decoded_bytes={generated.decoded.len()} target_sha256={digest}")
 }
 
 // `--released-unix`, else the release metadata's `released_unix`,
@@ -202,12 +202,12 @@ cli_nix_index_verify_differential: fn(args: [String]) -[FS, IO]> CLIToolError! {
     candidate: cli_nix_index_required(options, "candidate")!
     oracle_path: cli_nix_index_required(options, "oracle")!
     report_path: cli_nix_index_required(options, "report")!
-    channel: cli_nix_index_required(options, "channel")!
+    channel_value: cli_nix_index_required(options, "channel")!
     revision: cli_nix_index_required(options, "revision")!
     system: cli_nix_index_required(options, "system")!
     candidate_bytes: cli_nix_index_read_file(candidate, NIX_INDEX_MAX_COMPRESSED_BYTES, "candidate index")!
     identity: nix_index_producer_index_identity(candidate_bytes) !! return Err(CLIToolError.new(err.message()))
-    if identity.channel != channel || identity.revision != revision || identity.system != system {
+    if identity.channel != channel_value || identity.revision != revision || identity.system != system {
         return Err(CLIToolError.new("candidate index identity disagrees with differential key"))
     }
     index_records: nix_index_decode_index_records_for_producer(candidate_bytes) !! return Err(CLIToolError.new(err.message()))
@@ -243,7 +243,7 @@ cli_nix_index_verify_differential: fn(args: [String]) -[FS, IO]> CLIToolError! {
         Dyn.Object(
             [
                 "schema": Dyn.Int(1),
-                "channel": Dyn.Text(channel),
+                "channel": Dyn.Text(channel_value),
                 "revision": Dyn.Text(revision),
                 "system": Dyn.Text(system),
                 "records_compared": Dyn.Int(compared.len()),
@@ -265,7 +265,7 @@ cli_nix_index_verify_differential: fn(args: [String]) -[FS, IO]> CLIToolError! {
 // under `--target-root/index-v1/<revision>/<system>/`.
 cli_nix_index_manifest: fn(args: [String]) -[IO, FS, Env]> CLIToolError! {
     options: cli_nix_index_options(args)!
-    channel: cli_nix_index_required(options, "channel")!
+    channel_value: cli_nix_index_required(options, "channel")!
     endpoint: cli_nix_index_required(options, "endpoint")!
     generation: cli_nix_index_parse_u64(cli_nix_index_required(options, "generation")!) ?? return Err(CLIToolError.new("--generation must be an integer"))
     issued_unix: cli_nix_index_parse_u64(cli_nix_index_required(options, "issued-unix")!) ?? return Err(CLIToolError.new("--issued-unix must be an integer"))
@@ -313,7 +313,7 @@ cli_nix_index_manifest: fn(args: [String]) -[IO, FS, Env]> CLIToolError! {
         targets.push(target)
     }
     target_count: targets.len()
-    bytes: nix_index_producer_manifest_bytes(channel, generation, issued_unix, expires_unix, targets) !! return Err(CLIToolError.new(err.message()))
+    bytes: nix_index_producer_manifest_bytes(channel_value, generation, issued_unix, expires_unix, targets) !! return Err(CLIToolError.new(err.message()))
     cli_nix_index_write_immutable(output, bytes)!
     cli_nix_index_write_immutable("{output}.sig.request", nix_index_manifest_signature_request(bytes))!
     print("Generated channel manifest generation={generation} targets={target_count} bytes={bytes.len()}")

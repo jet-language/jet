@@ -349,11 +349,11 @@ build_execute_actions: fn(plan: HermeticBuildPlan, ids: [Int], project_root: Str
 // tree (BUILD_STEP_TRACE_FOLDER) to `traces` as `<action id>-<file>`. A
 // trace is only a record of the run: one that can't be moved is left out of
 // the build's trace, and the build goes on.
-build_keep_step_traces: fn(run: BuildActionRun, traces: String) -[FS]> Never! {
-    folder: files.join(run.sandbox, BUILD_STEP_TRACE_FOLDER)
+build_keep_step_traces: fn(run_value: BuildActionRun, traces: String) -[FS]> Never! {
+    folder: files.join(run_value.sandbox, BUILD_STEP_TRACE_FOLDER)
     entries: files.list_dir(folder) !! return
     loop entry in entries {
-        files.rename(files.join(folder, entry.name), files.join(traces, "{run.action.id}-{entry.name}")).drop("a step's trace that can't be kept is left out of the build's trace")
+        files.rename(files.join(folder, entry.name), files.join(traces, "{run_value.action.id}-{entry.name}")).drop("a step's trace that can't be kept is left out of the build's trace")
     }
 }
 
@@ -414,11 +414,11 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
         }
         loop at in 0..<children.len() {
             if !watches[at].live { skip }
-            run: watches[at].run
+            run_value: watches[at].run
             if children[at].exited() !! true {
                 watches[at].live = false
                 running -= 1
-                finished[run] = Val(build_wait_action(runs[run], children[at], watches[at], cores))
+                finished[run_value] = Val(build_wait_action(runs[run_value], children[at], watches[at], cores))
                 pause = 1
                 skip
             }
@@ -446,14 +446,14 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
 // CPU limit, the action's OverCPU failure with its work tree removed. The
 // receipt counts the children the child waited for; the last sample also
 // counts descendants that were live then.
-build_wait_action: fn(run: BuildActionRun, child: ProcessChild, watch: BuildActionWatch, cores: Int) -[FS, Exec, Time.Wait]> ProcessReceipt BuildExecutionError! {
-    receipt: child.wait() !! return Err(build_abandon_action(run, NativeSandboxError.IO("{err}")))
+build_wait_action: fn(run_value: BuildActionRun, child: ProcessChild, watch: BuildActionWatch, cores: Int) -[FS, Exec, Time.Wait]> ProcessReceipt BuildExecutionError! {
+    receipt: child.wait() !! return Err(build_abandon_action(run_value, NativeSandboxError.IO("{err}")))
     if !watch.stopped { return Ok(receipt) }
-    files.remove_all(run.sandbox).drop("the action sandbox is removed best-effort; the CPU limit is reported")
+    files.remove_all(run_value.sandbox).drop("the action sandbox is removed best-effort; the CPU limit is reported")
     waited: (receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)
     used: if watch.used_ns > waited { watch.used_ns } else { waited }
     // copy: the error names the action the run still owns.
-    Err(BuildExecutionError.OverCPU{action: run.action.name.copy(), limit_ms: run.cpu_limit_ms, cores: cores, used_ms: used /% 1000000})
+    Err(BuildExecutionError.OverCPU{action: run_value.action.name.copy(), limit_ms: run_value.cpu_limit_ms, cores: cores, used_ms: used /% 1000000})
 }
 
 // Snapshot the action's inputs and the files of the folders it reads whole
@@ -737,31 +737,31 @@ build_found_programs: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, p
 }
 
 // A staged action whose child never ran to a receipt: its work tree goes.
-build_abandon_action: fn(run: BuildActionRun, error: NativeSandboxError) -[FS]> BuildExecutionError Never! {
-    files.remove_all(run.sandbox).drop("the action sandbox is removed best-effort; the sandbox error is reported")
-    build_native_sandbox_error(run.action, error)
+build_abandon_action: fn(run_value: BuildActionRun, error: NativeSandboxError) -[FS]> BuildExecutionError Never! {
+    files.remove_all(run_value.sandbox).drop("the action sandbox is removed best-effort; the sandbox error is reported")
+    build_native_sandbox_error(run_value.action, error)
 }
 
 // Read the receipt of a staged action's child: record a failure as the
 // action's cached terminal report, else publish its declared outputs (both
 // to the run's store, when it has one).
-build_finish_action: fn(run: BuildActionRun, receipt: ProcessReceipt, project_root: String) -[FS, Env, Exec, Time, Rand]> ActionOutcome BuildExecutionError! {
-    action: run.action
-    key: run.key
-    sandbox: run.sandbox
-    ran: foundation_native_sandbox_finish(run.command, receipt) !! return Err(build_abandon_action(run, err))
+build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, project_root: String) -[FS, Env, Exec, Time, Rand]> ActionOutcome BuildExecutionError! {
+    action: run_value.action
+    key: run_value.key
+    sandbox: run_value.sandbox
+    ran: foundation_native_sandbox_finish(run_value.command, receipt) !! return Err(build_abandon_action(run_value, err))
     code: if ran.receipt.signal != None { 1 } else { ran.receipt.code }
     if !ran.receipt.success {
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the action failure is reported")
         report: build_action_failure_report(action.name, code, ran.receipt.errors.trim())
-        if run.reuse == .Val(store) {
-            record: ActionResultRecord{key: key, outcome: ActionOutcome.Failed{exit_code: code}, outputs: [ActionOutputRecord]{}, failure_report: Val(report), status: ActionCacheStatus.Miss(build_rebuild_status_reason(run.rebuild_status))}
+        if run_value.reuse == .Val(store) {
+            record: ActionResultRecord{key: key, outcome: ActionOutcome.Failed{exit_code: code}, outputs: [ActionOutputRecord]{}, failure_report: Val(report), status: ActionCacheStatus.Miss(build_rebuild_status_reason(run_value.rebuild_status))}
             build_write_action_record(store, key, record) !! return Err(build_io_action(action, err))
-            build_record_cache_event(action.name, key, run.rebuild_status, "terminal", Val(ActionOutcome.Failed{exit_code: code}))
+            build_record_cache_event(action.name, key, run_value.rebuild_status, "terminal", Val(ActionOutcome.Failed{exit_code: code}))
         }
         return Err(BuildExecutionError.Reported{report: report})
     }
-    edited: if build_publish_sandbox_outputs(sandbox, project_root, action, bounded: run.reuse != None) == {
+    edited: if build_publish_sandbox_outputs(sandbox, project_root, action, bounded: run_value.reuse != None) == {
         .Ok(value) -> value
         .Err(error) -> {
             return Err(build_io_action(action, error))
@@ -772,7 +772,7 @@ build_finish_action: fn(run: BuildActionRun, receipt: ProcessReceipt, project_ro
         return Err(BuildExecutionError.HandEdited{action: action.name, path: path})
     }
     outcome: ActionOutcome.Succeeded{exit_code: code}
-    if run.reuse == .Val(store) {
+    if run_value.reuse == .Val(store) {
         record: build_capture_declared_outputs(store, project_root, action, key, outcome, ActionCacheStatus.Miss(.NoLocalActionRecord)) !! return Err(build_io_action(action, err))
         build_write_action_record(store, key, record) !! return Err(build_io_action(action, err))
         build_record_cache_event(action.name, key, ActionCacheStatus.Miss(.NoLocalActionRecord), "publish", Val(outcome))

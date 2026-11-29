@@ -37,19 +37,19 @@ parser_state_section_ahead: fn(state: ^JetParserState) -> Bool Never! {
 
 parser_parse_state_decl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> StateDecl {
     start: parser_bump(^state)
-    type_name: parser_state_dotted_name(^state, "for a state owner type")
+    type_name_value: parser_state_dotted_name(^state, "for a state owner type")
     parser_expect(^state, TOKEN_LBRACE, "`{{` before state names")
     list: parser_state_list(^state)
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after state names")
-    StateDecl{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, type_name: type_name.name, type_name_span: type_name.span, states: list.states, arrows: list.arrows, groups: list.groups, span: parser_cover(start.span, close.span)}
+    StateDecl{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, type_name: type_name_value.name, type_name_span: type_name_value.span, states: list.states, arrows: list.arrows, groups: list.groups, span: parser_cover(start.span, close.span)}
 }
 
-parser_parse_state_section: fn(state: ^JetParserState, type_name: String, type_name_span: Span) -> StateDecl {
+parser_parse_state_section: fn(state: ^JetParserState, type_name_value: String, type_name_span: Span) -> StateDecl {
     start: parser_bump(^state)
     parser_expect(^state, TOKEN_LBRACE, "`{{` before a state section")
     list: parser_state_list(^state)
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after a state section")
-    StateDecl{is_pub: false, is_package_pub: false, type_name: type_name, type_name_span: type_name_span, states: list.states, arrows: list.arrows, groups: list.groups, span: parser_cover(start.span, close.span)}
+    StateDecl{is_pub: false, is_package_pub: false, type_name: type_name_value, type_name_span: type_name_span, states: list.states, arrows: list.arrows, groups: list.groups, span: parser_cover(start.span, close.span)}
 }
 
 ParsedStateList: struct {
@@ -169,7 +169,7 @@ parser_states_list_members: fn(state: ^JetParserState, expr: Expr, context: Stri
 // Lowers `#States({ Draft: [.Confirmed, .Canceled], … }, groups: { Open: [.Draft, .Confirmed] })`
 // on a struct or enum into the exact `StateDecl` produced by `state { … }`,
 // auto-including target-only states so terminal states do not need empty rows.
-parser_apply_states_marker: fn(state: ^JetParserState, type_name: String, type_name_span: Span, existing: ^StateDecl?, markers: [Marker]) {
+parser_apply_states_marker: fn(state: ^JetParserState, type_name_value: String, type_name_span: Span, existing: ^StateDecl?, markers: [Marker]) {
     loop marker in markers {
         if marker.name != MARKER_STATES { skip }
         values: parser_bind_marker_arguments(^state, marker, [String]{"transitions", "groups"}, 1) ?? skip
@@ -189,8 +189,8 @@ parser_apply_states_marker: fn(state: ^JetParserState, type_name: String, type_n
         // Auto-include target-only states so terminal states (`Shipped`, `Canceled`)
         // participate in typestate checking even when written only as targets.
         ^extra_targets: [NamedSpan]{}
-        loop arrow in arrows {
-            loop target in arrow.to {
+        loop arrow_value in arrows {
+            loop target in arrow_value.to {
                 if !parser_states_has_name(states, target.name) && !parser_states_has_name(extra_targets, target.name) {
                     extra_targets.push(NamedSpan{name: target.name, span: target.span})
                 }
@@ -210,10 +210,10 @@ parser_apply_states_marker: fn(state: ^JetParserState, type_name: String, type_n
                 groups.push(StateGroup{name: NamedSpan{name: gfield.name, span: gfield.name_span}, members: members, span: parser_cover(gfield.name_span, expr_span(gfield.value))})
             }
         }
-        section: StateDecl{is_pub: false, is_package_pub: false, type_name: type_name, type_name_span: type_name_span, states: states, arrows: arrows, groups: groups, span: marker.span}
+        section: StateDecl{is_pub: false, is_package_pub: false, type_name: type_name_value, type_name_span: type_name_span, states: states, arrows: arrows, groups: groups, span: marker.span}
         if existing == {
             .None -> { existing = Val(section) }
-            .Val(_) -> parser_report_repeated_state_section(^state, section, type_name)
+            .Val(_) -> parser_report_repeated_state_section(^state, section, type_name_value)
         }
     }
 }

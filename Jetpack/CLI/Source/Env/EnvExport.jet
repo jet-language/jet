@@ -107,16 +107,16 @@ EnvExportStop: struct {
 // refusal before the script is final returns exit 0 so the previous
 // activation stays live; a rejected activation render exits 2.
 cli_env_export_activate: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, kind: ShellKind, root: String, target_hash: String?, active: Bool, base_path: String, watched_reload_ready: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> String EnvExportStop! {
-    keep: EnvExportStop{code: EXIT_OK}
+    keep_value: EnvExportStop{code: EXIT_OK}
     // Realize with `root` as cwd so the cwd-relative plan and realize path
     // composes it exactly like `jet env` would from inside it. This process
     // exits right after, so changing its cwd affects nothing else.
-    sys.set_current_dir(root) !! return Err(keep)
+    sys.set_current_dir(root) !! return Err(keep_value)
     roots: pkg_resolve_roots()
     // A malformed or foreign-only env keeps the previous activation when one is
     // live; with no active environment, surface the invalid plan as EXIT_USAGE.
-    ^plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return Err(if active { keep } else { EnvExportStop{code: EXIT_USAGE} })
-    cli_apply_locked_channels(theme, root, ^plan.table, parsed.flags) !! return Err(keep)
+    ^plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return Err(if active { keep_value } else { EnvExportStop{code: EXIT_USAGE} })
+    cli_apply_locked_channels(theme, root, ^plan.table, parsed.flags) !! return Err(keep_value)
     // Trust law: the first activation of an untrusted,
     // trust-sensitive env prompts (interactive) or is refused with a hint
     // (non-interactive). A trusted or non-sensitive env activates silently.
@@ -127,11 +127,11 @@ cli_env_export_activate: fn(verification: StoreVerification, cache: ^WorkspaceDe
     if !trusted {
         if term.stdin().is_tty() || parsed.flags.trust {
             if trust_gate_with_environment(theme, store, root, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) != None {
-                return Err(keep)
+                return Err(keep_value)
             }
         } else {
             theme.detail("{ENV_FILE} here is not trusted — run `jet env` to approve it once")
-            return Err(keep)
+            return Err(keep_value)
         }
     }
     secret_identity: if trust_secrets_validation_identity(root, plan.secrets, plan.environment.active_environment) == {
@@ -141,7 +141,7 @@ cli_env_export_activate: fn(verification: StoreVerification, cache: ^WorkspaceDe
     }
     previous_receipt: cli_read_env_entry_receipt(root)
     reuse_verified_store: cli_receipt_secret_matches(previous_receipt, secret_identity)
-    cli_validate_declared_secrets_with_reuse(theme, root, plan.secrets, plan.environment.active_environment, reuse_verified_store) !! return Err(keep)
+    cli_validate_declared_secrets_with_reuse(theme, root, plan.secrets, plan.environment.active_environment, reuse_verified_store) !! return Err(keep_value)
     fingerprints: cli_environment_entry_definition_fingerprint_with_hook(parsed.flags.preset, parsed.flags.environment, plan, secret_identity, target_hash)
     receipt_matches_plan: if previous_receipt == {
         .Val(receipt) -> cli_env_entry_matches_plan(receipt, plan)
@@ -171,32 +171,32 @@ cli_env_export_activate: fn(verification: StoreVerification, cache: ^WorkspaceDe
     if !warm_reused {
         cli_replay_locked_nix(verification, theme, roots, root, plan.refs, plan.table, parsed.flags.offline, local_catalog, ^warm) !! {
             theme.detail("locked Nix replay was unavailable: {err.message()}")
-            return Err(keep)
+            return Err(keep_value)
         }
     }
-    composed: cli_compose_env_scoped_with_warm(verification, theme, roots, parsed.flags, plan, RealizeScope.Project, false, warm, !warm_reused) !! return Err(keep)
+    composed: cli_compose_env_scoped_with_warm(verification, theme, roots, parsed.flags, plan, RealizeScope.Project, false, warm, !warm_reused) !! return Err(keep_value)
     ^env: composed.env.move()
     // Reconcile the source graph after realization. If a prompt races an
     // edit, keep the prior activation and let the next prompt retry the new
     // hash instead of emitting a plan assembled from mixed revisions.
     if env_hook_definition_fingerprint_with_selections(root, parsed.flags.preset, parsed.flags.environment) != target_hash {
-        return Err(keep)
+        return Err(keep_value)
     }
     plan_hash: target_hash ?? ""
     entry: cli_find_project_entry(root)
-    cli_run_lifecycle_hooks_silent(verification, ^cache, theme, parsed, roots, root, entry, ^env, plan.environment.lifecycle.on_enter, "on_enter") !! return Err(keep)
+    cli_run_lifecycle_hooks_silent(verification, ^cache, theme, parsed, roots, root, entry, ^env, plan.environment.lifecycle.on_enter, "on_enter") !! return Err(keep_value)
     if env_hook_definition_fingerprint_with_selections(root, parsed.flags.preset, parsed.flags.environment) != target_hash {
-        return Err(keep)
+        return Err(keep_value)
     }
     ^script: ""
     if active { script = env_hook_render_unload(kind, base_path) }
     composed_path: env.composed_path_for_parent(base_path) ?? {
         theme.detail("environment activation was not published because a package lease has no durable parent-shell path")
-        return Err(keep)
+        return Err(keep_value)
     }
     vars: env.parent_vars() ?? {
         theme.detail("environment activation was not published because a package lease has no durable parent-shell path")
-        return Err(keep)
+        return Err(keep_value)
     }
     activation: EnvHookActivation{
         base_path: base_path,

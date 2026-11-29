@@ -535,17 +535,17 @@ FlakeGraph: struct {
             if visited.contains(canonical) { skip }
             visited.push(canonical.copy())
             bytes: files.read_bytes(canonical) !! return Err(TrustError.IO("couldn't read flake-parts module `{module_path}`: {err}"))
-            module_text: String.from_bytes(bytes) !! return Err(TrustError.IO("couldn't read flake-parts module `{module_path}` as UTF-8: invalid utf-8"))
+            module_text_value: String.from_bytes(bytes) !! return Err(TrustError.IO("couldn't read flake-parts module `{module_path}` as UTF-8: invalid utf-8"))
             source_name: if visit.root_module { module_path } else { "./{files.relative(canonical, project_root)}" }
             module_sources.push(trust_flake_module_source(source_name, bytes))
             // flake-parts places `packages.default` and `devShells.default`
             // inside `perSystem`; they expand across the declared systems
             // with the module path as provenance, so the lock and the bridge
             // share one imported-module projection without evaluating Nix.
-            trust_flake_module_outputs(module_text, source_name, composition, ^imported)
+            trust_flake_module_outputs(module_text_value, source_name, composition, ^imported)
             parent: files.dirname(canonical)
             base: if parent == "" { project_root } else { parent }
-            loop imported_path in trust_flake_module_imports(module_text) {
+            loop imported_path in trust_flake_module_imports(module_text_value) {
                 pending.push(FlakeModuleVisit{module_path: imported_path, base_dir: base.copy(), root_module: false})
             }
         }
@@ -652,8 +652,8 @@ trust_flake_output_shape: fn(outputs: [FlakeOutput]) -> [FlakeOutputShape] Never
 }
 
 // `imports` of one flake-parts module, comments removed.
-trust_flake_module_imports: fn(module_text: String) -> [String] Never! {
-    trust_nix_list_assignment_values(trust_nix_strip_comments(module_text), "imports")
+trust_flake_module_imports: fn(module_text_value: String) -> [String] Never! {
+    trust_nix_list_assignment_values(trust_nix_strip_comments(module_text_value), "imports")
 }
 
 // The fingerprint line an imported module contributes to the composition.
@@ -666,8 +666,8 @@ trust_flake_module_source: fn(source_name: String, bytes: [U8]) -> String Never!
 // unqualified module output expands across the declared systems with the
 // module path as its provenance, without evaluating arbitrary Nix. Outputs
 // already in `imported` (by name, kind, system, and attribute) are skipped.
-trust_flake_module_outputs: fn(module_text: String, source_name: String, composition: FlakeComposition, imported: ^[FlakeOutput]) Never! {
-    loop assignment in trust_nix_output_assignments(module_text) {
+trust_flake_module_outputs: fn(module_text_value: String, source_name: String, composition: FlakeComposition, imported: ^[FlakeOutput]) Never! {
+    loop assignment in trust_nix_output_assignments(module_text_value) {
         ^systems: [String]{}
         if {
             assignment.system == "" && composition.per_system && composition.systems.len() == 0 -> {

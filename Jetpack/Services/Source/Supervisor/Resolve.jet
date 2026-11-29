@@ -46,7 +46,7 @@ services_resolve: fn(project_dir: String, plan: DevServicePlan) -[FS, Env]> Serv
     ^declared_ports: plan.ports
     if declared_ports.len() == 0 && preset == .Val(kind) { declared_ports = [Int]{kind.port()} }
     ports: if declared_ports.contains(0) { services_published_ports(dir, declared_ports) } else { declared_ports }
-    run: if plan.run == {
+    run_value: if plan.run == {
         .Val(command) -> command
         .None -> {
             kind: preset ?? return Err(ServicesError.new("service `{plan.name}` has no `run:` command and isn't a known built-in service"))
@@ -54,12 +54,12 @@ services_resolve: fn(project_dir: String, plan: DevServicePlan) -[FS, Env]> Serv
             kind.run(if ports.len() > 0 { ports[0] } else { kind.port() }, data_dir)
         }
     }
-    services_validate_foreground_run(run, plan.name)!
+    services_validate_foreground_run(run_value, plan.name)!
     ^ready_probe: plan.ready_probe
     if ready_probe == None && plan.ready == None && preset == .Val(kind) {
         ready_probe = Val(kind.readiness(if ports.len() > 0 { ports[0] } else { kind.port() }))
     }
-    Ok(ServiceResolved{run: run, ready: plan.ready, ready_probe: ready_probe, ports: ports, dir: dir, data_dir: data_dir, project_dir: project_dir})
+    Ok(ServiceResolved{run: run_value, ready: plan.ready, ready_probe: ready_probe, ports: ports, dir: dir, data_dir: data_dir, project_dir: project_dir})
 }
 
 // Ephemeral (`0`) ports resolve to the ports the running generation
@@ -77,8 +77,8 @@ services_published_ports: fn(dir: String, declared: [Int]) -[FS]> [Int] Never! {
 }
 
 // A supervised command must stay in the foreground.
-services_validate_foreground_run: fn(run: [String], name: String) ServicesError! {
-    loop argument in run {
+services_validate_foreground_run: fn(run_value: [String], name: String) ServicesError! {
+    loop argument in run_value {
         words: services_command_words(argument)
         loop word in words {
             if pkg_ascii_lower(word) == {
@@ -193,9 +193,9 @@ services_validate_restart_policy: fn(plan: DevServicePlan) ServicesError! {
     }
 }
 
-services_validate_restart_budget: fn(name: String, max: Int, backoff_ms: Int) ServicesError! {
-    if max > SERVICES_MAX_RESTARTS {
-        return Err(ServicesError.new("service `{name}` restart max {max} exceeds the bounded limit of {SERVICES_MAX_RESTARTS}"))
+services_validate_restart_budget: fn(name: String, max_value: Int, backoff_ms: Int) ServicesError! {
+    if max_value > SERVICES_MAX_RESTARTS {
+        return Err(ServicesError.new("service `{name}` restart max {max_value} exceeds the bounded limit of {SERVICES_MAX_RESTARTS}"))
     }
     if backoff_ms > SERVICES_MAX_BACKOFF_MS {
         return Err(ServicesError.new("service `{name}` restart backoff {backoff_ms}ms exceeds the bounded limit of {SERVICES_MAX_BACKOFF_MS}ms"))

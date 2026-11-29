@@ -97,17 +97,17 @@ pkg_bundle_native_head: fn(text: String) -> String Never! {
     String.from_bytes_lossy(bytes[0..<(if bytes.len() > 4096 { 4096 } else { bytes.len() })])
 }
 
-pkg_bundle_native_detail: fn(run: NativeSandboxOutput) -> String Never! {
-    stdout: pkg_bundle_native_head(run.receipt.output).trim()
-    stderr: pkg_bundle_native_head(run.receipt.errors).trim()
+pkg_bundle_native_detail: fn(run_value: NativeSandboxOutput) -> String Never! {
+    stdout: pkg_bundle_native_head(run_value.receipt.output).trim()
+    stderr: pkg_bundle_native_head(run_value.receipt.errors).trim()
     if stdout == "" && stderr == "" { return "no tool output" }
     if stdout == "" { return "stderr: {stderr}" }
     if stderr == "" { return "stdout: {stdout}" }
     "stdout: {stdout}; stderr: {stderr}"
 }
 
-pkg_bundle_native_version: fn(run: NativeSandboxOutput) -> String BundleMaterializeError! {
-    loop text in ([String]{run.receipt.output, run.receipt.errors}) {
+pkg_bundle_native_version: fn(run_value: NativeSandboxOutput) -> String BundleMaterializeError! {
+    loop text in ([String]{run_value.receipt.output, run_value.receipt.errors}) {
         loop line in text.split("\n") {
             value: line.trim()
             if value == "" { skip }
@@ -120,7 +120,7 @@ pkg_bundle_native_version: fn(run: NativeSandboxOutput) -> String BundleMaterial
     Err(BundleMaterializeError{reason: "package materializer tool returned no version text"})
 }
 
-pkg_bundle_native_hooks: fn(plan: BundlePlan, phase: SigningPhase, source: String, output: String, run: ^BundleSigningRun) -[FS, Env, Exec, Time, Time.Wait]> BundleMaterializeError! {
+pkg_bundle_native_hooks: fn(plan: BundlePlan, phase: SigningPhase, source: String, output: String, run_value: ^BundleSigningRun) -[FS, Env, Exec, Time, Time.Wait]> BundleMaterializeError! {
     loop hook in plan.signing_hooks {
         if hook.phase != phase { skip }
         loop expected in hook.inputs {
@@ -141,23 +141,23 @@ pkg_bundle_native_hooks: fn(plan: BundlePlan, phase: SigningPhase, source: Strin
         if !executed.receipt.success {
             return Err(BundleMaterializeError{reason: "signing hook `{hook.name}` ({tool}) failed in {phase.as_str()} phase: {pkg_bundle_native_detail(executed)}"})
         }
-        run.programs.push(hook.program)
-        run.identities.push(identity)
-        if phase == SigningPhase.Verify { run.verified = true }
+        run_value.programs.push(hook.program)
+        run_value.identities.push(identity)
+        if phase == SigningPhase.Verify { run_value.verified = true }
     }
     Ok()
 }
 
-pkg_bundle_native_signing: fn(run: BundleSigningRun) -> BundleSigningFact? BundleMaterializeError! {
-    if !run.requested { return Ok(None) }
-    if !run.verified {
+pkg_bundle_native_signing: fn(run_value: BundleSigningRun) -> BundleSigningFact? BundleMaterializeError! {
+    if !run_value.requested { return Ok(None) }
+    if !run_value.verified {
         return Err(BundleMaterializeError{reason: "signing hooks were requested but no successful verify-phase hook ran"})
     }
-    ^identities: run.identities
+    ^identities: run_value.identities
     identities.sort()
     separator: String.from_bytes([U8]{U8{0}}) !! panic("NUL is UTF-8")
     identity: if identities.len() == 1 { identities[0] } else { pkg_sha256_hex(identities.join(separator).bytes()) }
-    tool: if run.programs.len() == 1 { run.programs[0] } else if run.programs.len() == 0 { "unknown" } else { "multiple" }
+    tool: if run_value.programs.len() == 1 { run_value.programs[0] } else if run_value.programs.len() == 0 { "unknown" } else { "multiple" }
     Ok(Val(BundleSigningFact.signed().with_tool(tool, identity, "unspecified")))
 }
 
