@@ -174,6 +174,27 @@ edit that writes `Err!`. `-[E]> C!` stays a unit function failing with `C`,
 and a unit function with no effect row writes its contract after the
 parameters, never after `->`.
 
+### Composition laws
+
+**Braced control bodies and collecting loops** *(2026-11-28, card #7049; arms
+per D-ARM-ARROW1=A)*: `if`, `else` and `loop` take their bodies only as
+`{ … }`. The `cond -> expr` body short form is gone from both, and one spelling
+serves statement and value position (`x: if c { a } else { b }`). The parser
+reads a `->` body after those heads only to report E0450, whose edit writes the
+braces. The `brace-body1` rewrite moved every source to braces. Match arms, hole
+tables, type tables, the `else ->` arm inside an arm block, and signatures keep
+`->`. A collecting loop is written inside its container: `[loop x in xs { item }]`
+builds a list, and `Set{loop …}` or `[K: V]{loop …}` builds a set or map. Its
+body's last value is the item. The `loop x in xs -> item` yielding form is
+retired. The full rules are Laws 1, 2 and 7 of
+`Docs/Spec/composition-laws.md`.
+
+**Prefix markers and stacked lists** *(2026-11-28, card #7049)*: a marker is
+written before what it marks, or inside a type or declaration body, and never
+after its subject. `#Through` and `#CatchAll` are prefix-only, and a postfix
+marker is E1807 (`Jet.PostfixMarker`). A marker list `#[A, B]` is accepted at
+every marker slot and means `#A #B` in order.
+
 ### Guard-pinned rulings
 
 `Tests/Guards/syntax_reconciliation.jet` pins these rulings as they were
