@@ -2296,12 +2296,6 @@ failure is handled locally with `!!` or a `.Ok`/`.Err` pattern does not
 propagate and takes no `!`. `jet fmt` writes missing `!` marks and removes
 stale ones as part of normal formatting.
 
-A call through a generic bound (`value.hex(2)`, or `{value:Hex(2)?}`, on a
-`T: HexFormat`) fails as the bound's trait method declares, since any impl may
-stand behind it. It takes its mark like a direct call, E0434 when it is left
-off, and a caller whose contract has no route from the trait's failure domain
-refuses the call (E2404) instead of passing the failure up unmarked.
-
 A `T Never!` call supplies `T` in an ordinary value position, including a
 source field default evaluated by a generated codec. The codec checks the
 default's payload type, not `Result<T, Never>`; an explicit result slot still
