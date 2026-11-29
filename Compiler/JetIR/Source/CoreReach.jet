@@ -452,15 +452,30 @@ ir_core_add_role: fn(found: ^[String], role: ^^String?) Never! {
 // Functions an expression tree names that Sema records no call fact for: a
 // function named as a value (`probe: pkg_lua_render_probe`), a direct call
 // Sema rewrote to its Core source function (`math.sqrt(x)` checks as the
-// `core.math.sqrt` Core row, then calls core.math's source `sqrt`), and the
+// `core.math.sqrt` Core row, then calls core.math's source `sqrt`), the
 // declared error conversion a `?` or a read of a failure value as `Err`
-// calls (`impl Source -> Target`). A compile-time body queues each for
-// lowering itself. Each key once, in tree order.
+// calls (`impl Source -> Target`), and the `iter` and `next` a
+// `loop x in value` over an Iterable calls each step, with the conversion its
+// failing `next` routes through (ir_iterable_walk). A compile-time body
+// queues each for lowering itself. Each key once, in tree order.
 ir_named_function_keys: fn(tree: BodyTree, roots: [Int], body: [Int], decls: DeclTable, symbols: SymbolTable) -> [String] Never! {
     ^keys: [String]{}
     loop root in roots { ir_named_function_tree(tree, root, ^keys, decls, symbols) }
     loop statement in body {
         body_each_stmt_child(tree, tree.stmts[statement], fn(child: Int) { ir_named_function_tree(tree, child, ^keys, decls, symbols) })
+    }
+    // Statement kinds are not expression children, so the Iterable walks
+    // are read off every statement of the tree, nested ones included.
+    loop statement in tree.stmts {
+        if statement == .ForIn(_, _, _, _, _, _, method_kind, _, _, _, _, _) {
+            if method_kind == .Val(kind) {
+                if kind == .Iterable(_, _, iter_symbol, next_symbol, _, failure) {
+                    if !keys.contains(iter_symbol) { keys.push(iter_symbol.copy()) }
+                    if !keys.contains(next_symbol) { keys.push(next_symbol.copy()) }
+                    ir_named_conversion_key(failure, ^keys)
+                }
+            }
+        }
     }
     keys
 }
