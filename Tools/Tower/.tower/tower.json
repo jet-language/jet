@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7072,
-    "rev": 115700,
+    "rev": 115714,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -56271,8 +56271,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-16T12:27:38.913Z",
-      "updated": "2026-11-29T12:07:18.915Z",
-      "updatedBy": "owner",
+      "updated": "2026-11-29T12:39:38.107Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 13
     },
     {
@@ -63684,8 +63684,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:06.305Z",
-      "updated": "2026-11-29T12:07:29.493Z",
-      "updatedBy": "owner",
+      "updated": "2026-11-29T12:39:36.467Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 8
     },
     {
@@ -64247,7 +64247,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-28T01:52:46.426Z",
-      "updated": "2026-11-29T09:32:21.224Z",
+      "updated": "2026-11-29T12:39:39.020Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 7
     },
@@ -124668,224 +124668,188 @@
       "id": "D-TAKE-AUTOCOPY1",
       "cardId": "c0l6uetj",
       "group": "memory",
-      "title": "Ease copy marks only for 8-byte plain data?",
-      "situation": "The owner permits easing .copy() only where moving and copying have interchangeable performance. The measurements do not establish that for 32 bytes: the I64 rows cost 0.35–0.36 ns more to copy, about 10–12%. A proposes the narrower 8-byte plain-data class, excluding Int's possible shared-count clone, and requires equal-work validation before it ships. B keeps today's uneven rule, C marks every copy, and D offers 32 bytes with its measured cost.",
-      "gist": "Should only 8-byte plain data qualify for an unmarked retained-source copy?",
-      "lesson": "A proposes at most 8 bytes with no allocation, shared count or cleanup. Ordinary Int is outside that class because a large value clones with a shared count. The timings do not prove zero degradation, even at 8 bytes; A's acceptance gate must establish equal work before release.",
-      "explainer": "Moving hands a value over. Copying keeps the original. Borrowing makes no owned duplicate and needs no .copy(). A mark follows retained-source duplication, not merely the presence of an allocation.",
-      "story": "A one-word plain enum can omit .copy() under proposed A. Text still marks a retained-source copy, which may share storage rather than allocate. An Int also stays marked: its small representation does not guarantee that copying avoids reference counting.",
-      "inWild": "Rust's Copy permits implicit bitwise copies at any size, including the compiled 512-byte example below. Swift's BitwiseCopyable promises bitwise copying without destruction work, not a byte limit or performance equality. These are useful class definitions, not evidence that Jet's copy and move cost the same.",
-      "detail": "Owner's condition is no degraded performance, not an arbitrary tolerance in nanoseconds. None of the recorded timings proves equivalence. The former recommendation chose 32 bytes because its copy delta was under 1 ns. That was an invented tolerance, not a measured noise bound.\n\nProposed A is the conservative candidate: a copyable plain type of at most 8 bytes, with no allocation, reference count, cleanup, #Close, #MoveOnly or #SingleUse behavior. Check every member and case. Apply one rule to scalars, structs, tuples, enums, options and fixed lists. Unknown generic types require .copy(). Do not vary source acceptance by optimization level or execution tier. Eight bytes is a proposed fixed source-level cap, not proof that every backend uses one instruction.\n\nInt is not in A: JetRuntime/Source/Int.jet:435-453 clones an inline value directly but atomically increments the count of a large value. Its inline range is -2^62 through 2^62-1. A type-wide exemption cannot pretend the large representation is plain bits. The owner could choose to exempt Int, but that would relax the no-count criterion; it is not hidden in A. Float, fixed-width integers, Bool, Char and small plain aggregates can qualify if their complete copy/drop behavior meets the rule.\n\nAcceptance for A: demonstrate no additional lifecycle work and no repeatable degradation against moves, on supported native/web backends and all tiers. Use paired runs, matching output and lifetime work, uncertainty bounds and generated-code inspection. Fix any extra backend work before enabling the one uniform exemption. Until then A is a language proposal, not a performance-certified shipped feature. C is available if the owner wants no exemption before that evidence.\n\nAuthor evidence, native x64 O2 with inlining off: bench3.py generates move_loop calling pass(c), and copy_loop calling pass(s.copy()) while retaining s and dropping old c. Each does 20 million calls per round, for 15 alternating rounds, and prints a result check. Timing is inside the process, so startup is outside the measured region. These compare ownership patterns, not byte-identical instruction streams.\n\nAllocation class does not differ for I64 rows. The List row intentionally includes clone/refcount work. The author parser takes the fastest move and fastest copy independently, not a paired difference or confidence interval. There is no statistical noise bound in those logs.\n\nTwo runs' I64 move/copy minima, ns/call. At 8 B: 2.11/2.16 and 1.43/1.67. At 16 B: 2.47/2.81 and 2.11/2.44. At 24 B: 3.85/4.12 and 2.52/3.08.\n\nAt 32 B: 3.37/3.72 and 3.19/3.56. At 64 B: 6.19/7.33 and 5.13/6.59. At 128 B: 27.86/30.08 and 26.19/27.20.\n\nThe measured 8-byte deltas are +0.05 and +0.24 ns; calling them equal within noise is unjustified. The 16-byte deltas are consistently +0.33–0.34 ns. The 32-byte deltas are +0.35–0.36 ns, about 10–12%. Int at 64 B costs +6.44–6.66 ns; a List-holding 24 B struct costs +3.75–4.29 ns. Int's inline benchmark values do not test large-Int counting.\n\nD is the explicit tolerance alternative: A's strict plain-data definition with a 32-byte cap, accepting the observed overhead rather than calling it zero. B keeps today's Copy rules. The snapshot's Ownership/Copy.jet:106 sets COPY_STRUCT_MAX_BYTES to 32. Checks.jet accepts recursively copyable fixed lists at any size and excludes named enums from that judgment.\n\nCurrent probes find 1–4 Int fields unmarked, 5 marked, a one-word enum marked and a 128-byte fixed Float list unmarked. Those are snapshot facts, not A's proposed classification. C marks every retained-source ownership copy, not moves, fresh values or read borrows.\n\nCensus, $JET_SCRATCH_ROOT/ballots/owner/take2/census.json: all 54 packages, 27,041 deduplicated copy sites. Marks: B 18,610, D 24,934, A 24,990, C 27,041; 18,206 under every option. A's 56 extra are 9–32 byte values, mostly fixed lists. Both mark 6,395 Copy-value sites holding Int. Sizes are lexical (take2/recut.json), and 11,962 untyped reads count as marked, so A and D may need fewer. Hidden code and uncounted Copy field reads make B and C lower bounds.\n\nThe old 31,393/32,100 totals are not predictions for A, B or D and are withdrawn. A typed census that resolves the 11,962 untyped reads, and the safe edits themselves, are acceptance work.\n\nEvidence under $JET_SCRATCH_ROOT/ballots/owner/: probe/take/r3/bench3.py, bench3a.log, bench3b.log, take2/census.json and take2/recut.json; independent review logs under solrev/. Toolchain is land-batch3/D/jet with take2/tree Core. All policy changes are proposals. No new keyword, sigil, marker or tier-specific rule is proposed.",
+      "title": "Mark retained owned copies; remove needless copies before adding marks",
+      "situation": "You require visible copies, with easing only when copying and moving perform the same. The previous recommendation broke that condition for large Int values. Recommend A: mark every retained owned copy, but borrow for reading and move at last use. Proposed `jet fix` inserts necessary marks without changing ownership contracts. B offers a gated sixteen-byte plain-data exemption; C offers eight bytes. Neither size alone proves equal performance.",
+      "gist": "Mark retained owned copies, or admit a plain-data exemption only after an equal-work gate?",
+      "lesson": "A read-only parameter borrows; it does not need an owned copy. A last-use transfer moves. Only making another owner while keeping the source needs `.copy()` under A.",
+      "explainer": "A mark describes ownership, not whether allocation happens. A shared-count retain is still a copy. Optimizers may remove unnecessary work from an explicitly marked copy.",
+      "story": "Ana's helper only reads a Point, so its parameter borrows and her call needs no mark. A helper that keeps another owned Point takes `p.copy()`. Giving away her last Point needs no mark. Adding fields never changes these meanings.",
+      "inWild": "Rust documents implicit bitwise copying for Copy types without a byte-size limit. Its documentation also says moves can copy bits. That is not a guarantee of equal generated code or performance.",
+      "detail": "Current evidence. The supplied compiler runs retained Point and Int take calls without `.copy()`. A retained payload-free enum take call fails with MoveWithoutMarker. Explicit enum copying runs. These are executable observations, not promises about the proposal.\n\nSource. Compiler/JetSema/Source/Sema/Ownership/Copy.jet:109 sets a 32-byte struct cap. Lines 628-630 classify Int as copyable. The recursive nominal rule is at lines 939-964. Do not infer every container's call behavior from that classifier alone.\n\nInt is not free to duplicate. Compiler/JetRuntime/Source/Int.jet:29-30 defines the inline range as -2^62 through 2^62-1. Lines 441-453 retain a boxed value through an atomic compare-and-swap loop. Lines 460-479 perform drop work. The executed large-Int probe's emitted IR calls jet_rt_int_clone. A shorter copy lifetime alone cannot remove ownership needed across mutation, escape, concurrency or cleanup.\n\nProposed A. Every retained owned duplication uses `.copy()`, including Int, fields, returns and generic values. Ordinary read-only parameters borrow. A transferable last use moves without a mark. Preserve D-TAKE-MARK-COPY1: `^^name` always ends the name, regardless of its type. Do not permit copying resources that already forbid it.\n\nBurden reduction. Proposed diagnostics distinguish borrowing, moving and copying. Group missing marks by type, with source sites and safe insertion edits. Proposed `jet fix` adds `.copy()` where ownership checking proves it preserves the old behavior. It never changes a public take parameter into a borrow automatically. Authors can make that contract change deliberately when a helper only reads.\n\nMigration estimate. A grep-style scan of 2,507 Core and Compiler source files found 7,988 existing `.copy()` spellings and 2,139 retained simple-alias candidates. Roughly 2,000 candidate alias marks are therefore visible before borrowing cleanup. This is not a typed migration count: it includes false positives and misses copies in calls, returns and other forms. The executed Point/Int probe would gain two take-argument marks under A.\n\nProposed B and C. Apply one recursive rule to scalars and every aggregate shape: plain storage, no allocation, count, cleanup, resource or ownership restriction. Exclude Int and anything containing it. B caps size at sixteen bytes; C caps it at eight. Unknown generic types remain marked. Explicit `.copy()` remains legal within either class.\n\nPortable class. Use the maximum storage size across supported targets, including padding. Compute the same bound even when compiling only one target. If any target's representation owns storage or needs cleanup, exclude the type everywhere. A target's argument-passing convention never decides membership.\n\nEqual-work gate. Before B or C ships, compare matched copy and move programs at O0, O1, O2 and web. Compare complete instruction streams, including source preservation and cleanup, and paired timings. Include aliasing, calls, branches and high register pressure. Finite cases cannot prove equality in every context: keeping the source live can require extra spills. A backend argument covering that difference is also required; otherwise return the choice to you, rather than declaring failure a backend bug.\n\nNo ABI shortcut. System V AMD64 classifies unaligned aggregates as memory arguments and can exhaust argument registers. Even successful register passing says nothing about preserving a live source. No instruction-equivalence result was established in this review.",
       "options": [
         {
           "key": "A",
-          "name": "Only 8-byte plain data, with an equal-work gate",
-          "detail": "Proposed 8-byte cap, recursively plain copy/drop behavior, one rule for every shape. Int, counted or cleaned-up types, larger values and unknown generic types need .copy(). The existing timings do not certify equality; evidence before release is required.",
-          "technical": "Copyable, at most 8 bytes, no allocation, shared count, cleanup or #Close/#MoveOnly/#SingleUse behavior in any member or case. Int is excluded by type. Replace shape-specific exemptions with this one fixed rule on every tier; prove equal work and no repeatable degradation before enabling it.",
-          "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c)) // 8 bytes, plain: no mark\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
+          "name": "Mark retained owned copies; borrow and move without marks",
+          "detail": "Mark every retained owned copy. Read-only calls borrow, and last-use transfers move. Provide grouped diagnostics and safe `jet fix` migration.",
+          "technical": "Use the existing ownership checker and `.copy()` mechanism. Preserve resource restrictions and the ratified meaning of `^^`. Apply the same source rule on every tier.",
+          "code": "// Proposed A\nPoint: struct { x: F64, y: F64 }\nread_point: fn(p: Point) -> Bool { p.x > 0.0 }\nconsume_point: fn(p: ^^Point) -> F64 { p.x }\nrun: fn() {\n    p: Point{x: 1.0, y: 2.0}\n    print(read_point(p))             // borrows\n    print(consume_point(p.copy()))   // retained owned copy\n    print(consume_point(p))          // last use moves\n}"
         },
         {
           "key": "B",
-          "name": "Keep today's rule",
-          "detail": "Numbers, and plain structs and tuples up to 32 bytes, copy unmarked. Fixed lists and options of numbers copy unmarked at any size. Enums need .copy(), even without payloads. Moves and borrows stay unmarked.",
-          "technical": "No change to the Copy judgment; make the copy-site check unconditional and remove the optional policy.",
-          "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c.copy())) // today: marked\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
+          "name": "Sixteen-byte plain-data exemption, only after proof",
+          "detail": "Permit unmarked retained copies for recursively plain values of at most sixteen portable bytes. Int is excluded. Ship only after the equal-instruction gate and its live-source argument pass.",
+          "technical": "One shared semantic class across targets and tiers. No count, allocation, cleanup, resource, dynamic loan or copy prohibition at any depth. Test every aggregate shape. Group class-change diagnostics and provide safe migration edits.",
+          "code": "// Proposed B, conditional on the equal-work gate\nprint(consume_point(p)) // plain Point may qualify\nprint(p.y)\nprint(consume_int(n.copy())) // Int never qualifies"
         },
         {
           "key": "C",
-          "name": "Mark every copy, numbers too",
-          "detail": "Use the same ownership rule, but remove the Copy exemption. A number or bitwise-copyable struct retained while another owned value is made also needs .copy(). Fresh values, moves and borrows remain unmarked.",
-          "technical": "Mark every retained-source duplication into an owned destination. Do not infer marks from immediate allocation or byte size; use ownership demand.",
-          "code": "keep_int: fn(x: ^^Int) -> Int { x }\nrun: fn() {\n    n: 2\n    print(keep_int(n.copy())) // C marks numbers too\n    print(n)\n}"
-        },
-        {
-          "key": "D",
-          "name": "32-byte plain-data tolerance",
-          "detail": "Use A's strict plain-data class but allow 32 bytes. This accepts the measured I64 overhead of 0.35–0.36 ns per copy at 32 bytes, about 10–12%; it does not meet a literal no-degradation claim.",
-          "technical": "Same uniform recursive eligibility as A, excluding Int, with a fixed 32-byte cap. Owner must explicitly accept a nonzero cost tolerance.",
-          "code": "// Proposed D: same plain-type eligibility as A, but a 32-byte cap.\nPair: struct { x: I64, y: I64 }\nkeep: fn(p: ^^Pair) -> I64 { p.x }\nrun: fn() {\n    p: Pair{x: I64{1}, y: I64{2}}\n    print(keep(p)) // D permits this unmarked 16-byte copy; A requires .copy()\n    print(p.y)\n}"
+          "name": "Eight-byte plain-data exemption, with the same proof gate",
+          "detail": "Use B's rules with an eight-byte cap. Fewer types qualify, but equal performance still needs proof rather than an assumption about one register.",
+          "technical": "Same recursive classifier, migration support and cross-tier gate as B. The narrower cap does not remove live-source register pressure.",
+          "code": "// Proposed C, conditional on the equal-work gate\nprint(consume_i64(i)) // plain eight-byte value may qualify\nprint(i)\nprint(consume_point(p.copy())) // sixteen bytes: marked"
         }
       ],
       "comparisons": [
         {
           "lang": "Rust",
-          "note": "Compiled with rustc 1.97.1: a 512-byte Copy struct copies with no mark; String needs clone(). https://doc.rust-lang.org/std/marker/trait.Copy.html",
-          "code": "#[derive(Clone, Copy)]\nstruct Big { words: [i64; 64] } // 512 bytes\nfn keep(b: Big) -> i64 { b.words[0] }\nfn keep_text(s: String) -> usize { s.len() }\nfn main() {\n    let big = Big { words: [7; 64] };\n    let s = String::from(\"abc\");\n    println!(\"{}\", keep(big)); // no mark\n    println!(\"{}\", keep_text(s.clone())); // marked\n    println!(\"{} {}\", big.words[1], s);\n}"
+          "note": "Primary documentation checked. Copy is implicit bitwise duplication without a size cap; move and copy may both transfer bits. No local Rust compiler was available.",
+          "code": "// Documentation example shape, not locally executed:\n// let a = [0u8; 4096];\n// let b = a;\n// println!(\"{} {}\", a[0], b[0]);"
         },
         {
-          "lang": "Swift",
-          "note": "SE-0426 BitwiseCopyable: types that can be moved or copied with memcpy and need no special destroy; no size limit. https://github.com/swiftlang/swift-evolution/blob/main/proposals/0426-bitwise-copyable.md",
-          "code": ""
+          "lang": "System V AMD64 ABI",
+          "note": "The primary ABI specifies aggregate classification and register availability. These rules do not establish copy/move cost equality.",
+          "code": "// An aggregate's size alone does not promise register passing."
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A is the narrowest useful candidate tested, not a proved equality boundary. It excludes reference counting and makes no-degradation evidence a release gate; the owner can choose C if that gate must be met before ratifying an exemption.",
+        "why": "A meets your condition without hiding Int ownership work or claiming an unproved performance exemption. Borrowing and last-use moves reduce the actual copies, not their visibility.",
         "gains": [
-          "One recursive eligibility rule for every type shape.",
-          "No hidden exemption for large Int reference counting.",
-          "A fixed conservative cap, with an explicit equal-work acceptance gate."
+          "Every retained owned copy is visible.",
+          "Reading and giving away a last value stay unmarked.",
+          "Adding fields never flips the source rule."
         ],
         "losses": [
           {
-            "loss": "Types over 8 bytes and all ordinary Int retained-source copies need marks.",
-            "mitigation": "OWNER CHOICE: more marks than the old 32-byte proposal; implement safe edits and a complete migration census."
+            "loss": "Numeric copies and owned aliases gain marks, potentially thousands across the compiler and Core.",
+            "mitigation": "Provide safe bulk migration and grouped diagnostics. Deliberately change read-only helpers to borrowing contracts where appropriate; do not pretend that removes every mark."
           },
           {
-            "loss": "The available timings do not prove no degradation, even at 8 bytes.",
-            "mitigation": "OWNER CHOICE: ratify the design with a release gate, not an equality claim; C has no performance exemption to certify."
-          },
-          {
-            "loss": "A type growing beyond the cap changes its callers' marking obligations.",
-            "mitigation": "OWNER CHOICE: diagnostics must name the complete type, width and excluded behavior; the cap stays uniform across tiers."
+            "loss": "Some marked bit copies may really cost the same as moves.",
+            "mitigation": "Keep optimization independent of spelling. B is the full alternative if its gate establishes the owner's equal-performance condition."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "It lets 128-byte fixed lists copy unmarked but marks one-word enums."
+            "reason": "It reduces punctuation, but sixteen bytes and finite equal-instruction examples do not prove equal work for all live-source contexts."
           },
           {
             "key": "C",
-            "reason": "It is the strongest rule if literal no-degradation proof is required now; A instead proposes a narrow candidate with that proof required before release."
-          },
-          {
-            "key": "D",
-            "reason": "Its 32-byte I64 row is measurably slower by 0.35–0.36 ns, about 10–12%; choose it only with an explicit tolerance."
+            "reason": "It admits fewer useful aggregates while still needing the same live-source proof."
           }
         ],
-        "tradeoff": "A proposes less friction only for 8-byte plain data, subject to proof; D accepts measured overhead for a wider class."
+        "tradeoff": "More explicit ownership marks, with no hidden expensive exception and no size cliff."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolString2. Replaced unsupported 32-byte equality with an 8-byte candidate and release gate, excluded counted Ints, and withdrew unvalidated migration totals. Added the 32-byte tolerance alternative with measured overhead; no current timing is represented as proof of no degradation."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotsV2. Checked copy sources, Int ownership, ratified take rules, Rust docs, the SysV ABI and native copy probes; removed the Int exception and unproved equality claims, adding borrowing-first migration and gated plain-data alternatives. Recommend visible retained copies, since equal-performance easing remains unproved."
       },
-      "checkInstructions": "Acceptance, not observed results. Use one recursive plain-data test for every shape. Require copyability, at most 8 bytes, and no allocation, count, cleanup or close/move-only/single-use behavior. Exclude Int by type. Unknown generic types require marks. Do not let optimization level, target or tier change source acceptance.\n\nBefore enabling A, demonstrate equal lifecycle work and no repeatable copy degradation on supported tiers and native/web backends. Use paired measurements with uncertainty bounds, equal outputs and lifetime work, plus generated-code inspection. The present minima do not satisfy this gate. Fix extra backend work rather than weaken source semantics.\n\nCompare 8, 16 and 32 bytes; D needs explicit acceptance of overhead. Complete a typed, canonical-path-deduplicated migration census and safe edits, including implicit captures, destructuring and generated calls. Keep fresh values, moves and borrows unmarked. Honor ratified failure/effect rules.",
+      "checkInstructions": "Acceptance for A.\n\nRun scalar, aggregate, field, return, closure and generic retained-copy cases on O0, O1, O2 and web. Check that plain reads borrow and transferable last uses move without marks. Cover boxed Int, mutation, escape and cleanup.\n\nPreserve resource copy refusals and D-TAKE-MARK-COPY1. Snapshot grouped errors and safe insertion edits. Run `jet fix` twice and require the second pass to change nothing.\n\nMigrate every caller and document the typed before/after mark count. The grep estimate is not that acceptance count. Verify that adding fields never changes marked-call ownership.\n\nIf B or C wins, require the full equal-instruction gate per tier and a live-source lowering argument. Failure returns to the owner; do not ship an Int exception or silently change the cap.",
       "surface": {
-        "gist": "Should only 8-byte plain data qualify for unmarked copies?",
-        "lesson": "A proposes an 8-byte plain-data cap and excludes Int reference counting. Equality is not established by current timings; release requires an equal-work check. D offers 32 bytes at a measured cost.",
+        "gist": "Mark real owned copies, or ease a plain-data class only after proof?",
+        "lesson": "Borrowing makes no owner. Last use moves. A retained owned copy is the operation whose mark is at stake.",
         "trio": {
           "current": {
-            "note": "The shown marked program prints true, 1, 3, 5 on the supplied snapshot. The author's unmarked enum variant is refused; that is a different program.",
-            "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c.copy())) // today: marked\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
+            "note": "Executed: retained Point and Int takes are unmarked today; the equivalent enum call requires `.copy()`.",
+            "code": "Color: enum { Red, Green }\ncolor_value: fn(c: ^^Color) -> Bool { c == .Red }\n// Passing c here and using it again requires c.copy()."
           },
           "wild": {
             "lang": "Rust",
-            "note": "Review compiled with rustc 1.99.0: prints 7, 3, 7 abc. A 512-byte Copy struct copies unmarked.",
-            "code": "#[derive(Clone, Copy)]\nstruct Big { words: [i64; 64] } // 512 bytes\nfn keep(b: Big) -> i64 { b.words[0] }\nfn keep_text(s: String) -> usize { s.len() }\nfn main() {\n    let big = Big { words: [7; 64] };\n    let s = String::from(\"abc\");\n    println!(\"{}\", keep(big)); // no mark\n    println!(\"{}\", keep_text(s.clone())); // marked\n    println!(\"{} {}\", big.words[1], s);\n}"
+            "note": "Documentation: Copy permits implicit bitwise duplication without a size cap; it does not promise equal performance.",
+            "code": "// let b = a; // a Copy value remains usable"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Only 8-byte plain data",
-            "gist": "Proposed 8-byte cap, no counts or cleanup, Int excluded, equality gate before release.",
+            "name": "Visible owned copies",
+            "gist": "Mark retained owned copies; borrow reads, move last uses, and migrate safe edits with `jet fix`.",
             "gains": [
-              "One rule across type shapes.",
-              "No hidden Int exception."
+              "No costly exception.",
+              "No field-growth cliff."
             ],
             "losses": [
-              "OWNER CHOICE: current timings do not prove equality; more marks and validation are required."
+              "More numeric and alias marks."
             ],
             "proposed": {
-              "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c)) // 8 bytes, plain: no mark\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
+              "code": "print(read_point(p)) // borrow\nprint(consume_point(p.copy())) // retained copy\nprint(consume_point(p)) // last use moves"
             }
           },
           {
             "key": "B",
-            "name": "Keep today's rule",
-            "gist": "Small structs and any fixed list copy freely; enums need .copy().",
+            "name": "Gated sixteen-byte plain class",
+            "gist": "Plain values up to sixteen portable bytes may copy unmarked only after equal-work proof; Int stays marked.",
             "gains": [
-              "No change."
+              "Fewer small-aggregate marks."
             ],
             "losses": [
-              "OWNER CHOICE: 128-byte lists bare, one-word enums marked."
+              "Proof is not established.",
+              "Growing types can require new marks."
             ],
             "proposed": {
-              "code": "Color: enum { Red, Green }\nBig: struct { a: Int, b: Int, c: Int, d: Int, e: Int }\nkeep_color: fn(x: ^^Color) -> Bool { x == .Red }\nkeep_big: fn(x: ^^Big) -> Int { x.a }\nkeep_text: fn(x: ^^String) -> Int { x.len() }\nrun: fn() {\n    c: Color.Red\n    big: Big{a: 1, b: 2, c: 3, d: 4, e: 5}\n    s: \"abc\"\n    print(keep_color(c.copy())) // today: marked\n    print(keep_big(big.copy())) // 40 bytes: marked\n    print(keep_text(s.copy())) // text: marked\n    if c == .Red -> print(big.b + s.len())\n}"
+              "code": "print(consume_point(p)) // proposed exemption\nprint(p.y)"
             }
           },
           {
             "key": "C",
-            "name": "Mark every copy",
-            "gist": "Numbers need .copy() too when the original is kept.",
+            "name": "Gated eight-byte plain class",
+            "gist": "Use B's proof gate with an eight-byte cap; Int stays marked.",
             "gains": [
-              "Every copy is marked."
+              "Smaller candidate class to verify."
             ],
             "losses": [
-              "OWNER CHOICE: numbers need marks too; the unique migration count is unknown."
+              "Fewer aggregates qualify.",
+              "Live-source proof still required."
             ],
             "proposed": {
-              "code": "keep_int: fn(x: ^^Int) -> Int { x }\nrun: fn() {\n    n: 2\n    print(keep_int(n.copy())) // C marks numbers too\n    print(n)\n}"
-            }
-          },
-          {
-            "key": "D",
-            "name": "32-byte tolerance",
-            "gist": "Same plain-data rule as A, but 32 bytes with measured overhead accepted.",
-            "gains": [
-              "Fewer marks on small aggregates."
-            ],
-            "losses": [
-              "OWNER CHOICE: measured overhead at 32 bytes, not equality."
-            ],
-            "proposed": {
-              "code": "// Proposed D, not current syntax behavior.\nPair: struct { x: I64, y: I64 }\nkeep: fn(p: ^^Pair) -> I64 { p.x }\nrun: fn() {\n    p: Pair{x: I64{1}, y: I64{2}}\n    print(keep(p)) // D permits it; A needs p.copy()\n    print(p.y)\n}"
+              "code": "print(consume_i64(i)) // proposed exemption\nprint(i)"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "A proposes the narrowest tested candidate, excluding counted Ints; it requires equal-work evidence before release.",
+          "why": "It satisfies your cost condition without an unproved exception. Remove copies through borrowing and last-use moves instead of hiding them.",
           "gains": [
-            "One uniform type rule.",
-            "No false claim that under 1 ns means noise."
+            "Copies visible; moves and borrows unmarked.",
+            "No size-dependent source rule."
           ],
           "losses": [
             {
-              "loss": "Ordinary Int and aggregates over 8 bytes need marks.",
-              "mitigation": "OWNER CHOICE: implement safe edits; migration totals are not yet known."
+              "loss": "More marks remain.",
+              "mitigation": "Safe `jet fix` migration and deliberate borrowing cleanup; the scan found about 2,000 alias candidates, not an exact total."
             },
             {
-              "loss": "No measured equivalence bound has been established.",
-              "mitigation": "OWNER CHOICE: A's release gate must supply it; choose C to require every copy mark now."
+              "loss": "Even genuinely equal-cost copies stay marked.",
+              "mitigation": "Choose B if its stronger proof gate passes."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Big fixed lists bare, one-word enums marked."
+              "reason": "Its equal-performance claim remains unproved, especially under register pressure."
             },
             {
               "key": "C",
-              "reason": "The strongest alternative if no exemption may be ratified before equality is proved."
-            },
-            {
-              "key": "D",
-              "reason": "Wider class but a measured 10–12% cost at 32 bytes."
+              "reason": "Fewer exemptions without removing the proof burden."
             }
           ],
-          "tradeoff": "A narrow proposed exemption with proof before release, versus D's explicit performance tolerance."
+          "tradeoff": "Visible ownership rather than an unsupported promise of free copying."
         }
       },
       "reports": [
         {
           "title": "Rust Copy",
           "url": "https://doc.rust-lang.org/std/marker/trait.Copy.html",
-          "note": "Primary documentation checked: Copy duplicates by copying bits, implicitly, with no size limit."
+          "note": "Primary documentation checked; no local Rust execution."
         },
         {
-          "title": "Swift BitwiseCopyable (SE-0426)",
-          "url": "https://github.com/swiftlang/swift-evolution/blob/main/proposals/0426-bitwise-copyable.md",
-          "note": "Primary proposal checked: memcpy-copyable types with no special destroy, implemented in Swift 6.0."
-        },
-        {
-          "title": "Rust Clone",
-          "url": "https://doc.rust-lang.org/std/clone/trait.Clone.html",
-          "note": "Primary documentation checked for explicit Clone."
+          "title": "System V AMD64 ABI",
+          "url": "https://gitlab.com/x86-psABIs/x86-64-ABI/-/raw/master/x86-64-ABI/low-level-sys-info.tex",
+          "note": "Aggregate classification and register assignment checked; neither proves equal copy/move performance."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -128755,240 +128719,200 @@
       "id": "D-PLACE-SYNTAX1",
       "cardId": "c0py34oh",
       "group": "syntax",
-      "title": "How an expert writes where a returned value is placed",
-      "situation": "The owner ratified the context-carried return destination, then asked for a separate syntax decision with real examples. Beginners still write nothing. A proposes #Context(placement: .Stack), .Heap or .In(arena), steering only the returned storage of calls written in that scope. A makes explicit .Stack strict: prove the bound and lifetime or diagnose, never silently choose the heap. Every new spelling and report row below is a proposal.",
-      "gist": "How should an expert choose a returned value's stack, heap or allocator destination?",
-      "lesson": "Under A, #Context(placement: .Stack) requires a provably bounded result in the caller's frame; .Heap chooses the program heap, and .In(a) chooses an existing accepted allocator. Only direct lexical calls are steered. Automatic placement can still fall back; an allocator can also have its own overflow policy.",
-      "explainer": "Return placement steers the designated returned storage. The existing allocator field steers eligible ordinary allocations, including in callees. They are different controls and must not be described as equivalent.",
-      "story": "Mia leaves ordinary calls alone. She uses .Stack for a bounded result and gets a diagnostic if the compiler cannot guarantee it, or .Heap for an unbounded result. She can choose .In(arena), knowing that Jet's existing Arena can itself spill to the heap.",
-      "inWild": "C++ pmr lets a caller supply a memory resource; a monotonic buffer resource uses an initial frame buffer but can overflow to its upstream resource. Odin implicitly passes a scoped allocator context to callees. These illustrate different scopes, not proof of strict stack-only placement.",
-      "detail": "Already ratified: the context-carried per-call destination in D-PLACE-RETURN1, beginner automatic placement and expert controls in the Context family. The owner asked to decide the spelling separately. This ballot does not reopen the carrier, task handle validation or designated-return-only rule.\n\nCurrent executable evidence on the supplied snapshot: no-placement, #Context(allocator: arena) and #Context(allocator: context.scratch) list calls each print 2. That proves functional output, not buffer placement. jet inspect choices says Placement: none. Author diagnostics reject context.stack as UnknownField and an unregistered Context field as UnknownContextField. New placement syntax is not available today.\n\nProposed A: register field placement, type Placement, cases Stack, Heap and In(a). Accept any existing Context allocator value as a. Affect only designated returned storage of calls lexically in the block, not unrelated allocations or calls within callees. The ratified designated return-construction path may claim its offer; unrelated nested work may not.\n\nAn inner placement block wins. Explicit placement overrides automatic choice for that call only; the existing allocator still governs other eligible allocations. Restore context slots on normal, failure, recovery, cancellation and early exits. Spawned tasks start automatic; no frame offer crosses a task boundary.\n\nExplicit .Stack is strict in A: place designated returned storage in the caller's frame only when its size and lifetime can be proved safe and bounded. Otherwise diagnose and suggest .Heap, .In(a), or no explicit placement. Do not promise strict stack placement for unknown-sized trimmed(lines). The example instead uses two(), a bounded construction.\n\nIf later ownership movement requires relocation, keep the ratified move-out rule and report it separately. Stack names a construction destination, not an eternal ban on moving the value. Nor is it a promise that the program cannot exhaust its stack.\n\n.Heap selects the program heap for designated returned storage, even inside an arena allocator block. .In(a) uses a's existing allocation contract, not a no-heap guarantee. The spec says Arena spills to the program heap when its reservation fills. Preserve allocator overflow, refusal/OOM and move-out rules.\n\nA strict custom allocator uses its normal refusal path. Do not invent an unreported heap escape to satisfy placement. Nested String buffers and runtime-owned objects are not all forced into the returned outer list's destination.\n\nAutomatic placement keeps the ratified bounded offer and allowed fallback. D uses the same block spelling but makes explicit Stack a preference with heap fallback too. That is simpler for variable-sized results, but not full stack control. It is an alternative meaning, not an extra case to ship alongside A. The old claim that fallback is impossible to avoid was false: a strict policy can refuse an unprovable request.\n\nB exposes context.stack and context.heap as allocator values. Its strength is reusing the allocator mechanism. Its cost is scope: eligible callee temporaries follow it, while current heap-only exceptions remain. It cannot independently steer only a returned buffer. Replacing the ratified independent expert control with B needs an explicit amendment, not a syntax-only gloss. A frame-backed allocator must enforce bounds, lifetime and existing escape rules.\n\nC attaches the existing Context family to one call-result binding: #Context(placement: .Stack) quick: two(). It uses A's strict choices and carrier, with no new #Placement marker. Exact one-call scope avoids a block, at the price of a new attachment form and repetition. This is a stronger I8-compatible alternative than a second marker for the same meaning.\n\nProposed jet inspect choices rows name each eligible returned-storage site, containing function, policy, source Context or automatic choice, proven bound or offer limit, possible fallback and move-out conditions. This is a compile-time explanation, not an execution trace. Say may fall back when only policy is known; never claim a runtime fallback happened. Include refusals, no-allocation cases, indirect calls and ineligibility reasons. Candidate selection follows the ratified one-offer protocol.\n\nThe C++ probe prints 2 2 1: two result sizes and a check that quick's outer vector buffer lies in the initial frame buffer. It does not prove every string allocation is there or that the resource never spills. Odin and Zig entries are documentation comparisons, not local executions.\n\nOne-in, one-out: A adds one Context field/type for the ratified return-placement control, not a second public mechanism. C is an alternative attachment of that same family. Do not ship both spellings without a separate I8 justification.\n\nEvidence: $JET_SCRATCH_ROOT/ballots/owner/probe/placesyntax/, Docs/Spec/spec.md allocator/context sections, CoreSurface.jet CTX_BLOCK and Context.jet context_inherit. Review executions are under solrev/r3-probes.log and r3-foreign.log.",
+      "title": "Stack preference; explicit allocator guarantees on blocks, statements and expressions",
+      "situation": "Yes: prefer stack storage automatically, and guarantee stack or heap only when the author explicitly chooses an allocator. Recommend A, using proposed `context.stack` and `context.heap` values with the existing `#Context(allocator:)` marker. Extend that marker to statements and expressions. Preserve the ratified scope-stack model and context-carried return destination. A scope stack is not the native call stack, and its backing chunks may require upstream allocation.",
+      "gist": "Should explicit stack and heap choices use the allocator marker, with block, statement and expression sites?",
+      "lesson": "A preference may fall back to the heap. A strict stack choice must reject an allocation whose lifetime cannot use scope-stack storage. Runtime growth alone does not make scope-stack storage unsafe.",
+      "explainer": "An allocator chooses storage; the returned value's destination identifies its owner and lifetime. A reuses the allocator setting while carrying the destination separately inside the already-ratified context protocol.",
+      "story": "Mia leaves ordinary code unmarked. For one returned list she chooses `context.stack`, and its destination is the binding's lifetime, not the expression's end. An unsafe lifetime produces an error with its call path. She can select `context.heap` instead without changing the function's signature.",
+      "inWild": "Odin documents an implicit scoped context allocator. Zig's FixedBufferAllocator accepts a buffer and refuses allocations beyond it. The buffer may be on the stack; this is not an automatic compile-time lifetime proof. These comparisons were checked in primary documentation and source, not local Odin or Zig runs.",
+      "detail": "Ratified boundaries. D-PLACE-DEFAULT1 selects scope stacks for nesting lifetimes, with a heap fallback and explicit allocators winning. Its stacks are separate from the native call stack and can grow in chunks. D-PLACE-RETURN1 carries a returned value's destination in task context. This ballot chooses expert spelling and reach, not a second return carrier.\n\nCurrent evidence. Arena and context.scratch allocator blocks both run and print the expected list length. `context.stack` fails with UnknownField. Statement and expression forms fail parsing. `jet inspect choices` reports Placement: none. Successful output does not prove buffer placement.\n\nSources. Compiler/JetFoundation/Data/Syntax/CoreSurface.jet:901-913 registers the Context block and allocator field. Core/Prelude/Prelude.jet:935-958 defines many marker sites, including Block, Statement and Expression. It does not say Context already supports them. Docs/Spec/spec.md:5225-5268 describes allocator reach, exceptions, arena spill, move-out and restoration.\n\nProposed A, default. Keep automatic scope-stack preference for eligible growing values, with heap fallback when lifetime analysis cannot prove nesting. Returned builders use the context-carried destination. Extend `jet inspect choices` with placement reasons on request; add no warning or unsolicited report. Default placement must not start rejecting ordinary programs.\n\nProposed A, explicit allocator. Add `context.stack` and `context.heap` as choices of the same allocator field. They govern eligible new storage in marked code and its synchronous callees. Stack means scope-stack storage with no program-heap payload fallback; heap means program-heap storage. Returned storage follows the actual destination's lifetime. Ordinary locals in the callee keep their own lifetimes, not the returned value's destination.\n\nReach is not all memory everywhere. Existing containers keep the allocator that owns their buffers. Direct calls to a named arena still use that arena. Foreign allocations are outside Jet's allocator control. An inner allocator marker overrides the outer one. Preserve the ratified task boundary: spawned tasks receive no inherited return offer. Never implicitly borrow a parent's stack. Report these boundaries instead of claiming every allocation obeyed the outer marker.\n\nStrict stack proof. Every allocation governed by that choice must have a stack-compatible lifetime. An unknown callee, foreign callback or escaping capture cannot silently use a dead stack; reject an unproved governed allocation. Include heap-only collection implementations in that check: implement their stack path or reject their creation under stack. Runtime-sized growth is allowed when it preserves the ratified stack discipline. Do not invent a bounded-native-frame requirement.\n\nStorage is not free or unlimited. Scope-stack chunks may be obtained from a pool or upstream allocator; stack selection guarantees payload placement and reclamation discipline, not zero heap calls or freedom from exhaustion. Existing out-of-memory behavior remains. A future no-upstream-allocation guarantee would be a different owner decision, not an implication of this spelling.\n\nSites and lifetimes. Extend Context uniformly to blocks, statements and expressions, for every supported field. An expression marker governs evaluating that expression, including its calls. A binding's result belongs to the binding's scope, not a temporary marker scope. Restore allocator and destination state on return, break, optional or failure propagation, and stop.\n\nEscape rule. A strict stack result needs a proven stack-compatible destination; a heap-only destination is an error, not a silent move-out that satisfies the guarantee. Later transfers outside the marker retain existing ownership and move-out rules, with any rehoming cost shown in the report. Existing named-arena and scratch move-out behavior is unchanged.\n\nDiagnostics. Name each incompatible allocation and call path. Offer removing or narrowing the guarantee, or explicitly choosing heap; neither is a silent safe fix. If narrowing leaves the offending call inside the marker, it does not solve the failure. A library change can invalidate a strict guarantee; the default remains a preference.",
       "options": [
         {
           "key": "A",
-          "name": "A placement field in the Context family",
-          "detail": "Proposed block #Context(placement: .Stack), .Heap or .In(a), for direct lexical calls' returned storage only. Stack is strict: prove bound/lifetime or diagnose; In follows its allocator's overflow rules. Beginners write nothing.",
-          "technical": "Register placement: Placement with Stack, Heap and In(a). Preserve the ratified carrier and one designated-return offer. Keep allocator behavior separate, restore on every exit and start tasks automatic. Static inspect rows describe policies and possible fallback, not observed runtime outcomes.",
-          "code": "// Proposed A. No placement field exists today.\nuse core.mem\n\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    words: two() // beginner: automatic\n    print(words.len())\n    #Context(placement: .Stack) {\n        quick: two() // strict: compiler must prove bound and lifetime\n        print(quick.len())\n    }\n    arena: mem.Arena.new()\n    #Context(placement: .In(arena)) {\n        batch: two() // allocator policy; Arena itself can spill\n        #Context(placement: .Heap) {\n            kept: two() // program heap for the returned buffer\n            print(kept.len())\n        }\n        print(batch.len())\n    }\n}\n// Proposed static report: quick <- two, explicit Stack, bound proved.\n// For an unbounded result: diagnostic, not silent heap fallback."
+          "name": "One allocator field, three marker sites",
+          "detail": "Prefer scope stacks by default. Add explicit stack and heap allocator choices, with strict lifetime checking for stack. Support blocks, statements and expressions.",
+          "technical": "Use the existing allocator context and ratified per-call destination protocol. Keep allocation origin distinct from result lifetime. Share semantic placement facts and restoration across O0, O1, O2 and web.",
+          "code": "// Proposed A; stack means a scope stack, not the native call stack\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    a: two() // automatic preference\n    #Context(allocator: context.stack) b: two() // b lives with this binding\n    print((#Context(allocator: context.stack) two()).len())\n    #Context(allocator: context.heap) {\n        c: two()\n        print(c.len())\n    }\n    print(a.len() + b.len())\n}"
         },
         {
           "key": "B",
-          "name": "Stack and heap as allocator values",
-          "detail": "Proposed context.stack and context.heap values for the existing allocator field. Reuses one allocator mechanism, but eligible allocations in callees also follow it; existing heap-only exceptions remain.",
-          "technical": "A bounded frame-backed allocator must enforce lifetime and overflow rules. This does not expose independent per-call return placement; replacing that ratified expert control requires an explicit amendment. Preserve ordinary allocator move-out behavior and inspect the full scope.",
-          "code": "// Proposed B; allocator: arena already exists, stack/heap fields do not.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    words: two()\n    print(words.len())\n    #Context(allocator: context.stack) {\n        quick: two() // eligible allocations within two follow it too\n        print(quick.len())\n    }\n    arena: mem.Arena.new()\n    #Context(allocator: arena) {\n        batch: two()\n        #Context(allocator: context.heap) {\n            kept: two()\n            print(kept.len())\n        }\n        print(batch.len())\n    }\n}"
+          "name": "Separate return-placement field",
+          "detail": "Keep the default and three sites, but use `placement: .Stack` or `.Heap` only for designated returned storage. The allocator field continues governing ordinary allocations.",
+          "technical": "This distinguishes destination policy from allocator reach. It needs a precise interaction law when both fields appear: placement selects the returned storage; allocator selects other new storage. Strict return-stack checks remain.",
+          "code": "// Proposed B\n#Context(placement: .Stack) b: two()\n#Context(placement: .Heap) { c: two() }"
         },
         {
           "key": "C",
-          "name": "Attach Context to one binding",
-          "detail": "Proposed #Context(placement: .Stack), .Heap or .In(a) attached to a call-result binding. Same strict meanings as A, one-call scope, no separate Placement marker.",
-          "technical": "Register a Context attachment form legal only on a binding initialized by a call. Use A's cases, guarantees, carrier and static report. Choose this instead of the block form, not as an unreviewed second spelling.",
-          "code": "// Proposed C, reusing Context rather than adding #Placement.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    arena: mem.Arena.new()\n    words: two() // beginner: automatic\n    #Context(placement: .Stack) quick: two()\n    #Context(placement: .Heap) kept: two()\n    #Context(placement: .In(arena)) batch: two()\n    print(words.len() + quick.len() + kept.len() + batch.len())\n}"
-        },
-        {
-          "key": "D",
-          "name": "Block Context, but Stack is a preference",
-          "detail": "Same spelling and lexical scope as A, but explicit .Stack can fall back to the program heap when its bounded offer is insufficient. This gives convenience, not a strict stack guarantee.",
-          "technical": "Alternative meaning for A's Stack case, not an additional spelling to implement. Inspect reports the offer limit and possible heap fallback; runtime fallback is not known from a static report.",
-          "code": "// Proposed D. Unlike A, no strict stack guarantee.\nmake: fn(n: Int) -> [Int] {\n    ^out: [Int]{}\n    loop i in 0..<n -> out.push(i)\n    out\n}\nrun: fn() {\n    #Context(placement: .Stack) {\n        values: make(10000) // bounded frame offer, heap allowed past it\n        print(values.len())\n    }\n}"
+          "name": "Allocator choices, blocks only",
+          "detail": "Use A's allocator meaning but retain Context's block-only grammar. A one-call guarantee needs a small block, with normal scope and move-out rules.",
+          "technical": "No new marker sites. This has a smaller parser change but cannot directly mark a subexpression or a binding in the enclosing scope.",
+          "code": "// Proposed C\n#Context(allocator: context.stack) {\n    b: two()\n    print(b.len())\n}"
         }
       ],
       "comparisons": [
         {
-          "lang": "C++",
-          "note": "Review compiled the full pmr.cpp probe with g++ 15.3: 2 2 1 checks result sizes and the outer vector buffer. The resource can spill to its upstream heap; this is not strict stack-only evidence. https://en.cppreference.com/w/cpp/memory/monotonic_buffer_resource",
-          "code": "// Excerpt; complete compiled source: probe/placesyntax/wild/pmr.cpp.\nchar frame[1024];\nstd::pmr::monotonic_buffer_resource stack{frame, sizeof frame};\nauto quick = trimmed(lines, &stack);\nauto kept = trimmed(lines, std::pmr::new_delete_resource());\n// 2 2 1 for this input; larger allocations may use the upstream heap."
-        },
-        {
           "lang": "Odin",
-          "note": "An implicit context carries the allocator; a scope replaces it and called procedures inherit it. Quoted from the Odin overview, not compiled here. https://odin-lang.org/docs/overview/#implicit-context-system",
-          "code": "{\n    context.allocator = my_custom_allocator()\n    supertramp() // the context is passed implicitly\n}"
+          "note": "Primary overview checked: scoped context is passed to Odin-convention calls and carries the default allocator. No local execution.",
+          "code": "// Documentation illustration:\n// context.allocator = my_allocator\n// p := new(int)"
         },
         {
           "lang": "Zig",
-          "note": "Zig commonly passes allocators explicitly to allocating APIs. Illustrative code, not a complete documentation program or a local execution. https://ziglang.org/documentation/master/#Choosing-an-Allocator",
-          "code": "const words = try trimmed(allocator, lines);\ndefer allocator.free(words);"
+          "note": "Primary FixedBufferAllocator source returns null when an allocation exceeds its buffer. The buffer's storage determines whether it is stack-backed. No local execution.",
+          "code": "// Documentation illustration:\n// var buf: [256]u8 = undefined;\n// var fba = std.heap.FixedBufferAllocator.init(&buf);"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A directly spells the ratified per-call return destination in the Context family. Strict Stack makes expert control honest; automatic choice remains convenient. C offers equally precise one-call scope without a second marker.",
+        "why": "A answers both requests through one user-facing allocator choice. It preserves automatic preference and lets a guarantee cover exactly one expression without inventing a second placement field.",
         "gains": [
-          "Beginners write nothing.",
-          "One Context field for stack, heap or an accepted allocator.",
-          "No silent heap fallback for an explicit Stack construction."
+          "Ordinary code writes nothing and keeps a heap fallback.",
+          "Experts choose stack or heap through the allocator field.",
+          "Blocks, statements and expressions use one Context meaning."
         ],
         "losses": [
           {
-            "loss": "One new context field and type need ratification.",
-            "mitigation": "OWNER CHOICE: no keyword, sigil or command is added, and it is the ratified destination, not a second mechanism."
+            "loss": "Scope stacks may need upstream chunks; this is not a guarantee against every heap allocation.",
+            "mitigation": "State the boundary in documentation and the placement report. Do not sell this as native-stack-only or allocation-free execution."
           },
           {
-            "loss": "Two context fields, placement and allocator, steer memory.",
-            "mitigation": "OWNER CHOICE: returned designated storage and eligible ordinary allocations are different scopes; the report must show both without implying every nested buffer follows placement."
+            "loss": "A strict guarantee can fail after a library change or where proof is unavailable.",
+            "mitigation": "Report the allocation and call path. The author can remove the guarantee or choose heap; narrowing helps only if it excludes the offending work."
           },
           {
-            "loss": "Explicit Stack is refused when a bound or safe lifetime cannot be proved.",
-            "mitigation": "OWNER CHOICE: use automatic, Heap or In(a), or choose D if Stack should only express a preference. Existing Arena can itself spill."
+            "loss": "Preexisting allocations, direct named allocators, inner overrides and foreign memory remain outside the setting.",
+            "mitigation": "Report the effective allocator and boundary per allocation. Never claim the marker controls unrelated memory."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "It fairly reuses the allocator mechanism, but cannot independently steer returned storage; replacing the ratified expert control requires an amendment."
+            "reason": "It usefully isolates returned storage, but adds a second field and interaction rules instead of the allocator choice you requested."
           },
           {
             "key": "C",
-            "reason": "It is a strong I8-compatible alternative using the same Context family, but repeats an attachment for each call instead of grouping calls in one block."
-          },
-          {
-            "key": "D",
-            "reason": "It accepts unknown-size results conveniently, but silently permitting heap would not give the expert a strict stack choice."
+            "reason": "It is simpler to parse, but cannot mark one subexpression or preserve a marked binding in the surrounding scope directly."
           }
         ],
-        "tradeoff": "A separates precise return placement from allocation; strict Stack can diagnose instead of falling back."
+        "tradeoff": "One explicit allocator mechanism, with honest scope boundaries and proof failures rather than silent fallback under a guarantee."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolString2. Repaired false stack/arena guarantees, kept the ratified carrier fixed, and separated static policy reports from runtime observations. Added a same-Context per-binding option and explicit fallback alternative; recommend strict block A as an honest proposal."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotsV2. Checked ratified placement laws, the allocator spec, syntax registry, Prelude sites, Odin and Zig, and ran allocator and negative site probes; repaired native-stack confusion, lifetime and reach contradictions, and bounded-frame claims. Recommend A as a scope-stack allocator proposal, not a no-heap promise."
       },
-      "checkInstructions": "Acceptance, not observed results. Register one chosen Context form and Placement type/cases; do not ship both block and attached spellings without I8 review. Preserve the ratified per-call carrier, designated return path, nested-call isolation, task handles and cleanup. Direct lexical calls only; inner explicit choice wins; spawned tasks start automatic.\n\nFor A/C, prove Stack bounds and lifetime or diagnose; no silent heap fallback. Heap selects program heap for designated returned storage. In(a) accepts the existing allocator set and preserves its overflow, refusal and move-out behavior, including Arena heap spill. Do not imply nested buffers or excluded runtime allocations all share the outer buffer's placement. For D, report Stack as a preference with an explicit offer limit and permitted fallback.\n\nExtend jet inspect choices with static source, scope, policy, proven bound/offer, possible fallback, move-out and ineligibility reasons. Do not report a runtime outcome without a trace. Verify all exit paths, nested/indirect calls and O0/O1/O2/comptime/web behavior; keep the existing allocator field and all ratified failure/effect rules unchanged.",
+      "checkInstructions": "Acceptance for A.\n\nRegister context.stack and context.heap, and Context's Statement and Expression sites. Specify expression precedence and marker arguments. Apply all fields uniformly; snapshot invalid sites and field values.\n\nUse shared sema placement facts on O0, O1, O2 and web. Prove ordinary fallback remains nonblocking, and `jet inspect choices` reports placement reasons and excluded allocation origins.\n\nCover runtime growth, nested allocators, old containers, direct arena calls, foreign calls, captures and tasks. Stack must reject unproved governed allocation lifetimes rather than silently falling back. Test heap-only collection creation under stack.\n\nCover returned builders and binding lifetimes; an expression's end must not free a kept result. Preserve ratified move-out behavior and restore both allocator and destination on every exit, including stop.\n\nMeasure actual lowering on two different programs before promising speed or zero overhead. Document chunk allocation and exhaustion separately from native stack budgets. Migrate docs and examples with the syntax cutover.",
       "surface": {
-        "gist": "Which spelling should an expert use to place a returned value on the stack, the heap, or an arena?",
-        "lesson": "Proposed A uses #Context(placement: .Stack), .Heap or .In(a). Stack must be proved safe and bounded or is refused; In follows its allocator's policy. Only direct lexical calls are steered; static reports explain choices, not runtime outcomes.",
+        "gist": "Automatic stack preference; explicit allocator guarantees on a block, statement or expression?",
+        "lesson": "Stack means Jet's ratified scope stacks, not native frames. Explicit stack forbids governed payload fallback, but backing chunks can still need upstream memory.",
         "trio": {
           "current": {
-            "note": "Executed snapshot output is 2, 2, 2. This proves functional behavior, not buffer placement; inspect currently says Placement: none.",
-            "code": "// Today: a returned list, with no placement written, then inside an arena block.\nuse core.mem\n\ntrimmed: fn(lines: [String]) -> [String] {\n    ^out: [String]{}\n    loop line in lines -> out.push(line.trim())\n    out\n}\n\nrun: fn() {\n    lines: [String]{\" a \", \" b \"}\n    words: trimmed(lines)\n    print(words.len())\n    arena: mem.Arena.new()\n    #Context(allocator: arena) {\n        kept: trimmed(lines)\n        print(kept.len())\n    }\n    #Context(allocator: context.scratch) {\n        tmp: trimmed(lines)\n        print(tmp.len())\n    }\n}"
+            "note": "Executed: arena and scratch blocks work. Stack is an unknown field; statement and expression forms do not parse.",
+            "code": "use core.mem\nrun: fn() {\n    arena: mem.Arena.new()\n    #Context(allocator: arena) { print(2) }\n}"
           },
           "wild": {
-            "lang": "C++",
-            "note": "Full C++ probe compiled with g++ 15.3: 2 2 1. Only the outer vector buffer was checked; the resource can overflow upstream.",
-            "code": "// Excerpt of probe/placesyntax/wild/pmr.cpp.\nchar frame[1024];\nstd::pmr::monotonic_buffer_resource stack{frame, sizeof frame};\nauto quick = trimmed(lines, &stack);\nauto kept = trimmed(lines, std::pmr::new_delete_resource());\n// Observed 2 2 1 for this input, not a no-heap guarantee."
+            "lang": "Odin",
+            "note": "Documentation: an implicit scoped context carries an allocator into callees.",
+            "code": "// context.allocator = my_allocator"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "A placement field",
-            "gist": "#Context(placement: .Stack), .Heap or .In(a); strict Stack requires a proof.",
+            "name": "Allocator choice, three sites",
+            "gist": "Prefer scope stacks; explicitly choose stack or heap with the allocator field on blocks, statements and expressions.",
             "gains": [
-              "Beginners write nothing.",
-              "One spelling for stack, heap and arenas.",
-              "Unrelated callee work keeps its ordinary policy."
+              "One allocator mechanism.",
+              "Single-expression control."
             ],
             "losses": [
-              "OWNER CHOICE: new field/type; strict Stack diagnoses unprovable requests; an allocator may spill."
+              "Strict proof can fail.",
+              "Backing chunks may use upstream memory."
             ],
             "proposed": {
-              "code": "// Proposed A; bounded returned buffer.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    words: two() // beginner: automatic\n    #Context(placement: .Stack) {\n        quick: two() // prove bounds/lifetime or diagnose\n    }\n    #Context(placement: .Heap) { kept: two() }\n    arena: mem.Arena.new()\n    #Context(placement: .In(arena)) { batch: two() }\n}"
+              "code": "#Context(allocator: context.stack) b: two()\nprint((#Context(allocator: context.stack) two()).len())\n#Context(allocator: context.heap) { c: two() }"
             }
           },
           {
             "key": "B",
-            "name": "Stack and heap as allocators",
-            "gist": "#Context(allocator: context.stack) or context.heap, beside arenas.",
+            "name": "Returned storage only",
+            "gist": "A separate placement field guarantees designated returned storage; ordinary callee allocations keep their allocator policy.",
             "gains": [
-              "No new field.",
-              "Names the heap inside an arena block."
+              "A narrower result-only promise."
             ],
             "losses": [
-              "Eligible callee allocations follow it too; heap-only exceptions remain.",
-              "OWNER CHOICE: new values and amendment of the ratified independent expert control."
+              "Two fields need an interaction law."
             ],
             "proposed": {
-              "code": "// Proposed B; stack/heap fields are new.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    #Context(allocator: context.stack) {\n        quick: two() // eligible callee allocations follow it\n    }\n    #Context(allocator: context.heap) { kept: two() }\n    arena: mem.Arena.new()\n    #Context(allocator: arena) { batch: two() }\n}"
+              "code": "#Context(placement: .Stack) b: two()"
             }
           },
           {
             "key": "C",
-            "name": "Context on one binding",
-            "gist": "#Context(placement: .Stack) attached to one call-result binding.",
+            "name": "Blocks only",
+            "gist": "A's allocator choices and guarantees, using only blocks.",
             "gains": [
-              "Steers exactly one call.",
-              "No block needed."
+              "No new marker sites."
             ],
             "losses": [
-              "OWNER CHOICE: new Context attachment form, not a second marker.",
-              "One mark per call."
+              "No direct subexpression or enclosing-binding marker."
             ],
             "proposed": {
-              "code": "// Proposed C: choose instead of A's block spelling.\nuse core.mem\ntwo: fn() -> [I64] { [I64]{I64{1}, I64{2}} }\nrun: fn() {\n    arena: mem.Arena.new()\n    #Context(placement: .Stack) quick: two()\n    #Context(placement: .Heap) kept: two()\n    #Context(placement: .In(arena)) batch: two()\n    print(quick.len() + kept.len() + batch.len())\n}"
-            }
-          },
-          {
-            "key": "D",
-            "name": "Stack preference with fallback",
-            "gist": "Same block spelling as A, but Stack may use the heap.",
-            "gains": [
-              "Unknown-size results need not be refused."
-            ],
-            "losses": [
-              "OWNER CHOICE: not a strict stack guarantee."
-            ],
-            "proposed": {
-              "code": "// Proposed D, alternative Stack semantics.\nmake: fn(n: Int) -> [Int] {\n    ^out: [Int]{}\n    loop i in 0..<n -> out.push(i)\n    out\n}\nrun: fn() {\n    #Context(placement: .Stack) {\n        values: make(10000) // heap allowed beyond the offer\n        print(values.len())\n    }\n}"
+              "code": "#Context(allocator: context.stack) { b: two() }"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "A directly spells the ratified destination; strict Stack is honest expert control, while automatic placement remains convenient.",
+          "why": "Use the allocator choice you requested at all three sites, preserving the ratified scope-stack and return-destination laws.",
           "gains": [
-            "Beginners write nothing.",
-            "Precise: callees keep their own placement.",
-            "Static rows state policy, bounds and possible fallback, not observed runtime outcomes."
+            "Unmarked preference; explicit guarantees.",
+            "One allocator field."
           ],
           "losses": [
             {
-              "loss": "A new field and type to ratify.",
-              "mitigation": "OWNER CHOICE: no keyword, sigil or command is added."
+              "loss": "Not native-stack-only or allocation-free.",
+              "mitigation": "Scope-stack backing and payload placement are described separately."
             },
             {
-              "loss": "Strict Stack diagnoses unprovable bounds or lifetimes.",
-              "mitigation": "OWNER CHOICE: automatic, Heap or In(a) remain available; D instead permits fallback. Arena's own policy can spill."
+              "loss": "Callee changes can break strict proofs.",
+              "mitigation": "Name the call path; offer removing the guarantee or choosing heap."
+            },
+            {
+              "loss": "The setting has allocation-origin and scope boundaries.",
+              "mitigation": "Show them in the placement report, including explicit overrides."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Reuses allocation but cannot independently steer a returned buffer; replacing the ratified control needs amendment."
+              "reason": "Useful result-only control, but an extra field rather than the requested allocator selection."
             },
             {
               "key": "C",
-              "reason": "Strong same-family alternative, but needs one attachment per call."
-            },
-            {
-              "key": "D",
-              "reason": "Convenient fallback, but no strict stack guarantee."
+              "reason": "Cannot directly cover the single expression or statement you requested."
             }
           ],
-          "tradeoff": "Precise return placement for one new field; strict requests may be refused."
+          "tradeoff": "Precise opt-in control, not a promise to control all memory everywhere."
         }
       },
       "reports": [
         {
-          "title": "Jet spec: context allocator blocks",
+          "title": "Allocator semantics",
           "path": "Docs/Spec/spec.md",
-          "note": "#Context(allocator: a): accepted values, reach into called functions, and the move-out rule for values leaving the block."
+          "note": "Allocator reach, exceptions, spill, move-out and restoration at 5225-5268."
         },
         {
-          "title": "Odin implicit context system",
+          "title": "Odin context",
           "url": "https://odin-lang.org/docs/overview/#implicit-context-system",
-          "note": "A scoped, implicitly passed context whose allocator called procedures inherit."
+          "note": "Primary scoped-context and allocator documentation checked."
         },
         {
-          "title": "C++ monotonic_buffer_resource",
-          "url": "https://en.cppreference.com/w/cpp/memory/monotonic_buffer_resource",
-          "note": "A caller-supplied buffer, here in the caller's frame, serving a returned container. Example compiled with g++ 15.3."
-        },
-        {
-          "title": "Zig: choosing an allocator",
-          "url": "https://ziglang.org/documentation/master/#Choosing-an-Allocator",
-          "note": "Allocators passed as ordinary arguments."
+          "title": "Zig fixed buffer",
+          "url": "https://raw.githubusercontent.com/ziglang/zig/master/lib/std/heap/FixedBufferAllocator.zig",
+          "note": "Allocation refuses buffer overflow; buffer storage is supplied by the caller."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -129001,235 +128925,202 @@
       "id": "D-POOL-CAPACITY1",
       "cardId": "c0tcufgj",
       "group": "library",
-      "title": "How a Slots store declares its hard capacity",
-      "situation": "A `Slots<T>` store returns `ID<T>` keys. On the supplied compiler, each key occupies sixteen bytes, even for a small store. Card #7067 asks for capacity-sized indices and cheaper reads. `Slots<Item>.new(capacity: 1024)` currently fails because `new` accepts no arguments. A proposes a compile-time constructor bound and stopping on overflow. B uses existing number-generic syntax instead. C chooses a fixed index width without capacities. D uses A's spelling but makes add failures recoverable. Capacity alone cannot prove a read valid; the ballot also asks permission to clarify the card's proof requirements.",
-      "gist": "Where should a Slots store declare its hard capacity, and should overflow stop or return a failure?",
-      "lesson": "A capacity bounds slot indices, not just live entries or reserved memory. The ratified per-element-type layout combines all same-type stores. Read safety also requires initialized storage and any needed identity and generation checks.",
-      "explainer": "`Slots<T>` owns values; `ID<T>` identifies an entry through an explicit store. A hard capacity forbids growing the slot index space beyond its bound. It is not an allocation guarantee.",
-      "story": "Lin keeps one global item store with capacity 1024 and never removes items. She wants two-byte keys in inventories. She accepts a stop if she exceeds that promise; a server may need recoverable refusal instead.",
-      "inWild": "The heapless documentation describes a const-generic Vec capacity and push returning the rejected value on failure. Slotmap instead reserves growable storage and carries an index plus a version. These are documentation comparisons, not local Rust executions.",
-      "detail": "Current receipts. The supplied compiler identifies itself as jet a0.0.46-dev; its SHA256 starts 7407220bf800. Review ran today_capacity.jet, today_layout.jet and today_read.jet under probe/poolcapacity/. The capacity call fails with ArgumentCountMismatch. Layout runs at O0 and O2 print generation 4294967296 and null for Holder's reflected size.\n\nCurrent physical sizes. The reviewed O2 dump shows items as Aggregate/32 and id as Aggregate/16. Its after-function contains 139 numbered IR instructions, including failure-path construction and reporting. This is not a machine-instruction count or a hot-path cost. The successful value path loads a boxed Item pointer, then its field. Removing checks alone does not remove that indirection.\n\nSources for those receipts. BuiltinStatics.jet:125 declares Slots.new with no parameters. BuildPools.jet:48-74 defines the store and ID carriers. BuildPools.jet:296-313 checks the index against current length, then compares the full generation word. BuildPools.jet:466-473 selects the boxed value path. All compiler paths here are relative to the supplied dev worktree.\n\nReflection is a separate defect. Target/Layout.jet:926-937 delegates ID and Slots to named-type lookup without a builtin carrier rule. Named lookup at 1039-1060 returns no layout when neither declaration table contains them. The probe's inspect expand command reports unknown Holder byte facts and MissingLayoutByteFact. Fix physical-layout reporting without promising byte facts for every default-layout type.\n\nChannels are not overflow precedent. Spec.md:5109-5133 allows runtime capacities and makes a full channel wait for receiver space. Concurrency.jet:480-518 accepts an Int argument and rejects a nonpositive literal. Channel.jet:598-624 enforces the queue bound and parks a full sender. Review ran a bounded sender/receiver example and a nonliteral capacity example. Zero fails with InvalidChannelCapacity. A's compile-time-only rule and stopping overflow are proposals, not channel behavior.\n\nArena uses another meaning. Core/Mem/Mem.jet:44-48 makes capacity the first block size. MemStorage.jet:220-256 allocates another block when needed. Review successfully allocated a fixed list through an arena whose initial capacity was one, at O0 and O2. Thus A must document hard capacity rather than imply every capacity argument already means that.\n\nExisting number generics matter. Syntax/Spellings.jet registers <N: Int>; spec.md:1902-1913 describes number parameters. Review's Packet<2> example runs. Fixed lists mean exactly N elements, per spec.md:1830-1836; a short literal fails with InvalidFixedListLength. The old Slots<T#N> alternative invented grammar unnecessarily. B instead proposes Slots<T, N>, reusing number-generic syntax for a different collection's hard bound.\n\nRatified and proposed rules. D-POOL-CROSS-ID1 is ratified A: identity and index width are per element type, and tags disappear only when one lineage is possible. Combining capacities by their maximum, with an unbounded store forcing the current index width, is this ballot's proposed completion of that rule. It is not text already ratified there. A copy preserves its capacity, but introduces the lineage required by that decision.\n\nProposed capacity law for A, B and D. N is a positive compile-time Int. Accept literals, constants and instantiated number parameters; reject runtime values, nonpositive bounds and unrepresentable target sizes. Capacity bounds distinct physical slot positions, including vacant and retired positions. Reuse eligible vacancies before extending the index space. Growth can remain lazy; declaring capacity does not initialize entries or guarantee allocation success. Copies retain the same bound.\n\nProposed index law. Use the narrowest supported unsigned index covering positions zero through N minus one. Thus 1024 requires U16, and one add-only lineage can have a two-byte ID. Tags, generations, alignment and optional wrappers can increase total size. At an exact index-space boundary, do not reserve an undocumented sentinel or silently reduce capacity. Report actual optional layouts rather than assuming a spare value or one extra byte.\n\nRemoval and exhaustion. Current ir_pool_add always appends; it does not reuse vacant slots. Bounded reuse must therefore be implemented, not presumed. Preserve stale-ID safety and retire a slot before generation wrap could revive an old key. Retirement consumes index space, so fewer live values than N does not guarantee another add succeeds. A and B stop on exhaustion; D returns the rejected value in a failure. No option silently widens existing IDs.\n\nThe c4 problem is missing proof, not impossibility. U16's entire range exceeds 1024, but a proven minted-ID range can still fit. Even an index below capacity can exceed current length or name a vacant slot. Reserving memory does not make those entries live. Elide bounds only with proof of initialized storage; elide identity and generation checks only with their own proofs. One lineage with no removals supplies a useful minted-ID proof without capacity. Other proven cases remain allowed.\n\nRequested criterion amendments. Make c2 explicitly per element type, consistent with the ratified identity decision. Make c4 require a proven live in-range read, not merely a reservation or carrier width. Its single-load golden should use an inline scalar field and prove any identity and generation checks unnecessary. Keep checks when those proofs fail. This is an owner-approved clarification, not a claim that A meets the present wording unchanged.\n\nInspection receipt. jet inspect code today_read.jet fails with UnknownCommand. The reviewed command jet inspect decisions today_read.jet -O2 --opt-dump read emits before/after IR. Use that route or supported assembly output for the eventual golden. A new public inspection command is not needed.\n\nI8. Ship one capacity spelling and one add contract. A exposes the requested bound through the existing constructor. B exposes it through existing number generics instead. D reuses the existing failure mechanism, not a parallel try_add API. A wrapper can enforce a bound, but cannot alone alter the compiler-owned ID carrier or prove its lowering. None justifies adding both constructor and type spellings.\n\nProbe evidence: $JET_SCRATCH_ROOT/ballots/owner/probe/poolcapacity/ (review-probes.log, review-read.optdump). Source sites are cited in the options.",
+      "title": "Limit a Slots store once; keep ordinary helper signatures",
+      "situation": "Suppose a level needs at most 1,024 enemy slots. Say that once when creating the store. Recommend A: `Slots<Enemy>.new(capacity: 1024)`, with ordinary `Slots<Enemy>` helpers. The bound limits slot addresses; it does not reserve memory. IDs can use a two-byte index, but generation, store identity and padding may make the whole ID larger. A full add stops; C offers a uniformly recoverable add instead.",
+      "gist": "Choose a maximum once at creation, put it in the type, or make every add recoverable?",
+      "lesson": "A capacity bound can shrink an ID's index. It cannot prove that an ID belongs to this store, points to an initialized slot, or still names a live value.",
+      "explainer": "Capacity means the number of possible slot addresses, not reserved bytes or just today's live count. Storage grows only as needed. Reusable vacant slots can accept new values without consuming another address.",
+      "story": "Lea knows a level needs 1,024 enemy slots. She sets that limit once and keeps her helpers unchanged. Another Enemy store can force wider IDs for both stores. If that surprises her, the layout report names it; a separate element type keeps unrelated stores apart.",
+      "inWild": "Rust slotmap uses a u32 index and a nonzero u32 version. It has reservation APIs, not the proposed hard per-store bound. Rust heapless puts a fixed capacity in Vec's type and makes push return Result. Its view API can erase capacity from helper signatures. Primary documentation and source were checked; no local Rust run was available.",
+      "detail": "Current evidence. Slots<Item>.new() followed by add, index, has and remove runs. Passing capacity: 1024 fails with ArgumentCountMismatch. Compiler/JetFoundation/Source/Registry/BuiltinStatics.jet:125 registers the zero-argument constructor. Compiler/JetIR/Source/BuildPools.jet:67-75 gives an ID two 64-bit fields. Emitted IR for the executed probe shows local id as Aggregate/16.\n\nCurrent identity. BuildPools.jet:1-19 describes copied-store lineage, and lines 266-284 append added slots. Do not describe today's implementation as already reusing removed slots. The proposed capacity design must implement safe reuse; otherwise repeated add/remove would exhaust addresses despite a small live population.\n\nProposed A. Accept an optional compile-time integer capacity at construction. Keep the type Slots<T> and all helper signatures unchanged. N permits addresses zero through N-1; zero is valid and always full. Accept N through 2^64; negative, larger or nonconstant bounds are compile-time errors. Omission means 2^32 possible addresses. Explicit bounds above 2^32 use an eight-byte index. Counts must represent N itself without truncation; allocation-size overflow and memory exhaustion remain checked separately.\n\nIndex representation. Choose the smallest 1, 2, 4 or 8-byte index covering the largest bound among all stores of the same T. Thus 256 addresses need one byte and 1,024 need two. An uncapped store of that T forces at least four bytes everywhere. Generation and lineage fields remain separate requirements. Report each field and padding; never call a two-byte index a two-byte ID without proving the other fields unnecessary.\n\nStable layout. Honor D-POOL-CROSS-ID1: all ID<T> values use one conservative layout, shared by every store and tier. Multiple possible store lineages retain identity checks. Copied stores preserve pre-copy ID validity, while post-copy additions use distinct lineages. If complete use information is unavailable, retain conservative fields and widths. Exported boundaries use a stable conservative layout rather than a private specialization.\n\nSafe reuse. Reuse vacant slots with a new generation. Never wrap a generation back to a formerly issued ID: retire the slot instead. Never reuse exhausted lineage tags. Retired slots consume addresses, so removal does not guarantee unlimited future additions. The full predicate means there is neither a reusable slot nor a fresh permitted address. The same identity and stale-ID behavior applies at every tier.\n\nAt the limit. A's add stops rather than silently growing past N or wrapping an index. Add proposed is_full() so predictable capacity management can check first. The check only protects a later add if no intervening mutation can fill the store, including mutation during argument evaluation. It is not an atomic reservation. If full is an expected recoverable event, C is the stronger contract.\n\nAccess stays unified. Preserve D-POOL-STALE-GET1: get returns an optional place, while indexing stops on an invalid ID. Do not add another optional-index operation or an unsafe capacity-only bypass. A bound proves an address limit, not initialized storage, liveness or store identity. Elide each check only with its own proof, including intervening mutation.\n\nFast path, honestly. A scalar field access can become one value load only when address, initialization, generation and lineage facts are proven and the storage layout allows it. Capacity alone cannot provide this. Today's option-backed slot values can add indirection; direct inline value storage with separate validity metadata is part of the proposed fast-path implementation. Large values and owning fields can require additional work. No one-load result was measured here.\n\nOwner clarification needed. If the old requirement meant one load from any ID merely because capacity is known, it is unsafe. This ballot asks you to approve proof-based check removal instead, not silently reinterpret that requirement. The report must name every remaining check, field and pointer hop.\n\nScope and cost. The bound is not preallocation and does not bound payload bytes, allocator overhead or copies of stores. Track those costs separately. Specialization may increase compiler work and code size; use conservative shared helper bodies where specialization buys nothing. Capacity changes never alter memory safety or turn a stop into success across tiers.",
       "options": [
         {
           "key": "A",
-          "name": "Constructor capacity; stop when full",
-          "detail": "Proposed Slots<T>.new(capacity: N) sets a positive compile-time hard bound. add stops on slot-space exhaustion, naming the element type and bound. Unbounded construction remains available.",
-          "technical": "Keep Slots<T> as one public type. Retain its construction bound through copies and generic calls; do not mandate an extra word when specialization can remove it. Combine capacities per T for ID layout.",
-          "code": "// Proposed A; this constructor argument is rejected today.\nItem: struct { v: Int }\n^items: Slots<Item>.new(capacity: 1024)\n\nrun: fn() {\n    id: items.add(Item{v: 7})\n    print(items[id].v)\n}\n// Two-byte ID only when this type has one lineage and no removals.\n// An add with no reusable or new position below capacity stops."
+          "name": "Bound once at construction; add stops when full",
+          "detail": "Set a compile-time bound on one store. Keep Slots<T> helper signatures. Narrow ID indices conservatively across all stores of T. A full add stops.",
+          "technical": "Implement vacancy reuse, generation retirement, lineage safety and uniform per-T layouts. Keep optional-place get and stopping indexing. Add is_full as an observation, not a reservation.",
+          "code": "// Proposed A; not supported by today's constructor\nEnemy: struct { hp: I64 }\n^enemies: Slots<Enemy>.new(capacity: 1024)\nid: enemies.add(Enemy{hp: I64{100}})\n// Index component can be two bytes only if every Enemy store permits it.\n// The whole ID may also need generation, lineage and padding."
         },
         {
           "key": "B",
-          "name": "Existing number-generic syntax; stop when full",
-          "detail": "Proposed Slots<T, N> puts the hard bound in the type. It reuses existing number-generic syntax, not a new # form. add stops on exhaustion, as in A.",
-          "technical": "Each N gives a distinct bounded store type. Generic helpers carry N; no implicit erasure to Slots<T> is proposed. Preserve unbounded Slots<T> and per-element-type ID<T> layout. Direct bounded operations need no stored capacity.",
-          "code": "// Proposed B; number generics exist, but this Slots arity does not.\nItem: struct { v: Int }\n\nput: fn<N: Int>(store: ^Slots<Item, N>, value: Item) -> ID<Item> {\n    store.add(value)\n}\n\nrun: fn() {\n    ^items: Slots<Item, 1024>.new()\n    id: put(^items, Item{v: 7})\n    print(items[id].v)\n}"
+          "name": "Capacity in the store type",
+          "detail": "Use a number generic such as Slots<Enemy, 1024>. A full add still stops. Helpers accepting arbitrary capacities need a capacity parameter or an erased view.",
+          "technical": "Keep one ID<Enemy> layout across capacities to preserve cross-store identity rules. Capacity-specific storage types can specialize more locally, but propagate another parameter through capacity-sensitive APIs.",
+          "code": "// Proposed B\n^enemies: Slots<Enemy, 1024>.new()\n// Generic helpers carry N, or use a capacity-erased borrowing view."
         },
         {
           "key": "C",
-          "name": "No capacity surface; fixed unsigned index",
-          "detail": "Choose a fixed U32 index for every ID<T>, with stopping on index-space exhaustion. Keep ratified tags and required generations. This replaces c2 rather than fulfilling capacity-selected widths.",
-          "technical": "No capacity syntax or runtime capacity field. Four bytes describes only the index, not every complete ID. Permit check elimination from independently proven live-ID facts, without introducing a capacity promise.",
-          "code": "// Proposed C; construction keeps today's spelling.\nItem: struct { v: Int }\n\nrun: fn() {\n    ^items: Slots<Item>.new()\n    id: items.add(Item{v: 7})\n    print(items[id].v)\n}\n// Proposed U32 index; tags and generations may make the ID larger."
-        },
-        {
-          "key": "D",
-          "name": "Constructor capacity; recoverable add failure",
-          "detail": "Use A's capacity spelling, but make Slots.add fallible. Exhaustion returns the rejected value in a typed SlotsFull<T> failure. This is one add API, not add plus try_add.",
-          "technical": "Proposed add returns ID<T> SlotsFull<T>!, using existing failure propagation. Migrate every add caller to propagate or recover, including unbounded stores sharing Slots<T>. Preserve the store on refusal and return ownership of the rejected value.",
-          "code": "// Proposed D; SlotsFull<T> and fallible Slots.add are not shipped.\nItem: struct { v: Int }\n\nrun: fn() Err! {\n    ^items: Slots<Item>.new(capacity: 1024)\n    id: items.add(Item{v: 7})!\n    print(items[id].v)\n}\n// Recovery receives the value which could not be stored."
+          "name": "Bound at construction; every add returns an option",
+          "detail": "Use A's constructor and layout, but change every Slots<T>.add call to return ID<T>?. Full returns none rather than stopping. This includes stores using the default bound.",
+          "technical": "One uniform add signature, not overloads selected by a constructor value. The incoming value is consumed and dropped on full. Preserve it explicitly before calling if the application needs it again. Existing callers must migrate.",
+          "code": "// Proposed C; add uniformly returns ID<Enemy>?\n^enemies: Slots<Enemy>.new(capacity: 1024)\nmaybe_id: enemies.add(Enemy{hp: I64{100}})\n// Handle none using Jet's existing optional control flow."
         }
       ],
       "comparisons": [
         {
-          "lang": "Rust heapless",
-          "note": "Documentation-only comparison, not compiled locally. Vec uses a const-generic capacity; push returns Result<(), T>. Its rejected value supports recoverable overflow rather than requiring a stop.",
-          "code": "// Documented API shape, not a local execution:\n// Vec<T, N>; push(item: T) -> Result<(), T>"
+          "lang": "Rust slotmap",
+          "note": "Primary source: KeyData has a u32 index and NonZeroU32 version. with_capacity and reserve request space without imposing this ballot's hard store bound.",
+          "code": "// Documentation illustration, not locally executed:\n// let mut slots = SlotMap::with_capacity(1024);\n// let key = slots.insert(value);"
         },
         {
-          "lang": "Rust slotmap",
-          "note": "Documentation-only comparison, not compiled locally. KeyData contains a u32 index and NonZeroU32 version. with_capacity reserves room; it does not set a hard maximum.",
-          "code": "// Documented API shape, not a local execution:\n// SlotMap::with_capacity(capacity); reserve(additional)"
+          "lang": "Rust heapless",
+          "note": "Primary documentation: fixed-capacity Vec returns Result from push. Capacity-erased views avoid requiring N in every helper signature.",
+          "code": "// Documentation illustration, not locally executed:\n// let mut values: heapless::Vec<u8, 4> = heapless::Vec::new();\n// let result = values.push(1);"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A states a store's bound without changing its public type or existing add callers. B is a strong alternative using syntax already available. A still needs the explicit criterion clarifications above.",
+        "why": "A makes the limit understandable and local without spreading a number through helpers or changing every add result. Keep safety checks unless their individual facts are proven.",
         "gains": [
-          "Capacity-sized indices without capacity-specific store signatures.",
-          "Existing unbounded construction and nonfallible add calls remain valid.",
-          "Small single-lineage add-only types can reach the requested compact layout."
+          "One creation-site limit; ordinary helper signatures.",
+          "Potentially smaller index components, with an explanation of the actual ID size.",
+          "Existing add result and ratified get behavior remain."
         ],
         "losses": [
           {
-            "loss": "A full store stops; counting live entries is insufficient after retirement.",
-            "mitigation": "OWNER CHOICE: choose D if refusal must be recoverable; do not promise counting prevents every failure."
+            "loss": "Full add stops; a precheck can become stale after mutation.",
+            "mitigation": "Use is_full only across mutation-free work. Choose C if recoverable exhaustion is normal; A does not provide that contract."
           },
           {
-            "loss": "Another same-type store can widen every ID or require tags.",
-            "mitigation": "OWNER CHOICE: retain the ratified per-type rule; give independent layouts distinct element types and report each cause."
+            "loss": "Other stores of T can widen every ID<T>, and tags can dominate the index savings.",
+            "mitigation": "Report the responsible stores and complete layout. Use a distinct element type for stores that should not share IDs."
           },
           {
-            "loss": "Generic operations may need a retained runtime bound.",
-            "mitigation": "Keep the bound with the value when needed; specialize it away only when proven constant."
-          },
-          {
-            "loss": "The capacity label does not determine overflow behavior across APIs.",
-            "mitigation": "Document Slots stopping, channel backpressure and Arena growth separately."
+            "loss": "Capacity does not guarantee one-load access, no allocation, or unlimited churn.",
+            "mitigation": "Report remaining checks, indirection, memory costs and retired addresses. Require independent safety proofs and implement direct storage for proven fast paths."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B needs no new grammar and makes the bound static in helpers. It also changes store signatures and requires number-generic helpers instead of existing Slots<T> parameters."
+            "reason": "It exposes a useful type-level bound, but spreads capacity parameters or needs erased views without giving each store an incompatible ID layout."
           },
           {
             "key": "C",
-            "reason": "C avoids a new capacity contract, but replaces the requested width selection and cannot give Lin a two-byte index."
-          },
-          {
-            "key": "D",
-            "reason": "D handles expected exhaustion without stopping or losing the value. It changes every add caller and error contract; choose it if that recovery matters more."
+            "reason": "It is better for expected full conditions, but changes every add caller and consumes rejected input. Choose it if that recoverability outweighs migration."
           }
         ],
-        "tradeoff": "A preserves simple store signatures and add calls, in exchange for explicit hard-bound stops and possible runtime bound storage."
+        "tradeoff": "A local hard limit and familiar calls, not a promise that capacity alone removes safety checks or makes exhaustion recoverable."
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolPoolCapacity. Verified compiler receipts and ratification; repaired capacity-versus-length reasoning, channel analogies, layout claims and the missing number-generic alternative. Added recoverable overflow; retain A only with explicit criterion clarifications."
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolBallotsV2. Checked constructor and ID lowering, Slots and rejected-capacity probes, emitted ID layout, ratified identity and get rules, slotmap and heapless; repaired index-versus-ID claims, unsafe check removal, widening and add signatures. Recommend A, with proof-based rather than capacity-only fast paths for owner approval."
       },
-      "checkInstructions": "Acceptance, not observed implementation. Register exactly one selected capacity surface and add contract. For A, B and D accept positive compile-time Int literals, constants and number parameters; diagnose runtime bounds, nonpositive values and target overflow. Test copies, generics, globals, repeated constructions and #run stores. State the slot-position bound, lazy allocation, vacancy reuse and retirement rules consistently on O0, O1, O2, comptime and web.\n\nPreserve D-POOL-CROSS-ID1 identity semantics and per-element-type layout. Obtain explicit approval to clarify c2 as maximum capacity per T, with any unbounded store preventing narrowing. Test mixed capacities, an unbounded same-type store, independent element types, copies and construction in loops. A type with one lineage and no removals must reach the smallest requested ID layout. Do not claim per-store widths for a shared ID<T>.\n\nFor A and B, exhaustion stops with a message naming T and capacity. For D, every add caller uses the existing failure mechanism; return the rejected value and leave the store unchanged. No second try_add API. For C, approve replacement of c2 with fixed U32 indices and checked index-space exhaustion.\n\nTest capacities around each supported index-width boundary, including full index-space counts without undocumented sentinels. Test optional IDs and nested holders using actual layout goldens, not guessed niche sizes. Prove capacity 1024 selects U16; total ID size also includes any required tag, generation and padding. Reflection must agree with code generation wherever byte facts are promised, while preserving existing layout guarantees and diagnostics.\n\nObtain explicit approval to clarify c4: remove bounds checks only for proven initialized in-range accesses. Reservation and carrier width alone are insufficient. Preserve independent lineage, generation and vacancy validation unless proven unnecessary. Prove a one-lineage add-only scalar-field read reaches the requested single-load shape without boxed entry indirection. Keep checks for foreign, stale, vacant and out-of-length IDs, including equal-capacity stores with different lengths. Use jet inspect decisions FILE -O2 --opt-dump FUNCTION or supported assembly output, not jet inspect code.\n\nImplement reuse before claiming bounded churn works. Test full capacity, removal and reuse, copied stores, allocation failure, retired slots and generation exhaustion. Never revive stale IDs or silently widen a key. Ship the ratified layout report with each type's width and causes. Update constructor documentation, registry rows, diagnostics, examples and layout goldens in one cutover.",
+      "checkInstructions": "Acceptance for A.\n\nSpecify and test zero, negative, 256, 257, 1,024, 65,536 and larger-than-default bounds. Reject nonconstant bounds. Distinguish address count, live count, allocation reservation and retired slots. Cover target allocation-size overflow independently.\n\nTest full add stopping, mutation-free prechecks, argument-side mutation, reuse and forced generation or lineage exhaustion. Never wrap IDs into old validity. Verify copied-store ID behavior and optional-place get against the ratified decisions.\n\nUse at least two stores of one T with different bounds, then an uncapped store. Report the complete ID layout and cause of each field. Test exported boundaries, unknown uses, all native tiers and web.\n\nProve address, initialization, liveness and lineage separately before removing checks. An ID from an empty, removed or foreign store must never become valid because its numeric index fits. Inspect emitted code for direct scalar access; report extra pointer hops honestly.\n\nAsk the owner explicitly to approve proof-based fast paths if the earlier criterion demanded capacity-only one-load access. Implement the winning constructor and storage policy end to end, then migrate examples and docs. If C wins, migrate every add caller to the one optional result contract.",
       "surface": {
-        "gist": "Where does a store state its hard capacity, and does exhaustion stop or return a failure?",
-        "lesson": "Capacity bounds slot positions, not just live values or allocated memory. Same-type stores share an ID layout. A valid read needs more proof than a capacity promise.",
+        "gist": "A maximum slot count written once, without changing every helper?",
+        "lesson": "A smaller index is not necessarily a smaller whole ID. Capacity alone does not make an old or foreign ID valid.",
         "trio": {
           "current": {
-            "note": "Executed: capacity construction fails; the O2 dump shows a sixteen-byte ID and a thirty-two-byte store.",
-            "code": "Item: struct { v: Int }\nrun: fn() {\n    ^items: Slots<Item>.new()\n    id: items.add(Item{v: 7})\n    print(items[id].v) // 7\n}\n// new(capacity: 1024) currently fails: ArgumentCountMismatch."
+            "note": "Executed: new(), add, indexing, has and remove work. A capacity argument fails. Emitted IR shows a sixteen-byte ID.",
+            "code": "Item: struct { v: Int }\nrun: fn() {\n    ^items: Slots<Item>.new()\n    id: items.add(Item{v: 7})\n    print(items[id].v)\n}"
           },
           "wild": {
             "lang": "Rust heapless",
-            "note": "Documented, not locally compiled: capacity is a number generic; push returns the rejected value on failure.",
-            "code": "// Vec<T, N>; push(item) -> Result<(), T>"
+            "note": "Documentation: capacity is in the type, and push can fail without exceeding it. Views can hide capacity from helpers.",
+            "code": "// heapless::Vec<u8, 1024>"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Constructor bound, stopping add",
-            "gist": "Compile-time capacity on new; add stops when no slot remains.",
+            "name": "Bound once; stop on full",
+            "gist": "Set capacity at creation; helpers keep Slots<T>; a full add stops.",
             "gains": [
-              "Same Slots<T> signatures.",
-              "Existing add calls remain valid."
+              "Local limit.",
+              "Existing add result."
             ],
             "losses": [
-              "Exhaustion stops.",
-              "A runtime bound may remain."
+              "Full is not recoverable through add.",
+              "Other stores can widen IDs."
             ],
             "proposed": {
-              "code": "// Proposed A\n^items: Slots<Item>.new(capacity: 1024)\nid: items.add(value)"
+              "code": "^enemies: Slots<Enemy>.new(capacity: 1024)"
             }
           },
           {
             "key": "B",
-            "name": "Number-generic bound",
-            "gist": "Slots<T, N> reuses number-generic syntax; add still stops.",
+            "name": "Bound in the type",
+            "gist": "Put capacity in Slots<T, N>; helpers carry N or borrow a capacity-erased view.",
             "gains": [
-              "Static bound in generic helpers.",
-              "No new grammar."
+              "The bound is visible in signatures."
             ],
             "losses": [
-              "Capacity changes the store type.",
-              "Helpers must carry the number parameter."
+              "Another generic parameter or view.",
+              "ID layout still follows cross-store rules."
             ],
             "proposed": {
-              "code": "// Proposed B\n^items: Slots<Item, 1024>.new()\nid: items.add(value)"
+              "code": "^enemies: Slots<Enemy, 1024>.new()"
             }
           },
           {
             "key": "C",
-            "name": "No capacity; fixed index",
-            "gist": "Use U32 indices and replace the capacity-width criterion.",
+            "name": "Every add is recoverable",
+            "gist": "Set capacity at creation; every add returns an optional ID, including default-bound stores.",
             "gains": [
-              "No capacity surface.",
-              "Independent read proofs still apply."
+              "Full returns none rather than stopping."
             ],
             "losses": [
-              "No two-byte index.",
-              "Changes the card's requested behavior."
+              "All add callers migrate.",
+              "Rejected incoming values are consumed."
             ],
             "proposed": {
-              "code": "// Proposed C\n^items: Slots<Item>.new()\nid: items.add(value) // U32 index; possibly additional fields"
-            }
-          },
-          {
-            "key": "D",
-            "name": "Constructor bound, fallible add",
-            "gist": "A's capacity, but add returns the value in a failure when full.",
-            "gains": [
-              "Expected exhaustion is recoverable.",
-              "One add API."
-            ],
-            "losses": [
-              "Every add caller changes.",
-              "A new typed failure contract."
-            ],
-            "proposed": {
-              "code": "// Proposed D\n^items: Slots<Item>.new(capacity: 1024)\nid: items.add(value)!"
+              "code": "maybe_id: enemies.add(Enemy{hp: I64{100}}) // ID<Enemy>?"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "A preserves store signatures and existing add calls. Capacity still does not prove a read valid; approve the criterion clarifications explicitly.",
+          "why": "Write one understandable limit while preserving helpers and add callers. Separately approve that check removal requires more than capacity.",
           "gains": [
-            "Compact indices without capacity-specific signatures.",
-            "No add-call migration."
+            "Creation-site choice.",
+            "Potentially smaller index components."
           ],
           "losses": [
             {
-              "loss": "Exhaustion stops.",
-              "mitigation": "OWNER CHOICE: D offers recoverable refusal instead."
+              "loss": "Full add stops.",
+              "mitigation": "Use a mutation-free precheck, or choose C for a uniformly recoverable contract."
             },
             {
-              "loss": "Same-type stores can widen IDs.",
-              "mitigation": "OWNER CHOICE: keep the ratified rule; report causes and use distinct element types."
+              "loss": "Whole IDs may remain large.",
+              "mitigation": "Show all fields and the stores forcing width; use distinct element types when appropriate."
+            },
+            {
+              "loss": "No unconditional one-load or unlimited-churn promise.",
+              "mitigation": "Keep necessary proofs and checks; report indirection, retirement and memory costs."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "Strong existing-syntax alternative, but capacity enters helper signatures."
+              "reason": "Capacity spreads into signatures or needs a view."
             },
             {
               "key": "C",
-              "reason": "Less surface, but no capacity-selected width."
-            },
-            {
-              "key": "D",
-              "reason": "Recoverable refusal, but every add caller must adopt failure handling."
+              "reason": "Recoverability is valuable, but requires a global add migration and consumes rejected input."
             }
           ],
-          "tradeoff": "Simple store types and add calls, with a hard stopping bound."
+          "tradeoff": "A simple hard limit, with safety and exhaustion costs stated rather than hidden."
         }
       },
       "reports": [
         {
-          "title": "Spec and syntax",
-          "path": "Docs/Spec/spec.md",
-          "note": "Fixed lists and number generics at 1828-1913; Slots at 3017-3045; allocators at 4305-4322; channels at 5109-5133."
-        },
-        {
-          "title": "heapless documentation",
-          "url": "https://docs.rs/heapless/latest/heapless/vec/struct.VecInner.html",
-          "note": "Read Vec capacity and push's Result<(), T> signature; foreign examples are documentation-only."
-        },
-        {
-          "title": "slotmap source",
+          "title": "slotmap key source",
           "url": "https://docs.rs/slotmap/latest/src/slotmap/lib.rs.html",
-          "note": "KeyData defines idx: u32 and version: NonZeroU32. SlotMap documentation describes capacity and reservation, not a hard bound."
+          "note": "KeyData index and version checked; reservation APIs are documented separately from hard limits."
+        },
+        {
+          "title": "slotmap reservation API",
+          "url": "https://docs.rs/slotmap/latest/slotmap/struct.SlotMap.html",
+          "note": "with_capacity and reserve exist; do not call them a hard maximum."
+        },
+        {
+          "title": "heapless Vec",
+          "url": "https://docs.rs/heapless/latest/heapless/vec/struct.VecInner.html",
+          "note": "Capacity parameter, fallible push and capacity-erased views checked."
         }
       ],
       "draftedBy": "Orchestrator",
@@ -130655,9 +130546,11 @@
       "by": "owner",
       "kind": "question",
       "text": "Why not stack preference without a guarantee unless you explicitly choose stack or heap with the allocator. Also the marker should fit multiple sites like blocks and single expressions/statements. What the fuck is wrong with you I told you to give me a best of all worlds solution with the downsides engineered away",
-      "status": "open",
-      "answer": "",
-      "created": "2026-11-29T12:07:18.395Z"
+      "status": "answered",
+      "answer": "Redone as your design. With no marker, the compiler prefers scope-stack storage and gives no guarantee. An explicit choice goes through the existing allocator marker: context.stack or context.heap, next to arenas, and that choice is a guarantee. If a stack choice cannot be proved, it is a compile error. The marker fits a block, a single statement or a single expression. B (a separate return-placement field) and C (blocks only) remain for comparison.",
+      "created": "2026-11-29T12:07:18.395Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
     },
     {
       "id": "qbey9bz0",
@@ -130666,9 +130559,50 @@
       "by": "owner",
       "kind": "question",
       "text": "Why not stack preference without a guarantee unless you explicitly choose stack or heap with the allocator. Also the marker should fit multiple sites like blocks and single expressions/statements. What the fuck is wrong with you I told you to give me a best of all worlds solution with the downsides engineered away",
-      "status": "open",
-      "answer": "",
-      "created": "2026-11-29T12:07:18.915Z"
+      "status": "answered",
+      "answer": "Redone as your design. With no marker, the compiler prefers scope-stack storage and gives no guarantee. An explicit choice goes through the existing allocator marker: context.stack or context.heap, next to arenas, and that choice is a guarantee. If a stack choice cannot be proved, it is a compile error. The marker fits a block, a single statement or a single expression. B (a separate return-placement field) and C (blocks only) remain for comparison.",
+      "created": "2026-11-29T12:07:18.915Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
+    },
+    {
+      "id": "qcsdbbvt",
+      "cardId": "c0tcufgj",
+      "decisionId": "D-POOL-CAPACITY1",
+      "by": "owner",
+      "kind": "question",
+      "text": "This ballot does not mean anything to me. It sounds like a bunch of slop nonsense. I told you to give me a best of all worlds solution with all downsides engineered away",
+      "status": "answered",
+      "answer": "Redone in plain terms. A store says its limit once, when created: Slots<Enemy>.new(capacity: 1024). Helpers keep taking ordinary Slots<Enemy>. The limit lets IDs use a two-byte index; checks are dropped only where the compiler proves them unnecessary. Adding to a full store stops the program. C instead makes every add return an option, so a full store is recoverable, and B puts the limit in the type.",
+      "created": "2026-11-29T12:08:46.798Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
+    },
+    {
+      "id": "qdkt8s8s",
+      "cardId": "c0l6uetj",
+      "decisionId": "D-TAKE-AUTOCOPY1",
+      "by": "owner",
+      "kind": "question",
+      "text": "You did not engineer away the downsides. This is fucking sloppy and insufficient. I want best of all worlds solution with downsides engineered away",
+      "status": "answered",
+      "answer": "Redone. A recommends marking every copy that keeps the original, with the burden engineered down: reading borrows instead of copying, the last use of a value moves it with no mark, and jet fix inserts the marks that remain. A labelled grep estimate (about 2,139 candidates in 2,507 files, not an exact count) is on the ballot. The fresh review found that copying a large Int runs a compare-and-swap loop plus drop work, so an Int exception would break your equal-cost rule and was removed. B (16 bytes) and C (8 bytes) remain as exemptions for plain data, gated on proving equal performance first.",
+      "created": "2026-11-29T12:09:55.998Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
+    },
+    {
+      "id": "qewev29i",
+      "cardId": "c0l6uetj",
+      "decisionId": "D-TAKE-AUTOCOPY1",
+      "by": "owner",
+      "kind": "question",
+      "text": "You did not engineer away the downsides. This is fucking sloppy and insufficient. I want best of all worlds solution with downsides engineered away",
+      "status": "answered",
+      "answer": "Redone. A recommends marking every copy that keeps the original, with the burden engineered down: reading borrows instead of copying, the last use of a value moves it with no mark, and jet fix inserts the marks that remain. A labelled grep estimate (about 2,139 candidates in 2,507 files, not an exact count) is on the ballot. The fresh review found that copying a large Int runs a compare-and-swap loop plus drop work, so an Int exception would break your equal-cost rule and was removed. B (16 bytes) and C (8 bytes) remain as exemptions for plain data, gated on proving equal performance first.",
+      "created": "2026-11-29T12:09:56.699Z",
+      "answeredAt": "2026-11-29",
+      "answeredBy": "Orchestrator"
     }
   ],
   "ideas": [
@@ -131510,6 +131444,104 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-11-29T12:39:39.020Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "qcsdbbvt",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:39:38.107Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "qbey9bz0",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:39:37.283Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "qa6cgu8v",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:39:36.467Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "qewev29i",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:39:35.600Z",
+      "by": "Orchestrator",
+      "action": "question.answer",
+      "ref": "qdkt8s8s",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:39:16.211Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-PLACE-SYNTAX1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:39:15.356Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-TAKE-AUTOCOPY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:39:14.520Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-POOL-CAPACITY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:18:17.815Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-POOL-CAPACITY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:18:01.625Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-PLACE-SYNTAX1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:18:00.673Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-TAKE-AUTOCOPY1",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:09:56.699Z",
+      "by": "owner",
+      "action": "question.add",
+      "ref": "qewev29i",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:09:55.998Z",
+      "by": "owner",
+      "action": "question.add",
+      "ref": "qdkt8s8s",
+      "note": ""
+    },
+    {
+      "at": "2026-11-29T12:08:46.798Z",
+      "by": "owner",
+      "action": "question.add",
+      "ref": "qcsdbbvt",
+      "note": ""
+    },
     {
       "at": "2026-11-29T12:07:29.493Z",
       "by": "owner",
